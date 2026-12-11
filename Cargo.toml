@@ -1,6 +1,6 @@
 [package]
 name = "playr"
-version = "0.4.0"
+version = "0.5.0"
 edition = "2021"
 rust-version = "1.85"
 description = "Play any media URL or file in VLC, mpv, or any other player, resolving web pages with yt-dlp"
@@ -8,6 +8,8 @@ license = "MIT"
 keywords = ["cli", "media", "vlc", "mpv", "yt-dlp"]
 categories = ["command-line-utilities", "multimedia"]
 readme = "README.md"
+repository = "https://github.com/Code4always/playr"
+documentation = "https://docs.rs/playr"
 exclude = ["/.github", "/.agents", "/skills-lock.json"]
 
 [dependencies]
@@ -45,9 +47,6 @@ significant_drop_tightening = "warn"
 # Deliberate trade-offs, documented here rather than scattered as attributes.
 module_name_repetitions = "allow"
 must_use_candidate = "allow"
-# package.repository is not set yet (no canonical URL chosen); remove this
-# allow once it is.
-cargo_common_metadata = "allow"
 # Duplicate syn/windows-* versions come from clap_derive/tracing proc-macros
 # and platform crates, not from direct dependencies.
 multiple_crate_versions = "allow"

@@ -1,4 +1,11 @@
 //! One typed error enum for the whole crate, with documented exit codes.
+//!
+//! Variants are matchable and carry exit-code semantics; where an underlying
+//! error exists it is preserved with `#[source]` ([`Error::SearchJson`],
+//! [`Error::TempDir`], [`Error::Io`]). The remaining `String` payloads are
+//! context (subprocess stderr lines, "no magnet on this page") — splitting
+//! each into its own variant would churn every call site without changing
+//! any behaviour, since callers branch on the variant, not the text.
 
 use std::path::PathBuf;
 use std::process::ExitCode;
