@@ -274,11 +274,15 @@ fn parse_hit(doc: &Value) -> Option<Hit> {
 /// Sort by title match, then popularity, so an exact title beats a trailer.
 fn rank(hits: &mut [Hit], query: &str) {
     let needle = normalize(query);
-    hits.sort_by(|a, b| {
-        crate::util::title_score(&b.title, &needle, false)
-            .cmp(&crate::util::title_score(&a.title, &needle, false))
-            .then_with(|| b.downloads.cmp(&a.downloads))
-            .then_with(|| a.title.cmp(&b.title))
+    // Cached keys: each title is normalised and scored once, not on every
+    // comparison. Ordering (score desc, downloads desc, title asc) is
+    // unchanged, and the sort is stable for full ties.
+    hits.sort_by_cached_key(|hit| {
+        (
+            std::cmp::Reverse(crate::util::title_score(&hit.title, &needle, false)),
+            std::cmp::Reverse(hit.downloads),
+            hit.title.clone(),
+        )
     });
 }
 

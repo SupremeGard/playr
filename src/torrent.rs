@@ -576,12 +576,16 @@ fn release_year(title: &str) -> Option<i64> {
 /// starting with (not equalling) the query, so the opener usually decides.
 fn rank(hits: &mut [Hit], query: &str) {
     let needle = normalize(query);
-    hits.sort_by(|a, b| {
-        crate::util::title_score(&b.title, &needle, true)
-            .cmp(&crate::util::title_score(&a.title, &needle, true))
-            .then_with(|| b.quality.unwrap_or(0).cmp(&a.quality.unwrap_or(0)))
-            .then_with(|| b.seeds.cmp(&a.seeds))
-            .then_with(|| a.title.cmp(&b.title))
+    // Cached keys: each title is normalised and scored once, not on every
+    // comparison. Ordering (score desc, height desc, seeds desc, title asc)
+    // is unchanged, and the sort is stable for full ties.
+    hits.sort_by_cached_key(|hit| {
+        (
+            std::cmp::Reverse(crate::util::title_score(&hit.title, &needle, true)),
+            std::cmp::Reverse(hit.quality.unwrap_or(0)),
+            std::cmp::Reverse(hit.seeds),
+            hit.title.clone(),
+        )
     });
 }
 
