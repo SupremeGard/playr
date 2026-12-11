@@ -174,6 +174,10 @@ fn parse_yts_movies(value: &Value) -> Vec<Hit> {
                     .get("quality")
                     .and_then(Value::as_str)
                     .and_then(parse_quality_height),
+                season: None,
+                episode: None,
+                episode_end: None,
+                is_pack: false,
                 source: HitSource::Magnet {
                     magnet: magnet_from_hash(hash, &display),
                     engine: Engine::Yts,
@@ -391,12 +395,17 @@ fn parse_1337x_listing(html: &str) -> Vec<Hit> {
         if title.is_empty() {
             continue;
         }
+        let info = crate::release::parse(&title);
         hits.push(Hit {
             title: title.clone(),
-            year: release_year(&title),
+            year: info.year,
             downloads: 0,
             seeds: seed_count(row),
-            quality: release_quality(&title),
+            quality: info.quality,
+            season: info.season,
+            episode: info.episode,
+            episode_end: info.episode_end,
+            is_pack: info.is_pack,
             source: HitSource::Page {
                 url: absolutize(&href),
                 engine: Engine::X1337,
@@ -523,46 +532,6 @@ fn clean_text(markup: &str) -> String {
 fn parse_quality_height(label: &str) -> Option<u32> {
     let digits: String = label.chars().take_while(char::is_ascii_digit).collect();
     digits.parse().ok()
-}
-
-/// Height a 1337x release name advertises, when it advertises one at all.
-/// A `DVDRip` advertises no pixel height but is an SD source by definition,
-/// so it ranks (and is capped) as 480p rather than as unknown height.
-fn release_quality(title: &str) -> Option<u32> {
-    let lower = title.to_ascii_lowercase();
-    for (token, height) in [
-        ("2160p", 2160),
-        ("1080p", 1080),
-        ("720p", 720),
-        ("480p", 480),
-    ] {
-        if lower.contains(token) {
-            return Some(height);
-        }
-    }
-    if lower.contains("4k") || lower.contains("uhd") {
-        return Some(2160);
-    }
-    // Release names spell it "DvDrip", "DVDRip", even "Dv Drip"; compare
-    // with punctuation and spaces removed.
-    let compact: String = lower.chars().filter(char::is_ascii_alphanumeric).collect();
-    if compact.contains("dvdrip") {
-        return Some(480);
-    }
-    None
-}
-
-/// First plausible release year in a 1337x release name.
-fn release_year(title: &str) -> Option<i64> {
-    title.split_whitespace().find_map(|word| {
-        let digits: String = word
-            .trim_matches(|c: char| !c.is_ascii_digit())
-            .chars()
-            .filter(char::is_ascii_digit)
-            .collect();
-        let year: i64 = digits.parse().ok()?;
-        (1900..=2099).contains(&year).then_some(year)
-    })
 }
 
 /// Sort by title match, then height, then seed health, so an exact title
@@ -732,6 +701,27 @@ mod tests {
     }
 
     #[test]
+    fn episode_hits_carry_season_and_describe_shows_it() {
+        let listing = r#"<table><tbody><tr><td class="coll-1 name"><a href="/torrent/333/Breaking-Bad-S01E02/">Breaking Bad S01E02 1080p WEBRip</a></td><td class="coll-3 seeds">77</td></tr></tbody></table>"#;
+        let hits = parse_1337x_listing(listing);
+        assert_eq!(hits.len(), 1, "{hits:?}");
+        assert_eq!((hits[0].season, hits[0].episode), (Some(1), Some(2)));
+        // The title already spells S01E02, so describe does not repeat it.
+        assert_eq!(
+            hits[0].describe(),
+            "Breaking Bad S01E02 1080p WEBRip [1080p · 1337x · 77 seeds]"
+        );
+
+        // A hit whose title omits the marker gets it appended.
+        let mut bare = hits[0].clone();
+        bare.title = "Breaking Bad 1080p WEBRip".to_string();
+        assert_eq!(
+            bare.describe(),
+            "Breaking Bad 1080p WEBRip S01E02 [1080p · 1337x · 77 seeds]"
+        );
+    }
+
+    #[test]
     fn flare_solution_yields_cookie_user_agent_and_body() {
         let value = json!({
             "status": "ok",
@@ -772,6 +762,10 @@ mod tests {
             downloads: 0,
             seeds,
             quality: Some(quality),
+            season: None,
+            episode: None,
+            episode_end: None,
+            is_pack: false,
             source: HitSource::Magnet {
                 magnet: "magnet:?xt=urn:btih:deadbeef".to_string(),
                 engine: Engine::Yts,
@@ -801,7 +795,7 @@ mod tests {
         // Regression: `playr "Billu"` played a 480p DVDRip because it had
         // the most seeds, over the film's HD copies.
         assert_eq!(
-            release_quality("Billu Barber 2009 Dv Drip X264 AAC-Wanxsz"),
+            crate::release::parse("Billu Barber 2009 Dv Drip X264 AAC-Wanxsz").quality,
             Some(480)
         );
         let rip = Hit {
@@ -809,7 +803,11 @@ mod tests {
             year: Some(2009),
             downloads: 0,
             seeds: 9000,
-            quality: release_quality("Billu Barber 2009 Dv Drip X264 AAC-Wanxsz"),
+            quality: crate::release::parse("Billu Barber 2009 Dv Drip X264 AAC-Wanxsz").quality,
+            season: None,
+            episode: None,
+            episode_end: None,
+            is_pack: false,
             source: HitSource::Magnet {
                 magnet: "magnet:?xt=urn:btih:deadbeef".to_string(),
                 engine: Engine::X1337,
@@ -821,6 +819,10 @@ mod tests {
             downloads: 0,
             seeds: 3,
             quality: Some(1080),
+            season: None,
+            episode: None,
+            episode_end: None,
+            is_pack: false,
             source: HitSource::Magnet {
                 magnet: "magnet:?xt=urn:btih:cafebabe".to_string(),
                 engine: Engine::X1337,
@@ -840,6 +842,10 @@ mod tests {
             downloads: 0,
             seeds: 1,
             quality: Some(2160),
+            season: None,
+            episode: None,
+            episode_end: None,
+            is_pack: false,
             source: HitSource::Magnet {
                 magnet: "magnet:?xt=urn:btih:deadbeef".to_string(),
                 engine: Engine::Yts,
@@ -862,8 +868,8 @@ mod tests {
             let _ = hrefs(&html);
             let _ = clean_text(&html);
             let _ = seed_count(&html);
-            let _ = release_quality(&html);
-            let _ = release_year(&html);
+            let _ = crate::release::parse(&html).quality;
+            let _ = crate::release::parse(&html).year;
         }
 
         #[test]

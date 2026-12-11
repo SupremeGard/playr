@@ -78,6 +78,14 @@ pub(crate) struct Hit {
     pub seeds: i64,
     /// Video height in pixels when the source advertises one (e.g. `1080p`).
     pub quality: Option<u32>,
+    /// Season number parsed from the release name, when present.
+    pub season: Option<u32>,
+    /// Episode number within the season, when present.
+    pub episode: Option<u32>,
+    /// Last episode of a parsed episode range, when present.
+    pub episode_end: Option<u32>,
+    /// Whole-season pack (season present, no episode).
+    pub is_pack: bool,
     /// Where the playable source comes from.
     pub source: HitSource,
 }
@@ -93,6 +101,18 @@ impl Hit {
                 format!("{} ({year})", self.title)
             }
             _ => self.title.clone(),
+        };
+        // Show the parsed SxxExx unless the title already carries it
+        // (1337x/Knaben release names usually spell it out).
+        let base = match self.episode_label() {
+            Some(label)
+                if !base
+                    .to_ascii_lowercase()
+                    .contains(&label.to_ascii_lowercase()) =>
+            {
+                format!("{base} {label}")
+            }
+            _ => base,
         };
         let engine = match &self.source {
             HitSource::Archive { .. } => None,
@@ -110,6 +130,21 @@ impl Hit {
             tags.push(format!("{} seeds", self.seeds));
         }
         format!("{base} [{}]", tags.join(" · "))
+    }
+
+    /// `S01E02` (or `S01E02-E03` / bare `S01`) label for [`Hit::describe`].
+    fn episode_label(&self) -> Option<String> {
+        match (self.season, self.episode) {
+            (Some(season), Some(episode)) => {
+                let range = self
+                    .episode_end
+                    .map_or_else(String::new, |end| format!("-E{end:02}"));
+                Some(format!("S{season:02}E{episode:02}{range}"))
+            }
+            (Some(season), None) => Some(format!("S{season:02}")),
+            (None, Some(episode)) => Some(format!("E{episode:02}")),
+            (None, None) => None,
+        }
     }
 }
 
@@ -271,6 +306,10 @@ fn parse_hit(doc: &Value) -> Option<Hit> {
         downloads: doc.get("downloads").and_then(number).unwrap_or(0),
         seeds: 0,
         quality: None,
+        season: None,
+        episode: None,
+        episode_end: None,
+        is_pack: false,
         source: HitSource::Archive { identifier },
     })
 }
@@ -453,6 +492,10 @@ mod tests {
             downloads,
             seeds: 0,
             quality: None,
+            season: None,
+            episode: None,
+            episode_end: None,
+            is_pack: false,
             source: HitSource::Archive {
                 identifier: identifier.to_string(),
             },

@@ -18,6 +18,7 @@ pub mod util;
 // the binary's wiring, not a supported external API.
 pub(crate) mod engine;
 pub(crate) mod library;
+pub(crate) mod release;
 pub(crate) mod search;
 pub(crate) mod torrent;
 pub(crate) mod ytdlp;
