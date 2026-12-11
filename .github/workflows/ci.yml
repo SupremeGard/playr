@@ -38,3 +38,14 @@ jobs:
 
       - name: Release build
         run: cargo build --release --locked
+
+  msrv:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install MSRV toolchain
+        uses: dtolnay/rust-toolchain@1.85
+
+      - name: Check MSRV (1.85, matches Cargo.toml rust-version)
+        run: cargo check --all-targets --locked
