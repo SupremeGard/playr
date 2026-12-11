@@ -5,8 +5,10 @@
 //! player exits. Torrent traffic is gated fail-closed on a VPN
 //! interface being present (see [`ensure_vpn`]).
 //!
-//! Subtitles are deferred: a chosen file is served as-is, without any
-//! `--sub-file` plumbing.
+//! When the torrent also carries a subtitle file, it is downloaded
+//! fully (size-capped, see `MAX_SUBTITLE_BYTES`) into the session
+//! directory and passed to the player as `--sub-file`; any subtitle
+//! failure is logged and playback continues without subtitles.
 
 // Without the engine the pure helpers below are only exercised by
 // tests, which would otherwise read as dead code.
@@ -28,6 +30,10 @@ pub(crate) const METADATA_TIMEOUT_SECS: u64 = 120;
 const MAX_HEAD_BYTES: usize = 8192;
 /// Streaming chunk size between the torrent engine and the player socket.
 const CHUNK_BYTES: usize = 64 * 1024;
+/// Largest subtitle downloaded for `--sub-file`, in bytes (16 MiB).
+/// Real subtitle files are a few hundred KiB at most; anything bigger
+/// is not a subtitle worth blocking playback on.
+const MAX_SUBTITLE_BYTES: u64 = 16 * 1024 * 1024;
 
 /// Interfaces that count as "a VPN is up" when no name is configured.
 const DEFAULT_VPN_IFACES: &[&str] = &["tun0", "tun1", "wg0", "wg1", "tailscale0"];
@@ -259,6 +265,85 @@ pub(crate) fn choose_file(
     largest(&videos)
 }
 
+const SUBTITLE_EXTENSIONS: &[&str] = &["srt", "vtt", "ass", "sub"];
+
+fn basename(name: &str) -> &str {
+    name.rsplit(['/', '\\']).next().unwrap_or(name)
+}
+
+fn file_extension(name: &str) -> Option<&str> {
+    basename(name).rsplit_once('.').map(|(_, ext)| ext)
+}
+
+fn is_subtitle(name: &str) -> bool {
+    file_extension(name).is_some_and(|ext| {
+        SUBTITLE_EXTENSIONS
+            .iter()
+            .any(|known| ext.eq_ignore_ascii_case(known))
+    })
+}
+
+/// Stem of a torrent file name: its basename with only the final
+/// extension stripped (so `Movie.en.srt` stems to `Movie.en`, which
+/// deliberately does not match a `Movie.mkv` video).
+fn file_stem(name: &str) -> &str {
+    let base = basename(name);
+    base.rsplit_once('.').map_or(base, |(stem, _)| stem)
+}
+
+/// Lowercased, filesystem-safe extension for saving a downloaded
+/// subtitle (`subtitle.<ext>`); falls back to `srt`.
+fn subtitle_extension(name: &str) -> String {
+    let ext: String = file_extension(name)
+        .unwrap_or_default()
+        .chars()
+        .filter(char::is_ascii_alphanumeric)
+        .collect::<String>()
+        .to_ascii_lowercase();
+    if ext.is_empty() {
+        "srt".to_string()
+    } else {
+        ext
+    }
+}
+
+/// Indices (into `files`) of the subtitle files among `files`
+/// (`.srt`/`.vtt`/`.ass`/`.sub`, case-insensitive).
+#[must_use]
+pub(crate) fn subtitle_candidates(files: &[TorrentFile]) -> Vec<usize> {
+    files
+        .iter()
+        .enumerate()
+        .filter(|(_, file)| is_subtitle(&file.name))
+        .map(|(index, _)| index)
+        .collect()
+}
+
+/// Index (into `files`) of the subtitle to use alongside the chosen
+/// video named `chosen_video_name`: a subtitle whose basename stem
+/// (extension stripped only) matches the video's, case-insensitively,
+/// preferring the largest such file; otherwise the largest subtitle
+/// overall. `None` when the torrent carries no subtitle.
+#[must_use]
+pub(crate) fn choose_subtitle(files: &[TorrentFile], chosen_video_name: &str) -> Option<usize> {
+    let candidates = subtitle_candidates(files);
+    if candidates.is_empty() {
+        return None;
+    }
+    let largest = |pool: &[usize]| {
+        pool.iter()
+            .copied()
+            .max_by_key(|&index| (files[index].len, std::cmp::Reverse(index)))
+    };
+    let video_stem = file_stem(chosen_video_name);
+    let matching: Vec<usize> = candidates
+        .iter()
+        .copied()
+        .filter(|&index| file_stem(&files[index].name).eq_ignore_ascii_case(video_stem))
+        .collect();
+    largest(&matching).or_else(|| largest(&candidates))
+}
+
 /// Outcome of parsing one `Range:` header against a file length.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ByteRange {
@@ -433,7 +518,7 @@ fn play_embedded(
 
     let magnet = magnet.to_string();
     let setup_dir = dir.clone();
-    let (session, torrent, chosen) = handle.block_on(async move {
+    let (session, torrent, chosen, subtitle_path) = handle.block_on(async move {
         let session = librqbit::Session::new_with_opts(
             setup_dir.clone(),
             librqbit::SessionOptions {
@@ -497,13 +582,24 @@ fn play_embedded(
             })?;
         let index = choose_file(&files, season, episode).ok_or(Error::TorrentNoPlayableFile)?;
         debug!(file = %files[index].name, bytes = files[index].len, "torrent file chosen");
+        // Subtitles are best-effort: pick/download before consuming
+        // the file list, and never fail playback over them.
+        let subtitle =
+            choose_subtitle(&files, &files[index].name).map(|sub_index| files[sub_index].clone());
         let chosen = files
             .into_iter()
             .nth(index)
             .ok_or_else(|| Error::TorrentFailed {
                 detail: "chosen torrent file vanished from the file list".to_string(),
             })?;
-        Ok((session, torrent, chosen))
+        let subtitle_path = match subtitle {
+            Some(subtitle) => {
+                debug!(file = %subtitle.name, bytes = subtitle.len, "torrent subtitle chosen");
+                download_subtitle(torrent.clone(), &subtitle, &setup_dir).await
+            }
+            None => None,
+        };
+        Ok((session, torrent, chosen, subtitle_path))
     })?;
 
     let listener = std::net::TcpListener::bind("127.0.0.1:0").map_err(Error::Io)?;
@@ -548,7 +644,8 @@ fn play_embedded(
         })
     };
 
-    let result = player.play(&url, player_args, audio, false);
+    let result =
+        player.play_with_subtitle(&url, player_args, audio, false, subtitle_path.as_deref());
 
     shutdown.store(true, Ordering::Relaxed);
     let _ = server.join();
@@ -561,6 +658,76 @@ fn play_embedded(
         }
     }
     result
+}
+
+/// Download one subtitle file in full, via a fresh managed-torrent
+/// stream (as in [`serve_connection`]), to `dir/subtitle.<ext>`.
+/// Capped at [`MAX_SUBTITLE_BYTES`]; every failure is `debug!`-logged
+/// and yields `None` so playback continues without subtitles.
+#[cfg(feature = "embedded-torrent")]
+async fn download_subtitle(
+    // `stream()` takes the `Arc` by value, like `serve_connection`.
+    torrent: std::sync::Arc<librqbit::ManagedTorrent>,
+    subtitle: &TorrentFile,
+    dir: &std::path::Path,
+) -> Option<PathBuf> {
+    use tokio::io::AsyncReadExt as _;
+
+    if subtitle.len > MAX_SUBTITLE_BYTES {
+        debug!(
+            file = %subtitle.name,
+            bytes = subtitle.len,
+            cap = MAX_SUBTITLE_BYTES,
+            "subtitle exceeds size cap; playing without it"
+        );
+        return None;
+    }
+    let mut stream = match torrent.stream(subtitle.id) {
+        Ok(stream) => stream,
+        Err(error) => {
+            debug!(%error, file = %subtitle.name, "could not open subtitle stream; playing without it");
+            return None;
+        }
+    };
+    let mut bytes: Vec<u8> = Vec::new();
+    let mut chunk = vec![0u8; CHUNK_BYTES];
+    loop {
+        // Stop one byte past the cap so an oversized/misreported
+        // stream is detected rather than trusted.
+        let budget = (MAX_SUBTITLE_BYTES + 1).saturating_sub(bytes.len() as u64);
+        if budget == 0 {
+            break;
+        }
+        let want = usize::try_from(budget.min(chunk.len() as u64)).unwrap_or(chunk.len());
+        match stream.read(&mut chunk[..want]).await {
+            Ok(0) => break,
+            Ok(n) => bytes.extend_from_slice(&chunk[..n]),
+            Err(error) => {
+                debug!(%error, file = %subtitle.name, "subtitle download failed; playing without it");
+                return None;
+            }
+        }
+    }
+    if bytes.len() as u64 > MAX_SUBTITLE_BYTES {
+        debug!(
+            file = %subtitle.name,
+            bytes = bytes.len(),
+            cap = MAX_SUBTITLE_BYTES,
+            "subtitle exceeds size cap; playing without it"
+        );
+        return None;
+    }
+    let path = dir.join(format!("subtitle.{}", subtitle_extension(&subtitle.name)));
+    match tokio::fs::write(&path, &bytes).await {
+        Ok(()) => {
+            debug!(path = %path.display(), bytes = bytes.len(), "subtitle downloaded");
+            Some(path)
+        }
+        Err(error) => {
+            debug!(%error, path = %path.display(), "could not write subtitle; playing without it");
+            None
+        }
+    }
 }
 
 #[cfg(feature = "embedded-torrent")]
@@ -797,6 +964,83 @@ mod tests {
         let subs_only = vec![file(0, "movie.srt", 100), file(1, "cover.jpg", 100)];
         assert_eq!(choose_file(&subs_only, None, None), None);
         assert_eq!(choose_file(&[], None, None), None);
+    }
+
+    #[test]
+    fn choose_subtitle_prefers_stem_match_over_larger_unrelated_sub() {
+        let files = vec![
+            file(0, "Movie.2024.1080p.mkv", 900),
+            file(1, "Movie.2024.1080p.srt", 10),
+            file(2, "Other.Movie.2024.srt", 5000),
+            file(3, "notes.txt", 9999),
+        ];
+        // Same stem (extension stripped, case-insensitive) wins even
+        // though the unrelated subtitle is far larger.
+        assert_eq!(choose_subtitle(&files, "Movie.2024.1080p.mkv"), Some(1));
+        assert_eq!(choose_subtitle(&files, "movie.2024.1080P.MKV"), Some(1));
+        // Basename compare: directories on either side are ignored.
+        let nested = vec![
+            file(0, "subs/movie.2024.1080p.VTT", 10),
+            file(1, "video/Movie.2024.1080p.mkv", 900),
+        ];
+        assert_eq!(
+            choose_subtitle(&nested, "video/Movie.2024.1080p.mkv"),
+            Some(0)
+        );
+        // Strip-extension-only: a language suffix breaks the match,
+        // so this falls back to the largest subtitle overall.
+        let lang = vec![
+            file(0, "Movie.en.srt", 10),
+            file(1, "Other.srt", 5000),
+            file(2, "Movie.mkv", 900),
+        ];
+        assert_eq!(choose_subtitle(&lang, "Movie.mkv"), Some(1));
+    }
+
+    #[test]
+    fn choose_subtitle_falls_back_to_the_largest_subtitle() {
+        let files = vec![
+            file(0, "Movie.mkv", 900),
+            file(1, "a.srt", 100),
+            file(2, "b.ass", 300),
+            file(3, "c.sub", 200),
+            file(4, "d.jpg", 9999),
+        ];
+        assert_eq!(choose_subtitle(&files, "Movie.mkv"), Some(2));
+        // Among stem matches the largest wins too.
+        let multi = vec![
+            file(0, "Movie.mkv", 900),
+            file(1, "Movie.srt", 100),
+            file(2, "movie.ASS", 300),
+        ];
+        assert_eq!(choose_subtitle(&multi, "Movie.mkv"), Some(2));
+    }
+
+    #[test]
+    fn subtitle_candidates_ignores_non_subtitles_and_empty_is_none() {
+        let files = vec![
+            file(0, "Movie.mkv", 900),
+            file(1, "Movie.SRT", 100),
+            file(2, "subs/movie.vtt", 100),
+            file(3, "x.ass", 100),
+            file(4, "y.sub", 100),
+            file(5, "poster.jpg", 100),
+            file(6, "notes.txt", 100),
+            file(7, "srt", 100),
+            file(8, "fake.srt.jpg", 100),
+        ];
+        assert_eq!(subtitle_candidates(&files), vec![1, 2, 3, 4]);
+        assert_eq!(choose_subtitle(&[], "Movie.mkv"), None);
+        let no_subs = vec![file(0, "Movie.mkv", 900), file(1, "poster.jpg", 10)];
+        assert_eq!(choose_subtitle(&no_subs, "Movie.mkv"), None);
+        assert_eq!(subtitle_candidates(&no_subs), Vec::<usize>::new());
+    }
+
+    #[test]
+    fn subtitle_extension_is_lowercased_and_safe() {
+        assert_eq!(subtitle_extension("a/b/Movie.SRT"), "srt");
+        assert_eq!(subtitle_extension("Movie.en.VTT"), "vtt");
+        assert_eq!(subtitle_extension("noext"), "srt");
     }
 
     #[test]

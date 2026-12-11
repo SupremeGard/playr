@@ -1,5 +1,6 @@
 //! Subprocess wrapper around the player (VLC by default).
 
+use std::path::Path;
 use std::process::Command;
 use std::str::FromStr;
 
@@ -55,7 +56,21 @@ impl Player {
     /// Build the command for a concrete target.
     #[must_use]
     pub fn build(&self, target: &str, extra: &[String], audio: bool) -> Command {
-        let mut command = self.base(audio);
+        self.build_with_subtitle(target, extra, audio, None)
+    }
+
+    /// Build the command for a concrete target, optionally with an
+    /// external subtitle passed as `--sub-file` (supported by vlc
+    /// and mpv).
+    #[must_use]
+    pub fn build_with_subtitle(
+        &self,
+        target: &str,
+        extra: &[String],
+        audio: bool,
+        subtitle: Option<&Path>,
+    ) -> Command {
+        let mut command = self.base(audio, subtitle);
         command.args(extra).arg(target);
         command
     }
@@ -63,7 +78,7 @@ impl Player {
     /// Build the command that reads the media from stdin, for `--pipe`.
     #[must_use]
     pub fn build_stdin(&self, extra: &[String], audio: bool) -> Command {
-        let mut command = self.base(audio);
+        let mut command = self.base(audio, None);
         command.args(extra).arg("-");
         command
     }
@@ -76,11 +91,30 @@ impl Player {
     /// and [`Error::PlayerFailed`] when it exits non-zero; other spawn
     /// failures surface as [`Error::Io`].
     pub fn play(&self, target: &str, extra: &[String], audio: bool, dry_run: bool) -> Result<()> {
-        let mut command = self.build(target, extra, audio);
+        self.play_with_subtitle(target, extra, audio, dry_run, None)
+    }
+
+    /// Run the player and wait for it to finish, optionally showing
+    /// an external subtitle file via `--sub-file`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::PlayerMissing`] when the executable cannot be spawned
+    /// and [`Error::PlayerFailed`] when it exits non-zero; other spawn
+    /// failures surface as [`Error::Io`].
+    pub fn play_with_subtitle(
+        &self,
+        target: &str,
+        extra: &[String],
+        audio: bool,
+        dry_run: bool,
+        subtitle: Option<&Path>,
+    ) -> Result<()> {
+        let mut command = self.build_with_subtitle(target, extra, audio, subtitle);
         self.run(&mut command, dry_run)
     }
 
-    fn base(&self, audio: bool) -> Command {
+    fn base(&self, audio: bool, subtitle: Option<&Path>) -> Command {
         let mut command = Command::new(&self.bin);
         command.args(&self.args);
 
@@ -91,6 +125,9 @@ impl Player {
         }
         if self.bin.ends_with("mpv") && audio {
             command.arg("--no-video");
+        }
+        if let Some(subtitle) = subtitle {
+            command.arg("--sub-file").arg(subtitle);
         }
         command
     }
@@ -163,6 +200,20 @@ mod tests {
         let args = describe(&player.build("media.mp4", &[], false));
         assert!(args.contains("--play-and-exit"));
         assert!(args.ends_with("media.mp4"));
+    }
+
+    #[test]
+    fn build_with_subtitle_adds_sub_file_and_build_omits_it() {
+        let subtitle = Path::new("/tmp/session/subtitle.srt");
+        for spec in ["vlc", "mpv"] {
+            let player = Player::parse(spec).expect("valid spec");
+            let with_sub =
+                describe(&player.build_with_subtitle("media.mkv", &[], false, Some(subtitle)));
+            assert!(with_sub.contains("--sub-file"), "{spec}: {with_sub}");
+            assert!(with_sub.contains("subtitle.srt"), "{spec}: {with_sub}");
+            let without = describe(&player.build("media.mkv", &[], false));
+            assert!(!without.contains("--sub-file"), "{spec}: {without}");
+        }
     }
 
     #[test]
