@@ -348,14 +348,20 @@ const SINTEL_FILES: &str = r#"{"files":[{"name":"sintel-240.mp4","size":"100","h
 #[test]
 fn find_lists_matches_best_first() {
     let dir = tempfile::tempdir().expect("tempdir");
-    let curl = fake_catalog(dir.path(), TWO_MATCHES, SINTEL_FILES);
+    let server_base = fake_catalog(dir.path(), TWO_MATCHES, SINTEL_FILES);
 
     playr()
-        .env("PLAYR_KNABEN_URL", format!("{curl}/v2/search"))
-        .env("PLAYR_YTS_URL", format!("{curl}/api/v2/list_movies.json"))
-        .env("PLAYR_ARCHIVE_API", format!("{curl}/advancedsearch.php"))
-        .env("PLAYR_ARCHIVE_METADATA", format!("{curl}/metadata"))
-        .env("PLAYR_X1337_BASE", &curl)
+        .env("PLAYR_KNABEN_URL", format!("{server_base}/v2/search"))
+        .env(
+            "PLAYR_YTS_URL",
+            format!("{server_base}/api/v2/list_movies.json"),
+        )
+        .env(
+            "PLAYR_ARCHIVE_API",
+            format!("{server_base}/advancedsearch.php"),
+        )
+        .env("PLAYR_ARCHIVE_METADATA", format!("{server_base}/metadata"))
+        .env("PLAYR_X1337_BASE", &server_base)
         .args(["find", "Sintel", "--list"])
         .assert()
         .success()
@@ -366,17 +372,23 @@ fn find_lists_matches_best_first() {
 #[test]
 fn find_plays_the_best_quality_file() {
     let dir = tempfile::tempdir().expect("tempdir");
-    let curl = fake_catalog(dir.path(), TWO_MATCHES, SINTEL_FILES);
+    let server_base = fake_catalog(dir.path(), TWO_MATCHES, SINTEL_FILES);
     let player = logging_player(dir.path());
     let log = dir.path().join("player.log");
 
     playr()
         .env("PLAYR_TEST_LOG", &log)
-        .env("PLAYR_KNABEN_URL", format!("{curl}/v2/search"))
-        .env("PLAYR_YTS_URL", format!("{curl}/api/v2/list_movies.json"))
-        .env("PLAYR_ARCHIVE_API", format!("{curl}/advancedsearch.php"))
-        .env("PLAYR_ARCHIVE_METADATA", format!("{curl}/metadata"))
-        .env("PLAYR_X1337_BASE", &curl)
+        .env("PLAYR_KNABEN_URL", format!("{server_base}/v2/search"))
+        .env(
+            "PLAYR_YTS_URL",
+            format!("{server_base}/api/v2/list_movies.json"),
+        )
+        .env(
+            "PLAYR_ARCHIVE_API",
+            format!("{server_base}/advancedsearch.php"),
+        )
+        .env("PLAYR_ARCHIVE_METADATA", format!("{server_base}/metadata"))
+        .env("PLAYR_X1337_BASE", &server_base)
         .arg("--player")
         .arg(&player)
         .args(["find", "Sintel"])
@@ -394,17 +406,23 @@ fn find_plays_the_best_quality_file() {
 #[test]
 fn find_respects_the_quality_cap() {
     let dir = tempfile::tempdir().expect("tempdir");
-    let curl = fake_catalog(dir.path(), TWO_MATCHES, SINTEL_FILES);
+    let server_base = fake_catalog(dir.path(), TWO_MATCHES, SINTEL_FILES);
     let player = logging_player(dir.path());
     let log = dir.path().join("player.log");
 
     playr()
         .env("PLAYR_TEST_LOG", &log)
-        .env("PLAYR_KNABEN_URL", format!("{curl}/v2/search"))
-        .env("PLAYR_YTS_URL", format!("{curl}/api/v2/list_movies.json"))
-        .env("PLAYR_ARCHIVE_API", format!("{curl}/advancedsearch.php"))
-        .env("PLAYR_ARCHIVE_METADATA", format!("{curl}/metadata"))
-        .env("PLAYR_X1337_BASE", &curl)
+        .env("PLAYR_KNABEN_URL", format!("{server_base}/v2/search"))
+        .env(
+            "PLAYR_YTS_URL",
+            format!("{server_base}/api/v2/list_movies.json"),
+        )
+        .env(
+            "PLAYR_ARCHIVE_API",
+            format!("{server_base}/advancedsearch.php"),
+        )
+        .env("PLAYR_ARCHIVE_METADATA", format!("{server_base}/metadata"))
+        .env("PLAYR_X1337_BASE", &server_base)
         .arg("--player")
         .arg(&player)
         .args(["--quality", "720", "find", "Sintel"])
@@ -421,18 +439,24 @@ fn find_respects_the_quality_cap() {
 #[test]
 fn find_without_matches_exits_3() {
     let dir = tempfile::tempdir().expect("tempdir");
-    let curl = fake_catalog(
+    let server_base = fake_catalog(
         dir.path(),
         r#"{"response":{"numFound":0,"docs":[]}}"#,
         SINTEL_FILES,
     );
 
     playr()
-        .env("PLAYR_KNABEN_URL", format!("{curl}/v2/search"))
-        .env("PLAYR_YTS_URL", format!("{curl}/api/v2/list_movies.json"))
-        .env("PLAYR_ARCHIVE_API", format!("{curl}/advancedsearch.php"))
-        .env("PLAYR_ARCHIVE_METADATA", format!("{curl}/metadata"))
-        .env("PLAYR_X1337_BASE", &curl)
+        .env("PLAYR_KNABEN_URL", format!("{server_base}/v2/search"))
+        .env(
+            "PLAYR_YTS_URL",
+            format!("{server_base}/api/v2/list_movies.json"),
+        )
+        .env(
+            "PLAYR_ARCHIVE_API",
+            format!("{server_base}/advancedsearch.php"),
+        )
+        .env("PLAYR_ARCHIVE_METADATA", format!("{server_base}/metadata"))
+        .env("PLAYR_X1337_BASE", &server_base)
         .args(["find", "nothing at all"])
         .assert()
         .code(3)
@@ -442,17 +466,23 @@ fn find_without_matches_exits_3() {
 #[test]
 fn a_bare_title_is_searched_and_played() {
     let dir = tempfile::tempdir().expect("tempdir");
-    let curl = fake_catalog(dir.path(), TWO_MATCHES, SINTEL_FILES);
+    let server_base = fake_catalog(dir.path(), TWO_MATCHES, SINTEL_FILES);
     let player = logging_player(dir.path());
     let log = dir.path().join("player.log");
 
     playr()
         .env("PLAYR_TEST_LOG", &log)
-        .env("PLAYR_KNABEN_URL", format!("{curl}/v2/search"))
-        .env("PLAYR_YTS_URL", format!("{curl}/api/v2/list_movies.json"))
-        .env("PLAYR_ARCHIVE_API", format!("{curl}/advancedsearch.php"))
-        .env("PLAYR_ARCHIVE_METADATA", format!("{curl}/metadata"))
-        .env("PLAYR_X1337_BASE", &curl)
+        .env("PLAYR_KNABEN_URL", format!("{server_base}/v2/search"))
+        .env(
+            "PLAYR_YTS_URL",
+            format!("{server_base}/api/v2/list_movies.json"),
+        )
+        .env(
+            "PLAYR_ARCHIVE_API",
+            format!("{server_base}/advancedsearch.php"),
+        )
+        .env("PLAYR_ARCHIVE_METADATA", format!("{server_base}/metadata"))
+        .env("PLAYR_X1337_BASE", &server_base)
         .arg("--no-library")
         .arg("--player")
         .arg(&player)
@@ -488,14 +518,20 @@ fn no_search_keeps_bare_words_as_file_targets() {
 #[test]
 fn out_of_range_pick_is_a_usage_error() {
     let dir = tempfile::tempdir().expect("tempdir");
-    let curl = fake_catalog(dir.path(), TWO_MATCHES, SINTEL_FILES);
+    let server_base = fake_catalog(dir.path(), TWO_MATCHES, SINTEL_FILES);
 
     playr()
-        .env("PLAYR_KNABEN_URL", format!("{curl}/v2/search"))
-        .env("PLAYR_YTS_URL", format!("{curl}/api/v2/list_movies.json"))
-        .env("PLAYR_ARCHIVE_API", format!("{curl}/advancedsearch.php"))
-        .env("PLAYR_ARCHIVE_METADATA", format!("{curl}/metadata"))
-        .env("PLAYR_X1337_BASE", &curl)
+        .env("PLAYR_KNABEN_URL", format!("{server_base}/v2/search"))
+        .env(
+            "PLAYR_YTS_URL",
+            format!("{server_base}/api/v2/list_movies.json"),
+        )
+        .env(
+            "PLAYR_ARCHIVE_API",
+            format!("{server_base}/advancedsearch.php"),
+        )
+        .env("PLAYR_ARCHIVE_METADATA", format!("{server_base}/metadata"))
+        .env("PLAYR_X1337_BASE", &server_base)
         .args(["find", "Sintel", "--pick", "9"])
         .assert()
         .code(2)
@@ -576,7 +612,7 @@ fn magnet_with_print_url_is_a_usage_error() {
 /// A fixture server answering every search engine: Knaben, YTS by API,
 /// 1337x by category-search listing plus detail page, and the archive
 /// catalog. Returns its base URL.
-fn fake_search_curl(
+fn fake_search_server(
     _dir: &Path,
     yts_json: &str,
     x1337_listing: &str,
@@ -604,14 +640,20 @@ const X1337_DETAIL: &str = r#"<div class="detail magnet"><a href="magnet:?xt=urn
 #[test]
 fn find_lists_yts_matches_best_first() {
     let dir = tempfile::tempdir().expect("tempdir");
-    let curl = fake_search_curl(dir.path(), YTS_SINTEL, "", "");
+    let server_base = fake_search_server(dir.path(), YTS_SINTEL, "", "");
 
     playr()
-        .env("PLAYR_KNABEN_URL", format!("{curl}/v2/search"))
-        .env("PLAYR_YTS_URL", format!("{curl}/api/v2/list_movies.json"))
-        .env("PLAYR_ARCHIVE_API", format!("{curl}/advancedsearch.php"))
-        .env("PLAYR_ARCHIVE_METADATA", format!("{curl}/metadata"))
-        .env("PLAYR_X1337_BASE", &curl)
+        .env("PLAYR_KNABEN_URL", format!("{server_base}/v2/search"))
+        .env(
+            "PLAYR_YTS_URL",
+            format!("{server_base}/api/v2/list_movies.json"),
+        )
+        .env(
+            "PLAYR_ARCHIVE_API",
+            format!("{server_base}/advancedsearch.php"),
+        )
+        .env("PLAYR_ARCHIVE_METADATA", format!("{server_base}/metadata"))
+        .env("PLAYR_X1337_BASE", &server_base)
         .args(["find", "Sintel", "--list"])
         .assert()
         .success()
@@ -626,16 +668,22 @@ fn find_lists_yts_matches_best_first() {
 #[test]
 fn find_plays_a_yts_match_through_the_embedded_engine() {
     let dir = tempfile::tempdir().expect("tempdir");
-    let curl = fake_search_curl(dir.path(), YTS_SINTEL, "", "");
+    let server_base = fake_search_server(dir.path(), YTS_SINTEL, "", "");
 
     // Dry-run: the best-ranked (1080p) YTS variant's magnet is handed
     // to the embedded engine, which would serve it over localhost.
     playr()
-        .env("PLAYR_KNABEN_URL", format!("{curl}/v2/search"))
-        .env("PLAYR_YTS_URL", format!("{curl}/api/v2/list_movies.json"))
-        .env("PLAYR_ARCHIVE_API", format!("{curl}/advancedsearch.php"))
-        .env("PLAYR_ARCHIVE_METADATA", format!("{curl}/metadata"))
-        .env("PLAYR_X1337_BASE", &curl)
+        .env("PLAYR_KNABEN_URL", format!("{server_base}/v2/search"))
+        .env(
+            "PLAYR_YTS_URL",
+            format!("{server_base}/api/v2/list_movies.json"),
+        )
+        .env(
+            "PLAYR_ARCHIVE_API",
+            format!("{server_base}/advancedsearch.php"),
+        )
+        .env("PLAYR_ARCHIVE_METADATA", format!("{server_base}/metadata"))
+        .env("PLAYR_X1337_BASE", &server_base)
         .arg("-n")
         .args(["find", "Sintel"])
         .assert()
@@ -651,17 +699,23 @@ fn a_dead_torrent_copy_falls_through_to_the_next_match() {
     // Both YTS variants carry unusable hashes, so their magnets are
     // rejected offline — the same Err path a metadata timeout takes —
     // and `find` must move on instead of failing.
-    let curl = fake_search_curl(dir.path(), YTS_DEAD, "", "");
+    let server_base = fake_search_server(dir.path(), YTS_DEAD, "", "");
     let player = logging_player(dir.path());
     let log = dir.path().join("player.log");
 
     playr()
         .env("PLAYR_TEST_LOG", &log)
-        .env("PLAYR_KNABEN_URL", format!("{curl}/v2/search"))
-        .env("PLAYR_YTS_URL", format!("{curl}/api/v2/list_movies.json"))
-        .env("PLAYR_ARCHIVE_API", format!("{curl}/advancedsearch.php"))
-        .env("PLAYR_ARCHIVE_METADATA", format!("{curl}/metadata"))
-        .env("PLAYR_X1337_BASE", &curl)
+        .env("PLAYR_KNABEN_URL", format!("{server_base}/v2/search"))
+        .env(
+            "PLAYR_YTS_URL",
+            format!("{server_base}/api/v2/list_movies.json"),
+        )
+        .env(
+            "PLAYR_ARCHIVE_API",
+            format!("{server_base}/advancedsearch.php"),
+        )
+        .env("PLAYR_ARCHIVE_METADATA", format!("{server_base}/metadata"))
+        .env("PLAYR_X1337_BASE", &server_base)
         .arg("--allow-no-vpn")
         .arg("--player")
         .arg(&player)
@@ -674,17 +728,23 @@ fn a_dead_torrent_copy_falls_through_to_the_next_match() {
 #[test]
 fn when_every_torrent_copy_is_dead_the_archive_copy_plays() {
     let dir = tempfile::tempdir().expect("tempdir");
-    let curl = fake_search_curl(dir.path(), YTS_DEAD, "", "");
+    let server_base = fake_search_server(dir.path(), YTS_DEAD, "", "");
     let player = logging_player(dir.path());
     let log = dir.path().join("player.log");
 
     playr()
         .env("PLAYR_TEST_LOG", &log)
-        .env("PLAYR_KNABEN_URL", format!("{curl}/v2/search"))
-        .env("PLAYR_YTS_URL", format!("{curl}/api/v2/list_movies.json"))
-        .env("PLAYR_ARCHIVE_API", format!("{curl}/advancedsearch.php"))
-        .env("PLAYR_ARCHIVE_METADATA", format!("{curl}/metadata"))
-        .env("PLAYR_X1337_BASE", &curl)
+        .env("PLAYR_KNABEN_URL", format!("{server_base}/v2/search"))
+        .env(
+            "PLAYR_YTS_URL",
+            format!("{server_base}/api/v2/list_movies.json"),
+        )
+        .env(
+            "PLAYR_ARCHIVE_API",
+            format!("{server_base}/advancedsearch.php"),
+        )
+        .env("PLAYR_ARCHIVE_METADATA", format!("{server_base}/metadata"))
+        .env("PLAYR_X1337_BASE", &server_base)
         .arg("--allow-no-vpn")
         .arg("--player")
         .arg(&player)
@@ -702,14 +762,20 @@ fn when_every_torrent_copy_is_dead_the_archive_copy_plays() {
 #[test]
 fn find_respects_the_quality_cap_on_torrent_matches() {
     let dir = tempfile::tempdir().expect("tempdir");
-    let curl = fake_search_curl(dir.path(), YTS_SINTEL, "", "");
+    let server_base = fake_search_server(dir.path(), YTS_SINTEL, "", "");
 
     playr()
-        .env("PLAYR_KNABEN_URL", format!("{curl}/v2/search"))
-        .env("PLAYR_YTS_URL", format!("{curl}/api/v2/list_movies.json"))
-        .env("PLAYR_ARCHIVE_API", format!("{curl}/advancedsearch.php"))
-        .env("PLAYR_ARCHIVE_METADATA", format!("{curl}/metadata"))
-        .env("PLAYR_X1337_BASE", &curl)
+        .env("PLAYR_KNABEN_URL", format!("{server_base}/v2/search"))
+        .env(
+            "PLAYR_YTS_URL",
+            format!("{server_base}/api/v2/list_movies.json"),
+        )
+        .env(
+            "PLAYR_ARCHIVE_API",
+            format!("{server_base}/advancedsearch.php"),
+        )
+        .env("PLAYR_ARCHIVE_METADATA", format!("{server_base}/metadata"))
+        .env("PLAYR_X1337_BASE", &server_base)
         .args(["-q", "720", "find", "Sintel", "--list"])
         .assert()
         .success()
@@ -722,14 +788,20 @@ fn find_plays_a_1337x_match_through_the_embedded_engine() {
     let dir = tempfile::tempdir().expect("tempdir");
     // YTS has nothing, so the 1337x Movies category search supplies the hit;
     // its magnet is read from the detail page once chosen.
-    let curl = fake_search_curl(dir.path(), YTS_EMPTY, X1337_LISTING, X1337_DETAIL);
+    let server_base = fake_search_server(dir.path(), YTS_EMPTY, X1337_LISTING, X1337_DETAIL);
 
     playr()
-        .env("PLAYR_KNABEN_URL", format!("{curl}/v2/search"))
-        .env("PLAYR_YTS_URL", format!("{curl}/api/v2/list_movies.json"))
-        .env("PLAYR_ARCHIVE_API", format!("{curl}/advancedsearch.php"))
-        .env("PLAYR_ARCHIVE_METADATA", format!("{curl}/metadata"))
-        .env("PLAYR_X1337_BASE", &curl)
+        .env("PLAYR_KNABEN_URL", format!("{server_base}/v2/search"))
+        .env(
+            "PLAYR_YTS_URL",
+            format!("{server_base}/api/v2/list_movies.json"),
+        )
+        .env(
+            "PLAYR_ARCHIVE_API",
+            format!("{server_base}/advancedsearch.php"),
+        )
+        .env("PLAYR_ARCHIVE_METADATA", format!("{server_base}/metadata"))
+        .env("PLAYR_X1337_BASE", &server_base)
         .args(["find", "Sintel", "--list"])
         .assert()
         .success()
@@ -738,11 +810,17 @@ fn find_plays_a_1337x_match_through_the_embedded_engine() {
     // Dry-run proves the detail-page magnet (entities decoded, dn
     // "Sintel 2010") reached the embedded engine.
     playr()
-        .env("PLAYR_KNABEN_URL", format!("{curl}/v2/search"))
-        .env("PLAYR_YTS_URL", format!("{curl}/api/v2/list_movies.json"))
-        .env("PLAYR_ARCHIVE_API", format!("{curl}/advancedsearch.php"))
-        .env("PLAYR_ARCHIVE_METADATA", format!("{curl}/metadata"))
-        .env("PLAYR_X1337_BASE", &curl)
+        .env("PLAYR_KNABEN_URL", format!("{server_base}/v2/search"))
+        .env(
+            "PLAYR_YTS_URL",
+            format!("{server_base}/api/v2/list_movies.json"),
+        )
+        .env(
+            "PLAYR_ARCHIVE_API",
+            format!("{server_base}/advancedsearch.php"),
+        )
+        .env("PLAYR_ARCHIVE_METADATA", format!("{server_base}/metadata"))
+        .env("PLAYR_X1337_BASE", &server_base)
         .arg("-n")
         .args(["find", "Sintel"])
         .assert()
@@ -755,7 +833,7 @@ fn find_plays_a_1337x_match_through_the_embedded_engine() {
 const KNABEN_BREAKING_BAD: &str = r#"{"hits":[{"title":"Breaking Bad S01E02 1080p WEBRip","hash":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","magnetUrl":"magnet:?xt=urn:btih:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&dn=Breaking+Bad","seeders":42,"date":"2013-11-02T10:00:00+00:00"},{"title":"Breaking Bad S01E03 720p","hash":"BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB","magnetUrl":null,"seeders":7}]}"#;
 
 /// A fixture server where Knaben answers and YTS/1337x have nothing.
-fn knaben_curl(_dir: &Path) -> String {
+fn knaben_server(_dir: &Path) -> String {
     fixture_server(vec![
         ("v2/search", KNABEN_BREAKING_BAD.to_string()),
         ("list_movies", YTS_EMPTY.to_string()),
@@ -768,16 +846,22 @@ fn knaben_curl(_dir: &Path) -> String {
 #[test]
 fn season_episode_flags_prefer_the_requested_episode() {
     let dir = tempfile::tempdir().expect("tempdir");
-    let curl = knaben_curl(dir.path());
+    let server_base = knaben_server(dir.path());
 
     // Without the flags the 1080p E02 ranks first; --episode 3 must move
     // the E03 hit ahead of it, and playing uses its (hash-built) magnet.
     playr()
-        .env("PLAYR_KNABEN_URL", format!("{curl}/v2/search"))
-        .env("PLAYR_YTS_URL", format!("{curl}/api/v2/list_movies.json"))
-        .env("PLAYR_ARCHIVE_API", format!("{curl}/advancedsearch.php"))
-        .env("PLAYR_ARCHIVE_METADATA", format!("{curl}/metadata"))
-        .env("PLAYR_X1337_BASE", &curl)
+        .env("PLAYR_KNABEN_URL", format!("{server_base}/v2/search"))
+        .env(
+            "PLAYR_YTS_URL",
+            format!("{server_base}/api/v2/list_movies.json"),
+        )
+        .env(
+            "PLAYR_ARCHIVE_API",
+            format!("{server_base}/advancedsearch.php"),
+        )
+        .env("PLAYR_ARCHIVE_METADATA", format!("{server_base}/metadata"))
+        .env("PLAYR_X1337_BASE", &server_base)
         .args([
             "--season",
             "1",
@@ -796,11 +880,17 @@ fn season_episode_flags_prefer_the_requested_episode() {
     // Dry-run shows the chosen E03 hit's display name reaching the
     // embedded engine.
     playr()
-        .env("PLAYR_KNABEN_URL", format!("{curl}/v2/search"))
-        .env("PLAYR_YTS_URL", format!("{curl}/api/v2/list_movies.json"))
-        .env("PLAYR_ARCHIVE_API", format!("{curl}/advancedsearch.php"))
-        .env("PLAYR_ARCHIVE_METADATA", format!("{curl}/metadata"))
-        .env("PLAYR_X1337_BASE", &curl)
+        .env("PLAYR_KNABEN_URL", format!("{server_base}/v2/search"))
+        .env(
+            "PLAYR_YTS_URL",
+            format!("{server_base}/api/v2/list_movies.json"),
+        )
+        .env(
+            "PLAYR_ARCHIVE_API",
+            format!("{server_base}/advancedsearch.php"),
+        )
+        .env("PLAYR_ARCHIVE_METADATA", format!("{server_base}/metadata"))
+        .env("PLAYR_X1337_BASE", &server_base)
         .arg("-n")
         .args(["--season", "1", "--episode", "3", "find", "Breaking Bad"])
         .assert()
@@ -812,14 +902,20 @@ fn season_episode_flags_prefer_the_requested_episode() {
 #[test]
 fn episode_token_in_the_query_is_detected_and_stripped() {
     let dir = tempfile::tempdir().expect("tempdir");
-    let curl = knaben_curl(dir.path());
+    let server_base = knaben_server(dir.path());
 
     playr()
-        .env("PLAYR_KNABEN_URL", format!("{curl}/v2/search"))
-        .env("PLAYR_YTS_URL", format!("{curl}/api/v2/list_movies.json"))
-        .env("PLAYR_ARCHIVE_API", format!("{curl}/advancedsearch.php"))
-        .env("PLAYR_ARCHIVE_METADATA", format!("{curl}/metadata"))
-        .env("PLAYR_X1337_BASE", &curl)
+        .env("PLAYR_KNABEN_URL", format!("{server_base}/v2/search"))
+        .env(
+            "PLAYR_YTS_URL",
+            format!("{server_base}/api/v2/list_movies.json"),
+        )
+        .env(
+            "PLAYR_ARCHIVE_API",
+            format!("{server_base}/advancedsearch.php"),
+        )
+        .env("PLAYR_ARCHIVE_METADATA", format!("{server_base}/metadata"))
+        .env("PLAYR_X1337_BASE", &server_base)
         .args(["find", "breaking bad s01e03", "--list"])
         .assert()
         .success()
@@ -842,14 +938,20 @@ fn find_lists_and_plays_knaben_matches() {
     let dir = tempfile::tempdir().expect("tempdir");
     // Knaben answers; YTS/1337x have nothing, so the Knaben hits are the
     // matches (the magnet for the second is built from its bare hash).
-    let curl = knaben_curl(dir.path());
+    let server_base = knaben_server(dir.path());
 
     playr()
-        .env("PLAYR_KNABEN_URL", format!("{curl}/v2/search"))
-        .env("PLAYR_YTS_URL", format!("{curl}/api/v2/list_movies.json"))
-        .env("PLAYR_ARCHIVE_API", format!("{curl}/advancedsearch.php"))
-        .env("PLAYR_ARCHIVE_METADATA", format!("{curl}/metadata"))
-        .env("PLAYR_X1337_BASE", &curl)
+        .env("PLAYR_KNABEN_URL", format!("{server_base}/v2/search"))
+        .env(
+            "PLAYR_YTS_URL",
+            format!("{server_base}/api/v2/list_movies.json"),
+        )
+        .env(
+            "PLAYR_ARCHIVE_API",
+            format!("{server_base}/advancedsearch.php"),
+        )
+        .env("PLAYR_ARCHIVE_METADATA", format!("{server_base}/metadata"))
+        .env("PLAYR_X1337_BASE", &server_base)
         .args(["find", "Breaking Bad", "--list"])
         .assert()
         .success()
@@ -863,11 +965,17 @@ fn find_lists_and_plays_knaben_matches() {
     // Dry-run: the Knaben magnetUrl (dn "Breaking Bad") reached the
     // embedded engine.
     playr()
-        .env("PLAYR_KNABEN_URL", format!("{curl}/v2/search"))
-        .env("PLAYR_YTS_URL", format!("{curl}/api/v2/list_movies.json"))
-        .env("PLAYR_ARCHIVE_API", format!("{curl}/advancedsearch.php"))
-        .env("PLAYR_ARCHIVE_METADATA", format!("{curl}/metadata"))
-        .env("PLAYR_X1337_BASE", &curl)
+        .env("PLAYR_KNABEN_URL", format!("{server_base}/v2/search"))
+        .env(
+            "PLAYR_YTS_URL",
+            format!("{server_base}/api/v2/list_movies.json"),
+        )
+        .env(
+            "PLAYR_ARCHIVE_API",
+            format!("{server_base}/advancedsearch.php"),
+        )
+        .env("PLAYR_ARCHIVE_METADATA", format!("{server_base}/metadata"))
+        .env("PLAYR_X1337_BASE", &server_base)
         .arg("-n")
         .args(["find", "Breaking Bad"])
         .assert()
@@ -880,14 +988,20 @@ fn find_lists_and_plays_knaben_matches() {
 #[test]
 fn no_torrent_searches_only_the_archive() {
     let dir = tempfile::tempdir().expect("tempdir");
-    let curl = fake_search_curl(dir.path(), YTS_SINTEL, X1337_LISTING, X1337_DETAIL);
+    let server_base = fake_search_server(dir.path(), YTS_SINTEL, X1337_LISTING, X1337_DETAIL);
 
     playr()
-        .env("PLAYR_KNABEN_URL", format!("{curl}/v2/search"))
-        .env("PLAYR_YTS_URL", format!("{curl}/api/v2/list_movies.json"))
-        .env("PLAYR_ARCHIVE_API", format!("{curl}/advancedsearch.php"))
-        .env("PLAYR_ARCHIVE_METADATA", format!("{curl}/metadata"))
-        .env("PLAYR_X1337_BASE", &curl)
+        .env("PLAYR_KNABEN_URL", format!("{server_base}/v2/search"))
+        .env(
+            "PLAYR_YTS_URL",
+            format!("{server_base}/api/v2/list_movies.json"),
+        )
+        .env(
+            "PLAYR_ARCHIVE_API",
+            format!("{server_base}/advancedsearch.php"),
+        )
+        .env("PLAYR_ARCHIVE_METADATA", format!("{server_base}/metadata"))
+        .env("PLAYR_X1337_BASE", &server_base)
         .arg("--no-torrent")
         .args(["find", "Sintel", "--list"])
         .assert()
@@ -912,18 +1026,24 @@ fn invalid_magnet_is_rejected_offline_with_a_structured_error() {
 fn find_records_watch_history() {
     let dir = tempfile::tempdir().expect("tempdir");
     let state = dir.path().join("state");
-    let curl = fake_catalog(dir.path(), TWO_MATCHES, SINTEL_FILES);
+    let server_base = fake_catalog(dir.path(), TWO_MATCHES, SINTEL_FILES);
     let player = logging_player(dir.path());
     let log = dir.path().join("player.log");
 
     playr()
         .env("XDG_STATE_HOME", &state)
         .env("PLAYR_TEST_LOG", &log)
-        .env("PLAYR_KNABEN_URL", format!("{curl}/v2/search"))
-        .env("PLAYR_YTS_URL", format!("{curl}/api/v2/list_movies.json"))
-        .env("PLAYR_ARCHIVE_API", format!("{curl}/advancedsearch.php"))
-        .env("PLAYR_ARCHIVE_METADATA", format!("{curl}/metadata"))
-        .env("PLAYR_X1337_BASE", &curl)
+        .env("PLAYR_KNABEN_URL", format!("{server_base}/v2/search"))
+        .env(
+            "PLAYR_YTS_URL",
+            format!("{server_base}/api/v2/list_movies.json"),
+        )
+        .env(
+            "PLAYR_ARCHIVE_API",
+            format!("{server_base}/advancedsearch.php"),
+        )
+        .env("PLAYR_ARCHIVE_METADATA", format!("{server_base}/metadata"))
+        .env("PLAYR_X1337_BASE", &server_base)
         .arg("--player")
         .arg(&player)
         .args(["find", "Sintel"])
@@ -946,15 +1066,21 @@ fn next_continues_the_most_recent_episode() {
         r#"{"version":1,"entries":[{"title":"Breaking Bad S01E02 1080p WEBRip","kind":"episode","season":1,"episode":2,"played_at":100}]}"#,
     )
     .expect("seed history");
-    let curl = knaben_curl(dir.path());
+    let server_base = knaben_server(dir.path());
 
     playr()
         .env("XDG_STATE_HOME", &state)
-        .env("PLAYR_KNABEN_URL", format!("{curl}/v2/search"))
-        .env("PLAYR_YTS_URL", format!("{curl}/api/v2/list_movies.json"))
-        .env("PLAYR_ARCHIVE_API", format!("{curl}/advancedsearch.php"))
-        .env("PLAYR_ARCHIVE_METADATA", format!("{curl}/metadata"))
-        .env("PLAYR_X1337_BASE", &curl)
+        .env("PLAYR_KNABEN_URL", format!("{server_base}/v2/search"))
+        .env(
+            "PLAYR_YTS_URL",
+            format!("{server_base}/api/v2/list_movies.json"),
+        )
+        .env(
+            "PLAYR_ARCHIVE_API",
+            format!("{server_base}/advancedsearch.php"),
+        )
+        .env("PLAYR_ARCHIVE_METADATA", format!("{server_base}/metadata"))
+        .env("PLAYR_X1337_BASE", &server_base)
         .arg("--dry-run")
         .arg("--next")
         .assert()
@@ -990,15 +1116,21 @@ fn snapshot_help_output() {
 #[test]
 fn snapshot_find_list_output() {
     let dir = tempfile::tempdir().expect("tempdir");
-    let curl = fake_catalog(dir.path(), TWO_MATCHES, SINTEL_FILES);
+    let server_base = fake_catalog(dir.path(), TWO_MATCHES, SINTEL_FILES);
 
     let stdout = stdout_of(
         playr()
-            .env("PLAYR_KNABEN_URL", format!("{curl}/v2/search"))
-            .env("PLAYR_YTS_URL", format!("{curl}/api/v2/list_movies.json"))
-            .env("PLAYR_ARCHIVE_API", format!("{curl}/advancedsearch.php"))
-            .env("PLAYR_ARCHIVE_METADATA", format!("{curl}/metadata"))
-            .env("PLAYR_X1337_BASE", &curl)
+            .env("PLAYR_KNABEN_URL", format!("{server_base}/v2/search"))
+            .env(
+                "PLAYR_YTS_URL",
+                format!("{server_base}/api/v2/list_movies.json"),
+            )
+            .env(
+                "PLAYR_ARCHIVE_API",
+                format!("{server_base}/advancedsearch.php"),
+            )
+            .env("PLAYR_ARCHIVE_METADATA", format!("{server_base}/metadata"))
+            .env("PLAYR_X1337_BASE", &server_base)
             .args(["find", "Sintel", "--list"]),
     );
     insta::assert_snapshot!("find_list_output", stdout);
