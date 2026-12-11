@@ -1,6 +1,10 @@
 // Crate docs are the README, so GitHub, crates.io and docs.rs cannot drift
 // apart (doc-crate-readme). Module-level //! docs in each file still apply.
 #![doc = include_str!("../README.md")]
+#![expect(
+    clippy::doc_markdown,
+    reason = "crate docs are the README: user-facing prose (tool proper nouns), not API doc comments"
+)]
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
