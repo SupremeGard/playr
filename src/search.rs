@@ -138,8 +138,9 @@ pub struct Source {
 /// # Errors
 ///
 /// Returns [`Error::Search`] when curl is missing, the request fails, or the
-/// response is not the expected result list, and [`Error::Io`] for other
-/// subprocess failures.
+/// response is not the expected result list, [`Error::SearchJson`] when the
+/// response is not readable JSON, and [`Error::Io`] for other subprocess
+/// failures.
 pub fn search(curl: &str, query: &str, limit: usize) -> Result<Vec<Hit>> {
     let rows = limit.max(1).saturating_mul(4).min(100);
     let url = search_url(query, rows);
@@ -348,8 +349,10 @@ pub(crate) const USER_AGENT: &str =
 /// Read a JSON document from `url` with curl, which every Arch install has.
 fn get_json(curl: &str, url: &str) -> Result<Value> {
     let text = get_text(curl, url)?;
-    serde_json::from_str(&text)
-        .map_err(|error| Error::Search(format!("unreadable response from archive.org: {error}")))
+    serde_json::from_str(&text).map_err(|source| Error::SearchJson {
+        service: "archive.org",
+        source,
+    })
 }
 
 /// Read `url` as text with curl. Shared by the archive search and the torrent

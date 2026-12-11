@@ -51,6 +51,17 @@ pub enum Error {
     #[error("search failed: {0}")]
     Search(String),
 
+    /// A search service answered, but its response was not readable JSON.
+    /// The underlying parse error stays available via `Error::source`.
+    #[error("search failed: unreadable response from {service}: {source}")]
+    SearchJson {
+        /// Short service name used in the message (e.g. `archive.org`, `YTS`).
+        service: &'static str,
+        /// Underlying JSON parse failure.
+        #[source]
+        source: serde_json::Error,
+    },
+
     /// A title search found nothing playable.
     #[error(
         "no playable match for \"{0}\" in the local library, YTS, 1337x Movies, or the Internet Archive film collection\n  \
@@ -107,5 +118,31 @@ impl Error {
             _ => EXIT_FAILURE,
         };
         ExitCode::from(code)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::error::Error as _;
+
+    use super::*;
+
+    #[test]
+    fn search_json_keeps_the_parse_error_as_source() {
+        let source: serde_json::Error =
+            serde_json::from_str::<serde_json::Value>("{").expect_err("invalid JSON");
+        let error = Error::SearchJson {
+            service: "archive.org",
+            source,
+        };
+        // Same message and exit code the old stringified Search carried.
+        assert!(
+            error
+                .to_string()
+                .starts_with("search failed: unreadable response from archive.org: "),
+            "{error}"
+        );
+        assert!(error.source().is_some());
+        assert_eq!(error.exit_code(), ExitCode::from(EXIT_FAILURE));
     }
 }

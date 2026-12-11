@@ -131,9 +131,11 @@ fn yts_search_url(query: &str, limit: usize) -> String {
 /// rip of the same film are separate, pickable matches.
 fn search_yts(curl: &str, query: &str, limit: usize) -> Result<Vec<Hit>> {
     let text = get_text(curl, &yts_search_url(query, limit))?;
-    let value: Value = serde_json::from_str(&text).map_err(|error| {
-        crate::error::Error::Search(format!("unreadable response from YTS: {error}"))
-    })?;
+    let value: Value =
+        serde_json::from_str(&text).map_err(|source| crate::error::Error::SearchJson {
+            service: "YTS",
+            source,
+        })?;
     Ok(parse_yts_movies(&value))
 }
 
