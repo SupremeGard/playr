@@ -51,20 +51,32 @@ Phase 0/1 commits on `main` (post-0.6.0, unreleased).
   flags (`--bitplay-bin`/`PLAYR_BITPLAY`) and `BitPlay*` errors are gone,
   and the FlareSolverr 1337x clearance path (`--flaresolverr-url`/`PLAYR_FLARESOLVERR`)
   was removed in the same phase: 1337x is direct-fetch only now.
-- **Deferred:** subtitle plumbing (`--sub-file`), v2-only magnets.
-  `PlayerBackend` trait still deferred (single backend).
+- Subtitle plumbing added later: stem-matched subtitle files from the
+  torrent are downloaded (30s bound, 16 MiB cap, failures non-fatal)
+  and passed to the player as `--sub-file`.
+- **Deferred:** v2-only magnets. `PlayerBackend` trait still deferred
+  (single backend).
 
-## Phase 3 — Self-provisioning tools + ureq ☐ not started
+## Phase 3 — Self-provisioning tools + ureq ◐ partial
 
-- Download/verify `yt-dlp` (and `ffmpeg` where needed) instead of
-  assuming installs; replace `curl` subprocesses with an in-process
-  HTTP client (`ureq`) behind the same engine seams from Phase 0.
+- Done: managed-tools module (`src/tools.rs`) — pinned yt-dlp 2026.12.06
+  with upstream SHA-256 verification (`sha2`), cache dir under
+  `$XDG_DATA_HOME/playr/tools`, and resolution wiring (a provisioned
+  yt-dlp is used automatically when no `yt-dlp` is on PATH). ffmpeg
+  spec/resolution recorded; extraction deferred (no clean pinned
+  cross-platform archive source yet).
+- Not done: download-on-demand CLI (`--download-tools`/setup) wiring
+  `provision()` into the binary, and replacing `curl` subprocesses
+  with an in-process HTTP client (`ureq`) behind the Phase 0 seams.
 
-## Phase 4 — History, `--next`, `--continue` ☐ not started
+## Phase 4 — History, `--next`, `--continue` ◐ partial
 
-- Persistent watch history, resume positions via mpv IPC, `--next` /
-  `--continue` for series episodes (the Phase 1 season/episode fields
-  are the data this builds on).
+- Done: persistent watch history (`src/history.rs`, JSON under
+  `$XDG_STATE_HOME/playr/history.json`), catalog plays recorded
+  automatically (dry-runs excluded), and `--next` continues the most
+  recently watched series at its next episode.
+- Not done: resume positions via mpv IPC and `--continue` mid-episode;
+  season rollover needs episode-count metadata (e.g. TVMaze).
 
 ## Phase 5 — Release matrix packaging ☐ not started
 

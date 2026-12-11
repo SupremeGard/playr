@@ -4,6 +4,21 @@ All notable changes to this project are documented here, following
 [Keep a Changelog](https://keepachangelog.com/) loosely. Versions follow
 Cargo's 0.x semantics: a minor bump may break the library API.
 
+## [0.9.0] - 2026-12-12
+
+### Added
+
+- Subtitle support for embedded torrent playback: a stem-matched (else
+  largest) subtitle file from the torrent is downloaded in bounded time
+  and passed to the player as `--sub-file`; failures play without it.
+- Watch history (`src/history.rs`) with automatic recording of catalog
+  plays and a `--next` flag that continues the most recently watched
+  series at its next episode. New `Error::NoWatchHistory` (exit 2).
+- Managed-tools module (`src/tools.rs`): checksum-verified provisioning
+  of pinned yt-dlp releases (2026.12.06, upstream SHA-256) into
+  `$XDG_DATA_HOME/playr/tools`, used automatically when no `yt-dlp` is
+  on PATH. ffmpeg spec/resolution recorded; extraction deferred.
+
 ## [0.8.0] - 2026-12-12
 
 ### Added

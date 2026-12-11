@@ -138,6 +138,7 @@ playr find [OPTIONS] <TITLE>... [-- <player args>...]
 | `find <TITLE>...` | Search Knaben, YTS and 1337x Movies (main engines), then the Internet Archive, and play the best match |
 | `--season <N>` | Series season to prefer (`1`–`99`); matching episodes rank first |
 | `--episode <N>` | Series episode to prefer (`1`–`999`, requires `--season`); an `S01E02` token in the title works too |
+| `--next` | Continue the most recently watched series at its next episode (from watch history in `$XDG_STATE_HOME/playr/history.json`) |
 | `--no-torrent` | Skip Knaben, YTS and 1337x; search only the Internet Archive film collection |
 | `--list` | With `find`: list the matches and exit |
 | `--pick <N>` | With `find`: play the Nth match (`1` is best) |
@@ -304,8 +305,8 @@ cargo test
 RUSTDOCFLAGS="-D warnings" cargo doc --no-deps
 ```
 
-The test suite is 75 unit tests (including proptest properties for the
-parsers and normalisation), 38 end-to-end tests that run the real binary
+The test suite is 115 unit tests (including proptest properties for the
+parsers and normalisation), 41 end-to-end tests that run the real binary
 against fake `yt-dlp`, `curl` and player shell scripts, and 6 doctests, so
 nothing touches the network. CI (`.github/workflows/ci.yml`) runs the same
 commands, the rustdoc build, an MSRV (Rust 1.85) check, and a release build.
@@ -326,7 +327,9 @@ src/
 ├── knaben.rs    Knaben meta-search API client (many trackers, series included)
 ├── release.rs   release-name parser: clean title, year, season/episode, quality
 ├── search.rs    title search fallback: archive.org query, ranking, best file / magnet resolution
-├── embedded.rs  magnet playback: librqbit session, VPN gate, localhost range server
+├── embedded.rs  magnet playback: librqbit session, VPN gate, localhost range server, subtitles
+├── tools.rs     managed yt-dlp copies: pinned releases, checksum-verified provisioning
+├── history.rs   watch history: JSON state, dedup, next-episode derivation
 ├── library.rs   local film folders: walk, filename matching
 ├── util.rs      quoting, normalization, command rendering, error lines
 └── run.rs       orchestration: decide the source, then play it
