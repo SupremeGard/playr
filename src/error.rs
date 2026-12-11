@@ -77,6 +77,10 @@ pub enum Error {
     #[error("this stream needs video+audio merging, so it has no single URL")]
     StreamNeedsMerge,
 
+    /// `--next` was given but no episode has been watched yet.
+    #[error("no watched episode to continue from\n  play a series episode first (e.g. playr \"show s01e01\")")]
+    NoWatchHistory,
+
     /// A `--quality` value outside the supported resolution range.
     #[error("invalid quality height \"{value}\": expected 144..=4320 (e.g. 720, 1080, 2160)")]
     InvalidHeight {
@@ -272,6 +276,7 @@ impl Error {
             | Self::InvalidPick { .. }
             | Self::PickOutOfRange { .. }
             | Self::StreamNeedsMerge
+            | Self::NoWatchHistory
             | Self::TorrentVpnDown { .. }
             | Self::InvalidHeight { .. } => EXIT_USAGE,
             Self::Unsupported { .. } | Self::NoMatch(_) => EXIT_UNSUPPORTED,
@@ -292,6 +297,7 @@ impl Error {
                 | Self::InvalidPick { .. }
                 | Self::PickOutOfRange { .. }
                 | Self::StreamNeedsMerge
+                | Self::NoWatchHistory
                 | Self::TorrentVpnDown { .. }
                 | Self::InvalidHeight { .. }
         )
@@ -443,5 +449,14 @@ mod tests {
             wanted: "wg0".to_string()
         }
         .is_usage());
+        assert_eq!(
+            Error::NoWatchHistory.to_string(),
+            "no watched episode to continue from\n  play a series episode first (e.g. playr \"show s01e01\")"
+        );
+        assert!(Error::NoWatchHistory.is_usage());
+        assert_eq!(
+            Error::NoWatchHistory.exit_code(),
+            ExitCode::from(EXIT_USAGE)
+        );
     }
 }

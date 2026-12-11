@@ -56,6 +56,10 @@ pub struct Cli {
     #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..=999), requires = "season", global = true)]
     pub episode: Option<u32>,
 
+    /// Continue the most recently watched series at its next episode
+    #[arg(long, global = true)]
+    pub next: bool,
+
     /// Play only the audio track
     #[arg(short, long, global = true)]
     pub audio: bool,

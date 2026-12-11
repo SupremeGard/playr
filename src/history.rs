@@ -1,10 +1,9 @@
 //! Watch history: what was played, and what episode comes next.
 //!
-//! This module is the datastore core only. [`History::record`] dedups by
-//! normalized title + kind + season/episode, [`History::next_episode`]
-//! derives the next episode number, and [`load`]/[`save`] persist the whole
-//! history as one JSON file. CLI wiring (`--next` / `--continue`) is a later
-//! phase and intentionally absent here.
+//! [`History::record`] dedups by normalized title + kind + season/episode,
+//! [`History::next_episode`] derives the next episode number, and
+//! [`load`]/[`save`] persist the whole history as one JSON file. Catalog
+//! plays record here (see `run`), and `--next` continues the latest series.
 //!
 //! File format (version 1):
 //!
@@ -30,9 +29,12 @@
 //! non-integer, or unknown future `version` loads as an empty history (with
 //! a `debug!` log) rather than being guessed at.
 
-#![expect(
-    dead_code,
-    reason = "datastore core is unwired until the CLI phase adds --next/--continue"
+#![cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "lookup helpers (last_played/is_watched) reserved for the --continue resume phase; entry ctors used by tests"
+    )
 )]
 
 use std::env;

@@ -45,6 +45,10 @@ pub fn run(cli: &Cli) -> Result<()> {
         quality: cli.quality,
     };
 
+    if cli.next {
+        return continue_next(cli, &player, &ytdlp, &spec);
+    }
+
     if let Some(CliCommand::Find(args)) = &cli.command {
         return find(cli, &player, &ytdlp, &spec, args);
     }
@@ -187,7 +191,34 @@ fn find(
     let (search_query, parsed_season, parsed_episode) = crate::release::query_episode(query);
     let season = cli.season.or(parsed_season);
     let episode = cli.episode.or(parsed_episode);
+    find_with_episode(
+        cli,
+        player,
+        ytdlp,
+        spec,
+        args,
+        query,
+        &search_query,
+        season,
+        episode,
+    )
+}
 
+#[allow(
+    clippy::too_many_arguments,
+    reason = "shared search/play pipeline for find and --next; splitting the state would obscure the flow"
+)]
+fn find_with_episode(
+    cli: &Cli,
+    player: &Player,
+    ytdlp: &YtDlp,
+    spec: &FormatSpec,
+    args: &FindArgs,
+    query: &str,
+    search_query: &str,
+    season: Option<u32>,
+    episode: Option<u32>,
+) -> Result<()> {
     let context = SearchContext {
         curl_bin: &cli.curl_bin,
         quality: cli.quality,
@@ -196,10 +227,10 @@ fn find(
     let mut hits = if cli.no_torrent {
         Vec::new()
     } else {
-        crate::engine::search_torrent_group(&context, &search_query)
+        crate::engine::search_torrent_group(&context, search_query)
     };
     if hits.is_empty() {
-        hits = crate::engine::search_archive(&context, &search_query)?;
+        hits = crate::engine::search_archive(&context, search_query)?;
     }
     // Requested episodes first (stable within each side); with no
     // season requested this is a no-op and movie order is unchanged.
@@ -237,10 +268,17 @@ fn find(
         info!(title = %source.title, magnet = is_magnet(&source.url), "catalog match");
 
         if !is_magnet(&source.url) {
-            return play(cli, player, ytdlp, spec, &source.url);
+            let result = play(cli, player, ytdlp, spec, &source.url);
+            record_if_played(cli, hit, &result);
+            return result;
         }
         match magnet(cli, player, &source.url, season, episode) {
-            Ok(()) => return Ok(()),
+            Ok(()) => {
+                if !cli.dry_run {
+                    record_history(hit);
+                }
+                return Ok(());
+            }
             // Usage errors (e.g. --print-url on a magnet) are the caller's
             // mistake, not this copy's; retrying another copy cannot help.
             Err(error) if error.is_usage() => return Err(error),
@@ -252,7 +290,7 @@ fn find(
     }
 
     if !cli.no_torrent {
-        let archive_hits = match crate::engine::search_archive(&context, &search_query) {
+        let archive_hits = match crate::engine::search_archive(&context, search_query) {
             Ok(hits) => hits,
             Err(error) => {
                 debug!(%error, "archive fallback search failed; reporting last torrent error");
@@ -263,11 +301,90 @@ fn find(
             let source = search::best_source(&cli.curl_bin, hit, cli.quality)?;
             eprintln!("playr: matched \"{}\"", hit.describe());
             info!(title = %source.title, magnet = is_magnet(&source.url), "catalog match");
-            return play(cli, player, ytdlp, spec, &source.url);
+            let result = play(cli, player, ytdlp, spec, &source.url);
+            record_if_played(cli, hit, &result);
+            return result;
         }
     }
 
     Err(last_error.unwrap_or_else(|| Error::NoMatch(query.to_string())))
+}
+
+/// Record a successfully played catalog hit in the watch history.
+/// Dry-runs record nothing (nothing was watched), and history failures
+/// are logged only — they must never fail a playback that succeeded.
+fn record_if_played(cli: &Cli, hit: &Hit, result: &Result<()>) {
+    if result.is_ok() && !cli.dry_run {
+        record_history(hit);
+    }
+}
+
+fn record_history(hit: &Hit) {
+    use crate::history::{HistoryEntry, HistoryKind};
+
+    let path = crate::history::default_history_path();
+    let mut history = crate::history::load(&path);
+    let entry = if hit.season.is_some() {
+        HistoryEntry::now(
+            hit.title.clone(),
+            HistoryKind::Episode,
+            hit.season,
+            hit.episode,
+        )
+    } else {
+        HistoryEntry::now(hit.title.clone(), HistoryKind::Movie, None, None)
+    };
+    history.record(entry);
+    if let Err(error) = crate::history::save(&path, &history) {
+        debug!(%error, "could not save watch history");
+    }
+}
+
+/// The next episode to continue: clean title plus (season, episode)
+/// after the most recently played episode entry.
+fn next_from_history(history: &crate::history::History) -> Option<(String, u32, u32)> {
+    use crate::history::HistoryKind;
+
+    let latest = history
+        .entries
+        .iter()
+        .filter(|entry| {
+            entry.kind == HistoryKind::Episode && entry.season.is_some() && entry.episode.is_some()
+        })
+        .max_by_key(|entry| entry.played_at)?;
+    let (season, episode) = history.next_episode(&latest.title)?;
+    let parsed = crate::release::parse(&latest.title);
+    let title = if parsed.clean_title.is_empty() {
+        latest.title.clone()
+    } else {
+        parsed.clean_title
+    };
+    Some((title, season, episode))
+}
+
+/// `--next`: continue the most recently watched series at its next episode.
+fn continue_next(cli: &Cli, player: &Player, ytdlp: &YtDlp, spec: &FormatSpec) -> Result<()> {
+    let history = crate::history::load(&crate::history::default_history_path());
+    let Some((title, season, episode)) = next_from_history(&history) else {
+        return Err(Error::NoWatchHistory);
+    };
+    eprintln!("playr: continuing \"{title}\" S{season:02}E{episode:02}");
+    let args = FindArgs {
+        query: vec![title.clone()],
+        list: false,
+        pick: None,
+    };
+    find_with_episode(
+        cli,
+        player,
+        ytdlp,
+        spec,
+        &args,
+        &title,
+        &title,
+        Some(season),
+        Some(episode),
+    )
 }
 
 /// Stable partition: hits for the requested season (and episode, when
@@ -570,6 +687,44 @@ mod tests {
         assert_eq!(hits[0].season, None);
         prefer_episode(&mut hits, Some(2), None);
         assert_eq!(hits[0].season, Some(2));
+    }
+
+    #[test]
+    fn next_from_history_continues_the_latest_series() {
+        use crate::history::{History, HistoryEntry};
+
+        let mut history = History::default();
+        history.record(HistoryEntry::movie("Sintel", 100));
+        history.record(HistoryEntry::episode(
+            "Breaking Bad S01E02 1080p",
+            Some(1),
+            Some(2),
+            200,
+        ));
+        history.record(HistoryEntry::episode(
+            "Breaking Bad S01E03 720p",
+            Some(1),
+            Some(3),
+            300,
+        ));
+        history.record(HistoryEntry::episode(
+            "Older Show S02E09",
+            Some(2),
+            Some(9),
+            50,
+        ));
+
+        // Latest played_at wins as the series; the clean title is searched.
+        assert_eq!(
+            next_from_history(&history),
+            Some(("Breaking Bad".to_string(), 1, 4))
+        );
+
+        // No episode entries -> nothing to continue.
+        let mut movies_only = History::default();
+        movies_only.record(HistoryEntry::movie("Sintel", 100));
+        assert_eq!(next_from_history(&movies_only), None);
+        assert_eq!(next_from_history(&History::default()), None);
     }
 
     #[test]

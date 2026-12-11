@@ -38,6 +38,9 @@ Options:
       --episode <N>
           Series episode to search for (requires --season)
 
+      --next
+          Continue the most recently watched series at its next episode
+
   -a, --audio
           Play only the audio track
 

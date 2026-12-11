@@ -805,6 +805,67 @@ fn invalid_magnet_is_rejected_offline_with_a_structured_error() {
         .stderr(predicate::str::contains("invalid magnet link"));
 }
 
+#[test]
+fn find_records_watch_history() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let state = dir.path().join("state");
+    let curl = fake_catalog(dir.path(), TWO_MATCHES, SINTEL_FILES);
+    let player = logging_player(dir.path());
+    let log = dir.path().join("player.log");
+
+    playr()
+        .env("XDG_STATE_HOME", &state)
+        .env("PLAYR_TEST_LOG", &log)
+        .arg("--curl-bin")
+        .arg(&curl)
+        .arg("--player")
+        .arg(&player)
+        .args(["find", "Sintel"])
+        .assert()
+        .success();
+
+    let history = fs::read_to_string(state.join("playr/history.json")).expect("history file");
+    assert!(history.contains("Sintel"), "{history}");
+    assert!(history.contains("\"movie\""), "{history}");
+}
+
+#[test]
+fn next_continues_the_most_recent_episode() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let state = dir.path().join("state");
+    let history_dir = state.join("playr");
+    fs::create_dir_all(&history_dir).expect("state dir");
+    fs::write(
+        history_dir.join("history.json"),
+        r#"{"version":1,"entries":[{"title":"Breaking Bad S01E02 1080p WEBRip","kind":"episode","season":1,"episode":2,"played_at":100}]}"#,
+    )
+    .expect("seed history");
+    let curl = knaben_curl(dir.path());
+
+    playr()
+        .env("XDG_STATE_HOME", &state)
+        .arg("--curl-bin")
+        .arg(&curl)
+        .arg("--dry-run")
+        .arg("--next")
+        .assert()
+        .success()
+        .stderr(predicate::str::contains("continuing"))
+        .stdout(predicate::str::contains("Breaking Bad S01E03 720p"));
+}
+
+#[test]
+fn next_without_history_is_a_usage_error() {
+    let dir = tempfile::tempdir().expect("tempdir");
+
+    playr()
+        .env("XDG_STATE_HOME", dir.path().join("state"))
+        .arg("--next")
+        .assert()
+        .code(2)
+        .stderr(predicate::str::contains("no watched episode"));
+}
+
 /// Run `playr` and return its stdout as text (snapshot helper).
 fn stdout_of(playr: &mut Command) -> String {
     let output = playr.assert().success().get_output().clone();
