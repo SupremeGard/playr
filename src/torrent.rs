@@ -271,7 +271,13 @@ fn clearance_slot() -> &'static Mutex<Option<Clearance>> {
 
 fn cached_clearance() -> Option<(String, String)> {
     const TTL: Duration = Duration::from_secs(20 * 60);
-    let slot = clearance_slot().lock().ok()?;
+    let slot = match clearance_slot().lock() {
+        Ok(slot) => slot,
+        Err(error) => {
+            debug!(%error, "1337x clearance lock poisoned; ignoring cache");
+            return None;
+        }
+    };
     let clearance = slot.as_ref()?;
     clearance
         .fetched
@@ -281,12 +287,15 @@ fn cached_clearance() -> Option<(String, String)> {
 }
 
 fn store_clearance(cookie: &str, user_agent: &str) {
-    if let Ok(mut slot) = clearance_slot().lock() {
-        *slot = Some(Clearance {
-            cookie: cookie.to_string(),
-            user_agent: user_agent.to_string(),
-            fetched: Instant::now(),
-        });
+    match clearance_slot().lock() {
+        Ok(mut slot) => {
+            *slot = Some(Clearance {
+                cookie: cookie.to_string(),
+                user_agent: user_agent.to_string(),
+                fetched: Instant::now(),
+            });
+        }
+        Err(error) => debug!(%error, "1337x clearance lock poisoned; not caching"),
     }
 }
 

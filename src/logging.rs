@@ -19,6 +19,8 @@ pub fn init(verbose: u8) {
     let filter = EnvFilter::try_from_env("PLAYR_LOG")
         .unwrap_or_else(|_| EnvFilter::new(format!("playr={level}")));
 
+    // Intentional discard: a second init in the same process (library use)
+    // keeps the first subscriber; there is nothing useful to do about it.
     let _ = tracing_subscriber::fmt()
         .with_env_filter(filter)
         .with_target(false)

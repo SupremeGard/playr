@@ -170,6 +170,7 @@ pub fn search(curl: &str, query: &str, limit: usize) -> Result<Vec<Hit>> {
 fn search_url(query: &str, rows: usize) -> String {
     let expression = format!("title:({query}) AND mediatype:(movies) AND ({LICENSED_COLLECTIONS})");
     let mut url = String::from(SEARCH_API);
+    // Writing to a String is infallible; the Result is intentionally ignored.
     let _ = write!(
         url,
         "?q={}&fl[]=identifier&fl[]=title&fl[]=year&fl[]=downloads&rows={rows}&page=1&output=json",
@@ -198,7 +199,7 @@ pub fn best_source(
 ) -> Result<Source> {
     match &hit.source {
         HitSource::Magnet { magnet, engine } => {
-            debug!(engine, magnet, "torrent match");
+            debug!(engine, "torrent match");
             Ok(Source {
                 url: magnet.clone(),
                 title: hit.title.clone(),
@@ -209,7 +210,7 @@ pub fn best_source(
             let magnet = crate::torrent::extract_magnet(&html).ok_or_else(|| {
                 Error::Search(format!("no magnet link found on the {engine} page {url}"))
             })?;
-            debug!(engine, magnet, "torrent match");
+            debug!(engine, "torrent match");
             Ok(Source {
                 url: magnet,
                 title: hit.title.clone(),
@@ -231,6 +232,7 @@ fn archive_source(curl: &str, hit: &Hit, identifier: &str, quality: Option<u32>)
     debug!(file = %choice.name, height = choice.height, bytes = choice.size, "catalog file");
 
     let mut source = String::from("https://archive.org/download/");
+    // Writing to a String is infallible; the Result is intentionally ignored.
     let _ = write!(
         source,
         "{}/{}",
@@ -421,6 +423,7 @@ pub(crate) fn percent_encode(value: &str, keep_slash: bool) -> String {
             }
             b'/' if keep_slash => out.push('/'),
             _ => {
+                // Writing to a String is infallible.
                 let _ = write!(out, "%{byte:02X}");
             }
         }

@@ -93,14 +93,20 @@ fn walk(dir: &Path, depth: usize, files: &mut Vec<PathBuf>) {
         return;
     }
     let Ok(entries) = fs::read_dir(dir) else {
+        debug!(path = %dir.display(), "library directory not readable; skipping");
         return;
     };
-    for entry in entries.flatten() {
+    for entry in entries {
+        let Ok(entry) = entry else {
+            debug!(path = %dir.display(), "unreadable library entry; skipping");
+            continue;
+        };
         let name = entry.file_name();
         if name.to_string_lossy().starts_with('.') {
             continue;
         }
         let Ok(kind) = entry.file_type() else {
+            debug!(path = %entry.path().display(), "unreadable library file type; skipping");
             continue;
         };
         let path = entry.path();

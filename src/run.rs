@@ -248,7 +248,7 @@ fn find(
                 }
             };
         eprintln!("playr: matched \"{}\"", hit.describe());
-        info!(title = %source.title, url = %source.url, "catalog match");
+        info!(title = %source.title, magnet = is_magnet(&source.url), "catalog match");
 
         if !is_magnet(&source.url) {
             return play(cli, player, ytdlp, spec, &source.url);
@@ -266,14 +266,19 @@ fn find(
     }
 
     if !cli.no_torrent {
-        if let Ok(archive_hits) = search::search(&cli.curl_bin, query, SEARCH_LIMIT) {
-            if let Some(hit) = archive_hits.first() {
-                let source =
-                    search::best_source(&cli.curl_bin, &cli.flaresolverr_url, hit, cli.quality)?;
-                eprintln!("playr: matched \"{}\"", hit.describe());
-                info!(title = %source.title, url = %source.url, "catalog match");
-                return play(cli, player, ytdlp, spec, &source.url);
+        let archive_hits = match search::search(&cli.curl_bin, query, SEARCH_LIMIT) {
+            Ok(hits) => hits,
+            Err(error) => {
+                debug!(%error, "archive fallback search failed; reporting last torrent error");
+                Vec::new()
             }
+        };
+        if let Some(hit) = archive_hits.first() {
+            let source =
+                search::best_source(&cli.curl_bin, &cli.flaresolverr_url, hit, cli.quality)?;
+            eprintln!("playr: matched \"{}\"", hit.describe());
+            info!(title = %source.title, magnet = is_magnet(&source.url), "catalog match");
+            return play(cli, player, ytdlp, spec, &source.url);
         }
     }
 
@@ -404,7 +409,9 @@ fn play_merged(
     );
 
     if !cli.keep && !cli.dry_run {
-        let _ = fs::remove_dir_all(&dir);
+        if let Err(error) = fs::remove_dir_all(&dir) {
+            debug!(path = %dir.display(), %error, "could not remove temporary directory");
+        }
     }
     result
 }
@@ -430,7 +437,15 @@ fn pipe(cli: &Cli, player: &Player, ytdlp: &YtDlp, spec: &FormatSpec, target: &s
     let mut consumer = consumer;
     consumer.stdin(Stdio::from(stream));
     let status = consumer.status()?;
-    let _ = child.wait();
+    match child.wait() {
+        Ok(producer) if producer.success() => {}
+        Ok(producer) => {
+            // Logged only: a player the user quits early also makes the
+            // producer fail (SIGPIPE), which must not turn into an error.
+            debug!(status = %producer, "yt-dlp stream ended after the player");
+        }
+        Err(error) => debug!(%error, "could not wait for the yt-dlp stream"),
+    }
 
     if status.success() {
         Ok(())
