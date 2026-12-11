@@ -5,13 +5,14 @@
 //!
 //! - [`cli`] parses arguments with `clap` and owns nothing else.
 //! - [`media`] classifies targets and builds yt-dlp format selectors.
-//! - [`ytdlp`] wraps the `yt-dlp` subprocess: probe, download, list formats.
 //! - [`player`] wraps the player subprocess: build the command, run it, pipe.
-//! - [`torrent`] is the main title search: YTS, then 1337x Movies, as magnet links for bitplay.
-//! - [`search`] turns a title into a playable file (the Internet Archive fallback) and resolves hits.
-//! - [`library`] finds a title among files the user already owns.
 //! - [`error`] holds one typed error enum with documented exit codes.
 //! - [`util`] holds the small shared helpers (quoting, normalisation, error lines).
+//!
+//! The `ytdlp`, `torrent`, `search` and `library` modules are
+//! crate-private: they are the binary's wiring (yt-dlp subprocess, YTS /
+//! 1337x / Internet Archive search, local film folders), not a supported
+//! external API.
 //!
 //! The library only emits `tracing` events; installing the subscriber is the
 //! binary's job (`src/main.rs` turns `-v`/`-vv` into stderr diagnostics).
@@ -24,13 +25,16 @@
 
 pub mod cli;
 pub mod error;
-pub mod library;
 pub mod media;
 pub mod player;
-pub mod search;
-pub mod torrent;
 pub mod util;
-pub mod ytdlp;
+
+// Search engines, the local-library walk and the yt-dlp wrapper are part of
+// the binary's wiring, not a supported external API.
+pub(crate) mod library;
+pub(crate) mod search;
+pub(crate) mod torrent;
+pub(crate) mod ytdlp;
 
 mod run;
 

@@ -81,7 +81,7 @@ pub(crate) fn title_score(title: &str, needle: &str, reject_previews: bool) -> u
 
 /// Render a `Command` as a copy-pasteable line for `--dry-run`.
 #[must_use]
-pub fn describe(command: &Command) -> String {
+pub(crate) fn describe(command: &Command) -> String {
     let mut parts = vec![shell_quote(&command.get_program().to_string_lossy())];
     parts.extend(
         command
@@ -96,7 +96,7 @@ pub fn describe(command: &Command) -> String {
 /// yt-dlp often ends with advice ("DO NOT open issues for it") after the real
 /// `ERROR:` line, so the last line is frequently the wrong one.
 #[must_use]
-pub fn error_line(text: &str) -> String {
+pub(crate) fn error_line(text: &str) -> String {
     let line = text
         .lines()
         .map(str::trim)
@@ -118,7 +118,7 @@ pub fn error_line(text: &str) -> String {
 /// These are permanent for the target, so retrying with another format
 /// selector only wastes time.
 #[must_use]
-pub fn is_unsupported(text: &str) -> bool {
+pub(crate) fn is_unsupported(text: &str) -> bool {
     let text = text.to_ascii_lowercase();
     [
         "unsupported url",
@@ -134,7 +134,7 @@ pub fn is_unsupported(text: &str) -> bool {
 
 /// Whether a program is resolvable on `PATH`.
 #[must_use]
-pub fn command_exists(program: &str) -> bool {
+pub(crate) fn command_exists(program: &str) -> bool {
     Command::new("sh")
         .arg("-c")
         .arg(format!("command -v -- {}", shell_quote(program)))

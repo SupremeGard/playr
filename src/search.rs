@@ -38,9 +38,28 @@ const VIDEO_EXTENSIONS: &[&str] = &[
     "mp4", "m4v", "mkv", "webm", "ogv", "avi", "mov", "mpg", "mpeg", "ts",
 ];
 
+/// A torrent search engine that produced a hit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Engine {
+    /// YTS.
+    Yts,
+    /// 1337x Movies.
+    X1337,
+}
+
+impl std::fmt::Display for Engine {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Engine::Yts => "YTS",
+            Engine::X1337 => "1337x",
+        })
+    }
+}
+
 /// Where a hit's playable source comes from.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum HitSource {
+#[non_exhaustive]
+pub(crate) enum HitSource {
     /// An Internet Archive entry; the identifier fetches its metadata.
     Archive {
         /// Internet Archive identifier.
@@ -50,22 +69,22 @@ pub enum HitSource {
     Magnet {
         /// Full `magnet:?xt=...` URI.
         magnet: String,
-        /// Engine that produced it, for display (e.g. `YTS`).
-        engine: &'static str,
+        /// Engine that produced it, for display.
+        engine: Engine,
     },
     /// A torrent detail page carrying the magnet link (1337x); the magnet is
     /// fetched only once this hit is actually chosen.
     Page {
         /// Absolute URL of the detail page.
         url: String,
-        /// Engine that produced it, for display (e.g. `1337x`).
-        engine: &'static str,
+        /// Engine that produced it, for display.
+        engine: Engine,
     },
 }
 
 /// One matching entry, from whichever engine found it.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Hit {
+pub(crate) struct Hit {
     /// Display title (for torrent hits, the release/movie name).
     pub title: String,
     /// Publication year, when the source knows it.
@@ -83,7 +102,7 @@ pub struct Hit {
 impl Hit {
     /// One-line description for `--list`.
     #[must_use]
-    pub fn describe(&self) -> String {
+    pub(crate) fn describe(&self) -> String {
         // Release names carry their year already ("Sintel 2010 1080p ...");
         // appending it again would only stutter.
         let base = match self.year {
@@ -109,20 +128,11 @@ impl Hit {
         }
         format!("{base} [{}]", tags.join(" · "))
     }
-
-    /// The archive identifier, when this hit came from archive.org.
-    #[must_use]
-    pub fn identifier(&self) -> Option<&str> {
-        match &self.source {
-            HitSource::Archive { identifier } => Some(identifier),
-            HitSource::Magnet { .. } | HitSource::Page { .. } => None,
-        }
-    }
 }
 
 /// A playable file inside a catalog entry.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Source {
+pub(crate) struct Source {
     /// Direct HTTP URL the player can open.
     pub url: String,
     /// Catalog title, for logging.
@@ -141,7 +151,7 @@ pub struct Source {
 /// response is not the expected result list, [`Error::SearchJson`] when the
 /// response is not readable JSON, and [`Error::Io`] for other subprocess
 /// failures.
-pub fn search(curl: &str, query: &str, limit: usize) -> Result<Vec<Hit>> {
+pub(crate) fn search(curl: &str, query: &str, limit: usize) -> Result<Vec<Hit>> {
     let rows = limit.max(1).saturating_mul(4).min(100);
     let url = search_url(query, rows);
 
@@ -192,7 +202,7 @@ fn search_url(query: &str, rows: usize) -> String {
 /// Returns [`Error::Search`] when a needed page/metadata request fails or a
 /// detail page carries no magnet link, [`Error::NoMatch`] when an archive
 /// entry has no playable file, and [`Error::Io`] for other subprocess failures.
-pub fn best_source(
+pub(crate) fn best_source(
     curl: &str,
     flaresolverr_url: &str,
     hit: &Hit,
@@ -200,7 +210,7 @@ pub fn best_source(
 ) -> Result<Source> {
     match &hit.source {
         HitSource::Magnet { magnet, engine } => {
-            debug!(engine, "torrent match");
+            debug!(engine = %engine, "torrent match");
             Ok(Source {
                 url: magnet.clone(),
                 title: hit.title.clone(),
@@ -211,7 +221,7 @@ pub fn best_source(
             let magnet = crate::torrent::extract_magnet(&html).ok_or_else(|| {
                 Error::Search(format!("no magnet link found on the {engine} page {url}"))
             })?;
-            debug!(engine, "torrent match");
+            debug!(engine = %engine, "torrent match");
             Ok(Source {
                 url: magnet,
                 title: hit.title.clone(),
@@ -482,9 +492,13 @@ mod tests {
             hit("vodo", "Sintel / VODO / 138", 800),
         ];
         rank(&mut hits, "sintel");
-        assert_eq!(hits[0].identifier(), Some("film"));
+        assert!(
+            matches!(&hits[0].source, HitSource::Archive { identifier } if identifier == "film")
+        );
         // Both remaining titles start with the query; popularity breaks the tie.
-        assert_eq!(hits[1].identifier(), Some("trailer"));
+        assert!(
+            matches!(&hits[1].source, HitSource::Archive { identifier } if identifier == "trailer")
+        );
     }
 
     #[test]

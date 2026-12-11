@@ -16,7 +16,8 @@ use crate::util::{command_exists, describe, error_line, is_unsupported};
 /// A resolved target: either one URL a player can open, or a stream that needs
 /// video and audio merged first.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Probe {
+#[non_exhaustive]
+pub(crate) enum Probe {
     /// A single progressive URL.
     Single(String),
     /// Only separate video and audio exist; download and mux.
@@ -25,7 +26,7 @@ pub enum Probe {
 
 /// The `yt-dlp` executable.
 #[derive(Debug, Clone)]
-pub struct YtDlp {
+pub(crate) struct YtDlp {
     bin: String,
     args: Vec<String>,
 }
@@ -34,14 +35,17 @@ impl YtDlp {
     /// Wrap the given executable name or path, with optional extra arguments
     /// appended to every invocation (cookies, proxy, impersonation, …).
     #[must_use]
-    pub fn new(bin: impl Into<String>, args: Vec<String>) -> Self {
+    pub(crate) fn new(bin: impl Into<String>, args: Vec<String>) -> Self {
         Self::with_args(bin, args)
     }
 
     /// Like [`YtDlp::new`], but accepts any iterable of arguments, so callers
     /// need not clone into a `Vec` first.
     #[must_use]
-    pub fn with_args(bin: impl Into<String>, args: impl IntoIterator<Item = String>) -> Self {
+    pub(crate) fn with_args(
+        bin: impl Into<String>,
+        args: impl IntoIterator<Item = String>,
+    ) -> Self {
         Self {
             bin: bin.into(),
             args: args.into_iter().collect(),
@@ -53,7 +57,7 @@ impl YtDlp {
     /// # Errors
     ///
     /// Returns [`Error::YtDlpMissing`] when the executable is not resolvable.
-    pub fn ensure_installed(&self) -> Result<()> {
+    pub(crate) fn ensure_installed(&self) -> Result<()> {
         if command_exists(&self.bin) {
             Ok(())
         } else {
@@ -68,7 +72,7 @@ impl YtDlp {
     /// Returns [`Error::Unsupported`] when yt-dlp has no extractor for the
     /// target, [`Error::YtDlp`] when the run fails otherwise or returns no
     /// URL, and [`Error::Io`] when the subprocess cannot be spawned.
-    pub fn probe(&self, target: &str, spec: &FormatSpec) -> Result<Probe> {
+    pub(crate) fn probe(&self, target: &str, spec: &FormatSpec) -> Result<Probe> {
         let selector = spec.probe();
         let output = self
             .command(&["-g", "--no-warnings", "-f", &selector])
@@ -108,7 +112,7 @@ impl YtDlp {
     /// [`Error::MissingOutput`] when a run reports success but produces no
     /// file, [`Error::YtDlp`] for other yt-dlp failures, and [`Error::Io`]
     /// when the subprocess cannot be spawned.
-    pub fn fetch(&self, target: &str, spec: &FormatSpec, dir: &Path) -> Result<PathBuf> {
+    pub(crate) fn fetch(&self, target: &str, spec: &FormatSpec, dir: &Path) -> Result<PathBuf> {
         let primary = spec.merge();
         match self.fetch_with(target, &primary, dir) {
             Ok(path) => Ok(path),
@@ -127,7 +131,7 @@ impl YtDlp {
     ///
     /// Returns [`Error::YtDlp`] when yt-dlp exits non-zero and [`Error::Io`]
     /// when the subprocess cannot be spawned.
-    pub fn formats(&self, target: &str) -> Result<()> {
+    pub(crate) fn formats(&self, target: &str) -> Result<()> {
         let status = self.command(&["-F"]).arg(target).status()?;
         if status.success() {
             Ok(())
@@ -142,7 +146,7 @@ impl YtDlp {
     ///
     /// Returns [`Error::YtDlp`] when yt-dlp exits non-zero and [`Error::Io`]
     /// when the subprocess cannot be spawned.
-    pub fn download(
+    pub(crate) fn download(
         &self,
         target: &str,
         spec: &FormatSpec,
@@ -182,7 +186,7 @@ impl YtDlp {
 
     /// Command that writes the muxed stream to stdout, for `--pipe`.
     #[must_use]
-    pub fn stream_command(&self, target: &str, spec: &FormatSpec) -> Command {
+    pub(crate) fn stream_command(&self, target: &str, spec: &FormatSpec) -> Command {
         let selector = spec.merge();
         let mut command = self.command(&["-o", "-", "--no-warnings", "-f", &selector]);
         command.arg(target);

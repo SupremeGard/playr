@@ -4,6 +4,7 @@ use std::path::Path;
 
 /// What to ask yt-dlp for.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct FormatSpec {
     /// Select the best audio-only stream instead of video.
     pub audio: bool,

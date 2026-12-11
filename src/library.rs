@@ -23,7 +23,7 @@ const VIDEO_EXTENSIONS: &[&str] = &[
 /// Explicit `--library` flags win; otherwise `PLAYR_LIBRARY` (colon-separated
 /// paths); otherwise `~/Videos`, `~/Movies` and `~/Downloads` when they exist.
 #[must_use]
-pub fn directories(explicit: &[PathBuf]) -> Vec<PathBuf> {
+pub(crate) fn directories(explicit: &[PathBuf]) -> Vec<PathBuf> {
     if !explicit.is_empty() {
         return only_directories(explicit.iter().cloned());
     }
@@ -55,7 +55,7 @@ fn only_directories(paths: impl Iterator<Item = PathBuf>) -> Vec<PathBuf> {
 /// Higher scores win: exact name, then prefix, then substring, then all words
 /// present in any order. Ties are broken by path so the result is stable.
 #[must_use]
-pub fn search(dirs: &[PathBuf], query: &str) -> Option<PathBuf> {
+pub(crate) fn search(dirs: &[PathBuf], query: &str) -> Option<PathBuf> {
     let needle = crate::util::normalize(query);
     if needle.is_empty() {
         return None;

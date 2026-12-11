@@ -39,7 +39,7 @@ use serde_json::Value;
 use tracing::debug;
 
 use crate::error::Result;
-use crate::search::{get_text, get_text_with, number, percent_encode, Hit, HitSource};
+use crate::search::{get_text, get_text_with, number, percent_encode, Engine, Hit, HitSource};
 use crate::util::normalize;
 
 /// YTS movie list API (the JSON endpoint behind <https://yts.pw/>).
@@ -70,7 +70,7 @@ const TRACKERS: &[&str] = &[
 /// main engine, 1337x fills in what YTS does not carry. A failed engine
 /// contributes no hits instead of an error, so an empty result here means
 /// "no torrent match anywhere"; the caller then falls back to the archive.
-pub fn search_all(
+pub(crate) fn search_all(
     curl: &str,
     flaresolverr_url: &str,
     query: &str,
@@ -94,18 +94,9 @@ pub fn search_all(
 }
 
 /// Build the magnet link for a YTS torrent from its infohash and title.
-///
-/// # Examples
-///
-/// ```
-/// use playr::torrent::magnet_from_hash;
-///
-/// let magnet = magnet_from_hash("ABC123", "Sintel (2010)");
-/// assert!(magnet.starts_with("magnet:?xt=urn:btih:abc123&dn=Sintel%20%282010%29"));
-/// assert!(magnet.contains("&tr="));
-/// ```
+/// (Covered by unit tests; this module is crate-private, so no doctest.)
 #[must_use]
-pub fn magnet_from_hash(hash: &str, display_name: &str) -> String {
+pub(crate) fn magnet_from_hash(hash: &str, display_name: &str) -> String {
     let mut magnet = format!(
         "magnet:?xt=urn:btih:{}&dn={}",
         hash.to_ascii_lowercase(),
@@ -184,7 +175,7 @@ fn parse_yts_movies(value: &Value) -> Vec<Hit> {
                     .and_then(parse_quality_height),
                 source: HitSource::Magnet {
                     magnet: magnet_from_hash(hash, &display),
-                    engine: "YTS",
+                    engine: Engine::Yts,
                 },
             });
         }
@@ -222,7 +213,7 @@ fn search_1337x(curl: &str, flaresolverr_url: &str, query: &str) -> Result<Vec<H
 /// Returns the direct fetch's [`crate::error::Error::Search`] when the page
 /// cannot be fetched and no solver response is available, or [`crate::error::Error::Io`]
 /// for non-NotFound subprocess spawn failures.
-pub fn get_1337x_page(curl: &str, flaresolverr_url: &str, url: &str) -> Result<String> {
+pub(crate) fn get_1337x_page(curl: &str, flaresolverr_url: &str, url: &str) -> Result<String> {
     if let Some(clearance) = cached_clearance() {
         match get_text_with(curl, url, Some(&clearance.0), Some(&clearance.1)) {
             Ok(text) => return Ok(text),
@@ -400,7 +391,7 @@ fn parse_1337x_listing(html: &str) -> Vec<Hit> {
             quality: release_quality(&title),
             source: HitSource::Page {
                 url: absolutize(&href),
-                engine: "1337x",
+                engine: Engine::X1337,
             },
         });
     }
@@ -467,7 +458,7 @@ fn seed_count(row: &str) -> i64 {
 /// The first magnet link in a 1337x detail page, entities decoded
 /// (`&amp;` separators are how the href is written in the HTML).
 #[must_use]
-pub fn extract_magnet(html: &str) -> Option<String> {
+pub(crate) fn extract_magnet(html: &str) -> Option<String> {
     let start = html.find("magnet:?")?;
     let rest = &html[start..];
     let end = rest
@@ -696,7 +687,10 @@ mod tests {
         assert_eq!(hits[0].describe(), "Sintel (2010) [720p · YTS · 39 seeds]");
         assert!(matches!(
             &hits[0].source,
-            HitSource::Magnet { engine: "YTS", .. }
+            HitSource::Magnet {
+                engine: Engine::Yts,
+                ..
+            }
         ));
     }
 
@@ -718,7 +712,7 @@ mod tests {
             hits[0].source,
             HitSource::Page {
                 url: "https://1337x.to/torrent/111/Sintel-2010-1080p/".to_string(),
-                engine: "1337x",
+                engine: Engine::X1337,
             }
         );
         assert_eq!(
@@ -772,7 +766,7 @@ mod tests {
             quality: Some(quality),
             source: HitSource::Magnet {
                 magnet: "magnet:?xt=urn:btih:deadbeef".to_string(),
-                engine: "YTS",
+                engine: Engine::Yts,
             },
         };
         let mut hits = vec![
@@ -810,7 +804,7 @@ mod tests {
             quality: release_quality("Billu Barber 2009 Dv Drip X264 AAC-Wanxsz"),
             source: HitSource::Magnet {
                 magnet: "magnet:?xt=urn:btih:deadbeef".to_string(),
-                engine: "1337x",
+                engine: Engine::X1337,
             },
         };
         let hd = Hit {
@@ -821,7 +815,7 @@ mod tests {
             quality: Some(1080),
             source: HitSource::Magnet {
                 magnet: "magnet:?xt=urn:btih:cafebabe".to_string(),
-                engine: "1337x",
+                engine: Engine::X1337,
             },
         };
         let mut hits = vec![rip, hd];
@@ -840,7 +834,7 @@ mod tests {
             quality: Some(2160),
             source: HitSource::Magnet {
                 magnet: "magnet:?xt=urn:btih:deadbeef".to_string(),
-                engine: "YTS",
+                engine: Engine::Yts,
             },
         }];
         apply_quality_cap(&mut hits, Some(720));
