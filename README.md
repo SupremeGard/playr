@@ -288,7 +288,7 @@ cargo test
 RUSTDOCFLAGS="-D warnings" cargo doc --no-deps
 ```
 
-The test suite is 49 unit tests (including proptest properties for the
+The test suite is 51 unit tests (including proptest properties for the
 parsers and normalisation), 32 end-to-end tests that run the real binary
 against fake `yt-dlp`, `curl` and player shell scripts, and 7 doctests, so
 nothing touches the network. CI (`.github/workflows/ci.yml`) runs the same

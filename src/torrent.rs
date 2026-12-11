@@ -197,7 +197,14 @@ fn x1337_search_url(query: &str) -> String {
 /// magnet is read from that page only if the hit is chosen.
 fn search_1337x(curl: &str, flaresolverr_url: &str, query: &str) -> Result<Vec<Hit>> {
     let text = get_1337x_page(curl, flaresolverr_url, &x1337_search_url(query))?;
-    Ok(parse_1337x_listing(&text))
+    let hits = parse_1337x_listing(&text);
+    if hits.is_empty() {
+        // Usually a Cloudflare challenge page or a listing-shape change:
+        // logged so `-vv` shows why this engine contributed nothing,
+        // while the search still falls through to the next engine.
+        debug!(query, "1337x listing yielded no hits");
+    }
+    Ok(hits)
 }
 
 /// Fetch one 1337x page, solving its Cloudflare challenge via `FlareSolverr`

@@ -4,6 +4,26 @@ All notable changes to this project are documented here, following
 [Keep a Changelog](https://keepachangelog.com/) loosely. Versions follow
 Cargo's 0.x semantics: a minor bump may break the library API.
 
+## [0.6.0] - 2026-12-11
+
+### Breaking changes
+
+- `--quality` is now a validated `media::Height` newtype (144..=4320)
+  instead of a raw `u32`, in both `Cli::quality` and `FormatSpec::quality`.
+  Invalid values return `Error::InvalidHeight` (exit code 2) from the
+  clap value parser.
+- The `Error::Usage(String)`, `Error::YtDlp(String)`, `Error::Search(String)`
+  and `Error::BitPlay(String)` variants are replaced by structured,
+  matchable variants with named fields (`PickOutOfRange { pick, available }`,
+  `NoMagnetOnPage { engine, url }`, `CurlMissing { bin }`, `YtDlpFailed { detail }`,
+  `BitPlayPlayFailed { status }`, and unit variants for the fixed-message
+  cases). `error::Engine` is now public. Error messages and exit codes
+  are unchanged.
+
+### Fixed
+
+- Dry-run (`-n`) no longer requires the player/yt-dlp to be installed.
+
 ## [0.5.0] - 2026-12-11
 
 ### Breaking changes
