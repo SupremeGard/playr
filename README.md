@@ -1,0 +1,350 @@
+# playr
+
+Open a web page, a stream URL, or a media file in VLC — or name a film and let
+`playr` find it. Web pages are resolved to a real stream with `yt-dlp`; direct
+links and local files go straight to the player; a plain title is looked up in
+your local film folders first, then in the torrent indexes YTS and 1337x Movies
+(the main search engines, played as magnets through `bitplay`), then in the
+Internet Archive film collection, and the best match is played. Magnet links are handed to `bitplay`, which keeps
+torrent traffic behind the VPN gate.
+
+```console
+$ playr "https://www.youtube.com/watch?v=aqz-KE-bpKQ"
+$ playr ~/Videos/film.mkv
+$ playr "night of the living dead"     # local library, then YTS / 1337x, then Archive
+$ playr "magnet:?xt=urn:btih:..."      # through bitplay and the VPN
+$ playr -p "mpv --fs" https://youtu.be/aqz-KE-bpKQ
+```
+
+`playr` is a small wrapper: it does not bypass DRM, and it only works on sites
+`yt-dlp` already supports, direct `.mp4`/`.m3u8` links, local files, and titles
+your own folders or the Internet Archive film collection actually hold.
+
+---
+
+## 1. Requirements
+
+| Tool | Needed for | Install (Arch / Omarchy) |
+| ---- | ---------- | ------------------------ |
+| Rust 1.85+ | building | `omarchy pkg add rustup` then `rustup default stable` |
+| `yt-dlp` | any web page | `omarchy pkg add yt-dlp` |
+| `curl` | title search (`find`) | `omarchy pkg add curl` |
+| `bitplay` (optional) | magnet links, with its VPN gate | see `../bitplay` |
+| `FlareSolverr` (optional) | 1337x Cloudflare clearance, when challenged | `podman run -d --name flaresolverr -p 127.0.0.1:8191:8191 ghcr.io/flaresolverr/flaresolverr:latest` |
+| `ffmpeg` | streams that need merging | `omarchy pkg add ffmpeg` |
+| `vlc` (default player) | playback | `omarchy pkg add vlc` |
+| `mpv` (optional) | lighter player, better `--pipe` | `omarchy pkg add mpv` |
+
+Check what you have:
+
+```bash
+rustc --version && yt-dlp --version && ffmpeg -version | head -1 && vlc --version | head -1
+```
+
+## 2. Install
+
+From this directory:
+
+```bash
+cargo install --path .
+```
+
+That puts `playr` in `~/.cargo/bin`, which is already on your `PATH`, and makes
+future updates a rerun of the same command. Verify:
+
+```bash
+command -v playr
+playr --version
+```
+
+<details>
+<summary>Alternatives</summary>
+
+Copy the binary somewhere you control:
+
+```bash
+cargo build --release
+install -Dm755 target/release/playr ~/.local/bin/playr
+```
+
+On this machine `~/.local/bin` comes **after** `/usr/bin` in `PATH`. That is
+harmless here (nothing else is called `playr`), but `command -v playr` is the
+honest check. For every user on the machine:
+
+```bash
+sudo install -Dm755 target/release/playr /usr/local/bin/playr
+```
+
+Uninstall:
+
+```bash
+cargo uninstall playr          # for cargo install
+rm ~/.local/bin/playr          # for the manual copy
+```
+</details>
+
+## 3. Quick start
+
+```bash
+playr https://www.youtube.com/watch?v=ID   # VLC, best available quality
+playr ~/Videos/film.mkv                    # local file
+playr https://cdn.example.com/live.m3u8    # direct HLS stream, yt-dlp skipped
+
+playr "night of the living dead"           # local library first, then YTS / 1337x
+playr "DC League of Super-Pets"            # your own copy, if it is in ~/Videos
+playr find "sintel" --list                 # show the matches (YTS, 1337x, Archive)
+playr find "sintel" --pick 2 -q 720        # a specific match, capped at 720p
+playr "magnet:?xt=urn:btih:..."            # add through bitplay, then play
+```
+
+A bare argument that is not a URL, not an existing file, and has no media
+extension is treated as a title. Local folders are checked first, so a file you
+already own wins over a catalog search. Prefix a path with `./` or pass `--no-search`
+when a word really is a file name.
+
+Watch what `playr` would do without doing it:
+
+```bash
+playr -n https://www.youtube.com/watch?v=ID
+```
+
+## 4. Options
+
+```text
+playr [OPTIONS] [URL_OR_FILE|TITLE] [-- <player args>...] [COMMAND]
+playr find [OPTIONS] <TITLE>... [-- <player args>...]
+```
+
+| Option | Meaning |
+| ------ | ------- |
+| `-p, --player <CMD>` | Player command, default `vlc`. May embed arguments: `-p "mpv --fs"` |
+| `-q, --quality <HEIGHT>` | Cap resolution, `144`–`4320` (e.g. `720`, `1080`) |
+| `-a, --audio` | Play only the audio track |
+| `-d, --download` | Save instead of playing |
+| `--to <DIR>` | Destination directory for `--download` (default: `.`) |
+| `--print-url` | Print the resolved stream URL and exit |
+| `-F, --list-formats` | Show `yt-dlp`'s formats for the target |
+| `--pipe` | Stream into the player's stdin instead of a URL or temp file |
+| `--no-ytdlp` | Treat the target as direct media; never call `yt-dlp` |
+| `--keep` | Keep the temporary merged file after playback |
+| `-n, --dry-run` | Print the commands instead of running them |
+| `-v, --verbose` | Explain resolution decisions; repeat for more detail |
+| `--cookies <BROWSER>` | Shortcut for `--ytdlp-arg=--cookies-from-browser --ytdlp-arg=<BROWSER>` |
+| `--ytdlp-arg <ARG>` | Repeatable: one extra argument for every `yt-dlp` call |
+| `--ytdlp-bin <PATH>` | Use a different `yt-dlp` binary (default: `yt-dlp`) |
+| `find <TITLE>...` | Search YTS and 1337x Movies (main engines), then the Internet Archive, and play the best match |
+| `--no-torrent` | Skip YTS and 1337x; search only the Internet Archive film collection |
+| `--list` | With `find`: list the matches and exit |
+| `--pick <N>` | With `find`: play the Nth match (`1` is best) |
+| `--no-search` | Never treat a bare word as a title; play it as a file or URL |
+| `--no-library` | Skip local film folders and search only the catalog engines |
+| `--library <DIR>` | Scan this folder for local films; repeat for several (default: `~/Videos`, `~/Movies`, `~/Downloads`, or `$PLAYR_LIBRARY`) |
+| `--curl-bin <PATH>` | `curl` executable used by `find` (default: `curl`) |
+| `--flaresolverr-url <URL>` | FlareSolverr endpoint for 1337x challenges (default: `http://127.0.0.1:8191/v1`) |
+| `--bitplay-bin <PATH>` | `bitplay` executable for magnet links (default: `bitplay`) |
+
+The target must come **before** `--`; everything after `--` is appended to the
+player command. `--player` can also carry its arguments directly:
+
+```bash
+playr https://youtu.be/ID -- --fs --start=1:30
+playr -p "mpv --fs" https://youtu.be/ID
+```
+
+## 5. Common tasks
+
+```bash
+# Name a film instead of pasting a link
+playr "night of the living dead"
+playr "sintel" -q 720                       # same, capped
+playr find "sintel" --list                  # see the candidates first
+playr find "sintel" --pick 3                # play the third candidate
+
+# Cap quality, or take just the audio
+playr -q 720 https://www.youtube.com/watch?v=ID
+playr -a https://www.youtube.com/watch?v=ID
+
+# Save into a folder (filename comes from yt-dlp's template)
+playr -d --to ~/Videos https://www.youtube.com/watch?v=ID
+
+# Play in mpv instead of VLC
+playr -p mpv https://www.youtube.com/watch?v=ID
+
+# Private, age-restricted, or members-only content: use your browser cookies
+playr --cookies chrome URL
+
+# A stream served by a local app (BitPlay, Jellyfin, `python3 -m http.server`):
+# no yt-dlp round trip, detected automatically
+playr http://127.0.0.1:3347/api/v1/torrent/<id>/stream/<index>
+
+# A proxy, or a cookie file
+playr --ytdlp-arg=--proxy --ytdlp-arg=socks5://127.0.0.1:1080 URL
+playr --ytdlp-arg=--cookies --ytdlp-arg=/path/cookies.txt URL
+
+# No temp file, playback starts immediately (mpv recommended)
+playr --pipe -p mpv URL
+```
+
+Environment variables:
+
+| Variable | Meaning |
+| -------- | ------- |
+| `PLAYR_YTDLP` | Default for `--ytdlp-bin` |
+| `PLAYR_CURL` | Default for `--curl-bin` |
+| `PLAYR_FLARESOLVERR` | Default for `--flaresolverr-url` |
+| `PLAYR_BITPLAY` | Default for `--bitplay-bin` |
+| `PLAYR_LIBRARY` | Colon-separated folders to scan instead of the defaults |
+| `PLAYR_LOG` | Log filter, e.g. `playr=debug`; overrides `-v` |
+
+## 6. How it works
+
+1. A local path, a URL on this machine (`localhost`, `127.0.0.1`, `[::1]`), or
+   a URL ending in a known media extension (`.mp4`, `.m3u8`, `.mp3`, …) goes
+   straight to the player.
+2. Otherwise `yt-dlp -g` is asked for the best **progressive** stream — one file
+   with both video and audio — which the player can open and seek in.
+3. If only separate streams exist (normal on YouTube above 360p), `playr`
+   downloads and muxes them with ffmpeg into a temporary directory, plays the
+   result, then deletes it. If a capped selection is refused by the site, it
+   retries once at best available quality.
+4. `--pipe` streams the muxed output into the player's stdin instead, which
+   needs no temp file but cannot seek.
+5. A bare title is first matched against filenames in the local library
+   (`~/Videos`, `~/Movies`, `~/Downloads`, or `--library`). Matching is on the
+   filename and its folder, so a file inside `Film Name (2022)/video.mkv` still
+   matches. If nothing local matches, the title goes to the main search
+   engines. YTS (`yts.pw/api/v2/list_movies.json`) returns one hit per
+   torrent variant; the magnet is built from the infohash with YTS's public
+   trackers. 1337x Movies (`1337x.to/sort-category-search/<title>/Movies/seeders/desc/1/`,
+   the search behind `1337x.to/cat/Movies/`) returns listing rows sorted by
+   seeders; the magnet is read from the chosen row's detail page. Matches are
+   ranked by title relevance (a trailer never beats the film), then height,
+   then seed count, honouring `--quality` (seed count alone would surface
+   heavily seeded DVDRips over HD copies of older films). A torrent match is handed to
+   `bitplay` as a magnet link, exactly like a magnet typed on the command
+   line, so the VPN gate still applies. A copy nobody serves any more (stale
+   seed counts are common) makes bitplay's add wait for metadata that never
+   arrives; `playr` then moves on to the next match, and finally to the
+   Archive copy, instead of failing. `--list` shows hits as
+   `Title (year) [1080p · YTS · 120 seeds]`; `--pick N` counts across engines.
+   Only when neither torrent engine has the title — or with `--no-torrent` —
+   does the search fall back to `archive.org/advancedsearch.php`: matches are
+   ranked by title relevance, then popularity; `playr` fetches the entry's
+   metadata and picks the tallest video file (largest file at that height),
+   honouring `--quality`, and hands that direct URL to the player. Archive
+   searches are limited to curated collections (`feature_films`, `prelinger`,
+   `open-film-trust`, and similar). User-upload buckets are skipped because a
+   self-declared public-domain mark there cannot be verified. A torrent
+   engine that is down or refuses the request is skipped, never fatal: the
+   next engine is tried. 1337x commonly answers curl with a Cloudflare
+   challenge (`403`, `cf-mitigated: challenge`); when that happens and a
+   FlareSolverr is reachable at `--flaresolverr-url`, `playr` asks it to load
+   the page in a real browser, caches the clearance cookie + user agent for
+   the rest of the run, and retries with plain curl (solving takes ~10s,
+   once per run at most).
+6. A `magnet:` target is passed to `bitplay add`, then to `bitplay play`, so the
+   VPN gate, the seeded session and the purge-on-exit all stay in one place.
+   `playr` only forwards the player choice and any `--` arguments.
+
+## 7. Troubleshooting
+
+| Symptom | Cause and fix |
+| ------- | ------------- |
+| `could not resolve a stream` (exit 3) | `yt-dlp` has no extractor for that site, or the page has no media. Only supported sites, direct media URLs, and local files work. |
+| `HTTP Error 403` mid-download | The site refused a specific rendition. `playr` retries without the quality cap automatically; if it persists, update: `omarchy update`. |
+| `The web client only works when logged-in` | Pass cookies: `playr --cookies chrome URL`. |
+| Nothing plays, no error | Rerun with `-n` to see the commands, then `-v` for the reason. |
+| `player not found: vlc` | `omarchy pkg add vlc`, or use `-p mpv`. |
+| `--pipe` + VLC says `no moov before mdat` | Piped MP4 is not seekable for VLC. Use `-p mpv` with `--pipe`, or drop `--pipe`. |
+| Video plays without sound | Install `ffmpeg`; some sites serve audio and video separately and merging needs it. |
+| Wrong player opens | `--player` wins over everything; check `command -v vlc` resolves to the binary you expect. |
+| VLC decodes on the iGPU (`Using Intel iHD driver`) | On NVIDIA hybrid laptops VLC prefers VA-API. Force the dGPU: add `[avcodec]` / `avcodec-hw=vdpau_avcodec` to `~/.config/vlc/vlcrc` (VLC 3.0 also accepts `--avcodec-hw=vdpau`). Confirm with `nvidia-smi pmon`. |
+| `--print-url` exits 2 | That stream needs video+audio merging, so it has no single URL. Use playback or `-d` instead. |
+| `no playable match for "…"` (exit 3) | Neither your library, YTS, 1337x Movies, nor the curated Archive catalog has a film under those words. Try fewer words, check spelling, or pass a file/URL. |
+| Magnet plays the wrong language or quality | BitPlay picks the largest video file. Use `bitplay files`/`bitplay play <index>` for control. |
+| `bitplay failed: VPN is not connected` | Connect first: `surfshark-vpn attack`, then `bitplay vpn`. |
+| Local film not found | Check it is under a scanned folder or pass `--library /path`; only video extensions are indexed. |
+| `search failed: curl is not installed` | `omarchy pkg add curl`; title search needs it. |
+| `search failed: …` with a network error | archive.org is unreachable (torrent engines are tried first and skipped silently on failure; rerun with `-vv` to see which). Playing URLs and files still works offline. |
+| Wrong film was picked | `playr find "title" --list`, then `--pick <N>`. |
+| A bare word is searched when it is a file | Put `./` in front of the path or add `--no-search`. |
+
+## 8. Exit codes
+
+| Code | Meaning |
+| ---- | ------- |
+| `0` | Success |
+| `1` | Player, download, or I/O failure |
+| `2` | Usage error (also what `clap` returns) |
+| `3` | No `yt-dlp` extractor for the target, no media, or no local/catalog match |
+
+## 9. Development
+
+```bash
+cargo fmt --all -- --check
+cargo clippy --all-targets -- -D warnings
+cargo test
+RUSTDOCFLAGS="-D warnings" cargo doc --no-deps
+```
+
+The test suite is 38 unit tests plus 29 end-to-end tests that run the real
+binary against fake `yt-dlp`, `curl` and player shell scripts, so nothing
+touches the network. CI (`.github/workflows/ci.yml`) runs the same commands and a release
+build.
+
+Project layout:
+
+```text
+src/
+├── main.rs      process entry: parse, init logging, map errors to exit codes
+├── lib.rs       crate docs, module tree, exit-code constants
+├── cli.rs       clap derive definitions only
+├── error.rs     one thiserror enum + documented exit codes
+├── media.rs     target classification, format selectors
+├── ytdlp.rs     yt-dlp subprocess: probe, fetch, download, formats
+├── player.rs    player subprocess: build, run, stdin piping
+├── torrent.rs   main title search: YTS API + 1337x Movies listing, magnet building
+├── search.rs    title search fallback: archive.org query, ranking, best file / magnet resolution
+├── library.rs   local film folders: walk, filename matching
+├── util.rs      quoting, normalization, command rendering, error lines
+└── run.rs       orchestration: decide the source, then play it
+tests/
+└── cli.rs       end-to-end tests with fake subprocesses
+```
+
+Rules the code follows: the library never calls `process::exit`; errors are
+typed so callers can match on them; diagnostics go to stderr via `tracing` while
+user output stays on stdout; subprocess access is confined to the wrappers
+(`ytdlp`, `player`, the `curl` calls in `search`/`torrent`, bitplay in `run`,
+and the `sh -c command -v` probe in `util`).
+
+## 10. Limitations
+
+- No DRM support, by design, and no extractors for unlicensed hosts.
+- Only sites `yt-dlp` supports. A page whose player is plain JavaScript has
+  nothing to hand to a player.
+- Local library matching is filename-based only. It does not read metadata,
+  subtitles or hashes, so a badly named file will not be found.
+- Magnet links need `bitplay` and its VPN gate; `playr` does not bypass it.
+- Title search covers your local library, the YTS and 1337x Movies torrent
+  indexes (main engines, via magnet links through `bitplay` and its VPN
+  gate), and — as a fallback, or with `--no-torrent` — the Internet Archive's
+  curated film collection (public domain, Creative Commons, openly licensed;
+  user-upload buckets are skipped because their licensing cannot be
+  verified). It is not a search over Netflix, Prime, or Disney+. If a title
+  is missing everywhere, `playr` says so rather than guessing.
+- 1337x puts its pages behind a Cloudflare challenge that refuses `curl`
+  requests outright (HTTP 403). With FlareSolverr running (see section 1),
+  `playr` solves it once per run and reuses the clearance; without one,
+  1337x hits are skipped for that search and YTS (then the Archive) still
+  runs. YTS mirrors also move domains; the client uses `yts.pw`.
+- "Best quality" is engine-specific: the tallest video file an Archive
+  entry advertises, or the highest `--quality`-capped torrent variant (seed
+  count breaks ties between variants of the same height) — never a re-encode.
+- `--pipe` cannot seek.
+- The player command is split on whitespace, so arguments containing spaces
+  cannot be passed through `--player`; use a wrapper script instead.
+
+## License
+
+MIT — see [LICENSE](LICENSE).

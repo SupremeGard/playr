@@ -1,0 +1,219 @@
+//! Command-line surface, described once with `clap`'s derive API.
+
+use std::path::PathBuf;
+
+use clap::{Args, Parser, Subcommand};
+
+/// The parsed command line.
+///
+/// The flags are independent booleans by design: they mirror the CLI exactly,
+/// so grouping them into a bitflag type would only hide the surface.
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "the flags mirror the CLI exactly; grouping them would hide the surface"
+)]
+#[derive(Debug, Parser)]
+#[command(
+    name = "playr",
+    version,
+    about = "Play a web page, stream URL, media file, or a film found by title",
+    long_about = "Play a web page, stream URL, or media file in VLC (default) or any \
+                  other player.\n\nWeb pages are resolved to a real stream URL with \
+                  yt-dlp first; direct media URLs and local files skip that step.\n\n\
+                  Give a plain title instead of a URL and playr checks your local \
+                  film folders first, then the torrent indexes YTS and 1337x Movies \
+                  (the main search engines; the match is handed to bitplay as a \
+                  magnet link), and finally the Internet Archive film collection, \
+                  and plays the best match.\n\n\
+                  A magnet: link is handed to bitplay, which requires the VPN gate.",
+    after_help = "Only use this on content you have the right to watch."
+)]
+pub struct Cli {
+    /// Subcommand; without one, the target is played directly
+    #[command(subcommand)]
+    pub command: Option<Command>,
+
+    /// URL, stream URL, media file, or title to search for
+    #[arg(value_name = "URL_OR_FILE")]
+    pub target: Option<String>,
+
+    /// Player command; may include arguments, e.g. "mpv --fs"
+    #[arg(short, long, value_name = "CMD", default_value = "vlc", global = true)]
+    pub player: String,
+
+    /// Cap the resolution, e.g. 720 or 1080 (default: best available)
+    #[arg(short, long, value_name = "HEIGHT", value_parser = clap::value_parser!(u32).range(144..=4320), global = true)]
+    pub quality: Option<u32>,
+
+    /// Play only the audio track
+    #[arg(short, long, global = true)]
+    pub audio: bool,
+
+    /// Save the media instead of playing it
+    #[arg(short, long, global = true)]
+    pub download: bool,
+
+    /// Directory for --download (default: current directory)
+    #[arg(long, value_name = "DIR", global = true)]
+    pub to: Option<PathBuf>,
+
+    /// Print the resolved stream URL and exit
+    #[arg(long, global = true)]
+    pub print_url: bool,
+
+    /// Show yt-dlp's available formats for the target
+    #[arg(short = 'F', long, global = true)]
+    pub list_formats: bool,
+
+    /// Stream the download into the player instead of resolving a URL
+    #[arg(long, global = true)]
+    pub pipe: bool,
+
+    /// Treat the target as a direct media URL; never call yt-dlp
+    #[arg(long, global = true)]
+    pub no_ytdlp: bool,
+
+    /// Treat a bare word as a file or URL instead of searching for it
+    #[arg(long, global = true)]
+    pub no_search: bool,
+
+    /// Do not search local film folders; go straight to the catalog
+    #[arg(long, global = true)]
+    pub no_library: bool,
+
+    /// Do not search the torrent indexes (YTS, 1337x Movies); search only
+    /// the Internet Archive film collection
+    #[arg(long, global = true)]
+    pub no_torrent: bool,
+
+    /// Search this directory for local films; repeat for several
+    ///
+    /// Default: `~/Videos`, `~/Movies`, `~/Downloads`, or the colon-separated
+    /// paths in `PLAYR_LIBRARY`.
+    #[arg(long, value_name = "DIR", global = true)]
+    pub library: Vec<PathBuf>,
+
+    /// Keep the temporary merged file after playback
+    #[arg(long, global = true)]
+    pub keep: bool,
+
+    /// Show the commands that would run, without running them
+    #[arg(short = 'n', long, global = true)]
+    pub dry_run: bool,
+
+    /// Increase log verbosity; repeat for more detail
+    #[arg(short, long, action = clap::ArgAction::Count, global = true)]
+    pub verbose: u8,
+
+    /// Extra argument passed through to yt-dlp; repeat for each one
+    ///
+    /// Example: --ytdlp-arg=--cookies-from-browser --ytdlp-arg=chrome
+    #[arg(long = "ytdlp-arg", value_name = "ARG", action = clap::ArgAction::Append, global = true)]
+    pub ytdlp_args: Vec<String>,
+
+    /// Use cookies from this browser for sites that require a login
+    ///
+    /// Shortcut for `--ytdlp-arg=--cookies-from-browser --ytdlp-arg=<BROWSER>`.
+    #[arg(long, value_name = "BROWSER", global = true)]
+    pub cookies: Option<String>,
+
+    /// yt-dlp executable; override for a custom build or a test double
+    #[arg(
+        long,
+        env = "PLAYR_YTDLP",
+        default_value = "yt-dlp",
+        hide_env_values = true,
+        global = true
+    )]
+    pub ytdlp_bin: String,
+
+    /// curl executable, used to query the film catalog
+    #[arg(
+        long,
+        env = "PLAYR_CURL",
+        default_value = "curl",
+        hide_env_values = true,
+        global = true
+    )]
+    pub curl_bin: String,
+
+    /// `FlareSolverr` endpoint, used only when 1337x answers curl with a
+    /// Cloudflare challenge (see the README for running one)
+    #[arg(
+        long,
+        env = "PLAYR_FLARESOLVERR",
+        default_value = "http://127.0.0.1:8191/v1",
+        hide_env_values = true,
+        global = true
+    )]
+    pub flaresolverr_url: String,
+
+    /// bitplay executable, used for magnet links
+    #[arg(
+        long,
+        env = "PLAYR_BITPLAY",
+        default_value = "bitplay",
+        value_name = "PATH",
+        hide_env_values = true,
+        global = true
+    )]
+    pub bitplay_bin: String,
+
+    /// Extra arguments appended to the player command
+    #[arg(last = true, value_name = "PLAYER_ARGS", global = true)]
+    pub player_args: Vec<String>,
+}
+
+/// Subcommands.
+#[derive(Debug, Subcommand)]
+pub enum Command {
+    /// Search YTS and 1337x Movies (then the Internet Archive) and play the best match
+    Find(FindArgs),
+}
+
+/// Arguments for `playr find`.
+#[derive(Debug, Args)]
+pub struct FindArgs {
+    /// Title or keywords, e.g. playr find "night of the living dead"
+    #[arg(required = true, num_args = 1.., value_name = "TITLE")]
+    pub query: Vec<String>,
+
+    /// List the matches instead of playing one
+    #[arg(long)]
+    pub list: bool,
+
+    /// Play the Nth match (1 is best); use --list to see them
+    #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..))]
+    pub pick: Option<u32>,
+}
+
+#[cfg(test)]
+mod tests {
+    use clap::Parser;
+
+    use super::*;
+
+    #[test]
+    fn parses_a_target_and_a_title_search() {
+        let cli = Cli::parse_from(["playr", "https://example.com/a.mp4"]);
+        assert_eq!(cli.target.as_deref(), Some("https://example.com/a.mp4"));
+        assert!(cli.command.is_none());
+
+        let cli = Cli::parse_from(["playr", "find", "night", "of", "the", "living", "dead"]);
+        assert!(cli.target.is_none());
+        let Some(Command::Find(find)) = cli.command else {
+            panic!("expected the find subcommand");
+        };
+        assert_eq!(find.query, ["night", "of", "the", "living", "dead"]);
+    }
+
+    #[test]
+    fn find_accepts_playback_flags_after_the_subcommand() {
+        let cli = Cli::parse_from(["playr", "find", "sintel", "-q", "720", "--list"]);
+        assert_eq!(cli.quality, Some(720));
+        let Some(Command::Find(find)) = cli.command else {
+            panic!("expected the find subcommand");
+        };
+        assert!(find.list);
+    }
+}

@@ -1,0 +1,722 @@
+//! End-to-end tests against the compiled binary.
+//!
+//! yt-dlp and the player are replaced by tiny shell scripts, so these tests
+//! exercise the real process plumbing (exit codes, stdout, stderr, env
+//! overrides) without touching the network.
+
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+
+use assert_cmd::Command;
+use predicates::prelude::*;
+
+fn playr() -> Command {
+    Command::cargo_bin("playr").expect("playr binary is built for tests")
+}
+
+/// Write an executable shell script into `dir`.
+fn script(dir: &Path, name: &str, body: &str) -> PathBuf {
+    let path = dir.join(name);
+    fs::write(&path, format!("#!/bin/sh\n{body}\n")).expect("write script");
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("chmod script");
+    path
+}
+
+/// A player that appends its arguments to the file named by `PLAYR_TEST_LOG`.
+fn logging_player(dir: &Path) -> PathBuf {
+    script(
+        dir,
+        "fake-player",
+        "printf '%s\\n' \"$@\" >> \"$PLAYR_TEST_LOG\"\nexit 0",
+    )
+}
+
+#[test]
+fn help_documents_the_surface() {
+    playr()
+        .arg("--help")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("URL_OR_FILE"))
+        .stdout(predicate::str::contains("--player"))
+        .stdout(predicate::str::contains("Only use this on content"));
+}
+
+#[test]
+fn version_matches_package() {
+    playr()
+        .arg("--version")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains(env!("CARGO_PKG_VERSION")));
+}
+
+#[test]
+fn unsupported_target_exits_3() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let ytdlp = script(
+        dir.path(),
+        "fake-ytdlp",
+        "echo 'ERROR: Unsupported URL: https://example.com/x' >&2\nexit 1",
+    );
+    let player = logging_player(dir.path());
+
+    playr()
+        .env("PLAYR_TEST_LOG", dir.path().join("player.log"))
+        .arg("--ytdlp-bin")
+        .arg(&ytdlp)
+        .arg("--player")
+        .arg(&player)
+        .arg("https://example.com/watch/1")
+        .assert()
+        .code(3)
+        .stderr(predicate::str::contains("could not resolve a stream"))
+        .stderr(predicate::str::contains("Unsupported URL"));
+}
+
+#[test]
+fn single_url_is_handed_to_the_player() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let ytdlp = script(
+        dir.path(),
+        "fake-ytdlp",
+        "echo 'https://cdn.example.com/a.mp4'\nexit 0",
+    );
+    let player = logging_player(dir.path());
+    let log = dir.path().join("player.log");
+
+    playr()
+        .env("PLAYR_TEST_LOG", &log)
+        .arg("--ytdlp-bin")
+        .arg(&ytdlp)
+        .arg("--player")
+        .arg(&player)
+        .arg("https://example.com/watch/1")
+        .assert()
+        .success();
+
+    let logged = fs::read_to_string(log).expect("player log");
+    assert!(
+        logged.contains("https://cdn.example.com/a.mp4"),
+        "player did not receive the resolved URL: {logged}"
+    );
+}
+
+#[test]
+fn direct_media_never_calls_ytdlp() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let marker = dir.path().join("ytdlp-called");
+    let ytdlp = script(
+        dir.path(),
+        "fake-ytdlp",
+        &format!("touch '{}'\nexit 1", marker.display()),
+    );
+    let player = logging_player(dir.path());
+    let log = dir.path().join("player.log");
+
+    playr()
+        .env("PLAYR_TEST_LOG", &log)
+        .arg("--ytdlp-bin")
+        .arg(&ytdlp)
+        .arg("--player")
+        .arg(&player)
+        .arg("https://cdn.example.com/movie.mp4?token=abc")
+        .assert()
+        .success();
+
+    assert!(!marker.exists(), "yt-dlp should not run for direct media");
+    assert!(fs::read_to_string(log)
+        .expect("player log")
+        .contains("movie.mp4"));
+}
+
+#[test]
+fn dry_run_prints_the_player_command() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let player = logging_player(dir.path());
+
+    playr()
+        .env("PLAYR_TEST_LOG", dir.path().join("player.log"))
+        .arg("--player")
+        .arg(&player)
+        .arg("--no-ytdlp")
+        .arg("--dry-run")
+        .arg("https://cdn.example.com/live.m3u8")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("fake-player"))
+        .stdout(predicate::str::contains("live.m3u8"));
+}
+
+#[test]
+fn missing_player_is_reported() {
+    playr()
+        .arg("--player")
+        .arg("definitely-not-a-player")
+        .arg("--no-ytdlp")
+        .arg("https://cdn.example.com/a.mp4")
+        .assert()
+        .code(1)
+        .stderr(predicate::str::contains("player not found"));
+}
+
+#[test]
+fn out_of_range_quality_is_a_usage_error() {
+    playr()
+        .arg("--quality")
+        .arg("99999")
+        .arg("https://cdn.example.com/a.mp4")
+        .assert()
+        .code(2);
+}
+
+#[test]
+fn verbose_flag_is_accepted() {
+    playr()
+        .arg("-v")
+        .arg("-n")
+        .arg("--no-ytdlp")
+        .arg("https://cdn.example.com/a.mp4")
+        .assert()
+        .success();
+}
+
+#[test]
+fn extra_ytdlp_args_reach_the_subprocess() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let seen = dir.path().join("ytdlp-args.log");
+    let ytdlp = script(
+        dir.path(),
+        "fake-ytdlp",
+        "printf '%s\\n' \"$@\" > \"$PLAYR_TEST_YTDLP_LOG\"\necho 'https://cdn.example.com/a.mp4'\nexit 0",
+    );
+    let player = logging_player(dir.path());
+
+    playr()
+        .env("PLAYR_TEST_LOG", dir.path().join("player.log"))
+        .env("PLAYR_TEST_YTDLP_LOG", &seen)
+        .arg("--ytdlp-bin")
+        .arg(&ytdlp)
+        .arg("--ytdlp-arg=--cookies-from-browser")
+        .arg("--ytdlp-arg=chrome")
+        .arg("--player")
+        .arg(&player)
+        .arg("https://example.com/watch/1")
+        .assert()
+        .success();
+
+    let logged = fs::read_to_string(seen).expect("yt-dlp args log");
+    assert!(logged.contains("--cookies-from-browser"));
+    assert!(logged.contains("chrome"));
+}
+
+#[test]
+fn local_stream_server_is_played_without_ytdlp() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let marker = dir.path().join("ytdlp-called");
+    let ytdlp = script(
+        dir.path(),
+        "fake-ytdlp",
+        &format!("touch '{}'\nexit 1", marker.display()),
+    );
+    let player = logging_player(dir.path());
+    let log = dir.path().join("player.log");
+
+    playr()
+        .env("PLAYR_TEST_LOG", &log)
+        .arg("--ytdlp-bin")
+        .arg(&ytdlp)
+        .arg("--player")
+        .arg(&player)
+        .arg("http://127.0.0.1:3347/api/v1/torrent/abc/stream/5")
+        .assert()
+        .success();
+
+    assert!(!marker.exists(), "yt-dlp should not run for a local server");
+    assert!(fs::read_to_string(log)
+        .expect("player log")
+        .contains("stream/5"));
+}
+
+#[test]
+fn cookies_flag_reaches_ytdlp() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let seen = dir.path().join("ytdlp-args.log");
+    let ytdlp = script(
+        dir.path(),
+        "fake-ytdlp",
+        "printf '%s\\n' \"$@\" > \"$PLAYR_TEST_YTDLP_LOG\"\necho 'https://cdn.example.com/a.mp4'\nexit 0",
+    );
+    let player = logging_player(dir.path());
+
+    playr()
+        .env("PLAYR_TEST_LOG", dir.path().join("player.log"))
+        .env("PLAYR_TEST_YTDLP_LOG", &seen)
+        .arg("--ytdlp-bin")
+        .arg(&ytdlp)
+        .arg("--cookies")
+        .arg("chrome")
+        .arg("--player")
+        .arg(&player)
+        .arg("https://example.com/watch/1")
+        .assert()
+        .success();
+
+    let logged = fs::read_to_string(seen).expect("yt-dlp args log");
+    assert!(logged.contains("--cookies-from-browser"));
+    assert!(logged.contains("chrome"));
+}
+
+/// A curl double that answers catalog searches and metadata lookups.
+fn fake_catalog(dir: &Path, search_json: &str, metadata_json: &str) -> PathBuf {
+    let body = format!(
+        "case \"$*\" in\n  *advancedsearch*) printf '%s' '{search_json}' ;;\n  *metadata/*) printf '%s' '{metadata_json}' ;;\n  *) echo \"fake curl: unexpected: $*\" >&2; exit 1 ;;\nesac"
+    );
+    script(dir, "fake-curl", &body)
+}
+
+const TWO_MATCHES: &str = r#"{"response":{"numFound":2,"docs":[{"identifier":"sintel-trailer","title":"Sintel Trailer","downloads":900},{"identifier":"sintel","title":"Sintel","year":2010,"downloads":10}]}}"#;
+const SINTEL_FILES: &str = r#"{"files":[{"name":"sintel-240.mp4","size":"100","height":"240"},{"name":"sintel-1080.mp4","size":"500","height":"1080"},{"name":"Sintel.en.srt","size":"1"}]}"#;
+
+#[test]
+fn find_lists_matches_best_first() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let curl = fake_catalog(dir.path(), TWO_MATCHES, SINTEL_FILES);
+
+    playr()
+        .arg("--curl-bin")
+        .arg(&curl)
+        .args(["find", "Sintel", "--list"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("1. Sintel (2010)"))
+        .stdout(predicate::str::contains("2. Sintel Trailer"));
+}
+
+#[test]
+fn find_plays_the_best_quality_file() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let curl = fake_catalog(dir.path(), TWO_MATCHES, SINTEL_FILES);
+    let player = logging_player(dir.path());
+    let log = dir.path().join("player.log");
+
+    playr()
+        .env("PLAYR_TEST_LOG", &log)
+        .arg("--curl-bin")
+        .arg(&curl)
+        .arg("--player")
+        .arg(&player)
+        .args(["find", "Sintel"])
+        .assert()
+        .success();
+
+    let logged = fs::read_to_string(log).expect("player log");
+    assert!(
+        logged.contains("sintel-1080.mp4"),
+        "expected the tallest file, got: {logged}"
+    );
+    assert!(logged.contains("https://archive.org/download/sintel/"));
+}
+
+#[test]
+fn find_respects_the_quality_cap() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let curl = fake_catalog(dir.path(), TWO_MATCHES, SINTEL_FILES);
+    let player = logging_player(dir.path());
+    let log = dir.path().join("player.log");
+
+    playr()
+        .env("PLAYR_TEST_LOG", &log)
+        .arg("--curl-bin")
+        .arg(&curl)
+        .arg("--player")
+        .arg(&player)
+        .args(["--quality", "720", "find", "Sintel"])
+        .assert()
+        .success();
+
+    let logged = fs::read_to_string(log).expect("player log");
+    assert!(
+        logged.contains("sintel-240.mp4"),
+        "expected the file under the cap, got: {logged}"
+    );
+}
+
+#[test]
+fn find_without_matches_exits_3() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let curl = fake_catalog(
+        dir.path(),
+        r#"{"response":{"numFound":0,"docs":[]}}"#,
+        SINTEL_FILES,
+    );
+
+    playr()
+        .arg("--curl-bin")
+        .arg(&curl)
+        .args(["find", "nothing at all"])
+        .assert()
+        .code(3)
+        .stderr(predicate::str::contains("no playable match"));
+}
+
+#[test]
+fn a_bare_title_is_searched_and_played() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let curl = fake_catalog(dir.path(), TWO_MATCHES, SINTEL_FILES);
+    let player = logging_player(dir.path());
+    let log = dir.path().join("player.log");
+
+    playr()
+        .env("PLAYR_TEST_LOG", &log)
+        .arg("--curl-bin")
+        .arg(&curl)
+        .arg("--no-library")
+        .arg("--player")
+        .arg(&player)
+        .arg("Sintel")
+        .assert()
+        .success();
+
+    assert!(fs::read_to_string(log)
+        .expect("player log")
+        .contains("sintel-1080.mp4"));
+}
+
+#[test]
+fn no_search_keeps_bare_words_as_file_targets() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let player = logging_player(dir.path());
+    let log = dir.path().join("player.log");
+
+    playr()
+        .env("PLAYR_TEST_LOG", &log)
+        .arg("--no-search")
+        .arg("--player")
+        .arg(&player)
+        .arg("Sintel")
+        .assert()
+        .success();
+
+    assert!(fs::read_to_string(log)
+        .expect("player log")
+        .contains("Sintel"));
+}
+
+#[test]
+fn out_of_range_pick_is_a_usage_error() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let curl = fake_catalog(dir.path(), TWO_MATCHES, SINTEL_FILES);
+
+    playr()
+        .arg("--curl-bin")
+        .arg(&curl)
+        .args(["find", "Sintel", "--pick", "9"])
+        .assert()
+        .code(2)
+        .stderr(predicate::str::contains("only 2 match"));
+}
+
+#[test]
+fn library_plays_a_local_file_before_searching() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let library = dir.path().join("Videos");
+    fs::create_dir_all(&library).expect("create library");
+    let film = library.join("DC League of Super-Pets (2022).mkv");
+    fs::write(&film, b"x").expect("write film");
+
+    let player = logging_player(dir.path());
+    let log = dir.path().join("player.log");
+
+    playr()
+        .env("PLAYR_TEST_LOG", &log)
+        .env("PLAYR_LIBRARY", &library)
+        .arg("--player")
+        .arg(&player)
+        .arg("DC League of Super-Pets")
+        .assert()
+        .success()
+        .stderr(predicate::str::contains("(library)"));
+
+    let logged = fs::read_to_string(log).expect("player log");
+    assert!(
+        logged.contains("DC League of Super-Pets (2022).mkv"),
+        "expected the local file, got: {logged}"
+    );
+}
+
+#[test]
+fn magnet_is_handed_to_bitplay() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let log = dir.path().join("bitplay.log");
+    let bitplay = script(
+        dir.path(),
+        "fake-bitplay",
+        "printf '%s\\n' \"$*\" >> \"$BITPLAY_TEST_LOG\"\n         case $1 in\n  add) printf 'Added: Sintel\\nPlay it with: bitplay play abc123\\n' ;;\nesac",
+    );
+
+    playr()
+        .env("BITPLAY_TEST_LOG", &log)
+        .arg("--bitplay-bin")
+        .arg(&bitplay)
+        .arg("magnet:?xt=urn:btih:deadbeef&dn=Sintel")
+        .assert()
+        .success();
+
+    let logged = fs::read_to_string(log).expect("bitplay log");
+    assert!(
+        logged.contains("add magnet:?xt=urn:btih:deadbeef&dn=Sintel"),
+        "expected the magnet to be added, got: {logged}"
+    );
+    assert!(
+        logged.contains("play abc123"),
+        "expected playback, got: {logged}"
+    );
+}
+
+/// A curl double answering every search engine: YTS by API, 1337x by
+/// category-search listing plus detail page, and the archive catalog.
+fn fake_search_curl(
+    dir: &Path,
+    yts_json: &str,
+    x1337_listing: &str,
+    x1337_detail: &str,
+) -> PathBuf {
+    let body = format!(
+        "case \"$*\" in\n  \
+         *list_movies*) printf '%s' '{yts_json}' ;;\n  \
+         *1337x.to/torrent/*) printf '%s' '{x1337_detail}' ;;\n  \
+         *category-search*) printf '%s' '{x1337_listing}' ;;\n  \
+         *advancedsearch*) printf '%s' '{TWO_MATCHES}' ;;\n  \
+         *metadata/*) printf '%s' '{SINTEL_FILES}' ;;\n  \
+         *) echo \"fake curl: unexpected: $*\" >&2; exit 1 ;;\n\
+         esac"
+    );
+    script(dir, "fake-curl", &body)
+}
+
+fn fake_bitplay(dir: &Path) -> (PathBuf, PathBuf) {
+    let log = dir.join("bitplay.log");
+    let bitplay = script(
+        dir,
+        "fake-bitplay",
+        "printf '%s\\n' \"$*\" >> \"$BITPLAY_TEST_LOG\"\ncase $1 in\n  add) printf 'Play it with: bitplay play abc123\\n' ;;\nesac",
+    );
+    (bitplay, log)
+}
+
+const YTS_SINTEL: &str = r#"{"status":"ok","data":{"movie_count":1,"movies":[{"title":"Sintel","title_english":"Sintel","title_long":"Sintel (2010)","year":2010,"torrents":[{"hash":"A779FA758F2229586EEBC2E5960EB32FE5659596","quality":"720p","seeds":39,"peers":8},{"hash":"B779FA758F2229586EEBC2E5960EB32FE5659596","quality":"1080p","seeds":120,"peers":9}]}]}}"#;
+const YTS_EMPTY: &str = r#"{"status":"ok","data":{"movie_count":0}}"#;
+const X1337_LISTING: &str = r#"<table><tbody><tr><td class="coll-1 name"><a href="/torrent/111/Sintel-2010-1080p/">Sintel 2010 1080p BluRay x264</a></td><td class="coll-2 time">2024</td><td class="coll-3 seeds">1234</td><td class="coll-4 leeches">5</td><td class="coll-5 size">1.4 GB</td></tr></tbody></table>"#;
+const X1337_DETAIL: &str = r#"<div class="detail magnet"><a href="magnet:?xt=urn:btih:CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC&amp;dn=Sintel+2010">Magnet Download</a></div>"#;
+
+#[test]
+fn find_lists_yts_matches_best_first() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let curl = fake_search_curl(dir.path(), YTS_SINTEL, "", "");
+
+    playr()
+        .arg("--curl-bin")
+        .arg(&curl)
+        .args(["find", "Sintel", "--list"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains(
+            "1. Sintel (2010) [1080p · YTS · 120 seeds]",
+        ))
+        .stdout(predicate::str::contains(
+            "2. Sintel (2010) [720p · YTS · 39 seeds]",
+        ));
+}
+
+#[test]
+fn find_plays_a_yts_match_through_bitplay() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let curl = fake_search_curl(dir.path(), YTS_SINTEL, "", "");
+    let (bitplay, log) = fake_bitplay(dir.path());
+
+    playr()
+        .env("BITPLAY_TEST_LOG", &log)
+        .arg("--curl-bin")
+        .arg(&curl)
+        .arg("--bitplay-bin")
+        .arg(&bitplay)
+        .args(["find", "Sintel"])
+        .assert()
+        .success();
+
+    let logged = fs::read_to_string(log).expect("bitplay log");
+    // The best-seeded variant wins, and its hash becomes the magnet bitplay adds.
+    assert!(
+        logged.contains("add magnet:?xt=urn:btih:b779fa758f2229586eebc2e5960eb32fe5659596"),
+        "expected the 1080p YTS magnet, got: {logged}"
+    );
+    assert!(logged.contains("&dn=Sintel%20%282010%29"), "{logged}");
+    assert!(logged.contains("play abc123"), "{logged}");
+}
+
+#[test]
+fn a_dead_torrent_copy_falls_through_to_the_next_match() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let curl = fake_search_curl(dir.path(), YTS_SINTEL, "", "");
+    let log = dir.path().join("bitplay.log");
+    // The 1080p copy (hash B779…) is dead: bitplay add fails for it, as it
+    // does when no peer ever serves the torrent metadata. The 720p copy works.
+    let bitplay = script(
+        dir.path(),
+        "fake-bitplay",
+        "printf '%s\\n' \"$*\" >> \"$BITPLAY_TEST_LOG\"\ncase $1 in\n  add) case $2 in *b779fa*) echo 'bitplay: could not add torrent' >&2; exit 1 ;; esac; printf 'Play it with: bitplay play abc123\\n' ;;\nesac",
+    );
+
+    playr()
+        .env("BITPLAY_TEST_LOG", &log)
+        .arg("--curl-bin")
+        .arg(&curl)
+        .arg("--bitplay-bin")
+        .arg(&bitplay)
+        .args(["find", "Sintel"])
+        .assert()
+        .success()
+        .stderr(predicate::str::contains("trying the next match"));
+
+    let logged = fs::read_to_string(log).expect("bitplay log");
+    assert!(
+        logged.contains("add magnet:?xt=urn:btih:b779fa"),
+        "{logged}"
+    );
+    assert!(
+        logged.contains("add magnet:?xt=urn:btih:a779fa"),
+        "expected the 720p copy to be tried next, got: {logged}"
+    );
+    assert!(logged.contains("play abc123"), "{logged}");
+}
+
+#[test]
+fn when_every_torrent_copy_is_dead_the_archive_copy_plays() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let curl = fake_search_curl(dir.path(), YTS_SINTEL, "", "");
+    let bitplay = script(
+        dir.path(),
+        "fake-bitplay",
+        "echo 'bitplay: could not add torrent' >&2\nexit 1",
+    );
+    let player = logging_player(dir.path());
+    let log = dir.path().join("player.log");
+
+    playr()
+        .env("PLAYR_TEST_LOG", &log)
+        .arg("--curl-bin")
+        .arg(&curl)
+        .arg("--bitplay-bin")
+        .arg(&bitplay)
+        .arg("--player")
+        .arg(&player)
+        .args(["find", "Sintel"])
+        .assert()
+        .success();
+
+    let logged = fs::read_to_string(log).expect("player log");
+    assert!(
+        logged.contains("https://archive.org/download/sintel/sintel-1080.mp4"),
+        "expected the Archive copy after all torrent copies failed, got: {logged}"
+    );
+}
+
+#[test]
+fn find_respects_the_quality_cap_on_torrent_matches() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let curl = fake_search_curl(dir.path(), YTS_SINTEL, "", "");
+    let (bitplay, log) = fake_bitplay(dir.path());
+
+    playr()
+        .env("BITPLAY_TEST_LOG", &log)
+        .arg("--curl-bin")
+        .arg(&curl)
+        .arg("--bitplay-bin")
+        .arg(&bitplay)
+        .args(["-q", "720", "find", "Sintel"])
+        .assert()
+        .success();
+
+    let logged = fs::read_to_string(log).expect("bitplay log");
+    assert!(
+        logged.contains("a779fa758f2229586eebc2e5960eb32fe5659596"),
+        "expected the 720p YTS magnet under the cap, got: {logged}"
+    );
+}
+
+#[test]
+fn find_plays_a_1337x_match_through_bitplay() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    // YTS has nothing, so the 1337x Movies category search supplies the hit;
+    // its magnet is read from the detail page once chosen.
+    let curl = fake_search_curl(dir.path(), YTS_EMPTY, X1337_LISTING, X1337_DETAIL);
+    let (bitplay, log) = fake_bitplay(dir.path());
+
+    playr()
+        .env("BITPLAY_TEST_LOG", &log)
+        .arg("--curl-bin")
+        .arg(&curl)
+        .arg("--bitplay-bin")
+        .arg(&bitplay)
+        .args(["find", "Sintel", "--list"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("[1080p · 1337x · 1234 seeds]"));
+
+    playr()
+        .env("BITPLAY_TEST_LOG", &log)
+        .arg("--curl-bin")
+        .arg(&curl)
+        .arg("--bitplay-bin")
+        .arg(&bitplay)
+        .args(["find", "Sintel"])
+        .assert()
+        .success();
+
+    let logged = fs::read_to_string(log).expect("bitplay log");
+    assert!(
+        logged.contains(
+            "add magnet:?xt=urn:btih:CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC&dn=Sintel+2010"
+        ),
+        "expected the detail-page magnet (entities decoded), got: {logged}"
+    );
+    assert!(logged.contains("play abc123"), "{logged}");
+}
+
+#[test]
+fn no_torrent_searches_only_the_archive() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let curl = fake_search_curl(dir.path(), YTS_SINTEL, X1337_LISTING, X1337_DETAIL);
+
+    playr()
+        .arg("--curl-bin")
+        .arg(&curl)
+        .arg("--no-torrent")
+        .args(["find", "Sintel", "--list"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("1. Sintel (2010)"))
+        .stdout(predicate::str::contains("2. Sintel Trailer"))
+        .stdout(predicate::str::contains("YTS").not());
+}
+
+#[test]
+fn magnet_failure_reports_bitplay_output() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let bitplay = script(
+        dir.path(),
+        "fake-bitplay",
+        "echo 'bitplay: VPN is not connected' >&2
+exit 1",
+    );
+
+    playr()
+        .arg("--bitplay-bin")
+        .arg(&bitplay)
+        .arg("magnet:?xt=urn:btih:deadbeef")
+        .assert()
+        .code(1)
+        .stderr(predicate::str::contains("VPN is not connected"));
+}

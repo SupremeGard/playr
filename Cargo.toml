@@ -1,0 +1,48 @@
+[package]
+name = "playr"
+version = "0.4.0"
+edition = "2021"
+rust-version = "1.85"
+description = "Play any media URL or file in VLC, mpv, or any other player, resolving web pages with yt-dlp"
+license = "MIT"
+keywords = ["cli", "media", "vlc", "mpv", "yt-dlp"]
+categories = ["command-line-utilities", "multimedia"]
+readme = "README.md"
+exclude = ["/.github", "/.agents", "/skills-lock.json"]
+
+[dependencies]
+# CLI parsing: derive keeps the flag surface declarative and self-documenting.
+clap = { version = "4.5", features = ["derive", "env"] }
+# Typed library errors; Display/source/From generated, no runtime cost.
+thiserror = "2.0"
+# Diagnostics on stderr; silent unless -v/-vv or PLAYR_LOG is set.
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+# Parsing archive.org's JSON search and metadata responses for `playr find`.
+# HTTP itself stays in curl, so no TLS stack or async runtime is pulled in.
+serde_json = "1.0"
+
+[dev-dependencies]
+assert_cmd = "2.0"
+predicates = "3.1"
+tempfile = "3.14"
+
+[lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+# Deliberate trade-offs, documented here rather than scattered as attributes.
+module_name_repetitions = "allow"
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+must_use_candidate = "allow"
+
+[profile.release]
+opt-level = "z"
+strip = true
+lto = true
+codegen-units = 1
+panic = "abort"
