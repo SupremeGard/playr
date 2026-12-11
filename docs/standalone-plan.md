@@ -65,9 +65,13 @@ Phase 0/1 commits on `main` (post-0.6.0, unreleased).
   yt-dlp is used automatically when no `yt-dlp` is on PATH). ffmpeg
   spec/resolution recorded; extraction deferred (no clean pinned
   cross-platform archive source yet).
+- Done: `curl` subprocess replaced by in-process `ureq` for all
+  built-in engine HTTP and tool downloads; engine endpoints are
+  env-overridable (`PLAYR_KNABEN_URL`, `PLAYR_YTS_URL`,
+  `PLAYR_ARCHIVE_API`, `PLAYR_ARCHIVE_METADATA`, `PLAYR_X1337_BASE`),
+  which the loopback fixture-server tests use.
 - Not done: download-on-demand CLI (`--download-tools`/setup) wiring
-  `provision()` into the binary, and replacing `curl` subprocesses
-  with an in-process HTTP client (`ureq`) behind the Phase 0 seams.
+  `provision()` into the binary.
 
 ## Phase 4 — History, `--next`, `--continue` ◐ partial
 
@@ -90,4 +94,5 @@ Phase 0/1 commits on `main` (post-0.6.0, unreleased).
 - Phase 2 changed messages only where the removed external tools
   forced it; CLI surface: `--season`/`--episode` (Phase 1), then
   `--vpn-iface`/`--allow-no-vpn` replacing the removed tool flags.
-- Tests never touch the network (fake `curl`/`yt-dlp`/player scripts).
+- Tests never touch the network (fake `yt-dlp`/player scripts plus a
+  loopback fixture HTTP server for the search engines).

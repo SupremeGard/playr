@@ -4,6 +4,17 @@ All notable changes to this project are documented here, following
 [Keep a Changelog](https://keepachangelog.com/) loosely. Versions follow
 Cargo's 0.x semantics: a minor bump may break the library API.
 
+## [0.10.0] - 2026-12-12
+
+### Breaking changes
+
+- Search HTTP no longer shells out to `curl`: all built-in engines
+  (Knaben, YTS, 1337x, Internet Archive) and managed-tool downloads now
+  use in-process `ureq` (rustls). `--curl-bin` / `PLAYR_CURL` and
+  `Error::CurlMissing` are removed. Engine endpoints can be overridden
+  with `PLAYR_KNABEN_URL`, `PLAYR_YTS_URL`, `PLAYR_ARCHIVE_API`,
+  `PLAYR_ARCHIVE_METADATA`, and `PLAYR_X1337_BASE`.
+
 ## [0.9.0] - 2026-12-12
 
 ### Added

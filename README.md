@@ -32,7 +32,6 @@ the Internet Archive film collection actually hold.
 | ---- | ---------- | ------------------------ |
 | Rust 1.85+ | building | `omarchy pkg add rustup` then `rustup default stable` |
 | `yt-dlp` | any web page | `omarchy pkg add yt-dlp` |
-| `curl` | title search (`find`) | `omarchy pkg add curl` |
 | `ffmpeg` | streams that need merging | `omarchy pkg add ffmpeg` |
 | `vlc` (default player) | playback | `omarchy pkg add vlc` |
 | `mpv` (optional) | lighter player, better `--pipe` | `omarchy pkg add mpv` |
@@ -145,7 +144,6 @@ playr find [OPTIONS] <TITLE>... [-- <player args>...]
 | `--no-search` | Never treat a bare word as a title; play it as a file or URL |
 | `--no-library` | Skip local film folders and search only the catalog engines |
 | `--library <DIR>` | Scan this folder for local films; repeat for several (default: `~/Videos`, `~/Movies`, `~/Downloads`, or `$PLAYR_LIBRARY`) |
-| `--curl-bin <PATH>` | `curl` executable used by `find` (default: `curl`) |
 | `--vpn-iface <NAME>` | VPN interface magnet links require (default: any of `tun0`, `tun1`, `wg0`, `wg1`, `tailscale0` in `/sys/class/net`) |
 | `--allow-no-vpn` | Bypass the VPN gate for magnet links (traffic is then not VPN-protected) |
 
@@ -198,7 +196,6 @@ Environment variables:
 | Variable | Meaning |
 | -------- | ------- |
 | `PLAYR_YTDLP` | Default for `--ytdlp-bin` |
-| `PLAYR_CURL` | Default for `--curl-bin` |
 | `PLAYR_VPN_IFACE` | Default for `--vpn-iface` |
 | `PLAYR_LIBRARY` | Colon-separated folders to scan instead of the defaults |
 | `PLAYR_LOG` | Log filter, e.g. `playr=debug`; overrides `-v` |
@@ -248,7 +245,7 @@ Environment variables:
    `open-film-trust`, and similar). User-upload buckets are skipped because a
    self-declared public-domain mark there cannot be verified. A torrent
    engine that is down or refuses the request is skipped, never fatal: the
-   next engine is tried. 1337x commonly answers curl with a Cloudflare
+   next engine is tried. 1337x commonly answers HTTP clients with a Cloudflare
    challenge (`403`, `cf-mitigated: challenge`); fetches are direct-only, so a
    challenged 1337x is skipped for that search and Knaben (covering many of
    the same trackers), YTS and the Archive still run.
@@ -282,7 +279,6 @@ Environment variables:
 | `invalid magnet link: …` | The magnet could not be parsed offline (e.g. a truncated infohash); copy the full link. |
 | `torrent failed: timed out waiting for torrent metadata` | That copy is dead (nobody serves its metadata); `find` moves to the next match automatically. |
 | Local film not found | Check it is under a scanned folder or pass `--library /path`; only video extensions are indexed. |
-| `search failed: curl is not installed` | `omarchy pkg add curl`; title search needs it. |
 | `search failed: …` with a network error | archive.org is unreachable (torrent engines are tried first and skipped silently on failure; rerun with `-vv` to see which). Playing URLs and files still works offline. |
 | Wrong film was picked | `playr find "title" --list`, then `--pick <N>`. |
 | A bare word is searched when it is a file | Put `./` in front of the path or add `--no-search`. |
@@ -307,7 +303,8 @@ RUSTDOCFLAGS="-D warnings" cargo doc --no-deps
 
 The test suite is 115 unit tests (including proptest properties for the
 parsers and normalisation), 41 end-to-end tests that run the real binary
-against fake `yt-dlp`, `curl` and player shell scripts, and 6 doctests, so
+against fake `yt-dlp` and player shell scripts plus a loopback fixture
+HTTP server, and 6 doctests, so
 nothing touches the network. CI (`.github/workflows/ci.yml`) runs the same
 commands, the rustdoc build, an MSRV (Rust 1.85) check, and a release build.
 
@@ -341,7 +338,8 @@ Rules the code follows: the library never calls `process::exit` and never
 installs a `tracing` subscriber (that is `main.rs`'s job); errors are
 typed so callers can match on them; diagnostics go to stderr via `tracing` while
 user output stays on stdout; subprocess access is confined to the wrappers
-(`ytdlp`, `player`, the `curl` calls in `search`/`torrent`,
+(`ytdlp`, `player`; search HTTP is in-process via `ureq` in
+`search`/`torrent`/`knaben`,
 and the `sh -c command -v` probe in `util`); torrent traffic runs
 in-process through `embedded` (`librqbit`).
 
@@ -353,8 +351,9 @@ in-process through `embedded` (`librqbit`).
 - Local library matching is filename-based only. It does not read metadata,
   subtitles or hashes, so a badly named file will not be found.
 - Magnet links are played by the embedded torrent engine behind a fail-closed
-  VPN gate (`--vpn-iface` / `--allow-no-vpn`); subtitles are not plumbed
-  through yet, and v2-only (BEP-52) magnets are not supported.
+  VPN gate (`--vpn-iface` / `--allow-no-vpn`); a subtitle file from the
+  torrent is downloaded and passed to the player when one is present, and
+  v2-only (BEP-52) magnets are not supported.
 - Title search covers your local library, the Knaben meta-search and the
   YTS and 1337x Movies torrent indexes (main engines, via magnet links
   through the embedded engine and its VPN
@@ -364,7 +363,7 @@ in-process through `embedded` (`librqbit`).
   verified). It is not a search over Netflix, Prime, or Disney+. If a title
   is missing everywhere, `playr` says so rather than guessing.
 - 1337x puts its pages behind a Cloudflare challenge that often refuses
-  `curl` requests outright (HTTP 403); fetches are direct-only, so a
+  HTTP requests outright (HTTP 403); fetches are direct-only, so a
   challenged 1337x is skipped for that search and Knaben, YTS (then the
   Archive) still run. YTS mirrors also move domains; the client uses
   `yts.pw`.

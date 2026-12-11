@@ -241,7 +241,7 @@ pub enum Error {
     MissingOutput,
 
     /// Downloading a self-provisioned tool failed.
-    /// `detail` is curl's error line, or a synthesized explanation.
+    /// `detail` is the download error text (HTTP status or transport failure).
     #[error("failed to download {tool}: {detail}")]
     ToolDownloadFailed {
         /// Tool name, e.g. `yt-dlp`.
