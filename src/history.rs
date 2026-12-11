@@ -1,0 +1,800 @@
+//! Watch history: what was played, and what episode comes next.
+//!
+//! This module is the datastore core only. [`History::record`] dedups by
+//! normalized title + kind + season/episode, [`History::next_episode`]
+//! derives the next episode number, and [`load`]/[`save`] persist the whole
+//! history as one JSON file. CLI wiring (`--next` / `--continue`) is a later
+//! phase and intentionally absent here.
+//!
+//! File format (version 1):
+//!
+//! ```json
+//! {
+//!   "version": 1,
+//!   "entries": [
+//!     { "title": "Sintel", "kind": "movie", "played_at": 1700000000 },
+//!     {
+//!       "title": "Dark",
+//!       "kind": "episode",
+//!       "season": 1,
+//!       "episode": 2,
+//!       "played_at": 1700000060
+//!     }
+//!   ]
+//! }
+//! ```
+//!
+//! `played_at` is Unix seconds. `season`/`episode` are omitted when `None`
+//! and accepted as missing or `null` when reading, so hand-edited and older
+//! files still load. Unknown fields are ignored at every level. A missing,
+//! non-integer, or unknown future `version` loads as an empty history (with
+//! a `debug!` log) rather than being guessed at.
+
+#![expect(
+    dead_code,
+    reason = "datastore core is unwired until the CLI phase adds --next/--continue"
+)]
+
+use std::env;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use serde_json::{Map, Value};
+use tracing::debug;
+
+use crate::error::{Error, Result};
+use crate::util::normalize;
+
+/// Current on-disk format version, written as `"version"` in the JSON.
+pub(crate) const FORMAT_VERSION: u64 = 1;
+
+/// Whether a history entry is a film or one episode of a series.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum HistoryKind {
+    /// A standalone film; `season`/`episode` are normally `None`.
+    #[default]
+    Movie,
+    /// One episode; its season/episode identify it within the series.
+    Episode,
+}
+
+impl HistoryKind {
+    /// JSON spelling used on disk.
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::Movie => "movie",
+            Self::Episode => "episode",
+        }
+    }
+
+    /// Parse the JSON spelling, case-insensitively.
+    fn from_json(text: &str) -> Option<Self> {
+        if text.eq_ignore_ascii_case("movie") {
+            Some(Self::Movie)
+        } else if text.eq_ignore_ascii_case("episode") {
+            Some(Self::Episode)
+        } else {
+            None
+        }
+    }
+}
+
+/// One playback: a title as played/displayed, what it was, and when.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub(crate) struct HistoryEntry {
+    /// Title as played/displayed; matching never uses this verbatim, only
+    /// its [`normalize`]d form.
+    pub title: String,
+    /// Film or episode.
+    pub kind: HistoryKind,
+    /// Season number for episodes, when known.
+    pub season: Option<u32>,
+    /// Episode number within the season, when known.
+    pub episode: Option<u32>,
+    /// When it was played, in Unix seconds.
+    pub played_at: u64,
+}
+
+impl HistoryEntry {
+    /// A film entry at an explicit timestamp.
+    pub(crate) fn movie(title: impl Into<String>, played_at: u64) -> Self {
+        Self {
+            title: title.into(),
+            kind: HistoryKind::Movie,
+            season: None,
+            episode: None,
+            played_at,
+        }
+    }
+
+    /// An episode entry at an explicit timestamp.
+    pub(crate) fn episode(
+        title: impl Into<String>,
+        season: Option<u32>,
+        episode: Option<u32>,
+        played_at: u64,
+    ) -> Self {
+        Self {
+            title: title.into(),
+            kind: HistoryKind::Episode,
+            season,
+            episode,
+            played_at,
+        }
+    }
+
+    /// An entry stamped with the current time.
+    ///
+    /// The clock read is checked: a system time before the Unix epoch (or
+    /// any other system-time failure) saturates to `0` instead of panicking.
+    pub(crate) fn now(
+        title: impl Into<String>,
+        kind: HistoryKind,
+        season: Option<u32>,
+        episode: Option<u32>,
+    ) -> Self {
+        Self {
+            title: title.into(),
+            kind,
+            season,
+            episode,
+            played_at: Self::now_secs_saturating(),
+        }
+    }
+
+    /// Unix seconds now, saturating to `0` before the epoch.
+    fn now_secs_saturating() -> u64 {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |elapsed| elapsed.as_secs())
+    }
+
+    /// The key that decides whether two entries are the same viewing:
+    /// normalized title, kind, and season/episode exactly as stored.
+    fn dedup_key(&self) -> (String, HistoryKind, Option<u32>, Option<u32>) {
+        (normalize(&self.title), self.kind, self.season, self.episode)
+    }
+
+    /// Encode as one JSON object; `None` season/episode are omitted.
+    fn to_json_value(&self) -> Value {
+        let mut object = Map::new();
+        object.insert("title".to_string(), Value::String(self.title.clone()));
+        object.insert(
+            "kind".to_string(),
+            Value::String(self.kind.as_str().to_string()),
+        );
+        if let Some(season) = self.season {
+            object.insert("season".to_string(), Value::from(season));
+        }
+        if let Some(episode) = self.episode {
+            object.insert("episode".to_string(), Value::from(episode));
+        }
+        object.insert("played_at".to_string(), Value::from(self.played_at));
+        Value::Object(object)
+    }
+
+    /// Decode one JSON object, or `None` when a required field is absent or
+    /// mistyped. Unknown fields are ignored.
+    fn from_json_value(value: &Value) -> Option<Self> {
+        let object = value.as_object()?;
+        let title = object.get("title")?.as_str()?.to_string();
+        let kind = HistoryKind::from_json(object.get("kind")?.as_str()?)?;
+        let played_at = object.get("played_at")?.as_u64()?;
+        // `.ok()?` turns the field's Err (malformed) into this fn's None.
+        let season = optional_u32_field(object, "season").ok()?;
+        let episode = optional_u32_field(object, "episode").ok()?;
+        Some(Self {
+            title,
+            kind,
+            season,
+            episode,
+            played_at,
+        })
+    }
+}
+
+/// An optional `u32` field: missing or `null` is `Ok(None)`, a valid
+/// non-negative integer within `u32` is `Ok(Some(_))`, anything else is
+/// `Err` (the whole entry is malformed).
+fn optional_u32_field(object: &Map<String, Value>, key: &str) -> Result<Option<u32>, ()> {
+    match object.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(value) => value
+            .as_u64()
+            .and_then(|number| u32::try_from(number).ok())
+            .map(Some)
+            .ok_or(()),
+    }
+}
+
+/// Every recorded playback, in the order they were first recorded.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub(crate) struct History {
+    /// Recorded entries; see [`History::record`] for the dedup invariant.
+    pub entries: Vec<HistoryEntry>,
+}
+
+impl History {
+    /// Record a playback.
+    ///
+    /// The dedup key is `(normalize(title), kind, season, episode)`. An
+    /// entry whose key matches a prior entry replaces it — but only the
+    /// entry with the latest `played_at` survives: a re-recorded entry with
+    /// an older timestamp (clock skew, an imported file) leaves the stored
+    /// entry untouched, while an equal or newer one takes its place and
+    /// supplies the displayed title.
+    pub(crate) fn record(&mut self, entry: HistoryEntry) {
+        let key = entry.dedup_key();
+        if let Some(existing) = self
+            .entries
+            .iter_mut()
+            .find(|prior| prior.dedup_key() == key)
+        {
+            if entry.played_at >= existing.played_at {
+                *existing = entry;
+            }
+        } else {
+            self.entries.push(entry);
+        }
+    }
+
+    /// The most recent entry whose normalized title equals `title`'s, or
+    /// `None` when nothing matches. Ties on `played_at` go to the entry
+    /// recorded last.
+    pub(crate) fn last_played(&self, title: &str) -> Option<&HistoryEntry> {
+        let needle = normalize(title);
+        self.entries
+            .iter()
+            .filter(|entry| normalize(&entry.title) == needle)
+            .max_by_key(|entry| entry.played_at)
+    }
+
+    /// The `(season, episode)` after the greatest episode recorded for
+    /// `title`.
+    ///
+    /// Only episode entries with both numbers known count; the greatest
+    /// `(season, episode)` pair (lexicographic) wins and its episode is
+    /// incremented with saturation, so `u32::MAX` stays `u32::MAX` instead
+    /// of overflowing. No recorded episode means `None`.
+    ///
+    /// Season rollover is unknowable here: once the last episode of a
+    /// season is the maximum recorded, this returns the next episode number
+    /// in that same season even if the season is finished. Knowing where a
+    /// season ends needs episode-count metadata (a TVMaze-style later
+    /// phase), which this core deliberately does not fetch.
+    pub(crate) fn next_episode(&self, title: &str) -> Option<(u32, u32)> {
+        let needle = normalize(title);
+        let greatest = self
+            .entries
+            .iter()
+            .filter(|entry| entry.kind == HistoryKind::Episode)
+            .filter(|entry| normalize(&entry.title) == needle)
+            .filter_map(|entry| Some((entry.season?, entry.episode?)))
+            .max();
+        greatest.map(|(season, episode)| (season, episode.saturating_add(1)))
+    }
+
+    /// Whether exactly this episode of `title` was recorded.
+    pub(crate) fn is_watched(&self, title: &str, season: u32, episode: u32) -> bool {
+        let needle = normalize(title);
+        self.entries.iter().any(|entry| {
+            entry.kind == HistoryKind::Episode
+                && normalize(&entry.title) == needle
+                && entry.season == Some(season)
+                && entry.episode == Some(episode)
+        })
+    }
+
+    /// Encode the whole history; see the module docs for the shape.
+    pub(crate) fn to_json_value(&self) -> Value {
+        let mut object = Map::new();
+        object.insert("version".to_string(), Value::from(FORMAT_VERSION));
+        object.insert(
+            "entries".to_string(),
+            Value::Array(
+                self.entries
+                    .iter()
+                    .map(HistoryEntry::to_json_value)
+                    .collect(),
+            ),
+        );
+        Value::Object(object)
+    }
+
+    /// Decode a whole history from a JSON value.
+    ///
+    /// Shape problems never fail: a non-object, a missing/unknown `version`,
+    /// or a missing/non-array `entries` loads as an empty history (logged
+    /// at `debug!`). Individually malformed entries are skipped (also
+    /// logged) so one bad record does not wipe the rest. Unknown fields
+    /// are ignored everywhere.
+    pub(crate) fn from_json_value(value: &Value) -> Self {
+        let Some(object) = value.as_object() else {
+            debug!("history: top level is not a JSON object; starting empty");
+            return Self::default();
+        };
+        let version = object.get("version").and_then(Value::as_u64);
+        if version != Some(FORMAT_VERSION) {
+            debug!(
+                version = ?object.get("version"),
+                supported = FORMAT_VERSION,
+                "history: missing or unsupported version; starting empty"
+            );
+            return Self::default();
+        }
+        let Some(raw_entries) = object.get("entries").and_then(Value::as_array) else {
+            debug!("history: missing or non-array entries; starting empty");
+            return Self::default();
+        };
+        let mut entries = Vec::with_capacity(raw_entries.len());
+        for raw in raw_entries {
+            match HistoryEntry::from_json_value(raw) {
+                Some(entry) => entries.push(entry),
+                None => {
+                    debug!(entry = %raw, "history: skipping malformed entry");
+                }
+            }
+        }
+        Self { entries }
+    }
+
+    /// Encode the whole history as a JSON string.
+    ///
+    /// Serializing a `Value` built from strings and integers cannot fail in
+    /// practice; if it somehow did, the empty-object fallback keeps this
+    /// total instead of panicking. [`save`] does not use this fallback: it
+    /// reports the error.
+    pub(crate) fn to_json_str(&self) -> String {
+        serde_json::to_string(&self.to_json_value()).unwrap_or_else(|error| {
+            debug!(%error, "history: serialization failed");
+            "{}".to_string()
+        })
+    }
+
+    /// Decode a whole history from a JSON string.
+    ///
+    /// Unparseable text loads as an empty history (logged at `debug!`); see
+    /// [`History::from_json_value`] for the shape rules. Never panics.
+    pub(crate) fn from_json_str(text: &str) -> Self {
+        match serde_json::from_str::<Value>(text) {
+            Ok(value) => Self::from_json_value(&value),
+            Err(error) => {
+                debug!(%error, "history: unparseable JSON; starting empty");
+                Self::default()
+            }
+        }
+    }
+}
+
+/// The history file under a state directory: `<state_home>/playr/history.json`.
+///
+/// Pure: it reads no environment. The caller passes `$XDG_STATE_HOME`, or
+/// `~/.local/state` when that is unset. When no state home could be
+/// resolved (`None`), the relative path `playr/history.json` is returned so
+/// the function stays total; see [`default_history_path`] for the
+/// environment-reading resolver.
+#[must_use]
+pub(crate) fn history_path(state_home: Option<PathBuf>) -> PathBuf {
+    // `None` defaults to the empty path, so the join yields the relative
+    // `playr/history.json` documented above.
+    state_home
+        .unwrap_or_default()
+        .join("playr")
+        .join("history.json")
+}
+
+/// The history path for this process, resolving the state home from the
+/// environment at the edge: `$XDG_STATE_HOME` when set, absolute, and
+/// non-empty; otherwise `$HOME/.local/state`; otherwise unresolved.
+#[must_use]
+pub(crate) fn default_history_path() -> PathBuf {
+    history_path(resolve_state_home())
+}
+
+fn resolve_state_home() -> Option<PathBuf> {
+    if let Some(state_home) = env::var_os("XDG_STATE_HOME") {
+        let state_home = PathBuf::from(state_home);
+        // Per the XDG spec a relative value is invalid and ignored.
+        if state_home.is_absolute() {
+            return Some(state_home);
+        }
+        debug!(
+            path = %state_home.display(),
+            "history: relative XDG_STATE_HOME ignored"
+        );
+    }
+    let home = env::var_os("HOME")?;
+    let home = PathBuf::from(home);
+    if home.as_os_str().is_empty() {
+        None
+    } else {
+        Some(home.join(".local").join("state"))
+    }
+}
+
+/// Load the history at `path`.
+///
+/// A missing, unreadable, or corrupt file loads as an empty history. The
+/// failure is logged at `debug!` rather than silently discarded, so a
+/// history that mysteriously emptied can be diagnosed with `-v`.
+#[must_use]
+pub(crate) fn load(path: &Path) -> History {
+    match fs::read_to_string(path) {
+        Ok(text) => History::from_json_str(&text),
+        Err(error) => {
+            debug!(path = %path.display(), %error, "history: not readable; starting empty");
+            History::default()
+        }
+    }
+}
+
+/// Save the history to `path` atomically.
+///
+/// The parent directory is created when needed, the JSON is written to a
+/// sibling temporary file, and the temporary file is renamed over `path`,
+/// so a crash mid-write cannot leave a half-written history behind. The
+/// temporary file is best-effort removed when writing or renaming fails.
+pub(crate) fn save(path: &Path, history: &History) -> Result<()> {
+    let text = serde_json::to_string_pretty(&history.to_json_value()).map_err(|source| {
+        Error::Io(std::io::Error::new(std::io::ErrorKind::InvalidData, source))
+    })?;
+    let text = format!("{text}\n");
+
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent).map_err(|source| Error::TempDir {
+                path: parent.to_path_buf(),
+                source,
+            })?;
+        }
+    }
+
+    let temp_path = sibling_temp_path(path);
+    if let Err(error) = fs::write(&temp_path, text) {
+        remove_quietly(&temp_path);
+        return Err(Error::Io(error));
+    }
+    if let Err(error) = fs::rename(&temp_path, path) {
+        remove_quietly(&temp_path);
+        return Err(Error::Io(error));
+    }
+    Ok(())
+}
+
+fn sibling_temp_path(path: &Path) -> PathBuf {
+    let file_name = path.file_name().map_or_else(
+        || "history.json".to_string(),
+        |name| name.to_string_lossy().into_owned(),
+    );
+    path.with_file_name(format!("{file_name}.{}.tmp", std::process::id()))
+}
+
+fn remove_quietly(path: &Path) {
+    if let Err(error) = fs::remove_file(path) {
+        debug!(path = %path.display(), %error, "history: could not remove temporary file");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use proptest::prelude::*;
+
+    use super::*;
+
+    fn movie(title: &str, played_at: u64) -> HistoryEntry {
+        HistoryEntry::movie(title, played_at)
+    }
+
+    fn episode(title: &str, season: u32, episode: u32, played_at: u64) -> HistoryEntry {
+        HistoryEntry::episode(title, Some(season), Some(episode), played_at)
+    }
+
+    #[test]
+    fn record_appends_distinct_entries() {
+        let mut history = History::default();
+        history.record(movie("Sintel", 10));
+        history.record(episode("Dark", 1, 1, 20));
+        assert_eq!(history.entries.len(), 2);
+    }
+
+    #[test]
+    fn record_replaces_same_dedup_key_keeping_latest_played_at() {
+        let mut history = History::default();
+        history.record(episode("Dark", 1, 2, 100));
+        // Same normalized title + kind + S/E, newer stamp: replaces, and the
+        // newly played display title wins.
+        history.record(episode("DARK!", 1, 2, 200));
+        assert_eq!(history.entries.len(), 1);
+        assert_eq!(history.entries[0].played_at, 200);
+        assert_eq!(history.entries[0].title, "DARK!");
+
+        // Older stamp again: the stored (latest) entry survives untouched.
+        history.record(episode("dark", 1, 2, 50));
+        assert_eq!(history.entries.len(), 1);
+        assert_eq!(history.entries[0].played_at, 200);
+        assert_eq!(history.entries[0].title, "DARK!");
+    }
+
+    #[test]
+    fn dedup_key_distinguishes_kind_and_episode() {
+        let mut history = History::default();
+        history.record(movie("Dark", 10));
+        history.record(episode("Dark", 1, 1, 20));
+        history.record(episode("Dark", 1, 2, 30));
+        history.record(episode("Dark", 2, 1, 40));
+        assert_eq!(history.entries.len(), 4);
+    }
+
+    #[test]
+    fn last_played_picks_max_stamp_by_normalized_title() {
+        let mut history = History::default();
+        history.record(movie("Sintel", 10));
+        history.record(movie("Other Film", 999));
+        history.record(episode("Sintel", 1, 1, 30));
+        let found = history.last_played("sintel").expect("sintel was recorded");
+        assert_eq!(found.played_at, 30);
+        assert_eq!(found.kind, HistoryKind::Episode);
+        assert!(history.last_played("not recorded").is_none());
+    }
+
+    #[test]
+    fn next_episode_uses_greatest_recorded_pair() {
+        let mut history = History::default();
+        history.record(episode("Dark", 1, 9, 10));
+        history.record(episode("Dark", 2, 1, 20));
+        history.record(episode("Dark", 1, 10, 30));
+        history.record(movie("Dark", 40));
+        history.record(episode("Other Show", 5, 5, 50));
+        // Greatest (season, episode) for Dark is (2, 1), not the largest
+        // episode number overall and not by recency.
+        assert_eq!(history.next_episode("dark"), Some((2, 2)));
+    }
+
+    #[test]
+    fn next_episode_is_none_without_a_recorded_episode() {
+        let mut history = History::default();
+        history.record(movie("Sintel", 10));
+        history.record(HistoryEntry::episode("Partial Show", Some(1), None, 20));
+        history.record(HistoryEntry::episode("Partial Show", None, Some(3), 30));
+        assert_eq!(history.next_episode("Sintel"), None);
+        assert_eq!(history.next_episode("Partial Show"), None);
+        assert_eq!(history.next_episode("Never Played"), None);
+    }
+
+    #[test]
+    fn next_episode_saturates_at_the_u32_ceiling() {
+        let mut history = History::default();
+        history.record(episode("Dark", 1, u32::MAX, 10));
+        assert_eq!(history.next_episode("Dark"), Some((1, u32::MAX)));
+    }
+
+    #[test]
+    fn is_watched_matches_exact_episode_by_normalized_title() {
+        let mut history = History::default();
+        history.record(episode("Dark", 1, 2, 10));
+        history.record(movie("Dark", 20));
+        assert!(history.is_watched("DARK", 1, 2));
+        assert!(!history.is_watched("Dark", 1, 3));
+        assert!(!history.is_watched("Dark", 2, 2));
+        assert!(!history.is_watched("Other", 1, 2));
+    }
+
+    #[test]
+    fn json_shape_carries_version_and_entries() {
+        let mut history = History::default();
+        history.record(movie("Sintel", 1_700_000_000));
+        history.record(episode("Dark", 1, 2, 1_700_000_060));
+        let value = history.to_json_value();
+        let text = serde_json::to_string_pretty(&value).expect("value serializes");
+        // serde_json's default Map sorts keys, so the pretty form is
+        // alphabetical regardless of insertion order above.
+        assert_eq!(
+            text,
+            "{\n  \"entries\": [\n    {\n      \"kind\": \"movie\",\n      \"played_at\": 1700000000,\n      \"title\": \"Sintel\"\n    },\n    {\n      \"episode\": 2,\n      \"kind\": \"episode\",\n      \"played_at\": 1700000060,\n      \"season\": 1,\n      \"title\": \"Dark\"\n    }\n  ],\n  \"version\": 1\n}"
+        );
+        assert_eq!(History::from_json_value(&value), history);
+        assert_eq!(History::from_json_str(&text), history);
+    }
+
+    #[test]
+    fn malformed_inputs_load_as_empty_history() {
+        let cases = [
+            "",
+            "not json",
+            "{",
+            "[]",
+            "{}",
+            "null",
+            "42",
+            "\"text\"",
+            "{\"entries\": []}",
+            "{\"version\": 1}",
+            "{\"version\": 1, \"entries\": {}}",
+            "{\"version\": \"1\", \"entries\": []}",
+            "{\"version\": 1.0, \"entries\": []}",
+        ];
+        for text in cases {
+            assert_eq!(
+                History::from_json_str(text),
+                History::default(),
+                "input: {text}"
+            );
+        }
+    }
+
+    #[test]
+    fn unknown_future_version_loads_as_empty() {
+        let text = "{\"version\": 99, \"entries\": [{\"title\": \"Sintel\", \
+                    \"kind\": \"movie\", \"played_at\": 1}]}";
+        assert_eq!(History::from_json_str(text), History::default());
+    }
+
+    #[test]
+    fn unknown_fields_are_ignored_and_bad_entries_skipped() {
+        let text = r#"{
+            "version": 1,
+            "future_field": {"anything": true},
+            "entries": [
+                {"title": "Sintel", "kind": "movie", "played_at": 10, "rating": 5},
+                {"title": "Broken", "kind": "special", "played_at": 20},
+                {"kind": "movie", "played_at": 30},
+                {"title": "Dark", "kind": "EPISODE", "season": null,
+                 "episode": 2, "played_at": 40},
+                {"title": "Negative", "kind": "movie", "played_at": -1},
+                {"title": "Overflow", "kind": "episode", "season": 4294967296,
+                 "episode": 1, "played_at": 50}
+            ]
+        }"#;
+        let history = History::from_json_str(text);
+        assert_eq!(
+            history.entries,
+            vec![
+                movie("Sintel", 10),
+                HistoryEntry::episode("Dark", None, Some(2), 40),
+            ]
+        );
+    }
+
+    #[test]
+    fn history_path_joins_state_home() {
+        assert_eq!(
+            history_path(Some(PathBuf::from("/state"))),
+            PathBuf::from("/state/playr/history.json")
+        );
+        assert_eq!(
+            history_path(None),
+            PathBuf::from("playr").join("history.json")
+        );
+    }
+
+    #[test]
+    fn save_then_load_roundtrips_through_a_tempdir() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("nested").join("playr").join("history.json");
+        let mut history = History::default();
+        history.record(movie("Sintel", 10));
+        history.record(episode("Dark", 1, 2, 20));
+
+        save(&path, &history).expect("save succeeds");
+        assert_eq!(load(&path), history);
+
+        // The atomic rename leaves no sibling temp file behind.
+        let leftovers: Vec<_> = fs::read_dir(path.parent().expect("parent"))
+            .expect("read dir")
+            .filter_map(Result::ok)
+            .map(|entry| entry.file_name())
+            .collect();
+        assert_eq!(leftovers, vec![std::ffi::OsString::from("history.json")]);
+    }
+
+    #[test]
+    fn load_of_missing_or_corrupt_file_is_empty() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let missing = dir.path().join("history.json");
+        assert_eq!(load(&missing), History::default());
+
+        let corrupt = dir.path().join("corrupt.json");
+        fs::write(&corrupt, "{not json").expect("write corrupt file");
+        assert_eq!(load(&corrupt), History::default());
+    }
+
+    #[test]
+    fn save_replaces_an_existing_file() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("history.json");
+        let mut history = History::default();
+        history.record(movie("Sintel", 10));
+        save(&path, &history).expect("first save");
+
+        history.record(movie("Sintel", 20));
+        save(&path, &history).expect("second save");
+        assert_eq!(load(&path), history);
+    }
+
+    #[test]
+    fn now_stamps_real_time() {
+        let before = HistoryEntry::now_secs_saturating();
+        let entry = HistoryEntry::now("Sintel", HistoryKind::Movie, None, None);
+        let after = HistoryEntry::now_secs_saturating();
+        assert_eq!(entry.kind, HistoryKind::Movie);
+        assert!((before..=after).contains(&entry.played_at));
+    }
+
+    /// Arbitrary history entries, including the odd shapes the constructors
+    /// would never emit (a movie carrying season numbers), which the JSON
+    /// roundtrip must still preserve.
+    fn entry_strategy() -> impl Strategy<Value = HistoryEntry> {
+        (
+            ".*",
+            any::<bool>(),
+            prop::option::of(any::<u32>()),
+            prop::option::of(any::<u32>()),
+            any::<u64>(),
+        )
+            .prop_map(
+                |(title, is_episode, season, episode, played_at)| HistoryEntry {
+                    title,
+                    kind: if is_episode {
+                        HistoryKind::Episode
+                    } else {
+                        HistoryKind::Movie
+                    },
+                    season,
+                    episode,
+                    played_at,
+                },
+            )
+    }
+
+    proptest::proptest! {
+        #[test]
+        fn arbitrary_text_never_panics_from_json_str(text in ".*") {
+            let _ = History::from_json_str(&text);
+        }
+
+        #[test]
+        fn arbitrary_value_never_panics_from_json_value(
+            text in ".*",
+        ) {
+            if let Ok(value) = serde_json::from_str::<Value>(&text) {
+                let _ = History::from_json_value(&value);
+            }
+        }
+
+        #[test]
+        fn json_roundtrip_preserves_entries(entries in prop::collection::vec(entry_strategy(), 0..16)) {
+            let history = History { entries };
+            prop_assert_eq!(History::from_json_value(&history.to_json_value()), history.clone());
+            prop_assert_eq!(History::from_json_str(&history.to_json_str()), history);
+        }
+
+        #[test]
+        fn recording_the_same_entry_twice_keeps_one(
+            entry in entry_strategy(),
+        ) {
+            let mut history = History::default();
+            history.record(entry.clone());
+            history.record(entry.clone());
+            prop_assert_eq!(history.entries, vec![entry]);
+        }
+
+        #[test]
+        fn is_watched_agrees_with_recorded_episodes(
+            title in ".{1,20}",
+            season in any::<u32>(),
+            episode in any::<u32>(),
+            played_at in any::<u64>(),
+        ) {
+            let mut history = History::default();
+            history.record(HistoryEntry::episode(title.clone(), Some(season), Some(episode), played_at));
+            prop_assert!(history.is_watched(&title, season, episode));
+            prop_assert_eq!(
+                history.next_episode(&title),
+                Some((season, episode.saturating_add(1)))
+            );
+        }
+    }
+}
