@@ -247,6 +247,24 @@ pub enum Error {
     #[error("yt-dlp did not report an output file")]
     MissingOutput,
 
+    /// Downloading a self-provisioned tool failed.
+    /// `detail` is curl's error line, or a synthesized explanation.
+    #[error("failed to download {tool}: {detail}")]
+    ToolDownloadFailed {
+        /// Tool name, e.g. `yt-dlp`.
+        tool: &'static str,
+        /// Failure detail.
+        detail: String,
+    },
+
+    /// A downloaded tool's SHA-256 did not match the pinned checksum, so
+    /// it was refused rather than installed.
+    #[error("checksum mismatch for downloaded {tool}; refusing to install it")]
+    ToolChecksumMismatch {
+        /// Tool name, e.g. `yt-dlp`.
+        tool: &'static str,
+    },
+
     /// A temporary directory could not be created or cleaned up.
     #[error("temporary directory {path}: {source}")]
     TempDir {

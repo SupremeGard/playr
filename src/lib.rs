@@ -23,6 +23,7 @@ pub(crate) mod knaben;
 pub(crate) mod library;
 pub(crate) mod release;
 pub(crate) mod search;
+pub(crate) mod tools;
 pub(crate) mod torrent;
 pub(crate) mod ytdlp;
 
