@@ -6,9 +6,9 @@ Play a web page, stream URL, or media file in VLC (default) or any other player.
 
 Web pages are resolved to a real stream URL with yt-dlp first; direct media URLs and local files skip that step.
 
-Give a plain title instead of a URL and playr checks your local film folders first, then the torrent indexes YTS and 1337x Movies (the main search engines; the match is handed to bitplay as a magnet link), and finally the Internet Archive film collection, and plays the best match.
+Give a plain title instead of a URL and playr checks your local film folders first, then the torrent indexes YTS and 1337x Movies (the main search engines; the match is played from its magnet link by the embedded torrent engine), and finally the Internet Archive film collection, and plays the best match.
 
-A magnet: link is handed to bitplay, which requires the VPN gate.
+A magnet: link is played by the embedded torrent engine, which requires a VPN interface unless --allow-no-vpn is given.
 
 Usage: playr [OPTIONS] [URL_OR_FILE] [-- <PLAYER_ARGS>...] [COMMAND]
 
@@ -110,11 +110,13 @@ Options:
           [env: PLAYR_FLARESOLVERR]
           [default: http://127.0.0.1:8191/v1]
 
-      --bitplay-bin <PATH>
-          bitplay executable, used for magnet links
+      --vpn-iface <NAME>
+          Required VPN interface name for magnet links (default: any of `tun0`, `tun1`, `wg0`, `wg1`, `tailscale0` present in `/sys/class/net`)
           
-          [env: PLAYR_BITPLAY]
-          [default: bitplay]
+          [env: PLAYR_VPN_IFACE]
+
+      --allow-no-vpn
+          Play magnet links without a VPN interface (bypasses the fail-closed VPN gate; your traffic is then not VPN-protected)
 
   -h, --help
           Print help (see a summary with '-h')

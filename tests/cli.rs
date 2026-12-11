@@ -462,32 +462,46 @@ fn library_plays_a_local_file_before_searching() {
 }
 
 #[test]
-fn magnet_is_handed_to_bitplay() {
+fn magnet_dry_run_prints_the_embedded_plan_without_a_vpn() {
+    // Dry-run needs neither a VPN nor the network: it prints the
+    // embedded-engine plan and the player command it would run.
     let dir = tempfile::tempdir().expect("tempdir");
-    let log = dir.path().join("bitplay.log");
-    let bitplay = script(
-        dir.path(),
-        "fake-bitplay",
-        "printf '%s\\n' \"$*\" >> \"$BITPLAY_TEST_LOG\"\n         case $1 in\n  add) printf 'Added: Sintel\\nPlay it with: bitplay play abc123\\n' ;;\nesac",
-    );
+    let player = logging_player(dir.path());
 
     playr()
-        .env("BITPLAY_TEST_LOG", &log)
-        .arg("--bitplay-bin")
-        .arg(&bitplay)
-        .arg("magnet:?xt=urn:btih:deadbeef&dn=Sintel")
+        .arg("--player")
+        .arg(&player)
+        .arg("--vpn-iface")
+        .arg("definitely-absent0")
+        .arg("-n")
+        .arg("magnet:?xt=urn:btih:a779fa758f2229586eebc2e5960eb32fe5659596&dn=Sintel")
         .assert()
-        .success();
+        .success()
+        .stdout(predicate::str::contains("embedded torrent (librqbit)"))
+        .stdout(predicate::str::contains("Sintel"))
+        .stdout(predicate::str::contains("http://127.0.0.1:0/Sintel"))
+        .stdout(predicate::str::contains("fake-player"));
+}
 
-    let logged = fs::read_to_string(log).expect("bitplay log");
-    assert!(
-        logged.contains("add magnet:?xt=urn:btih:deadbeef&dn=Sintel"),
-        "expected the magnet to be added, got: {logged}"
-    );
-    assert!(
-        logged.contains("play abc123"),
-        "expected playback, got: {logged}"
-    );
+#[test]
+fn magnet_without_a_vpn_interface_is_refused() {
+    playr()
+        .arg("--vpn-iface")
+        .arg("definitely-absent0")
+        .arg("magnet:?xt=urn:btih:a779fa758f2229586eebc2e5960eb32fe5659596&dn=Sintel")
+        .assert()
+        .code(2)
+        .stderr(predicate::str::contains("VPN is not connected"));
+}
+
+#[test]
+fn magnet_with_print_url_is_a_usage_error() {
+    playr()
+        .arg("--print-url")
+        .arg("magnet:?xt=urn:btih:a779fa758f2229586eebc2e5960eb32fe5659596")
+        .assert()
+        .code(2)
+        .stderr(predicate::str::contains("not supported for magnet links"));
 }
 
 /// A curl double answering every search engine: YTS by API, 1337x by
@@ -512,17 +526,11 @@ fn fake_search_curl(
     script(dir, "fake-curl", &body)
 }
 
-fn fake_bitplay(dir: &Path) -> (PathBuf, PathBuf) {
-    let log = dir.join("bitplay.log");
-    let bitplay = script(
-        dir,
-        "fake-bitplay",
-        "printf '%s\\n' \"$*\" >> \"$BITPLAY_TEST_LOG\"\ncase $1 in\n  add) printf 'Play it with: bitplay play abc123\\n' ;;\nesac",
-    );
-    (bitplay, log)
-}
-
 const YTS_SINTEL: &str = r#"{"status":"ok","data":{"movie_count":1,"movies":[{"title":"Sintel","title_english":"Sintel","title_long":"Sintel (2010)","year":2010,"torrents":[{"hash":"A779FA758F2229586EEBC2E5960EB32FE5659596","quality":"720p","seeds":39,"peers":8},{"hash":"B779FA758F2229586EEBC2E5960EB32FE5659596","quality":"1080p","seeds":120,"peers":9}]}]}}"#;
+/// YTS variants whose hashes are too short to be infohashes, so the
+/// magnets built from them are invalid: the embedded engine rejects
+/// them offline, which is how a dead copy surfaces without network.
+const YTS_DEAD: &str = r#"{"status":"ok","data":{"movie_count":1,"movies":[{"title":"Sintel","title_english":"Sintel","title_long":"Sintel (2010)","year":2010,"torrents":[{"hash":"A779","quality":"720p","seeds":39,"peers":8},{"hash":"B779","quality":"1080p","seeds":120,"peers":9}]}]}}"#;
 const YTS_EMPTY: &str = r#"{"status":"ok","data":{"movie_count":0}}"#;
 const X1337_LISTING: &str = r#"<table><tbody><tr><td class="coll-1 name"><a href="/torrent/111/Sintel-2010-1080p/">Sintel 2010 1080p BluRay x264</a></td><td class="coll-2 time">2024</td><td class="coll-3 seeds">1234</td><td class="coll-4 leeches">5</td><td class="coll-5 size">1.4 GB</td></tr></tbody></table>"#;
 const X1337_DETAIL: &str = r#"<div class="detail magnet"><a href="magnet:?xt=urn:btih:CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC&amp;dn=Sintel+2010">Magnet Download</a></div>"#;
@@ -547,76 +555,31 @@ fn find_lists_yts_matches_best_first() {
 }
 
 #[test]
-fn find_plays_a_yts_match_through_bitplay() {
+fn find_plays_a_yts_match_through_the_embedded_engine() {
     let dir = tempfile::tempdir().expect("tempdir");
     let curl = fake_search_curl(dir.path(), YTS_SINTEL, "", "");
-    let (bitplay, log) = fake_bitplay(dir.path());
 
+    // Dry-run: the best-ranked (1080p) YTS variant's magnet is handed
+    // to the embedded engine, which would serve it over localhost.
     playr()
-        .env("BITPLAY_TEST_LOG", &log)
         .arg("--curl-bin")
         .arg(&curl)
-        .arg("--bitplay-bin")
-        .arg(&bitplay)
+        .arg("-n")
         .args(["find", "Sintel"])
         .assert()
-        .success();
-
-    let logged = fs::read_to_string(log).expect("bitplay log");
-    // The best-seeded variant wins, and its hash becomes the magnet bitplay adds.
-    assert!(
-        logged.contains("add magnet:?xt=urn:btih:b779fa758f2229586eebc2e5960eb32fe5659596"),
-        "expected the 1080p YTS magnet, got: {logged}"
-    );
-    assert!(logged.contains("&dn=Sintel%20%282010%29"), "{logged}");
-    assert!(logged.contains("play abc123"), "{logged}");
+        .success()
+        .stdout(predicate::str::contains("embedded torrent (librqbit)"))
+        .stdout(predicate::str::contains("Sintel (2010)"))
+        .stdout(predicate::str::contains("http://127.0.0.1:0/"));
 }
 
 #[test]
 fn a_dead_torrent_copy_falls_through_to_the_next_match() {
     let dir = tempfile::tempdir().expect("tempdir");
-    let curl = fake_search_curl(dir.path(), YTS_SINTEL, "", "");
-    let log = dir.path().join("bitplay.log");
-    // The 1080p copy (hash B779…) is dead: bitplay add fails for it, as it
-    // does when no peer ever serves the torrent metadata. The 720p copy works.
-    let bitplay = script(
-        dir.path(),
-        "fake-bitplay",
-        "printf '%s\\n' \"$*\" >> \"$BITPLAY_TEST_LOG\"\ncase $1 in\n  add) case $2 in *b779fa*) echo 'bitplay: could not add torrent' >&2; exit 1 ;; esac; printf 'Play it with: bitplay play abc123\\n' ;;\nesac",
-    );
-
-    playr()
-        .env("BITPLAY_TEST_LOG", &log)
-        .arg("--curl-bin")
-        .arg(&curl)
-        .arg("--bitplay-bin")
-        .arg(&bitplay)
-        .args(["find", "Sintel"])
-        .assert()
-        .success()
-        .stderr(predicate::str::contains("trying the next match"));
-
-    let logged = fs::read_to_string(log).expect("bitplay log");
-    assert!(
-        logged.contains("add magnet:?xt=urn:btih:b779fa"),
-        "{logged}"
-    );
-    assert!(
-        logged.contains("add magnet:?xt=urn:btih:a779fa"),
-        "expected the 720p copy to be tried next, got: {logged}"
-    );
-    assert!(logged.contains("play abc123"), "{logged}");
-}
-
-#[test]
-fn when_every_torrent_copy_is_dead_the_archive_copy_plays() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let curl = fake_search_curl(dir.path(), YTS_SINTEL, "", "");
-    let bitplay = script(
-        dir.path(),
-        "fake-bitplay",
-        "echo 'bitplay: could not add torrent' >&2\nexit 1",
-    );
+    // Both YTS variants carry unusable hashes, so their magnets are
+    // rejected offline — the same Err path a metadata timeout takes —
+    // and `find` must move on instead of failing.
+    let curl = fake_search_curl(dir.path(), YTS_DEAD, "", "");
     let player = logging_player(dir.path());
     let log = dir.path().join("player.log");
 
@@ -624,8 +587,27 @@ fn when_every_torrent_copy_is_dead_the_archive_copy_plays() {
         .env("PLAYR_TEST_LOG", &log)
         .arg("--curl-bin")
         .arg(&curl)
-        .arg("--bitplay-bin")
-        .arg(&bitplay)
+        .arg("--allow-no-vpn")
+        .arg("--player")
+        .arg(&player)
+        .args(["find", "Sintel"])
+        .assert()
+        .success()
+        .stderr(predicate::str::contains("trying the next match"));
+}
+
+#[test]
+fn when_every_torrent_copy_is_dead_the_archive_copy_plays() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let curl = fake_search_curl(dir.path(), YTS_DEAD, "", "");
+    let player = logging_player(dir.path());
+    let log = dir.path().join("player.log");
+
+    playr()
+        .env("PLAYR_TEST_LOG", &log)
+        .arg("--curl-bin")
+        .arg(&curl)
+        .arg("--allow-no-vpn")
         .arg("--player")
         .arg(&player)
         .args(["find", "Sintel"])
@@ -643,62 +625,44 @@ fn when_every_torrent_copy_is_dead_the_archive_copy_plays() {
 fn find_respects_the_quality_cap_on_torrent_matches() {
     let dir = tempfile::tempdir().expect("tempdir");
     let curl = fake_search_curl(dir.path(), YTS_SINTEL, "", "");
-    let (bitplay, log) = fake_bitplay(dir.path());
 
     playr()
-        .env("BITPLAY_TEST_LOG", &log)
         .arg("--curl-bin")
         .arg(&curl)
-        .arg("--bitplay-bin")
-        .arg(&bitplay)
-        .args(["-q", "720", "find", "Sintel"])
+        .args(["-q", "720", "find", "Sintel", "--list"])
         .assert()
-        .success();
-
-    let logged = fs::read_to_string(log).expect("bitplay log");
-    assert!(
-        logged.contains("a779fa758f2229586eebc2e5960eb32fe5659596"),
-        "expected the 720p YTS magnet under the cap, got: {logged}"
-    );
+        .success()
+        .stdout(predicate::str::contains("[720p · YTS · 39 seeds]"))
+        .stdout(predicate::str::contains("1080p").not());
 }
 
 #[test]
-fn find_plays_a_1337x_match_through_bitplay() {
+fn find_plays_a_1337x_match_through_the_embedded_engine() {
     let dir = tempfile::tempdir().expect("tempdir");
     // YTS has nothing, so the 1337x Movies category search supplies the hit;
     // its magnet is read from the detail page once chosen.
     let curl = fake_search_curl(dir.path(), YTS_EMPTY, X1337_LISTING, X1337_DETAIL);
-    let (bitplay, log) = fake_bitplay(dir.path());
 
     playr()
-        .env("BITPLAY_TEST_LOG", &log)
         .arg("--curl-bin")
         .arg(&curl)
-        .arg("--bitplay-bin")
-        .arg(&bitplay)
         .args(["find", "Sintel", "--list"])
         .assert()
         .success()
         .stdout(predicate::str::contains("[1080p · 1337x · 1234 seeds]"));
 
+    // Dry-run proves the detail-page magnet (entities decoded, dn
+    // "Sintel 2010") reached the embedded engine.
     playr()
-        .env("BITPLAY_TEST_LOG", &log)
         .arg("--curl-bin")
         .arg(&curl)
-        .arg("--bitplay-bin")
-        .arg(&bitplay)
+        .arg("-n")
         .args(["find", "Sintel"])
         .assert()
-        .success();
-
-    let logged = fs::read_to_string(log).expect("bitplay log");
-    assert!(
-        logged.contains(
-            "add magnet:?xt=urn:btih:CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC&dn=Sintel+2010"
-        ),
-        "expected the detail-page magnet (entities decoded), got: {logged}"
-    );
-    assert!(logged.contains("play abc123"), "{logged}");
+        .success()
+        .stdout(predicate::str::contains("embedded torrent (librqbit)"))
+        .stdout(predicate::str::contains("Sintel 2010"))
+        .stdout(predicate::str::contains("http://127.0.0.1:0/"));
 }
 
 const KNABEN_BREAKING_BAD: &str = r#"{"hits":[{"title":"Breaking Bad S01E02 1080p WEBRip","hash":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","magnetUrl":"magnet:?xt=urn:btih:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&dn=Breaking+Bad","seeders":42,"date":"2013-11-02T10:00:00+00:00"},{"title":"Breaking Bad S01E03 720p","hash":"BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB","magnetUrl":null,"seeders":7}]}"#;
@@ -720,7 +684,6 @@ fn knaben_curl(dir: &Path) -> PathBuf {
 fn season_episode_flags_prefer_the_requested_episode() {
     let dir = tempfile::tempdir().expect("tempdir");
     let curl = knaben_curl(dir.path());
-    let (bitplay, log) = fake_bitplay(dir.path());
 
     // Without the flags the 1080p E02 ranks first; --episode 3 must move
     // the E03 hit ahead of it, and playing uses its (hash-built) magnet.
@@ -742,21 +705,17 @@ fn season_episode_flags_prefer_the_requested_episode() {
             "1. Breaking Bad S01E03 720p [720p · Knaben · 7 seeds]",
         ));
 
+    // Dry-run shows the chosen E03 hit's display name reaching the
+    // embedded engine.
     playr()
-        .env("BITPLAY_TEST_LOG", &log)
         .arg("--curl-bin")
         .arg(&curl)
-        .arg("--bitplay-bin")
-        .arg(&bitplay)
+        .arg("-n")
         .args(["--season", "1", "--episode", "3", "find", "Breaking Bad"])
         .assert()
-        .success();
-
-    let logged = fs::read_to_string(log).expect("bitplay log");
-    assert!(
-        logged.contains("add magnet:?xt=urn:btih:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"),
-        "expected the E03 hash-built magnet, got: {logged}"
-    );
+        .success()
+        .stdout(predicate::str::contains("Breaking Bad S01E03 720p"))
+        .stdout(predicate::str::contains("http://127.0.0.1:0/"));
 }
 
 #[test]
@@ -790,7 +749,6 @@ fn find_lists_and_plays_knaben_matches() {
     // Knaben answers; YTS/1337x have nothing, so the Knaben hits are the
     // matches (the magnet for the second is built from its bare hash).
     let curl = knaben_curl(dir.path());
-    let (bitplay, log) = fake_bitplay(dir.path());
 
     playr()
         .arg("--curl-bin")
@@ -805,24 +763,18 @@ fn find_lists_and_plays_knaben_matches() {
             "2. Breaking Bad S01E03 720p [720p · Knaben · 7 seeds]",
         ));
 
+    // Dry-run: the Knaben magnetUrl (dn "Breaking Bad") reached the
+    // embedded engine.
     playr()
-        .env("BITPLAY_TEST_LOG", &log)
         .arg("--curl-bin")
         .arg(&curl)
-        .arg("--bitplay-bin")
-        .arg(&bitplay)
+        .arg("-n")
         .args(["find", "Breaking Bad"])
         .assert()
-        .success();
-
-    let logged = fs::read_to_string(log).expect("bitplay log");
-    assert!(
-        logged.contains(
-            "add magnet:?xt=urn:btih:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&dn=Breaking+Bad"
-        ),
-        "expected the Knaben magnetUrl to reach bitplay, got: {logged}"
-    );
-    assert!(logged.contains("play abc123"), "{logged}");
+        .success()
+        .stdout(predicate::str::contains("embedded torrent (librqbit)"))
+        .stdout(predicate::str::contains("Breaking Bad"))
+        .stdout(predicate::str::contains("http://127.0.0.1:0/"));
 }
 
 #[test]
@@ -843,22 +795,14 @@ fn no_torrent_searches_only_the_archive() {
 }
 
 #[test]
-fn magnet_failure_reports_bitplay_output() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let bitplay = script(
-        dir.path(),
-        "fake-bitplay",
-        "echo 'bitplay: VPN is not connected' >&2
-exit 1",
-    );
-
+fn invalid_magnet_is_rejected_offline_with_a_structured_error() {
+    // Too-short infohash: rejected by the offline parse, before any
+    // VPN check or network traffic.
     playr()
-        .arg("--bitplay-bin")
-        .arg(&bitplay)
         .arg("magnet:?xt=urn:btih:deadbeef")
         .assert()
         .code(1)
-        .stderr(predicate::str::contains("VPN is not connected"));
+        .stderr(predicate::str::contains("invalid magnet link"));
 }
 
 /// Run `playr` and return its stdout as text (snapshot helper).

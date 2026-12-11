@@ -179,7 +179,7 @@ pub fn is_magnet(target: &str) -> bool {
 
 /// Whether the URL points at a streaming server on this machine.
 ///
-/// Local servers (`BitPlay`, a quick `python3 -m http.server`, Jellyfin) already
+/// Local servers (a torrent streamer, `python3 -m http.server`, Jellyfin) already
 /// return playable media, so spending a yt-dlp round trip on them is noise.
 #[must_use]
 pub fn is_local_host(url: &str) -> bool {

@@ -1,0 +1,783 @@
+//! Embedded torrent playback for magnet links, behind the
+//! `embedded-torrent` feature (librqbit + tokio): add the magnet to an
+//! in-process session, wait for its metadata, serve the chosen file to
+//! the player from a localhost HTTP range server, and clean up when the
+//! player exits. Torrent traffic is gated fail-closed on a VPN
+//! interface being present (see [`ensure_vpn`]).
+//!
+//! Subtitles are deferred: a chosen file is served as-is, without any
+//! `--sub-file` plumbing.
+
+use std::path::PathBuf;
+
+use tracing::{debug, warn};
+
+use crate::error::{Error, Result};
+use crate::player::Player;
+
+/// Seconds to wait for torrent metadata (peers serving the info dict).
+/// Matches the old external backend's rationale: a copy nobody seeds
+/// any more must fail in bounded time so `find` can move to the next.
+pub(crate) const METADATA_TIMEOUT_SECS: u64 = 120;
+
+/// Longest HTTP request head the range server will read, in bytes.
+const MAX_HEAD_BYTES: usize = 8192;
+/// Streaming chunk size between the torrent engine and the player socket.
+const CHUNK_BYTES: usize = 64 * 1024;
+
+/// Interfaces that count as "a VPN is up" when no name is configured.
+const DEFAULT_VPN_IFACES: &[&str] = &["tun0", "tun1", "wg0", "wg1", "tailscale0"];
+
+/// One file inside a torrent, as [`choose_file`] sees it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct TorrentFile {
+    /// Index of the file within the torrent (its `file_id` for streaming).
+    pub id: usize,
+    /// Path relative to the torrent root (lossy UTF-8).
+    pub name: String,
+    /// Length in bytes.
+    pub len: u64,
+}
+
+/// The bits of a magnet a caller needs before any torrent is added.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ParsedMagnet {
+    /// Infohash string, used to name the session directory.
+    pub infohash: String,
+    /// Display name (`dn=`) when the magnet carries one.
+    pub name: Option<String>,
+}
+
+/// Parse and validate a magnet link offline (no network, no session).
+///
+/// # Errors
+///
+/// Returns [`Error::InvalidMagnet`] when the link does not parse or
+/// carries no BitTorrent v1 infohash.
+pub(crate) fn parse_magnet(magnet: &str) -> Result<ParsedMagnet> {
+    #[cfg(feature = "embedded-torrent")]
+    {
+        let parsed = librqbit::Magnet::parse(magnet).map_err(|e| Error::InvalidMagnet {
+            detail: e.to_string(),
+        })?;
+        let infohash = parsed
+            .as_id20()
+            .map(|hash| hash.as_string())
+            .ok_or_else(|| Error::InvalidMagnet {
+                detail: "magnet link has no BitTorrent v1 infohash".to_string(),
+            })?;
+        Ok(ParsedMagnet {
+            infohash,
+            name: parsed.name,
+        })
+    }
+    #[cfg(not(feature = "embedded-torrent"))]
+    {
+        // Without the engine there is no parser to borrow; a shallow
+        // structural check is enough, because playback is refused with
+        // `EmbeddedTorrentDisabled` before anything is added.
+        let hash = magnet
+            .split("xt=urn:btih:")
+            .nth(1)
+            .and_then(|rest| rest.split('&').next())
+            .filter(|hash| !hash.is_empty())
+            .ok_or_else(|| Error::InvalidMagnet {
+                detail: "magnet link has no BitTorrent v1 infohash".to_string(),
+            })?;
+        let name = magnet
+            .split("dn=")
+            .nth(1)
+            .and_then(|rest| rest.split('&').next())
+            .map(str::to_string);
+        Ok(ParsedMagnet {
+            infohash: hash.to_string(),
+            name,
+        })
+    }
+}
+
+/// Whether a VPN interface is present among `ifaces`.
+///
+/// A configured `wanted` name wins and must match exactly; otherwise
+/// any of the usual tunnel names (`tun0`/`tun1`, `wg0`/`wg1`,
+/// `tailscale0`, and numbered `tun<N>`/`wg<N>` beyond those) counts.
+#[must_use]
+pub(crate) fn vpn_present(ifaces: &[String], wanted: Option<&str>) -> bool {
+    if let Some(wanted) = wanted {
+        return ifaces.iter().any(|iface| iface == wanted);
+    }
+    ifaces.iter().any(|iface| {
+        DEFAULT_VPN_IFACES.contains(&iface.as_str())
+            || numbered_tunnel(iface, "tun")
+            || numbered_tunnel(iface, "wg")
+    })
+}
+
+fn numbered_tunnel(iface: &str, prefix: &str) -> bool {
+    iface
+        .strip_prefix(prefix)
+        .is_some_and(|rest| !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// Names of the network interfaces on this machine (`/sys/class/net`).
+#[must_use]
+pub(crate) fn list_interfaces() -> Vec<String> {
+    #[cfg(target_os = "linux")]
+    {
+        match std::fs::read_dir("/sys/class/net") {
+            Ok(entries) => entries
+                .filter_map(Result::ok)
+                .filter_map(|entry| entry.file_name().into_string().ok())
+                .collect(),
+            Err(error) => {
+                debug!(%error, "could not list /sys/class/net; assuming no VPN interface");
+                Vec::new()
+            }
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        Vec::new()
+    }
+}
+
+/// The fail-closed VPN gate: refuse to add any torrent unless a VPN
+/// interface is present, unless the caller explicitly bypassed it.
+///
+/// # Errors
+///
+/// Returns [`Error::TorrentVpnDown`] (a usage error: no copy can work,
+/// so `find` treats it as fatal rather than trying the next hit).
+pub(crate) fn ensure_vpn(wanted: Option<&str>, allow_no_vpn: bool) -> Result<()> {
+    if allow_no_vpn {
+        warn!("--allow-no-vpn given: starting torrent traffic without a VPN interface check");
+        return Ok(());
+    }
+    if vpn_present(&list_interfaces(), wanted) {
+        Ok(())
+    } else {
+        Err(Error::TorrentVpnDown {
+            wanted: wanted.map_or_else(|| DEFAULT_VPN_IFACES.join("/"), ToOwned::to_owned),
+        })
+    }
+}
+
+const VIDEO_EXTENSIONS: &[&str] = &[
+    "mp4", "m4v", "mkv", "webm", "ogv", "avi", "mov", "flv", "wmv", "ts", "m2ts", "mpg", "mpeg",
+];
+
+fn is_video(name: &str) -> bool {
+    name.rsplit_once('.').is_some_and(|(_, ext)| {
+        VIDEO_EXTENSIONS
+            .iter()
+            .any(|known| ext.eq_ignore_ascii_case(known))
+    })
+}
+
+/// Index (into `files`) of the file to play: the requested episode's
+/// file when season/episode were asked for and one matches, else the
+/// largest playable video file. `None` when nothing is playable.
+#[must_use]
+pub(crate) fn choose_file(
+    files: &[TorrentFile],
+    season: Option<u32>,
+    episode: Option<u32>,
+) -> Option<usize> {
+    let videos: Vec<usize> = files
+        .iter()
+        .enumerate()
+        .filter(|(_, file)| is_video(&file.name))
+        .map(|(index, _)| index)
+        .collect();
+    if videos.is_empty() {
+        return None;
+    }
+    let largest = |candidates: &[usize]| {
+        candidates
+            .iter()
+            .copied()
+            .max_by_key(|&index| (files[index].len, std::cmp::Reverse(index)))
+    };
+    if let Some(wanted_season) = season {
+        let matching: Vec<usize> = videos
+            .iter()
+            .copied()
+            .filter(|&index| {
+                let info = crate::release::parse(&files[index].name);
+                info.season == Some(wanted_season)
+                    && episode.is_none_or(|wanted| {
+                        info.episode == Some(wanted)
+                            || matches!(
+                                (info.episode, info.episode_end),
+                                (Some(start), Some(end)) if (start..=end).contains(&wanted)
+                            )
+                    })
+            })
+            .collect();
+        if let Some(pick) = largest(&matching) {
+            return Some(pick);
+        }
+    }
+    largest(&videos)
+}
+
+/// Outcome of parsing one `Range:` header against a file length.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ByteRange {
+    /// No (or unusable) range: serve the whole file with `200`.
+    Full,
+    /// Inclusive `start..=end` slice: serve with `206`.
+    Partial { start: u64, end: u64 },
+    /// Range outside the file or malformed: answer `416`.
+    Invalid,
+}
+
+/// Parse a single-range `bytes=` header. Suffix ranges (`bytes=-N`)
+/// mean the last `N` bytes; open ranges run to the end of the file.
+#[must_use]
+pub(crate) fn parse_range(header: Option<&str>, len: u64) -> ByteRange {
+    let Some(header) = header else {
+        return ByteRange::Full;
+    };
+    let Some(spec) = header.trim().strip_prefix("bytes=") else {
+        return ByteRange::Invalid;
+    };
+    if spec.contains(',') {
+        return ByteRange::Invalid;
+    }
+    let Some((start_text, end_text)) = spec.split_once('-') else {
+        return ByteRange::Invalid;
+    };
+    let (start_text, end_text) = (start_text.trim(), end_text.trim());
+    if start_text.is_empty() {
+        // Suffix range: the last N bytes.
+        let Ok(suffix) = end_text.parse::<u64>() else {
+            return ByteRange::Invalid;
+        };
+        if suffix == 0 || len == 0 {
+            return ByteRange::Invalid;
+        }
+        let start = len.saturating_sub(suffix);
+        return ByteRange::Partial {
+            start,
+            end: len - 1,
+        };
+    }
+    let Ok(start) = start_text.parse::<u64>() else {
+        return ByteRange::Invalid;
+    };
+    if start >= len {
+        return ByteRange::Invalid;
+    }
+    if end_text.is_empty() {
+        return ByteRange::Partial {
+            start,
+            end: len - 1,
+        };
+    }
+    let Ok(end) = end_text.parse::<u64>() else {
+        return ByteRange::Invalid;
+    };
+    if end < start {
+        return ByteRange::Invalid;
+    }
+    ByteRange::Partial {
+        start,
+        end: end.min(len - 1),
+    }
+}
+
+/// Extract `(method, range header)` from an HTTP request head.
+#[must_use]
+pub(crate) fn parse_request_head(head: &str) -> Option<(String, Option<String>)> {
+    let mut lines = head.lines();
+    let request_line = lines.next()?;
+    let method = request_line.split_whitespace().next()?.to_string();
+    let range = lines.find_map(|line| {
+        let (name, value) = line.split_once(':')?;
+        name.trim()
+            .eq_ignore_ascii_case("range")
+            .then(|| value.trim().to_string())
+    });
+    Some((method, range))
+}
+
+/// Session directory for one torrent: `<temp>/playr-torrent/<infohash>`.
+#[must_use]
+pub(crate) fn session_dir(infohash: &str) -> PathBuf {
+    std::env::temp_dir().join("playr-torrent").join(infohash)
+}
+
+/// Play a magnet with the embedded engine and block until the player
+/// exits. The caller has already validated the magnet and passed the
+/// VPN gate; dry-run never reaches here.
+///
+/// # Errors
+///
+/// Returns [`Error::EmbeddedTorrentDisabled`] without the
+/// `embedded-torrent` feature, [`Error::TorrentMetadataTimeout`] when
+/// no peer serves the metadata in time, [`Error::TorrentNoPlayableFile`]
+/// when the torrent carries no video file, and [`Error::TorrentFailed`]
+/// for session/stream failures; player failures propagate unchanged.
+pub(crate) fn play_magnet(
+    player: &Player,
+    magnet: &str,
+    infohash: &str,
+    opts: &MagnetPlayOptions<'_>,
+) -> Result<()> {
+    #[cfg(feature = "embedded-torrent")]
+    {
+        play_embedded(player, magnet, infohash, opts)
+    }
+    #[cfg(not(feature = "embedded-torrent"))]
+    {
+        let _ = (player, magnet, infohash, opts);
+        Err(Error::EmbeddedTorrentDisabled)
+    }
+}
+
+/// Playback choices threaded from the CLI into [`play_magnet`].
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct MagnetPlayOptions<'a> {
+    /// Extra arguments appended to the player command.
+    pub player_args: &'a [String],
+    /// Play only the audio track.
+    pub audio: bool,
+    /// Requested season, when picking a file from a pack.
+    pub season: Option<u32>,
+    /// Requested episode, when picking a file from a pack.
+    pub episode: Option<u32>,
+    /// Keep the session directory after playback.
+    pub keep: bool,
+}
+
+#[cfg(feature = "embedded-torrent")]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one linear playback flow: session setup, range server, player, cleanup"
+)]
+fn play_embedded(
+    player: &Player,
+    magnet: &str,
+    infohash: &str,
+    opts: &MagnetPlayOptions<'_>,
+) -> Result<()> {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    let MagnetPlayOptions {
+        player_args,
+        audio,
+        season,
+        episode,
+        keep,
+    } = *opts;
+
+    player.ensure_installed()?;
+
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .map_err(|e| Error::TorrentFailed {
+            detail: format!("could not start torrent runtime: {e}"),
+        })?;
+    let handle = runtime.handle().clone();
+    let dir = session_dir(infohash);
+    std::fs::create_dir_all(&dir).map_err(|source| Error::TempDir {
+        path: dir.clone(),
+        source,
+    })?;
+
+    let magnet = magnet.to_string();
+    let setup_dir = dir.clone();
+    let (session, torrent, chosen) = handle.block_on(async move {
+        let session = librqbit::Session::new_with_opts(
+            setup_dir.clone(),
+            librqbit::SessionOptions {
+                persistence: None,
+                disable_dht_persistence: true,
+                ..Default::default()
+            },
+        )
+        .await
+        .map_err(|e| Error::TorrentFailed {
+            detail: format!("torrent session failed: {e:#}"),
+        })?;
+        let added = session
+            .add_torrent(
+                librqbit::AddTorrent::from_url(magnet),
+                Some(librqbit::AddTorrentOptions {
+                    output_folder: Some(setup_dir.to_string_lossy().into_owned()),
+                    overwrite: true,
+                    ..Default::default()
+                }),
+            )
+            .await
+            .map_err(|e| {
+                // add_torrent parses the magnet internally; a failure
+                // here on a pre-validated link is an engine failure.
+                Error::TorrentFailed {
+                    detail: format!("could not add torrent: {e:#}"),
+                }
+            })?;
+        let torrent = added.into_handle().ok_or_else(|| Error::TorrentFailed {
+            detail: "torrent was not added as a managed torrent".to_string(),
+        })?;
+        match tokio::time::timeout(
+            Duration::from_secs(METADATA_TIMEOUT_SECS),
+            torrent.wait_until_initialized(),
+        )
+        .await
+        {
+            Ok(Ok(())) => {}
+            Ok(Err(e)) => {
+                return Err(Error::TorrentFailed {
+                    detail: format!("torrent metadata failed: {e:#}"),
+                });
+            }
+            Err(_) => return Err(Error::TorrentMetadataTimeout),
+        }
+        let files: Vec<TorrentFile> = torrent
+            .with_metadata(|meta| {
+                meta.file_infos
+                    .iter()
+                    .enumerate()
+                    .map(|(id, info)| TorrentFile {
+                        id,
+                        name: info.relative_filename.to_string_lossy().into_owned(),
+                        len: info.len,
+                    })
+                    .collect()
+            })
+            .map_err(|e| Error::TorrentFailed {
+                detail: format!("could not list torrent files: {e:#}"),
+            })?;
+        let index = choose_file(&files, season, episode).ok_or(Error::TorrentNoPlayableFile)?;
+        debug!(file = %files[index].name, bytes = files[index].len, "torrent file chosen");
+        Ok((
+            session,
+            torrent,
+            files.into_iter().nth(index).expect("index in range"),
+        ))
+    })?;
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").map_err(Error::Io)?;
+    listener.set_nonblocking(true).map_err(Error::Io)?;
+    let port = listener.local_addr().map_err(Error::Io)?.port();
+    let filename = PathBuf::from(&chosen.name).file_name().map_or_else(
+        || "media".to_string(),
+        |name| name.to_string_lossy().into_owned(),
+    );
+    let url = format!(
+        "http://127.0.0.1:{port}/{}",
+        crate::search::percent_encode(&filename, false)
+    );
+    eprintln!("playr: streaming \"{filename}\" from the embedded torrent engine");
+
+    let shutdown = Arc::new(AtomicBool::new(false));
+    let server = {
+        let shutdown = Arc::clone(&shutdown);
+        let handle = handle.clone();
+        let torrent = Arc::clone(&torrent);
+        let file_id = chosen.id;
+        let file_len = chosen.len;
+        std::thread::spawn(move || {
+            while !shutdown.load(Ordering::Relaxed) {
+                match listener.accept() {
+                    Ok((stream, _)) => {
+                        let handle = handle.clone();
+                        let torrent = Arc::clone(&torrent);
+                        std::thread::spawn(move || {
+                            serve_connection(stream, &handle, &torrent, file_id, file_len);
+                        });
+                    }
+                    Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(50));
+                    }
+                    Err(e) => {
+                        debug!(%e, "torrent range server accept failed");
+                        break;
+                    }
+                }
+            }
+        })
+    };
+
+    let result = player.play(&url, player_args, audio, false);
+
+    shutdown.store(true, Ordering::Relaxed);
+    let _ = server.join();
+    handle.block_on(async move {
+        session.stop().await;
+    });
+    if !keep {
+        if let Err(error) = std::fs::remove_dir_all(&dir) {
+            debug!(path = %dir.display(), %error, "could not remove torrent session directory");
+        }
+    }
+    result
+}
+
+#[cfg(feature = "embedded-torrent")]
+fn serve_connection(
+    mut stream: std::net::TcpStream,
+    handle: &tokio::runtime::Handle,
+    torrent: &std::sync::Arc<librqbit::ManagedTorrent>,
+    file_id: usize,
+    file_len: u64,
+) {
+    use std::io::{Read as _, Write as _};
+    use std::time::Duration;
+
+    use tokio::io::{AsyncReadExt as _, AsyncSeekExt as _};
+
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(30)));
+    let mut head = Vec::with_capacity(1024);
+    let mut chunk = [0u8; 1024];
+    loop {
+        if head.len() >= MAX_HEAD_BYTES || head.ends_with(b"\r\n\r\n") {
+            break;
+        }
+        match stream.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => head.extend_from_slice(&chunk[..n]),
+            Err(_) => return,
+        }
+    }
+    let head_text = String::from_utf8_lossy(&head);
+    let Some((method, range_header)) = parse_request_head(&head_text) else {
+        let _ = stream.write_all(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n");
+        return;
+    };
+    if method != "GET" && method != "HEAD" {
+        let _ = stream.write_all(b"HTTP/1.1 405 Method Not Allowed\r\nContent-Length: 0\r\n\r\n");
+        return;
+    }
+    let (status, start, end) = match parse_range(range_header.as_deref(), file_len) {
+        ByteRange::Full => ("200 OK", 0, file_len),
+        ByteRange::Partial { start, end } => ("206 Partial Content", start, end + 1),
+        ByteRange::Invalid => {
+            let _ = stream.write_all(
+                format!(
+                    "HTTP/1.1 416 Range Not Satisfiable\r\nContent-Range: bytes */{file_len}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                )
+                .as_bytes(),
+            );
+            return;
+        }
+    };
+    let length = end.saturating_sub(start);
+    let mut response = format!(
+        "HTTP/1.1 {status}\r\nContent-Length: {length}\r\nAccept-Ranges: bytes\r\nContent-Type: application/octet-stream\r\nConnection: close\r\n"
+    );
+    if status.starts_with("206") {
+        use std::fmt::Write as _;
+        let _ = write!(
+            response,
+            "Content-Range: bytes {start}-{}/{file_len}\r\n",
+            end - 1
+        );
+    }
+    response.push_str("\r\n");
+    if stream.write_all(response.as_bytes()).is_err() {
+        return;
+    }
+    if method == "HEAD" || length == 0 {
+        return;
+    }
+    let torrent = torrent.clone();
+    let handle = handle.clone();
+    let Ok(mut writer) = stream.try_clone() else {
+        return;
+    };
+    handle.block_on(async move {
+        let mut file_stream = match torrent.stream(file_id) {
+            Ok(stream) => stream,
+            Err(e) => {
+                debug!(%e, "could not open torrent stream");
+                return;
+            }
+        };
+        if start > 0 {
+            if let Err(e) = file_stream.seek(std::io::SeekFrom::Start(start)).await {
+                debug!(%e, "torrent stream seek failed");
+                return;
+            }
+        }
+        let mut remaining = length;
+        let mut buf = vec![0u8; CHUNK_BYTES];
+        while remaining > 0 {
+            let want = usize::try_from(remaining.min(buf.len() as u64)).unwrap_or(buf.len());
+            match file_stream.read(&mut buf[..want]).await {
+                Ok(0) => break,
+                Ok(n) => {
+                    if writer.write_all(&buf[..n]).is_err() {
+                        break;
+                    }
+                    remaining -= n as u64;
+                }
+                Err(e) => {
+                    debug!(%e, "torrent stream read failed");
+                    break;
+                }
+            }
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn names(ifaces: &[&str]) -> Vec<String> {
+        ifaces.iter().map(|s| (*s).to_string()).collect()
+    }
+
+    #[test]
+    fn vpn_present_honours_a_configured_name_over_the_defaults() {
+        assert!(vpn_present(&names(&["myvpn"]), Some("myvpn")));
+        assert!(!vpn_present(&names(&["tun0"]), Some("myvpn")));
+        assert!(!vpn_present(&names(&[]), Some("wg0")));
+    }
+
+    #[test]
+    fn vpn_present_defaults_to_the_usual_tunnel_names() {
+        for iface in ["tun0", "tun1", "wg0", "wg1", "tailscale0", "tun2", "wg7"] {
+            assert!(vpn_present(&names(&[iface]), None), "{iface}");
+        }
+        for iface in ["eth0", "wlan0", "lo", "docker0", "tun", "wgx"] {
+            assert!(!vpn_present(&names(&[iface]), None), "{iface}");
+        }
+        assert!(!vpn_present(&names(&[]), None));
+    }
+
+    #[test]
+    fn range_parsing_covers_full_open_ended_bounded_and_suffix() {
+        assert_eq!(parse_range(None, 1000), ByteRange::Full);
+        assert_eq!(
+            parse_range(Some("bytes=100-"), 1000),
+            ByteRange::Partial {
+                start: 100,
+                end: 999
+            }
+        );
+        assert_eq!(
+            parse_range(Some("bytes=100-199"), 1000),
+            ByteRange::Partial {
+                start: 100,
+                end: 199
+            }
+        );
+        assert_eq!(
+            parse_range(Some("bytes=-100"), 1000),
+            ByteRange::Partial {
+                start: 900,
+                end: 999
+            }
+        );
+        // End past EOF clamps; suffix longer than the file takes it all.
+        assert_eq!(
+            parse_range(Some("bytes=900-5000"), 1000),
+            ByteRange::Partial {
+                start: 900,
+                end: 999
+            }
+        );
+        assert_eq!(
+            parse_range(Some("bytes=-5000"), 1000),
+            ByteRange::Partial { start: 0, end: 999 }
+        );
+    }
+
+    #[test]
+    fn range_parsing_rejects_out_of_range_and_malformed_headers() {
+        assert_eq!(parse_range(Some("bytes=1000-"), 1000), ByteRange::Invalid);
+        assert_eq!(parse_range(Some("bytes=200-100"), 1000), ByteRange::Invalid);
+        assert_eq!(parse_range(Some("bytes=-0"), 1000), ByteRange::Invalid);
+        assert_eq!(parse_range(Some("bytes=0-"), 0), ByteRange::Invalid);
+        assert_eq!(parse_range(Some("bytes=abc-def"), 1000), ByteRange::Invalid);
+        assert_eq!(parse_range(Some("bytes=0-1,3-4"), 1000), ByteRange::Invalid);
+        assert_eq!(parse_range(Some("items=0-1"), 1000), ByteRange::Invalid);
+        assert_eq!(parse_range(Some("bytes=100"), 1000), ByteRange::Invalid);
+    }
+
+    #[test]
+    fn request_head_yields_method_and_range_case_insensitively() {
+        let head = "GET /Sintel.mkv HTTP/1.1\r\nHost: 127.0.0.1\r\nRange: bytes=10-20\r\n\r\n";
+        let (method, range) = parse_request_head(head).expect("request line");
+        assert_eq!(method, "GET");
+        assert_eq!(range.as_deref(), Some("bytes=10-20"));
+
+        let (method, range) = parse_request_head("HEAD /x HTTP/1.1\r\n\r\n").expect("request line");
+        assert_eq!(method, "HEAD");
+        assert_eq!(range, None);
+        assert_eq!(parse_request_head(""), None);
+    }
+
+    fn file(id: usize, name: &str, len: u64) -> TorrentFile {
+        TorrentFile {
+            id,
+            name: name.to_string(),
+            len,
+        }
+    }
+
+    #[test]
+    fn choose_file_prefers_the_requested_episode_then_the_largest_video() {
+        let files = vec![
+            file(0, "Show.S01E01.1080p.mkv", 900),
+            file(1, "Show.S01E02.1080p.mkv", 300),
+            file(2, "Show.S01E02.720p.mp4", 800),
+            file(3, "Show.S01E02.srt", 5000),
+            file(4, "poster.jpg", 9999),
+        ];
+        // Episode asked: largest file *for that episode*, subs ignored.
+        assert_eq!(choose_file(&files, Some(1), Some(2)), Some(2));
+        // Season only: largest in the season.
+        assert_eq!(choose_file(&files, Some(1), None), Some(0));
+        // No request: largest video overall.
+        assert_eq!(choose_file(&files, None, None), Some(0));
+        // Unknown episode: falls back to the largest video.
+        assert_eq!(choose_file(&files, Some(1), Some(9)), Some(0));
+    }
+
+    #[test]
+    fn choose_file_handles_ranges_and_unplayable_torrents() {
+        let files = vec![
+            file(0, "Show.S01E02-E03.mkv", 100),
+            file(1, "readme.txt", 10),
+        ];
+        assert_eq!(choose_file(&files, Some(1), Some(3)), Some(0));
+        assert_eq!(choose_file(&files, Some(2), Some(1)), Some(0));
+        let subs_only = vec![file(0, "movie.srt", 100), file(1, "cover.jpg", 100)];
+        assert_eq!(choose_file(&subs_only, None, None), None);
+        assert_eq!(choose_file(&[], None, None), None);
+    }
+
+    #[test]
+    fn magnet_parsing_extracts_infohash_and_name() {
+        let parsed =
+            parse_magnet("magnet:?xt=urn:btih:a779fa758f2229586eebc2e5960eb32fe5659596&dn=Sintel")
+                .expect("valid magnet");
+        assert_eq!(parsed.infohash, "a779fa758f2229586eebc2e5960eb32fe5659596");
+        #[cfg(feature = "embedded-torrent")]
+        assert_eq!(parsed.name.as_deref(), Some("Sintel"));
+
+        // A short hash is rejected by librqbit's parser; the shallow
+        // no-feature check only rejects a *missing* infohash.
+        #[cfg(feature = "embedded-torrent")]
+        {
+            let invalid = parse_magnet("magnet:?xt=urn:btih:deadbeef");
+            assert!(
+                matches!(invalid, Err(Error::InvalidMagnet { .. })),
+                "{invalid:?}"
+            );
+        }
+        let missing = parse_magnet("magnet:?dn=Sintel");
+        assert!(
+            matches!(missing, Err(Error::InvalidMagnet { .. })),
+            "{missing:?}"
+        );
+    }
+}

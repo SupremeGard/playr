@@ -53,7 +53,7 @@ pub enum Error {
     /// `--print-url`, `--list-formats` or `--download` for a magnet link.
     #[error(
         "--print-url, --list-formats and --download are not supported for magnet links\n  \
-         use bitplay add / bitplay files instead"
+         play the magnet instead, or use find --list to browse torrent matches"
     )]
     MagnetFlagsUnsupported,
 
@@ -186,28 +186,49 @@ pub enum Error {
     )]
     NoMatch(String),
 
-    /// The bitplay executable needed for magnet links is not installed.
-    #[error("bitplay not found: {0}\n  magnet links are played through bitplay; install it or pass --bitplay-bin")]
-    BitPlayMissing(String),
-
-    /// bitplay rejected the magnet.
-    /// `detail` is bitplay's own error line (or an exit-status summary).
-    #[error("bitplay failed: {detail}")]
-    BitPlayFailed {
-        /// Failure detail from bitplay.
+    /// A magnet link could not be parsed (offline, before any torrent
+    /// traffic). `detail` is the parser's own message.
+    #[error("invalid magnet link: {detail}")]
+    InvalidMagnet {
+        /// Parser failure detail.
         detail: String,
     },
 
-    /// bitplay added the magnet, but its session id could not be read.
-    #[error("bitplay failed: could not read the session id from bitplay add")]
-    BitPlayNoSessionId,
-
-    /// `bitplay play` exited non-zero.
-    #[error("bitplay failed: play exited with {status}")]
-    BitPlayPlayFailed {
-        /// Raw exit status as reported by the OS.
-        status: String,
+    /// No VPN interface is present, so torrent traffic was refused
+    /// before it started (fail-closed). `wanted` describes the
+    /// interface(s) that would have satisfied the gate. This is a
+    /// usage error: no torrent copy can work without a VPN, so `find`
+    /// does not fall through to the next hit.
+    #[error(
+        "VPN is not connected: no {wanted} interface found\n  \
+         connect your VPN, pass --vpn-iface <name>, or pass --allow-no-vpn to proceed without one"
+    )]
+    TorrentVpnDown {
+        /// Wanted interface name, or the accepted default names.
+        wanted: String,
     },
+
+    /// No peer served the torrent metadata within the timeout: the
+    /// copy is almost certainly dead (stale seed counts are common).
+    #[error("torrent failed: timed out waiting for torrent metadata (no peer served it; the copy may be dead)")]
+    TorrentMetadataTimeout,
+
+    /// The torrent resolved, but carries no playable video file.
+    #[error("torrent failed: no playable video file in this torrent")]
+    TorrentNoPlayableFile,
+
+    /// The embedded torrent engine failed (session, add, stream).
+    /// `detail` is the engine's own error text.
+    #[error("torrent failed: {detail}")]
+    TorrentFailed {
+        /// Failure detail from the torrent engine.
+        detail: String,
+    },
+
+    /// This build was compiled without the `embedded-torrent` feature,
+    /// so magnet links cannot be played.
+    #[error("torrent failed: this build has no embedded torrent engine (rebuild with the default `embedded-torrent` feature)")]
+    EmbeddedTorrentDisabled,
 
     /// The player exited with a non-zero status.
     #[error("{player} exited with status {status}")]
@@ -251,6 +272,7 @@ impl Error {
             | Self::InvalidPick { .. }
             | Self::PickOutOfRange { .. }
             | Self::StreamNeedsMerge
+            | Self::TorrentVpnDown { .. }
             | Self::InvalidHeight { .. } => EXIT_USAGE,
             Self::Unsupported { .. } | Self::NoMatch(_) => EXIT_UNSUPPORTED,
             _ => EXIT_FAILURE,
@@ -270,6 +292,7 @@ impl Error {
                 | Self::InvalidPick { .. }
                 | Self::PickOutOfRange { .. }
                 | Self::StreamNeedsMerge
+                | Self::TorrentVpnDown { .. }
                 | Self::InvalidHeight { .. }
         )
     }
@@ -306,7 +329,7 @@ mod tests {
         reason = "table-driven Display/exit-code pin covering every structured variant"
     )]
     fn structured_variants_preserve_messages_and_exit_codes() {
-        let cases: [(Error, &str, u8); 15] = [
+        let cases: [(Error, &str, u8); 16] = [
             (Error::EmptyPlayer, "--player is empty", EXIT_USAGE),
             (
                 Error::NothingToPlay,
@@ -316,7 +339,15 @@ mod tests {
             (
                 Error::MagnetFlagsUnsupported,
                 "--print-url, --list-formats and --download are not supported for magnet links\n  \
-                 use bitplay add / bitplay files instead",
+                 play the magnet instead, or use find --list to browse torrent matches",
+                EXIT_USAGE,
+            ),
+            (
+                Error::TorrentVpnDown {
+                    wanted: "tun0".to_string(),
+                },
+                "VPN is not connected: no tun0 interface found\n  \
+                 connect your VPN, pass --vpn-iface <name>, or pass --allow-no-vpn to proceed without one",
                 EXIT_USAGE,
             ),
             (
@@ -385,10 +416,10 @@ mod tests {
                 EXIT_FAILURE,
             ),
             (
-                Error::BitPlayPlayFailed {
-                    status: "exit status: 1".to_string(),
+                Error::TorrentFailed {
+                    detail: "boom".to_string(),
                 },
-                "bitplay failed: play exited with exit status: 1",
+                "torrent failed: boom",
                 EXIT_FAILURE,
             ),
         ];
@@ -405,8 +436,12 @@ mod tests {
             "search failed: curl is not installed; finding titles by name needs curl"
         );
         assert_eq!(
-            Error::BitPlayNoSessionId.to_string(),
-            "bitplay failed: could not read the session id from bitplay add"
+            Error::TorrentMetadataTimeout.to_string(),
+            "torrent failed: timed out waiting for torrent metadata (no peer served it; the copy may be dead)"
         );
+        assert!(Error::TorrentVpnDown {
+            wanted: "wg0".to_string()
+        }
+        .is_usage());
     }
 }

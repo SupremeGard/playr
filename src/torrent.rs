@@ -1,10 +1,10 @@
 //! Torrent title search: YTS first, then 1337x's Movies category.
 //!
 //! These are `playr`'s main search engines. A hit becomes a magnet link,
-//! which `run` hands to bitplay exactly like a magnet typed on the command
-//! line, so the VPN gate, the seeded session and the purge-on-exit stay in
-//! one place. Nothing here talks to a tracker itself; no bytes move until
-//! bitplay adds the magnet.
+//! which `run` plays through the embedded torrent engine exactly like a
+//! magnet typed on the command line, so the VPN gate, the session and
+//! the purge-on-exit stay in one place. Nothing here talks to a tracker
+//! itself; no bytes move until the engine adds the magnet.
 //!
 //! YTS exposes a JSON API (`list_movies.json`). Each torrent variant it
 //! returns carries an infohash but no magnet link, so the magnet is built

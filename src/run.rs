@@ -2,7 +2,7 @@
 
 use std::fs;
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 use tracing::{debug, info};
 
@@ -52,7 +52,7 @@ pub fn run(cli: &Cli) -> Result<()> {
     let target = cli.target.as_deref().ok_or(Error::NothingToPlay)?;
 
     if is_magnet(target) {
-        return magnet(cli, target);
+        return magnet(cli, &player, target, cli.season, cli.episode);
     }
 
     if !cli.no_search && looks_like_title(target) {
@@ -110,76 +110,55 @@ fn display_name(path: &std::path::Path) -> String {
     file
 }
 
-/// Hand a magnet link to bitplay, which owns the VPN gate, the session and the
-/// auto-purge when the player exits. playr only forwards the player choice.
-fn magnet(cli: &Cli, target: &str) -> Result<()> {
+/// Play a magnet link through the embedded torrent engine, behind the
+/// fail-closed VPN gate. Dry-run prints what would happen without
+/// touching the network or requiring a VPN (or a parseable magnet).
+fn magnet(
+    cli: &Cli,
+    player: &Player,
+    target: &str,
+    season: Option<u32>,
+    episode: Option<u32>,
+) -> Result<()> {
     if cli.print_url || cli.list_formats || cli.download {
         return Err(Error::MagnetFlagsUnsupported);
     }
 
-    if cli.dry_run {
-        let mut add = Command::new(&cli.bitplay_bin);
-        add.arg("add").arg(target);
-        println!("{}", describe(&add));
+    let parsed = crate::embedded::parse_magnet(target).ok();
 
-        let mut play = Command::new(&cli.bitplay_bin);
-        play.arg("play").arg("<session-id>");
-        if !cli.player_args.is_empty() {
-            play.arg("--").args(&cli.player_args);
-        }
-        println!("{}", describe(&play));
+    if cli.dry_run {
+        let name = parsed
+            .as_ref()
+            .and_then(|parsed| parsed.name.clone())
+            .unwrap_or_else(|| "magnet link".to_string());
+        let file = if name == "magnet link" {
+            "file".to_string()
+        } else {
+            crate::search::percent_encode(&name.replace('/', " "), false)
+        };
+        println!("embedded torrent (librqbit): magnet \"{name}\"");
+        let url = format!("http://127.0.0.1:0/{file}");
+        println!(
+            "{}",
+            describe(&player.build(&url, &cli.player_args, cli.audio))
+        );
         return Ok(());
     }
 
-    let output = Command::new(&cli.bitplay_bin)
-        .arg("add")
-        .arg(target)
-        .output()
-        .map_err(|error| {
-            if error.kind() == std::io::ErrorKind::NotFound {
-                Error::BitPlayMissing(cli.bitplay_bin.clone())
-            } else {
-                Error::Io(error)
-            }
-        })?;
-
-    if !output.status.success() {
-        let detail = String::from_utf8_lossy(&output.stderr);
-        let detail = detail.trim();
-        return Err(Error::BitPlayFailed {
-            detail: if detail.is_empty() {
-                format!("add exited with {}", output.status)
-            } else {
-                detail.to_string()
-            },
-        });
-    }
-
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let id = stdout
-        .lines()
-        .find_map(|line| line.trim().strip_prefix("Play it with: bitplay play "))
-        .map(str::trim)
-        .filter(|id| !id.is_empty())
-        .ok_or(Error::BitPlayNoSessionId)?;
-
-    let mut command = Command::new(&cli.bitplay_bin);
-    command
-        .arg("play")
-        .arg(id)
-        .env("BITPLAY_PLAYER", &cli.player);
-    if !cli.player_args.is_empty() {
-        command.arg("--").args(&cli.player_args);
-    }
-
-    let status = command.status()?;
-    if status.success() {
-        Ok(())
-    } else {
-        Err(Error::BitPlayPlayFailed {
-            status: status.to_string(),
-        })
-    }
+    let parsed = crate::embedded::parse_magnet(target)?;
+    crate::embedded::ensure_vpn(cli.vpn_iface.as_deref(), cli.allow_no_vpn)?;
+    crate::embedded::play_magnet(
+        player,
+        target,
+        &parsed.infohash,
+        &crate::embedded::MagnetPlayOptions {
+            player_args: &cli.player_args,
+            audio: cli.audio,
+            season,
+            episode,
+            keep: cli.keep,
+        },
+    )
 }
 
 /// Search by title, then play the chosen match.
@@ -188,8 +167,9 @@ fn magnet(cli: &Cli, target: &str) -> Result<()> {
 /// engines: when they find anything, their hits are the matches. Only when
 /// neither has the title (or `--no-torrent` was given, or both are
 /// unreachable) does the search fall back to the Internet Archive. A
-/// torrent match resolves to a magnet link and is played through bitplay
-/// like any other magnet; an archive match plays its direct file URL.
+/// torrent match resolves to a magnet link and is played through the
+/// embedded torrent engine like any other magnet; an archive match
+/// plays its direct file URL.
 fn find(
     cli: &Cli,
     player: &Player,
@@ -239,9 +219,11 @@ fn find(
     let start = pick_index(&hits, args.pick)?;
 
     // A torrent hit can be dead in practice — YTS's seed counts are stale,
-    // and bitplay's add then waits (up to its own 120s) for metadata no
-    // peer ever sends. That must not end the search: try the chosen match,
-    // then each following one, and finally the Archive's best copy.
+    // and the embedded engine then waits (up to its 120s metadata
+    // timeout) for metadata no peer ever sends. That must not end the
+    // search: try the chosen match, then each following one, and
+    // finally the Archive's best copy. A VPN-down error is fatal
+    // instead (see `Error::is_usage`): no copy can work without a VPN.
     let mut last_error: Option<Error> = None;
     for hit in &hits[start..] {
         let source =
@@ -259,7 +241,7 @@ fn find(
         if !is_magnet(&source.url) {
             return play(cli, player, ytdlp, spec, &source.url);
         }
-        match magnet(cli, &source.url) {
+        match magnet(cli, player, &source.url, season, episode) {
             Ok(()) => return Ok(()),
             // Usage errors (e.g. --print-url on a magnet) are the caller's
             // mistake, not this copy's; retrying another copy cannot help.

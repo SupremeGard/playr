@@ -3,7 +3,8 @@
 //!
 //! `playr find` needs something yt-dlp cannot provide: turning a title into a
 //! playable source. The torrent engines from [`crate::torrent`] turn a title
-//! into a magnet link, which `run` hands to bitplay behind its VPN gate; the
+//! into a magnet link, which `run` plays through the embedded torrent
+//! engine behind its VPN gate; the
 //! Internet Archive exposes a JSON search API, so this module queries it with
 //! `curl` and picks the best playable file from the entry's metadata for when
 //! no torrent match exists. No DRM.

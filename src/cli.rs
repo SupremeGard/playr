@@ -24,10 +24,11 @@ use crate::media::Height;
                   yt-dlp first; direct media URLs and local files skip that step.\n\n\
                   Give a plain title instead of a URL and playr checks your local \
                   film folders first, then the torrent indexes YTS and 1337x Movies \
-                  (the main search engines; the match is handed to bitplay as a \
-                  magnet link), and finally the Internet Archive film collection, \
-                  and plays the best match.\n\n\
-                  A magnet: link is handed to bitplay, which requires the VPN gate.",
+                  (the main search engines; the match is played from its magnet \
+                  link by the embedded torrent engine), and finally the Internet \
+                  Archive film collection, and plays the best match.\n\n\
+                  A magnet: link is played by the embedded torrent engine, which \
+                  requires a VPN interface unless --allow-no-vpn is given.",
     after_help = "Only use this on content you have the right to watch."
 )]
 pub struct Cli {
@@ -158,16 +159,22 @@ pub struct Cli {
     )]
     pub flaresolverr_url: String,
 
-    /// bitplay executable, used for magnet links
+    /// Required VPN interface name for magnet links (default: any of
+    /// `tun0`, `tun1`, `wg0`, `wg1`, `tailscale0` present in
+    /// `/sys/class/net`)
     #[arg(
         long,
-        env = "PLAYR_BITPLAY",
-        default_value = "bitplay",
-        value_name = "PATH",
+        env = "PLAYR_VPN_IFACE",
+        value_name = "NAME",
         hide_env_values = true,
         global = true
     )]
-    pub bitplay_bin: String,
+    pub vpn_iface: Option<String>,
+
+    /// Play magnet links without a VPN interface (bypasses the
+    /// fail-closed VPN gate; your traffic is then not VPN-protected)
+    #[arg(long, global = true)]
+    pub allow_no_vpn: bool,
 
     /// Extra arguments appended to the player command
     #[arg(last = true, value_name = "PLAYER_ARGS", global = true)]
