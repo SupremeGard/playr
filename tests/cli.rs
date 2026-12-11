@@ -500,6 +500,7 @@ fn fake_search_curl(
 ) -> PathBuf {
     let body = format!(
         "case \"$*\" in\n  \
+         *api.knaben.org*) printf '%s' '{{}}' ;;\n  \
          *list_movies*) printf '%s' '{yts_json}' ;;\n  \
          *1337x.to/torrent/*) printf '%s' '{x1337_detail}' ;;\n  \
          *category-search*) printf '%s' '{x1337_listing}' ;;\n  \
@@ -696,6 +697,57 @@ fn find_plays_a_1337x_match_through_bitplay() {
             "add magnet:?xt=urn:btih:CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC&dn=Sintel+2010"
         ),
         "expected the detail-page magnet (entities decoded), got: {logged}"
+    );
+    assert!(logged.contains("play abc123"), "{logged}");
+}
+
+const KNABEN_BREAKING_BAD: &str = r#"{"hits":[{"title":"Breaking Bad S01E02 1080p WEBRip","hash":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","magnetUrl":"magnet:?xt=urn:btih:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&dn=Breaking+Bad","seeders":42,"date":"2013-11-02T10:00:00+00:00"},{"title":"Breaking Bad S01E03 720p","hash":"BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB","magnetUrl":null,"seeders":7}]}"#;
+
+#[test]
+fn find_lists_and_plays_knaben_matches() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    // Knaben answers; YTS/1337x have nothing, so the Knaben hits are the
+    // matches (the magnet for the second is built from its bare hash).
+    let body = format!(
+        "case \"$*\" in\n  \
+         *api.knaben.org*) printf '%s' '{KNABEN_BREAKING_BAD}' ;;\n  \
+         *list_movies*) printf '%s' '{YTS_EMPTY}' ;;\n  \
+         *category-search*) printf '%s' '' ;;\n  \
+         *) echo \"fake curl: unexpected: $*\" >&2; exit 1 ;;\n\
+         esac"
+    );
+    let curl = script(dir.path(), "fake-curl", &body);
+    let (bitplay, log) = fake_bitplay(dir.path());
+
+    playr()
+        .arg("--curl-bin")
+        .arg(&curl)
+        .args(["find", "Breaking Bad", "--list"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains(
+            "1. Breaking Bad S01E02 1080p WEBRip [1080p · Knaben · 42 seeds]",
+        ))
+        .stdout(predicate::str::contains(
+            "2. Breaking Bad S01E03 720p [720p · Knaben · 7 seeds]",
+        ));
+
+    playr()
+        .env("BITPLAY_TEST_LOG", &log)
+        .arg("--curl-bin")
+        .arg(&curl)
+        .arg("--bitplay-bin")
+        .arg(&bitplay)
+        .args(["find", "Breaking Bad"])
+        .assert()
+        .success();
+
+    let logged = fs::read_to_string(log).expect("bitplay log");
+    assert!(
+        logged.contains(
+            "add magnet:?xt=urn:btih:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&dn=Breaking+Bad"
+        ),
+        "expected the Knaben magnetUrl to reach bitplay, got: {logged}"
     );
     assert!(logged.contains("play abc123"), "{logged}");
 }

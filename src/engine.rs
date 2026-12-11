@@ -80,10 +80,15 @@ impl SearchEngine for ArchiveEngine {
     }
 }
 
-/// Torrent engines in the order they are tried: the group first. New
-/// torrent engines (Knaben, ...) join this list.
+/// Torrent engines in the order they are tried: Knaben first (it
+/// aggregates the other trackers, series included), then the
+/// YTS/1337x group. Ranking runs over the concatenation, so order
+/// here is fetch order, not display priority.
 fn torrent_engines() -> Vec<Box<dyn SearchEngine>> {
-    vec![Box::new(TorrentGroup)]
+    vec![
+        Box::new(crate::knaben::KnabenEngine),
+        Box::new(TorrentGroup),
+    ]
 }
 
 /// Run every torrent engine in registry order, best match first.
@@ -92,8 +97,8 @@ fn torrent_engines() -> Vec<Box<dyn SearchEngine>> {
 /// YTS/1337x engines behave inside [`crate::torrent`]: an empty result
 /// means "no torrent match anywhere" and the caller falls back to the
 /// archive. Ranking/capping are re-applied over the concatenation so
-/// engines added later rank against the group rather than behind it;
-/// both are idempotent for the single-engine registry.
+/// engines rank against each other rather than behind the group; both
+/// steps are idempotent for the group, which already applied them.
 pub(crate) fn search_torrent_group(context: &SearchContext<'_>, query: &str) -> Vec<Hit> {
     let mut hits = Vec::new();
     for engine in torrent_engines() {
@@ -129,6 +134,6 @@ mod tests {
     fn registry_names_are_stable() {
         assert_eq!(TorrentGroup.name(), "torrent");
         assert_eq!(ArchiveEngine.name(), "archive.org");
-        assert_eq!(torrent_engines().len(), 1);
+        assert_eq!(torrent_engines().len(), 2);
     }
 }

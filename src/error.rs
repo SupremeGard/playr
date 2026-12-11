@@ -24,6 +24,8 @@ pub enum Engine {
     Yts,
     /// 1337x Movies.
     X1337,
+    /// Knaben meta-search (aggregates many trackers).
+    Knaben,
 }
 
 impl std::fmt::Display for Engine {
@@ -31,6 +33,7 @@ impl std::fmt::Display for Engine {
         f.write_str(match self {
             Engine::Yts => "YTS",
             Engine::X1337 => "1337x",
+            Engine::Knaben => "Knaben",
         })
     }
 }
