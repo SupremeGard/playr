@@ -82,7 +82,10 @@ fn build_ytdlp(cli: &Cli) -> YtDlp {
         args.push("--cookies-from-browser".to_string());
         args.push(browser.clone());
     }
-    YtDlp::new(cli.ytdlp_bin.clone(), args)
+    // Resolution only (no auto-download): a provisioned yt-dlp is used
+    // when the requested bare default name is not on PATH.
+    let bin = crate::tools::resolve_ytdlp_bin(&cli.ytdlp_bin);
+    YtDlp::new(bin, args)
 }
 
 /// Short label for a local file in messages.
