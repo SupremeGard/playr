@@ -720,3 +720,29 @@ exit 1",
         .code(1)
         .stderr(predicate::str::contains("VPN is not connected"));
 }
+
+/// Run `playr` and return its stdout as text (snapshot helper).
+fn stdout_of(playr: &mut Command) -> String {
+    let output = playr.assert().success().get_output().clone();
+    String::from_utf8(output.stdout).expect("stdout is UTF-8")
+}
+
+#[test]
+fn snapshot_help_output() {
+    let stdout = stdout_of(playr().arg("--help"));
+    insta::assert_snapshot!("help_output", stdout);
+}
+
+#[test]
+fn snapshot_find_list_output() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let curl = fake_catalog(dir.path(), TWO_MATCHES, SINTEL_FILES);
+
+    let stdout = stdout_of(
+        playr()
+            .arg("--curl-bin")
+            .arg(&curl)
+            .args(["find", "Sintel", "--list"]),
+    );
+    insta::assert_snapshot!("find_list_output", stdout);
+}

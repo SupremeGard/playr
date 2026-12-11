@@ -30,6 +30,9 @@ jobs:
 
       - name: Tests
         run: cargo test --locked
+        env:
+          # Fail on new/changed snapshots instead of writing .snap.new files.
+          INSTA_UPDATE: "no"
 
       - name: Docs
         run: cargo doc --no-deps --locked

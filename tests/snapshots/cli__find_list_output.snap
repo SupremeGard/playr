@@ -1,0 +1,6 @@
+---
+source: tests/cli.rs
+expression: stdout
+---
+ 1. Sintel (2010)
+ 2. Sintel Trailer
