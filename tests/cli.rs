@@ -173,6 +173,8 @@ fn out_of_range_quality_is_a_usage_error() {
 
 #[test]
 fn verbose_flag_is_accepted() {
+    // Also a regression test: dry-run must not require the (default vlc)
+    // player to be installed, which CI runners do not have.
     playr()
         .arg("-v")
         .arg("-n")
@@ -180,6 +182,19 @@ fn verbose_flag_is_accepted() {
         .arg("https://cdn.example.com/a.mp4")
         .assert()
         .success();
+}
+
+#[test]
+fn dry_run_does_not_require_an_installed_player() {
+    playr()
+        .arg("--player")
+        .arg("definitely-not-a-player")
+        .arg("-n")
+        .arg("--no-ytdlp")
+        .arg("https://cdn.example.com/a.mp4")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("definitely-not-a-player"));
 }
 
 #[test]

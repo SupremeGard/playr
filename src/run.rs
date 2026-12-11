@@ -312,7 +312,11 @@ fn play(cli: &Cli, player: &Player, ytdlp: &YtDlp, spec: &FormatSpec, target: &s
     }
 
     if cli.download {
-        ytdlp.ensure_installed()?;
+        // Dry-run only prints the command; requiring the tools it will not
+        // run would make `-n` useless on a machine without them.
+        if !cli.dry_run {
+            ytdlp.ensure_installed()?;
+        }
         let dir = cli.to.clone().unwrap_or_else(|| PathBuf::from("."));
         fs::create_dir_all(&dir).map_err(|source| Error::TempDir {
             path: dir.clone(),
@@ -327,7 +331,9 @@ fn play(cli: &Cli, player: &Player, ytdlp: &YtDlp, spec: &FormatSpec, target: &s
                 println!("{url}");
                 return Ok(());
             }
-            player.ensure_installed()?;
+            if !cli.dry_run {
+                player.ensure_installed()?;
+            }
             player.play(&url, &cli.player_args, cli.audio, cli.dry_run)
         }
         Source::Merge => {
@@ -336,7 +342,9 @@ fn play(cli: &Cli, player: &Player, ytdlp: &YtDlp, spec: &FormatSpec, target: &s
                     "this stream needs video+audio merging, so it has no single URL".to_string(),
                 ));
             }
-            player.ensure_installed()?;
+            if !cli.dry_run {
+                player.ensure_installed()?;
+            }
             if cli.pipe {
                 return pipe(cli, player, ytdlp, spec, target);
             }
