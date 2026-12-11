@@ -314,7 +314,8 @@ tests/
 └── cli.rs       end-to-end tests with fake subprocesses
 ```
 
-Rules the code follows: the library never calls `process::exit`; errors are
+Rules the code follows: the library never calls `process::exit` and never
+installs a `tracing` subscriber (that is `main.rs`'s job); errors are
 typed so callers can match on them; diagnostics go to stderr via `tracing` while
 user output stays on stdout; subprocess access is confined to the wrappers
 (`ytdlp`, `player`, the `curl` calls in `search`/`torrent`, bitplay in `run`,

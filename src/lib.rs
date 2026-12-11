@@ -11,8 +11,10 @@
 //! - [`search`] turns a title into a playable file (the Internet Archive fallback) and resolves hits.
 //! - [`library`] finds a title among files the user already owns.
 //! - [`error`] holds one typed error enum with documented exit codes.
-//! - [`logging`] turns `-v`/`-vv` into `tracing` output on stderr.
 //! - [`util`] holds the small shared helpers (quoting, normalisation, error lines).
+//!
+//! The library only emits `tracing` events; installing the subscriber is the
+//! binary's job (`src/main.rs` turns `-v`/`-vv` into stderr diagnostics).
 //!
 //! [`run`] wires those pieces together; `src/main.rs` only maps a result to an
 //! [`std::process::ExitCode`].
@@ -23,7 +25,6 @@
 pub mod cli;
 pub mod error;
 pub mod library;
-pub mod logging;
 pub mod media;
 pub mod player;
 pub mod search;
