@@ -21,6 +21,9 @@ use tracing::{debug, warn};
 use crate::error::{Error, Result};
 use crate::player::Player;
 
+/// Seconds to wait for a subtitle file before playing without it.
+pub(crate) const SUBTITLE_TIMEOUT_SECS: u64 = 30;
+
 /// Seconds to wait for torrent metadata (peers serving the info dict).
 /// Matches the old external backend's rationale: a copy nobody seeds
 /// any more must fail in bounded time so `find` can move to the next.
@@ -595,7 +598,19 @@ fn play_embedded(
         let subtitle_path = match subtitle {
             Some(subtitle) => {
                 debug!(file = %subtitle.name, bytes = subtitle.len, "torrent subtitle chosen");
-                download_subtitle(torrent.clone(), &subtitle, &setup_dir).await
+                // Bounded: a piece-starved subtitle must not delay playback
+                // forever; on timeout we simply play without it.
+                if let Ok(path) = tokio::time::timeout(
+                    Duration::from_secs(SUBTITLE_TIMEOUT_SECS),
+                    download_subtitle(torrent.clone(), &subtitle, &setup_dir),
+                )
+                .await
+                {
+                    path
+                } else {
+                    debug!(file = %subtitle.name, secs = SUBTITLE_TIMEOUT_SECS, "subtitle download timed out; playing without it");
+                    None
+                }
             }
             None => None,
         };
