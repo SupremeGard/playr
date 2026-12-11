@@ -577,34 +577,12 @@ fn release_year(title: &str) -> Option<i64> {
 fn rank(hits: &mut [Hit], query: &str) {
     let needle = normalize(query);
     hits.sort_by(|a, b| {
-        score(&b.title, &needle)
-            .cmp(&score(&a.title, &needle))
+        crate::util::title_score(&b.title, &needle, true)
+            .cmp(&crate::util::title_score(&a.title, &needle, true))
             .then_with(|| b.quality.unwrap_or(0).cmp(&a.quality.unwrap_or(0)))
             .then_with(|| b.seeds.cmp(&a.seeds))
             .then_with(|| a.title.cmp(&b.title))
     });
-}
-
-fn score(title: &str, needle: &str) -> u8 {
-    let title = normalize(title);
-    // Release names advertise trailers and samples as readily as films; one
-    // is never the film being asked for, unless the query itself says so.
-    let is_preview = title
-        .split_whitespace()
-        .any(|word| ["trailer", "teaser", "sample"].contains(&word))
-        && !needle
-            .split_whitespace()
-            .any(|word| ["trailer", "teaser", "sample"].contains(&word));
-    if is_preview {
-        return 0;
-    }
-    if title == needle {
-        3
-    } else if title.starts_with(needle) {
-        2
-    } else {
-        u8::from(title.contains(needle))
-    }
 }
 
 /// Drop hits taller than the cap, when that leaves anything. Mirrors the

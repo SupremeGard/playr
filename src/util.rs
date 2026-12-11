@@ -50,6 +50,35 @@ pub fn normalize(text: &str) -> String {
         .join(" ")
 }
 
+/// Title-match score shared by the catalog and torrent ranking: exact
+/// normalised title 3, prefix 2, substring 1, else 0.
+///
+/// When `reject_previews` is set, titles advertising a trailer/teaser/sample
+/// score 0 unless the query itself asks for one (release names advertise
+/// previews as readily as films; archive titles do not, so that search
+/// passes `false`).
+#[must_use]
+pub(crate) fn title_score(title: &str, needle: &str, reject_previews: bool) -> u8 {
+    let title = normalize(title);
+    let is_preview = reject_previews
+        && title
+            .split_whitespace()
+            .any(|word| ["trailer", "teaser", "sample"].contains(&word))
+        && !needle
+            .split_whitespace()
+            .any(|word| ["trailer", "teaser", "sample"].contains(&word));
+    if is_preview {
+        return 0;
+    }
+    if title == needle {
+        3
+    } else if title.starts_with(needle) {
+        2
+    } else {
+        u8::from(title.contains(needle))
+    }
+}
+
 /// Render a `Command` as a copy-pasteable line for `--dry-run`.
 #[must_use]
 pub fn describe(command: &Command) -> String {
@@ -140,6 +169,19 @@ mod tests {
         assert!(!is_unsupported(
             "ERROR: unable to download video data: HTTP Error 403"
         ));
+    }
+
+    #[test]
+    fn scores_titles_exact_prefix_substring() {
+        assert_eq!(title_score("Sintel", "sintel", false), 3);
+        assert_eq!(title_score("Sintel 2010", "sintel", false), 2);
+        assert_eq!(title_score("The Sintel Cut", "sintel", false), 1);
+        assert_eq!(title_score("Other Film", "sintel", false), 0);
+        // Previews score 0 only when the caller rejects them, and never
+        // when the query itself asks for one.
+        assert_eq!(title_score("Sintel Trailer", "sintel", true), 0);
+        assert_eq!(title_score("Sintel Trailer", "sintel", false), 2);
+        assert_eq!(title_score("Sintel Trailer", "sintel trailer", true), 3);
     }
 
     #[test]
