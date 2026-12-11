@@ -104,12 +104,6 @@ Options:
           [env: PLAYR_CURL]
           [default: curl]
 
-      --flaresolverr-url <FLARESOLVERR_URL>
-          `FlareSolverr` endpoint, used only when 1337x answers curl with a Cloudflare challenge (see the README for running one)
-          
-          [env: PLAYR_FLARESOLVERR]
-          [default: http://127.0.0.1:8191/v1]
-
       --vpn-iface <NAME>
           Required VPN interface name for magnet links (default: any of `tun0`, `tun1`, `wg0`, `wg1`, `tailscale0` present in `/sys/class/net`)
           

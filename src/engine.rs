@@ -22,8 +22,6 @@ use crate::search::Hit;
 pub(crate) struct SearchContext<'a> {
     /// curl executable used for every HTTP fetch.
     pub curl_bin: &'a str,
-    /// FlareSolverr endpoint for Cloudflare-challenged pages.
-    pub flaresolverr_url: &'a str,
     /// Resolution cap honoured by the torrent engines.
     pub quality: Option<Height>,
     /// How many hits to keep.
@@ -59,7 +57,6 @@ impl SearchEngine for TorrentGroup {
     fn search(&self, context: &SearchContext<'_>, query: &str) -> Result<Vec<Hit>> {
         Ok(crate::torrent::search_all(
             context.curl_bin,
-            context.flaresolverr_url,
             query,
             context.limit,
             context.quality,

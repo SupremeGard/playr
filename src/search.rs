@@ -223,12 +223,7 @@ fn search_url(query: &str, rows: usize) -> String {
 /// needed page/metadata request fails, [`Error::NoMagnetOnPage`] when a
 /// detail page carries no magnet link, [`Error::NoMatch`] when an archive
 /// entry has no playable file, and [`Error::Io`] for other subprocess failures.
-pub(crate) fn best_source(
-    curl: &str,
-    flaresolverr_url: &str,
-    hit: &Hit,
-    quality: Option<Height>,
-) -> Result<Source> {
+pub(crate) fn best_source(curl: &str, hit: &Hit, quality: Option<Height>) -> Result<Source> {
     match &hit.source {
         HitSource::Magnet { magnet, engine } => {
             debug!(engine = %engine, "torrent match");
@@ -238,7 +233,7 @@ pub(crate) fn best_source(
             })
         }
         HitSource::Page { url, engine } => {
-            let html = crate::torrent::get_1337x_page(curl, flaresolverr_url, url)?;
+            let html = crate::torrent::fetch_page(curl, url)?;
             let magnet =
                 crate::torrent::extract_magnet(&html).ok_or_else(|| Error::NoMagnetOnPage {
                     engine: *engine,
@@ -395,20 +390,7 @@ fn get_json(curl: &str, url: &str) -> Result<Value> {
 /// Read `url` as text with curl. Shared by the archive search and the torrent
 /// engines in [`crate::torrent`], so every engine fails the same way.
 pub(crate) fn get_text(curl: &str, url: &str) -> Result<String> {
-    get_text_with(curl, url, None, None)
-}
-
-/// Like [`get_text`], with an explicit cookie header and user agent. Used
-/// for 1337x once `FlareSolverr` has produced a Cloudflare clearance: the
-/// cookie is bound to the user agent that earned it, so both travel
-/// together and replace the defaults instead of sitting alongside them.
-pub(crate) fn get_text_with(
-    curl: &str,
-    url: &str,
-    cookie: Option<&str>,
-    user_agent: Option<&str>,
-) -> Result<String> {
-    let mut args: Vec<String> = [
+    let args: Vec<String> = [
         "--fail",
         "--silent",
         "--show-error",
@@ -418,16 +400,12 @@ pub(crate) fn get_text_with(
         "--retry",
         "2",
         "--user-agent",
-        user_agent.unwrap_or(USER_AGENT),
+        USER_AGENT,
+        url,
     ]
     .iter()
     .map(|arg| (*arg).to_string())
     .collect();
-    if let Some(cookie) = cookie {
-        args.push("--header".to_string());
-        args.push(format!("Cookie: {cookie}"));
-    }
-    args.push(url.to_string());
 
     let output = Command::new(curl).args(&args).output().map_err(|source| {
         if source.kind() == std::io::ErrorKind::NotFound {

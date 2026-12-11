@@ -18,29 +18,23 @@
 //! Only the listing is fetched for `--list`; the detail page is fetched
 //! once, when a hit is actually chosen.
 //!
-//! 1337x sits behind a Cloudflare challenge that refuses curl outright
-//! (HTTP 403, `cf-mitigated: challenge`). When a direct fetch is challenged
-//! and a [FlareSolverr](https://github.com/FlareSolverr/FlareSolverr) is
-//! reachable, it is asked to load the page in a real browser; the
-//! clearance cookie and user agent it returns are cached for the rest of
-//! the run and plain curl fetches continue with them. Without a solver
-//! running, 1337x is simply skipped, as before.
+//! 1337x sits behind a Cloudflare challenge that often refuses curl
+//! outright (HTTP 403, `cf-mitigated: challenge`). Fetches are direct;
+//! when challenged, 1337x is simply skipped for that search and the
+//! other engines (Knaben covering many of the same trackers, then YTS,
+//! then the Archive) still run.
 //!
 //! A failing engine (site down, Cloudflare challenge, timeout) is logged
 //! and skipped rather than failing the search: the caller falls back to
 //! the next engine, and finally to the Internet Archive. One dead mirror
 //! must not make titles unfindable.
 
-use std::process::Command;
-use std::sync::{Mutex, OnceLock};
-use std::time::{Duration, Instant};
-
 use serde_json::Value;
 use tracing::debug;
 
 use crate::error::{Engine, Result};
 use crate::media::Height;
-use crate::search::{get_text, get_text_with, number, percent_encode, Hit, HitSource};
+use crate::search::{get_text, number, percent_encode, Hit, HitSource};
 use crate::util::normalize;
 
 /// YTS movie list API (the JSON endpoint behind <https://yts.pw/>).
@@ -73,7 +67,6 @@ const TRACKERS: &[&str] = &[
 /// "no torrent match anywhere"; the caller then falls back to the archive.
 pub(crate) fn search_all(
     curl: &str,
-    flaresolverr_url: &str,
     query: &str,
     limit: usize,
     quality: Option<Height>,
@@ -83,7 +76,7 @@ pub(crate) fn search_all(
         Ok(found) => hits.extend(found),
         Err(error) => debug!(%error, engine = "YTS", "torrent search failed; skipping"),
     }
-    match search_1337x(curl, flaresolverr_url, query) {
+    match search_1337x(curl, query) {
         Ok(found) => hits.extend(found),
         Err(error) => debug!(%error, engine = "1337x", "torrent search failed; skipping"),
     }
@@ -199,8 +192,8 @@ fn x1337_search_url(query: &str) -> String {
 
 /// Search 1337x's Movies category. Hits carry the detail-page URL; the
 /// magnet is read from that page only if the hit is chosen.
-fn search_1337x(curl: &str, flaresolverr_url: &str, query: &str) -> Result<Vec<Hit>> {
-    let text = get_1337x_page(curl, flaresolverr_url, &x1337_search_url(query))?;
+fn search_1337x(curl: &str, query: &str) -> Result<Vec<Hit>> {
+    let text = fetch_page(curl, &x1337_search_url(query))?;
     let hits = parse_1337x_listing(&text);
     if hits.is_empty() {
         // Usually a Cloudflare challenge page or a listing-shape change:
@@ -211,173 +204,20 @@ fn search_1337x(curl: &str, flaresolverr_url: &str, query: &str) -> Result<Vec<H
     Ok(hits)
 }
 
-/// Fetch one 1337x page, solving its Cloudflare challenge via `FlareSolverr`
-/// when curl alone is refused.
+/// Fetch one 1337x page directly with curl.
 ///
-/// Order: a still-fresh cached clearance, then a plain fetch, then one
-/// `FlareSolverr` solve whose cookie + user agent are cached for the rest of
-/// the run (clearances are bound to both, and outlive a single search by
-/// far; 20 minutes is a deliberately conservative reuse window). If the
-/// cookie retry still fails, the HTML `FlareSolverr` itself loaded is used.
+/// 1337x often refuses curl outright with a Cloudflare challenge; that
+/// failure simply propagates (the engine is skipped, the next one
+/// tried), exactly like any other failed fetch. Knaben covers the
+/// same trackers without a challenge.
 ///
 /// # Errors
 ///
-/// Returns the direct fetch's [`crate::error::Error::SearchRequestFailed`] when the page
-/// cannot be fetched and no solver response is available, or [`crate::error::Error::Io`]
-/// for non-NotFound subprocess spawn failures.
-pub(crate) fn get_1337x_page(curl: &str, flaresolverr_url: &str, url: &str) -> Result<String> {
-    if let Some(clearance) = cached_clearance() {
-        match get_text_with(curl, url, Some(&clearance.0), Some(&clearance.1)) {
-            Ok(text) => return Ok(text),
-            Err(error) => debug!(%error, "cached 1337x clearance rejected; re-solving"),
-        }
-    }
-
-    let direct_error = match get_text(curl, url) {
-        Ok(text) => return Ok(text),
-        Err(error) => {
-            debug!(%error, url, "1337x fetch refused; asking FlareSolverr");
-            error
-        }
-    };
-
-    let Some(solved) = flare_solve(curl, flaresolverr_url, url) else {
-        return Err(direct_error);
-    };
-    let (cookie, user_agent, body) = solved;
-    store_clearance(&cookie, &user_agent);
-
-    match get_text_with(curl, url, Some(&cookie), Some(&user_agent)) {
-        Ok(text) => Ok(text),
-        Err(error) => {
-            debug!(%error, "1337x fetch with clearance failed; using solver response");
-            if body.is_empty() {
-                Err(error)
-            } else {
-                Ok(body)
-            }
-        }
-    }
-}
-
-/// A clearance earned this run: cookie header and the user agent it is
-/// bound to.
-struct Clearance {
-    cookie: String,
-    user_agent: String,
-    fetched: Instant,
-}
-
-fn clearance_slot() -> &'static Mutex<Option<Clearance>> {
-    static SLOT: OnceLock<Mutex<Option<Clearance>>> = OnceLock::new();
-    SLOT.get_or_init(|| Mutex::new(None))
-}
-
-fn cached_clearance() -> Option<(String, String)> {
-    const TTL: Duration = Duration::from_secs(20 * 60);
-    let slot = match clearance_slot().lock() {
-        Ok(slot) => slot,
-        Err(error) => {
-            debug!(%error, "1337x clearance lock poisoned; ignoring cache");
-            return None;
-        }
-    };
-    let clearance = slot.as_ref()?;
-    if clearance.fetched.elapsed().ge(&TTL) {
-        return None;
-    }
-    let result = (clearance.cookie.clone(), clearance.user_agent.clone());
-    drop(slot);
-    Some(result)
-}
-
-fn store_clearance(cookie: &str, user_agent: &str) {
-    match clearance_slot().lock() {
-        Ok(mut slot) => {
-            *slot = Some(Clearance {
-                cookie: cookie.to_string(),
-                user_agent: user_agent.to_string(),
-                fetched: Instant::now(),
-            });
-        }
-        Err(error) => debug!(%error, "1337x clearance lock poisoned; not caching"),
-    }
-}
-
-/// Ask `FlareSolverr` to load `url` in a real browser and return what it
-/// earned: `(cookie header, user agent, page HTML)`. `None` when no solver
-/// is reachable or it could not pass the challenge — callers treat that
-/// like any other failed fetch. The request goes out through the same
-/// curl binary as every other fetch, so tests need no extra double.
-fn flare_solve(curl: &str, flaresolverr_url: &str, url: &str) -> Option<(String, String, String)> {
-    let endpoint = flaresolverr_url.trim_end_matches('/');
-    let payload = serde_json::json!({
-        "cmd": "request.get",
-        "url": url,
-        "maxTimeout": 90000,
-    })
-    .to_string();
-
-    let output = Command::new(curl)
-        .args([
-            "--silent",
-            "--show-error",
-            "--max-time",
-            "120",
-            "-X",
-            "POST",
-            "-H",
-            "Content-Type: application/json",
-            "-d",
-            &payload,
-            endpoint,
-        ])
-        .output()
-        .ok()?;
-    if !output.status.success() {
-        debug!(endpoint, status = %output.status, "FlareSolverr request failed");
-        return None;
-    }
-
-    let value: Value = serde_json::from_slice(&output.stdout).ok()?;
-    let parsed = parse_flare_solution(&value);
-    if parsed.is_none() {
-        debug!(endpoint, "FlareSolverr did not solve the challenge");
-    }
-    parsed
-}
-
-/// Pull `(cookie header, user agent, page HTML)` out of a `FlareSolverr`
-/// `request.get` response. `None` unless the challenge was passed.
-fn parse_flare_solution(value: &Value) -> Option<(String, String, String)> {
-    if value.get("status").and_then(Value::as_str) != Some("ok") {
-        return None;
-    }
-    let solution = value.get("solution")?;
-    let cookies = solution.get("cookies")?.as_array()?;
-    let cookie = cookies
-        .iter()
-        .filter_map(|entry| {
-            let name = entry.get("name")?.as_str()?;
-            let value = entry.get("value")?.as_str()?;
-            (!name.is_empty()).then(|| format!("{name}={value}"))
-        })
-        .collect::<Vec<_>>()
-        .join("; ");
-    if cookie.is_empty() {
-        return None;
-    }
-    let user_agent = solution
-        .get("userAgent")
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .to_string();
-    let body = solution
-        .get("response")
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .to_string();
-    Some((cookie, user_agent, body))
+/// Returns [`crate::error::Error::SearchRequestFailed`] /
+/// [`crate::error::Error::CurlMissing`] when the fetch fails, or
+/// [`crate::error::Error::Io`] for non-NotFound subprocess failures.
+pub(crate) fn fetch_page(curl: &str, url: &str) -> Result<String> {
+    get_text(curl, url)
 }
 
 /// Parse one row of a 1337x listing: the torrent link and its text, plus the
@@ -719,29 +559,6 @@ mod tests {
             bare.describe(),
             "Breaking Bad 1080p WEBRip S01E02 [1080p · 1337x · 77 seeds]"
         );
-    }
-
-    #[test]
-    fn flare_solution_yields_cookie_user_agent_and_body() {
-        let value = json!({
-            "status": "ok",
-            "solution": {
-                "status": 200,
-                "userAgent": "Mozilla/5.0 Chrome/152.0",
-                "cookies": [
-                    {"name": "cf_clearance", "value": "abc123", "domain": ".1337x.to"},
-                    {"name": "session", "value": "xyz"}
-                ],
-                "response": "<table>listing</table>"
-            }
-        });
-        let (cookie, ua, body) = parse_flare_solution(&value).expect("solved");
-        assert_eq!(cookie, "cf_clearance=abc123; session=xyz");
-        assert_eq!(ua, "Mozilla/5.0 Chrome/152.0");
-        assert_eq!(body, "<table>listing</table>");
-
-        let failed = json!({"status": "error", "message": "Timeout"});
-        assert!(parse_flare_solution(&failed).is_none());
     }
 
     #[test]

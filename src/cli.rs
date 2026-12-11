@@ -148,17 +148,6 @@ pub struct Cli {
     )]
     pub curl_bin: String,
 
-    /// `FlareSolverr` endpoint, used only when 1337x answers curl with a
-    /// Cloudflare challenge (see the README for running one)
-    #[arg(
-        long,
-        env = "PLAYR_FLARESOLVERR",
-        default_value = "http://127.0.0.1:8191/v1",
-        hide_env_values = true,
-        global = true
-    )]
-    pub flaresolverr_url: String,
-
     /// Required VPN interface name for magnet links (default: any of
     /// `tun0`, `tun1`, `wg0`, `wg1`, `tailscale0` present in
     /// `/sys/class/net`)
