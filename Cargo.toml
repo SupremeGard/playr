@@ -1,6 +1,6 @@
 [package]
 name = "playr"
-version = "0.7.0"
+version = "0.8.0"
 edition = "2021"
 rust-version = "1.85"
 description = "Play any media URL or file in VLC, mpv, or any other player, resolving web pages with yt-dlp"
@@ -38,8 +38,8 @@ thiserror = "2.0"
 # Diagnostics on stderr; silent unless -v/-vv or PLAYR_LOG is set.
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
-# Parsing archive.org's JSON search and metadata responses for `playr find`.
-# HTTP itself stays in curl, so no TLS stack or async runtime is pulled in.
+# Parsing archive.org/YTS/Knaben JSON responses for `playr find`. Search
+# HTTP itself stays in curl; TLS/async arrive only via librqbit above.
 serde_json = "1.0"
 
 [dev-dependencies]

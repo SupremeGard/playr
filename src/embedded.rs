@@ -497,11 +497,13 @@ fn play_embedded(
             })?;
         let index = choose_file(&files, season, episode).ok_or(Error::TorrentNoPlayableFile)?;
         debug!(file = %files[index].name, bytes = files[index].len, "torrent file chosen");
-        Ok((
-            session,
-            torrent,
-            files.into_iter().nth(index).expect("index in range"),
-        ))
+        let chosen = files
+            .into_iter()
+            .nth(index)
+            .ok_or_else(|| Error::TorrentFailed {
+                detail: "chosen torrent file vanished from the file list".to_string(),
+            })?;
+        Ok((session, torrent, chosen))
     })?;
 
     let listener = std::net::TcpListener::bind("127.0.0.1:0").map_err(Error::Io)?;
