@@ -4,6 +4,28 @@ All notable changes to this project are documented here, following
 [Keep a Changelog](https://keepachangelog.com/) loosely. Versions follow
 Cargo's 0.x semantics: a minor bump may break the library API.
 
+## [Unreleased]
+
+### Added
+
+- Knaben meta-search engine (`api.knaben.org/v2/search`), tried first
+  among the torrent engines; failures are debug-logged and skipped like
+  YTS/1337x. Its hits show as `[… · Knaben · …]` in `find --list`.
+- `--season <1..=99>` and `--episode <1..=999>` (episode requires
+  season) flags for `find`: hits for the requested episode rank first.
+  An `S01E02`-style token in the search title is detected the same way
+  and stripped from the engine query.
+- Release-name parser (`src/release.rs`, crate-private): season,
+  episode (incl. ranges and season packs), year and quality height for
+  torrent/Knaben hits; `Hit::describe` shows `SxxExx` when present and
+  not already spelled out in the title.
+
+### Internal
+
+- Crate-private `SearchEngine` trait seams (`src/engine.rs`) over the
+  torrent group and the archive fallback; behaviour unchanged.
+- `error::Engine` gains a `Knaben` variant.
+
 ## [0.6.0] - 2026-12-11
 
 ### Breaking changes

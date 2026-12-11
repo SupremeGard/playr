@@ -3,8 +3,9 @@
 Open a web page, a stream URL, or a media file in VLC — or name a film and let
 `playr` find it. Web pages are resolved to a real stream with `yt-dlp`; direct
 links and local files go straight to the player; a plain title is looked up in
-your local film folders first, then in the torrent indexes YTS and 1337x Movies
-(the main search engines, played as magnets through `bitplay`), then in the
+your local film folders first, then in the torrent engines — the Knaben
+meta-search (many trackers, series included), YTS and 1337x Movies (played
+as magnets through `bitplay`) — then in the
 Internet Archive film collection, and the best match is played. Magnet links are handed to `bitplay`, which keeps
 torrent traffic behind the VPN gate.
 
@@ -18,7 +19,8 @@ $ playr -p "mpv --fs" https://youtu.be/aqz-KE-bpKQ
 
 `playr` is a small wrapper: it does not bypass DRM, and it only works on sites
 `yt-dlp` already supports, direct `.mp4`/`.m3u8` links, local files, titles
-your own folders, the YTS and 1337x Movies torrent indexes (via `bitplay`), or
+your own folders, the Knaben meta-search and the YTS and 1337x Movies
+torrent indexes (via `bitplay`), or
 the Internet Archive film collection actually hold.
 
 ---
@@ -93,7 +95,8 @@ playr https://cdn.example.com/live.m3u8    # direct HLS stream, yt-dlp skipped
 
 playr "night of the living dead"           # local library first, then YTS / 1337x
 playr "DC League of Super-Pets"            # your own copy, if it is in ~/Videos
-playr find "sintel" --list                 # show the matches (YTS, 1337x, Archive)
+playr find "sintel" --list                 # show the matches (Knaben, YTS, 1337x, Archive)
+playr find "breaking bad" --season 1 --episode 2 --list   # a specific series episode
 playr find "sintel" --pick 2 -q 720        # a specific match, capped at 720p
 playr "magnet:?xt=urn:btih:..."            # add through bitplay, then play
 ```
@@ -133,8 +136,10 @@ playr find [OPTIONS] <TITLE>... [-- <player args>...]
 | `--cookies <BROWSER>` | Shortcut for `--ytdlp-arg=--cookies-from-browser --ytdlp-arg=<BROWSER>` |
 | `--ytdlp-arg <ARG>` | Repeatable: one extra argument for every `yt-dlp` call |
 | `--ytdlp-bin <PATH>` | Use a different `yt-dlp` binary (default: `yt-dlp`) |
-| `find <TITLE>...` | Search YTS and 1337x Movies (main engines), then the Internet Archive, and play the best match |
-| `--no-torrent` | Skip YTS and 1337x; search only the Internet Archive film collection |
+| `find <TITLE>...` | Search Knaben, YTS and 1337x Movies (main engines), then the Internet Archive, and play the best match |
+| `--season <N>` | Series season to prefer (`1`–`99`); matching episodes rank first |
+| `--episode <N>` | Series episode to prefer (`1`–`999`, requires `--season`); an `S01E02` token in the title works too |
+| `--no-torrent` | Skip Knaben, YTS and 1337x; search only the Internet Archive film collection |
 | `--list` | With `find`: list the matches and exit |
 | `--pick <N>` | With `find`: play the Nth match (`1` is best) |
 | `--no-search` | Never treat a bare word as a title; play it as a file or URL |
@@ -160,6 +165,8 @@ playr "night of the living dead"
 playr "sintel" -q 720                       # same, capped
 playr find "sintel" --list                  # see the candidates first
 playr find "sintel" --pick 3                # play the third candidate
+playr find "breaking bad" --season 1 --episode 2 --list   # specific episode first
+playr "breaking bad s01e02"                   # same, token in the title
 
 # Cap quality, or take just the audio
 playr -q 720 https://www.youtube.com/watch?v=ID
@@ -214,7 +221,9 @@ Environment variables:
    (`~/Videos`, `~/Movies`, `~/Downloads`, or `--library`). Matching is on the
    filename and its folder, so a file inside `Film Name (2022)/video.mkv` still
    matches. If nothing local matches, the title goes to the main search
-   engines. YTS (`yts.pw/api/v2/list_movies.json`) returns one hit per
+   engines. Knaben (`api.knaben.org/v2/search`) aggregates many trackers —
+   series included — and returns a magnet (or an infohash to build one from);
+   its hits come first in fetch order, then YTS (`yts.pw/api/v2/list_movies.json`) returns one hit per
    torrent variant; the magnet is built from the infohash with YTS's public
    trackers. 1337x Movies (`1337x.to/sort-category-search/<title>/Movies/seeders/desc/1/`,
    the search behind `1337x.to/cat/Movies/`) returns listing rows sorted by
@@ -228,6 +237,9 @@ Environment variables:
    arrives; `playr` then moves on to the next match, and finally to the
    Archive copy, instead of failing. `--list` shows hits as
    `Title (year) [1080p · YTS · 120 seeds]`; `--pick N` counts across engines.
+   For series, `--season`/`--episode` (or an `S01E02` token in the title)
+   move hits for that episode ahead of the rest, and `--list` shows the
+   parsed `SxxExx` when the release name does not already spell it out.
    Only when neither torrent engine has the title — or with `--no-torrent` —
    does the search fall back to `archive.org/advancedsearch.php`: matches are
    ranked by title relevance, then popularity; `playr` fetches the entry's
@@ -288,9 +300,9 @@ cargo test
 RUSTDOCFLAGS="-D warnings" cargo doc --no-deps
 ```
 
-The test suite is 51 unit tests (including proptest properties for the
-parsers and normalisation), 32 end-to-end tests that run the real binary
-against fake `yt-dlp`, `curl` and player shell scripts, and 7 doctests, so
+The test suite is 68 unit tests (including proptest properties for the
+parsers and normalisation), 36 end-to-end tests that run the real binary
+against fake `yt-dlp`, `curl` and player shell scripts, and 6 doctests, so
 nothing touches the network. CI (`.github/workflows/ci.yml`) runs the same
 commands, the rustdoc build, an MSRV (Rust 1.85) check, and a release build.
 
@@ -305,7 +317,10 @@ src/
 ├── media.rs     target classification, format selectors
 ├── ytdlp.rs     yt-dlp subprocess: probe, fetch, download, formats
 ├── player.rs    player subprocess: build, run, stdin piping
-├── torrent.rs   main title search: YTS API + 1337x Movies listing, magnet building
+├── engine.rs    search-engine trait + ordered registry (Knaben, torrent group, archive)
+├── torrent.rs   title search: YTS API + 1337x Movies listing, magnet building
+├── knaben.rs    Knaben meta-search API client (many trackers, series included)
+├── release.rs   release-name parser: clean title, year, season/episode, quality
 ├── search.rs    title search fallback: archive.org query, ranking, best file / magnet resolution
 ├── library.rs   local film folders: walk, filename matching
 ├── util.rs      quoting, normalization, command rendering, error lines
@@ -329,8 +344,9 @@ and the `sh -c command -v` probe in `util`).
 - Local library matching is filename-based only. It does not read metadata,
   subtitles or hashes, so a badly named file will not be found.
 - Magnet links need `bitplay` and its VPN gate; `playr` does not bypass it.
-- Title search covers your local library, the YTS and 1337x Movies torrent
-  indexes (main engines, via magnet links through `bitplay` and its VPN
+- Title search covers your local library, the Knaben meta-search and the
+  YTS and 1337x Movies torrent indexes (main engines, via magnet links
+  through `bitplay` and its VPN
   gate), and — as a fallback, or with `--no-torrent` — the Internet Archive's
   curated film collection (public domain, Creative Commons, openly licensed;
   user-upload buckets are skipped because their licensing cannot be
