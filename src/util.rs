@@ -97,14 +97,20 @@ pub fn describe(command: &Command) -> String {
 /// `ERROR:` line, so the last line is frequently the wrong one.
 #[must_use]
 pub fn error_line(text: &str) -> String {
-    text.lines()
+    let line = text
+        .lines()
         .map(str::trim)
         .find(|line| line.contains("ERROR:"))
         .or_else(|| text.lines().map(str::trim).find(|line| !line.is_empty()))
         .unwrap_or("yt-dlp failed")
         .trim_start_matches("ERROR:")
-        .trim()
-        .to_string()
+        .trim();
+    // A report of exactly "ERROR:" would otherwise produce an empty detail.
+    if line.is_empty() {
+        "yt-dlp failed".to_string()
+    } else {
+        line.to_string()
+    }
 }
 
 /// Whether a yt-dlp failure means "there is nothing here to play at all".
@@ -140,6 +146,8 @@ pub fn command_exists(program: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use proptest::prelude::*;
+
     use super::*;
 
     #[test]
@@ -188,5 +196,44 @@ mod tests {
     fn finds_programs_on_path() {
         assert!(command_exists("sh"));
         assert!(!command_exists("definitely-not-a-real-program-xyz"));
+    }
+
+    proptest::proptest! {
+        #[test]
+        fn normalize_is_idempotent_and_canonical(text in ".*") {
+            let normalized = normalize(&text);
+            prop_assert_eq!(&normalized, &normalize(&normalized));
+            prop_assert!(!normalized.starts_with(' '));
+            prop_assert!(!normalized.ends_with(' '));
+            prop_assert!(!normalized.contains("  "));
+            prop_assert!(
+                normalized.chars().all(|c| c == ' ' || c.is_alphanumeric())
+            );
+        }
+
+        #[test]
+        fn shell_quote_always_roundtrips(value in ".*") {
+            let quoted = shell_quote(&value);
+            if let Some(inner) = quoted.strip_prefix('\'').and_then(|q| q.strip_suffix('\'')) {
+                let unescaped = inner.replace("'\\''", "'");
+                prop_assert_eq!(unescaped, value);
+            } else {
+                prop_assert_eq!(&quoted, &value);
+                prop_assert!(!value.is_empty());
+            }
+        }
+
+        #[test]
+        fn error_line_is_never_empty(text in ".*") {
+            prop_assert!(!error_line(&text).is_empty());
+        }
+
+        #[test]
+        fn title_score_is_bounded(title in ".*", needle in ".*", reject in any::<bool>()) {
+            let normalized_needle = normalize(&needle);
+            prop_assert!(
+                title_score(&title, &normalized_needle, reject) <= 3
+            );
+        }
     }
 }

@@ -608,6 +608,7 @@ fn apply_quality_cap(hits: &mut Vec<Hit>, quality: Option<u32>) {
 
 #[cfg(test)]
 mod tests {
+    use proptest::prelude::*;
     use serde_json::json;
 
     use super::*;
@@ -843,5 +844,31 @@ mod tests {
         }];
         apply_quality_cap(&mut hits, Some(720));
         assert_eq!(hits.len(), 1);
+    }
+
+    // The hand-rolled HTML parsers must never panic on arbitrary page
+    // content (including invalid UTF-8 boundaries around href/quote scans).
+    proptest::proptest! {
+        #[test]
+        fn parsers_never_panic_on_arbitrary_html(html in ".*") {
+            let hits = parse_1337x_listing(&html);
+            for hit in &hits {
+                prop_assert!(!hit.title.is_empty());
+            }
+            let _ = extract_magnet(&html);
+            let _ = hrefs(&html);
+            let _ = clean_text(&html);
+            let _ = seed_count(&html);
+            let _ = release_quality(&html);
+            let _ = release_year(&html);
+        }
+
+        #[test]
+        fn extracted_magnets_decode_entities(html in ".*") {
+            if let Some(magnet) = extract_magnet(&html) {
+                prop_assert!(magnet.starts_with("magnet:?"));
+                prop_assert!(!magnet.contains("&amp;"));
+            }
+        }
     }
 }

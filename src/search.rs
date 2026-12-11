@@ -435,6 +435,7 @@ pub(crate) fn number(value: &Value) -> Option<i64> {
 
 #[cfg(test)]
 mod tests {
+    use proptest::prelude::*;
     use serde_json::json;
 
     use super::*;
@@ -509,5 +510,39 @@ mod tests {
             json!({"name": "film.en.srt", "size": "1"}),
         ];
         assert!(choose_file(&files, None).is_none());
+    }
+
+    fn percent_decode(encoded: &str) -> Vec<u8> {
+        let bytes = encoded.as_bytes();
+        let mut decoded = Vec::with_capacity(bytes.len());
+        let mut index = 0;
+        while index < bytes.len() {
+            if bytes[index] == b'%' {
+                let hex = std::str::from_utf8(&bytes[index + 1..index + 3]).expect("hex pair");
+                decoded.push(u8::from_str_radix(hex, 16).expect("hex byte"));
+                index += 3;
+            } else {
+                decoded.push(bytes[index]);
+                index += 1;
+            }
+        }
+        decoded
+    }
+
+    proptest::proptest! {
+        #[test]
+        fn percent_encode_roundtrips(text in ".*", keep_slash in any::<bool>()) {
+            let encoded = percent_encode(&text, keep_slash);
+            prop_assert_eq!(percent_decode(&encoded), text.as_bytes().to_vec());
+            if !keep_slash {
+                prop_assert!(!encoded.contains('/'));
+            }
+            prop_assert!(encoded.is_ascii());
+        }
+
+        #[test]
+        fn percent_encode_leaves_unreserved_untouched(text in "[A-Za-z0-9_.~-]*") {
+            prop_assert_eq!(percent_encode(&text, false), text);
+        }
     }
 }
