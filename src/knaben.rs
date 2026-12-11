@@ -9,14 +9,14 @@
 //! Like the YTS and 1337x engines, every failure here is logged and
 //! skipped by the registry (`crate::engine`) — never fatal: one dead
 //! mirror must not make titles unfindable, and a caller whose fake
-//! `curl` knows nothing about this endpoint still gets the other
+//! an HTTP failure here still gets the other
 //! engines' results.
 
 use serde_json::Value;
 
 use crate::engine::{SearchContext, SearchEngine};
 use crate::error::{Engine, Error, Result};
-use crate::search::{get_text, number, percent_encode, Hit, HitSource};
+use crate::search::{env_or, get_text, number, percent_encode, Hit, HitSource};
 use crate::torrent::magnet_from_hash;
 
 /// Knaben search API (v2; see <https://knaben.org/api/v2>).
@@ -30,8 +30,8 @@ impl SearchEngine for KnabenEngine {
         "Knaben"
     }
 
-    fn search(&self, context: &SearchContext<'_>, query: &str) -> Result<Vec<Hit>> {
-        search(context.curl_bin, query, context.limit)
+    fn search(&self, context: &SearchContext, query: &str) -> Result<Vec<Hit>> {
+        search(query, context.limit)
     }
 }
 
@@ -40,12 +40,12 @@ impl SearchEngine for KnabenEngine {
 ///
 /// # Errors
 ///
-/// Returns [`Error::SearchRequestFailed`] / [`Error::CurlMissing`] when
+/// Returns [`Error::SearchRequestFailed`] when
 /// the request fails and [`Error::SearchJson`] when the response is not
 /// readable JSON; a well-formed response with an unexpected shape is an
 /// empty result, not an error. Callers (the registry) log and skip.
-pub(crate) fn search(curl: &str, query: &str, limit: usize) -> Result<Vec<Hit>> {
-    let text = get_text(curl, &search_url(query, limit))?;
+pub(crate) fn search(query: &str, limit: usize) -> Result<Vec<Hit>> {
+    let text = get_text(&search_url(query, limit))?;
     let value: Value = serde_json::from_str(&text).map_err(|source| Error::SearchJson {
         service: "Knaben",
         source,
@@ -58,7 +58,8 @@ pub(crate) fn search(curl: &str, query: &str, limit: usize) -> Result<Vec<Hit>> 
 fn search_url(query: &str, limit: usize) -> String {
     let rows = limit.max(1).saturating_mul(4).min(100);
     format!(
-        "{KNABEN_API}?q={}&o=seeders&d=desc&s={rows}",
+        "{}?q={}&o=seeders&d=desc&s={rows}",
+        env_or("PLAYR_KNABEN_URL", KNABEN_API),
         percent_encode(query.trim(), false)
     )
 }

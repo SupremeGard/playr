@@ -157,15 +157,8 @@ pub enum Error {
         identifier: String,
     },
 
-    /// The curl executable used for title search is not installed.
-    #[error("search failed: {bin} is not installed; finding titles by name needs curl")]
-    CurlMissing {
-        /// curl executable name/path that was not found.
-        bin: String,
-    },
-
-    /// A search request failed; `detail` is curl's error line, or a
-    /// synthesized `request to <url> failed` when curl printed nothing.
+    /// A search request failed; `detail` names the URL and the HTTP or
+    /// transport failure (for example an HTTP status code).
     #[error("search failed: {detail}")]
     SearchRequestFailed {
         /// Failure detail.
@@ -452,13 +445,6 @@ mod tests {
             assert_eq!(error.exit_code(), ExitCode::from(code), "{error:?}");
             assert_eq!(error.is_usage(), code == EXIT_USAGE, "{error:?}");
         }
-        assert_eq!(
-            Error::CurlMissing {
-                bin: "curl".to_string()
-            }
-            .to_string(),
-            "search failed: curl is not installed; finding titles by name needs curl"
-        );
         assert_eq!(
             Error::TorrentMetadataTimeout.to_string(),
             "torrent failed: timed out waiting for torrent metadata (no peer served it; the copy may be dead)"

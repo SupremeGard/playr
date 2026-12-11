@@ -223,7 +223,6 @@ fn find_with_episode(
     episode: Option<u32>,
 ) -> Result<()> {
     let context = SearchContext {
-        curl_bin: &cli.curl_bin,
         quality: cli.quality,
         limit: SEARCH_LIMIT,
     };
@@ -259,7 +258,7 @@ fn find_with_episode(
     // instead (see `Error::is_usage`): no copy can work without a VPN.
     let mut last_error: Option<Error> = None;
     for hit in &hits[start..] {
-        let source = match search::best_source(&cli.curl_bin, hit, cli.quality) {
+        let source = match search::best_source(hit, cli.quality) {
             Ok(source) => source,
             Err(error) => {
                 eprintln!("playr: skipping \"{}\": {error}", hit.describe());
@@ -301,7 +300,7 @@ fn find_with_episode(
             }
         };
         if let Some(hit) = archive_hits.first() {
-            let source = search::best_source(&cli.curl_bin, hit, cli.quality)?;
+            let source = search::best_source(hit, cli.quality)?;
             eprintln!("playr: matched \"{}\"", hit.describe());
             info!(title = %source.title, magnet = is_magnet(&source.url), "catalog match");
             let result = play(cli, player, ytdlp, spec, &source.url);

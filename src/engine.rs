@@ -19,9 +19,7 @@ use crate::search::Hit;
 
 /// Everything an engine needs from the command line.
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct SearchContext<'a> {
-    /// curl executable used for every HTTP fetch.
-    pub curl_bin: &'a str,
+pub(crate) struct SearchContext {
     /// Resolution cap honoured by the torrent engines.
     pub quality: Option<Height>,
     /// How many hits to keep.
@@ -40,7 +38,7 @@ pub(crate) trait SearchEngine {
     /// Torrent-backed implementations may return an error for a failed
     /// request; the registry logs and skips them. The archive
     /// implementation propagates its error to the caller.
-    fn search(&self, context: &SearchContext<'_>, query: &str) -> Result<Vec<Hit>>;
+    fn search(&self, context: &SearchContext, query: &str) -> Result<Vec<Hit>>;
 }
 
 /// The torrent group: YTS, then 1337x Movies (see [`crate::torrent`]).
@@ -54,9 +52,8 @@ impl SearchEngine for TorrentGroup {
         "torrent"
     }
 
-    fn search(&self, context: &SearchContext<'_>, query: &str) -> Result<Vec<Hit>> {
+    fn search(&self, context: &SearchContext, query: &str) -> Result<Vec<Hit>> {
         Ok(crate::torrent::search_all(
-            context.curl_bin,
             query,
             context.limit,
             context.quality,
@@ -72,8 +69,8 @@ impl SearchEngine for ArchiveEngine {
         "archive.org"
     }
 
-    fn search(&self, context: &SearchContext<'_>, query: &str) -> Result<Vec<Hit>> {
-        crate::search::search(context.curl_bin, query, context.limit)
+    fn search(&self, context: &SearchContext, query: &str) -> Result<Vec<Hit>> {
+        crate::search::search(query, context.limit)
     }
 }
 
@@ -96,7 +93,7 @@ fn torrent_engines() -> Vec<Box<dyn SearchEngine>> {
 /// archive. Ranking/capping are re-applied over the concatenation so
 /// engines rank against each other rather than behind the group; both
 /// steps are idempotent for the group, which already applied them.
-pub(crate) fn search_torrent_group(context: &SearchContext<'_>, query: &str) -> Vec<Hit> {
+pub(crate) fn search_torrent_group(context: &SearchContext, query: &str) -> Vec<Hit> {
     let mut hits = Vec::new();
     for engine in torrent_engines() {
         match engine.search(context, query) {
@@ -116,10 +113,10 @@ pub(crate) fn search_torrent_group(context: &SearchContext<'_>, query: &str) -> 
 ///
 /// # Errors
 ///
-/// Propagates [`crate::search::search`]'s errors (curl missing/failed,
+/// Propagates [`crate::search::search`]'s errors (request failed,
 /// unreadable response, no result list); the archive is fatal when it is
 /// the only engine asked.
-pub(crate) fn search_archive(context: &SearchContext<'_>, query: &str) -> Result<Vec<Hit>> {
+pub(crate) fn search_archive(context: &SearchContext, query: &str) -> Result<Vec<Hit>> {
     ArchiveEngine.search(context, query)
 }
 

@@ -142,16 +142,6 @@ pub struct Cli {
     )]
     pub ytdlp_bin: String,
 
-    /// curl executable, used to query the film catalog
-    #[arg(
-        long,
-        env = "PLAYR_CURL",
-        default_value = "curl",
-        hide_env_values = true,
-        global = true
-    )]
-    pub curl_bin: String,
-
     /// Required VPN interface name for magnet links (default: any of
     /// `tun0`, `tun1`, `wg0`, `wg1`, `tailscale0` present in
     /// `/sys/class/net`)

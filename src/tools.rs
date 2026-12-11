@@ -28,7 +28,6 @@
 use std::fs;
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use sha2::{Digest, Sha256};
 
@@ -323,7 +322,7 @@ fn install_verified_file(
 
 /// Install `tool` into `dir` from an already-downloaded local file
 /// `src`, verifying it against the pinned checksum for this OS. This is
-/// the testable core of [`provision`]: the network half is a thin curl
+/// the testable core of [`provision`]: the network half is a thin ureq fetch
 /// invocation on top of it.
 ///
 /// # Errors
@@ -373,7 +372,7 @@ pub(crate) fn provision(tool: Tool) -> Result<PathBuf> {
 }
 
 /// Provision `tool` into `dir`: return the already-provisioned path if
-/// present, otherwise download the pinned asset with `curl` (the same
+/// present, otherwise download the pinned asset over HTTPS (ureq, the same
 /// subprocess-to-file style as the search fetches), verify its SHA-256,
 /// and install it. The network path is intentionally not exercised by
 /// the test suite (no network in tests); [`install_from_file`] is the
@@ -382,7 +381,7 @@ pub(crate) fn provision(tool: Tool) -> Result<PathBuf> {
 /// # Errors
 ///
 /// Returns [`Error::ToolDownloadFailed`] when no pinned build exists
-/// for this OS, when the tool is archive-only, when `curl` is absent,
+/// for this OS, when the tool is archive-only, when the download fails,
 /// or when the download fails;
 /// [`Error::ToolChecksumMismatch`] when the download fails verification;
 /// and [`Error::Io`] on filesystem failures.
@@ -412,54 +411,43 @@ pub(crate) fn provision_in(tool: Tool, dir: &Path) -> Result<PathBuf> {
             ),
         });
     }
-    if !command_exists("curl") {
-        return Err(Error::ToolDownloadFailed {
-            tool: tool.name(),
-            detail: "curl is not installed; install curl (or the tool) manually".to_string(),
-        });
-    }
-
     fs::create_dir_all(dir)?;
     eprintln!("playr: downloading {} …", tool.name());
     let tmp = dir.join(format!("{}.tmp-download", spec.file_name));
-    let output = Command::new("curl")
-        .args([
-            "--fail",
-            "--silent",
-            "--show-error",
-            "--location",
-            "--max-time",
-            "300",
-            "--retry",
-            "2",
-            "--output",
-        ])
-        .arg(&tmp)
-        .arg(&spec.url)
-        .output()
-        .map_err(|source| {
-            if source.kind() == std::io::ErrorKind::NotFound {
-                Error::ToolDownloadFailed {
+    let agent = ureq::Agent::new_with_config(
+        ureq::Agent::config_builder()
+            .timeout_global(Some(std::time::Duration::from_secs(300)))
+            .build(),
+    );
+    let download = (|| -> Result<Vec<u8>, Error> {
+        let mut response =
+            agent
+                .get(&spec.url)
+                .call()
+                .map_err(|error| Error::ToolDownloadFailed {
                     tool: tool.name(),
-                    detail: "curl is not installed; install curl (or the tool) manually"
-                        .to_string(),
-                }
-            } else {
-                Error::Io(source)
-            }
-        })?;
-    if !output.status.success() {
+                    detail: format!("download of {} failed: {error}", spec.url),
+                })?;
+        response
+            .body_mut()
+            .with_config()
+            .limit(512 * 1024 * 1024)
+            .read_to_vec()
+            .map_err(|error| Error::ToolDownloadFailed {
+                tool: tool.name(),
+                detail: format!("download of {} failed: {error}", spec.url),
+            })
+    })();
+    let bytes = match download {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            let _ = fs::remove_file(&tmp);
+            return Err(error);
+        }
+    };
+    if let Err(error) = fs::write(&tmp, &bytes) {
         let _ = fs::remove_file(&tmp);
-        let detail = String::from_utf8_lossy(&output.stderr);
-        let detail = detail.trim();
-        return Err(Error::ToolDownloadFailed {
-            tool: tool.name(),
-            detail: if detail.is_empty() {
-                format!("download of {} failed", spec.url)
-            } else {
-                detail.to_string()
-            },
-        });
+        return Err(Error::Io(error));
     }
 
     let installed = install_from_file(tool, &tmp, dir);
@@ -691,7 +679,7 @@ mod tests {
             use std::os::unix::fs::PermissionsExt as _;
             fs::set_permissions(&file, fs::Permissions::from_mode(0o755)).expect("chmod");
         }
-        // Already provisioned: no curl, no network, straight back.
+        // Already provisioned: no download, no network, straight back.
         assert_eq!(
             provision_in(Tool::YtDlp, dir.path()).expect("provisioned"),
             file

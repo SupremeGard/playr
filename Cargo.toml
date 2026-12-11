@@ -38,9 +38,12 @@ thiserror = "2.0"
 # Diagnostics on stderr; silent unless -v/-vv or PLAYR_LOG is set.
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
-# Parsing archive.org/YTS/Knaben JSON responses for `playr find`. Search
-# HTTP itself stays in curl; TLS/async arrive only via librqbit above.
+# Parsing archive.org/YTS/Knaben JSON responses for `playr find`.
 serde_json = "1.0"
+# In-process HTTP for every built-in search engine (and tool downloads):
+# replaces the curl subprocess. Default features give rustls TLS + gzip;
+# ureq 3.6 declares rust-version 1.85, matching our MSRV exactly.
+ureq = "3.6.0"
 # SHA-256 verification of self-provisioned tools (src/tools.rs): a pinned
 # checksum is only worth having if it is computed in-process, not by
 # shelling out to sha256sum (which may itself be absent). This is the sole

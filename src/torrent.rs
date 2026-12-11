@@ -18,7 +18,7 @@
 //! Only the listing is fetched for `--list`; the detail page is fetched
 //! once, when a hit is actually chosen.
 //!
-//! 1337x sits behind a Cloudflare challenge that often refuses curl
+//! 1337x sits behind a Cloudflare challenge that often refuses bots
 //! outright (HTTP 403, `cf-mitigated: challenge`). Fetches are direct;
 //! when challenged, 1337x is simply skipped for that search and the
 //! other engines (Knaben covering many of the same trackers, then YTS,
@@ -65,18 +65,13 @@ const TRACKERS: &[&str] = &[
 /// main engine, 1337x fills in what YTS does not carry. A failed engine
 /// contributes no hits instead of an error, so an empty result here means
 /// "no torrent match anywhere"; the caller then falls back to the archive.
-pub(crate) fn search_all(
-    curl: &str,
-    query: &str,
-    limit: usize,
-    quality: Option<Height>,
-) -> Vec<Hit> {
+pub(crate) fn search_all(query: &str, limit: usize, quality: Option<Height>) -> Vec<Hit> {
     let mut hits = Vec::new();
-    match search_yts(curl, query, limit) {
+    match search_yts(query, limit) {
         Ok(found) => hits.extend(found),
         Err(error) => debug!(%error, engine = "YTS", "torrent search failed; skipping"),
     }
-    match search_1337x(curl, query) {
+    match search_1337x(query) {
         Ok(found) => hits.extend(found),
         Err(error) => debug!(%error, engine = "1337x", "torrent search failed; skipping"),
     }
@@ -107,15 +102,16 @@ pub(crate) fn magnet_from_hash(hash: &str, display_name: &str) -> String {
 fn yts_search_url(query: &str, limit: usize) -> String {
     let rows = limit.max(1).saturating_mul(2).min(50);
     format!(
-        "{YTS_API}?query_term={}&limit={rows}&page=1&sort_by=seeds&order_by=desc",
+        "{}?query_term={}&limit={rows}&page=1&sort_by=seeds&order_by=desc",
+        crate::search::env_or("PLAYR_YTS_URL", YTS_API),
         percent_encode(query.trim(), false)
     )
 }
 
 /// Search YTS. One hit per torrent variant (quality), so a 720p and a 1080p
 /// rip of the same film are separate, pickable matches.
-fn search_yts(curl: &str, query: &str, limit: usize) -> Result<Vec<Hit>> {
-    let text = get_text(curl, &yts_search_url(query, limit))?;
+fn search_yts(query: &str, limit: usize) -> Result<Vec<Hit>> {
+    let text = get_text(&yts_search_url(query, limit))?;
     let value: Value =
         serde_json::from_str(&text).map_err(|source| crate::error::Error::SearchJson {
             service: "YTS",
@@ -185,15 +181,16 @@ fn parse_yts_movies(value: &Value) -> Vec<Hit> {
 /// behind <https://1337x.to/cat/Movies/> restricted to a title.
 fn x1337_search_url(query: &str) -> String {
     format!(
-        "{X1337_BASE}/sort-category-search/{}/Movies/seeders/desc/1/",
+        "{}/sort-category-search/{}/Movies/seeders/desc/1/",
+        x1337_base(),
         percent_encode(query.trim(), false)
     )
 }
 
 /// Search 1337x's Movies category. Hits carry the detail-page URL; the
 /// magnet is read from that page only if the hit is chosen.
-fn search_1337x(curl: &str, query: &str) -> Result<Vec<Hit>> {
-    let text = fetch_page(curl, &x1337_search_url(query))?;
+fn search_1337x(query: &str) -> Result<Vec<Hit>> {
+    let text = fetch_page(&x1337_search_url(query))?;
     let hits = parse_1337x_listing(&text);
     if hits.is_empty() {
         // Usually a Cloudflare challenge page or a listing-shape change:
@@ -204,20 +201,23 @@ fn search_1337x(curl: &str, query: &str) -> Result<Vec<Hit>> {
     Ok(hits)
 }
 
-/// Fetch one 1337x page directly with curl.
+/// Fetch one 1337x page directly.
 ///
-/// 1337x often refuses curl outright with a Cloudflare challenge; that
-/// failure simply propagates (the engine is skipped, the next one
-/// tried), exactly like any other failed fetch. Knaben covers the
-/// same trackers without a challenge.
+/// 1337x often refuses non-browser clients outright with a Cloudflare
+/// challenge; that failure simply propagates (the engine is skipped,
+/// the next one tried), exactly like any other failed fetch. Knaben
+/// covers the same trackers without a challenge.
 ///
 /// # Errors
 ///
-/// Returns [`crate::error::Error::SearchRequestFailed`] /
-/// [`crate::error::Error::CurlMissing`] when the fetch fails, or
-/// [`crate::error::Error::Io`] for non-NotFound subprocess failures.
-pub(crate) fn fetch_page(curl: &str, url: &str) -> Result<String> {
-    get_text(curl, url)
+/// Returns [`crate::error::Error::SearchRequestFailed`] when the fetch fails.
+pub(crate) fn fetch_page(url: &str) -> Result<String> {
+    get_text(url)
+}
+
+/// 1337x base URL (PLAYR_X1337_BASE override, used by tests).
+fn x1337_base() -> String {
+    crate::search::env_or("PLAYR_X1337_BASE", X1337_BASE)
 }
 
 /// Parse one row of a 1337x listing: the torrent link and its text, plus the
@@ -334,9 +334,9 @@ fn absolutize(href: &str) -> String {
     if href.starts_with("http://") || href.starts_with("https://") {
         href.to_string()
     } else if let Some(path) = href.strip_prefix('/') {
-        format!("{X1337_BASE}/{path}")
+        format!("{}/{path}", x1337_base())
     } else {
-        format!("{X1337_BASE}/{href}")
+        format!("{}/{href}", x1337_base())
     }
 }
 

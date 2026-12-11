@@ -5,12 +5,12 @@
 //! playable source. The torrent engines from [`crate::torrent`] turn a title
 //! into a magnet link, which `run` plays through the embedded torrent
 //! engine behind its VPN gate; the
-//! Internet Archive exposes a JSON search API, so this module queries it with
-//! `curl` and picks the best playable file from the entry's metadata for when
-//! no torrent match exists. No DRM.
+//! Internet Archive exposes a JSON search API, so this module queries it over
+//! HTTPS (ureq) and picks the best playable file from the entry's metadata for
+//! when no torrent match exists. No DRM.
 
 use std::fmt::Write as _;
-use std::process::Command;
+use std::time::Duration;
 
 use serde_json::Value;
 use tracing::debug;
@@ -166,16 +166,16 @@ pub(crate) struct Source {
 ///
 /// # Errors
 ///
-/// Returns [`Error::CurlMissing`] / [`Error::SearchRequestFailed`] when
-/// curl is missing or the request fails, [`Error::SearchNoResultList`] when the
+/// Returns [`Error::SearchRequestFailed`] when
+/// the request fails, [`Error::SearchNoResultList`] when the
 /// response is not the expected result list, [`Error::SearchJson`] when the
 /// response is not readable JSON, and [`Error::Io`] for other subprocess
 /// failures.
-pub(crate) fn search(curl: &str, query: &str, limit: usize) -> Result<Vec<Hit>> {
+pub(crate) fn search(query: &str, limit: usize) -> Result<Vec<Hit>> {
     let rows = limit.max(1).saturating_mul(4).min(100);
     let url = search_url(query, rows);
 
-    let value = get_json(curl, &url)?;
+    let value = get_json(&url)?;
     let docs = value
         .get("response")
         .and_then(|response| response.get("docs"))
@@ -200,7 +200,7 @@ pub(crate) fn search(curl: &str, query: &str, limit: usize) -> Result<Vec<Hit>> 
 /// search by accident, even at the cost of missing some legitimate items.
 fn search_url(query: &str, rows: usize) -> String {
     let expression = format!("title:({query}) AND mediatype:(movies) AND ({LICENSED_COLLECTIONS})");
-    let mut url = String::from(SEARCH_API);
+    let mut url = search_api();
     // Writing to a String is infallible; the Result is intentionally ignored.
     let _ = write!(
         url,
@@ -219,11 +219,11 @@ fn search_url(query: &str, rows: usize) -> String {
 ///
 /// # Errors
 ///
-/// Returns [`Error::SearchRequestFailed`] / [`Error::CurlMissing`] when a
+/// Returns [`Error::SearchRequestFailed`] when a
 /// needed page/metadata request fails, [`Error::NoMagnetOnPage`] when a
 /// detail page carries no magnet link, [`Error::NoMatch`] when an archive
 /// entry has no playable file, and [`Error::Io`] for other subprocess failures.
-pub(crate) fn best_source(curl: &str, hit: &Hit, quality: Option<Height>) -> Result<Source> {
+pub(crate) fn best_source(hit: &Hit, quality: Option<Height>) -> Result<Source> {
     match &hit.source {
         HitSource::Magnet { magnet, engine } => {
             debug!(engine = %engine, "torrent match");
@@ -233,7 +233,7 @@ pub(crate) fn best_source(curl: &str, hit: &Hit, quality: Option<Height>) -> Res
             })
         }
         HitSource::Page { url, engine } => {
-            let html = crate::torrent::fetch_page(curl, url)?;
+            let html = crate::torrent::fetch_page(url)?;
             let magnet =
                 crate::torrent::extract_magnet(&html).ok_or_else(|| Error::NoMagnetOnPage {
                     engine: *engine,
@@ -245,18 +245,13 @@ pub(crate) fn best_source(curl: &str, hit: &Hit, quality: Option<Height>) -> Res
                 title: hit.title.clone(),
             })
         }
-        HitSource::Archive { identifier } => archive_source(curl, hit, identifier, quality),
+        HitSource::Archive { identifier } => archive_source(hit, identifier, quality),
     }
 }
 
-fn archive_source(
-    curl: &str,
-    hit: &Hit,
-    identifier: &str,
-    quality: Option<Height>,
-) -> Result<Source> {
-    let url = format!("{METADATA_API}/{}", percent_encode(identifier, false));
-    let value = get_json(curl, &url)?;
+fn archive_source(hit: &Hit, identifier: &str, quality: Option<Height>) -> Result<Source> {
+    let url = format!("{}/{}", metadata_api(), percent_encode(identifier, false));
+    let value = get_json(&url)?;
     let files = value
         .get("files")
         .and_then(Value::as_array)
@@ -373,63 +368,73 @@ fn choose_file(files: &[Value], quality: Option<Height>) -> Option<Choice> {
 }
 
 /// Browser user agent sent by every search engine. 1337x sits behind a
-/// bot check that refuses curl's own UA outright; a plain browser UA at
+/// bot check that refuses non-browser UAs outright; a plain browser UA at
 /// least gets the request considered, and the other engines ignore it.
 pub(crate) const USER_AGENT: &str =
     "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36";
 
-/// Read a JSON document from `url` with curl, which every Arch install has.
-fn get_json(curl: &str, url: &str) -> Result<Value> {
-    let text = get_text(curl, url)?;
+/// Read a JSON document from `url`.
+fn get_json(url: &str) -> Result<Value> {
+    let text = get_text(url)?;
     serde_json::from_str(&text).map_err(|source| Error::SearchJson {
         service: "archive.org",
         source,
     })
 }
 
-/// Read `url` as text with curl. Shared by the archive search and the torrent
-/// engines in [`crate::torrent`], so every engine fails the same way.
-pub(crate) fn get_text(curl: &str, url: &str) -> Result<String> {
-    let args: Vec<String> = [
-        "--fail",
-        "--silent",
-        "--show-error",
-        "--location",
-        "--max-time",
-        "30",
-        "--retry",
-        "2",
-        "--user-agent",
-        USER_AGENT,
-        url,
-    ]
-    .iter()
-    .map(|arg| (*arg).to_string())
-    .collect();
+/// Environment override for an engine endpoint URL (tests point these at
+/// a local fixture server; unset/empty means the built-in default).
+pub(crate) fn env_or(name: &str, default: &str) -> String {
+    std::env::var(name)
+        .ok()
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or_else(|| default.to_string())
+}
 
-    let output = Command::new(curl).args(&args).output().map_err(|source| {
-        if source.kind() == std::io::ErrorKind::NotFound {
-            Error::CurlMissing {
-                bin: curl.to_string(),
-            }
-        } else {
-            Error::Io(source)
-        }
-    })?;
+/// archive.org search endpoint (PLAYR_ARCHIVE_API override).
+fn search_api() -> String {
+    env_or("PLAYR_ARCHIVE_API", SEARCH_API)
+}
 
-    if !output.status.success() {
-        let detail = String::from_utf8_lossy(&output.stderr);
-        let detail = detail.trim();
-        return Err(Error::SearchRequestFailed {
-            detail: if detail.is_empty() {
-                format!("request to {url} failed")
-            } else {
-                detail.to_string()
+/// archive.org metadata endpoint (PLAYR_ARCHIVE_METADATA override).
+fn metadata_api() -> String {
+    env_or("PLAYR_ARCHIVE_METADATA", METADATA_API)
+}
+
+/// Largest response body read for a search page, in bytes. Search/list
+/// pages are small; anything bigger is not a search result we can use.
+const MAX_RESPONSE_BYTES: u64 = 10 * 1024 * 1024;
+
+/// Read `url` as text over HTTPS with ureq. Shared by every search engine
+/// (archive, Knaben, YTS, 1337x), so every engine fails the same way:
+/// non-2xx and transport errors become [`Error::SearchRequestFailed`].
+pub(crate) fn get_text(url: &str) -> Result<String> {
+    let agent = ureq::Agent::new_with_config(
+        ureq::Agent::config_builder()
+            .timeout_global(Some(Duration::from_secs(30)))
+            .build(),
+    );
+    let mut response = agent
+        .get(url)
+        .header("User-Agent", USER_AGENT)
+        .call()
+        .map_err(|error| Error::SearchRequestFailed {
+            detail: match error {
+                ureq::Error::StatusCode(code) => {
+                    format!("request to {url} failed with HTTP {code}")
+                }
+                other => format!("request to {url} failed: {other}"),
             },
-        });
-    }
-
-    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+        })?;
+    response
+        .body_mut()
+        .with_config()
+        .limit(MAX_RESPONSE_BYTES)
+        .lossy_utf8(true)
+        .read_to_string()
+        .map_err(|error| Error::SearchRequestFailed {
+            detail: format!("request to {url} failed: {error}"),
+        })
 }
 
 /// Percent-encode a query value; `/` survives when `keep_slash` is set so file

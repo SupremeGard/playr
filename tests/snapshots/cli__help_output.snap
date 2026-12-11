@@ -101,12 +101,6 @@ Options:
           [env: PLAYR_YTDLP]
           [default: yt-dlp]
 
-      --curl-bin <CURL_BIN>
-          curl executable, used to query the film catalog
-          
-          [env: PLAYR_CURL]
-          [default: curl]
-
       --vpn-iface <NAME>
           Required VPN interface name for magnet links (default: any of `tun0`, `tun1`, `wg0`, `wg1`, `tailscale0` present in `/sys/class/net`)
           
