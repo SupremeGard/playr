@@ -67,6 +67,25 @@ pub(crate) fn parse(title: &str) -> ReleaseInfo {
     }
 }
 
+/// Split a search query into (text to send engines, season, episode).
+///
+/// A query like `"breaking bad s01e02"` parses to season/episode and the
+/// stripped text `"breaking bad"`; a plain movie title comes back
+/// unchanged with no season/episode, so movie searches are untouched.
+#[must_use]
+pub(crate) fn query_episode(query: &str) -> (String, Option<u32>, Option<u32>) {
+    let info = parse(query);
+    if info.season.is_none() && info.episode.is_none() {
+        return (query.to_string(), None, None);
+    }
+    let text = if info.clean_title.is_empty() {
+        query.to_string()
+    } else {
+        info.clean_title
+    };
+    (text, info.season, info.episode)
+}
+
 /// Height a release name advertises, when it advertises one at all.
 /// A `DVDRip` advertises no pixel height but is an SD source by
 /// definition, so it ranks (and is capped) as 480p rather than unknown.
@@ -448,6 +467,22 @@ mod tests {
         assert_eq!(parse("Film 2020 2160p UHD").quality, Some(2160));
         // Dot-separated years are found where the old whitespace scan missed.
         assert_eq!(parse("Sintel.2010.1080p.WEBRip").year, Some(2010));
+    }
+
+    #[test]
+    fn query_episode_strips_the_markers_and_keeps_movies_untouched() {
+        assert_eq!(
+            query_episode("breaking bad s01e02"),
+            ("breaking bad".to_string(), Some(1), Some(2))
+        );
+        assert_eq!(
+            query_episode("Breaking Bad Season 2 Episode 5"),
+            ("Breaking Bad".to_string(), Some(2), Some(5))
+        );
+        assert_eq!(
+            query_episode("sintel 2010"),
+            ("sintel 2010".to_string(), None, None)
+        );
     }
 
     proptest::proptest! {

@@ -200,6 +200,14 @@ fn find(
     let query = args.query.join(" ");
     let query = query.trim();
 
+    // Season/episode come from --season/--episode when given, else from
+    // an S/E token in the query text itself ("breaking bad s01e02"). In
+    // the token case the marker is stripped from the text engines see;
+    // a plain title (the movie path) is passed through untouched.
+    let (search_query, parsed_season, parsed_episode) = crate::release::query_episode(query);
+    let season = cli.season.or(parsed_season);
+    let episode = cli.episode.or(parsed_episode);
+
     let context = SearchContext {
         curl_bin: &cli.curl_bin,
         flaresolverr_url: &cli.flaresolverr_url,
@@ -209,11 +217,14 @@ fn find(
     let mut hits = if cli.no_torrent {
         Vec::new()
     } else {
-        crate::engine::search_torrent_group(&context, query)
+        crate::engine::search_torrent_group(&context, &search_query)
     };
     if hits.is_empty() {
-        hits = crate::engine::search_archive(&context, query)?;
+        hits = crate::engine::search_archive(&context, &search_query)?;
     }
+    // Requested episodes first (stable within each side); with no
+    // season requested this is a no-op and movie order is unchanged.
+    prefer_episode(&mut hits, season, episode);
     if hits.is_empty() {
         return Err(Error::NoMatch(query.to_string()));
     }
@@ -261,7 +272,7 @@ fn find(
     }
 
     if !cli.no_torrent {
-        let archive_hits = match crate::engine::search_archive(&context, query) {
+        let archive_hits = match crate::engine::search_archive(&context, &search_query) {
             Ok(hits) => hits,
             Err(error) => {
                 debug!(%error, "archive fallback search failed; reporting last torrent error");
@@ -278,6 +289,31 @@ fn find(
     }
 
     Err(last_error.unwrap_or_else(|| Error::NoMatch(query.to_string())))
+}
+
+/// Stable partition: hits for the requested season (and episode, when
+/// given) move ahead of the rest, preserving ranking within each side.
+/// No season requested: order untouched. A hit whose parsed range
+/// spans the wanted episode counts as a match for it.
+fn prefer_episode(hits: &mut Vec<Hit>, season: Option<u32>, episode: Option<u32>) {
+    let Some(season) = season else {
+        return;
+    };
+    let matches = |hit: &Hit| {
+        hit.season == Some(season)
+            && episode.is_none_or(|wanted| {
+                hit.episode == Some(wanted)
+                    || matches!(
+                        (hit.episode, hit.episode_end),
+                        (Some(start), Some(end)) if (start..=end).contains(&wanted)
+                    )
+            })
+    };
+    let taken = std::mem::take(hits);
+    let (mut matching, rest): (Vec<Hit>, Vec<Hit>) = taken.into_iter().partition(matches);
+    let mut rest = rest;
+    matching.append(&mut rest);
+    *hits = matching;
 }
 
 fn pick_index(hits: &[Hit], wanted: Option<u32>) -> Result<usize> {
@@ -515,6 +551,46 @@ mod tests {
         assert!(!looks_like_title("./some/file.mkv"));
         assert!(!looks_like_title("film.mkv"));
         assert!(!looks_like_title("Sintel.torrent"));
+    }
+
+    #[test]
+    fn episode_preference_is_a_stable_partition() {
+        use crate::search::HitSource;
+        let hit = |season: Option<u32>, episode: Option<u32>, end: Option<u32>| Hit {
+            title: format!("show-{season:?}-{episode:?}-{end:?}"),
+            year: None,
+            downloads: 0,
+            seeds: 0,
+            quality: None,
+            season,
+            episode,
+            episode_end: end,
+            is_pack: false,
+            source: HitSource::Archive {
+                identifier: "x".to_string(),
+            },
+        };
+        let mut hits = vec![
+            hit(Some(1), Some(2), None),
+            hit(Some(1), Some(3), None),
+            hit(None, None, None),
+            hit(Some(1), Some(3), Some(4)),
+        ];
+        prefer_episode(&mut hits, Some(1), Some(3));
+        // E03 hits first in their original relative order (the range
+        // 3-4 matches episode 3 too), then everything else as ranked.
+        assert_eq!(hits[0].episode, Some(3));
+        assert_eq!(hits[0].episode_end, None);
+        assert_eq!(hits[1].episode_end, Some(4));
+        assert_eq!(hits[2].episode, Some(2));
+        assert_eq!(hits[3].season, None);
+
+        // No season requested: untouched. Season only: whole season first.
+        let mut hits = vec![hit(None, None, None), hit(Some(2), Some(1), None)];
+        prefer_episode(&mut hits, None, None);
+        assert_eq!(hits[0].season, None);
+        prefer_episode(&mut hits, Some(2), None);
+        assert_eq!(hits[0].season, Some(2));
     }
 
     #[test]

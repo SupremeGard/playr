@@ -703,11 +703,8 @@ fn find_plays_a_1337x_match_through_bitplay() {
 
 const KNABEN_BREAKING_BAD: &str = r#"{"hits":[{"title":"Breaking Bad S01E02 1080p WEBRip","hash":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","magnetUrl":"magnet:?xt=urn:btih:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&dn=Breaking+Bad","seeders":42,"date":"2013-11-02T10:00:00+00:00"},{"title":"Breaking Bad S01E03 720p","hash":"BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB","magnetUrl":null,"seeders":7}]}"#;
 
-#[test]
-fn find_lists_and_plays_knaben_matches() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    // Knaben answers; YTS/1337x have nothing, so the Knaben hits are the
-    // matches (the magnet for the second is built from its bare hash).
+/// A curl double where Knaben answers and YTS/1337x have nothing.
+fn knaben_curl(dir: &Path) -> PathBuf {
     let body = format!(
         "case \"$*\" in\n  \
          *api.knaben.org*) printf '%s' '{KNABEN_BREAKING_BAD}' ;;\n  \
@@ -716,7 +713,83 @@ fn find_lists_and_plays_knaben_matches() {
          *) echo \"fake curl: unexpected: $*\" >&2; exit 1 ;;\n\
          esac"
     );
-    let curl = script(dir.path(), "fake-curl", &body);
+    script(dir, "fake-curl", &body)
+}
+
+#[test]
+fn season_episode_flags_prefer_the_requested_episode() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let curl = knaben_curl(dir.path());
+    let (bitplay, log) = fake_bitplay(dir.path());
+
+    // Without the flags the 1080p E02 ranks first; --episode 3 must move
+    // the E03 hit ahead of it, and playing uses its (hash-built) magnet.
+    playr()
+        .arg("--curl-bin")
+        .arg(&curl)
+        .args([
+            "--season",
+            "1",
+            "--episode",
+            "3",
+            "find",
+            "Breaking Bad",
+            "--list",
+        ])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains(
+            "1. Breaking Bad S01E03 720p [720p · Knaben · 7 seeds]",
+        ));
+
+    playr()
+        .env("BITPLAY_TEST_LOG", &log)
+        .arg("--curl-bin")
+        .arg(&curl)
+        .arg("--bitplay-bin")
+        .arg(&bitplay)
+        .args(["--season", "1", "--episode", "3", "find", "Breaking Bad"])
+        .assert()
+        .success();
+
+    let logged = fs::read_to_string(log).expect("bitplay log");
+    assert!(
+        logged.contains("add magnet:?xt=urn:btih:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"),
+        "expected the E03 hash-built magnet, got: {logged}"
+    );
+}
+
+#[test]
+fn episode_token_in_the_query_is_detected_and_stripped() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let curl = knaben_curl(dir.path());
+
+    playr()
+        .arg("--curl-bin")
+        .arg(&curl)
+        .args(["find", "breaking bad s01e03", "--list"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains(
+            "1. Breaking Bad S01E03 720p [720p · Knaben · 7 seeds]",
+        ));
+}
+
+#[test]
+fn episode_without_season_is_a_usage_error() {
+    playr()
+        .args(["--episode", "3", "find", "Breaking Bad"])
+        .assert()
+        .code(2)
+        .stderr(predicate::str::contains("--season"));
+}
+
+#[test]
+fn find_lists_and_plays_knaben_matches() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    // Knaben answers; YTS/1337x have nothing, so the Knaben hits are the
+    // matches (the magnet for the second is built from its bare hash).
+    let curl = knaben_curl(dir.path());
     let (bitplay, log) = fake_bitplay(dir.path());
 
     playr()

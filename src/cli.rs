@@ -47,6 +47,14 @@ pub struct Cli {
     #[arg(short, long, value_name = "HEIGHT", value_parser = crate::media::Height::parse_cap, global = true)]
     pub quality: Option<Height>,
 
+    /// Series season to search for
+    #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..=99), global = true)]
+    pub season: Option<u32>,
+
+    /// Series episode to search for (requires --season)
+    #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..=999), requires = "season", global = true)]
+    pub episode: Option<u32>,
+
     /// Play only the audio track
     #[arg(short, long, global = true)]
     pub audio: bool,
@@ -207,6 +215,16 @@ mod tests {
             panic!("expected the find subcommand");
         };
         assert_eq!(find.query, ["night", "of", "the", "living", "dead"]);
+    }
+
+    #[test]
+    fn season_and_episode_flags_parse_within_range() {
+        let cli = Cli::parse_from(["playr", "--season", "2", "--episode", "5", "find", "show"]);
+        assert_eq!(cli.season, Some(2));
+        assert_eq!(cli.episode, Some(5));
+        assert!(Cli::try_parse_from(["playr", "--episode", "5", "find", "show"]).is_err());
+        assert!(Cli::try_parse_from(["playr", "--season", "100", "find", "show"]).is_err());
+        assert!(Cli::try_parse_from(["playr", "--season", "0", "find", "show"]).is_err());
     }
 
     #[test]

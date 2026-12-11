@@ -32,6 +32,12 @@ Options:
   -q, --quality <HEIGHT>
           Cap the resolution, e.g. 720 or 1080 (default: best available)
 
+      --season <N>
+          Series season to search for
+
+      --episode <N>
+          Series episode to search for (requires --season)
+
   -a, --audio
           Play only the audio track
 
