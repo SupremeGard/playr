@@ -8,6 +8,10 @@
 //! Subtitles are deferred: a chosen file is served as-is, without any
 //! `--sub-file` plumbing.
 
+// Without the engine the pure helpers below are only exercised by
+// tests, which would otherwise read as dead code.
+#![cfg_attr(not(feature = "embedded-torrent"), allow(dead_code))]
+
 use std::path::PathBuf;
 
 use tracing::{debug, warn};
@@ -73,22 +77,56 @@ pub(crate) fn parse_magnet(magnet: &str) -> Result<ParsedMagnet> {
     }
     #[cfg(not(feature = "embedded-torrent"))]
     {
-        // Without the engine there is no parser to borrow; a shallow
-        // structural check is enough, because playback is refused with
-        // `EmbeddedTorrentDisabled` before anything is added.
+        // Without the engine there is no parser to borrow; validate
+        // the infohash shape (40 hex or 32 base32) and decode `dn=`
+        // the way the real parser does, because playback is refused
+        // with `EmbeddedTorrentDisabled` before anything is added.
         let hash = magnet
             .split("xt=urn:btih:")
             .nth(1)
             .and_then(|rest| rest.split('&').next())
-            .filter(|hash| !hash.is_empty())
+            .filter(|hash| {
+                (hash.len() == 40 && hash.bytes().all(|b| b.is_ascii_hexdigit()))
+                    || (hash.len() == 32
+                        && hash
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() && !matches!(b, b'0' | b'8' | b'9')))
+            })
             .ok_or_else(|| Error::InvalidMagnet {
-                detail: "magnet link has no BitTorrent v1 infohash".to_string(),
+                detail: "magnet link has no valid BitTorrent v1 infohash".to_string(),
             })?;
         let name = magnet
             .split("dn=")
             .nth(1)
             .and_then(|rest| rest.split('&').next())
-            .map(str::to_string);
+            .map(|raw| {
+                let mut decoded = Vec::with_capacity(raw.len());
+                let bytes = raw.as_bytes();
+                let mut i = 0;
+                while i < bytes.len() {
+                    match bytes[i] {
+                        b'+' => {
+                            decoded.push(b' ');
+                            i += 1;
+                        }
+                        b'%' if i + 2 < bytes.len() => {
+                            let hex = std::str::from_utf8(&bytes[i + 1..i + 3]).unwrap_or("");
+                            if let Ok(byte) = u8::from_str_radix(hex, 16) {
+                                decoded.push(byte);
+                                i += 3;
+                            } else {
+                                decoded.push(bytes[i]);
+                                i += 1;
+                            }
+                        }
+                        byte => {
+                            decoded.push(byte);
+                            i += 1;
+                        }
+                    }
+                }
+                String::from_utf8_lossy(&decoded).into_owned()
+            });
         Ok(ParsedMagnet {
             infohash: hash.to_string(),
             name,
@@ -319,6 +357,10 @@ pub(crate) fn session_dir(infohash: &str) -> PathBuf {
 /// no peer serves the metadata in time, [`Error::TorrentNoPlayableFile`]
 /// when the torrent carries no video file, and [`Error::TorrentFailed`]
 /// for session/stream failures; player failures propagate unchanged.
+#[allow(
+    clippy::missing_const_for_fn,
+    reason = "const-eligible only in the no-engine build, where it just returns the disabled error"
+)]
 pub(crate) fn play_magnet(
     player: &Player,
     magnet: &str,
@@ -764,16 +806,11 @@ mod tests {
         #[cfg(feature = "embedded-torrent")]
         assert_eq!(parsed.name.as_deref(), Some("Sintel"));
 
-        // A short hash is rejected by librqbit's parser; the shallow
-        // no-feature check only rejects a *missing* infohash.
-        #[cfg(feature = "embedded-torrent")]
-        {
-            let invalid = parse_magnet("magnet:?xt=urn:btih:deadbeef");
-            assert!(
-                matches!(invalid, Err(Error::InvalidMagnet { .. })),
-                "{invalid:?}"
-            );
-        }
+        let invalid = parse_magnet("magnet:?xt=urn:btih:deadbeef");
+        assert!(
+            matches!(invalid, Err(Error::InvalidMagnet { .. })),
+            "{invalid:?}"
+        );
         let missing = parse_magnet("magnet:?dn=Sintel");
         assert!(
             matches!(missing, Err(Error::InvalidMagnet { .. })),
