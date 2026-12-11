@@ -38,9 +38,9 @@ use std::time::{Duration, Instant};
 use serde_json::Value;
 use tracing::debug;
 
-use crate::error::Result;
+use crate::error::{Engine, Result};
 use crate::media::Height;
-use crate::search::{get_text, get_text_with, number, percent_encode, Engine, Hit, HitSource};
+use crate::search::{get_text, get_text_with, number, percent_encode, Hit, HitSource};
 use crate::util::normalize;
 
 /// YTS movie list API (the JSON endpoint behind <https://yts.pw/>).
@@ -211,7 +211,7 @@ fn search_1337x(curl: &str, flaresolverr_url: &str, query: &str) -> Result<Vec<H
 ///
 /// # Errors
 ///
-/// Returns the direct fetch's [`crate::error::Error::Search`] when the page
+/// Returns the direct fetch's [`crate::error::Error::SearchRequestFailed`] when the page
 /// cannot be fetched and no solver response is available, or [`crate::error::Error::Io`]
 /// for non-NotFound subprocess spawn failures.
 pub(crate) fn get_1337x_page(curl: &str, flaresolverr_url: &str, url: &str) -> Result<String> {

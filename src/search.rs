@@ -14,7 +14,7 @@ use std::process::Command;
 use serde_json::Value;
 use tracing::debug;
 
-use crate::error::{Error, Result};
+use crate::error::{Engine, Error, Result};
 use crate::media::Height;
 use crate::util::normalize;
 
@@ -38,24 +38,6 @@ const LICENSED_COLLECTIONS: &str = concat!(
 const VIDEO_EXTENSIONS: &[&str] = &[
     "mp4", "m4v", "mkv", "webm", "ogv", "avi", "mov", "mpg", "mpeg", "ts",
 ];
-
-/// A torrent search engine that produced a hit.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Engine {
-    /// YTS.
-    Yts,
-    /// 1337x Movies.
-    X1337,
-}
-
-impl std::fmt::Display for Engine {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(match self {
-            Engine::Yts => "YTS",
-            Engine::X1337 => "1337x",
-        })
-    }
-}
 
 /// Where a hit's playable source comes from.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -148,7 +130,8 @@ pub(crate) struct Source {
 ///
 /// # Errors
 ///
-/// Returns [`Error::Search`] when curl is missing, the request fails, or the
+/// Returns [`Error::CurlMissing`] / [`Error::SearchRequestFailed`] when
+/// curl is missing or the request fails, [`Error::SearchNoResultList`] when the
 /// response is not the expected result list, [`Error::SearchJson`] when the
 /// response is not readable JSON, and [`Error::Io`] for other subprocess
 /// failures.
@@ -161,7 +144,7 @@ pub(crate) fn search(curl: &str, query: &str, limit: usize) -> Result<Vec<Hit>> 
         .get("response")
         .and_then(|response| response.get("docs"))
         .and_then(Value::as_array)
-        .ok_or_else(|| Error::Search("archive.org returned no result list".to_string()))?;
+        .ok_or(Error::SearchNoResultList)?;
 
     let mut hits: Vec<Hit> = docs.iter().filter_map(parse_hit).collect();
     rank(&mut hits, query);
@@ -200,7 +183,8 @@ fn search_url(query: &str, rows: usize) -> String {
 ///
 /// # Errors
 ///
-/// Returns [`Error::Search`] when a needed page/metadata request fails or a
+/// Returns [`Error::SearchRequestFailed`] / [`Error::CurlMissing`] when a
+/// needed page/metadata request fails, [`Error::NoMagnetOnPage`] when a
 /// detail page carries no magnet link, [`Error::NoMatch`] when an archive
 /// entry has no playable file, and [`Error::Io`] for other subprocess failures.
 pub(crate) fn best_source(
@@ -219,9 +203,11 @@ pub(crate) fn best_source(
         }
         HitSource::Page { url, engine } => {
             let html = crate::torrent::get_1337x_page(curl, flaresolverr_url, url)?;
-            let magnet = crate::torrent::extract_magnet(&html).ok_or_else(|| {
-                Error::Search(format!("no magnet link found on the {engine} page {url}"))
-            })?;
+            let magnet =
+                crate::torrent::extract_magnet(&html).ok_or_else(|| Error::NoMagnetOnPage {
+                    engine: *engine,
+                    url: url.clone(),
+                })?;
             debug!(engine = %engine, "torrent match");
             Ok(Source {
                 url: magnet,
@@ -243,7 +229,9 @@ fn archive_source(
     let files = value
         .get("files")
         .and_then(Value::as_array)
-        .ok_or_else(|| Error::Search(format!("no file list for {identifier}")))?;
+        .ok_or_else(|| Error::SearchNoFileList {
+            identifier: identifier.to_string(),
+        })?;
 
     let choice = choose_file(files, quality).ok_or_else(|| Error::NoMatch(hit.title.clone()))?;
     debug!(file = %choice.name, height = choice.height, bytes = choice.size, "catalog file");
@@ -403,9 +391,9 @@ pub(crate) fn get_text_with(
 
     let output = Command::new(curl).args(&args).output().map_err(|source| {
         if source.kind() == std::io::ErrorKind::NotFound {
-            Error::Search(format!(
-                "{curl} is not installed; finding titles by name needs curl"
-            ))
+            Error::CurlMissing {
+                bin: curl.to_string(),
+            }
         } else {
             Error::Io(source)
         }
@@ -414,11 +402,13 @@ pub(crate) fn get_text_with(
     if !output.status.success() {
         let detail = String::from_utf8_lossy(&output.stderr);
         let detail = detail.trim();
-        return Err(Error::Search(if detail.is_empty() {
-            format!("request to {url} failed")
-        } else {
-            detail.to_string()
-        }));
+        return Err(Error::SearchRequestFailed {
+            detail: if detail.is_empty() {
+                format!("request to {url} failed")
+            } else {
+                detail.to_string()
+            },
+        });
     }
 
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())

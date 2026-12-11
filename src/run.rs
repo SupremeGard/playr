@@ -48,11 +48,7 @@ pub fn run(cli: &Cli) -> Result<()> {
         return find(cli, &player, &ytdlp, &spec, args);
     }
 
-    let target = cli.target.as_deref().ok_or_else(|| {
-        Error::Usage(
-            "nothing to play\n  give a URL, a file, or a title: playr \"film title\"".to_string(),
-        )
-    })?;
+    let target = cli.target.as_deref().ok_or(Error::NothingToPlay)?;
 
     if is_magnet(target) {
         return magnet(cli, target);
@@ -117,11 +113,7 @@ fn display_name(path: &std::path::Path) -> String {
 /// auto-purge when the player exits. playr only forwards the player choice.
 fn magnet(cli: &Cli, target: &str) -> Result<()> {
     if cli.print_url || cli.list_formats || cli.download {
-        return Err(Error::Usage(
-            "--print-url, --list-formats and --download are not supported for magnet links\n  \
-             use bitplay add / bitplay files instead"
-                .to_string(),
-        ));
+        return Err(Error::MagnetFlagsUnsupported);
     }
 
     if cli.dry_run {
@@ -153,11 +145,13 @@ fn magnet(cli: &Cli, target: &str) -> Result<()> {
     if !output.status.success() {
         let detail = String::from_utf8_lossy(&output.stderr);
         let detail = detail.trim();
-        return Err(Error::BitPlay(if detail.is_empty() {
-            format!("add exited with {}", output.status)
-        } else {
-            detail.to_string()
-        }));
+        return Err(Error::BitPlayFailed {
+            detail: if detail.is_empty() {
+                format!("add exited with {}", output.status)
+            } else {
+                detail.to_string()
+            },
+        });
     }
 
     let stdout = String::from_utf8_lossy(&output.stdout);
@@ -166,9 +160,7 @@ fn magnet(cli: &Cli, target: &str) -> Result<()> {
         .find_map(|line| line.trim().strip_prefix("Play it with: bitplay play "))
         .map(str::trim)
         .filter(|id| !id.is_empty())
-        .ok_or_else(|| {
-            Error::BitPlay("could not read the session id from bitplay add".to_string())
-        })?;
+        .ok_or(Error::BitPlayNoSessionId)?;
 
     let mut command = Command::new(&cli.bitplay_bin);
     command
@@ -183,7 +175,9 @@ fn magnet(cli: &Cli, target: &str) -> Result<()> {
     if status.success() {
         Ok(())
     } else {
-        Err(Error::BitPlay(format!("play exited with {status}")))
+        Err(Error::BitPlayPlayFailed {
+            status: status.to_string(),
+        })
     }
 }
 
@@ -257,7 +251,7 @@ fn find(
             Ok(()) => return Ok(()),
             // Usage errors (e.g. --print-url on a magnet) are the caller's
             // mistake, not this copy's; retrying another copy cannot help.
-            Err(error @ Error::Usage(_)) => return Err(error),
+            Err(error) if error.is_usage() => return Err(error),
             Err(error) => {
                 eprintln!("playr: that copy failed ({error}); trying the next match");
                 last_error = Some(error);
@@ -293,15 +287,15 @@ fn pick_index(hits: &[Hit], wanted: Option<u32>) -> Result<usize> {
     let index = usize::try_from(number)
         .ok()
         .and_then(|n| n.checked_sub(1))
-        .ok_or_else(|| Error::Usage(format!("--pick {number} is not a valid match number")))?;
+        .ok_or(Error::InvalidPick { pick: number })?;
 
     if hits.get(index).is_some() {
         Ok(index)
     } else {
-        Err(Error::Usage(format!(
-            "--pick {number}: only {} match(es) found; try --list",
-            hits.len()
-        )))
+        Err(Error::PickOutOfRange {
+            pick: number,
+            available: hits.len(),
+        })
     }
 }
 
@@ -338,9 +332,7 @@ fn play(cli: &Cli, player: &Player, ytdlp: &YtDlp, spec: &FormatSpec, target: &s
         }
         Source::Merge => {
             if cli.print_url {
-                return Err(Error::Usage(
-                    "this stream needs video+audio merging, so it has no single URL".to_string(),
-                ));
+                return Err(Error::StreamNeedsMerge);
             }
             if !cli.dry_run {
                 player.ensure_installed()?;
@@ -437,10 +429,7 @@ fn pipe(cli: &Cli, player: &Player, ytdlp: &YtDlp, spec: &FormatSpec, target: &s
         .stdout(Stdio::piped())
         .stderr(Stdio::inherit())
         .spawn()?;
-    let stream = child
-        .stdout
-        .take()
-        .ok_or_else(|| Error::YtDlp("cannot capture yt-dlp output".to_string()))?;
+    let stream = child.stdout.take().ok_or(Error::YtDlpStreamCapture)?;
 
     let mut consumer = consumer;
     consumer.stdin(Stdio::from(stream));

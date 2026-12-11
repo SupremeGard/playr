@@ -70,7 +70,7 @@ impl YtDlp {
     /// # Errors
     ///
     /// Returns [`Error::Unsupported`] when yt-dlp has no extractor for the
-    /// target, [`Error::YtDlp`] when the run fails otherwise or returns no
+    /// target, [`Error::YtDlpFailed`] / [`Error::YtDlpNoUrl`] when the run fails otherwise or returns no
     /// URL, and [`Error::Io`] when the subprocess cannot be spawned.
     pub(crate) fn probe(&self, target: &str, spec: &FormatSpec) -> Result<Probe> {
         let selector = spec.probe();
@@ -95,7 +95,7 @@ impl YtDlp {
             .collect();
 
         match urls.as_slice() {
-            [] => Err(Error::YtDlp("yt-dlp returned no URL".to_string())),
+            [] => Err(Error::YtDlpNoUrl),
             [single] => Ok(Probe::Single((*single).to_string())),
             _ => Ok(Probe::Merge),
         }
@@ -110,7 +110,7 @@ impl YtDlp {
     ///
     /// Returns [`Error::Unsupported`] when yt-dlp has no extractor,
     /// [`Error::MissingOutput`] when a run reports success but produces no
-    /// file, [`Error::YtDlp`] for other yt-dlp failures, and [`Error::Io`]
+    /// file, [`Error::YtDlpFailed`] / [`Error::YtDlpDownloadFailed`] for other yt-dlp failures, and [`Error::Io`]
     /// when the subprocess cannot be spawned.
     pub(crate) fn fetch(&self, target: &str, spec: &FormatSpec, dir: &Path) -> Result<PathBuf> {
         let primary = spec.merge();
@@ -136,7 +136,7 @@ impl YtDlp {
         if status.success() {
             Ok(())
         } else {
-            Err(Error::YtDlp("format listing failed".to_string()))
+            Err(Error::YtDlpFormatsFailed)
         }
     }
 
@@ -171,7 +171,7 @@ impl YtDlp {
 
         let output = command.output()?;
         if !output.status.success() {
-            return Err(Error::YtDlp("download failed".to_string()));
+            return Err(Error::YtDlpDownloadFailed);
         }
 
         for line in String::from_utf8_lossy(&output.stdout)
@@ -248,7 +248,9 @@ impl YtDlp {
                 detail: error_line(report),
             }
         } else {
-            Error::YtDlp(error_line(report))
+            Error::YtDlpFailed {
+                detail: error_line(report),
+            }
         }
     }
 }

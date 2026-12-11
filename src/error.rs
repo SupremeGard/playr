@@ -1,11 +1,10 @@
 //! One typed error enum for the whole crate, with documented exit codes.
 //!
-//! Variants are matchable and carry exit-code semantics; where an underlying
-//! error exists it is preserved with `#[source]` ([`Error::SearchJson`],
-//! [`Error::TempDir`], [`Error::Io`]). The remaining `String` payloads are
-//! context (subprocess stderr lines, "no magnet on this page") — splitting
-//! each into its own variant would churn every call site without changing
-//! any behaviour, since callers branch on the variant, not the text.
+//! Variants are matchable, structured, and carry exit-code semantics;
+//! where an underlying error exists it is preserved with `#[source]`
+//! ([`Error::SearchJson`], [`Error::TempDir`], [`Error::Io`]). The few
+//! `String` fields that remain hold genuinely dynamic external text
+//! (a subprocess's stderr line), with the failure kind in the variant name.
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -17,13 +16,63 @@ use crate::{EXIT_FAILURE, EXIT_UNSUPPORTED, EXIT_USAGE};
 /// Crate-wide result type.
 pub type Result<T, E = Error> = std::result::Result<T, E>;
 
+/// A torrent search engine that produced a hit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Engine {
+    /// YTS.
+    Yts,
+    /// 1337x Movies.
+    X1337,
+}
+
+impl std::fmt::Display for Engine {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Engine::Yts => "YTS",
+            Engine::X1337 => "1337x",
+        })
+    }
+}
+
 /// Everything that can go wrong, in terms a caller can match on.
 #[derive(Debug, Error)]
 #[non_exhaustive]
 pub enum Error {
-    /// The player command line was empty or malformed.
-    #[error("{0}")]
-    Usage(String),
+    /// The `--player` value contained no executable name.
+    #[error("--player is empty")]
+    EmptyPlayer,
+
+    /// No target was given on the command line.
+    #[error("nothing to play\n  give a URL, a file, or a title: playr \"film title\"")]
+    NothingToPlay,
+
+    /// `--print-url`, `--list-formats` or `--download` for a magnet link.
+    #[error(
+        "--print-url, --list-formats and --download are not supported for magnet links\n  \
+         use bitplay add / bitplay files instead"
+    )]
+    MagnetFlagsUnsupported,
+
+    /// `--pick` named a match number that cannot be an index.
+    #[error("--pick {pick} is not a valid match number")]
+    InvalidPick {
+        /// The invalid match number supplied.
+        pick: u32,
+    },
+
+    /// `--pick` named a match beyond the number found.
+    #[error("--pick {pick}: only {available} match(es) found; try --list")]
+    PickOutOfRange {
+        /// The match number supplied (1-based).
+        pick: u32,
+        /// How many matches were found.
+        available: usize,
+    },
+
+    /// `--print-url` for a stream that has no single URL.
+    #[error("this stream needs video+audio merging, so it has no single URL")]
+    StreamNeedsMerge,
 
     /// A `--quality` value outside the supported resolution range.
     #[error("invalid quality height \"{value}\": expected 144..=4320 (e.g. 720, 1080, 2160)")]
@@ -58,12 +107,63 @@ pub enum Error {
     },
 
     /// yt-dlp ran but failed for a reason other than an unsupported URL.
-    #[error("yt-dlp failed: {0}")]
-    YtDlp(String),
+    /// `detail` is yt-dlp's own error line.
+    #[error("yt-dlp failed: {detail}")]
+    YtDlpFailed {
+        /// yt-dlp's error line.
+        detail: String,
+    },
 
-    /// A title search or a catalog metadata request failed.
-    #[error("search failed: {0}")]
-    Search(String),
+    /// yt-dlp reported success but returned no URL.
+    #[error("yt-dlp failed: yt-dlp returned no URL")]
+    YtDlpNoUrl,
+
+    /// Listing formats with yt-dlp failed.
+    #[error("yt-dlp failed: format listing failed")]
+    YtDlpFormatsFailed,
+
+    /// Downloading with yt-dlp failed.
+    #[error("yt-dlp failed: download failed")]
+    YtDlpDownloadFailed,
+
+    /// yt-dlp's stdout could not be captured for `--pipe`.
+    #[error("yt-dlp failed: cannot capture yt-dlp output")]
+    YtDlpStreamCapture,
+
+    /// archive.org answered, but with no result list.
+    #[error("search failed: archive.org returned no result list")]
+    SearchNoResultList,
+
+    /// A torrent detail page carried no magnet link.
+    #[error("search failed: no magnet link found on the {engine} page {url}")]
+    NoMagnetOnPage {
+        /// Engine whose page was fetched.
+        engine: Engine,
+        /// Detail page URL.
+        url: String,
+    },
+
+    /// An archive.org entry has no file list in its metadata.
+    #[error("search failed: no file list for {identifier}")]
+    SearchNoFileList {
+        /// archive.org identifier.
+        identifier: String,
+    },
+
+    /// The curl executable used for title search is not installed.
+    #[error("search failed: {bin} is not installed; finding titles by name needs curl")]
+    CurlMissing {
+        /// curl executable name/path that was not found.
+        bin: String,
+    },
+
+    /// A search request failed; `detail` is curl's error line, or a
+    /// synthesized `request to <url> failed` when curl printed nothing.
+    #[error("search failed: {detail}")]
+    SearchRequestFailed {
+        /// Failure detail.
+        detail: String,
+    },
 
     /// A search service answered, but its response was not readable JSON.
     /// The underlying parse error stays available via `Error::source`.
@@ -87,9 +187,24 @@ pub enum Error {
     #[error("bitplay not found: {0}\n  magnet links are played through bitplay; install it or pass --bitplay-bin")]
     BitPlayMissing(String),
 
-    /// bitplay rejected the magnet or its player failed.
-    #[error("bitplay failed: {0}")]
-    BitPlay(String),
+    /// bitplay rejected the magnet.
+    /// `detail` is bitplay's own error line (or an exit-status summary).
+    #[error("bitplay failed: {detail}")]
+    BitPlayFailed {
+        /// Failure detail from bitplay.
+        detail: String,
+    },
+
+    /// bitplay added the magnet, but its session id could not be read.
+    #[error("bitplay failed: could not read the session id from bitplay add")]
+    BitPlayNoSessionId,
+
+    /// `bitplay play` exited non-zero.
+    #[error("bitplay failed: play exited with {status}")]
+    BitPlayPlayFailed {
+        /// Raw exit status as reported by the OS.
+        status: String,
+    },
 
     /// The player exited with a non-zero status.
     #[error("{player} exited with status {status}")]
@@ -127,11 +242,33 @@ impl Error {
     /// parsing messages.
     pub fn exit_code(&self) -> ExitCode {
         let code = match self {
-            Self::Usage(_) | Self::InvalidHeight { .. } => EXIT_USAGE,
+            Self::EmptyPlayer
+            | Self::NothingToPlay
+            | Self::MagnetFlagsUnsupported
+            | Self::InvalidPick { .. }
+            | Self::PickOutOfRange { .. }
+            | Self::StreamNeedsMerge
+            | Self::InvalidHeight { .. } => EXIT_USAGE,
             Self::Unsupported { .. } | Self::NoMatch(_) => EXIT_UNSUPPORTED,
             _ => EXIT_FAILURE,
         };
         ExitCode::from(code)
+    }
+
+    /// Whether this is a usage error (exit code 2): the caller's mistake,
+    /// not a failure of the copy/tool being tried.
+    #[must_use]
+    pub(crate) const fn is_usage(&self) -> bool {
+        matches!(
+            self,
+            Self::EmptyPlayer
+                | Self::NothingToPlay
+                | Self::MagnetFlagsUnsupported
+                | Self::InvalidPick { .. }
+                | Self::PickOutOfRange { .. }
+                | Self::StreamNeedsMerge
+                | Self::InvalidHeight { .. }
+        )
     }
 }
 
@@ -158,5 +295,115 @@ mod tests {
         );
         assert!(error.source().is_some());
         assert_eq!(error.exit_code(), ExitCode::from(EXIT_FAILURE));
+    }
+
+    #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "table-driven Display/exit-code pin covering every structured variant"
+    )]
+    fn structured_variants_preserve_messages_and_exit_codes() {
+        let cases: [(Error, &str, u8); 15] = [
+            (Error::EmptyPlayer, "--player is empty", EXIT_USAGE),
+            (
+                Error::NothingToPlay,
+                "nothing to play\n  give a URL, a file, or a title: playr \"film title\"",
+                EXIT_USAGE,
+            ),
+            (
+                Error::MagnetFlagsUnsupported,
+                "--print-url, --list-formats and --download are not supported for magnet links\n  \
+                 use bitplay add / bitplay files instead",
+                EXIT_USAGE,
+            ),
+            (
+                Error::InvalidPick { pick: 0 },
+                "--pick 0 is not a valid match number",
+                EXIT_USAGE,
+            ),
+            (
+                Error::PickOutOfRange {
+                    pick: 9,
+                    available: 2,
+                },
+                "--pick 9: only 2 match(es) found; try --list",
+                EXIT_USAGE,
+            ),
+            (
+                Error::StreamNeedsMerge,
+                "this stream needs video+audio merging, so it has no single URL",
+                EXIT_USAGE,
+            ),
+            (
+                Error::InvalidHeight {
+                    value: "99999".to_string(),
+                },
+                "invalid quality height \"99999\": expected 144..=4320 (e.g. 720, 1080, 2160)",
+                EXIT_USAGE,
+            ),
+            (
+                Error::YtDlpFailed {
+                    detail: "boom".to_string(),
+                },
+                "yt-dlp failed: boom",
+                EXIT_FAILURE,
+            ),
+            (
+                Error::YtDlpNoUrl,
+                "yt-dlp failed: yt-dlp returned no URL",
+                EXIT_FAILURE,
+            ),
+            (
+                Error::YtDlpFormatsFailed,
+                "yt-dlp failed: format listing failed",
+                EXIT_FAILURE,
+            ),
+            (
+                Error::YtDlpDownloadFailed,
+                "yt-dlp failed: download failed",
+                EXIT_FAILURE,
+            ),
+            (
+                Error::YtDlpStreamCapture,
+                "yt-dlp failed: cannot capture yt-dlp output",
+                EXIT_FAILURE,
+            ),
+            (
+                Error::SearchNoResultList,
+                "search failed: archive.org returned no result list",
+                EXIT_FAILURE,
+            ),
+            (
+                Error::NoMagnetOnPage {
+                    engine: Engine::X1337,
+                    url: "https://1337x.to/torrent/1/x/".to_string(),
+                },
+                "search failed: no magnet link found on the 1337x page https://1337x.to/torrent/1/x/",
+                EXIT_FAILURE,
+            ),
+            (
+                Error::BitPlayPlayFailed {
+                    status: "exit status: 1".to_string(),
+                },
+                "bitplay failed: play exited with exit status: 1",
+                EXIT_FAILURE,
+            ),
+        ];
+        for (error, message, code) in cases {
+            assert_eq!(error.to_string(), message, "{error:?}");
+            assert_eq!(error.exit_code(), ExitCode::from(code), "{error:?}");
+            assert_eq!(error.is_usage(), code == EXIT_USAGE, "{error:?}");
+        }
+        assert_eq!(
+            Error::CurlMissing {
+                bin: "curl".to_string()
+            }
+            .to_string(),
+            "search failed: curl is not installed; finding titles by name needs curl"
+        );
+        assert_eq!(
+            Error::BitPlayNoSessionId.to_string(),
+            "bitplay failed: could not read the session id from bitplay add"
+        );
     }
 }

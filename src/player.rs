@@ -18,7 +18,7 @@ impl Player {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Usage`] when `spec` contains no executable name.
+    /// Returns [`Error::EmptyPlayer`] when `spec` contains no executable name.
     ///
     /// # Examples
     ///
@@ -126,9 +126,7 @@ impl FromStr for Player {
     /// Parse a `--player` value; see [`Player::parse`].
     fn from_str(spec: &str) -> Result<Self> {
         let mut parts = spec.split_whitespace();
-        let bin = parts
-            .next()
-            .ok_or_else(|| Error::Usage("--player is empty".to_string()))?;
+        let bin = parts.next().ok_or(Error::EmptyPlayer)?;
         Ok(Self {
             bin: bin.to_string(),
             args: parts.map(ToOwned::to_owned).collect(),
