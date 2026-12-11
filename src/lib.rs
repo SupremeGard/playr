@@ -18,6 +18,7 @@ pub mod util;
 // the binary's wiring, not a supported external API.
 pub(crate) mod embedded;
 pub(crate) mod engine;
+pub(crate) mod history;
 pub(crate) mod knaben;
 pub(crate) mod library;
 pub(crate) mod release;
