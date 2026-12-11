@@ -82,7 +82,7 @@ pub fn search_all(
         Ok(found) => hits.extend(found),
         Err(error) => debug!(%error, engine = "YTS", "torrent search failed; skipping"),
     }
-    match search_1337x(curl, flaresolverr_url, query, limit) {
+    match search_1337x(curl, flaresolverr_url, query) {
         Ok(found) => hits.extend(found),
         Err(error) => debug!(%error, engine = "1337x", "torrent search failed; skipping"),
     }
@@ -201,8 +201,7 @@ fn x1337_search_url(query: &str) -> String {
 
 /// Search 1337x's Movies category. Hits carry the detail-page URL; the
 /// magnet is read from that page only if the hit is chosen.
-fn search_1337x(curl: &str, flaresolverr_url: &str, query: &str, limit: usize) -> Result<Vec<Hit>> {
-    let _ = limit;
+fn search_1337x(curl: &str, flaresolverr_url: &str, query: &str) -> Result<Vec<Hit>> {
     let text = get_1337x_page(curl, flaresolverr_url, &x1337_search_url(query))?;
     Ok(parse_1337x_listing(&text))
 }

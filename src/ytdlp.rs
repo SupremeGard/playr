@@ -35,9 +35,16 @@ impl YtDlp {
     /// appended to every invocation (cookies, proxy, impersonation, …).
     #[must_use]
     pub fn new(bin: impl Into<String>, args: Vec<String>) -> Self {
+        Self::with_args(bin, args)
+    }
+
+    /// Like [`YtDlp::new`], but accepts any iterable of arguments, so callers
+    /// need not clone into a `Vec` first.
+    #[must_use]
+    pub fn with_args(bin: impl Into<String>, args: impl IntoIterator<Item = String>) -> Self {
         Self {
             bin: bin.into(),
-            args,
+            args: args.into_iter().collect(),
         }
     }
 

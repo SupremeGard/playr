@@ -1,6 +1,7 @@
 //! Subprocess wrapper around the player (VLC by default).
 
 use std::process::Command;
+use std::str::FromStr;
 
 use crate::error::{Error, Result};
 use crate::util::{command_exists, describe};
@@ -29,14 +30,7 @@ impl Player {
     /// # Ok::<(), playr::Error>(())
     /// ```
     pub fn parse(spec: &str) -> Result<Self> {
-        let mut parts = spec.split_whitespace();
-        let bin = parts
-            .next()
-            .ok_or_else(|| Error::Usage("--player is empty".to_string()))?;
-        Ok(Self {
-            bin: bin.to_string(),
-            args: parts.map(ToOwned::to_owned).collect(),
-        })
+        spec.parse()
     }
 
     /// Executable name, for messages.
@@ -126,6 +120,22 @@ impl Player {
     }
 }
 
+impl FromStr for Player {
+    type Err = Error;
+
+    /// Parse a `--player` value; see [`Player::parse`].
+    fn from_str(spec: &str) -> Result<Self> {
+        let mut parts = spec.split_whitespace();
+        let bin = parts
+            .next()
+            .ok_or_else(|| Error::Usage("--player is empty".to_string()))?;
+        Ok(Self {
+            bin: bin.to_string(),
+            args: parts.map(ToOwned::to_owned).collect(),
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -140,6 +150,13 @@ mod tests {
     #[test]
     fn rejects_empty_player() {
         assert!(Player::parse("   ").is_err());
+    }
+
+    #[test]
+    fn parses_via_from_str_too() {
+        let player: Player = "mpv --fs".parse().expect("valid spec");
+        assert_eq!(player, Player::parse("mpv --fs").expect("valid spec"));
+        assert!("  ".parse::<Player>().is_err());
     }
 
     #[test]
