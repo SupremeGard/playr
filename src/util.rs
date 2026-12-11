@@ -3,6 +3,15 @@
 use std::process::Command;
 
 /// Quote a string for display in a shell-like command line.
+///
+/// # Examples
+///
+/// ```
+/// use playr::util::shell_quote;
+///
+/// assert_eq!(shell_quote("mp4"), "mp4");
+/// assert_eq!(shell_quote("a b"), "'a b'");
+/// ```
 #[must_use]
 pub fn shell_quote(value: &str) -> String {
     let safe = !value.is_empty()
@@ -20,6 +29,14 @@ pub fn shell_quote(value: &str) -> String {
 ///
 /// Used for both catalog titles and local filenames so "DC League of
 /// Super-Pets" and "DC.League.of.Super.Pets.2022.1080p" compare sensibly.
+///
+/// # Examples
+///
+/// ```
+/// use playr::util::normalize;
+///
+/// assert_eq!(normalize("DC.League  of Super-Pets!"), "dc league of super pets");
+/// ```
 #[must_use]
 pub fn normalize(text: &str) -> String {
     let folded: String = text

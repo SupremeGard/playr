@@ -52,6 +52,14 @@ impl FormatSpec {
 
     /// Probe used with `-g`: progressive if possible, otherwise the merge
     /// selection, whose two URLs tell us the stream needs muxing.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use playr::media::FormatSpec;
+    ///
+    /// assert_eq!(FormatSpec::default().probe(), "b/bv*+ba/b");
+    /// ```
     #[must_use]
     pub fn probe(&self) -> String {
         format!("{}/{}", self.progressive(), self.merge())
@@ -71,6 +79,15 @@ pub fn is_url(target: &str) -> bool {
 }
 
 /// Whether the target is a `BitTorrent` magnet link.
+///
+/// # Examples
+///
+/// ```
+/// use playr::media::is_magnet;
+///
+/// assert!(is_magnet("magnet:?xt=urn:btih:abc"));
+/// assert!(!is_magnet("https://example.com/a.torrent"));
+/// ```
 #[must_use]
 pub fn is_magnet(target: &str) -> bool {
     target
@@ -102,6 +119,15 @@ pub fn is_local_host(url: &str) -> bool {
 /// Whether the URL already points at a media stream a player can open itself.
 ///
 /// Query strings and fragments are ignored, so signed CDN links still match.
+///
+/// # Examples
+///
+/// ```
+/// use playr::media::is_direct_media;
+///
+/// assert!(is_direct_media("https://cdn.example.com/a.mp4?token=1"));
+/// assert!(!is_direct_media("https://example.com/watch?v=abc"));
+/// ```
 #[must_use]
 pub fn is_direct_media(url: &str) -> bool {
     const EXTENSIONS: &[&str] = &[

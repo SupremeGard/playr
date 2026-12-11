@@ -94,6 +94,16 @@ pub fn search_all(
 }
 
 /// Build the magnet link for a YTS torrent from its infohash and title.
+///
+/// # Examples
+///
+/// ```
+/// use playr::torrent::magnet_from_hash;
+///
+/// let magnet = magnet_from_hash("ABC123", "Sintel (2010)");
+/// assert!(magnet.starts_with("magnet:?xt=urn:btih:abc123&dn=Sintel%20%282010%29"));
+/// assert!(magnet.contains("&tr="));
+/// ```
 #[must_use]
 pub fn magnet_from_hash(hash: &str, display_name: &str) -> String {
     let mut magnet = format!(
@@ -205,6 +215,12 @@ fn search_1337x(curl: &str, flaresolverr_url: &str, query: &str, limit: usize) -
 /// the run (clearances are bound to both, and outlive a single search by
 /// far; 20 minutes is a deliberately conservative reuse window). If the
 /// cookie retry still fails, the HTML `FlareSolverr` itself loaded is used.
+///
+/// # Errors
+///
+/// Returns the direct fetch's [`crate::error::Error::Search`] when the page
+/// cannot be fetched and no solver response is available, or [`crate::error::Error::Io`]
+/// for non-NotFound subprocess spawn failures.
 pub fn get_1337x_page(curl: &str, flaresolverr_url: &str, url: &str) -> Result<String> {
     if let Some(clearance) = cached_clearance() {
         match get_text_with(curl, url, Some(&clearance.0), Some(&clearance.1)) {

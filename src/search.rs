@@ -134,6 +134,12 @@ pub struct Source {
 /// `limit` caps how many hits are returned; the request asks for more than that
 /// so that ranking by title relevance and popularity has something to choose
 /// from.
+///
+/// # Errors
+///
+/// Returns [`Error::Search`] when curl is missing, the request fails, or the
+/// response is not the expected result list, and [`Error::Io`] for other
+/// subprocess failures.
 pub fn search(curl: &str, query: &str, limit: usize) -> Result<Vec<Hit>> {
     let rows = limit.max(1).saturating_mul(4).min(100);
     let url = search_url(query, rows);
@@ -178,6 +184,12 @@ fn search_url(query: &str, rows: usize) -> String {
 /// is taller than the cap the cap is ignored rather than returning nothing.
 /// Torrent hits already had the cap applied by [`crate::torrent`]: a magnet
 /// hit needs no further request, stub-page hits fetch their detail page here.
+///
+/// # Errors
+///
+/// Returns [`Error::Search`] when a needed page/metadata request fails or a
+/// detail page carries no magnet link, [`Error::NoMatch`] when an archive
+/// entry has no playable file, and [`Error::Io`] for other subprocess failures.
 pub fn best_source(
     curl: &str,
     flaresolverr_url: &str,

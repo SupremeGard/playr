@@ -36,7 +36,6 @@ all = { level = "warn", priority = -1 }
 pedantic = { level = "warn", priority = -1 }
 # Deliberate trade-offs, documented here rather than scattered as attributes.
 module_name_repetitions = "allow"
-missing_errors_doc = "allow"
 missing_panics_doc = "allow"
 must_use_candidate = "allow"
 

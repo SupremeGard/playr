@@ -14,6 +14,20 @@ pub struct Player {
 
 impl Player {
     /// Parse a `--player` value such as `vlc` or `"mpv --fs --vo=gpu"`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Usage`] when `spec` contains no executable name.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use playr::player::Player;
+    ///
+    /// let player = Player::parse("mpv --fs")?;
+    /// assert_eq!(player.bin(), "mpv");
+    /// # Ok::<(), playr::Error>(())
+    /// ```
     pub fn parse(spec: &str) -> Result<Self> {
         let mut parts = spec.split_whitespace();
         let bin = parts
@@ -32,6 +46,10 @@ impl Player {
     }
 
     /// Fail early with a helpful message when the player is not on `PATH`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::PlayerMissing`] when the executable is not resolvable.
     pub fn ensure_installed(&self) -> Result<()> {
         if command_exists(&self.bin) {
             Ok(())
@@ -57,6 +75,12 @@ impl Player {
     }
 
     /// Run the player and wait for it to finish.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::PlayerMissing`] when the executable cannot be spawned
+    /// and [`Error::PlayerFailed`] when it exits non-zero; other spawn
+    /// failures surface as [`Error::Io`].
     pub fn play(&self, target: &str, extra: &[String], audio: bool, dry_run: bool) -> Result<()> {
         let mut command = self.build(target, extra, audio);
         self.run(&mut command, dry_run)

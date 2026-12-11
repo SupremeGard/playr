@@ -17,8 +17,9 @@ $ playr -p "mpv --fs" https://youtu.be/aqz-KE-bpKQ
 ```
 
 `playr` is a small wrapper: it does not bypass DRM, and it only works on sites
-`yt-dlp` already supports, direct `.mp4`/`.m3u8` links, local files, and titles
-your own folders or the Internet Archive film collection actually hold.
+`yt-dlp` already supports, direct `.mp4`/`.m3u8` links, local files, titles
+your own folders, the YTS and 1337x Movies torrent indexes (via `bitplay`), or
+the Internet Archive film collection actually hold.
 
 ---
 

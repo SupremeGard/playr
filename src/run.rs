@@ -30,6 +30,12 @@ enum Source {
 }
 
 /// Entry point used by `main`: run the parsed command line.
+///
+/// # Errors
+///
+/// Propagates the [`Error`] of whichever step fails (usage, missing tools,
+/// unresolved stream, search, player, download, or I/O); call
+/// [`Error::exit_code`] for the documented process exit code.
 pub fn run(cli: &Cli) -> Result<()> {
     let player = Player::parse(&cli.player)?;
     let ytdlp = build_ytdlp(cli);

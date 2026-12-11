@@ -42,6 +42,10 @@ impl YtDlp {
     }
 
     /// Fail early with a helpful message when yt-dlp is not on `PATH`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::YtDlpMissing`] when the executable is not resolvable.
     pub fn ensure_installed(&self) -> Result<()> {
         if command_exists(&self.bin) {
             Ok(())
@@ -51,6 +55,12 @@ impl YtDlp {
     }
 
     /// Ask yt-dlp for playable URLs without downloading anything.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Unsupported`] when yt-dlp has no extractor for the
+    /// target, [`Error::YtDlp`] when the run fails otherwise or returns no
+    /// URL, and [`Error::Io`] when the subprocess cannot be spawned.
     pub fn probe(&self, target: &str, spec: &FormatSpec) -> Result<Probe> {
         let selector = spec.probe();
         let output = self
@@ -84,6 +94,13 @@ impl YtDlp {
     ///
     /// When a capped selection fails (sites sometimes refuse a specific
     /// rendition), retry once at best available quality rather than giving up.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Unsupported`] when yt-dlp has no extractor,
+    /// [`Error::MissingOutput`] when a run reports success but produces no
+    /// file, [`Error::YtDlp`] for other yt-dlp failures, and [`Error::Io`]
+    /// when the subprocess cannot be spawned.
     pub fn fetch(&self, target: &str, spec: &FormatSpec, dir: &Path) -> Result<PathBuf> {
         let primary = spec.merge();
         match self.fetch_with(target, &primary, dir) {
@@ -98,6 +115,11 @@ impl YtDlp {
     }
 
     /// Print yt-dlp's format list, streaming its output straight to the user.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::YtDlp`] when yt-dlp exits non-zero and [`Error::Io`]
+    /// when the subprocess cannot be spawned.
     pub fn formats(&self, target: &str) -> Result<()> {
         let status = self.command(&["-F"]).arg(target).status()?;
         if status.success() {
@@ -108,6 +130,11 @@ impl YtDlp {
     }
 
     /// Download to `dir` without playing, printing each finished path.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::YtDlp`] when yt-dlp exits non-zero and [`Error::Io`]
+    /// when the subprocess cannot be spawned.
     pub fn download(
         &self,
         target: &str,
