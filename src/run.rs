@@ -7,6 +7,7 @@ use std::process::{Command, Stdio};
 use tracing::{debug, info};
 
 use crate::cli::{Cli, Command as CliCommand, FindArgs};
+use crate::engine::SearchContext;
 use crate::error::{Error, Result};
 use crate::library;
 use crate::media::{
@@ -199,19 +200,19 @@ fn find(
     let query = args.query.join(" ");
     let query = query.trim();
 
+    let context = SearchContext {
+        curl_bin: &cli.curl_bin,
+        flaresolverr_url: &cli.flaresolverr_url,
+        quality: cli.quality,
+        limit: SEARCH_LIMIT,
+    };
     let mut hits = if cli.no_torrent {
         Vec::new()
     } else {
-        crate::torrent::search_all(
-            &cli.curl_bin,
-            &cli.flaresolverr_url,
-            query,
-            SEARCH_LIMIT,
-            cli.quality,
-        )
+        crate::engine::search_torrent_group(&context, query)
     };
     if hits.is_empty() {
-        hits = search::search(&cli.curl_bin, query, SEARCH_LIMIT)?;
+        hits = crate::engine::search_archive(&context, query)?;
     }
     if hits.is_empty() {
         return Err(Error::NoMatch(query.to_string()));
@@ -260,7 +261,7 @@ fn find(
     }
 
     if !cli.no_torrent {
-        let archive_hits = match search::search(&cli.curl_bin, query, SEARCH_LIMIT) {
+        let archive_hits = match crate::engine::search_archive(&context, query) {
             Ok(hits) => hits,
             Err(error) => {
                 debug!(%error, "archive fallback search failed; reporting last torrent error");

@@ -574,7 +574,7 @@ fn release_year(title: &str) -> Option<i64> {
 /// between variants of the same height. Ranking is over the concatenation
 /// of both engines: titles there are release names, which normalise to
 /// starting with (not equalling) the query, so the opener usually decides.
-fn rank(hits: &mut [Hit], query: &str) {
+pub(crate) fn rank(hits: &mut [Hit], query: &str) {
     let needle = normalize(query);
     // Cached keys: each title is normalised and scored once, not on every
     // comparison. Ordering (score desc, height desc, seeds desc, title asc)
@@ -592,7 +592,7 @@ fn rank(hits: &mut [Hit], query: &str) {
 /// Drop hits taller than the cap, when that leaves anything. Mirrors the
 /// archive's rule: a cap every hit exceeds is ignored rather than
 /// returning nothing. Hits with unknown height are kept either way.
-fn apply_quality_cap(hits: &mut Vec<Hit>, quality: Option<Height>) {
+pub(crate) fn apply_quality_cap(hits: &mut Vec<Hit>, quality: Option<Height>) {
     let Some(cap) = quality else {
         return;
     };
