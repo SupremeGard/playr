@@ -4,6 +4,8 @@ use std::path::PathBuf;
 
 use clap::{Args, Parser, Subcommand};
 
+use crate::media::Height;
+
 /// The parsed command line.
 ///
 /// The flags are independent booleans by design: they mirror the CLI exactly,
@@ -42,8 +44,8 @@ pub struct Cli {
     pub player: String,
 
     /// Cap the resolution, e.g. 720 or 1080 (default: best available)
-    #[arg(short, long, value_name = "HEIGHT", value_parser = clap::value_parser!(u32).range(144..=4320), global = true)]
-    pub quality: Option<u32>,
+    #[arg(short, long, value_name = "HEIGHT", value_parser = crate::media::Height::parse_cap, global = true)]
+    pub quality: Option<Height>,
 
     /// Play only the audio track
     #[arg(short, long, global = true)]
@@ -210,7 +212,7 @@ mod tests {
     #[test]
     fn find_accepts_playback_flags_after_the_subcommand() {
         let cli = Cli::parse_from(["playr", "find", "sintel", "-q", "720", "--list"]);
-        assert_eq!(cli.quality, Some(720));
+        assert_eq!(cli.quality, Height::new(720));
         let Some(Command::Find(find)) = cli.command else {
             panic!("expected the find subcommand");
         };

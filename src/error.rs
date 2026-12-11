@@ -25,6 +25,13 @@ pub enum Error {
     #[error("{0}")]
     Usage(String),
 
+    /// A `--quality` value outside the supported resolution range.
+    #[error("invalid quality height \"{value}\": expected 144..=4320 (e.g. 720, 1080, 2160)")]
+    InvalidHeight {
+        /// The offending input, as supplied.
+        value: String,
+    },
+
     /// The player executable is not on `PATH`.
     #[error("player not found: {0} (try --player mpv)")]
     PlayerMissing(String),
@@ -120,7 +127,7 @@ impl Error {
     /// parsing messages.
     pub fn exit_code(&self) -> ExitCode {
         let code = match self {
-            Self::Usage(_) => EXIT_USAGE,
+            Self::Usage(_) | Self::InvalidHeight { .. } => EXIT_USAGE,
             Self::Unsupported { .. } | Self::NoMatch(_) => EXIT_UNSUPPORTED,
             _ => EXIT_FAILURE,
         };

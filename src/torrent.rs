@@ -39,6 +39,7 @@ use serde_json::Value;
 use tracing::debug;
 
 use crate::error::Result;
+use crate::media::Height;
 use crate::search::{get_text, get_text_with, number, percent_encode, Engine, Hit, HitSource};
 use crate::util::normalize;
 
@@ -75,7 +76,7 @@ pub(crate) fn search_all(
     flaresolverr_url: &str,
     query: &str,
     limit: usize,
-    quality: Option<u32>,
+    quality: Option<Height>,
 ) -> Vec<Hit> {
     let mut hits = Vec::new();
     match search_yts(curl, query, limit) {
@@ -584,13 +585,13 @@ fn rank(hits: &mut [Hit], query: &str) {
 /// Drop hits taller than the cap, when that leaves anything. Mirrors the
 /// archive's rule: a cap every hit exceeds is ignored rather than
 /// returning nothing. Hits with unknown height are kept either way.
-fn apply_quality_cap(hits: &mut Vec<Hit>, quality: Option<u32>) {
+fn apply_quality_cap(hits: &mut Vec<Hit>, quality: Option<Height>) {
     let Some(cap) = quality else {
         return;
     };
     let capped: Vec<Hit> = hits
         .iter()
-        .filter(|hit| hit.quality.is_none_or(|height| height <= cap))
+        .filter(|hit| hit.quality.is_none_or(|height| height <= cap.get()))
         .cloned()
         .collect();
     if !capped.is_empty() {
@@ -784,7 +785,7 @@ mod tests {
         assert_eq!(hits[2].seeds, 300);
         assert_eq!(hits[3].title, "Sintel Trailer 1080p");
 
-        apply_quality_cap(&mut hits, Some(720));
+        apply_quality_cap(&mut hits, Height::new(720));
         assert!(hits.iter().all(|h| h.quality == Some(720)), "{hits:?}");
     }
 
@@ -837,7 +838,7 @@ mod tests {
                 engine: Engine::Yts,
             },
         }];
-        apply_quality_cap(&mut hits, Some(720));
+        apply_quality_cap(&mut hits, Height::new(720));
         assert_eq!(hits.len(), 1);
     }
 

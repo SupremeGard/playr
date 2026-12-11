@@ -1,6 +1,87 @@
 //! Target classification and yt-dlp format selectors.
 
+use std::fmt;
 use std::path::Path;
+use std::str::FromStr;
+
+use crate::error::{Error, Result};
+
+/// A validated resolution cap in pixels, for `--quality`.
+///
+/// This is the user-supplied *cap* type (144..=4320); heights advertised by
+/// catalogs/subtitles in metadata stay plain `u32`, since real files can be
+/// shorter or taller than the accepted cap range.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Height(u32);
+
+impl Height {
+    /// Smallest accepted cap.
+    pub const MIN: u32 = 144;
+    /// Largest accepted cap.
+    pub const MAX: u32 = 4320;
+
+    /// A cap of `pixels` pixels, when positive. Unchecked against
+    /// [`Height::MIN`]..=[`Height::MAX`]; use [`Height::parse_cap`] for
+    /// user input.
+    #[must_use]
+    pub const fn new(pixels: u32) -> Option<Self> {
+        if pixels > 0 {
+            Some(Self(pixels))
+        } else {
+            None
+        }
+    }
+
+    /// Pixels in this cap.
+    #[must_use]
+    pub const fn get(self) -> u32 {
+        self.0
+    }
+
+    /// Parse and validate a `--quality` value (144..=4320).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::InvalidHeight`] for non-numeric or out-of-range input.
+    pub fn parse_cap(text: &str) -> Result<Self> {
+        let pixels: u32 = text.trim().parse().map_err(|_| Error::InvalidHeight {
+            value: text.to_string(),
+        })?;
+        Self::try_from(pixels).map_err(|_| Error::InvalidHeight {
+            value: text.to_string(),
+        })
+    }
+}
+
+impl fmt::Display for Height {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.0)
+    }
+}
+
+impl FromStr for Height {
+    type Err = Error;
+
+    /// Parses a `--quality` cap; see [`Height::parse_cap`].
+    fn from_str(text: &str) -> Result<Self> {
+        Self::parse_cap(text)
+    }
+}
+
+impl TryFrom<u32> for Height {
+    type Error = Error;
+
+    /// Converts a pixel count, rejecting values outside 144..=4320.
+    fn try_from(pixels: u32) -> Result<Self> {
+        if (Self::MIN..=Self::MAX).contains(&pixels) {
+            Ok(Self(pixels))
+        } else {
+            Err(Error::InvalidHeight {
+                value: pixels.to_string(),
+            })
+        }
+    }
+}
 
 /// What to ask yt-dlp for.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -9,7 +90,7 @@ pub struct FormatSpec {
     /// Select the best audio-only stream instead of video.
     pub audio: bool,
     /// Cap the video height in pixels.
-    pub quality: Option<u32>,
+    pub quality: Option<Height>,
 }
 
 impl FormatSpec {
@@ -193,16 +274,31 @@ mod tests {
 
         let capped = FormatSpec {
             audio: false,
-            quality: Some(720),
+            quality: Height::new(720),
         };
         assert_eq!(capped.progressive(), "b[height<=720]/b");
         assert_eq!(capped.merge(), "bv*[height<=720]+ba/b[height<=720]");
 
         let audio = FormatSpec {
             audio: true,
-            quality: Some(1080),
+            quality: Height::new(1080),
         };
         assert_eq!(audio.progressive(), "ba/b");
         assert_eq!(audio.merge(), "ba/b");
+    }
+
+    #[test]
+    fn height_parses_only_the_supported_cap_range() {
+        assert_eq!(Height::parse_cap("720").expect("valid").get(), 720);
+        assert_eq!(Height::parse_cap(" 144 ").expect("min").get(), 144);
+        assert_eq!(Height::parse_cap("4320").expect("max").get(), 4320);
+        assert!(Height::parse_cap("143").is_err());
+        assert!(Height::parse_cap("4321").is_err());
+        assert!(Height::parse_cap("abc").is_err());
+        assert!(Height::parse_cap("").is_err());
+        assert_eq!("1080".parse::<Height>().expect("fromstr").get(), 1080);
+        assert_eq!(Height::new(0), None);
+        assert_eq!(Height::try_from(720_u32).expect("valid").get(), 720);
+        assert!(Height::try_from(0_u32).is_err());
     }
 }

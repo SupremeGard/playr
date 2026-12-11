@@ -15,6 +15,7 @@ use serde_json::Value;
 use tracing::debug;
 
 use crate::error::{Error, Result};
+use crate::media::Height;
 use crate::util::normalize;
 
 /// Endpoint that returns matching catalog entries.
@@ -206,7 +207,7 @@ pub(crate) fn best_source(
     curl: &str,
     flaresolverr_url: &str,
     hit: &Hit,
-    quality: Option<u32>,
+    quality: Option<Height>,
 ) -> Result<Source> {
     match &hit.source {
         HitSource::Magnet { magnet, engine } => {
@@ -231,7 +232,12 @@ pub(crate) fn best_source(
     }
 }
 
-fn archive_source(curl: &str, hit: &Hit, identifier: &str, quality: Option<u32>) -> Result<Source> {
+fn archive_source(
+    curl: &str,
+    hit: &Hit,
+    identifier: &str,
+    quality: Option<Height>,
+) -> Result<Source> {
     let url = format!("{METADATA_API}/{}", percent_encode(identifier, false));
     let value = get_json(curl, &url)?;
     let files = value
@@ -323,7 +329,7 @@ fn parse_file(file: &Value) -> Option<Choice> {
 }
 
 /// Pick the tallest file, preferring the largest rip within the same height.
-fn choose_file(files: &[Value], quality: Option<u32>) -> Option<Choice> {
+fn choose_file(files: &[Value], quality: Option<Height>) -> Option<Choice> {
     let mut choices: Vec<Choice> = files.iter().filter_map(parse_file).collect();
     if choices.is_empty() {
         return None;
@@ -332,7 +338,7 @@ fn choose_file(files: &[Value], quality: Option<u32>) -> Option<Choice> {
     if let Some(cap) = quality {
         let capped: Vec<Choice> = choices
             .iter()
-            .filter(|choice| choice.height > 0 && choice.height <= cap)
+            .filter(|choice| choice.height > 0 && choice.height <= cap.get())
             .cloned()
             .collect();
         if !capped.is_empty() {
@@ -513,7 +519,7 @@ mod tests {
         let best = choose_file(&files, None).expect("a video");
         assert_eq!(best.name, "film-1080.mp4");
 
-        let capped = choose_file(&files, Some(720)).expect("a video");
+        let capped = choose_file(&files, Height::new(720)).expect("a video");
         assert_eq!(capped.name, "film-240.mp4");
     }
 
