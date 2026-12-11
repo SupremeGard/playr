@@ -37,10 +37,20 @@ missing_docs = "warn"
 [lints.clippy]
 all = { level = "warn", priority = -1 }
 pedantic = { level = "warn", priority = -1 }
+cargo = { level = "warn", priority = -1 }
+# Selected nursery lints worth keeping (lint-clippy-nursery-selected).
+missing_const_for_fn = "warn"
+option_if_let_else = "warn"
+significant_drop_tightening = "warn"
 # Deliberate trade-offs, documented here rather than scattered as attributes.
 module_name_repetitions = "allow"
-missing_panics_doc = "allow"
 must_use_candidate = "allow"
+# package.repository is not set yet (no canonical URL chosen); remove this
+# allow once it is.
+cargo_common_metadata = "allow"
+# Duplicate syn/windows-* versions come from clap_derive/tracing proc-macros
+# and platform crates, not from direct dependencies.
+multiple_crate_versions = "allow"
 
 [profile.release]
 opt-level = "z"

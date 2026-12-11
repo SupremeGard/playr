@@ -21,10 +21,10 @@ impl FormatSpec {
         if self.audio {
             return "ba/b".to_string();
         }
-        match self.quality {
-            Some(height) => format!("b[height<={height}]/b"),
-            None => "b".to_string(),
-        }
+        self.quality.map_or_else(
+            || "b".to_string(),
+            |height| format!("b[height<={height}]/b"),
+        )
     }
 
     /// Best video plus best audio, merged afterwards with ffmpeg.
@@ -33,10 +33,10 @@ impl FormatSpec {
         if self.audio {
             return "ba/b".to_string();
         }
-        match self.quality {
-            Some(height) => format!("bv*[height<={height}]+ba/b[height<={height}]"),
-            None => "bv*+ba/b".to_string(),
-        }
+        self.quality.map_or_else(
+            || "bv*+ba/b".to_string(),
+            |height| format!("bv*[height<={height}]+ba/b[height<={height}]"),
+        )
     }
 
     /// Unconstrained merge selection, used as a retry when a cap picks a
@@ -108,10 +108,10 @@ pub fn is_local_host(url: &str) -> bool {
     let authority = authority.rsplit('@').next().unwrap_or(authority);
 
     // A bracketed IPv6 literal keeps its colons, so strip the port by hand.
-    let host = match authority.strip_prefix('[') {
-        Some(rest) => rest.split(']').next().unwrap_or(rest),
-        None => authority.split(':').next().unwrap_or(authority),
-    };
+    let host = authority.strip_prefix('[').map_or_else(
+        || authority.split(':').next().unwrap_or(authority),
+        |rest| rest.split(']').next().unwrap_or(rest),
+    );
 
     matches!(host, "localhost" | "127.0.0.1" | "0.0.0.0" | "::1")
 }

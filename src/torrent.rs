@@ -280,11 +280,12 @@ fn cached_clearance() -> Option<(String, String)> {
         }
     };
     let clearance = slot.as_ref()?;
-    clearance
-        .fetched
-        .elapsed()
-        .lt(&TTL)
-        .then(|| (clearance.cookie.clone(), clearance.user_agent.clone()))
+    if clearance.fetched.elapsed().ge(&TTL) {
+        return None;
+    }
+    let result = (clearance.cookie.clone(), clearance.user_agent.clone());
+    drop(slot);
+    Some(result)
 }
 
 fn store_clearance(cookie: &str, user_agent: &str) {
