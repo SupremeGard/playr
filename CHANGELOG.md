@@ -4,6 +4,33 @@ All notable changes to this project are documented here, following
 [Keep a Changelog](https://keepachangelog.com/) loosely. Versions follow
 Cargo's 0.x semantics: a minor bump may break the library API.
 
+## [Unreleased]
+
+### Added
+
+- Embedded torrent playback for magnet links (`src/embedded.rs`, behind
+  the default-on `embedded-torrent` feature): an in-process `librqbit`
+  session (pinned 8.1.1, the newest line building on MSRV 1.85), a 120s
+  metadata timeout, episode-aware/largest-video file choice, and a
+  localhost HTTP range server streaming the file to the player.
+- `--vpn-iface <NAME>` (`PLAYR_VPN_IFACE`) and `--allow-no-vpn`: torrent
+  traffic is fail-closed unless a VPN interface (`tun0`/`tun1`/`wg0`/
+  `wg1`/`tailscale0`, or the named one) is present in `/sys/class/net`.
+  VPN-down is a usage error (exit 2). Dry-run needs neither VPN nor
+  network.
+- Structured torrent errors: `InvalidMagnet`, `TorrentVpnDown`,
+  `TorrentMetadataTimeout`, `TorrentNoPlayableFile`, `TorrentFailed`,
+  `EmbeddedTorrentDisabled`.
+
+### Breaking changes
+
+- Magnet links no longer need (or accept) an external torrent tool:
+  `--bitplay-bin` / `PLAYR_BITPLAY` and the `BitPlay*` error variants
+  are removed.
+- `--flaresolverr-url` / `PLAYR_FLARESOLVERR` are removed; 1337x is
+  fetched directly only and skipped when Cloudflare-challenged
+  (Knaben covers the same trackers).
+
 ## [0.7.0] - 2026-12-12
 
 ### Added

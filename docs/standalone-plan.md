@@ -36,13 +36,23 @@ Phase 0/1 commits on `main` (post-0.6.0, unreleased).
 - **Deferred:** TVMaze enrichment (episode titles/airdates). Skipped to
   keep this phase small; revisit if series UX needs canonical titles.
 
-## Phase 2 — Embedded torrent playback ☐ not started
+## Phase 2 — Embedded torrent playback ✅ done
 
-- Replace the `bitplay` subprocess with an embedded `librqbit` backend:
-  add magnet, stream files over a local range-request HTTP server, hand
-  URLs to the player. VPN fail-closed: refuse to start (or pause)
-  unless the VPN gate passes. This is where a real `PlayerBackend`
-  split may finally pay off.
+- Embedded `librqbit` backend (`src/embedded.rs`, default-on
+  `embedded-torrent` feature, librqbit pinned 8.1.1 for MSRV 1.85):
+  add magnet, 120s metadata timeout, episode-aware/largest-video file
+  choice, stream over a localhost HTTP range server (FileStream seeks,
+  verified end-to-end against a local seeder), session dir under
+  `$TMPDIR/playr-torrent/` purged on exit unless `--keep`.
+- VPN fail-closed gate: `--vpn-iface`/`PLAYR_VPN_IFACE` or any of
+  `tun0`/`tun1`/`wg0`/`wg1`/`tailscale0` in `/sys/class/net`, bypassed
+  only by `--allow-no-vpn`; dry-run needs neither VPN nor network.
+- Historical note: this replaced the external bitplay subprocess, whose
+  flags (`--bitplay-bin`/`PLAYR_BITPLAY`) and `BitPlay*` errors are gone,
+  and the FlareSolverr 1337x clearance path (`--flaresolverr-url`/`PLAYR_FLARESOLVERR`)
+  was removed in the same phase: 1337x is direct-fetch only now.
+- **Deferred:** subtitle plumbing (`--sub-file`), v2-only magnets.
+  `PlayerBackend` trait still deferred (single backend).
 
 ## Phase 3 — Self-provisioning tools + ureq ☐ not started
 
@@ -63,7 +73,9 @@ Phase 0/1 commits on `main` (post-0.6.0, unreleased).
 
 ## Invariants held so far
 
-- No new runtime dependencies; MSRV 1.85 (proptest stays pinned at 1.6).
-- No exit-code or error-message changes; CLI surface grew only by
-  `--season`/`--episode`.
+- Runtime deps: Phase 2 added feature-gated `librqbit` 8.1.1 + `tokio`
+  (newest 1.85-compatible pins); MSRV stays 1.85 (proptest at 1.6).
+- Phase 2 changed messages only where the removed external tools
+  forced it; CLI surface: `--season`/`--episode` (Phase 1), then
+  `--vpn-iface`/`--allow-no-vpn` replacing the removed tool flags.
 - Tests never touch the network (fake `curl`/`yt-dlp`/player scripts).

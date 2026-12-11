@@ -5,22 +5,23 @@ Open a web page, a stream URL, or a media file in VLC — or name a film and let
 links and local files go straight to the player; a plain title is looked up in
 your local film folders first, then in the torrent engines — the Knaben
 meta-search (many trackers, series included), YTS and 1337x Movies (played
-as magnets through `bitplay`) — then in the
-Internet Archive film collection, and the best match is played. Magnet links are handed to `bitplay`, which keeps
-torrent traffic behind the VPN gate.
+as magnets through the embedded torrent engine) — then in the
+Internet Archive film collection, and the best match is played. Magnet links are played by the embedded
+`librqbit` engine, which refuses to start torrent traffic unless a VPN
+interface is present (fail-closed; see `--vpn-iface` / `--allow-no-vpn`).
 
 ```console
 $ playr "https://www.youtube.com/watch?v=aqz-KE-bpKQ"
 $ playr ~/Videos/film.mkv
 $ playr "night of the living dead"     # local library, then YTS / 1337x, then Archive
-$ playr "magnet:?xt=urn:btih:..."      # through bitplay and the VPN
+$ playr "magnet:?xt=urn:btih:..."      # embedded torrent engine, behind the VPN gate
 $ playr -p "mpv --fs" https://youtu.be/aqz-KE-bpKQ
 ```
 
 `playr` is a small wrapper: it does not bypass DRM, and it only works on sites
 `yt-dlp` already supports, direct `.mp4`/`.m3u8` links, local files, titles
 your own folders, the Knaben meta-search and the YTS and 1337x Movies
-torrent indexes (via `bitplay`), or
+torrent indexes (via the embedded torrent engine), or
 the Internet Archive film collection actually hold.
 
 ---
@@ -32,8 +33,6 @@ the Internet Archive film collection actually hold.
 | Rust 1.85+ | building | `omarchy pkg add rustup` then `rustup default stable` |
 | `yt-dlp` | any web page | `omarchy pkg add yt-dlp` |
 | `curl` | title search (`find`) | `omarchy pkg add curl` |
-| `bitplay` (optional) | magnet links, with its VPN gate | see `../bitplay` |
-| `FlareSolverr` (optional) | 1337x Cloudflare clearance, when challenged | `podman run -d --name flaresolverr -p 127.0.0.1:8191:8191 ghcr.io/flaresolverr/flaresolverr:latest` |
 | `ffmpeg` | streams that need merging | `omarchy pkg add ffmpeg` |
 | `vlc` (default player) | playback | `omarchy pkg add vlc` |
 | `mpv` (optional) | lighter player, better `--pipe` | `omarchy pkg add mpv` |
@@ -98,7 +97,7 @@ playr "DC League of Super-Pets"            # your own copy, if it is in ~/Videos
 playr find "sintel" --list                 # show the matches (Knaben, YTS, 1337x, Archive)
 playr find "breaking bad" --season 1 --episode 2 --list   # a specific series episode
 playr find "sintel" --pick 2 -q 720        # a specific match, capped at 720p
-playr "magnet:?xt=urn:btih:..."            # add through bitplay, then play
+playr "magnet:?xt=urn:btih:..."            # embedded torrent engine serves it to the player
 ```
 
 A bare argument that is not a URL, not an existing file, and has no media
@@ -146,8 +145,8 @@ playr find [OPTIONS] <TITLE>... [-- <player args>...]
 | `--no-library` | Skip local film folders and search only the catalog engines |
 | `--library <DIR>` | Scan this folder for local films; repeat for several (default: `~/Videos`, `~/Movies`, `~/Downloads`, or `$PLAYR_LIBRARY`) |
 | `--curl-bin <PATH>` | `curl` executable used by `find` (default: `curl`) |
-| `--flaresolverr-url <URL>` | FlareSolverr endpoint for 1337x challenges (default: `http://127.0.0.1:8191/v1`) |
-| `--bitplay-bin <PATH>` | `bitplay` executable for magnet links (default: `bitplay`) |
+| `--vpn-iface <NAME>` | VPN interface magnet links require (default: any of `tun0`, `tun1`, `wg0`, `wg1`, `tailscale0` in `/sys/class/net`) |
+| `--allow-no-vpn` | Bypass the VPN gate for magnet links (traffic is then not VPN-protected) |
 
 The target must come **before** `--`; everything after `--` is appended to the
 player command. `--player` can also carry its arguments directly:
@@ -181,7 +180,7 @@ playr -p mpv https://www.youtube.com/watch?v=ID
 # Private, age-restricted, or members-only content: use your browser cookies
 playr --cookies chrome URL
 
-# A stream served by a local app (BitPlay, Jellyfin, `python3 -m http.server`):
+# A stream served by a local app (a torrent streamer, Jellyfin, `python3 -m http.server`):
 # no yt-dlp round trip, detected automatically
 playr http://127.0.0.1:3347/api/v1/torrent/<id>/stream/<index>
 
@@ -199,8 +198,7 @@ Environment variables:
 | -------- | ------- |
 | `PLAYR_YTDLP` | Default for `--ytdlp-bin` |
 | `PLAYR_CURL` | Default for `--curl-bin` |
-| `PLAYR_FLARESOLVERR` | Default for `--flaresolverr-url` |
-| `PLAYR_BITPLAY` | Default for `--bitplay-bin` |
+| `PLAYR_VPN_IFACE` | Default for `--vpn-iface` |
 | `PLAYR_LIBRARY` | Colon-separated folders to scan instead of the defaults |
 | `PLAYR_LOG` | Log filter, e.g. `playr=debug`; overrides `-v` |
 
@@ -231,9 +229,9 @@ Environment variables:
    ranked by title relevance (a trailer never beats the film), then height,
    then seed count, honouring `--quality` (seed count alone would surface
    heavily seeded DVDRips over HD copies of older films). A torrent match is handed to
-   `bitplay` as a magnet link, exactly like a magnet typed on the command
+   the embedded torrent engine as a magnet link, exactly like a magnet typed on the command
    line, so the VPN gate still applies. A copy nobody serves any more (stale
-   seed counts are common) makes bitplay's add wait for metadata that never
+   seed counts are common) makes the engine wait (up to 120s) for metadata that never
    arrives; `playr` then moves on to the next match, and finally to the
    Archive copy, instead of failing. `--list` shows hits as
    `Title (year) [1080p · YTS · 120 seeds]`; `--pick N` counts across engines.
@@ -250,14 +248,18 @@ Environment variables:
    self-declared public-domain mark there cannot be verified. A torrent
    engine that is down or refuses the request is skipped, never fatal: the
    next engine is tried. 1337x commonly answers curl with a Cloudflare
-   challenge (`403`, `cf-mitigated: challenge`); when that happens and a
-   FlareSolverr is reachable at `--flaresolverr-url`, `playr` asks it to load
-   the page in a real browser, caches the clearance cookie + user agent for
-   the rest of the run, and retries with plain curl (solving takes ~10s,
-   once per run at most).
-6. A `magnet:` target is passed to `bitplay add`, then to `bitplay play`, so the
-   VPN gate, the seeded session and the purge-on-exit all stay in one place.
-   `playr` only forwards the player choice and any `--` arguments.
+   challenge (`403`, `cf-mitigated: challenge`); fetches are direct-only, so a
+   challenged 1337x is skipped for that search and Knaben (covering many of
+   the same trackers), YTS and the Archive still run.
+6. A `magnet:` target is added to the embedded `librqbit` session, which
+   waits for the torrent metadata (120s), picks the requested episode's
+   file or else the largest video file, and serves it to the player over a
+   localhost HTTP range server (`FileStream` seeks backing `Range:`
+   requests). The session directory under `$TMPDIR/playr-torrent/` is
+   deleted when the player exits (keep it with `--keep`). Before any
+   torrent is added, a VPN interface must be present in `/sys/class/net`
+   (`--vpn-iface <NAME>` to require a specific one, `--allow-no-vpn` to
+   bypass); without one, `playr` refuses to start torrent traffic.
 
 ## 7. Troubleshooting
 
@@ -274,8 +276,10 @@ Environment variables:
 | VLC decodes on the iGPU (`Using Intel iHD driver`) | On NVIDIA hybrid laptops VLC prefers VA-API. Force the dGPU: add `[avcodec]` / `avcodec-hw=vdpau_avcodec` to `~/.config/vlc/vlcrc` (VLC 3.0 also accepts `--avcodec-hw=vdpau`). Confirm with `nvidia-smi pmon`. |
 | `--print-url` exits 2 | That stream needs video+audio merging, so it has no single URL. Use playback or `-d` instead. |
 | `no playable match for "…"` (exit 3) | Neither your library, YTS, 1337x Movies, nor the curated Archive catalog has a film under those words. Try fewer words, check spelling, or pass a file/URL. |
-| Magnet plays the wrong language or quality | BitPlay picks the largest video file. Use `bitplay files`/`bitplay play <index>` for control. |
-| `bitplay failed: VPN is not connected` | Connect first: `surfshark-vpn attack`, then `bitplay vpn`. |
+| Magnet plays the wrong language or quality | The embedded engine picks the requested episode's file, else the largest video file; there is no per-file picker yet. |
+| `VPN is not connected: no … interface found` (exit 2) | Connect your VPN first (the name must match `--vpn-iface`, or be one of `tun0`/`tun1`/`wg0`/`wg1`/`tailscale0`); or pass `--allow-no-vpn` to proceed unprotected. |
+| `invalid magnet link: …` | The magnet could not be parsed offline (e.g. a truncated infohash); copy the full link. |
+| `torrent failed: timed out waiting for torrent metadata` | That copy is dead (nobody serves its metadata); `find` moves to the next match automatically. |
 | Local film not found | Check it is under a scanned folder or pass `--library /path`; only video extensions are indexed. |
 | `search failed: curl is not installed` | `omarchy pkg add curl`; title search needs it. |
 | `search failed: …` with a network error | archive.org is unreachable (torrent engines are tried first and skipped silently on failure; rerun with `-vv` to see which). Playing URLs and files still works offline. |
@@ -300,8 +304,8 @@ cargo test
 RUSTDOCFLAGS="-D warnings" cargo doc --no-deps
 ```
 
-The test suite is 68 unit tests (including proptest properties for the
-parsers and normalisation), 36 end-to-end tests that run the real binary
+The test suite is 75 unit tests (including proptest properties for the
+parsers and normalisation), 38 end-to-end tests that run the real binary
 against fake `yt-dlp`, `curl` and player shell scripts, and 6 doctests, so
 nothing touches the network. CI (`.github/workflows/ci.yml`) runs the same
 commands, the rustdoc build, an MSRV (Rust 1.85) check, and a release build.
@@ -322,6 +326,7 @@ src/
 ├── knaben.rs    Knaben meta-search API client (many trackers, series included)
 ├── release.rs   release-name parser: clean title, year, season/episode, quality
 ├── search.rs    title search fallback: archive.org query, ranking, best file / magnet resolution
+├── embedded.rs  magnet playback: librqbit session, VPN gate, localhost range server
 ├── library.rs   local film folders: walk, filename matching
 ├── util.rs      quoting, normalization, command rendering, error lines
 └── run.rs       orchestration: decide the source, then play it
@@ -333,8 +338,9 @@ Rules the code follows: the library never calls `process::exit` and never
 installs a `tracing` subscriber (that is `main.rs`'s job); errors are
 typed so callers can match on them; diagnostics go to stderr via `tracing` while
 user output stays on stdout; subprocess access is confined to the wrappers
-(`ytdlp`, `player`, the `curl` calls in `search`/`torrent`, bitplay in `run`,
-and the `sh -c command -v` probe in `util`).
+(`ytdlp`, `player`, the `curl` calls in `search`/`torrent`,
+and the `sh -c command -v` probe in `util`); torrent traffic runs
+in-process through `embedded` (`librqbit`).
 
 ## 10. Limitations
 
@@ -343,20 +349,22 @@ and the `sh -c command -v` probe in `util`).
   nothing to hand to a player.
 - Local library matching is filename-based only. It does not read metadata,
   subtitles or hashes, so a badly named file will not be found.
-- Magnet links need `bitplay` and its VPN gate; `playr` does not bypass it.
+- Magnet links are played by the embedded torrent engine behind a fail-closed
+  VPN gate (`--vpn-iface` / `--allow-no-vpn`); subtitles are not plumbed
+  through yet, and v2-only (BEP-52) magnets are not supported.
 - Title search covers your local library, the Knaben meta-search and the
   YTS and 1337x Movies torrent indexes (main engines, via magnet links
-  through `bitplay` and its VPN
+  through the embedded engine and its VPN
   gate), and — as a fallback, or with `--no-torrent` — the Internet Archive's
   curated film collection (public domain, Creative Commons, openly licensed;
   user-upload buckets are skipped because their licensing cannot be
   verified). It is not a search over Netflix, Prime, or Disney+. If a title
   is missing everywhere, `playr` says so rather than guessing.
-- 1337x puts its pages behind a Cloudflare challenge that refuses `curl`
-  requests outright (HTTP 403). With FlareSolverr running (see section 1),
-  `playr` solves it once per run and reuses the clearance; without one,
-  1337x hits are skipped for that search and YTS (then the Archive) still
-  runs. YTS mirrors also move domains; the client uses `yts.pw`.
+- 1337x puts its pages behind a Cloudflare challenge that often refuses
+  `curl` requests outright (HTTP 403); fetches are direct-only, so a
+  challenged 1337x is skipped for that search and Knaben, YTS (then the
+  Archive) still run. YTS mirrors also move domains; the client uses
+  `yts.pw`.
 - "Best quality" is engine-specific: the tallest video file an Archive
   entry advertises, or the highest `--quality`-capped torrent variant (seed
   count breaks ties between variants of the same height) — never a re-encode.
