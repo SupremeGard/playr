@@ -350,4 +350,4 @@ and the `sh -c command -v` probe in `util`).
 
 ## License
 
-MIT — see [LICENSE](https://github.com/Code4always/playr/blob/main/LICENSE).
+MIT — see [LICENSE](https://github.com/SupremeGard/playr/blob/main/LICENSE).

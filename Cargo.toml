@@ -8,7 +8,7 @@ license = "MIT"
 keywords = ["cli", "media", "vlc", "mpv", "yt-dlp"]
 categories = ["command-line-utilities", "multimedia"]
 readme = "README.md"
-repository = "https://github.com/Code4always/playr"
+repository = "https://github.com/SupremeGard/playr"
 documentation = "https://docs.rs/playr"
 exclude = ["/.github", "/.agents", "/skills-lock.json"]
 
