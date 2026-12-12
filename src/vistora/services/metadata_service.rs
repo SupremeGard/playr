@@ -467,6 +467,10 @@ fn normalize_title_key(title: &str) -> String {
     let mut out = String::with_capacity(title.len());
     let mut last_space = true;
     for ch in title.chars() {
+        if ch == '\'' || ch == '’' {
+            // Apostrophes join rather than separate: "Elephant's" -> "elephants".
+            continue;
+        }
         if ch.is_alphanumeric() {
             out.extend(ch.to_lowercase());
             last_space = false;
@@ -484,10 +488,23 @@ fn upgrade_itunes_artwork(url: &str) -> String {
 }
 
 /// Pick the best poster URL from an iTunes Search payload for `want_title`
-/// (already-looked-up query; matched normalised, year-preferred). Pure.
-fn parse_itunes_poster(value: &Value, want_title: &str, want_year: Option<i64>) -> Option<String> {
+/// (already-looked-up query; matched normalised, year- and kind-preferred).
+/// Pure. `want_kind` is the normalised TMDB kind (`movie`/`tv`); iTunes
+/// kinds are `feature-movie` and `tv-episode`/`tv-season`.
+fn parse_itunes_poster(
+    value: &Value,
+    want_title: &str,
+    want_year: Option<i64>,
+    want_kind: &str,
+) -> Option<String> {
+    fn kind_matches(itunes_kind: &str, want_kind: &str) -> bool {
+        match want_kind {
+            "movie" => itunes_kind == "feature-movie",
+            _ => itunes_kind == "tv-episode" || itunes_kind == "tv-season",
+        }
+    }
     let want_key = normalize_title_key(want_title);
-    let candidates: Vec<(String, Option<i64>, String)> = value
+    let candidates: Vec<(String, Option<i64>, String, String)> = value
         .get("results")
         .and_then(Value::as_array)?
         .iter()
@@ -501,33 +518,59 @@ fn parse_itunes_poster(value: &Value, want_title: &str, want_year: Option<i64>) 
                 .and_then(|date| date.get(..4))
                 .and_then(|year| year.parse::<i64>().ok());
             let artwork = item.get("artworkUrl100").and_then(Value::as_str)?;
-            Some((normalize_title_key(name), year, artwork.to_string()))
+            let kind = item.get("kind").and_then(Value::as_str).unwrap_or("");
+            Some((
+                normalize_title_key(name),
+                year,
+                artwork.to_string(),
+                kind.to_string(),
+            ))
         })
         .collect();
     let pick = candidates
         .iter()
-        .find(|(name, year, _)| *name == want_key && *year == want_year)
-        .or_else(|| candidates.iter().find(|(name, _, _)| *name == want_key))
-        .or_else(|| candidates.first());
-    pick.map(|(_, _, artwork)| upgrade_itunes_artwork(artwork))
+        .find(|(name, year, _, kind)| {
+            *name == want_key && *year == want_year && kind_matches(kind, want_kind)
+        })
+        .or_else(|| {
+            candidates
+                .iter()
+                .find(|(name, _, _, kind)| *name == want_key && kind_matches(kind, want_kind))
+        })
+        .or_else(|| candidates.iter().find(|(name, _, _, _)| *name == want_key))
+        .or_else(|| {
+            // Last resort: first kind-matching candidate whose name
+            // overlaps the query — never an unrelated title's artwork.
+            let core = want_key
+                .split_whitespace()
+                .filter(|token| !(token.len() == 4 && token.bytes().all(|b| b.is_ascii_digit())))
+                .collect::<Vec<_>>()
+                .join(" ");
+            candidates.iter().find(|(name, _, _, kind)| {
+                kind_matches(kind, want_kind)
+                    && !name.is_empty()
+                    && (name.contains(&core) || core.contains(name.as_str()))
+            })
+        });
+    pick.map(|(_, _, artwork, _)| upgrade_itunes_artwork(artwork))
 }
 
 /// Best-effort poster URL from the iTunes Search API (no key needed) for
 /// `title` in `media_type` (`movie`/`tv`/`series`).
 ///
+/// The `media=` query parameter returns no movie results anymore, so the
+/// search runs unfiltered and [`parse_itunes_poster`] prefers entries
+/// whose iTunes `kind` matches (`feature-movie` / `tv-episode`).
+///
 /// Blocking network work — call from a background executor. Returns `None`
 /// on any failure or when nothing matches with artwork.
 #[must_use]
 pub fn itunes_poster_url(title: &str, year: Option<i64>, media_type: &str) -> Option<String> {
-    let kind = match normalize_media_type(media_type)? {
-        "movie" => "movie",
-        _ => "tvShow",
-    };
+    let kind = normalize_media_type(media_type)?;
     let query = percent_encode(title, false);
-    let url =
-        format!("https://itunes.apple.com/search?term={query}&media={kind}&limit=5&country=US");
+    let url = format!("https://itunes.apple.com/search?term={query}&limit=8&country=US");
     let value = get_json(&url)?;
-    parse_itunes_poster(&value, title, year)
+    parse_itunes_poster(&value, title, year, kind)
 }
 
 #[cfg(test)]
@@ -755,24 +798,51 @@ mod tests {
             ]
         });
         assert_eq!(
-            parse_itunes_poster(&value, "Batman Begins", Some(2005)).as_deref(),
+            parse_itunes_poster(&value, "Batman Begins", Some(2005), "movie").as_deref(),
             Some("https://example.com/batman600x600bb.jpg")
         );
         // Year mismatch still falls back to the title match.
         assert_eq!(
-            parse_itunes_poster(&value, "batman begins", Some(1999)).as_deref(),
+            parse_itunes_poster(&value, "batman begins", Some(1999), "movie").as_deref(),
             Some("https://example.com/batman600x600bb.jpg")
         );
-        // No title match falls back to the first candidate with artwork.
+        // No title overlap: no poster rather than an unrelated title's art.
         assert_eq!(
-            parse_itunes_poster(&value, "Something Else", None).as_deref(),
-            Some("https://example.com/batman600x600bb.jpg")
-        );
-        assert_eq!(
-            parse_itunes_poster(&json!({"results": []}), "X", None),
+            parse_itunes_poster(&value, "Something Else", None, "movie"),
             None
         );
-        assert_eq!(parse_itunes_poster(&json!({}), "X", None), None);
+        // Apostrophe-insensitive overlap fallback picks the right film.
+        let elephants = json!({
+            "results": [
+                {"kind": "feature-movie", "trackName": "Elephant's Dream",
+                 "releaseDate": "2006-03-24T00:00:00Z",
+                 "artworkUrl100": "https://example.com/elephants100x100bb.jpg"}
+            ]
+        });
+        assert_eq!(
+            parse_itunes_poster(&elephants, "Elephants Dream (2006)", Some(2006), "movie")
+                .as_deref(),
+            Some("https://example.com/elephants600x600bb.jpg")
+        );
+        assert_eq!(
+            parse_itunes_poster(&json!({"results": []}), "X", None, "movie"),
+            None
+        );
+        assert_eq!(parse_itunes_poster(&json!({}), "X", None, "movie"), None);
+        // Kind preference: a feature-movie entry beats an earlier song.
+        let mixed = json!({
+            "results": [
+                {"kind": "song", "trackName": "Batman Begins",
+                 "artworkUrl100": "https://example.com/song100x100bb.jpg"},
+                {"kind": "feature-movie", "trackName": "Batman Begins",
+                 "releaseDate": "2005-06-15T07:00:00Z",
+                 "artworkUrl100": "https://example.com/movie100x100bb.jpg"}
+            ]
+        });
+        assert_eq!(
+            parse_itunes_poster(&mixed, "Batman Begins", Some(2005), "movie").as_deref(),
+            Some("https://example.com/movie600x600bb.jpg")
+        );
     }
 
     #[test]
