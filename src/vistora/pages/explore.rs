@@ -133,9 +133,12 @@ fn render_filter_bar(
 }
 
 /// Render Explore over the local library with working filters.
+// DTO + handler (+ column count) params passed directly, as on other pages.
+#[allow(clippy::too_many_arguments)]
 pub fn render(
     library: &[MediaRef],
     filters: CatalogFilters,
+    columns: usize,
     watchlisted: &dyn Fn(&str) -> bool,
     on_open: OpenHandler,
     on_toggle_watchlist: WatchlistHandler,
@@ -181,16 +184,21 @@ pub fn render(
             cx,
         ));
     } else {
-        for chunk in visible.chunks(4) {
-            page = page.child(h_flex().gap_3().children(chunk.iter().map(|media| {
-                poster_card(
-                    media.clone(),
-                    watchlisted(&media.id),
-                    on_open.clone(),
-                    on_toggle_watchlist.clone(),
-                )
-                .into_any_element()
-            })));
+        for chunk in visible.chunks(columns.max(1)) {
+            page = page.child(
+                h_flex()
+                    .items_start()
+                    .gap_3()
+                    .children(chunk.iter().map(|media| {
+                        poster_card(
+                            media.clone(),
+                            watchlisted(&media.id),
+                            on_open.clone(),
+                            on_toggle_watchlist.clone(),
+                        )
+                        .into_any_element()
+                    })),
+            );
         }
     }
     page

@@ -83,7 +83,7 @@ impl RenderOnce for PosterCard {
 
         div()
             .id(format!("poster-card-{}", self.media.id))
-            .w_40()
+            .w_48()
             .flex_shrink_0()
             .cursor_pointer()
             .on_click(move |_, window, cx| open(open_media.clone(), window, cx))
@@ -102,7 +102,7 @@ impl RenderOnce for PosterCard {
                             .justify_center()
                             .overflow_hidden()
                             .child(self.media.poster_path.as_ref().map_or_else(
-                                || Icon::new(IconName::Clapperboard).into_any_element(),
+                                || Icon::new(IconName::Clapperboard).large().into_any_element(),
                                 |path| {
                                     gpui_kit::img(path.clone())
                                         .w_full()
@@ -116,12 +116,14 @@ impl RenderOnce for PosterCard {
                         div()
                             .text_sm()
                             .font_semibold()
+                            .line_clamp(2)
                             .text_color(cx.theme().foreground)
                             .child(self.media.title.clone()),
                     )
                     .child(
                         div()
                             .text_xs()
+                            .line_clamp(2)
                             .text_color(cx.theme().muted_foreground)
                             .child(meta.join(" · ")),
                     )

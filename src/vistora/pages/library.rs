@@ -11,10 +11,12 @@ use crate::vistora::pages::history::LoadState;
 use crate::vistora::services::MediaRef;
 
 /// Render the library page.
+#[allow(clippy::too_many_arguments)]
 pub fn render(
     directories: &[String],
     items: &[MediaRef],
     state: &LoadState,
+    columns: usize,
     watchlisted: &dyn Fn(&str) -> bool,
     on_open: OpenHandler,
     on_toggle_watchlist: WatchlistHandler,
@@ -48,16 +50,21 @@ pub fn render(
             cx,
         ));
     }
-    for chunk in items.chunks(4) {
-        page = page.child(h_flex().gap_3().children(chunk.iter().map(|media| {
-            poster_card(
-                media.clone(),
-                watchlisted(&media.id),
-                on_open.clone(),
-                on_toggle_watchlist.clone(),
-            )
-            .into_any_element()
-        })));
+    for chunk in items.chunks(columns.max(1)) {
+        page = page.child(
+            h_flex()
+                .items_start()
+                .gap_3()
+                .children(chunk.iter().map(|media| {
+                    poster_card(
+                        media.clone(),
+                        watchlisted(&media.id),
+                        on_open.clone(),
+                        on_toggle_watchlist.clone(),
+                    )
+                    .into_any_element()
+                })),
+        );
     }
     page
 }

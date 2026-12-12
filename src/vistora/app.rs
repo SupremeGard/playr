@@ -34,6 +34,87 @@ use super::services::{
     MediaRef,
 };
 
+/// Poster-grid column count for the current window width: cards are
+/// `w_48` (12rem) plus gaps, and the sidebar consumes part of the width,
+/// so budget 260px per column against the full viewport (2..=8).
+fn grid_columns(window: &Window) -> usize {
+    let available = window.viewport_size().width;
+    let mut columns: usize = 2;
+    let mut threshold = gpui_kit::px(260.);
+    while columns < 8 && threshold < available {
+        columns += 1;
+        threshold += gpui_kit::px(260.);
+    }
+    columns
+}
+
+/// Strip release-name noise ("Batman.1989.<quality...>") down to a title
+/// TMDB can match: cut at the first year or quality/codec token.
+fn clean_title_for_lookup(title: &str) -> String {
+    const STOP_TOKENS: &[&str] = &[
+        "480p", "720p", "1080p", "2160p", "bluray", "brrip", "webrip", "hdrip", "bdrip", "x264",
+        "x265", "hevc", "av1", "hdr", "dts", "aac", "proper", "repack", "amzn", "nf",
+    ];
+    let cleaned: String = title
+        .chars()
+        .map(|c| if c == '.' || c == '_' { ' ' } else { c })
+        .collect();
+    let mut kept: Vec<&str> = Vec::new();
+    for token in cleaned.split_whitespace() {
+        let lower = token.to_ascii_lowercase();
+        let is_year = lower.len() == 4 && lower.bytes().all(|b| b.is_ascii_digit());
+        if is_year || STOP_TOKENS.contains(&lower.as_str()) {
+            break;
+        }
+        kept.push(token);
+    }
+    let joined = kept.join(" ");
+    if joined.is_empty() {
+        title.trim().to_string()
+    } else {
+        joined
+    }
+}
+
+/// Best-effort TMDB poster enrichment for stream/catalog hits that have
+/// none (the first 12, year-matched when possible). Blocking network —
+/// background executor only; failures leave the placeholder in place.
+fn enrich_stream_posters(hits: &mut [MediaRef]) {
+    if !metadata_service::has_api_key() {
+        return;
+    }
+    let mut budget: usize = 12;
+    for hit in hits.iter_mut() {
+        if budget == 0 {
+            break;
+        }
+        if hit.poster_path.is_some() {
+            continue;
+        }
+        budget -= 1;
+        let kind = if hit.kind_label == "series" {
+            "tv"
+        } else {
+            "movie"
+        };
+        let query = clean_title_for_lookup(&hit.title);
+        if query.is_empty() {
+            continue;
+        }
+        let results = metadata_service::search(&query, kind);
+        let pick = results
+            .iter()
+            .find(|title| title.poster_url.is_some() && title.year == hit.year)
+            .or_else(|| results.iter().find(|title| title.poster_url.is_some()));
+        if let Some(title) = pick {
+            hit.poster_path = title.poster_url.as_deref().and_then(artwork_service::fetch);
+            if hit.rating.is_none() && title.rating > 0.0 {
+                hit.rating = Some(title.rating);
+            }
+        }
+    }
+}
+
 /// Parse a `tmdb-{movie|tv}-{id}` MediaRef id into (kind, tmdb id).
 fn parse_tmdb_id(id: &str) -> Option<(String, i64)> {
     let rest = id.strip_prefix("tmdb-")?;
@@ -329,6 +410,7 @@ impl VistoraView {
                                         hits.push(MediaRef::from_tmdb(&title, poster, None));
                                     }
                                 }
+                                enrich_stream_posters(&mut hits);
                             }
                             Ok(hits)
                         }
@@ -570,7 +652,13 @@ impl VistoraView {
         .into_any_element()
     }
 
-    fn render_page(&self, handlers: &PageHandlers, cx: &mut App) -> gpui_kit::AnyElement {
+    fn render_page(
+        &self,
+        handlers: &PageHandlers,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> gpui_kit::AnyElement {
+        let columns = grid_columns(window);
         let watchlisted = |id: &str| self.watchlist.iter().any(|item| item.id == id);
         match self.page {
             Page::Home => pages::home::render(
@@ -590,6 +678,7 @@ impl VistoraView {
             Page::Explore => pages::explore::render(
                 &self.library,
                 self.catalog_filters,
+                columns,
                 &watchlisted,
                 handlers.open.clone(),
                 handlers.watch.clone(),
@@ -601,6 +690,7 @@ impl VistoraView {
                 &self.search_state,
                 &self.search_results,
                 self.search_filters,
+                columns,
                 &watchlisted,
                 handlers.open.clone(),
                 handlers.watch.clone(),
@@ -656,6 +746,7 @@ impl VistoraView {
                 &self.library_dirs,
                 &self.library,
                 &self.library_state,
+                columns,
                 &watchlisted,
                 handlers.open.clone(),
                 handlers.watch.clone(),
@@ -865,11 +956,11 @@ struct PageHandlers {
 }
 
 impl Render for VistoraView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let entity = cx.entity().clone();
 
         let (on_select, on_toggle, handlers) = Self::build_handlers(&entity);
-        let content = self.render_page(&handlers, cx);
+        let content = self.render_page(&handlers, window, cx);
 
         v_flex()
             .track_focus(&self.focus)
@@ -924,5 +1015,24 @@ impl Render for VistoraView {
                             .child(content),
                     ),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::clean_title_for_lookup;
+
+    #[test]
+    fn clean_title_cuts_at_year_and_quality_tokens() {
+        assert_eq!(
+            clean_title_for_lookup("Batman.1989.AIUP.2160p.BluRay.60FPS"),
+            "Batman"
+        );
+        assert_eq!(
+            clean_title_for_lookup("Batman Begins 2005 Bluray IMAX 2160p"),
+            "Batman Begins"
+        );
+        assert_eq!(clean_title_for_lookup("Sintel"), "Sintel");
+        assert_eq!(clean_title_for_lookup("  "), "  ".trim());
     }
 }

@@ -34,6 +34,13 @@ pub fn apply(cx: &mut App) {
         theme.primary_foreground = rgb(0x0B0C10).into();
         theme.primary_hover = rgb(0xE5A84B).into();
         theme.primary_active = rgb(0xD69A3E).into();
+        // Button tokens are resolved from the registered theme, not live
+        // from `primary`, so set them explicitly or primary Buttons paint
+        // in the default theme's colors.
+        theme.button_primary = rgb(0xE5A84B).into();
+        theme.button_primary_foreground = rgb(0x0B0C10).into();
+        theme.button_primary_hover = rgb(0xE5A84B).into();
+        theme.button_primary_active = rgb(0xD69A3E).into();
         theme.sidebar_primary = rgb(0xE5A84B).into();
         theme.sidebar_primary_foreground = rgb(0x0B0C10).into();
         theme.link = rgb(0x7777FF).into();

@@ -204,6 +204,7 @@ pub fn render(
     state: &SearchState,
     results: &[MediaRef],
     filters: CatalogFilters,
+    columns: usize,
     watchlisted: &dyn Fn(&str) -> bool,
     on_open: OpenHandler,
     on_toggle_watchlist: WatchlistHandler,
@@ -275,19 +276,23 @@ pub fn render(
                     cx,
                 ));
             } else {
-                // Poster grid (chunks of four, like Explore) instead of a
+                // Poster grid sized to the window instead of a
                 // one-result-per-line list that wastes the content width.
-                for chunk in visible.chunks(4) {
-                    page = page.child(h_flex().gap_3().children(chunk.iter().map(|media| {
-                        render_result_cell(
-                            media,
-                            watchlisted,
-                            &on_open,
-                            &on_toggle_watchlist,
-                            &on_play,
-                        )
-                        .into_any_element()
-                    })));
+                // items_start: h_flex centers on the cross axis, which
+                // staggered the cards whenever title lengths differed.
+                for chunk in visible.chunks(columns.max(1)) {
+                    page = page.child(h_flex().items_start().gap_3().children(chunk.iter().map(
+                        |media| {
+                            render_result_cell(
+                                media,
+                                watchlisted,
+                                &on_open,
+                                &on_toggle_watchlist,
+                                &on_play,
+                            )
+                            .into_any_element()
+                        },
+                    )));
                 }
             }
         }
