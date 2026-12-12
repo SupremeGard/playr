@@ -20,9 +20,16 @@ GPUI is the Phase-2 GUI surface, superseding "unfreeze egui".
 
 - New standalone crate (e.g. `gui-gpui/`, its own
   `[workspace]`, *not* part of the playr package): depends on
-  `gpui` + `gpui-component` (widget kit: Input/List/Button/… —
-  GPUI itself ships almost no widgets), **not** on the playr
-  library. It finds `playr` on PATH (or a configured path) and
+  the GPUI widget kit, **not** on the playr library. Correction
+  from research (2026-12-12): latest `gpui-component` (0.13.0)
+  does **not** depend on crates.io `gpui` 0.3.0 — it targets
+  `gpui-pre =0.3.16`; the supported pairing is the umbrella
+  crate **`gpui-kit` 0.13.0** (re-exports gpui+base+component+
+  assets, needs `gpui_kit::init(cx)` + `gpui_kit::open_window`
+  for its `Root`). Fallback pairing: `gpui-component 0.5.1` +
+  official `gpui ^0.2.2`. The spike resolves Track A vs B and
+  pins exact versions; GPUI itself ships almost no widgets, so
+  Input/List/Button/Command come from the kit. It finds `playr` on PATH (or a configured path) and
   drives the same contracts the egui GUI used:
   `find --list --json`, `find --pick N <query>` (with
   `--season/--episode/--quality/--sub-lang/--sub-pick` global
