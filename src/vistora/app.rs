@@ -464,6 +464,7 @@ impl VistoraView {
                     query,
                     kind: "Direct target".to_string(),
                 };
+                self.close_player();
                 self.page = Page::Search;
                 cx.notify();
                 return;
@@ -474,6 +475,7 @@ impl VistoraView {
             query: query.clone(),
         };
         self.search_results.clear();
+        self.close_player();
         self.page = Page::Search;
         cx.notify();
 
@@ -770,6 +772,15 @@ impl VistoraView {
         }
     }
 
+    /// Drop the embedded player entirely. Required on every navigation
+    /// away from the Player page: an unmounted `WebView` element leaves
+    /// its native child surface on screen over the new page (Windows).
+    fn close_player(&mut self) {
+        self.player_webview = None;
+        self.player_polling = false;
+        self.player_state = PlayerUiState::default();
+    }
+
     /// Apply a player-page command to the WebView and optimistic UI state.
     fn handle_player_command(
         &mut self,
@@ -808,9 +819,7 @@ impl VistoraView {
                 window.toggle_fullscreen();
             }
             PlayerCommand::Back => {
-                self.player_webview = None;
-                self.player_polling = false;
-                self.player_state = PlayerUiState::default();
+                self.close_player();
                 self.page = Page::Home;
             }
             PlayerCommand::OpenExternal => {
@@ -1016,6 +1025,7 @@ impl VistoraView {
     }
 
     fn on_focus_search(&mut self, _: &FocusSearch, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_player();
         self.page = Page::Search;
         let handle = gpui_kit::Focusable::focus_handle(self.search.read(cx), cx);
         handle.focus(window, cx);
@@ -1222,6 +1232,9 @@ impl VistoraView {
             let entity = entity.clone();
             Rc::new(move |page, _window, cx| {
                 entity.update(cx, |view, cx| {
+                    if page != Page::Player {
+                        view.close_player();
+                    }
                     view.page = page;
                     cx.notify();
                 });
