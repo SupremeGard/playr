@@ -179,6 +179,17 @@ pub struct Cli {
     )]
     pub sub_lang: Option<String>,
 
+    /// Play the Nth subtitle in a torrent (1 = best match, 0 = none);
+    /// also the default choice in the interactive subtitle picker
+    #[arg(
+        long = "sub-pick",
+        env = "PLAYR_SUB_PICK",
+        value_name = "N",
+        hide_env_values = true,
+        global = true
+    )]
+    pub sub_pick: Option<usize>,
+
     /// Extra arguments appended to the player command
     #[arg(last = true, value_name = "PLAYER_ARGS", global = true)]
     pub player_args: Vec<String>,
@@ -267,6 +278,16 @@ mod tests {
         assert_eq!(cli.sub_lang.as_deref(), Some("en"));
         let cli = Cli::parse_from(["playr", "https://example.com/a.mp4"]);
         assert_eq!(cli.sub_lang, None);
+    }
+
+    #[test]
+    fn sub_pick_flag_parses_globally() {
+        let cli = Cli::parse_from(["playr", "--sub-pick", "2", "magnet:?xt=urn:btih:x"]);
+        assert_eq!(cli.sub_pick, Some(2));
+        let cli = Cli::parse_from(["playr", "find", "sintel", "--sub-pick", "2"]);
+        assert_eq!(cli.sub_pick, Some(2));
+        let cli = Cli::parse_from(["playr", "https://example.com/a.mp4"]);
+        assert_eq!(cli.sub_pick, None);
     }
 
     #[test]
