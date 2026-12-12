@@ -86,9 +86,12 @@ a loopback fixture HTTP server (endpoint envs `PLAYR_KNABEN_URL`,
   (`ytdlp::run_streaming`/`StderrPump`, outdated segments held back and
   the first retained separately for heal detection);
   `--list-formats` output remains captured-and-replayed by design.
-- Subtitle choice is remembered nowhere: `--sub-pick`/TTY picker
-  (1.5.0) re-asks per torrent; per-series memory in history (so
-  `--next` defaults to the same subtitle) is a candidate feature.
+- Subtitle-choice memory shipped in 1.8.0 (`docs/subtitle-memory-plan.md`):
+  explicit `--sub-lang`/`--sub-pick`/picker choices (incl. "none")
+  are stored per title as history `subtitle_pref` and re-applied
+  unless overridden; automatic winners are never recorded, and
+  no-choice plays carry the pref forward. Direct pasted magnets
+  still do not read/write the memory (no reliable series key).
 - v2-only (BEP-52) magnets unsupported — spike verdict NO-GO
   (`docs/v2-spike-findings.md`): librqbit 8.1.1 *and* 9.1.0 reject v2
   at the add stage (Id20/SHA-1/`pieces`-required metainfo throughout);
@@ -99,8 +102,7 @@ a loopback fixture HTTP server (endpoint envs `PLAYR_KNABEN_URL`,
 ## Next candidates (post-1.6.0, plan-first then subagents)
 
 - **--pipe live stderr: done (1.6.0).** Remaining slate, unordered:
-  - Subtitle-choice memory: store `--sub-pick`/picker choice per
-    series in history; `--next` defaults to it.
+  - Subtitle-choice memory: **done (1.8.0).**
   - Multi-subtitle torrent e2e fixture (loopback): closes the picker
     playback-path coverage gap (currently unit + dry-run e2e only).
   - ffmpeg windows/aarch64 pinned asset (specs unit-testable; no
