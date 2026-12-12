@@ -55,3 +55,24 @@ jobs:
 
       - name: Check MSRV (1.85, matches Cargo.toml rust-version)
         run: cargo check --all-targets --locked
+
+  # Windows: the library must compile and its unit tests must pass.
+  # `--lib` only, deliberately: tests/cli.rs (the e2e suite) is
+  # Unix-only by design (std::os::unix PermissionsExt, shell-script
+  # fake binaries), so --all-targets/clippy-all-targets would fail to
+  # build on Windows for reasons unrelated to the library itself.
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Unit tests (library only; e2e is Unix-only)
+        run: cargo test --locked --lib
+
+      - name: Clippy (library only; e2e is Unix-only)
+        run: cargo clippy --lib --locked -- -D warnings
