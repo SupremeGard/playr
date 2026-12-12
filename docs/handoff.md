@@ -86,14 +86,38 @@ a loopback fixture HTTP server (endpoint envs `PLAYR_KNABEN_URL`,
   (`ytdlp::run_streaming`/`StderrPump`, outdated segments held back and
   the first retained separately for heal detection);
   `--list-formats` output remains captured-and-replayed by design.
-- Subtitle language *selection* when multiple tagged subs exist uses
-  preference tiers (`--sub-lang`), not an interactive picker.
+- Subtitle choice is remembered nowhere: `--sub-pick`/TTY picker
+  (1.5.0) re-asks per torrent; per-series memory in history (so
+  `--next` defaults to the same subtitle) is a candidate feature.
 - v2-only (BEP-52) magnets unsupported — spike verdict NO-GO
   (`docs/v2-spike-findings.md`): librqbit 8.1.1 *and* 9.1.0 reject v2
   at the add stage (Id20/SHA-1/`pieces`-required metainfo throughout);
   9.x also needs MSRV 1.88 and breaks compile. Revisit only when
   upstream librqbit ships actual v2 streaming.
 - `PlayerBackend` trait still deferred (single backend; speculative).
+
+## Next candidates (post-1.6.0, plan-first then subagents)
+
+- **--pipe live stderr: done (1.6.0).** Remaining slate, unordered:
+  - Subtitle-choice memory: store `--sub-pick`/picker choice per
+    series in history; `--next` defaults to it.
+  - Multi-subtitle torrent e2e fixture (loopback): closes the picker
+    playback-path coverage gap (currently unit + dry-run e2e only).
+  - ffmpeg windows/aarch64 pinned asset (specs unit-testable; no
+    runtime verification on Linux).
+  - `run.rs` refactor round 2 (setup/doctor, find flows) — internal.
+- **VLC search UI idea (needs spike):** search from inside VLC
+  instead of the terminal. Candidate shapes: (a) VLC Lua extension
+  with a dialog search box that shells out to `playr` and plays the
+  chosen result in-player — lightest, but depends on the Lua sandbox
+  allowing subprocess calls (unverified; VLSub proves dialogs +
+  network, dialog API has `add_text_input`/`add_button`); (b) native
+  VLC interface plugin (C++, heavy, version-coupled); (c) companion
+  GUI embedding libvlc and controlling playback (max control, biggest
+  build). Spike should PoC (a) on VLC 3.0.x first: dialog → run
+  `playr` search → play result; if the sandbox blocks subprocesses,
+  the spike reports the fallback options with evidence. Note VLC 4
+  may change the extension API (oldrc already gone there).
 
 ## Quick smoke checks
 
