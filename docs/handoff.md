@@ -81,10 +81,10 @@ a loopback fixture HTTP server (endpoint envs `PLAYR_KNABEN_URL`,
 - ffmpeg: windows/aarch64 has no pinned BtbN asset (manual-install message);
   windows zip extraction relies on bsdtar being the system `tar`.
 - Intel-Mac ffmpeg asset is compile-verified only (no Intel Mac available).
-- Outdated-extractor retry doesn't cover paths with no stderr detail channel
-  beyond download/pipe/list-formats/merged (all covered now except `--pipe`
-  grandchild-stderr edge). Download/merged progress stderr now streams
-  live (`ytdlp::run_streaming`/`StderrPump`, outdated segments held back);
+- Outdated-extractor retry covers download/pipe/list-formats/merged.
+  Download/merged/`--pipe` progress stderr streams live
+  (`ytdlp::run_streaming`/`StderrPump`, outdated segments held back and
+  the first retained separately for heal detection);
   `--list-formats` output remains captured-and-replayed by design.
 - Subtitle language *selection* when multiple tagged subs exist uses
   preference tiers (`--sub-lang`), not an interactive picker.

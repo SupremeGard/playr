@@ -4,6 +4,18 @@ All notable changes to this project are documented here, following
 [Keep a Changelog](https://keepachangelog.com/) loosely. Versions follow
 Cargo's 0.x semantics: a minor bump may break the library API.
 
+## [Unreleased]
+
+### Fixed
+
+- `--pipe` producer stderr now streams live: yt-dlp progress appears
+  as the stream is produced instead of being replayed after playback
+  ends. The outdated-extractor segment is retained separately for
+  heal-and-retry detection (held back during the failed attempt,
+  printed once when no heal happens). This closes the last
+  buffered-stderr path; `--list-formats` remains captured-and-replayed
+  by design.
+
 ## [1.5.0] - 2026-12-12
 
 ### Added
