@@ -23,9 +23,12 @@
 //! }
 //! ```
 //!
-//! `played_at` is Unix seconds. `season`/`episode` are omitted when `None`
-//! and accepted as missing or `null` when reading, so hand-edited and older
-//! files still load. Unknown fields are ignored at every level. A missing,
+//! `played_at` is Unix seconds. `season`/`episode`/`position_secs` are
+//! omitted when `None` and accepted as missing or `null` when reading, so
+//! hand-edited and older files (without a resume position) still load.
+//! `position_secs` is the playback position in seconds when the player
+//! reported one (mpv IPC; other players record `None`); it is not part of
+//! the dedup key. Unknown fields are ignored at every level. A missing,
 //! non-integer, or unknown future `version` loads as an empty history (with
 //! a `debug!` log) rather than being guessed at.
 
@@ -33,7 +36,7 @@
     not(test),
     expect(
         dead_code,
-        reason = "lookup helpers (last_played/is_watched) reserved for the --continue resume phase; entry ctors used by tests"
+        reason = "lookup helpers (last_played/is_watched/latest) reserved for the --continue resume phase; entry ctors used by tests"
     )
 )]
 
@@ -96,6 +99,10 @@ pub(crate) struct HistoryEntry {
     pub episode: Option<u32>,
     /// When it was played, in Unix seconds.
     pub played_at: u64,
+    /// Playback position in seconds when the player reported one, for
+    /// `--continue` resume. Omitted from JSON when `None`; not part of
+    /// the dedup key.
+    pub position_secs: Option<u64>,
 }
 
 impl HistoryEntry {
@@ -107,6 +114,7 @@ impl HistoryEntry {
             season: None,
             episode: None,
             played_at,
+            position_secs: None,
         }
     }
 
@@ -123,6 +131,7 @@ impl HistoryEntry {
             season,
             episode,
             played_at,
+            position_secs: None,
         }
     }
 
@@ -142,7 +151,26 @@ impl HistoryEntry {
             season,
             episode,
             played_at: Self::now_secs_saturating(),
+            position_secs: None,
         }
+    }
+
+    /// Builder: attach a resume position in seconds.
+    #[must_use]
+    pub(crate) const fn with_position(mut self, position_secs: Option<u64>) -> Self {
+        self.position_secs = position_secs;
+        self
+    }
+
+    /// `now` with a resume position; see [`HistoryEntry::now`].
+    pub(crate) fn now_with_position(
+        title: impl Into<String>,
+        kind: HistoryKind,
+        season: Option<u32>,
+        episode: Option<u32>,
+        position_secs: Option<u64>,
+    ) -> Self {
+        Self::now(title, kind, season, episode).with_position(position_secs)
     }
 
     /// Unix seconds now, saturating to `0` before the epoch.
@@ -173,6 +201,9 @@ impl HistoryEntry {
             object.insert("episode".to_string(), Value::from(episode));
         }
         object.insert("played_at".to_string(), Value::from(self.played_at));
+        if let Some(position_secs) = self.position_secs {
+            object.insert("position_secs".to_string(), Value::from(position_secs));
+        }
         Value::Object(object)
     }
 
@@ -186,12 +217,14 @@ impl HistoryEntry {
         // `.ok()?` turns the field's Err (malformed) into this fn's None.
         let season = optional_u32_field(object, "season").ok()?;
         let episode = optional_u32_field(object, "episode").ok()?;
+        let position_secs = optional_u64_field(object, "position_secs").ok()?;
         Some(Self {
             title,
             kind,
             season,
             episode,
             played_at,
+            position_secs,
         })
     }
 }
@@ -207,6 +240,16 @@ fn optional_u32_field(object: &Map<String, Value>, key: &str) -> Result<Option<u
             .and_then(|number| u32::try_from(number).ok())
             .map(Some)
             .ok_or(()),
+    }
+}
+
+/// An optional `u64` field: missing or `null` is `Ok(None)`, a valid
+/// non-negative integer within `u64` is `Ok(Some(_))`, anything else is
+/// `Err` (the whole entry is malformed).
+fn optional_u64_field(object: &Map<String, Value>, key: &str) -> Result<Option<u64>, ()> {
+    match object.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(value) => value.as_u64().map(Some).ok_or(()),
     }
 }
 
@@ -244,6 +287,12 @@ impl History {
     /// The most recent entry whose normalized title equals `title`'s, or
     /// `None` when nothing matches. Ties on `played_at` go to the entry
     /// recorded last.
+    /// The most recent entry overall (max `played_at`; ties go to the
+    /// entry recorded last), for `--continue`.
+    pub(crate) fn latest(&self) -> Option<&HistoryEntry> {
+        self.entries.iter().max_by_key(|entry| entry.played_at)
+    }
+
     pub(crate) fn last_played(&self, title: &str) -> Option<&HistoryEntry> {
         let needle = normalize(title);
         self.entries
@@ -602,6 +651,58 @@ mod tests {
     }
 
     #[test]
+    fn position_roundtrips_and_old_files_without_it_load() {
+        // With position: present in JSON and preserved.
+        let mut with_pos = History::default();
+        with_pos.record(movie("Sintel", 100).with_position(Some(3723)));
+        let text = with_pos.to_json_str();
+        assert!(text.contains("\"position_secs\":3723"), "{text}");
+        assert_eq!(History::from_json_str(&text), with_pos);
+        assert_eq!(
+            History::from_json_str(&text).entries[0].position_secs,
+            Some(3723)
+        );
+
+        // Without position: omitted from JSON.
+        let mut without = History::default();
+        without.record(movie("Sintel", 100));
+        let text = without.to_json_str();
+        assert!(!text.contains("position_secs"), "{text}");
+        assert_eq!(History::from_json_str(&text), without);
+
+        // Old hand-written file without the field, and with null.
+        let old = History::from_json_str(
+            r#"{"version":1,"entries":[{"title":"Sintel","kind":"movie","played_at":10},{"title":"Dark","kind":"movie","played_at":20,"position_secs":null}]}"#,
+        );
+        assert_eq!(old.entries.len(), 2);
+        assert_eq!(old.entries[0].position_secs, None);
+        assert_eq!(old.entries[1].position_secs, None);
+    }
+
+    #[test]
+    fn position_is_not_part_of_the_dedup_key() {
+        let mut history = History::default();
+        history.record(movie("Sintel", 100).with_position(Some(10)));
+        history.record(movie("Sintel", 200).with_position(Some(3723)));
+        assert_eq!(history.entries.len(), 1);
+        assert_eq!(history.entries[0].position_secs, Some(3723));
+        // `now_with_position` agrees with the builder.
+        let entry =
+            HistoryEntry::now_with_position("Sintel", HistoryKind::Movie, None, None, Some(5));
+        assert_eq!(entry.position_secs, Some(5));
+    }
+
+    #[test]
+    fn latest_picks_max_stamp() {
+        let mut history = History::default();
+        assert!(history.latest().is_none());
+        history.record(movie("Sintel", 100));
+        history.record(episode("Dark", 1, 1, 300));
+        history.record(movie("Other", 200));
+        assert_eq!(history.latest().expect("latest").title, "Dark");
+    }
+
+    #[test]
     fn malformed_inputs_load_as_empty_history() {
         let cases = [
             "",
@@ -735,9 +836,10 @@ mod tests {
             prop::option::of(any::<u32>()),
             prop::option::of(any::<u32>()),
             any::<u64>(),
+            prop::option::of(any::<u64>()),
         )
             .prop_map(
-                |(title, is_episode, season, episode, played_at)| HistoryEntry {
+                |(title, is_episode, season, episode, played_at, position_secs)| HistoryEntry {
                     title,
                     kind: if is_episode {
                         HistoryKind::Episode
@@ -747,6 +849,7 @@ mod tests {
                     season,
                     episode,
                     played_at,
+                    position_secs,
                 },
             )
     }
