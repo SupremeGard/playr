@@ -9,7 +9,8 @@
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::Deserialize;
 
@@ -124,6 +125,112 @@ pub fn parse_history_output(text: &str) -> Result<Vec<HistoryEntry>, String> {
     let response: HistoryResponse =
         serde_json::from_str(text).map_err(|e| format!("invalid JSON from playr: {e}"))?;
     Ok(response.entries)
+}
+
+// ---------------------------------------------------------------------------
+// `doctor --json` payload (preflight honesty). Schema mirrors
+// `doctor_json` in the playr repo (`src/run.rs`): absent values are
+// explicit nulls. Unknown/missing optional fields are tolerated.
+// ---------------------------------------------------------------------------
+
+/// One tool check in the `doctor --json` payload.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+pub struct DoctorTool {
+    #[serde(default)]
+    pub bin: Option<String>,
+    #[serde(default)]
+    pub found: bool,
+    #[serde(default)]
+    pub kind: Option<String>,
+    #[serde(default)]
+    pub version: Option<String>,
+}
+
+/// The `vpn` check in the `doctor --json` payload.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+pub struct DoctorVpn {
+    #[serde(default)]
+    pub present: bool,
+    #[serde(default)]
+    pub interface: Option<String>,
+    #[serde(default)]
+    pub configured: Option<String>,
+}
+
+/// The `history` check in the `doctor --json` payload.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+pub struct DoctorHistory {
+    #[serde(default)]
+    pub path: String,
+    #[serde(default)]
+    pub exists: bool,
+}
+
+/// The `features` check in the `doctor --json` payload.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+pub struct DoctorFeatures {
+    #[serde(default)]
+    pub embedded_torrent: bool,
+}
+
+/// Top-level `doctor --json` response object.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+pub struct DoctorReport {
+    #[serde(default)]
+    pub playr_version: String,
+    #[serde(default)]
+    pub player: DoctorTool,
+    #[serde(default)]
+    pub ytdlp: DoctorTool,
+    #[serde(default)]
+    pub ffmpeg: DoctorTool,
+    #[serde(default)]
+    pub vpn: DoctorVpn,
+    #[serde(default)]
+    pub history: DoctorHistory,
+    #[serde(default)]
+    pub features: DoctorFeatures,
+}
+
+/// Parse the `doctor --json` stdout payload.
+///
+/// # Errors
+/// Invalid JSON.
+pub fn parse_doctor_output(text: &str) -> Result<DoctorReport, String> {
+    serde_json::from_str(text).map_err(|e| format!("invalid JSON from playr doctor: {e}"))
+}
+
+/// Status-bar model for the VPN check: `Some` warning line when no VPN
+/// interface was detected, `Some` confirmation when one is present,
+/// `None` only for a report that says nothing (never for a parsed one).
+pub fn vpn_status_line(report: &DoctorReport) -> String {
+    if report.vpn.present {
+        match report.vpn.interface.as_deref() {
+            Some(iface) if !iface.is_empty() => format!("VPN: {iface}"),
+            _ => "VPN: present".to_owned(),
+        }
+    } else {
+        "VPN: none detected \u{2014} torrent playback needs --allow-no-vpn or a tun interface"
+            .to_owned()
+    }
+}
+
+/// Whether playing a hit of this `source` goes through the torrent
+/// engine (the only path gated on a VPN interface).
+pub fn is_torrent_source(source: &str) -> bool {
+    source.trim().eq_ignore_ascii_case("magnet")
+}
+
+/// Pre-spawn warning decision (pure): warn-and-spawn, never block.
+/// `Some(warning)` only for a torrent/magnet hit while doctor said no
+/// VPN interface is present. Direct/archive/page hits work fine
+/// without a VPN, and an unknown doctor result (`None`) never warns.
+pub fn play_vpn_warning(source: &str, vpn_present: Option<bool>) -> Option<String> {
+    (is_torrent_source(source) && vpn_present == Some(false)).then(|| {
+        "Warning: playr will refuse without VPN (Windows interface detection is Linux-only) \
+         \u{2014} attempting anyway\u{2026}"
+            .to_owned()
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -310,6 +417,11 @@ pub fn history_args() -> Vec<String> {
     vec!["history".to_owned(), "--json".to_owned()]
 }
 
+/// Doctor preflight args: `doctor --json`.
+pub fn doctor_args() -> Vec<String> {
+    vec!["doctor".to_owned(), "--json".to_owned()]
+}
+
 /// Replay a history entry: a movie plays its title directly
 /// (`playr "<title>"`); an episode searches `find` with its
 /// season/episode (best match, no `--pick`). An episode entry missing
@@ -390,57 +502,207 @@ pub fn run_history(playr: &Path) -> Result<Vec<HistoryEntry>, String> {
     run_capture(playr, &history_args(), parse_history_output)
 }
 
-/// Spawn a `playr` command detached: stdin/stdout/stderr are null and the
-/// child is never waited on (dropping the `Child` does not kill it), so
-/// VLC/playr outlive the click — the egui GUI's `spawn_command` pattern.
+/// Blocking doctor preflight: `playr doctor --json`.
+/// Call ONLY from the background executor.
 ///
 /// # Errors
-/// Returns an error message if the spawn itself fails.
-pub fn spawn_command(playr: &Path, args: &[String]) -> Result<(), String> {
+/// Spawn failure, non-zero exit (stderr surfaced), or unparsable payload.
+pub fn run_doctor(playr: &Path) -> Result<DoctorReport, String> {
+    run_capture(playr, &doctor_args(), parse_doctor_output)
+}
+
+/// Per-play log counter (unique log names within one GUI process).
+static PLAY_LOG_SEQ: AtomicU64 = AtomicU64::new(0);
+
+/// Fresh per-play log path: `<temp>/playr-gui-play-<pid>-<seq>.log`.
+pub fn play_log_path() -> PathBuf {
+    let seq = PLAY_LOG_SEQ.fetch_add(1, Ordering::Relaxed);
+    std::env::temp_dir().join(format!("playr-gui-play-{}-{seq}.log", std::process::id()))
+}
+
+/// Spawn a `playr` command in the detached model — stdin null, the
+/// child is not killed when its handle moves to a watcher thread —
+/// but with stdout+stderr merged into `log_path` (created/truncated)
+/// instead of `Stdio::null()`, so a playr that refuses to start
+/// (e.g. the fail-closed VPN gate) leaves a readable trace instead of
+/// failing silently. The caller owns the returned `Child`; dropping
+/// it does not kill the process.
+///
+/// # Errors
+/// Log creation failure, or spawn failure.
+pub fn spawn_logged(playr: &Path, args: &[String], log_path: &Path) -> Result<Child, String> {
+    let log = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(true)
+        .write(true)
+        .open(log_path)
+        .map_err(|e| format!("could not create play log {}: {e}", log_path.display()))?;
+    let log_err = log
+        .try_clone()
+        .map_err(|e| format!("could not clone play log {}: {e}", log_path.display()))?;
     build_command(playr, args)
         .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .stdout(Stdio::from(log))
+        .stderr(Stdio::from(log_err))
         .spawn()
-        .map(|_| ())
         .map_err(|e| format!("failed to launch {}: {e}", playr.display()))
 }
 
-/// Detached playback: `playr find <query> --pick <index> [flags]`.
+/// Spawn with a fresh per-play log; returns the child and its log path.
 ///
 /// # Errors
-/// Spawn failure.
-pub fn spawn_play(
+/// Log creation failure, or spawn failure.
+pub fn spawn_logged_command(playr: &Path, args: &[String]) -> Result<(Child, PathBuf), String> {
+    let log_path = play_log_path();
+    let child = spawn_logged(playr, args, &log_path)?;
+    Ok((child, log_path))
+}
+
+/// Detached playback with logging: `playr find <query> --pick <index> [flags]`.
+///
+/// # Errors
+/// Log creation failure, or spawn failure.
+pub fn spawn_play_logged(
     playr: &Path,
     query: &str,
     index: u32,
     params: &SearchParams,
-) -> Result<(), String> {
-    spawn_command(playr, &play_args(query, index, params))
+) -> Result<(Child, PathBuf), String> {
+    spawn_logged_command(playr, &play_args(query, index, params))
 }
 
-/// Detached `playr --next`.
+/// Detached `playr --next` with logging.
 ///
 /// # Errors
-/// Spawn failure.
-pub fn spawn_next(playr: &Path) -> Result<(), String> {
-    spawn_command(playr, &next_args())
+/// Log creation failure, or spawn failure.
+pub fn spawn_next_logged(playr: &Path) -> Result<(Child, PathBuf), String> {
+    spawn_logged_command(playr, &next_args())
 }
 
-/// Detached `playr --continue`.
+/// Detached `playr --continue` with logging.
 ///
 /// # Errors
-/// Spawn failure.
-pub fn spawn_continue(playr: &Path) -> Result<(), String> {
-    spawn_command(playr, &continue_args())
+/// Log creation failure, or spawn failure.
+pub fn spawn_continue_logged(playr: &Path) -> Result<(Child, PathBuf), String> {
+    spawn_logged_command(playr, &continue_args())
 }
 
-/// Detached replay of a history entry.
+/// Detached replay of a history entry, with logging.
 ///
 /// # Errors
-/// Spawn failure.
-pub fn spawn_history_entry(playr: &Path, entry: &HistoryEntry) -> Result<(), String> {
-    spawn_command(playr, &history_play_args(entry))
+/// Log creation failure, or spawn failure.
+pub fn spawn_history_logged(
+    playr: &Path,
+    entry: &HistoryEntry,
+) -> Result<(Child, PathBuf), String> {
+    spawn_logged_command(playr, &history_play_args(entry))
+}
+
+/// Read a play log file lossily; a missing/unreadable log reads empty.
+pub fn read_play_log(log_path: &Path) -> String {
+    std::fs::read(log_path).map_or_else(
+        |_| String::new(),
+        |bytes| String::from_utf8_lossy(&bytes).into_owned(),
+    )
+}
+
+/// Extract the first meaningful error line from a play log (pure).
+///
+/// playr prints per-copy progress to stderr (`playr: skipping …`,
+/// `playr: that copy failed (…); trying the next match`, the
+/// `playr: streaming …` launch line) and the final fatal error as
+/// `playr: <error>` from `main`, possibly with an indented
+/// continuation line. Progress lines are never mistaken for the
+/// failure: the LAST error-shaped line wins, with its indented
+/// continuation(s) joined. On a successful exit there is no error.
+pub fn extract_play_error(log: &str, success: bool) -> Option<String> {
+    if success {
+        return None;
+    }
+    let lines: Vec<&str> = log.lines().collect();
+    let is_progress = |line: &str| {
+        let t = line.trim_start();
+        t.starts_with("playr: skipping") || t.contains("; trying the next")
+    };
+    let is_error_shaped = |line: &str| {
+        let lower = line.to_lowercase();
+        // Indented lines are error continuations, not candidates.
+        !line.starts_with(|c: char| c.is_whitespace())
+            && !line.trim().is_empty()
+            && !lower.contains("streaming")
+            && [
+                "error",
+                "failed",
+                "vpn",
+                "not connected",
+                "refus",
+                "timed out",
+                "timeout",
+                "no playable",
+                "not found",
+                "missing",
+                "could not",
+                "invalid",
+                "no match",
+                "nothing to play",
+                "usage",
+            ]
+            .iter()
+            .any(|marker| lower.contains(marker))
+    };
+    let mut found: Option<usize> = None;
+    for (i, line) in lines.iter().enumerate() {
+        if !is_progress(line) && is_error_shaped(line) {
+            found = Some(i);
+        }
+    }
+    let start = match found {
+        Some(i) => i,
+        None => {
+            // Fallback: last non-empty, non-progress line.
+            let mut fallback = None;
+            for (i, line) in lines.iter().enumerate() {
+                let t = line.trim();
+                if !t.is_empty() && !is_progress(line) && !t.to_lowercase().contains("streaming") {
+                    fallback = Some(i);
+                }
+            }
+            fallback?
+        }
+    };
+    let mut message = lines[start].trim().to_owned();
+    for continuation in lines.iter().skip(start + 1) {
+        let trimmed = continuation.trim();
+        // Indented continuation of a multi-line error (e.g. the VPN
+        // gate's "connect your VPN, pass --allow-no-vpn …" line).
+        if !trimmed.is_empty()
+            && continuation.starts_with(|c: char| c.is_whitespace())
+            && !continuation.trim_start().starts_with("playr:")
+        {
+            message.push(' ');
+            message.push_str(trimmed);
+        } else {
+            break;
+        }
+    }
+    Some(truncate_line(&message, 240))
+}
+
+/// Whether a play log shows playback actually launching (the embedded
+/// engine's streaming line, or the player command echo on stdout).
+pub fn log_looks_launched(log: &str) -> bool {
+    let lower = log.to_lowercase();
+    lower.contains("streaming") || lower.contains("starting playback")
+}
+
+fn truncate_line(text: &str, max_chars: usize) -> String {
+    if text.chars().count() <= max_chars {
+        text.to_owned()
+    } else {
+        let mut truncated: String = text.chars().take(max_chars.saturating_sub(1)).collect();
+        truncated.push('\u{2026}');
+        truncated
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -498,6 +760,168 @@ pub fn history_row_text(entry: &HistoryEntry) -> String {
         entry.title,
         format_position_opt(entry.position_secs)
     )
+}
+
+// ---------------------------------------------------------------------------
+// Movies/TV partitioning + Home/Sheet pure helpers (client-side only: the
+// `find --list --json` call always spans everything; order is preserved
+// because `index` is the `--pick` identity and must never be sorted).
+// ---------------------------------------------------------------------------
+
+/// Whether a search match belongs to the TV partition: it carries a
+/// season/episode, or it is a season pack.
+pub fn is_tv_match(m: &FindMatch) -> bool {
+    m.season.is_some() || m.episode.is_some() || m.is_pack
+}
+
+/// Partition matches into (movies, tv), preserving the original order
+/// (and therefore every match's `index` identity) within each side.
+pub fn partition_matches(matches: &[FindMatch]) -> (Vec<FindMatch>, Vec<FindMatch>) {
+    let mut movies = Vec::new();
+    let mut tv = Vec::new();
+    for m in matches {
+        if is_tv_match(m) {
+            tv.push(m.clone());
+        } else {
+            movies.push(m.clone());
+        }
+    }
+    (movies, tv)
+}
+
+/// Landing partition for a search submitted from Home: the partition of
+/// the first hit (Movies when there are no hits at all).
+pub fn search_landing_is_tv(matches: &[FindMatch]) -> bool {
+    matches.first().is_some_and(is_tv_match)
+}
+
+/// Continue Watching hero: the most recent history entry with a real
+/// resume position (entries are most-recent-first).
+pub fn continue_watching_entry(entries: &[HistoryEntry]) -> Option<&HistoryEntry> {
+    entries
+        .iter()
+        .find(|entry| entry.position_secs.is_some_and(|pos| pos > 0))
+}
+
+/// One- or two-letter monochrome tile initials from a title's first
+/// alphanumeric words (`"Some Show"` → `"SS"`, `"Sintel"` → `"S"`).
+pub fn initials(title: &str) -> String {
+    let mut letters = String::new();
+    for word in title.split_whitespace() {
+        if let Some(ch) = word.chars().find(|c| c.is_alphanumeric()) {
+            letters.push_str(&ch.to_uppercase().collect::<String>());
+            if letters.chars().count() >= 2 {
+                break;
+            }
+        }
+    }
+    if letters.is_empty() {
+        "?".to_owned()
+    } else {
+        letters
+    }
+}
+
+/// The single muted meta line for a history tile: `SxxExx` for episodes,
+/// else a resume position, else empty.
+pub fn history_tile_meta(entry: &HistoryEntry) -> String {
+    if entry.kind == "episode" {
+        if let (Some(season), Some(episode)) = (entry.season, entry.episode) {
+            return format!("S{season:02}E{episode:02}");
+        }
+    }
+    match entry.position_secs {
+        Some(pos) if pos > 0 => format!("resume {}", format_position(pos)),
+        _ => String::new(),
+    }
+}
+
+/// A remembered subtitle preference decoded from the opaque
+/// `subtitle_pref` JSON string (`"en"` = language, `"none"` = the
+/// explicit no-subtitles choice; see `SubtitlePref` in playr core).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RememberedSubtitle {
+    Lang(String),
+    NoSubtitles,
+    Absent,
+}
+
+/// Decode `HistoryEntry::subtitle_pref` into [`RememberedSubtitle`]:
+/// a non-empty string other than `none` (case-insensitive) is a language;
+/// anything else (absent, non-string, blank) is [`RememberedSubtitle::Absent`].
+pub fn remembered_subtitle_pref(pref: &Option<serde_json::Value>) -> RememberedSubtitle {
+    match pref {
+        Some(serde_json::Value::String(text)) => {
+            let trimmed = text.trim();
+            if trimmed.is_empty() {
+                RememberedSubtitle::Absent
+            } else if trimmed.eq_ignore_ascii_case("none") {
+                RememberedSubtitle::NoSubtitles
+            } else {
+                RememberedSubtitle::Lang(trimmed.to_owned())
+            }
+        }
+        _ => RememberedSubtitle::Absent,
+    }
+}
+
+/// Sheet subtitle-field prefill `(lang_text, pick_text)` from a remembered
+/// preference: Lang fills the language field, the no-subtitles pref fills
+/// pick `"0"`, and absent leaves both empty (placeholders show).
+pub fn subtitle_prefill(pref: &RememberedSubtitle) -> (String, String) {
+    match pref {
+        RememberedSubtitle::Lang(lang) => (lang.clone(), String::new()),
+        RememberedSubtitle::NoSubtitles => (String::new(), "0".to_owned()),
+        RememberedSubtitle::Absent => (String::new(), String::new()),
+    }
+}
+
+/// Display text for the remembered preference (`Subtitles en (remembered)`),
+/// `None` when nothing is remembered.
+pub fn subtitle_pref_display(pref: &RememberedSubtitle) -> Option<String> {
+    match pref {
+        RememberedSubtitle::Lang(lang) => Some(lang.clone()),
+        RememberedSubtitle::NoSubtitles => Some("none".to_owned()),
+        RememberedSubtitle::Absent => None,
+    }
+}
+
+/// The history entry a search match was last watched as, if any: an exact
+/// title + season/episode match wins, else any title match against the
+/// match's `title` or `describe` (case-insensitive, trimmed).
+pub fn find_history_match<'a>(
+    entries: &'a [HistoryEntry],
+    m: &FindMatch,
+) -> Option<&'a HistoryEntry> {
+    let title_eq = |a: &str, b: &str| a.trim().eq_ignore_ascii_case(b.trim());
+    entries.iter().find(|entry| {
+        (title_eq(&entry.title, &m.title) || title_eq(&entry.title, &m.describe))
+            && entry.season == m.season
+            && entry.episode == m.episode
+    })
+    .or_else(|| {
+        entries
+            .iter()
+            .find(|entry| title_eq(&entry.title, &m.title) || title_eq(&entry.title, &m.describe))
+    })
+}
+
+/// Compose play params for the detail Sheet: the search-time base params
+/// (quality/season/episode captured when the search ran, so `--pick`
+/// identity stays stable) with the Sheet's subtitle fields overriding
+/// `sub_lang`/`sub_pick`, then re-validated.
+pub fn sheet_play_params(
+    base: &SearchParams,
+    lang_text: &str,
+    pick_text: &str,
+) -> Result<SearchParams, String> {
+    let params = SearchParams {
+        sub_lang: parse_optional_text(lang_text),
+        sub_pick: parse_optional_text(pick_text),
+        ..base.clone()
+    };
+    validate_params(&params)?;
+    Ok(params)
 }
 
 // ---------------------------------------------------------------------------
@@ -990,6 +1414,205 @@ mod tests {
     }
 
     #[test]
+    fn is_tv_match_and_partition_preserve_order_and_index_identity() {
+        let movie = FindMatch {
+            index: 5,
+            ..Default::default()
+        };
+        let season_only = FindMatch {
+            index: 2,
+            season: Some(1),
+            ..Default::default()
+        };
+        let episode_only = FindMatch {
+            index: 9,
+            episode: Some(3),
+            ..Default::default()
+        };
+        let pack = FindMatch {
+            index: 4,
+            is_pack: true,
+            ..Default::default()
+        };
+        assert!(!is_tv_match(&movie));
+        assert!(is_tv_match(&season_only));
+        assert!(is_tv_match(&episode_only));
+        assert!(is_tv_match(&pack));
+
+        let all = vec![
+            movie.clone(),
+            season_only.clone(),
+            episode_only.clone(),
+            pack.clone(),
+            FindMatch {
+                index: 7,
+                ..Default::default()
+            },
+        ];
+        let (movies, tv) = partition_matches(&all);
+        assert_eq!(
+            movies.iter().map(|m| m.index).collect::<Vec<_>>(),
+            vec![5, 7]
+        );
+        assert_eq!(tv.iter().map(|m| m.index).collect::<Vec<_>>(), vec![2, 9, 4]);
+        assert!(partition_matches(&[]).0.is_empty());
+        assert!(partition_matches(&[]).1.is_empty());
+    }
+
+    #[test]
+    fn search_landing_uses_first_hit_partition() {
+        let tv_first = vec![FindMatch {
+            season: Some(2),
+            ..Default::default()
+        }];
+        let movie_first = vec![
+            FindMatch::default(),
+            FindMatch {
+                season: Some(2),
+                ..Default::default()
+            },
+        ];
+        assert!(search_landing_is_tv(&tv_first));
+        assert!(!search_landing_is_tv(&movie_first));
+        assert!(!search_landing_is_tv(&[]));
+    }
+
+    #[test]
+    fn home_helpers_pick_hero_initials_and_tile_meta() {
+        let mut entries = parse_history_output(SAMPLE_HISTORY_JSON).expect("parses");
+        // Newest entry has a position; a newer position-less/zero entry
+        // must not shadow it.
+        let zero = HistoryEntry {
+            title: "Zero Pos".to_owned(),
+            position_secs: Some(0),
+            ..entries[0].clone()
+        };
+        entries.insert(0, zero);
+        assert_eq!(
+            continue_watching_entry(&entries).map(|e| e.title.as_str()),
+            Some("Some Show")
+        );
+        assert_eq!(continue_watching_entry(&[]), None);
+
+        assert_eq!(initials("Some Show"), "SS");
+        assert_eq!(initials("Sintel"), "S");
+        assert_eq!(initials("  the   matrix "), "TM");
+        assert_eq!(initials(""), "?");
+        assert_eq!(initials("!!!"), "?");
+
+        assert_eq!(history_tile_meta(&entries[1]), "S01E02");
+        let mut movie = entries[2].clone();
+        assert_eq!(history_tile_meta(&movie), "");
+        movie.position_secs = Some(3661);
+        assert_eq!(history_tile_meta(&movie), "resume 1:01:01");
+        movie.position_secs = Some(0);
+        assert_eq!(history_tile_meta(&movie), "");
+    }
+
+    #[test]
+    fn remembered_subtitle_pref_decodes_prefill_and_display() {
+        let lang = remembered_subtitle_pref(&Some(serde_json::json!("en")));
+        assert_eq!(lang, RememberedSubtitle::Lang("en".to_owned()));
+        assert_eq!(subtitle_prefill(&lang), ("en".to_owned(), String::new()));
+        assert_eq!(subtitle_pref_display(&lang).as_deref(), Some("en"));
+
+        let none = remembered_subtitle_pref(&Some(serde_json::json!(" NoNe ")));
+        assert_eq!(none, RememberedSubtitle::NoSubtitles);
+        assert_eq!(subtitle_prefill(&none), (String::new(), "0".to_owned()));
+        assert_eq!(subtitle_pref_display(&none).as_deref(), Some("none"));
+
+        for absent in [
+            remembered_subtitle_pref(&None),
+            remembered_subtitle_pref(&Some(serde_json::json!("  "))),
+            remembered_subtitle_pref(&Some(serde_json::json!({"lang": "en"}))),
+            remembered_subtitle_pref(&Some(serde_json::json!(42))),
+        ] {
+            assert_eq!(absent, RememberedSubtitle::Absent);
+            assert_eq!(subtitle_prefill(&absent), (String::new(), String::new()));
+            assert_eq!(subtitle_pref_display(&absent), None);
+        }
+    }
+
+    #[test]
+    fn find_history_match_prefers_exact_episode_then_title() {
+        let entries = parse_history_output(SAMPLE_HISTORY_JSON).expect("parses");
+        let exact = FindMatch {
+            title: "Some Show".to_owned(),
+            season: Some(1),
+            episode: 2,
+            ..Default::default()
+        };
+        assert_eq!(
+            find_history_match(&entries, &exact).map(|e| e.title.as_str()),
+            Some("Some Show")
+        );
+        let title_only = FindMatch {
+            title: "sintel".to_owned(),
+            ..Default::default()
+        };
+        assert_eq!(
+            find_history_match(&entries, &title_only).map(|e| e.title.as_str()),
+            Some("Sintel")
+        );
+        let describe = FindMatch {
+            describe: "Some Show".to_owned(),
+            ..Default::default()
+        };
+        assert!(find_history_match(&entries, &describe).is_some());
+        let miss = FindMatch {
+            title: "Unknown".to_owned(),
+            ..Default::default()
+        };
+        assert_eq!(find_history_match(&entries, &miss), None);
+    }
+
+    #[test]
+    fn sheet_play_params_override_subtitles_on_search_base() {
+        let base = SearchParams {
+            quality: Some(1080),
+            season: Some(1),
+            episode: Some(2),
+            sub_lang: Some("fr".to_owned()),
+            sub_pick: None,
+        };
+        let params = sheet_play_params(&base, " en ", " 3 ").expect("composes");
+        assert_eq!(params.quality, Some(1080));
+        assert_eq!(params.season, Some(1));
+        assert_eq!(params.episode, Some(2));
+        assert_eq!(params.sub_lang.as_deref(), Some("en"));
+        assert_eq!(params.sub_pick.as_deref(), Some("3"));
+        assert_eq!(
+            play_args("show", 4, &params),
+            vec![
+                "find",
+                "show",
+                "--pick",
+                "4",
+                "--quality",
+                "1080",
+                "--season",
+                "1",
+                "--episode",
+                "2",
+                "--sub-lang",
+                "en",
+                "--sub-pick",
+                "3"
+            ]
+        );
+        // Blank Sheet fields clear the base subtitle controls.
+        let cleared = sheet_play_params(&base, "", "").expect("composes");
+        assert_eq!(cleared.sub_lang, None);
+        assert_eq!(cleared.sub_pick, None);
+        // Episode-without-season in the base still fails validation.
+        let bad_base = SearchParams {
+            episode: Some(2),
+            ..SearchParams::default()
+        };
+        assert!(sheet_play_params(&bad_base, "en", "").is_err());
+    }
+
+    #[test]
     fn palette_filter_is_case_insensitive_substring() {
         assert!(palette_matches("", "Quit"));
         assert!(palette_matches("  ", "Quit"));
@@ -1005,5 +1628,95 @@ mod tests {
         );
         assert_eq!(palette_visible("").len(), PALETTE_ACTIONS.len());
         assert!(palette_visible("nope").is_empty());
+    }
+
+    const SAMPLE_DOCTOR_JSON: &str = r#"{
+        "playr_version": "0.9.0",
+        "player": {"bin": "mpv", "found": true, "version": null},
+        "ytdlp": {"bin": null, "kind": null, "found": false, "version": null},
+        "ffmpeg": {"bin": "ffmpeg", "kind": "system", "found": true, "version": "ffmpeg version 7.0"},
+        "vpn": {"present": false, "interface": null, "configured": null},
+        "history": {"path": "/home/u/.local/share/playr/history.json", "exists": true},
+        "features": {"embedded_torrent": true}
+    }"#;
+
+    #[test]
+    fn parse_doctor_output_reads_full_payload_into_status_model() {
+        let report = parse_doctor_output(SAMPLE_DOCTOR_JSON).expect("doctor parses");
+        assert_eq!(report.playr_version, "0.9.0");
+        assert!(report.player.found);
+        assert_eq!(report.player.bin.as_deref(), Some("mpv"));
+        assert!(!report.ytdlp.found);
+        assert!(report.ffmpeg.found);
+        assert!(!report.vpn.present);
+        assert_eq!(report.vpn.interface, None);
+        assert!(report.history.exists);
+        assert!(report.features.embedded_torrent);
+        // Status model: absent VPN surfaces the honest warning line.
+        assert_eq!(
+            vpn_status_line(&report),
+            "VPN: none detected \u{2014} torrent playback needs --allow-no-vpn or a tun interface"
+        );
+        assert_eq!(doctor_args(), vec!["doctor", "--json"]);
+
+        let present =
+            parse_doctor_output(r#"{"vpn":{"present":true,"interface":"wg0","configured":null}}"#)
+                .expect("minimal doctor parses");
+        assert_eq!(vpn_status_line(&present), "VPN: wg0");
+        let unnamed =
+            parse_doctor_output(r#"{"vpn":{"present":true,"interface":null,"configured":null}}"#)
+                .expect("unnamed vpn parses");
+        assert_eq!(vpn_status_line(&unnamed), "VPN: present");
+
+        assert!(parse_doctor_output("not json").is_err());
+        assert!(parse_doctor_output("").is_err());
+    }
+
+    #[test]
+    fn play_vpn_warning_only_for_magnet_hits_without_vpn() {
+        let warning = play_vpn_warning("magnet", Some(false)).expect("magnet + no vpn warns");
+        assert!(warning.contains("will refuse without VPN"), "{warning}");
+        assert!(warning.contains("Linux-only"), "{warning}");
+        // Warn-and-spawn decision: direct/archive hits never warn,
+        // a present VPN never warns, unknown doctor never warns.
+        assert_eq!(play_vpn_warning("archive", Some(false)), None);
+        assert_eq!(play_vpn_warning("page", Some(false)), None);
+        assert_eq!(play_vpn_warning("", Some(false)), None);
+        assert_eq!(play_vpn_warning("magnet", Some(true)), None);
+        assert_eq!(play_vpn_warning("magnet", None), None);
+        assert!(is_torrent_source("Magnet"));
+        assert!(!is_torrent_source("archive"));
+    }
+
+    #[test]
+    fn extract_play_error_picks_final_error_and_joins_continuation() {
+        // The live bug's log shape: VPN gate refuses before any player.
+        let log = "playr: VPN is not connected: no tun0/tun1/wg0/wg1/tailscale0 interface found\n  \
+                   connect your VPN, pass --vpn-iface <name>, or pass --allow-no-vpn to proceed without one\n";
+        let error = extract_play_error(log, false).expect("vpn error extracted");
+        assert!(error.starts_with("playr: VPN is not connected"), "{error}");
+        assert!(error.contains("--allow-no-vpn"), "{error}");
+        assert_eq!(extract_play_error(log, true), None);
+
+        // Per-copy progress lines are not the failure; the final
+        // fatal line (with no streaming of the picked copy) wins.
+        let fallthrough = "playr: skipping \"Dead copy\": torrent failed: timed out waiting for torrent metadata\n\
+                           playr: that copy failed (torrent failed: timed out waiting for torrent metadata); trying the next match\n\
+                           playr: no match for \"sintel\"\n";
+        let error = extract_play_error(fallthrough, false).expect("final error extracted");
+        assert_eq!(error, "playr: no match for \"sintel\"");
+
+        // Streaming (success) lines are never errors.
+        let launched = "playr: streaming \"Sintel.mkv\" from the embedded torrent engine\n";
+        assert_eq!(extract_play_error(launched, false), None);
+        assert!(log_looks_launched(launched));
+
+        // Fallback: last meaningful line on an unexplained failure.
+        assert_eq!(
+            extract_play_error("some odd line\nanother line\n", false).as_deref(),
+            Some("another line")
+        );
+        assert_eq!(extract_play_error("", false), None);
+        assert_eq!(extract_play_error("\n\n", false), None);
     }
 }
