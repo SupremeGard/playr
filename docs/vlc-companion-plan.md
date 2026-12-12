@@ -91,15 +91,64 @@ feature-gated so the core binary/MSRV are untouched.
    that passes or STOP and report), plus default-feature gates
    unaffected (`cargo test --locked`).
 
-## Phase 2 — sequential subagent (after Phase 1 merges)
+## Phase 2 — parallel subagents (after Phase 1 merged: a5a1b8c backend
+## --json, eframe 0.32.0 GUI skeleton; loop smoke-verified headlessly)
 
-GUI polish + control loop, defined once Phase 1 proves the shape:
-quality/season/episode controls, `--next`/`--continue`/history
-buttons, always-on-top/search-window behaviour, and verifying
-playback control (pause/stop via playr's existing RC channel is a
-backend addition if needed — scope decided from Phase 1 findings).
-Also: real-window smoke test on this Wayland box (launch, search
-"sintel", play, screenshot/verify VLC window opened).
+### Task A2 — `history` subcommand (src/cli.rs, src/run.rs, src/history.rs if an accessor is needed, tests/cli.rs)
+
+1. New subcommand `playr history [--json]`:
+   - text (default): one line per entry, most recent first:
+     `{n}. {title}` + (` S{season:02}E{episode:02}` when kind is
+     episode) + ` · resume {h:mm:ss|none} · played {played_at unix}`
+     (played_at stays a raw integer in text mode — terminal users
+     already read the file format; no date formatting in scope).
+   - `--json`: one compact object + newline:
+     `{"entries":[{"title":..,"kind":"movie"|"episode","season":<u32|null>,"episode":<u32|null>,"played_at":<u64>,"position_secs":<u64|null>},...]}`
+     most recent first (played_at descending; ties: later
+     on-disk order first). Nulls explicit (unlike the on-disk
+     omission) for parser simplicity.
+   - Empty/missing history file → `{"entries":[]}` exit 0 (JSON) /
+     `no watch history` line exit 0 (text) — decide text wording in
+     code review style of existing output; must not error.
+2. Reuse `history::load()` exactly as --next/--continue do (same
+   path envs); no new persistence. Add a crate-private accessor on
+   History if entries aren't already reachable.
+3. Unit test for the JSON builder + ordering; e2e with a seeded
+   `$XDG_STATE_HOME/playr/history.json` fixture (existing history
+   e2e tests show the env pattern): assert JSON shape, ordering,
+   and empty-history behaviour.
+
+### Task B2 — GUI controls (src/bin/playr-gui.rs only)
+
+1. Search controls row: quality preset combo
+   (Auto, 144, 240, 360, 480, 720, 1080, 1440, 2160, 4320) and
+   Season/Episode numeric fields (0/empty = unset). Episode set
+   without season → status error, no spawn. Search/play command
+   construction gains `--quality N`, `--season S`, `--episode E`
+   (only when set); the params that produced the displayed results
+   are stored (like `searched_query`) and reused for play.
+2. Buttons: "Next episode" → spawn `playr --next`;
+   "Continue" → spawn `playr --continue` (both detached, status on
+   spawn failure).
+3. History panel: on open (and a Refresh button) spawn
+   `playr history --json`, parse per A2 schema, list rows:
+   title + (`SxxExx`) + position formatted `h:mm:ss` (or "—").
+   Row click plays: movie → `playr "<title>"`; episode →
+   `playr find "<title>" --season S --episode E` (best match,
+   no --pick). Playback always delegated to playr (Shape B).
+4. Unit tests for new pure fns: arg construction with/without
+   controls, episode-without-season validation, history JSON
+   parsing (missing optionals, empty entries), position formatting.
+5. Smoke (report honestly): build,_helper launch under Wayland
+   6s timeout stays-alive check like Phase 1. No screenshot tools.
+
+## After Phase 2
+
+Phase 3 (main): merge, full gates incl. `--features gui` + MSRV gui
+check, real-window smoke (launch, search "sintel", play top hit,
+confirm a VLC window opens — manual, reported), README GUI section,
+CHANGELOG, handoff, release decision with user (minor bump likely;
+release-workflow inclusion of playr-gui decided then).
 
 ## Phase 3 — main agent
 
