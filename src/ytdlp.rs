@@ -376,7 +376,7 @@ fn run_streaming(command: &mut Command) -> Result<StreamedOutput> {
     let stdout_result = child_stdout.read_to_end(&mut stdout);
     let status = child.wait()?;
     stdout_result?;
-    let stderr = stderr_thread.join().unwrap_or_default();
+    let (stderr, _outdated_segment) = stderr_thread.join().unwrap_or_default();
 
     Ok(StreamedOutput {
         status,
@@ -391,13 +391,14 @@ fn run_streaming(command: &mut Command) -> Result<StreamedOutput> {
 /// of waiting for a newline that may never come. A completed segment
 /// carrying an outdated-extractor marker is captured but not forwarded.
 #[derive(Default)]
-struct StderrPump {
+pub(crate) struct StderrPump {
     segment: Vec<u8>,
     captured: Vec<u8>,
+    outdated_segment: Option<String>,
 }
 
 impl StderrPump {
-    fn feed(&mut self, bytes: &[u8], sink: &mut impl Write) {
+    pub(crate) fn feed(&mut self, bytes: &[u8], sink: &mut impl Write) {
         for &byte in bytes {
             self.segment.push(byte);
             if matches!(byte, b'\n' | b'\r') {
@@ -406,10 +407,11 @@ impl StderrPump {
         }
     }
 
-    /// Flush any unterminated tail segment and return the capture.
-    fn finish(mut self, sink: &mut impl Write) -> Vec<u8> {
+    /// Flush any unterminated tail segment and return the capture and the
+    /// first held-back outdated segment, if any.
+    pub(crate) fn finish(mut self, sink: &mut impl Write) -> (Vec<u8>, Option<String>) {
         self.flush_segment(sink);
-        self.captured
+        (self.captured, self.outdated_segment)
     }
 
     fn flush_segment(&mut self, sink: &mut impl Write) {
@@ -421,7 +423,12 @@ impl StderrPump {
             self.captured
                 .drain(..self.captured.len() - MAX_CAPTURED_STDERR / 2);
         }
-        if !segment_is_outdated(&self.segment) {
+        if segment_is_outdated(&self.segment) {
+            if self.outdated_segment.is_none() {
+                let text = String::from_utf8_lossy(&self.segment);
+                self.outdated_segment = Some(text.trim_end_matches(['\r', '\n']).to_owned());
+            }
+        } else {
             // Best-effort: a broken stderr pipe must not fail a download
             // that is otherwise succeeding.
             let _ = sink.write_all(&self.segment);
@@ -482,7 +489,7 @@ mod tests {
             sink,
             b"[download]  42.0% of 10MiB\r[download] 100.0% of 10MiB\n"
         );
-        let captured = pump.finish(&mut sink);
+        let (captured, _outdated_segment) = pump.finish(&mut sink);
         assert_eq!(captured, sink);
     }
 
@@ -495,7 +502,7 @@ mod tests {
         pump.feed(b"WARNING: You are using an out", &mut sink);
         pump.feed(b"dated version of yt-dlp. Please update.\n", &mut sink);
         pump.feed(b"[download] healed progress\n", &mut sink);
-        let captured = pump.finish(&mut sink);
+        let (captured, _outdated_segment) = pump.finish(&mut sink);
         assert_eq!(sink, b"[download] healed progress\n");
         // Held back from the terminal, but captured for classification.
         assert!(String::from_utf8_lossy(&captured).contains("outdated version"));
@@ -507,7 +514,7 @@ mod tests {
         let mut sink: Vec<u8> = Vec::new();
         pump.feed(b"ERROR: HTTP Error 403: Forbidden", &mut sink);
         assert!(sink.is_empty(), "no delimiter yet, nothing forwarded");
-        let captured = pump.finish(&mut sink);
+        let (captured, _outdated_segment) = pump.finish(&mut sink);
         assert_eq!(sink, b"ERROR: HTTP Error 403: Forbidden");
         assert_eq!(captured, sink);
     }
@@ -517,6 +524,68 @@ mod tests {
         assert!(segment_is_outdated(b"ERROR: PLEASE UPDATE now\n"));
         assert!(segment_is_outdated(b"OutDated yt-dlp\n"));
         assert!(!segment_is_outdated(b"[download] 100%\n"));
+    }
+
+    #[test]
+    fn pump_retains_first_outdated_segment_after_capture_drains_past_cap() {
+        let mut pump = StderrPump::default();
+        let mut sink: Vec<u8> = Vec::new();
+        pump.feed(
+            b"WARNING: You are using an outdated version of yt-dlp\n",
+            &mut sink,
+        );
+        // > MAX_CAPTURED_STDERR of progress, in 1 KiB segments, so the
+        // capture drains the early outdated segment from its front.
+        let mut progress = vec![b'x'; 1024];
+        progress.push(b'\n');
+        for _ in 0..300 {
+            pump.feed(&progress, &mut sink);
+        }
+        let (captured, outdated_segment) = pump.finish(&mut sink);
+        assert!(
+            !String::from_utf8_lossy(&captured).contains("outdated version"),
+            "outdated segment drained from the bounded capture"
+        );
+        assert_eq!(
+            outdated_segment.as_deref(),
+            Some("WARNING: You are using an outdated version of yt-dlp")
+        );
+    }
+
+    #[test]
+    fn pump_retains_only_first_outdated_segment() {
+        let mut pump = StderrPump::default();
+        let mut sink: Vec<u8> = Vec::new();
+        pump.feed(b"WARNING: outdated version (first)\n", &mut sink);
+        pump.feed(b"WARNING: Please update yt-dlp (second)\n", &mut sink);
+        let (_captured, outdated_segment) = pump.finish(&mut sink);
+        assert_eq!(
+            outdated_segment.as_deref(),
+            Some("WARNING: outdated version (first)")
+        );
+    }
+
+    #[test]
+    fn pump_returns_no_outdated_segment_when_none_was_held_back() {
+        let mut pump = StderrPump::default();
+        let mut sink: Vec<u8> = Vec::new();
+        pump.feed(b"[download] 100.0% of 10MiB\n", &mut sink);
+        let (_captured, outdated_segment) = pump.finish(&mut sink);
+        assert_eq!(outdated_segment, None);
+    }
+
+    #[test]
+    fn pump_retained_outdated_segment_has_no_trailing_cr_or_lf() {
+        let mut pump = StderrPump::default();
+        let mut sink: Vec<u8> = Vec::new();
+        pump.feed(b"WARNING: outdated version of yt-dlp\r", &mut sink);
+        pump.feed(b"Please update yt-dlp\r\n", &mut sink);
+        let (_captured, outdated_segment) = pump.finish(&mut sink);
+        assert_eq!(
+            outdated_segment.as_deref(),
+            Some("WARNING: outdated version of yt-dlp")
+        );
+        assert!(!outdated_segment.unwrap().ends_with(['\r', '\n']));
     }
 
     #[test]
