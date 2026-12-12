@@ -24,6 +24,10 @@ pub(crate) struct SearchContext {
     pub quality: Option<Height>,
     /// How many hits to keep.
     pub limit: usize,
+    /// Requested season, when the search targets a series episode.
+    pub season: Option<u32>,
+    /// Requested episode, when the search targets a series episode.
+    pub episode: Option<u32>,
 }
 
 /// One title-search engine.

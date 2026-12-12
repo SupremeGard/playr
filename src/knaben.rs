@@ -31,7 +31,7 @@ impl SearchEngine for KnabenEngine {
     }
 
     fn search(&self, context: &SearchContext, query: &str) -> Result<Vec<Hit>> {
-        search(query, context.limit)
+        search(query, context.limit, context.season, context.episode)
     }
 }
 
@@ -44,8 +44,13 @@ impl SearchEngine for KnabenEngine {
 /// the request fails and [`Error::SearchJson`] when the response is not
 /// readable JSON; a well-formed response with an unexpected shape is an
 /// empty result, not an error. Callers (the registry) log and skip.
-pub(crate) fn search(query: &str, limit: usize) -> Result<Vec<Hit>> {
-    let text = get_text(&search_url(query, limit))?;
+pub(crate) fn search(
+    query: &str,
+    limit: usize,
+    season: Option<u32>,
+    episode: Option<u32>,
+) -> Result<Vec<Hit>> {
+    let text = get_text(&search_url(query, limit, season, episode))?;
     let value: Value = serde_json::from_str(&text).map_err(|source| Error::SearchJson {
         service: "Knaben",
         source,
@@ -55,13 +60,29 @@ pub(crate) fn search(query: &str, limit: usize) -> Result<Vec<Hit>> {
 
 /// Knaben query URL: title search, most-seeded first, a few pages'
 /// worth of rows so ranking has something to choose from.
-fn search_url(query: &str, limit: usize) -> String {
+///
+/// Knaben's index holds per-episode releases, so when both a season and
+/// an episode were requested the `sXXeXX` token is appended to the
+/// (already token-stripped) query text; without both, the query is sent
+/// unchanged, keeping movie searches byte-identical.
+fn search_url(query: &str, limit: usize, season: Option<u32>, episode: Option<u32>) -> String {
     let rows = limit.max(1).saturating_mul(4).min(100);
     format!(
         "{}?q={}&o=seeders&d=desc&s={rows}",
         env_or("PLAYR_KNABEN_URL", KNABEN_API),
-        percent_encode(query.trim(), false)
+        percent_encode(&query_with_episode(query, season, episode), false)
     )
+}
+
+/// Query text for Knaben: the trimmed title plus the `sXXeXX` token iff
+/// both season and episode are known.
+fn query_with_episode(query: &str, season: Option<u32>, episode: Option<u32>) -> String {
+    let query = query.trim();
+    match (season, episode) {
+        (Some(season), Some(episode)) if query.is_empty() => format!("s{season:02}e{episode:02}"),
+        (Some(season), Some(episode)) => format!("{query} s{season:02}e{episode:02}"),
+        _ => query.to_string(),
+    }
 }
 
 /// Parse a Knaben v2 response (`{"hits": [...]}`) into hits. Hits with
@@ -160,7 +181,22 @@ mod tests {
 
     #[test]
     fn knaben_url_targets_the_search_api_by_seeders() {
-        let url = search_url("breaking bad", 10);
+        let url = search_url("breaking bad", 10, None, None);
+        assert_eq!(
+            url,
+            "https://api.knaben.org/v2/search?q=breaking%20bad&o=seeders&d=desc&s=40"
+        );
+    }
+
+    #[test]
+    fn knaben_url_carries_the_episode_token_when_season_and_episode_are_known() {
+        let url = search_url("breaking bad", 10, Some(1), Some(2));
+        assert_eq!(
+            url,
+            "https://api.knaben.org/v2/search?q=breaking%20bad%20s01e02&o=seeders&d=desc&s=40"
+        );
+        // Season alone sends no token (unchanged query).
+        let url = search_url("breaking bad", 10, Some(1), None);
         assert_eq!(
             url,
             "https://api.knaben.org/v2/search?q=breaking%20bad&o=seeders&d=desc&s=40"
