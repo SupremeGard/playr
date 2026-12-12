@@ -570,6 +570,8 @@ fn magnet(
             sub_pick,
             keep: cli.keep,
             start_secs,
+            initial_peers: None,
+            disable_dht: false,
         },
     )
 }

@@ -20,6 +20,7 @@
 // tests, which would otherwise read as dead code.
 #![cfg_attr(not(feature = "embedded-torrent"), allow(dead_code))]
 
+use std::net::SocketAddr;
 use std::path::PathBuf;
 
 use tracing::{debug, warn};
@@ -515,6 +516,8 @@ pub(crate) fn serve_magnet(
             sub_pick: None,
             keep: opts.keep,
             start_secs: None,
+            initial_peers: None,
+            disable_dht: false,
         };
         start_embedded(magnet, infohash, &play_opts, false, None)
     }
@@ -549,6 +552,16 @@ pub(crate) struct MagnetPlayOptions<'a> {
     pub keep: bool,
     /// Resume position in seconds, when continuing a previous viewing.
     pub start_secs: Option<u64>,
+    /// Seed peers for the torrent, when given (tests/loopback only).
+    ///
+    /// Production passes `None`; tests use this to point the fetcher
+    /// at a loopback seeder instead of peer discovery.
+    pub initial_peers: Option<&'a [SocketAddr]>,
+    /// Disable DHT peer discovery (tests/loopback only).
+    ///
+    /// Production passes `false`; tests set this to guarantee no
+    /// external traffic.
+    pub disable_dht: bool,
 }
 
 /// Resolve an explicit `--sub-pick` against the ranked subtitle
@@ -728,6 +741,8 @@ fn start_embedded(
         sub_lang,
         sub_pick,
         keep,
+        initial_peers,
+        disable_dht,
         ..
     } = *opts;
 
@@ -756,6 +771,7 @@ fn start_embedded(
             librqbit::SessionOptions {
                 persistence: None,
                 disable_dht_persistence: true,
+                disable_dht,
                 ..Default::default()
             },
         )
@@ -769,6 +785,7 @@ fn start_embedded(
                 Some(librqbit::AddTorrentOptions {
                     output_folder: Some(setup_dir.to_string_lossy().into_owned()),
                     overwrite: true,
+                    initial_peers: initial_peers.map(<[SocketAddr]>::to_vec),
                     ..Default::default()
                 }),
             )
