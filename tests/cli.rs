@@ -833,6 +833,10 @@ fn find_plays_a_1337x_match_through_the_embedded_engine() {
 const KNABEN_BREAKING_BAD: &str = r#"{"hits":[{"title":"Breaking Bad S01E02 1080p WEBRip","hash":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","magnetUrl":"magnet:?xt=urn:btih:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&dn=Breaking+Bad","seeders":42,"date":"2013-11-02T10:00:00+00:00"},{"title":"Breaking Bad S01E03 720p","hash":"BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB","magnetUrl":null,"seeders":7}]}"#;
 
 /// A fixture server where Knaben answers and YTS/1337x have nothing.
+const TVMAZE_SHOW: &str =
+    r#"[{"score":0.9,"show":{"id":1396,"name":"Breaking Bad","premiered":"2008-01-20"}}]"#;
+const TVMAZE_EPISODES: &str = r#"[{"id":1,"name":"Pilot","season":1,"number":1},{"id":2,"name":"Cat's in the Bag…","season":1,"number":2},{"id":3,"name":"…And the Bag's in the River","season":1,"number":3}]"#;
+
 fn knaben_server(_dir: &Path) -> String {
     fixture_server(vec![
         ("v2/search", KNABEN_BREAKING_BAD.to_string()),
@@ -840,6 +844,8 @@ fn knaben_server(_dir: &Path) -> String {
         ("category-search", String::new()),
         ("advancedsearch.php", TWO_MATCHES.to_string()),
         ("/metadata/", SINTEL_FILES.to_string()),
+        ("/search/shows", TVMAZE_SHOW.to_string()),
+        ("/episodes", TVMAZE_EPISODES.to_string()),
     ])
 }
 
@@ -1081,12 +1087,36 @@ fn next_continues_the_most_recent_episode() {
         )
         .env("PLAYR_ARCHIVE_METADATA", format!("{server_base}/metadata"))
         .env("PLAYR_X1337_BASE", &server_base)
+        .env("PLAYR_TVMAZE_API", &server_base)
         .arg("--dry-run")
         .arg("--next")
         .assert()
         .success()
         .stderr(predicate::str::contains("continuing"))
         .stdout(predicate::str::contains("Breaking Bad S01E03 720p"));
+}
+
+#[test]
+fn next_at_the_series_end_reports_finished() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let state = dir.path().join("state");
+    let history_dir = state.join("playr");
+    fs::create_dir_all(&history_dir).expect("state dir");
+    // TVMaze fixture lists up to S01E03, so E03 is the finale here.
+    fs::write(
+        history_dir.join("history.json"),
+        r#"{"version":1,"entries":[{"title":"Breaking Bad S01E03 720p","kind":"episode","season":1,"episode":3,"played_at":100}]}"#,
+    )
+    .expect("seed history");
+    let server_base = knaben_server(dir.path());
+
+    playr()
+        .env("XDG_STATE_HOME", &state)
+        .env("PLAYR_TVMAZE_API", &server_base)
+        .arg("--next")
+        .assert()
+        .code(3)
+        .stderr(predicate::str::contains("no next episode after"));
 }
 
 #[test]

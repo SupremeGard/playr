@@ -81,6 +81,17 @@ pub enum Error {
     #[error("no watched episode to continue from\n  play a series episode first (e.g. playr \"show s01e01\")")]
     NoWatchHistory,
 
+    /// `--next` reached the end of a series (per episode metadata).
+    #[error("no next episode after \"{title}\" S{season:02}E{episode:02} (the series has ended)")]
+    SeriesFinished {
+        /// Show title, cleaned.
+        title: String,
+        /// Last watched season.
+        season: u32,
+        /// Last watched episode.
+        episode: u32,
+    },
+
     /// A `--quality` value outside the supported resolution range.
     #[error("invalid quality height \"{value}\": expected 144..=4320 (e.g. 720, 1080, 2160)")]
     InvalidHeight {
@@ -290,7 +301,9 @@ impl Error {
             | Self::NoWatchHistory
             | Self::TorrentVpnDown { .. }
             | Self::InvalidHeight { .. } => EXIT_USAGE,
-            Self::Unsupported { .. } | Self::NoMatch(_) => EXIT_UNSUPPORTED,
+            Self::Unsupported { .. } | Self::NoMatch(_) | Self::SeriesFinished { .. } => {
+                EXIT_UNSUPPORTED
+            }
             _ => EXIT_FAILURE,
         };
         ExitCode::from(code)
@@ -458,6 +471,21 @@ mod tests {
             "no watched episode to continue from\n  play a series episode first (e.g. playr \"show s01e01\")"
         );
         assert!(Error::NoWatchHistory.is_usage());
+        assert_eq!(
+            Error::SeriesFinished {
+                title: "Dark".to_string(),
+                season: 3,
+                episode: 8,
+            }
+            .to_string(),
+            "no next episode after \"Dark\" S03E08 (the series has ended)"
+        );
+        assert!(!Error::SeriesFinished {
+            title: "Dark".to_string(),
+            season: 3,
+            episode: 8,
+        }
+        .is_usage());
         assert_eq!(
             Error::NoWatchHistory.exit_code(),
             ExitCode::from(EXIT_USAGE)

@@ -33,7 +33,7 @@
     not(test),
     expect(
         dead_code,
-        reason = "TVMaze metadata is not wired into run/cli/history yet (deferred wiring); the fetchers and rollover helpers are exercised by tests and will be called by the integrator"
+        reason = "next_for_title/episode_title/season_episode_count are reserved for episode-list enrichment; --next uses search_show+episodes+next_after"
     )
 )]
 

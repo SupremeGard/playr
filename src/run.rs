@@ -342,9 +342,9 @@ fn record_history(hit: &Hit) {
     }
 }
 
-/// The next episode to continue: clean title plus (season, episode)
-/// after the most recently played episode entry.
-fn next_from_history(history: &crate::history::History) -> Option<(String, u32, u32)> {
+/// The most recently played episode: clean title plus its (season,
+/// episode). The *next* episode is derived by [`resolve_next`].
+fn last_watched_from_history(history: &crate::history::History) -> Option<(String, u32, u32)> {
     use crate::history::HistoryKind;
 
     let latest = history
@@ -354,22 +354,62 @@ fn next_from_history(history: &crate::history::History) -> Option<(String, u32, 
             entry.kind == HistoryKind::Episode && entry.season.is_some() && entry.episode.is_some()
         })
         .max_by_key(|entry| entry.played_at)?;
-    let (season, episode) = history.next_episode(&latest.title)?;
     let parsed = crate::release::parse(&latest.title);
     let title = if parsed.clean_title.is_empty() {
         latest.title.clone()
     } else {
         parsed.clean_title
     };
-    Some((title, season, episode))
+    Some((title, latest.season?, latest.episode?))
+}
+
+/// The episode after `(season, episode)` for `title`: TVMaze metadata
+/// when it answers (correct season rollover, and a definitive
+/// end-of-series), otherwise the same-season heuristic.
+fn resolve_next(title: &str, season: u32, episode: u32) -> Result<(u32, u32)> {
+    let heuristic = (season, episode.saturating_add(1));
+    let show = match crate::tvmaze::search_show(title) {
+        Ok(show) => show,
+        Err(error) => {
+            debug!(%error, title, "tvmaze lookup failed; using same-season next episode");
+            return Ok(heuristic);
+        }
+    };
+    let Some(show) = show else {
+        debug!(
+            title,
+            "tvmaze has no such show; using same-season next episode"
+        );
+        return Ok(heuristic);
+    };
+    let episodes = match crate::tvmaze::episodes(show.id) {
+        Ok(episodes) => episodes,
+        Err(error) => {
+            debug!(%error, title, "tvmaze episode list failed; using same-season next episode");
+            return Ok(heuristic);
+        }
+    };
+    if episodes.is_empty() {
+        debug!(
+            title,
+            "tvmaze returned no episodes; using same-season next episode"
+        );
+        return Ok(heuristic);
+    }
+    crate::tvmaze::next_after(&episodes, season, episode).ok_or_else(|| Error::SeriesFinished {
+        title: title.to_string(),
+        season,
+        episode,
+    })
 }
 
 /// `--next`: continue the most recently watched series at its next episode.
 fn continue_next(cli: &Cli, player: &Player, ytdlp: &YtDlp, spec: &FormatSpec) -> Result<()> {
     let history = crate::history::load(&crate::history::default_history_path());
-    let Some((title, season, episode)) = next_from_history(&history) else {
+    let Some((title, last_season, last_episode)) = last_watched_from_history(&history) else {
         return Err(Error::NoWatchHistory);
     };
+    let (season, episode) = resolve_next(&title, last_season, last_episode)?;
     eprintln!("playr: continuing \"{title}\" S{season:02}E{episode:02}");
     let args = FindArgs {
         query: vec![title.clone()],
@@ -692,7 +732,7 @@ mod tests {
     }
 
     #[test]
-    fn next_from_history_continues_the_latest_series() {
+    fn last_watched_from_history_picks_the_latest_series_episode() {
         use crate::history::{History, HistoryEntry};
 
         let mut history = History::default();
@@ -716,17 +756,18 @@ mod tests {
             50,
         ));
 
-        // Latest played_at wins as the series; the clean title is searched.
+        // Latest played_at wins as the series; the clean title is kept
+        // with that entry's own (season, episode) for resolve_next.
         assert_eq!(
-            next_from_history(&history),
-            Some(("Breaking Bad".to_string(), 1, 4))
+            last_watched_from_history(&history),
+            Some(("Breaking Bad".to_string(), 1, 3))
         );
 
         // No episode entries -> nothing to continue.
         let mut movies_only = History::default();
         movies_only.record(HistoryEntry::movie("Sintel", 100));
-        assert_eq!(next_from_history(&movies_only), None);
-        assert_eq!(next_from_history(&History::default()), None);
+        assert_eq!(last_watched_from_history(&movies_only), None);
+        assert_eq!(last_watched_from_history(&History::default()), None);
     }
 
     #[test]
