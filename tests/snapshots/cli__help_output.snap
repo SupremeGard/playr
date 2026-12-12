@@ -117,6 +117,11 @@ Options:
       --torrent-file <TEXT>
           In a torrent, play the file whose path contains this text (case-insensitive; the largest match wins)
 
+      --sub-lang <CODE>
+          Preferred subtitle language for torrent playback, e.g. `en` or `pt-BR` (case-insensitive)
+          
+          [env: PLAYR_SUB_LANG]
+
   -h, --help
           Print help (see a summary with '-h')
 

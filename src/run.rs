@@ -86,6 +86,7 @@ pub fn run(cli: &Cli) -> Result<()> {
             cli.season,
             cli.episode,
             cli.torrent_file.as_deref(),
+            cli.sub_lang.as_deref(),
             None,
         )
         .map(|_position| ());
@@ -378,6 +379,10 @@ fn display_name(path: &std::path::Path) -> String {
 /// Play a magnet link through the embedded torrent engine, behind the
 /// fail-closed VPN gate. Dry-run prints what would happen without
 /// touching the network or requiring a VPN (or a parseable magnet).
+#[allow(
+    clippy::too_many_arguments,
+    reason = "playback choices threaded from the CLI alongside the player and target"
+)]
 fn magnet(
     cli: &Cli,
     player: &Player,
@@ -385,6 +390,7 @@ fn magnet(
     season: Option<u32>,
     episode: Option<u32>,
     file_hint: Option<&str>,
+    sub_lang: Option<&str>,
     start_secs: Option<u64>,
 ) -> Result<Option<u64>> {
     if cli.print_url || cli.list_formats || cli.download {
@@ -405,7 +411,8 @@ fn magnet(
         };
         let hint_suffix =
             file_hint.map_or_else(String::new, |hint| format!(" file matching \"{hint}\""));
-        println!("embedded torrent (librqbit): magnet \"{name}\"{hint_suffix}");
+        let sub_suffix = sub_lang.map_or_else(String::new, |lang| format!(" subtitles: {lang}"));
+        println!("embedded torrent (librqbit): magnet \"{name}\"{hint_suffix}{sub_suffix}");
         let url = format!("http://127.0.0.1:0/{file}");
         println!(
             "{}",
@@ -426,6 +433,7 @@ fn magnet(
             season,
             episode,
             file_hint,
+            sub_lang,
             keep: cli.keep,
             start_secs,
         },
@@ -566,6 +574,7 @@ fn find_with_episode(
             season,
             episode,
             cli.torrent_file.as_deref(),
+            cli.sub_lang.as_deref(),
             start_secs,
         ) {
             Ok(position) => {

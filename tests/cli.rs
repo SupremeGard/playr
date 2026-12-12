@@ -611,6 +611,50 @@ fn magnet_dry_run_mentions_the_torrent_file_hint() {
 }
 
 #[test]
+fn magnet_dry_run_mentions_the_sub_lang_flag_and_env() {
+    // --sub-lang is threaded into the embedded dry-run plan; offline,
+    // with no VPN or network needed.
+    let dir = tempfile::tempdir().expect("tempdir");
+    let player = logging_player(dir.path());
+
+    playr()
+        .arg("--player")
+        .arg(&player)
+        .arg("--sub-lang")
+        .arg("pt-BR")
+        .arg("-n")
+        .arg("magnet:?xt=urn:btih:a779fa758f2229586eebc2e5960eb32fe5659596&dn=Sintel")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains(
+            "magnet \"Sintel\" subtitles: pt-BR",
+        ));
+
+    // The env form reaches the same plan line.
+    playr()
+        .env("PLAYR_SUB_LANG", "en")
+        .arg("--player")
+        .arg(&player)
+        .arg("-n")
+        .arg("magnet:?xt=urn:btih:a779fa758f2229586eebc2e5960eb32fe5659596&dn=Sintel")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("magnet \"Sintel\" subtitles: en"));
+
+    // Unset: no subtitles segment (existing dry-run lines unchanged).
+    playr()
+        .env_remove("PLAYR_SUB_LANG")
+        .arg("--player")
+        .arg(&player)
+        .arg("-n")
+        .arg("magnet:?xt=urn:btih:a779fa758f2229586eebc2e5960eb32fe5659596&dn=Sintel")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("magnet \"Sintel\"\n"))
+        .stdout(predicate::str::contains("subtitles:").not());
+}
+
+#[test]
 fn torrent_file_hint_does_not_preempt_invalid_magnet_validation() {
     // The offline magnet parse still runs first: an invalid magnet
     // is InvalidMagnet, never TorrentFileNotFound.
