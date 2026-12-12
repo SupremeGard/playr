@@ -80,6 +80,16 @@ pub struct Cli {
     #[arg(long, global = true)]
     pub print_url: bool,
 
+    /// Serve instead of launching the player (for external consumers
+    /// such as the VLC Lua extension): print the playable URL or file
+    /// path on line 1 and `PID <n>` on line 2, flush, then (when there
+    /// is something to serve) block until SIGTERM/SIGINT and clean up
+    /// (session/temp dir removed unless --keep). Direct targets print
+    /// the two lines and exit immediately. Conflicts with --download,
+    /// --print-url, --list-formats and --pipe.
+    #[arg(long, global = true)]
+    pub serve: bool,
+
     /// Show yt-dlp's available formats for the target
     #[arg(short = 'F', long, global = true)]
     pub list_formats: bool,
@@ -229,6 +239,14 @@ pub struct FindArgs {
     /// Play the Nth match (1 is best); use --list to see them
     #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..))]
     pub pick: Option<u32>,
+
+    /// Serve the picked match instead of playing it (see --serve):
+    /// print the URL/file path on line 1 and `PID <n>` on line 2,
+    /// flush, then block until SIGTERM/SIGINT when there is something
+    /// to serve. Without --pick, the best match is served. The VLC
+    /// extension invokes this as `playr find '<q>' --serve-find --pick N`.
+    #[arg(long = "serve-find")]
+    pub serve_find: bool,
 }
 
 /// Arguments for `playr history`.
@@ -319,6 +337,26 @@ mod tests {
         assert_eq!(cli.sub_pick, Some(2));
         let cli = Cli::parse_from(["playr", "https://example.com/a.mp4"]);
         assert_eq!(cli.sub_pick, None);
+    }
+
+    #[test]
+    fn serve_flags_parse_globally_and_on_find() {
+        let cli = Cli::parse_from(["playr", "--serve", "magnet:?xt=urn:btih:x"]);
+        assert!(cli.serve);
+        assert_eq!(cli.target.as_deref(), Some("magnet:?xt=urn:btih:x"));
+
+        // The extension spelling: find subcommand, then --serve-find.
+        let cli = Cli::parse_from(["playr", "find", "sintel", "--serve-find", "--pick", "2"]);
+        let Some(Command::Find(find)) = cli.command else {
+            panic!("expected the find subcommand");
+        };
+        assert!(find.serve_find);
+        assert_eq!(find.pick, Some(2));
+        assert!(!cli.serve);
+
+        // --serve-find is find-only: at top level with a target it is
+        // an unknown argument (use global --serve there instead).
+        assert!(Cli::try_parse_from(["playr", "--serve-find", "sintel"]).is_err());
     }
 
     #[test]

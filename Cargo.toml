@@ -66,6 +66,12 @@ sha2 = "0.10"
 # conventional Unix behaviour so `playr … | head` exits quietly instead
 # of panicking on EPIPE. The library itself never touches signals.
 libc = "0.2.191"
+# SIGTERM/SIGINT wait for --serve modes (src/run.rs): the iterator API
+# blocks a plain thread on a signal pipe, so the serve wait never needs
+# to block_on inside the embedded engine's tokio runtime. Pinned =0.4.6
+# (declares rust-version 1.66; verified on MSRV 1.85, see below) — only
+# the iterator feature (no low-level/channel extras).
+signal-hook = { version = "=0.4.6", default-features = false, features = ["iterator"] }
 # egui front-end, pinned =0.32.0: 0.33+ declares rust-version 1.88 (0.38
 # declares 1.95) while 0.32.0 declares exactly our MSRV 1.85 (verified
 # with `cargo +1.85 check --features gui`). Optional behind `gui`;
