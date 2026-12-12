@@ -119,7 +119,12 @@ a loopback fixture HTTP server (endpoint envs `PLAYR_KNABEN_URL`,
   playr Search dialog in Qt (Tools/Ctrl+K) click-verified — live
   search, history, magnet playback in-VLC via `playr --serve`.
   Known: fork build segfaults on exit (upstream XCB teardown, no
-  panel frames). Next: Phase 2 pruning (module audit vs stock).
+  panel frames). **Phase 2 pruning done**
+  (`docs/minimal-vlc-pruning-findings.md`, fork @ `25fcb1f`):
+  −36% stripped plugins vs stock (262 vs 331 plugins, 9.2M vs
+  14.4M), panel+playback verified on pruned build; known losses
+  incl. no hw decode (VA-API/VDPAU), no DVD/BD/capture/UPnP,
+  no lua. Next: Phase 3 packaging/fork-home decision.
 - **VLC search UI — direction changed to VLC-native Lua extension**
   (user correction; plan in `docs/vlc-lua-plan.md`): search inside
   VLC using VLC's own Lua dialog widgets (`add_text_input`,
