@@ -123,6 +123,7 @@ playr -n https://www.youtube.com/watch?v=ID
 ```text
 playr [OPTIONS] [URL_OR_FILE|TITLE] [-- <player args>...] [COMMAND]
 playr find [OPTIONS] <TITLE>... [-- <player args>...]
+playr history [--json]
 ```
 
 | Option | Meaning |
@@ -152,8 +153,10 @@ playr find [OPTIONS] <TITLE>... [-- <player args>...]
 | `--sub-pick <N>` | Play the Nth subtitle in a torrent (`1` = best match, `0` = none; env `PLAYR_SUB_PICK`). Without it, a TTY prompt offers the choice when several subtitles exist |
 | `setup` | Ensure working `yt-dlp` and `ffmpeg`: report system/managed copies, or download the pinned managed ones (checksum-verified) |
 | `doctor` | Print a capability report: player, yt-dlp, ffmpeg, VPN interface, history path |
+| `history [--json]` | List watch history, most recent first (title, `SxxExx` for episodes, resume position, played-at time); `--json` prints one object with an `entries` array instead. Empty history prints an empty result and exits 0 |
 | `--no-torrent` | Skip Knaben, YTS and 1337x; search only the Internet Archive film collection |
 | `--list` | With `find`: list the matches and exit |
+| `--json` | With `find`: print the matches as one JSON object (implies `--list`); used by `playr-gui` |
 | `--pick <N>` | With `find`: play the Nth match (`1` is best) |
 | `--no-search` | Never treat a bare word as a title; play it as a file or URL |
 | `--no-library` | Skip local film folders and search only the catalog engines |
@@ -273,7 +276,46 @@ Environment variables:
    (`--vpn-iface <NAME>` to require a specific one, `--allow-no-vpn` to
    bypass); without one, `playr` refuses to start torrent traffic.
 
-## 7. Troubleshooting
+## 7. GUI (`playr-gui`)
+
+`playr-gui` is an optional graphical front-end: a search window on top of
+the `playr` binary. Searching is graphical, but playback stays in the
+`vlc` binary via `playr` (Shape B — no embedded player): the GUI shells
+out to `playr find <query> --list --json` to search and to
+`playr find <query> --pick <N>` to play, so the search engines, the
+embedded torrent engine and its VPN gate, watch history, and VLC
+position capture all behave exactly as they do from the terminal.
+
+Build it (the `gui` feature is opt-in and non-default; `eframe` 0.32 is
+pinned so the GUI still builds on the Rust 1.85 MSRV):
+
+```bash
+cargo build --features gui
+# or, installing both binaries:
+cargo install --path . --features gui
+```
+
+That produces `playr-gui` next to `playr` (in the same target profile
+directory for a build, or `~/.cargo/bin/` for an install). It needs a display server
+(Wayland or X11) to open its window, and it finds the `playr` binary as
+a sibling of `playr-gui` when one is there, otherwise as `playr` on
+`PATH`.
+
+Use it by typing a query in the search field — `SxxExx` tokens work, as
+on the terminal, because `playr` parses them — and pressing Enter (or
+the Search button) to search. Up/Down arrows move the selection, `/`
+focuses the search field, and clicking a row, or pressing Enter on the
+selected row, plays it. Optional controls narrow a search: a quality
+preset (Auto or a height such as `720` or `1080`) and season/episode
+fields (0 or empty means unset; an episode without a season is an error
+shown in the status line, and nothing is spawned). "Next episode" and
+"Continue" buttons spawn `playr --next` and `playr --continue`. A
+history panel lists your watch history (loaded with
+`playr history --json`, with a Refresh button): each row shows the
+title, `SxxExx` for episodes, and the saved position; clicking a row
+plays it — a movie by title, an episode with its season and episode.
+
+## 8. Troubleshooting
 
 | Symptom | Cause and fix |
 | ------- | ------------- |
@@ -299,7 +341,7 @@ Environment variables:
 | Wrong film was picked | `playr find "title" --list`, then `--pick <N>`. |
 | A bare word is searched when it is a file | Put `./` in front of the path or add `--no-search`. |
 
-## 8. Exit codes
+## 9. Exit codes
 
 | Code | Meaning |
 | ---- | ------- |
@@ -308,7 +350,7 @@ Environment variables:
 | `2` | Usage error (also what `clap` returns) |
 | `3` | No `yt-dlp` extractor for the target, no media, or no local/catalog match |
 
-## 9. Development
+## 10. Development
 
 ```bash
 cargo fmt --all -- --check
@@ -360,7 +402,7 @@ user output stays on stdout; subprocess access is confined to the wrappers
 and the `sh -c command -v` probe in `util`); torrent traffic runs
 in-process through `embedded` (`librqbit`).
 
-## 10. Limitations
+## 11. Limitations
 
 - No DRM support, by design, and no extractors for unlicensed hosts.
 - Only sites `yt-dlp` supports. A page whose player is plain JavaScript has
