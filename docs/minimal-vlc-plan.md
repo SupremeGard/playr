@@ -64,6 +64,42 @@ frames, no playr frames) — pre-existing in copied tree, not from
 the panel. Phase 2 next: minimal-profile pruning (module audit
 vs stock; first-pass profile was NOT smaller than stock).
 
+## Phase 2 contract — pruning spike (fork branch playr/minimal-profile)
+
+Baseline (spike): 324 vs 314 distinct modules, 329 vs 334 plugin
+.so, 15M vs 15M stripped (stock system VLC). Goal: a reproducible
+minimal configure that is materially smaller, with core playback
+and the playr panel intact.
+
+1. Inventory: `vlc --list` (built fork) vs system `vlc --list`;
+   categorize every module keep/drop with rationale (must-keep:
+   qt, libvlc core, avcodec/avformat/swscale, file/http(s) access,
+   wayland/xcb outputs, pulse/alsa, subtitles, hotkeys;
+   drop-candidates: screensaver, notifications, skins2, ncurses,
+   smb/sftp/nfs/upnp/microdns, dvd/bd, capture (v4l2/screen/vnc),
+   sout/vlm streaming, lua (native panel replaces it), and the
+   long tail of codec/demux/visual extras).
+2. Extend the configure flag set iteratively (each rebuild
+   `make -j12`), recording failures verbatim; save the final exact
+   recipe as `playr-configure.sh` in the fork root (committed).
+3. Measure after each round: module count (`vlc --list | wc -l`
+   style, stating method), plugin .so count, stripped size
+   (`strip` copies to /tmp for measurement only — never strip the
+   build tree in place), binary sizes. Compare vs spike baseline
+   AND system stock, both stated.
+4. Verify final build: dummy-vout/aout play local mp4 + http
+   stream (ffmpeg-generated fixtures in /tmp), offscreen Qt launch,
+   and panel still opens under Wayland (Ctrl+K screenshot, same
+   Hollyland-focus method as Phase 1 — report precisely what's
+   verified).
+5. Commit on fork branch `playr/minimal-profile`:
+   `playr-configure.sh` + `PLAYR-PRUNING.md` (audit table,
+   per-round measurements, final numbers, regressions/known-losses
+   list — e.g. no DVD menus, no screen capture — explicit).
+   No source changes expected; if pruning forces any, minimal and
+   called out. Findings doc carried to main docs-only afterwards
+   by main agent.
+
 ## Phase 0 — build feasibility spike (one subagent, /tmp build)
 
 1. Shallow-clone `3.0.x` to /tmp; obtain build tools without sudo
