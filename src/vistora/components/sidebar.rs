@@ -8,7 +8,7 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::sidebar::{
     Sidebar, SidebarGroup, SidebarHeader, SidebarMenu, SidebarMenuItem,
 };
-use gpui_kit::component::Icon;
+use gpui_kit::component::{ActiveTheme as _, Icon};
 use gpui_kit::ParentElement as _;
 use gpui_kit::{div, App, IntoElement, Styled as _, Window};
 
@@ -18,18 +18,23 @@ use crate::vistora::navigation::Page;
 pub type SelectHandler = Rc<dyn Fn(Page, &mut Window, &mut App)>;
 
 /// Render the sidebar for `current`, grouped by section.
-pub fn render(current: Page, collapsed: bool, on_select: SelectHandler) -> impl IntoElement {
+pub fn render(
+    current: Page,
+    collapsed: bool,
+    on_select: SelectHandler,
+    cx: &mut App,
+) -> impl IntoElement {
     // `Sidebar` stores the header as an `AnyElement` and never forwards
     // `collapsed` to it, and `SidebarHeader` ignores its own flag, so the
     // brand mark must be chosen here: wordmark expanded, icon (centered in
     // the same lane as the menu icons) collapsed.
     let header = if collapsed {
         SidebarHeader::new().child(
-            div()
-                .w_full()
-                .flex()
-                .justify_center()
-                .child(Icon::new(IconName::Clapperboard).size_4()),
+            div().w_full().flex().justify_center().child(
+                Icon::new(IconName::Clapperboard)
+                    .size_4()
+                    .text_color(cx.theme().primary),
+            ),
         )
     } else {
         SidebarHeader::new().child("VISTORA")

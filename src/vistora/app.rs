@@ -1069,6 +1069,7 @@ impl Render for VistoraView {
                         self.page,
                         self.collapsed,
                         on_select,
+                        cx,
                     ))
                     .child(
                         div()
