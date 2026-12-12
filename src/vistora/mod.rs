@@ -41,7 +41,10 @@ fn ensure_tls_provider() {
 pub fn run() {
     ensure_tls_provider();
     application()
-        .with_assets(gpui_kit::assets::Assets)
+        // AllAssets (full Lucide catalog), not Assets: the component
+        // bundle only embeds icons gpui-component itself draws, so app
+        // icons like Home/Compass/Clapperboard rendered blank.
+        .with_assets(gpui_kit::assets::AllAssets)
         .run(|cx| {
             init(cx);
             theme::apply(cx);
