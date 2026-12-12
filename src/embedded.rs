@@ -23,7 +23,9 @@
 use std::net::SocketAddr;
 use std::path::PathBuf;
 
-use tracing::{debug, warn};
+#[cfg(feature = "embedded-torrent")]
+use tracing::debug;
+use tracing::warn;
 
 use crate::error::{Error, Result};
 use crate::history::SubtitlePref;
