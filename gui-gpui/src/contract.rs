@@ -894,16 +894,18 @@ pub fn find_history_match<'a>(
     m: &FindMatch,
 ) -> Option<&'a HistoryEntry> {
     let title_eq = |a: &str, b: &str| a.trim().eq_ignore_ascii_case(b.trim());
-    entries.iter().find(|entry| {
-        (title_eq(&entry.title, &m.title) || title_eq(&entry.title, &m.describe))
-            && entry.season == m.season
-            && entry.episode == m.episode
-    })
-    .or_else(|| {
-        entries
-            .iter()
-            .find(|entry| title_eq(&entry.title, &m.title) || title_eq(&entry.title, &m.describe))
-    })
+    entries
+        .iter()
+        .find(|entry| {
+            (title_eq(&entry.title, &m.title) || title_eq(&entry.title, &m.describe))
+                && entry.season == m.season
+                && entry.episode == m.episode
+        })
+        .or_else(|| {
+            entries.iter().find(|entry| {
+                title_eq(&entry.title, &m.title) || title_eq(&entry.title, &m.describe)
+            })
+        })
 }
 
 /// Compose play params for the detail Sheet: the search-time base params
@@ -1454,7 +1456,10 @@ mod tests {
             movies.iter().map(|m| m.index).collect::<Vec<_>>(),
             vec![5, 7]
         );
-        assert_eq!(tv.iter().map(|m| m.index).collect::<Vec<_>>(), vec![2, 9, 4]);
+        assert_eq!(
+            tv.iter().map(|m| m.index).collect::<Vec<_>>(),
+            vec![2, 9, 4]
+        );
         assert!(partition_matches(&[]).0.is_empty());
         assert!(partition_matches(&[]).1.is_empty());
     }
@@ -1539,7 +1544,7 @@ mod tests {
         let exact = FindMatch {
             title: "Some Show".to_owned(),
             season: Some(1),
-            episode: 2,
+            episode: Some(2),
             ..Default::default()
         };
         assert_eq!(
