@@ -88,7 +88,11 @@ a loopback fixture HTTP server (endpoint envs `PLAYR_KNABEN_URL`,
   `--list-formats` output remains captured-and-replayed by design.
 - Subtitle language *selection* when multiple tagged subs exist uses
   preference tiers (`--sub-lang`), not an interactive picker.
-- v2-only (BEP-52) magnets unsupported (v1 infohash required).
+- v2-only (BEP-52) magnets unsupported — spike verdict NO-GO
+  (`docs/v2-spike-findings.md`): librqbit 8.1.1 *and* 9.1.0 reject v2
+  at the add stage (Id20/SHA-1/`pieces`-required metainfo throughout);
+  9.x also needs MSRV 1.88 and breaks compile. Revisit only when
+  upstream librqbit ships actual v2 streaming.
 - `PlayerBackend` trait still deferred (single backend; speculative).
 
 ## Quick smoke checks
