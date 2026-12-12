@@ -1369,6 +1369,64 @@ fn episode_token_in_the_query_is_detected_and_stripped() {
         ));
 }
 
+/// Pack-dominated Knaben response for the episode-token query: the
+/// wrong-season 2160p pack out-seeds everything, the S01 pack is
+/// second, and the S01E02 episode file is last.
+const KNABEN_SERIES_PACKS: &str = r#"{"hits":[{"title":"Breaking Bad S05 2160p WEBRip","hash":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","magnetUrl":"magnet:?xt=urn:btih:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&dn=Breaking+Bad+S05","seeders":999},{"title":"Breaking Bad S01 1080p WEBRip","hash":"BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB","magnetUrl":"magnet:?xt=urn:btih:BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB&dn=Breaking+Bad+S01","seeders":500},{"title":"Breaking Bad S01E02 720p WEBRip","hash":"CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC","magnetUrl":"magnet:?xt=urn:btih:CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC&dn=Breaking+Bad+S01E02","seeders":10}]}"#;
+
+#[test]
+fn episode_token_query_surfaces_the_episode_hit_over_packs() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    // The token-specific route is listed first and matches only when
+    // the s01e02 token reaches Knaben's query string; a tokenless
+    // query falls through to the empty v2/search answer.
+    let server_base = fixture_server(vec![
+        ("s01e02", KNABEN_SERIES_PACKS.to_string()),
+        ("v2/search", "{}".to_string()),
+        ("list_movies", YTS_EMPTY.to_string()),
+        ("category-search", String::new()),
+        ("advancedsearch.php", TWO_MATCHES.to_string()),
+        ("/metadata/", SINTEL_FILES.to_string()),
+        ("/search/shows", TVMAZE_SHOW.to_string()),
+        ("/episodes", TVMAZE_EPISODES.to_string()),
+    ]);
+
+    let output = playr()
+        .env("PLAYR_KNABEN_URL", format!("{server_base}/v2/search"))
+        .env(
+            "PLAYR_YTS_URL",
+            format!("{server_base}/api/v2/list_movies.json"),
+        )
+        .env(
+            "PLAYR_ARCHIVE_API",
+            format!("{server_base}/advancedsearch.php"),
+        )
+        .env("PLAYR_ARCHIVE_METADATA", format!("{server_base}/metadata"))
+        .env("PLAYR_X1337_BASE", &server_base)
+        .env("PLAYR_TVMAZE_API", &server_base)
+        .env("PLAYR_TVMAZE_CACHE_DIR", dir.path().join("tvmaze-cache"))
+        .args(["find", "breaking bad s01e02", "--list"])
+        .output()
+        .expect("run playr find with an episode token");
+    assert!(output.status.success(), "exit: {:?}", output.status);
+    let stdout = String::from_utf8(output.stdout).expect("stdout is utf8");
+    let lines: Vec<&str> = stdout.lines().collect();
+    assert!(
+        lines[0].contains("1. Breaking Bad S01E02 720p"),
+        "first line is the S01E02 hit: {stdout:?}"
+    );
+    let pos = |needle: &str| {
+        lines
+            .iter()
+            .position(|line| line.contains(needle))
+            .unwrap_or_else(|| panic!("{needle:?} in listing: {stdout:?}"))
+    };
+    assert!(
+        pos("Breaking Bad S01 1080p") < pos("Breaking Bad S05 2160p"),
+        "S01 pack ranks above the S05 pack: {stdout:?}"
+    );
+}
+
 #[test]
 fn episode_without_season_is_a_usage_error() {
     playr()

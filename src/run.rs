@@ -801,6 +801,8 @@ fn find_with_episode(
     let context = SearchContext {
         quality: cli.quality,
         limit: SEARCH_LIMIT,
+        season,
+        episode,
     };
     let mut hits = if cli.no_torrent {
         Vec::new()
@@ -943,6 +945,8 @@ fn serve_find_with_episode(
     let context = SearchContext {
         quality: cli.quality,
         limit: SEARCH_LIMIT,
+        season,
+        episode,
     };
     let mut hits = if cli.no_torrent {
         Vec::new()
@@ -1347,29 +1351,80 @@ fn continue_latest(cli: &Cli, player: &Player, ytdlp: &YtDlp, spec: &FormatSpec)
     )
 }
 
-/// Stable partition: hits for the requested season (and episode, when
-/// given) move ahead of the rest, preserving ranking within each side.
-/// No season requested: order untouched. A hit whose parsed range
-/// spans the wanted episode counts as a match for it.
-fn prefer_episode(hits: &mut Vec<Hit>, season: Option<u32>, episode: Option<u32>) {
+/// Tiered stable ordering for a series request: hits are sorted by
+/// tier with a stable sort, so ranking within each tier is preserved
+/// exactly. No season requested: order untouched (movie path).
+///
+/// With an episode requested (`s`/`e`):
+/// 0. exact episode: season == s && episode == e (no range end)
+/// 1. episode range: season == s && start <= e <= end
+/// 2. matching-season pack: is_pack && season == s && episode.is_none()
+/// 3. covering pack (see the note in `episode_tier`)
+/// 4. rest
+///
+/// Season only: season == s first (today's behaviour), then covering
+/// packs, then rest.
+fn prefer_episode(hits: &mut [Hit], season: Option<u32>, episode: Option<u32>) {
     let Some(season) = season else {
         return;
     };
-    let matches = |hit: &Hit| {
-        hit.season == Some(season)
-            && episode.is_none_or(|wanted| {
-                hit.episode == Some(wanted)
-                    || matches!(
-                        (hit.episode, hit.episode_end),
-                        (Some(start), Some(end)) if (start..=end).contains(&wanted)
-                    )
-            })
-    };
-    let taken = std::mem::take(hits);
-    let (mut matching, rest): (Vec<Hit>, Vec<Hit>) = taken.into_iter().partition(matches);
-    let mut rest = rest;
-    matching.append(&mut rest);
-    *hits = matching;
+    hits.sort_by_key(|hit| episode_tier(hit, season, episode));
+}
+
+/// Tier for one hit under a requested season (and episode, when given);
+/// lower sorts first. See [`prefer_episode`].
+fn episode_tier(hit: &Hit, season: u32, episode: Option<u32>) -> u8 {
+    // Tier 3 (covering pack): a pack whose encoded range covers the
+    // wanted season. Ambiguity, accepted: the release parser does not
+    // actually store a season range here — `S01-S05` parses as a bare
+    // `S01` (season = Some(1), episode = None, episode_end = None,
+    // is_pack = true, indistinguishable from a plain S01 pack), and
+    // `episode_end` otherwise carries an *episode* range end
+    // (`S01E02-E03`) on non-pack hits. So this tier only fires for hits
+    // whose `episode_end` was encoded as a season-range end (season =
+    // range start, `<=` the wanted season so an `S01-S05` pack counts
+    // for season 1 too, end >= wanted season); real `S01-S05` titles
+    // land in tier 2 when the wanted season is their start season and
+    // in the rest otherwise. Best-effort ordering only.
+    let covering_pack = hit.is_pack
+        && hit.episode.is_none()
+        && matches!(hit.season, Some(start) if start <= season)
+        && hit.episode_end.is_some_and(|end| end >= season);
+    episode.map_or_else(
+        || {
+            if hit.season == Some(season) {
+                0
+            } else if covering_pack {
+                1
+            } else {
+                2
+            }
+        },
+        |wanted| {
+            if hit.season == Some(season)
+                && hit.episode == Some(wanted)
+                && hit.episode_end.is_none()
+            {
+                0
+            } else if hit.season == Some(season)
+                && matches!(
+                    (hit.episode, hit.episode_end),
+                    (Some(start), Some(end)) if (start..=end).contains(&wanted)
+                )
+            {
+                1
+            } else if covering_pack {
+                // Checked before tier 2 so a covering pack that also
+                // starts at the wanted season ranks below a plain
+                // matching-season pack regardless of input order.
+                3
+            } else if hit.is_pack && hit.season == Some(season) && hit.episode.is_none() {
+                2
+            } else {
+                4
+            }
+        },
+    )
 }
 
 fn pick_index(hits: &[Hit], wanted: Option<u32>) -> Result<usize> {
@@ -1775,6 +1830,75 @@ mod tests {
         assert_eq!(hits[0].season, None);
         prefer_episode(&mut hits, Some(2), None);
         assert_eq!(hits[0].season, Some(2));
+    }
+
+    #[test]
+    fn episode_preference_surfaces_episode_hits_over_packs_in_tiers() {
+        use crate::search::HitSource;
+        let hit = |title: &str,
+                   season: Option<u32>,
+                   episode: Option<u32>,
+                   end: Option<u32>,
+                   is_pack: bool| Hit {
+            title: title.to_string(),
+            year: None,
+            downloads: 0,
+            seeds: 0,
+            quality: None,
+            season,
+            episode,
+            episode_end: end,
+            is_pack,
+            source: HitSource::Archive {
+                identifier: "x".to_string(),
+            },
+        };
+        // Ranked (wrong-season pack first) as a pack-dominated search
+        // returns them. The S01-S05 hit uses the tier-3 encoding
+        // (season = range start, episode_end = range end); see the
+        // covering-pack note in `episode_tier` for how the release
+        // parser actually encodes that title today.
+        let fixture = || {
+            vec![
+                hit("S05 pack", Some(5), None, None, true),
+                hit("S01 pack", Some(1), None, None, true),
+                hit("S01E02 exact", Some(1), Some(2), None, false),
+                hit("S01E02-E03 range", Some(1), Some(2), Some(3), false),
+                hit("S01-S05 pack", Some(1), None, Some(5), true),
+                hit("movie", None, None, None, false),
+            ]
+        };
+        let titles = |hits: &[Hit]| hits.iter().map(|hit| hit.title.clone()).collect::<Vec<_>>();
+
+        let mut hits = fixture();
+        prefer_episode(&mut hits, Some(1), Some(2));
+        assert_eq!(
+            titles(&hits),
+            [
+                "S01E02 exact",
+                "S01E02-E03 range",
+                "S01 pack",
+                "S01-S05 pack",
+                "S05 pack",
+                "movie",
+            ]
+        );
+
+        // Season only: every season-matching hit first, in original
+        // relative order, then the rest as ranked.
+        let mut hits = fixture();
+        prefer_episode(&mut hits, Some(1), None);
+        assert_eq!(
+            titles(&hits),
+            [
+                "S01 pack",
+                "S01E02 exact",
+                "S01E02-E03 range",
+                "S01-S05 pack",
+                "S05 pack",
+                "movie",
+            ]
+        );
     }
 
     #[test]
