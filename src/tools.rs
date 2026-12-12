@@ -774,7 +774,9 @@ mod tests {
     fn lock_spec_env() -> MutexGuard<'static, ()> {
         // Recover a poisoned lock (a panicked override test must not
         // cascade into unrelated failures).
-        SPEC_ENV_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+        SPEC_ENV_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     #[test]
