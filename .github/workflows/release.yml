@@ -15,9 +15,10 @@ name: release
 # musl targets produce a single statically-linked binary that runs on
 # any distro (glibc or musl) and in scratch/minimal containers, so a
 # second gnu build would only add matrix cost and a duplicate artifact
-# users cannot tell apart. playr's deps are pure Rust + rustls/ureq
-# (no OpenSSL, no C toolchain deps beyond the linker), so the musl
-# static link loses nothing here.
+# users cannot tell apart. The C deps in the tree (ring, aws-lc-sys via
+# librqbit's SHA1 wrapper) must be compiled with a musl-targeting C
+# compiler, which is why the aarch64-musl build below uses `cross`
+# instead of the host GNU cross-gcc.
 #
 # Best-effort targets: x86_64/aarch64 musl and windows/macos runners
 # cannot be fully verified from a Linux dev machine. librqbit, tokio
@@ -63,13 +64,16 @@ jobs:
             artifact_ext: ""
             apt: "musl-tools"
             linker: ""
-          # Cross-compiled on an x86_64 runner with the GNU aarch64
-          # linker; see the build step for how `linker` is exported.
+          # Cross-compiled with `cross` (its image provides the proper
+          # musl-gcc toolchain): the GNU aarch64 gcc compiles aws-lc-sys
+          # against glibc headers, which then fails to link into musl
+          # (undefined __isoc23_sscanf etc.) — verified in CI run logs.
           - target: aarch64-unknown-linux-musl
             os: ubuntu-latest
             artifact_ext: ""
-            apt: "musl-tools gcc-aarch64-linux-gnu"
-            linker: "aarch64-linux-gnu-gcc"
+            apt: ""
+            linker: ""
+            cross: true
           # macos-latest is native arm64, so this is not a cross build.
           - target: aarch64-apple-darwin
             os: macos-latest
@@ -112,17 +116,25 @@ jobs:
           esac
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
+      - name: Install cross
+        if: matrix.cross == true
+        uses: taiki-e/install-action@cross
+
       - name: Build
         shell: bash
         run: |
           # CARGO_TARGET_<TARGET>_LINKER cannot be set conditionally from
           # the `env:` block, so export it here when the matrix entry
-          # names a linker (aarch64 musl cross build only).
+          # names a linker.
           if [ -n "${{ matrix.linker }}" ]; then
             upper="$(printf '%s' '${{ matrix.target }}' | tr '[:lower:]-' '[:upper:]_')"
             export "CARGO_TARGET_${upper}_LINKER=${{ matrix.linker }}"
           fi
-          cargo build --release --locked --target ${{ matrix.target }}
+          if [ "${{ matrix.cross }}" = "true" ]; then
+            cross build --release --locked --target ${{ matrix.target }}
+          else
+            cargo build --release --locked --target ${{ matrix.target }}
+          fi
 
       - name: Package binary and checksum
         shell: bash
