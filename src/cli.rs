@@ -60,6 +60,10 @@ pub struct Cli {
     #[arg(long, global = true)]
     pub next: bool,
 
+    /// Resume the most recently watched title at its saved position
+    #[arg(long = "continue", global = true)]
+    pub continue_playback: bool,
+
     /// Play only the audio track
     #[arg(short, long, global = true)]
     pub audio: bool,

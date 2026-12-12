@@ -1101,6 +1101,54 @@ fn next_without_history_is_a_usage_error() {
         .stderr(predicate::str::contains("no watched episode"));
 }
 
+#[test]
+fn continue_resumes_the_latest_movie_at_its_saved_position() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let state = dir.path().join("state");
+    let history_dir = state.join("playr");
+    fs::create_dir_all(&history_dir).expect("state dir");
+    fs::write(
+        history_dir.join("history.json"),
+        r#"{"version":1,"entries":[{"title":"Sintel","kind":"movie","played_at":100,"position_secs":3723}]}"#,
+    )
+    .expect("seed history");
+    let server_base = fake_catalog(dir.path(), TWO_MATCHES, SINTEL_FILES);
+
+    // Default player is vlc, so the resume argument is --start-time.
+    playr()
+        .env("XDG_STATE_HOME", &state)
+        .env("PLAYR_KNABEN_URL", format!("{server_base}/v2/search"))
+        .env(
+            "PLAYR_YTS_URL",
+            format!("{server_base}/api/v2/list_movies.json"),
+        )
+        .env(
+            "PLAYR_ARCHIVE_API",
+            format!("{server_base}/advancedsearch.php"),
+        )
+        .env("PLAYR_ARCHIVE_METADATA", format!("{server_base}/metadata"))
+        .env("PLAYR_X1337_BASE", &server_base)
+        .arg("--dry-run")
+        .arg("--continue")
+        .assert()
+        .success()
+        .stderr(predicate::str::contains("resuming"))
+        .stdout(predicate::str::contains("--start-time=3723"))
+        .stdout(predicate::str::contains("sintel-1080.mp4"));
+}
+
+#[test]
+fn continue_without_history_is_a_usage_error() {
+    let dir = tempfile::tempdir().expect("tempdir");
+
+    playr()
+        .env("XDG_STATE_HOME", dir.path().join("state"))
+        .arg("--continue")
+        .assert()
+        .code(2)
+        .stderr(predicate::str::contains("no watched episode"));
+}
+
 /// Run `playr` and return its stdout as text (snapshot helper).
 fn stdout_of(playr: &mut Command) -> String {
     let output = playr.assert().success().get_output().clone();

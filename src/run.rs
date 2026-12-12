@@ -1,4 +1,10 @@
 //! Orchestration: decide *what* to play, then hand it to the player.
+//!
+//! Catalog plays record watch history (with the mpv-captured resume
+//! position when available). `--next` continues a series at its next
+//! episode; `--continue` replays the latest title (movie or episode)
+//! and the catalog pipeline resumes it at the position stored for
+//! that exact title, when one was recorded.
 
 use std::fs;
 use std::path::PathBuf;
@@ -49,6 +55,10 @@ pub fn run(cli: &Cli) -> Result<()> {
         return continue_next(cli, &player, &ytdlp, &spec);
     }
 
+    if cli.continue_playback {
+        return continue_latest(cli, &player, &ytdlp, &spec);
+    }
+
     if let Some(CliCommand::Find(args)) = &cli.command {
         return find(cli, &player, &ytdlp, &spec, args);
     }
@@ -56,7 +66,7 @@ pub fn run(cli: &Cli) -> Result<()> {
     let target = cli.target.as_deref().ok_or(Error::NothingToPlay)?;
 
     if is_magnet(target) {
-        return magnet(cli, &player, target, cli.season, cli.episode);
+        return magnet(cli, &player, target, cli.season, cli.episode, None).map(|_position| ());
     }
 
     if !cli.no_search && looks_like_title(target) {
@@ -126,7 +136,8 @@ fn magnet(
     target: &str,
     season: Option<u32>,
     episode: Option<u32>,
-) -> Result<()> {
+    start_secs: Option<u64>,
+) -> Result<Option<u64>> {
     if cli.print_url || cli.list_formats || cli.download {
         return Err(Error::MagnetFlagsUnsupported);
     }
@@ -147,9 +158,9 @@ fn magnet(
         let url = format!("http://127.0.0.1:0/{file}");
         println!(
             "{}",
-            describe(&player.build(&url, &cli.player_args, cli.audio))
+            describe(&player.build_from(&url, &cli.player_args, cli.audio, None, start_secs))
         );
-        return Ok(());
+        return Ok(None);
     }
 
     let parsed = crate::embedded::parse_magnet(target)?;
@@ -164,10 +175,9 @@ fn magnet(
             season,
             episode,
             keep: cli.keep,
-            start_secs: None,
+            start_secs,
         },
     )
-    .map(|_position| ())
 }
 
 /// Search by title, then play the chosen match.
@@ -258,8 +268,17 @@ fn find_with_episode(
     // search: try the chosen match, then each following one, and
     // finally the Archive's best copy. A VPN-down error is fatal
     // instead (see `Error::is_usage`): no copy can work without a VPN.
+    // Resume positions keyed by the exact (normalized) hit title: a
+    // catalog hit whose title was recorded with a position resumes
+    // there. `--continue` picks the latest title; this lookup is what
+    // attaches the saved position to the chosen hit.
+    let resume_history = crate::history::load(&crate::history::default_history_path());
     let mut last_error: Option<Error> = None;
     for hit in &hits[start..] {
+        let start_secs = resume_history
+            .last_played(&hit.title)
+            .and_then(|entry| entry.position_secs)
+            .filter(|secs| *secs > 0);
         let source = match search::best_source(hit, cli.quality) {
             Ok(source) => source,
             Err(error) => {
@@ -272,14 +291,14 @@ fn find_with_episode(
         info!(title = %source.title, magnet = is_magnet(&source.url), "catalog match");
 
         if !is_magnet(&source.url) {
-            let result = play(cli, player, ytdlp, spec, &source.url);
+            let result = play_inner(cli, player, ytdlp, spec, &source.url, start_secs);
             record_if_played(cli, hit, &result);
-            return result;
+            return result.map(|_position| ());
         }
-        match magnet(cli, player, &source.url, season, episode) {
-            Ok(()) => {
+        match magnet(cli, player, &source.url, season, episode, start_secs) {
+            Ok(position) => {
                 if !cli.dry_run {
-                    record_history(hit);
+                    record_history(hit, position);
                 }
                 return Ok(());
             }
@@ -305,9 +324,13 @@ fn find_with_episode(
             let source = search::best_source(hit, cli.quality)?;
             eprintln!("playr: matched \"{}\"", hit.describe());
             info!(title = %source.title, magnet = is_magnet(&source.url), "catalog match");
-            let result = play(cli, player, ytdlp, spec, &source.url);
+            let start_secs = resume_history
+                .last_played(&hit.title)
+                .and_then(|entry| entry.position_secs)
+                .filter(|secs| *secs > 0);
+            let result = play_inner(cli, player, ytdlp, spec, &source.url, start_secs);
             record_if_played(cli, hit, &result);
-            return result;
+            return result.map(|_position| ());
         }
     }
 
@@ -317,26 +340,35 @@ fn find_with_episode(
 /// Record a successfully played catalog hit in the watch history.
 /// Dry-runs record nothing (nothing was watched), and history failures
 /// are logged only — they must never fail a playback that succeeded.
-fn record_if_played(cli: &Cli, hit: &Hit, result: &Result<()>) {
-    if result.is_ok() && !cli.dry_run {
-        record_history(hit);
+fn record_if_played(cli: &Cli, hit: &Hit, result: &Result<Option<u64>>) {
+    if let Ok(position) = result {
+        if !cli.dry_run {
+            record_history(hit, *position);
+        }
     }
 }
 
-fn record_history(hit: &Hit) {
+fn record_history(hit: &Hit, position_secs: Option<u64>) {
     use crate::history::{HistoryEntry, HistoryKind};
 
     let path = crate::history::default_history_path();
     let mut history = crate::history::load(&path);
     let entry = if hit.season.is_some() {
-        HistoryEntry::now(
+        HistoryEntry::now_with_position(
             hit.title.clone(),
             HistoryKind::Episode,
             hit.season,
             hit.episode,
+            position_secs,
         )
     } else {
-        HistoryEntry::now(hit.title.clone(), HistoryKind::Movie, None, None)
+        HistoryEntry::now_with_position(
+            hit.title.clone(),
+            HistoryKind::Movie,
+            None,
+            None,
+            position_secs,
+        )
     };
     history.record(entry);
     if let Err(error) = crate::history::save(&path, &history) {
@@ -391,6 +423,53 @@ fn continue_next(cli: &Cli, player: &Player, ytdlp: &YtDlp, spec: &FormatSpec) -
     )
 }
 
+/// The latest title to resume: clean title plus its stored
+/// season/episode, for any entry kind. Movies resume with no
+/// season/episode, so the plain movie search replays the film; an
+/// episode entry replays that same episode.
+fn latest_from_history(
+    history: &crate::history::History,
+) -> Option<(String, Option<u32>, Option<u32>)> {
+    use crate::history::HistoryKind;
+
+    let latest = history
+        .latest()
+        .filter(|entry| !entry.title.trim().is_empty())?;
+    let parsed = crate::release::parse(&latest.title);
+    let title = if parsed.clean_title.is_empty() {
+        latest.title.clone()
+    } else {
+        parsed.clean_title
+    };
+    let (season, episode) = if latest.kind == HistoryKind::Episode {
+        (latest.season, latest.episode)
+    } else {
+        (None, None)
+    };
+    Some((title, season, episode))
+}
+
+/// `--continue`: replay the most recently watched title. The resume
+/// position itself is attached inside the catalog pipeline, which
+/// looks it up by the chosen hit's title (see `find_with_episode`).
+fn continue_latest(cli: &Cli, player: &Player, ytdlp: &YtDlp, spec: &FormatSpec) -> Result<()> {
+    let history = crate::history::load(&crate::history::default_history_path());
+    let Some((title, season, episode)) = latest_from_history(&history) else {
+        // Shared with `--next`: with no history at all there is nothing
+        // to continue from, episode wording notwithstanding.
+        return Err(Error::NoWatchHistory);
+    };
+    eprintln!("playr: resuming \"{title}\"");
+    let args = FindArgs {
+        query: vec![title.clone()],
+        list: false,
+        pick: None,
+    };
+    find_with_episode(
+        cli, player, ytdlp, spec, &args, &title, &title, season, episode,
+    )
+}
+
 /// Stable partition: hits for the requested season (and episode, when
 /// given) move ahead of the rest, preserving ranking within each side.
 /// No season requested: order untouched. A hit whose parsed range
@@ -437,9 +516,24 @@ fn pick_index(hits: &[Hit], wanted: Option<u32>) -> Result<usize> {
 }
 
 fn play(cli: &Cli, player: &Player, ytdlp: &YtDlp, spec: &FormatSpec, target: &str) -> Result<()> {
+    play_inner(cli, player, ytdlp, spec, target, None).map(|_position| ())
+}
+
+/// Play a target, optionally resuming at `start_secs`, returning the
+/// player-reported final position when one was captured (mpv IPC on
+/// Unix; pipe and merged-download paths report what they can — pipe
+/// mode captures nothing for now). Formats/downloads report `None`.
+fn play_inner(
+    cli: &Cli,
+    player: &Player,
+    ytdlp: &YtDlp,
+    spec: &FormatSpec,
+    target: &str,
+    start_secs: Option<u64>,
+) -> Result<Option<u64>> {
     if cli.list_formats {
         ytdlp.ensure_installed()?;
-        return ytdlp.formats(target);
+        return ytdlp.formats(target).map(|()| None);
     }
 
     if cli.download {
@@ -453,19 +547,30 @@ fn play(cli: &Cli, player: &Player, ytdlp: &YtDlp, spec: &FormatSpec, target: &s
             path: dir.clone(),
             source,
         })?;
-        return ytdlp.download(target, spec, &dir, cli.dry_run);
+        return ytdlp
+            .download(target, spec, &dir, cli.dry_run)
+            .map(|()| None);
     }
 
     match decide(cli, ytdlp, spec, target)? {
         Source::Direct(url) => {
             if cli.print_url {
                 println!("{url}");
-                return Ok(());
+                return Ok(None);
             }
             if !cli.dry_run {
                 player.ensure_installed()?;
             }
-            player.play(&url, &cli.player_args, cli.audio, cli.dry_run)
+            let ipc_socket = Player::default_ipc_socket_path();
+            player.play_from(
+                &url,
+                &cli.player_args,
+                cli.audio,
+                cli.dry_run,
+                None,
+                start_secs,
+                Some(&ipc_socket),
+            )
         }
         Source::Merge => {
             if cli.print_url {
@@ -475,9 +580,10 @@ fn play(cli: &Cli, player: &Player, ytdlp: &YtDlp, spec: &FormatSpec, target: &s
                 player.ensure_installed()?;
             }
             if cli.pipe {
-                return pipe(cli, player, ytdlp, spec, target);
+                // Deferred: no resume/capture plumbing through --pipe yet.
+                return pipe(cli, player, ytdlp, spec, target).map(|()| None);
             }
-            play_merged(cli, player, ytdlp, spec, target)
+            play_merged(cli, player, ytdlp, spec, target, start_secs)
         }
     }
 }
@@ -528,7 +634,8 @@ fn play_merged(
     ytdlp: &YtDlp,
     spec: &FormatSpec,
     target: &str,
-) -> Result<()> {
+    start_secs: Option<u64>,
+) -> Result<Option<u64>> {
     let dir = temp_dir();
     fs::create_dir_all(&dir).map_err(|source| Error::TempDir {
         path: dir.clone(),
@@ -538,11 +645,15 @@ fn play_merged(
     let media = ytdlp.fetch(target, spec, &dir)?;
     debug!(path = %media.display(), "merged download ready");
 
-    let result = player.play(
+    let ipc_socket = Player::default_ipc_socket_path();
+    let result = player.play_from(
         &media.to_string_lossy(),
         &cli.player_args,
         cli.audio,
         cli.dry_run,
+        None,
+        start_secs,
+        Some(&ipc_socket),
     );
 
     if !cli.keep && !cli.dry_run {
@@ -729,6 +840,31 @@ mod tests {
         movies_only.record(HistoryEntry::movie("Sintel", 100));
         assert_eq!(next_from_history(&movies_only), None);
         assert_eq!(next_from_history(&History::default()), None);
+    }
+
+    #[test]
+    fn latest_from_history_picks_the_most_recent_any_kind() {
+        use crate::history::{History, HistoryEntry};
+
+        let mut history = History::default();
+        assert_eq!(latest_from_history(&history), None);
+        history.record(HistoryEntry::episode(
+            "Breaking Bad S01E02 1080p",
+            Some(1),
+            Some(2),
+            200,
+        ));
+        history.record(HistoryEntry::movie("Sintel", 100));
+        // Latest played_at wins regardless of kind; movies carry no S/E.
+        assert_eq!(
+            latest_from_history(&history),
+            Some(("Breaking Bad".to_string(), Some(1), Some(2)))
+        );
+        history.record(HistoryEntry::movie("Sintel (2010)", 300));
+        assert_eq!(
+            latest_from_history(&history),
+            Some(("Sintel".to_string(), None, None))
+        );
     }
 
     #[test]
