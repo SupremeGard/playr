@@ -1823,6 +1823,7 @@ dependencies = [
  "assert_cmd",
  "clap",
  "insta",
+ "libc",
  "librqbit",
  "predicates",
  "proptest",

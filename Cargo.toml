@@ -54,6 +54,10 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 # new runtime dependency; sha2 0.10.x builds on the 1.85 MSRV (verified
 # with `cargo +1.85 test`).
 sha2 = "0.10"
+# SIGPIPE disposition reset in the binary (src/main.rs): restores the
+# conventional Unix behaviour so `playr … | head` exits quietly instead
+# of panicking on EPIPE. The library itself never touches signals.
+libc = "0.2.191"
 
 [dev-dependencies]
 assert_cmd = "2.0"
@@ -64,7 +68,10 @@ proptest = "1.6"
 insta = "1"
 
 [lints.rust]
-unsafe_code = "forbid"
+# warn (not forbid) at package level so the binary's one documented
+# unsafe block (SIGPIPE reset in src/main.rs, expect-suppressed) can
+# compile; the library hard-forbids unsafe via #![forbid] in lib.rs.
+unsafe_code = "warn"
 missing_docs = "warn"
 
 [lints.clippy]
