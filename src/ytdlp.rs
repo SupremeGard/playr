@@ -142,19 +142,43 @@ impl YtDlp {
         }
     }
 
-    /// Print yt-dlp's format list, streaming its output straight to the user.
+    /// Print yt-dlp's format list.
+    ///
+    /// Output is captured (not streamed straight through) so an
+    /// outdated-extractor failure can be classified and healed by the
+    /// caller; on success the captured stdout/stderr are replayed
+    /// verbatim, and on a non-outdated failure the captured stderr is
+    /// replayed before the generic error (the old inherited-stderr
+    /// behaviour). `yt-dlp -F` output is text, so lossy replay is exact
+    /// in practice; a huge listing is simply buffered in memory, bounded
+    /// by what yt-dlp itself prints.
     ///
     /// # Errors
     ///
-    /// Returns [`Error::YtDlp`] when yt-dlp exits non-zero and [`Error::Io`]
-    /// when the subprocess cannot be spawned.
+    /// Returns [`Error::YtDlpFailed`] (detail: the outdated-extractor
+    /// line) when the failure says the extractor is outdated,
+    /// [`Error::YtDlpFormatsFailed`] for other non-zero exits, and
+    /// [`Error::Io`] when the subprocess cannot be spawned.
     pub(crate) fn formats(&self, target: &str) -> Result<()> {
-        let status = self.command(&["-F"]).arg(target).status()?;
-        if status.success() {
-            Ok(())
-        } else {
-            Err(Error::YtDlpFormatsFailed)
+        let output = self.command(&["-F"]).arg(target).output()?;
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        if !output.status.success() {
+            // Preserve the outdated line as the detail (as `fetch_with`
+            // does): `error_line` would keep the ERROR line and drop the
+            // warning `run` matches on to heal-and-retry.
+            if let Some(line) = outdated_line(&stderr) {
+                return Err(Error::YtDlpFailed { detail: line });
+            }
+            if !stderr.is_empty() {
+                eprint!("{stderr}");
+            }
+            return Err(Error::YtDlpFormatsFailed);
         }
+        print!("{}", String::from_utf8_lossy(&output.stdout));
+        if !stderr.is_empty() {
+            eprint!("{stderr}");
+        }
+        Ok(())
     }
 
     /// Download to `dir` without playing, printing each finished path.
@@ -179,7 +203,11 @@ impl YtDlp {
             .args(["--print", "after_move:filepath"])
             .arg(target)
             .stdout(Stdio::piped())
-            .stderr(Stdio::inherit());
+            // Captured (was inherited) so an outdated-extractor failure
+            // can be classified for `run`'s heal-and-retry; replayed on
+            // success / non-outdated failure below to preserve the
+            // user-visible progress and warnings.
+            .stderr(Stdio::piped());
 
         if dry_run {
             println!("{}", describe(&command));
@@ -187,8 +215,22 @@ impl YtDlp {
         }
 
         let output = command.output()?;
+        let stderr = String::from_utf8_lossy(&output.stderr);
         if !output.status.success() {
+            // As in `fetch_with`: keep the outdated line itself as the
+            // detail so the caller can match on it; do not replay the
+            // rest of this attempt's stderr (a heal retry re-runs the
+            // download and replays its own output instead).
+            if let Some(line) = outdated_line(&stderr) {
+                return Err(Error::YtDlpFailed { detail: line });
+            }
+            if !stderr.is_empty() {
+                eprint!("{stderr}");
+            }
             return Err(Error::YtDlpDownloadFailed);
+        }
+        if !stderr.is_empty() {
+            eprint!("{stderr}");
         }
 
         for line in String::from_utf8_lossy(&output.stdout)
