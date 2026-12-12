@@ -202,6 +202,7 @@ pub struct VistoraView {
     settings_library: Entity<InputState>,
     settings_ytdlp: Entity<InputState>,
     settings_tmdb: Entity<InputState>,
+    settings_vpn: Entity<InputState>,
     watchlist: Vec<WatchlistItem>,
     status: Option<String>,
 }
@@ -239,6 +240,10 @@ impl VistoraView {
                 .masked(true)
                 .default_value(settings.tmdb_api_key.clone().unwrap_or_default())
         });
+        let settings_vpn = cx.new(|cx| {
+            InputState::new(window, cx)
+                .default_value(settings.vpn_iface.clone().unwrap_or_default())
+        });
 
         let mut view = Self {
             page: Page::Home,
@@ -271,6 +276,7 @@ impl VistoraView {
             settings_library,
             settings_ytdlp,
             settings_tmdb,
+            settings_vpn,
             watchlist: watchlist_service::list(),
             status: None,
         };
@@ -322,10 +328,16 @@ impl VistoraView {
         let player = self.settings.player.clone();
         let ytdlp_bin = self.settings.ytdlp_bin.clone().unwrap_or_default();
         let library_dirs = self.settings.library_dirs.clone();
+        let vpn_iface = self.settings.vpn_iface.clone();
         let task = cx.spawn(async move |this, cx| {
             let diag = cx
                 .background_spawn(async move {
-                    diagnostics_service::collect_with(&player, &ytdlp_bin, &library_dirs)
+                    diagnostics_service::collect_with(
+                        &player,
+                        &ytdlp_bin,
+                        &library_dirs,
+                        vpn_iface.as_deref(),
+                    )
                 })
                 .await;
             let _ = this.update(cx, |view, cx| {
@@ -648,6 +660,7 @@ impl VistoraView {
             .subtitle_lang
             .clone_from(&self.settings.subtitle_lang);
         request.ytdlp_bin.clone_from(&self.settings.ytdlp_bin);
+        request.vpn_iface.clone_from(&self.settings.vpn_iface);
         playback_service::play(request, move |event| {
             let _ = tx.send(event);
         });
@@ -701,6 +714,7 @@ impl VistoraView {
             &self.settings_library,
             &self.settings_ytdlp,
             &self.settings_tmdb,
+            &self.settings_vpn,
             self.diagnostics.as_ref(),
             handlers.save_settings.clone(),
             handlers.cycle_quality.clone(),
@@ -956,6 +970,14 @@ impl VistoraView {
             },
             tmdb_api_key: {
                 let value = read(&self.settings_tmdb.clone(), cx);
+                if value.is_empty() {
+                    None
+                } else {
+                    Some(value)
+                }
+            },
+            vpn_iface: {
+                let value = read(&self.settings_vpn.clone(), cx);
                 if value.is_empty() {
                     None
                 } else {

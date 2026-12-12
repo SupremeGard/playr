@@ -220,7 +220,7 @@ pub(crate) fn list_interfaces() -> Vec<String> {
                 "-NoProfile",
                 "-NonInteractive",
                 "-Command",
-                "Get-NetAdapter -IncludeHidden | Select-Object -ExpandProperty Name",
+                "Get-NetAdapter -IncludeHidden | ForEach-Object { \"$($_.Name)|$($_.Status)\" }",
             ])
             .creation_flags(CREATE_NO_WINDOW)
             .output();
@@ -248,9 +248,11 @@ pub(crate) fn list_interfaces() -> Vec<String> {
     }
 }
 
-/// Parse adapter names from `Get-NetAdapter ... -ExpandProperty Name`
-/// output: one name per line, trimmed, blank lines skipped, and
-/// duplicates dropped after their first occurrence (order preserved).
+/// Parse adapter names from `Get-NetAdapter` output lines formatted
+/// `Name|Status`: only adapters whose status is `Up` are kept (a
+/// disconnected desktop-VPN TAP/Wintun adapter must not satisfy the
+/// gate). Bare names without a `|` are kept for compatibility. Blank
+/// lines skipped; duplicates dropped after first occurrence.
 #[must_use]
 #[cfg_attr(
     not(target_os = "windows"),
@@ -262,8 +264,12 @@ pub(crate) fn list_interfaces() -> Vec<String> {
 fn parse_adapter_names(output: &str) -> Vec<String> {
     let mut names: Vec<String> = Vec::new();
     for line in output.lines() {
-        let name = line.trim();
-        if !name.is_empty() && !names.iter().any(|seen| seen.as_str() == name) {
+        let (name, status) = match line.trim().rsplit_once('|') {
+            Some((name, status)) => (name.trim(), Some(status.trim())),
+            None => (line.trim(), None),
+        };
+        let is_up = status.is_none_or(|status| status.eq_ignore_ascii_case("up"));
+        if is_up && !name.is_empty() && !names.iter().any(|seen| seen.as_str() == name) {
             names.push(name.to_string());
         }
     }
@@ -1334,6 +1340,12 @@ mod tests {
     fn parse_adapter_names_returns_empty_for_empty_or_blank_output() {
         assert_eq!(parse_adapter_names(""), names(&[]));
         assert_eq!(parse_adapter_names("\r\n  \n\t\n"), names(&[]));
+    }
+
+    #[test]
+    fn parse_adapter_names_keeps_only_up_adapters_when_status_present() {
+        let output = "NordLynx|Up\nEthernet|Disconnected\nWi-Fi|Up\nMullvad|Down\n";
+        assert_eq!(parse_adapter_names(output), names(&["NordLynx", "Wi-Fi"]));
     }
 
     #[test]

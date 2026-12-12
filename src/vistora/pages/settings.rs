@@ -79,6 +79,7 @@ pub fn render(
     library_input: &Entity<InputState>,
     ytdlp_input: &Entity<InputState>,
     tmdb_input: &Entity<InputState>,
+    vpn_input: &Entity<InputState>,
     diagnostics: Option<&Diagnostics>,
     on_save: SettingsHandler,
     on_cycle_quality: SettingsHandler,
@@ -128,6 +129,7 @@ pub fn render(
         .child(edit_row("Library folders", library_input, cx))
         .child(edit_row("yt-dlp binary", ytdlp_input, cx))
         .child(edit_row("TMDB API key", tmdb_input, cx))
+        .child(edit_row("VPN interface", vpn_input, cx))
         .child(
             div().child(
                 Button::new("settings-save")
@@ -140,7 +142,7 @@ pub fn render(
             div()
                 .text_xs()
                 .text_color(cx.theme().muted_foreground)
-                .child("Player may embed arguments (e.g. “mpv --fs”; split on whitespace, so quoted paths with spaces will break). Subtitle language applies to torrent plays only, and when set it overrides any per-title remembered choice. A custom yt-dlp binary disables the managed-copy fallback. Library folders are separated by “;” and override PLAYR_LIBRARY while set. Quality cycles Auto → 720p → 1080p → 2160p. The TMDB API key (free at themoviedb.org) enables trending rows, ratings, cast and poster enrichment; it is stored in plaintext in vistora-settings.json — the TMDB_API_KEY environment variable works too, and a saved key here wins over it."),
+                .child("Player may embed arguments (e.g. “mpv --fs”; split on whitespace, so quoted paths with spaces will break). Subtitle language applies to torrent plays only, and when set it overrides any per-title remembered choice. A custom yt-dlp binary disables the managed-copy fallback. Library folders are separated by “;” and override PLAYR_LIBRARY while set. Quality cycles Auto → 720p → 1080p → 2160p. The TMDB API key (free at themoviedb.org) enables trending rows, ratings, cast and poster enrichment; it is stored in plaintext in vistora-settings.json — the TMDB_API_KEY environment variable works too, and a saved key here wins over it. VPN interface: exact adapter name as listed in the diagnostics below (desktop VPNs like NordVPN/Mullvad usually need this); blank auto-detects tun*/wg* adapters."),
         );
 
     // Diagnostics snapshot.

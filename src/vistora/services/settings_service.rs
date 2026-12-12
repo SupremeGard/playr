@@ -37,6 +37,11 @@ pub struct UserSettings {
     /// with access to this file can read it; env `TMDB_API_KEY` remains
     /// an alternative and a set value here wins over the environment.
     pub tmdb_api_key: Option<String>,
+    /// Exact VPN interface name required for torrent playback
+    /// (`--vpn-iface`), when set; blank means auto-detect
+    /// (`tun*`/`wg*`/`tailscale0`). Desktop VPNs (NordVPN, Mullvad, …)
+    /// usually need their adapter name here.
+    pub vpn_iface: Option<String>,
 }
 
 impl Default for UserSettings {
@@ -48,6 +53,7 @@ impl Default for UserSettings {
             library_dirs: Vec::new(),
             ytdlp_bin: None,
             tmdb_api_key: None,
+            vpn_iface: None,
         }
     }
 }
@@ -96,6 +102,7 @@ impl UserSettings {
                 .collect(),
             ytdlp_bin: normalized_optional(self.ytdlp_bin.as_ref()),
             tmdb_api_key: normalized_optional(self.tmdb_api_key.as_ref()),
+            vpn_iface: normalized_optional(self.vpn_iface.as_ref()),
         }
     }
 
@@ -191,6 +198,7 @@ pub fn to_json_value(settings: &UserSettings) -> Value {
         "library_dirs": settings.library_dirs,
         "ytdlp_bin": settings.ytdlp_bin,
         "tmdb_api_key": settings.tmdb_api_key,
+        "vpn_iface": settings.vpn_iface,
     })
 }
 
@@ -239,6 +247,7 @@ pub fn from_json_value(value: &Value) -> UserSettings {
             }),
         ytdlp_bin: optional("ytdlp_bin"),
         tmdb_api_key: optional("tmdb_api_key"),
+        vpn_iface: optional("vpn_iface"),
     }
 }
 
@@ -256,6 +265,7 @@ mod tests {
             library_dirs: vec!["/films".to_string(), "/shows".to_string()],
             ytdlp_bin: Some("/opt/yt-dlp".to_string()),
             tmdb_api_key: None,
+            vpn_iface: None,
         }
     }
 
@@ -393,6 +403,7 @@ mod tests {
             ],
             ytdlp_bin: Some("  yt-dlp ".to_string()),
             tmdb_api_key: None,
+            vpn_iface: None,
         };
         let normalized = settings.normalized();
         assert_eq!(normalized.player, "mpv --fs");
@@ -408,6 +419,7 @@ mod tests {
             subtitle_lang: Some("   ".to_string()),
             ytdlp_bin: Some(String::new()),
             tmdb_api_key: None,
+            vpn_iface: None,
             ..UserSettings::default()
         };
         let normalized = settings.normalized();
@@ -446,6 +458,7 @@ mod tests {
             library_dirs: vec![String::new(), "  ".to_string()],
             ytdlp_bin: Some("   ".to_string()),
             tmdb_api_key: None,
+            vpn_iface: None,
             ..UserSettings::default()
         };
         assert!(settings.validate().is_ok());

@@ -34,6 +34,10 @@ pub struct PlayRequest {
     /// `"yt-dlp"`, keeping the managed-copy fallback in
     /// `tools::resolve_ytdlp_bin`).
     pub ytdlp_bin: Option<String>,
+    /// Optional exact VPN interface name (`--vpn-iface`) for magnet
+    /// plays; desktop VPN adapters usually need this since their names
+    /// rarely match the `tun*`/`wg*` defaults.
+    pub vpn_iface: Option<String>,
 }
 
 impl PlayRequest {
@@ -47,6 +51,7 @@ impl PlayRequest {
             player: None,
             subtitle_lang: None,
             ytdlp_bin: None,
+            vpn_iface: None,
         }
     }
 }
@@ -154,6 +159,10 @@ pub fn play(request: PlayRequest, on_done: impl FnOnce(PlaybackEvent) + Send + '
                 .clone()
                 .unwrap_or_else(|| "yt-dlp".to_string()),
         );
+        if let Some(iface) = &request.vpn_iface {
+            argv.push("--vpn-iface".to_string());
+            argv.push(iface.clone());
+        }
         argv.push(request.target.clone());
         // Parse under the lock with the leaking `PLAYR_*` variables hidden;
         // the guard (and lock) drop at the end of this block, restoring
@@ -165,6 +174,9 @@ pub fn play(request: PlayRequest, on_done: impl FnOnce(PlaybackEvent) + Send + '
             let mut scrubbed: Vec<&'static str> = vec!["PLAYR_SUB_PICK"];
             if request.subtitle_lang.is_none() {
                 scrubbed.push("PLAYR_SUB_LANG");
+            }
+            if request.vpn_iface.is_none() {
+                scrubbed.push("PLAYR_VPN_IFACE");
             }
             let _guard = EnvGuard::removing(scrubbed);
             Cli::try_parse_from(&argv)

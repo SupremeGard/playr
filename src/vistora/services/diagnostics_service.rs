@@ -40,10 +40,13 @@ pub struct Diagnostics {
     /// Network interface names seen by `embedded::list_interfaces`.
     /// Empty on non-Linux platforms (see [`collect`]).
     pub vpn_interfaces: Vec<String>,
-    /// Whether any interface in `vpn_interfaces` counts as a VPN with
-    /// no configured name (`embedded::vpn_present(ifaces, None)`).
-    /// Always `false` off Linux, where the probe is a stub.
+    /// Whether any interface in `vpn_interfaces` counts as a VPN under
+    /// the configured name (`embedded::vpn_present(ifaces, wanted)`):
+    /// exact adapter-name match when `vpn_interface` is set (desktop
+    /// VPNs), else the `tun*`/`wg*` defaults.
     pub vpn_connected: bool,
+    /// The exact VPN interface name that was evaluated, when configured.
+    pub vpn_interface: Option<String>,
     /// Display path of the shared history file
     /// (`history::default_history_path`); may be the relative
     /// `playr/history.json` when no state home resolves.
@@ -70,11 +73,9 @@ impl Diagnostics {
         let ffmpeg = version_segment("ffmpeg", self.ffmpeg_version.as_ref());
         let vpn = if !self.vpn_connected {
             "VPN: missing".to_string()
-        } else if let Some(iface) = self
-            .vpn_interfaces
-            .iter()
-            .find(|iface| embedded::vpn_present(std::slice::from_ref(*iface), None))
-        {
+        } else if let Some(iface) = self.vpn_interfaces.iter().find(|iface| {
+            embedded::vpn_present(std::slice::from_ref(*iface), self.vpn_interface.as_deref())
+        }) {
             format!("VPN: {iface}")
         } else {
             // A snapshot can claim a VPN with no tunnel name in the
@@ -124,7 +125,7 @@ fn effective_ytdlp_bin(ytdlp_bin: &str) -> &str {
 /// blocking and platform caveats.
 #[must_use]
 pub fn collect() -> Diagnostics {
-    collect_with("vlc", "yt-dlp", &[])
+    collect_with("vlc", "yt-dlp", &[], None)
 }
 
 /// Probe the environment once, settings-aware, and snapshot it as
@@ -162,7 +163,12 @@ pub fn collect() -> Diagnostics {
 ///   that exist; with `HOME` unset (common on Windows) the list is
 ///   empty unless `PLAYR_LIBRARY` is set.
 #[must_use]
-pub fn collect_with(player: &str, ytdlp_bin: &str, library_dirs: &[String]) -> Diagnostics {
+pub fn collect_with(
+    player: &str,
+    ytdlp_bin: &str,
+    library_dirs: &[String],
+    vpn_iface: Option<&str>,
+) -> Diagnostics {
     let player_bin = effective_player(player);
     let player_present =
         Player::parse(&player_bin).is_ok_and(|player| player.ensure_installed().is_ok());
@@ -173,7 +179,7 @@ pub fn collect_with(player: &str, ytdlp_bin: &str, library_dirs: &[String]) -> D
     let ffmpeg_version = tools::probe_version("ffmpeg");
 
     let vpn_interfaces = embedded::list_interfaces();
-    let vpn_connected = embedded::vpn_present(&vpn_interfaces, None);
+    let vpn_connected = embedded::vpn_present(&vpn_interfaces, vpn_iface);
 
     Diagnostics {
         player_bin,
@@ -184,6 +190,7 @@ pub fn collect_with(player: &str, ytdlp_bin: &str, library_dirs: &[String]) -> D
         ffmpeg_version,
         vpn_interfaces,
         vpn_connected,
+        vpn_interface: vpn_iface.map(ToString::to_string),
         history_file: history::default_history_path().display().to_string(),
         library_dirs: super::library_service::directories_with(library_dirs)
             .iter()
@@ -207,6 +214,7 @@ mod tests {
             ffmpeg_version: None,
             vpn_interfaces: Vec::new(),
             vpn_connected: false,
+            vpn_interface: None,
             history_file: "playr/history.json".to_string(),
             library_dirs: Vec::new(),
         }
