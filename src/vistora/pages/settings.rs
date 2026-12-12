@@ -95,6 +95,34 @@ fn vpn_status(diag: &Diagnostics) -> String {
     }
 }
 
+/// Diagnostics snapshot rows (or the probing placeholder).
+fn render_diagnostics(diagnostics: Option<&Diagnostics>, cx: &mut App) -> impl IntoElement {
+    let mut section = v_flex().gap_3();
+    if let Some(diag) = diagnostics {
+        let vpn = vpn_status(diag);
+        let presence = |present: bool| if present { "Detected" } else { "Not detected" };
+        section = section
+            .child(row("Environment", &diag.headline(), cx))
+            .child(row("Player (vlc)", presence(diag.player_present), cx))
+            .child(row("Player (mpv)", presence(diag.mpv_present), cx))
+            .child(row(
+                "yt-dlp",
+                diag.ytdlp_version.as_deref().unwrap_or("Not detected"),
+                cx,
+            ))
+            .child(row(
+                "ffmpeg",
+                diag.ffmpeg_version.as_deref().unwrap_or("Not detected"),
+                cx,
+            ))
+            .child(row("VPN", &vpn, cx))
+            .child(row("Watch history file", &diag.history_file, cx));
+    } else {
+        section = section.child(row("Environment", "Probing tools…", cx));
+    }
+    section
+}
+
 /// Render Settings with editable preferences and diagnostics.
 #[allow(clippy::too_many_arguments)]
 pub fn render(
@@ -108,6 +136,7 @@ pub fn render(
     diagnostics: Option<&Diagnostics>,
     on_save: SettingsHandler,
     on_cycle_quality: SettingsHandler,
+    on_cycle_embedded: SettingsHandler,
     cx: &mut App,
 ) -> impl IntoElement {
     let quality_label = settings
@@ -150,6 +179,35 @@ pub fn render(
                         .on_click(move |_, window, cx| on_cycle_quality(window, cx)),
                 ),
         )
+        .child(
+            h_flex()
+                .items_center()
+                .gap_3()
+                .p_3()
+                .rounded_lg()
+                .bg(cx.theme().secondary)
+                .border_1()
+                .border_color(cx.theme().border)
+                .child(
+                    div()
+                        .w_56()
+                        .flex_shrink_0()
+                        .text_sm()
+                        .font_semibold()
+                        .text_color(cx.theme().foreground)
+                        .child("Embedded player"),
+                )
+                .child(
+                    Button::new("settings-embedded")
+                        .small()
+                        .label(if settings.embedded_player {
+                            "On (in-app)"
+                        } else {
+                            "Off (external player)"
+                        })
+                        .on_click(move |_, window, cx| on_cycle_embedded(window, cx)),
+                ),
+        )
         .child(edit_row("Subtitle language", subtitle_input, cx))
         .child(edit_row("Library folders", library_input, cx))
         .child(edit_row("yt-dlp binary", ytdlp_input, cx))
@@ -170,29 +228,7 @@ pub fn render(
                 .child("Player may embed arguments (e.g. “mpv --fs”; split on whitespace, so quoted paths with spaces will break). Subtitle language applies to torrent plays only, and when set it overrides any per-title remembered choice. A custom yt-dlp binary disables the managed-copy fallback. Library folders are separated by “;” and override PLAYR_LIBRARY while set. Quality cycles Auto → 720p → 1080p → 2160p. The TMDB API key (free at themoviedb.org) enables trending rows, ratings, cast and poster enrichment; it is stored in plaintext in vistora-settings.json — the TMDB_API_KEY environment variable works too, and a saved key here wins over it. VPN interface: exact adapter name as listed in the diagnostics below; blank auto-detects tun*/wg* and known desktop VPN adapters (Surfshark/Nord/Mullvad/…) while they are Up."),
         );
 
-    // Diagnostics snapshot.
-    if let Some(diag) = diagnostics {
-        let vpn = vpn_status(diag);
-        let presence = |present: bool| if present { "Detected" } else { "Not detected" };
-        page = page
-            .child(row("Environment", &diag.headline(), cx))
-            .child(row("Player (vlc)", presence(diag.player_present), cx))
-            .child(row("Player (mpv)", presence(diag.mpv_present), cx))
-            .child(row(
-                "yt-dlp",
-                diag.ytdlp_version.as_deref().unwrap_or("Not detected"),
-                cx,
-            ))
-            .child(row(
-                "ffmpeg",
-                diag.ffmpeg_version.as_deref().unwrap_or("Not detected"),
-                cx,
-            ))
-            .child(row("VPN", &vpn, cx))
-            .child(row("Watch history file", &diag.history_file, cx));
-    } else {
-        page = page.child(row("Environment", "Probing tools…", cx));
-    }
+    page = page.child(render_diagnostics(diagnostics, cx));
 
     page.child(
         div()

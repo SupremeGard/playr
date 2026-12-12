@@ -125,6 +125,30 @@ Rules enforced by construction:
    Re-audit `cargo tree -d` for the `vistora` build; musl release targets
    must never gain the GUI (glibc/X11/Wayland/fontconfig assumptions).
 
+## Embedded playback (Phase 9, in progress)
+
+Goal: Play inside VISTORA instead of always launching VLC/mpv. No new
+decoder is written; the routes were evaluated as follows:
+
+- **WebView first (this phase):** gpui-kit’s WebView component hosts an
+  HTML5 `<video>` surface. The embedded torrent engine already serves
+  streams over a localhost range HTTP server, and direct/local
+  MP4/WebM/MOV URLs and local files are browser-playable, so those play
+  in-app immediately with custom controls (play/pause, seek, volume,
+  fullscreen, keyboard shortcuts) driven through evaluated JS.
+  Containers browsers cannot decode (most `.mkv`/`.avi`/`.ts` torrent
+  files) and web-page targets (yt-dlp resolution) keep the existing
+  external-player path via `run()` — the UI labels this honestly
+  (“Open in external player”) instead of pretending to embed.
+- **Native decode (later, if needed):** libmpv render-to-texture or
+  ffmpeg-frame piping, per the feasibility comparison in the Phase 9
+  research notes. Both are substantially larger; neither is required
+  for the WebView surface to be useful.
+
+Stream classification and the embed HTML/JS bridge live in
+`stream_format_service`; the player page shell is `pages/player.rs`;
+the WebView entity is owned by the app shell state.
+
 ## Implementation plan (phases)
 
 1. ✅ Inspect + this document.

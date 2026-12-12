@@ -42,6 +42,9 @@ pub struct UserSettings {
     /// (`tun*`/`wg*`/`tailscale0`). Desktop VPNs (NordVPN, Mullvad, …)
     /// usually need their adapter name here.
     pub vpn_iface: Option<String>,
+    /// Play browser-embeddable streams inside VISTORA (WebView video)
+    /// instead of always launching the external player. Default on.
+    pub embedded_player: bool,
 }
 
 impl Default for UserSettings {
@@ -54,6 +57,7 @@ impl Default for UserSettings {
             ytdlp_bin: None,
             tmdb_api_key: None,
             vpn_iface: None,
+            embedded_player: true,
         }
     }
 }
@@ -103,6 +107,7 @@ impl UserSettings {
             ytdlp_bin: normalized_optional(self.ytdlp_bin.as_ref()),
             tmdb_api_key: normalized_optional(self.tmdb_api_key.as_ref()),
             vpn_iface: normalized_optional(self.vpn_iface.as_ref()),
+            embedded_player: self.embedded_player,
         }
     }
 
@@ -199,6 +204,7 @@ pub fn to_json_value(settings: &UserSettings) -> Value {
         "ytdlp_bin": settings.ytdlp_bin,
         "tmdb_api_key": settings.tmdb_api_key,
         "vpn_iface": settings.vpn_iface,
+        "embedded_player": settings.embedded_player,
     })
 }
 
@@ -248,6 +254,10 @@ pub fn from_json_value(value: &Value) -> UserSettings {
         ytdlp_bin: optional("ytdlp_bin"),
         tmdb_api_key: optional("tmdb_api_key"),
         vpn_iface: optional("vpn_iface"),
+        embedded_player: object
+            .get("embedded_player")
+            .and_then(Value::as_bool)
+            .unwrap_or(true),
     }
 }
 
@@ -266,6 +276,7 @@ mod tests {
             ytdlp_bin: Some("/opt/yt-dlp".to_string()),
             tmdb_api_key: None,
             vpn_iface: None,
+            embedded_player: true,
         }
     }
 
@@ -404,6 +415,7 @@ mod tests {
             ytdlp_bin: Some("  yt-dlp ".to_string()),
             tmdb_api_key: None,
             vpn_iface: None,
+            embedded_player: true,
         };
         let normalized = settings.normalized();
         assert_eq!(normalized.player, "mpv --fs");
@@ -420,6 +432,7 @@ mod tests {
             ytdlp_bin: Some(String::new()),
             tmdb_api_key: None,
             vpn_iface: None,
+            embedded_player: true,
             ..UserSettings::default()
         };
         let normalized = settings.normalized();
@@ -459,6 +472,7 @@ mod tests {
             ytdlp_bin: Some("   ".to_string()),
             tmdb_api_key: None,
             vpn_iface: None,
+            embedded_player: true,
             ..UserSettings::default()
         };
         assert!(settings.validate().is_ok());

@@ -6,6 +6,7 @@ pub mod explore;
 pub mod history;
 pub mod home;
 pub mod library;
+pub mod player;
 pub mod search;
 pub mod settings;
 pub mod watchlist;

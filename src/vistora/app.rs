@@ -2,6 +2,7 @@
 //! state machines. Business logic lives in `services/`; this view only
 //! dispatches typed requests and renders the resulting state.
 
+use std::fmt::Write as _;
 use std::rc::Rc;
 use std::sync::mpsc;
 
@@ -17,9 +18,13 @@ use gpui_kit::{
 use gpui_kit::{InteractiveElement as _, StatefulInteractiveElement as _};
 
 use super::components;
-use super::navigation::{FocusSearch, Page, Quit, ToggleSidebar};
+use super::navigation::{
+    FocusSearch, Page, PlayerBack, PlayerFullscreen, PlayerMute, PlayerSeekBack, PlayerSeekForward,
+    PlayerToggle, Quit, ToggleSidebar,
+};
 use super::pages;
 use super::pages::history::LoadState;
+use super::pages::player::{PlayerCommand, PlayerUiState};
 use super::pages::search::SearchState;
 use super::services::catalog_service::CatalogFilters;
 use super::services::diagnostics_service::{self, Diagnostics};
@@ -28,6 +33,7 @@ use super::services::history_service::{self, HistoryItem};
 use super::services::library_service::{self, TargetKind};
 use super::services::playback_service::{PlayRequest, PlaybackEvent};
 use super::services::settings_service::{self, UserSettings};
+use super::services::stream_format_service::{self, EmbedCapability};
 use super::services::watchlist_service::WatchlistItem;
 use super::services::{
     artwork_service, metadata_service, playback_service, search_service, watchlist_service,
@@ -147,6 +153,30 @@ fn lookup_remote_poster(query: &str, year: Option<i64>, kind: &str) -> Option<(S
     metadata_service::wikipedia_poster_url(query, year, kind).map(|url| (url, 0.0))
 }
 
+/// Percent-encoded `file:///` URL for a local path (Windows-safe:
+/// backslashes become slashes, spaces/non-ASCII are encoded).
+fn file_url_for_path(path: &str) -> String {
+    let normalized = path.replace('\\', "/");
+    let mut out = String::from("file://");
+    if !normalized.starts_with('/') {
+        out.push('/');
+    }
+    for ch in normalized.chars() {
+        match ch {
+            'A'..='Z' | 'a'..='z' | '0'..='9' | '-' | '_' | '.' | '~' | '/' | ':' => {
+                out.push(ch);
+            }
+            _ => {
+                let mut buf = [0u8; 4];
+                for byte in ch.encode_utf8(&mut buf).bytes() {
+                    let _ = write!(out, "%{byte:02X}");
+                }
+            }
+        }
+    }
+    out
+}
+
 /// Parse a `tmdb-{movie|tv}-{id}` MediaRef id into (kind, tmdb id).
 fn parse_tmdb_id(id: &str) -> Option<(String, i64)> {
     let rest = id.strip_prefix("tmdb-")?;
@@ -203,6 +233,10 @@ pub struct VistoraView {
     settings_ytdlp: Entity<InputState>,
     settings_tmdb: Entity<InputState>,
     settings_vpn: Entity<InputState>,
+    player_state: PlayerUiState,
+    player_media: Option<MediaRef>,
+    player_webview: Option<Entity<gpui_webview::WebView>>,
+    player_polling: bool,
     watchlist: Vec<WatchlistItem>,
     status: Option<String>,
 }
@@ -277,6 +311,10 @@ impl VistoraView {
             settings_ytdlp,
             settings_tmdb,
             settings_vpn,
+            player_state: PlayerUiState::default(),
+            player_media: None,
+            player_webview: None,
+            player_polling: false,
             watchlist: watchlist_service::list(),
             status: None,
         };
@@ -640,7 +678,231 @@ impl VistoraView {
         cx.notify();
     }
 
-    fn play_media(&mut self, media: &MediaRef, cx: &mut Context<Self>) {
+    /// Route a Play request: embeddable targets (browser-playable
+    /// containers/URLs) play in-app when the embedded player setting is
+    /// on; everything else goes through the external player pipeline.
+    fn play_media(&mut self, media: &MediaRef, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(target) = media.play_target.clone() else {
+            self.status = Some(format!(
+                "No playable source confirmed for “{}” yet",
+                media.title
+            ));
+            cx.notify();
+            return;
+        };
+        if self.settings.embedded_player
+            && stream_format_service::classify_embeddable(&target) == EmbedCapability::Embeddable
+        {
+            self.open_embedded_player(media, &target, window, cx);
+        } else {
+            self.play_external(media, cx);
+        }
+    }
+
+    /// Open the in-app WebView player for an embeddable target.
+    fn open_embedded_player(
+        &mut self,
+        media: &MediaRef,
+        target: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let source_url = if library_service::classify(target) == TargetKind::LocalFile {
+            file_url_for_path(target)
+        } else {
+            target.to_string()
+        };
+        let html = stream_format_service::build_embed_html(
+            &media.title,
+            &source_url,
+            stream_format_service::mime_for(target),
+        );
+        let html_path = std::env::temp_dir().join("vistora-player.html");
+        if let Err(error) = std::fs::write(&html_path, &html) {
+            self.status = Some(format!("Couldn’t prepare embedded player: {error}"));
+            cx.notify();
+            return;
+        }
+        let file_url = file_url_for_path(&html_path.to_string_lossy());
+        if let Some(existing) = &self.player_webview {
+            existing.update(cx, |view, _| {
+                view.load_url(&file_url);
+            });
+        } else {
+            let builder = wry::WebViewBuilder::new()
+                .with_autoplay(true)
+                .with_url(file_url)
+                .with_ipc_handler(|request| {
+                    tracing::debug!(body = %request.body(), "player: ipc");
+                });
+            match gpui_webview::WebView::build(builder, window, cx) {
+                Ok(webview) => {
+                    self.player_webview = Some(cx.new(|_| webview));
+                }
+                Err(error) => {
+                    self.status = Some(format!(
+                        "Embedded player unavailable ({error}); opening externally"
+                    ));
+                    self.play_external(media, cx);
+                    return;
+                }
+            }
+        }
+        self.player_media = Some(media.clone());
+        self.player_state = PlayerUiState {
+            title: media.title.clone(),
+            can_embed: true,
+            buffering: true,
+            ..PlayerUiState::default()
+        };
+        self.page = Page::Player;
+        self.start_player_polling(cx);
+        cx.notify();
+    }
+
+    /// Evaluate JavaScript in the embedded player (no-op without one).
+    fn eval_player_js(&self, cx: &mut App, js: &str) {
+        if let Some(webview) = &self.player_webview {
+            let js = js.to_string();
+            webview.update(cx, |view, _| {
+                let _ = view.raw().evaluate_script(&js);
+            });
+        }
+    }
+
+    /// Apply a player-page command to the WebView and optimistic UI state.
+    fn handle_player_command(
+        &mut self,
+        command: PlayerCommand,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match command {
+            PlayerCommand::TogglePlay => {
+                let to_play = !self.player_state.playing;
+                self.eval_player_js(
+                    cx,
+                    if to_play {
+                        "window.__vistora?.play()"
+                    } else {
+                        "window.__vistora?.pause()"
+                    },
+                );
+                self.player_state.playing = to_play;
+                self.player_state.buffering = false;
+            }
+            PlayerCommand::SeekTo(secs) => {
+                self.eval_player_js(cx, &format!("window.__vistora?.seek({secs:.3})"));
+                self.player_state.position_secs = secs;
+            }
+            PlayerCommand::SetVolume(volume) => {
+                self.eval_player_js(cx, &format!("window.__vistora?.setVolume({volume:.3})"));
+                self.player_state.volume = volume;
+                self.player_state.muted = false;
+            }
+            PlayerCommand::ToggleMute => {
+                self.eval_player_js(cx, "window.__vistora?.toggleMute()");
+                self.player_state.muted = !self.player_state.muted;
+            }
+            PlayerCommand::Fullscreen => {
+                window.toggle_fullscreen();
+            }
+            PlayerCommand::Back => {
+                self.player_webview = None;
+                self.player_polling = false;
+                self.player_state = PlayerUiState::default();
+                self.page = Page::Home;
+            }
+            PlayerCommand::OpenExternal => {
+                if let Some(media) = self.player_media.clone() {
+                    self.play_external(&media, cx);
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    /// Poll the embedded player's `state()` snapshot ~every 700ms while
+    /// it exists, keeping position/duration/playing UI state truthful.
+    fn start_player_polling(&mut self, cx: &mut Context<Self>) {
+        if self.player_polling {
+            return;
+        }
+        self.player_polling = true;
+        let (tx, rx) = mpsc::channel::<String>();
+        let rx = std::sync::Arc::new(std::sync::Mutex::new(rx));
+        let task = cx.spawn(async move |this, cx| {
+            let mut started = false;
+            loop {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(700))
+                    .await;
+                let webview = this
+                    .update(cx, |view, cx| {
+                        let Some(webview) = view.player_webview.clone() else {
+                            view.player_polling = false;
+                            return None;
+                        };
+                        if !started {
+                            view.eval_player_js(cx, "window.__vistora?.play()");
+                        }
+                        Some(webview)
+                    })
+                    .unwrap_or_default();
+                let Some(webview) = webview else {
+                    break;
+                };
+                started = true;
+                let txc = tx.clone();
+                webview.update(cx, |view, _| {
+                    let _ = view.raw().evaluate_script_with_callback(
+                        "JSON.stringify(window.__vistora ? window.__vistora.state() : {})",
+                        move |json| {
+                            let _ = txc.send(json);
+                        },
+                    );
+                });
+                let rx2 = rx.clone();
+                let received = cx
+                    .background_spawn(async move {
+                        rx2.lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner)
+                            .recv()
+                    })
+                    .await;
+                let Ok(json) = received else {
+                    continue;
+                };
+                let Ok(state) = serde_json::from_str::<serde_json::Value>(&json) else {
+                    continue;
+                };
+                let position = state.get("t").and_then(serde_json::Value::as_f64);
+                let duration = state.get("d").and_then(serde_json::Value::as_f64);
+                let paused = state.get("paused").and_then(serde_json::Value::as_bool);
+                let buffered_end = state.get("buffered").and_then(serde_json::Value::as_f64);
+                let _ = this.update(cx, |view, cx| {
+                    if let Some(t) = position {
+                        view.player_state.position_secs = t;
+                    }
+                    if let Some(d) = duration {
+                        if d > 0.0 {
+                            view.player_state.duration_secs = d;
+                        }
+                    }
+                    if let Some(paused) = paused {
+                        view.player_state.playing = !paused;
+                    }
+                    if let (Some(t), Some(buffered)) = (position, buffered_end) {
+                        view.player_state.buffering = buffered < t + 2.0;
+                    }
+                    cx.notify();
+                });
+            }
+        });
+        self.tasks.push(task);
+    }
+
+    fn play_external(&mut self, media: &MediaRef, cx: &mut Context<Self>) {
         let Some(target) = media.play_target.clone() else {
             self.status = Some(format!(
                 "No playable source confirmed for “{}” yet",
@@ -699,6 +961,50 @@ impl VistoraView {
         cx.notify();
     }
 
+    fn on_player_toggle(&mut self, _: &PlayerToggle, window: &mut Window, cx: &mut Context<Self>) {
+        self.handle_player_command(PlayerCommand::TogglePlay, window, cx);
+    }
+
+    fn on_player_seek_back(
+        &mut self,
+        _: &PlayerSeekBack,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let target = (self.player_state.position_secs - 10.0).max(0.0);
+        self.handle_player_command(PlayerCommand::SeekTo(target), window, cx);
+    }
+
+    fn on_player_seek_forward(
+        &mut self,
+        _: &PlayerSeekForward,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mut target = self.player_state.position_secs + 10.0;
+        if self.player_state.duration_secs > 0.0 {
+            target = target.min(self.player_state.duration_secs);
+        }
+        self.handle_player_command(PlayerCommand::SeekTo(target), window, cx);
+    }
+
+    fn on_player_fullscreen(
+        &mut self,
+        _: &PlayerFullscreen,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.handle_player_command(PlayerCommand::Fullscreen, window, cx);
+    }
+
+    fn on_player_mute(&mut self, _: &PlayerMute, window: &mut Window, cx: &mut Context<Self>) {
+        self.handle_player_command(PlayerCommand::ToggleMute, window, cx);
+    }
+
+    fn on_player_back(&mut self, _: &PlayerBack, window: &mut Window, cx: &mut Context<Self>) {
+        self.handle_player_command(PlayerCommand::Back, window, cx);
+    }
+
     fn on_focus_search(&mut self, _: &FocusSearch, window: &mut Window, cx: &mut Context<Self>) {
         self.page = Page::Search;
         let handle = gpui_kit::Focusable::focus_handle(self.search.read(cx), cx);
@@ -718,9 +1024,19 @@ impl VistoraView {
             self.diagnostics.as_ref(),
             handlers.save_settings.clone(),
             handlers.cycle_quality.clone(),
+            handlers.cycle_embedded.clone(),
             cx,
         )
         .into_any_element()
+    }
+
+    fn render_player_page(&self, handlers: &PageHandlers, cx: &mut App) -> gpui_kit::AnyElement {
+        let video_slot: gpui_kit::AnyElement = self.player_webview.as_ref().map_or_else(
+            || div().into_any_element(),
+            |webview| webview.clone().into_any_element(),
+        );
+        pages::player::render(&self.player_state, video_slot, handlers.player.clone(), cx)
+            .into_any_element()
     }
 
     fn render_page(
@@ -824,8 +1140,64 @@ impl VistoraView {
                 cx,
             )
             .into_any_element(),
+            Page::Player => self.render_player_page(handlers, cx),
             Page::Settings => self.render_settings_page(handlers, cx),
         }
+    }
+
+    /// Player-page and embedded-player toggle callbacks.
+    fn build_player_handlers(
+        entity: &Entity<Self>,
+    ) -> (
+        pages::player::PlayerHandler,
+        pages::settings::SettingsHandler,
+    ) {
+        let on_player: pages::player::PlayerHandler = {
+            let entity = entity.clone();
+            Rc::new(move |command, window, cx| {
+                entity.update(cx, |view, cx| {
+                    view.handle_player_command(command, window, cx);
+                });
+            })
+        };
+        let on_cycle_embedded: pages::settings::SettingsHandler = {
+            let entity = entity.clone();
+            Rc::new(move |_window, cx| {
+                entity.update(cx, |view, cx| {
+                    view.settings.embedded_player = !view.settings.embedded_player;
+                    cx.notify();
+                });
+            })
+        };
+        (on_player, on_cycle_embedded)
+    }
+
+    /// Explore/Search filter-state callbacks.
+    fn build_filter_handlers(
+        entity: &Entity<Self>,
+    ) -> (
+        pages::explore::SetFiltersHandler,
+        pages::explore::SetFiltersHandler,
+    ) {
+        let on_set_filters: pages::explore::SetFiltersHandler = {
+            let entity = entity.clone();
+            Rc::new(move |filters, _window, cx| {
+                entity.update(cx, |view, cx| {
+                    view.catalog_filters = filters;
+                    cx.notify();
+                });
+            })
+        };
+        let on_set_search_filters: pages::explore::SetFiltersHandler = {
+            let entity = entity.clone();
+            Rc::new(move |filters, _window, cx| {
+                entity.update(cx, |view, cx| {
+                    view.search_filters = filters;
+                    cx.notify();
+                });
+            })
+        };
+        (on_set_filters, on_set_search_filters)
     }
 
     /// Build every page/shell callback from the view's entity handle.
@@ -868,10 +1240,11 @@ impl VistoraView {
         };
         let on_play: pages::PlayHandler = {
             let entity = entity.clone();
-            Rc::new(move |media, _window, cx| {
-                entity.update(cx, |view, cx| view.play_media(&media, cx));
+            Rc::new(move |media, window, cx| {
+                entity.update(cx, |view, cx| view.play_media(&media, window, cx));
             })
         };
+        let (on_player, on_cycle_embedded) = Self::build_player_handlers(entity);
         let on_remove: pages::watchlist::RemoveHandler = {
             let entity = entity.clone();
             Rc::new(move |id, _window, cx| {
@@ -884,24 +1257,7 @@ impl VistoraView {
                 });
             })
         };
-        let on_set_filters: pages::explore::SetFiltersHandler = {
-            let entity = entity.clone();
-            Rc::new(move |filters, _window, cx| {
-                entity.update(cx, |view, cx| {
-                    view.catalog_filters = filters;
-                    cx.notify();
-                });
-            })
-        };
-        let on_set_search_filters: pages::explore::SetFiltersHandler = {
-            let entity = entity.clone();
-            Rc::new(move |filters, _window, cx| {
-                entity.update(cx, |view, cx| {
-                    view.search_filters = filters;
-                    cx.notify();
-                });
-            })
-        };
+        let (on_set_filters, on_set_search_filters) = Self::build_filter_handlers(entity);
         let on_save_settings: pages::settings::SettingsHandler = {
             let entity = entity.clone();
             Rc::new(move |_window, cx| {
@@ -934,6 +1290,8 @@ impl VistoraView {
                 set_search_filters: on_set_search_filters,
                 save_settings: on_save_settings,
                 cycle_quality: on_cycle_quality,
+                cycle_embedded: on_cycle_embedded,
+                player: on_player,
             },
         )
     }
@@ -984,6 +1342,7 @@ impl VistoraView {
                     Some(value)
                 }
             },
+            embedded_player: self.settings.embedded_player,
         }
         .normalized();
         match settings_service::save(&settings) {
@@ -1040,6 +1399,8 @@ struct PageHandlers {
     set_search_filters: pages::explore::SetFiltersHandler,
     save_settings: pages::settings::SettingsHandler,
     cycle_quality: pages::settings::SettingsHandler,
+    cycle_embedded: pages::settings::SettingsHandler,
+    player: pages::player::PlayerHandler,
 }
 
 impl Render for VistoraView {
@@ -1051,10 +1412,20 @@ impl Render for VistoraView {
 
         v_flex()
             .track_focus(&self.focus)
-            .key_context(super::navigation::CONTEXT)
+            .key_context(if self.page == Page::Player {
+                pages::player::PLAYER_CONTEXT
+            } else {
+                super::navigation::CONTEXT
+            })
             .on_action(cx.listener(Self::on_quit))
             .on_action(cx.listener(Self::on_toggle_sidebar))
             .on_action(cx.listener(Self::on_focus_search))
+            .on_action(cx.listener(Self::on_player_toggle))
+            .on_action(cx.listener(Self::on_player_seek_back))
+            .on_action(cx.listener(Self::on_player_seek_forward))
+            .on_action(cx.listener(Self::on_player_fullscreen))
+            .on_action(cx.listener(Self::on_player_mute))
+            .on_action(cx.listener(Self::on_player_back))
             .size_full()
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)

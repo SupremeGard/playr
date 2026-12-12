@@ -12,7 +12,19 @@ actions!(
         /// Collapse or expand the sidebar.
         ToggleSidebar,
         /// Focus the search field.
-        FocusSearch
+        FocusSearch,
+        /// Toggle embedded playback.
+        PlayerToggle,
+        /// Seek back 10 seconds in the embedded player.
+        PlayerSeekBack,
+        /// Seek forward 10 seconds in the embedded player.
+        PlayerSeekForward,
+        /// Toggle fullscreen in the embedded player.
+        PlayerFullscreen,
+        /// Toggle mute in the embedded player.
+        PlayerMute,
+        /// Leave the embedded player (Escape).
+        PlayerBack
     ]
 );
 
@@ -33,6 +45,45 @@ pub fn bind_keys(cx: &mut gpui_kit::App) {
         KeyBinding::new(quit, Quit, Some(CONTEXT)),
         KeyBinding::new(toggle, ToggleSidebar, Some(CONTEXT)),
         KeyBinding::new(search, FocusSearch, Some(CONTEXT)),
+    ]);
+    // Embedded-player transport (scoped to the player page context;
+    // note the native WebView surface may keep key focus while playing).
+    cx.bind_keys([
+        KeyBinding::new(
+            "space",
+            PlayerToggle,
+            Some(crate::vistora::pages::player::PLAYER_CONTEXT),
+        ),
+        KeyBinding::new(
+            "k",
+            PlayerToggle,
+            Some(crate::vistora::pages::player::PLAYER_CONTEXT),
+        ),
+        KeyBinding::new(
+            "left",
+            PlayerSeekBack,
+            Some(crate::vistora::pages::player::PLAYER_CONTEXT),
+        ),
+        KeyBinding::new(
+            "right",
+            PlayerSeekForward,
+            Some(crate::vistora::pages::player::PLAYER_CONTEXT),
+        ),
+        KeyBinding::new(
+            "f",
+            PlayerFullscreen,
+            Some(crate::vistora::pages::player::PLAYER_CONTEXT),
+        ),
+        KeyBinding::new(
+            "m",
+            PlayerMute,
+            Some(crate::vistora::pages::player::PLAYER_CONTEXT),
+        ),
+        KeyBinding::new(
+            "escape",
+            PlayerBack,
+            Some(crate::vistora::pages::player::PLAYER_CONTEXT),
+        ),
     ]);
 }
 
@@ -57,6 +108,8 @@ pub enum Page {
     Settings,
     /// Title details for the currently selected item.
     Details,
+    /// Embedded in-app playback for the currently playing item.
+    Player,
 }
 
 impl Page {
@@ -78,7 +131,7 @@ impl Page {
         match self {
             Self::Home | Self::Explore | Self::Search => "Discover",
             Self::Watchlist | Self::ContinueWatching | Self::History => "Your Space",
-            Self::Library | Self::Details => "Library",
+            Self::Library | Self::Details | Self::Player => "Library",
             Self::Settings => "Settings",
         }
     }
@@ -96,6 +149,7 @@ impl Page {
             Self::Library => "library",
             Self::Settings => "settings",
             Self::Details => "details",
+            Self::Player => "player",
         }
     }
 
@@ -112,6 +166,7 @@ impl Page {
             Self::Library => "Local Library",
             Self::Settings => "Settings",
             Self::Details => "Details",
+            Self::Player => "Player",
         }
     }
 
@@ -128,6 +183,7 @@ impl Page {
             Self::Library => IconName::FolderOpen,
             Self::Settings => IconName::Settings,
             Self::Details => IconName::Clapperboard,
+            Self::Player => IconName::Play,
         }
     }
 }

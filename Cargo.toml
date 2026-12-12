@@ -25,7 +25,7 @@ gui = ["dep:eframe"]
 # additive and non-default — the GPUI stack is large and platform-specific
 # (needs Rust 1.100+, now our MSRV), so the default CLI/release builds
 # must never pull it in.
-vistora = ["dep:gpui-kit"]
+vistora = ["dep:gpui-kit", "dep:gpui-webview", "dep:wry"]
 # UI integration tests for VISTORA (tests/vistora_ui.rs): enables gpui-kit's
 # test-support instrumentation only when explicitly opted in, so default
 # `cargo test` builds never compile the test harness.
@@ -104,6 +104,12 @@ eframe = { version = "=0.32.0", optional = true, default-features = false, featu
 # the `vistora` feature above. Pinned to the current 0.13 line documented
 # at gpui-kit.com/docs/getting-started.
 gpui-kit = { version = "=0.13.0", optional = true }
+# Embedded player surface (gpui-webview is a separate sibling crate in
+# 0.13, not a gpui-kit feature): hosts a WebView2 <video> for
+# browser-playable streams inside VISTORA. Default features (gpui-pre)
+# must stay aligned with gpui-kit above.
+gpui-webview = { version = "=0.13.0", optional = true }
+wry = { version = "0.57.3", optional = true }
 
 [dev-dependencies]
 assert_cmd = "2.0"

@@ -1,0 +1,845 @@
+//! Stream-format classification and embedded-player `HTML` generation.
+//!
+//! Pure string work: no filesystem probes, no network, no `GPUI` types, so
+//! every function here is safe on the UI thread and trivially unit-testable.
+//! The integrator still decides *where* a classified target is played:
+//!
+//! * [`EmbedCapability::Embeddable`] — load [`build_embed_html`] output in
+//!   the embedded web view and drive it through the `window.__vistora`
+//!   bridge.
+//! * [`EmbedCapability::ExternalOnly`] — hand the target to the external
+//!   player pipeline (`mpv`/`VLC` via the playback service); a browser
+//!   `<video>` element will not decode these containers.
+//! * [`EmbedCapability::Unknown`] — the string alone does not reveal a
+//!   playable container. This covers magnet URIs (see below), web-page
+//!   URLs such as `YouTube` watch pages (resolve through `yt-dlp`), bare
+//!   titles, and extensionless streams. The integrator picks the
+//!   fallback (resolve first, then re-classify the resolved URL).
+//!
+//! Container knowledge is lexical, following the extension list already
+//! used by `crate::media::is_direct_media`, split by what browsers can
+//! decode. It assumes common codecs inside the container (for example
+//! `H.264`/`AAC` inside `.mp4`): an `.mp4` carrying `AV1` video or an
+//! `.mov` carrying `HEVC` may still fail in a given browser (`.mov` is
+//! deliberately classified [`EmbedCapability::Embeddable`] despite that
+//! `HEVC` caveat, because `QuickTime` files with `H.264` are common and
+//! `Safari` plays `HEVC` in `.mov`).
+//!
+//! Magnet streams need one extra round trip. `crate::embedded` serves
+//! the chosen torrent file from a localhost range server at
+//! `http://127.0.0.1:{port}/{filename}`, where `{filename}` is the
+//! percent-encoded `file_name()` of the chosen torrent file (the `.`
+//! before the extension is an unreserved character and survives
+//! percent-encoding). So a magnet itself is
+//! [`EmbedCapability::Unknown`], but the *resolved* localhost URL can be
+//! classified again by its preserved extension: `…/Sintel.mp4` is
+//! embeddable, `…/Sintel.mkv` is external-only, and the extensionless
+//! fallback name stays unknown.
+
+use std::fmt::Write as _;
+
+use crate::media;
+
+/// Whether an embedded browser `<video>` element can play a target.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum EmbedCapability {
+    /// The browser can play it (with the generated `hls.js` bootstrap
+    /// filled in for `.m3u8` playlists).
+    Embeddable,
+    /// A known container browsers cannot decode natively; use the
+    /// external player.
+    ExternalOnly,
+    /// Not decidable from the target string alone (magnet URI, web
+    /// page, bare title, extensionless or unrecognised extension).
+    /// The caller decides the fallback.
+    #[default]
+    Unknown,
+}
+
+/// Extensions a browser `<video>`/`<audio>` element can play, assuming
+/// common codecs. `.m3u8` is included because [`build_embed_html`]
+/// injects `hls.js` for it (native `HLS` also works in `Safari`).
+const EMBEDDABLE_EXTENSIONS: &[&str] = &[
+    "aac", "flac", "m3u8", "m4a", "m4v", "mov", "mp3", "mp4", "oga", "ogg", "ogv", "opus", "wav",
+    "webm",
+];
+
+/// Extensions that are definitely media containers but that browsers
+/// cannot decode without help we do not inject (`.mpd`/DASH would need
+/// a player library such as `dash.js`).
+const EXTERNAL_ONLY_EXTENSIONS: &[&str] = &[
+    "avi", "flv", "m2ts", "mkv", "mpd", "mpeg", "mpg", "mts", "ts", "wma", "wmv",
+];
+
+/// Extension to `MIME` type for the common containers, embeddable and
+/// external-only alike. Used for the `<source type="…">` hint and by
+/// callers that hand a stream to an external player.
+const MIME_TABLE: &[(&str, &str)] = &[
+    ("aac", "audio/aac"),
+    ("avi", "video/x-msvideo"),
+    ("flac", "audio/flac"),
+    ("flv", "video/x-flv"),
+    ("m2ts", "video/mp2t"),
+    ("m3u8", "application/vnd.apple.mpegurl"),
+    ("m4a", "audio/mp4"),
+    ("m4v", "video/mp4"),
+    ("mkv", "video/x-matroska"),
+    ("mov", "video/quicktime"),
+    ("mp3", "audio/mpeg"),
+    ("mp4", "video/mp4"),
+    ("mpd", "application/dash+xml"),
+    ("mpeg", "video/mpeg"),
+    ("mpg", "video/mpeg"),
+    ("mts", "video/mp2t"),
+    ("oga", "audio/ogg"),
+    ("ogg", "audio/ogg"),
+    ("ogv", "video/ogg"),
+    ("opus", "audio/ogg"),
+    ("ts", "video/mp2t"),
+    ("wav", "audio/wav"),
+    ("webm", "video/webm"),
+    ("wma", "audio/x-ms-wma"),
+    ("wmv", "video/x-ms-wmv"),
+];
+
+/// `hls.js` `CDN` build injected only for `HLS` (`.m3u8`) sources. Needs
+/// network access at playback time; `Safari` falls back to native `HLS`
+/// when the script is unavailable.
+const HLS_CDN_URL: &str = "https://cdnjs.cloudflare.com/ajax/libs/hls.js/1.5.13/hls.min.js";
+
+/// Classify a playback target (local path, `http(s)` URL, magnet URI,
+/// web page, or bare title) by whether the embedded player can play it.
+///
+/// The decision is purely lexical and mirrors the ordering in
+/// `library_service::classify`: magnets first, then the container
+/// extension of whatever remains. Query strings and fragments are
+/// stripped before the extension is read (signed `CDN` links still
+/// classify, and a `.mp4` hiding in a watch-page query does not), and
+/// matching is case-insensitive. No filesystem existence probe is made,
+/// unlike `library_service::classify`'s local-file branch: a local path
+/// ending in `.mp4` is embeddable whether or not it exists yet, so the
+/// caller should confirm existence before building player `HTML`.
+#[must_use]
+pub fn classify_embeddable(target: &str) -> EmbedCapability {
+    let target = target.trim();
+    if target.is_empty() || media::is_magnet(target) {
+        return EmbedCapability::Unknown;
+    }
+    let Some(ext) = container_extension(target) else {
+        return EmbedCapability::Unknown;
+    };
+    if EMBEDDABLE_EXTENSIONS.contains(&ext.as_str()) {
+        EmbedCapability::Embeddable
+    } else if EXTERNAL_ONLY_EXTENSIONS.contains(&ext.as_str()) {
+        EmbedCapability::ExternalOnly
+    } else {
+        EmbedCapability::Unknown
+    }
+}
+
+/// Whether `container` names a container a browser can play natively
+/// (or, for `.m3u8`, with the `hls.js` bootstrap from
+/// [`build_embed_html`]).
+///
+/// `container` may be a bare extension (`"mp4"`, `".MP4"`), a full path
+/// or URL (its extension is used, query and fragment stripped), or a
+/// `MIME` type (`"video/mp4"`, `"audio/mpeg"`,
+/// `"application/vnd.apple.mpegurl"`). This is a container-level
+/// judgement only; exotic codecs inside a playable container (for
+/// example `HEVC` in `.mov`) can still fail in a given browser.
+#[must_use]
+pub fn is_browser_playable_container(container: &str) -> bool {
+    container_extension(container).is_some_and(|ext| EMBEDDABLE_EXTENSIONS.contains(&ext.as_str()))
+}
+
+/// The `MIME` type for a target's container, if it is a common one.
+///
+/// `url` may equally be a local path or a bare extension/`MIME` type;
+/// the same normalisation as [`is_browser_playable_container`] applies.
+/// Returns `None` for extensionless targets, web pages, magnets, and
+/// unrecognised extensions. External-only containers (for example
+/// `.mkv`) still map to their well-known type.
+#[must_use]
+pub fn mime_for(url: &str) -> Option<&'static str> {
+    let ext = container_extension(url)?;
+    MIME_TABLE
+        .iter()
+        .find(|(candidate, _)| *candidate == ext.as_str())
+        .map(|(_, mime)| *mime)
+}
+
+/// Build a complete standalone `HTML` document embedding one stream in
+/// a black, full-viewport `<video id="v" playsinline
+/// preload="metadata">` element, plus the `window.__vistora` bridge the
+/// `Rust` side drives through `JavaScript` evaluation in the web view:
+///
+/// * `play()`, `pause()` — transport controls (`play()` swallows the
+///   promise rejection a `getUserMedia`-less autoplay/`NotAllowedError`
+///   would otherwise surface as an unhandled rejection).
+/// * `seek(t)` — seek to `t` seconds, clamped to `[0, duration]` when
+///   the duration is known; non-finite input is ignored.
+/// * `setVolume(v)` — set volume, clamped to `[0, 1]`.
+/// * `toggleMute()` — flip the muted flag.
+/// * `ready()` — whether metadata has loaded (`readyState >= 1`).
+/// * `state()` — `{ t, d, paused, buffered }`: current time, duration
+///   (`0` while unknown/`NaN`), paused flag, and buffered-ahead end in
+///   seconds (`0` when nothing is buffered).
+///
+/// The video element also mirrors progress onto dataset attributes for
+/// polling without a return-value channel: `data-wx-ready`,
+/// `data-wx-time`, `data-wx-duration`, and `data-wx-paused` (readable
+/// in `JavaScript` as `dataset.wxReady` etc.), refreshed on
+/// `loadedmetadata`, `timeupdate`, `play`, `pause`, `seeked`, and
+/// related events. There are deliberately no native `controls`: the
+/// host `UI` owns transport and polls the bridge/dataset.
+///
+/// `title` fills the document `<title>` and `source_url` the stream
+/// `src`; `mime`, when non-empty after trimming, becomes the
+/// `<source type="…">` hint. Both are escaped for their contexts
+/// (title as `HTML` text, URL as an attribute and, for `HLS`, as a
+/// `JavaScript` string literal that cannot break out of its `<script>`
+/// block), so hostile titles/URLs cannot inject markup. For `.m3u8`
+/// sources (by extension, or by an `HLS` `mime`) the `hls.js` `CDN`
+/// script and its `loadSource`/`attachMedia` bootstrap are included,
+/// with native `HLS` as the fallback where `hls.js` is unavailable; no
+/// `<source>` element is emitted then, because `hls.js` must own the
+/// element's `src`.
+#[must_use]
+pub fn build_embed_html(title: &str, source_url: &str, mime: Option<&str>) -> String {
+    let source = source_url.trim();
+    let mime = mime.map(str::trim).filter(|value| !value.is_empty());
+    let hls = is_hls_source(source, mime);
+
+    let mut html = String::with_capacity(2048);
+    html.push_str(
+        "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n\
+         <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<title>",
+    );
+    html.push_str(&escape_html_text(title));
+    html.push_str(
+        "</title>\n<style>\
+         html,body{margin:0;height:100%;background:#000}\
+         video{display:block;width:100%;height:100%;background:#000}\
+         </style>\n",
+    );
+    if hls {
+        let _ = writeln!(html, "<script src=\"{HLS_CDN_URL}\"></script>");
+    }
+    html.push_str(
+        "</head>\n<body>\n\
+         <video id=\"v\" playsinline preload=\"metadata\" \
+         data-wx-ready=\"false\" data-wx-time=\"0\" data-wx-duration=\"0\" \
+         data-wx-paused=\"true\">",
+    );
+    if !hls && !source.is_empty() {
+        let _ = write!(html, "<source src=\"{}\"", escape_html_attr(source));
+        if let Some(mime) = mime {
+            let _ = write!(html, " type=\"{}\"", escape_html_attr(mime));
+        }
+        html.push('>');
+    }
+    html.push_str("</video>\n");
+    html.push_str(BRIDGE_SCRIPT_PREFIX);
+    if hls {
+        html.push_str(HLS_BOOTSTRAP_PREFIX);
+        html.push_str(&escape_js_string(source));
+        html.push_str(HLS_BOOTSTRAP_SUFFIX);
+    }
+    html.push_str(BRIDGE_SCRIPT_SUFFIX);
+    html
+}
+
+/// Bridge script up to (and including) the event-listener wiring. The
+/// `HLS` bootstrap, when present, is spliced between this prefix and
+/// [`BRIDGE_SCRIPT_SUFFIX`] so ordering stays: helpers, bridge object,
+/// listeners, source attachment, final sync. Kept flush-left because
+/// the contents of a raw string are emitted verbatim.
+const BRIDGE_SCRIPT_PREFIX: &str = r"<script>
+(function () {
+  var el = document.getElementById('v');
+  function bufferedEnd() {
+    try {
+      if (el.buffered && el.buffered.length > 0) {
+        return el.buffered.end(el.buffered.length - 1) || 0;
+      }
+    } catch (e) {}
+    return 0;
+  }
+  function sync() {
+    el.dataset.wxReady = el.readyState >= 1 ? 'true' : 'false';
+    el.dataset.wxTime = String(el.currentTime || 0);
+    el.dataset.wxDuration = isFinite(el.duration) ? String(el.duration) : '0';
+    el.dataset.wxPaused = el.paused ? 'true' : 'false';
+    el.dataset.wxBuffered = String(bufferedEnd());
+  }
+  window.__vistora = {
+    play() { var p = el.play(); if (p && p.catch) { p.catch(function () {}); } sync(); },
+    pause() { el.pause(); sync(); },
+    seek(t) {
+      var n = Number(t);
+      if (!isFinite(n)) { return; }
+      n = Math.max(n, 0);
+      if (isFinite(el.duration)) { n = Math.min(n, el.duration); }
+      el.currentTime = n;
+      sync();
+    },
+    setVolume(v) {
+      var n = Number(v);
+      if (!isFinite(n)) { return; }
+      el.volume = Math.min(Math.max(n, 0), 1);
+      sync();
+    },
+    toggleMute() { el.muted = !el.muted; sync(); },
+    ready() { return el.readyState >= 1; },
+    state() {
+      return {
+        t: el.currentTime || 0,
+        d: isFinite(el.duration) ? el.duration : 0,
+        paused: el.paused,
+        buffered: bufferedEnd()
+      };
+    }
+  };
+  ['loadedmetadata', 'durationchange', 'timeupdate', 'play', 'pause',
+   'ended', 'canplay', 'seeking', 'seeked', 'progress', 'volumechange'
+  ].forEach(function (name) { el.addEventListener(name, sync); });
+";
+
+/// Closing part of the bridge script, after any `HLS` bootstrap.
+const BRIDGE_SCRIPT_SUFFIX: &str = r"  sync();
+})();
+</script>
+</body>
+</html>
+";
+
+/// Opening of the `HLS` bootstrap spliced into the bridge script: the
+/// escaped source URL (a `JavaScript` string literal body) goes between
+/// this prefix and [`HLS_BOOTSTRAP_SUFFIX`]. Flush-left raw string, like
+/// the bridge script constants above.
+const HLS_BOOTSTRAP_PREFIX: &str = r#"  var sourceUrl = ""#;
+
+/// Remainder of the `HLS` bootstrap, after the escaped source URL.
+const HLS_BOOTSTRAP_SUFFIX: &str = r#"";
+  if (window.Hls && window.Hls.isSupported()) {
+    var hls = new window.Hls();
+    hls.loadSource(sourceUrl);
+    hls.attachMedia(el);
+  } else if (el.canPlayType('application/vnd.apple.mpegurl')) {
+    el.src = sourceUrl;
+  }
+"#;
+
+/// Whether a source is an `HLS` playlist: by `.m3u8` extension on the
+/// URL, or by a caller-supplied `HLS` `MIME` type when the URL itself
+/// is extensionless.
+fn is_hls_source(source_url: &str, mime: Option<&str>) -> bool {
+    let by_url = container_extension(source_url).is_some_and(|ext| ext == "m3u8");
+    let by_mime = mime.is_some_and(mime_is_hls);
+    by_url || by_mime
+}
+
+/// Whether a `MIME` type denotes `HLS` (params ignored).
+fn mime_is_hls(mime: &str) -> bool {
+    container_extension(mime).is_some_and(|ext| ext == "m3u8")
+}
+
+/// Map a lowercased, parameter-free `MIME` type to the container token
+/// used by the extension tables. Returns `None` for types outside the
+/// known tables; the caller then falls back to the subtype token.
+fn mime_container_token(mime: &str) -> Option<&'static str> {
+    match mime {
+        "audio/mp4" => Some("m4a"),
+        "video/mp4" | "video/m4v" => Some("mp4"),
+        "video/webm" | "audio/webm" => Some("webm"),
+        "video/quicktime" => Some("mov"),
+        "video/x-matroska" => Some("mkv"),
+        "video/x-msvideo" => Some("avi"),
+        "video/mp2t" => Some("ts"),
+        "video/x-flv" => Some("flv"),
+        "video/x-ms-wmv" => Some("wmv"),
+        "audio/x-ms-wma" => Some("wma"),
+        "video/mpeg" => Some("mpeg"),
+        "application/dash+xml" => Some("mpd"),
+        "application/vnd.apple.mpegurl" | "application/x-mpegurl" => Some("m3u8"),
+        "audio/mpeg" => Some("mp3"),
+        "audio/aac" | "audio/x-aac" => Some("aac"),
+        "audio/flac" | "audio/x-flac" => Some("flac"),
+        "audio/wav" | "audio/x-wav" | "audio/wave" => Some("wav"),
+        "audio/ogg" => Some("ogg"),
+        "video/ogg" => Some("ogv"),
+        "audio/opus" => Some("opus"),
+        _ => None,
+    }
+}
+
+/// Normalise a target to its lowercased container token (extension
+/// without the dot), or `None` when there is no usable token.
+///
+/// Query strings and fragments are stripped first, so a token can
+/// never leak in from `?v=film.mp4`. A bare token (`"mp4"`, `"MP4"`),
+/// a dotted token (`".mp4"`), a path/URL (last segment's extension,
+/// `/` or `\` separated), and a `MIME` type (`"video/mp4"`,
+/// `"application/x-mpegURL; charset=utf-8"`) all normalise. A
+/// percent-encoded dot (`%2E`) is honoured when the last segment has
+/// no literal dot, matching the embedded torrent range server's
+/// percent-encoded filenames.
+fn container_extension(input: &str) -> Option<String> {
+    let trimmed = input.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let without_query = trimmed.split(['?', '#']).next().unwrap_or(trimmed);
+
+    // MIME type/subtype: exactly one '/', a known top-level type, and
+    // no URL scheme or Windows path separator. Relative paths such as
+    // "dir/file.mp4" do not qualify (unknown top-level "dir") and fall
+    // through to segment handling below.
+    let is_mime_like = !without_query.contains("://")
+        && !without_query.contains('\\')
+        && without_query.matches('/').count() == 1
+        && without_query.split_once('/').is_some_and(|(top_level, _)| {
+            [
+                "application",
+                "audio",
+                "example",
+                "font",
+                "image",
+                "message",
+                "model",
+                "multipart",
+                "text",
+                "video",
+            ]
+            .iter()
+            .any(|known| top_level.eq_ignore_ascii_case(known))
+        });
+    if is_mime_like {
+        let mime = without_query
+            .split(';')
+            .next()
+            .unwrap_or(without_query)
+            .trim()
+            .to_ascii_lowercase();
+        if let Some(token) = mime_container_token(&mime) {
+            return Some(token.to_string());
+        }
+        let subtype = mime.split('/').next_back().unwrap_or(&mime);
+        let token = subtype.rsplit('.').next().unwrap_or(subtype);
+        return (!token.is_empty()).then(|| token.to_string());
+    }
+
+    let segment = without_query
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(without_query)
+        .trim();
+    if segment.is_empty() {
+        return None;
+    }
+    if let Some((_stem, ext)) = segment.rsplit_once('.') {
+        return (!ext.is_empty()).then(|| ext.to_ascii_lowercase());
+    }
+    let lower = segment.to_ascii_lowercase();
+    if let Some((_stem, ext)) = lower.rsplit_once("%2e") {
+        return (!ext.is_empty()).then(|| ext.to_string());
+    }
+    Some(lower)
+}
+
+/// Escape text for an `HTML` text context (`<title>` body): the five
+/// markup-significant characters become entities, so embedded markup
+/// can never become elements.
+fn escape_html_text(input: &str) -> String {
+    escape_html(input, false)
+}
+
+/// Escape text for a double-quoted `HTML` attribute value: like
+/// [`escape_html_text`], plus tab/newline/carriage-return as numeric
+/// entities so they cannot be normalised into a delimiter.
+fn escape_html_attr(input: &str) -> String {
+    escape_html(input, true)
+}
+
+fn escape_html(input: &str, attribute: bool) -> String {
+    let mut escaped = String::with_capacity(input.len());
+    for ch in input.chars() {
+        match ch {
+            '&' => escaped.push_str("&amp;"),
+            '<' => escaped.push_str("&lt;"),
+            '>' => escaped.push_str("&gt;"),
+            '"' => escaped.push_str("&quot;"),
+            '\'' => escaped.push_str("&#39;"),
+            '\t' if attribute => escaped.push_str("&#9;"),
+            '\n' if attribute => escaped.push_str("&#10;"),
+            '\r' if attribute => escaped.push_str("&#13;"),
+            _ => escaped.push(ch),
+        }
+    }
+    escaped
+}
+
+/// Escape a string for a double-quoted `JavaScript` string literal in
+/// an inline `<script>` block. Besides the quote/backslash/control
+/// escapes, `<`, `>`, and `&` become `\uXXXX` sequences, which makes a
+/// `</script>` breakout impossible, and the `U+2028`/`U+2029` line
+/// separators (raw `LineTerminator`s in older `JavaScript` grammars)
+/// are escaped too.
+fn escape_js_string(input: &str) -> String {
+    let mut escaped = String::with_capacity(input.len());
+    for ch in input.chars() {
+        match ch {
+            '\\' => escaped.push_str("\\\\"),
+            '"' => escaped.push_str("\\\""),
+            '\n' => escaped.push_str("\\n"),
+            '\r' => escaped.push_str("\\r"),
+            '\t' => escaped.push_str("\\t"),
+            '<' => escaped.push_str("\\u003c"),
+            '>' => escaped.push_str("\\u003e"),
+            '&' => escaped.push_str("\\u0026"),
+            '\u{2028}' => escaped.push_str("\\u2028"),
+            '\u{2029}' => escaped.push_str("\\u2029"),
+            ch if ch.is_control() => {
+                let _ = write!(escaped, "\\u{:04x}", u32::from(ch));
+            }
+            _ => escaped.push(ch),
+        }
+    }
+    escaped
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        build_embed_html, classify_embeddable, escape_html_attr, escape_html_text,
+        escape_js_string, is_browser_playable_container, mime_for, EmbedCapability,
+    };
+
+    #[test]
+    fn classify_embeddable_table() {
+        use EmbedCapability::{Embeddable, ExternalOnly, Unknown};
+
+        let cases: &[(&str, EmbedCapability)] = &[
+            // Embeddable containers, remote and local, any case, signed
+            // URLs included (query/fragment stripped before reading ext).
+            (
+                "https://cdn.example.com/film.mp4?token=1&sig=.mkv",
+                Embeddable,
+            ),
+            ("https://cdn.example.com/Film.MP4#t=10", Embeddable),
+            ("https://cdn.example.com/film.m4v", Embeddable),
+            ("/home/user/film.m4v", Embeddable),
+            (r"C:\Users\playground\Videos\clip.webm", Embeddable),
+            ("movie.mov", Embeddable),
+            ("movie.ogv", Embeddable),
+            ("sound.ogg", Embeddable),
+            ("sound.oga", Embeddable),
+            ("track.mp3", Embeddable),
+            ("track.m4a", Embeddable),
+            ("track.aac", Embeddable),
+            ("track.opus", Embeddable),
+            ("track.wav", Embeddable),
+            ("track.flac", Embeddable),
+            ("https://cdn.example.com/live.m3u8?sig=abc", Embeddable),
+            // Embedded torrent range server shape: the filename (and its
+            // extension) survives, percent-encoded where needed.
+            ("http://127.0.0.1:3347/Sintel.mp4", Embeddable),
+            ("http://127.0.0.1:3347/My%20Film%2Emp4", Embeddable),
+            ("  https://cdn.example.com/trimmed.mp4  ", Embeddable),
+            // Known containers browsers cannot decode.
+            ("movie.mkv", ExternalOnly),
+            ("movie.avi", ExternalOnly),
+            ("movie.ts", ExternalOnly),
+            ("movie.m2ts", ExternalOnly),
+            ("movie.mts", ExternalOnly),
+            ("movie.flv", ExternalOnly),
+            ("movie.wmv", ExternalOnly),
+            ("movie.mpg", ExternalOnly),
+            ("movie.mpeg", ExternalOnly),
+            ("https://cdn.example.com/manifest.mpd?token=1", ExternalOnly),
+            ("song.wma", ExternalOnly),
+            ("https://cdn.example.com/FILM.MKV?x=1", ExternalOnly),
+            // A resolved magnet stream in .mkv stays external-only.
+            ("http://127.0.0.1:3347/Sintel.mkv", ExternalOnly),
+            // Magnets: unknown even when the dn= parameter names a file.
+            ("magnet:?xt=urn:btih:abc&dn=film.mp4", Unknown),
+            ("MAGNET:?xt=urn:btih:abc&dn=film.mkv", Unknown),
+            // Web pages, titles, and extensionless streams: unknown. A
+            // media extension inside the query must not leak through.
+            ("https://www.youtube.com/watch?v=abc123", Unknown),
+            ("https://example.com/watch?v=film.mp4", Unknown),
+            ("https://cdn.example.com/stream/12345", Unknown),
+            ("http://127.0.0.1:3347/media", Unknown),
+            ("Sintel", Unknown),
+            ("Sintel.2010", Unknown),
+            ("https://example.com/poster.jpg", Unknown),
+            ("https://example.com/movie.torrent", Unknown),
+            ("movie.", Unknown),
+            ("https://example.com/movie.mp4/", Unknown),
+            ("", Unknown),
+            ("   ", Unknown),
+        ];
+        for (target, expected) in cases {
+            assert_eq!(classify_embeddable(target), *expected, "target: {target:?}");
+        }
+    }
+
+    #[test]
+    fn every_direct_media_extension_is_classified() {
+        // Every extension crate::media::is_direct_media accepts must land
+        // in exactly one bucket, never Unknown.
+        let extensions = [
+            ".mp4", ".m4v", ".mkv", ".webm", ".ogv", ".mov", ".avi", ".flv", ".ts", ".m2ts",
+            ".mpg", ".mpeg", ".m3u8", ".mpd", ".mp3", ".m4a", ".aac", ".flac", ".ogg", ".opus",
+            ".wav", ".wma",
+        ];
+        for ext in extensions {
+            let target = format!("https://cdn.example.com/file{ext}?token=1");
+            assert_ne!(
+                classify_embeddable(&target),
+                EmbedCapability::Unknown,
+                "extension: {ext}"
+            );
+        }
+    }
+
+    #[test]
+    fn browser_playable_container_accepts_ext_path_and_mime() {
+        for playable in [
+            "mp4",
+            ".MP4",
+            "webm",
+            "video/mp4",
+            "audio/mpeg",
+            "audio/mp4",
+            "application/vnd.apple.mpegurl",
+            "application/x-mpegURL; charset=utf-8",
+            "https://cdn.example.com/a.m3u8?sig=1",
+            r"C:\Videos\a.mov",
+        ] {
+            assert!(
+                is_browser_playable_container(playable),
+                "playable: {playable:?}"
+            );
+        }
+        for not_playable in [
+            "mkv",
+            ".mkv",
+            "video/x-matroska",
+            "video/mpeg",
+            "mpd",
+            "",
+            "   ",
+            "https://www.youtube.com/watch?v=abc.mp4",
+        ] {
+            assert!(
+                !is_browser_playable_container(not_playable),
+                "not playable: {not_playable:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn mime_for_maps_common_containers() {
+        let cases: &[(&str, Option<&str>)] = &[
+            ("https://cdn.example.com/a.mp4?token=1", Some("video/mp4")),
+            ("https://cdn.example.com/A.MKV", Some("video/x-matroska")),
+            ("/home/user/a.mov", Some("video/quicktime")),
+            ("a.webm", Some("video/webm")),
+            ("a.ogv", Some("video/ogg")),
+            ("a.ogg", Some("audio/ogg")),
+            ("a.m3u8", Some("application/vnd.apple.mpegurl")),
+            ("a.mpd", Some("application/dash+xml")),
+            ("a.mp3", Some("audio/mpeg")),
+            ("a.m4a", Some("audio/mp4")),
+            ("a.aac", Some("audio/aac")),
+            ("a.flac", Some("audio/flac")),
+            ("a.wav", Some("audio/wav")),
+            ("a.avi", Some("video/x-msvideo")),
+            ("a.ts", Some("video/mp2t")),
+            ("a.wmv", Some("video/x-ms-wmv")),
+            ("video/mp4", Some("video/mp4")),
+            ("https://example.com/watch?v=abc", None),
+            ("magnet:?xt=urn:btih:abc&dn=a.mp4", None),
+            ("", None),
+        ];
+        for (target, expected) in cases {
+            assert_eq!(mime_for(target), *expected, "target: {target:?}");
+        }
+    }
+
+    #[test]
+    fn embed_html_has_video_bridge_and_dataset() {
+        let html = build_embed_html(
+            "Sintel",
+            "https://cdn.example.com/sintel.mp4?token=1&sig=2",
+            Some("video/mp4"),
+        );
+        assert!(html.starts_with("<!DOCTYPE html>"));
+        assert!(html.contains("background:#000"), "black background: {html}");
+        assert!(html.contains("<video id=\"v\""), "video id: {html}");
+        assert!(html.contains("playsinline"), "playsinline: {html}");
+        assert!(html.contains("preload=\"metadata\""), "preload: {html}");
+        // & in the query is entity-escaped in the attribute.
+        assert!(
+            html.contains(
+                "<source src=\"https://cdn.example.com/sintel.mp4?token=1&amp;sig=2\" \
+                 type=\"video/mp4\">"
+            ),
+            "source element: {html}"
+        );
+        // Bridge object with every documented member.
+        assert!(html.contains("window.__vistora"), "bridge: {html}");
+        for member in [
+            "play()",
+            "pause()",
+            "seek(t)",
+            "setVolume(v)",
+            "toggleMute()",
+            "ready()",
+            "state()",
+        ] {
+            assert!(html.contains(member), "bridge member {member}: {html}");
+        }
+        assert!(html.contains("t: el.currentTime"), "state t: {html}");
+        assert!(html.contains("d: isFinite(el.duration)"), "state d: {html}");
+        assert!(html.contains("paused: el.paused"), "state paused: {html}");
+        assert!(
+            html.contains("buffered: bufferedEnd()"),
+            "state buffered: {html}"
+        );
+        // Dataset mirrors for polling via JS evaluation.
+        for attribute in [
+            "data-wx-ready=",
+            "data-wx-time=",
+            "data-wx-duration=",
+            "data-wx-paused=",
+            "wxReady",
+            "wxTime",
+            "wxDuration",
+            "wxPaused",
+        ] {
+            assert!(html.contains(attribute), "dataset {attribute}: {html}");
+        }
+        assert!(html.contains("addEventListener"), "listeners: {html}");
+        assert!(html.contains("'timeupdate'"), "timeupdate listener: {html}");
+        assert!(
+            html.contains("'loadedmetadata'"),
+            "metadata listener: {html}"
+        );
+    }
+
+    #[test]
+    fn embed_html_omits_type_hint_without_mime() {
+        let html = build_embed_html("T", "https://cdn.example.com/a.webm", None);
+        assert!(html.contains("<source src=\"https://cdn.example.com/a.webm\">"));
+        assert!(!html.contains("type=\"video"), "no type hint: {html}");
+
+        let blank = build_embed_html("T", "https://cdn.example.com/a.webm", Some("  "));
+        assert!(
+            !blank.contains("type=\"video"),
+            "blank mime omitted: {blank}"
+        );
+    }
+
+    #[test]
+    fn embed_html_includes_hls_only_for_m3u8() {
+        let hls = build_embed_html(
+            "Live",
+            "https://cdn.example.com/live.m3u8?sig=1",
+            Some("application/vnd.apple.mpegurl"),
+        );
+        assert!(
+            hls.contains("https://cdnjs.cloudflare.com/ajax/libs/hls.js/1.5.13/hls.min.js"),
+            "hls.js CDN: {hls}"
+        );
+        assert!(hls.contains("window.Hls"), "Hls bootstrap: {hls}");
+        assert!(hls.contains("loadSource(sourceUrl)"), "loadSource: {hls}");
+        assert!(hls.contains("attachMedia(el)"), "attachMedia: {hls}");
+        assert!(
+            hls.contains("canPlayType('application/vnd.apple.mpegurl')"),
+            "native fallback: {hls}"
+        );
+        assert!(!hls.contains("<source"), "no <source> under hls.js: {hls}");
+
+        // HLS by MIME alone (extensionless URL) also bootstraps.
+        let by_mime = build_embed_html(
+            "Live",
+            "https://cdn.example.com/live",
+            Some("application/vnd.apple.mpegurl"),
+        );
+        assert!(by_mime.contains("hls.min.js"), "hls by mime: {by_mime}");
+        assert!(
+            !by_mime.contains("<source"),
+            "hls by mime has no source: {by_mime}"
+        );
+
+        for (url, mime) in [
+            ("https://cdn.example.com/a.mp4", Some("video/mp4")),
+            ("https://cdn.example.com/a.webm", None),
+            ("https://cdn.example.com/a.mkv", Some("video/x-matroska")),
+        ] {
+            let html = build_embed_html("T", url, mime);
+            assert!(!html.contains("hls.min.js"), "no hls.js for {url}: {html}");
+            assert!(!html.contains("window.Hls"), "no Hls for {url}: {html}");
+        }
+    }
+
+    #[test]
+    fn embed_html_escapes_title_and_url_markup() {
+        let html = build_embed_html(
+            "\"><script>alert(1)</script>",
+            "https://cdn.example.com/a.mp4?q=\"x>&y=<z>",
+            Some("video/mp4"),
+        );
+        assert!(
+            html.contains("&lt;script&gt;alert(1)&lt;/script&gt;"),
+            "escaped title: {html}"
+        );
+        assert!(
+            !html.contains("<script>alert(1)</script>"),
+            "title breakout: {html}"
+        );
+        assert!(!html.contains("\"><script>"), "attr breakout: {html}");
+        assert!(
+            html.contains("a.mp4?q=&quot;x&gt;&amp;y=&lt;z&gt;"),
+            "escaped src attr: {html}"
+        );
+    }
+
+    #[test]
+    fn embed_html_escapes_js_string_for_hls() {
+        let url = "https://cdn.example.com/live.m3u8?x=\"</script><script>alert(1)</script>";
+        let html = build_embed_html("T", url, None);
+        assert!(
+            !html.contains("</script><script>alert(1)"),
+            "script breakout: {html}"
+        );
+        assert!(html.contains("\\u003c/script\\u003e"), "escaped <: {html}");
+        assert!(html.contains("\\\""), "escaped quote: {html}");
+    }
+
+    #[test]
+    fn embed_html_tolerates_empty_source() {
+        let html = build_embed_html("T", "   ", None);
+        assert!(!html.contains("<source"), "no source element: {html}");
+        assert!(
+            html.contains("window.__vistora"),
+            "bridge still present: {html}"
+        );
+    }
+
+    #[test]
+    fn escapers_cover_quotes_controls_and_script_breakout() {
+        assert_eq!(
+            escape_html_text("<a href=\"x\">&'</a>"),
+            "&lt;a href=&quot;x&quot;&gt;&amp;&#39;&lt;/a&gt;"
+        );
+        assert_eq!(escape_html_attr("a\nb\tc\rd"), "a&#10;b&#9;c&#13;d");
+        assert_eq!(
+            escape_js_string("a\"b\\c</script>\n\t&"),
+            "a\\\"b\\\\c\\u003c/script\\u003e\\n\\t\\u0026"
+        );
+        assert_eq!(escape_js_string("\u{2028}\u{0001}"), "\\u2028\\u0001");
+    }
+}
