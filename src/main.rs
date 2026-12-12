@@ -10,7 +10,16 @@ use clap::Parser;
 use playr::cli::Cli;
 use tracing_subscriber::EnvFilter;
 
+#[expect(
+    deprecated,
+    reason = "ring provider chosen deliberately to unify with librqbit's reqwest and avoid a second crypto backend; PQ suites are aws-lc-only in rustls 0.23"
+)]
 fn main() -> ExitCode {
+    // ureq is built with rustls-no-provider: it needs a process-wide
+    // crypto provider. Install ring (the same backend librqbit's
+    // reqwest uses) before anything does TLS; an already-installed
+    // provider is fine to keep.
+    let _ = rustls::crypto::ring::default_provider().install_default();
     let cli = Cli::parse();
     init_logging(cli.verbose);
 

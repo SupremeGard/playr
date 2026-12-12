@@ -41,9 +41,13 @@ tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 # Parsing archive.org/YTS/Knaben JSON responses for `playr find`.
 serde_json = "1.0"
 # In-process HTTP for every built-in search engine (and tool downloads):
-# replaces the curl subprocess. Default features give rustls TLS + gzip;
-# ureq 3.6 declares rust-version 1.85, matching our MSRV exactly.
-ureq = "3.6.0"
+# replaces the curl subprocess. ureq 3.6 declares rust-version 1.85,
+# matching our MSRV exactly. The rustls-no-provider build plus the
+# explicit ring provider below (installed in main) keeps ONE crypto
+# backend in the binary: ureq's default aws-lc-rs clashed at link time
+# with librqbit/reqwest's ring on aarch64-musl (duplicate symbols).
+ureq = { version = "3.6.0", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots", "gzip"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 # SHA-256 verification of self-provisioned tools (src/tools.rs): a pinned
 # checksum is only worth having if it is computed in-process, not by
 # shelling out to sha256sum (which may itself be absent). This is the sole
