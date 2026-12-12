@@ -4,6 +4,20 @@ All notable changes to this project are documented here, following
 [Keep a Changelog](https://keepachangelog.com/) loosely. Versions follow
 Cargo's 0.x semantics: a minor bump may break the library API.
 
+## [Unreleased]
+
+### Added
+
+- Subtitle-choice memory: an explicit subtitle choice (`--sub-lang`,
+  `--sub-pick`, or the interactive TTY picker's answer, including
+  "no subtitles") is remembered per title in watch history
+  (`subtitle_pref`) and applied automatically on later plays of
+  that title, including `--next`/`--continue`, unless overridden
+  on the command line. The automatic best-match winner is never
+  recorded, and plays with no explicit choice carry the remembered
+  preference forward unchanged. History format stays version 1
+  (additive optional field; older builds ignore it).
+
 ## [1.7.0] - 2026-12-12
 
 ### Added

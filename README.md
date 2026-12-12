@@ -149,8 +149,8 @@ playr history [--json]
 | `--next` | Continue the most recently watched series at its next episode (from watch history in `$XDG_STATE_HOME/playr/history.json`) |
 | `--continue` | Resume the most recently played title at its saved position (mpv positions are captured via IPC; VLC/mpv both accept resume args) |
 | `--torrent-file <TEXT>` | For magnet playback: only play the torrent file whose path contains TEXT (case-insensitive) |
-| `--sub-lang <CODE>` | Preferred subtitle language for torrent playback (e.g. `en`, `pt-BR`; env `PLAYR_SUB_LANG`) |
-| `--sub-pick <N>` | Play the Nth subtitle in a torrent (`1` = best match, `0` = none; env `PLAYR_SUB_PICK`). Without it, a TTY prompt offers the choice when several subtitles exist |
+| `--sub-lang <CODE>` | Preferred subtitle language for torrent playback (e.g. `en`, `pt-BR`; env `PLAYR_SUB_LANG`). An explicit choice is remembered per title (see Limitations) |
+| `--sub-pick <N>` | Play the Nth subtitle in a torrent (`1` = best match, `0` = none; env `PLAYR_SUB_PICK`). Without it, a TTY prompt offers the choice when several subtitles exist; an explicit choice is remembered per title |
 | `setup` | Ensure working `yt-dlp` and `ffmpeg`: report system/managed copies, or download the pinned managed ones (checksum-verified) |
 | `doctor` | Print a capability report: player, yt-dlp, ffmpeg, VPN interface, history path |
 | `history [--json]` | List watch history, most recent first (title, `SxxExx` for episodes, resume position, played-at time); `--json` prints one object with an `entries` array instead. Empty history prints an empty result and exits 0 |
@@ -424,7 +424,13 @@ in-process through `embedded` (`librqbit`).
   VPN gate (`--vpn-iface` / `--allow-no-vpn`); a subtitle file from the
   torrent is downloaded and passed to the player when one is present
   (chosen interactively on a TTY, or with `--sub-pick`), and
-  v2-only (BEP-52) magnets are not supported.
+  v2-only (BEP-52) magnets are not supported. An explicit subtitle
+  choice (a `--sub-lang`, a `--sub-pick`, or the TTY picker's answer)
+  is remembered per title in watch history and re-applied on later
+  plays of that title — including `--next` — unless you pass
+  `--sub-lang`/`--sub-pick` again; choosing `0`/none once makes
+  future plays of that title subtitle-free until you choose again.
+  Plays that make no explicit choice never overwrite the memory.
 - Title search covers your local library, the Knaben meta-search and the
   YTS and 1337x Movies torrent indexes (main engines, via magnet links
   through the embedded engine and its VPN
