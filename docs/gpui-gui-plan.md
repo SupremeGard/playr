@@ -79,6 +79,17 @@ persistence beyond window state, mobile/web.
 
 ## Phases
 
+### Phase 0 — build spike (DONE 2026-12-12: GO on Track A)
+
+Outcome: `gpui-kit =0.13.0` (gpui-pre 0.3.16, all Apache-2.0)
+builds a real Input/List/command-palette (Ctrl-K *and*
+Ctrl-Shift-P) skeleton on Windows MSVC: cold release build
+6m37s, exe 25.83 MiB, no missing prerequisites, process stayed
+responsive 6s. Official `gpui` 0.3.0 + gpui-component pairing
+confirmed impossible (no component release targets it).
+Phase 1 proceeds on Track A, detached crate, exact pin +
+committed lockfile, own latest-stable release job.
+
 ### Phase 0 — build spike (subagent, disposable temp crate)
 Outside the repo (temp dir): hello-window GPUI app + Input +
 List from gpui-component; `cargo build --release` on this
