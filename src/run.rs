@@ -355,17 +355,15 @@ fn collect_doctor(cli: &Cli) -> DoctorReport {
     let vpn_present = crate::embedded::vpn_present(&ifaces, cli.vpn_iface.as_deref());
     let vpn_interface = vpn_present
         .then(|| {
-            cli.vpn_iface
-                .clone()
-                .filter(|wanted| ifaces.contains(wanted))
-                .or_else(|| {
-                    ifaces
-                        .iter()
-                        .find(|iface| {
-                            crate::embedded::vpn_present(std::slice::from_ref(*iface), None)
-                        })
-                        .cloned()
+            ifaces
+                .iter()
+                .find(|iface| {
+                    crate::embedded::vpn_present(
+                        std::slice::from_ref(*iface),
+                        cli.vpn_iface.as_deref(),
+                    )
                 })
+                .cloned()
         })
         .flatten();
 

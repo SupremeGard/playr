@@ -166,7 +166,7 @@ pub(crate) fn parse_magnet(magnet: &str) -> Result<ParsedMagnet> {
 #[must_use]
 pub(crate) fn vpn_present(ifaces: &[String], wanted: Option<&str>) -> bool {
     if let Some(wanted) = wanted {
-        return ifaces.iter().any(|iface| iface == wanted);
+        return ifaces.iter().any(|iface| wanted_matches(iface, wanted));
     }
     ifaces.iter().any(|iface| {
         DEFAULT_VPN_IFACES.contains(&iface.as_str())
@@ -204,12 +204,38 @@ fn known_desktop_vpn(iface: &str) -> bool {
         "openvpn",
         "wireguard",
     ];
-    let compact: String = iface
-        .chars()
+    let compact = compact_name(iface);
+    MARKERS.iter().any(|marker| compact.contains(marker))
+}
+
+/// Whether `iface` satisfies a configured `wanted` name. Exact match
+/// wins, then case-insensitive equality, then spaceless containment
+/// either way — so `surfshark` matches the `SurfsharkWireGuard`
+/// adapter Windows actually creates, instead of failing closed on a
+/// casing/spelling difference in a user-typed setting.
+fn wanted_matches(iface: &str, wanted: &str) -> bool {
+    let wanted = wanted.trim();
+    if wanted.is_empty() {
+        return false;
+    }
+    if iface == wanted || iface.eq_ignore_ascii_case(wanted) {
+        return true;
+    }
+    let iface_compact = compact_name(iface);
+    let wanted_compact = compact_name(wanted);
+    !wanted_compact.is_empty()
+        && (iface_compact == wanted_compact
+            || iface_compact.contains(&wanted_compact)
+            || wanted_compact.contains(&iface_compact))
+}
+
+/// Lowercase alphanumeric-only form of an interface name, for
+/// spelling-insensitive matching (`WireGuard Tunnel` -> `wireguardtunnel`).
+fn compact_name(name: &str) -> String {
+    name.chars()
         .filter(|ch| ch.is_alphanumeric())
         .flat_map(char::to_lowercase)
-        .collect();
-    MARKERS.iter().any(|marker| compact.contains(marker))
+        .collect()
 }
 
 fn numbered_tunnel(iface: &str, prefix: &str) -> bool {
@@ -1358,6 +1384,25 @@ mod tests {
         assert!(vpn_present(&names(&["myvpn"]), Some("myvpn")));
         assert!(!vpn_present(&names(&["tun0"]), Some("myvpn")));
         assert!(!vpn_present(&names(&[]), Some("wg0")));
+        // Case/spelling-insensitive: a user-typed "surfshark" must match
+        // the SurfsharkWireGuard adapter Windows creates.
+        assert!(vpn_present(
+            &names(&["SurfsharkWireGuard"]),
+            Some("surfshark")
+        ));
+        assert!(vpn_present(
+            &names(&["SurfsharkWireGuard"]),
+            Some("SURFSHARK")
+        ));
+        assert!(vpn_present(
+            &names(&["SurfsharkWireGuard"]),
+            Some("SurfsharkWireGuard")
+        ));
+        assert!(!vpn_present(
+            &names(&["SurfsharkWireGuard"]),
+            Some("nordvpn")
+        ));
+        assert!(!vpn_present(&names(&["Ethernet"]), Some("surfshark")));
     }
 
     #[test]
