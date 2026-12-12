@@ -3,7 +3,7 @@
 //! Directory resolution and walks are filesystem work: call from a
 //! background executor, never from `render`.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use crate::{library, media};
 
@@ -46,31 +46,134 @@ pub fn list_local() -> Vec<MediaRef> {
 #[must_use]
 pub fn list_local_with(settings_dirs: &[String]) -> Vec<MediaRef> {
     library::list(&directories_with(settings_dirs))
-        .into_iter()
-        .map(|path| {
-            let title = path.file_stem().map_or_else(
-                || path.display().to_string(),
-                |stem| stem.to_string_lossy().into_owned(),
-            );
-            MediaRef {
-                id: path.display().to_string(),
-                title,
-                year: None,
-                kind_label: "movie".to_string(),
-                source_label: "Local Library".to_string(),
-                quality: None,
-                seeds: 0,
-                episode_label: None,
-                play_target: Some(path.display().to_string()),
-                poster_path: None,
-                backdrop_path: None,
-                overview: String::new(),
-                rating: None,
-                genres: Vec::new(),
-                cast: Vec::new(),
-            }
-        })
+        .iter()
+        .map(|path| media_ref_for(path))
         .collect()
+}
+
+/// Build the UI reference for one local video file, Jellyfin-style:
+/// year parsed from the filename (or its folder), and poster artwork
+/// resolved from sidecar images next to the file before any remote
+/// lookup is attempted by the caller's enrichment pass.
+fn media_ref_for(path: &Path) -> MediaRef {
+    let title = path.file_stem().map_or_else(
+        || path.display().to_string(),
+        |stem| stem.to_string_lossy().into_owned(),
+    );
+    let year = parse_year(&title).or_else(|| {
+        path.parent()
+            .and_then(|dir| dir.file_name())
+            .and_then(|name| parse_year(&name.to_string_lossy()))
+    });
+    MediaRef {
+        id: path.display().to_string(),
+        title,
+        year,
+        kind_label: "movie".to_string(),
+        source_label: "Local Library".to_string(),
+        quality: None,
+        seeds: 0,
+        episode_label: None,
+        play_target: Some(path.display().to_string()),
+        poster_path: local_artwork_for(path),
+        backdrop_path: None,
+        overview: String::new(),
+        rating: None,
+        genres: Vec::new(),
+        cast: Vec::new(),
+    }
+}
+
+/// Extract a release year from a media filename/folder name:
+/// `(2019)`, `[2019]`, or a trailing bare year token.
+fn parse_year(name: &str) -> Option<i64> {
+    let digits = |s: &str| -> Option<i64> {
+        if s.len() == 4 && s.bytes().all(|b| b.is_ascii_digit()) {
+            s.parse().ok()
+        } else {
+            None
+        }
+    };
+    for token in name.split(|c: char| !(c.is_alphanumeric())) {
+        if let Some(year) = digits(token) {
+            let year_in_range = (1900..=2100).contains(&year);
+            if year_in_range {
+                return Some(year);
+            }
+        }
+    }
+    None
+}
+
+/// Sidecar poster text from a Kodi/Jellyfin `.nfo`: the first
+/// `<poster>…</poster>` or `<thumb …>…</thumb>` payload, trimmed. Pure.
+fn parse_nfo_poster(text: &str) -> Option<String> {
+    for tag in ["poster", "thumb"] {
+        let open = format!("<{tag}");
+        if let Some(start) = text.find(&open) {
+            let after_open = &text[start..];
+            if let Some(gt) = after_open.find('>') {
+                let rest = &after_open[gt + 1..];
+                if let Some(end) = rest.find(&format!("</{tag}>")) {
+                    let value = rest[..end].trim();
+                    if !value.is_empty() {
+                        return Some(value.to_string());
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Local artwork for a video file, Jellyfin precedence — external images
+/// placed alongside the media win over remote providers:
+/// 1. `{stem}-poster|cover|folder.{jpg,png,webp}` next to the file,
+/// 2. `poster|cover|folder.*` in the same folder (per-movie folder),
+/// 3. `{stem}.nfo` `<poster>`/`<thumb>` pointing at an existing local file
+///    (absolute or relative to the media folder).
+///
+/// Filesystem probes only; call from a background executor.
+fn local_artwork_for(video: &Path) -> Option<PathBuf> {
+    const EXTS: &[&str] = &["jpg", "jpeg", "png", "webp"];
+    let dir = video.parent()?;
+    let stem = video.file_stem()?.to_string_lossy();
+    for base in [
+        format!("{stem}-poster"),
+        format!("{stem}-cover"),
+        format!("{stem}-folder"),
+    ] {
+        for ext in EXTS {
+            let candidate = dir.join(format!("{base}.{ext}"));
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+    for base in ["poster", "cover", "folder"] {
+        for ext in EXTS {
+            let candidate = dir.join(format!("{base}.{ext}"));
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+    let nfo = dir.join(format!("{stem}.nfo"));
+    if nfo.is_file() {
+        if let Ok(text) = std::fs::read_to_string(&nfo) {
+            if let Some(reference) = parse_nfo_poster(&text) {
+                let candidate = if Path::new(&reference).is_absolute() {
+                    PathBuf::from(&reference)
+                } else {
+                    dir.join(&reference)
+                };
+                if candidate.is_file() {
+                    return Some(candidate);
+                }
+            }
+        }
+    }
+    None
 }
 
 /// Best local copy for a title query, per `library::search` scoring.
@@ -83,26 +186,7 @@ pub fn find_local(query: &str) -> Option<MediaRef> {
 #[must_use]
 pub fn find_local_with(settings_dirs: &[String], query: &str) -> Option<MediaRef> {
     let path = library::search(&directories_with(settings_dirs), query)?;
-    Some(MediaRef {
-        id: path.display().to_string(),
-        title: path.file_stem().map_or_else(
-            || path.display().to_string(),
-            |stem| stem.to_string_lossy().into_owned(),
-        ),
-        year: None,
-        kind_label: "movie".to_string(),
-        source_label: "Local Library".to_string(),
-        quality: None,
-        seeds: 0,
-        episode_label: None,
-        play_target: Some(path.display().to_string()),
-        poster_path: None,
-        backdrop_path: None,
-        overview: String::new(),
-        rating: None,
-        genres: Vec::new(),
-        cast: Vec::new(),
-    })
+    Some(media_ref_for(&path))
 }
 
 /// Classify a raw search-box target the way the CLI would classify it.
@@ -135,4 +219,63 @@ pub enum TargetKind {
     WebPage,
     /// A bare title (local library first, then catalog engines).
     Title,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{local_artwork_for, parse_nfo_poster, parse_year};
+
+    #[test]
+    fn parse_year_finds_parenthesised_bracketed_and_bare_years() {
+        assert_eq!(parse_year("Sintel (2010)"), Some(2010));
+        assert_eq!(parse_year("Movie [2019] 1080p"), Some(2019));
+        assert_eq!(parse_year("Movie 2005"), Some(2005));
+        assert_eq!(parse_year("No Year Here"), None);
+        assert_eq!(parse_year("Studio 1899 Tales"), None);
+    }
+
+    #[test]
+    fn parse_nfo_poster_reads_poster_and_thumb_tags() {
+        let nfo = "<movie><poster>art/poster.jpg</poster><thumb>http://x/t.jpg</thumb></movie>";
+        assert_eq!(parse_nfo_poster(nfo).as_deref(), Some("art/poster.jpg"));
+        let thumb_only = "<movie><thumb aspect=\"poster\">http://x/t.jpg</thumb></movie>";
+        assert_eq!(
+            parse_nfo_poster(thumb_only).as_deref(),
+            Some("http://x/t.jpg")
+        );
+        assert_eq!(parse_nfo_poster("<movie><title>X</title></movie>"), None);
+        assert_eq!(parse_nfo_poster("<movie><poster>  </poster></movie>"), None);
+    }
+
+    #[test]
+    fn local_artwork_prefers_stem_specific_then_folder_cover_then_nfo() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let video = dir.path().join("My Film (2020).mkv");
+        std::fs::write(&video, b"").expect("video");
+        assert_eq!(local_artwork_for(&video), None);
+
+        std::fs::write(dir.path().join("cover.jpg"), b"x").expect("cover");
+        assert_eq!(
+            local_artwork_for(&video),
+            Some(dir.path().join("cover.jpg"))
+        );
+
+        let stem_poster = dir.path().join("My Film (2020)-poster.png");
+        std::fs::write(&stem_poster, b"x").expect("stem poster");
+        assert_eq!(local_artwork_for(&video), Some(stem_poster));
+
+        let dir2 = tempfile::tempdir().expect("tempdir2");
+        let video2 = dir2.path().join("Other (2021).mkv");
+        std::fs::write(&video2, b"").expect("video2");
+        std::fs::write(dir2.path().join("art.jpg"), b"x").expect("art");
+        std::fs::write(
+            dir2.path().join("Other (2021).nfo"),
+            "<movie><poster>art.jpg</poster></movie>",
+        )
+        .expect("nfo");
+        assert_eq!(
+            local_artwork_for(&video2),
+            Some(dir2.path().join("art.jpg"))
+        );
+    }
 }
