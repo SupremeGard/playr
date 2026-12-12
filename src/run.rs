@@ -78,7 +78,16 @@ pub fn run(cli: &Cli) -> Result<()> {
     let target = cli.target.as_deref().ok_or(Error::NothingToPlay)?;
 
     if is_magnet(target) {
-        return magnet(cli, &player, target, cli.season, cli.episode, None).map(|_position| ());
+        return magnet(
+            cli,
+            &player,
+            target,
+            cli.season,
+            cli.episode,
+            cli.torrent_file.as_deref(),
+            None,
+        )
+        .map(|_position| ());
     }
 
     if !cli.no_search && looks_like_title(target) {
@@ -346,6 +355,7 @@ fn magnet(
     target: &str,
     season: Option<u32>,
     episode: Option<u32>,
+    file_hint: Option<&str>,
     start_secs: Option<u64>,
 ) -> Result<Option<u64>> {
     if cli.print_url || cli.list_formats || cli.download {
@@ -364,7 +374,9 @@ fn magnet(
         } else {
             crate::search::percent_encode(&name.replace('/', " "), false)
         };
-        println!("embedded torrent (librqbit): magnet \"{name}\"");
+        let hint_suffix =
+            file_hint.map_or_else(String::new, |hint| format!(" file matching \"{hint}\""));
+        println!("embedded torrent (librqbit): magnet \"{name}\"{hint_suffix}");
         let url = format!("http://127.0.0.1:0/{file}");
         println!(
             "{}",
@@ -384,6 +396,7 @@ fn magnet(
             audio: cli.audio,
             season,
             episode,
+            file_hint,
             keep: cli.keep,
             start_secs,
         },
@@ -517,7 +530,15 @@ fn find_with_episode(
             record_if_played(cli, hit, &result);
             return result.map(|_position| ());
         }
-        match magnet(cli, player, &source.url, season, episode, start_secs) {
+        match magnet(
+            cli,
+            player,
+            &source.url,
+            season,
+            episode,
+            cli.torrent_file.as_deref(),
+            start_secs,
+        ) {
             Ok(position) => {
                 if !cli.dry_run {
                     record_history(hit, position);

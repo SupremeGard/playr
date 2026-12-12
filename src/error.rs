@@ -225,6 +225,15 @@ pub enum Error {
     #[error("torrent failed: no playable video file in this torrent")]
     TorrentNoPlayableFile,
 
+    /// `--torrent-file` matched no playable video file in the torrent
+    /// (it matched nothing, or only non-video files). A copy failure,
+    /// not a usage error, so `find` falls through to the next hit.
+    #[error("torrent failed: no file matching \"{hint}\" in this torrent")]
+    TorrentFileNotFound {
+        /// The `--torrent-file` hint that matched no video file.
+        hint: String,
+    },
+
     /// The embedded torrent engine failed (session, add, stream).
     /// `detail` is the engine's own error text.
     #[error("torrent failed: {detail}")]
@@ -359,7 +368,7 @@ mod tests {
         reason = "table-driven Display/exit-code pin covering every structured variant"
     )]
     fn structured_variants_preserve_messages_and_exit_codes() {
-        let cases: [(Error, &str, u8); 16] = [
+        let cases: [(Error, &str, u8); 17] = [
             (Error::EmptyPlayer, "--player is empty", EXIT_USAGE),
             (
                 Error::NothingToPlay,
@@ -450,6 +459,13 @@ mod tests {
                     detail: "boom".to_string(),
                 },
                 "torrent failed: boom",
+                EXIT_FAILURE,
+            ),
+            (
+                Error::TorrentFileNotFound {
+                    hint: "S01E03".to_string(),
+                },
+                "torrent failed: no file matching \"S01E03\" in this torrent",
                 EXIT_FAILURE,
             ),
         ];

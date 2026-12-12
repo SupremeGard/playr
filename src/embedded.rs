@@ -9,6 +9,9 @@
 //! fully (size-capped, see `MAX_SUBTITLE_BYTES`) into the session
 //! directory and passed to the player as `--sub-file`; any subtitle
 //! failure is logged and playback continues without subtitles.
+//! Subtitle choice prefers an exact stem match, then a match after
+//! stripping a trailing language-tag segment (e.g. `Movie.en.srt`
+//! for `Movie.mkv`), otherwise the largest subtitle overall.
 
 // Without the engine the pure helpers below are only exercised by
 // tests, which would otherwise read as dead code.
@@ -221,30 +224,60 @@ fn is_video(name: &str) -> bool {
     })
 }
 
-/// Index (into `files`) of the file to play: the requested episode's
-/// file when season/episode were asked for and one matches, else the
-/// largest playable video file. `None` when nothing is playable.
-#[must_use]
+/// Why [`choose_file`] could not pick a file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FileChoiceError {
+    /// A `--torrent-file` hint was given but matched no playable
+    /// video file (it matched nothing, or only non-video files).
+    HintNotFound,
+    /// The torrent carries no playable video file at all.
+    NoPlayableFile,
+}
+
+/// Index (into `files`) of the file to play. Preference order, each
+/// tier taking the largest file (ties: smallest index):
+/// (1) when `hint` is set, the largest video whose relative path
+/// contains the hint (substring, case-insensitive) — a hint that
+/// matches no video is [`FileChoiceError::HintNotFound`], never a
+/// fall-through to the later tiers;
+/// (2) the requested episode's file when season/episode were asked
+/// for and one matches;
+/// (3) the largest playable video file.
+///
+/// # Errors
+///
+/// Returns [`FileChoiceError::HintNotFound`] / [`FileChoiceError::NoPlayableFile`]
+/// as described above; the caller maps them to the public errors.
 pub(crate) fn choose_file(
     files: &[TorrentFile],
     season: Option<u32>,
     episode: Option<u32>,
-) -> Option<usize> {
+    hint: Option<&str>,
+) -> Result<usize, FileChoiceError> {
     let videos: Vec<usize> = files
         .iter()
         .enumerate()
         .filter(|(_, file)| is_video(&file.name))
         .map(|(index, _)| index)
         .collect();
-    if videos.is_empty() {
-        return None;
-    }
     let largest = |candidates: &[usize]| {
         candidates
             .iter()
             .copied()
             .max_by_key(|&index| (files[index].len, std::cmp::Reverse(index)))
     };
+    if let Some(hint) = hint {
+        let needle = hint.to_lowercase();
+        let matching: Vec<usize> = videos
+            .iter()
+            .copied()
+            .filter(|&index| files[index].name.to_lowercase().contains(&needle))
+            .collect();
+        return largest(&matching).ok_or(FileChoiceError::HintNotFound);
+    }
+    if videos.is_empty() {
+        return Err(FileChoiceError::NoPlayableFile);
+    }
     if let Some(wanted_season) = season {
         let matching: Vec<usize> = videos
             .iter()
@@ -262,10 +295,10 @@ pub(crate) fn choose_file(
             })
             .collect();
         if let Some(pick) = largest(&matching) {
-            return Some(pick);
+            return Ok(pick);
         }
     }
-    largest(&videos)
+    largest(&videos).ok_or(FileChoiceError::NoPlayableFile)
 }
 
 const SUBTITLE_EXTENSIONS: &[&str] = &["srt", "vtt", "ass", "sub"];
@@ -287,11 +320,44 @@ fn is_subtitle(name: &str) -> bool {
 }
 
 /// Stem of a torrent file name: its basename with only the final
-/// extension stripped (so `Movie.en.srt` stems to `Movie.en`, which
-/// deliberately does not match a `Movie.mkv` video).
+/// extension stripped (so `Movie.en.srt` stems to `Movie.en`).
 fn file_stem(name: &str) -> &str {
     let base = basename(name);
     base.rsplit_once('.').map_or(base, |(stem, _)| stem)
+}
+
+/// Whether a dot-separated segment has language-tag shape: 2-3 ASCII
+/// letters, optionally followed by `-` and exactly 2 ASCII letters
+/// (e.g. `en`, `eng`, `pt-BR`).
+fn is_language_tag(segment: &str) -> bool {
+    let (primary, region) = match segment.split_once('-') {
+        Some((primary, region)) => (primary, Some(region)),
+        None => (segment, None),
+    };
+    let primary_ok =
+        (2..=3).contains(&primary.len()) && primary.bytes().all(|b| b.is_ascii_alphabetic());
+    let region_ok = region
+        .is_none_or(|region| region.len() == 2 && region.bytes().all(|b| b.is_ascii_alphabetic()));
+    primary_ok && region_ok
+}
+
+/// Comparison key for subtitle matching: the basename with its final
+/// extension stripped, and then a single trailing `.<lang>` segment
+/// stripped when that segment has language-tag shape (see
+/// [`is_language_tag`]). So `Movie.en.srt` and `Movie.mkv` share the
+/// key `Movie`, and `Movie.2024.en.srt` keys to `Movie.2024`. Only
+/// one segment is stripped, and never when doing so would empty the
+/// stem (a name that is only a language tag, e.g. `en.srt`, keeps
+/// its stem).
+#[must_use]
+pub(crate) fn subtitle_stem_key(name: &str) -> String {
+    let stem = file_stem(name);
+    if let Some((base, lang)) = stem.rsplit_once('.') {
+        if !base.is_empty() && is_language_tag(lang) {
+            return base.to_string();
+        }
+    }
+    stem.to_string()
 }
 
 /// Lowercased, filesystem-safe extension for saving a downloaded
@@ -323,9 +389,12 @@ pub(crate) fn subtitle_candidates(files: &[TorrentFile]) -> Vec<usize> {
 }
 
 /// Index (into `files`) of the subtitle to use alongside the chosen
-/// video named `chosen_video_name`: a subtitle whose basename stem
-/// (extension stripped only) matches the video's, case-insensitively,
-/// preferring the largest such file; otherwise the largest subtitle
+/// video named `chosen_video_name`. Preference order, each tier
+/// taking the largest file (ties: smallest index): (1) a subtitle
+/// whose basename stem (extension stripped only) matches the
+/// video's, case-insensitively; (2) a subtitle whose
+/// [`subtitle_stem_key`] matches the video's key (so a language-tagged
+/// `Movie.en.srt` matches `Movie.mkv`); (3) the largest subtitle
 /// overall. `None` when the torrent carries no subtitle.
 #[must_use]
 pub(crate) fn choose_subtitle(files: &[TorrentFile], chosen_video_name: &str) -> Option<usize> {
@@ -339,12 +408,21 @@ pub(crate) fn choose_subtitle(files: &[TorrentFile], chosen_video_name: &str) ->
             .max_by_key(|&index| (files[index].len, std::cmp::Reverse(index)))
     };
     let video_stem = file_stem(chosen_video_name);
-    let matching: Vec<usize> = candidates
+    let exact: Vec<usize> = candidates
         .iter()
         .copied()
         .filter(|&index| file_stem(&files[index].name).eq_ignore_ascii_case(video_stem))
         .collect();
-    largest(&matching).or_else(|| largest(&candidates))
+    if let Some(pick) = largest(&exact) {
+        return Some(pick);
+    }
+    let video_key = subtitle_stem_key(chosen_video_name);
+    let lang_matching: Vec<usize> = candidates
+        .iter()
+        .copied()
+        .filter(|&index| subtitle_stem_key(&files[index].name).eq_ignore_ascii_case(&video_key))
+        .collect();
+    largest(&lang_matching).or_else(|| largest(&candidates))
 }
 
 /// Outcome of parsing one `Range:` header against a file length.
@@ -443,7 +521,9 @@ pub(crate) fn session_dir(infohash: &str) -> PathBuf {
 /// Returns [`Error::EmbeddedTorrentDisabled`] without the
 /// `embedded-torrent` feature, [`Error::TorrentMetadataTimeout`] when
 /// no peer serves the metadata in time, [`Error::TorrentNoPlayableFile`]
-/// when the torrent carries no video file, and [`Error::TorrentFailed`]
+/// when the torrent carries no video file,
+/// [`Error::TorrentFileNotFound`] when a `--torrent-file` hint matches
+/// no video file, and [`Error::TorrentFailed`]
 /// for session/stream failures; player failures propagate unchanged.
 #[allow(
     clippy::missing_const_for_fn,
@@ -477,6 +557,9 @@ pub(crate) struct MagnetPlayOptions<'a> {
     pub season: Option<u32>,
     /// Requested episode, when picking a file from a pack.
     pub episode: Option<u32>,
+    /// `--torrent-file` hint: play the largest video whose path
+    /// contains this text (case-insensitive); beats episode/largest.
+    pub file_hint: Option<&'a str>,
     /// Keep the session directory after playback.
     pub keep: bool,
     /// Resume position in seconds, when continuing a previous viewing.
@@ -503,6 +586,7 @@ fn play_embedded(
         audio,
         season,
         episode,
+        file_hint,
         keep,
         start_secs,
     } = *opts;
@@ -586,7 +670,13 @@ fn play_embedded(
             .map_err(|e| Error::TorrentFailed {
                 detail: format!("could not list torrent files: {e:#}"),
             })?;
-        let index = choose_file(&files, season, episode).ok_or(Error::TorrentNoPlayableFile)?;
+        let index = choose_file(&files, season, episode, file_hint).map_err(|error| match error {
+            FileChoiceError::HintNotFound => Error::TorrentFileNotFound {
+                // Invariant: HintNotFound is only returned for Some(hint).
+                hint: file_hint.unwrap_or_default().to_string(),
+            },
+            FileChoiceError::NoPlayableFile => Error::TorrentNoPlayableFile,
+        })?;
         debug!(file = %files[index].name, bytes = files[index].len, "torrent file chosen");
         // Subtitles are best-effort: pick/download before consuming
         // the file list, and never fail playback over them.
@@ -970,13 +1060,13 @@ mod tests {
             file(4, "poster.jpg", 9999),
         ];
         // Episode asked: largest file *for that episode*, subs ignored.
-        assert_eq!(choose_file(&files, Some(1), Some(2)), Some(2));
+        assert_eq!(choose_file(&files, Some(1), Some(2), None), Ok(2));
         // Season only: largest in the season.
-        assert_eq!(choose_file(&files, Some(1), None), Some(0));
+        assert_eq!(choose_file(&files, Some(1), None, None), Ok(0));
         // No request: largest video overall.
-        assert_eq!(choose_file(&files, None, None), Some(0));
+        assert_eq!(choose_file(&files, None, None, None), Ok(0));
         // Unknown episode: falls back to the largest video.
-        assert_eq!(choose_file(&files, Some(1), Some(9)), Some(0));
+        assert_eq!(choose_file(&files, Some(1), Some(9), None), Ok(0));
     }
 
     #[test]
@@ -985,11 +1075,82 @@ mod tests {
             file(0, "Show.S01E02-E03.mkv", 100),
             file(1, "readme.txt", 10),
         ];
-        assert_eq!(choose_file(&files, Some(1), Some(3)), Some(0));
-        assert_eq!(choose_file(&files, Some(2), Some(1)), Some(0));
+        assert_eq!(choose_file(&files, Some(1), Some(3), None), Ok(0));
+        assert_eq!(choose_file(&files, Some(2), Some(1), None), Ok(0));
         let subs_only = vec![file(0, "movie.srt", 100), file(1, "cover.jpg", 100)];
-        assert_eq!(choose_file(&subs_only, None, None), None);
-        assert_eq!(choose_file(&[], None, None), None);
+        assert_eq!(
+            choose_file(&subs_only, None, None, None),
+            Err(FileChoiceError::NoPlayableFile)
+        );
+        assert_eq!(
+            choose_file(&[], None, None, None),
+            Err(FileChoiceError::NoPlayableFile)
+        );
+    }
+
+    #[test]
+    fn choose_file_hint_beats_episode_and_largest() {
+        let files = vec![
+            file(0, "Show.S01E01.1080p.mkv", 900),
+            file(1, "Show.S01E02.1080p.mkv", 300),
+            file(2, "Show.S01E02.720p.mp4", 800),
+            file(3, "Show.S01E02.srt", 5000),
+        ];
+        // Hint wins over both the episode tier and the largest-tier
+        // fallback for an unknown episode.
+        assert_eq!(choose_file(&files, Some(1), Some(2), Some("720p")), Ok(2));
+        assert_eq!(choose_file(&files, Some(1), Some(9), Some("e01")), Ok(0));
+        // Case-insensitive substring over the full relative path,
+        // directories included.
+        let nested = vec![
+            file(0, "Season 1/Show.S01E01.mkv", 900),
+            file(1, "Extras/Show.Trailer.mkv", 100),
+        ];
+        assert_eq!(choose_file(&nested, None, None, Some("EXTRAS/")), Ok(1));
+        // Multiple hint matches: largest wins, ties smallest index.
+        let multi = vec![
+            file(0, "a/movie.mkv", 100),
+            file(1, "b/movie.mkv", 300),
+            file(2, "c/movie.mkv", 300),
+            file(3, "d/other.mkv", 9999),
+        ];
+        assert_eq!(choose_file(&multi, None, None, Some("movie")), Ok(1));
+    }
+
+    #[test]
+    fn choose_file_hint_matching_no_video_is_hint_not_found() {
+        let files = vec![
+            file(0, "Show.S01E01.mkv", 900),
+            file(1, "Show.S01E02.srt", 5000),
+            file(2, "poster.jpg", 10),
+        ];
+        // The hint matches only a non-video file: no playable pick,
+        // and no fall-through to the episode/largest tiers.
+        assert_eq!(
+            choose_file(&files, Some(1), Some(1), Some("S01E02")),
+            Err(FileChoiceError::HintNotFound)
+        );
+        assert_eq!(
+            choose_file(&files, None, None, Some("absent")),
+            Err(FileChoiceError::HintNotFound)
+        );
+        assert_eq!(
+            choose_file(&[], None, None, Some("x")),
+            Err(FileChoiceError::HintNotFound)
+        );
+        // The caller-side mapping: HintNotFound becomes the public
+        // structured error carrying the hint.
+        let public = match choose_file(&files, None, None, Some("S01E02")) {
+            Err(FileChoiceError::HintNotFound) => Error::TorrentFileNotFound {
+                hint: "S01E02".to_string(),
+            },
+            other => panic!("expected HintNotFound, got {other:?}"),
+        };
+        assert_eq!(
+            public.to_string(),
+            "torrent failed: no file matching \"S01E02\" in this torrent"
+        );
+        assert!(!public.is_usage());
     }
 
     #[test]
@@ -1013,14 +1174,113 @@ mod tests {
             choose_subtitle(&nested, "video/Movie.2024.1080p.mkv"),
             Some(0)
         );
-        // Strip-extension-only: a language suffix breaks the match,
-        // so this falls back to the largest subtitle overall.
+        // The language-suffix case now lives in the stem-key tier
+        // below; it no longer falls back to the largest subtitle.
         let lang = vec![
             file(0, "Movie.en.srt", 10),
             file(1, "Other.srt", 5000),
             file(2, "Movie.mkv", 900),
         ];
-        assert_eq!(choose_subtitle(&lang, "Movie.mkv"), Some(1));
+        assert_eq!(choose_subtitle(&lang, "Movie.mkv"), Some(0));
+    }
+
+    #[test]
+    fn subtitle_stem_key_strips_one_trailing_language_tag() {
+        assert_eq!(subtitle_stem_key("Movie.en.srt"), "Movie");
+        assert_eq!(subtitle_stem_key("Movie.en-US.srt"), "Movie");
+        assert_eq!(subtitle_stem_key("Movie.eng.srt"), "Movie");
+        assert_eq!(subtitle_stem_key("Movie.pt-BR.srt"), "Movie");
+        assert_eq!(subtitle_stem_key("subs/Movie.EN.vtt"), "Movie");
+        assert_eq!(subtitle_stem_key("Movie.2024.en.srt"), "Movie.2024");
+        assert_eq!(subtitle_stem_key("My.Movie.1080p.en.srt"), "My.Movie.1080p");
+        // No language tag: the stem itself (final extension stripped).
+        assert_eq!(subtitle_stem_key("Movie.mkv"), "Movie");
+        assert_eq!(subtitle_stem_key("Movie.2024.srt"), "Movie.2024");
+        assert_eq!(subtitle_stem_key("My.Movie.1080p.mkv"), "My.Movie.1080p");
+        // Not language-tag shape: 1 or 4+ letters, digits, a longer
+        // region, or a second hyphen all keep the segment.
+        assert_eq!(subtitle_stem_key("Movie.e.srt"), "Movie.e");
+        assert_eq!(subtitle_stem_key("Movie.engl.srt"), "Movie.engl");
+        assert_eq!(subtitle_stem_key("Movie.e1.srt"), "Movie.e1");
+        assert_eq!(subtitle_stem_key("Movie.en-USA.srt"), "Movie.en-USA");
+        assert_eq!(subtitle_stem_key("Movie.en-US-x.srt"), "Movie.en-US-x");
+        // A name that is only a language tag is never emptied, and
+        // only one segment is stripped.
+        assert_eq!(subtitle_stem_key("en.srt"), "en");
+        assert_eq!(subtitle_stem_key(".en.srt"), ".en");
+        assert_eq!(subtitle_stem_key("Movie.fr.en.srt"), "Movie.fr");
+        assert_eq!(subtitle_stem_key("noext"), "noext");
+    }
+
+    #[test]
+    fn choose_subtitle_prefers_language_tag_match_over_larger_unrelated() {
+        // `Movie.en.srt` beats an unrelated far larger subtitle.
+        let files = vec![
+            file(0, "Movie.mkv", 900),
+            file(1, "Movie.en.srt", 10),
+            file(2, "Other.srt", 5000),
+        ];
+        assert_eq!(choose_subtitle(&files, "Movie.mkv"), Some(1));
+        // Region and three-letter tags match too.
+        for name in ["Movie.en-US.srt", "Movie.eng.srt", "Movie.pt-BR.srt"] {
+            let files = vec![
+                file(0, "Movie.mkv", 900),
+                file(1, name, 10),
+                file(2, "Other.srt", 5000),
+            ];
+            assert_eq!(choose_subtitle(&files, "Movie.mkv"), Some(1), "{name}");
+        }
+        // Year-bearing stems: `Movie.2024.en.srt` keys to `Movie.2024`.
+        let year = vec![
+            file(0, "Movie.2024.mkv", 900),
+            file(1, "Movie.2024.en.srt", 10),
+            file(2, "Other.srt", 5000),
+        ];
+        assert_eq!(choose_subtitle(&year, "Movie.2024.mkv"), Some(1));
+        // Dotted video stems: `My.Movie.1080p.en.srt` keys to the
+        // video stem `My.Movie.1080p`.
+        let dotted = vec![
+            file(0, "My.Movie.1080p.mkv", 900),
+            file(1, "My.Movie.1080p.en.srt", 10),
+            file(2, "My.Movie.720p.en.srt", 5000),
+        ];
+        assert_eq!(choose_subtitle(&dotted, "My.Movie.1080p.mkv"), Some(1));
+    }
+
+    #[test]
+    fn choose_subtitle_tier_order_exact_then_language_then_largest() {
+        // Both language-tagged: largest wins within the tier.
+        let both_lang = vec![
+            file(0, "Movie.mkv", 900),
+            file(1, "Movie.en.srt", 100),
+            file(2, "Movie.fr.srt", 300),
+            file(3, "Other.srt", 5000),
+        ];
+        assert_eq!(choose_subtitle(&both_lang, "Movie.mkv"), Some(2));
+        // An exact stem match still beats a larger language match.
+        let exact = vec![
+            file(0, "Movie.mkv", 900),
+            file(1, "Movie.srt", 10),
+            file(2, "Movie.en.srt", 5000),
+        ];
+        assert_eq!(choose_subtitle(&exact, "Movie.mkv"), Some(1));
+        // Equal sizes within a tier: smallest index wins.
+        let tied = vec![
+            file(0, "Movie.mkv", 900),
+            file(1, "Movie.en.srt", 300),
+            file(2, "Movie.fr.srt", 300),
+        ];
+        assert_eq!(choose_subtitle(&tied, "Movie.mkv"), Some(1));
+        // A language tag on the video side keys the same way.
+        let video_lang = vec![file(0, "Movie.en.srt", 10), file(1, "Other.srt", 5000)];
+        assert_eq!(choose_subtitle(&video_lang, "Movie.en.mkv"), Some(0));
+        // No exact or language match: largest subtitle overall.
+        let none_match = vec![
+            file(0, "Movie.mkv", 900),
+            file(1, "Other.en.srt", 10),
+            file(2, "Another.srt", 5000),
+        ];
+        assert_eq!(choose_subtitle(&none_match, "Movie.mkv"), Some(2));
     }
 
     #[test]

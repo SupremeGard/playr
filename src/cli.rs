@@ -163,6 +163,11 @@ pub struct Cli {
     #[arg(long, global = true)]
     pub allow_no_vpn: bool,
 
+    /// In a torrent, play the file whose path contains this text
+    /// (case-insensitive; the largest match wins)
+    #[arg(long, value_name = "TEXT", global = true)]
+    pub torrent_file: Option<String>,
+
     /// Extra arguments appended to the player command
     #[arg(last = true, value_name = "PLAYER_ARGS", global = true)]
     pub player_args: Vec<String>,
