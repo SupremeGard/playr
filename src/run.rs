@@ -102,11 +102,17 @@ pub fn run(cli: &Cli) -> Result<()> {
     play(cli, &player, &ytdlp, &spec, target)
 }
 
-/// `playr setup`: ensure a working yt-dlp exists. A working configured
-/// or system binary is reported as-is; a missing/broken bare default is
-/// provisioned (managed download) and then verified with `--version`.
-/// An explicit non-default binary that does not work is respected:
-/// provisioning a different binary would not fix the configured one.
+/// `playr setup`: ensure a working yt-dlp exists, then report (and if
+/// needed provision) ffmpeg. A working configured or system yt-dlp is
+/// reported as-is; a missing/broken bare default is provisioned
+/// (managed download) and then verified with `--version`. An explicit
+/// non-default binary that does not work is respected: provisioning a
+/// different binary would not fix the configured one.
+///
+/// Exit-code contract: a yt-dlp failure fails setup (non-zero). An
+/// ffmpeg failure does not: it prints a warning line and setup still
+/// exits 0 when yt-dlp is fine (see [`setup_ffmpeg`]) — ffmpeg only
+/// affects merging, so it must not mask a working yt-dlp install.
 fn setup(cli: &Cli) -> Result<()> {
     let resolved = crate::tools::resolve_ytdlp_bin(&cli.ytdlp_bin);
     if let Some(version) = crate::tools::probe_version(&resolved) {
@@ -115,19 +121,48 @@ fn setup(cli: &Cli) -> Result<()> {
             resolved,
             ytdlp_kind(&resolved, &cli.ytdlp_bin)
         );
-        return Ok(());
-    }
-    if cli.ytdlp_bin != "yt-dlp" {
+    } else if cli.ytdlp_bin != "yt-dlp" {
         return Err(Error::YtDlpMissing);
+    } else {
+        let path = crate::tools::provision(crate::tools::Tool::YtDlp)?;
+        let path = path.to_string_lossy().into_owned();
+        let version = crate::tools::probe_version(&path).ok_or(Error::ToolDownloadFailed {
+            tool: "yt-dlp",
+            detail: format!("downloaded yt-dlp at {path} does not run (--version failed)"),
+        })?;
+        println!("yt-dlp: {path} (managed) {version}");
     }
-    let path = crate::tools::provision(crate::tools::Tool::YtDlp)?;
-    let path = path.to_string_lossy().into_owned();
-    let version = crate::tools::probe_version(&path).ok_or(Error::ToolDownloadFailed {
-        tool: "yt-dlp",
-        detail: format!("downloaded yt-dlp at {path} does not run (--version failed)"),
-    })?;
-    println!("yt-dlp: {path} (managed) {version}");
+    setup_ffmpeg();
     Ok(())
+}
+
+/// `playr setup`'s ffmpeg step: report the system ffmpeg when present;
+/// otherwise provision a managed copy (which returns instantly when
+/// one is already installed) and report it as
+/// `ffmpeg: <path> (managed) <version?>`. Any provisioning failure is
+/// a warning line only — never a setup failure once yt-dlp is fine.
+fn setup_ffmpeg() {
+    if crate::util::command_exists("ffmpeg") {
+        println!("ffmpeg: ffmpeg (system){}", version_suffix("ffmpeg"));
+        return;
+    }
+    match crate::tools::provision(crate::tools::Tool::Ffmpeg) {
+        Ok(path) => println!(
+            "ffmpeg: {} (managed){}",
+            path.display(),
+            version_suffix(&path.to_string_lossy())
+        ),
+        Err(error) => println!(
+            "ffmpeg: MISSING (could not provision a managed copy: {error}; \
+             install ffmpeg manually for merging support)"
+        ),
+    }
+}
+
+/// ` <version>` for a binary that answers `--version`, else empty —
+/// so setup/doctor lines keep one trailing space less when unprobed.
+fn version_suffix(bin: &str) -> String {
+    crate::tools::probe_version(bin).map_or_else(String::new, |version| format!(" {version}"))
 }
 
 /// `playr doctor`: print one diagnostic line per environment piece and
@@ -156,14 +191,20 @@ fn doctor(cli: &Cli) {
         None => println!("yt-dlp: MISSING (run `playr setup` to install one)"),
     }
 
-    println!(
-        "ffmpeg: {}",
-        if crate::util::command_exists("ffmpeg") {
-            "found"
-        } else {
-            "MISSING"
-        }
-    );
+    if crate::util::command_exists("ffmpeg") {
+        println!("ffmpeg: ffmpeg (system){}", version_suffix("ffmpeg"));
+    } else if let Some(managed) = crate::tools::provisioned_path(
+        crate::tools::Tool::Ffmpeg,
+        &crate::tools::default_tools_dir(),
+    ) {
+        println!(
+            "ffmpeg: {} (managed){}",
+            managed.display(),
+            version_suffix(&managed.to_string_lossy())
+        );
+    } else {
+        println!("ffmpeg: MISSING (run `playr setup` to install one)");
+    }
 
     let ifaces = crate::embedded::list_interfaces();
     if crate::embedded::vpn_present(&ifaces, cli.vpn_iface.as_deref()) {
@@ -250,6 +291,20 @@ fn build_ytdlp(cli: &Cli) -> YtDlp {
     if let Some(browser) = &cli.cookies {
         args.push("--cookies-from-browser".to_string());
         args.push(browser.clone());
+    }
+    // Point yt-dlp at a managed ffmpeg (it accepts a directory via
+    // --ffmpeg-location) when no system ffmpeg is on PATH. Resolution
+    // only: nothing is downloaded here, and an explicit user-supplied
+    // --ffmpeg-location always wins.
+    let user_set_location = args
+        .iter()
+        .any(|arg| arg == "--ffmpeg-location" || arg.starts_with("--ffmpeg-location="));
+    if !user_set_location && !crate::util::command_exists("ffmpeg") {
+        let tools_dir = crate::tools::default_tools_dir();
+        if crate::tools::provisioned_path(crate::tools::Tool::Ffmpeg, &tools_dir).is_some() {
+            args.push("--ffmpeg-location".to_string());
+            args.push(tools_dir.to_string_lossy().into_owned());
+        }
     }
     // Resolution only (no auto-download): a provisioned yt-dlp is used
     // when the requested bare default name is not on PATH.

@@ -7,17 +7,18 @@
 //! directory (`$XDG_DATA_HOME/playr/tools`, else
 //! `~/.local/share/playr/tools`) so no manual install is needed.
 //!
-//! Scope in this phase: `yt-dlp` is fully provisionable (single-file
-//! upstream binaries). `ffmpeg` is spec-and-resolution only: a pinned
-//! BtbN build is recorded below (name, URL and checksum verified against
-//! upstream), but archives are not extracted yet, so [`provision`] for
-//! `ffmpeg` fails with a structured "deferred" error. The reasons are
-//! recorded on [`ToolSpec`]: johnvansickle's static builds sit behind a
-//! bot wall and use rolling URLs whose checksum would rot, and BtbN
-//! publishes no macOS build and ships Windows as `.zip` (not `tar`
-//! readable), so clean cross-platform extraction is not yet available.
-//! Extraction via a `tar` subprocess for the Linux `.tar.xz` is the
-//! obvious follow-up once the other platforms have a story.
+//! Scope: `yt-dlp` is fully provisionable (single-file upstream
+//! binaries). `ffmpeg` is provisionable from its pinned BtbN archive
+//! (name, URL and checksum verified against upstream): the download is
+//! SHA-256-verified, extracted with a system `tar` subprocess (see
+//! [`install_from_archive`]), and the `ffmpeg` binary is copied out of
+//! the extracted tree into the tools directory. On Linux the asset is
+//! `.tar.xz` (GNU/bsdtar `tar -xJf`); on Windows it is `.zip`, handled
+//! by `tar -xf` where the system `tar` is bsdtar (as shipped with
+//! Windows), which reads zip archives. macOS has no BtbN build at all,
+//! so provisioning `ffmpeg` there stays a structured "install it
+//! manually" error. johnvansickle's static builds are not used: they
+//! sit behind a bot wall and use rolling URLs whose checksum would rot.
 //!
 //! During normal playback [`crate::run`] only *resolves* an
 //! already-provisioned `yt-dlp` when the requested binary is the bare
@@ -46,17 +47,10 @@ const FFMPEG_TAG: &str = "autobuild-2026-12-11-12-45";
 
 /// A tool playr can provision for itself.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-// `allow` (not `expect`): in test builds the variant *is* constructed,
-// so an expectation would be unfulfilled there.
-#[allow(
-    dead_code,
-    reason = "`ffmpeg` is spec/resolution-only this phase; nothing constructs it \
-              until the future provisioning command wires it up"
-)]
 pub(crate) enum Tool {
     /// `yt-dlp`, used to resolve web pages.
     YtDlp,
-    /// `ffmpeg`, used to merge/download media (spec only for now).
+    /// `ffmpeg`, used to merge/download media.
     Ffmpeg,
 }
 
@@ -76,9 +70,8 @@ impl Tool {
 pub(crate) enum InstallKind {
     /// The asset *is* the executable: verify, chmod, rename into place.
     DirectBinary,
-    /// The asset is an archive that must be extracted first. Recorded
-    /// as a spec only; provisioning such a tool is a structured error
-    /// until extraction lands (see module docs).
+    /// The asset is an archive that must be extracted first (via a
+    /// system `tar` subprocess; see [`install_from_archive`]).
     Archive,
 }
 
@@ -88,11 +81,11 @@ pub(crate) struct ToolSpec {
     /// Which tool this describes.
     pub(crate) tool: Tool,
     /// Upstream asset file name (the download's file name).
-    pub(crate) file_name: &'static str,
+    pub(crate) file_name: String,
     /// Download URL for that asset.
     pub(crate) url: String,
     /// Published SHA-256 of the asset (lowercase hex).
-    pub(crate) sha256: &'static str,
+    pub(crate) sha256: String,
     /// How the asset is installed.
     pub(crate) kind: InstallKind,
 }
@@ -157,12 +150,71 @@ fn asset_sha256(tool: Tool, os: &str) -> Option<&'static str> {
     }
 }
 
+/// Environment override for the ffmpeg archive URL, when set and
+/// non-empty. Test hook (fixture-server e2e): lets tests point
+/// provisioning at a local archive instead of the pinned BtbN URL.
+fn ffmpeg_url_override() -> Option<String> {
+    std::env::var("PLAYR_FFMPEG_ARCHIVE_URL")
+        .ok()
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+}
+
+/// Environment override for the ffmpeg archive SHA-256, when set and
+/// non-empty. Test hook paired with [`ffmpeg_url_override`].
+fn ffmpeg_sha256_override() -> Option<String> {
+    std::env::var("PLAYR_FFMPEG_SHA256")
+        .ok()
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+}
+
 /// Full spec for `tool` on `os`, or `None` when no pinned build exists
-/// for that OS (e.g. `ffmpeg` on macOS). Pure except for URL formatting.
+/// for that OS (e.g. `ffmpeg` on macOS, where BtbN publishes none).
+/// Pure except for URL formatting and — for `ffmpeg` only — the
+/// `PLAYR_FFMPEG_ARCHIVE_URL` / `PLAYR_FFMPEG_SHA256` test overrides:
+/// when either is set, it replaces that field of the pinned spec (and
+/// can synthesise a spec on an OS with no pinned build).
 #[must_use]
 pub(crate) fn spec(tool: Tool, os: &str) -> Option<ToolSpec> {
-    let file_name = asset_file_name(tool, os)?;
-    let sha256 = asset_sha256(tool, os)?;
+    let pinned_file = asset_file_name(tool, os);
+    let pinned_sha = asset_sha256(tool, os);
+    let kind = match tool {
+        Tool::YtDlp => InstallKind::DirectBinary,
+        Tool::Ffmpeg => InstallKind::Archive,
+    };
+    if tool == Tool::Ffmpeg {
+        let url_override = ffmpeg_url_override();
+        let sha_override = ffmpeg_sha256_override();
+        if url_override.is_some() || sha_override.is_some() {
+            let file_name = pinned_file.map_or_else(
+                || {
+                    url_override
+                        .as_deref()
+                        .and_then(|url| url.rsplit('/').next())
+                        .filter(|name| !name.is_empty())
+                        .unwrap_or("ffmpeg.tar.xz")
+                        .to_string()
+                },
+                ToString::to_string,
+            );
+            let sha256 = sha_override.or_else(|| pinned_sha.map(ToString::to_string))?;
+            let url = url_override.unwrap_or_else(|| {
+                format!(
+                    "https://github.com/BtbN/FFmpeg-Builds/releases/download/{FFMPEG_TAG}/{file_name}"
+                )
+            });
+            return Some(ToolSpec {
+                tool,
+                file_name,
+                url,
+                sha256,
+                kind,
+            });
+        }
+    }
+    let file_name = pinned_file?.to_string();
+    let sha256 = pinned_sha?.to_string();
     let url = match tool {
         Tool::YtDlp => format!(
             "https://github.com/yt-dlp/yt-dlp/releases/download/{YTDLP_VERSION}/{file_name}"
@@ -170,10 +222,6 @@ pub(crate) fn spec(tool: Tool, os: &str) -> Option<ToolSpec> {
         Tool::Ffmpeg => format!(
             "https://github.com/BtbN/FFmpeg-Builds/releases/download/{FFMPEG_TAG}/{file_name}"
         ),
-    };
-    let kind = match tool {
-        Tool::YtDlp => InstallKind::DirectBinary,
-        Tool::Ffmpeg => InstallKind::Archive,
     };
     Some(ToolSpec {
         tool,
@@ -305,6 +353,13 @@ fn install_verified_file(
     if !actual.eq_ignore_ascii_case(expected_sha256) {
         return Err(Error::ToolChecksumMismatch { tool: tool.name() });
     }
+    copy_installed_file(tool, src, dest)
+}
+
+/// Copy `src` to `dest` via a staging name beside `dest`, chmod
+/// `0o755` on Unix, then rename into place (so `dest` never holds a
+/// partial file).
+fn copy_installed_file(tool: Tool, src: &Path, dest: &Path) -> Result<PathBuf> {
     let staging = dest.with_file_name(format!(
         "{}.installing",
         dest.file_name().map_or_else(
@@ -322,6 +377,190 @@ fn install_verified_file(
     Ok(dest.to_path_buf())
 }
 
+/// `tar` extraction flag for an archive: `-xJf` for `.tar.xz` (the
+/// Linux BtbN asset), `-xf` otherwise. GNU `tar -xf` auto-detects
+/// compression for `.tar.gz`/`.tar.xz`/`.tar.bz2`; bsdtar (the `tar`
+/// shipped with Windows and macOS) additionally reads `.zip` with
+/// `-xf`, which covers the Windows BtbN asset. A GNU-tar-only system
+/// cannot read the zip — documented on [`install_from_archive`].
+fn tar_extract_flag(file_name: &str, archive_path: &Path) -> &'static str {
+    let in_name = file_name.to_ascii_lowercase();
+    let in_path = archive_path.to_string_lossy().to_ascii_lowercase();
+    if in_name.ends_with(".tar.xz") || in_path.ends_with(".tar.xz") {
+        "-xJf"
+    } else {
+        "-xf"
+    }
+}
+
+/// Locate the tool binary inside an extracted archive tree: walk every
+/// directory under `root` for a file named like the installed tool
+/// (`ffmpeg` / `ffmpeg.exe`), preferring one directly under a `bin/`
+/// directory (the BtbN layout `ffmpeg-<ver>-<os>-gpl-<ver>/bin/ffmpeg`),
+/// then the shallowest path, then lexicographically for determinism.
+fn find_tool_binary(root: &Path, tool: Tool) -> Option<PathBuf> {
+    let wanted: Vec<String> = [
+        installed_file_name(tool, std::env::consts::OS).to_string(),
+        "ffmpeg".to_string(),
+        "ffmpeg.exe".to_string(),
+    ]
+    .into_iter()
+    .collect();
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
+        };
+        let mut paths: Vec<PathBuf> = entries.flatten().map(|entry| entry.path()).collect();
+        paths.sort();
+        for path in paths {
+            if path.is_dir() {
+                stack.push(path);
+            } else if path.is_file()
+                && path.file_name().is_some_and(|name| {
+                    wanted
+                        .iter()
+                        .any(|w| name.to_string_lossy().eq_ignore_ascii_case(w))
+                })
+            {
+                candidates.push(path);
+            }
+        }
+    }
+    candidates.sort_by_key(|path| {
+        let in_bin = path
+            .parent()
+            .and_then(Path::file_name)
+            .is_some_and(|name| name.eq_ignore_ascii_case("bin"));
+        (
+            usize::from(!in_bin),
+            path.components().count(),
+            path.to_string_lossy().into_owned(),
+        )
+    });
+    candidates.into_iter().next()
+}
+
+/// Install `tool` into `dir` from an already-downloaded local archive
+/// at `archive_path`, using the spec for this OS (see [`spec`], which
+/// honours the ffmpeg env overrides). This is the testable core of
+/// archive provisioning; [`provision`] is a thin download on top.
+///
+/// # Errors
+///
+/// Returns [`Error::ToolChecksumMismatch`] when the archive fails
+/// verification against the spec, [`Error::ToolDownloadFailed`] when
+/// no pinned build exists for this OS (e.g. ffmpeg on macOS), when
+/// `tar` cannot be run or fails, or when the archive contains no tool
+/// binary, and [`Error::Io`] on filesystem failures.
+pub(crate) fn install_from_archive(archive_path: &Path, tool: Tool, dir: &Path) -> Result<PathBuf> {
+    let os = std::env::consts::OS;
+    let spec = spec(tool, os).ok_or_else(|| Error::ToolDownloadFailed {
+        tool: tool.name(),
+        detail: format!(
+            "no pinned {name} build is available for this platform; \
+             install {name} manually for now",
+            name = tool.name()
+        ),
+    })?;
+    install_from_archive_with_spec(archive_path, tool, dir, &spec)
+}
+
+/// [`install_from_archive`] against an explicit `spec` (the unit-test
+/// core: tests build a real archive in-process and pin its digest
+/// here, with no environment or network involved).
+///
+/// The archive's SHA-256 is verified first, then it is extracted with
+/// a system `tar` subprocess (`tar -xJf` for `.tar.xz`, `tar -xf`
+/// otherwise — bsdtar reads `.zip`, see [`tar_extract_flag`]) into a
+/// temporary directory inside `dir` that is always removed afterwards
+/// (cleanup failures are debug-logged only). The binary found by
+/// [`find_tool_binary`] is copied to the installed name and chmodded
+/// executable on Unix. A missing/unspawnable `tar` is reported as a
+/// structured [`Error::ToolDownloadFailed`] mentioning `tar`.
+///
+/// # Errors
+///
+/// As [`install_from_archive`].
+fn install_from_archive_with_spec(
+    archive_path: &Path,
+    tool: Tool,
+    dir: &Path,
+    spec: &ToolSpec,
+) -> Result<PathBuf> {
+    let actual = sha256_file(archive_path)?;
+    if !actual.eq_ignore_ascii_case(&spec.sha256) {
+        return Err(Error::ToolChecksumMismatch { tool: tool.name() });
+    }
+    fs::create_dir_all(dir)?;
+    let extract_tmp = dir.join(format!("{}-extract.tmp", tool.name()));
+    if extract_tmp.exists() {
+        if let Err(error) = fs::remove_dir_all(&extract_tmp) {
+            tracing::debug!(path = %extract_tmp.display(), %error, "could not clear stale extract dir");
+        }
+    }
+    fs::create_dir_all(&extract_tmp)?;
+    let result = install_extracted_archive(archive_path, tool, dir, spec, &extract_tmp);
+    if let Err(error) = fs::remove_dir_all(&extract_tmp) {
+        tracing::debug!(path = %extract_tmp.display(), %error, "could not remove extract dir");
+    }
+    result
+}
+
+/// Extract `archive_path` into `extract_tmp` and install the binary
+/// found there as `tool` in `dir`. Split out so the caller can
+/// guarantee `extract_tmp` cleanup on every path.
+fn install_extracted_archive(
+    archive_path: &Path,
+    tool: Tool,
+    dir: &Path,
+    spec: &ToolSpec,
+    extract_tmp: &Path,
+) -> Result<PathBuf> {
+    let output = std::process::Command::new("tar")
+        // The flag carries its own `f` (`-xJf` / `-xf`): the archive
+        // path is its argument, so no separate `-f` may follow.
+        .arg(tar_extract_flag(&spec.file_name, archive_path))
+        .arg(archive_path)
+        .arg("-C")
+        .arg(extract_tmp)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .output()
+        .map_err(|error| Error::ToolDownloadFailed {
+            tool: tool.name(),
+            detail: format!(
+                "failed to run `tar` to extract {}: {error}; \
+                 install `tar` (and {name}, or bsdtar for zip archives) manually for now",
+                spec.file_name,
+                name = tool.name(),
+            ),
+        })?;
+    if !output.status.success() {
+        let detail = String::from_utf8_lossy(&output.stderr);
+        let detail = detail
+            .lines()
+            .map(str::trim)
+            .find(|line| !line.is_empty())
+            .unwrap_or("tar exited unsuccessfully");
+        return Err(Error::ToolDownloadFailed {
+            tool: tool.name(),
+            detail: format!("`tar` failed to extract {}: {detail}", spec.file_name),
+        });
+    }
+    let found = find_tool_binary(extract_tmp, tool).ok_or_else(|| Error::ToolDownloadFailed {
+        tool: tool.name(),
+        detail: format!(
+            "no {} binary found in archive {}",
+            tool.name(),
+            spec.file_name
+        ),
+    })?;
+    let dest = dir.join(installed_file_name(tool, std::env::consts::OS));
+    copy_installed_file(tool, &found, &dest)
+}
+
 /// Install `tool` into `dir` from an already-downloaded local file
 /// `src`, verifying it against the pinned checksum for this OS. This is
 /// the testable core of [`provision`]: the network half is a thin ureq fetch
@@ -330,32 +569,52 @@ fn install_verified_file(
 /// # Errors
 ///
 /// Returns [`Error::ToolDownloadFailed`] when no pinned build exists
-/// for this OS or the tool is archive-only (deferred extraction),
-/// [`Error::ToolChecksumMismatch`] when `src` fails verification, and
-/// [`Error::Io`] on filesystem failures.
+/// for this OS, when an archive tool cannot be extracted (see
+/// [`install_from_archive`]), [`Error::ToolChecksumMismatch`] when
+/// `src` fails verification, and [`Error::Io`] on filesystem failures.
 pub(crate) fn install_from_file(tool: Tool, src: &Path, dir: &Path) -> Result<PathBuf> {
     let os = std::env::consts::OS;
     let spec = spec(tool, os).ok_or_else(|| Error::ToolDownloadFailed {
         tool: tool.name(),
         detail: format!(
-            "no pinned {name} build is available for this platform",
+            "no pinned {name} build is available for this platform; \
+             install {name} manually for now",
             name = tool.name()
         ),
     })?;
     if spec.kind == InstallKind::Archive {
-        return Err(Error::ToolDownloadFailed {
-            tool: tool.name(),
-            detail: format!(
-                "{name} is recorded (pinned {file}) but archive extraction is not \
-                 implemented yet; install {name} manually for now",
-                name = tool.name(),
-                file = spec.file_name,
-            ),
-        });
+        return install_from_archive(src, tool, dir);
     }
     fs::create_dir_all(dir)?;
     let dest = dir.join(installed_file_name(tool, os));
-    install_verified_file(tool, src, &dest, spec.sha256)
+    install_verified_file(tool, src, &dest, &spec.sha256)
+}
+
+/// Download `url` in full with ureq (300 s global timeout, 512 MiB
+/// cap — the pinned ffmpeg archive is well under that). Shared by the
+/// direct-binary and archive provisioning paths.
+fn download_bytes(tool: Tool, url: &str) -> Result<Vec<u8>> {
+    let agent = ureq::Agent::new_with_config(
+        ureq::Agent::config_builder()
+            .timeout_global(Some(std::time::Duration::from_secs(300)))
+            .build(),
+    );
+    let mut response = agent
+        .get(url)
+        .call()
+        .map_err(|error| Error::ToolDownloadFailed {
+            tool: tool.name(),
+            detail: format!("download of {url} failed: {error}"),
+        })?;
+    response
+        .body_mut()
+        .with_config()
+        .limit(512 * 1024 * 1024)
+        .read_to_vec()
+        .map_err(|error| Error::ToolDownloadFailed {
+            tool: tool.name(),
+            detail: format!("download of {url} failed: {error}"),
+        })
 }
 
 /// Provision `tool` into the default tools directory (see
@@ -382,15 +641,16 @@ pub(crate) fn provision_force(tool: Tool) -> Result<PathBuf> {
 /// Provision `tool` into `dir`: return the already-provisioned path if
 /// present, otherwise download the pinned asset over HTTPS (ureq, the same
 /// subprocess-to-file style as the search fetches), verify its SHA-256,
-/// and install it. The network path is intentionally not exercised by
-/// the test suite (no network in tests); [`install_from_file`] is the
-/// tested core.
+/// and install it (directly, or — for archive tools such as `ffmpeg` —
+/// by extracting it with `tar`; see [`install_from_archive`]). The
+/// network path is intentionally not exercised by the unit test suite
+/// (no network in tests); [`install_from_file`] is the tested core.
 ///
 /// # Errors
 ///
 /// Returns [`Error::ToolDownloadFailed`] when no pinned build exists
-/// for this OS, when the tool is archive-only, when the download fails,
-/// or when the download fails;
+/// for this OS (e.g. `ffmpeg` on macOS: install it manually), when the
+/// download or an archive extraction fails;
 /// [`Error::ToolChecksumMismatch`] when the download fails verification;
 /// and [`Error::Io`] on filesystem failures.
 pub(crate) fn provision_in(tool: Tool, dir: &Path) -> Result<PathBuf> {
@@ -405,56 +665,21 @@ fn provision_in_force(tool: Tool, dir: &Path, force: bool) -> Result<PathBuf> {
             return Ok(path);
         }
     }
-    // Reuse install_from_file's spec/archive gating before any download.
-    // A nonexistent placeholder fails later checks only if we got past
-    // this point, which archive/missing-spec tools never do.
+    // Resolve the spec before any download: a tool with no pinned
+    // build for this OS (ffmpeg on macOS) fails here, before network.
     let spec = spec(tool, std::env::consts::OS).ok_or_else(|| Error::ToolDownloadFailed {
         tool: tool.name(),
         detail: format!(
-            "no pinned {} build is available for this platform",
+            "no pinned {} build is available for this platform; \
+             install {} manually for now",
+            tool.name(),
             tool.name()
         ),
     })?;
-    if spec.kind == InstallKind::Archive {
-        return Err(Error::ToolDownloadFailed {
-            tool: tool.name(),
-            detail: format!(
-                "{} is recorded (pinned {}) but archive extraction is not \
-                 implemented yet; install {} manually for now",
-                tool.name(),
-                spec.file_name,
-                tool.name(),
-            ),
-        });
-    }
     fs::create_dir_all(dir)?;
     eprintln!("playr: downloading {} …", tool.name());
     let tmp = dir.join(format!("{}.tmp-download", spec.file_name));
-    let agent = ureq::Agent::new_with_config(
-        ureq::Agent::config_builder()
-            .timeout_global(Some(std::time::Duration::from_secs(300)))
-            .build(),
-    );
-    let download = (|| -> Result<Vec<u8>, Error> {
-        let mut response =
-            agent
-                .get(&spec.url)
-                .call()
-                .map_err(|error| Error::ToolDownloadFailed {
-                    tool: tool.name(),
-                    detail: format!("download of {} failed: {error}", spec.url),
-                })?;
-        response
-            .body_mut()
-            .with_config()
-            .limit(512 * 1024 * 1024)
-            .read_to_vec()
-            .map_err(|error| Error::ToolDownloadFailed {
-                tool: tool.name(),
-                detail: format!("download of {} failed: {error}", spec.url),
-            })
-    })();
-    let bytes = match download {
+    let bytes = match download_bytes(tool, &spec.url) {
         Ok(bytes) => bytes,
         Err(error) => {
             let _ = fs::remove_file(&tmp);
@@ -537,8 +762,20 @@ pub(crate) fn auto_download_allowed() -> bool {
 #[cfg(test)]
 mod tests {
     use std::io::Write as _;
+    use std::sync::{Mutex, MutexGuard};
 
     use super::*;
+
+    /// Serialises tests that read `PLAYR_FFMPEG_*` overrides through
+    /// [`spec`]: the environment is process-global, so the override
+    /// test and the pinned-spec test must not run concurrently.
+    static SPEC_ENV_LOCK: Mutex<()> = Mutex::new(());
+
+    fn lock_spec_env() -> MutexGuard<'static, ()> {
+        // Recover a poisoned lock (a panicked override test must not
+        // cascade into unrelated failures).
+        SPEC_ENV_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
 
     #[test]
     fn sha256_matches_known_vectors() {
@@ -588,6 +825,9 @@ mod tests {
 
     #[test]
     fn specs_pin_version_url_and_checksum() {
+        // Held against the env-override test below, which mutates the
+        // process environment that `spec` reads for ffmpeg.
+        let _env = lock_spec_env();
         let linux = spec(Tool::YtDlp, "linux").expect("linux yt-dlp spec");
         assert_eq!(linux.file_name, "yt-dlp_linux");
         assert_eq!(
@@ -720,13 +960,15 @@ mod tests {
             ));
         }
 
-        // ffmpeg is archive-only in this phase (where a spec exists).
+        // ffmpeg installs from an archive (where a spec exists): the
+        // fixture bytes fail the pinned archive digest before any
+        // extraction is attempted.
         if spec(Tool::Ffmpeg, std::env::consts::OS).is_some() {
             let error = install_from_file(Tool::Ffmpeg, &src, dir.path())
-                .expect_err("ffmpeg extraction is deferred");
+                .expect_err("fixture is not the pinned ffmpeg archive");
             assert!(matches!(
                 error,
-                Error::ToolDownloadFailed { tool: "ffmpeg", .. }
+                Error::ToolChecksumMismatch { tool: "ffmpeg" }
             ));
         }
     }
@@ -751,9 +993,13 @@ mod tests {
     }
 
     #[test]
-    fn provision_in_ffmpeg_is_deferred_not_downloaded() {
-        if spec(Tool::Ffmpeg, std::env::consts::OS).is_none() {
-            return; // e.g. macOS: no pinned build at all.
+    fn provision_in_ffmpeg_without_a_spec_is_deferred_not_downloaded() {
+        // Only an OS with no pinned build (macOS) reaches this path
+        // without the network: it must fail before any download. On
+        // Linux/Windows a spec exists, so provisioning would download
+        // — the unit suite never does that (no network in tests).
+        if spec(Tool::Ffmpeg, std::env::consts::OS).is_some() {
+            return;
         }
         let dir = tempfile::tempdir().expect("tempdir");
         let error = provision_in(Tool::Ffmpeg, dir.path()).expect_err("deferred");
@@ -765,6 +1011,146 @@ mod tests {
             .path()
             .join(installed_file_name(Tool::Ffmpeg, std::env::consts::OS))
             .exists());
+    }
+
+    /// Build a real `.tar.xz` in-test with the system `tar`: a tree
+    /// `ffmpeg-test/bin/ffmpeg` holding a fake-ffmpeg script (or, with
+    /// `with_binary = false`, no ffmpeg at all). Returns the archive
+    /// path and its SHA-256. Unix only: the script needs a shebang.
+    #[cfg(unix)]
+    fn make_ffmpeg_archive(root: &Path, with_binary: bool) -> (PathBuf, String) {
+        use std::os::unix::fs::PermissionsExt as _;
+        let staging = root.join("src");
+        let bin = staging.join("ffmpeg-test").join("bin");
+        fs::create_dir_all(&bin).expect("mkdir archive tree");
+        if with_binary {
+            let fake = bin.join("ffmpeg");
+            fs::write(&fake, "#!/bin/sh\necho 'ffmpeg version 9.9-test'\n")
+                .expect("write fake ffmpeg");
+            fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).expect("chmod fake");
+        } else {
+            fs::write(bin.join("README.txt"), "no binary here\n").expect("write readme");
+        }
+        let archive = root.join("ffmpeg.tar.xz");
+        let status = std::process::Command::new("tar")
+            .args(["-cJf"])
+            .arg(&archive)
+            .args(["-C", staging.to_str().expect("utf8 staging")])
+            .arg("ffmpeg-test")
+            .status()
+            .expect("run tar to build fixture archive");
+        assert!(status.success(), "tar fixture build failed");
+        let sha256 = sha256_file(&archive).expect("hash fixture archive");
+        (archive, sha256)
+    }
+
+    #[cfg(unix)]
+    fn ffmpeg_spec_with_sha256(sha256: &str) -> ToolSpec {
+        ToolSpec {
+            tool: Tool::Ffmpeg,
+            file_name: "ffmpeg.tar.xz".to_string(),
+            url: "http://127.0.0.1/ffmpeg.tar.xz".to_string(),
+            sha256: sha256.to_string(),
+            kind: InstallKind::Archive,
+        }
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn install_from_archive_extracts_the_bin_binary() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (archive, sha256) = make_ffmpeg_archive(dir.path(), true);
+        let spec = ffmpeg_spec_with_sha256(&sha256);
+        let tools = dir.path().join("tools");
+
+        let installed = install_from_archive_with_spec(&archive, Tool::Ffmpeg, &tools, &spec)
+            .expect("install ffmpeg from archive");
+        assert_eq!(installed, tools.join("ffmpeg"));
+        let body = fs::read_to_string(&installed).expect("read installed ffmpeg");
+        assert!(body.contains("ffmpeg version 9.9-test"), "{body}");
+        let mode = fs::metadata(&installed)
+            .expect("metadata")
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o755, "installed ffmpeg is executable");
+        assert_eq!(
+            provisioned_path_in(Tool::Ffmpeg, "linux", &tools),
+            Some(installed)
+        );
+        // The extract temp dir is always cleaned up.
+        assert!(!tools.join("ffmpeg-extract.tmp").exists());
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn install_from_archive_rejects_a_wrong_sha_without_installing() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (archive, _sha256) = make_ffmpeg_archive(dir.path(), true);
+        let spec = ffmpeg_spec_with_sha256(&"0".repeat(64));
+        let tools = dir.path().join("tools");
+
+        let error = install_from_archive_with_spec(&archive, Tool::Ffmpeg, &tools, &spec)
+            .expect_err("wrong archive checksum must fail");
+        assert!(matches!(
+            error,
+            Error::ToolChecksumMismatch { tool: "ffmpeg" }
+        ));
+        assert!(!tools.join("ffmpeg").exists());
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn install_from_archive_rejects_an_archive_without_the_binary() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (archive, sha256) = make_ffmpeg_archive(dir.path(), false);
+        let spec = ffmpeg_spec_with_sha256(&sha256);
+        let tools = dir.path().join("tools");
+
+        let error = install_from_archive_with_spec(&archive, Tool::Ffmpeg, &tools, &spec)
+            .expect_err("archive without ffmpeg must fail");
+        assert!(
+            matches!(error, Error::ToolDownloadFailed { tool: "ffmpeg", ref detail } if detail.contains("no ffmpeg binary")),
+            "{error:?}"
+        );
+        assert!(!tools.join("ffmpeg").exists());
+        // Cleanup happens on the failure path too.
+        assert!(!tools.join("ffmpeg-extract.tmp").exists());
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn install_from_archive_honours_the_spec_env_overrides() {
+        // The env-driven wrapper: `spec()` reads PLAYR_FFMPEG_* so a
+        // fixture archive can be pinned without touching the real
+        // BtbN checksum. Locked against `specs_pin_version_url_and_checksum`.
+        let _env = lock_spec_env();
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (archive, sha256) = make_ffmpeg_archive(dir.path(), true);
+        let tools = dir.path().join("tools");
+        // Serialised by SPEC_ENV_LOCK and restored immediately below.
+        std::env::set_var("PLAYR_FFMPEG_ARCHIVE_URL", "http://127.0.0.1/ffmpeg.tar.xz");
+        std::env::set_var("PLAYR_FFMPEG_SHA256", &sha256);
+        let result = install_from_archive(&archive, Tool::Ffmpeg, &tools);
+        std::env::remove_var("PLAYR_FFMPEG_ARCHIVE_URL");
+        std::env::remove_var("PLAYR_FFMPEG_SHA256");
+        let installed = result.expect("install via env-overridden spec");
+        assert_eq!(installed, tools.join("ffmpeg"));
+        assert!(installed.exists());
+    }
+
+    #[test]
+    fn find_tool_binary_prefers_bin_over_a_stray_copy() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path();
+        let bin = root.join("ffmpeg-test").join("bin");
+        fs::create_dir_all(&bin).expect("mkdir bin");
+        fs::write(bin.join("ffmpeg"), b"real").expect("write bin ffmpeg");
+        fs::write(root.join("ffmpeg"), b"stray").expect("write stray ffmpeg");
+        assert_eq!(
+            find_tool_binary(root, Tool::Ffmpeg).expect("a candidate"),
+            bin.join("ffmpeg")
+        );
     }
 
     #[test]
