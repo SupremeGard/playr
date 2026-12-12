@@ -4,6 +4,25 @@ All notable changes to this project are documented here, following
 [Keep a Changelog](https://keepachangelog.com/) loosely. Versions follow
 Cargo's 0.x semantics: a minor bump may break the library API.
 
+## [1.2.0] - 2026-12-12
+
+### Added
+
+- ffmpeg provisioning on macOS: pinned Martin Riedl FFmpeg 9.1 arm64
+  build (SHA-256 verified against upstream), extracted via system
+  `tar`; `playr setup` now provisions ffmpeg on Linux, Windows, and
+  macOS (Apple Silicon).
+- Outdated-yt-dlp self-heal extended to `--download`, `--pipe`, and
+  `--list-formats`: on an outdated-extractor failure playr
+  force-provisions a fresh yt-dlp and retries once.
+- Language-tagged subtitles (`Movie.en.srt`) now stem-match their
+  video file during embedded torrent playback.
+- `--torrent-file <TEXT>`: choose a specific file inside a torrent by
+  path substring for magnet playback.
+- TVMaze episode titles in `find --list` output and on-disk caching
+  of episode lists (7-day TTL, stale-on-error fallback).
+- Windows CI job (library tests + clippy on windows-latest).
+
 ## [1.1.0] - 2026-12-12
 
 ### Added

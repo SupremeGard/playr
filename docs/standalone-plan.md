@@ -68,9 +68,13 @@ Phase 0/1 commits on `main` (post-0.6.0, unreleased).
   `--ffmpeg-location` when no system ffmpeg exists.
 - Done: `curl` subprocess replaced by in-process `ureq` everywhere
   (search engines + tool downloads), endpoints env-overridable.
-- Deferred: ffmpeg on macOS (no BtbN build; manual install message),
-  Windows zip relies on bsdtar being the system `tar`, outdated-retry
-  for --pipe/--download/--list-formats.
+- Done since: ffmpeg provisioning on macOS (pinned Martin Riedl
+  arm64 build, verified SHA-256; Intel Macs get the arm64 asset under
+  the OS-only spec) and outdated-extractor heal-and-retry on the
+  --download, --pipe, and --list-formats paths too.
+- Deferred: Windows zip extraction relies on bsdtar being the system
+  `tar` (untested on a Windows host; CI now compiles/tests the lib
+  there).
 
 ## Phase 4 — History, `--next`, `--continue` ◐ mostly done
 
