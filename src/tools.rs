@@ -13,17 +13,29 @@
 //! system `tar` subprocess (see [`install_from_archive`]), and the
 //! `ffmpeg` binary is copied out of the extracted tree into the tools
 //! directory. On Linux the asset is the BtbN `.tar.xz` (`tar -xJf`); on
-//! Windows it is the BtbN `.zip` and on macOS the Martin Riedl arm64
-//! `.zip`, both handled by `tar -xf` where the system `tar`
-//! is bsdtar (as shipped with Windows and macOS), which reads zip
-//! archives — GNU tar cannot read zip at all (verified locally).
+//! Windows it is the BtbN `.zip` and on macOS the Martin Riedl `.zip`
+//! (per-arch build id, see [`FFMPEG_MACOS_X86_64_URL`]), both handled by
+//! `tar -xf` where the system `tar` is bsdtar (as shipped with Windows
+//! and macOS), which reads zip archives — GNU tar cannot read zip at
+//! all (verified locally).
 //! macOS has no BtbN build: evermeet.cx publishes only Intel x86_64
 //! builds there (explicitly no Apple Silicon build) and no `.zip.sha256`,
-//! so the pinned macOS source is Martin Riedl's versioned arm64 zip,
-//! whose published `ffmpeg.zip.sha256` was cross-checked against the
-//! downloaded bytes (see [`asset_sha256`]). Because [`spec`] keys on OS
-//! only, that arm64 asset serves all of macOS (Apple Silicon is the
-//! current default); on an Intel Mac it will not run natively.
+//! so the pinned macOS source is Martin Riedl's versioned zips, whose
+//! published `ffmpeg.zip.sha256` sidecars were cross-checked against
+//! the downloaded bytes for both arches (see [`asset_sha256`]).
+//! [`spec`] keys on ([`Platform`]: OS + architecture, from
+//! `std::env::consts`), because several assets differ by arch:
+//! `yt-dlp_linux` vs `yt-dlp_linux_aarch64`, BtbN `linux64` vs
+//! `linuxarm64`, `yt-dlp.exe` vs `yt-dlp_arm64.exe`, and the two
+//! Martin Riedl macOS zips. `yt-dlp_macos` is a universal (fat Mach-O:
+//! x86_64 + arm64 slices, verified) binary serving both macOS arches.
+//! Platforms with no pinned build — notably `ffmpeg` on
+//! (windows, aarch64), where BtbN publishes no winarm64 asset, and any
+//! unknown OS/arch — yield `None` from [`spec`] and a "install it
+//! manually" provisioning error, never a wrong-arch download. The
+//! `PLAYR_FFMPEG_ARCHIVE_URL`/`PLAYR_FFMPEG_SHA256` (and yt-dlp) env
+//! overrides apply regardless of arch: paired with a SHA-256 override
+//! they can synthesise a spec even on a platform with no pinned build.
 //! johnvansickle's static builds are not used: they sit behind a bot
 //! wall and use rolling URLs whose checksum would rot.
 //!
@@ -62,6 +74,47 @@ const FFMPEG_TAG: &str = "autobuild-2026-12-11-12-45";
 const FFMPEG_MACOS_ARM64_URL: &str =
     "https://ffmpeg.martin-riedl.de/download/macos/arm64/1795207104_9.1/ffmpeg.zip";
 
+/// Pinned Martin Riedl FFmpeg 9.1 macOS x86_64 zip. Upstream's arch
+/// path segment is `amd64` (not Rust's `ARCH` spelling `x86_64`) and
+/// the build-id prefix differs from the arm64 build (each arch is
+/// built separately); the version segment is the same `9.1` release.
+/// Provenance (2026-12-12): the `ffmpeg.zip.sha256` beside this URL
+/// reads the digest in [`asset_sha256`], `sha256sum` of the downloaded
+/// 34,064,287-byte archive matched it exactly, and the zip's single
+/// root `ffmpeg` entry (mode 100755) is a thin Mach-O x86_64 binary
+/// (cputype `0x0100_0007`).
+const FFMPEG_MACOS_X86_64_URL: &str =
+    "https://ffmpeg.martin-riedl.de/download/macos/amd64/1795212433_9.1/ffmpeg.zip";
+
+/// Target platform for spec selection: OS + CPU architecture, spelled
+/// as in [`std::env::consts::OS`] / [`std::env::consts::ARCH`]
+/// (`"linux"`/`"macos"`/`"windows"` × `"x86_64"`/`"aarch64"` in
+/// practice). Unknown values simply select no pinned build.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Platform {
+    /// Operating system (`std::env::consts::OS` spelling).
+    pub(crate) os: &'static str,
+    /// CPU architecture (`std::env::consts::ARCH` spelling).
+    pub(crate) arch: &'static str,
+}
+
+impl Platform {
+    /// The platform this binary was built for.
+    #[must_use]
+    pub(crate) const fn current() -> Self {
+        Self {
+            os: std::env::consts::OS,
+            arch: std::env::consts::ARCH,
+        }
+    }
+
+    /// `"os/arch"` label for error messages.
+    #[must_use]
+    pub(crate) fn label(self) -> String {
+        format!("{}/{}", self.os, self.arch)
+    }
+}
+
 /// A tool playr can provision for itself.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Tool {
@@ -92,7 +145,7 @@ pub(crate) enum InstallKind {
     Archive,
 }
 
-/// Everything needed to fetch and verify one tool on one OS.
+/// Everything needed to fetch and verify one tool on one platform.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ToolSpec {
     /// Which tool this describes.
@@ -107,28 +160,43 @@ pub(crate) struct ToolSpec {
     pub(crate) kind: InstallKind,
 }
 
-/// Upstream asset file name for `tool` on `os` (`"linux"`, `"macos"`,
-/// `"windows"`, as in [`std::env::consts::OS`]), or `None` when upstream
-/// publishes no build for that OS. Pure: no I/O, no environment reads.
+/// Upstream asset file name for `tool` on `platform`, or `None` when
+/// upstream publishes no build for that (OS, arch) — never a
+/// wrong-arch asset. Pure: no I/O, no environment reads.
 ///
-/// For `ffmpeg` the Linux asset is the x86-64 BtbN build (arm64 asset
-/// names are recorded in the pinned release but not selected here, since
-/// this helper keys on OS only). The macOS asset is likewise the arm64
-/// build for every macOS host (see [`FFMPEG_MACOS_ARM64_URL`]).
+/// Arch notes (all verified 2026-12-12 against the pinned releases):
+/// `yt-dlp_macos` is one universal fat Mach-O binary (x86_64 + arm64
+/// slices) serving both macOS arches; Linux yt-dlp splits
+/// `yt-dlp_linux` (ELF `e_machine` 62) vs `yt-dlp_linux_aarch64` (183);
+/// Windows yt-dlp splits `yt-dlp.exe` (PE `0x8664`) vs
+/// `yt-dlp_arm64.exe` (`0xaa64`); ffmpeg splits BtbN `linux64` vs
+/// `linuxarm64` and the two Martin Riedl macOS zips. BtbN publishes no
+/// winarm64 ffmpeg asset, so (windows, aarch64) ffmpeg is `None`.
 #[must_use]
-pub(crate) fn asset_file_name(tool: Tool, os: &str) -> Option<&'static str> {
-    match (tool, os) {
-        (Tool::YtDlp, "linux") => Some("yt-dlp_linux"),
-        (Tool::YtDlp, "macos") => Some("yt-dlp_macos"),
-        (Tool::YtDlp, "windows") => Some("yt-dlp.exe"),
+pub(crate) fn asset_file_name(tool: Tool, platform: Platform) -> Option<&'static str> {
+    match (tool, platform.os, platform.arch) {
+        (Tool::YtDlp, "linux", "x86_64") => Some("yt-dlp_linux"),
+        (Tool::YtDlp, "linux", "aarch64") => Some("yt-dlp_linux_aarch64"),
+        (Tool::YtDlp, "macos", "x86_64" | "aarch64") => Some("yt-dlp_macos"),
+        (Tool::YtDlp, "windows", "x86_64") => Some("yt-dlp.exe"),
+        (Tool::YtDlp, "windows", "aarch64") => Some("yt-dlp_arm64.exe"),
         // Pinned BtbN autobuild (see FFMPEG_TAG); names verified against
         // that release's published `checksums.sha256` and asset list.
-        (Tool::Ffmpeg, "linux") => Some("ffmpeg-n8.1.4-18-g22b33bc196-linux64-gpl-8.1.tar.xz"),
-        (Tool::Ffmpeg, "windows") => Some("ffmpeg-n8.1.4-18-g22b33bc196-win64-gpl-8.1.zip"),
-        // Local descriptive name: upstream's basename is plain
+        (Tool::Ffmpeg, "linux", "x86_64") => {
+            Some("ffmpeg-n8.1.4-18-g22b33bc196-linux64-gpl-8.1.tar.xz")
+        }
+        (Tool::Ffmpeg, "linux", "aarch64") => {
+            Some("ffmpeg-n8.1.4-18-g22b33bc196-linuxarm64-gpl-8.1.tar.xz")
+        }
+        (Tool::Ffmpeg, "windows", "x86_64") => {
+            Some("ffmpeg-n8.1.4-18-g22b33bc196-win64-gpl-8.1.zip")
+        }
+        // Local descriptive names: upstream's basename is plain
         // `ffmpeg.zip` under the versioned Martin Riedl directory (see
-        // FFMPEG_MACOS_ARM64_URL). The `.zip` suffix drives extraction.
-        (Tool::Ffmpeg, "macos") => Some("ffmpeg-macos-arm64.zip"),
+        // the FFMPEG_MACOS_*_URL constants). The `.zip` suffix drives
+        // extraction.
+        (Tool::Ffmpeg, "macos", "aarch64") => Some("ffmpeg-macos-arm64.zip"),
+        (Tool::Ffmpeg, "macos", "x86_64") => Some("ffmpeg-macos-x86_64.zip"),
         _ => None,
     }
 }
@@ -145,36 +213,54 @@ pub(crate) fn installed_file_name(tool: Tool, os: &str) -> &'static str {
     }
 }
 
-/// Published SHA-256 (lowercase hex) of `tool`'s asset on `os`, if any.
+/// Published SHA-256 (lowercase hex) of `tool`'s asset on `platform`,
+/// if any. Mirrors [`asset_file_name`]'s (tool, OS, arch) table.
 #[must_use]
-fn asset_sha256(tool: Tool, os: &str) -> Option<&'static str> {
-    match (tool, os) {
-        // yt-dlp 2026.12.06 `SHA2-256SUMS`, verified by downloading it.
-        (Tool::YtDlp, "linux") => {
+fn asset_sha256(tool: Tool, platform: Platform) -> Option<&'static str> {
+    match (tool, platform.os, platform.arch) {
+        // yt-dlp 2026.12.06 `SHA2-256SUMS`, verified by downloading it;
+        // the linux / linux_aarch64 / macos / windows-x64 / windows-arm64
+        // asset bytes were also downloaded and `sha256sum`-matched
+        // against these digests (2026-12-12).
+        (Tool::YtDlp, "linux", "x86_64") => {
             Some("babeaad74de6d6457ea026b3934fff8de57e0d65a353d93895957af07c427046")
         }
-        (Tool::YtDlp, "macos") => {
+        (Tool::YtDlp, "linux", "aarch64") => {
+            Some("08f4e51c5b8ed97db1a9ee4b0a30d4865472223f8ebb8684dc343f726e2cac31")
+        }
+        (Tool::YtDlp, "macos", "x86_64" | "aarch64") => {
             Some("4cc85940e10e5d7f8705d1461dba87fda6d9f703fc3ea3de978349c4492c1417")
         }
-        (Tool::YtDlp, "windows") => {
+        (Tool::YtDlp, "windows", "x86_64") => {
             Some("ac8abef21e2c2a6a341cff7969b05497aad40390b22beb5ab1bd1cdcf8792df5")
         }
+        (Tool::YtDlp, "windows", "aarch64") => {
+            Some("c573b573e0a12d6889ab9c39a96377026cfb31b50503499f9793cca69c0f6c82")
+        }
         // BtbN autobuild-2026-12-11-12-45 `checksums.sha256`, verified by
-        // downloading it. The linuxarm64 asset of the same build
-        // (e4fb0162…) is deliberately not selected: see asset_file_name.
-        (Tool::Ffmpeg, "linux") => {
+        // downloading it; the linuxarm64 asset bytes of the same build
+        // were also downloaded and `sha256sum`-matched (2026-12-12;
+        // extracted `bin/ffmpeg` is ELF `e_machine` 183).
+        (Tool::Ffmpeg, "linux", "x86_64") => {
             Some("9077fa82c2d54c6322c0d094ae4a174efd423e87acebe8653fe5e8de989f0911")
         }
-        (Tool::Ffmpeg, "windows") => {
+        (Tool::Ffmpeg, "linux", "aarch64") => {
+            Some("e4fb0162dbc3bd83d10decb92813373599fef93e47e65038ef6fefa10f53c3fd")
+        }
+        (Tool::Ffmpeg, "windows", "x86_64") => {
             Some("a225e9a7a1e51cf153ee24190fc128853c6c989874fb04d30cff130072291e3d")
         }
-        // Martin Riedl FFmpeg 9.1 macOS arm64 `ffmpeg.zip`. Provenance
-        // (2026-12-12): upstream's published `ffmpeg.zip.sha256` beside
-        // FFMPEG_MACOS_ARM64_URL reads this digest, and `sha256sum` of
-        // the downloaded 28,623,086-byte archive matched it exactly.
-        // The archive lists a single root entry `ffmpeg` (mode 100755).
-        (Tool::Ffmpeg, "macos") => {
+        // Martin Riedl FFmpeg 9.1 macOS `ffmpeg.zip`, per arch.
+        // Provenance (2026-12-12): each upstream `ffmpeg.zip.sha256`
+        // beside its FFMPEG_MACOS_*_URL reads the digest below, and
+        // `sha256sum` of the downloaded archive matched it exactly
+        // (arm64: 28,623,086 bytes; x86_64: 34,064,287 bytes). Each
+        // archive lists a single root entry `ffmpeg` (mode 100755).
+        (Tool::Ffmpeg, "macos", "aarch64") => {
             Some("1f66e9a690a7f1c9e60b012379f8869c11818d1797f45b21dbb2f2564ba61ae1")
+        }
+        (Tool::Ffmpeg, "macos", "x86_64") => {
+            Some("35b3d82cccc2c1d644d49d15f5e57eb913a08ef68f798042c90eecec62c51f1e")
         }
         _ => None,
     }
@@ -217,33 +303,39 @@ fn ytdlp_sha256_override() -> Option<String> {
     env_override("PLAYR_YTDLP_SHA256")
 }
 
-/// Pinned download URL for `tool`/`os` from the already-resolved
-/// `file_name`. Only `ffmpeg` is OS-dependent beyond the file name:
-/// BtbN publishes no macOS build, so macOS uses the Martin Riedl asset.
-fn pinned_url(tool: Tool, os: &str, file_name: &str) -> String {
-    match (tool, os) {
-        (Tool::YtDlp, _) => format!(
+/// Pinned download URL for `tool` on `platform` from the
+/// already-resolved `file_name`. Only `ffmpeg` is platform-dependent
+/// beyond the file name: BtbN publishes no macOS build, so macOS uses
+/// the per-arch Martin Riedl asset (the `_` arm is the env-override
+/// fallback for an unpinned arch, never a pinned spec).
+fn pinned_url(tool: Tool, platform: Platform, file_name: &str) -> String {
+    match (tool, platform.os, platform.arch) {
+        (Tool::YtDlp, _, _) => format!(
             "https://github.com/yt-dlp/yt-dlp/releases/download/{YTDLP_VERSION}/{file_name}"
         ),
-        (Tool::Ffmpeg, "macos") => FFMPEG_MACOS_ARM64_URL.to_string(),
-        (Tool::Ffmpeg, _) => format!(
+        (Tool::Ffmpeg, "macos", "x86_64") => FFMPEG_MACOS_X86_64_URL.to_string(),
+        (Tool::Ffmpeg, "macos", _) => FFMPEG_MACOS_ARM64_URL.to_string(),
+        (Tool::Ffmpeg, _, _) => format!(
             "https://github.com/BtbN/FFmpeg-Builds/releases/download/{FFMPEG_TAG}/{file_name}"
         ),
     }
 }
 
-/// Full spec for `tool` on `os`, or `None` when no pinned build exists
-/// for that OS (e.g. `ffmpeg` on FreeBSD; macOS has a pinned arm64
-/// build — see [`FFMPEG_MACOS_ARM64_URL`]).
-/// Pure except for URL formatting and — for `ffmpeg` only — the
+/// Full spec for `tool` on `platform`, or `None` when no pinned build
+/// exists for that (OS, arch) — e.g. `ffmpeg` on FreeBSD or on
+/// (windows, aarch64), where BtbN publishes no winarm64 asset; macOS
+/// has a pinned Martin Riedl build per arch (see the
+/// `FFMPEG_MACOS_*_URL` constants).
+/// Pure except for URL formatting and the
 /// `PLAYR_FFMPEG_ARCHIVE_URL` / `PLAYR_FFMPEG_SHA256` test overrides
 /// (ffmpeg) and `PLAYR_YTDLP_URL` / `PLAYR_YTDLP_SHA256` (yt-dlp):
 /// when either is set, it replaces that field of the pinned spec (and
-/// can synthesise a spec on an OS with no pinned build).
+/// can synthesise a spec on a platform with no pinned build). The
+/// overrides apply regardless of arch.
 #[must_use]
-pub(crate) fn spec(tool: Tool, os: &str) -> Option<ToolSpec> {
-    let pinned_file = asset_file_name(tool, os);
-    let pinned_sha = asset_sha256(tool, os);
+pub(crate) fn spec(tool: Tool, platform: Platform) -> Option<ToolSpec> {
+    let pinned_file = asset_file_name(tool, platform);
+    let pinned_sha = asset_sha256(tool, platform);
     let kind = match tool {
         Tool::YtDlp => InstallKind::DirectBinary,
         Tool::Ffmpeg => InstallKind::Archive,
@@ -294,7 +386,7 @@ pub(crate) fn spec(tool: Tool, os: &str) -> Option<ToolSpec> {
                 ToString::to_string,
             );
             let sha256 = sha_override.or_else(|| pinned_sha.map(ToString::to_string))?;
-            let url = url_override.unwrap_or_else(|| pinned_url(tool, os, &file_name));
+            let url = url_override.unwrap_or_else(|| pinned_url(tool, platform, &file_name));
             return Some(ToolSpec {
                 tool,
                 file_name,
@@ -306,7 +398,7 @@ pub(crate) fn spec(tool: Tool, os: &str) -> Option<ToolSpec> {
     }
     let file_name = pinned_file?.to_string();
     let sha256 = pinned_sha?.to_string();
-    let url = pinned_url(tool, os, &file_name);
+    let url = pinned_url(tool, platform, &file_name);
     Some(ToolSpec {
         tool,
         file_name,
@@ -547,7 +639,7 @@ fn find_tool_binary(root: &Path, tool: Tool) -> Option<PathBuf> {
 }
 
 /// Install `tool` into `dir` from an already-downloaded local archive
-/// at `archive_path`, using the spec for this OS (see [`spec`], which
+/// at `archive_path`, using the spec for this platform (see [`spec`], which
 /// honours the ffmpeg env overrides). This is the testable core of
 /// archive provisioning; [`provision`] is a thin download on top.
 ///
@@ -555,22 +647,31 @@ fn find_tool_binary(root: &Path, tool: Tool) -> Option<PathBuf> {
 ///
 /// Returns [`Error::ToolChecksumMismatch`] when the archive fails
 /// verification against the spec, [`Error::ToolDownloadFailed`] when
-/// no pinned build exists for this OS, when `tar` cannot be run or
+/// no pinned build exists for this platform, when `tar` cannot be run or
 /// fails (note: GNU tar cannot read the `.zip` assets used on Windows
 /// and macOS — those platforms ship bsdtar as `tar`, which can), or
 /// when the archive contains no tool binary, and [`Error::Io`] on
 /// filesystem failures.
 pub(crate) fn install_from_archive(archive_path: &Path, tool: Tool, dir: &Path) -> Result<PathBuf> {
-    let os = std::env::consts::OS;
-    let spec = spec(tool, os).ok_or_else(|| Error::ToolDownloadFailed {
+    let platform = Platform::current();
+    let spec = spec(tool, platform).ok_or_else(|| no_pinned_build_error(tool, platform))?;
+    install_from_archive_with_spec(archive_path, tool, dir, &spec)
+}
+
+/// Structured "no pinned build for this platform" error shared by the
+/// provisioning entry points: names the (OS, arch) so a deferred
+/// platform (e.g. ffmpeg on windows/aarch64) reads as such, and tells
+/// the user to install the tool manually.
+fn no_pinned_build_error(tool: Tool, platform: Platform) -> Error {
+    Error::ToolDownloadFailed {
         tool: tool.name(),
         detail: format!(
-            "no pinned {name} build is available for this platform; \
+            "no pinned {name} build is available for this platform ({}); \
              install {name} manually for now",
+            platform.label(),
             name = tool.name()
         ),
-    })?;
-    install_from_archive_with_spec(archive_path, tool, dir, &spec)
+    }
 }
 
 /// [`install_from_archive`] against an explicit `spec` (the unit-test
@@ -663,31 +764,24 @@ fn install_extracted_archive(
 }
 
 /// Install `tool` into `dir` from an already-downloaded local file
-/// `src`, verifying it against the pinned checksum for this OS. This is
+/// `src`, verifying it against the pinned checksum for this platform. This is
 /// the testable core of [`provision`]: the network half is a thin ureq fetch
 /// invocation on top of it.
 ///
 /// # Errors
 ///
 /// Returns [`Error::ToolDownloadFailed`] when no pinned build exists
-/// for this OS, when an archive tool cannot be extracted (see
+/// for this platform, when an archive tool cannot be extracted (see
 /// [`install_from_archive`]), [`Error::ToolChecksumMismatch`] when
 /// `src` fails verification, and [`Error::Io`] on filesystem failures.
 pub(crate) fn install_from_file(tool: Tool, src: &Path, dir: &Path) -> Result<PathBuf> {
-    let os = std::env::consts::OS;
-    let spec = spec(tool, os).ok_or_else(|| Error::ToolDownloadFailed {
-        tool: tool.name(),
-        detail: format!(
-            "no pinned {name} build is available for this platform; \
-             install {name} manually for now",
-            name = tool.name()
-        ),
-    })?;
+    let platform = Platform::current();
+    let spec = spec(tool, platform).ok_or_else(|| no_pinned_build_error(tool, platform))?;
     if spec.kind == InstallKind::Archive {
         return install_from_archive(src, tool, dir);
     }
     fs::create_dir_all(dir)?;
-    let dest = dir.join(installed_file_name(tool, os));
+    let dest = dir.join(installed_file_name(tool, platform.os));
     install_verified_file(tool, src, &dest, &spec.sha256)
 }
 
@@ -750,7 +844,7 @@ pub(crate) fn provision_force(tool: Tool) -> Result<PathBuf> {
 /// # Errors
 ///
 /// Returns [`Error::ToolDownloadFailed`] when no pinned build exists
-/// for this OS (install it manually), when the download or an archive
+/// for this platform (install it manually), when the download or an archive
 /// extraction fails;
 /// [`Error::ToolChecksumMismatch`] when the download fails verification;
 /// and [`Error::Io`] on filesystem failures.
@@ -767,16 +861,9 @@ fn provision_in_force(tool: Tool, dir: &Path, force: bool) -> Result<PathBuf> {
         }
     }
     // Resolve the spec before any download: a tool with no pinned
-    // build for this OS fails here, before network.
-    let spec = spec(tool, std::env::consts::OS).ok_or_else(|| Error::ToolDownloadFailed {
-        tool: tool.name(),
-        detail: format!(
-            "no pinned {} build is available for this platform; \
-             install {} manually for now",
-            tool.name(),
-            tool.name()
-        ),
-    })?;
+    // build for this platform fails here, before network.
+    let platform = Platform::current();
+    let spec = spec(tool, platform).ok_or_else(|| no_pinned_build_error(tool, platform))?;
     fs::create_dir_all(dir)?;
     eprintln!("playr: downloading {} …", tool.name());
     let tmp = dir.join(format!("{}.tmp-download", spec.file_name));
@@ -896,25 +983,80 @@ mod tests {
         );
     }
 
-    #[test]
-    fn asset_names_per_os() {
-        assert_eq!(asset_file_name(Tool::YtDlp, "linux"), Some("yt-dlp_linux"));
-        assert_eq!(asset_file_name(Tool::YtDlp, "macos"), Some("yt-dlp_macos"));
-        assert_eq!(asset_file_name(Tool::YtDlp, "windows"), Some("yt-dlp.exe"));
-        assert_eq!(asset_file_name(Tool::YtDlp, "freebsd"), None);
+    /// Shorthand for a [`Platform`] in spec-table tests.
+    const fn platform(os: &'static str, arch: &'static str) -> Platform {
+        Platform { os, arch }
+    }
 
-        let ffmpeg_linux = asset_file_name(Tool::Ffmpeg, "linux").expect("linux ffmpeg asset");
-        assert!(ffmpeg_linux.ends_with(".tar.xz"), "{ffmpeg_linux}");
-        let ffmpeg_win = asset_file_name(Tool::Ffmpeg, "windows").expect("windows ffmpeg asset");
+    #[test]
+    fn asset_names_per_platform() {
+        // yt-dlp: linux and windows split by arch; macos is universal.
+        assert_eq!(
+            asset_file_name(Tool::YtDlp, platform("linux", "x86_64")),
+            Some("yt-dlp_linux")
+        );
+        assert_eq!(
+            asset_file_name(Tool::YtDlp, platform("linux", "aarch64")),
+            Some("yt-dlp_linux_aarch64")
+        );
+        assert_eq!(
+            asset_file_name(Tool::YtDlp, platform("macos", "x86_64")),
+            Some("yt-dlp_macos")
+        );
+        assert_eq!(
+            asset_file_name(Tool::YtDlp, platform("macos", "aarch64")),
+            Some("yt-dlp_macos")
+        );
+        assert_eq!(
+            asset_file_name(Tool::YtDlp, platform("windows", "x86_64")),
+            Some("yt-dlp.exe")
+        );
+        assert_eq!(
+            asset_file_name(Tool::YtDlp, platform("windows", "aarch64")),
+            Some("yt-dlp_arm64.exe")
+        );
+        assert_eq!(
+            asset_file_name(Tool::YtDlp, platform("freebsd", "x86_64")),
+            None
+        );
+
+        let ffmpeg_linux =
+            asset_file_name(Tool::Ffmpeg, platform("linux", "x86_64")).expect("linux ffmpeg");
+        assert!(
+            ffmpeg_linux.ends_with("-linux64-gpl-8.1.tar.xz"),
+            "{ffmpeg_linux}"
+        );
+        let ffmpeg_linux_arm =
+            asset_file_name(Tool::Ffmpeg, platform("linux", "aarch64")).expect("linux arm ffmpeg");
+        assert!(
+            ffmpeg_linux_arm.ends_with("-linuxarm64-gpl-8.1.tar.xz"),
+            "{ffmpeg_linux_arm}"
+        );
+        let ffmpeg_win =
+            asset_file_name(Tool::Ffmpeg, platform("windows", "x86_64")).expect("windows ffmpeg");
         assert!(
             Path::new(ffmpeg_win)
                 .extension()
                 .is_some_and(|ext| ext.eq_ignore_ascii_case("zip")),
             "{ffmpeg_win}"
         );
-        let ffmpeg_macos = asset_file_name(Tool::Ffmpeg, "macos").expect("macos ffmpeg asset");
-        assert_eq!(ffmpeg_macos, "ffmpeg-macos-arm64.zip");
-        assert_eq!(asset_file_name(Tool::Ffmpeg, "freebsd"), None);
+        // BtbN publishes no winarm64 ffmpeg asset.
+        assert_eq!(
+            asset_file_name(Tool::Ffmpeg, platform("windows", "aarch64")),
+            None
+        );
+        assert_eq!(
+            asset_file_name(Tool::Ffmpeg, platform("macos", "aarch64")),
+            Some("ffmpeg-macos-arm64.zip")
+        );
+        assert_eq!(
+            asset_file_name(Tool::Ffmpeg, platform("macos", "x86_64")),
+            Some("ffmpeg-macos-x86_64.zip")
+        );
+        assert_eq!(
+            asset_file_name(Tool::Ffmpeg, platform("freebsd", "x86_64")),
+            None
+        );
     }
 
     #[test]
@@ -931,7 +1073,7 @@ mod tests {
         // Held against the env-override test below, which mutates the
         // process environment that `spec` reads for ffmpeg.
         let _env = lock_spec_env();
-        let linux = spec(Tool::YtDlp, "linux").expect("linux yt-dlp spec");
+        let linux = spec(Tool::YtDlp, platform("linux", "x86_64")).expect("linux yt-dlp spec");
         assert_eq!(linux.file_name, "yt-dlp_linux");
         assert_eq!(
             linux.url,
@@ -940,23 +1082,65 @@ mod tests {
         assert_eq!(linux.sha256.len(), 64);
         assert_eq!(linux.kind, InstallKind::DirectBinary);
 
-        let macos = spec(Tool::YtDlp, "macos").expect("macos yt-dlp spec");
-        assert!(macos.url.ends_with("/yt-dlp_macos"), "{}", macos.url);
-        let windows = spec(Tool::YtDlp, "windows").expect("windows yt-dlp spec");
-        assert!(windows.url.ends_with("/yt-dlp.exe"), "{}", windows.url);
-        assert!(spec(Tool::YtDlp, "freebsd").is_none());
+        // Linux aarch64 has its own upstream asset (ELF e_machine 183);
+        // digest is its `SHA2-256SUMS` entry, also matched by
+        // `sha256sum` of the downloaded bytes (2026-12-12).
+        let linux_arm =
+            spec(Tool::YtDlp, platform("linux", "aarch64")).expect("linux arm64 yt-dlp spec");
+        assert_eq!(linux_arm.file_name, "yt-dlp_linux_aarch64");
+        assert_eq!(
+            linux_arm.url,
+            "https://github.com/yt-dlp/yt-dlp/releases/download/2026.12.06/yt-dlp_linux_aarch64"
+        );
+        assert_eq!(
+            linux_arm.sha256,
+            "08f4e51c5b8ed97db1a9ee4b0a30d4865472223f8ebb8684dc343f726e2cac31"
+        );
 
-        let ffmpeg = spec(Tool::Ffmpeg, "linux").expect("linux ffmpeg spec");
+        // macOS yt-dlp is universal: identical spec on both arches.
+        let macos = spec(Tool::YtDlp, platform("macos", "x86_64")).expect("macos yt-dlp spec");
+        assert!(macos.url.ends_with("/yt-dlp_macos"), "{}", macos.url);
+        assert_eq!(
+            spec(Tool::YtDlp, platform("macos", "aarch64")),
+            Some(macos.clone())
+        );
+        let windows =
+            spec(Tool::YtDlp, platform("windows", "x86_64")).expect("windows yt-dlp spec");
+        assert!(windows.url.ends_with("/yt-dlp.exe"), "{}", windows.url);
+        let windows_arm =
+            spec(Tool::YtDlp, platform("windows", "aarch64")).expect("windows arm64 yt-dlp spec");
+        assert_eq!(windows_arm.file_name, "yt-dlp_arm64.exe");
+        assert_eq!(
+            windows_arm.sha256,
+            "c573b573e0a12d6889ab9c39a96377026cfb31b50503499f9793cca69c0f6c82"
+        );
+        assert!(spec(Tool::YtDlp, platform("freebsd", "x86_64")).is_none());
+
+        let ffmpeg = spec(Tool::Ffmpeg, platform("linux", "x86_64")).expect("linux ffmpeg spec");
         assert_eq!(ffmpeg.kind, InstallKind::Archive);
         assert!(ffmpeg.url.contains(FFMPEG_TAG), "{}", ffmpeg.url);
         assert_eq!(ffmpeg.sha256.len(), 64);
 
-        // macOS: pinned Martin Riedl arm64 zip (spec keys on OS only, so
-        // this arm64 asset serves every macOS host). The sha256 prefix is
-        // the digest upstream publishes in `ffmpeg.zip.sha256`, verified
-        // against the downloaded bytes during development (28,623,086
-        // bytes; single root-level `ffmpeg` entry).
-        let macos_ffmpeg = spec(Tool::Ffmpeg, "macos").expect("macos ffmpeg spec");
+        // Linux aarch64 ffmpeg: the linuxarm64 asset of the same pinned
+        // BtbN build; digest from that release's `checksums.sha256`,
+        // also matched against the downloaded bytes (2026-12-12).
+        let ffmpeg_arm =
+            spec(Tool::Ffmpeg, platform("linux", "aarch64")).expect("linux arm64 ffmpeg spec");
+        assert_eq!(
+            ffmpeg_arm.file_name,
+            "ffmpeg-n8.1.4-18-g22b33bc196-linuxarm64-gpl-8.1.tar.xz"
+        );
+        assert_eq!(
+            ffmpeg_arm.sha256,
+            "e4fb0162dbc3bd83d10decb92813373599fef93e47e65038ef6fefa10f53c3fd"
+        );
+
+        // macOS arm64: pinned Martin Riedl zip. The digest is the one
+        // upstream publishes in `ffmpeg.zip.sha256`, verified against
+        // the downloaded bytes during development (28,623,086 bytes;
+        // single root-level `ffmpeg` entry).
+        let macos_ffmpeg =
+            spec(Tool::Ffmpeg, platform("macos", "aarch64")).expect("macos arm64 ffmpeg spec");
         assert_eq!(macos_ffmpeg.kind, InstallKind::Archive);
         assert_eq!(macos_ffmpeg.file_name, "ffmpeg-macos-arm64.zip");
         assert_eq!(macos_ffmpeg.url, FFMPEG_MACOS_ARM64_URL);
@@ -964,7 +1148,49 @@ mod tests {
             macos_ffmpeg.sha256,
             "1f66e9a690a7f1c9e60b012379f8869c11818d1797f45b21dbb2f2564ba61ae1"
         );
-        assert!(spec(Tool::Ffmpeg, "freebsd").is_none());
+
+        // macOS x86_64: sibling Martin Riedl amd64 9.1 zip (different
+        // build-id prefix, same version). Digest verified the same way
+        // against the downloaded 34,064,287-byte archive (single
+        // root-level `ffmpeg`, thin Mach-O x86_64) — see the constant.
+        let macos_x86 =
+            spec(Tool::Ffmpeg, platform("macos", "x86_64")).expect("macos x86_64 ffmpeg spec");
+        assert_eq!(macos_x86.kind, InstallKind::Archive);
+        assert_eq!(macos_x86.file_name, "ffmpeg-macos-x86_64.zip");
+        assert_eq!(macos_x86.url, FFMPEG_MACOS_X86_64_URL);
+        assert_eq!(
+            macos_x86.sha256,
+            "35b3d82cccc2c1d644d49d15f5e57eb913a08ef68f798042c90eecec62c51f1e"
+        );
+        assert!(spec(Tool::Ffmpeg, platform("freebsd", "x86_64")).is_none());
+    }
+
+    #[test]
+    fn spec_selection_unknown_platforms_is_none() {
+        // Locked: `spec` reads the env overrides, which another test
+        // mutates (an override could synthesise a spec anywhere).
+        let _env = lock_spec_env();
+        // Unknown OS and unknown arch select nothing (never wrong-arch).
+        assert!(spec(Tool::YtDlp, platform("freebsd", "aarch64")).is_none());
+        assert!(spec(Tool::YtDlp, platform("linux", "riscv64")).is_none());
+        assert!(spec(Tool::Ffmpeg, platform("linux", "powerpc64")).is_none());
+        assert!(spec(Tool::Ffmpeg, platform("macos", "arm")).is_none());
+        // Deferred: BtbN publishes no winarm64 ffmpeg asset.
+        assert!(spec(Tool::Ffmpeg, platform("windows", "aarch64")).is_none());
+        // …while every other supported (tool, OS, arch) has a spec.
+        for tool in [Tool::YtDlp, Tool::Ffmpeg] {
+            for platform in [
+                platform("linux", "x86_64"),
+                platform("linux", "aarch64"),
+                platform("macos", "x86_64"),
+                platform("macos", "aarch64"),
+            ] {
+                assert!(spec(tool, platform).is_some(), "{tool:?} on {platform:?}");
+            }
+        }
+        assert!(spec(Tool::YtDlp, platform("windows", "x86_64")).is_some());
+        assert!(spec(Tool::YtDlp, platform("windows", "aarch64")).is_some());
+        assert!(spec(Tool::Ffmpeg, platform("windows", "x86_64")).is_some());
     }
 
     #[test]
@@ -1068,7 +1294,7 @@ mod tests {
 
         // On this (linux/macos/windows) test host the pinned yt-dlp digest
         // cannot match the fixture, so install_from_file must refuse.
-        if spec(Tool::YtDlp, std::env::consts::OS).is_some() {
+        if spec(Tool::YtDlp, Platform::current()).is_some() {
             let error = install_from_file(Tool::YtDlp, &src, dir.path())
                 .expect_err("fixture is not the pinned binary");
             assert!(matches!(
@@ -1080,7 +1306,7 @@ mod tests {
         // ffmpeg installs from an archive (where a spec exists): the
         // fixture bytes fail the pinned archive digest before any
         // extraction is attempted.
-        if spec(Tool::Ffmpeg, std::env::consts::OS).is_some() {
+        if spec(Tool::Ffmpeg, Platform::current()).is_some() {
             let error = install_from_file(Tool::Ffmpeg, &src, dir.path())
                 .expect_err("fixture is not the pinned ffmpeg archive");
             assert!(matches!(
@@ -1107,24 +1333,6 @@ mod tests {
             provision_in(Tool::YtDlp, dir.path()).expect("provisioned"),
             file
         );
-    }
-
-    #[test]
-    fn spec_is_none_only_for_an_os_with_no_pinned_build() {
-        // Every supported OS now has a pinned ffmpeg spec (Linux and
-        // Windows via BtbN, macOS via Martin Riedl arm64), so the
-        // deferred "install it manually" path is reachable only from an
-        // OS with no pinned build at all. Asserting that at spec level
-        // keeps the offline suite network-free: `provision_in` on a
-        // spec'd OS would download, which tests must never do.
-        // Locked: the env-override test mutates PLAYR_FFMPEG_* values
-        // that `spec` reads, and an override can synthesise a freebsd
-        // spec — reading without the lock could race it.
-        let _env = lock_spec_env();
-        assert!(spec(Tool::Ffmpeg, "linux").is_some());
-        assert!(spec(Tool::Ffmpeg, "macos").is_some());
-        assert!(spec(Tool::Ffmpeg, "windows").is_some());
-        assert!(spec(Tool::Ffmpeg, "freebsd").is_none());
     }
 
     #[test]
@@ -1299,16 +1507,24 @@ mod tests {
         let _env = lock_spec_env();
         std::env::set_var("PLAYR_YTDLP_URL", "http://127.0.0.1/yt-dlp_fake");
         std::env::set_var("PLAYR_YTDLP_SHA256", "a".repeat(64));
-        let overridden = spec(Tool::YtDlp, "linux").expect("overridden yt-dlp spec");
+        let overridden =
+            spec(Tool::YtDlp, platform("linux", "x86_64")).expect("overridden yt-dlp spec");
+        // Overrides apply regardless of arch: the same override pair
+        // synthesises a spec on the aarch64 platform too (keeping its
+        // pinned file name).
+        let overridden_arm =
+            spec(Tool::YtDlp, platform("linux", "aarch64")).expect("overridden arm64 yt-dlp spec");
         std::env::remove_var("PLAYR_YTDLP_URL");
         std::env::remove_var("PLAYR_YTDLP_SHA256");
         assert_eq!(overridden.url, "http://127.0.0.1/yt-dlp_fake");
         assert_eq!(overridden.sha256, "a".repeat(64));
-        // Pinned file name/kind are kept on a pinned OS.
+        assert_eq!(overridden_arm.url, "http://127.0.0.1/yt-dlp_fake");
+        assert_eq!(overridden_arm.file_name, "yt-dlp_linux_aarch64");
+        // Pinned file name/kind are kept on a pinned platform.
         assert_eq!(overridden.file_name, "yt-dlp_linux");
         assert_eq!(overridden.kind, InstallKind::DirectBinary);
         // Unset again: back to the pinned GitHub URL.
-        let pinned = spec(Tool::YtDlp, "linux").expect("pinned yt-dlp spec");
+        let pinned = spec(Tool::YtDlp, platform("linux", "x86_64")).expect("pinned yt-dlp spec");
         assert!(pinned.url.contains("github.com/yt-dlp"), "{}", pinned.url);
     }
 
