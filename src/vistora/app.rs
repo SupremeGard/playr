@@ -115,6 +115,9 @@ fn enrich_posters(hits: &mut [MediaRef], budget: usize) {
                 }
             }
         }
+        if poster_url.is_none() && kind == "tv" {
+            poster_url = episode_service::show_poster_url(&query);
+        }
         if poster_url.is_none() {
             poster_url = metadata_service::wikipedia_poster_url(&query, hit.year, kind);
         }
@@ -517,10 +520,19 @@ impl VistoraView {
             let title = media.title.clone();
             let task = cx.spawn(async move |this, cx| {
                 let bg_title = title.clone();
-                let result = cx
+                let (result, poster) = cx
                     .background_spawn(async move {
                         let watched = history_service::watched_episodes(&bg_title);
-                        episode_service::load_episodes(&bg_title, &watched)
+                        match episode_service::load_episodes(&bg_title, &watched) {
+                            Ok(series) => {
+                                let poster = series
+                                    .poster_url
+                                    .as_deref()
+                                    .and_then(artwork_service::fetch);
+                                (Ok(series), poster)
+                            }
+                            Err(message) => (Err(message), None),
+                        }
                     })
                     .await;
                 let _ = this.update(cx, |view, cx| {
@@ -529,6 +541,13 @@ impl VistoraView {
                         .as_ref()
                         .is_some_and(|selected| selected.title == title)
                     {
+                        if poster.is_some() {
+                            if let Some(selected) = view.selected.as_mut() {
+                                if selected.poster_path.is_none() {
+                                    selected.poster_path = poster;
+                                }
+                            }
+                        }
                         view.episodes_state = match result {
                             Ok(series) => EpisodesState::Ready(series),
                             Err(message) => EpisodesState::Failed(message),

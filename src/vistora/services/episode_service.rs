@@ -42,6 +42,8 @@ pub struct SeriesEpisodes {
     pub show_name: String,
     /// TVMaze show id, for follow-up episode lookups.
     pub show_id: u64,
+    /// Poster image URL from TVMaze, when the show has artwork.
+    pub poster_url: Option<String>,
     /// Seasons in ascending order (season `0`, specials, first when present).
     pub seasons: Vec<SeasonEpisodes>,
 }
@@ -84,8 +86,21 @@ pub fn load_episodes(title: &str, watched: &[(u32, u32)]) -> Result<SeriesEpisod
     Ok(SeriesEpisodes {
         show_name: show.name,
         show_id: show.id,
+        poster_url: show.image,
         seasons: group_episodes(&infos, watched),
     })
+}
+
+/// Poster image URL for the show titled `title`, from TVMaze (keyless).
+///
+/// Blocking network work — call from a background executor. `None` when
+/// TVMaze has no match or the show has no artwork.
+#[must_use]
+pub fn show_poster_url(title: &str) -> Option<String> {
+    search_show(title)
+        .ok()
+        .flatten()
+        .and_then(|show| show.image)
 }
 
 /// The episode after `(season, episode)` for the show titled `title`,
@@ -254,6 +269,7 @@ mod tests {
         SeriesEpisodes {
             show_name: "Show".to_string(),
             show_id: 42,
+            poster_url: None,
             seasons,
         }
     }

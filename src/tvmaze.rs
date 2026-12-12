@@ -83,6 +83,9 @@ pub(crate) struct ShowRef {
     pub id: u64,
     /// Show name as TVMaze spells it.
     pub name: String,
+    /// Poster image URL (`image.original`, else `image.medium`), when
+    /// TVMaze has artwork for the show.
+    pub image: Option<String>,
 }
 
 /// One episode in a show's episode list.
@@ -134,9 +137,17 @@ fn parse_show_ref(show: Option<&Value>) -> Option<ShowRef> {
     if name.is_empty() {
         return None;
     }
+    let image = show
+        .get("image")
+        .and_then(|image| image.get("original").or_else(|| image.get("medium")))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|url| !url.is_empty())
+        .map(ToString::to_string);
     Some(ShowRef {
         id,
         name: name.to_string(),
+        image,
     })
 }
 
@@ -592,7 +603,7 @@ mod tests {
     // "Dark" -> id 17861 first; episodes of show 1 / of Dark), with the
     // many decorative fields (image, summary, _links, ...) dropped.
     const SEARCH_JSON: &str = r#"[
-        {"score": 0.8814062, "show": {"id": 17861, "name": "Dark", "premiered": "2017-12-01"}},
+        {"score": 0.8814062, "show": {"id": 17861, "name": "Dark", "premiered": "2017-12-01", "image": {"medium": "https://example.com/dark-medium.jpg", "original": "https://example.com/dark-original.jpg"}}},
         {"score": 0.6744027, "show": {"id": 61315, "name": "Dark Matter", "premiered": "2024-05-08"}}
     ]"#;
 
@@ -629,6 +640,7 @@ mod tests {
             Some(ShowRef {
                 id: 17861,
                 name: "Dark".to_string(),
+                image: Some("https://example.com/dark-original.jpg".to_string()),
             })
         );
     }
@@ -650,6 +662,7 @@ mod tests {
             Some(ShowRef {
                 id: 4,
                 name: "Higher".to_string(),
+                image: None,
             })
         );
     }
