@@ -168,6 +168,17 @@ pub struct Cli {
     #[arg(long, value_name = "TEXT", global = true)]
     pub torrent_file: Option<String>,
 
+    /// Preferred subtitle language for torrent playback, e.g. `en` or
+    /// `pt-BR` (case-insensitive)
+    #[arg(
+        long = "sub-lang",
+        env = "PLAYR_SUB_LANG",
+        value_name = "CODE",
+        hide_env_values = true,
+        global = true
+    )]
+    pub sub_lang: Option<String>,
+
     /// Extra arguments appended to the player command
     #[arg(last = true, value_name = "PLAYER_ARGS", global = true)]
     pub player_args: Vec<String>,
@@ -246,6 +257,16 @@ mod tests {
         assert!(Cli::try_parse_from(["playr", "--episode", "5", "find", "show"]).is_err());
         assert!(Cli::try_parse_from(["playr", "--season", "100", "find", "show"]).is_err());
         assert!(Cli::try_parse_from(["playr", "--season", "0", "find", "show"]).is_err());
+    }
+
+    #[test]
+    fn sub_lang_flag_parses_globally() {
+        let cli = Cli::parse_from(["playr", "--sub-lang", "pt-BR", "magnet:?xt=urn:btih:x"]);
+        assert_eq!(cli.sub_lang.as_deref(), Some("pt-BR"));
+        let cli = Cli::parse_from(["playr", "find", "sintel", "--sub-lang", "en"]);
+        assert_eq!(cli.sub_lang.as_deref(), Some("en"));
+        let cli = Cli::parse_from(["playr", "https://example.com/a.mp4"]);
+        assert_eq!(cli.sub_lang, None);
     }
 
     #[test]
