@@ -206,6 +206,9 @@ pub enum Command {
 
     /// Print diagnostics for the player, yt-dlp, ffmpeg, VPN, and history path
     Doctor,
+
+    /// Show watch history, most recent first
+    History(HistoryArgs),
 }
 
 /// Arguments for `playr find`.
@@ -226,6 +229,14 @@ pub struct FindArgs {
     /// Play the Nth match (1 is best); use --list to see them
     #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..))]
     pub pick: Option<u32>,
+}
+
+/// Arguments for `playr history`.
+#[derive(Debug, Args)]
+pub struct HistoryArgs {
+    /// Print history as JSON
+    #[arg(long)]
+    pub json: bool,
 }
 
 #[cfg(test)]
@@ -262,6 +273,22 @@ mod tests {
         let cli = Cli::parse_from(["playr", "--player", "mpv", "doctor"]);
         assert!(matches!(cli.command, Some(Command::Doctor)));
         assert_eq!(cli.player, "mpv");
+    }
+
+    #[test]
+    fn history_subcommand_parses_with_optional_json_flag() {
+        let cli = Cli::parse_from(["playr", "history"]);
+        assert!(cli.target.is_none());
+        let Some(Command::History(history)) = &cli.command else {
+            panic!("expected the history subcommand");
+        };
+        assert!(!history.json);
+
+        let cli = Cli::parse_from(["playr", "history", "--json"]);
+        let Some(Command::History(history)) = cli.command else {
+            panic!("expected the history subcommand");
+        };
+        assert!(history.json);
     }
 
     #[test]

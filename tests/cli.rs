@@ -1366,6 +1366,95 @@ fn next_without_history_is_a_usage_error() {
         .stderr(predicate::str::contains("no watched episode"));
 }
 
+/// Seed `$XDG_STATE_HOME/playr/history.json` under `state` and return it.
+fn seed_history(state: &Path, body: &str) -> PathBuf {
+    let history_dir = state.join("playr");
+    fs::create_dir_all(&history_dir).expect("state dir");
+    let path = history_dir.join("history.json");
+    fs::write(&path, body).expect("seed history");
+    path
+}
+
+const SEEDED_HISTORY: &str = r#"{"version":1,"entries":[{"title":"Sintel","kind":"movie","played_at":100},{"title":"Dark","kind":"episode","season":1,"episode":2,"played_at":300,"position_secs":3723},{"title":"Other Film","kind":"movie","played_at":200,"position_secs":60},{"title":"Tie Show","kind":"episode","season":2,"episode":1,"played_at":200}]}"#;
+
+#[test]
+fn history_json_emits_entries_most_recent_first() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let state = dir.path().join("state");
+    seed_history(&state, SEEDED_HISTORY);
+
+    let stdout = stdout_of(
+        playr()
+            .env("XDG_STATE_HOME", &state)
+            .args(["history", "--json"]),
+    );
+    let value: serde_json::Value =
+        serde_json::from_str(&stdout).expect("history --json emits valid JSON");
+    let entries = value["entries"].as_array().expect("entries array");
+
+    // played_at descending; the 200 tie puts the later on-disk
+    // entry ("Tie Show") ahead of "Other Film".
+    let titles: Vec<&str> = entries
+        .iter()
+        .map(|entry| entry["title"].as_str().expect("title"))
+        .collect();
+    assert_eq!(titles, ["Dark", "Tie Show", "Other Film", "Sintel"]);
+
+    let dark = &entries[0];
+    assert_eq!(dark["kind"], "episode");
+    assert_eq!(dark["season"], 1);
+    assert_eq!(dark["episode"], 2);
+    assert_eq!(dark["played_at"], 300);
+    assert_eq!(dark["position_secs"], 3723);
+
+    let sintel = &entries[3];
+    assert_eq!(sintel["kind"], "movie");
+    assert!(sintel["season"].is_null());
+    assert!(sintel["episode"].is_null());
+    assert!(sintel["position_secs"].is_null());
+}
+
+#[test]
+fn history_without_a_file_is_empty_json_and_text_not_an_error() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let state = dir.path().join("state");
+
+    let json = stdout_of(
+        playr()
+            .env("XDG_STATE_HOME", &state)
+            .args(["history", "--json"]),
+    );
+    assert_eq!(json.trim(), "{\"entries\":[]}");
+
+    let text = stdout_of(playr().env("XDG_STATE_HOME", &state).arg("history"));
+    assert_eq!(text.trim(), "no watch history");
+}
+
+#[test]
+fn history_text_lists_entries_most_recent_first() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let state = dir.path().join("state");
+    seed_history(&state, SEEDED_HISTORY);
+
+    playr()
+        .env("XDG_STATE_HOME", &state)
+        .arg("history")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains(
+            "1. Dark S01E02 · resume 1:02:03 · played 300",
+        ))
+        .stdout(predicate::str::contains(
+            "2. Tie Show S02E01 · resume none · played 200",
+        ))
+        .stdout(predicate::str::contains(
+            "3. Other Film · resume 0:01:00 · played 200",
+        ))
+        .stdout(predicate::str::contains(
+            "4. Sintel · resume none · played 100",
+        ));
+}
+
 /// A yt-dlp double answering `--version` (and nothing else needed here).
 fn fake_ytdlp_with_version(dir: &Path, version: &str) -> PathBuf {
     script(
