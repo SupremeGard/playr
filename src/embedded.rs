@@ -159,7 +159,10 @@ pub(crate) fn parse_magnet(magnet: &str) -> Result<ParsedMagnet> {
 ///
 /// A configured `wanted` name wins and must match exactly; otherwise
 /// any of the usual tunnel names (`tun0`/`tun1`, `wg0`/`wg1`,
-/// `tailscale0`, and numbered `tun<N>`/`wg<N>` beyond those) counts.
+/// `tailscale0`, and numbered `tun<N>`/`wg<N>` beyond those) counts,
+/// as does a known desktop-VPN adapter name (see
+/// [`known_desktop_vpn`]) at any vendor spelling — e.g. Surfshark's
+/// `OpenVPN Data Channel Offload for Surfshark` when it is Up.
 #[must_use]
 pub(crate) fn vpn_present(ifaces: &[String], wanted: Option<&str>) -> bool {
     if let Some(wanted) = wanted {
@@ -169,7 +172,44 @@ pub(crate) fn vpn_present(ifaces: &[String], wanted: Option<&str>) -> bool {
         DEFAULT_VPN_IFACES.contains(&iface.as_str())
             || numbered_tunnel(iface, "tun")
             || numbered_tunnel(iface, "wg")
+            || known_desktop_vpn(iface)
     })
+}
+
+/// Whether an adapter *name* belongs to a known desktop VPN product
+/// (Surfshark, NordVPN/NordLynx, Mullvad, ProtonVPN, ExpressVPN,
+/// WireGuard, OpenVPN, …). Matching is on the compacted lowercase
+/// alphanumeric name, so spacing/punctuation variants all count
+/// (`WireGuard Tunnel`, `Proton VPN`, `OpenVPN Data Channel Offload
+/// for Surfshark`). This is still a *name* heuristic like the
+/// `tun*`/`wg*` defaults; on Windows it is paired with the Up-only
+/// enumeration in [`list_interfaces`], so a disconnected vendor
+/// adapter (which Windows keeps listed) does not satisfy the gate.
+fn known_desktop_vpn(iface: &str) -> bool {
+    const MARKERS: &[&str] = &[
+        "surfshark",
+        "nordlynx",
+        "nordvpn",
+        "mullvad",
+        "protonvpn",
+        "expressvpn",
+        "strongvpn",
+        "tunnelbear",
+        "vyprvpn",
+        "privateinternetaccess",
+        "purevpn",
+        "windscribe",
+        "fastestvpn",
+        "privadovpn",
+        "openvpn",
+        "wireguard",
+    ];
+    let compact: String = iface
+        .chars()
+        .filter(|ch| ch.is_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .collect();
+    MARKERS.iter().any(|marker| compact.contains(marker))
 }
 
 fn numbered_tunnel(iface: &str, prefix: &str) -> bool {
@@ -180,13 +220,14 @@ fn numbered_tunnel(iface: &str, prefix: &str) -> bool {
 
 /// Names of the network interfaces on this machine.
 ///
-/// Linux reads `/sys/class/net`; Windows enumerates adapter names
-/// (`Get-NetAdapter -IncludeHidden`) via PowerShell; other platforms
-/// have no enumeration and return an empty list. Windows adapter
-/// names often do not match the `tun*`/`wg*` patterns [`vpn_present`]
-/// looks for unless the tunnel adapter is named so (or a specific
-/// interface is configured as `wanted`); the gate semantics are
-/// unchanged (an empty or unmatched list fails closed).
+/// Linux reads `/sys/class/net`; Windows enumerates adapters with
+/// their status via PowerShell (`Get-NetAdapter -IncludeHidden`) and
+/// keeps only `Up` ones (disconnected desktop-VPN adapters remain
+/// listed by Windows and must not satisfy the gate); other platforms
+/// have no enumeration and return an empty list. Desktop-VPN adapter
+/// names are recognised by [`vpn_present`] when Up, and a specific
+/// interface can always be configured as `wanted`; the gate semantics
+/// are unchanged (an empty or unmatched list fails closed).
 #[must_use]
 #[cfg_attr(
     not(any(target_os = "linux", target_os = "windows")),
@@ -292,7 +333,10 @@ pub(crate) fn ensure_vpn(wanted: Option<&str>, allow_no_vpn: bool) -> Result<()>
         Ok(())
     } else {
         Err(Error::TorrentVpnDown {
-            wanted: wanted.map_or_else(|| DEFAULT_VPN_IFACES.join("/"), ToOwned::to_owned),
+            wanted: wanted.map_or_else(
+                || "tun/wg/tailscale/desktop-VPN".to_string(),
+                ToOwned::to_owned,
+            ),
         })
     }
 }
@@ -1325,6 +1369,33 @@ mod tests {
             assert!(!vpn_present(&names(&[iface]), None), "{iface}");
         }
         assert!(!vpn_present(&names(&[]), None));
+    }
+
+    #[test]
+    fn vpn_present_recognises_known_desktop_vpn_adapter_names() {
+        for iface in [
+            "OpenVPN Data Channel Offload for Surfshark",
+            "Surfshark",
+            "NordLynx",
+            "NordVPN",
+            "Mullvad",
+            "ProtonVPN",
+            "Proton VPN",
+            "ExpressVPN Tunnel",
+            "WireGuard Tunnel",
+        ] {
+            assert!(vpn_present(&names(&[iface]), None), "{iface}");
+        }
+        // Generic/tunnel-sounding non-VPN adapters do not count.
+        for iface in [
+            "Ethernet",
+            "Wi-Fi",
+            "Teredo Tunneling Pseudo-Interface",
+            "VMware Network Adapter VMnet8",
+            "vEthernet (Default Switch)",
+        ] {
+            assert!(!vpn_present(&names(&[iface]), None), "{iface}");
+        }
     }
 
     #[test]

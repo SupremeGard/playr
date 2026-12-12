@@ -37,13 +37,16 @@ pub struct Diagnostics {
     /// First `--version` line of `ffmpeg`, or `None` when unavailable
     /// (same failure mapping as `ytdlp_version`).
     pub ffmpeg_version: Option<String>,
-    /// Network interface names seen by `embedded::list_interfaces`.
-    /// Empty on non-Linux platforms (see [`collect`]).
+    /// Network interface names seen by `embedded::list_interfaces`:
+    /// all interfaces on Linux, Up adapters only on Windows, empty
+    /// where enumeration is unsupported. Surfaced verbatim so users
+    /// can copy an exact desktop-VPN adapter name into Settings.
     pub vpn_interfaces: Vec<String>,
     /// Whether any interface in `vpn_interfaces` counts as a VPN under
     /// the configured name (`embedded::vpn_present(ifaces, wanted)`):
-    /// exact adapter-name match when `vpn_interface` is set (desktop
-    /// VPNs), else the `tun*`/`wg*` defaults.
+    /// exact adapter-name match when `vpn_interface` is set, else the
+    /// `tun*`/`wg*` defaults plus known desktop-VPN adapter names
+    /// (Surfshark, NordLynx, Mullvad, …) when Up.
     pub vpn_connected: bool,
     /// The exact VPN interface name that was evaluated, when configured.
     pub vpn_interface: Option<String>,
@@ -151,11 +154,13 @@ pub fn collect() -> Diagnostics {
 ///   without `sh` on `PATH` (typical on Windows) presence can read
 ///   `false` even for an installed tool, while the direct
 ///   `probe_version` launches for `yt-dlp`/`ffmpeg` still succeed.
-/// - VPN detection is Linux-only: `embedded::list_interfaces` reads
-///   `/sys/class/net` there and returns an empty list elsewhere, so
-///   off Linux `vpn_connected` is always `false` meaning "not
-///   detected", not "no VPN". Gate any "VPN off" wording on
-///   `cfg!(target_os = "linux")`.
+/// - VPN enumeration varies by platform: Linux reads
+///   `/sys/class/net`; Windows lists only adapters in `Up` status via
+///   PowerShell (so a disconnected desktop-VPN adapter reads as
+///   absent); other platforms enumerate nothing and
+///   `vpn_connected` stays `false` meaning "not detected", not
+///   necessarily "no VPN". `vpn_interfaces` always carries exactly
+///   what was enumerated, for display/copying into Settings.
 /// - `library_dirs` resolves via
 ///   `library_service::directories_with(library_dirs)`: non-blank
 ///   configured folders win (filtered to existing directories);

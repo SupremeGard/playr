@@ -70,6 +70,31 @@ fn edit_row(label: &str, input: &Entity<InputState>, cx: &mut App) -> impl IntoE
         .child(div().flex_1().min_w_0().child(Input::new(input)))
 }
 
+/// VPN diagnostics line: detected state, or — when not connected —
+/// the verbatim Up-adapter list so an exact name can be copied into
+/// the VPN interface field above (desktop VPNs).
+fn vpn_status(diag: &Diagnostics) -> String {
+    if diag.vpn_connected {
+        let ifaces = if diag.vpn_interfaces.is_empty() {
+            "connected".to_string()
+        } else {
+            diag.vpn_interfaces.join(", ")
+        };
+        format!("Detected ({ifaces})")
+    } else if diag.vpn_interfaces.is_empty() {
+        if cfg!(any(target_os = "linux", target_os = "windows")) {
+            "Not detected".to_string()
+        } else {
+            "Detection not implemented on this platform".to_string()
+        }
+    } else {
+        format!(
+            "Not detected (Up adapters: {})",
+            diag.vpn_interfaces.join(", ")
+        )
+    }
+}
+
 /// Render Settings with editable preferences and diagnostics.
 #[allow(clippy::too_many_arguments)]
 pub fn render(
@@ -142,23 +167,12 @@ pub fn render(
             div()
                 .text_xs()
                 .text_color(cx.theme().muted_foreground)
-                .child("Player may embed arguments (e.g. “mpv --fs”; split on whitespace, so quoted paths with spaces will break). Subtitle language applies to torrent plays only, and when set it overrides any per-title remembered choice. A custom yt-dlp binary disables the managed-copy fallback. Library folders are separated by “;” and override PLAYR_LIBRARY while set. Quality cycles Auto → 720p → 1080p → 2160p. The TMDB API key (free at themoviedb.org) enables trending rows, ratings, cast and poster enrichment; it is stored in plaintext in vistora-settings.json — the TMDB_API_KEY environment variable works too, and a saved key here wins over it. VPN interface: exact adapter name as listed in the diagnostics below (desktop VPNs like NordVPN/Mullvad usually need this); blank auto-detects tun*/wg* adapters."),
+                .child("Player may embed arguments (e.g. “mpv --fs”; split on whitespace, so quoted paths with spaces will break). Subtitle language applies to torrent plays only, and when set it overrides any per-title remembered choice. A custom yt-dlp binary disables the managed-copy fallback. Library folders are separated by “;” and override PLAYR_LIBRARY while set. Quality cycles Auto → 720p → 1080p → 2160p. The TMDB API key (free at themoviedb.org) enables trending rows, ratings, cast and poster enrichment; it is stored in plaintext in vistora-settings.json — the TMDB_API_KEY environment variable works too, and a saved key here wins over it. VPN interface: exact adapter name as listed in the diagnostics below; blank auto-detects tun*/wg* and known desktop VPN adapters (Surfshark/Nord/Mullvad/…) while they are Up."),
         );
 
     // Diagnostics snapshot.
     if let Some(diag) = diagnostics {
-        let vpn = if diag.vpn_connected {
-            let ifaces = if diag.vpn_interfaces.is_empty() {
-                "connected".to_string()
-            } else {
-                diag.vpn_interfaces.join(", ")
-            };
-            format!("Detected ({ifaces})")
-        } else if cfg!(target_os = "linux") {
-            "Not detected".to_string()
-        } else {
-            "Detection is Linux-only in the backend; status unknown here".to_string()
-        };
+        let vpn = vpn_status(diag);
         let presence = |present: bool| if present { "Detected" } else { "Not detected" };
         page = page
             .child(row("Environment", &diag.headline(), cx))

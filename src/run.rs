@@ -275,6 +275,10 @@ struct DoctorVpn {
     interface: Option<String>,
     /// `cli.vpn_iface` verbatim.
     configured: Option<String>,
+    /// Every interface `list_interfaces` returned (Up adapters on
+    /// Windows), so users can pick an exact `--vpn-iface` name for
+    /// desktop VPNs whose adapter names the defaults do not cover.
+    interfaces: Vec<String>,
 }
 
 #[derive(Debug)]
@@ -289,9 +293,9 @@ struct DoctorHistory {
 /// when its `--version` probe answers (a bare existence check would
 /// report a broken binary as healthy).
 ///
-/// Note: `list_interfaces` is Linux-only today, so the VPN check is
-/// always absent on other platforms. JSON exposes that honestly
-/// (`present: false`) rather than special-casing it.
+/// Note: `list_interfaces` enumerates `/sys/class/net` on Linux and
+/// Up adapters via PowerShell on Windows; other platforms return an
+/// empty list, which JSON exposes honestly (`present: false`).
 fn collect_doctor(cli: &Cli) -> DoctorReport {
     // Player: the parsed bin plus PATH presence (no version probe).
     // Probing `player --version` is deliberately not done: players
@@ -376,6 +380,7 @@ fn collect_doctor(cli: &Cli) -> DoctorReport {
             present: vpn_present,
             interface: vpn_interface,
             configured: cli.vpn_iface.clone(),
+            interfaces: ifaces,
         },
         history: DoctorHistory {
             exists: history_path.is_file(),
@@ -468,6 +473,7 @@ fn doctor_json(report: &DoctorReport) -> String {
             "present": report.vpn.present,
             "interface": report.vpn.interface,
             "configured": report.vpn.configured,
+            "interfaces": report.vpn.interfaces,
         },
         "history": {
             "path": report.history.path,
@@ -2336,6 +2342,7 @@ mod tests {
                 present: true,
                 interface: Some("wg0".to_string()),
                 configured: Some("wg0".to_string()),
+                interfaces: vec!["wg0".to_string(), "eth0".to_string()],
             },
             history: DoctorHistory {
                 path: "/tmp/history.json".to_string(),
@@ -2367,6 +2374,10 @@ mod tests {
         assert_eq!(value["vpn"]["present"], true);
         assert_eq!(value["vpn"]["interface"], "wg0");
         assert_eq!(value["vpn"]["configured"], "wg0");
+        assert_eq!(
+            value["vpn"]["interfaces"],
+            serde_json::json!(["wg0", "eth0"])
+        );
         assert_eq!(value["history"]["path"], "/tmp/history.json");
         assert_eq!(value["history"]["exists"], true);
         assert_eq!(
@@ -2393,6 +2404,7 @@ mod tests {
             present: true,
             interface: None,
             configured: None,
+            interfaces: Vec::new(),
         };
         report.history.exists = false;
 
@@ -2463,6 +2475,7 @@ mod tests {
             present: true,
             interface: None,
             configured: None,
+            interfaces: Vec::new(),
         };
 
         // Missing lines keep their legacy wording; a probe-less
