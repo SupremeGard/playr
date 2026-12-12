@@ -19,15 +19,31 @@
 //! skipped, and a malformed top-level shape yields `None`/empty — never a
 //! panic.
 //!
-//! Wiring is deferred to the integration step: `run --next` should consult
-//! [`next_for_title`] for correct season rollover, and `--list` can use
-//! [`episode_title`] to show episode names. Nothing calls this module yet.
+//! Episode-list caching: TVMaze throttles anonymous API use per IP, and
+//! `run --next` calls [`episodes`] on every invocation, so episode lists are
+//! cached on disk per show id instead of being refetched each time
+//! ([`search_show`] is *not* cached — it is one cheap request whose result
+//! the cache key depends on).
 //!
-//! Rate-limit etiquette: TVMaze throttles anonymous API use per IP, so the
-//! integrator should cache episode lists per show id (for example under the
-//! history directory, `<state_home>/playr/tvmaze-episodes-<id>.json`, with a
-//! generous TTL) instead of refetching on every invocation, and should treat
-//! fetch failures as "fall back to the same-season heuristic", not as fatal.
+//! * Location: `<dir>/tvmaze-episodes-<id>.json`, where `<dir>` is
+//!   `$PLAYR_TVMAZE_CACHE_DIR` when set and non-empty, else the parent
+//!   directory of [`crate::history::default_history_path`] (the state dir,
+//!   `<state_home>/playr/`; see [`episodes_cache_path`]/`default_cache_dir`).
+//! * Format (version 1): `{"version":1,"fetched_at":<unix secs>,
+//!   "episodes":[{"season":s,"episode":e,"name":...},...]}`; a missing,
+//!   unreadable, or malformed cache file is treated as no cache.
+//! * TTL: [`EPISODE_CACHE_TTL_SECS`] (7 days). A fresh entry is served
+//!   without any network request; a `fetched_at` in the future (clock skew)
+//!   counts as fresh.
+//! * Refresh policy: a stale or missing entry triggers a fetch. Only
+//!   non-empty fetched lists are cached (an empty list from the API is
+//!   suspicious, so it is returned uncached and rechecked next time).
+//!   Writing the cache is best-effort: a write failure is logged at
+//!   `debug!` and the fetched list is still returned. If the fetch fails
+//!   and a stale entry exists, the stale list is returned (logged at
+//!   `debug!`) instead of the error — a slightly old episode list beats no
+//!   rollover at all; with no cache at all the fetch error propagates, and
+//!   the caller may still fall back to its same-season heuristic.
 
 #![cfg_attr(
     not(test),
@@ -37,13 +53,28 @@
     )
 )]
 
-use serde_json::Value;
+use std::env;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use serde_json::{Map, Value};
+use tracing::debug;
 
 use crate::error::{Error, Result};
 use crate::search::{env_or, get_text, percent_encode};
 
 /// Default TVMaze API base URL (no trailing slash).
 const DEFAULT_API: &str = "https://api.tvmaze.com";
+
+/// How long a cached episode list is served without refetching: 7 days, in
+/// seconds. Episode lists change only when a show airs new episodes or
+/// TVMaze corrects its data, so a week is a generous freshness window that
+/// keeps `--next` well clear of TVMaze's per-IP throttling.
+pub(crate) const EPISODE_CACHE_TTL_SECS: u64 = 7 * 24 * 60 * 60;
+
+/// Current on-disk episode-cache format version, written as `"version"`.
+const CACHE_FORMAT_VERSION: u64 = 1;
 
 /// A show found by title search: the TVMaze numeric id plus its name.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -201,6 +232,211 @@ pub(crate) fn season_episode_count(episodes: &[EpisodeInfo], season: u32) -> usi
         .count()
 }
 
+/// Unix seconds now, saturating to `0` before the epoch (same policy as
+/// [`crate::history::HistoryEntry::now`]).
+fn now_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_secs())
+}
+
+/// Whether a cache entry stamped `fetched_at` is still fresh at `now`
+/// (both Unix seconds, injected so tests control the clock).
+///
+/// Fresh means younger than [`EPISODE_CACHE_TTL_SECS`]: an age of exactly
+/// the TTL is already stale. A `fetched_at` in the future counts as fresh
+/// (age saturates to zero) — clock skew between machines sharing a state
+/// dir, or a clock that was briefly wrong when the cache was written,
+/// should not cause a refetch storm or discard a just-written entry.
+#[must_use]
+pub(crate) const fn cache_fresh(fetched_at: u64, now: u64) -> bool {
+    now.saturating_sub(fetched_at) < EPISODE_CACHE_TTL_SECS
+}
+
+/// The cache file for `show_id` under `cache_dir`:
+/// `<dir>/tvmaze-episodes-<id>.json`.
+///
+/// Pure: it reads no environment. The caller passes the resolved directory
+/// ([`default_cache_dir`]'s result); `None` yields the bare relative file
+/// name, mirroring [`crate::history::history_path`]'s `None` case.
+#[must_use]
+pub(crate) fn episodes_cache_path(show_id: u64, cache_dir: Option<PathBuf>) -> PathBuf {
+    cache_dir
+        .unwrap_or_default()
+        .join(format!("tvmaze-episodes-{show_id}.json"))
+}
+
+/// The episode-cache directory for this process, resolving the environment
+/// at the edge: `$PLAYR_TVMAZE_CACHE_DIR` when set and non-empty (after
+/// trimming), otherwise the parent directory of
+/// [`crate::history::default_history_path`] — the same `<state_home>/playr/`
+/// directory that holds the history file.
+fn default_cache_dir() -> PathBuf {
+    if let Ok(value) = env::var("PLAYR_TVMAZE_CACHE_DIR") {
+        let value = value.trim();
+        if !value.is_empty() {
+            return PathBuf::from(value);
+        }
+    }
+    crate::history::default_history_path()
+        .parent()
+        .map_or_else(PathBuf::new, Path::to_path_buf)
+}
+
+/// A decoded episode-list cache entry: when it was fetched, and what came
+/// back from the API then.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct CachedEpisodes {
+    fetched_at: u64,
+    episodes: Vec<EpisodeInfo>,
+}
+
+/// Encode an episode list as a version-1 cache document (see the module
+/// docs for the shape). An episode without a name carries `"name": null`.
+fn encode_episodes_cache(episodes: &[EpisodeInfo], fetched_at: u64) -> Value {
+    let mut object = Map::new();
+    object.insert("version".to_string(), Value::from(CACHE_FORMAT_VERSION));
+    object.insert("fetched_at".to_string(), Value::from(fetched_at));
+    object.insert(
+        "episodes".to_string(),
+        Value::Array(
+            episodes
+                .iter()
+                .map(|episode| {
+                    let mut entry = Map::new();
+                    entry.insert("season".to_string(), Value::from(episode.season));
+                    entry.insert("episode".to_string(), Value::from(episode.episode));
+                    entry.insert(
+                        "name".to_string(),
+                        episode
+                            .name
+                            .as_ref()
+                            .map_or(Value::Null, |name| Value::String(name.clone())),
+                    );
+                    Value::Object(entry)
+                })
+                .collect(),
+        ),
+    );
+    Value::Object(object)
+}
+
+/// Decode a version-1 cache document, or `None` when it is not one — a
+/// non-object top level, a missing/unknown `version`, a missing or
+/// non-integer `fetched_at`, or a missing/non-array `episodes` (each logged
+/// at `debug!`, in the [`crate::history`] style). Individually malformed
+/// episode entries are skipped (also logged) so one bad record does not
+/// discard the rest; unknown fields are ignored everywhere. A missing or
+/// `null`/blank `name` decodes as `None`.
+fn decode_episodes_cache(value: &Value) -> Option<CachedEpisodes> {
+    let object = value.as_object()?;
+    let version = object.get("version").and_then(Value::as_u64);
+    if version != Some(CACHE_FORMAT_VERSION) {
+        debug!(
+            version = ?object.get("version"),
+            supported = CACHE_FORMAT_VERSION,
+            "tvmaze cache: missing or unsupported version; treating as missing"
+        );
+        return None;
+    }
+    let Some(fetched_at) = object.get("fetched_at").and_then(Value::as_u64) else {
+        debug!("tvmaze cache: missing or non-integer fetched_at; treating as missing");
+        return None;
+    };
+    let Some(raw_episodes) = object.get("episodes").and_then(Value::as_array) else {
+        debug!("tvmaze cache: missing or non-array episodes; treating as missing");
+        return None;
+    };
+    let mut episodes = Vec::with_capacity(raw_episodes.len());
+    for raw in raw_episodes {
+        match decode_cached_episode(raw) {
+            Some(episode) => episodes.push(episode),
+            None => {
+                debug!(entry = %raw, "tvmaze cache: skipping malformed episode entry");
+            }
+        }
+    }
+    Some(CachedEpisodes {
+        fetched_at,
+        episodes,
+    })
+}
+
+fn decode_cached_episode(entry: &Value) -> Option<EpisodeInfo> {
+    let season = u32_field(entry, "season")?;
+    let episode = u32_field(entry, "episode")?;
+    let name = match entry.get("name") {
+        None | Some(Value::Null) => None,
+        Some(value) => {
+            let name = value.as_str()?.trim();
+            if name.is_empty() {
+                None
+            } else {
+                Some(name.to_string())
+            }
+        }
+    };
+    Some(EpisodeInfo {
+        season,
+        episode,
+        name,
+    })
+}
+
+/// Load the cache entry at `path`. A missing, unreadable, unparseable, or
+/// malformed file is `None` (treated as no cache), logged at `debug!`.
+fn load_episode_cache(path: &Path) -> Option<CachedEpisodes> {
+    let text = match fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(error) => {
+            debug!(path = %path.display(), %error, "tvmaze cache: not readable; treating as missing");
+            return None;
+        }
+    };
+    match serde_json::from_str::<Value>(&text) {
+        Ok(value) => decode_episodes_cache(&value),
+        Err(error) => {
+            debug!(path = %path.display(), %error, "tvmaze cache: unparseable JSON; treating as missing");
+            None
+        }
+    }
+}
+
+/// Write `episodes` (stamped `fetched_at`) to `path`, creating the parent
+/// directory when needed and going through a sibling temporary file +
+/// rename, like [`crate::history::save`], so a crash mid-write cannot leave
+/// a half-written cache behind (a corrupt cache would only be treated as
+/// missing anyway, but atomicity keeps concurrent readers whole).
+fn write_episode_cache(
+    path: &Path,
+    episodes: &[EpisodeInfo],
+    fetched_at: u64,
+) -> std::io::Result<()> {
+    let text = serde_json::to_string_pretty(&encode_episodes_cache(episodes, fetched_at))
+        .map_err(|source| std::io::Error::new(std::io::ErrorKind::InvalidData, source))?;
+    let text = format!("{text}\n");
+
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent)?;
+        }
+    }
+
+    let file_name = path.file_name().map_or_else(
+        || "tvmaze-episodes.json".to_string(),
+        |name| name.to_string_lossy().into_owned(),
+    );
+    let temp_path = path.with_file_name(format!("{file_name}.{}.tmp", std::process::id()));
+    fs::write(&temp_path, text)?;
+    if let Err(error) = fs::rename(&temp_path, path) {
+        if let Err(remove_error) = fs::remove_file(&temp_path) {
+            debug!(path = %temp_path.display(), %remove_error, "tvmaze cache: could not remove temporary file");
+        }
+        return Err(error);
+    }
+    Ok(())
+}
+
 /// TVMaze API base URL: `$PLAYR_TVMAZE_API` when set and non-blank, else the
 /// built-in default. A trailing slash is trimmed so joining never doubles it.
 fn api_base() -> String {
@@ -260,18 +496,66 @@ pub(crate) fn search_show(title: &str) -> Result<Option<ShowRef>> {
     Ok(parse_show_search(&value))
 }
 
-/// Fetch the full (sorted) episode list for a TVMaze show id.
+/// Fetch the full (sorted) episode list for a TVMaze show id from the API,
+/// bypassing the cache. A well-formed response with an unexpected shape
+/// parses to an empty list; only transport and JSON failures are errors.
+fn fetch_episodes_from_api(show_id: u64) -> Result<Vec<EpisodeInfo>> {
+    let value = get_json(&episodes_url(show_id))?;
+    Ok(parse_episodes(&value))
+}
+
+/// The full (sorted) episode list for a TVMaze show id, served through the
+/// on-disk cache described in the module docs:
 ///
-/// A well-formed response with an unexpected shape parses to an empty list;
-/// only transport and JSON failures are errors.
+/// * a fresh cache entry ([`cache_fresh`]) is returned without any network
+///   request;
+/// * a stale or missing entry is refetched — a non-empty result replaces
+///   the cache (best-effort: a write failure is logged at `debug!` and the
+///   fetched list is still returned), while an empty result is returned
+///   uncached, since an empty episode list from the API is suspicious and
+///   should be rechecked next time rather than pinned for the whole TTL;
+/// * if the refetch fails and a stale entry exists, the stale list is
+///   returned instead of the error (logged at `debug!`).
 ///
 /// # Errors
 ///
 /// Returns [`Error::SearchRequestFailed`] when the request fails and
-/// [`Error::SearchJson`] when the response is not readable JSON.
+/// [`Error::SearchJson`] when the response is not readable JSON, but only
+/// when there is no (stale) cache entry to fall back on.
 pub(crate) fn episodes(show_id: u64) -> Result<Vec<EpisodeInfo>> {
-    let value = get_json(&episodes_url(show_id))?;
-    Ok(parse_episodes(&value))
+    let cache_path = episodes_cache_path(show_id, Some(default_cache_dir()));
+    let cached = load_episode_cache(&cache_path);
+    if let Some(entry) = &cached {
+        if cache_fresh(entry.fetched_at, now_secs()) {
+            debug!(
+                show_id,
+                fetched_at = entry.fetched_at,
+                "tvmaze cache: fresh episode list served from cache"
+            );
+            return Ok(entry.episodes.clone());
+        }
+    }
+
+    match fetch_episodes_from_api(show_id) {
+        Ok(episodes) => {
+            if episodes.is_empty() {
+                debug!(
+                    show_id,
+                    "tvmaze cache: empty episode list from API; returning it uncached"
+                );
+            } else if let Err(error) = write_episode_cache(&cache_path, &episodes, now_secs()) {
+                debug!(path = %cache_path.display(), %error, "tvmaze cache: could not write cache; returning fetched list anyway");
+            }
+            Ok(episodes)
+        }
+        Err(error) => match cached {
+            Some(entry) => {
+                debug!(show_id, fetched_at = entry.fetched_at, %error, "tvmaze cache: fetch failed; serving stale episode list");
+                Ok(entry.episodes)
+            }
+            None => Err(error),
+        },
+    }
 }
 
 /// The episode after `(season, episode)` for the show titled `title`:
@@ -296,6 +580,9 @@ pub(crate) fn next_for_title(title: &str, season: u32, episode: u32) -> Result<O
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+    use std::sync::{Mutex, MutexGuard};
+
     use proptest::prelude::*;
     use serde_json::json;
 
@@ -509,6 +796,270 @@ mod tests {
         // Env-backed builders keep the same suffixes (base may be overridden).
         assert!(search_url("Dark").ends_with("/search/shows?q=Dark"));
         assert!(episodes_url(42).ends_with("/shows/42/episodes"));
+    }
+
+    /// Serializes the env-touching cache tests (env is process-global) and
+    /// restores the previous values on drop.
+    static ENV_LOCK: Mutex<()> = Mutex::new(());
+
+    struct EnvGuard {
+        _lock: MutexGuard<'static, ()>,
+        previous_cache_dir: Option<std::ffi::OsString>,
+        previous_api: Option<std::ffi::OsString>,
+    }
+
+    impl EnvGuard {
+        fn set(cache_dir: &Path, api: &str) -> Self {
+            let lock = ENV_LOCK
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let guard = Self {
+                _lock: lock,
+                previous_cache_dir: env::var_os("PLAYR_TVMAZE_CACHE_DIR"),
+                previous_api: env::var_os("PLAYR_TVMAZE_API"),
+            };
+            env::set_var("PLAYR_TVMAZE_CACHE_DIR", cache_dir);
+            env::set_var("PLAYR_TVMAZE_API", api);
+            guard
+        }
+    }
+
+    impl Drop for EnvGuard {
+        fn drop(&mut self) {
+            restore_env("PLAYR_TVMAZE_CACHE_DIR", self.previous_cache_dir.as_ref());
+            restore_env("PLAYR_TVMAZE_API", self.previous_api.as_ref());
+        }
+    }
+
+    fn restore_env(name: &str, value: Option<&std::ffi::OsString>) {
+        match value {
+            Some(value) => env::set_var(name, value),
+            None => env::remove_var(name),
+        }
+    }
+
+    /// Serve `body` as JSON to exactly one request on a loopback port and
+    /// return the base URL to point `$PLAYR_TVMAZE_API` at.
+    fn serve_once(body: &str) -> String {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind one-shot server");
+        let base = format!(
+            "http://127.0.0.1:{}",
+            listener.local_addr().expect("server addr").port()
+        );
+        let body = body.to_string();
+        std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut head: Vec<u8> = Vec::new();
+                let mut buf = [0u8; 4096];
+                loop {
+                    match stream.read(&mut buf) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => {
+                            head.extend_from_slice(&buf[..n]);
+                            if head.windows(4).any(|w| w == b"\r\n\r\n") {
+                                break;
+                            }
+                        }
+                    }
+                }
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+            }
+        });
+        base
+    }
+
+    fn seed_cache(dir: &Path, show_id: u64, episodes: &[EpisodeInfo], fetched_at: u64) {
+        fs::create_dir_all(dir).expect("cache dir");
+        let path = episodes_cache_path(show_id, Some(dir.to_path_buf()));
+        let text = serde_json::to_string_pretty(&encode_episodes_cache(episodes, fetched_at))
+            .expect("cache encodes");
+        fs::write(&path, text).expect("seed cache file");
+    }
+
+    #[test]
+    fn cache_path_joins_the_given_dir() {
+        assert_eq!(
+            episodes_cache_path(17861, Some(PathBuf::from("/state/playr"))),
+            PathBuf::from("/state/playr/tvmaze-episodes-17861.json")
+        );
+        assert_eq!(
+            episodes_cache_path(42, None),
+            PathBuf::from("tvmaze-episodes-42.json")
+        );
+    }
+
+    #[test]
+    fn cache_roundtrip_includes_nameless_episodes() {
+        let episodes = vec![
+            ep(1, 1, Some("Pilot")),
+            ep(1, 2, None),
+            ep(2, 1, Some("Back")),
+        ];
+        let value = encode_episodes_cache(&episodes, 1_700_000_000);
+        assert_eq!(value.get("version"), Some(&json!(1)));
+        assert_eq!(value.get("fetched_at"), Some(&json!(1_700_000_000)));
+        assert_eq!(
+            value
+                .get("episodes")
+                .and_then(|eps| eps.get(1))
+                .and_then(|e| e.get("name")),
+            Some(&Value::Null)
+        );
+        assert_eq!(
+            decode_episodes_cache(&value),
+            Some(CachedEpisodes {
+                fetched_at: 1_700_000_000,
+                episodes,
+            })
+        );
+        // Missing-name and hand-written shapes decode the same way.
+        let hand_written = json!({
+            "version": 1, "fetched_at": 5,
+            "episodes": [{"season": 3, "episode": 8}]
+        });
+        assert_eq!(
+            decode_episodes_cache(&hand_written),
+            Some(CachedEpisodes {
+                fetched_at: 5,
+                episodes: vec![ep(3, 8, None)],
+            })
+        );
+    }
+
+    #[test]
+    fn cache_decode_malformed_documents_are_none() {
+        for value in [
+            json!(null),
+            json!([]),
+            json!({}),
+            json!({"version": 99, "fetched_at": 1, "episodes": []}),
+            json!({"version": "1", "fetched_at": 1, "episodes": []}),
+            json!({"version": 1, "episodes": []}),
+            json!({"version": 1, "fetched_at": "now", "episodes": []}),
+            json!({"version": 1, "fetched_at": 1}),
+            json!({"version": 1, "fetched_at": 1, "episodes": {}}),
+        ] {
+            assert_eq!(decode_episodes_cache(&value), None, "input: {value}");
+        }
+        // Individually malformed entries are skipped, not fatal.
+        let partial = json!({
+            "version": 1, "fetched_at": 7,
+            "episodes": [
+                {"season": 1, "episode": 1, "name": "Pilot"},
+                {"season": "one", "episode": 2},
+                {"season": 1, "episode": 3, "name": 42},
+                null
+            ]
+        });
+        assert_eq!(
+            decode_episodes_cache(&partial),
+            Some(CachedEpisodes {
+                fetched_at: 7,
+                episodes: vec![ep(1, 1, Some("Pilot"))],
+            })
+        );
+    }
+
+    #[test]
+    fn cache_ttl_fresh_stale_and_future_boundaries() {
+        let fetched_at = 1_000_000;
+        assert!(cache_fresh(fetched_at, fetched_at));
+        assert!(cache_fresh(
+            fetched_at,
+            fetched_at + EPISODE_CACHE_TTL_SECS - 1
+        ));
+        assert!(!cache_fresh(
+            fetched_at,
+            fetched_at + EPISODE_CACHE_TTL_SECS
+        ));
+        assert!(!cache_fresh(
+            fetched_at,
+            fetched_at + EPISODE_CACHE_TTL_SECS + 1
+        ));
+        // Clock skew: a stamp in the future is fresh, however far ahead.
+        assert!(cache_fresh(fetched_at, fetched_at - 1));
+        assert!(cache_fresh(u64::MAX, 0));
+        assert!(!cache_fresh(0, u64::MAX));
+    }
+
+    #[test]
+    fn episodes_fresh_cache_short_circuits_without_network() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        // Port 1 refuses connections: any network attempt would fail.
+        let _env = EnvGuard::set(dir.path(), "http://127.0.0.1:1");
+        let seeded = dark_episodes();
+        seed_cache(dir.path(), 17861, &seeded, now_secs());
+
+        assert_eq!(episodes(17861).expect("fresh cache serves"), seeded);
+    }
+
+    #[test]
+    fn episodes_stale_cache_is_served_when_the_fetch_fails() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let _env = EnvGuard::set(dir.path(), "http://127.0.0.1:1");
+        let seeded = dark_episodes();
+        // fetched_at = 0 is stale under any real clock.
+        seed_cache(dir.path(), 17861, &seeded, 0);
+
+        assert_eq!(episodes(17861).expect("stale cache rescues"), seeded);
+    }
+
+    #[test]
+    fn episodes_malformed_cache_is_treated_as_missing() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let _env = EnvGuard::set(dir.path(), "http://127.0.0.1:1");
+        let path = episodes_cache_path(17861, Some(dir.path().to_path_buf()));
+        fs::write(&path, "{not json").expect("write corrupt cache");
+        assert_eq!(load_episode_cache(&path), None);
+
+        // No usable cache + unreachable API: the structured error propagates.
+        assert!(episodes(17861).is_err());
+    }
+
+    #[test]
+    fn episodes_stale_cache_is_refreshed_from_the_api() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let base = serve_once(EPISODES_JSON);
+        let _env = EnvGuard::set(dir.path(), &base);
+        seed_cache(dir.path(), 17861, &dark_episodes(), 0);
+        let before = now_secs();
+
+        let fetched = episodes(17861).expect("fetch succeeds");
+        assert_eq!(
+            fetched,
+            vec![
+                ep(1, 1, Some("Pilot")),
+                ep(1, 2, Some("The Fire")),
+                ep(1, 3, Some("Manhunt")),
+            ]
+        );
+
+        // The cache now holds the fetched list, stamped fresh.
+        let path = episodes_cache_path(17861, Some(dir.path().to_path_buf()));
+        let cached = load_episode_cache(&path).expect("cache rewritten");
+        assert_eq!(cached.episodes, fetched);
+        assert!(cached.fetched_at >= before && cache_fresh(cached.fetched_at, now_secs()));
+    }
+
+    #[test]
+    fn episodes_empty_api_list_is_returned_uncached() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let base = serve_once("[]");
+        let _env = EnvGuard::set(dir.path(), &base);
+
+        assert_eq!(episodes(17861).expect("empty list is Ok"), Vec::new());
+        let path = episodes_cache_path(17861, Some(dir.path().to_path_buf()));
+        assert!(
+            !path.exists(),
+            "empty lists must not be pinned in the cache"
+        );
     }
 
     proptest::proptest! {
