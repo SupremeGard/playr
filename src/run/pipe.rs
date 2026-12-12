@@ -16,7 +16,7 @@ use crate::error::{Error, Result};
 use crate::media::FormatSpec;
 use crate::player::{Player, PositionWatcher};
 use crate::util::describe;
-use crate::ytdlp::YtDlp;
+use crate::ytdlp::{StderrPump, YtDlp};
 
 /// Stream `target` through yt-dlp into the player's stdin (`--pipe`),
 /// resuming at `start_secs` when given and returning the captured
@@ -34,19 +34,25 @@ use crate::ytdlp::YtDlp;
 /// would do), but no watcher is started there. Other players get the
 /// resume argument only and report `None`.
 ///
-/// Outdated-extractor heal: the producer's stderr is captured
-/// (capped, see [`pipe_attempt`]) instead of inherited so a stale
-/// yt-dlp can be detected. When the consumer (player) succeeded but
-/// the producer failed with an outdated-extractor marker and healing
-/// is allowed (bare-default or managed bin, never dry-run — dry runs
-/// return above), the pinned managed copy is force-provisioned, the
-/// bin swapped, and the whole pipe retried exactly once; the failed
-/// attempt's stderr is suppressed in that case. Otherwise the
-/// captured stderr is replayed to our stderr (preserving the old
-/// inherited-stderr visibility) and the existing outcome semantics
-/// hold: a consumer success is `Ok` even if the producer then failed
-/// (e.g. SIGPIPE when the user quits early), and a consumer failure
-/// is the player error (the outdated marker is only debug-logged).
+/// Outdated-extractor heal: the producer's stderr is streamed live
+/// to our own stderr segment-by-segment via [`StderrPump`] (see
+/// [`pipe_attempt`]), except segments carrying an outdated-extractor
+/// marker, which the pump holds back so a stale yt-dlp can be
+/// detected without flashing the warning before a heal retry. When
+/// the consumer (player) succeeded but the producer failed and such
+/// a segment was held back, and healing is allowed (bare-default or
+/// managed bin, never dry-run — dry runs return above), the pinned
+/// managed copy is force-provisioned, the bin swapped, and the whole
+/// pipe retried exactly once (its stderr also streams live); the
+/// failed attempt's held-back segment stays suppressed in that case.
+/// When healing is not done (not allowed or no heal happened) the
+/// retained segment is printed once so it stays visible; the same
+/// applies when the consumer failed (the marker is also debug-logged,
+/// as before, and the player error wins). All other producer stderr
+/// has already streamed live, so nothing is replayed afterwards. The
+/// existing outcome semantics hold: a consumer success is `Ok` even
+/// if the producer then failed (e.g. SIGPIPE when the user quits
+/// early), and a consumer failure is the player error.
 ///
 /// VLC capture (above) is live-verified on this host's VLC 3.0.24:
 /// `--rc-unix=<path>` (not `--rc-host`, which is oldrc's TCP
@@ -85,52 +91,54 @@ pub(super) fn pipe(
     let attempt = pipe_attempt(cli, player, ytdlp, spec, target, start_secs);
 
     // Heal-and-retry-once (see the doc above): only a consumer success
-    // whose producer failed outdated retries; the failed attempt's
-    // stderr is suppressed then, and the retry's own stderr is replayed.
+    // whose producer failed with a held-back outdated segment retries;
+    // that segment stays suppressed then, and the retry's stderr streams
+    // live on its own.
     if attempt.result.is_ok() && attempt.producer_failed {
-        let detail = String::from_utf8_lossy(&attempt.stderr).into_owned();
-        if heal_outdated(cli, ytdlp, &detail)? {
-            debug!("retrying --pipe once with a freshly provisioned yt-dlp");
-            let retry = pipe_attempt(cli, player, ytdlp, spec, target, start_secs);
-            replay_pipe_stderr(&retry.stderr);
-            return retry.result;
+        if let Some(segment) = &attempt.outdated_segment {
+            if heal_outdated(cli, ytdlp, segment)? {
+                debug!("retrying --pipe once with a freshly provisioned yt-dlp");
+                let retry = pipe_attempt(cli, player, ytdlp, spec, target, start_secs);
+                return retry.result;
+            }
+            // No heal: the held-back segment never reached the terminal
+            // during streaming, so print it once now (already trimmed).
+            eprintln!("{segment}");
+            return attempt.result;
         }
     }
 
-    if attempt.result.is_err()
-        && crate::ytdlp::is_outdated(&String::from_utf8_lossy(&attempt.stderr))
-    {
-        // Consumer failure wins (unchanged): the marker is logged only.
-        debug!("yt-dlp stream failed outdated after the player failed; not retrying");
+    if attempt.result.is_err() {
+        if let Some(segment) = &attempt.outdated_segment {
+            // Consumer failure wins (unchanged): the marker is
+            // debug-logged, then shown once so the producer error
+            // stays visible before the player error is returned.
+            debug!("yt-dlp stream failed outdated after the player failed; not retrying");
+            eprintln!("{segment}");
+        }
     }
-    replay_pipe_stderr(&attempt.stderr);
     attempt.result
 }
 
 /// Outcome of one `--pipe` attempt: the consumer's result, whether the
-/// producer exited non-successfully, and its captured stderr (capped).
+/// producer exited non-successfully, and the first held-back outdated
+/// segment from its stderr, if any (already streamed live otherwise).
 struct PipeAttempt {
     result: Result<Option<u64>>,
     producer_failed: bool,
-    stderr: Vec<u8>,
-}
-
-/// Replay a pipe attempt's captured producer stderr verbatim (lossy).
-fn replay_pipe_stderr(stderr: &[u8]) {
-    if !stderr.is_empty() {
-        eprint!("{}", String::from_utf8_lossy(stderr));
-    }
+    outdated_segment: Option<String>,
 }
 
 /// One non-dry-run `--pipe` attempt (see [`pipe`]'s doc for the retry
 /// wrapper). The producer's stderr is piped and drained by a reader
-/// thread that keeps at most ~64 KiB (discarding the rest while still
-/// draining, so the producer never blocks on a full pipe) and ends at
-/// EOF when the producer exits; the thread is joined on every path
-/// after the producer is waited for, so it can neither leak nor hang
-/// the return. Only the first ~64 KiB is kept for replay/outdated
-/// detection — enough for yt-dlp's warning/error lines, which precede
-/// any bulk progress spam.
+/// thread driving a [`StderrPump`] that forwards each segment to our
+/// own stderr live (so `\r` progress is visible as it arrives) and
+/// ends at EOF when the producer exits; the thread is joined on every
+/// path after the producer is waited for, so it can neither leak nor
+/// hang the return. Outdated-marker segments are held back by the
+/// pump; only the first such segment is retained (for the heal check
+/// and any later one-time print in [`pipe`]) — it survives however
+/// much progress follows, unlike a bounded whole-stderr capture.
 #[allow(
     clippy::too_many_lines,
     reason = "single producer/consumer attempt: spawn, stderr drain, watcher and cleanup must stay sequenced together"
@@ -143,8 +151,6 @@ fn pipe_attempt(
     target: &str,
     start_secs: Option<u64>,
 ) -> PipeAttempt {
-    const STDERR_CAP: usize = 64 * 1024;
-
     let mut producer = ytdlp.stream_command(target, spec);
     let ipc_socket = (player.is_mpv() || player.is_vlc()).then(Player::default_ipc_socket_path);
     let mut consumer = player.build_stdin_from(
@@ -164,38 +170,41 @@ fn pipe_attempt(
             return PipeAttempt {
                 result: Err(error.into()),
                 producer_failed: false,
-                stderr: Vec::new(),
+                outdated_segment: None,
             };
         }
     };
     let stderr_thread = child.stderr.take().map(|mut pipe| {
         std::thread::spawn(move || {
-            let mut captured: Vec<u8> = Vec::new();
+            let err = std::io::stderr();
+            let mut sink = err.lock();
+            let mut pump = StderrPump::default();
             let mut chunk = [0u8; 8192];
             loop {
                 match pipe.read(&mut chunk) {
                     Ok(0) | Err(_) => break,
-                    Ok(read) => {
-                        let keep = read.min(STDERR_CAP.saturating_sub(captured.len()));
-                        captured.extend_from_slice(&chunk[..keep]);
-                    }
+                    Ok(read) => pump.feed(&chunk[..read], &mut sink),
                 }
             }
-            captured
+            pump.finish(&mut sink)
         })
     });
-    let join_stderr = |thread: Option<std::thread::JoinHandle<Vec<u8>>>| -> Vec<u8> {
-        thread
-            .and_then(|handle| handle.join().ok())
-            .unwrap_or_default()
-    };
+    // The pump's bounded capture is not needed here (classification is
+    // the retained outdated segment alone); keep only that half of
+    // `finish()`'s tuple.
+    let join_stderr_thread =
+        |thread: Option<std::thread::JoinHandle<(Vec<u8>, Option<String>)>>| -> Option<String> {
+            thread
+                .and_then(|handle| handle.join().ok())
+                .and_then(|(_captured, outdated_segment)| outdated_segment)
+        };
 
     let Some(stream) = child.stdout.take() else {
         let producer_failed = child.wait().is_ok_and(|status| !status.success());
         return PipeAttempt {
             result: Err(Error::YtDlpStreamCapture),
             producer_failed,
-            stderr: join_stderr(stderr_thread),
+            outdated_segment: join_stderr_thread(stderr_thread),
         };
     };
 
@@ -213,7 +222,7 @@ fn pipe_attempt(
                 Ok(producer) => {
                     // Logged only here: a player the user quits early also
                     // makes the producer fail (SIGPIPE), which must not turn
-                    // into an error; `pipe` decides on heal/replay from it.
+                    // into an error; `pipe` decides on heal/print from it.
                     debug!(status = %producer, "yt-dlp stream ended after the player");
                     Some(producer)
                 }
@@ -254,6 +263,6 @@ fn pipe_attempt(
     PipeAttempt {
         result,
         producer_failed: producer_status.is_some_and(|status| !status.success()),
-        stderr: join_stderr(stderr_thread),
+        outdated_segment: join_stderr_thread(stderr_thread),
     }
 }
