@@ -77,21 +77,23 @@ fn clean_title_for_lookup(title: &str) -> String {
     }
 }
 
-/// Best-effort remote poster enrichment for the first `budget` hits
-/// without artwork: TMDB (year-matched) when a key is configured, else
-/// the keyless Wikipedia lead-image lookup. Local sidecars (already
-/// resolved by the library service) always win over both. Blocking
-/// network — background executor only; failures leave the placeholder.
+/// Best-effort remote poster enrichment for hits without artwork.
+/// Chain: TMDB (year-matched, when a key is configured) -> TVMaze
+/// (series, keyless) -> Wikipedia lead image (keyless). Local sidecars
+/// (already resolved by the library service) always win over all three.
+///
+/// `budget` counts *unique* lookups: torrent variants of the same film
+/// (dozens of "Spider-Man: No Way Home" releases) share one lookup and
+/// one artwork download via the cache keyed by (kind, year, clean
+/// title). Blocking network — background executor only.
 fn enrich_posters(hits: &mut [MediaRef], budget: usize) {
     let mut remaining = budget;
+    let mut cache: std::collections::HashMap<String, Option<(String, f64)>> =
+        std::collections::HashMap::new();
     for hit in hits.iter_mut() {
-        if remaining == 0 {
-            break;
-        }
         if hit.poster_path.is_some() {
             continue;
         }
-        remaining -= 1;
         let kind = if hit.kind_label == "series" {
             "tv"
         } else {
@@ -101,30 +103,48 @@ fn enrich_posters(hits: &mut [MediaRef], budget: usize) {
         if query.is_empty() {
             continue;
         }
-        let mut poster_url: Option<String> = None;
-        if metadata_service::has_api_key() {
-            let results = metadata_service::search(&query, kind);
-            if let Some(title) = results
-                .iter()
-                .find(|title| title.poster_url.is_some() && title.year == hit.year)
-                .or_else(|| results.iter().find(|title| title.poster_url.is_some()))
-            {
-                poster_url.clone_from(&title.poster_url);
-                if hit.rating.is_none() && title.rating > 0.0 {
-                    hit.rating = Some(title.rating);
-                }
+        let key = format!("{kind}|{:?}|{}", hit.year, query.to_lowercase());
+        let resolved = if let Some(cached) = cache.get(&key) {
+            cached.clone()
+        } else {
+            if remaining == 0 {
+                continue;
+            }
+            remaining -= 1;
+            let found = lookup_remote_poster(&query, hit.year, kind);
+            cache.insert(key, found.clone());
+            found
+        };
+        if let Some((url, rating)) = resolved {
+            hit.poster_path = artwork_service::fetch(&url);
+            if hit.rating.is_none() && rating > 0.0 {
+                hit.rating = Some(rating);
             }
         }
-        if poster_url.is_none() && kind == "tv" {
-            poster_url = episode_service::show_poster_url(&query);
-        }
-        if poster_url.is_none() {
-            poster_url = metadata_service::wikipedia_poster_url(&query, hit.year, kind);
-        }
-        if let Some(url) = poster_url {
-            hit.poster_path = artwork_service::fetch(&url);
+    }
+}
+
+/// One remote poster lookup: TMDB -> TVMaze (series) -> Wikipedia.
+/// Returns `(poster_url, rating)` (rating 0.0 when the source has none).
+fn lookup_remote_poster(query: &str, year: Option<i64>, kind: &str) -> Option<(String, f64)> {
+    if metadata_service::has_api_key() {
+        let results = metadata_service::search(query, kind);
+        if let Some(title) = results
+            .iter()
+            .find(|title| title.poster_url.is_some() && title.year == year)
+            .or_else(|| results.iter().find(|title| title.poster_url.is_some()))
+        {
+            if let Some(url) = &title.poster_url {
+                return Some((url.clone(), title.rating));
+            }
         }
     }
+    if kind == "tv" {
+        if let Some(url) = episode_service::show_poster_url(query) {
+            return Some((url, 0.0));
+        }
+    }
+    metadata_service::wikipedia_poster_url(query, year, kind).map(|url| (url, 0.0))
 }
 
 /// Parse a `tmdb-{movie|tv}-{id}` MediaRef id into (kind, tmdb id).
@@ -431,7 +451,7 @@ impl VistoraView {
                                     }
                                 }
                             }
-                            enrich_posters(&mut hits, 12);
+                            enrich_posters(&mut hits, 24);
                             Ok(hits)
                         }
                         Err(message) => Err(message),
