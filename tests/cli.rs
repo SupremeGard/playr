@@ -1131,6 +1131,134 @@ fn next_without_history_is_a_usage_error() {
         .stderr(predicate::str::contains("no watched episode"));
 }
 
+/// A yt-dlp double answering `--version` (and nothing else needed here).
+fn fake_ytdlp_with_version(dir: &Path, version: &str) -> PathBuf {
+    script(
+        dir,
+        "fake-ytdlp",
+        &format!("if [ \"$1\" = \"--version\" ]; then echo '{version}'; exit 0; fi\nexit 1"),
+    )
+}
+
+#[test]
+fn doctor_reports_fake_player_and_ytdlp() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let ytdlp = fake_ytdlp_with_version(dir.path(), "2026.01.01");
+    let player = logging_player(dir.path());
+    let state = dir.path().join("state");
+
+    playr()
+        .env("XDG_STATE_HOME", &state)
+        .arg("--player")
+        .arg(&player)
+        .arg("--ytdlp-bin")
+        .arg(&ytdlp)
+        .arg("doctor")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("player:"))
+        .stdout(predicate::str::contains("fake-player"))
+        .stdout(predicate::str::contains("(found)"))
+        .stdout(predicate::str::contains("yt-dlp:"))
+        .stdout(predicate::str::contains("2026.01.01"))
+        .stdout(predicate::str::contains("ffmpeg:"))
+        .stdout(predicate::str::contains("vpn interface:"))
+        .stdout(predicate::str::contains("history:"))
+        .stdout(predicate::str::contains(
+            state.join("playr/history.json").display().to_string(),
+        ));
+}
+
+#[test]
+fn doctor_reports_missing_ytdlp_with_setup_hint() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let player = logging_player(dir.path());
+
+    playr()
+        .arg("--player")
+        .arg(&player)
+        .arg("--ytdlp-bin")
+        .arg("/definitely/not/a/yt-dlp")
+        .arg("doctor")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("yt-dlp: MISSING"))
+        .stdout(predicate::str::contains("playr setup"));
+}
+
+/// Seed a managed yt-dlp double at `$XDG_DATA_HOME/playr/tools/yt-dlp`
+/// (the layout `tools::default_tools_dir` resolves) under `data_home`.
+fn seed_managed_ytdlp(data_home: &Path, version: &str) -> PathBuf {
+    let tools = data_home.join("playr/tools");
+    fs::create_dir_all(&tools).expect("create tools dir");
+    script(&tools, "yt-dlp", &format!("echo '{version}'"))
+}
+
+/// An empty PATH dir: no system yt-dlp (or `sh`) is resolvable through
+/// it, so the bare default name misses and only the managed copy can
+/// answer — deterministically, whatever the host has installed.
+fn empty_path_dir(dir: &Path) -> PathBuf {
+    let bin = dir.join("empty-bin");
+    fs::create_dir_all(&bin).expect("create empty bin dir");
+    bin
+}
+
+#[test]
+fn doctor_reports_a_preseeded_managed_ytdlp() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let data_home = dir.path().join("data");
+    let managed = seed_managed_ytdlp(&data_home, "2099.12.31");
+    let player = logging_player(dir.path());
+
+    playr()
+        .env("XDG_DATA_HOME", &data_home)
+        .env("PATH", empty_path_dir(dir.path()))
+        .arg("--player")
+        .arg(&player)
+        .arg("doctor")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("yt-dlp:"))
+        .stdout(predicate::str::contains("(managed)"))
+        .stdout(predicate::str::contains("2099.12.31"))
+        .stdout(predicate::str::contains(managed.display().to_string()));
+}
+
+#[test]
+fn setup_accepts_a_working_configured_ytdlp_without_downloading() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let ytdlp = fake_ytdlp_with_version(dir.path(), "2026.02.02");
+
+    playr()
+        .arg("--ytdlp-bin")
+        .arg(&ytdlp)
+        .arg("setup")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("yt-dlp:"))
+        .stdout(predicate::str::contains(ytdlp.display().to_string()))
+        .stdout(predicate::str::contains("2026.02.02"));
+}
+
+#[test]
+fn setup_accepts_a_preseeded_managed_ytdlp_without_downloading() {
+    // The managed copy already answers --version, so setup reports it
+    // and exits 0 without any network download.
+    let dir = tempfile::tempdir().expect("tempdir");
+    let data_home = dir.path().join("data");
+    let managed = seed_managed_ytdlp(&data_home, "2099.12.31");
+
+    playr()
+        .env("XDG_DATA_HOME", &data_home)
+        .env("PATH", empty_path_dir(dir.path()))
+        .arg("setup")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("(managed)"))
+        .stdout(predicate::str::contains("2099.12.31"))
+        .stdout(predicate::str::contains(managed.display().to_string()));
+}
+
 /// Run `playr` and return its stdout as text (snapshot helper).
 fn stdout_of(playr: &mut Command) -> String {
     let output = playr.assert().success().get_output().clone();

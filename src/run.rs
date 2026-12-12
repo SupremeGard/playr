@@ -38,6 +38,18 @@ enum Source {
 /// unresolved stream, search, player, download, or I/O); call
 /// [`Error::exit_code`] for the documented process exit code.
 pub fn run(cli: &Cli) -> Result<()> {
+    // Setup/doctor run before player parsing etc.: both are diagnostics
+    // about the environment, not playback, so an empty --player must not
+    // keep `doctor` from reporting (it is meant to exit 0 always).
+    match &cli.command {
+        Some(CliCommand::Setup) => return setup(cli),
+        Some(CliCommand::Doctor) => {
+            doctor(cli);
+            return Ok(());
+        }
+        _ => {}
+    }
+
     let player = Player::parse(&cli.player)?;
     let ytdlp = build_ytdlp(cli);
     let spec = FormatSpec {
@@ -78,6 +90,149 @@ pub fn run(cli: &Cli) -> Result<()> {
     }
 
     play(cli, &player, &ytdlp, &spec, target)
+}
+
+/// `playr setup`: ensure a working yt-dlp exists. A working configured
+/// or system binary is reported as-is; a missing/broken bare default is
+/// provisioned (managed download) and then verified with `--version`.
+/// An explicit non-default binary that does not work is respected:
+/// provisioning a different binary would not fix the configured one.
+fn setup(cli: &Cli) -> Result<()> {
+    let resolved = crate::tools::resolve_ytdlp_bin(&cli.ytdlp_bin);
+    if let Some(version) = crate::tools::probe_version(&resolved) {
+        println!(
+            "yt-dlp: {} ({}) {version}",
+            resolved,
+            ytdlp_kind(&resolved, &cli.ytdlp_bin)
+        );
+        return Ok(());
+    }
+    if cli.ytdlp_bin != "yt-dlp" {
+        return Err(Error::YtDlpMissing);
+    }
+    let path = crate::tools::provision(crate::tools::Tool::YtDlp)?;
+    let path = path.to_string_lossy().into_owned();
+    let version = crate::tools::probe_version(&path).ok_or(Error::ToolDownloadFailed {
+        tool: "yt-dlp",
+        detail: format!("downloaded yt-dlp at {path} does not run (--version failed)"),
+    })?;
+    println!("yt-dlp: {path} (managed) {version}");
+    Ok(())
+}
+
+/// `playr doctor`: print one diagnostic line per environment piece and
+/// always exit 0 (a diagnostic, never a failure).
+fn doctor(cli: &Cli) {
+    // Player: the parsed bin plus PATH presence (no version probe).
+    match Player::parse(&cli.player) {
+        Ok(player) => {
+            let found = crate::util::command_exists(player.bin());
+            println!(
+                "player: {} ({})",
+                player.bin(),
+                if found { "found" } else { "not found" }
+            );
+        }
+        Err(_) => println!("player: {} (not found)", cli.player),
+    }
+
+    let resolved = crate::tools::resolve_ytdlp_bin(&cli.ytdlp_bin);
+    match crate::tools::probe_version(&resolved) {
+        Some(version) => println!(
+            "yt-dlp: {} ({}) {version}",
+            resolved,
+            ytdlp_kind(&resolved, &cli.ytdlp_bin)
+        ),
+        None => println!("yt-dlp: MISSING (run `playr setup` to install one)"),
+    }
+
+    println!(
+        "ffmpeg: {}",
+        if crate::util::command_exists("ffmpeg") {
+            "found"
+        } else {
+            "MISSING"
+        }
+    );
+
+    let ifaces = crate::embedded::list_interfaces();
+    if crate::embedded::vpn_present(&ifaces, cli.vpn_iface.as_deref()) {
+        let name = cli
+            .vpn_iface
+            .clone()
+            .filter(|wanted| ifaces.contains(wanted))
+            .or_else(|| {
+                ifaces
+                    .iter()
+                    .find(|iface| crate::embedded::vpn_present(std::slice::from_ref(*iface), None))
+                    .cloned()
+            })
+            .unwrap_or_else(|| "present".to_string());
+        println!("vpn interface: present ({name})");
+    } else {
+        println!("vpn interface: not present");
+    }
+
+    println!(
+        "history: {}",
+        crate::history::default_history_path().display()
+    );
+}
+
+/// Label for a resolved yt-dlp binary in setup/doctor output.
+fn ytdlp_kind(resolved: &str, requested: &str) -> &'static str {
+    let managed = crate::tools::provisioned_path(
+        crate::tools::Tool::YtDlp,
+        &crate::tools::default_tools_dir(),
+    );
+    if managed.is_some_and(|path| path.to_string_lossy() == resolved) {
+        "managed"
+    } else if requested == "yt-dlp" {
+        "system"
+    } else {
+        "configured"
+    }
+}
+
+/// Auto-heal a missing yt-dlp: when the wrapper's binary is the bare
+/// default `"yt-dlp"` and does not resolve, provision a managed copy
+/// (unless opted out) and swap it into `ytdlp`. Plumbing: callers in
+/// the play path own a cloned [`YtDlp`] (see `play`) so the swapped bin
+/// is visible to every downstream step (probe/fetch/pipe) without
+/// changing the shared reference threaded through find/--next. Direct
+/// files never reach here, so they never trigger a download.
+fn ensure_ytdlp(cli: &Cli, ytdlp: &mut YtDlp) -> Result<()> {
+    match ytdlp.ensure_installed() {
+        Ok(()) => Ok(()),
+        Err(error @ Error::YtDlpMissing) => {
+            let allowed = !cli.dry_run && crate::tools::auto_download_allowed();
+            if !crate::tools::should_provision(ytdlp.bin(), false, allowed) {
+                return Err(error);
+            }
+            let path = crate::tools::provision(crate::tools::Tool::YtDlp)?;
+            *ytdlp = ytdlp.with_bin(path.to_string_lossy().into_owned());
+            ytdlp.ensure_installed()
+        }
+        Err(error) => Err(error),
+    }
+}
+
+/// Whether an outdated-extractor failure on `ytdlp`'s current binary may
+/// be healed by force-provisioning: the bare default (system copy is
+/// stale, a managed one replaces it) or the managed copy itself (stale
+/// pin, re-downloaded once). An explicit custom binary is left alone.
+fn outdated_heal_allowed(cli: &Cli, ytdlp: &YtDlp) -> bool {
+    if cli.dry_run || !crate::tools::auto_download_allowed() {
+        return false;
+    }
+    if crate::tools::may_auto_provision(ytdlp.bin(), true) {
+        return true;
+    }
+    crate::tools::provisioned_path(
+        crate::tools::Tool::YtDlp,
+        &crate::tools::default_tools_dir(),
+    )
+    .is_some_and(|path| path.to_string_lossy() == ytdlp.bin())
 }
 
 fn build_ytdlp(cli: &Cli) -> YtDlp {
@@ -475,8 +630,13 @@ fn pick_index(hits: &[Hit], wanted: Option<u32>) -> Result<usize> {
 }
 
 fn play(cli: &Cli, player: &Player, ytdlp: &YtDlp, spec: &FormatSpec, target: &str) -> Result<()> {
+    // Own a clone so the auto-heal can swap in a provisioned binary
+    // (see `ensure_ytdlp`) without changing the shared reference that
+    // find/--next thread through their callers.
+    let mut ytdlp = ytdlp.clone();
+
     if cli.list_formats {
-        ytdlp.ensure_installed()?;
+        ensure_ytdlp(cli, &mut ytdlp)?;
         return ytdlp.formats(target);
     }
 
@@ -484,7 +644,7 @@ fn play(cli: &Cli, player: &Player, ytdlp: &YtDlp, spec: &FormatSpec, target: &s
         // Dry-run only prints the command; requiring the tools it will not
         // run would make `-n` useless on a machine without them.
         if !cli.dry_run {
-            ytdlp.ensure_installed()?;
+            ensure_ytdlp(cli, &mut ytdlp)?;
         }
         let dir = cli.to.clone().unwrap_or_else(|| PathBuf::from("."));
         fs::create_dir_all(&dir).map_err(|source| Error::TempDir {
@@ -494,7 +654,7 @@ fn play(cli: &Cli, player: &Player, ytdlp: &YtDlp, spec: &FormatSpec, target: &s
         return ytdlp.download(target, spec, &dir, cli.dry_run);
     }
 
-    match decide(cli, ytdlp, spec, target)? {
+    match decide(cli, &mut ytdlp, spec, target)? {
         Source::Direct(url) => {
             if cli.print_url {
                 println!("{url}");
@@ -513,9 +673,9 @@ fn play(cli: &Cli, player: &Player, ytdlp: &YtDlp, spec: &FormatSpec, target: &s
                 player.ensure_installed()?;
             }
             if cli.pipe {
-                return pipe(cli, player, ytdlp, spec, target);
+                return pipe(cli, player, &ytdlp, spec, target);
             }
-            play_merged(cli, player, ytdlp, spec, target)
+            play_merged(cli, player, &mut ytdlp, spec, target)
         }
     }
 }
@@ -532,7 +692,7 @@ fn looks_like_title(target: &str) -> bool {
         && !target.ends_with(".torrent")
 }
 
-fn decide(cli: &Cli, ytdlp: &YtDlp, spec: &FormatSpec, target: &str) -> Result<Source> {
+fn decide(cli: &Cli, ytdlp: &mut YtDlp, spec: &FormatSpec, target: &str) -> Result<Source> {
     let skip_ytdlp = is_existing_path(target)
         || !is_url(target)
         || cli.no_ytdlp
@@ -543,7 +703,7 @@ fn decide(cli: &Cli, ytdlp: &YtDlp, spec: &FormatSpec, target: &str) -> Result<S
         return Ok(Source::Direct(target.to_string()));
     }
 
-    ytdlp.ensure_installed()?;
+    ensure_ytdlp(cli, ytdlp)?;
 
     if cli.pipe {
         return Ok(Source::Merge);
@@ -563,7 +723,7 @@ fn decide(cli: &Cli, ytdlp: &YtDlp, spec: &FormatSpec, target: &str) -> Result<S
 fn play_merged(
     cli: &Cli,
     player: &Player,
-    ytdlp: &YtDlp,
+    ytdlp: &mut YtDlp,
     spec: &FormatSpec,
     target: &str,
 ) -> Result<()> {
@@ -573,7 +733,23 @@ fn play_merged(
         source,
     })?;
 
-    let media = ytdlp.fetch(target, spec, &dir)?;
+    // Outdated-extractor heal (fetch path only): when yt-dlp reports
+    // its extractor is outdated, force-provision the pinned managed
+    // copy, swap it in, and retry the fetch exactly once. Deferred
+    // elsewhere: probe failures already fall back to this path, while
+    // --pipe/--download streaming carries no stderr detail to match on.
+    let fetched = match ytdlp.fetch(target, spec, &dir) {
+        Ok(path) => Ok(path),
+        Err(Error::YtDlpFailed { detail })
+            if crate::ytdlp::is_outdated(&detail) && outdated_heal_allowed(cli, ytdlp) =>
+        {
+            let path = crate::tools::provision_force(crate::tools::Tool::YtDlp)?;
+            *ytdlp = ytdlp.with_bin(path.to_string_lossy().into_owned());
+            ytdlp.fetch(target, spec, &dir)
+        }
+        Err(error) => Err(error),
+    };
+    let media = fetched?;
     debug!(path = %media.display(), "merged download ready");
 
     let result = player.play(
@@ -644,12 +820,12 @@ mod tests {
 
     #[test]
     fn local_paths_and_direct_media_skip_ytdlp() {
-        let ytdlp = YtDlp::new("definitely-not-installed", Vec::new());
+        let mut ytdlp = YtDlp::new("definitely-not-installed", Vec::new());
         let spec = FormatSpec::default();
 
         let source = decide(
             &cli("https://cdn.example.com/a.mp4"),
-            &ytdlp,
+            &mut ytdlp,
             &spec,
             "https://cdn.example.com/a.mp4",
         )
@@ -658,7 +834,7 @@ mod tests {
 
         let source = decide(
             &cli("./some/local/file.mkv"),
-            &ytdlp,
+            &mut ytdlp,
             &spec,
             "./some/local/file.mkv",
         )
@@ -668,11 +844,13 @@ mod tests {
 
     #[test]
     fn web_pages_need_ytdlp() {
-        let ytdlp = YtDlp::new("definitely-not-installed", Vec::new());
+        // A non-default binary name: auto-heal must not provision over
+        // an explicitly configured wrapper (see `should_provision`).
+        let mut ytdlp = YtDlp::new("definitely-not-installed", Vec::new());
         let spec = FormatSpec::default();
         let error = decide(
             &cli("https://example.com/watch/1"),
-            &ytdlp,
+            &mut ytdlp,
             &spec,
             "https://example.com/watch/1",
         )

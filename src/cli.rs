@@ -169,6 +169,12 @@ pub struct Cli {
 pub enum Command {
     /// Search YTS and 1337x Movies (then the Internet Archive) and play the best match
     Find(FindArgs),
+
+    /// Ensure a working yt-dlp is available, downloading a managed copy if needed
+    Setup,
+
+    /// Print diagnostics for the player, yt-dlp, ffmpeg, VPN, and history path
+    Doctor,
 }
 
 /// Arguments for `playr find`.
@@ -205,6 +211,22 @@ mod tests {
             panic!("expected the find subcommand");
         };
         assert_eq!(find.query, ["night", "of", "the", "living", "dead"]);
+    }
+
+    #[test]
+    fn setup_and_doctor_parse_as_bare_subcommands() {
+        assert!(matches!(
+            Cli::parse_from(["playr", "setup"]).command,
+            Some(Command::Setup)
+        ));
+        assert!(matches!(
+            Cli::parse_from(["playr", "doctor"]).command,
+            Some(Command::Doctor)
+        ));
+        // Global flags still parse around them.
+        let cli = Cli::parse_from(["playr", "--player", "mpv", "doctor"]);
+        assert!(matches!(cli.command, Some(Command::Doctor)));
+        assert_eq!(cli.player, "mpv");
     }
 
     #[test]
