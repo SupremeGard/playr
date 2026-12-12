@@ -57,23 +57,20 @@ Phase 0/1 commits on `main` (post-0.6.0, unreleased).
 - **Deferred:** v2-only magnets. `PlayerBackend` trait still deferred
   (single backend).
 
-## Phase 3 — Self-provisioning tools + ureq ◐ partial
+## Phase 3 — Self-provisioning tools + ureq ◐ mostly done
 
-- Done: managed-tools module (`src/tools.rs`) — pinned yt-dlp 2026.12.06
-  with upstream SHA-256 verification (`sha2`), cache dir under
-  `$XDG_DATA_HOME/playr/tools`, and resolution wiring (a provisioned
-  yt-dlp is used automatically when no `yt-dlp` is on PATH). ffmpeg
-  spec/resolution recorded; extraction deferred (no clean pinned
-  cross-platform archive source yet).
-- Done: `curl` subprocess replaced by in-process `ureq` for all
-  built-in engine HTTP and tool downloads; engine endpoints are
-  env-overridable (`PLAYR_KNABEN_URL`, `PLAYR_YTS_URL`,
-  `PLAYR_ARCHIVE_API`, `PLAYR_ARCHIVE_METADATA`, `PLAYR_X1337_BASE`),
-  which the loopback fixture-server tests use.
-- Done: `playr setup` provisions/verifies yt-dlp, `playr doctor`
-  reports capabilities, and web plays auto-provision a missing default
-  yt-dlp (opt out: `PLAYR_NO_AUTO_DOWNLOAD=1`) and retry once on
-  outdated-extractor failures in the merged-download path.
+- Done: managed-tools module (`src/tools.rs`) with pinned,
+  SHA-256-verified yt-dlp (2026.12.06) and ffmpeg (BtbN archive,
+  `tar` extraction) provisioning; `playr setup` installs both,
+  `playr doctor` reports capabilities, web plays auto-provision a
+  missing default yt-dlp and retry once on outdated-extractor
+  failures (merged path). A managed ffmpeg is passed to yt-dlp via
+  `--ffmpeg-location` when no system ffmpeg exists.
+- Done: `curl` subprocess replaced by in-process `ureq` everywhere
+  (search engines + tool downloads), endpoints env-overridable.
+- Deferred: ffmpeg on macOS (no BtbN build; manual install message),
+  Windows zip relies on bsdtar being the system `tar`, outdated-retry
+  for --pipe/--download/--list-formats.
 
 ## Phase 4 — History, `--next`, `--continue` ◐ mostly done
 
@@ -84,7 +81,7 @@ Phase 0/1 commits on `main` (post-0.6.0, unreleased).
   `--continue` resuming at the saved position (mpv IPC capture on
   Unix; VLC/mpv resume args; VLC position capture via RC deferred).
 
-## Phase 5 — Release matrix packaging ◐ workflow done, first tagged release pending
+## Phase 5 — Release matrix packaging ✅ done
 
 - Prebuilt binaries for common targets in CI, packaged installs, and
   the self-provisioning bootstrap from Phase 3 wired into releases.

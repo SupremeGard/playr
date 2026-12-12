@@ -32,7 +32,7 @@ the Internet Archive film collection actually hold.
 | ---- | ---------- | ------------------------ |
 | Rust 1.85+ | building | `omarchy pkg add rustup` then `rustup default stable` |
 | `yt-dlp` | any web page | `omarchy pkg add yt-dlp`, or `playr setup` (managed copy) |
-| `ffmpeg` | streams that need merging | `omarchy pkg add ffmpeg` |
+| `ffmpeg` | streams that need merging | `omarchy pkg add ffmpeg`, or `playr setup` (managed copy, Linux/Windows) |
 | `vlc` (default player) | playback | `omarchy pkg add vlc` |
 | `mpv` (optional) | lighter player, better `--pipe` | `omarchy pkg add mpv` |
 
@@ -139,7 +139,7 @@ playr find [OPTIONS] <TITLE>... [-- <player args>...]
 | `--episode <N>` | Series episode to prefer (`1`–`999`, requires `--season`); an `S01E02` token in the title works too |
 | `--next` | Continue the most recently watched series at its next episode (from watch history in `$XDG_STATE_HOME/playr/history.json`) |
 | `--continue` | Resume the most recently played title at its saved position (mpv positions are captured via IPC; VLC/mpv both accept resume args) |
-| `setup` | Ensure a working `yt-dlp`: report the system/managed copy, or download the pinned managed one (checksum-verified) |
+| `setup` | Ensure working `yt-dlp` and `ffmpeg`: report system/managed copies, or download the pinned managed ones (checksum-verified) |
 | `doctor` | Print a capability report: player, yt-dlp, ffmpeg, VPN interface, history path |
 | `--no-torrent` | Skip Knaben, YTS and 1337x; search only the Internet Archive film collection |
 | `--list` | With `find`: list the matches and exit |
@@ -305,8 +305,8 @@ cargo test
 RUSTDOCFLAGS="-D warnings" cargo doc --no-deps
 ```
 
-The test suite is 143 unit tests (including proptest properties for the
-parsers and normalisation), 49 end-to-end tests that run the real binary
+The test suite is 158 unit tests (including proptest properties for the
+parsers and normalisation), 55 end-to-end tests that run the real binary
 against fake `yt-dlp` and player shell scripts plus a loopback fixture
 HTTP server, and 6 doctests, so
 nothing touches the network. CI (`.github/workflows/ci.yml`) runs the same

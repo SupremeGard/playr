@@ -4,6 +4,26 @@ All notable changes to this project are documented here, following
 [Keep a Changelog](https://keepachangelog.com/) loosely. Versions follow
 Cargo's 0.x semantics: a minor bump may break the library API.
 
+## [1.1.0] - 2026-12-12
+
+### Added
+
+- ffmpeg provisioning: `playr setup` downloads the pinned BtbN ffmpeg
+  archive (SHA-256 verified, extracted via system `tar`) into the
+  managed tools dir on Linux/Windows; a managed ffmpeg is passed to
+  yt-dlp via `--ffmpeg-location`. macOS keeps a manual-install message.
+- Resume positions: mpv playback position is captured over IPC
+  (including `--pipe` mode) and stored in watch history; `--continue`
+  resumes the latest title at that position. Catalog `--pipe` plays
+  now also resume and record positions.
+- TVMaze episode lists are cached on disk (7-day TTL, stale-on-error
+  fallback) under the state dir or `PLAYR_TVMAZE_CACHE_DIR`.
+
+### Fixed
+
+- Piping output (`playr … | head`) no longer panics on EPIPE: the
+  binary resets SIGPIPE to its default disposition.
+
 ## [1.0.0] - 2026-12-12
 
 The standalone release: movies and series from the local library, web
