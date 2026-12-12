@@ -144,8 +144,9 @@ embedded-player spike decision.
 
 ## Relationship to other tracks
 
-- TUI (`docs/tui-plan.md`): independent, proceeds first;
-  shares only the CLI contracts, no code.
+- TUI: built in a side branch 2026-12-12 and fully removed the
+  same day per user direction ("only gpui") — GPUI is the sole
+  frontend track. Do not resurrect without asking.
 - Frozen egui GUI: superseded if GPUi ships; delete-or-keep
   decision at Phase 2 (keep until GPUI release proves out).
 - VLC Lua extension / minimal-VLC fork: unchanged; in-player

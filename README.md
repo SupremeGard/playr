@@ -310,6 +310,27 @@ directory for a build, or `~/.cargo/bin/` for an install). It needs a display se
 a sibling of `playr-gui` when one is there, otherwise as `playr` on
 `PATH`.
 
+**GPUI front-end (`gui-gpui/`, primary GUI):** a separate crate
+(GPUI — the framework behind the Zed editor — via the
+`gpui-kit` umbrella, pinned exact) implementing the same
+delegation pattern with a Zed-style interface: command palette
+(`Ctrl-K` / `Ctrl-Shift-P`: Search titles, Continue watching,
+Next episode, Refresh history, Quit), search field with
+quality/season/episode/subtitle controls, results list, history
+sidebar, and a status bar. It shells out to the same
+`find --list --json` / `find --pick` / `history --json`
+contracts, so playback, the VPN gate, and watch history behave
+exactly as from the terminal; it locates `playr` via
+`$PLAYR_BIN`, a sibling binary, or `PATH`. GPUI tracks the
+latest stable Rust (no MSRV guarantee), so this crate is built
+detached from the playr package (its own workspace and
+lockfile) with the current stable toolchain and shipped as
+separate release assets; playr's 1.85 MSRV core is unaffected:
+
+```bash
+cargo build --release --manifest-path gui-gpui/Cargo.toml
+```
+
 Use it by typing a query in the search field — `SxxExx` tokens work, as
 on the terminal, because `playr` parses them — and pressing Enter (or
 the Search button) to search. Up/Down arrows move the selection, `/`
@@ -368,8 +389,8 @@ cargo test
 RUSTDOCFLAGS="-D warnings" cargo doc --no-deps
 ```
 
-The test suite is 211 unit tests (including proptest properties for the
-parsers and normalisation), 84 end-to-end tests that run the real binary
+The test suite is 224 unit tests (including proptest properties for the
+parsers and normalisation), 91 end-to-end tests that run the real binary
 against fake `yt-dlp` and player shell scripts plus a loopback fixture
 HTTP server, and 6 doctests, so
 nothing touches the network. CI (`.github/workflows/ci.yml`) runs the same
@@ -399,7 +420,8 @@ src/
 ├── util.rs      quoting, normalization, command rendering, error lines
 ├── run.rs       orchestration: decide the source, then play it
 └── bin/
-    └── playr-gui.rs  optional GUI binary (--features gui): search window over the CLI
+    └── playr-gui.rs  optional egui GUI binary (--features gui, frozen): search window over the CLI
+gui-gpui/        GPUI (Zed-style) GUI crate: detached binary, command palette + search/history over the CLI
 tests/
 └── cli.rs       end-to-end tests with fake subprocesses
 ```

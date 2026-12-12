@@ -165,9 +165,90 @@ jobs:
           path: dist/*
           if-no-files-found: error
 
+  # GPUI front-end (gui-gpui/): detached crate on gpui-kit, built with the
+  # current stable toolchain (GPUI tracks latest rustc; playr's 1.85 MSRV
+  # core is untouched). Dynamic system libraries only — no musl build; the
+  # Linux artifact is x86_64-unknown-linux-gnu.
+  gui:
+    name: gui ${{ matrix.target }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-pc-windows-msvc
+            os: windows-latest
+            artifact_ext: ".exe"
+            apt: ""
+          - target: aarch64-apple-darwin
+            os: macos-latest
+            artifact_ext: ""
+            apt: ""
+          - target: x86_64-unknown-linux-gnu
+            os: ubuntu-latest
+            artifact_ext: ""
+            apt: "libfontconfig1-dev libwayland-dev libxkbcommon-dev libxcb1-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libvulkan-dev mesa-vulkan-drivers"
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: gui-${{ matrix.target }}
+          workspaces: gui-gpui
+
+      - name: Install Linux build dependencies
+        if: matrix.apt != ''
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ${{ matrix.apt }}
+
+      - name: Determine version
+        id: version
+        shell: bash
+        run: |
+          ref="${{ inputs.tag || github.ref_name }}"
+          case "$ref" in
+            v*) version="${ref#v}" ;;
+            *) version="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)" ;;
+          esac
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Build GPUI front-end
+        shell: bash
+        run: cargo build --release --locked --manifest-path gui-gpui/Cargo.toml --target ${{ matrix.target }}
+
+      - name: Package binary and checksum
+        shell: bash
+        run: |
+          mkdir -p dist
+          src="gui-gpui/target/${{ matrix.target }}/release/playr-gui-gpui${{ matrix.artifact_ext }}"
+          dest="dist/playr-gui-gpui-${{ steps.version.outputs.version }}-${{ matrix.target }}${{ matrix.artifact_ext }}"
+          cp "$src" "$dest"
+          if command -v python3 >/dev/null 2>&1; then py=python3; else py=python; fi
+          "$py" -c '
+          import hashlib, pathlib, sys
+          p = pathlib.Path(sys.argv[1])
+          h = hashlib.sha256()
+          with p.open("rb") as f:
+              for chunk in iter(lambda: f.read(8192), b""):
+                  h.update(chunk)
+          pathlib.Path(str(p) + ".sha256").write_text(h.hexdigest() + "  " + p.name + "\n", encoding="utf-8")
+          ' "$dest"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: playr-gui-gpui-${{ steps.version.outputs.version }}-${{ matrix.target }}
+          path: dist/*
+          if-no-files-found: error
+
   release:
     name: publish GitHub Release
-    needs: build
+    needs: [build, gui]
     # Tag pushes always publish. Manual runs publish only when the
     # operator explicitly opts out of the dry run and names a tag.
     if: >-

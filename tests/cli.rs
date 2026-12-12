@@ -1961,6 +1961,47 @@ fn doctor_reports_fake_player_and_ytdlp() {
 }
 
 #[test]
+fn doctor_json_emits_the_structured_report() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let ytdlp = fake_ytdlp_with_version(dir.path(), "2026.01.01");
+    let player = logging_player(dir.path());
+    let state = dir.path().join("state");
+
+    let output = playr()
+        .env("XDG_STATE_HOME", &state)
+        .arg("--player")
+        .arg(&player)
+        .arg("--ytdlp-bin")
+        .arg(&ytdlp)
+        .args(["doctor", "--json"])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let value: serde_json::Value =
+        serde_json::from_slice(&output).expect("doctor --json prints one JSON object");
+    assert_eq!(value["player"]["found"], true, "{value}");
+    assert_eq!(
+        value["player"]["version"],
+        serde_json::Value::Null,
+        "{value}"
+    );
+    assert_eq!(value["ytdlp"]["version"], "2026.01.01", "{value}");
+    assert_eq!(value["ytdlp"]["kind"], "configured", "{value}");
+    assert_eq!(value["features"]["embedded_torrent"], true, "{value}");
+    assert!(
+        value["vpn"]["present"].is_boolean(),
+        "vpn.present is a bool: {value}"
+    );
+    assert_eq!(
+        value["history"]["path"],
+        state.join("playr/history.json").display().to_string(),
+        "{value}"
+    );
+}
+
+#[test]
 fn doctor_reports_missing_ytdlp_with_setup_hint() {
     let dir = tempfile::tempdir().expect("tempdir");
     let player = logging_player(dir.path());
