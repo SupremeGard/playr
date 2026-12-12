@@ -157,57 +157,43 @@ fn render_filter_bar(
 }
 
 /// Render the Search page body (the input lives in the top bar).
-/// One search result row: poster card plus source line and Play state.
-fn render_result_row(
+/// One search result cell: poster card with its Play action beneath it.
+/// Source/kind/quality metadata already lives in the card's meta line.
+fn render_result_cell(
     media: &MediaRef,
     watchlisted: &dyn Fn(&str) -> bool,
     on_open: &OpenHandler,
     on_toggle_watchlist: &WatchlistHandler,
     on_play: &PlayHandler,
-    cx: &mut App,
 ) -> impl IntoElement {
     let play_target = media.play_target.clone();
     let play_media = media.clone();
     let play = on_play.clone();
-    h_flex()
-        .items_start()
-        .gap_4()
+    v_flex()
+        .gap_2()
         .child(poster_card(
             media.clone(),
             watchlisted(&media.id),
             on_open.clone(),
             on_toggle_watchlist.clone(),
         ))
-        .child(
-            v_flex()
-                .gap_2()
-                .pt_2()
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(format!("{} · {}", media.source_label, media.kind_label)),
-                )
-                .when(play_target.is_some(), |this| {
-                    this.child(
-                        Button::new(format!("search-play-{}", media.id))
-                            .primary()
-                            .small()
-                            .label("Play")
-                            .on_click(move |_, window, cx| {
-                                play(play_media.clone(), window, cx);
-                            }),
-                    )
-                })
-                .when(play_target.is_none(), |this| {
-                    this.child(
-                        Button::new(format!("search-play-disabled-{}", media.id))
-                            .small()
-                            .label("Play")
-                            .disabled(true),
-                    )
-                }),
-        )
+        .when(play_target.is_some(), |this| {
+            this.child(
+                Button::new(format!("search-play-{}", media.id))
+                    .primary()
+                    .small()
+                    .label("Play")
+                    .on_click(move |_, window, cx| play(play_media.clone(), window, cx)),
+            )
+        })
+        .when(play_target.is_none(), |this| {
+            this.child(
+                Button::new(format!("search-play-disabled-{}", media.id))
+                    .small()
+                    .label("Play")
+                    .disabled(true),
+            )
+        })
 }
 
 // Page renders take their DTO slices + handlers directly; bundling them
@@ -289,15 +275,19 @@ pub fn render(
                     cx,
                 ));
             } else {
-                for media in &visible {
-                    page = page.child(render_result_row(
-                        media,
-                        watchlisted,
-                        &on_open,
-                        &on_toggle_watchlist,
-                        &on_play,
-                        cx,
-                    ));
+                // Poster grid (chunks of four, like Explore) instead of a
+                // one-result-per-line list that wastes the content width.
+                for chunk in visible.chunks(4) {
+                    page = page.child(h_flex().gap_3().children(chunk.iter().map(|media| {
+                        render_result_cell(
+                            media,
+                            watchlisted,
+                            &on_open,
+                            &on_toggle_watchlist,
+                            &on_play,
+                        )
+                        .into_any_element()
+                    })));
                 }
             }
         }
