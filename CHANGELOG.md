@@ -4,7 +4,7 @@ All notable changes to this project are documented here, following
 [Keep a Changelog](https://keepachangelog.com/) loosely. Versions follow
 Cargo's 0.x semantics: a minor bump may break the library API.
 
-## [Unreleased]
+## [1.6.0] - 2026-12-12
 
 ### Fixed
 
@@ -15,6 +15,13 @@ Cargo's 0.x semantics: a minor bump may break the library API.
   printed once when no heal happens). This closes the last
   buffered-stderr path; `--list-formats` remains captured-and-replayed
   by design.
+
+### Internal
+
+- v2-only (BEP-52) magnet spike concluded NO-GO
+  (`docs/v2-spike-findings.md`): librqbit 8.1.1 — and 9.1.0, which
+  would also need MSRV 1.88 — reject v2 torrents at the add stage.
+  v2 magnets remain unsupported pending upstream support.
 
 ## [1.5.0] - 2026-12-12
 
