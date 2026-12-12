@@ -138,6 +138,83 @@ pub(crate) fn subtitle_candidates(files: &[TorrentFile]) -> Vec<usize> {
         .collect()
 }
 
+/// Drains the candidates in `remaining` that satisfy `predicate`
+/// into one tier, largest-first (ties: smallest index).
+fn take_tier<F: FnMut(usize) -> bool>(
+    remaining: &mut Vec<usize>,
+    files: &[TorrentFile],
+    mut predicate: F,
+) -> Vec<usize> {
+    let mut tier = Vec::new();
+    let mut rest = Vec::new();
+    for index in remaining.drain(..) {
+        if predicate(index) {
+            tier.push(index);
+        } else {
+            rest.push(index);
+        }
+    }
+    tier.sort_by(|&a, &b| files[b].len.cmp(&files[a].len).then_with(|| a.cmp(&b)));
+    *remaining = rest;
+    tier
+}
+
+/// Indices (into `files`) of every subtitle candidate, each exactly
+/// once, in the preference order used by [`choose_subtitle`] for the
+/// video named `chosen_video_name`: tiers in order, largest-first
+/// within a tier (ties: smallest index). The first entry is the
+/// automatic winner; see [`choose_subtitle`] for the tier table.
+#[must_use]
+pub(crate) fn ranked_subtitle_candidates(
+    files: &[TorrentFile],
+    chosen_video_name: &str,
+    preferred_lang: Option<&str>,
+) -> Vec<usize> {
+    let mut remaining = subtitle_candidates(files);
+    let mut ranked = Vec::with_capacity(remaining.len());
+    let video_stem = file_stem(chosen_video_name);
+    let is_exact = |index: usize| file_stem(&files[index].name).eq_ignore_ascii_case(video_stem);
+
+    if let Some(preferred) = preferred_lang {
+        let wanted_key = lang_tag_compare_key(preferred);
+        let is_requested = |index: usize| {
+            subtitle_lang_tag(&files[index].name)
+                .is_some_and(|tag| lang_tag_compare_key(&tag) == wanted_key)
+        };
+        let video_key = subtitle_stem_key(chosen_video_name);
+        let is_stem_match =
+            |index: usize| subtitle_stem_key(&files[index].name).eq_ignore_ascii_case(&video_key);
+        // (1) exact stem + requested lang tag.
+        ranked.extend(take_tier(&mut remaining, files, |index| {
+            is_exact(index) && is_requested(index)
+        }));
+        // (2) exact stem, untagged.
+        ranked.extend(take_tier(&mut remaining, files, |index| {
+            is_exact(index) && subtitle_lang_tag(&files[index].name).is_none()
+        }));
+        // (3) language-stripped stem match + requested lang tag.
+        ranked.extend(take_tier(&mut remaining, files, |index| {
+            is_stem_match(index) && is_requested(index)
+        }));
+        // (4) language-stripped stem match, any tag.
+        ranked.extend(take_tier(&mut remaining, files, is_stem_match));
+        // (5) largest subtitle overall.
+        ranked.extend(take_tier(&mut remaining, files, |_| true));
+        return ranked;
+    }
+
+    // (1) exact stem match.
+    ranked.extend(take_tier(&mut remaining, files, is_exact));
+    // (2) language-stripped stem match.
+    let video_key = subtitle_stem_key(chosen_video_name);
+    ranked.extend(take_tier(&mut remaining, files, |index| {
+        subtitle_stem_key(&files[index].name).eq_ignore_ascii_case(&video_key)
+    }));
+    // (3) largest subtitle overall.
+    ranked.extend(take_tier(&mut remaining, files, |_| true));
+    ranked
+}
+
 /// Index (into `files`) of the subtitle to use alongside the chosen
 /// video named `chosen_video_name`. Preference order, each tier
 /// taking the largest file (ties: smallest index):
@@ -163,80 +240,101 @@ pub(crate) fn choose_subtitle(
     chosen_video_name: &str,
     preferred_lang: Option<&str>,
 ) -> Option<usize> {
-    let candidates = subtitle_candidates(files);
-    if candidates.is_empty() {
-        return None;
-    }
-    let largest = |pool: &[usize]| {
-        pool.iter()
-            .copied()
-            .max_by_key(|&index| (files[index].len, std::cmp::Reverse(index)))
-    };
-    let video_stem = file_stem(chosen_video_name);
-    let is_exact = |index: usize| file_stem(&files[index].name).eq_ignore_ascii_case(video_stem);
-    let is_requested = |index: usize, wanted_key: &str| {
-        subtitle_lang_tag(&files[index].name)
-            .is_some_and(|tag| lang_tag_compare_key(&tag) == wanted_key)
-    };
-
-    if let Some(preferred) = preferred_lang {
-        let wanted_key = lang_tag_compare_key(preferred);
-        // (1) exact stem + requested lang tag.
-        let tier: Vec<usize> = candidates
-            .iter()
-            .copied()
-            .filter(|&index| is_exact(index) && is_requested(index, &wanted_key))
-            .collect();
-        if let Some(pick) = largest(&tier) {
-            return Some(pick);
-        }
-        // (2) exact stem, untagged.
-        let tier: Vec<usize> = candidates
-            .iter()
-            .copied()
-            .filter(|&index| is_exact(index) && subtitle_lang_tag(&files[index].name).is_none())
-            .collect();
-        if let Some(pick) = largest(&tier) {
-            return Some(pick);
-        }
-        // (3) language-stripped stem match + requested lang tag;
-        // (4) language-stripped stem match, any tag.
-        let video_key = subtitle_stem_key(chosen_video_name);
-        let stem_matching: Vec<usize> = candidates
-            .iter()
-            .copied()
-            .filter(|&index| subtitle_stem_key(&files[index].name).eq_ignore_ascii_case(&video_key))
-            .collect();
-        let tier: Vec<usize> = stem_matching
-            .iter()
-            .copied()
-            .filter(|&index| is_requested(index, &wanted_key))
-            .collect();
-        if let Some(pick) = largest(&tier) {
-            return Some(pick);
-        }
-        if let Some(pick) = largest(&stem_matching) {
-            return Some(pick);
-        }
-        // (5) largest subtitle overall.
-        return largest(&candidates);
-    }
-
-    let exact: Vec<usize> = candidates
-        .iter()
+    ranked_subtitle_candidates(files, chosen_video_name, preferred_lang)
+        .first()
         .copied()
-        .filter(|&index| is_exact(index))
-        .collect();
-    if let Some(pick) = largest(&exact) {
-        return Some(pick);
+}
+
+/// Parses one line of interactive subtitle-picker input into the
+/// chosen candidate: the 0-based index into the ranked candidate
+/// list, `Some(default_index)` for empty input, or `None` when the
+/// user asked for no subtitle (`n`, `none`, or `0`,
+/// case-insensitive). `default_index` must be a valid index into
+/// `candidate_count` candidates.
+///
+/// # Errors
+///
+/// Returns `Err` with a message naming the valid choices when the
+/// trimmed input is neither empty, `n`/`none`/`0`, nor a number in
+/// `1..=candidate_count` (including out-of-range, negative, and
+/// non-numeric input).
+// Consumed by the interactive picker wired up in a later phase.
+#[allow(dead_code)]
+pub(crate) fn parse_subtitle_pick(
+    input: &str,
+    candidate_count: usize,
+    default_index: usize,
+) -> Result<Option<usize>, String> {
+    debug_assert!(default_index < candidate_count);
+    let trimmed = input.trim();
+    if trimmed.is_empty() {
+        return Ok(Some(default_index));
     }
-    let video_key = subtitle_stem_key(chosen_video_name);
-    let lang_matching: Vec<usize> = candidates
+    if trimmed == "0" || trimmed.eq_ignore_ascii_case("n") || trimmed.eq_ignore_ascii_case("none") {
+        return Ok(None);
+    }
+    match trimmed.parse::<usize>() {
+        Ok(0) => Ok(None),
+        Ok(number) if number <= candidate_count => Ok(Some(number - 1)),
+        _ => Err(format!(
+            "enter a number 1-{candidate_count}, 0 for none, or just Enter"
+        )),
+    }
+}
+
+/// Human-readable file size: bytes below 1 KiB, then KiB, then MiB,
+/// each with one decimal place above the byte range.
+// Only reached via `format_subtitle_candidates`, itself pending its
+// Phase 2 consumer.
+#[allow(dead_code)]
+fn human_bytes(len: u64) -> String {
+    if len < 1024 {
+        format!("{len} B")
+    } else if len < 1024 * 1024 {
+        #[allow(clippy::cast_precision_loss)]
+        let kib = len as f64 / 1024.0;
+        format!("{kib:.1} KiB")
+    } else {
+        #[allow(clippy::cast_precision_loss)]
+        let mib = len as f64 / (1024.0 * 1024.0);
+        format!("{mib:.1} MiB")
+    }
+}
+
+/// One display line per candidate in `ranked` (indices into
+/// `files`), joined by `\n` with no trailing newline:
+/// `  {n}. {name}` plus ` [{tag}]` when the file carries a language
+/// tag, ` ({size})`, and ` (default)` on the line at position
+/// `default_index` (0-based into `ranked`).
+#[must_use]
+// Consumed by the interactive picker wired up in a later phase.
+#[allow(dead_code)]
+pub(crate) fn format_subtitle_candidates(
+    files: &[TorrentFile],
+    ranked: &[usize],
+    default_index: usize,
+) -> String {
+    let lines: Vec<String> = ranked
         .iter()
-        .copied()
-        .filter(|&index| subtitle_stem_key(&files[index].name).eq_ignore_ascii_case(&video_key))
+        .enumerate()
+        .map(|(position, &index)| {
+            let file = &files[index];
+            let number = position + 1;
+            let tag_suffix =
+                subtitle_lang_tag(&file.name).map_or_else(String::new, |tag| format!(" [{tag}]"));
+            let default_suffix = if position == default_index {
+                " (default)"
+            } else {
+                ""
+            };
+            format!(
+                "  {number}. {}{tag_suffix} ({}){default_suffix}",
+                file.name,
+                human_bytes(file.len)
+            )
+        })
         .collect();
-    largest(&lang_matching).or_else(|| largest(&candidates))
+    lines.join("\n")
 }
 
 #[cfg(test)]
@@ -554,5 +652,253 @@ mod tests {
         assert_eq!(subtitle_extension("a/b/Movie.SRT"), "srt");
         assert_eq!(subtitle_extension("Movie.en.VTT"), "vtt");
         assert_eq!(subtitle_extension("noext"), "srt");
+    }
+
+    #[test]
+    fn ranked_subtitle_candidates_contains_every_candidate_once_in_tier_order_without_preferred_lang(
+    ) {
+        let files = vec![
+            file(0, "Movie.mkv", 900),
+            file(1, "Movie.en.srt", 100),
+            file(2, "Movie.srt", 10),
+            file(3, "Movie.fr.srt", 300),
+            file(4, "Other.srt", 5000),
+            file(5, "Other.en.srt", 200),
+            file(6, "notes.txt", 9999),
+            file(7, "Movie.ass", 50),
+        ];
+        let ranked = ranked_subtitle_candidates(&files, "Movie.mkv", None);
+        // Tier 1 (exact): 7, 2. Tier 2 (stem key): 3, 1. Tier 3: 4, 5.
+        assert_eq!(ranked, vec![7, 2, 3, 1, 4, 5]);
+        let mut sorted = ranked.clone();
+        sorted.sort_unstable();
+        assert_eq!(sorted, subtitle_candidates(&files));
+        assert_eq!(
+            ranked.first().copied(),
+            choose_subtitle(&files, "Movie.mkv", None)
+        );
+    }
+
+    #[test]
+    fn ranked_subtitle_candidates_contains_every_candidate_once_in_tier_order_with_preferred_lang()
+    {
+        let files = vec![
+            file(0, "Movie.mkv", 900),
+            file(1, "Movie.fr.srt", 5000),
+            file(2, "Movie.en.srt", 10),
+            file(3, "Movie.srt", 10),
+            file(4, "Other.en.srt", 9000),
+            file(5, "Movie.pt.srt", 300),
+            file(6, "Another.srt", 100),
+            file(7, "Movie.EN.ass", 20),
+        ];
+        let ranked = ranked_subtitle_candidates(&files, "Movie.mkv", Some("en"));
+        // Tier 2 (exact untagged): 3. Tier 3 (stem key + en): 7, 2.
+        // Tier 4 (stem key, any tag): 1, 5. Tier 5 (rest): 4, 6.
+        assert_eq!(ranked, vec![3, 7, 2, 1, 5, 4, 6]);
+        let mut sorted = ranked.clone();
+        sorted.sort_unstable();
+        assert_eq!(sorted, subtitle_candidates(&files));
+        assert_eq!(
+            ranked.first().copied(),
+            choose_subtitle(&files, "Movie.mkv", Some("en"))
+        );
+        // Tier 1: video stem itself ends in `.en`, so the exact-stem
+        // subtitle carrying `en` ranks first.
+        let tier1 = vec![
+            file(0, "Movie.en.srt", 10),
+            file(1, "Movie.srt", 5000),
+            file(2, "Movie.fr.srt", 9000),
+            file(3, "Other.srt", 7000),
+        ];
+        let ranked = ranked_subtitle_candidates(&tier1, "Movie.en.mkv", Some("en"));
+        assert_eq!(ranked, vec![0, 2, 1, 3]);
+        assert_eq!(
+            ranked.first().copied(),
+            choose_subtitle(&tier1, "Movie.en.mkv", Some("en"))
+        );
+    }
+
+    #[test]
+    fn ranked_subtitle_candidates_ties_break_to_smallest_index_within_a_tier() {
+        let files = vec![
+            file(0, "Movie.mkv", 900),
+            file(1, "Movie.en.srt", 300),
+            file(2, "Movie.fr.srt", 300),
+            file(3, "Movie.pt.srt", 100),
+        ];
+        assert_eq!(
+            ranked_subtitle_candidates(&files, "Movie.mkv", None),
+            vec![1, 2, 3]
+        );
+        let files = vec![
+            file(0, "a.srt", 100),
+            file(1, "b.ass", 300),
+            file(2, "c.sub", 300),
+        ];
+        assert_eq!(
+            ranked_subtitle_candidates(&files, "Movie.mkv", None),
+            vec![1, 2, 0]
+        );
+    }
+
+    #[test]
+    fn ranked_subtitle_candidates_first_entry_matches_choose_subtitle_winner_on_fixture_shapes() {
+        let cases = vec![
+            (
+                vec![
+                    file(0, "Movie.2024.1080p.mkv", 900),
+                    file(1, "Movie.2024.1080p.srt", 10),
+                    file(2, "Other.Movie.2024.srt", 5000),
+                ],
+                "Movie.2024.1080p.mkv",
+                None,
+                Some(1),
+            ),
+            (
+                vec![
+                    file(0, "Movie.mkv", 900),
+                    file(1, "Movie.en.srt", 100),
+                    file(2, "Movie.fr.srt", 300),
+                    file(3, "Other.srt", 5000),
+                ],
+                "Movie.mkv",
+                None,
+                Some(2),
+            ),
+            (
+                vec![
+                    file(0, "Movie.mkv", 900),
+                    file(1, "a.srt", 100),
+                    file(2, "b.ass", 300),
+                ],
+                "Movie.mkv",
+                None,
+                Some(2),
+            ),
+            (
+                vec![file(0, "Movie.srt", 10), file(1, "Movie.en.srt", 5000)],
+                "Movie.mkv",
+                Some("en"),
+                Some(0),
+            ),
+            (
+                vec![
+                    file(0, "Another.en.srt", 10),
+                    file(1, "Other.srt", 5000),
+                    file(2, "Third.pt.srt", 100),
+                ],
+                "Movie.mkv",
+                Some("en"),
+                Some(1),
+            ),
+            (vec![file(0, "Movie.mkv", 900)], "Movie.mkv", None, None),
+            (vec![], "Movie.mkv", None, None),
+        ];
+        for (files, video, lang, winner) in cases {
+            let ranked = ranked_subtitle_candidates(&files, video, lang);
+            assert_eq!(
+                ranked.first().copied(),
+                winner,
+                "video {video} lang {lang:?}"
+            );
+            assert_eq!(
+                ranked.first().copied(),
+                choose_subtitle(&files, video, lang)
+            );
+            let mut sorted = ranked.clone();
+            sorted.sort_unstable();
+            assert_eq!(sorted, subtitle_candidates(&files), "video {video}");
+        }
+    }
+
+    #[test]
+    fn parse_subtitle_pick_empty_and_whitespace_return_the_default_index() {
+        assert_eq!(parse_subtitle_pick("", 3, 0), Ok(Some(0)));
+        assert_eq!(parse_subtitle_pick("", 3, 2), Ok(Some(2)));
+        assert_eq!(parse_subtitle_pick("   ", 3, 1), Ok(Some(1)));
+        assert_eq!(parse_subtitle_pick("\t \n", 3, 1), Ok(Some(1)));
+    }
+
+    #[test]
+    fn parse_subtitle_pick_zero_n_and_none_return_no_subtitle_case_insensitively() {
+        for input in [
+            "0", "n", "N", "none", "NONE", "NoNe", " 0 ", " n ", " None ",
+        ] {
+            assert_eq!(
+                parse_subtitle_pick(input, 3, 0),
+                Ok(None),
+                "input {input:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn parse_subtitle_pick_numbers_within_range_return_the_zero_based_index() {
+        assert_eq!(parse_subtitle_pick("1", 3, 0), Ok(Some(0)));
+        assert_eq!(parse_subtitle_pick("2", 3, 0), Ok(Some(1)));
+        assert_eq!(parse_subtitle_pick("3", 3, 0), Ok(Some(2)));
+        assert_eq!(parse_subtitle_pick(" 2 ", 3, 0), Ok(Some(1)));
+    }
+
+    #[test]
+    fn parse_subtitle_pick_out_of_range_and_garbage_return_the_exact_error_message() {
+        let expected = Err("enter a number 1-3, 0 for none, or just Enter".to_string());
+        for input in ["4", "99", "abc", "-1", "1.5", "nonee", "1a"] {
+            assert_eq!(
+                parse_subtitle_pick(input, 3, 0),
+                expected,
+                "input {input:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn human_bytes_formats_bytes_kib_and_mib_at_the_boundaries() {
+        assert_eq!(human_bytes(0), "0 B");
+        assert_eq!(human_bytes(1023), "1023 B");
+        assert_eq!(human_bytes(1024), "1.0 KiB");
+        assert_eq!(human_bytes(1536), "1.5 KiB");
+        assert_eq!(human_bytes(1024 * 1024 - 1), "1024.0 KiB");
+        assert_eq!(human_bytes(1024 * 1024), "1.0 MiB");
+        assert_eq!(human_bytes(3 * 1024 * 1024 / 2), "1.5 MiB");
+    }
+
+    #[test]
+    fn format_subtitle_candidates_shows_tag_and_default_marker_only_on_the_default_line() {
+        let files = vec![
+            file(0, "Movie.mkv", 900),
+            file(1, "Movie.en.srt", 1023),
+            file(2, "Movie.fr.srt", 1024),
+            file(3, "Other.srt", 1536),
+            file(4, "subs/Big.ass", 1024 * 1024),
+        ];
+        let ranked = vec![1, 2, 3, 4];
+        assert_eq!(
+            format_subtitle_candidates(&files, &ranked, 0),
+            [
+                "  1. Movie.en.srt [en] (1023 B) (default)",
+                "  2. Movie.fr.srt [fr] (1.0 KiB)",
+                "  3. Other.srt (1.5 KiB)",
+                "  4. subs/Big.ass (1.0 MiB)",
+            ]
+            .join("\n")
+        );
+        assert_eq!(
+            format_subtitle_candidates(&files, &ranked, 2),
+            [
+                "  1. Movie.en.srt [en] (1023 B)",
+                "  2. Movie.fr.srt [fr] (1.0 KiB)",
+                "  3. Other.srt (1.5 KiB) (default)",
+                "  4. subs/Big.ass (1.0 MiB)",
+            ]
+            .join("\n")
+        );
+        // Ranked order, not file order, drives the listing.
+        assert_eq!(
+            format_subtitle_candidates(&files, &[3, 1], 1),
+            "  1. Other.srt (1.5 KiB)\n  2. Movie.en.srt [en] (1023 B) (default)"
+        );
+        assert_eq!(format_subtitle_candidates(&files, &[], 0), "");
     }
 }
