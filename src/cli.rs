@@ -219,6 +219,10 @@ pub struct FindArgs {
     #[arg(long)]
     pub list: bool,
 
+    /// With --list: print matches as JSON (implies --list)
+    #[arg(long)]
+    pub json: bool,
+
     /// Play the Nth match (1 is best); use --list to see them
     #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..))]
     pub pick: Option<u32>,
