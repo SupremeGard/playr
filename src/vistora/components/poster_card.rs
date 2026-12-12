@@ -9,7 +9,6 @@ use gpui_kit::base::v_flex;
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::ActiveTheme as _;
-use gpui_kit::component::Icon;
 use gpui_kit::component::Sizable as _;
 use gpui_kit::{div, IntoElement, ParentElement as _, RenderOnce, Styled as _, Window};
 use gpui_kit::{InteractiveElement as _, StatefulInteractiveElement as _, StyledImage as _};
@@ -46,6 +45,45 @@ impl PosterCard {
             on_toggle_watchlist,
         }
     }
+}
+
+/// Poster artwork area: cached image when present, otherwise a monogram
+/// placeholder (guaranteed visible; an icon glyph did not paint here).
+fn render_artwork(media: &MediaRef, cx: &mut gpui_kit::App) -> impl IntoElement {
+    div()
+        .h_56()
+        .rounded_lg()
+        .bg(cx.theme().secondary)
+        .border_1()
+        .border_color(cx.theme().border)
+        .flex()
+        .items_center()
+        .justify_center()
+        .overflow_hidden()
+        .child(media.poster_path.as_ref().map_or_else(
+            || {
+                let initial = media
+                    .title
+                    .chars()
+                    .find(|c| c.is_alphanumeric())
+                    .unwrap_or('•')
+                    .to_uppercase()
+                    .to_string();
+                div()
+                    .text_3xl()
+                    .font_bold()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(initial)
+                    .into_any_element()
+            },
+            |path| {
+                gpui_kit::img(path.clone())
+                    .w_full()
+                    .h_56()
+                    .object_fit(gpui_kit::ObjectFit::Cover)
+                    .into_any_element()
+            },
+        ))
 }
 
 impl RenderOnce for PosterCard {
@@ -90,33 +128,14 @@ impl RenderOnce for PosterCard {
             .child(
                 v_flex()
                     .gap_2()
-                    .child(
-                        div()
-                            .h_56()
-                            .rounded_lg()
-                            .bg(cx.theme().secondary)
-                            .border_1()
-                            .border_color(cx.theme().border)
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .overflow_hidden()
-                            .child(self.media.poster_path.as_ref().map_or_else(
-                                || Icon::new(IconName::Clapperboard).large().into_any_element(),
-                                |path| {
-                                    gpui_kit::img(path.clone())
-                                        .w_full()
-                                        .h_56()
-                                        .object_fit(gpui_kit::ObjectFit::Cover)
-                                        .into_any_element()
-                                },
-                            )),
-                    )
+                    .child(render_artwork(&self.media, cx))
                     .child(
                         div()
                             .text_sm()
                             .font_semibold()
                             .line_clamp(2)
+                            .h_10()
+                            .overflow_hidden()
                             .text_color(cx.theme().foreground)
                             .child(self.media.title.clone()),
                     )
@@ -124,6 +143,8 @@ impl RenderOnce for PosterCard {
                         div()
                             .text_xs()
                             .line_clamp(2)
+                            .h_8()
+                            .overflow_hidden()
                             .text_color(cx.theme().muted_foreground)
                             .child(meta.join(" · ")),
                     )
