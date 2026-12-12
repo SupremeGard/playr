@@ -29,3 +29,27 @@ if a production seam is genuinely missing, STOP and report instead
 of refactoring. Player stub: follow existing fake-player patterns
 in tests/cli.rs (argv logging). Feature-gate: embedded-torrent
 feature only (mirror existing embedded tests cfg).
+
+## Update after first fixture attempt (seam required)
+
+The first attempt STOPPED (correctly): no seam exists —
+`MagnetPlayOptions` has no `initial_peers` field and the fetcher
+session hard-codes `disable_dht=false` (prototype observed real
+public-DHT traffic from the production path). Required seam first
+(own subagent task, then fixture reruns):
+
+- `MagnetPlayOptions` gains `initial_peers: Option<&'a [SocketAddr]>`
+  (slice ref keeps the struct `Copy`) and `disable_dht: bool`;
+  thread into `SessionOptions.disable_dht` and
+  `AddTorrentOptions.initial_peers` (`.map(to_vec)`) in
+  `start_embedded`. Production call sites pass `None`/`false`
+  (behaviour unchanged). Scope: src/embedded.rs + the run.rs
+  construction site.
+
+Case (b) correction: with `--sub-lang fr`, the documented tier
+table picks the **untagged exact-stem** `Movie.srt` (tier 2) over
+`Movie.fr.srt` (tier 3) — pinned by existing unit tests. The
+fixture must assert that tier outcome with a comment, not the
+plan's original fr expectation. Prototype-validated outcomes:
+(a) no pref → `Movie.srt`; (b) fr → `Movie.srt` (tier 2);
+(c) pick 2 → `Movie.fr.srt`; (d) pick 0 → no `--sub-file`.
