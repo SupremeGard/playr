@@ -127,7 +127,15 @@ packaging/playr.svg), bundle README (run instructions incl.
 PLAYR_BIN/sibling playr requirement, known losses from pruning,
 GPL + upstream commit provenance). Script idempotent (cleans its
 own stage dir under /tmp/opencode). Tarball itself NOT committed:
-path + sha256 + sizes reported. Smoke the EXTRACTED bundle:
+path + sha256 + sizes reported.
+
+**Phase 3 outcome (done, fork `1dec0ac` → merge `94517e6`, pushed
+to SupremeGard/vlc):** relocatable bundle via `$ORIGIN` RUNPATH
+rewrite (no reconfigure): 3.6M tarball / 12M expanded, 260 plugins,
+extracted-bundle smoke pass (--version reports fork commit, panel
+renders + history loads, clean quit no new coredump). Tarball
+sha256 `17444be7…b365a0` (rebuild anytime via `./playr-package.sh`).
+Smoke the EXTRACTED bundle:
 --version, offscreen launch, Wayland panel open (Ctrl+K) +
 screenshot, clean Ctrl+Q exit 0 with no new coredump.
 

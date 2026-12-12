@@ -126,7 +126,10 @@ a loopback fixture HTTP server (endpoint envs `PLAYR_KNABEN_URL`,
   −36% stripped plugins vs stock (262 vs 331 plugins, 9.2M vs
   14.4M), panel+playback verified on pruned build; known losses
   incl. no hw decode (VA-API/VDPAU), no DVD/BD/capture/UPnP,
-  no lua. Next: Phase 3 packaging/fork-home decision.
+  no lua. **Phase 3 packaging done:** fork pushed to
+  `SupremeGard/vlc` (`playr/minimal-profile` @ `94517e6` incl.
+  `playr-package.sh`); relocatable 3.6M tarball bundle smoke-passed
+  from extraction. Next: fork GitHub release and/or main 1.7.0.
 - **VLC search UI — direction changed to VLC-native Lua extension**
   (user correction; plan in `docs/vlc-lua-plan.md`): search inside
   VLC using VLC's own Lua dialog widgets (`add_text_input`,
