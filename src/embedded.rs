@@ -1487,6 +1487,7 @@ mod tests {
             let _ = std::fs::remove_file(log);
             let _ = std::fs::remove_file(snapshot);
 
+            let initial_peers = [seeder_addr];
             let opts = MagnetPlayOptions {
                 player_args: &[],
                 audio: false,
@@ -1500,7 +1501,7 @@ mod tests {
                 // Loopback only, by construction: the only peer is
                 // the seeder and DHT is off, and the magnet carries
                 // no tracker (`tr=`) parameters.
-                initial_peers: Some(&[seeder_addr]),
+                initial_peers: Some(&initial_peers),
                 disable_dht: true,
             };
             play_embedded(player, magnet, infohash, &opts).expect("loopback playback");
