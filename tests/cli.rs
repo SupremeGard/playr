@@ -2211,6 +2211,96 @@ fn pipe_heals_outdated_and_retries_once() {
     assert!(data_home.join("playr/tools/yt-dlp").is_file());
 }
 
+/// Pipe-mode producer progress is streamed live: the first progress
+/// line must reach playr's stderr while the fake yt-dlp is still
+/// sleeping before printing its media line, not buffered until the
+/// pipe attempt ends.
+#[test]
+fn pipe_stderr_progress_streams_live_before_exit() {
+    use std::io::BufRead;
+    use std::process::{Command as StdCommand, Stdio};
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let ytdlp = script(
+        dir.path(),
+        "fake-ytdlp",
+        "echo '[download] early progress' >&2\nsleep 2\necho 'media-bytes'\nexit 0",
+    );
+    // Draining consumer using only shell builtins: log each stdin
+    // line, exit 0 at EOF (the pattern from
+    // `pipe_heals_outdated_and_retries_once`).
+    let player = script(
+        dir.path(),
+        "fake-player",
+        "while read -r line; do printf '%s\\n' \"$line\" >> \"$PLAYR_TEST_LOG\"; done\nexit 0",
+    );
+    let log = dir.path().join("player.log");
+
+    let mut child = StdCommand::new(env!("CARGO_BIN_EXE_playr"))
+        .env("XDG_DATA_HOME", dir.path().join("data"))
+        .env("PLAYR_TEST_LOG", &log)
+        .arg("--ytdlp-bin")
+        .arg(&ytdlp)
+        .arg("--player")
+        .arg(&player)
+        .arg("--pipe")
+        .arg("https://example.com/watch/1")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn playr");
+
+    let mut child_stderr = child.stderr.take().expect("stderr piped");
+    let (tx, rx) = mpsc::channel::<String>();
+    std::thread::spawn(move || {
+        let mut reader = std::io::BufReader::new(&mut child_stderr);
+        let mut line = String::new();
+        loop {
+            line.clear();
+            match reader.read_line(&mut line) {
+                Ok(0) | Err(_) => break,
+                Ok(_) => {
+                    if tx.send(line.clone()).is_err() {
+                        break;
+                    }
+                }
+            }
+        }
+    });
+
+    // On any early assertion failure, stop the child first so a
+    // panicking test does not leave playr (and the sleeping fake
+    // yt-dlp under it) running behind.
+    let first = match rx.recv_timeout(Duration::from_secs(1)) {
+        Ok(line) => line,
+        Err(error) => {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("early progress must stream live, before the pipe attempt ends: {error}");
+        }
+    };
+    if !first.contains("early progress") {
+        let _ = child.kill();
+        let _ = child.wait();
+        panic!("first stderr line must be the early progress, got: {first}");
+    }
+    if !matches!(child.try_wait(), Ok(None)) {
+        let status = child.wait();
+        panic!("playr exited before the fake yt-dlp finished sleeping: {status:?}");
+    }
+
+    let status = child.wait().expect("wait playr");
+    assert!(status.success(), "playr failed: {status}");
+
+    let logged = fs::read_to_string(&log).expect("player log");
+    assert!(
+        logged.contains("media-bytes"),
+        "player must receive the media line: {logged}"
+    );
+}
+
 /// Run `playr` and return its stdout as text (snapshot helper).
 fn stdout_of(playr: &mut Command) -> String {
     let output = playr.assert().success().get_output().clone();
