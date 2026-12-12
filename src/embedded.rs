@@ -171,6 +171,13 @@ fn numbered_tunnel(iface: &str, prefix: &str) -> bool {
 
 /// Names of the network interfaces on this machine (`/sys/class/net`).
 #[must_use]
+#[cfg_attr(
+    not(target_os = "linux"),
+    expect(
+        clippy::missing_const_for_fn,
+        reason = "non-Linux body is a trivial empty-Vec stub; the Linux body reads /sys/class/net"
+    )
+)]
 pub(crate) fn list_interfaces() -> Vec<String> {
     #[cfg(target_os = "linux")]
     {

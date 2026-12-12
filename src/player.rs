@@ -358,6 +358,13 @@ fn start_arg(bin: &str, start_secs: Option<u64>) -> Option<String> {
 /// The socket path to capture from, when capture is enabled: an mpv
 /// binary, an explicit socket argument, and a real (non-dry) run, on
 /// Unix (mpv's `--input-ipc-server` transport here is a Unix socket).
+#[cfg_attr(
+    not(unix),
+    expect(
+        clippy::missing_const_for_fn,
+        reason = "non-Unix body is a trivial None stub; the Unix body clones a PathBuf"
+    )
+)]
 fn ipc_capture_path(bin: &str, dry_run: bool, ipc_socket: Option<&Path>) -> Option<PathBuf> {
     #[cfg(unix)]
     {
@@ -377,6 +384,13 @@ fn ipc_capture_path(bin: &str, dry_run: bool, ipc_socket: Option<&Path>) -> Opti
 /// seconds (floored). Only `property-change` events for `time-pos`
 /// with a non-negative numeric `data` count; everything else (other
 /// events/properties, replies, malformed lines) is `None`.
+#[cfg_attr(
+    not(any(unix, test)),
+    expect(
+        dead_code,
+        reason = "mpv IPC parser: used by the Unix watcher and by tests on every platform"
+    )
+)]
 pub(crate) fn parse_time_pos_event(line: &str) -> Option<u64> {
     let value: serde_json::Value = serde_json::from_str(line).ok()?;
     let object = value.as_object()?;
