@@ -27,27 +27,35 @@ Fix (verified against 0.13.0 API, in this order):
    `rgb(0x888888)`-style literals replaced by theme fields.
    Never call `sync_system_appearance` (would undo always-dark).
 
-## Palette — VLC 3.0.x dark, verbatim tokens
+## Palette — Zed One Dark (user choice, 2026-12-12, over VLC)
+
+The VLC-authentic palette was drafted first (upstream
+`applyDarkPalette`: `#212121`/`#121212`/`#2a82da`); the user
+chose Zed One Dark instead. Layout/states below are unchanged;
+only hues swap. Tokens verbatim from Zed's `one.json`:
 
 | Token | Hex | ThemeColor fields |
 |---|---|---|
-| window bg | `#212121` | `background`, `title_bar`, `status_bar`, `button`, `list` |
-| panel/base (inputs, lists) | `#121212` | `input` (border; fill derives in dark), list bg via `list` |
-| primary text | `#ffffff` | `foreground`, `button_foreground`, `list_highlight_foreground` |
-| secondary text | `#8a8a8a` | `muted_foreground` (also placeholders/disabled — check contrast) |
-| disabled text | `#4b4b4b` | (derived) |
-| border | `#3d3d3d` | `border`, `input`, `status_bar_border` |
-| selection | `#2a82da` | `list_active`, `accent` (+ `#ffffff` foregrounds) |
-| hover wash | `#2a82da` @50% | `list_hover` |
-| brand (identity only) | `#ff7900` | primary button bg, focus ring, now-playing marker; pressed `#d96600` |
-| link/warm | `#ffa851` | focus ring alternative |
-| error (keep Zed budget rule) | `#d07277` on 10% alpha | status/errors only |
+| window bg | `#3b414d` | `background`, `title_bar`, `status_bar` |
+| panel/sidebar | `#2f343e` | `sidebar`, `sidebar_foreground=#dce0e5`, `sidebar_border=#363c46`, `popover` |
+| toolbar | `#282c33` | (render divs: search/filters rows) |
+| element/input bg | `#2e343e` | `button`, `muted`; input fill derives from `input` border in dark |
+| hover | `#363c46` | `button_hover`, `list_hover` |
+| selected | `#454a56` | `list_active`, `button_active`, `selection` |
+| primary text | `#dce0e5` | `foreground`, `button_foreground`, `list_highlight_foreground`=accent |
+| secondary text | `#a9afbc` | `muted_foreground` (placeholders/disabled ride on this) |
+| placeholder | `#878a98` | (check contrast vs element bg when applying) |
+| accent/primary | `#74ade8` | `primary`, `accent`, `caret`, `list_active_border`; `primary_foreground` dark `#14171c` on accent fills |
+| border | `#464b57` | `border`, `input`, `ring` is focus: `#47679e` |
+| variant border | `#363c46` | `status_bar_border`, separators |
+| error | `#d07277` on `#d072771a` | status/errors only |
+| overlay scrim | `#000000` @55% | `overlay` |
 
-Note honestly: `#ff7900` is cone artwork, not VLC Qt's UI colour
-(its Highlight is Windows-accent blue, fallback `#2a82da`).
-Orange spends only on identity (Play button, focus, marker);
-selection stays VLC blue. Deviation available on request:
-all-orange selection.
+Accent budget: accent appears only on the Search button, the
+selected-row left bar + index, focus rings, and Resume outline.
+Selected rows use the lifted `#454a56` fill (not accent fill),
+per Zed. (Hex values in the Layout section below predate this
+palette swap — this table wins.)
 
 ## Layout (1100×750 default, min ~900px wide)
 
