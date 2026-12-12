@@ -1,0 +1,31 @@
+# Detached GPUI frontend for playr (docs/gpui-gui-plan.md, Phase 1).
+# Own workspace: intentionally NOT part of the playr package, so GPUI's
+# latest-stable/no-MSRV policy never touches playr's 1.85 MSRV core.
+# Pairing (Phase-0 spike, GO on Track A): there is NO gpui-component
+# release targeting official crates.io `gpui` 0.3.0; gpui-component
+# 0.13.0 targets Longbridge's `gpui-pre =0.3.16` snapshot. `gpui-kit
+# =0.13.0` is the sanctioned umbrella facade (application()/init()/
+# open_window() + `gpui_kit::*` / `gpui_kit::component::*` re-exports).
+# Exact pin + committed Cargo.lock for reproducibility.
+[workspace]
+members = ["."]
+resolver = "2"
+
+[package]
+name = "playr-gui-gpui"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+description = "playr GPUI frontend: searches/plays/history by delegating to the playr CLI subprocess"
+
+[[bin]]
+name = "playr-gui-gpui"
+path = "src/main.rs"
+
+[dependencies]
+gpui-kit = "=0.13.0"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[profile.release]
+debug = false
