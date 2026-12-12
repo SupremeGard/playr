@@ -8,17 +8,24 @@
 //! `~/.local/share/playr/tools`) so no manual install is needed.
 //!
 //! Scope: `yt-dlp` is fully provisionable (single-file upstream
-//! binaries). `ffmpeg` is provisionable from its pinned BtbN archive
-//! (name, URL and checksum verified against upstream): the download is
-//! SHA-256-verified, extracted with a system `tar` subprocess (see
-//! [`install_from_archive`]), and the `ffmpeg` binary is copied out of
-//! the extracted tree into the tools directory. On Linux the asset is
-//! `.tar.xz` (GNU/bsdtar `tar -xJf`); on Windows it is `.zip`, handled
-//! by `tar -xf` where the system `tar` is bsdtar (as shipped with
-//! Windows), which reads zip archives. macOS has no BtbN build at all,
-//! so provisioning `ffmpeg` there stays a structured "install it
-//! manually" error. johnvansickle's static builds are not used: they
-//! sit behind a bot wall and use rolling URLs whose checksum would rot.
+//! binaries). `ffmpeg` is provisionable from a pinned, SHA-256-verified
+//! archive (see [`spec`]): the download is verified, extracted with a
+//! system `tar` subprocess (see [`install_from_archive`]), and the
+//! `ffmpeg` binary is copied out of the extracted tree into the tools
+//! directory. On Linux the asset is the BtbN `.tar.xz` (`tar -xJf`); on
+//! Windows it is the BtbN `.zip` and on macOS the Martin Riedl arm64
+//! `.zip`, both handled by `tar -xf` where the system `tar`
+//! is bsdtar (as shipped with Windows and macOS), which reads zip
+//! archives — GNU tar cannot read zip at all (verified locally).
+//! macOS has no BtbN build: evermeet.cx publishes only Intel x86_64
+//! builds there (explicitly no Apple Silicon build) and no `.zip.sha256`,
+//! so the pinned macOS source is Martin Riedl's versioned arm64 zip,
+//! whose published `ffmpeg.zip.sha256` was cross-checked against the
+//! downloaded bytes (see [`asset_sha256`]). Because [`spec`] keys on OS
+//! only, that arm64 asset serves all of macOS (Apple Silicon is the
+//! current default); on an Intel Mac it will not run natively.
+//! johnvansickle's static builds are not used: they sit behind a bot
+//! wall and use rolling URLs whose checksum would rot.
 //!
 //! During normal playback [`crate::run`] only *resolves* an
 //! already-provisioned `yt-dlp` when the requested binary is the bare
@@ -44,6 +51,16 @@ const YTDLP_VERSION: &str = "2026.12.06";
 
 /// Pinned BtbN FFmpeg-Builds autobuild tag for the `ffmpeg` spec.
 const FFMPEG_TAG: &str = "autobuild-2026-12-11-12-45";
+
+/// Pinned Martin Riedl FFmpeg 9.1 macOS arm64 zip (upstream basename is
+/// the bare `ffmpeg.zip`; [`asset_file_name`] records a descriptive
+/// local name for it). This is a concrete versioned URL, not Riedl's
+/// rolling `redirect/latest/...` endpoint. BtbN publishes no macOS
+/// build and evermeet.cx publishes only Intel x86_64 builds there (no
+/// `.zip.sha256` either, only `.sig`), so neither can supply a pinned
+/// arm64 asset; Riedl publishes `ffmpeg.zip.sha256` beside this file.
+const FFMPEG_MACOS_ARM64_URL: &str =
+    "https://ffmpeg.martin-riedl.de/download/macos/arm64/1795207104_9.1/ffmpeg.zip";
 
 /// A tool playr can provision for itself.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -96,7 +113,8 @@ pub(crate) struct ToolSpec {
 ///
 /// For `ffmpeg` the Linux asset is the x86-64 BtbN build (arm64 asset
 /// names are recorded in the pinned release but not selected here, since
-/// this helper keys on OS only).
+/// this helper keys on OS only). The macOS asset is likewise the arm64
+/// build for every macOS host (see [`FFMPEG_MACOS_ARM64_URL`]).
 #[must_use]
 pub(crate) fn asset_file_name(tool: Tool, os: &str) -> Option<&'static str> {
     match (tool, os) {
@@ -107,6 +125,10 @@ pub(crate) fn asset_file_name(tool: Tool, os: &str) -> Option<&'static str> {
         // that release's published `checksums.sha256` and asset list.
         (Tool::Ffmpeg, "linux") => Some("ffmpeg-n8.1.4-18-g22b33bc196-linux64-gpl-8.1.tar.xz"),
         (Tool::Ffmpeg, "windows") => Some("ffmpeg-n8.1.4-18-g22b33bc196-win64-gpl-8.1.zip"),
+        // Local descriptive name: upstream's basename is plain
+        // `ffmpeg.zip` under the versioned Martin Riedl directory (see
+        // FFMPEG_MACOS_ARM64_URL). The `.zip` suffix drives extraction.
+        (Tool::Ffmpeg, "macos") => Some("ffmpeg-macos-arm64.zip"),
         _ => None,
     }
 }
@@ -145,6 +167,14 @@ fn asset_sha256(tool: Tool, os: &str) -> Option<&'static str> {
         }
         (Tool::Ffmpeg, "windows") => {
             Some("a225e9a7a1e51cf153ee24190fc128853c6c989874fb04d30cff130072291e3d")
+        }
+        // Martin Riedl FFmpeg 9.1 macOS arm64 `ffmpeg.zip`. Provenance
+        // (2026-12-12): upstream's published `ffmpeg.zip.sha256` beside
+        // FFMPEG_MACOS_ARM64_URL reads this digest, and `sha256sum` of
+        // the downloaded 28,623,086-byte archive matched it exactly.
+        // The archive lists a single root entry `ffmpeg` (mode 100755).
+        (Tool::Ffmpeg, "macos") => {
+            Some("1f66e9a690a7f1c9e60b012379f8869c11818d1797f45b21dbb2f2564ba61ae1")
         }
         _ => None,
     }
@@ -187,8 +217,24 @@ fn ytdlp_sha256_override() -> Option<String> {
     env_override("PLAYR_YTDLP_SHA256")
 }
 
+/// Pinned download URL for `tool`/`os` from the already-resolved
+/// `file_name`. Only `ffmpeg` is OS-dependent beyond the file name:
+/// BtbN publishes no macOS build, so macOS uses the Martin Riedl asset.
+fn pinned_url(tool: Tool, os: &str, file_name: &str) -> String {
+    match (tool, os) {
+        (Tool::YtDlp, _) => format!(
+            "https://github.com/yt-dlp/yt-dlp/releases/download/{YTDLP_VERSION}/{file_name}"
+        ),
+        (Tool::Ffmpeg, "macos") => FFMPEG_MACOS_ARM64_URL.to_string(),
+        (Tool::Ffmpeg, _) => format!(
+            "https://github.com/BtbN/FFmpeg-Builds/releases/download/{FFMPEG_TAG}/{file_name}"
+        ),
+    }
+}
+
 /// Full spec for `tool` on `os`, or `None` when no pinned build exists
-/// for that OS (e.g. `ffmpeg` on macOS, where BtbN publishes none).
+/// for that OS (e.g. `ffmpeg` on FreeBSD; macOS has a pinned arm64
+/// build — see [`FFMPEG_MACOS_ARM64_URL`]).
 /// Pure except for URL formatting and — for `ffmpeg` only — the
 /// `PLAYR_FFMPEG_ARCHIVE_URL` / `PLAYR_FFMPEG_SHA256` test overrides
 /// (ffmpeg) and `PLAYR_YTDLP_URL` / `PLAYR_YTDLP_SHA256` (yt-dlp):
@@ -248,11 +294,7 @@ pub(crate) fn spec(tool: Tool, os: &str) -> Option<ToolSpec> {
                 ToString::to_string,
             );
             let sha256 = sha_override.or_else(|| pinned_sha.map(ToString::to_string))?;
-            let url = url_override.unwrap_or_else(|| {
-                format!(
-                    "https://github.com/BtbN/FFmpeg-Builds/releases/download/{FFMPEG_TAG}/{file_name}"
-                )
-            });
+            let url = url_override.unwrap_or_else(|| pinned_url(tool, os, &file_name));
             return Some(ToolSpec {
                 tool,
                 file_name,
@@ -264,14 +306,7 @@ pub(crate) fn spec(tool: Tool, os: &str) -> Option<ToolSpec> {
     }
     let file_name = pinned_file?.to_string();
     let sha256 = pinned_sha?.to_string();
-    let url = match tool {
-        Tool::YtDlp => format!(
-            "https://github.com/yt-dlp/yt-dlp/releases/download/{YTDLP_VERSION}/{file_name}"
-        ),
-        Tool::Ffmpeg => format!(
-            "https://github.com/BtbN/FFmpeg-Builds/releases/download/{FFMPEG_TAG}/{file_name}"
-        ),
-    };
+    let url = pinned_url(tool, os, &file_name);
     Some(ToolSpec {
         tool,
         file_name,
@@ -428,10 +463,13 @@ fn copy_installed_file(tool: Tool, src: &Path, dest: &Path) -> Result<PathBuf> {
 
 /// `tar` extraction flag for an archive: `-xJf` for `.tar.xz` (the
 /// Linux BtbN asset), `-xf` otherwise. GNU `tar -xf` auto-detects
-/// compression for `.tar.gz`/`.tar.xz`/`.tar.bz2`; bsdtar (the `tar`
-/// shipped with Windows and macOS) additionally reads `.zip` with
-/// `-xf`, which covers the Windows BtbN asset. A GNU-tar-only system
-/// cannot read the zip — documented on [`install_from_archive`].
+/// compression for `.tar.gz`/`.tar.xz`/`.tar.bz2` but cannot read zip
+/// at all (verified with GNU tar 1.35 against both zip assets);
+/// bsdtar (the `tar` shipped with Windows and macOS) additionally
+/// reads `.zip` with `-xf`, which covers the Windows BtbN asset and
+/// the macOS Martin Riedl asset. A GNU-tar-only system therefore
+/// cannot provision `ffmpeg` from either zip — documented on
+/// [`install_from_archive`].
 fn tar_extract_flag(file_name: &str, archive_path: &Path) -> &'static str {
     let in_name = file_name.to_ascii_lowercase();
     let in_path = archive_path.to_string_lossy().to_ascii_lowercase();
@@ -442,11 +480,28 @@ fn tar_extract_flag(file_name: &str, archive_path: &Path) -> &'static str {
     }
 }
 
+/// Full `tar` extraction argv (after the program name) for `archive`
+/// extracted into `dest_dir`: the extension-derived flag (which
+/// carries its own `f`), the archive path, then `-C <dest_dir>`.
+/// Pure: the extension dispatch is unit-tested without invoking `tar`.
+#[must_use]
+fn tar_extract_args(file_name: &str, archive: &Path, dest_dir: &Path) -> Vec<String> {
+    vec![
+        tar_extract_flag(file_name, archive).to_string(),
+        archive.to_string_lossy().into_owned(),
+        "-C".to_string(),
+        dest_dir.to_string_lossy().into_owned(),
+    ]
+}
+
 /// Locate the tool binary inside an extracted archive tree: walk every
 /// directory under `root` for a file named like the installed tool
 /// (`ffmpeg` / `ffmpeg.exe`), preferring one directly under a `bin/`
 /// directory (the BtbN layout `ffmpeg-<ver>-<os>-gpl-<ver>/bin/ffmpeg`),
 /// then the shallowest path, then lexicographically for determinism.
+/// The shallowest tier also covers the Martin Riedl macOS zip layout,
+/// whose sole entry is a root-level `ffmpeg` (verified by listing the
+/// pinned archive).
 fn find_tool_binary(root: &Path, tool: Tool) -> Option<PathBuf> {
     let wanted: Vec<String> = [
         installed_file_name(tool, std::env::consts::OS).to_string(),
@@ -500,9 +555,11 @@ fn find_tool_binary(root: &Path, tool: Tool) -> Option<PathBuf> {
 ///
 /// Returns [`Error::ToolChecksumMismatch`] when the archive fails
 /// verification against the spec, [`Error::ToolDownloadFailed`] when
-/// no pinned build exists for this OS (e.g. ffmpeg on macOS), when
-/// `tar` cannot be run or fails, or when the archive contains no tool
-/// binary, and [`Error::Io`] on filesystem failures.
+/// no pinned build exists for this OS, when `tar` cannot be run or
+/// fails (note: GNU tar cannot read the `.zip` assets used on Windows
+/// and macOS — those platforms ship bsdtar as `tar`, which can), or
+/// when the archive contains no tool binary, and [`Error::Io`] on
+/// filesystem failures.
 pub(crate) fn install_from_archive(archive_path: &Path, tool: Tool, dir: &Path) -> Result<PathBuf> {
     let os = std::env::consts::OS;
     let spec = spec(tool, os).ok_or_else(|| Error::ToolDownloadFailed {
@@ -568,12 +625,7 @@ fn install_extracted_archive(
     extract_tmp: &Path,
 ) -> Result<PathBuf> {
     let output = std::process::Command::new("tar")
-        // The flag carries its own `f` (`-xJf` / `-xf`): the archive
-        // path is its argument, so no separate `-f` may follow.
-        .arg(tar_extract_flag(&spec.file_name, archive_path))
-        .arg(archive_path)
-        .arg("-C")
-        .arg(extract_tmp)
+        .args(tar_extract_args(&spec.file_name, archive_path, extract_tmp))
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::piped())
         .output()
@@ -698,8 +750,8 @@ pub(crate) fn provision_force(tool: Tool) -> Result<PathBuf> {
 /// # Errors
 ///
 /// Returns [`Error::ToolDownloadFailed`] when no pinned build exists
-/// for this OS (e.g. `ffmpeg` on macOS: install it manually), when the
-/// download or an archive extraction fails;
+/// for this OS (install it manually), when the download or an archive
+/// extraction fails;
 /// [`Error::ToolChecksumMismatch`] when the download fails verification;
 /// and [`Error::Io`] on filesystem failures.
 pub(crate) fn provision_in(tool: Tool, dir: &Path) -> Result<PathBuf> {
@@ -715,7 +767,7 @@ fn provision_in_force(tool: Tool, dir: &Path, force: bool) -> Result<PathBuf> {
         }
     }
     // Resolve the spec before any download: a tool with no pinned
-    // build for this OS (ffmpeg on macOS) fails here, before network.
+    // build for this OS fails here, before network.
     let spec = spec(tool, std::env::consts::OS).ok_or_else(|| Error::ToolDownloadFailed {
         tool: tool.name(),
         detail: format!(
@@ -860,8 +912,8 @@ mod tests {
                 .is_some_and(|ext| ext.eq_ignore_ascii_case("zip")),
             "{ffmpeg_win}"
         );
-        // No BtbN macOS build is pinned: spec/resolution only.
-        assert_eq!(asset_file_name(Tool::Ffmpeg, "macos"), None);
+        let ffmpeg_macos = asset_file_name(Tool::Ffmpeg, "macos").expect("macos ffmpeg asset");
+        assert_eq!(ffmpeg_macos, "ffmpeg-macos-arm64.zip");
         assert_eq!(asset_file_name(Tool::Ffmpeg, "freebsd"), None);
     }
 
@@ -898,7 +950,21 @@ mod tests {
         assert_eq!(ffmpeg.kind, InstallKind::Archive);
         assert!(ffmpeg.url.contains(FFMPEG_TAG), "{}", ffmpeg.url);
         assert_eq!(ffmpeg.sha256.len(), 64);
-        assert!(spec(Tool::Ffmpeg, "macos").is_none());
+
+        // macOS: pinned Martin Riedl arm64 zip (spec keys on OS only, so
+        // this arm64 asset serves every macOS host). The sha256 prefix is
+        // the digest upstream publishes in `ffmpeg.zip.sha256`, verified
+        // against the downloaded bytes during development (28,623,086
+        // bytes; single root-level `ffmpeg` entry).
+        let macos_ffmpeg = spec(Tool::Ffmpeg, "macos").expect("macos ffmpeg spec");
+        assert_eq!(macos_ffmpeg.kind, InstallKind::Archive);
+        assert_eq!(macos_ffmpeg.file_name, "ffmpeg-macos-arm64.zip");
+        assert_eq!(macos_ffmpeg.url, FFMPEG_MACOS_ARM64_URL);
+        assert_eq!(
+            macos_ffmpeg.sha256,
+            "1f66e9a690a7f1c9e60b012379f8869c11818d1797f45b21dbb2f2564ba61ae1"
+        );
+        assert!(spec(Tool::Ffmpeg, "freebsd").is_none());
     }
 
     #[test]
@@ -1044,24 +1110,60 @@ mod tests {
     }
 
     #[test]
-    fn provision_in_ffmpeg_without_a_spec_is_deferred_not_downloaded() {
-        // Only an OS with no pinned build (macOS) reaches this path
-        // without the network: it must fail before any download. On
-        // Linux/Windows a spec exists, so provisioning would download
-        // — the unit suite never does that (no network in tests).
-        if spec(Tool::Ffmpeg, std::env::consts::OS).is_some() {
-            return;
-        }
-        let dir = tempfile::tempdir().expect("tempdir");
-        let error = provision_in(Tool::Ffmpeg, dir.path()).expect_err("deferred");
-        assert!(matches!(
-            error,
-            Error::ToolDownloadFailed { tool: "ffmpeg", .. }
-        ));
-        assert!(!dir
-            .path()
-            .join(installed_file_name(Tool::Ffmpeg, std::env::consts::OS))
-            .exists());
+    fn spec_is_none_only_for_an_os_with_no_pinned_build() {
+        // Every supported OS now has a pinned ffmpeg spec (Linux and
+        // Windows via BtbN, macOS via Martin Riedl arm64), so the
+        // deferred "install it manually" path is reachable only from an
+        // OS with no pinned build at all. Asserting that at spec level
+        // keeps the offline suite network-free: `provision_in` on a
+        // spec'd OS would download, which tests must never do.
+        // Locked: the env-override test mutates PLAYR_FFMPEG_* values
+        // that `spec` reads, and an override can synthesise a freebsd
+        // spec — reading without the lock could race it.
+        let _env = lock_spec_env();
+        assert!(spec(Tool::Ffmpeg, "linux").is_some());
+        assert!(spec(Tool::Ffmpeg, "macos").is_some());
+        assert!(spec(Tool::Ffmpeg, "windows").is_some());
+        assert!(spec(Tool::Ffmpeg, "freebsd").is_none());
+    }
+
+    #[test]
+    fn tar_extract_args_dispatch_by_extension() {
+        // `.tar.xz` (Linux BtbN) needs `-xJf`; `.zip` (Windows BtbN and
+        // macOS Martin Riedl) uses `-xf`, which bsdtar (the `tar` on
+        // Windows/macOS) reads as a zip. Either the recorded file name
+        // or the on-disk archive path may carry the suffix.
+        let dest = Path::new("/tmp/extract-out");
+        assert_eq!(
+            tar_extract_args("ffmpeg.tar.xz", Path::new("/dl/a.zip"), dest),
+            vec!["-xJf", "/dl/a.zip", "-C", "/tmp/extract-out"]
+        );
+        assert_eq!(
+            tar_extract_args("ffmpeg.zip", Path::new("/dl/a.tar.xz"), dest),
+            vec!["-xJf", "/dl/a.tar.xz", "-C", "/tmp/extract-out"]
+        );
+        assert_eq!(
+            tar_extract_args(
+                "ffmpeg-macos-arm64.zip",
+                Path::new("/dl/ffmpeg-macos-arm64.zip"),
+                dest
+            ),
+            vec![
+                "-xf",
+                "/dl/ffmpeg-macos-arm64.zip",
+                "-C",
+                "/tmp/extract-out"
+            ]
+        );
+        // Case-insensitive suffix matching.
+        assert_eq!(
+            tar_extract_args("FFMPEG.TAR.XZ", Path::new("/dl/A.TAR.XZ"), dest)[0],
+            "-xJf"
+        );
+        assert_eq!(
+            tar_extract_args("ffmpeg.ZIP", Path::new("/dl/A.ZIP"), dest)[0],
+            "-xf"
+        );
     }
 
     /// Build a real `.tar.xz` in-test with the system `tar`: a tree
@@ -1222,6 +1324,146 @@ mod tests {
             find_tool_binary(root, Tool::Ffmpeg).expect("a candidate"),
             bin.join("ffmpeg")
         );
+    }
+
+    #[test]
+    fn find_tool_binary_finds_a_root_level_binary() {
+        // The Martin Riedl macOS zip layout: a single root-level
+        // `ffmpeg` entry, no wrapping directory or `bin/`.
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path();
+        fs::write(root.join("ffmpeg"), b"real").expect("write root ffmpeg");
+        assert_eq!(
+            find_tool_binary(root, Tool::Ffmpeg).expect("a candidate"),
+            root.join("ffmpeg")
+        );
+    }
+
+    /// CRC-32 (IEEE) of `data`, as stored in zip local/central headers.
+    /// Bitwise: fixture payloads are a handful of bytes.
+    #[cfg(unix)]
+    fn zip_crc32(data: &[u8]) -> u32 {
+        let mut crc = 0xffff_ffffu32;
+        for &byte in data {
+            crc ^= u32::from(byte);
+            for _ in 0..8 {
+                crc = if crc & 1 != 0 {
+                    (crc >> 1) ^ 0xedb8_8320
+                } else {
+                    crc >> 1
+                };
+            }
+        }
+        !crc
+    }
+
+    /// Write a minimal stored (uncompressed) zip holding one entry.
+    /// Pure Rust (no `zip`/`python3` subprocess in tests) with the
+    /// dating fields zeroed, so the fixture bytes are deterministic.
+    #[cfg(unix)]
+    fn write_stored_zip(path: &Path, entry: &str, data: &[u8]) {
+        let size = u32::try_from(data.len()).expect("fixture fits u32");
+        let name_len = u16::try_from(entry.len()).expect("name fits u16");
+        let crc = zip_crc32(data);
+        let mut zip: Vec<u8> = Vec::new();
+        // Local file header + entry bytes.
+        zip.extend_from_slice(&0x0403_4b50u32.to_le_bytes());
+        zip.extend_from_slice(&20u16.to_le_bytes()); // version needed
+        zip.extend_from_slice(&0u16.to_le_bytes()); // flags
+        zip.extend_from_slice(&0u16.to_le_bytes()); // method: stored
+        zip.extend_from_slice(&0u16.to_le_bytes()); // mod time
+        zip.extend_from_slice(&0u16.to_le_bytes()); // mod date
+        zip.extend_from_slice(&crc.to_le_bytes());
+        zip.extend_from_slice(&size.to_le_bytes());
+        zip.extend_from_slice(&size.to_le_bytes());
+        zip.extend_from_slice(&name_len.to_le_bytes());
+        zip.extend_from_slice(&0u16.to_le_bytes()); // extra length
+        zip.extend_from_slice(entry.as_bytes());
+        zip.extend_from_slice(data);
+        let cd_offset = u32::try_from(zip.len()).expect("fixture fits u32");
+        // Central directory header.
+        zip.extend_from_slice(&0x0201_4b50u32.to_le_bytes());
+        zip.extend_from_slice(&((3u16 << 8) | 0x14).to_le_bytes()); // made by: unix, v2.0
+        zip.extend_from_slice(&20u16.to_le_bytes()); // version needed
+        zip.extend_from_slice(&0u16.to_le_bytes()); // flags
+        zip.extend_from_slice(&0u16.to_le_bytes()); // method
+        zip.extend_from_slice(&0u16.to_le_bytes()); // time
+        zip.extend_from_slice(&0u16.to_le_bytes()); // date
+        zip.extend_from_slice(&crc.to_le_bytes());
+        zip.extend_from_slice(&size.to_le_bytes());
+        zip.extend_from_slice(&size.to_le_bytes());
+        zip.extend_from_slice(&name_len.to_le_bytes());
+        zip.extend_from_slice(&0u16.to_le_bytes()); // extra
+        zip.extend_from_slice(&0u16.to_le_bytes()); // comment
+        zip.extend_from_slice(&0u16.to_le_bytes()); // disk
+        zip.extend_from_slice(&0u16.to_le_bytes()); // internal attrs
+        zip.extend_from_slice(&(0o100_755u32 << 16).to_le_bytes()); // external attrs
+        zip.extend_from_slice(&0u32.to_le_bytes()); // local header offset
+        zip.extend_from_slice(entry.as_bytes());
+        let cd_size = u32::try_from(zip.len()).expect("fixture fits u32") - cd_offset;
+        // End of central directory record.
+        zip.extend_from_slice(&0x0605_4b50u32.to_le_bytes());
+        zip.extend_from_slice(&0u16.to_le_bytes()); // disk
+        zip.extend_from_slice(&0u16.to_le_bytes()); // CD start disk
+        zip.extend_from_slice(&1u16.to_le_bytes()); // entries on disk
+        zip.extend_from_slice(&1u16.to_le_bytes()); // entries total
+        zip.extend_from_slice(&cd_size.to_le_bytes());
+        zip.extend_from_slice(&cd_offset.to_le_bytes());
+        zip.extend_from_slice(&0u16.to_le_bytes()); // comment length
+        fs::write(path, &zip).expect("write zip fixture");
+    }
+
+    /// Whether the system `tar` is bsdtar (libarchive), which reads
+    /// zip archives. GNU tar cannot (verified: GNU tar 1.35 rejects
+    /// both pinned zip assets), so the zip-extraction test below is
+    /// skipped — not failed — on GNU-tar-only systems; the dispatch
+    /// itself is covered offline by `tar_extract_args_dispatch_by_extension`.
+    #[cfg(unix)]
+    fn system_tar_is_bsdtar() -> bool {
+        let Ok(output) = std::process::Command::new("tar").arg("--version").output() else {
+            return false;
+        };
+        let mut text = String::from_utf8_lossy(&output.stdout).into_owned();
+        text.push_str(&String::from_utf8_lossy(&output.stderr));
+        text.to_ascii_lowercase().contains("bsdtar")
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn install_from_archive_extracts_a_zip_with_a_root_binary() {
+        use std::os::unix::fs::PermissionsExt as _;
+        // Skipped on GNU-tar systems (see system_tar_is_bsdtar): on
+        // macOS/Windows the shipped `tar` is bsdtar and this runs.
+        if !system_tar_is_bsdtar() {
+            return;
+        }
+        let dir = tempfile::tempdir().expect("tempdir");
+        let archive = dir.path().join("ffmpeg-macos-arm64.zip");
+        write_stored_zip(
+            &archive,
+            "ffmpeg",
+            b"#!/bin/sh\necho 'ffmpeg version 9.1-test-mac'\n",
+        );
+        let sha256 = sha256_file(&archive).expect("hash zip fixture");
+        let spec = ToolSpec {
+            tool: Tool::Ffmpeg,
+            file_name: "ffmpeg-macos-arm64.zip".to_string(),
+            url: "http://127.0.0.1/ffmpeg-macos-arm64.zip".to_string(),
+            sha256,
+            kind: InstallKind::Archive,
+        };
+        let tools = dir.path().join("tools");
+        let installed = install_from_archive_with_spec(&archive, Tool::Ffmpeg, &tools, &spec)
+            .expect("install ffmpeg from macos-style zip");
+        assert_eq!(installed, tools.join("ffmpeg"));
+        let body = fs::read_to_string(&installed).expect("read installed ffmpeg");
+        assert!(body.contains("ffmpeg version 9.1-test-mac"), "{body}");
+        let mode = fs::metadata(&installed)
+            .expect("metadata")
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o755, "installed ffmpeg is executable");
+        assert!(!tools.join("ffmpeg-extract.tmp").exists());
     }
 
     #[test]
