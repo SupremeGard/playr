@@ -126,10 +126,32 @@ fn parse_nfo_poster(text: &str) -> Option<String> {
     None
 }
 
+/// How many video files sit directly in `dir` (non-recursive). Used to
+/// decide whether folder-level art belongs to a single movie.
+fn count_video_files(dir: &Path) -> usize {
+    const VIDEO_EXTS: &[&str] = &[
+        "mp4", "m4v", "mkv", "webm", "ogv", "avi", "mov", "flv", "wmv", "ts", "m2ts", "mpg", "mpeg",
+    ];
+    std::fs::read_dir(dir).map_or(0, |entries| {
+        entries
+            .flatten()
+            .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_file()))
+            .filter(|entry| {
+                entry
+                    .path()
+                    .extension()
+                    .and_then(|ext| ext.to_str())
+                    .is_some_and(|ext| VIDEO_EXTS.contains(&ext.to_ascii_lowercase().as_str()))
+            })
+            .count()
+    })
+}
+
 /// Local artwork for a video file, Jellyfin precedence — external images
 /// placed alongside the media win over remote providers:
 /// 1. `{stem}-poster|cover|folder.{jpg,png,webp}` next to the file,
-/// 2. `poster|cover|folder.*` in the same folder (per-movie folder),
+/// 2. `poster|cover|folder.*` in the same folder — only when this is the
+///    folder's sole video (per-movie folder convention),
 /// 3. `{stem}.nfo` `<poster>`/`<thumb>` pointing at an existing local file
 ///    (absolute or relative to the media folder).
 ///
@@ -150,11 +172,17 @@ fn local_artwork_for(video: &Path) -> Option<PathBuf> {
             }
         }
     }
-    for base in ["poster", "cover", "folder"] {
-        for ext in EXTS {
-            let candidate = dir.join(format!("{base}.{ext}"));
-            if candidate.is_file() {
-                return Some(candidate);
+    // Folder-level art is per-movie-folder by convention (Jellyfin):
+    // only apply it when this folder holds exactly one video, so a
+    // cover.jpg in a shared downloads folder cannot stamp the same
+    // poster onto every movie in it.
+    if count_video_files(dir) == 1 {
+        for base in ["poster", "cover", "folder"] {
+            for ext in EXTS {
+                let candidate = dir.join(format!("{base}.{ext}"));
+                if candidate.is_file() {
+                    return Some(candidate);
+                }
             }
         }
     }
@@ -262,7 +290,14 @@ mod tests {
 
         let stem_poster = dir.path().join("My Film (2020)-poster.png");
         std::fs::write(&stem_poster, b"x").expect("stem poster");
-        assert_eq!(local_artwork_for(&video), Some(stem_poster));
+        assert_eq!(local_artwork_for(&video), Some(stem_poster.clone()));
+
+        // Folder-level art must not leak onto other movies in a shared
+        // folder: with a second video present, cover.jpg no longer applies
+        // (stem-specific art still would).
+        std::fs::remove_file(&stem_poster).expect("remove stem poster");
+        std::fs::write(dir.path().join("Other Film (2021).mkv"), b"").expect("second video");
+        assert_eq!(local_artwork_for(&video), None);
 
         let dir2 = tempfile::tempdir().expect("tempdir2");
         let video2 = dir2.path().join("Other (2021).mkv");
