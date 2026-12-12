@@ -4,6 +4,17 @@ All notable changes to this project are documented here, following
 [Keep a Changelog](https://keepachangelog.com/) loosely. Versions follow
 Cargo's 0.x semantics: a minor bump may break the library API.
 
+## [Unreleased]
+
+### Fixed
+
+- Download progress is now streamed live: `--download` and the merged
+  temp-file download for playback forward yt-dlp's stderr to the
+  terminal as each progress update arrives instead of buffering it
+  until yt-dlp exits (a long download no longer looks frozen).
+  Outdated-extractor warning segments are still held back, so the
+  heal-and-retry never flashes a stale warning before the retry.
+
 ## [1.3.0] - 2026-12-12
 
 ### Added

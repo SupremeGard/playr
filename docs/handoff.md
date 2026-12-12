@@ -78,7 +78,9 @@ a loopback fixture HTTP server (endpoint envs `PLAYR_KNABEN_URL`,
 - Intel-Mac ffmpeg asset is compile-verified only (no Intel Mac available).
 - Outdated-extractor retry doesn't cover paths with no stderr detail channel
   beyond download/pipe/list-formats/merged (all covered now except `--pipe`
-  grandchild-stderr edge); download progress stderr is buffered, not live.
+  grandchild-stderr edge). Download/merged progress stderr now streams
+  live (`ytdlp::run_streaming`/`StderrPump`, outdated segments held back);
+  `--list-formats` output remains captured-and-replayed by design.
 - Subtitle language *selection* when multiple tagged subs exist uses
   preference tiers (`--sub-lang`), not an interactive picker.
 - v2-only (BEP-52) magnets unsupported (v1 infohash required).

@@ -4,8 +4,9 @@
 //! invocation to run and turns its output into typed results, while the
 //! orchestration in [`crate::run`] decides what to do with them.
 
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Command, ExitStatus, Stdio};
 
 use tracing::debug;
 
@@ -183,6 +184,13 @@ impl YtDlp {
 
     /// Download to `dir` without playing, printing each finished path.
     ///
+    /// yt-dlp's stderr (progress and warnings) is streamed to our own
+    /// stderr live as it arrives — a long download no longer looks frozen
+    /// until it finishes — except segments carrying an outdated-extractor
+    /// marker, which are held back so a heal-and-retry by the caller does
+    /// not flash the stale warning before the retry's own output. The
+    /// full stderr is still captured for that classification.
+    ///
     /// # Errors
     ///
     /// Returns [`Error::YtDlp`] when yt-dlp exits non-zero and [`Error::Io`]
@@ -201,36 +209,26 @@ impl YtDlp {
         command
             .arg(&template)
             .args(["--print", "after_move:filepath"])
-            .arg(target)
-            .stdout(Stdio::piped())
-            // Captured (was inherited) so an outdated-extractor failure
-            // can be classified for `run`'s heal-and-retry; replayed on
-            // success / non-outdated failure below to preserve the
-            // user-visible progress and warnings.
-            .stderr(Stdio::piped());
+            .arg(target);
 
         if dry_run {
             println!("{}", describe(&command));
             return Ok(());
         }
 
-        let output = command.output()?;
+        // stderr streams live (see `run_streaming`); nothing is replayed
+        // afterwards, so a failure must not print it a second time.
+        let output = run_streaming(&mut command)?;
         let stderr = String::from_utf8_lossy(&output.stderr);
         if !output.status.success() {
             // As in `fetch_with`: keep the outdated line itself as the
-            // detail so the caller can match on it; do not replay the
-            // rest of this attempt's stderr (a heal retry re-runs the
-            // download and replays its own output instead).
+            // detail so the caller can match on it. The outdated segment
+            // was held back during streaming, so a heal retry shows only
+            // its own output.
             if let Some(line) = outdated_line(&stderr) {
                 return Err(Error::YtDlpFailed { detail: line });
             }
-            if !stderr.is_empty() {
-                eprint!("{stderr}");
-            }
             return Err(Error::YtDlpDownloadFailed);
-        }
-        if !stderr.is_empty() {
-            eprint!("{stderr}");
         }
 
         for line in String::from_utf8_lossy(&output.stdout)
@@ -268,10 +266,11 @@ impl YtDlp {
         command
             .arg(&template)
             .args(["--print", "after_move:filepath"])
-            .arg(target)
-            .stderr(Stdio::piped());
+            .arg(target);
 
-        let output = command.output()?;
+        // stderr streams live (progress is visible while the merge
+        // downloads) and is captured for the classification below.
+        let output = run_streaming(&mut command)?;
         if !output.status.success() {
             let report = String::from_utf8_lossy(&output.stderr);
             // Preserve the outdated-extractor warning as the detail:
@@ -327,6 +326,118 @@ pub(crate) fn is_outdated(text: &str) -> bool {
     outdated_line(text).is_some()
 }
 
+/// Output of a [`run_streaming`] child: status, captured stdout, and the
+/// captured stderr (everything yt-dlp wrote, including any segment that
+/// was held back from the live stream).
+struct StreamedOutput {
+    status: ExitStatus,
+    stdout: Vec<u8>,
+    stderr: Vec<u8>,
+}
+
+/// Bound on retained stderr capture: a long download's progress segments
+/// would otherwise accumulate without limit just for classification,
+/// which only ever needs the tail (the ERROR / outdated lines).
+const MAX_CAPTURED_STDERR: usize = 256 * 1024;
+
+/// Run `command` with stdout and stderr piped: stdout is collected whole
+/// (callers read one `--print` filepath line from it), while stderr is
+/// pumped to our own stderr as each `\n`- or `\r`-terminated segment
+/// arrives — yt-dlp progress updates end in `\r`, so segment-wise
+/// forwarding is what makes progress live — and captured in full for
+/// classification. A segment carrying an outdated-extractor marker is
+/// captured but *not* forwarded: the caller heals and retries, and the
+/// stale warning must not appear before the retry's output.
+///
+/// # Errors
+///
+/// Returns [`Error::Io`] when the subprocess cannot be spawned or waited on.
+fn run_streaming(command: &mut Command) -> Result<StreamedOutput> {
+    command.stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = command.spawn()?;
+    let mut child_stdout = child.stdout.take().expect("stdout was piped");
+    let mut child_stderr = child.stderr.take().expect("stderr was piped");
+
+    let stderr_thread = std::thread::spawn(move || {
+        let err = std::io::stderr();
+        let mut sink = err.lock();
+        let mut pump = StderrPump::default();
+        let mut buf = [0u8; 8192];
+        loop {
+            match child_stderr.read(&mut buf) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => pump.feed(&buf[..n], &mut sink),
+            }
+        }
+        pump.finish(&mut sink)
+    });
+
+    let mut stdout = Vec::new();
+    let stdout_result = child_stdout.read_to_end(&mut stdout);
+    let status = child.wait()?;
+    stdout_result?;
+    let stderr = stderr_thread.join().unwrap_or_default();
+
+    Ok(StreamedOutput {
+        status,
+        stdout,
+        stderr,
+    })
+}
+
+/// Forwards stderr bytes to a sink segment-by-segment as they arrive,
+/// capturing every byte. Segments are delimited by `\n` or `\r` (kept
+/// with the segment) so `\r` progress updates flush immediately instead
+/// of waiting for a newline that may never come. A completed segment
+/// carrying an outdated-extractor marker is captured but not forwarded.
+#[derive(Default)]
+struct StderrPump {
+    segment: Vec<u8>,
+    captured: Vec<u8>,
+}
+
+impl StderrPump {
+    fn feed(&mut self, bytes: &[u8], sink: &mut impl Write) {
+        for &byte in bytes {
+            self.segment.push(byte);
+            if matches!(byte, b'\n' | b'\r') {
+                self.flush_segment(sink);
+            }
+        }
+    }
+
+    /// Flush any unterminated tail segment and return the capture.
+    fn finish(mut self, sink: &mut impl Write) -> Vec<u8> {
+        self.flush_segment(sink);
+        self.captured
+    }
+
+    fn flush_segment(&mut self, sink: &mut impl Write) {
+        if self.segment.is_empty() {
+            return;
+        }
+        self.captured.extend_from_slice(&self.segment);
+        if self.captured.len() > MAX_CAPTURED_STDERR {
+            self.captured
+                .drain(..self.captured.len() - MAX_CAPTURED_STDERR / 2);
+        }
+        if !segment_is_outdated(&self.segment) {
+            // Best-effort: a broken stderr pipe must not fail a download
+            // that is otherwise succeeding.
+            let _ = sink.write_all(&self.segment);
+            let _ = sink.flush();
+        }
+        self.segment.clear();
+    }
+}
+
+/// Whether one stderr segment carries an outdated-extractor marker
+/// (the same substrings [`outdated_line`] looks for).
+fn segment_is_outdated(segment: &[u8]) -> bool {
+    let text = String::from_utf8_lossy(segment).to_ascii_lowercase();
+    text.contains("outdated") || text.contains("please update")
+}
+
 /// The first line of `report` carrying an outdated-extractor marker.
 fn outdated_line(report: &str) -> Option<String> {
     report
@@ -356,6 +467,56 @@ mod tests {
             outdated_line("noise\nPlease update yt-dlp\nother").as_deref(),
             Some("Please update yt-dlp")
         );
+    }
+
+    #[test]
+    fn pump_forwards_cr_progress_immediately() {
+        let mut pump = StderrPump::default();
+        let mut sink: Vec<u8> = Vec::new();
+        // No newline anywhere: the `\r`-terminated update must be out
+        // after this feed, before any later segment is ever sent.
+        pump.feed(b"[download]  42.0% of 10MiB\r", &mut sink);
+        assert_eq!(sink, b"[download]  42.0% of 10MiB\r");
+        pump.feed(b"[download] 100.0% of 10MiB\n", &mut sink);
+        assert_eq!(
+            sink,
+            b"[download]  42.0% of 10MiB\r[download] 100.0% of 10MiB\n"
+        );
+        let captured = pump.finish(&mut sink);
+        assert_eq!(captured, sink);
+    }
+
+    #[test]
+    fn pump_holds_back_outdated_segments_split_across_feeds() {
+        let mut pump = StderrPump::default();
+        let mut sink: Vec<u8> = Vec::new();
+        // The marker word itself is split over two reads; detection must
+        // work on the assembled segment, not on either chunk.
+        pump.feed(b"WARNING: You are using an out", &mut sink);
+        pump.feed(b"dated version of yt-dlp. Please update.\n", &mut sink);
+        pump.feed(b"[download] healed progress\n", &mut sink);
+        let captured = pump.finish(&mut sink);
+        assert_eq!(sink, b"[download] healed progress\n");
+        // Held back from the terminal, but captured for classification.
+        assert!(String::from_utf8_lossy(&captured).contains("outdated version"));
+    }
+
+    #[test]
+    fn pump_captures_everything_and_flushes_unterminated_tail() {
+        let mut pump = StderrPump::default();
+        let mut sink: Vec<u8> = Vec::new();
+        pump.feed(b"ERROR: HTTP Error 403: Forbidden", &mut sink);
+        assert!(sink.is_empty(), "no delimiter yet, nothing forwarded");
+        let captured = pump.finish(&mut sink);
+        assert_eq!(sink, b"ERROR: HTTP Error 403: Forbidden");
+        assert_eq!(captured, sink);
+    }
+
+    #[test]
+    fn segment_outdated_match_is_case_insensitive() {
+        assert!(segment_is_outdated(b"ERROR: PLEASE UPDATE now\n"));
+        assert!(segment_is_outdated(b"OutDated yt-dlp\n"));
+        assert!(!segment_is_outdated(b"[download] 100%\n"));
     }
 
     #[test]

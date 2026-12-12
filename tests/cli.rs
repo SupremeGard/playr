@@ -1884,6 +1884,79 @@ fn download_generic_failure_keeps_generic_message_and_replays_stderr() {
         .stderr(predicate::str::contains("HTTP Error 403"));
 }
 
+/// Download progress is streamed live: the first progress line must
+/// reach playr's stderr while the fake yt-dlp is still sleeping before
+/// its second line, not buffered until the download finishes.
+#[test]
+fn download_stderr_progress_streams_live_before_exit() {
+    use std::io::BufRead;
+    use std::process::{Command as StdCommand, Stdio};
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let ytdlp = script(
+        dir.path(),
+        "fake-ytdlp",
+        "echo '[download] early progress' >&2\n\
+         sleep 2\n\
+         echo '[download] late progress' >&2\n\
+         echo 'some-file.mp4'\nexit 0",
+    );
+
+    let mut child = StdCommand::new(env!("CARGO_BIN_EXE_playr"))
+        .env("XDG_DATA_HOME", dir.path().join("data"))
+        .arg("--ytdlp-bin")
+        .arg(&ytdlp)
+        .arg("--download")
+        .arg("--to")
+        .arg(dir.path().join("out"))
+        .arg("https://example.com/watch/1")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn playr");
+
+    let mut child_stderr = child.stderr.take().expect("stderr piped");
+    let (tx, rx) = mpsc::channel::<String>();
+    std::thread::spawn(move || {
+        let mut reader = std::io::BufReader::new(&mut child_stderr);
+        let mut line = String::new();
+        loop {
+            line.clear();
+            match reader.read_line(&mut line) {
+                Ok(0) | Err(_) => break,
+                Ok(_) => {
+                    if tx.send(line.clone()).is_err() {
+                        break;
+                    }
+                }
+            }
+        }
+    });
+
+    let first = rx
+        .recv_timeout(Duration::from_secs(1))
+        .expect("early progress must stream live, before the download ends");
+    assert!(first.contains("early progress"), "first line: {first}");
+    assert!(
+        child.try_wait().expect("try_wait").is_none(),
+        "playr exited before the fake yt-dlp finished sleeping"
+    );
+
+    let mut seen_late = false;
+    while let Ok(line) = rx.recv_timeout(Duration::from_secs(5)) {
+        if line.contains("late progress") {
+            seen_late = true;
+            break;
+        }
+    }
+    assert!(seen_late, "late progress line never arrived");
+
+    let status = child.wait().expect("wait playr");
+    assert!(status.success(), "playr failed: {status}");
+}
+
 #[test]
 fn download_success_replays_stderr_progress() {
     let dir = tempfile::tempdir().expect("tempdir");
