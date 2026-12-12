@@ -62,7 +62,8 @@ fn clean_title_for_lookup(title: &str) -> String {
     let mut kept: Vec<&str> = Vec::new();
     for token in cleaned.split_whitespace() {
         let lower = token.to_ascii_lowercase();
-        let is_year = lower.len() == 4 && lower.bytes().all(|b| b.is_ascii_digit());
+        let bare = lower.trim_matches(|c: char| !c.is_alphanumeric());
+        let is_year = bare.len() == 4 && bare.bytes().all(|b| b.is_ascii_digit());
         if is_year || STOP_TOKENS.contains(&lower.as_str()) {
             break;
         }
@@ -1041,6 +1042,10 @@ mod tests {
             "Batman Begins"
         );
         assert_eq!(clean_title_for_lookup("Sintel"), "Sintel");
+        assert_eq!(
+            clean_title_for_lookup("Spiderman No Way Home (2021)"),
+            "Spiderman No Way Home"
+        );
         assert_eq!(clean_title_for_lookup("  "), "  ".trim());
     }
 }

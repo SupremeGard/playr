@@ -482,6 +482,25 @@ fn normalize_title_key(title: &str) -> String {
     out.trim().to_string()
 }
 
+/// Spaceless comparison key: "Spider-Man" and "Spiderman" both become
+/// "spiderman", so hyphenation/word-split differences cannot miss.
+fn compact_title_key(title: &str) -> String {
+    normalize_title_key(title).replace(' ', "")
+}
+
+/// Year from an iTunes `releaseDate` in ISO (`2005-06-15T…`) or US
+/// (`06/15/2005`) format.
+fn itunes_release_year(date: &str) -> Option<i64> {
+    let first_four = date.get(..4)?;
+    if first_four.bytes().all(|b| b.is_ascii_digit()) {
+        return first_four.parse().ok();
+    }
+    date.rsplit('/')
+        .next()
+        .and_then(|year| year.get(..4))
+        .and_then(|year| year.parse().ok())
+}
+
 /// Upgrade an iTunes artwork URL (`…/100x100bb.jpg`) to 600px.
 fn upgrade_itunes_artwork(url: &str) -> String {
     url.replace("100x100bb", "600x600bb")
@@ -503,7 +522,7 @@ fn parse_itunes_poster(
             _ => itunes_kind == "tv-episode" || itunes_kind == "tv-season",
         }
     }
-    let want_key = normalize_title_key(want_title);
+    let want_key = compact_title_key(want_title);
     let candidates: Vec<(String, Option<i64>, String, String)> = value
         .get("results")
         .and_then(Value::as_array)?
@@ -515,12 +534,11 @@ fn parse_itunes_poster(
             let year = item
                 .get("releaseDate")
                 .and_then(Value::as_str)
-                .and_then(|date| date.get(..4))
-                .and_then(|year| year.parse::<i64>().ok());
+                .and_then(itunes_release_year);
             let artwork = item.get("artworkUrl100").and_then(Value::as_str)?;
             let kind = item.get("kind").and_then(Value::as_str).unwrap_or("");
             Some((
-                normalize_title_key(name),
+                compact_title_key(name),
                 year,
                 artwork.to_string(),
                 kind.to_string(),
@@ -545,10 +563,11 @@ fn parse_itunes_poster(
                 .split_whitespace()
                 .filter(|token| !(token.len() == 4 && token.bytes().all(|b| b.is_ascii_digit())))
                 .collect::<Vec<_>>()
-                .join(" ");
+                .join("");
             candidates.iter().find(|(name, _, _, kind)| {
                 kind_matches(kind, want_kind)
                     && !name.is_empty()
+                    && !core.is_empty()
                     && (name.contains(&core) || core.contains(name.as_str()))
             })
         });
@@ -842,6 +861,19 @@ mod tests {
         assert_eq!(
             parse_itunes_poster(&mixed, "Batman Begins", Some(2005), "movie").as_deref(),
             Some("https://example.com/movie600x600bb.jpg")
+        );
+        // Hyphenation + extended-version suffix + US date format: the
+        // torrent-cleaned query has no hyphen, iTunes spells it with one.
+        let spidey = json!({
+            "results": [
+                {"kind": "feature-movie", "trackName": "Spider-Man: No Way Home (Extended Version)",
+                 "releaseDate": "09/02/2022 07:00:00",
+                 "artworkUrl100": "https://example.com/spidey100x100bb.jpg"}
+            ]
+        });
+        assert_eq!(
+            parse_itunes_poster(&spidey, "Spiderman No Way Home", Some(2021), "movie").as_deref(),
+            Some("https://example.com/spidey600x600bb.jpg")
         );
     }
 
