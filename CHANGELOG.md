@@ -8,6 +8,11 @@ Cargo's 0.x semantics: a minor bump may break the library API.
 
 ### Changed
 
+- VISTORA: TMDB API key is now a Settings field (masked input, persisted
+  in `vistora-settings.json`, winning over `TMDB_API_KEY` env) instead
+  of env-only. The keyless iTunes artwork fallback was removed; remote
+  artwork is TMDB-only, with Jellyfin-style local sidecar images
+  (`poster.jpg`/`cover.jpg`/`.nfo`) taking precedence for library files.
 - Minimum supported Rust version raised from 1.85 to 1.100 (the floor
   `gpui-kit` 0.13 requires for the new VISTORA front-end). Existing
   dependency pins chosen for 1.85 are unchanged.

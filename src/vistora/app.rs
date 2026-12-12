@@ -77,11 +77,15 @@ fn clean_title_for_lookup(title: &str) -> String {
     }
 }
 
-/// Best-effort poster enrichment for the first `budget` hits without
-/// artwork: TMDB (year-matched) when a key is configured, otherwise the
-/// keyless iTunes artwork lookup. Blocking network — background executor
-/// only; failures leave the placeholder in place.
+/// Best-effort TMDB poster enrichment for the first `budget` hits without
+/// artwork (year-matched when possible). No key configured means no
+/// remote artwork — local sidecars (already resolved by the library
+/// service) remain the keyless source. Blocking network — background
+/// executor only; failures leave the placeholder in place.
 fn enrich_posters(hits: &mut [MediaRef], budget: usize) {
+    if !metadata_service::has_api_key() {
+        return;
+    }
     let mut remaining = budget;
     for hit in hits.iter_mut() {
         if remaining == 0 {
@@ -101,21 +105,16 @@ fn enrich_posters(hits: &mut [MediaRef], budget: usize) {
             continue;
         }
         let mut poster_url: Option<String> = None;
-        if metadata_service::has_api_key() {
-            let results = metadata_service::search(&query, kind);
-            if let Some(title) = results
-                .iter()
-                .find(|title| title.poster_url.is_some() && title.year == hit.year)
-                .or_else(|| results.iter().find(|title| title.poster_url.is_some()))
-            {
-                poster_url.clone_from(&title.poster_url);
-                if hit.rating.is_none() && title.rating > 0.0 {
-                    hit.rating = Some(title.rating);
-                }
+        let results = metadata_service::search(&query, kind);
+        if let Some(title) = results
+            .iter()
+            .find(|title| title.poster_url.is_some() && title.year == hit.year)
+            .or_else(|| results.iter().find(|title| title.poster_url.is_some()))
+        {
+            poster_url.clone_from(&title.poster_url);
+            if hit.rating.is_none() && title.rating > 0.0 {
+                hit.rating = Some(title.rating);
             }
-        }
-        if poster_url.is_none() {
-            poster_url = metadata_service::itunes_poster_url(&query, hit.year, kind);
         }
         if let Some(url) = poster_url {
             hit.poster_path = artwork_service::fetch(&url);
@@ -177,6 +176,7 @@ pub struct VistoraView {
     settings_subtitle: Entity<InputState>,
     settings_library: Entity<InputState>,
     settings_ytdlp: Entity<InputState>,
+    settings_tmdb: Entity<InputState>,
     watchlist: Vec<WatchlistItem>,
     status: Option<String>,
 }
@@ -209,6 +209,11 @@ impl VistoraView {
             InputState::new(window, cx)
                 .default_value(settings.ytdlp_bin.clone().unwrap_or_default())
         });
+        let settings_tmdb = cx.new(|cx| {
+            InputState::new(window, cx)
+                .masked(true)
+                .default_value(settings.tmdb_api_key.clone().unwrap_or_default())
+        });
 
         let mut view = Self {
             page: Page::Home,
@@ -240,6 +245,7 @@ impl VistoraView {
             settings_subtitle,
             settings_library,
             settings_ytdlp,
+            settings_tmdb,
             watchlist: watchlist_service::list(),
             status: None,
         };
@@ -653,6 +659,7 @@ impl VistoraView {
             &self.settings_subtitle,
             &self.settings_library,
             &self.settings_ytdlp,
+            &self.settings_tmdb,
             self.diagnostics.as_ref(),
             handlers.save_settings.clone(),
             handlers.cycle_quality.clone(),
@@ -900,6 +907,14 @@ impl VistoraView {
                 .collect(),
             ytdlp_bin: {
                 let value = read(&self.settings_ytdlp.clone(), cx);
+                if value.is_empty() {
+                    None
+                } else {
+                    Some(value)
+                }
+            },
+            tmdb_api_key: {
+                let value = read(&self.settings_tmdb.clone(), cx);
                 if value.is_empty() {
                     None
                 } else {

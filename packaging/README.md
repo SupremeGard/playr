@@ -91,10 +91,13 @@ cp packaging/vistora.desktop ~/.local/share/applications/
 cp packaging/playr.svg ~/.local/share/icons/hicolor/scalable/apps/playr.svg
 ```
 
-`TMDB_API_KEY` is optional: when set (falling back to
-`PLAYR_TMDB_API_KEY`), it enables TMDB trending, popular, search, and
-details metadata; when unset, those sections are simply absent and the
-app otherwise works as normal.
+A TMDB API key is optional: set it in VISTORA's Settings (stored in
+`vistora-settings.json`; the `TMDB_API_KEY` / `PLAYR_TMDB_API_KEY`
+environment variables also work, with the Settings value winning). It
+enables TMDB trending, popular, search, and details metadata; without a
+key those sections are simply absent and the app otherwise works as
+normal. Local sidecar artwork (`poster.jpg`/`cover.jpg` next to a movie
+file, or a `.nfo` poster) always takes precedence, Jellyfin-style.
 
 Settings and history live next to each other under the state home
 (`$XDG_STATE_HOME`, or `~/.local/state` when unset):

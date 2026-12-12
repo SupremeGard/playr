@@ -330,9 +330,10 @@ plays it - a movie by title, an episode with its season and episode.
 sidebar navigation (Home, Explore, Search, Watchlist, Continue Watching,
 History, Local Library, Settings), cinematic Home rows fed by your real
 watch history and local library, TMDB trending/popular rows and artwork
-when `TMDB_API_KEY` is set in the environment, TVMaze episode lists with
-watched status, and settings (player, quality, subtitle language,
-library folders, yt-dlp binary) persisted next to the history file as
+when a TMDB API key is configured (Settings or `TMDB_API_KEY` env),
+TVMaze episode lists with watched status, and settings (player,
+quality, subtitle language, library folders, yt-dlp binary, TMDB API
+key) persisted next to the history file as
 `vistora-settings.json`. Playback always goes through the `playr`
 pipeline above (VLC/mpv, yt-dlp resolution, embedded torrent engine
 behind its VPN gate) — there is no built-in video decoder.

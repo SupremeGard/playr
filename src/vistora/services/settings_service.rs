@@ -32,6 +32,11 @@ pub struct UserSettings {
     pub library_dirs: Vec<String>,
     /// yt-dlp executable override, when set (else the default lookup).
     pub ytdlp_bin: Option<String>,
+    /// TMDB API key (user-supplied, free from themoviedb.org), when set.
+    /// Stored in plaintext in this VISTORA-only settings file — anyone
+    /// with access to this file can read it; env `TMDB_API_KEY` remains
+    /// an alternative and a set value here wins over the environment.
+    pub tmdb_api_key: Option<String>,
 }
 
 impl Default for UserSettings {
@@ -42,6 +47,7 @@ impl Default for UserSettings {
             subtitle_lang: None,
             library_dirs: Vec::new(),
             ytdlp_bin: None,
+            tmdb_api_key: None,
         }
     }
 }
@@ -89,6 +95,7 @@ impl UserSettings {
                 .map(ToString::to_string)
                 .collect(),
             ytdlp_bin: normalized_optional(self.ytdlp_bin.as_ref()),
+            tmdb_api_key: normalized_optional(self.tmdb_api_key.as_ref()),
         }
     }
 
@@ -172,8 +179,8 @@ pub fn save(settings: &UserSettings) -> Result<(), String> {
 
 /// `settings` as a JSON object (the normalized form), for persistence/tests.
 ///
-/// Keys are `player`, `quality_cap`, `subtitle_lang`, `library_dirs` and
-/// `ytdlp_bin`; unset options serialize as `null`.
+/// Keys are `player`, `quality_cap`, `subtitle_lang`, `library_dirs`,
+/// `ytdlp_bin` and `tmdb_api_key`; unset options serialize as `null`.
 #[must_use]
 pub fn to_json_value(settings: &UserSettings) -> Value {
     let settings = settings.normalized();
@@ -183,6 +190,7 @@ pub fn to_json_value(settings: &UserSettings) -> Value {
         "subtitle_lang": settings.subtitle_lang,
         "library_dirs": settings.library_dirs,
         "ytdlp_bin": settings.ytdlp_bin,
+        "tmdb_api_key": settings.tmdb_api_key,
     })
 }
 
@@ -230,6 +238,7 @@ pub fn from_json_value(value: &Value) -> UserSettings {
                     .collect()
             }),
         ytdlp_bin: optional("ytdlp_bin"),
+        tmdb_api_key: optional("tmdb_api_key"),
     }
 }
 
@@ -246,6 +255,7 @@ mod tests {
             subtitle_lang: Some("pt-BR".to_string()),
             library_dirs: vec!["/films".to_string(), "/shows".to_string()],
             ytdlp_bin: Some("/opt/yt-dlp".to_string()),
+            tmdb_api_key: None,
         }
     }
 
@@ -382,6 +392,7 @@ mod tests {
                 "/shows".to_string(),
             ],
             ytdlp_bin: Some("  yt-dlp ".to_string()),
+            tmdb_api_key: None,
         };
         let normalized = settings.normalized();
         assert_eq!(normalized.player, "mpv --fs");
@@ -396,6 +407,7 @@ mod tests {
         let settings = UserSettings {
             subtitle_lang: Some("   ".to_string()),
             ytdlp_bin: Some(String::new()),
+            tmdb_api_key: None,
             ..UserSettings::default()
         };
         let normalized = settings.normalized();
@@ -433,6 +445,7 @@ mod tests {
             subtitle_lang: Some(String::new()),
             library_dirs: vec![String::new(), "  ".to_string()],
             ytdlp_bin: Some("   ".to_string()),
+            tmdb_api_key: None,
             ..UserSettings::default()
         };
         assert!(settings.validate().is_ok());

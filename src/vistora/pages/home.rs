@@ -165,7 +165,7 @@ pub fn render(
             div()
                 .text_xs()
                 .text_color(cx.theme().muted_foreground)
-                .child("Tip: set TMDB_API_KEY to enable trending rows. Metadata by TMDB; this product uses the TMDB API but is not endorsed by TMDB."),
+                .child("Tip: add your TMDB API key in Settings to enable trending rows. Metadata by TMDB; this product uses the TMDB API but is not endorsed by TMDB."),
         );
     }
 
