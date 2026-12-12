@@ -234,6 +234,10 @@ pub(crate) fn ranked_subtitle_candidates(
 /// exact `Movie.srt` beats `Movie.en.srt` for `--sub-lang en`.
 ///
 /// `None` when the torrent carries no subtitle.
+// Production playback now resolves via `ranked_subtitle_candidates`
+// directly, so this is exercised only by tests pinning the invariant
+// that the ranked head is the automatic winner.
+#[allow(dead_code)]
 #[must_use]
 pub(crate) fn choose_subtitle(
     files: &[TorrentFile],
@@ -258,8 +262,6 @@ pub(crate) fn choose_subtitle(
 /// trimmed input is neither empty, `n`/`none`/`0`, nor a number in
 /// `1..=candidate_count` (including out-of-range, negative, and
 /// non-numeric input).
-// Consumed by the interactive picker wired up in a later phase.
-#[allow(dead_code)]
 pub(crate) fn parse_subtitle_pick(
     input: &str,
     candidate_count: usize,
@@ -284,9 +286,6 @@ pub(crate) fn parse_subtitle_pick(
 
 /// Human-readable file size: bytes below 1 KiB, then KiB, then MiB,
 /// each with one decimal place above the byte range.
-// Only reached via `format_subtitle_candidates`, itself pending its
-// Phase 2 consumer.
-#[allow(dead_code)]
 fn human_bytes(len: u64) -> String {
     if len < 1024 {
         format!("{len} B")
@@ -307,8 +306,6 @@ fn human_bytes(len: u64) -> String {
 /// tag, ` ({size})`, and ` (default)` on the line at position
 /// `default_index` (0-based into `ranked`).
 #[must_use]
-// Consumed by the interactive picker wired up in a later phase.
-#[allow(dead_code)]
 pub(crate) fn format_subtitle_candidates(
     files: &[TorrentFile],
     ranked: &[usize],
