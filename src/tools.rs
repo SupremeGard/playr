@@ -150,29 +150,48 @@ fn asset_sha256(tool: Tool, os: &str) -> Option<&'static str> {
     }
 }
 
+/// Trimmed, non-empty value of environment variable `name`, if any.
+/// Shared by the per-tool provisioning overrides below (test hooks).
+fn env_override(name: &str) -> Option<String> {
+    std::env::var(name)
+        .ok()
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+}
+
 /// Environment override for the ffmpeg archive URL, when set and
 /// non-empty. Test hook (fixture-server e2e): lets tests point
 /// provisioning at a local archive instead of the pinned BtbN URL.
 fn ffmpeg_url_override() -> Option<String> {
-    std::env::var("PLAYR_FFMPEG_ARCHIVE_URL")
-        .ok()
-        .map(|value| value.trim().to_string())
-        .filter(|value| !value.is_empty())
+    env_override("PLAYR_FFMPEG_ARCHIVE_URL")
 }
 
 /// Environment override for the ffmpeg archive SHA-256, when set and
 /// non-empty. Test hook paired with [`ffmpeg_url_override`].
 fn ffmpeg_sha256_override() -> Option<String> {
-    std::env::var("PLAYR_FFMPEG_SHA256")
-        .ok()
-        .map(|value| value.trim().to_string())
-        .filter(|value| !value.is_empty())
+    env_override("PLAYR_FFMPEG_SHA256")
+}
+
+/// Environment override for the yt-dlp binary URL, when set and
+/// non-empty. Test hook (fixture-server e2e): lets tests point the
+/// outdated-extractor heal (`provision_force`) at a local fake binary
+/// instead of the pinned GitHub release, so the heal-and-retry paths
+/// are testable offline. Paired with [`ytdlp_sha256_override`].
+fn ytdlp_url_override() -> Option<String> {
+    env_override("PLAYR_YTDLP_URL")
+}
+
+/// Environment override for the yt-dlp binary SHA-256, when set and
+/// non-empty. Test hook paired with [`ytdlp_url_override`].
+fn ytdlp_sha256_override() -> Option<String> {
+    env_override("PLAYR_YTDLP_SHA256")
 }
 
 /// Full spec for `tool` on `os`, or `None` when no pinned build exists
 /// for that OS (e.g. `ffmpeg` on macOS, where BtbN publishes none).
 /// Pure except for URL formatting and — for `ffmpeg` only — the
-/// `PLAYR_FFMPEG_ARCHIVE_URL` / `PLAYR_FFMPEG_SHA256` test overrides:
+/// `PLAYR_FFMPEG_ARCHIVE_URL` / `PLAYR_FFMPEG_SHA256` test overrides
+/// (ffmpeg) and `PLAYR_YTDLP_URL` / `PLAYR_YTDLP_SHA256` (yt-dlp):
 /// when either is set, it replaces that field of the pinned spec (and
 /// can synthesise a spec on an OS with no pinned build).
 #[must_use]
@@ -183,6 +202,36 @@ pub(crate) fn spec(tool: Tool, os: &str) -> Option<ToolSpec> {
         Tool::YtDlp => InstallKind::DirectBinary,
         Tool::Ffmpeg => InstallKind::Archive,
     };
+    if tool == Tool::YtDlp {
+        let url_override = ytdlp_url_override();
+        let sha_override = ytdlp_sha256_override();
+        if url_override.is_some() || sha_override.is_some() {
+            let file_name = pinned_file.map_or_else(
+                || {
+                    url_override
+                        .as_deref()
+                        .and_then(|url| url.rsplit('/').next())
+                        .filter(|name| !name.is_empty())
+                        .unwrap_or("yt-dlp")
+                        .to_string()
+                },
+                ToString::to_string,
+            );
+            let sha256 = sha_override.or_else(|| pinned_sha.map(ToString::to_string))?;
+            let url = url_override.unwrap_or_else(|| {
+                format!(
+                    "https://github.com/yt-dlp/yt-dlp/releases/download/{YTDLP_VERSION}/{file_name}"
+                )
+            });
+            return Some(ToolSpec {
+                tool,
+                file_name,
+                url,
+                sha256,
+                kind,
+            });
+        }
+    }
     if tool == Tool::Ffmpeg {
         let url_override = ffmpeg_url_override();
         let sha_override = ffmpeg_sha256_override();
@@ -1139,6 +1188,26 @@ mod tests {
         let installed = result.expect("install via env-overridden spec");
         assert_eq!(installed, tools.join("ffmpeg"));
         assert!(installed.exists());
+    }
+
+    #[test]
+    fn spec_honours_the_ytdlp_env_overrides() {
+        // Locked against `specs_pin_version_url_and_checksum` and the
+        // ffmpeg override test: `spec()` reads the process environment.
+        let _env = lock_spec_env();
+        std::env::set_var("PLAYR_YTDLP_URL", "http://127.0.0.1/yt-dlp_fake");
+        std::env::set_var("PLAYR_YTDLP_SHA256", "a".repeat(64));
+        let overridden = spec(Tool::YtDlp, "linux").expect("overridden yt-dlp spec");
+        std::env::remove_var("PLAYR_YTDLP_URL");
+        std::env::remove_var("PLAYR_YTDLP_SHA256");
+        assert_eq!(overridden.url, "http://127.0.0.1/yt-dlp_fake");
+        assert_eq!(overridden.sha256, "a".repeat(64));
+        // Pinned file name/kind are kept on a pinned OS.
+        assert_eq!(overridden.file_name, "yt-dlp_linux");
+        assert_eq!(overridden.kind, InstallKind::DirectBinary);
+        // Unset again: back to the pinned GitHub URL.
+        let pinned = spec(Tool::YtDlp, "linux").expect("pinned yt-dlp spec");
+        assert!(pinned.url.contains("github.com/yt-dlp"), "{}", pinned.url);
     }
 
     #[test]
