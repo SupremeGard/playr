@@ -69,9 +69,10 @@ Phase 0/1 commits on `main` (post-0.6.0, unreleased).
 - Done: `curl` subprocess replaced by in-process `ureq` everywhere
   (search engines + tool downloads), endpoints env-overridable.
 - Done since: ffmpeg provisioning on macOS (pinned Martin Riedl
-  arm64 build, verified SHA-256; Intel Macs get the arm64 asset under
-  the OS-only spec) and outdated-extractor heal-and-retry on the
-  --download, --pipe, and --list-formats paths too.
+  arm64 *and* x86_64 builds, verified SHA-256) with arch-aware specs
+  for yt-dlp/ffmpeg across Linux/Windows/macOS, and outdated-extractor
+  heal-and-retry on the --download, --pipe, and --list-formats paths
+  too.
 - Deferred: Windows zip extraction relies on bsdtar being the system
   `tar` (untested on a Windows host; CI now compiles/tests the lib
   there).
@@ -81,9 +82,11 @@ Phase 0/1 commits on `main` (post-0.6.0, unreleased).
 - Done: persistent watch history (`src/history.rs`, JSON under
   `$XDG_STATE_HOME/playr/history.json`) with resume positions, catalog
   plays recorded automatically (dry-runs excluded), `--next` with
-  TVMaze season rollover (`src/tvmaze.rs`, heuristic fallback), and
-  `--continue` resuming at the saved position (mpv IPC capture on
-  Unix; VLC/mpv resume args; VLC position capture via RC deferred).
+  TVMaze season rollover (`src/tvmaze.rs` with on-disk episode-list
+  cache, heuristic fallback), and `--continue` resuming at the saved
+  position (mpv IPC capture on Unix and Windows named pipes; VLC
+  position capture via `oldrc` RC socket on Unix, VLC 3 only —
+  failures degrade to no position, never fake positions).
 
 ## Phase 5 — Release matrix packaging ✅ done
 

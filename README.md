@@ -32,7 +32,7 @@ the Internet Archive film collection actually hold.
 | ---- | ---------- | ------------------------ |
 | Rust 1.85+ | building | `omarchy pkg add rustup` then `rustup default stable` |
 | `yt-dlp` | any web page | `omarchy pkg add yt-dlp`, or `playr setup` (managed copy) |
-| `ffmpeg` | streams that need merging | `omarchy pkg add ffmpeg`, or `playr setup` (managed copy: Linux/Windows/macOS-arm64) |
+| `ffmpeg` | streams that need merging | `omarchy pkg add ffmpeg`, or `playr setup` (managed copy: Linux/Windows/macOS) |
 | `vlc` (default player) | playback | `omarchy pkg add vlc` |
 | `mpv` (optional) | lighter player, better `--pipe` | `omarchy pkg add mpv` |
 
@@ -51,7 +51,15 @@ cargo install --path .
 ```
 
 That puts `playr` in `~/.cargo/bin`, which is already on your `PATH`, and makes
-future updates a rerun of the same command. Verify:
+future updates a rerun of the same command.
+
+Or install a prebuilt binary (Linux/macOS; checksum-verified) with:
+
+```bash
+curl -fsSL https://github.com/SupremeGard/playr/releases/latest/download/install.sh | sh
+```
+
+Verify:
 
 ```bash
 command -v playr
@@ -140,6 +148,7 @@ playr find [OPTIONS] <TITLE>... [-- <player args>...]
 | `--next` | Continue the most recently watched series at its next episode (from watch history in `$XDG_STATE_HOME/playr/history.json`) |
 | `--continue` | Resume the most recently played title at its saved position (mpv positions are captured via IPC; VLC/mpv both accept resume args) |
 | `--torrent-file <TEXT>` | For magnet playback: only play the torrent file whose path contains TEXT (case-insensitive) |
+| `--sub-lang <CODE>` | Preferred subtitle language for torrent playback (e.g. `en`, `pt-BR`; env `PLAYR_SUB_LANG`) |
 | `setup` | Ensure working `yt-dlp` and `ffmpeg`: report system/managed copies, or download the pinned managed ones (checksum-verified) |
 | `doctor` | Print a capability report: player, yt-dlp, ffmpeg, VPN interface, history path |
 | `--no-torrent` | Skip Knaben, YTS and 1337x; search only the Internet Archive film collection |
@@ -306,8 +315,8 @@ cargo test
 RUSTDOCFLAGS="-D warnings" cargo doc --no-deps
 ```
 
-The test suite is 169 unit tests (including proptest properties for the
-parsers and normalisation), 67 end-to-end tests that run the real binary
+The test suite is 177 unit tests (including proptest properties for the
+parsers and normalisation), 68 end-to-end tests that run the real binary
 against fake `yt-dlp` and player shell scripts plus a loopback fixture
 HTTP server, and 6 doctests, so
 nothing touches the network. CI (`.github/workflows/ci.yml`) runs the same

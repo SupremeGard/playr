@@ -4,6 +4,22 @@ All notable changes to this project are documented here, following
 [Keep a Changelog](https://keepachangelog.com/) loosely. Versions follow
 Cargo's 0.x semantics: a minor bump may break the library API.
 
+## [1.3.0] - 2026-12-12
+
+### Added
+
+- Arch-aware managed-tool specs: pinned ffmpeg builds for macOS
+  x86_64 (Martin Riedl) and Linux aarch64 (BtbN), plus yt-dlp assets
+  for Linux aarch64 and Windows arm64 — all SHA-256 verified.
+- VLC position capture during playback via the `oldrc` RC Unix
+  socket (VLC 3; best-effort, failures degrade to no position), in
+  both direct and `--pipe` modes, so `--continue` works with VLC too.
+- mpv IPC position capture on Windows via named pipes.
+- `--sub-lang <CODE>` (`PLAYR_SUB_LANG`): prefer subtitles tagged
+  with a language during torrent playback.
+- `scripts/install.sh`: checksum-verified installer from GitHub
+  Releases (also attached to future releases).
+
 ## [1.2.0] - 2026-12-12
 
 ### Added
