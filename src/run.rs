@@ -11,7 +11,7 @@ use std::path::PathBuf;
 
 use tracing::{debug, info};
 
-use crate::cli::{Cli, Command as CliCommand, FindArgs};
+use crate::cli::{Cli, Command as CliCommand, FindArgs, HistoryArgs};
 use crate::engine::SearchContext;
 use crate::error::{Error, Result};
 use crate::library;
@@ -45,13 +45,18 @@ enum Source {
 /// unresolved stream, search, player, download, or I/O); call
 /// [`Error::exit_code`] for the documented process exit code.
 pub fn run(cli: &Cli) -> Result<()> {
-    // Setup/doctor run before player parsing etc.: both are diagnostics
-    // about the environment, not playback, so an empty --player must not
-    // keep `doctor` from reporting (it is meant to exit 0 always).
+    // Setup/doctor/history run before player parsing etc.: all are
+    // diagnostics/inspection about the environment, not playback, so an
+    // empty --player must not keep `doctor` from reporting (it is meant
+    // to exit 0 always) or `history` from printing.
     match &cli.command {
         Some(CliCommand::Setup) => return setup(cli),
         Some(CliCommand::Doctor) => {
             doctor(cli);
+            return Ok(());
+        }
+        Some(CliCommand::History(args)) => {
+            history(args);
             return Ok(());
         }
         _ => {}
@@ -241,6 +246,97 @@ fn doctor(cli: &Cli) {
         "history: {}",
         crate::history::default_history_path().display()
     );
+}
+
+/// `playr history`: print the watch history, most recent first.
+///
+/// [`crate::history::load`] reads a missing or corrupt file as an empty
+/// history, so an empty history prints `{"entries":[]}` (JSON) or
+/// `no watch history` (text) rather than failing.
+fn history(args: &HistoryArgs) {
+    let history = crate::history::load(&crate::history::default_history_path());
+    if args.json {
+        println!("{}", history_json(&history.entries));
+    } else if history.entries.is_empty() {
+        println!("no watch history");
+    } else {
+        for (index, entry) in sorted_history_entries(&history.entries).iter().enumerate() {
+            println!("{}", history_line(index + 1, entry));
+        }
+    }
+}
+
+/// History entries in display order: `played_at` descending, with ties
+/// broken by later on-disk order first (the order `entries` is stored in).
+fn sorted_history_entries(
+    entries: &[crate::history::HistoryEntry],
+) -> Vec<&crate::history::HistoryEntry> {
+    let mut indexed: Vec<(usize, &crate::history::HistoryEntry)> =
+        entries.iter().enumerate().collect();
+    indexed.sort_by(|left, right| {
+        right
+            .1
+            .played_at
+            .cmp(&left.1.played_at)
+            .then_with(|| right.0.cmp(&left.0))
+    });
+    indexed.into_iter().map(|(_, entry)| entry).collect()
+}
+
+/// One text line for `playr history`:
+/// `{n}. {title}[ S{season:02}E{episode:02}] · resume {h:mm:ss|none} · played {played_at}`.
+fn history_line(n: usize, entry: &crate::history::HistoryEntry) -> String {
+    use crate::history::HistoryKind;
+
+    let episode_suffix = if entry.kind == HistoryKind::Episode {
+        match (entry.season, entry.episode) {
+            (Some(season), Some(episode)) => format!(" S{season:02}E{episode:02}"),
+            _ => String::new(),
+        }
+    } else {
+        String::new()
+    };
+    format!(
+        "{n}. {}{episode_suffix} · resume {} · played {}",
+        entry.title,
+        format_resume(entry.position_secs),
+        entry.played_at
+    )
+}
+
+/// A resume position as `h:mm:ss`, or `none` when none was recorded.
+fn format_resume(position_secs: Option<u64>) -> String {
+    position_secs.map_or_else(
+        || "none".to_string(),
+        |secs| format!("{}:{:02}:{:02}", secs / 3600, (secs % 3600) / 60, secs % 60),
+    )
+}
+
+/// One compact JSON object for `playr history --json`:
+/// `{"entries":[...]}` most recent first (see [`sorted_history_entries`]).
+/// Unlike the on-disk format, absent season/episode/position are explicit
+/// `null`s here for parser simplicity.
+fn history_json(entries: &[crate::history::HistoryEntry]) -> String {
+    use crate::history::HistoryKind;
+
+    let values: Vec<serde_json::Value> = sorted_history_entries(entries)
+        .iter()
+        .map(|entry| {
+            let kind = match entry.kind {
+                HistoryKind::Movie => "movie",
+                HistoryKind::Episode => "episode",
+            };
+            serde_json::json!({
+                "title": entry.title,
+                "kind": kind,
+                "season": entry.season,
+                "episode": entry.episode,
+                "played_at": entry.played_at,
+                "position_secs": entry.position_secs,
+            })
+        })
+        .collect();
+    serde_json::json!({ "entries": values }).to_string()
 }
 
 /// Label for a resolved yt-dlp binary in setup/doctor output.
@@ -1358,6 +1454,86 @@ mod tests {
         assert_eq!(
             latest_from_history(&history),
             Some(("Sintel".to_string(), None, None))
+        );
+    }
+
+    #[test]
+    fn history_json_orders_most_recent_first_ties_later_on_disk_first_and_nulls_are_explicit() {
+        use crate::history::HistoryEntry;
+
+        // Arrange: on-disk order is Sintel, Dark, Other, Tie Episode.
+        let entries = vec![
+            HistoryEntry::movie("Sintel", 100),
+            HistoryEntry::episode("Dark", Some(1), Some(2), 300).with_position(Some(3723)),
+            HistoryEntry::movie("Other Film", 200).with_position(Some(60)),
+            HistoryEntry::episode("Tie Show", Some(2), Some(1), 200),
+        ];
+
+        // Act
+        let text = history_json(&entries);
+        let value: serde_json::Value =
+            serde_json::from_str(&text).expect("history_json emits valid JSON");
+        let listed = value["entries"].as_array().expect("entries array");
+
+        // Assert: played_at descending; the 200 tie puts the later
+        // on-disk entry ("Tie Show") before "Other Film".
+        let titles: Vec<&str> = listed
+            .iter()
+            .map(|entry| entry["title"].as_str().expect("title"))
+            .collect();
+        assert_eq!(titles, ["Dark", "Tie Show", "Other Film", "Sintel"]);
+
+        let dark = &listed[0];
+        assert_eq!(dark["kind"], "episode");
+        assert_eq!(dark["season"], 1);
+        assert_eq!(dark["episode"], 2);
+        assert_eq!(dark["played_at"], 300);
+        assert_eq!(dark["position_secs"], 3723);
+
+        let tie_show = &listed[1];
+        assert_eq!(tie_show["kind"], "episode");
+        assert_eq!(tie_show["season"], 2);
+        assert_eq!(tie_show["episode"], 1);
+        assert!(tie_show["position_secs"].is_null());
+
+        let sintel = &listed[3];
+        assert_eq!(sintel["kind"], "movie");
+        assert!(sintel["season"].is_null());
+        assert!(sintel["episode"].is_null());
+        assert!(sintel["position_secs"].is_null());
+        assert_eq!(sintel["played_at"], 100);
+
+        // Empty history is exactly the documented empty shape.
+        assert_eq!(history_json(&[]), "{\"entries\":[]}");
+    }
+
+    #[test]
+    fn history_line_formats_episode_suffix_resume_and_played_at() {
+        use crate::history::HistoryEntry;
+
+        // Arrange / Assert (independently computed expectations).
+        let movie = HistoryEntry::movie("Sintel", 100).with_position(Some(3723));
+        assert_eq!(
+            history_line(1, &movie),
+            "1. Sintel · resume 1:02:03 · played 100"
+        );
+
+        let episode = HistoryEntry::episode("Dark", Some(1), Some(2), 200);
+        assert_eq!(
+            history_line(2, &episode),
+            "2. Dark S01E02 · resume none · played 200"
+        );
+
+        let zero = HistoryEntry::movie("Zero", 0).with_position(Some(0));
+        assert_eq!(
+            history_line(3, &zero),
+            "3. Zero · resume 0:00:00 · played 0"
+        );
+
+        let long = HistoryEntry::movie("Long", 5).with_position(Some(90_061));
+        assert_eq!(
+            history_line(4, &long),
+            "4. Long · resume 25:01:01 · played 5"
         );
     }
 
