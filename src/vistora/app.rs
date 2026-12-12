@@ -1074,6 +1074,7 @@ impl Render for VistoraView {
                     .child(
                         div()
                             .id("page-scroll")
+                            .restrict_scroll_to_axis()
                             .flex_1()
                             .min_w_0()
                             .min_h_0()

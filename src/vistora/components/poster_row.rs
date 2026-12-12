@@ -5,8 +5,8 @@ use gpui_kit::base::StyledExt as _;
 use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::ActiveTheme as _;
-use gpui_kit::InteractiveElement as _;
 use gpui_kit::{div, App, IntoElement, ParentElement as _, Styled as _};
+use gpui_kit::{InteractiveElement as _, StatefulInteractiveElement as _};
 
 use super::poster_card::{poster_card, OpenHandler, WatchlistHandler};
 use crate::vistora::services::MediaRef;
@@ -33,6 +33,11 @@ pub fn poster_row(
         .child(
             h_flex()
                 .id("poster-row")
+                // Axis-lock wheel routing: a plain vertical wheel over a
+                // row must keep scrolling the PAGE, not hijack into
+                // sideways row movement (GPUI would otherwise borrow
+                // delta.y). Shift+wheel still scrolls the row sideways.
+                .restrict_scroll_to_axis()
                 .gap_3()
                 .overflow_x_scrollbar()
                 .children(items.iter().map(|media| {
