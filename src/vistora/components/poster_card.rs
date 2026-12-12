@@ -20,6 +20,12 @@ pub type OpenHandler = Rc<dyn Fn(MediaRef, &mut Window, &mut gpui_kit::App)>;
 /// Toggle-watchlist callback.
 pub type WatchlistHandler = Rc<dyn Fn(MediaRef, &mut Window, &mut gpui_kit::App)>;
 
+/// Hover group shared by a card and its artwork: the (stateful) card carries
+/// `InteractiveElement::group`, the artwork refines its border via
+/// `group_hover`. Group hitboxes are a paint-time push/pop stack, so reusing
+/// one name for every card still scopes the feedback to the hovered card.
+const POSTER_CARD_GROUP: &str = "poster-card";
+
 /// A single media poster card.
 #[derive(IntoElement)]
 pub struct PosterCard {
@@ -50,12 +56,24 @@ impl PosterCard {
 /// Poster artwork area: cached image when present, otherwise a monogram
 /// placeholder (guaranteed visible; an icon glyph did not paint here).
 fn render_artwork(media: &MediaRef, cx: &mut gpui_kit::App) -> impl IntoElement {
+    // No-poster tiles sit on the lighter `border` surface so an absent poster
+    // reads as an intentional slab; real artwork keeps the card surface
+    // (mostly hidden behind the full-bleed image either way).
+    let artwork_bg = if media.poster_path.is_some() {
+        cx.theme().secondary
+    } else {
+        cx.theme().border
+    };
+    let hover_border = cx.theme().primary;
     div()
         .h_56()
         .rounded_lg()
-        .bg(cx.theme().secondary)
+        .bg(artwork_bg)
         .border_1()
         .border_color(cx.theme().border)
+        // Whole-card hover (see POSTER_CARD_GROUP): refine only the border
+        // color, leaving width/radius/background from the base style intact.
+        .group_hover(POSTER_CARD_GROUP, |style| style.border_color(hover_border))
         .flex()
         .items_center()
         .justify_center()
@@ -70,7 +88,9 @@ fn render_artwork(media: &MediaRef, cx: &mut gpui_kit::App) -> impl IntoElement 
                     .to_uppercase()
                     .to_string();
                 div()
-                    .text_3xl()
+                    // 4xl-equivalent: `Styled` stops at text_3xl in this GPUI
+                    // build, so size via text_size (2.25rem), as in pages/home.
+                    .text_size(gpui_kit::rems(2.25))
                     .font_bold()
                     .text_color(cx.theme().muted_foreground)
                     .child(initial)
@@ -121,6 +141,7 @@ impl RenderOnce for PosterCard {
 
         div()
             .id(format!("poster-card-{}", self.media.id))
+            .group(POSTER_CARD_GROUP)
             .w_48()
             .flex_shrink_0()
             .cursor_pointer()

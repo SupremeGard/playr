@@ -3,12 +3,12 @@
 //! Trending/popular rows arrive only with a real catalog API (Phase 3);
 //! until then they are omitted rather than faked.
 
-use gpui_kit::base::v_flex;
 use gpui_kit::base::StyledExt as _;
+use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::{div, App, IntoElement, ParentElement as _, Styled as _};
+use gpui_kit::{div, rems, App, IntoElement, ParentElement as _, Styled as _};
 
 use super::PlayHandler;
 use crate::vistora::components::poster_card::{media_from_title, OpenHandler, WatchlistHandler};
@@ -17,54 +17,136 @@ use crate::vistora::components::states::empty_state;
 use crate::vistora::services::history_service::{format_position, HistoryItem};
 use crate::vistora::services::MediaRef;
 
-/// Cinematic hero for the most recently played title.
-fn render_hero(latest: &HistoryItem, on_play: &PlayHandler, cx: &mut App) -> impl IntoElement {
-    let hero_media = media_from_title(&latest.title, "History");
+/// Monogram poster tile anchoring the hero (history media carries no
+/// artwork; same fallback as the poster card, sized up).
+fn render_hero_tile(latest: &HistoryItem, cx: &mut App) -> impl IntoElement {
+    let initial = latest
+        .title
+        .chars()
+        .find(|c| c.is_alphanumeric())
+        .unwrap_or('•')
+        .to_uppercase()
+        .to_string();
+    div()
+        .w_40()
+        .h_56()
+        .flex_shrink_0()
+        .rounded_lg()
+        .bg(cx.theme().background)
+        .border_1()
+        .border_color(cx.theme().border)
+        .flex()
+        .items_center()
+        .justify_center()
+        .overflow_hidden()
+        .child(
+            div()
+                .text_size(rems(3.))
+                .font_bold()
+                .text_color(cx.theme().primary)
+                .child(initial),
+        )
+}
+
+/// Cinematic hero for the most recently played title: a tall panel with a
+/// monogram poster tile (history media carries no artwork) beside the
+/// title block, resume chip, and Play / Details actions.
+fn render_hero(
+    latest: &HistoryItem,
+    on_play: &PlayHandler,
+    on_open: &OpenHandler,
+    cx: &mut App,
+) -> impl IntoElement {
+    let mut hero_media = media_from_title(&latest.title, "History");
+    hero_media.episode_label.clone_from(&latest.episode_label);
+    let play_media = hero_media.clone();
     let play = on_play.clone();
+    let open_media = hero_media.clone();
+    let open = on_open.clone();
     let mut eyebrow = "Continue watching".to_string();
     if let Some(episode) = &latest.episode_label {
         eyebrow = format!("Continue watching · {episode}");
     }
     div()
+        .min_h_72()
         .rounded_lg()
         .bg(cx.theme().secondary)
         .border_1()
         .border_color(cx.theme().border)
-        .p_6()
+        .overflow_hidden()
+        .p_8()
         .child(
-            v_flex()
-                .gap_2()
+            h_flex()
+                .gap_8()
+                .items_center()
+                .child(render_hero_tile(latest, cx))
                 .child(
-                    div()
-                        .text_xs()
-                        .text_color(cx.theme().primary)
-                        .child(eyebrow),
-                )
-                .child(
-                    div()
-                        .text_3xl()
-                        .font_bold()
-                        .text_color(cx.theme().foreground)
-                        .child(latest.title.clone()),
-                )
-                .when(latest.position_secs.is_some(), |this| {
-                    this.child(
-                        div()
-                            .text_sm()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(format!(
-                                "Resume at {}",
-                                format_position(latest.position_secs)
-                            )),
-                    )
-                })
-                .child(
-                    div().pt_2().child(
-                        Button::new("hero-play")
-                            .primary()
-                            .label("Play")
-                            .on_click(move |_, window, cx| play(hero_media.clone(), window, cx)),
-                    ),
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .gap_3()
+                        .justify_center()
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_semibold()
+                                .text_color(cx.theme().primary)
+                                .child(eyebrow),
+                        )
+                        .child(
+                            div()
+                                // Display size: this GPUI build stops at
+                                // text_3xl, so 4xl (2.25rem) via text_size.
+                                .text_size(rems(2.25))
+                                .font_bold()
+                                .line_clamp(2)
+                                .overflow_hidden()
+                                .text_color(cx.theme().foreground)
+                                .child(latest.title.clone()),
+                        )
+                        .when(latest.position_secs.is_some(), |this| {
+                            this.child(
+                                h_flex().child(
+                                    div()
+                                        .rounded_full()
+                                        .bg(cx.theme().background)
+                                        .border_1()
+                                        .border_color(cx.theme().border)
+                                        .px_3()
+                                        .py_1()
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(cx.theme().muted_foreground)
+                                                .child(format!(
+                                                    "Resume at {}",
+                                                    format_position(latest.position_secs)
+                                                )),
+                                        ),
+                                ),
+                            )
+                        })
+                        .child(
+                            div().pt_2().child(
+                                h_flex()
+                                    .gap_3()
+                                    .child(
+                                        Button::new("hero-play").primary().label("Play").on_click(
+                                            move |_, window, cx| {
+                                                play(play_media.clone(), window, cx);
+                                            },
+                                        ),
+                                    )
+                                    .child(
+                                        Button::new("hero-details")
+                                            .outline()
+                                            .label("Details")
+                                            .on_click(move |_, window, cx| {
+                                                open(open_media.clone(), window, cx);
+                                            }),
+                                    ),
+                            ),
+                        ),
                 ),
         )
 }
@@ -89,7 +171,7 @@ pub fn render(
     let mut page = v_flex().gap_6().p_6();
 
     if let Some(latest) = history.first() {
-        page = page.child(render_hero(latest, &on_play, cx));
+        page = page.child(render_hero(latest, &on_play, &on_open, cx));
     }
 
     if history.is_empty() {
