@@ -122,6 +122,11 @@ Options:
           
           [env: PLAYR_SUB_LANG]
 
+      --sub-pick <N>
+          Play the Nth subtitle in a torrent (1 = best match, 0 = none); also the default choice in the interactive subtitle picker
+          
+          [env: PLAYR_SUB_PICK]
+
   -h, --help
           Print help (see a summary with '-h')
 
