@@ -130,6 +130,17 @@ workflow; the fork lives in its own repo (videolan fork under the
 user's GitHub), playr main repo only tracks the integration
 contract + findings.
 
+## Known bug: fork segfaults on clean GUI quit (fix spike launched)
+
+Three coredumps (`vlc-static`, 04:43/04:44/05:04) in Qt plugin
+teardown during `libvlc_release` → `vlc_module_unload` (main thread)
+plus a null-call on a Qt XCB thread. Diagnosis: fork-only, clean-quit
+path after panel use; exact function unsymbolized (no debug info in
+current build). Fix spike: rebuild qt plugin with `-g`, reproduce via
+Ctrl+Q after panel use, gdb the core, patch the teardown lifetime
+(likely panel singleton/QProcess vs module unload order), verify
+clean exit. Branch `playr/crash-fix` in the fork.
+
 ## Phase 1 contract (local fork prototype, user-approved)
 
 Fork home: `~/Projects/playr-vlc` (copy of the spike's built tree,
