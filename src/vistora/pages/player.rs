@@ -298,7 +298,9 @@ fn control_bar(
         )
 }
 
-/// Play/pause, ±10s seek, times, and the (flexible) title.
+/// Back, play/pause, ±10s seek, times, and the (flexible) title. The
+/// in-bar Back duplicates the video overlay Back because a native
+/// WebView surface occludes GPUI overlays on Windows.
 fn transport_controls(
     state: &PlayerUiState,
     on_command: &PlayerHandler,
@@ -307,6 +309,7 @@ fn transport_controls(
     let transport_enabled = state.can_embed;
     let seek_enabled =
         transport_enabled && state.duration_secs.is_finite() && state.duration_secs > 0.0;
+    let back_handler = on_command.clone();
     let play_handler = on_command.clone();
     let seek_back_handler = on_command.clone();
     let seek_forward_handler = on_command.clone();
@@ -314,6 +317,15 @@ fn transport_controls(
     let seek_forward = seek_target(state.position_secs, 10.0, state.duration_secs);
 
     vec![
+        Button::new("player-back-bar")
+            .ghost()
+            .small()
+            .icon(IconName::ArrowLeft)
+            .label("Back")
+            .on_click(move |_, window, cx| {
+                back_handler(PlayerCommand::Back, window, cx);
+            })
+            .into_any_element(),
         Button::new("player-toggle-play")
             .primary()
             .small()

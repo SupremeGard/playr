@@ -873,8 +873,18 @@ impl VistoraView {
                 let Ok(json) = received else {
                     continue;
                 };
-                let Ok(state) = serde_json::from_str::<serde_json::Value>(&json) else {
+                let Ok(outer) = serde_json::from_str::<serde_json::Value>(&json) else {
                     continue;
+                };
+                // `evaluate_script_with_callback` JSON-encodes its result,
+                // so a `JSON.stringify(...)` payload arrives double-encoded
+                // (a JSON string containing JSON): unwrap one layer.
+                let state = match &outer {
+                    serde_json::Value::String(inner) => {
+                        serde_json::from_str::<serde_json::Value>(inner)
+                            .unwrap_or(serde_json::Value::Null)
+                    }
+                    other => other.clone(),
                 };
                 let position = state.get("t").and_then(serde_json::Value::as_f64);
                 let duration = state.get("d").and_then(serde_json::Value::as_f64);
