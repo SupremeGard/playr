@@ -77,7 +77,7 @@ pub enum Error {
     #[error("this stream needs video+audio merging, so it has no single URL")]
     StreamNeedsMerge,
 
-    /// `--next` was given but no episode has been watched yet.
+    /// `--next`/`--continue` was given but no episode has been watched yet.
     #[error("no watched episode to continue from\n  play a series episode first (e.g. playr \"show s01e01\")")]
     NoWatchHistory,
 

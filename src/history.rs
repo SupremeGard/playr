@@ -3,7 +3,9 @@
 //! [`History::record`] dedups by normalized title + kind + season/episode,
 //! [`History::next_episode`] derives the next episode number, and
 //! [`load`]/[`save`] persist the whole history as one JSON file. Catalog
-//! plays record here (see `run`), and `--next` continues the latest series.
+//! plays record here (see `run`), `--next` continues the latest series
+//! at its next episode, and `--continue` resumes the latest title at
+//! its `position_secs`.
 //!
 //! File format (version 1):
 //!
@@ -11,7 +13,12 @@
 //! {
 //!   "version": 1,
 //!   "entries": [
-//!     { "title": "Sintel", "kind": "movie", "played_at": 1700000000 },
+//!     {
+//!       "title": "Sintel",
+//!       "kind": "movie",
+//!       "played_at": 1700000000,
+//!       "position_secs": 3723
+//!     },
 //!     {
 //!       "title": "Dark",
 //!       "kind": "episode",
