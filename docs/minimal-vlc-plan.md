@@ -110,6 +110,27 @@ and the playr panel intact.
    called out. Findings doc carried to main docs-only afterwards
    by main agent.
 
+## Phase 3 contract — packaging spike (fork branch playr/packaging)
+
+Fork is now durable: `SupremeGard/vlc` on GitHub (fork of videolan),
+`playr/minimal-profile` pushed (tip `27b61c5` incl. panel, pruning,
+crash fix). Remote layout in the local clone: `origin` =
+SupremeGard/vlc, `upstream` = videolan/vlc.
+
+Deliverable: `playr-package.sh` in the fork root (committed) that
+produces an installable bundle `playr-vlc-3.0.25-linux-<arch>.tar.gz`:
+incremental `make`, `make install DESTDIR=<stage>`, layout
+`bin/playr-vlc` (renamed installed binary), `lib/`, `share/`
+(desktop entry Name=playr-vlc Exec=playr-vlc Icon=playr adapted
+from playr's packaging/playr-gui.desktop, icon from playr's
+packaging/playr.svg), bundle README (run instructions incl.
+PLAYR_BIN/sibling playr requirement, known losses from pruning,
+GPL + upstream commit provenance). Script idempotent (cleans its
+own stage dir under /tmp/opencode). Tarball itself NOT committed:
+path + sha256 + sizes reported. Smoke the EXTRACTED bundle:
+--version, offscreen launch, Wayland panel open (Ctrl+K) +
+screenshot, clean Ctrl+Q exit 0 with no new coredump.
+
 ## Phase 0 — build feasibility spike (one subagent, /tmp build)
 
 1. Shallow-clone `3.0.x` to /tmp; obtain build tools without sudo
