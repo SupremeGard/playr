@@ -1296,6 +1296,180 @@ fn continue_resumes_the_latest_movie_at_its_saved_position() {
 }
 
 #[test]
+fn continue_with_pipe_resumes_at_the_saved_position_in_dry_run() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let state = dir.path().join("state");
+    let history_dir = state.join("playr");
+    fs::create_dir_all(&history_dir).expect("state dir");
+    fs::write(
+        history_dir.join("history.json"),
+        r#"{"version":1,"entries":[{"title":"Sintel","kind":"movie","played_at":100,"position_secs":3723}]}"#,
+    )
+    .expect("seed history");
+    let server_base = fake_catalog(dir.path(), TWO_MATCHES, SINTEL_FILES);
+    // Only needs to exist for the dry-run yt-dlp check; the producer
+    // command is printed, never run.
+    let ytdlp = script(dir.path(), "fake-ytdlp", "printf 'media-bytes\\n'\nexit 0");
+
+    // Default player is vlc: the consumer half of the printed
+    // producer | consumer line carries --start-time=3723 and reads
+    // the media from stdin (`-`).
+    playr()
+        .env("XDG_STATE_HOME", &state)
+        .env("PLAYR_KNABEN_URL", format!("{server_base}/v2/search"))
+        .env(
+            "PLAYR_YTS_URL",
+            format!("{server_base}/api/v2/list_movies.json"),
+        )
+        .env(
+            "PLAYR_ARCHIVE_API",
+            format!("{server_base}/advancedsearch.php"),
+        )
+        .env("PLAYR_ARCHIVE_METADATA", format!("{server_base}/metadata"))
+        .env("PLAYR_X1337_BASE", &server_base)
+        .arg("--ytdlp-bin")
+        .arg(&ytdlp)
+        .arg("--dry-run")
+        .arg("--pipe")
+        .arg("--continue")
+        .assert()
+        .success()
+        .stderr(predicate::str::contains("resuming"))
+        .stdout(predicate::str::contains(" | "))
+        .stdout(predicate::str::contains("--start-time=3723"))
+        .stdout(predicate::str::contains("vlc"))
+        .stdout(predicate::str::contains("fake-ytdlp"));
+}
+
+#[test]
+fn continue_with_pipe_and_mpv_prints_the_ipc_server_arg_in_dry_run() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let state = dir.path().join("state");
+    let history_dir = state.join("playr");
+    fs::create_dir_all(&history_dir).expect("state dir");
+    fs::write(
+        history_dir.join("history.json"),
+        r#"{"version":1,"entries":[{"title":"Sintel","kind":"movie","played_at":100,"position_secs":3723}]}"#,
+    )
+    .expect("seed history");
+    let server_base = fake_catalog(dir.path(), TWO_MATCHES, SINTEL_FILES);
+    let ytdlp = script(dir.path(), "fake-ytdlp", "printf 'media-bytes\\n'\nexit 0");
+    // Named *mpv so the bin-suffix sniff treats it as mpv.
+    let player = script(dir.path(), "fake-mpv", "exit 0");
+
+    // Dry-run never starts the watcher, but the printed consumer
+    // still shows --start=3723 and --input-ipc-server=<socket> so the
+    // command a real run would execute is fully visible.
+    playr()
+        .env("XDG_STATE_HOME", &state)
+        .env("PLAYR_KNABEN_URL", format!("{server_base}/v2/search"))
+        .env(
+            "PLAYR_YTS_URL",
+            format!("{server_base}/api/v2/list_movies.json"),
+        )
+        .env(
+            "PLAYR_ARCHIVE_API",
+            format!("{server_base}/advancedsearch.php"),
+        )
+        .env("PLAYR_ARCHIVE_METADATA", format!("{server_base}/metadata"))
+        .env("PLAYR_X1337_BASE", &server_base)
+        .arg("--ytdlp-bin")
+        .arg(&ytdlp)
+        .arg("--player")
+        .arg(&player)
+        .arg("--dry-run")
+        .arg("--pipe")
+        .arg("--continue")
+        .assert()
+        .success()
+        .stderr(predicate::str::contains("resuming"))
+        .stdout(predicate::str::contains(" | "))
+        .stdout(predicate::str::contains("--start=3723"))
+        .stdout(predicate::str::contains("--input-ipc-server="))
+        .stdout(predicate::str::contains("fake-mpv"));
+}
+
+/// A real (non-dry-run) `--pipe --continue` run against a python
+/// fake-mpv that speaks the IPC protocol: it receives
+/// `--start=3723`, reports final `time-pos` 4000 over the socket,
+/// and the run records 4000 (not the seeded 3723) in history.
+#[test]
+fn pipe_with_mpv_captures_the_final_position_into_history() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let state = dir.path().join("state");
+    let history_dir = state.join("playr");
+    fs::create_dir_all(&history_dir).expect("state dir");
+    fs::write(
+        history_dir.join("history.json"),
+        r#"{"version":1,"entries":[{"title":"Sintel","kind":"movie","played_at":100,"position_secs":3723}]}"#,
+    )
+    .expect("seed history");
+    let server_base = fake_catalog(dir.path(), TWO_MATCHES, SINTEL_FILES);
+    let ytdlp = script(dir.path(), "fake-ytdlp", "printf 'media-bytes\\n'\nexit 0");
+
+    // Python fake-mpv: log argv, serve the IPC socket like mpv would
+    // (read the observe_property request, emit time-pos events),
+    // drain stdin, then exit 0.
+    let player = dir.path().join("fake-mpv");
+    fs::write(
+        &player,
+        r#"#!/usr/bin/env python3
+import os, socket, sys, threading, time
+with open(os.environ["PLAYR_TEST_LOG"], "a") as log:
+    log.write("\n".join(sys.argv[1:]) + "\n")
+sock_path = next(a.split("=", 1)[1] for a in sys.argv if a.startswith("--input-ipc-server="))
+srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+srv.bind(sock_path)
+srv.listen(1)
+def serve():
+    conn, _ = srv.accept()
+    f = conn.makefile("rwb", buffering=0)
+    f.readline()
+    f.write(b'{"event":"property-change","name":"time-pos","data":3999.9}\n')
+    f.write(b'{"event":"property-change","name":"time-pos","data":4000.5}\n')
+threading.Thread(target=serve, daemon=True).start()
+sys.stdin.buffer.read()
+time.sleep(0.5)
+"#,
+    )
+    .expect("write fake-mpv");
+    fs::set_permissions(&player, fs::Permissions::from_mode(0o755)).expect("chmod fake-mpv");
+    let log = dir.path().join("player.log");
+
+    playr()
+        .env("XDG_STATE_HOME", &state)
+        .env("PLAYR_TEST_LOG", &log)
+        .env("PLAYR_KNABEN_URL", format!("{server_base}/v2/search"))
+        .env(
+            "PLAYR_YTS_URL",
+            format!("{server_base}/api/v2/list_movies.json"),
+        )
+        .env(
+            "PLAYR_ARCHIVE_API",
+            format!("{server_base}/advancedsearch.php"),
+        )
+        .env("PLAYR_ARCHIVE_METADATA", format!("{server_base}/metadata"))
+        .env("PLAYR_X1337_BASE", &server_base)
+        .arg("--ytdlp-bin")
+        .arg(&ytdlp)
+        .arg("--player")
+        .arg(&player)
+        .arg("--pipe")
+        .arg("--continue")
+        .assert()
+        .success();
+
+    let logged = fs::read_to_string(&log).expect("player log");
+    assert!(logged.contains("--start=3723"), "resume arg: {logged}");
+    assert!(logged.contains("--input-ipc-server="), "ipc arg: {logged}");
+    let history = fs::read_to_string(state.join("playr/history.json")).expect("history file");
+    assert!(
+        history.contains("\"position_secs\": 4000"),
+        "captured position recorded: {history}"
+    );
+}
+
+#[test]
 fn continue_without_history_is_a_usage_error() {
     let dir = tempfile::tempdir().expect("tempdir");
 

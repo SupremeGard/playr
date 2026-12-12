@@ -19,7 +19,7 @@ use crate::library;
 use crate::media::{
     is_direct_media, is_existing_path, is_local_host, is_magnet, is_url, FormatSpec,
 };
-use crate::player::Player;
+use crate::player::{IpcWatcher, Player};
 use crate::search::{self, Hit};
 use crate::util::describe;
 use crate::ytdlp::{Probe, YtDlp};
@@ -723,7 +723,7 @@ fn play(cli: &Cli, player: &Player, ytdlp: &YtDlp, spec: &FormatSpec, target: &s
 
 /// Play a target, optionally resuming at `start_secs`, returning the
 /// player-reported final position when one was captured (mpv IPC on
-/// Unix; pipe mode captures nothing for now). Formats/downloads
+/// Unix, in direct and `--pipe` mode alike). Formats/downloads
 /// report `None`.
 fn play_inner(
     cli: &Cli,
@@ -782,8 +782,7 @@ fn play_inner(
                 player.ensure_installed()?;
             }
             if cli.pipe {
-                // Deferred: no resume/capture plumbing through --pipe yet.
-                return pipe(cli, player, ytdlp, spec, target).map(|()| None);
+                return pipe(cli, player, ytdlp, spec, target, start_secs);
             }
             play_merged(cli, player, ytdlp, spec, target, start_secs)
         }
@@ -803,6 +802,16 @@ fn looks_like_title(target: &str) -> bool {
 }
 
 fn decide(cli: &Cli, ytdlp: &mut YtDlp, spec: &FormatSpec, target: &str) -> Result<Source> {
+    // An explicit --pipe on a URL target wins over the direct-media
+    // shortcut below: the user asked for the stream to be piped
+    // through yt-dlp (and `--continue --pipe` catalog hits resolve to
+    // direct archive URLs, which would otherwise bypass pipe mode —
+    // and its resume/capture plumbing — entirely).
+    if cli.pipe && !cli.no_ytdlp && is_url(target) && !is_existing_path(target) {
+        ensure_ytdlp(cli, ytdlp)?;
+        return Ok(Source::Merge);
+    }
+
     let skip_ytdlp = is_existing_path(target)
         || !is_url(target)
         || cli.no_ytdlp
@@ -882,13 +891,56 @@ fn play_merged(
     result
 }
 
-fn pipe(cli: &Cli, player: &Player, ytdlp: &YtDlp, spec: &FormatSpec, target: &str) -> Result<()> {
+/// Stream `target` through yt-dlp into the player's stdin (`--pipe`),
+/// resuming at `start_secs` when given and returning the captured
+/// final position when one is available.
+///
+/// Capture is mpv-only, exactly as in direct playback: for an
+/// mpv-like player a real (non-dry) run passes
+/// `--input-ipc-server=<default socket>` to the consumer and an
+/// [`IpcWatcher`] observes `time-pos` while it plays. The IPC
+/// argument is also included in the printed command for an mpv
+/// dry run (harmless and informative: it shows what a real run
+/// would do), but no watcher is started there. Non-mpv players get
+/// the resume argument only (`--start-time=` for vlc) and report
+/// `None`.
+///
+/// VLC capture was investigated and is deliberately deferred. On
+/// the VLC 3.0.24 installed here, `vlc --list` shows only the
+/// `oldrc` control plugin (stdin RC, `get_time` command) and the
+/// Lua telnet interface; the RC-over-stdin channel is unusable in
+/// pipe mode because stdin *is* the media stream. `oldrc` does
+/// also accept `--rc-host=` (TCP or Unix socket, per its plugin
+/// strings: "Accept commands over a socket rather than stdin"), so
+/// a non-stdin channel exists on VLC 3 — but it is a
+/// request/response poll (`get_time` per query, no push events),
+/// tied to `oldrc` (absent/replaced in VLC 4's interface set, where
+/// the old telnet RC was removed), and enabling it changes the
+/// user's interface selection. That is not a clean, version-stable
+/// channel, so vlc pipe playback reports no position rather than
+/// guessing one from the wall clock.
+fn pipe(
+    cli: &Cli,
+    player: &Player,
+    ytdlp: &YtDlp,
+    spec: &FormatSpec,
+    target: &str,
+    start_secs: Option<u64>,
+) -> Result<Option<u64>> {
     let mut producer = ytdlp.stream_command(target, spec);
-    let consumer = player.build_stdin(&cli.player_args, cli.audio);
+    // mpv consumers get the IPC socket argument even in dry-run
+    // prints (see above); the watcher itself only starts on a real run.
+    let ipc_socket = player.is_mpv().then(Player::default_ipc_socket_path);
+    let mut consumer = player.build_stdin_from(
+        &cli.player_args,
+        cli.audio,
+        start_secs,
+        ipc_socket.as_deref(),
+    );
 
     if cli.dry_run {
         println!("{} | {}", describe(&producer), describe(&consumer));
-        return Ok(());
+        return Ok(None);
     }
 
     let mut child = producer
@@ -897,9 +949,22 @@ fn pipe(cli: &Cli, player: &Player, ytdlp: &YtDlp, spec: &FormatSpec, target: &s
         .spawn()?;
     let stream = child.stdout.take().ok_or(Error::YtDlpStreamCapture)?;
 
-    let mut consumer = consumer;
+    // Start the watcher just before the consumer (mpv) launches, so
+    // spawn-failure paths above never leave a watcher thread behind.
+    let watcher = ipc_socket.as_deref().map(IpcWatcher::start);
+
     consumer.stdin(Stdio::from(stream));
-    let status = consumer.status()?;
+    let status = match consumer.status() {
+        Ok(status) => status,
+        Err(error) => {
+            let _ = watcher.map(IpcWatcher::finish);
+            if let Some(socket) = ipc_socket.as_deref() {
+                let _ = fs::remove_file(socket);
+            }
+            let _ = child.wait();
+            return Err(error.into());
+        }
+    };
     match child.wait() {
         Ok(producer) if producer.success() => {}
         Ok(producer) => {
@@ -910,8 +975,16 @@ fn pipe(cli: &Cli, player: &Player, ytdlp: &YtDlp, spec: &FormatSpec, target: &s
         Err(error) => debug!(%error, "could not wait for the yt-dlp stream"),
     }
 
+    // Finish (stop + join) the watcher even on consumer failure, so
+    // its thread never outlives this call; the position is discarded
+    // when playback failed, mirroring `play_from`.
+    let position = watcher.map(IpcWatcher::finish);
+    if let Some(socket) = ipc_socket.as_deref() {
+        let _ = fs::remove_file(socket);
+    }
+
     if status.success() {
-        Ok(())
+        Ok(position.flatten())
     } else {
         Err(Error::PlayerFailed {
             player: player.bin().to_string(),
