@@ -469,6 +469,103 @@ pub fn details(media_type: &str, id: i64) -> Option<TmdbTitle> {
     get_json(&url).and_then(|value| parse_title(&value, kind))
 }
 
+// ---------------------------------------------------------------------------
+// Wikipedia artwork fallback (no API key required)
+// ---------------------------------------------------------------------------
+
+/// Spaceless comparison key for title matching ("Spider-Man" == "Spiderman").
+fn compact_title_key(title: &str) -> String {
+    let mut out = String::with_capacity(title.len());
+    for ch in title.chars() {
+        if ch == '\'' || ch == '’' {
+            continue;
+        }
+        if ch.is_alphanumeric() {
+            out.extend(ch.to_lowercase());
+        }
+    }
+    out
+}
+
+/// Page titles from a Wikipedia `list=search` payload, in rank order. Pure.
+fn parse_wikipedia_titles(value: &Value) -> Vec<String> {
+    value
+        .get("query")
+        .and_then(|query| query.get("search"))
+        .and_then(Value::as_array)
+        .map_or_else(Vec::new, |rows| {
+            rows.iter()
+                .filter_map(|row| row.get("title").and_then(Value::as_str))
+                .map(ToString::to_string)
+                .collect()
+        })
+}
+
+/// Best page title for `want_title`: first exact compact match, else the
+/// top search hit whose compact title overlaps the query, else the first
+/// hit. Pure.
+fn pick_wikipedia_title(titles: &[String], want_title: &str) -> Option<String> {
+    let want = compact_title_key(want_title);
+    titles
+        .iter()
+        .find(|title| compact_title_key(title) == want)
+        .or_else(|| {
+            titles.iter().find(|title| {
+                let key = compact_title_key(title);
+                !key.is_empty() && (key.contains(&want) || want.contains(&key))
+            })
+        })
+        .or_else(|| titles.first())
+        .cloned()
+}
+
+/// Lead-image URL from a Wikipedia `prop=pageimages` payload. Pure.
+fn parse_wikipedia_image(value: &Value) -> Option<String> {
+    value
+        .get("query")?
+        .get("pages")?
+        .as_object()?
+        .values()
+        .find_map(|page| {
+            page.get("thumbnail")
+                .and_then(|thumb| thumb.get("source"))
+                .and_then(Value::as_str)
+        })
+        .map(ToString::to_string)
+}
+
+/// Poster URL from Wikipedia's lead image for `title`, no API key needed.
+///
+/// Two requests (search, then page image); blocking network work \u2014 call
+/// from a background executor. Returns `None` on any failure or when no
+/// page/image matches. Images come from `upload.wikimedia.org` via the
+/// shared artwork cache when fetched by the caller.
+#[must_use]
+pub fn wikipedia_poster_url(title: &str, year: Option<i64>, media_type: &str) -> Option<String> {
+    let kind = normalize_media_type(media_type)?;
+    let qualifier = if kind == "movie" {
+        "film"
+    } else {
+        "television series"
+    };
+    let term = year.map_or_else(
+        || format!("{title} {qualifier}"),
+        |year| format!("{title} {year} {qualifier}"),
+    );
+    let search_url = format!(
+        "https://en.wikipedia.org/w/api.php?action=query&list=search&srsearch={}&srlimit=5&format=json",
+        percent_encode(&term, false)
+    );
+    let search = get_json(&search_url)?;
+    let page_title = pick_wikipedia_title(&parse_wikipedia_titles(&search), title)?;
+    let image_url = format!(
+        "https://en.wikipedia.org/w/api.php?action=query&prop=pageimages&piprop=thumbnail&pithumbsize=600&titles={}&format=json",
+        percent_encode(&page_title, false)
+    );
+    let images = get_json(&image_url)?;
+    parse_wikipedia_image(&images)
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::json;
@@ -700,6 +797,49 @@ mod tests {
         assert_eq!(
             resolve_api_key(None, Some("  env-key  ".to_string())).as_deref(),
             Some("env-key")
+        );
+    }
+
+    #[test]
+    fn wikipedia_parsers_pick_title_and_lead_image() {
+        let search = json!({
+            "query": {"search": [
+                {"title": "Spider-Man"},
+                {"title": "Spider-Man: No Way Home"},
+                {"title": "Spider-Man: Homecoming"}
+            ]}
+        });
+        let titles = parse_wikipedia_titles(&search);
+        assert_eq!(titles.len(), 3);
+        // Compact exact match beats rank order.
+        assert_eq!(
+            pick_wikipedia_title(&titles, "Spiderman No Way Home").as_deref(),
+            Some("Spider-Man: No Way Home")
+        );
+        // Overlap fallback when nothing matches exactly.
+        assert_eq!(
+            pick_wikipedia_title(&titles, "No Way Home").as_deref(),
+            Some("Spider-Man: No Way Home")
+        );
+        assert_eq!(pick_wikipedia_title(&[], "X"), None);
+
+        let images = json!({
+            "query": {"pages": {"123": {"thumbnail": {
+                "source": "https://upload.wikimedia.org/poster.jpg",
+                "width": 600
+            }}}}
+        });
+        assert_eq!(
+            parse_wikipedia_image(&images).as_deref(),
+            Some("https://upload.wikimedia.org/poster.jpg")
+        );
+        assert_eq!(
+            parse_wikipedia_image(&json!({"query": {"pages": {}}})),
+            None
+        );
+        assert_eq!(
+            compact_title_key("Spider-Man: No Way Home"),
+            "spidermannowayhome"
         );
     }
 
