@@ -132,9 +132,16 @@ pub(crate) fn is_unsupported(text: &str) -> bool {
     .any(|needle| text.contains(needle))
 }
 
-/// Whether a program is resolvable on `PATH`.
+/// Whether a program is resolvable on `PATH` (or, on Windows, at a
+/// known default install location).
 #[must_use]
 pub(crate) fn command_exists(program: &str) -> bool {
+    #[cfg(windows)]
+    {
+        if windows_program_on_path(program) || known_program_path(program).is_some() {
+            return true;
+        }
+    }
     Command::new("sh")
         .arg("-c")
         .arg(format!("command -v -- {}", shell_quote(program)))
@@ -142,6 +149,86 @@ pub(crate) fn command_exists(program: &str) -> bool {
         .stderr(std::process::Stdio::null())
         .status()
         .is_ok_and(|status| status.success())
+}
+
+/// Whether `program` (a bare name or a path) is found by searching the
+/// Windows `PATH` with `PATHEXT` extensions. Pure apart from `is_file`
+/// probes; factored over explicit dirs/exts for tests.
+#[cfg(windows)]
+fn path_has_command(dirs: &[std::path::PathBuf], exts: &[String], program: &str) -> bool {
+    let as_path = std::path::Path::new(program);
+    if as_path.components().count() > 1 {
+        return as_path.is_file();
+    }
+    dirs.iter().any(|dir| {
+        std::iter::once(String::new())
+            .chain(exts.iter().cloned())
+            .any(|ext| dir.join(format!("{program}{ext}")).is_file())
+    })
+}
+
+/// Windows `PATH` search for `program` using the process environment.
+#[cfg(windows)]
+pub(crate) fn windows_program_on_path(program: &str) -> bool {
+    let Some(path_var) = std::env::var_os("PATH") else {
+        return false;
+    };
+    let dirs: Vec<std::path::PathBuf> = std::env::split_paths(&path_var).collect();
+    let exts: Vec<String> = std::env::var("PATHEXT").map_or_else(
+        |_| vec![".exe".to_string(), ".cmd".to_string(), ".bat".to_string()],
+        |value| {
+            value
+                .split(';')
+                .map(|ext| ext.trim().to_ascii_lowercase())
+                .filter(|ext| !ext.is_empty())
+                .collect()
+        },
+    );
+    path_has_command(&dirs, &exts, program)
+}
+
+/// Default install locations for well-known players on Windows whose
+/// installers do not add them to `PATH` (VLC is the common case).
+#[cfg(windows)]
+pub(crate) fn known_program_path(program: &str) -> Option<std::path::PathBuf> {
+    let bare = program.rsplit(['\\', '/']).next().unwrap_or(program);
+    let stem = bare.strip_suffix(".exe").unwrap_or(bare);
+    let mut candidates: Vec<std::path::PathBuf> = Vec::new();
+    if stem.eq_ignore_ascii_case("vlc") {
+        for var in ["ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"] {
+            if let Some(base) = std::env::var_os(var) {
+                candidates.push(
+                    std::path::PathBuf::from(base)
+                        .join("VideoLAN")
+                        .join("VLC")
+                        .join("vlc.exe"),
+                );
+            }
+        }
+    } else if stem.eq_ignore_ascii_case("mpv") {
+        if let Some(base) = std::env::var_os("ProgramFiles") {
+            candidates.push(std::path::PathBuf::from(base).join("mpv").join("mpv.exe"));
+        }
+        if let Some(profile) = std::env::var_os("USERPROFILE") {
+            candidates.push(
+                std::path::PathBuf::from(profile)
+                    .join("scoop")
+                    .join("apps")
+                    .join("mpv")
+                    .join("current")
+                    .join("mpv.exe"),
+            );
+        }
+    } else {
+        return None;
+    }
+    candidates.into_iter().find(|path| path.is_file())
+}
+
+/// Non-Windows stub: no known install locations.
+#[cfg(not(windows))]
+pub(crate) fn known_program_path(_program: &str) -> Option<std::path::PathBuf> {
+    None
 }
 
 #[cfg(test)]
@@ -235,5 +322,24 @@ mod tests {
                 title_score(&title, &normalized_needle, reject) <= 3
             );
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_path_search_finds_pathexe_files() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(dir.path().join("vlc.exe"), b"").expect("fake exe");
+        std::fs::write(dir.path().join("tool.cmd"), b"").expect("fake cmd");
+        let dirs = vec![dir.path().to_path_buf()];
+        let exts = vec![".exe".to_string(), ".cmd".to_string()];
+        assert!(path_has_command(&dirs, &exts, "vlc"));
+        assert!(path_has_command(&dirs, &exts, "tool"));
+        assert!(!path_has_command(&dirs, &exts, "missing"));
+        // Explicit paths check the file directly.
+        assert!(path_has_command(
+            &[],
+            &exts,
+            &dir.path().join("vlc.exe").to_string_lossy()
+        ));
     }
 }

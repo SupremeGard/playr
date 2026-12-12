@@ -341,13 +341,39 @@ impl Player {
 
 /// Whether a binary name is mpv-like (suffix sniff used module-wide).
 fn is_mpv_bin(bin: &str) -> bool {
-    bin.ends_with("mpv")
+    strip_exe_suffix(bin).ends_with("mpv")
 }
 
 /// Whether a binary name is vlc-like (suffix sniff used module-wide;
 /// `cvlc` matches too).
 fn is_vlc_bin(bin: &str) -> bool {
-    bin.ends_with("vlc")
+    strip_exe_suffix(bin).ends_with("vlc")
+}
+
+/// `bin` without a trailing `.exe` (case-insensitive), so full Windows
+/// paths like `…\vlc.exe` still sniff as vlc-like.
+fn strip_exe_suffix(bin: &str) -> &str {
+    match bin.len().checked_sub(4).and_then(|at| bin.get(at..)) {
+        Some(suffix) if suffix.eq_ignore_ascii_case(".exe") => &bin[..bin.len() - 4],
+        _ => bin,
+    }
+}
+
+/// Resolve a bare player name to a known install location when it is
+/// not on `PATH` (Windows VLC/mpv installers commonly leave `PATH`
+/// untouched, so spawning the bare name would fail even though the
+/// player is installed). On-path and explicit-path bins are unchanged.
+fn resolve_player_bin(bin: &str) -> String {
+    #[cfg(windows)]
+    {
+        let bare = !bin.contains(['\\', '/']);
+        if bare && !crate::util::windows_program_on_path(bin) {
+            if let Some(known) = crate::util::known_program_path(bin) {
+                return known.to_string_lossy().into_owned();
+            }
+        }
+    }
+    bin.to_string()
 }
 
 /// The resume argument for `bin` at `start_secs`, when the player
@@ -372,7 +398,7 @@ impl FromStr for Player {
         let mut parts = spec.split_whitespace();
         let bin = parts.next().ok_or(Error::EmptyPlayer)?;
         Ok(Self {
-            bin: bin.to_string(),
+            bin: resolve_player_bin(bin),
             args: parts.map(ToOwned::to_owned).collect(),
         })
     }
@@ -617,6 +643,19 @@ mod tests {
         assert!(fake.is_mpv());
         assert!(!fake.is_vlc());
         assert!(Player::parse("cvlc").expect("valid spec").is_vlc());
+    }
+
+    #[test]
+    fn exe_suffixed_paths_still_sniff_as_mpv_and_vlc() {
+        assert!(Player::parse(r"C:\mpv\mpv.exe")
+            .expect("valid spec")
+            .is_mpv());
+        assert!(Player::parse(r"C:\VideoLAN\VLC\vlc.exe")
+            .expect("valid spec")
+            .is_vlc());
+        assert!(!Player::parse(r"C:\tools\other.exe")
+            .expect("valid spec")
+            .is_vlc());
     }
 
     #[test]
