@@ -24,6 +24,11 @@ use services::AppServices;
 /// parsing CLI. Ring is chosen deliberately to unify with librqbit's
 /// reqwest backend and avoid a second crypto stack; an already-installed
 /// provider is fine to keep.
+#[doc(hidden)]
+pub fn ensure_tls_provider_for_test() {
+    ensure_tls_provider();
+}
+
 #[allow(
     deprecated,
     reason = "ring provider chosen deliberately to unify with librqbit's reqwest and avoid a second crypto backend; PQ suites are aws-lc-only in rustls 0.23"

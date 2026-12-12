@@ -18,8 +18,13 @@ use std::time::Duration;
 
 use tracing::debug;
 
-use crate::search::USER_AGENT;
 use crate::tools::sha256_hex;
+
+/// Descriptive User-Agent for artwork downloads. Wikimedia (upload/
+/// thumb hosts) rate-limits generic browser UAs with HTTP 429 but
+/// accepts an identifying UA per its robot policy; TMDB's CDN accepts
+/// any UA, so use the descriptive one for every artwork host.
+const ARTWORK_USER_AGENT: &str = "Vistora/1.8.0 (https://github.com/SupremeGard/playr)";
 
 /// Largest artwork download accepted, in bytes. Posters/backdrops from
 /// TMDB's sized image CDN are far below this; anything bigger is not
@@ -176,7 +181,11 @@ fn download(url: &str) -> Option<Vec<u8>> {
             .timeout_global(Some(Duration::from_secs(30)))
             .build(),
     );
-    let mut response = match agent.get(url).header("User-Agent", USER_AGENT).call() {
+    let mut response = match agent
+        .get(url)
+        .header("User-Agent", ARTWORK_USER_AGENT)
+        .call()
+    {
         Ok(response) => response,
         Err(error) => {
             debug!(%error, url, "artwork: download failed");

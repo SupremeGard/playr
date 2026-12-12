@@ -534,6 +534,51 @@ fn parse_wikipedia_image(value: &Value) -> Option<String> {
         .map(ToString::to_string)
 }
 
+/// GET a Wikipedia API URL as JSON with a descriptive User-Agent.
+///
+/// Wikimedia's robot policy requires an identifying UA (app name +
+/// contact URL); the shared browser UA used by `get_text` gets HTTP 429
+/// from `en.wikipedia.org`. Verified live: descriptive UA 200, browser
+/// UA 429 (2026-12-12). Any failure becomes `None` (debug-logged).
+fn get_wikipedia_json(url: &str) -> Option<Value> {
+    const WIKIPEDIA_USER_AGENT: &str = "Vistora/1.8.0 (https://github.com/SupremeGard/playr)";
+    let agent = ureq::Agent::new_with_config(
+        ureq::Agent::config_builder()
+            .timeout_global(Some(std::time::Duration::from_secs(30)))
+            .build(),
+    );
+    let mut response = match agent
+        .get(url)
+        .header("User-Agent", WIKIPEDIA_USER_AGENT)
+        .call()
+    {
+        Ok(response) => response,
+        Err(error) => {
+            debug!(%error, url, "metadata: Wikipedia request failed");
+            return None;
+        }
+    };
+    let bytes = match response
+        .body_mut()
+        .with_config()
+        .limit(2_000_000)
+        .read_to_vec()
+    {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            debug!(%error, url, "metadata: Wikipedia body read failed");
+            return None;
+        }
+    };
+    match serde_json::from_slice::<Value>(&bytes) {
+        Ok(value) => Some(value),
+        Err(error) => {
+            debug!(%error, url, "metadata: Wikipedia response was not JSON");
+            None
+        }
+    }
+}
+
 /// Poster URL from Wikipedia's lead image for `title`, no API key needed.
 ///
 /// Two requests (search, then page image); blocking network work \u2014 call
@@ -556,13 +601,13 @@ pub fn wikipedia_poster_url(title: &str, year: Option<i64>, media_type: &str) ->
         "https://en.wikipedia.org/w/api.php?action=query&list=search&srsearch={}&srlimit=5&format=json",
         percent_encode(&term, false)
     );
-    let search = get_json(&search_url)?;
+    let search = get_wikipedia_json(&search_url)?;
     let page_title = pick_wikipedia_title(&parse_wikipedia_titles(&search), title)?;
     let image_url = format!(
         "https://en.wikipedia.org/w/api.php?action=query&prop=pageimages&piprop=thumbnail&pithumbsize=600&titles={}&format=json",
         percent_encode(&page_title, false)
     );
-    let images = get_json(&image_url)?;
+    let images = get_wikipedia_json(&image_url)?;
     parse_wikipedia_image(&images)
 }
 
@@ -841,6 +886,15 @@ mod tests {
             compact_title_key("Spider-Man: No Way Home"),
             "spidermannowayhome"
         );
+    }
+
+    #[test]
+    #[ignore = "live network: run manually to debug Wikipedia artwork"]
+    fn wikipedia_live_debug() {
+        crate::vistora::ensure_tls_provider_for_test();
+        let url = wikipedia_poster_url("Elephants Dream", Some(2006), "movie");
+        eprintln!("wikipedia poster url: {url:?}");
+        assert!(url.is_some());
     }
 
     #[test]
