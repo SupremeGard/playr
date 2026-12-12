@@ -64,7 +64,10 @@ pub fn render(
         ));
     }
     for item in visible {
-        let media = media_from_title(&item.title, "History");
+        let mut media = media_from_title(&item.title, "History");
+        if item.kind_label == "episode" {
+            media.kind_label = "series".to_string();
+        }
         let play_media = media.clone();
         let play = on_play.clone();
         let mut meta = vec![item.kind_label.clone()];

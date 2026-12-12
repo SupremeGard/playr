@@ -59,6 +59,9 @@ fn render_hero(
 ) -> impl IntoElement {
     let mut hero_media = media_from_title(&latest.title, "History");
     hero_media.episode_label.clone_from(&latest.episode_label);
+    if latest.kind_label == "episode" {
+        hero_media.kind_label = "series".to_string();
+    }
     let play_media = hero_media.clone();
     let play = on_play.clone();
     let open_media = hero_media.clone();
@@ -186,6 +189,9 @@ pub fn render(
             .map(|item| {
                 let mut media = media_from_title(&item.title, "History");
                 media.episode_label.clone_from(&item.episode_label);
+                if item.kind_label == "episode" {
+                    media.kind_label = "series".to_string();
+                }
                 if item.position_secs.is_some() {
                     media.quality = None;
                 }

@@ -314,7 +314,7 @@ pub fn render(
         div()
             .text_sm()
             .text_color(cx.theme().muted_foreground)
-            .child("Cast and artwork arrive with the metadata services (Phase 5). Episode lists, watched status and next episode come from your play history and TVMaze."),
+            .child("Episode lists, watched status and next episode come from your play history and TVMaze."),
     );
     page
 }
