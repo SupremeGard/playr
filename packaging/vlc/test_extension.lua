@@ -47,7 +47,8 @@ end
 
 ok(type(M) == "table", "dofile returns module table M with vlc=nil")
 eq(activate, nil, "no VLC globals registered when vlc is nil (activate)")
-eq(descriptor, nil, "no VLC globals registered when vlc is nil (descriptor)")
+ok(type(descriptor) == "function" and descriptor() == M.DESCRIPTOR,
+   "descriptor() defined even without vlc (scan contexts)")
 eq(M.DESCRIPTOR.shortdesc, "playr search", "descriptor shortdesc is the menu label")
 
 -- ---------------------------------------------------------------------------
@@ -167,8 +168,8 @@ eq_array(M.print_url_args("show", 2, { season = 1, episode = 2 }),
            "--season", "1", "--episode", "2" },
          "print_url_args: --print-url before controls")
 eq_array(M.serve_find_args("show", 2, { quality = 720 }),
-         { "--serve-find", "show", "--pick", "2", "--quality", "720" },
-         "serve_find_args: global flag then find pick")
+         { "find", "show", "--serve-find", "--pick", "2", "--quality", "720" },
+         "serve_find_args: find subcommand flag then pick")
 eq_array(M.serve_args("magnet:?xt=urn:btih:abc"),
          { "--serve", "magnet:?xt=urn:btih:abc" }, "serve_args: magnet")
 eq((M.serve_args("")), nil, "serve_args: empty magnet rejected")
@@ -216,7 +217,7 @@ eq(M.print_url_command("playr", "show", 2),
    "'playr' 'find' 'show' '--pick' '2' '--print-url'",
    "print_url_command: string")
 eq(M.serve_find_command("playr", "show", 2, { quality = 720 }),
-   "'playr' '--serve-find' 'show' '--pick' '2' '--quality' '720'",
+   "'playr' 'find' 'show' '--serve-find' '--pick' '2' '--quality' '720'",
    "serve_find_command: string")
 eq(M.serve_command("playr", "magnet:?xt=urn:btih:abc&dn=a b"),
    "'playr' '--serve' 'magnet:?xt=urn:btih:abc&dn=a b'",

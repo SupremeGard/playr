@@ -15,11 +15,10 @@ local json = {}
 -- Sentinel for JSON null: a dedicated empty table, compared by identity.
 json.null = {}
 
-local byte = string.byte
-local char = string.char
-local sub = string.sub
-local concat = table.concat
-local floor = math.floor
+-- Resolved lazily in decode(): VLC loads extension scripts in a
+-- restricted state (descriptor scan) where the standard libs are
+-- absent, so indexing them at load time would fail the whole file.
+local byte, char, sub, concat, floor
 
 -- Encode one Unicode code point as UTF-8 bytes (Lua 5.1 has no utf8 lib).
 local function utf8_encode(cp)
@@ -36,6 +35,8 @@ local function utf8_encode(cp)
 end
 
 function json.decode(str)
+  byte, char, sub, concat, floor =
+    string.byte, string.char, string.sub, table.concat, math.floor
   if type(str) ~= "string" then
     error("json decode error at byte 1: expected a string, got " ..
           type(str), 0)

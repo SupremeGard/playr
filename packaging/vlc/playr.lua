@@ -14,7 +14,7 @@
 --   history  playr history --json
 --   next / continue / fallback playback: detached `playr ... &`
 --   archive/direct play: `find --pick N --print-url` -> playlist.add
---   magnet/page play: `playr --serve-find '<q>' --pick N` (or
+--   magnet/page play: `playr find '<q>' --serve-find --pick N` (or
 --     `playr --serve <magnet>` when the JSON carries the magnet URI),
 --     read URL line 1 + `PID <n>` line 2, playlist.add(URL), keep pid.
 -- Searches block the VLC UI thread while io.popen reads (accepted v1).
@@ -41,11 +41,10 @@ local json = {}
 -- Sentinel for JSON null: a dedicated empty table, compared by identity.
 json.null = {}
 
-local byte = string.byte
-local char = string.char
-local sub = string.sub
-local concat = table.concat
-local floor = math.floor
+-- Resolved lazily in decode(): VLC loads extension scripts in a
+-- restricted state (descriptor scan) where the standard libs are
+-- absent, so indexing them at load time would fail the whole file.
+local byte, char, sub, concat, floor
 
 -- Encode one Unicode code point as UTF-8 bytes (Lua 5.1 has no utf8 lib).
 local function utf8_encode(cp)
@@ -62,6 +61,8 @@ local function utf8_encode(cp)
 end
 
 function json.decode(str)
+  byte, char, sub, concat, floor =
+    string.byte, string.char, string.sub, table.concat, math.floor
   if type(str) ~= "string" then
     error("json decode error at byte 1: expected a string, got " ..
           type(str), 0)
@@ -480,7 +481,8 @@ function M.serve_find_args(query, index, params)
   local ok, err = M.validate_params(params)
   if not ok then return nil, err end
   return push_param_args(
-    { "--serve-find", tostring(query or ""), "--pick", tostring(index) },
+    { "find", tostring(query or ""), "--serve-find", "--pick",
+      tostring(index) },
     params)
 end
 
@@ -1042,11 +1044,14 @@ end
 
 -- VLC registration: guarded so dofile/require without a `vlc` global
 -- (the test harness) is safe and simply returns M.
-if vlc ~= nil then
-  function descriptor()
-    return M.DESCRIPTOR
-  end
+-- Defined unconditionally: VLC also loads this file in scan contexts
+-- without a `vlc` global, where a missing descriptor() is a warning
+-- (and, for the extension scan, a skipped script).
+function descriptor()
+  return M.DESCRIPTOR
+end
 
+if vlc ~= nil then
   function meta_changed()
   end
 
