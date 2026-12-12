@@ -1,7 +1,7 @@
-# Handoff — playr (as of v1.3.0, commit cca5b8a)
+# Handoff — playr (as of v1.4.0, commit 7a6fde1)
 
 State: **released, CI + release workflows green, working tree clean.**
-Remote: `origin` = https://github.com/SupremeGard/playr.git (branch `main`, tags `v1.0.0`…`v1.3.0`).
+Remote: `origin` = https://github.com/SupremeGard/playr.git (branch `main`, tags `v1.0.0`…`v1.4.0`).
 
 ## What playr is
 
@@ -38,7 +38,7 @@ positions (mpv IPC Unix/Windows named pipe; VLC `oldrc` RC socket, Unix).
 cargo fmt --all -- --check
 cargo clippy --all-targets --locked -- -D warnings
 cargo clippy --all-targets --locked --no-default-features -- -D warnings
-INSTA_UPDATE=no cargo test --locked            # 177 unit + 68 e2e + 6 doctests at handoff
+INSTA_UPDATE=no cargo test --locked            # 181 unit + 69 e2e + 6 doctests at handoff
 RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --locked
 cargo +1.85 test --locked                      # MSRV; toolchain installed locally
 ```
