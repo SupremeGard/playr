@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=VISTORA
+Comment=Your movies. Your streams. One player.
+Exec=vistora %U
+Icon=playr
+Terminal=false
+Categories=AudioVideo;Player;
+StartupWMClass=vistora

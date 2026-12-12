@@ -90,7 +90,7 @@ impl HistoryKind {
     }
 
     /// Parse the JSON spelling, case-insensitively.
-    fn from_json(text: &str) -> Option<Self> {
+    const fn from_json(text: &str) -> Option<Self> {
         if text.eq_ignore_ascii_case("movie") {
             Some(Self::Movie)
         } else if text.eq_ignore_ascii_case("episode") {
@@ -750,11 +750,16 @@ mod tests {
         history.record(episode("Dark", 1, 2, 1_700_000_060));
         let value = history.to_json_value();
         let text = serde_json::to_string_pretty(&value).expect("value serializes");
-        // serde_json's default Map sorts keys, so the pretty form is
-        // alphabetical regardless of insertion order above.
+        // Key order depends on serde_json's feature unification
+        // (BTreeMap alphabetical vs preserve_order insertion), which
+        // callers do not control; compare parsed shapes instead.
+        let expected: Value = serde_json::from_str(
+            "{\n  \"entries\": [\n    {\n      \"kind\": \"movie\",\n      \"played_at\": 1700000000,\n      \"title\": \"Sintel\"\n    },\n    {\n      \"episode\": 2,\n      \"kind\": \"episode\",\n      \"played_at\": 1700000060,\n      \"season\": 1,\n      \"title\": \"Dark\"\n    }\n  ],\n  \"version\": 1\n}",
+        )
+        .expect("expected shape parses");
         assert_eq!(
-            text,
-            "{\n  \"entries\": [\n    {\n      \"kind\": \"movie\",\n      \"played_at\": 1700000000,\n      \"title\": \"Sintel\"\n    },\n    {\n      \"episode\": 2,\n      \"kind\": \"episode\",\n      \"played_at\": 1700000060,\n      \"season\": 1,\n      \"title\": \"Dark\"\n    }\n  ],\n  \"version\": 1\n}"
+            serde_json::from_str::<Value>(&text).expect("output parses"),
+            expected
         );
         assert_eq!(History::from_json_value(&value), history);
         assert_eq!(History::from_json_str(&text), history);

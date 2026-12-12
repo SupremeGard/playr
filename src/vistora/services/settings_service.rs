@@ -1,0 +1,441 @@
+//! Persistent user settings (VISTORA-only state, never read by the CLI).
+//!
+//! One small JSON file next to the watch history
+//! (`<state-home>/playr/vistora-settings.json`), written atomically via a
+//! sibling temp file + rename, mirroring `watchlist_service::save`.
+//!
+//! Validation mirrors the CLI flags (`src/cli.rs`): `player` is a free-form
+//! command (default `vlc`, may carry arguments such as `mpv --fs`),
+//! `quality_cap` is a vertical-pixel cap in
+//! [`Height::MIN`]..=[`Height::MAX`] (144..=4320), `subtitle_lang` is a
+//! language code such as `en`/`pt-BR`, `library_dirs` are directories to
+//! search, and `ytdlp_bin` overrides the yt-dlp executable.
+
+use std::fs;
+use std::path::PathBuf;
+
+use serde_json::{json, Value};
+
+use crate::history;
+use crate::media::Height;
+
+/// User settings persisted by VISTORA.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UserSettings {
+    /// Player command; may contain arguments, e.g. `mpv --fs`.
+    pub player: String,
+    /// Quality cap in vertical pixels (144..=4320), when set.
+    pub quality_cap: Option<u32>,
+    /// Preferred subtitle language code (`en`, `pt-BR`, …), when set.
+    pub subtitle_lang: Option<String>,
+    /// Directories searched for local media, in order.
+    pub library_dirs: Vec<String>,
+    /// yt-dlp executable override, when set (else the default lookup).
+    pub ytdlp_bin: Option<String>,
+}
+
+impl Default for UserSettings {
+    fn default() -> Self {
+        Self {
+            player: "vlc".to_string(),
+            quality_cap: None,
+            subtitle_lang: None,
+            library_dirs: Vec::new(),
+            ytdlp_bin: None,
+        }
+    }
+}
+
+/// The quality cap unchanged when it is a usable vertical-pixel cap.
+///
+/// `Height::new` alone only rejects `0` (see `media.rs`); the accepted
+/// `--quality` range is [`Height::MIN`]..=[`Height::MAX`], so both checks
+/// are applied here.
+const fn valid_quality_cap(pixels: u32) -> Option<u32> {
+    if Height::new(pixels).is_some() && pixels >= Height::MIN && pixels <= Height::MAX {
+        Some(pixels)
+    } else {
+        None
+    }
+}
+
+/// Trimmed `value`, or `None` when it is missing or blank after trimming.
+fn normalized_optional(value: Option<&String>) -> Option<String> {
+    value
+        .map(|text| text.trim())
+        .filter(|text| !text.is_empty())
+        .map(ToString::to_string)
+}
+
+impl UserSettings {
+    /// This settings value with every string trimmed.
+    ///
+    /// `subtitle_lang`/`ytdlp_bin` that are blank after trimming become
+    /// `None`; blank `library_dirs` entries are dropped (order and
+    /// duplicates otherwise preserved). An empty `player` stays empty so
+    /// [`validate`](Self::validate) can reject it rather than silently
+    /// substituting the default.
+    #[must_use]
+    pub fn normalized(&self) -> Self {
+        Self {
+            player: self.player.trim().to_string(),
+            quality_cap: self.quality_cap,
+            subtitle_lang: normalized_optional(self.subtitle_lang.as_ref()),
+            library_dirs: self
+                .library_dirs
+                .iter()
+                .map(|dir| dir.trim())
+                .filter(|dir| !dir.is_empty())
+                .map(ToString::to_string)
+                .collect(),
+            ytdlp_bin: normalized_optional(self.ytdlp_bin.as_ref()),
+        }
+    }
+
+    /// Whether these settings are usable as-is.
+    ///
+    /// Only two things are hard errors: a `player` that is empty after
+    /// trimming, and a `quality_cap` outside
+    /// [`Height::MIN`]..=[`Height::MAX`]. Blank optional strings
+    /// (`subtitle_lang`, `ytdlp_bin`) and blank `library_dirs` entries are
+    /// accepted because [`normalized`](Self::normalized) treats them as
+    /// absent; call `normalized` (or `save`, which does) to drop them.
+    ///
+    /// # Errors
+    /// `Err(message)` describing the first offending field.
+    pub fn validate(&self) -> Result<(), String> {
+        if self.player.trim().is_empty() {
+            return Err("player must not be empty".to_string());
+        }
+        if let Some(pixels) = self.quality_cap {
+            if valid_quality_cap(pixels).is_none() {
+                return Err(format!(
+                    "quality_cap must be within {}..={} vertical pixels (got {pixels})",
+                    Height::MIN,
+                    Height::MAX
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// The settings file for this process, next to the watch history.
+#[must_use]
+pub fn settings_path() -> PathBuf {
+    history::default_history_path().parent().map_or_else(
+        || PathBuf::from("vistora-settings.json"),
+        |dir| dir.join("vistora-settings.json"),
+    )
+}
+
+/// Load the settings; a missing/corrupt file loads as the default.
+///
+/// Per-field fallbacks apply (see [`from_json_value`]), so the result
+/// always passes [`UserSettings::validate`].
+#[must_use]
+pub fn load() -> UserSettings {
+    let Ok(text) = fs::read_to_string(settings_path()) else {
+        return UserSettings::default();
+    };
+    let Ok(value) = serde_json::from_str::<Value>(&text) else {
+        return UserSettings::default();
+    };
+    from_json_value(&value)
+}
+
+/// Persist `settings` atomically (sibling temp file + rename).
+///
+/// The normalized form is validated before anything touches disk and is
+/// what gets written.
+///
+/// # Errors
+/// `Err(message)` when validation fails or the file cannot be written.
+pub fn save(settings: &UserSettings) -> Result<(), String> {
+    let normalized = settings.normalized();
+    normalized.validate()?;
+    let path = settings_path();
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+    }
+    let text =
+        serde_json::to_string_pretty(&to_json_value(&normalized)).map_err(|e| e.to_string())?;
+    let temp = path.with_extension("json.tmp");
+    fs::write(&temp, format!("{text}\n")).map_err(|e| e.to_string())?;
+    fs::rename(&temp, &path).map_err(|e| {
+        let _ = fs::remove_file(&temp);
+        e.to_string()
+    })
+}
+
+/// `settings` as a JSON object (the normalized form), for persistence/tests.
+///
+/// Keys are `player`, `quality_cap`, `subtitle_lang`, `library_dirs` and
+/// `ytdlp_bin`; unset options serialize as `null`.
+#[must_use]
+pub fn to_json_value(settings: &UserSettings) -> Value {
+    let settings = settings.normalized();
+    json!({
+        "player": settings.player,
+        "quality_cap": settings.quality_cap,
+        "subtitle_lang": settings.subtitle_lang,
+        "library_dirs": settings.library_dirs,
+        "ytdlp_bin": settings.ytdlp_bin,
+    })
+}
+
+/// Settings from a JSON value; never panics and always returns a valid,
+/// normalized value.
+///
+/// Fallbacks, per field: a non-object value, a missing field, a field of
+/// the wrong type, or a blank `player` string yield that field's default
+/// (`vlc`/`None`/empty); an out-of-range `quality_cap` (or a non-integer,
+/// negative, or oversized one) yields `None`; blank `subtitle_lang`/
+/// `ytdlp_bin` strings yield `None`; non-string or blank `library_dirs`
+/// entries are skipped individually. Unknown fields are ignored.
+#[must_use]
+pub fn from_json_value(value: &Value) -> UserSettings {
+    let Some(object) = value.as_object() else {
+        return UserSettings::default();
+    };
+    let string = |key: &str| object.get(key).and_then(Value::as_str);
+    let optional = |key: &str| {
+        string(key)
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+            .map(ToString::to_string)
+    };
+    UserSettings {
+        player: string("player")
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+            .map_or_else(|| UserSettings::default().player, ToString::to_string),
+        quality_cap: object
+            .get("quality_cap")
+            .and_then(Value::as_u64)
+            .and_then(|pixels| u32::try_from(pixels).ok())
+            .and_then(valid_quality_cap),
+        subtitle_lang: optional("subtitle_lang"),
+        library_dirs: object
+            .get("library_dirs")
+            .and_then(Value::as_array)
+            .map_or_default(|rows| {
+                rows.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::trim)
+                    .filter(|dir| !dir.is_empty())
+                    .map(ToString::to_string)
+                    .collect()
+            }),
+        ytdlp_bin: optional("ytdlp_bin"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    fn populated() -> UserSettings {
+        UserSettings {
+            player: "mpv --fs".to_string(),
+            quality_cap: Some(720),
+            subtitle_lang: Some("pt-BR".to_string()),
+            library_dirs: vec!["/films".to_string(), "/shows".to_string()],
+            ytdlp_bin: Some("/opt/yt-dlp".to_string()),
+        }
+    }
+
+    #[test]
+    fn defaults_are_vlc_with_everything_unset() {
+        let settings = UserSettings::default();
+        assert_eq!(settings.player, "vlc");
+        assert_eq!(settings.quality_cap, None);
+        assert_eq!(settings.subtitle_lang, None);
+        assert!(settings.library_dirs.is_empty());
+        assert_eq!(settings.ytdlp_bin, None);
+        assert!(settings.validate().is_ok());
+    }
+
+    #[test]
+    fn roundtrips_through_json() {
+        let settings = populated();
+        assert_eq!(from_json_value(&to_json_value(&settings)), settings);
+        assert_eq!(
+            from_json_value(&to_json_value(&UserSettings::default())),
+            UserSettings::default()
+        );
+    }
+
+    #[test]
+    fn serializes_unset_options_as_null() {
+        let value = to_json_value(&UserSettings::default());
+        assert_eq!(value["player"], "vlc");
+        assert!(value["quality_cap"].is_null());
+        assert!(value["subtitle_lang"].is_null());
+        assert_eq!(value["library_dirs"], json!([]));
+        assert!(value["ytdlp_bin"].is_null());
+    }
+
+    #[test]
+    fn corrupt_and_non_object_values_load_as_default() {
+        for value in [Value::Null, json!([]), json!("nope"), json!(42)] {
+            assert_eq!(from_json_value(&value), UserSettings::default());
+        }
+    }
+
+    #[test]
+    fn missing_and_wrong_typed_fields_fall_back_per_field() {
+        // Missing fields take their defaults.
+        let settings = from_json_value(&json!({ "player": "mpv --fs" }));
+        assert_eq!(settings.player, "mpv --fs");
+        assert_eq!(settings.quality_cap, None);
+        assert_eq!(settings.subtitle_lang, None);
+        assert!(settings.library_dirs.is_empty());
+        assert_eq!(settings.ytdlp_bin, None);
+
+        // Every field wrong-typed -> wholesale default; unknown ignored.
+        let settings = from_json_value(&json!({
+            "player": 42,
+            "quality_cap": "720",
+            "subtitle_lang": 123,
+            "library_dirs": "/films",
+            "ytdlp_bin": true,
+            "unknown": [1, 2, 3],
+        }));
+        assert_eq!(settings, UserSettings::default());
+
+        // A wrong-typed field does not poison its neighbours.
+        let settings = from_json_value(&json!({
+            "player": "mpv",
+            "quality_cap": "720",
+            "subtitle_lang": "en",
+        }));
+        assert_eq!(settings.player, "mpv");
+        assert_eq!(settings.quality_cap, None);
+        assert_eq!(settings.subtitle_lang.as_deref(), Some("en"));
+
+        // Blank player -> default; blank optionals -> None.
+        let settings = from_json_value(&json!({
+            "player": "   ",
+            "subtitle_lang": "  ",
+            "ytdlp_bin": "",
+        }));
+        assert_eq!(settings, UserSettings::default());
+    }
+
+    #[test]
+    fn quality_cap_is_bounded_from_json() {
+        for (input, expected) in [
+            (0_i64, None),
+            (143, None),
+            (144, Some(144_u32)),
+            (720, Some(720_u32)),
+            (4320, Some(4320_u32)),
+            (4321, None),
+            (-720, None),
+        ] {
+            let settings = from_json_value(&json!({ "quality_cap": input }));
+            assert_eq!(
+                settings.quality_cap, expected,
+                "quality_cap {input} should load as {expected:?}"
+            );
+        }
+        // Non-integer / oversized numbers are also out.
+        for input in [json!(720.5), json!(5_000_000_000_u64)] {
+            let settings = from_json_value(&json!({ "quality_cap": input }));
+            assert_eq!(settings.quality_cap, None);
+        }
+    }
+
+    #[test]
+    fn quality_cap_is_bounded_by_validate() {
+        for pixels in [144, 720, 4320] {
+            let settings = UserSettings {
+                quality_cap: Some(pixels),
+                ..UserSettings::default()
+            };
+            assert!(settings.validate().is_ok(), "{pixels} should validate");
+        }
+        for pixels in [0, 143, 4321, u32::MAX] {
+            let settings = UserSettings {
+                quality_cap: Some(pixels),
+                ..UserSettings::default()
+            };
+            assert!(settings.validate().is_err(), "{pixels} should not validate");
+        }
+    }
+
+    #[test]
+    fn normalize_trims_and_drops_blanks() {
+        let settings = UserSettings {
+            player: "  mpv --fs  ".to_string(),
+            quality_cap: Some(1080),
+            subtitle_lang: Some("  en ".to_string()),
+            library_dirs: vec![
+                "  /films ".to_string(),
+                String::new(),
+                "   ".to_string(),
+                "/shows".to_string(),
+            ],
+            ytdlp_bin: Some("  yt-dlp ".to_string()),
+        };
+        let normalized = settings.normalized();
+        assert_eq!(normalized.player, "mpv --fs");
+        assert_eq!(normalized.quality_cap, Some(1080));
+        assert_eq!(normalized.subtitle_lang.as_deref(), Some("en"));
+        assert_eq!(normalized.library_dirs, ["/films", "/shows"]);
+        assert_eq!(normalized.ytdlp_bin.as_deref(), Some("yt-dlp"));
+    }
+
+    #[test]
+    fn normalize_turns_blank_optionals_into_none() {
+        let settings = UserSettings {
+            subtitle_lang: Some("   ".to_string()),
+            ytdlp_bin: Some(String::new()),
+            ..UserSettings::default()
+        };
+        let normalized = settings.normalized();
+        assert_eq!(normalized.subtitle_lang, None);
+        assert_eq!(normalized.ytdlp_bin, None);
+    }
+
+    #[test]
+    fn from_json_skips_non_string_library_entries() {
+        let settings = from_json_value(&json!({
+            "library_dirs": [" /films ", 42, "", null, "/shows"],
+        }));
+        assert_eq!(settings.library_dirs, ["/films", "/shows"]);
+    }
+
+    #[test]
+    fn empty_player_fails_validation() {
+        for player in ["", "   ", "\t\n"] {
+            let settings = UserSettings {
+                player: player.to_string(),
+                ..UserSettings::default()
+            };
+            assert!(
+                settings.validate().is_err(),
+                "{player:?} should not validate"
+            );
+        }
+    }
+
+    #[test]
+    fn blank_optionals_and_library_entries_are_normalizable_not_invalid() {
+        // Documented decision: blanks mean "absent" after `normalized`, so
+        // they validate; only player/quality_cap are hard errors.
+        let settings = UserSettings {
+            subtitle_lang: Some(String::new()),
+            library_dirs: vec![String::new(), "  ".to_string()],
+            ytdlp_bin: Some("   ".to_string()),
+            ..UserSettings::default()
+        };
+        assert!(settings.validate().is_ok());
+        assert!(settings.normalized().validate().is_ok());
+    }
+}

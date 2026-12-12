@@ -6,8 +6,23 @@ Cargo's 0.x semantics: a minor bump may break the library API.
 
 ## [Unreleased]
 
+### Changed
+
+- Minimum supported Rust version raised from 1.85 to 1.100 (the floor
+  `gpui-kit` 0.13 requires for the new VISTORA front-end). Existing
+  dependency pins chosen for 1.85 are unchanged.
+
 ### Added
 
+- VISTORA: a native GPUI desktop media-center front-end (`vistora`
+  binary, opt-in `vistora` feature) over the existing backend —
+  sidebar navigation, cinematic Home (history/library rows, TMDB
+  trending/popular and artwork when `TMDB_API_KEY` is set), Explore
+  filters, universal Search (titles, URLs, files, magnets), movie/
+  series details with TVMaze episodes and watched state, persistent
+  watchlist, editable playback settings, and live diagnostics.
+  Playback reuses the CLI pipeline unchanged (VLC/mpv + yt-dlp +
+  VPN-gated embedded torrent engine). See `docs/vistora-architecture.md`.
 - `doctor --json`: structured diagnostics (player, yt-dlp,
   ffmpeg, VPN interface, history path, features) for GUI status
   displays; text output unchanged.

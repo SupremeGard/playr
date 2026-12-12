@@ -30,7 +30,7 @@ the Internet Archive film collection actually hold.
 
 | Tool | Needed for | Install (Arch / Omarchy) |
 | ---- | ---------- | ------------------------ |
-| Rust 1.85+ | building | `omarchy pkg add rustup` then `rustup default stable` |
+| Rust 1.100+ | building | `omarchy pkg add rustup` then `rustup default stable` |
 | `yt-dlp` | any web page | `omarchy pkg add yt-dlp`, or `playr setup` (managed copy) |
 | `ffmpeg` | streams that need merging | `omarchy pkg add ffmpeg`, or `playr setup` (managed copy: Linux/Windows/macOS) |
 | `vlc` (default player) | playback | `omarchy pkg add vlc` |
@@ -296,7 +296,7 @@ embedded torrent engine and its VPN gate, watch history, and VLC
 position capture all behave exactly as they do from the terminal.
 
 Build it (the `gui` feature is opt-in and non-default; `eframe` 0.32 is
-pinned so the GUI still builds on the Rust 1.85 MSRV):
+pinned — see the rationale in `Cargo.toml`):
 
 ```bash
 cargo build --features gui
@@ -322,7 +322,36 @@ shown in the status line, and nothing is spawned). "Next episode" and
 history panel lists your watch history (loaded with
 `playr history --json`, with a Refresh button): each row shows the
 title, `SxxExx` for episodes, and the saved position; clicking a row
-plays it — a movie by title, an episode with its season and episode.
+plays it - a movie by title, an episode with its season and episode.
+
+### VISTORA (`vistora`, GPUI)
+
+`vistora` is a native GPUI desktop media center over the same backend:
+sidebar navigation (Home, Explore, Search, Watchlist, Continue Watching,
+History, Local Library, Settings), cinematic Home rows fed by your real
+watch history and local library, TMDB trending/popular rows and artwork
+when `TMDB_API_KEY` is set in the environment, TVMaze episode lists with
+watched status, and settings (player, quality, subtitle language,
+library folders, yt-dlp binary) persisted next to the history file as
+`vistora-settings.json`. Playback always goes through the `playr`
+pipeline above (VLC/mpv, yt-dlp resolution, embedded torrent engine
+behind its VPN gate) — there is no built-in video decoder.
+
+Build and run it (Rust 1.100+, GPUI platform libraries; see
+<https://gpui-kit.com/docs/installation.md>):
+
+```bash
+cargo run --features vistora --bin vistora
+# or, installing the binary:
+cargo install --path . --features vistora
+```
+
+The `vistora` feature is opt-in and non-default, so the `playr` binary,
+its MSRV (1.100) build, and release artifacts are unchanged.
+`cargo test --features vistora-tests --test vistora_ui` runs the UI
+integration test (headless window: navigation, search submit, sidebar
+toggle). See `docs/vistora-architecture.md` for the layered design
+(GPUI shell → services → backend) and known platform caveats.
 
 ## 8. Troubleshooting
 
@@ -373,7 +402,7 @@ parsers and normalisation), 91 end-to-end tests that run the real binary
 against fake `yt-dlp` and player shell scripts plus a loopback fixture
 HTTP server, and 6 doctests, so
 nothing touches the network. CI (`.github/workflows/ci.yml`) runs the same
-commands, the rustdoc build, an MSRV (Rust 1.85) check, and a release build.
+commands, the rustdoc build, an MSRV (Rust 1.100) check, and a release build.
 
 Project layout:
 
@@ -398,10 +427,14 @@ src/
 ├── library.rs   local film folders: walk, filename matching
 ├── util.rs      quoting, normalization, command rendering, error lines
 ├── run.rs       orchestration: decide the source, then play it
+├── vistora/     VISTORA GPUI front-end (--features vistora): app shell,
+│                components, pages, and the service layer over the modules above
 └── bin/
-    └── playr-gui.rs  optional egui GUI binary (--features gui, frozen): search window over the CLI
+    ├── playr-gui.rs  optional egui GUI binary (--features gui, frozen): search window over the CLI
+    └── vistora.rs    VISTORA binary shim (--features vistora)
 tests/
-└── cli.rs       end-to-end tests with fake subprocesses
+├── cli.rs       end-to-end tests with fake subprocesses
+└── vistora_ui.rs  VISTORA UI integration tests (--features vistora-tests)
 ```
 
 Rules the code follows: the library never calls `process::exit` and never

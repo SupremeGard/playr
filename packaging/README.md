@@ -61,3 +61,48 @@ For a system-wide install, mirror these locations under `/usr/share`
 (`/usr/share/applications/`, `/usr/share/icons/hicolor/scalable/apps/`,
 and the binaries in `/usr/local/bin/` or `/usr/bin/`) instead of
 `~/.local`.
+
+## VISTORA (GPUI desktop app)
+
+`VISTORA` is the GPUI desktop front-end (`src/bin/vistora.rs`) built on
+the same `playr` engine: discover and play through VLC or mpv, with
+VPN-gated torrent playback unchanged.
+
+Requires Rust 1.100+ and the GPUI platform dependencies for your OS;
+see <https://gpui-kit.com/docs/installation.md>. From the repository
+root:
+
+```bash
+cargo build --release --features vistora
+```
+
+This produces a single binary named `vistora`
+(`target/release/vistora`, or `target/release/vistora.exe` on Windows).
+
+Linux install (per-user); the desktop entry reuses the existing
+`playr` icon (`packaging/playr.svg`):
+
+```bash
+mkdir -p ~/.local/bin ~/.local/share/applications \
+         ~/.local/share/icons/hicolor/scalable/apps
+
+cp target/release/vistora ~/.local/bin/
+cp packaging/vistora.desktop ~/.local/share/applications/
+cp packaging/playr.svg ~/.local/share/icons/hicolor/scalable/apps/playr.svg
+```
+
+`TMDB_API_KEY` is optional: when set (falling back to
+`PLAYR_TMDB_API_KEY`), it enables TMDB trending, popular, search, and
+details metadata; when unset, those sections are simply absent and the
+app otherwise works as normal.
+
+Settings and history live next to each other under the state home
+(`$XDG_STATE_HOME`, or `~/.local/state` when unset):
+
+- Settings: `<state-home>/playr/vistora-settings.json`
+  (VISTORA-only; never read by the CLI)
+- Watch history: `<state-home>/playr/history.json`
+  (shared with the `playr` CLI)
+
+On Windows and macOS there is no desktop entry to install: run the
+`vistora` binary directly.

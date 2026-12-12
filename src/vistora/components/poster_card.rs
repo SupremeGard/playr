@@ -1,0 +1,171 @@
+//! Poster card: artwork slot (placeholder until artwork caching lands),
+//! title, and the metadata the source actually knows. Never invents ratings
+//! or artwork; a missing poster is an honest, styled placeholder.
+
+use std::rc::Rc;
+
+use gpui_kit::assets::IconName;
+use gpui_kit::base::v_flex;
+use gpui_kit::base::StyledExt as _;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::component::Icon;
+use gpui_kit::component::Sizable as _;
+use gpui_kit::{div, IntoElement, ParentElement as _, RenderOnce, Styled as _, Window};
+use gpui_kit::{InteractiveElement as _, StatefulInteractiveElement as _, StyledImage as _};
+
+use crate::vistora::services::MediaRef;
+
+/// Open-details callback.
+pub type OpenHandler = Rc<dyn Fn(MediaRef, &mut Window, &mut gpui_kit::App)>;
+/// Toggle-watchlist callback.
+pub type WatchlistHandler = Rc<dyn Fn(MediaRef, &mut Window, &mut gpui_kit::App)>;
+
+/// A single media poster card.
+#[derive(IntoElement)]
+pub struct PosterCard {
+    media: MediaRef,
+    in_watchlist: bool,
+    on_open: OpenHandler,
+    on_toggle_watchlist: WatchlistHandler,
+}
+
+impl PosterCard {
+    /// Build a card for `media`.
+    #[must_use]
+    pub fn new(
+        media: MediaRef,
+        in_watchlist: bool,
+        on_open: OpenHandler,
+        on_toggle_watchlist: WatchlistHandler,
+    ) -> Self {
+        Self {
+            media,
+            in_watchlist,
+            on_open,
+            on_toggle_watchlist,
+        }
+    }
+}
+
+impl RenderOnce for PosterCard {
+    fn render(self, _window: &mut Window, cx: &mut gpui_kit::App) -> impl IntoElement {
+        let mut meta = vec![self.media.source_label.clone()];
+        if let Some(year) = self.media.year {
+            meta.push(year.to_string());
+        }
+        if let Some(quality) = self.media.quality {
+            meta.push(format!("{quality}p"));
+        }
+        if self.media.seeds > 0 {
+            meta.push(format!("{} seeds", self.media.seeds));
+        }
+        if let Some(episode) = &self.media.episode_label {
+            meta.push(episode.clone());
+        }
+        if let Some(rating) = self.media.rating {
+            meta.push(format!("{rating:.1}/10"));
+        }
+        let open_media = self.media.clone();
+        let open = Rc::clone(&self.on_open);
+        let watch_media = self.media.clone();
+        let watch = Rc::clone(&self.on_toggle_watchlist);
+        let watch_label = if self.in_watchlist {
+            "Remove from watchlist"
+        } else {
+            "Add to watchlist"
+        };
+        let watch_icon = if self.in_watchlist {
+            IconName::BookmarkCheck
+        } else {
+            IconName::BookmarkPlus
+        };
+
+        div()
+            .id(format!("poster-card-{}", self.media.id))
+            .w_40()
+            .flex_shrink_0()
+            .cursor_pointer()
+            .on_click(move |_, window, cx| open(open_media.clone(), window, cx))
+            .child(
+                v_flex()
+                    .gap_2()
+                    .child(
+                        div()
+                            .h_56()
+                            .rounded_lg()
+                            .bg(cx.theme().secondary)
+                            .border_1()
+                            .border_color(cx.theme().border)
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .overflow_hidden()
+                            .child(self.media.poster_path.as_ref().map_or_else(
+                                || Icon::new(IconName::Clapperboard).into_any_element(),
+                                |path| {
+                                    gpui_kit::img(path.clone())
+                                        .w_full()
+                                        .h_56()
+                                        .object_fit(gpui_kit::ObjectFit::Cover)
+                                        .into_any_element()
+                                },
+                            )),
+                    )
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_semibold()
+                            .text_color(cx.theme().foreground)
+                            .child(self.media.title.clone()),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(meta.join(" · ")),
+                    )
+                    .child(
+                        Button::new(format!("poster-watchlist-{}", watch_media.id))
+                            .ghost()
+                            .small()
+                            .icon(watch_icon)
+                            .label(watch_label)
+                            .on_click(move |_, window, cx| watch(watch_media.clone(), window, cx)),
+                    ),
+            )
+    }
+}
+
+/// Convenience constructor used by rows/pages.
+#[must_use]
+pub fn poster_card(
+    media: MediaRef,
+    in_watchlist: bool,
+    on_open: OpenHandler,
+    on_toggle_watchlist: WatchlistHandler,
+) -> PosterCard {
+    PosterCard::new(media, in_watchlist, on_open, on_toggle_watchlist)
+}
+
+/// Convert a history/watchlist row into a card reference (title playback).
+#[must_use]
+pub fn media_from_title(title: &str, source_label: &str) -> MediaRef {
+    MediaRef {
+        id: title.to_string(),
+        title: title.to_string(),
+        year: None,
+        kind_label: "movie".to_string(),
+        source_label: source_label.to_string(),
+        quality: None,
+        seeds: 0,
+        episode_label: None,
+        play_target: Some(title.to_string()),
+        poster_path: None,
+        backdrop_path: None,
+        overview: String::new(),
+        rating: None,
+        genres: Vec::new(),
+        cast: Vec::new(),
+    }
+}

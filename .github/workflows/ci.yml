@@ -8,7 +8,7 @@ on:
 env:
   CARGO_TERM_COLOR: always
   # Deny warnings for this workspace only (not deps/proc-macros, unlike
-  # RUSTFLAGS=-D warnings). The 1.85 MSRV job ignores this unknown-to-it
+  # RUSTFLAGS=-D warnings). The 1.100 MSRV job ignores this unknown-to-it
   # setting harmlessly; verified locally.
   CARGO_BUILD_WARNINGS: "deny"
 
@@ -51,9 +51,9 @@ jobs:
       - uses: actions/checkout@v5
 
       - name: Install MSRV toolchain
-        uses: dtolnay/rust-toolchain@1.85
+        uses: dtolnay/rust-toolchain@1.100
 
-      - name: Check MSRV (1.85, matches Cargo.toml rust-version)
+      - name: Check MSRV (1.100, matches Cargo.toml rust-version)
         run: cargo check --all-targets --locked
 
   # Windows: the library must compile and its unit tests must pass.

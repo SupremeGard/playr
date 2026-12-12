@@ -2,7 +2,7 @@
 name = "playr"
 version = "1.8.0"
 edition = "2021"
-rust-version = "1.85"
+rust-version = "1.100"
 description = "Play any media URL or file in VLC, mpv, or any other player, resolving web pages with yt-dlp"
 license = "MIT"
 keywords = ["cli", "media", "vlc", "mpv", "yt-dlp"]
@@ -21,11 +21,30 @@ embedded-torrent = ["dep:librqbit", "dep:tokio"]
 # GUI front-end (src/bin/playr-gui.rs): purely additive, non-default, so
 # the core binary and its MSRV are untouched unless explicitly opted in.
 gui = ["dep:eframe"]
+# VISTORA GPUI front-end (src/bin/vistora.rs + src/vistora/): purely
+# additive and non-default — the GPUI stack is large and platform-specific
+# (needs Rust 1.100+, now our MSRV), so the default CLI/release builds
+# must never pull it in.
+vistora = ["dep:gpui-kit"]
+# UI integration tests for VISTORA (tests/vistora_ui.rs): enables gpui-kit's
+# test-support instrumentation only when explicitly opted in, so default
+# `cargo test` builds never compile the test harness.
+vistora-tests = ["vistora", "gpui-kit?/test-support"]
 
 [[bin]]
 name = "playr-gui"
 path = "src/bin/playr-gui.rs"
 required-features = ["gui"]
+
+[[bin]]
+name = "vistora"
+path = "src/bin/vistora.rs"
+required-features = ["vistora"]
+
+[[test]]
+name = "vistora_ui"
+path = "tests/vistora_ui.rs"
+required-features = ["vistora-tests"]
 
 [dependencies]
 # Embedded torrent client, pinned =8.1.1: the 9.x line (and its
@@ -80,13 +99,19 @@ signal-hook = { version = "=0.4.6", default-features = false, features = ["itera
 # 1.85-compatible releases (calloop 0.14.4, image 0.25.9,
 # wayland-protocols 0.32.12) — their newer releases declare >1.85.
 eframe = { version = "=0.32.0", optional = true, default-features = false, features = ["default_fonts", "glow", "wayland", "x11"] }
+# VISTORA desktop app: the single sanctioned GUI dependency for the new
+# front-end (GPUI + styled components via gpui_kit::*). Opt-in only; see
+# the `vistora` feature above. Pinned to the current 0.13 line documented
+# at gpui-kit.com/docs/getting-started.
+gpui-kit = { version = "=0.13.0", optional = true }
 
 [dev-dependencies]
 assert_cmd = "2.0"
 predicates = "3.1"
 tempfile = "3.14"
-# Pinned below 1.7: proptest 1.12 requires rustc 1.88, above our 1.85 MSRV.
-proptest = "1.6"
+# proptest 1.12 needs rustc 1.88+; fine now that our MSRV is 1.100, and
+# required by gpui-kit's test-support graph (gpui-fast).
+proptest = "1.12"
 insta = "1"
 
 [lints.rust]

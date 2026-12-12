@@ -178,13 +178,21 @@ fn numbered_tunnel(iface: &str, prefix: &str) -> bool {
         .is_some_and(|rest| !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit()))
 }
 
-/// Names of the network interfaces on this machine (`/sys/class/net`).
+/// Names of the network interfaces on this machine.
+///
+/// Linux reads `/sys/class/net`; Windows enumerates adapter names
+/// (`Get-NetAdapter -IncludeHidden`) via PowerShell; other platforms
+/// have no enumeration and return an empty list. Windows adapter
+/// names often do not match the `tun*`/`wg*` patterns [`vpn_present`]
+/// looks for unless the tunnel adapter is named so (or a specific
+/// interface is configured as `wanted`); the gate semantics are
+/// unchanged (an empty or unmatched list fails closed).
 #[must_use]
 #[cfg_attr(
-    not(target_os = "linux"),
-    expect(
+    not(any(target_os = "linux", target_os = "windows")),
+    allow(
         clippy::missing_const_for_fn,
-        reason = "non-Linux body is a trivial empty-Vec stub; the Linux body reads /sys/class/net"
+        reason = "the remaining-platform body is a trivial empty-Vec stub (plus a debug note); the Linux body reads /sys/class/net and the Windows body enumerates adapters via PowerShell"
     )
 )]
 pub(crate) fn list_interfaces() -> Vec<String> {
@@ -201,10 +209,65 @@ pub(crate) fn list_interfaces() -> Vec<String> {
             }
         }
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "windows")]
     {
+        use std::os::windows::process::CommandExt as _;
+
+        // CREATE_NO_WINDOW: never flash a PowerShell console window.
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let output = std::process::Command::new("powershell")
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "Get-NetAdapter -IncludeHidden | Select-Object -ExpandProperty Name",
+            ])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output();
+        match output {
+            Ok(output) if output.status.success() => {
+                let text = String::from_utf8_lossy(&output.stdout);
+                parse_adapter_names(&text)
+            }
+            Ok(output) => {
+                tracing::debug!(status = %output.status, "powershell adapter enumeration failed; assuming no VPN interface");
+                Vec::new()
+            }
+            Err(error) => {
+                tracing::debug!(%error, "could not run powershell to list adapters; assuming no VPN interface");
+                Vec::new()
+            }
+        }
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+    {
+        tracing::debug!(
+            "interface enumeration is not implemented on this platform; assuming no VPN interface"
+        );
         Vec::new()
     }
+}
+
+/// Parse adapter names from `Get-NetAdapter ... -ExpandProperty Name`
+/// output: one name per line, trimmed, blank lines skipped, and
+/// duplicates dropped after their first occurrence (order preserved).
+#[must_use]
+#[cfg_attr(
+    not(target_os = "windows"),
+    allow(
+        dead_code,
+        reason = "only the Windows enumeration path calls this outside tests; on other platforms it is exercised by the unit tests"
+    )
+)]
+fn parse_adapter_names(output: &str) -> Vec<String> {
+    let mut names: Vec<String> = Vec::new();
+    for line in output.lines() {
+        let name = line.trim();
+        if !name.is_empty() && !names.iter().any(|seen| seen.as_str() == name) {
+            names.push(name.to_string());
+        }
+    }
+    names
 }
 
 /// The fail-closed VPN gate: refuse to add any torrent unless a VPN
@@ -1256,6 +1319,31 @@ mod tests {
             assert!(!vpn_present(&names(&[iface]), None), "{iface}");
         }
         assert!(!vpn_present(&names(&[]), None));
+    }
+
+    #[test]
+    fn parse_adapter_names_trims_skips_blanks_and_dedups_preserving_order() {
+        let output = "  Ethernet\r\n\nWi-Fi\nEthernet\n  tun0  \nWi-Fi\n";
+        assert_eq!(
+            parse_adapter_names(output),
+            names(&["Ethernet", "Wi-Fi", "tun0"])
+        );
+    }
+
+    #[test]
+    fn parse_adapter_names_returns_empty_for_empty_or_blank_output() {
+        assert_eq!(parse_adapter_names(""), names(&[]));
+        assert_eq!(parse_adapter_names("\r\n  \n\t\n"), names(&[]));
+    }
+
+    #[test]
+    fn parse_adapter_names_keeps_names_with_spaces_intact() {
+        // Windows adapter names commonly contain spaces.
+        let output = "Local Area Connection\nTailscale\n";
+        assert_eq!(
+            parse_adapter_names(output),
+            names(&["Local Area Connection", "Tailscale"])
+        );
     }
 
     #[test]

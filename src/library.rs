@@ -88,6 +88,21 @@ pub(crate) fn search(dirs: &[PathBuf], query: &str) -> Option<PathBuf> {
     })
 }
 
+/// Every video file under `dirs`, sorted by path.
+///
+/// The listing counterpart of [`search`]: same walk, same extension filter,
+/// no scoring. Added for the VISTORA library page; the CLI search path is
+/// unchanged.
+#[must_use]
+pub(crate) fn list(dirs: &[PathBuf]) -> Vec<PathBuf> {
+    let mut files = Vec::new();
+    for dir in dirs {
+        walk(dir, 0, &mut files);
+    }
+    files.sort();
+    files
+}
+
 fn walk(dir: &Path, depth: usize, files: &mut Vec<PathBuf>) {
     if depth > MAX_DEPTH {
         return;
@@ -133,8 +148,7 @@ fn score(path: &Path, needle: &str) -> Option<u8> {
     let parent = path
         .parent()
         .and_then(Path::file_name)
-        .map(|name| name.to_string_lossy())
-        .unwrap_or_default();
+        .map_or_default(|name| name.to_string_lossy());
 
     let score = rank(&crate::util::normalize(&stem), needle)
         .max(rank(&crate::util::normalize(&parent), needle));

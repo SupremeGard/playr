@@ -1,0 +1,185 @@
+//! Settings page: editable playback preferences (persisted via
+//! `settings_service`) plus the live environment diagnostics snapshot.
+//! Nothing here pretends a preference exists when it does not: values map
+//! 1:1 onto `playr` CLI flags at playback/search time.
+
+use std::rc::Rc;
+
+use gpui_kit::base::StyledExt as _;
+use gpui_kit::base::{h_flex, v_flex};
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::component::Sizable as _;
+use gpui_kit::{div, App, Entity, IntoElement, ParentElement as _, Styled as _, Window};
+
+use crate::vistora::services::diagnostics_service::Diagnostics;
+use crate::vistora::services::settings_service::UserSettings;
+
+/// Save / cycle-quality callback (shell owns the settings state).
+pub type SettingsHandler = Rc<dyn Fn(&mut Window, &mut App)>;
+
+/// One read-only settings row: label + current effective value.
+fn row(label: &str, value: &str, cx: &mut App) -> impl IntoElement {
+    h_flex()
+        .items_center()
+        .gap_3()
+        .p_3()
+        .rounded_lg()
+        .bg(cx.theme().secondary)
+        .border_1()
+        .border_color(cx.theme().border)
+        .child(
+            div()
+                .w_56()
+                .flex_shrink_0()
+                .text_sm()
+                .font_semibold()
+                .text_color(cx.theme().foreground)
+                .child(label.to_string()),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .text_sm()
+                .text_color(cx.theme().muted_foreground)
+                .child(value.to_string()),
+        )
+}
+
+/// One editable row: label + retained text input.
+fn edit_row(label: &str, input: &Entity<InputState>, cx: &mut App) -> impl IntoElement {
+    h_flex()
+        .items_center()
+        .gap_3()
+        .p_3()
+        .rounded_lg()
+        .bg(cx.theme().secondary)
+        .border_1()
+        .border_color(cx.theme().border)
+        .child(
+            div()
+                .w_56()
+                .flex_shrink_0()
+                .text_sm()
+                .font_semibold()
+                .text_color(cx.theme().foreground)
+                .child(label.to_string()),
+        )
+        .child(div().flex_1().min_w_0().child(Input::new(input)))
+}
+
+/// Render Settings with editable preferences and diagnostics.
+#[allow(clippy::too_many_arguments)]
+pub fn render(
+    settings: &UserSettings,
+    player_input: &Entity<InputState>,
+    subtitle_input: &Entity<InputState>,
+    library_input: &Entity<InputState>,
+    ytdlp_input: &Entity<InputState>,
+    diagnostics: Option<&Diagnostics>,
+    on_save: SettingsHandler,
+    on_cycle_quality: SettingsHandler,
+    cx: &mut App,
+) -> impl IntoElement {
+    let quality_label = settings
+        .quality_cap
+        .map_or_else(|| "Best available".to_string(), |cap| format!("{cap}p cap"));
+    let mut page = v_flex().gap_3().p_6();
+    page = page.child(
+        div()
+            .text_xl()
+            .font_semibold()
+            .text_color(cx.theme().foreground)
+            .child("Settings"),
+    );
+
+    // Editable preferences.
+    page = page
+        .child(edit_row("Default player", player_input, cx))
+        .child(
+            h_flex()
+                .items_center()
+                .gap_3()
+                .p_3()
+                .rounded_lg()
+                .bg(cx.theme().secondary)
+                .border_1()
+                .border_color(cx.theme().border)
+                .child(
+                    div()
+                        .w_56()
+                        .flex_shrink_0()
+                        .text_sm()
+                        .font_semibold()
+                        .text_color(cx.theme().foreground)
+                        .child("Preferred quality"),
+                )
+                .child(
+                    Button::new("settings-quality")
+                        .small()
+                        .label(quality_label)
+                        .on_click(move |_, window, cx| on_cycle_quality(window, cx)),
+                ),
+        )
+        .child(edit_row("Subtitle language", subtitle_input, cx))
+        .child(edit_row("Library folders", library_input, cx))
+        .child(edit_row("yt-dlp binary", ytdlp_input, cx))
+        .child(
+            div().child(
+                Button::new("settings-save")
+                    .primary()
+                    .label("Save settings")
+                    .on_click(move |_, window, cx| on_save(window, cx)),
+            ),
+        )
+        .child(
+            div()
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .child("Player may embed arguments (e.g. “mpv --fs”; split on whitespace, so quoted paths with spaces will break). Subtitle language applies to torrent plays only, and when set it overrides any per-title remembered choice. A custom yt-dlp binary disables the managed-copy fallback. Library folders are separated by “;” and override PLAYR_LIBRARY while set. Quality cycles Auto → 720p → 1080p → 2160p."),
+        );
+
+    // Diagnostics snapshot.
+    if let Some(diag) = diagnostics {
+        let vpn = if diag.vpn_connected {
+            let ifaces = if diag.vpn_interfaces.is_empty() {
+                "connected".to_string()
+            } else {
+                diag.vpn_interfaces.join(", ")
+            };
+            format!("Detected ({ifaces})")
+        } else if cfg!(target_os = "linux") {
+            "Not detected".to_string()
+        } else {
+            "Detection is Linux-only in the backend; status unknown here".to_string()
+        };
+        let presence = |present: bool| if present { "Detected" } else { "Not detected" };
+        page = page
+            .child(row("Environment", &diag.headline(), cx))
+            .child(row("Player (vlc)", presence(diag.player_present), cx))
+            .child(row("Player (mpv)", presence(diag.mpv_present), cx))
+            .child(row(
+                "yt-dlp",
+                diag.ytdlp_version.as_deref().unwrap_or("Not detected"),
+                cx,
+            ))
+            .child(row(
+                "ffmpeg",
+                diag.ffmpeg_version.as_deref().unwrap_or("Not detected"),
+                cx,
+            ))
+            .child(row("VPN", &vpn, cx))
+            .child(row("Watch history file", &diag.history_file, cx));
+    } else {
+        page = page.child(row("Environment", "Probing tools…", cx));
+    }
+
+    page.child(
+        div()
+            .text_sm()
+            .text_color(cx.theme().muted_foreground)
+            .child("Player detection probes via `sh` on Windows, so “not detected” there can be a false negative; magnet playback stays behind the embedded engine's VPN gate. `playr doctor` prints the same diagnostics in the terminal."),
+    )
+}

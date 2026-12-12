@@ -1,0 +1,326 @@
+//! Artwork disk cache: remote poster/backdrop images under a stable,
+//! content-of-URL filename.
+//!
+//! Files live in [`cache_dir`] named by the SHA-256 hex of the source URL
+//! plus an extension taken from the URL path, so a given URL always maps
+//! to the same path and two different URLs never collide. Downloads are
+//! atomic: bytes land in a sibling temp file and are renamed over the
+//! final name (mirroring `history::save`), so a reader never sees a
+//! half-written image.
+//!
+//! [`fetch`] / [`poster_path`] do blocking network + filesystem work —
+//! call them from a background executor.
+
+use std::env;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use tracing::debug;
+
+use crate::search::USER_AGENT;
+use crate::tools::sha256_hex;
+
+/// Largest artwork download accepted, in bytes. Posters/backdrops from
+/// TMDB's sized image CDN are far below this; anything bigger is not
+/// artwork we can use.
+const MAX_ARTWORK_BYTES: u64 = 25 * 1024 * 1024;
+
+/// Artwork cache directory for this process: `$XDG_CACHE_HOME/playr/artwork`
+/// when `XDG_CACHE_HOME` is set, absolute, and non-empty; otherwise
+/// `$HOME/.local/cache/playr/artwork`; otherwise
+/// `<temp_dir>/playr/artwork` (mirrors the `history::history_path`
+/// fallback style). Per the XDG spec a relative `XDG_CACHE_HOME` is
+/// invalid and ignored.
+#[must_use]
+pub fn cache_dir() -> PathBuf {
+    resolve_cache_dir(
+        env::var_os("XDG_CACHE_HOME").map(PathBuf::from),
+        env::var_os("HOME").map(PathBuf::from),
+        &env::temp_dir(),
+    )
+}
+
+/// Pure cache-directory resolution behind [`cache_dir`], split out so the
+/// fallback order is testable without mutating the environment.
+fn resolve_cache_dir(
+    xdg_cache_home: Option<PathBuf>,
+    home: Option<PathBuf>,
+    fallback_temp: &Path,
+) -> PathBuf {
+    if let Some(cache_home) = xdg_cache_home {
+        // Per the XDG spec a relative value is invalid and ignored.
+        if cache_home.is_absolute() {
+            return cache_home.join("playr").join("artwork");
+        }
+        debug!(
+            path = %cache_home.display(),
+            "artwork: relative XDG_CACHE_HOME ignored"
+        );
+    }
+    if let Some(home) = home {
+        if !home.as_os_str().is_empty() {
+            return home
+                .join(".local")
+                .join("cache")
+                .join("playr")
+                .join("artwork");
+        }
+    }
+    fallback_temp.join("playr").join("artwork")
+}
+
+/// Image extension for `url`: `jpg` / `png` / `webp` (lowercased, `jpeg`
+/// normalised to `jpg`) from the last path segment, ignoring any query
+/// string or fragment. Anything else — including no extension — is `jpg`.
+fn extension_for(url: &str) -> &'static str {
+    let path = url.split(['?', '#']).next().unwrap_or(url);
+    let last_segment = path.rsplit('/').next().unwrap_or(path);
+    let extension = last_segment.rsplit('.').next().unwrap_or("");
+    // A segment with no dot yields the whole segment here; only exact
+    // whitelisted extensions survive the match below.
+    if !last_segment.contains('.') {
+        return "jpg";
+    }
+    match extension.to_ascii_lowercase().as_str() {
+        "png" => "png",
+        "webp" => "webp",
+        _ => "jpg",
+    }
+}
+
+/// The cache path for `url`: [`cache_dir`] joined with
+/// `sha256_hex(url)` and the URL's image extension.
+///
+/// Pure apart from reading the environment for [`cache_dir`]; calling it
+/// twice with the same URL always yields the same path, and it never
+/// touches the filesystem.
+#[must_use]
+pub fn local_path_for(url: &str) -> PathBuf {
+    let file_name = format!("{}.{}", sha256_hex(url.as_bytes()), extension_for(url));
+    cache_dir().join(file_name)
+}
+
+/// The cached file for `url` when one exists and is non-empty; `None`
+/// otherwise (missing, unreadable, or a zero-byte leftover).
+#[must_use]
+pub fn cached(url: &str) -> Option<PathBuf> {
+    let path = local_path_for(url);
+    match fs::metadata(&path) {
+        Ok(metadata) if metadata.is_file() && metadata.len() > 0 => Some(path),
+        Ok(_) => None,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => {
+            debug!(path = %path.display(), %error, "artwork: cached file not statable");
+            None
+        }
+    }
+}
+
+/// Download `url` into the cache (or reuse the cached copy) and return
+/// its local path. `None` on any failure: empty URL, transport/HTTP
+/// error, empty or oversized body, or a filesystem error.
+///
+/// Blocking network + filesystem work — call from a background executor.
+/// The bytes are written to a sibling temp file and renamed over the
+/// final path, so a crash mid-write cannot leave a partial image behind.
+pub fn fetch(url: &str) -> Option<PathBuf> {
+    if let Some(path) = cached(url) {
+        return Some(path);
+    }
+    if url.trim().is_empty() {
+        debug!("artwork: refusing to fetch an empty URL");
+        return None;
+    }
+    let bytes = download(url)?;
+    if bytes.is_empty() {
+        debug!(url, "artwork: download was empty");
+        return None;
+    }
+    let path = local_path_for(url);
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            if let Err(error) = fs::create_dir_all(parent) {
+                debug!(path = %parent.display(), %error, "artwork: cache dir not creatable");
+                return None;
+            }
+        }
+    }
+    let temp_path = sibling_temp_path(&path);
+    if let Err(error) = fs::write(&temp_path, &bytes) {
+        debug!(path = %temp_path.display(), %error, "artwork: temp write failed");
+        remove_quietly(&temp_path);
+        return None;
+    }
+    if let Err(error) = fs::rename(&temp_path, &path) {
+        debug!(path = %temp_path.display(), %error, "artwork: rename into cache failed");
+        remove_quietly(&temp_path);
+        return None;
+    }
+    Some(path)
+}
+
+/// Convenience alias for [`fetch`] for poster/backdrop URLs: the cached
+/// path if present, otherwise a fresh download. Same blocking contract
+/// as [`fetch`] — call from a background executor.
+pub fn poster_path(url: &str) -> Option<PathBuf> {
+    fetch(url)
+}
+
+/// GET `url` as bytes with ureq (30 s global timeout, shared browser user
+/// agent, [`MAX_ARTWORK_BYTES`] cap — the `search::get_text` /
+/// `tools::download_bytes` shape). Any failure is `None`.
+fn download(url: &str) -> Option<Vec<u8>> {
+    let agent = ureq::Agent::new_with_config(
+        ureq::Agent::config_builder()
+            .timeout_global(Some(Duration::from_secs(30)))
+            .build(),
+    );
+    let mut response = match agent.get(url).header("User-Agent", USER_AGENT).call() {
+        Ok(response) => response,
+        Err(error) => {
+            debug!(%error, url, "artwork: download failed");
+            return None;
+        }
+    };
+    match response
+        .body_mut()
+        .with_config()
+        .limit(MAX_ARTWORK_BYTES)
+        .read_to_vec()
+    {
+        Ok(bytes) => Some(bytes),
+        Err(error) => {
+            debug!(%error, url, "artwork: reading body failed");
+            None
+        }
+    }
+}
+
+/// Sibling temp path for atomic writes (mirrors `history::save`).
+fn sibling_temp_path(path: &Path) -> PathBuf {
+    let file_name = path.file_name().map_or_else(
+        || "artwork".to_string(),
+        |name| name.to_string_lossy().into_owned(),
+    );
+    path.with_file_name(format!("{file_name}.{}.tmp", std::process::id()))
+}
+
+fn remove_quietly(path: &Path) {
+    if let Err(error) = fs::remove_file(path) {
+        debug!(path = %path.display(), %error, "artwork: could not remove temporary file");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn file_name(path: &Path) -> String {
+        path.file_name()
+            .expect("cache path has a file name")
+            .to_string_lossy()
+            .into_owned()
+    }
+
+    #[test]
+    fn local_path_for_is_stable_and_url_keyed() {
+        let url = "https://image.tmdb.org/t/p/w500/abc.jpg";
+        let first = local_path_for(url);
+        let second = local_path_for(url);
+        assert_eq!(first, second, "same URL must map to the same path");
+
+        let other = local_path_for("https://image.tmdb.org/t/p/w500/other.jpg");
+        assert_ne!(first, other, "different URLs must not collide");
+
+        // SHA-256 hex stem: 64 lowercase hex chars.
+        let stem = file_name(&first).trim_end_matches(".jpg").to_string();
+        assert_eq!(stem.len(), 64);
+        assert!(stem
+            .chars()
+            .all(|ch| ch.is_ascii_hexdigit() && !ch.is_ascii_uppercase()));
+
+        // Parent is the playr/artwork cache dir.
+        let parent = first.parent().expect("cache path has a parent");
+        assert_eq!(
+            parent.file_name().expect("parent name").to_string_lossy(),
+            "artwork"
+        );
+        assert_eq!(
+            parent
+                .parent()
+                .expect("grandparent")
+                .file_name()
+                .expect("grandparent name")
+                .to_string_lossy(),
+            "playr"
+        );
+    }
+
+    #[test]
+    fn extension_handling() {
+        let cases = [
+            ("https://img.example.com/p/poster.jpg", "jpg"),
+            ("https://img.example.com/p/poster.JPG", "jpg"),
+            ("https://img.example.com/p/poster.jpeg", "jpg"),
+            ("https://img.example.com/p/poster.png", "png"),
+            ("https://img.example.com/p/poster.PNG", "png"),
+            ("https://img.example.com/p/poster.webp", "webp"),
+            // Query strings / fragments must not leak into the extension.
+            ("https://img.example.com/p/poster.png?w=500", "png"),
+            ("https://img.example.com/p/poster.webp#frag", "webp"),
+            // Unknown or missing extensions default to jpg — including a
+            // dot that only appears in the host name.
+            ("https://img.example.com/p/poster.gif", "jpg"),
+            ("https://img.example.com/p/poster", "jpg"),
+            ("https://img.example.com/poster", "jpg"),
+            ("https://img.example.com/", "jpg"),
+            ("", "jpg"),
+        ];
+        for (url, expected) in cases {
+            let name = file_name(&local_path_for(url));
+            assert!(
+                name.ends_with(&format!(".{expected}")),
+                "{url} -> {name}, expected .{expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn resolve_cache_dir_precedence() {
+        let fallback = PathBuf::from("fallback-temp");
+        let home = Some(PathBuf::from("home-dir"));
+
+        // Absolute XDG_CACHE_HOME wins.
+        let xdg = std::env::temp_dir().join("xdg-cache");
+        let resolved = resolve_cache_dir(Some(xdg.clone()), home.clone(), &fallback);
+        assert_eq!(resolved, xdg.join("playr").join("artwork"));
+
+        // Relative XDG_CACHE_HOME is ignored -> HOME/.local/cache.
+        let resolved = resolve_cache_dir(
+            Some(PathBuf::from("relative-cache")),
+            home.clone(),
+            &fallback,
+        );
+        let expected = PathBuf::from("home-dir")
+            .join(".local")
+            .join("cache")
+            .join("playr")
+            .join("artwork");
+        assert_eq!(resolved, expected);
+
+        // No XDG and no usable HOME -> temp fallback.
+        let resolved = resolve_cache_dir(None, Some(PathBuf::new()), &fallback);
+        assert_eq!(resolved, fallback.join("playr").join("artwork"));
+        let resolved = resolve_cache_dir(None, None, &fallback);
+        assert_eq!(resolved, fallback.join("playr").join("artwork"));
+    }
+
+    #[test]
+    fn cached_misses_for_never_fetched_url() {
+        // A URL no test ever downloads: fetch is never called here, so the
+        // cache file cannot exist and cached() must be None (no network).
+        let url = "https://img.example.com/artwork-service-test/never-fetched.jpg";
+        assert_eq!(cached(url), None);
+    }
+}

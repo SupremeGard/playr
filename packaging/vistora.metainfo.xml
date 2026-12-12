@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop">
+  <id>io.github.SupremeGard.playr.vistora</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <name>VISTORA</name>
+  <summary>Your movies. Your streams. One player.</summary>
+  <description>
+    <p>
+      VISTORA is a desktop front-end for discovering and playing films and
+      episodes. Search and browse from one window, then play through VLC
+      or mpv.
+    </p>
+    <p>
+      Playback reuses the playr engine unchanged, including VPN-gated
+      torrent playback: magnet and torrent playback stays behind the same
+      fail-closed VPN gate as the CLI.
+    </p>
+  </description>
+  <url type="homepage">https://github.com/SupremeGard/playr</url>
+  <launchable type="desktop-id">vistora.desktop</launchable>
+  <provides>
+    <binary>vistora</binary>
+  </provides>
+</component>

@@ -1,0 +1,507 @@
+//! TV episode lists for the series details page, over `crate::tvmaze`.
+//!
+//! The loaders are network work (one title search, then the episode list,
+//! which `crate::tvmaze::episodes` serves from its on-disk cache when
+//! fresh): blocking — call them from a background executor, never from
+//! `render`. The grouping, watched marking, season labelling and
+//! next-unwatched selection/counting are pure and are unit-tested without
+//! network.
+//!
+//! Watched state is the caller's to supply as `(season, episode)` pairs
+//! (derived from watch history); this layer only matches coordinates, it
+//! does not read the history file itself.
+
+use crate::tvmaze::{episodes, next_after, search_show, EpisodeInfo};
+
+/// One episode as the details page renders it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EpisodeView {
+    /// Season number. Season `0` is specials.
+    pub season: u32,
+    /// Episode number within the season.
+    pub episode: u32,
+    /// Episode title as TVMaze spells it, when TVMaze gives one.
+    pub title: Option<String>,
+    /// Whether this `(season, episode)` was in the caller's watched list.
+    pub watched: bool,
+}
+
+/// All episodes of one season, in episode order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SeasonEpisodes {
+    /// Season number. Season `0` is specials and sorts first.
+    pub season: u32,
+    /// Episodes of this season, ascending by episode number.
+    pub episodes: Vec<EpisodeView>,
+}
+
+/// A show's full episode list, grouped by season.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SeriesEpisodes {
+    /// Show name as TVMaze spells it (not necessarily the searched title).
+    pub show_name: String,
+    /// TVMaze show id, for follow-up episode lookups.
+    pub show_id: u64,
+    /// Seasons in ascending order (season `0`, specials, first when present).
+    pub seasons: Vec<SeasonEpisodes>,
+}
+
+/// The next unwatched episode of a series, as selected by
+/// [`next_unwatched`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NextEpisode {
+    /// Season number of the episode. Season `0` is specials, returned only
+    /// under the fallback rule documented on [`next_unwatched`].
+    pub season: u32,
+    /// Episode number within the season.
+    pub episode: u32,
+    /// Episode title as TVMaze spells it, when TVMaze gives one; cloned
+    /// through from the originating [`EpisodeView`].
+    pub title: Option<String>,
+}
+
+/// Load the episode list for the show titled `title` (blocking — background
+/// executor only).
+///
+/// The show is resolved with `crate::tvmaze::search_show`, then its episodes
+/// are fetched and grouped by season in ascending order. Each episode is
+/// marked watched when its `(season, episode)` coordinate is a member of
+/// `watched`.
+///
+/// # Errors
+///
+/// * `Err("No TVMaze match for ...")` when TVMaze has no valid show for
+///   `title` (a blank title included) — kept distinct from transport/JSON
+///   failures, which propagate as their `to_string()` so the details page
+///   can tell "unknown show" apart from "could not reach TVMaze".
+/// * The propagated TVMaze error text when the search request or the
+///   episode fetch fails.
+pub fn load_episodes(title: &str, watched: &[(u32, u32)]) -> Result<SeriesEpisodes, String> {
+    let show = search_show(title)
+        .map_err(|error| error.to_string())?
+        .ok_or_else(|| format!("No TVMaze match for \"{title}\""))?;
+    let infos = episodes(show.id).map_err(|error| error.to_string())?;
+    Ok(SeriesEpisodes {
+        show_name: show.name,
+        show_id: show.id,
+        seasons: group_episodes(&infos, watched),
+    })
+}
+
+/// The episode after `(season, episode)` for the show titled `title`,
+/// resolved against the real TVMaze episode list (blocking — background
+/// executor only).
+///
+/// This composes `search_show` + `episodes` + `next_after` directly rather
+/// than calling `crate::tvmaze::next_for_title`, because `next_for_title`
+/// folds "no such show" and "at/after the final episode" into the same
+/// `Ok(None)` (see its docs in `crate::tvmaze`). Keeping them apart lets a
+/// Continue Watching / next-episode caller fall back to the same-season
+/// `+1` history heuristic when TVMaze does not know the show, while still
+/// treating a confident `Ok(None)` as "series finished". (This is also the
+/// composition the CLI `--next` path uses.) `Ok(None)` here therefore
+/// means only: the show exists, and `(season, episode)` is at or after its
+/// last listed episode.
+///
+/// # Errors
+///
+/// * `Err("No TVMaze match for ...")` when TVMaze has no valid show for
+///   `title`, distinguished from transport failures as in [`load_episodes`].
+/// * The propagated TVMaze error text when the search request or the
+///   episode fetch fails.
+pub fn next_episode(title: &str, season: u32, episode: u32) -> Result<Option<(u32, u32)>, String> {
+    let show = search_show(title)
+        .map_err(|error| error.to_string())?
+        .ok_or_else(|| format!("No TVMaze match for \"{title}\""))?;
+    let infos = episodes(show.id).map_err(|error| error.to_string())?;
+    Ok(next_after(&infos, season, episode))
+}
+
+/// Display label for a season heading: `"Specials"` for season `0`,
+/// `"Season N"` otherwise.
+#[must_use]
+pub fn season_label(season: u32) -> String {
+    if season == 0 {
+        "Specials".to_string()
+    } else {
+        format!("Season {season}")
+    }
+}
+
+/// The first unwatched episode of `series` in `(season, episode)` ascending
+/// order, or `None` when every episode is watched (or there are none).
+/// Pure: no network, no I/O.
+///
+/// Ordering does not rely on the input being sorted: episode references are
+/// collected from all seasons and sorted by `(season, episode)` before the
+/// selection below, so the result is independent of season/episode storage
+/// order (stable for duplicate coordinates).
+///
+/// Specials rule (season `0`): only episodes with `season >= 1` are
+/// considered for next-up initially — an unwatched special never pre-empts
+/// an unwatched regular episode, even though season `0` sorts first. Only
+/// when there is no unwatched `season >= 1` episode at all (either the
+/// series has only specials, or every regular episode is watched) does the
+/// selection fall back to the first unwatched season-`0` episode in
+/// `(season, episode)` order. If no such episode exists either, the result
+/// is `None`.
+///
+/// The returned [`NextEpisode`] clones the originating episode's title
+/// (`None` passes through as `None`).
+#[must_use]
+pub fn next_unwatched(series: &SeriesEpisodes) -> Option<NextEpisode> {
+    let mut unwatched: Vec<&EpisodeView> = series
+        .seasons
+        .iter()
+        .flat_map(|season| season.episodes.iter())
+        .filter(|episode| !episode.watched)
+        .collect();
+    unwatched.sort_by_key(|episode| (episode.season, episode.episode));
+    let next = unwatched
+        .iter()
+        .find(|episode| episode.season >= 1)
+        .or_else(|| unwatched.first())?;
+    Some(NextEpisode {
+        season: next.season,
+        episode: next.episode,
+        title: next.title.clone(),
+    })
+}
+
+/// Number of unwatched episodes in `series`, across all seasons including
+/// season `0` (specials). Pure: no network, no I/O.
+///
+/// Unlike [`next_unwatched`], this count applies no specials rule: every
+/// episode with `watched == false` counts, season `0` included. An empty
+/// series (or one with every episode watched) counts as `0`.
+#[must_use]
+pub fn unwatched_count(series: &SeriesEpisodes) -> usize {
+    series
+        .seasons
+        .iter()
+        .flat_map(|season| season.episodes.iter())
+        .filter(|episode| !episode.watched)
+        .count()
+}
+
+/// Group `infos` by season, ascending within and across seasons, marking
+/// watched episodes from `watched`. The input need not be sorted; duplicate
+/// coordinates keep their relative (stable-sort) order. Empty input yields
+/// an empty list. Pure: no network, no I/O.
+#[must_use]
+fn group_episodes(infos: &[EpisodeInfo], watched: &[(u32, u32)]) -> Vec<SeasonEpisodes> {
+    let mut views: Vec<EpisodeView> = infos
+        .iter()
+        .map(|info| EpisodeView {
+            season: info.season,
+            episode: info.episode,
+            title: info.name.clone(),
+            watched: false,
+        })
+        .collect();
+    views.sort_by_key(|view| (view.season, view.episode));
+    mark_watched(&mut views, watched);
+
+    let mut seasons: Vec<SeasonEpisodes> = Vec::new();
+    for view in views {
+        let season = view.season;
+        match seasons.last_mut() {
+            Some(current) if current.season == season => current.episodes.push(view),
+            _ => seasons.push(SeasonEpisodes {
+                season,
+                episodes: vec![view],
+            }),
+        }
+    }
+    seasons
+}
+
+/// Set each view's `watched` flag by membership of its `(season, episode)`
+/// coordinate in `watched` (views not listed are cleared, so re-marking is
+/// idempotent). Pure.
+fn mark_watched(views: &mut [EpisodeView], watched: &[(u32, u32)]) {
+    for view in views.iter_mut() {
+        view.watched = watched.contains(&(view.season, view.episode));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn info(season: u32, episode: u32, name: Option<&str>) -> EpisodeInfo {
+        EpisodeInfo {
+            season,
+            episode,
+            name: name.map(str::to_string),
+        }
+    }
+
+    fn view(season: u32, episode: u32, title: Option<&str>, watched: bool) -> EpisodeView {
+        EpisodeView {
+            season,
+            episode,
+            title: title.map(str::to_string),
+            watched,
+        }
+    }
+
+    fn season_group(season: u32, episodes: Vec<EpisodeView>) -> SeasonEpisodes {
+        SeasonEpisodes { season, episodes }
+    }
+
+    fn series(seasons: Vec<SeasonEpisodes>) -> SeriesEpisodes {
+        SeriesEpisodes {
+            show_name: "Show".to_string(),
+            show_id: 42,
+            seasons,
+        }
+    }
+
+    fn next(season: u32, episode: u32, title: Option<&str>) -> NextEpisode {
+        NextEpisode {
+            season,
+            episode,
+            title: title.map(str::to_string),
+        }
+    }
+
+    #[test]
+    fn groups_unsorted_input_by_season_in_order() {
+        let infos = vec![
+            info(2, 1, Some("Back")),
+            info(1, 2, Some("The Fire")),
+            info(1, 1, Some("Pilot")),
+            info(2, 2, None),
+            info(0, 1, Some("Special")),
+        ];
+        assert_eq!(
+            group_episodes(&infos, &[]),
+            vec![
+                SeasonEpisodes {
+                    season: 0,
+                    episodes: vec![view(0, 1, Some("Special"), false)],
+                },
+                SeasonEpisodes {
+                    season: 1,
+                    episodes: vec![
+                        view(1, 1, Some("Pilot"), false),
+                        view(1, 2, Some("The Fire"), false),
+                    ],
+                },
+                SeasonEpisodes {
+                    season: 2,
+                    episodes: vec![view(2, 1, Some("Back"), false), view(2, 2, None, false),],
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn marks_only_listed_coordinates_watched() {
+        let infos = vec![
+            info(1, 1, Some("Pilot")),
+            info(1, 2, Some("The Fire")),
+            info(1, 3, Some("Manhunt")),
+        ];
+        let grouped = group_episodes(&infos, &[(1, 1), (1, 3), (9, 9)]);
+        assert_eq!(
+            grouped,
+            vec![SeasonEpisodes {
+                season: 1,
+                episodes: vec![
+                    view(1, 1, Some("Pilot"), true),
+                    view(1, 2, Some("The Fire"), false),
+                    view(1, 3, Some("Manhunt"), true),
+                ],
+            }]
+        );
+    }
+
+    #[test]
+    fn mark_watched_sets_and_clears_flags() {
+        let mut views = vec![
+            view(1, 1, Some("Pilot"), false),
+            view(1, 2, Some("The Fire"), true),
+            view(2, 1, None, true),
+        ];
+        mark_watched(&mut views, &[(1, 1), (2, 1)]);
+        assert_eq!(
+            views,
+            vec![
+                view(1, 1, Some("Pilot"), true),
+                view(1, 2, Some("The Fire"), false),
+                view(2, 1, None, true),
+            ]
+        );
+        // An empty watched list clears everything.
+        mark_watched(&mut views, &[]);
+        assert!(views.iter().all(|view| !view.watched));
+    }
+
+    #[test]
+    fn empty_input_groups_to_no_seasons() {
+        assert_eq!(group_episodes(&[], &[(1, 1)]), Vec::<SeasonEpisodes>::new());
+        assert_eq!(group_episodes(&[], &[]), Vec::<SeasonEpisodes>::new());
+    }
+
+    #[test]
+    fn season_labels_specials_and_numbered_seasons() {
+        assert_eq!(season_label(0), "Specials");
+        assert_eq!(season_label(1), "Season 1");
+        assert_eq!(season_label(12), "Season 12");
+    }
+
+    #[test]
+    fn next_unwatched_is_none_for_empty_series() {
+        let empty = series(vec![]);
+        assert_eq!(next_unwatched(&empty), None);
+        assert_eq!(unwatched_count(&empty), 0);
+        // A season group with no episodes is empty too.
+        let no_episodes = series(vec![season_group(1, vec![])]);
+        assert_eq!(next_unwatched(&no_episodes), None);
+        assert_eq!(unwatched_count(&no_episodes), 0);
+    }
+
+    #[test]
+    fn next_unwatched_is_none_when_all_watched() {
+        let all_watched = series(vec![
+            season_group(0, vec![view(0, 1, Some("Special"), true)]),
+            season_group(
+                1,
+                vec![
+                    view(1, 1, Some("Pilot"), true),
+                    view(1, 2, Some("The Fire"), true),
+                ],
+            ),
+        ]);
+        assert_eq!(next_unwatched(&all_watched), None);
+        assert_eq!(unwatched_count(&all_watched), 0);
+    }
+
+    #[test]
+    fn next_unwatched_is_first_unwatched_across_seasons() {
+        let show = series(vec![
+            season_group(
+                1,
+                vec![
+                    view(1, 1, Some("Pilot"), true),
+                    view(1, 2, Some("The Fire"), true),
+                ],
+            ),
+            season_group(
+                2,
+                vec![
+                    view(2, 1, Some("Back"), false),
+                    view(2, 2, Some("Again"), false),
+                ],
+            ),
+        ]);
+        assert_eq!(next_unwatched(&show), Some(next(2, 1, Some("Back"))));
+        assert_eq!(unwatched_count(&show), 2);
+    }
+
+    #[test]
+    fn next_unwatched_skips_specials_when_regular_unwatched_exists() {
+        let show = series(vec![
+            season_group(0, vec![view(0, 1, Some("Special"), false)]),
+            season_group(
+                1,
+                vec![
+                    view(1, 1, Some("Pilot"), true),
+                    view(1, 2, Some("The Fire"), false),
+                ],
+            ),
+        ]);
+        // The unwatched special (season 0 sorts first) must not pre-empt
+        // the unwatched regular episode.
+        assert_eq!(next_unwatched(&show), Some(next(1, 2, Some("The Fire"))));
+        // The count still includes the special.
+        assert_eq!(unwatched_count(&show), 2);
+    }
+
+    #[test]
+    fn next_unwatched_falls_back_to_specials_only_series() {
+        let show = series(vec![season_group(
+            0,
+            vec![
+                view(0, 1, Some("Special"), true),
+                view(0, 2, Some("Extra"), false),
+                view(0, 3, Some("Later"), false),
+            ],
+        )]);
+        assert_eq!(next_unwatched(&show), Some(next(0, 2, Some("Extra"))));
+        assert_eq!(unwatched_count(&show), 2);
+    }
+
+    #[test]
+    fn next_unwatched_falls_back_to_specials_when_regular_all_watched() {
+        let show = series(vec![
+            season_group(0, vec![view(0, 1, Some("Special"), false)]),
+            season_group(1, vec![view(1, 1, Some("Pilot"), true)]),
+        ]);
+        // No unwatched season >= 1 episode exists, so the fallback applies.
+        assert_eq!(next_unwatched(&show), Some(next(0, 1, Some("Special"))));
+    }
+
+    #[test]
+    fn next_unwatched_is_independent_of_unsorted_input() {
+        let sorted = series(vec![
+            season_group(
+                1,
+                vec![
+                    view(1, 1, Some("Pilot"), true),
+                    view(1, 2, Some("The Fire"), false),
+                ],
+            ),
+            season_group(2, vec![view(2, 1, Some("Back"), false)]),
+        ]);
+        let unsorted = series(vec![
+            season_group(2, vec![view(2, 1, Some("Back"), false)]),
+            season_group(
+                1,
+                vec![
+                    view(1, 2, Some("The Fire"), false),
+                    view(1, 1, Some("Pilot"), true),
+                ],
+            ),
+        ]);
+        assert_eq!(next_unwatched(&unsorted), next_unwatched(&sorted));
+        assert_eq!(
+            next_unwatched(&unsorted),
+            Some(next(1, 2, Some("The Fire")))
+        );
+        assert_eq!(unwatched_count(&unsorted), unwatched_count(&sorted));
+    }
+
+    #[test]
+    fn next_unwatched_passes_title_none_through() {
+        let show = series(vec![season_group(
+            1,
+            vec![view(1, 1, Some("Pilot"), true), view(1, 2, None, false)],
+        )]);
+        assert_eq!(next_unwatched(&show), Some(next(1, 2, None)));
+    }
+
+    #[test]
+    fn unwatched_count_includes_specials_and_all_seasons() {
+        let show = series(vec![
+            season_group(
+                0,
+                vec![
+                    view(0, 1, Some("Special"), false),
+                    view(0, 2, Some("Extra"), true),
+                ],
+            ),
+            season_group(
+                1,
+                vec![
+                    view(1, 1, Some("Pilot"), false),
+                    view(1, 2, Some("The Fire"), false),
+                ],
+            ),
+            season_group(2, vec![view(2, 1, Some("Back"), true)]),
+        ]);
+        assert_eq!(unwatched_count(&show), 3);
+    }
+}

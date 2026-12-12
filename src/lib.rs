@@ -30,6 +30,15 @@ pub(crate) mod ytdlp;
 
 mod run;
 
+/// VISTORA desktop application (GPUI): an opt-in front-end over the modules
+/// above. Only compiled with `--features vistora` (see `docs/vistora-architecture.md`);
+/// default and MSRV builds never see GPUI.
+#[cfg(feature = "vistora")]
+// Handler `Rc`s are cloned into element closures by design; reference
+// signatures would fight the `RenderOnce` builders' lifetimes.
+#[allow(clippy::needless_pass_by_value)]
+pub mod vistora;
+
 pub use error::{Error, Result};
 pub use run::run;
 
