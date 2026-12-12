@@ -467,8 +467,17 @@ fn find_with_episode(
     }
 
     if args.list {
+        // Best-effort TVMaze episode-title enrichment: one show search
+        // per distinct clean title and one episode fetch per show,
+        // cached for the length of this listing. Any failure leaves
+        // the line exactly as it was (see `list_line`).
+        let mut shows: std::collections::HashMap<String, Option<crate::tvmaze::ShowRef>> =
+            std::collections::HashMap::new();
+        let mut episodes_by_id: std::collections::HashMap<u64, Vec<crate::tvmaze::EpisodeInfo>> =
+            std::collections::HashMap::new();
         for (index, hit) in hits.iter().enumerate() {
-            println!("{:>2}. {}", index + 1, hit.describe());
+            let episode_title = episode_title_for_hit(hit, &mut shows, &mut episodes_by_id);
+            println!("{}", list_line(index + 1, hit, episode_title.as_deref()));
         }
         return Ok(());
     }
@@ -548,6 +557,64 @@ fn find_with_episode(
     }
 
     Err(last_error.unwrap_or_else(|| Error::NoMatch(query.to_string())))
+}
+
+/// One `--list` line: the hit's description, plus its TVMaze episode
+/// title in quotes when one resolved. Unresolved hits (movies, packs,
+/// TVMaze misses or failures) keep the plain format unchanged.
+fn list_line(index: usize, hit: &Hit, episode_title: Option<&str>) -> String {
+    episode_title.map_or_else(
+        || format!("{index:>2}. {}", hit.describe()),
+        |title| format!("{index:>2}. {} — \"{title}\"", hit.describe()),
+    )
+}
+
+/// The clean series title for a hit, for TVMaze lookups: the release
+/// name's parsed clean title, falling back to the raw hit title.
+fn clean_title_from_hit(hit: &Hit) -> String {
+    let parsed = crate::release::parse(&hit.title);
+    if parsed.clean_title.is_empty() {
+        hit.title.clone()
+    } else {
+        parsed.clean_title
+    }
+}
+
+/// Resolve a hit's episode title via TVMaze, best-effort: only hits
+/// carrying both a season and an episode are looked up. `shows` caches
+/// one search per distinct clean title and `episodes_by_id` one fetch
+/// per show id (failures are cached as misses, logged at `debug!`, so
+/// a listing never fails or stalls on TVMaze).
+fn episode_title_for_hit(
+    hit: &Hit,
+    shows: &mut std::collections::HashMap<String, Option<crate::tvmaze::ShowRef>>,
+    episodes_by_id: &mut std::collections::HashMap<u64, Vec<crate::tvmaze::EpisodeInfo>>,
+) -> Option<String> {
+    let (season, episode) = (hit.season?, hit.episode?);
+    let clean = clean_title_from_hit(hit);
+    if clean.trim().is_empty() {
+        return None;
+    }
+    let show = shows
+        .entry(clean.clone())
+        .or_insert_with(|| match crate::tvmaze::search_show(&clean) {
+            Ok(found) => found,
+            Err(error) => {
+                debug!(%error, title = %clean, "tvmaze lookup failed; listing without episode title");
+                None
+            }
+        })
+        .clone()?;
+    let episodes = episodes_by_id.entry(show.id).or_insert_with(|| {
+        match crate::tvmaze::episodes(show.id) {
+            Ok(fetched) => fetched,
+            Err(error) => {
+                debug!(%error, show_id = show.id, "tvmaze episode list failed; listing without episode title");
+                Vec::new()
+            }
+        }
+    });
+    crate::tvmaze::episode_title(episodes, season, episode).map(str::to_string)
 }
 
 /// Record a successfully played catalog hit in the watch history.
@@ -1214,6 +1281,41 @@ mod tests {
             latest_from_history(&history),
             Some(("Sintel".to_string(), None, None))
         );
+    }
+
+    #[test]
+    fn list_line_appends_episode_title_only_when_resolved() {
+        use crate::search::HitSource;
+        let hit = |title: &str, season: Option<u32>, episode: Option<u32>| Hit {
+            title: title.to_string(),
+            year: None,
+            downloads: 0,
+            seeds: 42,
+            quality: Some(1080),
+            season,
+            episode,
+            episode_end: None,
+            is_pack: false,
+            source: HitSource::Archive {
+                identifier: "x".to_string(),
+            },
+        };
+        let episode_hit = hit("Breaking Bad S01E02 1080p WEBRip", Some(1), Some(2));
+        // Resolved: title suffix after the unchanged description.
+        assert_eq!(
+            list_line(1, &episode_hit, Some("Cat's in the Bag…")),
+            " 1. Breaking Bad S01E02 1080p WEBRip — \"Cat's in the Bag…\""
+        );
+        // Unresolved episode hit and movie hit: exact plain format.
+        assert_eq!(
+            list_line(1, &episode_hit, None),
+            " 1. Breaking Bad S01E02 1080p WEBRip"
+        );
+        let movie = hit("Sintel (2010)", None, None);
+        assert_eq!(list_line(2, &movie, None), " 2. Sintel (2010)");
+        // TVMaze lookups key on the clean series title.
+        assert_eq!(clean_title_from_hit(&episode_hit), "Breaking Bad");
+        assert_eq!(clean_title_from_hit(&movie), "Sintel");
     }
 
     #[test]

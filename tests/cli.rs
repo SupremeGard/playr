@@ -868,6 +868,8 @@ fn season_episode_flags_prefer_the_requested_episode() {
         )
         .env("PLAYR_ARCHIVE_METADATA", format!("{server_base}/metadata"))
         .env("PLAYR_X1337_BASE", &server_base)
+        .env("PLAYR_TVMAZE_API", &server_base)
+        .env("PLAYR_TVMAZE_CACHE_DIR", dir.path().join("tvmaze-cache"))
         .args([
             "--season",
             "1",
@@ -880,7 +882,7 @@ fn season_episode_flags_prefer_the_requested_episode() {
         .assert()
         .success()
         .stdout(predicate::str::contains(
-            "1. Breaking Bad S01E03 720p [720p · Knaben · 7 seeds]",
+            "1. Breaking Bad S01E03 720p [720p · Knaben · 7 seeds] — \"…And the Bag's in the River\"",
         ));
 
     // Dry-run shows the chosen E03 hit's display name reaching the
@@ -922,11 +924,13 @@ fn episode_token_in_the_query_is_detected_and_stripped() {
         )
         .env("PLAYR_ARCHIVE_METADATA", format!("{server_base}/metadata"))
         .env("PLAYR_X1337_BASE", &server_base)
+        .env("PLAYR_TVMAZE_API", &server_base)
+        .env("PLAYR_TVMAZE_CACHE_DIR", dir.path().join("tvmaze-cache"))
         .args(["find", "breaking bad s01e03", "--list"])
         .assert()
         .success()
         .stdout(predicate::str::contains(
-            "1. Breaking Bad S01E03 720p [720p · Knaben · 7 seeds]",
+            "1. Breaking Bad S01E03 720p [720p · Knaben · 7 seeds] — \"…And the Bag's in the River\"",
         ));
 }
 
@@ -958,14 +962,16 @@ fn find_lists_and_plays_knaben_matches() {
         )
         .env("PLAYR_ARCHIVE_METADATA", format!("{server_base}/metadata"))
         .env("PLAYR_X1337_BASE", &server_base)
+        .env("PLAYR_TVMAZE_API", &server_base)
+        .env("PLAYR_TVMAZE_CACHE_DIR", dir.path().join("tvmaze-cache"))
         .args(["find", "Breaking Bad", "--list"])
         .assert()
         .success()
         .stdout(predicate::str::contains(
-            "1. Breaking Bad S01E02 1080p WEBRip [1080p · Knaben · 42 seeds]",
+            "1. Breaking Bad S01E02 1080p WEBRip [1080p · Knaben · 42 seeds] — \"Cat's in the Bag…\"",
         ))
         .stdout(predicate::str::contains(
-            "2. Breaking Bad S01E03 720p [720p · Knaben · 7 seeds]",
+            "2. Breaking Bad S01E03 720p [720p · Knaben · 7 seeds] — \"…And the Bag's in the River\"",
         ));
 
     // Dry-run: the Knaben magnetUrl (dn "Breaking Bad") reached the
@@ -989,6 +995,36 @@ fn find_lists_and_plays_knaben_matches() {
         .stdout(predicate::str::contains("embedded torrent (librqbit)"))
         .stdout(predicate::str::contains("Breaking Bad"))
         .stdout(predicate::str::contains("http://127.0.0.1:0/"));
+}
+
+#[test]
+fn find_list_shows_tvmaze_episode_titles() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let server_base = knaben_server(dir.path());
+
+    // Episode hits get their TVMaze title appended (exact fixture
+    // spelling, ellipsis included); the fixture server also serves
+    // the TVMaze routes, so this never touches the real API.
+    playr()
+        .env("PLAYR_KNABEN_URL", format!("{server_base}/v2/search"))
+        .env(
+            "PLAYR_YTS_URL",
+            format!("{server_base}/api/v2/list_movies.json"),
+        )
+        .env(
+            "PLAYR_ARCHIVE_API",
+            format!("{server_base}/advancedsearch.php"),
+        )
+        .env("PLAYR_ARCHIVE_METADATA", format!("{server_base}/metadata"))
+        .env("PLAYR_X1337_BASE", &server_base)
+        .env("PLAYR_TVMAZE_API", &server_base)
+        .env("PLAYR_TVMAZE_CACHE_DIR", dir.path().join("tvmaze-cache"))
+        .args(["find", "Breaking Bad", "--list"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains(
+            "Breaking Bad S01E02 1080p WEBRip [1080p · Knaben · 42 seeds] — \"Cat's in the Bag…\"",
+        ));
 }
 
 #[test]
