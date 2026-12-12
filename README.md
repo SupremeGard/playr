@@ -31,7 +31,7 @@ the Internet Archive film collection actually hold.
 | Tool | Needed for | Install (Arch / Omarchy) |
 | ---- | ---------- | ------------------------ |
 | Rust 1.85+ | building | `omarchy pkg add rustup` then `rustup default stable` |
-| `yt-dlp` | any web page | `omarchy pkg add yt-dlp` |
+| `yt-dlp` | any web page | `omarchy pkg add yt-dlp`, or `playr setup` (managed copy) |
 | `ffmpeg` | streams that need merging | `omarchy pkg add ffmpeg` |
 | `vlc` (default player) | playback | `omarchy pkg add vlc` |
 | `mpv` (optional) | lighter player, better `--pipe` | `omarchy pkg add mpv` |
@@ -138,6 +138,9 @@ playr find [OPTIONS] <TITLE>... [-- <player args>...]
 | `--season <N>` | Series season to prefer (`1`–`99`); matching episodes rank first |
 | `--episode <N>` | Series episode to prefer (`1`–`999`, requires `--season`); an `S01E02` token in the title works too |
 | `--next` | Continue the most recently watched series at its next episode (from watch history in `$XDG_STATE_HOME/playr/history.json`) |
+| `--continue` | Resume the most recently played title at its saved position (mpv positions are captured via IPC; VLC/mpv both accept resume args) |
+| `setup` | Ensure a working `yt-dlp`: report the system/managed copy, or download the pinned managed one (checksum-verified) |
+| `doctor` | Print a capability report: player, yt-dlp, ffmpeg, VPN interface, history path |
 | `--no-torrent` | Skip Knaben, YTS and 1337x; search only the Internet Archive film collection |
 | `--list` | With `find`: list the matches and exit |
 | `--pick <N>` | With `find`: play the Nth match (`1` is best) |
@@ -263,6 +266,7 @@ Environment variables:
 
 | Symptom | Cause and fix |
 | ------- | ------------- |
+| `yt-dlp is not installed` on a web page | Run `playr setup` once (or let playr auto-provision on that play; opt out with `PLAYR_NO_AUTO_DOWNLOAD=1`). |
 | `could not resolve a stream` (exit 3) | `yt-dlp` has no extractor for that site, or the page has no media. Only supported sites, direct media URLs, and local files work. |
 | `HTTP Error 403` mid-download | The site refused a specific rendition. `playr` retries without the quality cap automatically; if it persists, update: `omarchy update`. |
 | `The web client only works when logged-in` | Pass cookies: `playr --cookies chrome URL`. |
@@ -301,8 +305,8 @@ cargo test
 RUSTDOCFLAGS="-D warnings" cargo doc --no-deps
 ```
 
-The test suite is 115 unit tests (including proptest properties for the
-parsers and normalisation), 41 end-to-end tests that run the real binary
+The test suite is 143 unit tests (including proptest properties for the
+parsers and normalisation), 49 end-to-end tests that run the real binary
 against fake `yt-dlp` and player shell scripts plus a loopback fixture
 HTTP server, and 6 doctests, so
 nothing touches the network. CI (`.github/workflows/ci.yml`) runs the same
@@ -327,6 +331,7 @@ src/
 ├── embedded.rs  magnet playback: librqbit session, VPN gate, localhost range server, subtitles
 ├── tools.rs     managed yt-dlp copies: pinned releases, checksum-verified provisioning
 ├── history.rs   watch history: JSON state, dedup, next-episode derivation
+├── tvmaze.rs    TVMaze episode metadata: season rollover for --next
 ├── library.rs   local film folders: walk, filename matching
 ├── util.rs      quoting, normalization, command rendering, error lines
 └── run.rs       orchestration: decide the source, then play it

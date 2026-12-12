@@ -4,6 +4,31 @@ All notable changes to this project are documented here, following
 [Keep a Changelog](https://keepachangelog.com/) loosely. Versions follow
 Cargo's 0.x semantics: a minor bump may break the library API.
 
+## [1.0.0] - 2026-12-12
+
+The standalone release: movies and series from the local library, web
+pages, and torrent indexes with one command and no containers or
+sidecar torrent/clearance tools.
+
+### Added
+
+- `playr setup` / `playr doctor`: verify or provision a working yt-dlp
+  (pinned, checksum-verified managed copy) and report capabilities
+  (player, yt-dlp, ffmpeg, VPN interface, history path). Web plays
+  auto-provision a missing default yt-dlp (opt out with
+  `PLAYR_NO_AUTO_DOWNLOAD=1`) and retry once when yt-dlp reports itself
+  outdated (merged-download path).
+- Resume positions: mpv playback position is captured over its IPC
+  socket (Unix) and recorded in watch history; `--continue` resumes
+  the latest title at that position (`--start` for mpv,
+  `--start-time` for VLC).
+- TVMaze episode metadata (`src/tvmaze.rs`): `--next` rolls over
+  season finales correctly and reports `Error::SeriesFinished` at the
+  end of a series; lookups fall back to the same-season heuristic.
+- Release workflow (`.github/workflows/release.yml`): tagged releases
+  build musl Linux (x86_64/aarch64), macOS arm64, and Windows binaries
+  with SHA-256 sidecars.
+
 ## [0.10.0] - 2026-12-12
 
 ### Breaking changes

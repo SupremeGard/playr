@@ -70,19 +70,21 @@ Phase 0/1 commits on `main` (post-0.6.0, unreleased).
   env-overridable (`PLAYR_KNABEN_URL`, `PLAYR_YTS_URL`,
   `PLAYR_ARCHIVE_API`, `PLAYR_ARCHIVE_METADATA`, `PLAYR_X1337_BASE`),
   which the loopback fixture-server tests use.
-- Not done: download-on-demand CLI (`--download-tools`/setup) wiring
-  `provision()` into the binary.
+- Done: `playr setup` provisions/verifies yt-dlp, `playr doctor`
+  reports capabilities, and web plays auto-provision a missing default
+  yt-dlp (opt out: `PLAYR_NO_AUTO_DOWNLOAD=1`) and retry once on
+  outdated-extractor failures in the merged-download path.
 
-## Phase 4 — History, `--next`, `--continue` ◐ partial
+## Phase 4 — History, `--next`, `--continue` ◐ mostly done
 
 - Done: persistent watch history (`src/history.rs`, JSON under
-  `$XDG_STATE_HOME/playr/history.json`), catalog plays recorded
-  automatically (dry-runs excluded), and `--next` continues the most
-  recently watched series at its next episode.
-- Not done: resume positions via mpv IPC and `--continue` mid-episode;
-  season rollover needs episode-count metadata (e.g. TVMaze).
+  `$XDG_STATE_HOME/playr/history.json`) with resume positions, catalog
+  plays recorded automatically (dry-runs excluded), `--next` with
+  TVMaze season rollover (`src/tvmaze.rs`, heuristic fallback), and
+  `--continue` resuming at the saved position (mpv IPC capture on
+  Unix; VLC/mpv resume args; VLC position capture via RC deferred).
 
-## Phase 5 — Release matrix packaging ☐ not started
+## Phase 5 — Release matrix packaging ◐ workflow done, first tagged release pending
 
 - Prebuilt binaries for common targets in CI, packaged installs, and
   the self-provisioning bootstrap from Phase 3 wired into releases.
