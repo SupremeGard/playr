@@ -436,6 +436,95 @@ pub(crate) fn play_magnet(
     }
 }
 
+/// Choices threaded from the CLI into [`serve_magnet`]. Subtitle
+/// parameters are deliberately absent: serve mode never downloads a
+/// subtitle (no player is launched to consume one), so `--sub-lang` /
+/// `--sub-pick` have no effect there.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct MagnetServeOptions<'a> {
+    /// Requested season, when picking a file from a pack.
+    pub season: Option<u32>,
+    /// Requested episode, when picking a file from a pack.
+    pub episode: Option<u32>,
+    /// `--torrent-file` hint, as in [`MagnetPlayOptions`].
+    pub file_hint: Option<&'a str>,
+    /// Keep the session directory after the serve wait ends.
+    pub keep: bool,
+}
+
+/// A live embedded serve session: the localhost range server is
+/// already accepting connections when this is returned, so the caller
+/// may print [`ServedMagnet::url`] knowing the URL is live. Dropping
+/// via [`ServedMagnet::close`] stops the server/session and purges the
+/// session directory unless kept — the same cleanup the player path
+/// runs when the player exits.
+#[cfg(feature = "embedded-torrent")]
+pub(crate) type ServedMagnet = EmbeddedSession;
+
+/// Serve-mode stub without the engine (see [`serve_magnet`]).
+#[cfg(not(feature = "embedded-torrent"))]
+pub(crate) struct ServedMagnet {
+    url: String,
+}
+
+#[cfg(not(feature = "embedded-torrent"))]
+impl ServedMagnet {
+    /// The (never constructed) serve URL.
+    #[must_use]
+    pub(crate) fn url(&self) -> &str {
+        &self.url
+    }
+
+    /// No-op cleanup for the stub.
+    pub(crate) fn close(self) {
+        drop(self);
+    }
+}
+
+/// Start the embedded engine for a magnet and serve the chosen file
+/// over localhost *without* launching a player and *without*
+/// downloading subtitles. The caller has already validated the magnet
+/// and passed the VPN gate; dry-run never reaches here. Nothing is
+/// printed by this function beyond the usual stderr streaming line:
+/// the caller owns the stdout line protocol and the signal wait, and
+/// must call [`ServedMagnet::close`] when the wait ends.
+///
+/// # Errors
+///
+/// Same failures as [`play_magnet`] minus player/subtitle-pick errors
+/// (serve mode resolves no subtitle, so `--sub-pick` cannot be out of
+/// range there).
+#[allow(
+    clippy::missing_const_for_fn,
+    reason = "const-eligible only in the no-engine build, where it just returns the disabled error"
+)]
+pub(crate) fn serve_magnet(
+    magnet: &str,
+    infohash: &str,
+    opts: &MagnetServeOptions<'_>,
+) -> Result<ServedMagnet> {
+    #[cfg(feature = "embedded-torrent")]
+    {
+        let play_opts = MagnetPlayOptions {
+            player_args: &[],
+            audio: false,
+            season: opts.season,
+            episode: opts.episode,
+            file_hint: opts.file_hint,
+            sub_lang: None,
+            sub_pick: None,
+            keep: opts.keep,
+            start_secs: None,
+        };
+        start_embedded(magnet, infohash, &play_opts, false, None)
+    }
+    #[cfg(not(feature = "embedded-torrent"))]
+    {
+        let _ = (magnet, infohash, opts);
+        Err(Error::EmbeddedTorrentDisabled)
+    }
+}
+
 /// Playback choices threaded from the CLI into [`play_magnet`].
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct MagnetPlayOptions<'a> {
@@ -521,35 +610,130 @@ fn prompt_for_subtitle_pick(files: &[TorrentFile], ranked: &[usize]) -> Option<u
     default
 }
 
+/// A started embedded session: torrent added, file chosen, range
+/// server thread accepting on `url`. Shared by the player path (which
+/// hands `url` to the player and then closes) and serve mode (which
+/// prints `url`, waits for a signal, then closes). The runtime is
+/// multi-threaded and its workers are independent of the caller's
+/// thread, so a caller blocking on a signal pipe (or on the player
+/// child) never starves the session; connection threads bridge back
+/// via the cloned handle exactly as before.
 #[cfg(feature = "embedded-torrent")]
-#[expect(
-    clippy::too_many_lines,
-    reason = "one linear playback flow: session setup, range server, player, cleanup"
-)]
+pub(crate) struct EmbeddedSession {
+    url: String,
+    subtitle_path: Option<PathBuf>,
+    dir: PathBuf,
+    keep: bool,
+    handle: tokio::runtime::Handle,
+    session: std::sync::Arc<librqbit::Session>,
+    shutdown: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    server: Option<std::thread::JoinHandle<()>>,
+    /// Owned (never read) so the runtime lives exactly as long as the
+    /// session; workers keep running while the caller blocks elsewhere.
+    /// Declared last so it drops last, as the local in the original
+    /// player flow did (session first, runtime after).
+    _runtime: tokio::runtime::Runtime,
+}
+
+#[cfg(feature = "embedded-torrent")]
+impl EmbeddedSession {
+    /// The localhost URL the range server is live on.
+    #[must_use]
+    pub(crate) fn url(&self) -> &str {
+        &self.url
+    }
+
+    /// Stop the range server and session, then purge the session
+    /// directory unless kept — identical to the cleanup the player
+    /// path ran on player exit.
+    pub(crate) fn close(mut self) {
+        use std::sync::atomic::Ordering;
+
+        self.shutdown.store(true, Ordering::Relaxed);
+        if let Some(server) = self.server.take() {
+            let _ = server.join();
+        }
+        let handle = self.handle.clone();
+        let session = &self.session;
+        handle.block_on(async move {
+            session.stop().await;
+        });
+        if !self.keep {
+            if let Err(error) = std::fs::remove_dir_all(&self.dir) {
+                debug!(path = %self.dir.display(), %error, "could not remove torrent session directory");
+            }
+        }
+    }
+}
+
+/// Player path: start the session (resolving subtitles), hand the URL
+/// to the player, then close. Behaviour is unchanged by the extraction
+/// into [`start_embedded`]: same ensure-installed ordering, same
+/// subtitle resolution/download, same server, same cleanup.
+#[cfg(feature = "embedded-torrent")]
 fn play_embedded(
     player: &Player,
     magnet: &str,
     infohash: &str,
     opts: &MagnetPlayOptions<'_>,
 ) -> Result<Option<u64>> {
+    let started = start_embedded(magnet, infohash, opts, true, Some(player))?;
+    let ipc_socket = Player::default_ipc_socket_path();
+    let result = player.play_from(
+        &started.url,
+        opts.player_args,
+        opts.audio,
+        false,
+        started.subtitle_path.as_deref(),
+        opts.start_secs,
+        Some(&ipc_socket),
+    );
+    started.close();
+    result
+}
+
+/// Pre-player setup shared by player and serve modes: optionally
+/// ensure the player is installed (skipped in serve mode, where no
+/// player launches), build the runtime/session, add the torrent, wait
+/// for metadata, choose the file, (player mode only) resolve and
+/// download the subtitle, then bind the range-server listener and
+/// spawn its accept thread. Returns with the server live; the caller
+/// owns what happens next and must eventually call
+/// [`EmbeddedSession::close`].
+#[cfg(feature = "embedded-torrent")]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one linear setup flow: session setup, metadata wait, file/subtitle choice, range server"
+)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "playback choices threaded from the CLI alongside the shared setup switches"
+)]
+fn start_embedded(
+    magnet: &str,
+    infohash: &str,
+    opts: &MagnetPlayOptions<'_>,
+    include_subtitles: bool,
+    player: Option<&Player>,
+) -> Result<EmbeddedSession> {
     use std::io::IsTerminal as _;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Arc;
     use std::time::Duration;
 
     let MagnetPlayOptions {
-        player_args,
-        audio,
         season,
         episode,
         file_hint,
         sub_lang,
         sub_pick,
         keep,
-        start_secs,
+        ..
     } = *opts;
 
-    player.ensure_installed()?;
+    if let Some(player) = player {
+        player.ensure_installed()?;
+    }
 
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -636,19 +820,26 @@ fn play_embedded(
             FileChoiceError::NoPlayableFile => Error::TorrentNoPlayableFile,
         })?;
         debug!(file = %files[index].name, bytes = files[index].len, "torrent file chosen");
-        // Subtitles: explicit --sub-pick wins, then the interactive
-        // TTY picker, then the automatic ranked winner. Unlike the
-        // download below this resolution is not best-effort: an
-        // out-of-range --sub-pick is a usage error.
-        let ranked = subtitle::ranked_subtitle_candidates(&files, &files[index].name, sub_lang);
-        let subtitle_index = match sub_pick {
-            Some(_) => pick_from_ranked(&ranked, sub_pick)?,
-            None if ranked.len() > 1 && std::io::stdin().is_terminal() => {
-                prompt_for_subtitle_pick(&files, &ranked)
-            }
-            None => pick_from_ranked(&ranked, None)?,
+        // Subtitles (player mode only; serve mode skips resolution and
+        // download entirely — no player consumes a subtitle file):
+        // explicit --sub-pick wins, then the interactive TTY picker,
+        // then the automatic ranked winner. Unlike the download below
+        // this resolution is not best-effort: an out-of-range
+        // --sub-pick is a usage error.
+        let subtitle = if include_subtitles {
+            let ranked =
+                subtitle::ranked_subtitle_candidates(&files, &files[index].name, sub_lang);
+            let subtitle_index = match sub_pick {
+                Some(_) => pick_from_ranked(&ranked, sub_pick)?,
+                None if ranked.len() > 1 && std::io::stdin().is_terminal() => {
+                    prompt_for_subtitle_pick(&files, &ranked)
+                }
+                None => pick_from_ranked(&ranked, None)?,
+            };
+            subtitle_index.map(|sub_index| files[sub_index].clone())
+        } else {
+            None
         };
-        let subtitle = subtitle_index.map(|sub_index| files[sub_index].clone());
         let chosen = files
             .into_iter()
             .nth(index)
@@ -719,28 +910,17 @@ fn play_embedded(
         })
     };
 
-    let ipc_socket = Player::default_ipc_socket_path();
-    let result = player.play_from(
-        &url,
-        player_args,
-        audio,
-        false,
-        subtitle_path.as_deref(),
-        start_secs,
-        Some(&ipc_socket),
-    );
-
-    shutdown.store(true, Ordering::Relaxed);
-    let _ = server.join();
-    handle.block_on(async move {
-        session.stop().await;
-    });
-    if !keep {
-        if let Err(error) = std::fs::remove_dir_all(&dir) {
-            debug!(path = %dir.display(), %error, "could not remove torrent session directory");
-        }
-    }
-    result
+    Ok(EmbeddedSession {
+        url,
+        subtitle_path,
+        dir,
+        keep,
+        _runtime: runtime,
+        handle,
+        session,
+        shutdown,
+        server: Some(server),
+    })
 }
 
 /// Download one subtitle file in full, via a fresh managed-torrent

@@ -59,6 +59,9 @@ Options:
       --print-url
           Print the resolved stream URL and exit
 
+      --serve
+          Serve instead of launching the player (for external consumers such as the VLC Lua extension): print the playable URL or file path on line 1 and `PID <n>` on line 2, flush, then (when there is something to serve) block until SIGTERM/SIGINT and clean up (session/temp dir removed unless --keep). Direct targets print the two lines and exit immediately. Conflicts with --download, --print-url, --list-formats and --pipe
+
   -F, --list-formats
           Show yt-dlp's available formats for the target
 
