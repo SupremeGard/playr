@@ -24,20 +24,29 @@
 //!       "kind": "episode",
 //!       "season": 1,
 //!       "episode": 2,
-//!       "played_at": 1700000060
+//!       "played_at": 1700000060,
+//!       "subtitle_pref": "en"
 //!     }
 //!   ]
 //! }
 //! ```
 //!
-//! `played_at` is Unix seconds. `season`/`episode`/`position_secs` are
-//! omitted when `None` and accepted as missing or `null` when reading, so
-//! hand-edited and older files (without a resume position) still load.
+//! `played_at` is Unix seconds. `season`/`episode`/`position_secs`/
+//! `subtitle_pref` are omitted when `None` and accepted as missing or
+//! `null` when reading, so hand-edited and older files (without a resume
+//! position or a subtitle preference) still load.
 //! `position_secs` is the playback position in seconds when the player
 //! reported one (mpv IPC; other players record `None`); it is not part of
-//! the dedup key. Unknown fields are ignored at every level. A missing,
-//! non-integer, or unknown future `version` loads as an empty history (with
-//! a `debug!` log) rather than being guessed at.
+//! the dedup key. `subtitle_pref` is the remembered explicit subtitle
+//! choice (see [`SubtitlePref`]): a language tag such as `"en"`, or the
+//! reserved `"none"` for an explicit no-subtitles choice; it likewise is
+//! not part of the dedup key, and a malformed value (a non-string or an
+//! empty string) makes the whole entry malformed, exactly like a bad
+//! `season`. Both fields are additive within format version 1, like
+//! `position_secs`: older builds ignore the unknown field on read.
+//! Unknown fields are ignored at every level. A missing, non-integer, or
+//! unknown future `version` loads as an empty history (with a `debug!`
+//! log) rather than being guessed at.
 
 #![cfg_attr(
     not(test),
@@ -92,6 +101,55 @@ impl HistoryKind {
     }
 }
 
+/// A remembered explicit subtitle choice for a title.
+///
+/// `Lang` is the preferred subtitle language tag (e.g. `"en"`, as produced
+/// by `embedded::subtitle::subtitle_lang_tag`); applying it re-ranks later
+/// plays toward that language. The `None` variant is an explicit
+/// "no subtitles" choice, distinct from having no memory at all (which is
+/// `HistoryEntry::subtitle_pref` being `None` the `Option`).
+///
+/// JSON spelling: `Lang("en")` is `"en"` and `None` is the reserved
+/// `"none"`; a language tag literally equal to `none` is therefore the
+/// no-subtitles preference, never a language. Parsing trims surrounding
+/// whitespace and lowercases language tags, so `"EN"` and `"en"` (and
+/// `"NoNe"` resp. `"none"`) dedupe to the same preference; `Lang` values
+/// constructed programmatically are expected already normalized the same
+/// way, or a JSON roundtrip will lowercase them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum SubtitlePref {
+    /// Prefer subtitles in this language (a language tag such as `"en"`).
+    Lang(String),
+    /// Play without subtitles (the explicit `"none"` choice).
+    None,
+}
+
+impl SubtitlePref {
+    /// JSON spelling used on disk: the tag for `Lang`, `"none"` otherwise.
+    fn as_str(&self) -> &str {
+        match self {
+            Self::Lang(tag) => tag,
+            Self::None => "none",
+        }
+    }
+
+    /// Parse the JSON spelling: surrounding whitespace is trimmed, the
+    /// reserved `"none"` (any case) is the no-subtitles preference, and
+    /// any other non-empty text is a language tag lowercased (ASCII), so
+    /// `"EN"` and `"en"` are the same preference. Empty (after trimming)
+    /// is `None`, i.e. a malformed entry.
+    fn from_json(text: &str) -> Option<Self> {
+        let text = text.trim();
+        if text.is_empty() {
+            None
+        } else if text.eq_ignore_ascii_case("none") {
+            Some(Self::None)
+        } else {
+            Some(Self::Lang(text.to_ascii_lowercase()))
+        }
+    }
+}
+
 /// One playback: a title as played/displayed, what it was, and when.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub(crate) struct HistoryEntry {
@@ -110,6 +168,10 @@ pub(crate) struct HistoryEntry {
     /// `--continue` resume. Omitted from JSON when `None`; not part of
     /// the dedup key.
     pub position_secs: Option<u64>,
+    /// Remembered explicit subtitle choice for this title, when the user
+    /// made one; `None` the `Option` means no memory. Omitted from JSON
+    /// when `None`; not part of the dedup key.
+    pub subtitle_pref: Option<SubtitlePref>,
 }
 
 impl HistoryEntry {
@@ -122,6 +184,7 @@ impl HistoryEntry {
             episode: None,
             played_at,
             position_secs: None,
+            subtitle_pref: None,
         }
     }
 
@@ -139,6 +202,7 @@ impl HistoryEntry {
             episode,
             played_at,
             position_secs: None,
+            subtitle_pref: None,
         }
     }
 
@@ -159,6 +223,7 @@ impl HistoryEntry {
             episode,
             played_at: Self::now_secs_saturating(),
             position_secs: None,
+            subtitle_pref: None,
         }
     }
 
@@ -166,6 +231,18 @@ impl HistoryEntry {
     #[must_use]
     pub(crate) const fn with_position(mut self, position_secs: Option<u64>) -> Self {
         self.position_secs = position_secs;
+        self
+    }
+
+    /// Builder: attach a remembered subtitle preference.
+    ///
+    /// Not `const fn`, unlike [`HistoryEntry::with_position`]: assigning
+    /// the `Option<SubtitlePref>` (which owns a `String` in its `Lang`
+    /// variant) drops the previous value, and dropping a `String` is not
+    /// a const operation.
+    #[must_use]
+    pub(crate) fn with_subtitle_pref(mut self, subtitle_pref: Option<SubtitlePref>) -> Self {
+        self.subtitle_pref = subtitle_pref;
         self
     }
 
@@ -211,6 +288,12 @@ impl HistoryEntry {
         if let Some(position_secs) = self.position_secs {
             object.insert("position_secs".to_string(), Value::from(position_secs));
         }
+        if let Some(subtitle_pref) = &self.subtitle_pref {
+            object.insert(
+                "subtitle_pref".to_string(),
+                Value::String(subtitle_pref.as_str().to_string()),
+            );
+        }
         Value::Object(object)
     }
 
@@ -225,6 +308,7 @@ impl HistoryEntry {
         let season = optional_u32_field(object, "season").ok()?;
         let episode = optional_u32_field(object, "episode").ok()?;
         let position_secs = optional_u64_field(object, "position_secs").ok()?;
+        let subtitle_pref = optional_subtitle_pref_field(object, "subtitle_pref").ok()?;
         Some(Self {
             title,
             kind,
@@ -232,6 +316,7 @@ impl HistoryEntry {
             episode,
             played_at,
             position_secs,
+            subtitle_pref,
         })
     }
 }
@@ -257,6 +342,24 @@ fn optional_u64_field(object: &Map<String, Value>, key: &str) -> Result<Option<u
     match object.get(key) {
         None | Some(Value::Null) => Ok(None),
         Some(value) => value.as_u64().map(Some).ok_or(()),
+    }
+}
+
+/// An optional `subtitle_pref` field: missing or `null` is `Ok(None)`
+/// (no memory), a string is parsed per [`SubtitlePref::from_json`] and
+/// wrapped in `Some`, anything else (a non-string, or an empty string)
+/// is `Err` (the whole entry is malformed).
+fn optional_subtitle_pref_field(
+    object: &Map<String, Value>,
+    key: &str,
+) -> Result<Option<SubtitlePref>, ()> {
+    match object.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(value) => value
+            .as_str()
+            .and_then(SubtitlePref::from_json)
+            .map(Some)
+            .ok_or(()),
     }
 }
 
@@ -700,6 +803,129 @@ mod tests {
     }
 
     #[test]
+    fn subtitle_pref_roundtrips_each_variant_and_omits_when_absent() {
+        // Constructors default to no memory.
+        assert_eq!(movie("Sintel", 100).subtitle_pref, None);
+        assert_eq!(episode("Dark", 1, 1, 100).subtitle_pref, None);
+        assert_eq!(
+            HistoryEntry::now("Sintel", HistoryKind::Movie, None, None).subtitle_pref,
+            None
+        );
+
+        // Language preference: present in JSON and preserved.
+        let mut lang = History::default();
+        lang.record(
+            movie("Sintel", 100).with_subtitle_pref(Some(SubtitlePref::Lang("en".to_string()))),
+        );
+        let text = lang.to_json_str();
+        assert!(text.contains("\"subtitle_pref\":\"en\""), "{text}");
+        assert_eq!(History::from_json_str(&text), lang);
+
+        // Explicit no-subtitles preference: the reserved "none" spelling.
+        let mut none_pref = History::default();
+        none_pref.record(movie("Sintel", 100).with_subtitle_pref(Some(SubtitlePref::None)));
+        let text = none_pref.to_json_str();
+        assert!(text.contains("\"subtitle_pref\":\"none\""), "{text}");
+        let loaded = History::from_json_str(&text);
+        assert_eq!(loaded, none_pref);
+        assert_eq!(loaded.entries[0].subtitle_pref, Some(SubtitlePref::None));
+
+        // No memory: omitted from JSON entirely.
+        let mut without = History::default();
+        without.record(movie("Sintel", 100));
+        let text = without.to_json_str();
+        assert!(!text.contains("subtitle_pref"), "{text}");
+        assert_eq!(History::from_json_str(&text), without);
+
+        // Old hand-written file without the field, and with null: both load
+        // as no memory (format stays version 1).
+        let old = History::from_json_str(
+            r#"{"version":1,"entries":[{"title":"Sintel","kind":"movie","played_at":10},{"title":"Dark","kind":"movie","played_at":20,"subtitle_pref":null}]}"#,
+        );
+        assert_eq!(old.entries.len(), 2);
+        assert_eq!(old.entries[0].subtitle_pref, None);
+        assert_eq!(old.entries[1].subtitle_pref, None);
+    }
+
+    #[test]
+    fn subtitle_pref_none_spelling_is_the_no_subtitles_pref_not_a_language() {
+        // "none" in any case (and padded) is the explicit no-subtitles
+        // preference, never Lang("none"); other tags are lowercased so
+        // "EN" and "en" dedupe to the same preference.
+        let history = History::from_json_str(
+            r#"{"version":1,"entries":[
+                {"title":"A","kind":"movie","played_at":10,"subtitle_pref":"NoNe"},
+                {"title":"B","kind":"movie","played_at":20,"subtitle_pref":" none "},
+                {"title":"C","kind":"movie","played_at":30,"subtitle_pref":"EN"},
+                {"title":"D","kind":"movie","played_at":40,"subtitle_pref":" Pt-Br "}
+            ]}"#,
+        );
+        assert_eq!(history.entries.len(), 4);
+        assert_eq!(history.entries[0].subtitle_pref, Some(SubtitlePref::None));
+        assert_eq!(history.entries[1].subtitle_pref, Some(SubtitlePref::None));
+        assert_eq!(
+            history.entries[2].subtitle_pref,
+            Some(SubtitlePref::Lang("en".to_string()))
+        );
+        assert_eq!(
+            history.entries[3].subtitle_pref,
+            Some(SubtitlePref::Lang("pt-br".to_string()))
+        );
+        for entry in &history.entries[..2] {
+            assert_ne!(
+                entry.subtitle_pref,
+                Some(SubtitlePref::Lang("none".to_string()))
+            );
+        }
+    }
+
+    #[test]
+    fn malformed_subtitle_pref_skips_the_entry_but_siblings_survive() {
+        let text = r#"{"version":1,"entries":[
+            {"title":"Good Before","kind":"movie","played_at":10,"subtitle_pref":"en"},
+            {"title":"Number","kind":"movie","played_at":20,"subtitle_pref":42},
+            {"title":"Empty","kind":"movie","played_at":30,"subtitle_pref":""},
+            {"title":"Blank","kind":"movie","played_at":35,"subtitle_pref":"  "},
+            {"title":"Object","kind":"movie","played_at":40,"subtitle_pref":{"lang":"en"}},
+            {"title":"Array","kind":"movie","played_at":45,"subtitle_pref":["en"]},
+            {"title":"Bool","kind":"movie","played_at":50,"subtitle_pref":true},
+            {"title":"Good After","kind":"movie","played_at":60,"subtitle_pref":"none"}
+        ]}"#;
+        let history = History::from_json_str(text);
+        assert_eq!(
+            history.entries,
+            vec![
+                movie("Good Before", 10)
+                    .with_subtitle_pref(Some(SubtitlePref::Lang("en".to_string()))),
+                movie("Good After", 60).with_subtitle_pref(Some(SubtitlePref::None)),
+            ]
+        );
+    }
+
+    #[test]
+    fn subtitle_pref_is_not_part_of_the_dedup_key_and_latest_replacement_carries_it() {
+        let mut history = History::default();
+        history.record(
+            movie("Sintel", 100).with_subtitle_pref(Some(SubtitlePref::Lang("en".to_string()))),
+        );
+        // Same dedup key (pref is not part of it), newer stamp: the latest
+        // entry replaces the stored one, carrying its pref ("none" now
+        // overwrites the language).
+        history.record(movie("Sintel", 200).with_subtitle_pref(Some(SubtitlePref::None)));
+        assert_eq!(history.entries.len(), 1);
+        assert_eq!(history.entries[0].subtitle_pref, Some(SubtitlePref::None));
+
+        // Older stamp again: the stored (latest) entry survives untouched,
+        // pref included.
+        history.record(
+            movie("Sintel", 50).with_subtitle_pref(Some(SubtitlePref::Lang("fr".to_string()))),
+        );
+        assert_eq!(history.entries.len(), 1);
+        assert_eq!(history.entries[0].played_at, 200);
+        assert_eq!(history.entries[0].subtitle_pref, Some(SubtitlePref::None));
+    }
+
+    #[test]
     fn latest_picks_max_stamp() {
         let mut history = History::default();
         assert!(history.latest().is_none());
@@ -833,6 +1059,25 @@ mod tests {
         assert!((before..=after).contains(&entry.played_at));
     }
 
+    /// Arbitrary subtitle prefs: no memory, the "none" preference, a small
+    /// set of realistic tags, and arbitrary lowercase tags.
+    ///
+    /// Tags are generated lowercase-only (and never the reserved `"none"`,
+    /// nor empty) because parsing lowercases and treats `"none"` as the
+    /// no-subtitles preference; generating anything else would make the
+    /// JSON roundtrip change the value rather than break the strategy.
+    fn subtitle_pref_strategy() -> impl Strategy<Value = Option<SubtitlePref>> {
+        prop_oneof![
+            Just(None),
+            Just(Some(SubtitlePref::None)),
+            prop::sample::select(vec!["en", "fr", "de", "pt-br", "en-us", "eng"])
+                .prop_map(|tag| Some(SubtitlePref::Lang(tag.to_string()))),
+            "[a-z]{1,8}"
+                .prop_filter("tag is not the reserved none sentinel", |tag| tag != "none")
+                .prop_map(|tag| Some(SubtitlePref::Lang(tag))),
+        ]
+    }
+
     /// Arbitrary history entries, including the odd shapes the constructors
     /// would never emit (a movie carrying season numbers), which the JSON
     /// roundtrip must still preserve.
@@ -844,19 +1089,23 @@ mod tests {
             prop::option::of(any::<u32>()),
             any::<u64>(),
             prop::option::of(any::<u64>()),
+            subtitle_pref_strategy(),
         )
             .prop_map(
-                |(title, is_episode, season, episode, played_at, position_secs)| HistoryEntry {
-                    title,
-                    kind: if is_episode {
-                        HistoryKind::Episode
-                    } else {
-                        HistoryKind::Movie
-                    },
-                    season,
-                    episode,
-                    played_at,
-                    position_secs,
+                |(title, is_episode, season, episode, played_at, position_secs, subtitle_pref)| {
+                    HistoryEntry {
+                        title,
+                        kind: if is_episode {
+                            HistoryKind::Episode
+                        } else {
+                            HistoryKind::Movie
+                        },
+                        season,
+                        episode,
+                        played_at,
+                        position_secs,
+                        subtitle_pref,
+                    }
                 },
             )
     }
