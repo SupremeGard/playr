@@ -493,6 +493,7 @@ pub fn render(
 
     v_flex()
         .flex_1()
+        .h_full()
         .min_h_0()
         .w_full()
         .bg(cx.theme().background)

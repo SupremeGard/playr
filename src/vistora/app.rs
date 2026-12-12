@@ -1409,6 +1409,14 @@ impl Render for VistoraView {
 
         let (on_select, on_toggle, handlers) = Self::build_handlers(&entity);
         let content = self.render_page(&handlers, window, cx);
+        // The player needs a definite height: inside the scroll container
+        // its flex-1 video area would otherwise collapse to the WebView's
+        // intrinsic (zero) size. Other pages size to their content.
+        let content = if self.page == Page::Player {
+            div().h_full().child(content).into_any_element()
+        } else {
+            content
+        };
 
         v_flex()
             .track_focus(&self.focus)
