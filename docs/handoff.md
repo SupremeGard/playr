@@ -60,6 +60,11 @@ a loopback fixture HTTP server (endpoint envs `PLAYR_KNABEN_URL`,
   (`feat/<name>`), disjoint file scopes per agent, no push by subagents;
   main agent merges sequentially, resolves conflicts, runs gates, docs,
   bump+tag, watches CI **and** the release run.
+- **Always plan first, then distribute:** write the plan (with the exact
+  behaviour spec / function contracts subagents code against) as a doc
+  under `docs/<name>-plan.md`, commit it, then launch subagents per
+  phase — parallel only across disjoint scopes; dependent phases run
+  after the earlier merge. Main agent owns integration, docs, release.
 - **CI:** `check` (fmt/clippy/tests/docs/release build), `msrv` (1.85),
   `windows` (lib test+clippy only; e2e is Unix-only by design).
   `CARGO_BUILD_WARNINGS=deny` is set workflow-wide (not RUSTFLAGS).
