@@ -457,6 +457,79 @@ pub fn details(media_type: &str, id: i64) -> Option<TmdbTitle> {
     get_json(&url).and_then(|value| parse_title(&value, kind))
 }
 
+// ---------------------------------------------------------------------------
+// iTunes artwork fallback (no API key required)
+// ---------------------------------------------------------------------------
+
+/// Normalise a title for equality matching: lowercase alphanumerics and
+/// single spaces only ("Batman Begins (2005)" -> "batman begins 2005").
+fn normalize_title_key(title: &str) -> String {
+    let mut out = String::with_capacity(title.len());
+    let mut last_space = true;
+    for ch in title.chars() {
+        if ch.is_alphanumeric() {
+            out.extend(ch.to_lowercase());
+            last_space = false;
+        } else if !last_space {
+            out.push(' ');
+            last_space = true;
+        }
+    }
+    out.trim().to_string()
+}
+
+/// Upgrade an iTunes artwork URL (`…/100x100bb.jpg`) to 600px.
+fn upgrade_itunes_artwork(url: &str) -> String {
+    url.replace("100x100bb", "600x600bb")
+}
+
+/// Pick the best poster URL from an iTunes Search payload for `want_title`
+/// (already-looked-up query; matched normalised, year-preferred). Pure.
+fn parse_itunes_poster(value: &Value, want_title: &str, want_year: Option<i64>) -> Option<String> {
+    let want_key = normalize_title_key(want_title);
+    let candidates: Vec<(String, Option<i64>, String)> = value
+        .get("results")
+        .and_then(Value::as_array)?
+        .iter()
+        .filter_map(|item| {
+            let name = ["collectionName", "trackName", "artistName"]
+                .iter()
+                .find_map(|key| item.get(*key).and_then(Value::as_str))?;
+            let year = item
+                .get("releaseDate")
+                .and_then(Value::as_str)
+                .and_then(|date| date.get(..4))
+                .and_then(|year| year.parse::<i64>().ok());
+            let artwork = item.get("artworkUrl100").and_then(Value::as_str)?;
+            Some((normalize_title_key(name), year, artwork.to_string()))
+        })
+        .collect();
+    let pick = candidates
+        .iter()
+        .find(|(name, year, _)| *name == want_key && *year == want_year)
+        .or_else(|| candidates.iter().find(|(name, _, _)| *name == want_key))
+        .or_else(|| candidates.first());
+    pick.map(|(_, _, artwork)| upgrade_itunes_artwork(artwork))
+}
+
+/// Best-effort poster URL from the iTunes Search API (no key needed) for
+/// `title` in `media_type` (`movie`/`tv`/`series`).
+///
+/// Blocking network work — call from a background executor. Returns `None`
+/// on any failure or when nothing matches with artwork.
+#[must_use]
+pub fn itunes_poster_url(title: &str, year: Option<i64>, media_type: &str) -> Option<String> {
+    let kind = match normalize_media_type(media_type)? {
+        "movie" => "movie",
+        _ => "tvShow",
+    };
+    let query = percent_encode(title, false);
+    let url =
+        format!("https://itunes.apple.com/search?term={query}&media={kind}&limit=5&country=US");
+    let value = get_json(&url)?;
+    parse_itunes_poster(&value, title, year)
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::json;
@@ -669,6 +742,37 @@ mod tests {
             "https://api.themoviedb.org/3/movie/603?append_to_response=credits&api_key=KEY"
         );
         assert_eq!(url.matches('?').count(), 1);
+    }
+
+    #[test]
+    fn itunes_poster_prefers_exact_title_and_year_and_upgrades_artwork() {
+        let value = json!({
+            "results": [
+                {"collectionName": "Batman Begins", "releaseDate": "2005-06-15T07:00:00Z",
+                 "artworkUrl100": "https://example.com/batman100x100bb.jpg"},
+                {"collectionName": "Batman Begins (2006)", "releaseDate": "2006-01-01T00:00:00Z",
+                 "artworkUrl100": "https://example.com/other100x100bb.jpg"}
+            ]
+        });
+        assert_eq!(
+            parse_itunes_poster(&value, "Batman Begins", Some(2005)).as_deref(),
+            Some("https://example.com/batman600x600bb.jpg")
+        );
+        // Year mismatch still falls back to the title match.
+        assert_eq!(
+            parse_itunes_poster(&value, "batman begins", Some(1999)).as_deref(),
+            Some("https://example.com/batman600x600bb.jpg")
+        );
+        // No title match falls back to the first candidate with artwork.
+        assert_eq!(
+            parse_itunes_poster(&value, "Something Else", None).as_deref(),
+            Some("https://example.com/batman600x600bb.jpg")
+        );
+        assert_eq!(
+            parse_itunes_poster(&json!({"results": []}), "X", None),
+            None
+        );
+        assert_eq!(parse_itunes_poster(&json!({}), "X", None), None);
     }
 
     #[test]

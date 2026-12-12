@@ -76,22 +76,20 @@ fn clean_title_for_lookup(title: &str) -> String {
     }
 }
 
-/// Best-effort TMDB poster enrichment for stream/catalog hits that have
-/// none (the first 12, year-matched when possible). Blocking network —
-/// background executor only; failures leave the placeholder in place.
-fn enrich_stream_posters(hits: &mut [MediaRef]) {
-    if !metadata_service::has_api_key() {
-        return;
-    }
-    let mut budget: usize = 12;
+/// Best-effort poster enrichment for the first `budget` hits without
+/// artwork: TMDB (year-matched) when a key is configured, otherwise the
+/// keyless iTunes artwork lookup. Blocking network — background executor
+/// only; failures leave the placeholder in place.
+fn enrich_posters(hits: &mut [MediaRef], budget: usize) {
+    let mut remaining = budget;
     for hit in hits.iter_mut() {
-        if budget == 0 {
+        if remaining == 0 {
             break;
         }
         if hit.poster_path.is_some() {
             continue;
         }
-        budget -= 1;
+        remaining -= 1;
         let kind = if hit.kind_label == "series" {
             "tv"
         } else {
@@ -101,16 +99,25 @@ fn enrich_stream_posters(hits: &mut [MediaRef]) {
         if query.is_empty() {
             continue;
         }
-        let results = metadata_service::search(&query, kind);
-        let pick = results
-            .iter()
-            .find(|title| title.poster_url.is_some() && title.year == hit.year)
-            .or_else(|| results.iter().find(|title| title.poster_url.is_some()));
-        if let Some(title) = pick {
-            hit.poster_path = title.poster_url.as_deref().and_then(artwork_service::fetch);
-            if hit.rating.is_none() && title.rating > 0.0 {
-                hit.rating = Some(title.rating);
+        let mut poster_url: Option<String> = None;
+        if metadata_service::has_api_key() {
+            let results = metadata_service::search(&query, kind);
+            if let Some(title) = results
+                .iter()
+                .find(|title| title.poster_url.is_some() && title.year == hit.year)
+                .or_else(|| results.iter().find(|title| title.poster_url.is_some()))
+            {
+                poster_url.clone_from(&title.poster_url);
+                if hit.rating.is_none() && title.rating > 0.0 {
+                    hit.rating = Some(title.rating);
+                }
             }
+        }
+        if poster_url.is_none() {
+            poster_url = metadata_service::itunes_poster_url(&query, hit.year, kind);
+        }
+        if let Some(url) = poster_url {
+            hit.poster_path = artwork_service::fetch(&url);
         }
     }
 }
@@ -320,7 +327,8 @@ impl VistoraView {
                         .iter()
                         .map(|path| path.display().to_string())
                         .collect();
-                    let items = library_service::list_local_with(&settings_dirs);
+                    let mut items = library_service::list_local_with(&settings_dirs);
+                    enrich_posters(&mut items, 16);
                     (dirs, items)
                 })
                 .await;
@@ -410,8 +418,8 @@ impl VistoraView {
                                         hits.push(MediaRef::from_tmdb(&title, poster, None));
                                     }
                                 }
-                                enrich_stream_posters(&mut hits);
                             }
+                            enrich_posters(&mut hits, 12);
                             Ok(hits)
                         }
                         Err(message) => Err(message),
