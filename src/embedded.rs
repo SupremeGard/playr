@@ -454,7 +454,7 @@ pub(crate) fn play_magnet(
     magnet: &str,
     infohash: &str,
     opts: &MagnetPlayOptions<'_>,
-) -> Result<()> {
+) -> Result<Option<u64>> {
     #[cfg(feature = "embedded-torrent")]
     {
         play_embedded(player, magnet, infohash, opts)
@@ -479,6 +479,8 @@ pub(crate) struct MagnetPlayOptions<'a> {
     pub episode: Option<u32>,
     /// Keep the session directory after playback.
     pub keep: bool,
+    /// Resume position in seconds, when continuing a previous viewing.
+    pub start_secs: Option<u64>,
 }
 
 #[cfg(feature = "embedded-torrent")]
@@ -491,7 +493,7 @@ fn play_embedded(
     magnet: &str,
     infohash: &str,
     opts: &MagnetPlayOptions<'_>,
-) -> Result<()> {
+) -> Result<Option<u64>> {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Arc;
     use std::time::Duration;
@@ -502,6 +504,7 @@ fn play_embedded(
         season,
         episode,
         keep,
+        start_secs,
     } = *opts;
 
     player.ensure_installed()?;
@@ -659,8 +662,16 @@ fn play_embedded(
         })
     };
 
-    let result =
-        player.play_with_subtitle(&url, player_args, audio, false, subtitle_path.as_deref());
+    let ipc_socket = Player::default_ipc_socket_path();
+    let result = player.play_from(
+        &url,
+        player_args,
+        audio,
+        false,
+        subtitle_path.as_deref(),
+        start_secs,
+        Some(&ipc_socket),
+    );
 
     shutdown.store(true, Ordering::Relaxed);
     let _ = server.join();

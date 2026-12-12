@@ -164,8 +164,10 @@ fn magnet(
             season,
             episode,
             keep: cli.keep,
+            start_secs: None,
         },
     )
+    .map(|_position| ())
 }
 
 /// Search by title, then play the chosen match.
