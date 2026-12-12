@@ -215,7 +215,7 @@ pub enum Command {
     Setup,
 
     /// Print diagnostics for the player, yt-dlp, ffmpeg, VPN, and history path
-    Doctor,
+    Doctor(DoctorArgs),
 
     /// Show watch history, most recent first
     History(HistoryArgs),
@@ -247,6 +247,14 @@ pub struct FindArgs {
     /// extension invokes this as `playr find '<q>' --serve-find --pick N`.
     #[arg(long = "serve-find")]
     pub serve_find: bool,
+}
+
+/// Arguments for `playr doctor`.
+#[derive(Debug, Args)]
+pub struct DoctorArgs {
+    /// Print diagnostics as JSON
+    #[arg(long)]
+    pub json: bool,
 }
 
 /// Arguments for `playr history`.
@@ -285,12 +293,28 @@ mod tests {
         ));
         assert!(matches!(
             Cli::parse_from(["playr", "doctor"]).command,
-            Some(Command::Doctor)
+            Some(Command::Doctor(_))
         ));
         // Global flags still parse around them.
         let cli = Cli::parse_from(["playr", "--player", "mpv", "doctor"]);
-        assert!(matches!(cli.command, Some(Command::Doctor)));
+        assert!(matches!(cli.command, Some(Command::Doctor(_))));
         assert_eq!(cli.player, "mpv");
+    }
+
+    #[test]
+    fn doctor_subcommand_parses_with_optional_json_flag() {
+        let cli = Cli::parse_from(["playr", "doctor"]);
+        assert!(cli.target.is_none());
+        let Some(Command::Doctor(doctor)) = &cli.command else {
+            panic!("expected the doctor subcommand");
+        };
+        assert!(!doctor.json);
+
+        let cli = Cli::parse_from(["playr", "doctor", "--json"]);
+        let Some(Command::Doctor(doctor)) = cli.command else {
+            panic!("expected the doctor subcommand");
+        };
+        assert!(doctor.json);
     }
 
     #[test]
