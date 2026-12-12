@@ -1,2 +1,5 @@
 /target
 /.agents/
+# Runtime state dir (history/settings/TVMaze cache) created next to the
+# binary when no HOME/XDG state home resolves (e.g. PowerShell on Windows).
+/playr/
