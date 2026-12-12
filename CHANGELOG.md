@@ -4,6 +4,26 @@ All notable changes to this project are documented here, following
 [Keep a Changelog](https://keepachangelog.com/) loosely. Versions follow
 Cargo's 0.x semantics: a minor bump may break the library API.
 
+## [Unreleased]
+
+### Added
+
+- GUI front-end `playr-gui` (build with `--features gui`): a search
+  window — type a query (`SxxExx` tokens work), Enter to search,
+  arrows/`/`/click to select and play — with quality and
+  season/episode controls, Next/Continue buttons, and a history panel
+  with click-to-play. Playback stays in the `vlc` binary via `playr`:
+  the GUI delegates searching to `find --list --json` and playback to
+  `find --pick`, so the engines, VPN gate, and history are inherited
+  unchanged. The `gui` feature is non-default/opt-in, with `eframe`
+  0.32 pinned for the Rust 1.85 MSRV.
+- `find --list --json`: print matches as one structured JSON object
+  (query, effective season/episode, and per-match fields in ranked
+  `--pick` order) instead of text lines; `--json` implies `--list`.
+- `history` subcommand: list watch history, most recent first, as text
+  (title, episode, resume position, played-at time) or with `--json`
+  as one object; empty history prints an empty result and exits 0.
+
 ## [1.6.0] - 2026-12-12
 
 ### Fixed
