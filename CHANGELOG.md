@@ -23,6 +23,16 @@ Cargo's 0.x semantics: a minor bump may break the library API.
 - `history` subcommand: list watch history, most recent first, as text
   (title, episode, resume position, played-at time) or with `--json`
   as one object; empty history prints an empty result and exits 0.
+- In-VLC search extension (`packaging/vlc/playr.lua`): a Lua
+  extension for VLC 3.0.x adding a native search dialog inside VLC
+  (View menu) with quality/season/episode controls, results list,
+  Next/Continue, and a history panel; playback stays inside VLC.
+  Install with `packaging/vlc/install.sh`. The egui GUI above is
+  frozen in favour of this direction.
+- `playr --serve <target>` and `playr find --serve-find --pick N`:
+  resolve and serve a target (magnet range server, merged temp
+  file, or direct URL) printing `URL` + `PID` lines for external
+  players such as the VLC extension, until interrupted.
 
 ## [1.6.0] - 2026-12-12
 

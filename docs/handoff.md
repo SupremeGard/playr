@@ -110,9 +110,12 @@ a loopback fixture HTTP server (endpoint envs `PLAYR_KNABEN_URL`,
   `docs/minimal-vlc-plan.md`):** fork upstream `3.0.x` (Qt Widgets,
   autotools), prune modules to a minimal profile, add a playr
   search panel in `modules/gui/qt` over the same subprocess
-  contracts. Gated on a Phase-0 build-feasibility spike (findings
-  doc on spike branch); the Lua extension below is the fast MVP
-  that ships first either way.
+  contracts. Phase-0 spike verdict **BUILD-FEASIBLE**
+  (`docs/minimal-vlc-spike-findings.md`): bootstrap+configure+full
+  `make -j12` in ~4 min on this box, Qt6 works on 3.0.x, playback
+  verified; first-pass profile is NOT yet smaller than stock
+  (real pruning is Phase 1). Next: Phase 1 search-panel prototype
+  in a persistent fork clone (location/remote TBD with user).
 - **VLC search UI — direction changed to VLC-native Lua extension**
   (user correction; plan in `docs/vlc-lua-plan.md`): search inside
   VLC using VLC's own Lua dialog widgets (`add_text_input`,

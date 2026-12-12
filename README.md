@@ -278,6 +278,15 @@ Environment variables:
 
 ## 7. GUI (`playr-gui`)
 
+**In-VLC search (primary):** `packaging/vlc/playr.lua` is a VLC
+3.0.x Lua extension that adds a native search dialog inside VLC
+itself (View menu → “playr search”): query, quality/season/episode
+fields, results list, Play, Next episode, Continue, and a history
+panel, with playback inside the same VLC. Install it with
+`packaging/vlc/install.sh` (see `packaging/vlc/README.md`); it
+talks to the `playr` binary on PATH (or `$PLAYR_BIN`). The egui
+window described below is frozen/experimental.
+
 `playr-gui` is an optional graphical front-end: a search window on top of
 the `playr` binary. Searching is graphical, but playback stays in the
 `vlc` binary via `playr` (Shape B — no embedded player): the GUI shells
@@ -359,8 +368,8 @@ cargo test
 RUSTDOCFLAGS="-D warnings" cargo doc --no-deps
 ```
 
-The test suite is 205 unit tests (including proptest properties for the
-parsers and normalisation), 76 end-to-end tests that run the real binary
+The test suite is 208 unit tests (including proptest properties for the
+parsers and normalisation), 83 end-to-end tests that run the real binary
 against fake `yt-dlp` and player shell scripts plus a loopback fixture
 HTTP server, and 6 doctests, so
 nothing touches the network. CI (`.github/workflows/ci.yml`) runs the same
