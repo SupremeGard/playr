@@ -4,9 +4,9 @@ All notable changes to this project are documented here, following
 [Keep a Changelog](https://keepachangelog.com/) loosely. Versions follow
 Cargo's 0.x semantics: a minor bump may break the library API.
 
-## [Unreleased]
+## [1.4.0] - 2026-12-12
 
-### Fixed
+### Added
 
 - Download progress is now streamed live: `--download` and the merged
   temp-file download for playback forward yt-dlp's stderr to the
@@ -14,6 +14,14 @@ Cargo's 0.x semantics: a minor bump may break the library API.
   until yt-dlp exits (a long download no longer looks frozen).
   Outdated-extractor warning segments are still held back, so the
   heal-and-retry never flashes a stale warning before the retry.
+
+### Internal
+
+- Behaviour-preserving module splits (subagent round): subtitle
+  selection extracted from `embedded.rs` to `embedded/subtitle.rs`,
+  `--pipe` mode from `run.rs` to `run/pipe.rs`, and position capture
+  (mpv IPC + VLC oldrc) from `player.rs` to `player/capture.rs`.
+  No CLI, message, or behaviour changes.
 
 ## [1.3.0] - 2026-12-12
 
