@@ -18,6 +18,14 @@ default = ["embedded-torrent"]
 # torrent subprocess). Optional so --no-default-features builds a
 # magnet-less binary whose magnet path returns a structured error.
 embedded-torrent = ["dep:librqbit", "dep:tokio"]
+# GUI front-end (src/bin/playr-gui.rs): purely additive, non-default, so
+# the core binary and its MSRV are untouched unless explicitly opted in.
+gui = ["dep:eframe"]
+
+[[bin]]
+name = "playr-gui"
+path = "src/bin/playr-gui.rs"
+required-features = ["gui"]
 
 [dependencies]
 # Embedded torrent client, pinned =8.1.1: the 9.x line (and its
@@ -58,6 +66,14 @@ sha2 = "0.10"
 # conventional Unix behaviour so `playr … | head` exits quietly instead
 # of panicking on EPIPE. The library itself never touches signals.
 libc = "0.2.191"
+# egui front-end, pinned =0.32.0: 0.33+ declares rust-version 1.88 (0.38
+# declares 1.95) while 0.32.0 declares exactly our MSRV 1.85 (verified
+# with `cargo +1.85 check --features gui`). Optional behind `gui`;
+# default features trimmed to the native glow/wayland/x11 path.
+# Cargo.lock additionally pins three transitive gui deps to the newest
+# 1.85-compatible releases (calloop 0.14.4, image 0.25.9,
+# wayland-protocols 0.32.12) — their newer releases declare >1.85.
+eframe = { version = "=0.32.0", optional = true, default-features = false, features = ["default_fonts", "glow", "wayland", "x11"] }
 
 [dev-dependencies]
 assert_cmd = "2.0"
