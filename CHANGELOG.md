@@ -34,6 +34,14 @@ Cargo's 0.x semantics: a minor bump may break the library API.
   file, or direct URL) printing `URL` + `PID` lines for external
   players such as the VLC extension, until interrupted.
 
+### Fixed
+
+- Series searches surface episode hits instead of season packs:
+  Knaben now receives the `s01e02` token (from the title or
+  `--season/--episode`) and ranking tiers exact-episode hits and
+  episode ranges above matching-season packs, so a wrong-season
+  pack no longer ranks first.
+
 ## [1.6.0] - 2026-12-12
 
 ### Fixed
