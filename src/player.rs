@@ -706,7 +706,13 @@ mod tests {
                 expect_resume,
                 "mpv {start:?} with ipc: {with_ipc}"
             );
-            assert!(with_ipc.contains(&ipc_arg), "mpv {start:?}: {with_ipc}");
+            // The IPC server argument is Unix-only (mpv IPC is a Unix
+            // socket); on other platforms the arg is omitted by design.
+            assert_eq!(
+                with_ipc.contains(&ipc_arg),
+                cfg!(unix),
+                "mpv {start:?}: {with_ipc}"
+            );
             assert!(with_ipc.ends_with('-'), "mpv {start:?}: {with_ipc}");
 
             let without_ipc = describe(&mpv.build_stdin_from(&[], false, start, None));
