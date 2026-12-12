@@ -64,6 +64,16 @@ frames, no playr frames) — pre-existing in copied tree, not from
 the panel. Phase 2 next: minimal-profile pruning (module audit
 vs stock; first-pass profile was NOT smaller than stock).
 
+**Phase 2 outcome (done, fork `25fcb1f`):** −36% stripped plugins
+vs stock (262 vs 331, 9.2M vs 14.4M), panel+playback verified.
+**Exit-segfault root-caused & fixed (fork `744ba15`, merged
+`27b61c5`):** double delete — the panel was the only
+DialogsProvider-killed singleton parented to MainInterface, which
+`ThreadPlatform` deletes before `DialogsProvider::killInstance()`;
+fix is `NULL` parent in the ctor. Post-fix matrix (no panel /
+panel / searched / magnet-played, clean Ctrl+Q): all exit 0, no
+new coredumps (independently re-verified).
+
 ## Phase 2 contract — pruning spike (fork branch playr/minimal-profile)
 
 Baseline (spike): 324 vs 314 distinct modules, 329 vs 334 plugin

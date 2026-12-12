@@ -118,8 +118,10 @@ a loopback fixture HTTP server (endpoint envs `PLAYR_KNABEN_URL`,
   `~/Projects/playr-vlc` @ `3756a70`, branch `playr/search-panel`):
   playr Search dialog in Qt (Tools/Ctrl+K) click-verified — live
   search, history, magnet playback in-VLC via `playr --serve`.
-  Known: fork build segfaults on exit (upstream XCB teardown, no
-  panel frames). **Phase 2 pruning done**
+  Known: fork build segfaulted on exit — **fixed** (fork `744ba15`
+  → merge `27b61c5`): double-delete of the panel singleton
+  (MainInterface-parented but provider-killed); NULL parent now,
+  clean-quit matrix all exit 0. **Phase 2 pruning done**
   (`docs/minimal-vlc-pruning-findings.md`, fork @ `25fcb1f`):
   −36% stripped plugins vs stock (262 vs 331 plugins, 9.2M vs
   14.4M), panel+playback verified on pruned build; known losses
