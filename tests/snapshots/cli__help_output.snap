@@ -43,6 +43,9 @@ Options:
       --next
           Continue the most recently watched series at its next episode
 
+      --continue
+          Resume the most recently watched title at its saved position
+
   -a, --audio
           Play only the audio track
 
