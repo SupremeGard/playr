@@ -895,6 +895,11 @@ mod tests {
         let url = wikipedia_poster_url("Elephants Dream", Some(2006), "movie");
         eprintln!("wikipedia poster url: {url:?}");
         assert!(url.is_some());
+        // Commercial-film posters are non-free images: Wikipedia's API
+        // returns no thumbnail for e.g. Spider-Man: No Way Home. Those
+        // titles need TMDB (key) or a local sidecar instead.
+        let spidey = wikipedia_poster_url("Spiderman No Way Home", Some(2021), "movie");
+        eprintln!("spiderman poster url (expected None): {spidey:?}");
     }
 
     #[test]
