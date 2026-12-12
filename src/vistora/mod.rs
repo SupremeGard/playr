@@ -16,8 +16,25 @@ use gpui_kit::{application, init, open_window, AppContext as _, TaskExt as _, Wi
 
 use services::AppServices;
 
+/// Install the process-wide rustls crypto provider (ring).
+///
+/// ureq is built with `rustls-no-provider`, so any TLS call (catalog
+/// search, TMDB, artwork downloads) panics without a provider installed
+/// — exactly as the `playr` binary installs one in `main.rs` before
+/// parsing CLI. Ring is chosen deliberately to unify with librqbit's
+/// reqwest backend and avoid a second crypto stack; an already-installed
+/// provider is fine to keep.
+#[allow(
+    deprecated,
+    reason = "ring provider chosen deliberately to unify with librqbit's reqwest and avoid a second crypto backend; PQ suites are aws-lc-only in rustls 0.23"
+)]
+fn ensure_tls_provider() {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+}
+
 /// Launch the VISTORA window. Blocks until the app quits (the GPUI event loop).
 pub fn run() {
+    ensure_tls_provider();
     application()
         .with_assets(gpui_kit::assets::Assets)
         .run(|cx| {
@@ -34,4 +51,19 @@ pub fn run() {
             )
             .detach_and_log_err(cx);
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ensure_tls_provider;
+
+    #[test]
+    fn tls_provider_installs_and_is_idempotent() {
+        ensure_tls_provider();
+        ensure_tls_provider();
+        assert!(
+            rustls::crypto::CryptoProvider::get_default().is_some(),
+            "a process-wide rustls provider must be installed before any ureq TLS call"
+        );
+    }
 }
