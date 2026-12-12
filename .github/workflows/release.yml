@@ -1,0 +1,184 @@
+name: release
+
+# Build prebuilt playr binaries and (on a v* tag push) publish a GitHub
+# Release carrying them plus SHA-256 sidecars.
+#
+# Triggers:
+#   - push of a `v*` tag           -> build + create the GitHub Release
+#   - workflow_dispatch (manual)   -> build only by default (`dry_run`
+#                                     defaults to true); set `dry_run`
+#                                     to false AND provide `tag` to
+#                                     publish a release from a manual run
+#                                     without pushing a tag first.
+#
+# Linux variant decision: musl only, no x86_64-unknown-linux-gnu build.
+# musl targets produce a single statically-linked binary that runs on
+# any distro (glibc or musl) and in scratch/minimal containers, so a
+# second gnu build would only add matrix cost and a duplicate artifact
+# users cannot tell apart. playr's deps are pure Rust + rustls/ureq
+# (no OpenSSL, no C toolchain deps beyond the linker), so the musl
+# static link loses nothing here.
+#
+# Best-effort targets: x86_64/aarch64 musl and windows/macos runners
+# cannot be fully verified from a Linux dev machine. librqbit, tokio
+# and ureq are portable Rust and should cross-compile, but a target
+# here is only proven once CI has run it. `fail-fast: false` keeps one
+# target's failure from cancelling the rest of the matrix.
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      prerelease:
+        description: "Mark the GitHub Release as a prerelease"
+        type: boolean
+        default: false
+      dry_run:
+        description: "Build only; do not create a GitHub Release (manual runs default to a dry run)"
+        type: boolean
+        default: true
+      tag:
+        description: "Tag for the Release; only used when dry_run is false on a manual run"
+        type: string
+        default: ""
+        required: false
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    name: build ${{ matrix.target }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-musl
+            os: ubuntu-latest
+            artifact_ext: ""
+            apt: "musl-tools"
+            linker: ""
+          # Cross-compiled on an x86_64 runner with the GNU aarch64
+          # linker; see the build step for how `linker` is exported.
+          - target: aarch64-unknown-linux-musl
+            os: ubuntu-latest
+            artifact_ext: ""
+            apt: "musl-tools gcc-aarch64-linux-gnu"
+            linker: "aarch64-linux-gnu-gcc"
+          # macos-latest is native arm64, so this is not a cross build.
+          - target: aarch64-apple-darwin
+            os: macos-latest
+            artifact_ext: ""
+            apt: ""
+            linker: ""
+          - target: x86_64-pc-windows-msvc
+            os: windows-latest
+            artifact_ext: ".exe"
+            apt: ""
+            linker: ""
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+
+      - name: Install Linux build dependencies
+        if: matrix.apt != ''
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ${{ matrix.apt }}
+
+      - name: Determine version
+        id: version
+        shell: bash
+        run: |
+          # Tag pushes and manual releases name artifacts after the tag;
+          # plain manual dry runs fall back to the Cargo.toml version.
+          ref="${{ inputs.tag || github.ref_name }}"
+          case "$ref" in
+            v*) version="${ref#v}" ;;
+            *) version="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)" ;;
+          esac
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Build
+        shell: bash
+        run: |
+          # CARGO_TARGET_<TARGET>_LINKER cannot be set conditionally from
+          # the `env:` block, so export it here when the matrix entry
+          # names a linker (aarch64 musl cross build only).
+          if [ -n "${{ matrix.linker }}" ]; then
+            upper="$(printf '%s' '${{ matrix.target }}' | tr '[:lower:]-' '[:upper:]_')"
+            export "CARGO_TARGET_${upper}_LINKER=${{ matrix.linker }}"
+          fi
+          cargo build --release --locked --target ${{ matrix.target }}
+
+      - name: Package binary and checksum
+        shell: bash
+        run: |
+          mkdir -p dist
+          src="target/${{ matrix.target }}/release/playr${{ matrix.artifact_ext }}"
+          dest="dist/playr-${{ steps.version.outputs.version }}-${{ matrix.target }}${{ matrix.artifact_ext }}"
+          cp "$src" "$dest"
+          # One cross-platform checksum path for every runner (unix and
+          # windows alike) instead of sha256sum / shasum / Get-FileHash:
+          # python3 is preinstalled on all GitHub-hosted images, `python`
+          # is the fallback name on Windows. The sidecar uses the
+          # `sha256sum -c` two-space format against the bare file name.
+          if command -v python3 >/dev/null 2>&1; then py=python3; else py=python; fi
+          "$py" -c '
+          import hashlib, pathlib, sys
+          p = pathlib.Path(sys.argv[1])
+          h = hashlib.sha256()
+          with p.open("rb") as f:
+              for chunk in iter(lambda: f.read(8192), b""):
+                  h.update(chunk)
+          pathlib.Path(str(p) + ".sha256").write_text(h.hexdigest() + "  " + p.name + "\n", encoding="utf-8")
+          ' "$dest"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: playr-${{ steps.version.outputs.version }}-${{ matrix.target }}
+          path: dist/*
+          if-no-files-found: error
+
+  release:
+    name: publish GitHub Release
+    needs: build
+    # Tag pushes always publish. Manual runs publish only when the
+    # operator explicitly opts out of the dry run and names a tag.
+    if: >-
+      (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) ||
+      (github.event_name == 'workflow_dispatch' && !inputs.dry_run && inputs.tag != '')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: playr-*
+          merge-multiple: true
+          path: dist
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ inputs.tag || github.ref_name }}
+          files: dist/*
+          generate_release_notes: true
+          fail_on_unmatched_files: true
+          # `-` in the tag (e.g. v0.10.0-rc1) or the manual input marks
+          # a prerelease; plain vX.Y.Z tags publish as stable releases.
+          prerelease: ${{ inputs.prerelease || contains(github.ref_name, '-') || contains(inputs.tag || '', '-') }}
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
