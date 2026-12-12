@@ -106,18 +106,15 @@ a loopback fixture HTTP server (endpoint envs `PLAYR_KNABEN_URL`,
   - ffmpeg windows/aarch64 pinned asset (specs unit-testable; no
     runtime verification on Linux).
   - `run.rs` refactor round 2 (setup/doctor, find flows) — internal.
-- **VLC search UI idea (needs spike):** search from inside VLC
-  instead of the terminal. Candidate shapes: (a) VLC Lua extension
-  with a dialog search box that shells out to `playr` and plays the
-  chosen result in-player — lightest, but depends on the Lua sandbox
-  allowing subprocess calls (unverified; VLSub proves dialogs +
-  network, dialog API has `add_text_input`/`add_button`); (b) native
-  VLC interface plugin (C++, heavy, version-coupled); (c) companion
-  GUI embedding libvlc and controlling playback (max control, biggest
-  build). Spike should PoC (a) on VLC 3.0.x first: dialog → run
-  `playr` search → play result; if the sandbox blocks subprocesses,
-  the spike reports the fallback options with evidence. Note VLC 4
-  may change the extension API (oldrc already gone there).
+- **VLC search UI — companion GUI chosen** (user decision, plan in
+  `docs/vlc-companion-plan.md`): search/graphical frontend over the
+  existing playr backend instead of a VLC Lua extension (lightweight
+  alternative, or native plugin — both rejected for now). Open
+  decision is Phase-0 evidence: Shape A embedded libvlc video in a
+  Qt window (Wayland embedding risk — likely XWayland only) vs
+  Shape B GUI-searches/`vlc`-binary-plays via existing RC control
+  (main agent's lean). Dev box verified: Wayland/Hyprland, libvlc
+  3.0.24 + headers, Qt 6.12, CMake.
 
 ## Quick smoke checks
 
