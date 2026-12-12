@@ -611,10 +611,22 @@ fn print_serve_lines(target: &str) -> Result<()> {
 /// serve attempt starts, so a signal arriving during setup is queued
 /// by the pipe and honoured as soon as the wait begins instead of
 /// killing the process without cleanup.
+///
+/// Windows: signal-hook's `iterator` module is Unix-only
+/// (`#[cfg(all(not(windows), feature = "iterator"))]`), so the
+/// Windows variant instead registers the same signals via
+/// `signal_hook::flag` into a shared `AtomicBool` and `wait()`
+/// polls that flag. The flag is still set during setup, so a signal
+/// arriving early is honoured as soon as the wait begins; the only
+/// trade-off is up to one poll interval of shutdown latency.
 struct SignalWait {
+    #[cfg(not(windows))]
     signals: signal_hook::iterator::Signals,
+    #[cfg(windows)]
+    terminated: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
+#[cfg(not(windows))]
 impl SignalWait {
     fn new() -> Result<Self> {
         signal_hook::iterator::Signals::new([
@@ -628,6 +640,33 @@ impl SignalWait {
     fn wait(&mut self) {
         // `forever()` blocks until the next registered signal arrives.
         if let Some(_signal) = self.signals.forever().next() {}
+    }
+}
+
+#[cfg(windows)]
+impl SignalWait {
+    fn new() -> Result<Self> {
+        use std::sync::atomic::AtomicBool;
+        use std::sync::Arc;
+
+        let terminated = Arc::new(AtomicBool::new(false));
+        signal_hook::flag::register(signal_hook::consts::SIGTERM, Arc::clone(&terminated))
+            .map_err(Error::Io)?;
+        signal_hook::flag::register(signal_hook::consts::SIGINT, Arc::clone(&terminated))
+            .map_err(Error::Io)?;
+        Ok(Self { terminated })
+    }
+
+    fn wait(&mut self) {
+        use std::sync::atomic::Ordering;
+        use std::time::Duration;
+
+        // Poll the flag the signal handlers set; a short sleep
+        // between loads keeps this off the CPU while still
+        // honouring a signal promptly.
+        while !self.terminated.load(Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_millis(50));
+        }
     }
 }
 
