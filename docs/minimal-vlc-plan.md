@@ -82,6 +82,35 @@ workflow; the fork lives in its own repo (videolan fork under the
 user's GitHub), playr main repo only tracks the integration
 contract + findings.
 
+## Phase 1 contract (local fork prototype, user-approved)
+
+Fork home: `~/Projects/playr-vlc` (copy of the spike's built tree,
+base commit `9101544` on upstream `3.0.x`, branch
+`playr/search-panel`). No GitHub remote yet; commits stay local
+until the prototype works. Hook map: `docs/minimal-vlc-spike-findings.md`
+(DialogsProvider slot + menus.cpp entry, mirror NetOpenPanel,
+play via `Open::openMRLwithOptions`, Makefile.am/moc wiring).
+
+Deliverable: `dialogs/playrsearch.{hpp,cpp}` panel —
+query line edit, quality combo (Auto + presets), season/episode
+fields, Search button running `playr find --list --json` (+controls)
+via QProcess (binary: $PLAYR_BIN > sibling of vlc binary > PATH),
+results QListWidget (describe text; secondary engine/quality/seeds
+in status on selection), Play on double-click/Enter/button:
+archive/direct → `playr find --pick N --print-url` → 
+`openMRLwithOptions(b_start=true)`; magnet/page →
+`playr find --serve-find --pick N` QProcess kept alive, read
+URL+PID lines, play URL, kill pid on next play/close; fallback →
+detached `playr find --pick N`. Next episode / Continue buttons
+(detached spawn). History list (`playr history --json` on open +
+Refresh; row play: movie by title, episode via find
+--season/--episode, detached). Build: incremental `make -j12` in
+the already-configured tree; run built `./vlc` under Wayland,
+screenshot the open dialog (grim), report honestly what was click-
+verified vs only launch-verified. GPL file headers matching
+neighbouring dialog files; follow VLC Qt style (signals/slots,
+_tr(), settings via QVLCDialog where apt).
+
 ## Out of scope
 
 - VLC 4/master rebasing work.
