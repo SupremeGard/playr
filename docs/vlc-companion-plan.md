@@ -1,87 +1,120 @@
-# VLC companion GUI plan
+# VLC companion GUI plan (Shape B locked)
 
-Idea (user, post-1.6.0): search from inside a graphical window
-instead of the terminal, with VLC doing playback. playr's Rust core
-(search engines, embedded torrent engine + VPN gate, history,
+Idea (user, post-1.6.0): search from a graphical window instead of
+the terminal; the `vlc` binary keeps doing playback. playr's Rust
+core (search engines, embedded torrent engine + VPN gate, history,
 position capture) is the backend; the GUI is a search bar + results
-list + play controls on top of it. The user chose the companion-GUI
-shape over a VLC Lua extension (that would be the lightweight
-alternative; recorded in docs/handoff.md candidates).
+list + play controls on top of it.
 
-Machine facts verified 2026-12-12 on the dev box: Wayland session
-(Hyprland), libvlc 3.0.24 runtime + headers (`/usr/include/vlc`,
-pkg-config `libvlc` = 3.0.24), Qt 6.12 + CMake present, VLC 3.0.24
-binary. MSRV/pins of the Rust core are unaffected unless noted.
+Decision (user, superseding the Phase-0 embedding PoC): **Shape B —
+GUI searches, `vlc` binary plays.** No libvlc embedding, no Wayland
+surface risk, no `serve` backend mode. The GUI shells out to the
+`playr` binary: `find --list --json` for search, `find --pick N`
+for playback (existing paths launch/control VLC incl. RC position
+capture). A VLC Lua extension remains the recorded lightweight
+alternative (docs/handoff.md) but is not being built.
 
-## The embedding decision (Phase 0 decides, with evidence)
+Machine facts: Wayland/Hyprland dev box, VLC 3.0.24, Qt 6.12 +
+CMake present (unused under Shape B), Rust stable + 1.85 toolchains.
 
-Shape A — embedded video (libvlc in the GUI window):
-True "VLC with a search bar". Blocker risk: Wayland. libvlc 3.x has
-no public API to render into a foreign native Wayland surface; the
-standard pattern is an XWayland child window (Qt
-`QWindow::fromWinId` / X11 window id) with scaling/decoration/
-fullscreen quirks. Also needs new backend modes in playr:
-torrents (embedded librqbit engine) and merged yt-dlp streams
-cannot be resolved to a plain URL (`--print-url` exits 2 for
-merge-needed), so playr would need a `serve` mode that starts
-playback machinery, prints a localhost URL, and stays alive until
-killed. Toolkit realistically Qt Widgets/C++ (standard libvlc
-embedding examples; Rust GUI toolkits cannot host a native video
-surface on Wayland).
+## Phase 1 — parallel subagents (disjoint scopes)
 
-Shape B — GUI searches, `vlc` binary plays (lean):
-No embedding. The GUI window sits beside VLC; picking a result
-runs the existing playr play path (launches/controls the vlc
-binary; oldrc RC socket already captures position — pause/stop/
-seek commands go over the same socket). Needs only structured
-search output from the backend (`find --json`, Phase 1). Works
-identically on Wayland/X11/Windows/macOS; matches "use the vlc
-binary"; keeps the repo single-stack if the GUI is Rust
-(egui/iced), since the GUI can shell out to the playr binary for
-search JSON and playback exactly like a user would.
+### Task A — `find --json` backend (src/cli.rs, src/run.rs, tests/cli.rs)
 
-Phase 0 (spike, one subagent, verdict doc like the v2 spike):
-minimal Qt + libvlc embedding PoC on this Wayland box — play a
-local file embedded in a QWindow (xcb/XWayland route), check
-resize, HiDPI/fractional scaling, fullscreen toggle, and behaviour
-under Hyprland tiling. Verdict: EMBED-OK (Shape A viable) or
-EMBED-PAINFUL (go Shape B). No product code merges from the spike.
+1. Add `json: bool` to `FindArgs` (`--json`, help: "With --list:
+   print matches as JSON (implies --list)"). `--json` implies list
+   behaviour (no new error variant): `args.list || args.json`
+   enters the listing branch.
+2. In the listing branch, when `args.json`, print ONE compact JSON
+   object (serde_json, no new deps) + newline, nothing else on
+   stdout:
+   `{"query":<joined query>,"season":<u32|null>,"episode":<u32|null>,"matches":[...]}`
+   (`season`/`episode` are the *effective* values after SxxExx
+   parsing, as computed in `find()`.)
+   Each match, in ranked `--pick` order:
+   `{"index":<1-based>,"title":<hit.title>,"describe":<hit.describe()>,"episode_title":<TVMaze title|null>,"year":<i64|null>,"season":<u32|null>,"episode":<u32|null>,"episode_end":<u32|null>,"is_pack":<bool>,"quality":<u32|null>,"seeds":<i64>,"downloads":<i64>,"source":"magnet"|"page"|"archive","engine":"Knaben"|"YTS"|"1337x"|"Archive","magnet":<string|null>,"page_url":<string|null>,"identifier":<string|null>}`
+   Source mapping: `HitSource::Magnet` → source `magnet`, engine =
+   that engine's Display, magnet = it; `Page` → source `page`,
+   page_url = it; `Archive` → source `archive`, engine `Archive`,
+   identifier = it. Unused fields null. Episode-title enrichment
+   reuses the existing `episode_title_for_hit` cache exactly as the
+   text listing does.
+3. Factor a testable builder (e.g.
+   `fn hits_json(query: &str, season: Option<u32>, episode: Option<u32>, hits: &[(Hit, Option<String>)]) -> String`)
+   with unit tests covering: magnet/page/archive field mapping,
+   nulls, effective season/episode pass-through.
+4. E2E: `find_json_emits_structured_matches` using the existing
+   archive fixture pattern (`TWO_MATCHES`): assert stdout contains
+   `"source":"archive"`, the identifier, `"index":1`, and does NOT
+   contain the text-list format (`(library)`/describe line shape).
+   `--json` without `--list` behaves as list (assert it emits JSON
+   and exits 0 without playing).
+5. Help snapshot: update only if the new flag changes help output
+   (review diff explicitly, as before).
 
-## Phases after the decision
+### Task B — GUI skeleton (Cargo.toml, Cargo.lock, src/bin/playr-gui.rs)
 
-Phase 1 — backend contracts (Rust, subagent tasks, disjoint):
-- `playr find <TITLE> --json`: machine-readable match list
-  (title, year, season/episode, quality height, engine, seeds,
-  and the identifiers `--pick` needs). Text output unchanged.
-- Shape A only: `playr serve <TARGET>` mode: resolves/starts the
-  target like a normal play (incl. magnets behind the VPN gate and
-  merged downloads), prints the localhost/temp URL on stdout,
-  serves until killed, never launches a player. Dry-run/error
-  behaviour mirrors `magnet()`.
+Goal: smallest useful window proving the loop search → pick → play,
+feature-gated so the core binary/MSRV are untouched.
 
-Phase 2 — GUI MVP (toolkit per Shape decision):
-- Search field (keyboard-first: `/` focuses, arrows + Enter pick),
-  results list from `find --json` (reusing playr's ranking,
-  `--season/--episode` and title-token parsing via CLI args the
-  GUI constructs), quality cap control.
-- Play: Shape B → invoke playr play path (vlc binary);
-  Shape A → invoke `serve` mode, hand URL to embedded libvlc.
-- Now-playing basics: title, position (existing capture channels),
-  pause/stop (Shape B: RC commands; Shape A: libvlc calls).
+1. Cargo: optional deps `eframe` (pick the newest version that
+   builds on Rust 1.85 — verify with `cargo +1.85 check --features gui`;
+   if newest fails MSRV, walk back versions) behind a new
+   non-default feature `gui`; `[[bin]] name = "playr-gui",
+   path = "src/bin/playr-gui.rs", required-features = ["gui"]`.
+   serde derive is already available (check existing deps; otherwise
+   parse with serde_json::Value — no new derive dep preferred).
+2. App (egui): window titled "playr"; single-line search field
+   (Enter or button = search); results list rendering each match's
+   `describe` (+ `— "<episode_title>"` when present) with
+   engine/quality/seeds as secondary text; clicking a row (or
+   Enter on the selected row) spawns playback; a status line shows
+   running/error state. Keyboard: `/` focuses search (when not
+   already focused), Up/Down move selection, Enter plays.
+3. Backend calls (pure helper fns, unit-tested):
+   - playr binary resolution: sibling of `current_exe` named
+     `playr` if it exists, else `playr` from PATH.
+   - search: `<playr> find <query-as-single-arg> --list --json`
+     (season/episode args added later phase; MVP passes through
+     whatever the user typed, incl. SxxExx tokens — playr parses).
+   - play: `<playr> find <query-as-single-arg> --pick <index>`
+     spawned detached (do NOT wait; report spawn failure in status).
+   - search output parsing into typed structs per Task A schema;
+     parse failure → status error, empty list.
+   - Unit tests: JSON parsing (sample payload per schema, missing
+     optional fields), playr-binary resolution order (with injectable
+     dir), command construction for search/play.
+4. Gates for this task: `cargo test --features gui --locked`,
+   `cargo clippy --all-targets --features gui -- -D warnings`,
+   `cargo +1.85 check --features gui --locked` (report result;
+   if a chosen eframe version fails 1.85, the task is to find one
+   that passes or STOP and report), plus default-feature gates
+   unaffected (`cargo test --locked`).
 
-Phase 3 — integration (main agent):
-- `--next` / `--continue` / history list buttons; subtitle
-  `--sub-lang/--sub-pick` controls (torrent path).
-- Packaging: `.desktop` entry, icon; `playr doctor` reports GUI/
-  libvlc capability; `playr setup` unchanged for the core.
-  (Omarchy packaging via omarchy-pkgs only if the user wants it in
-  the app launcher — separate decision, omarchy-make-app skill.)
+## Phase 2 — sequential subagent (after Phase 1 merges)
+
+GUI polish + control loop, defined once Phase 1 proves the shape:
+quality/season/episode controls, `--next`/`--continue`/history
+buttons, always-on-top/search-window behaviour, and verifying
+playback control (pause/stop via playr's existing RC channel is a
+backend addition if needed — scope decided from Phase 1 findings).
+Also: real-window smoke test on this Wayland box (launch, search
+"sintel", play, screenshot/verify VLC window opened).
+
+## Phase 3 — main agent
+
+Integration gates (incl. `--features gui` clippy/test; default
+gates unchanged), README (GUI section: build with `--features gui`,
+usage), CHANGELOG, handoff, minor bump + tag, watch CI/release.
+Release workflow gains the gui binary only if the user wants it
+shipped prebuilt (decision at Phase 3; default: source-build only,
+documented).
 
 ## Out of scope
 
-- VLC Lua extension (alternative recorded in handoff; revisit only
-  if both shapes fail).
-- Forking or patching VLC/libvlc.
-- Replacing the terminal CLI (it stays the primary interface; the
-  GUI is additive).
-- Native VLC plugin (C++ interface module) — disproportionate.
+- libvlc embedding (Shape A) and VLC Lua extension. Revisit only if
+  the user asks.
+- GUI playback of magnets by URL (GUI always delegates plays to
+  `playr find --pick`, so VPN gate/embedded engine semantics are
+  inherited unchanged).
+- Replacing the terminal CLI.

@@ -106,15 +106,12 @@ a loopback fixture HTTP server (endpoint envs `PLAYR_KNABEN_URL`,
   - ffmpeg windows/aarch64 pinned asset (specs unit-testable; no
     runtime verification on Linux).
   - `run.rs` refactor round 2 (setup/doctor, find flows) — internal.
-- **VLC search UI — companion GUI chosen** (user decision, plan in
-  `docs/vlc-companion-plan.md`): search/graphical frontend over the
-  existing playr backend instead of a VLC Lua extension (lightweight
-  alternative, or native plugin — both rejected for now). Open
-  decision is Phase-0 evidence: Shape A embedded libvlc video in a
-  Qt window (Wayland embedding risk — likely XWayland only) vs
-  Shape B GUI-searches/`vlc`-binary-plays via existing RC control
-  (main agent's lean). Dev box verified: Wayland/Hyprland, libvlc
-  3.0.24 + headers, Qt 6.12, CMake.
+- **VLC search UI — companion GUI, Shape B locked** (user decision;
+  plan in `docs/vlc-companion-plan.md`): GUI searches, the `vlc`
+  binary plays (existing launch/RC machinery). No libvlc embedding
+  (Wayland risk), no Lua extension (recorded alternative, not built).
+  Phase 1: `find --json` backend + feature-gated egui skeleton
+  (`playr-gui` bin, `--features gui`, non-default).
 
 ## Quick smoke checks
 
