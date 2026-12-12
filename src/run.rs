@@ -14,6 +14,7 @@ use tracing::{debug, info};
 use crate::cli::{Cli, Command as CliCommand, FindArgs, HistoryArgs};
 use crate::engine::SearchContext;
 use crate::error::{Error, Result};
+use crate::history::SubtitlePref;
 use crate::library;
 use crate::media::{
     is_direct_media, is_existing_path, is_local_host, is_magnet, is_url, FormatSpec,
@@ -114,7 +115,7 @@ pub fn run(cli: &Cli) -> Result<()> {
             cli.sub_pick,
             None,
         )
-        .map(|_position| ());
+        .map(|_outcome| ());
     }
 
     if !cli.no_search && looks_like_title(target) {
@@ -518,7 +519,7 @@ fn magnet(
     sub_lang: Option<&str>,
     sub_pick: Option<usize>,
     start_secs: Option<u64>,
-) -> Result<Option<u64>> {
+) -> Result<crate::embedded::EmbeddedOutcome> {
     if cli.print_url || cli.list_formats || cli.download {
         return Err(Error::MagnetFlagsUnsupported);
     }
@@ -551,7 +552,10 @@ fn magnet(
             "{}",
             describe(&player.build_from(&url, &cli.player_args, cli.audio, None, start_secs))
         );
-        return Ok(None);
+        return Ok(crate::embedded::EmbeddedOutcome {
+            position_secs: None,
+            subtitle_pref: None,
+        });
     }
 
     let parsed = crate::embedded::parse_magnet(target)?;
@@ -801,6 +805,27 @@ fn find(
     )
 }
 
+/// Resolve the effective subtitle request for a catalog play: an
+/// explicit CLI `--sub-lang` or `--sub-pick` (either one given) wins
+/// unchanged; only when both are absent does the remembered
+/// preference for the title apply — a remembered language becomes
+/// `sub_lang`, a remembered explicit no-subtitles choice becomes
+/// `sub_pick = Some(0)`, and no memory leaves both unset.
+fn effective_subtitle(
+    cli_sub_lang: Option<&str>,
+    cli_sub_pick: Option<usize>,
+    remembered: Option<&SubtitlePref>,
+) -> (Option<String>, Option<usize>) {
+    if cli_sub_lang.is_some() || cli_sub_pick.is_some() {
+        return (cli_sub_lang.map(ToOwned::to_owned), cli_sub_pick);
+    }
+    match remembered {
+        Some(SubtitlePref::Lang(lang)) => (Some(lang.clone()), None),
+        Some(SubtitlePref::None) => (None, Some(0)),
+        None => (None, None),
+    }
+}
+
 #[allow(
     clippy::too_many_arguments,
     reason = "shared search/play pipeline for find and --next; splitting the state would obscure the flow"
@@ -884,6 +909,14 @@ fn find_with_episode(
             .last_played(&hit.title)
             .and_then(|entry| entry.position_secs)
             .filter(|secs| *secs > 0);
+        // Remembered subtitle preference for this title (same lookup
+        // key as the resume position above): applied when the CLI
+        // gave neither `--sub-lang` nor `--sub-pick`, and carried
+        // forward into the new history entry so the memory survives
+        // episodes that make no explicit choice.
+        let remembered_pref = resume_history
+            .last_played(&hit.title)
+            .and_then(|entry| entry.subtitle_pref.clone());
         let source = match search::best_source(hit, cli.quality) {
             Ok(source) => source,
             Err(error) => {
@@ -897,9 +930,16 @@ fn find_with_episode(
 
         if !is_magnet(&source.url) {
             let result = play_inner(cli, player, &mut ytdlp, spec, &source.url, start_secs);
-            record_if_played(cli, hit, &result);
+            // A non-magnet play makes no subtitle choice: carry the
+            // remembered pref forward unchanged.
+            record_if_played(cli, hit, &result, remembered_pref.clone());
             return result.map(|_position| ());
         }
+        let (effective_sub_lang, effective_sub_pick) = effective_subtitle(
+            cli.sub_lang.as_deref(),
+            cli.sub_pick,
+            remembered_pref.as_ref(),
+        );
         match magnet(
             cli,
             player,
@@ -907,13 +947,18 @@ fn find_with_episode(
             season,
             episode,
             cli.torrent_file.as_deref(),
-            cli.sub_lang.as_deref(),
-            cli.sub_pick,
+            effective_sub_lang.as_deref(),
+            effective_sub_pick,
             start_secs,
         ) {
-            Ok(position) => {
+            Ok(outcome) => {
                 if !cli.dry_run {
-                    record_history(hit, position);
+                    // An explicit choice this play overwrites; when
+                    // embedded derived nothing new (e.g. a tagless
+                    // automatic play), carry the applied remembered
+                    // pref forward so the memory does not die.
+                    let stored_pref = outcome.subtitle_pref.or_else(|| remembered_pref.clone());
+                    record_history(hit, outcome.position_secs, stored_pref);
                 }
                 return Ok(());
             }
@@ -943,8 +988,11 @@ fn find_with_episode(
                 .last_played(&hit.title)
                 .and_then(|entry| entry.position_secs)
                 .filter(|secs| *secs > 0);
+            let remembered_pref = resume_history
+                .last_played(&hit.title)
+                .and_then(|entry| entry.subtitle_pref.clone());
             let result = play_inner(cli, player, &mut ytdlp, spec, &source.url, start_secs);
-            record_if_played(cli, hit, &result);
+            record_if_played(cli, hit, &result, remembered_pref);
             return result.map(|_position| ());
         }
     }
@@ -1218,20 +1266,25 @@ fn episode_title_for_hit(
 /// Record a successfully played catalog hit in the watch history.
 /// Dry-runs record nothing (nothing was watched), and history failures
 /// are logged only — they must never fail a playback that succeeded.
-fn record_if_played(cli: &Cli, hit: &Hit, result: &Result<Option<u64>>) {
+fn record_if_played(
+    cli: &Cli,
+    hit: &Hit,
+    result: &Result<Option<u64>>,
+    subtitle_pref: Option<SubtitlePref>,
+) {
     if let Ok(position) = result {
         if !cli.dry_run {
-            record_history(hit, *position);
+            record_history(hit, *position, subtitle_pref);
         }
     }
 }
 
-fn record_history(hit: &Hit, position_secs: Option<u64>) {
+fn record_history(hit: &Hit, position_secs: Option<u64>, subtitle_pref: Option<SubtitlePref>) {
     use crate::history::{HistoryEntry, HistoryKind};
 
     let path = crate::history::default_history_path();
     let mut history = crate::history::load(&path);
-    let entry = if hit.season.is_some() {
+    let entry = (if hit.season.is_some() {
         HistoryEntry::now_with_position(
             hit.title.clone(),
             HistoryKind::Episode,
@@ -1247,7 +1300,8 @@ fn record_history(hit: &Hit, position_secs: Option<u64>) {
             None,
             position_secs,
         )
-    };
+    })
+    .with_subtitle_pref(subtitle_pref);
     history.record(entry);
     if let Err(error) = crate::history::save(&path, &history) {
         debug!(%error, "could not save watch history");
@@ -2335,5 +2389,64 @@ mod tests {
         assert!(dir
             .to_string_lossy()
             .contains(&std::process::id().to_string()));
+    }
+
+    #[test]
+    fn effective_subtitle_prefers_explicit_cli_lang_over_memory() {
+        let remembered = SubtitlePref::Lang("en".to_string());
+        assert_eq!(
+            effective_subtitle(Some("fr"), None, Some(&remembered)),
+            (Some("fr".to_string()), None)
+        );
+    }
+
+    #[test]
+    fn effective_subtitle_prefers_explicit_cli_pick_over_memory() {
+        let remembered = SubtitlePref::Lang("en".to_string());
+        assert_eq!(
+            effective_subtitle(None, Some(2), Some(&remembered)),
+            (None, Some(2))
+        );
+        // An explicit pick of 0 (no subtitles) also beats a
+        // remembered language.
+        assert_eq!(
+            effective_subtitle(None, Some(0), Some(&remembered)),
+            (None, Some(0))
+        );
+    }
+
+    #[test]
+    fn effective_subtitle_applies_remembered_lang_only_when_cli_is_silent() {
+        let remembered = SubtitlePref::Lang("en".to_string());
+        assert_eq!(
+            effective_subtitle(None, None, Some(&remembered)),
+            (Some("en".to_string()), None)
+        );
+    }
+
+    #[test]
+    fn effective_subtitle_applies_remembered_none_as_pick_zero() {
+        assert_eq!(
+            effective_subtitle(None, None, Some(&SubtitlePref::None)),
+            (None, Some(0))
+        );
+    }
+
+    #[test]
+    fn effective_subtitle_without_memory_or_cli_is_unchanged() {
+        assert_eq!(effective_subtitle(None, None, None), (None, None));
+    }
+
+    #[test]
+    fn effective_subtitle_explicit_lang_wins_over_remembered_none() {
+        assert_eq!(
+            effective_subtitle(Some("fr"), None, Some(&SubtitlePref::None)),
+            (Some("fr".to_string()), None)
+        );
+        // Both CLI values given: returned unchanged, memory ignored.
+        assert_eq!(
+            effective_subtitle(Some("fr"), Some(2), Some(&SubtitlePref::None)),
+            (Some("fr".to_string()), Some(2))
+        );
     }
 }

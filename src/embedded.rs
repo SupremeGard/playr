@@ -26,6 +26,7 @@ use std::path::PathBuf;
 use tracing::{debug, warn};
 
 use crate::error::{Error, Result};
+use crate::history::SubtitlePref;
 use crate::player::Player;
 
 mod subtitle;
@@ -401,6 +402,21 @@ pub(crate) fn session_dir(infohash: &str) -> PathBuf {
     std::env::temp_dir().join("playr-torrent").join(infohash)
 }
 
+/// What a magnet play produced that the caller may persist: the
+/// playback position reported by the player (for `--continue`
+/// resume) and the remembered explicit subtitle preference derived
+/// for this play (see [`derive_subtitle_pref`]), when the user's
+/// choice is generalizable to later plays of the same title.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct EmbeddedOutcome {
+    /// Playback position in seconds, when the player reported one.
+    pub position_secs: Option<u64>,
+    /// Explicit subtitle preference to remember, when this play made
+    /// an explicit, generalizable choice; `None` records no new
+    /// memory (the caller may still carry a remembered pref forward).
+    pub subtitle_pref: Option<SubtitlePref>,
+}
+
 /// Play a magnet with the embedded engine and block until the player
 /// exits. The caller has already validated the magnet and passed the
 /// VPN gate; dry-run never reaches here.
@@ -425,7 +441,7 @@ pub(crate) fn play_magnet(
     magnet: &str,
     infohash: &str,
     opts: &MagnetPlayOptions<'_>,
-) -> Result<Option<u64>> {
+) -> Result<EmbeddedOutcome> {
     #[cfg(feature = "embedded-torrent")]
     {
         play_embedded(player, magnet, infohash, opts)
@@ -586,6 +602,77 @@ fn pick_from_ranked(ranked: &[usize], sub_pick: Option<usize>) -> Result<Option<
     }
 }
 
+/// How the subtitle for a play was chosen, for
+/// [`derive_subtitle_pref`]: only explicit user intent is remembered,
+/// so the derivation needs to know which path produced the resolved
+/// subtitle index.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SubtitleChoiceSource {
+    /// `--sub-pick` was given (including `0` for no subtitle).
+    ExplicitPick,
+    /// The interactive picker was invoked; its result (explicit
+    /// `0`/`n`/`none`, a chosen entry, or the default on
+    /// EOF/read-error/exhausted attempts) counts as a picker choice.
+    Picker,
+    /// `--sub-lang` was given, no `--sub-pick`, and the picker was
+    /// not invoked.
+    SubLangOnly,
+    /// No explicit input: the automatic ranked winner.
+    Automatic,
+}
+
+/// Normalize a language tag the way `SubtitlePref`'s JSON parsing
+/// does (trim + ASCII lowercase), so programmatically constructed
+/// `Lang` values match what a history roundtrip would produce.
+fn normalized_lang_tag(tag: &str) -> String {
+    tag.trim().to_ascii_lowercase()
+}
+
+/// Derive the subtitle preference to remember for a play, from the
+/// torrent `files`, the resolved `subtitle_index` (an index into
+/// `files`, or `None` for no subtitle), how that choice was made
+/// (`source`), and the requested `--sub-lang` (`sub_lang`, used only
+/// for [`SubtitleChoiceSource::SubLangOnly`]).
+///
+/// Only explicit intent generalizes, so the automatic ranked winner
+/// records nothing:
+///
+/// - explicit none (`--sub-pick 0`, or the picker returned `None`)
+///   → `Some(SubtitlePref::None)`;
+/// - explicit pick / picker choice of file `i` → the language tag of
+///   `files[i]` as `Some(Lang(normalized tag))`, or no memory when
+///   the chosen file is untagged (a tagless name cannot generalize);
+/// - `--sub-lang xx` only → `Some(Lang(normalized xx))`, the
+///   requested language even if an untagged file won a lower tier;
+/// - automatic → `None` (no memory).
+fn derive_subtitle_pref(
+    files: &[TorrentFile],
+    subtitle_index: Option<usize>,
+    source: SubtitleChoiceSource,
+    sub_lang: Option<&str>,
+) -> Option<SubtitlePref> {
+    let tag_pref = |index: usize| {
+        subtitle::subtitle_lang_tag(&files.get(index)?.name)
+            .map(|tag| SubtitlePref::Lang(normalized_lang_tag(&tag)))
+    };
+    match source {
+        SubtitleChoiceSource::ExplicitPick | SubtitleChoiceSource::Picker => {
+            subtitle_index.map_or(Some(SubtitlePref::None), tag_pref)
+        }
+        SubtitleChoiceSource::SubLangOnly => {
+            let normalized = normalized_lang_tag(sub_lang.unwrap_or_default());
+            if normalized.is_empty() {
+                None
+            } else if normalized == "none" {
+                Some(SubtitlePref::None)
+            } else {
+                Some(SubtitlePref::Lang(normalized))
+            }
+        }
+        SubtitleChoiceSource::Automatic => None,
+    }
+}
+
 /// Prompt on stderr for a subtitle choice among `ranked` (indices
 /// into `files`, best first, position 1 the default), reading lines
 /// from stdin. Empty input, EOF, a read failure, or three invalid
@@ -635,6 +722,10 @@ fn prompt_for_subtitle_pick(files: &[TorrentFile], ranked: &[usize]) -> Option<u
 pub(crate) struct EmbeddedSession {
     url: String,
     subtitle_path: Option<PathBuf>,
+    /// Remembered explicit subtitle preference for this play,
+    /// derived at resolution time (player mode only; `None` in serve
+    /// mode, on an automatic choice, or for a tagless explicit pick).
+    subtitle_pref: Option<SubtitlePref>,
     dir: PathBuf,
     keep: bool,
     handle: tokio::runtime::Handle,
@@ -689,8 +780,10 @@ fn play_embedded(
     magnet: &str,
     infohash: &str,
     opts: &MagnetPlayOptions<'_>,
-) -> Result<Option<u64>> {
+) -> Result<EmbeddedOutcome> {
     let started = start_embedded(magnet, infohash, opts, true, Some(player))?;
+    // Capture the pref before `close()` consumes the session.
+    let subtitle_pref = started.subtitle_pref.clone();
     let ipc_socket = Player::default_ipc_socket_path();
     let result = player.play_from(
         &started.url,
@@ -702,7 +795,10 @@ fn play_embedded(
         Some(&ipc_socket),
     );
     started.close();
-    result
+    result.map(|position_secs| EmbeddedOutcome {
+        position_secs,
+        subtitle_pref,
+    })
 }
 
 /// Pre-player setup shared by player and serve modes: optionally
@@ -765,7 +861,8 @@ fn start_embedded(
 
     let magnet = magnet.to_string();
     let setup_dir = dir.clone();
-    let (session, torrent, chosen, subtitle_path) = handle.block_on(async move {
+    let (session, torrent, chosen, subtitle_path, subtitle_pref) =
+        handle.block_on(async move {
         let session = librqbit::Session::new_with_opts(
             setup_dir.clone(),
             librqbit::SessionOptions {
@@ -843,19 +940,31 @@ fn start_embedded(
         // then the automatic ranked winner. Unlike the download below
         // this resolution is not best-effort: an out-of-range
         // --sub-pick is a usage error.
-        let subtitle = if include_subtitles {
+        let (subtitle, subtitle_pref) = if include_subtitles {
             let ranked =
                 subtitle::ranked_subtitle_candidates(&files, &files[index].name, sub_lang);
-            let subtitle_index = match sub_pick {
-                Some(_) => pick_from_ranked(&ranked, sub_pick)?,
-                None if ranked.len() > 1 && std::io::stdin().is_terminal() => {
-                    prompt_for_subtitle_pick(&files, &ranked)
-                }
-                None => pick_from_ranked(&ranked, None)?,
+            let (subtitle_index, source) = match sub_pick {
+                Some(_) => (pick_from_ranked(&ranked, sub_pick)?, SubtitleChoiceSource::ExplicitPick),
+                None if ranked.len() > 1 && std::io::stdin().is_terminal() => (
+                    prompt_for_subtitle_pick(&files, &ranked),
+                    SubtitleChoiceSource::Picker,
+                ),
+                None => (
+                    pick_from_ranked(&ranked, None)?,
+                    if sub_lang.is_some() {
+                        SubtitleChoiceSource::SubLangOnly
+                    } else {
+                        SubtitleChoiceSource::Automatic
+                    },
+                ),
             };
-            subtitle_index.map(|sub_index| files[sub_index].clone())
+            let subtitle_pref = derive_subtitle_pref(&files, subtitle_index, source, sub_lang);
+            (
+                subtitle_index.map(|sub_index| files[sub_index].clone()),
+                subtitle_pref,
+            )
         } else {
-            None
+            (None, None)
         };
         let chosen = files
             .into_iter()
@@ -882,7 +991,7 @@ fn start_embedded(
             }
             None => None,
         };
-        Ok((session, torrent, chosen, subtitle_path))
+        Ok((session, torrent, chosen, subtitle_path, subtitle_pref))
     })?;
 
     let listener = std::net::TcpListener::bind("127.0.0.1:0").map_err(Error::Io)?;
@@ -930,6 +1039,7 @@ fn start_embedded(
     Ok(EmbeddedSession {
         url,
         subtitle_path,
+        subtitle_pref,
         dir,
         keep,
         _runtime: runtime,
@@ -1389,6 +1499,102 @@ mod tests {
     }
 
     #[test]
+    fn derive_subtitle_pref_records_explicit_none_for_zero_pick_and_picker_none() {
+        let files = vec![file(0, "Movie.mkv", 900), file(1, "Movie.en.srt", 100)];
+        assert_eq!(
+            derive_subtitle_pref(&files, None, SubtitleChoiceSource::ExplicitPick, None),
+            Some(SubtitlePref::None)
+        );
+        assert_eq!(
+            derive_subtitle_pref(&files, None, SubtitleChoiceSource::Picker, None),
+            Some(SubtitlePref::None)
+        );
+    }
+
+    #[test]
+    fn derive_subtitle_pref_tags_an_explicit_or_picker_choice_and_normalizes_it() {
+        let files = vec![
+            file(0, "Movie.mkv", 900),
+            file(1, "Movie.FR.srt", 100),
+            file(2, "Movie.pt-BR.srt", 100),
+        ];
+        assert_eq!(
+            derive_subtitle_pref(&files, Some(1), SubtitleChoiceSource::ExplicitPick, None),
+            Some(SubtitlePref::Lang("fr".to_string()))
+        );
+        // Picker choice (including an EOF/empty-input default, which
+        // the caller reports as a picker choice of the default index)
+        // follows the same tag rule; the canonical `pt-BR` tag is
+        // normalized to the history JSON spelling `pt-br`.
+        assert_eq!(
+            derive_subtitle_pref(&files, Some(2), SubtitleChoiceSource::Picker, None),
+            Some(SubtitlePref::Lang("pt-br".to_string()))
+        );
+        assert_eq!(
+            derive_subtitle_pref(&files, Some(1), SubtitleChoiceSource::Picker, Some("en")),
+            Some(SubtitlePref::Lang("fr".to_string())),
+            "a picker choice wins over the requested language"
+        );
+    }
+
+    #[test]
+    fn derive_subtitle_pref_records_no_memory_for_a_tagless_explicit_choice() {
+        let files = vec![file(0, "Movie.mkv", 900), file(1, "Movie.srt", 100)];
+        assert_eq!(
+            derive_subtitle_pref(&files, Some(1), SubtitleChoiceSource::ExplicitPick, None),
+            None
+        );
+        assert_eq!(
+            derive_subtitle_pref(&files, Some(1), SubtitleChoiceSource::Picker, None),
+            None
+        );
+    }
+
+    #[test]
+    fn derive_subtitle_pref_records_the_requested_lang_for_sub_lang_only() {
+        // The untagged exact-stem file wins a lower tier for
+        // `--sub-lang fr`, but the requested language is recorded.
+        let files = vec![
+            file(0, "Movie.mkv", 900),
+            file(1, "Movie.srt", 100),
+            file(2, "Movie.fr.srt", 200),
+        ];
+        assert_eq!(
+            derive_subtitle_pref(
+                &files,
+                Some(1),
+                SubtitleChoiceSource::SubLangOnly,
+                Some(" FR ")
+            ),
+            Some(SubtitlePref::Lang("fr".to_string()))
+        );
+        // A region tag in the request is normalized the same way a
+        // history roundtrip would normalize it.
+        assert_eq!(
+            derive_subtitle_pref(
+                &files,
+                Some(1),
+                SubtitleChoiceSource::SubLangOnly,
+                Some("pt-BR")
+            ),
+            Some(SubtitlePref::Lang("pt-br".to_string()))
+        );
+    }
+
+    #[test]
+    fn derive_subtitle_pref_records_nothing_for_an_automatic_choice() {
+        let files = vec![file(0, "Movie.mkv", 900), file(1, "Movie.en.srt", 100)];
+        assert_eq!(
+            derive_subtitle_pref(&files, Some(1), SubtitleChoiceSource::Automatic, None),
+            None
+        );
+        assert_eq!(
+            derive_subtitle_pref(&files, None, SubtitleChoiceSource::Automatic, None),
+            None
+        );
+    }
+
+    #[test]
     fn magnet_parsing_extracts_infohash_and_name() {
         let parsed =
             parse_magnet("magnet:?xt=urn:btih:a779fa758f2229586eebc2e5960eb32fe5659596&dn=Sintel")
@@ -1477,7 +1683,7 @@ mod tests {
             sub_pick: Option<usize>,
             log: &Path,
             snapshot: &Path,
-        ) -> (Vec<String>, Option<String>) {
+        ) -> (Vec<String>, Option<String>, Option<SubtitlePref>) {
             // The session directory is fixed per infohash; start each
             // case from a clean one (the fetcher runs with keep=true).
             let dir = session_dir(infohash);
@@ -1504,7 +1710,8 @@ mod tests {
                 initial_peers: Some(&initial_peers),
                 disable_dht: true,
             };
-            play_embedded(player, magnet, infohash, &opts).expect("loopback playback");
+            let outcome =
+                play_embedded(player, magnet, infohash, &opts).expect("loopback playback");
 
             let argv: Vec<String> = std::fs::read_to_string(log)
                 .unwrap_or_default()
@@ -1514,7 +1721,7 @@ mod tests {
             let handed = snapshot
                 .exists()
                 .then(|| std::fs::read_to_string(snapshot).expect("read snapshot subtitle"));
-            (argv, handed)
+            (argv, handed, outcome.subtitle_pref)
         }
 
         #[test]
@@ -1623,7 +1830,7 @@ mod tests {
 
             // (a) No preference: exact-stem untagged `Movie.srt` is
             // the no-lang tier-1 winner.
-            let (argv, handed) = run_case(
+            let (argv, handed, pref) = run_case(
                 &player,
                 &magnet,
                 &infohash,
@@ -1642,6 +1849,9 @@ mod tests {
                 Some(untagged.as_str()),
                 "case (a) no preference should hand the untagged Movie.srt to the player"
             );
+            // No explicit choice (automatic, or the TTY-guarded
+            // explicit pick 1 of the untagged winner): no memory.
+            assert_eq!(pref, None, "case (a) must record no subtitle pref");
 
             // (b) `--sub-lang fr`: per the tier table in
             // `subtitle::ranked_subtitle_candidates`, tier 2 (exact
@@ -1649,7 +1859,7 @@ mod tests {
             // `fr` tag), so the untagged `Movie.srt` still wins over
             // `Movie.fr.srt` — contrary to the naive expectation.
             // This pins the documented behaviour; do not "fix" it here.
-            let (argv, handed) = run_case(
+            let (argv, handed, pref) = run_case(
                 &player,
                 &magnet,
                 &infohash,
@@ -1668,10 +1878,21 @@ mod tests {
                 Some(untagged.as_str()),
                 "case (b) tier 2 (untagged exact) beats tier 3 (fr tag): untagged Movie.srt expected"
             );
+            // `--sub-lang fr` with no pick records the requested
+            // language even though the untagged file won. (On a TTY
+            // `auto_pick` substitutes an explicit pick 1 for the
+            // prompt, which instead records the untagged choice:
+            // no memory.)
+            let expected_pref_b = if auto_pick.is_some() {
+                None
+            } else {
+                Some(SubtitlePref::Lang("fr".to_string()))
+            };
+            assert_eq!(pref, expected_pref_b, "case (b) recorded pref");
 
             // (c) `--sub-pick 2`: ranked without a language is
             // [untagged, fr (larger), en], so position 2 is fr.
-            let (argv, handed) = run_case(
+            let (argv, handed, pref) = run_case(
                 &player,
                 &magnet,
                 &infohash,
@@ -1690,9 +1911,14 @@ mod tests {
                 Some(french.as_str()),
                 "case (c) pick 2 should hand Movie.fr.srt to the player"
             );
+            assert_eq!(
+                pref,
+                Some(SubtitlePref::Lang("fr".to_string())),
+                "case (c) pick 2 must remember the fr tag"
+            );
 
             // (d) `--sub-pick 0`: no subtitle at all.
-            let (argv, handed) = run_case(
+            let (argv, handed, pref) = run_case(
                 &player,
                 &magnet,
                 &infohash,
@@ -1707,6 +1933,11 @@ mod tests {
                 "case (d) argv must carry no --sub-file: {argv:?}"
             );
             assert_eq!(handed, None, "case (d) player must receive no subtitle");
+            assert_eq!(
+                pref,
+                Some(SubtitlePref::None),
+                "case (d) pick 0 must remember the no-subtitles pref"
+            );
 
             let _ = std::fs::remove_dir_all(session_dir(&infohash));
             seeder_runtime.block_on(async {
