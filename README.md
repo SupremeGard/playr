@@ -359,8 +359,8 @@ cargo test
 RUSTDOCFLAGS="-D warnings" cargo doc --no-deps
 ```
 
-The test suite is 200 unit tests (including proptest properties for the
-parsers and normalisation), 71 end-to-end tests that run the real binary
+The test suite is 205 unit tests (including proptest properties for the
+parsers and normalisation), 76 end-to-end tests that run the real binary
 against fake `yt-dlp` and player shell scripts plus a loopback fixture
 HTTP server, and 6 doctests, so
 nothing touches the network. CI (`.github/workflows/ci.yml`) runs the same
@@ -388,7 +388,9 @@ src/
 ├── tvmaze.rs    TVMaze episode metadata: season rollover for --next
 ├── library.rs   local film folders: walk, filename matching
 ├── util.rs      quoting, normalization, command rendering, error lines
-└── run.rs       orchestration: decide the source, then play it
+├── run.rs       orchestration: decide the source, then play it
+└── bin/
+    └── playr-gui.rs  optional GUI binary (--features gui): search window over the CLI
 tests/
 └── cli.rs       end-to-end tests with fake subprocesses
 ```

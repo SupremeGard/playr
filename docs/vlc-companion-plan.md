@@ -139,7 +139,7 @@ feature-gated so the core binary/MSRV are untouched.
 4. Unit tests for new pure fns: arg construction with/without
    controls, episode-without-season validation, history JSON
    parsing (missing optionals, empty entries), position formatting.
-5. Smoke (report honestly): build,_helper launch under Wayland
+5. Smoke (report honestly): build, launch under Wayland
    6s timeout stays-alive check like Phase 1. No screenshot tools.
 
 ## After Phase 2
