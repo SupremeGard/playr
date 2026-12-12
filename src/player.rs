@@ -4,8 +4,9 @@
 //! (mpv `--start=`, vlc `--start-time=`, others none) and, on Unix
 //! with an mpv player and an explicit IPC socket, captures the final
 //! `time-pos` over mpv's `--input-ipc-server` socket for watch
-//! history. VLC position capture (via its RC interface) is not
-//! implemented; pipe mode never captures.
+//! history; `--pipe` mode captures the same way (see
+//! [`Player::build_stdin_from`]). VLC position capture is not
+//! implemented (see the note in `run::pipe`).
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -50,6 +51,20 @@ impl Player {
     #[must_use]
     pub fn bin(&self) -> &str {
         &self.bin
+    }
+
+    /// Whether this player is mpv-like (binary name ends in `mpv`, the
+    /// suffix sniff used everywhere in this module), so its position
+    /// can be captured over the IPC socket.
+    #[must_use]
+    pub(crate) fn is_mpv(&self) -> bool {
+        is_mpv_bin(&self.bin)
+    }
+
+    /// Whether this player is vlc-like (binary name ends in `vlc`).
+    #[must_use]
+    pub(crate) fn is_vlc(&self) -> bool {
+        is_vlc_bin(&self.bin)
     }
 
     /// Fail early with a helpful message when the player is not on `PATH`.
@@ -126,7 +141,7 @@ impl Player {
             command.arg(arg);
         }
         #[cfg(unix)]
-        if self.bin.ends_with("mpv") {
+        if self.is_mpv() {
             if let Some(socket) = ipc_socket {
                 command.arg(format!("--input-ipc-server={}", socket.display()));
             }
@@ -140,7 +155,38 @@ impl Player {
     /// Build the command that reads the media from stdin, for `--pipe`.
     #[must_use]
     pub fn build_stdin(&self, extra: &[String], audio: bool) -> Command {
+        self.build_stdin_from(extra, audio, None, None)
+    }
+
+    /// Build the stdin (`--pipe`) command, optionally resuming at
+    /// `start_secs` and, for an mpv-like player, telling mpv to open
+    /// its IPC server at `ipc_socket` so the position can be captured.
+    ///
+    /// Argument rules mirror the direct-play builder: mpv gets
+    /// `--start=<secs>` (when `start_secs` is `Some` and > 0) and
+    /// `--input-ipc-server=<path>` (when a socket is given, Unix
+    /// only); vlc gets `--start-time=<secs>`; any other player gets
+    /// no resume or IPC argument. The media source is `-`.
+    #[must_use]
+    pub fn build_stdin_from(
+        &self,
+        extra: &[String],
+        audio: bool,
+        start_secs: Option<u64>,
+        ipc_socket: Option<&Path>,
+    ) -> Command {
         let mut command = self.base(audio, None);
+        if let Some(arg) = start_arg(&self.bin, start_secs) {
+            command.arg(arg);
+        }
+        #[cfg(unix)]
+        if self.is_mpv() {
+            if let Some(socket) = ipc_socket {
+                command.arg(format!("--input-ipc-server={}", socket.display()));
+            }
+        }
+        #[cfg(not(unix))]
+        let _ = ipc_socket;
         command.args(extra).arg("-");
         command
     }
@@ -227,10 +273,10 @@ impl Player {
 
         // VLC should exit when playback ends so temporary files can be
         // cleaned up. cvlc and vlc both match.
-        if self.bin.ends_with("vlc") {
+        if self.is_vlc() {
             command.arg("--play-and-exit");
         }
-        if self.bin.ends_with("mpv") && audio {
+        if self.is_mpv() && audio {
             command.arg("--no-video");
         }
         if let Some(subtitle) = subtitle {
@@ -251,11 +297,9 @@ impl Player {
         }
 
         // A stale socket from an earlier crashed run would make mpv
-        // refuse to create its IPC server; remove it best-effort.
-        if let Some(socket) = ipc_path {
-            let _ = std::fs::remove_file(socket);
-        }
-        let watcher = ipc_path.map(|socket| spawn_ipc_watcher(socket.to_path_buf()));
+        // refuse to create its IPC server; `IpcWatcher::start` removes
+        // it best-effort before spawning the watcher thread.
+        let watcher = ipc_path.map(IpcWatcher::start);
 
         let outcome = command.status().map_err(|error| {
             if error.kind() == std::io::ErrorKind::NotFound {
@@ -265,23 +309,7 @@ impl Player {
             }
         });
 
-        // Stop and join the watcher: its socket reads carry a short
-        // timeout and every loop checks the stop flag, so the join is
-        // bounded (a few hundred ms at worst) rather than blocking on
-        // a dead player's socket.
-        let position = watcher.map(|(position, stop, handle)| {
-            stop.store(true, Ordering::Relaxed);
-            #[cfg(unix)]
-            let _ = handle.join();
-            #[cfg(not(unix))]
-            let _ = handle;
-            let value = position.load(Ordering::Relaxed);
-            if value == IPC_POSITION_NONE {
-                None
-            } else {
-                Some(value)
-            }
-        });
+        let position = watcher.map(IpcWatcher::finish);
 
         if let Some(socket) = ipc_path {
             let _ = std::fs::remove_file(socket);
@@ -301,14 +329,25 @@ impl Player {
 /// Sentinel in the watcher's [`AtomicU64`] meaning "no position seen yet".
 const IPC_POSITION_NONE: u64 = u64::MAX;
 
+/// Whether a binary name is mpv-like (suffix sniff used module-wide).
+fn is_mpv_bin(bin: &str) -> bool {
+    bin.ends_with("mpv")
+}
+
+/// Whether a binary name is vlc-like (suffix sniff used module-wide;
+/// `cvlc` matches too).
+fn is_vlc_bin(bin: &str) -> bool {
+    bin.ends_with("vlc")
+}
+
 /// The resume argument for `bin` at `start_secs`, when the player
 /// supports one: mpv `--start=<secs>`, vlc `--start-time=<secs>`;
 /// `None`/zero and every other player get no argument.
 fn start_arg(bin: &str, start_secs: Option<u64>) -> Option<String> {
     let secs = start_secs.filter(|secs| *secs > 0)?;
-    if bin.ends_with("mpv") {
+    if is_mpv_bin(bin) {
         Some(format!("--start={secs}"))
-    } else if bin.ends_with("vlc") {
+    } else if is_vlc_bin(bin) {
         Some(format!("--start-time={secs}"))
     } else {
         None
@@ -321,7 +360,7 @@ fn start_arg(bin: &str, start_secs: Option<u64>) -> Option<String> {
 fn ipc_capture_path(bin: &str, dry_run: bool, ipc_socket: Option<&Path>) -> Option<PathBuf> {
     #[cfg(unix)]
     {
-        if !dry_run && bin.ends_with("mpv") {
+        if !dry_run && is_mpv_bin(bin) {
             return ipc_socket.map(Path::to_path_buf);
         }
         None
@@ -354,97 +393,134 @@ pub(crate) fn parse_time_pos_event(line: &str) -> Option<u64> {
     Some(data as u64)
 }
 
-/// Spawn the mpv IPC watcher thread for `socket_path`.
+/// Reusable mpv IPC position watcher, shared by [`Player::play_from`]
+/// and the `--pipe` path in `run`.
 ///
-/// The thread polls up to 5s for the socket file to appear (mpv
-/// creates it shortly after spawn), connects, sends
-/// `observe_property` for `time-pos`, then reads JSON lines storing
-/// each parsed position into the shared atomic. Socket reads carry a
-/// 200ms timeout and every loop checks the stop flag, so setting stop
-/// after the player exits ends the thread promptly. All failures are
-/// `debug!`-logged; capture is best-effort and never fails playback.
-///
-/// Returns `(position, stop, handle)`; `position` holds
-/// [`IPC_POSITION_NONE`] until the first event arrives.
-#[cfg(unix)]
-fn spawn_ipc_watcher(
-    socket_path: PathBuf,
-) -> (Arc<AtomicU64>, Arc<AtomicBool>, std::thread::JoinHandle<()>) {
-    use std::io::{BufRead, BufReader, Write};
-    use std::os::unix::net::UnixStream;
-    use std::time::{Duration, Instant};
-
-    let position = Arc::new(AtomicU64::new(IPC_POSITION_NONE));
-    let stop = Arc::new(AtomicBool::new(false));
-    let thread_position = Arc::clone(&position);
-    let thread_stop = Arc::clone(&stop);
-    let handle = std::thread::spawn(move || {
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while !thread_stop.load(Ordering::Relaxed) && Instant::now() < deadline {
-            if socket_path.exists() {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        if thread_stop.load(Ordering::Relaxed) {
-            return;
-        }
-        let mut stream = match UnixStream::connect(&socket_path) {
-            Ok(stream) => stream,
-            Err(error) => {
-                debug!(path = %socket_path.display(), %error, "mpv IPC: connect failed; no position capture");
-                return;
-            }
-        };
-        let _ = stream.set_read_timeout(Some(Duration::from_millis(200)));
-        let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
-        if let Err(error) = writeln!(
-            stream,
-            "{{\"command\":[\"observe_property\",1,\"time-pos\"]}}"
-        ) {
-            debug!(%error, "mpv IPC: could not observe time-pos");
-            return;
-        }
-        let mut reader = BufReader::new(stream);
-        let mut line = String::new();
-        loop {
-            if thread_stop.load(Ordering::Relaxed) {
-                break;
-            }
-            line.clear();
-            match reader.read_line(&mut line) {
-                Ok(0) => break, // mpv closed the socket (player exiting)
-                Ok(_) => {
-                    if let Some(secs) = parse_time_pos_event(&line) {
-                        thread_position.store(secs, Ordering::Relaxed);
-                    }
-                }
-                Err(error)
-                    if matches!(
-                        error.kind(),
-                        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
-                    ) => {}
-                Err(error) => {
-                    debug!(%error, "mpv IPC: read failed; stopping capture");
-                    break;
-                }
-            }
-        }
-    });
-    (position, stop, handle)
+/// [`IpcWatcher::start`] spawns a thread that polls up to 5s for the
+/// socket file to appear (mpv creates it shortly after spawn),
+/// connects, sends `observe_property` for `time-pos`, then reads JSON
+/// lines storing each parsed position into a shared atomic. Socket
+/// reads carry a 200ms timeout and every loop checks the stop flag,
+/// so [`IpcWatcher::finish`] (called once playback ends) stops and
+/// joins the thread promptly. All failures are `debug!`-logged;
+/// capture is best-effort and never fails playback. On non-Unix the
+/// watcher is inert and `finish` always yields `None`.
+pub(crate) struct IpcWatcher {
+    position: Arc<AtomicU64>,
+    stop: Arc<AtomicBool>,
+    handle: std::thread::JoinHandle<()>,
 }
 
-/// Non-Unix stub: mpv IPC capture is Unix-only, so no position is ever
-/// captured and the returned handle ends immediately.
-#[cfg(not(unix))]
-fn spawn_ipc_watcher(
-    _socket_path: PathBuf,
-) -> (Arc<AtomicU64>, Arc<AtomicBool>, std::thread::JoinHandle<()>) {
-    (
-        Arc::new(AtomicU64::new(IPC_POSITION_NONE)),
-        Arc::new(AtomicBool::new(false)),
-        std::thread::spawn(|| {}),
-    )
+impl IpcWatcher {
+    /// Start watching `socket_path` for mpv `time-pos` events.
+    ///
+    /// A stale socket file from an earlier crashed run would make mpv
+    /// refuse to create its IPC server, so it is removed best-effort
+    /// first.
+    pub(crate) fn start(socket_path: &Path) -> Self {
+        let _ = std::fs::remove_file(socket_path);
+        #[cfg(unix)]
+        {
+            Self::start_unix(socket_path.to_path_buf())
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = socket_path;
+            Self {
+                position: Arc::new(AtomicU64::new(IPC_POSITION_NONE)),
+                stop: Arc::new(AtomicBool::new(false)),
+                handle: std::thread::spawn(|| {}),
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    fn start_unix(socket_path: PathBuf) -> Self {
+        use std::io::{BufRead, BufReader, Write};
+        use std::os::unix::net::UnixStream;
+        use std::time::{Duration, Instant};
+
+        let position = Arc::new(AtomicU64::new(IPC_POSITION_NONE));
+        let stop = Arc::new(AtomicBool::new(false));
+        let thread_position = Arc::clone(&position);
+        let thread_stop = Arc::clone(&stop);
+        let handle = std::thread::spawn(move || {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while !thread_stop.load(Ordering::Relaxed) && Instant::now() < deadline {
+                if socket_path.exists() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            if thread_stop.load(Ordering::Relaxed) {
+                return;
+            }
+            let mut stream = match UnixStream::connect(&socket_path) {
+                Ok(stream) => stream,
+                Err(error) => {
+                    debug!(path = %socket_path.display(), %error, "mpv IPC: connect failed; no position capture");
+                    return;
+                }
+            };
+            let _ = stream.set_read_timeout(Some(Duration::from_millis(200)));
+            let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
+            if let Err(error) = writeln!(
+                stream,
+                "{{\"command\":[\"observe_property\",1,\"time-pos\"]}}"
+            ) {
+                debug!(%error, "mpv IPC: could not observe time-pos");
+                return;
+            }
+            let mut reader = BufReader::new(stream);
+            let mut line = String::new();
+            loop {
+                if thread_stop.load(Ordering::Relaxed) {
+                    break;
+                }
+                line.clear();
+                match reader.read_line(&mut line) {
+                    Ok(0) => break, // mpv closed the socket (player exiting)
+                    Ok(_) => {
+                        if let Some(secs) = parse_time_pos_event(&line) {
+                            thread_position.store(secs, Ordering::Relaxed);
+                        }
+                    }
+                    Err(error)
+                        if matches!(
+                            error.kind(),
+                            std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                        ) => {}
+                    Err(error) => {
+                        debug!(%error, "mpv IPC: read failed; stopping capture");
+                        break;
+                    }
+                }
+            }
+        });
+        Self {
+            position,
+            stop,
+            handle,
+        }
+    }
+
+    /// Stop the watcher thread and return the last captured position,
+    /// if any. The join is bounded (a few hundred ms at worst): socket
+    /// reads carry a short timeout and every loop checks the stop
+    /// flag, so this never blocks on a dead player's socket.
+    pub(crate) fn finish(self) -> Option<u64> {
+        self.stop.store(true, Ordering::Relaxed);
+        #[cfg(unix)]
+        let _ = self.handle.join();
+        #[cfg(not(unix))]
+        let _ = self.handle;
+        let value = self.position.load(Ordering::Relaxed);
+        if value == IPC_POSITION_NONE {
+            None
+        } else {
+            Some(value)
+        }
+    }
 }
 
 impl FromStr for Player {
@@ -589,7 +665,7 @@ mod tests {
 
         let dir = tempfile::tempdir().expect("tempdir");
         let socket = dir.path().join("mpv.sock");
-        let (position, stop, handle) = spawn_ipc_watcher(socket.clone());
+        let watcher = IpcWatcher::start(&socket);
         let listener = UnixListener::bind(&socket).expect("bind fake mpv socket");
         let (stream, _) = listener.accept().expect("watcher connects");
         let mut reader = BufReader::new(stream.try_clone().expect("clone stream"));
@@ -608,11 +684,89 @@ mod tests {
             "{{\"event\":\"property-change\",\"name\":\"time-pos\",\"data\":3723.4}}"
         )
         .expect("write event");
-        // Give the watcher a moment to read both lines, then stop it.
+        // Give the watcher a moment to read both lines, then finish it.
         std::thread::sleep(std::time::Duration::from_millis(200));
-        stop.store(true, Ordering::Relaxed);
-        handle.join().expect("watcher ends");
-        assert_eq!(position.load(Ordering::Relaxed), 3723);
+        assert_eq!(watcher.finish(), Some(3723));
+    }
+
+    #[test]
+    fn build_stdin_from_arg_rules_by_player_and_start() {
+        let socket = Path::new("/tmp/playr-test-mpv.sock");
+        let ipc_arg = format!("--input-ipc-server={}", socket.display());
+
+        // mpv: resume via --start, IPC arg whenever a socket is given
+        // (even dry-run callers pass one so the printed command is
+        // informative — see run::pipe), stdin target `-` always last.
+        let mpv = Player::parse("mpv").expect("valid spec");
+        for (start, expect_resume) in [(None, false), (Some(0), false), (Some(3723), true)] {
+            let with_ipc = describe(&mpv.build_stdin_from(&[], false, start, Some(socket)));
+            assert_eq!(
+                with_ipc.contains("--start=3723"),
+                expect_resume,
+                "mpv {start:?} with ipc: {with_ipc}"
+            );
+            assert!(with_ipc.contains(&ipc_arg), "mpv {start:?}: {with_ipc}");
+            assert!(with_ipc.ends_with('-'), "mpv {start:?}: {with_ipc}");
+
+            let without_ipc = describe(&mpv.build_stdin_from(&[], false, start, None));
+            assert_eq!(
+                without_ipc.contains("--start=3723"),
+                expect_resume,
+                "mpv {start:?} no ipc: {without_ipc}"
+            );
+            assert!(
+                !without_ipc.contains("--input-ipc-server"),
+                "mpv {start:?} no ipc: {without_ipc}"
+            );
+        }
+
+        // vlc (and cvlc by suffix): resume via --start-time, never IPC.
+        for spec in ["vlc", "cvlc"] {
+            let player = Player::parse(spec).expect("valid spec");
+            for (start, expect_resume) in [(None, false), (Some(0), false), (Some(3723), true)] {
+                for ipc in [Some(socket), None] {
+                    let args = describe(&player.build_stdin_from(&[], false, start, ipc));
+                    assert_eq!(
+                        args.contains("--start-time=3723"),
+                        expect_resume,
+                        "{spec} {start:?} ipc={ipc:?}: {args}"
+                    );
+                    assert!(
+                        !args.contains("--input-ipc-server"),
+                        "{spec} {start:?}: {args}"
+                    );
+                    assert!(args.ends_with('-'), "{spec} {start:?}: {args}");
+                }
+            }
+        }
+
+        // Other players: no resume and no IPC argument at all.
+        let other = Player::parse("totem").expect("valid spec");
+        for start in [None, Some(0), Some(3723)] {
+            let args = describe(&other.build_stdin_from(&[], false, start, Some(socket)));
+            assert!(!args.contains("--start"), "totem {start:?}: {args}");
+            assert!(
+                !args.contains("--input-ipc-server"),
+                "totem {start:?}: {args}"
+            );
+            assert!(args.ends_with('-'), "totem {start:?}: {args}");
+        }
+
+        // build_stdin is exactly build_stdin_from with no resume/IPC.
+        for spec in ["mpv", "vlc", "totem"] {
+            let player = Player::parse(spec).expect("valid spec");
+            assert_eq!(
+                describe(&player.build_stdin(&[], false)),
+                describe(&player.build_stdin_from(&[], false, None, None)),
+                "{spec}"
+            );
+        }
+
+        // is_mpv/is_vlc mirror the suffix sniff (fake-mpv paths count).
+        let fake = Player::parse("/tmp/x/fake-mpv").expect("valid spec");
+        assert!(fake.is_mpv());
+        assert!(!fake.is_vlc());
+        assert!(Player::parse("cvlc").expect("valid spec").is_vlc());
     }
 
     #[test]
