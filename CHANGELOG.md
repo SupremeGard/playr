@@ -4,6 +4,18 @@ All notable changes to this project are documented here, following
 [Keep a Changelog](https://keepachangelog.com/) loosely. Versions follow
 Cargo's 0.x semantics: a minor bump may break the library API.
 
+## [Unreleased]
+
+### Added
+
+- Subtitle picker for embedded torrent playback: when a torrent
+  carries several subtitle files and stdin is a terminal, playr now
+  prompts for a choice (Enter = best match, `0`/`n` = none), ranked
+  by the existing `--sub-lang` tiers. `--sub-pick <N>`
+  (`PLAYR_SUB_PICK`) selects non-interactively: `1` is the best
+  match, `0` plays without subtitles, out-of-range is a usage
+  error (exit 2). Non-TTY runs are unchanged.
+
 ## [1.4.0] - 2026-12-12
 
 ### Added

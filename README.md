@@ -149,6 +149,7 @@ playr find [OPTIONS] <TITLE>... [-- <player args>...]
 | `--continue` | Resume the most recently played title at its saved position (mpv positions are captured via IPC; VLC/mpv both accept resume args) |
 | `--torrent-file <TEXT>` | For magnet playback: only play the torrent file whose path contains TEXT (case-insensitive) |
 | `--sub-lang <CODE>` | Preferred subtitle language for torrent playback (e.g. `en`, `pt-BR`; env `PLAYR_SUB_LANG`) |
+| `--sub-pick <N>` | Play the Nth subtitle in a torrent (`1` = best match, `0` = none; env `PLAYR_SUB_PICK`). Without it, a TTY prompt offers the choice when several subtitles exist |
 | `setup` | Ensure working `yt-dlp` and `ffmpeg`: report system/managed copies, or download the pinned managed ones (checksum-verified) |
 | `doctor` | Print a capability report: player, yt-dlp, ffmpeg, VPN interface, history path |
 | `--no-torrent` | Skip Knaben, YTS and 1337x; search only the Internet Archive film collection |
@@ -291,6 +292,7 @@ Environment variables:
 | Magnet plays the wrong language or quality | The embedded engine picks the requested episode's file, else the largest video file; there is no per-file picker yet. |
 | `VPN is not connected: no … interface found` (exit 2) | Connect your VPN first (the name must match `--vpn-iface`, or be one of `tun0`/`tun1`/`wg0`/`wg1`/`tailscale0`); or pass `--allow-no-vpn` to proceed unprotected. |
 | `invalid magnet link: …` | The magnet could not be parsed offline (e.g. a truncated infohash); copy the full link. |
+| `--sub-pick N: only X subtitle(s) found` (exit 2) | The torrent has fewer than N subtitle files. Omit `--sub-pick` (a TTY will prompt) or pick a number in range; `0` plays without subtitles. |
 | `torrent failed: timed out waiting for torrent metadata` | That copy is dead (nobody serves its metadata); `find` moves to the next match automatically. |
 | Local film not found | Check it is under a scanned folder or pass `--library /path`; only video extensions are indexed. |
 | `search failed: …` with a network error | archive.org is unreachable (torrent engines are tried first and skipped silently on failure; rerun with `-vv` to see which). Playing URLs and files still works offline. |
@@ -315,8 +317,8 @@ cargo test
 RUSTDOCFLAGS="-D warnings" cargo doc --no-deps
 ```
 
-The test suite is 181 unit tests (including proptest properties for the
-parsers and normalisation), 69 end-to-end tests that run the real binary
+The test suite is 196 unit tests (including proptest properties for the
+parsers and normalisation), 70 end-to-end tests that run the real binary
 against fake `yt-dlp` and player shell scripts plus a loopback fixture
 HTTP server, and 6 doctests, so
 nothing touches the network. CI (`.github/workflows/ci.yml`) runs the same
@@ -367,7 +369,8 @@ in-process through `embedded` (`librqbit`).
   subtitles or hashes, so a badly named file will not be found.
 - Magnet links are played by the embedded torrent engine behind a fail-closed
   VPN gate (`--vpn-iface` / `--allow-no-vpn`); a subtitle file from the
-  torrent is downloaded and passed to the player when one is present, and
+  torrent is downloaded and passed to the player when one is present
+  (chosen interactively on a TTY, or with `--sub-pick`), and
   v2-only (BEP-52) magnets are not supported.
 - Title search covers your local library, the Knaben meta-search and the
   YTS and 1337x Movies torrent indexes (main engines, via magnet links
