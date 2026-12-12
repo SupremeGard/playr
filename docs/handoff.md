@@ -114,8 +114,12 @@ a loopback fixture HTTP server (endpoint envs `PLAYR_KNABEN_URL`,
   (`docs/minimal-vlc-spike-findings.md`): bootstrap+configure+full
   `make -j12` in ~4 min on this box, Qt6 works on 3.0.x, playback
   verified; first-pass profile is NOT yet smaller than stock
-  (real pruning is Phase 1). Next: Phase 1 search-panel prototype
-  in a persistent fork clone (location/remote TBD with user).
+  (real pruning is Phase 1). **Phase 1 prototype done** (local fork
+  `~/Projects/playr-vlc` @ `3756a70`, branch `playr/search-panel`):
+  playr Search dialog in Qt (Tools/Ctrl+K) click-verified — live
+  search, history, magnet playback in-VLC via `playr --serve`.
+  Known: fork build segfaults on exit (upstream XCB teardown, no
+  panel frames). Next: Phase 2 pruning (module audit vs stock).
 - **VLC search UI — direction changed to VLC-native Lua extension**
   (user correction; plan in `docs/vlc-lua-plan.md`): search inside
   VLC using VLC's own Lua dialog widgets (`add_text_input`,
@@ -123,9 +127,10 @@ a loopback fixture HTTP server (endpoint envs `PLAYR_KNABEN_URL`,
   same VLC. The egui companion (`docs/vlc-companion-plan.md`,
   Shape B) shipped but is now frozen — no further features, removal
   is a separate later decision. Backend contracts are reused
-  (`find --list --json`, `history --json`). Open spike question:
-  sandboxed Lua subprocess (`io.popen`, undocumented in VLC's io
-  namespace) vs localhost-HTTP via `vlc.stream`.
+  (`find --list --json`, `history --json`). Spike verdict GO:
+  `io.popen` subprocess works in VLC's Lua sandbox (Phase B
+  extension + `--serve` backend implemented and merged); HTTP via
+  `vlc.stream` was the validated-but-unneeded fallback.
 
 ## Quick smoke checks
 

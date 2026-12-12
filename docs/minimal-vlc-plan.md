@@ -52,6 +52,18 @@ is Qt widgets calling the playr binary and feeding chosen items
 to the playlist model. A Rust FFI (`libplayr` staticlib) is a
 later decision only if subprocess overhead/latency hurts.
 
+**Phase 1 outcome (done, fork commit `3756a70` on
+`playr/search-panel` in ~/Projects/playr-vlc):** `PlayrSearchDialog`
+(Tools → playr Search…, Ctrl+K) click-verified on Wayland —
+search "sintel" → 4 results, history loaded, magnet result played
+in-VLC via `playr --serve` (serve process confirmed dead on dialog
+close). Archive `--print-url` / `--serve-find` paths mirror the
+verified magnet path + Lua helpers but were not click-exercised.
+Known issue: forked build segfaults on exit (upstream XCB teardown
+frames, no playr frames) — pre-existing in copied tree, not from
+the panel. Phase 2 next: minimal-profile pruning (module audit
+vs stock; first-pass profile was NOT smaller than stock).
+
 ## Phase 0 — build feasibility spike (one subagent, /tmp build)
 
 1. Shallow-clone `3.0.x` to /tmp; obtain build tools without sudo
