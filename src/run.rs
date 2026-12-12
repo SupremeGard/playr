@@ -87,6 +87,7 @@ pub fn run(cli: &Cli) -> Result<()> {
             cli.episode,
             cli.torrent_file.as_deref(),
             cli.sub_lang.as_deref(),
+            cli.sub_pick,
             None,
         )
         .map(|_position| ());
@@ -391,6 +392,7 @@ fn magnet(
     episode: Option<u32>,
     file_hint: Option<&str>,
     sub_lang: Option<&str>,
+    sub_pick: Option<usize>,
     start_secs: Option<u64>,
 ) -> Result<Option<u64>> {
     if cli.print_url || cli.list_formats || cli.download {
@@ -412,7 +414,14 @@ fn magnet(
         let hint_suffix =
             file_hint.map_or_else(String::new, |hint| format!(" file matching \"{hint}\""));
         let sub_suffix = sub_lang.map_or_else(String::new, |lang| format!(" subtitles: {lang}"));
-        println!("embedded torrent (librqbit): magnet \"{name}\"{hint_suffix}{sub_suffix}");
+        let sub_pick_suffix = match sub_pick {
+            Some(0) => " no subtitles".to_string(),
+            Some(n) => format!(" subtitle #{n}"),
+            None => String::new(),
+        };
+        println!(
+            "embedded torrent (librqbit): magnet \"{name}\"{hint_suffix}{sub_suffix}{sub_pick_suffix}"
+        );
         let url = format!("http://127.0.0.1:0/{file}");
         println!(
             "{}",
@@ -434,6 +443,7 @@ fn magnet(
             episode,
             file_hint,
             sub_lang,
+            sub_pick,
             keep: cli.keep,
             start_secs,
         },
@@ -575,6 +585,7 @@ fn find_with_episode(
             episode,
             cli.torrent_file.as_deref(),
             cli.sub_lang.as_deref(),
+            cli.sub_pick,
             start_secs,
         ) {
             Ok(position) => {

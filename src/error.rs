@@ -73,6 +73,16 @@ pub enum Error {
         available: usize,
     },
 
+    /// `--sub-pick` named a subtitle beyond the number found in the
+    /// torrent.
+    #[error("--sub-pick {pick}: only {available} subtitle(s) found")]
+    SubtitlePickOutOfRange {
+        /// The subtitle number supplied (1-based).
+        pick: u32,
+        /// How many subtitle candidates were found.
+        available: u32,
+    },
+
     /// `--print-url` for a stream that has no single URL.
     #[error("this stream needs video+audio merging, so it has no single URL")]
     StreamNeedsMerge,
@@ -306,6 +316,7 @@ impl Error {
             | Self::MagnetFlagsUnsupported
             | Self::InvalidPick { .. }
             | Self::PickOutOfRange { .. }
+            | Self::SubtitlePickOutOfRange { .. }
             | Self::StreamNeedsMerge
             | Self::NoWatchHistory
             | Self::TorrentVpnDown { .. }
@@ -329,6 +340,7 @@ impl Error {
                 | Self::MagnetFlagsUnsupported
                 | Self::InvalidPick { .. }
                 | Self::PickOutOfRange { .. }
+                | Self::SubtitlePickOutOfRange { .. }
                 | Self::StreamNeedsMerge
                 | Self::NoWatchHistory
                 | Self::TorrentVpnDown { .. }
@@ -368,7 +380,7 @@ mod tests {
         reason = "table-driven Display/exit-code pin covering every structured variant"
     )]
     fn structured_variants_preserve_messages_and_exit_codes() {
-        let cases: [(Error, &str, u8); 17] = [
+        let cases: [(Error, &str, u8); 18] = [
             (Error::EmptyPlayer, "--player is empty", EXIT_USAGE),
             (
                 Error::NothingToPlay,
@@ -400,6 +412,14 @@ mod tests {
                     available: 2,
                 },
                 "--pick 9: only 2 match(es) found; try --list",
+                EXIT_USAGE,
+            ),
+            (
+                Error::SubtitlePickOutOfRange {
+                    pick: 9,
+                    available: 2,
+                },
+                "--sub-pick 9: only 2 subtitle(s) found",
                 EXIT_USAGE,
             ),
             (

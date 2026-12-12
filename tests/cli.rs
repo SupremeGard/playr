@@ -655,6 +655,52 @@ fn magnet_dry_run_mentions_the_sub_lang_flag_and_env() {
 }
 
 #[test]
+fn magnet_dry_run_mentions_the_sub_pick_number_none_and_combination_with_sub_lang() {
+    // --sub-pick is threaded into the embedded dry-run plan after the
+    // --sub-lang segment; offline, with no VPN or network needed.
+    let dir = tempfile::tempdir().expect("tempdir");
+    let player = logging_player(dir.path());
+
+    playr()
+        .arg("--player")
+        .arg(&player)
+        .arg("--sub-pick")
+        .arg("0")
+        .arg("-n")
+        .arg("magnet:?xt=urn:btih:a779fa758f2229586eebc2e5960eb32fe5659596&dn=Sintel")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("magnet \"Sintel\" no subtitles"));
+
+    playr()
+        .arg("--player")
+        .arg(&player)
+        .arg("--sub-pick")
+        .arg("2")
+        .arg("-n")
+        .arg("magnet:?xt=urn:btih:a779fa758f2229586eebc2e5960eb32fe5659596&dn=Sintel")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("magnet \"Sintel\" subtitle #2"));
+
+    // Both segments may appear: --sub-lang first, then the pick.
+    playr()
+        .arg("--player")
+        .arg(&player)
+        .arg("--sub-lang")
+        .arg("en")
+        .arg("--sub-pick")
+        .arg("2")
+        .arg("-n")
+        .arg("magnet:?xt=urn:btih:a779fa758f2229586eebc2e5960eb32fe5659596&dn=Sintel")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains(
+            "magnet \"Sintel\" subtitles: en subtitle #2",
+        ));
+}
+
+#[test]
 fn torrent_file_hint_does_not_preempt_invalid_magnet_validation() {
     // The offline magnet parse still runs first: an invalid magnet
     // is InvalidMagnet, never TorrentFileNotFound.

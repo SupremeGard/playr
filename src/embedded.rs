@@ -411,8 +411,10 @@ pub(crate) fn session_dir(infohash: &str) -> PathBuf {
 /// no peer serves the metadata in time, [`Error::TorrentNoPlayableFile`]
 /// when the torrent carries no video file,
 /// [`Error::TorrentFileNotFound`] when a `--torrent-file` hint matches
-/// no video file, and [`Error::TorrentFailed`]
-/// for session/stream failures; player failures propagate unchanged.
+/// no video file, [`Error::SubtitlePickOutOfRange`] when a `--sub-pick`
+/// number exceeds the subtitle candidates found, and
+/// [`Error::TorrentFailed`] for session/stream failures; player
+/// failures propagate unchanged.
 #[allow(
     clippy::missing_const_for_fn,
     reason = "const-eligible only in the no-engine build, where it just returns the disabled error"
@@ -450,10 +452,73 @@ pub(crate) struct MagnetPlayOptions<'a> {
     pub file_hint: Option<&'a str>,
     /// Preferred subtitle language (`--sub-lang`), when given.
     pub sub_lang: Option<&'a str>,
+    /// Explicit subtitle choice (`--sub-pick`): a 1-based position
+    /// into the ranked subtitle candidates, or `0` for no subtitle,
+    /// when given.
+    pub sub_pick: Option<usize>,
     /// Keep the session directory after playback.
     pub keep: bool,
     /// Resume position in seconds, when continuing a previous viewing.
     pub start_secs: Option<u64>,
+}
+
+/// Resolve an explicit `--sub-pick` against the ranked subtitle
+/// candidates (`ranked` holds indices into the file list, best first):
+/// `Some(0)` means no subtitle, `Some(n)` with `1 <= n <= ranked.len()`
+/// picks `ranked[n - 1]`, and `None` picks the automatic winner
+/// `ranked.first()`.
+///
+/// # Errors
+///
+/// Returns [`Error::SubtitlePickOutOfRange`] when `sub_pick` names a
+/// position beyond `ranked.len()`.
+fn pick_from_ranked(ranked: &[usize], sub_pick: Option<usize>) -> Result<Option<usize>> {
+    match sub_pick {
+        Some(0) => Ok(None),
+        Some(n) if n <= ranked.len() => Ok(Some(ranked[n - 1])),
+        Some(n) => Err(Error::SubtitlePickOutOfRange {
+            pick: u32::try_from(n).unwrap_or(u32::MAX),
+            available: u32::try_from(ranked.len()).unwrap_or(u32::MAX),
+        }),
+        None => Ok(ranked.first().copied()),
+    }
+}
+
+/// Prompt on stderr for a subtitle choice among `ranked` (indices
+/// into `files`, best first, position 1 the default), reading lines
+/// from stdin. Empty input, EOF, a read failure, or three invalid
+/// attempts fall back to the default (`ranked[0]`); `0`/`n`/`none`
+/// (case-insensitive) means no subtitle.
+fn prompt_for_subtitle_pick(files: &[TorrentFile], ranked: &[usize]) -> Option<usize> {
+    use std::io::{IsTerminal as _, Write as _};
+
+    let default = ranked.first().copied();
+    if ranked.len() <= 1 || !std::io::stdin().is_terminal() {
+        return default;
+    }
+    let stdin = std::io::stdin();
+    let mut lines = stdin.lock();
+    for _attempt in 0..3 {
+        eprint!(
+            "Subtitles:\n{}\nChoice [1-{}, 0=none, Enter=1]: ",
+            subtitle::format_subtitle_candidates(files, ranked, 0),
+            ranked.len()
+        );
+        if std::io::stderr().flush().is_err() {
+            return default;
+        }
+        let mut input = String::new();
+        match std::io::BufRead::read_line(&mut lines, &mut input) {
+            Ok(0) | Err(_) => return default,
+            Ok(_) => {}
+        }
+        match subtitle::parse_subtitle_pick(&input, ranked.len(), 0) {
+            Ok(Some(position)) => return ranked.get(position).copied().or(default),
+            Ok(None) => return None,
+            Err(message) => eprintln!("{message}"),
+        }
+    }
+    default
 }
 
 #[cfg(feature = "embedded-torrent")]
@@ -467,6 +532,7 @@ fn play_embedded(
     infohash: &str,
     opts: &MagnetPlayOptions<'_>,
 ) -> Result<Option<u64>> {
+    use std::io::IsTerminal as _;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Arc;
     use std::time::Duration;
@@ -478,6 +544,7 @@ fn play_embedded(
         episode,
         file_hint,
         sub_lang,
+        sub_pick,
         keep,
         start_secs,
     } = *opts;
@@ -569,11 +636,19 @@ fn play_embedded(
             FileChoiceError::NoPlayableFile => Error::TorrentNoPlayableFile,
         })?;
         debug!(file = %files[index].name, bytes = files[index].len, "torrent file chosen");
-        // Subtitles are best-effort: pick/download before consuming
-        // the file list, and never fail playback over them.
-        let subtitle =
-            subtitle::choose_subtitle(&files, &files[index].name, sub_lang)
-                .map(|sub_index| files[sub_index].clone());
+        // Subtitles: explicit --sub-pick wins, then the interactive
+        // TTY picker, then the automatic ranked winner. Unlike the
+        // download below this resolution is not best-effort: an
+        // out-of-range --sub-pick is a usage error.
+        let ranked = subtitle::ranked_subtitle_candidates(&files, &files[index].name, sub_lang);
+        let subtitle_index = match sub_pick {
+            Some(_) => pick_from_ranked(&ranked, sub_pick)?,
+            None if ranked.len() > 1 && std::io::stdin().is_terminal() => {
+                prompt_for_subtitle_pick(&files, &ranked)
+            }
+            None => pick_from_ranked(&ranked, None)?,
+        };
+        let subtitle = subtitle_index.map(|sub_index| files[sub_index].clone());
         let chosen = files
             .into_iter()
             .nth(index)
@@ -1046,6 +1121,74 @@ mod tests {
             "torrent failed: no file matching \"S01E02\" in this torrent"
         );
         assert!(!public.is_usage());
+    }
+
+    #[test]
+    fn pick_from_ranked_without_a_pick_returns_the_first_ranked_candidate() {
+        assert_eq!(
+            pick_from_ranked(&[5, 2, 9], None).expect("no pick is not an error"),
+            Some(5)
+        );
+        assert_eq!(
+            pick_from_ranked(&[], None).expect("no pick is not an error"),
+            None
+        );
+        assert_eq!(
+            pick_from_ranked(&[7], None).expect("no pick is not an error"),
+            Some(7)
+        );
+    }
+
+    #[test]
+    fn pick_from_ranked_some_zero_returns_no_subtitle_even_with_candidates() {
+        assert_eq!(
+            pick_from_ranked(&[5, 2, 9], Some(0)).expect("pick 0 is not an error"),
+            None
+        );
+        assert_eq!(
+            pick_from_ranked(&[], Some(0)).expect("pick 0 is not an error"),
+            None
+        );
+    }
+
+    #[test]
+    fn pick_from_ranked_some_within_range_returns_the_ranked_entry_at_that_position() {
+        assert_eq!(
+            pick_from_ranked(&[5, 2, 9], Some(1)).expect("in-range pick is not an error"),
+            Some(5)
+        );
+        assert_eq!(
+            pick_from_ranked(&[5, 2, 9], Some(2)).expect("in-range pick is not an error"),
+            Some(2)
+        );
+        assert_eq!(
+            pick_from_ranked(&[5, 2, 9], Some(3)).expect("in-range pick is not an error"),
+            Some(9)
+        );
+    }
+
+    #[test]
+    fn pick_from_ranked_some_beyond_the_candidates_is_a_usage_error() {
+        let error = pick_from_ranked(&[5, 2], Some(9))
+            .expect_err("a pick beyond the candidates must be an error");
+        assert_eq!(error.to_string(), "--sub-pick 9: only 2 subtitle(s) found");
+        assert!(error.is_usage());
+        assert!(matches!(
+            error,
+            Error::SubtitlePickOutOfRange {
+                pick: 9,
+                available: 2
+            }
+        ));
+        let error =
+            pick_from_ranked(&[], Some(1)).expect_err("a pick with no candidates must be an error");
+        assert!(matches!(
+            error,
+            Error::SubtitlePickOutOfRange {
+                pick: 1,
+                available: 0
+            }
+        ));
     }
 
     #[test]
