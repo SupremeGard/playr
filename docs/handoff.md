@@ -1,0 +1,95 @@
+# Handoff — playr (as of v1.3.0, commit cca5b8a)
+
+State: **released, CI + release workflows green, working tree clean.**
+Remote: `origin` = https://github.com/SupremeGard/playr.git (branch `main`, tags `v1.0.0`…`v1.3.0`).
+
+## What playr is
+
+A standalone Rust CLI (binary `playr`, lib `playr`) that plays:
+local files, direct media URLs, web pages (via yt-dlp), and movies/series
+by title — searching local library → Knaben → YTS → 1337x (direct fetch)
+→ Internet Archive, and playing torrent hits via an **embedded librqbit
+engine** behind a fail-closed VPN-interface gate. No podman, bitplay,
+FlareSolverr, or curl anywhere. Series support: `--season`/`--episode`,
+`S01E02` query tokens, TVMaze rollover for `--next`, `--continue` resume
+positions (mpv IPC Unix/Windows named pipe; VLC `oldrc` RC socket, Unix).
+
+## Layout (src/)
+
+- `main.rs` — entry only: SIGPIPE reset, rustls ring provider install,
+  logging init, run, exit code. The *only* unsafe block in the repo
+  (expect-suppressed; library hard-forbids unsafe via lib.rs inner attr).
+- `run.rs` — orchestration: find/play/pipe/magnet/setup/doctor/--next/--continue,
+  auto-heal plumbing, history recording.
+- `engine.rs` — `SearchEngine` trait + registry (Knaben → torrent group → archive).
+- `knaben.rs`, `torrent.rs` (YTS + 1337x scrape), `search.rs` (Archive; owns
+  `get_text` ureq fetch + `env_or` endpoint overrides), `release.rs` (release-name parser).
+- `embedded.rs` — librqbit session, VPN gate, localhost Range server, subtitle download.
+- `tools.rs` — managed yt-dlp/ffmpeg: pinned releases, SHA-256 verified, arch-aware specs.
+- `history.rs` — watch history JSON (`$XDG_STATE_HOME/playr/history.json`, position_secs).
+- `tvmaze.rs` — show/episode metadata + 7-day on-disk episode cache.
+- `ytdlp.rs`, `player.rs`, `media.rs` (incl. `Height` newtype), `library.rs`,
+  `util.rs`, `cli.rs` (clap; subcommands `find`/`setup`/`doctor`), `error.rs`
+  (structured variants only; `Engine` enum lives here).
+
+## Gates (must all pass; run before every push)
+
+```bash
+cargo fmt --all -- --check
+cargo clippy --all-targets --locked -- -D warnings
+cargo clippy --all-targets --locked --no-default-features -- -D warnings
+INSTA_UPDATE=no cargo test --locked            # 177 unit + 68 e2e + 6 doctests at handoff
+RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --locked
+cargo +1.85 test --locked                      # MSRV; toolchain installed locally
+```
+
+E2E tests never touch the network: fake yt-dlp/player shell scripts +
+a loopback fixture HTTP server (endpoint envs `PLAYR_KNABEN_URL`,
+`PLAYR_YTS_URL`, `PLAYR_ARCHIVE_API`, `PLAYR_ARCHIVE_METADATA`,
+`PLAYR_X1337_BASE`, `PLAYR_TVMAZE_API`, `PLAYR_TVMAZE_CACHE_DIR`).
+
+## Workflow conventions established
+
+- **Version bumps:** minor per feature batch (0.x it was breaking-tolerant;
+  now follow semver: features = minor, breaking = major). Tag `vX.Y.Z`
+  triggers `.github/workflows/release.yml` (4 targets + `install.sh` asset).
+  Moving a just-pushed tag: `git tag -f vX.Y.Z <head>` + force push.
+- **Pushing:** `git -c credential.helper='!gh auth git-credential' push origin main`
+  (gh token has `repo`+`workflow` scopes; plain https push has no credentials).
+- **Multi-subagent rounds:** one `git worktree` + branch per task
+  (`feat/<name>`), disjoint file scopes per agent, no push by subagents;
+  main agent merges sequentially, resolves conflicts, runs gates, docs,
+  bump+tag, watches CI **and** the release run.
+- **CI:** `check` (fmt/clippy/tests/docs/release build), `msrv` (1.85),
+  `windows` (lib test+clippy only; e2e is Unix-only by design).
+  `CARGO_BUILD_WARNINGS=deny` is set workflow-wide (not RUSTFLAGS).
+- **Pins that must not drift casually:** proptest `1.6` (1.12 needs
+  rustc 1.88), librqbit `=8.1.1` (9.x transitive deps exceed MSRV 1.85),
+  ureq `3.6.0` with `rustls-no-provider` + ring (aws-lc clashed with
+  reqwest’s ring at aarch64-musl link time — see Cargo.toml comments).
+- Docs: README is the crate doc (`#![doc = include_str!]` in lib.rs);
+  CHANGELOG per release; `docs/standalone-plan.md` tracks phases 0–5.
+
+## Known remaining deferrals (documented in code/plan)
+
+- VLC position capture: Windows (Unix-socket only here) and VLC 4 (oldrc removed).
+- ffmpeg: windows/aarch64 has no pinned BtbN asset (manual-install message);
+  windows zip extraction relies on bsdtar being the system `tar`.
+- Intel-Mac ffmpeg asset is compile-verified only (no Intel Mac available).
+- Outdated-extractor retry doesn't cover paths with no stderr detail channel
+  beyond download/pipe/list-formats/merged (all covered now except `--pipe`
+  grandchild-stderr edge); download progress stderr is buffered, not live.
+- Subtitle language *selection* when multiple tagged subs exist uses
+  preference tiers (`--sub-lang`), not an interactive picker.
+- v2-only (BEP-52) magnets unsupported (v1 infohash required).
+- `PlayerBackend` trait still deferred (single backend; speculative).
+
+## Quick smoke checks
+
+```bash
+playr doctor                       # player/yt-dlp/ffmpeg/VPN/history lines
+playr setup                        # provisions managed yt-dlp/ffmpeg if missing
+playr find "sintel" --list         # live Knaben/YTS via ureq
+playr "some series s01e02" --list  # episode preference + TVMaze titles
+playr --next                       # from watch history
+```
