@@ -1,0 +1,90 @@
+# Minimal VLC fork plan (long-term track)
+
+User direction (post-1.6.0): instead of bolting search onto stock
+VLC (Lua extension, in flight as the fast MVP), build **our own
+minimal VLC** — a forked, pruned VLC whose GUI is the playr
+experience: search bar, results, history, next-episode, everything
+playr can do, in the player itself. Upstream:
+https://github.com/videolan/vlc
+
+This is a long-term track, not a replacement for the Lua extension
+(Phase B in docs/vlc-lua-plan.md), which delivers most of the UX
+immediately at single-file cost. The fork decision is gated on the
+Phase 0 build-feasibility spike below; nothing merges to main from
+the spike.
+
+## Base choice (to confirm in spike)
+
+- Fork from upstream `3.0.x` branch: the Qt Widgets interface line
+  matching the installed VLC 3.0.24 UX this project already targets
+  (oldrc capture exists precisely because of 3.0.x). Build system
+  there is autotools (`configure` + make), not meson.
+- `master` (VLC 4, QtQuick rewrite) is explicitly NOT the base:
+  its UI is being rebuilt upstream, so Qt-widget work invested
+  there would be thrown away; revisit only when 4.0 ships.
+- Maintenance reality (accepted by choosing this track): rebase
+  onto 3.0.x security fixes indefinitely; GPLv2+ terms apply to
+  the distributed fork binary (playr MIT code stays MIT upstream,
+  the combined binary distributes under GPL — flag for the user
+  before any redistribution).
+
+## Minimal profile concept (spike validates)
+
+Keep: libvlc core, Qt interface, file/http(s) access, avcodec/
+avformat decode+demux (system ffmpeg libs on Arch), essential
+video/audio outputs for Wayland/X11, subtitles.
+Disable everything else reachable via configure flags
+(`--disable-*` for the long tail: screensaver, notifications,
+various codecs/demuxers/services-discovery/plugins we never use).
+Success metric for "minimal": configure+build completes, stripped
+binary launches and plays a local mkv + an http stream, and the
+module count/size is reported vs stock.
+
+## UI integration concept (spike identifies hook points)
+
+Add a playr search panel to the Qt interface
+(`modules/gui/qt/`: main interface, dialogs, playlist widgets —
+exact files cited by the spike). Backend coupling v1 is the SAME
+subprocess contract as the Lua extension — `playr find --list
+--json`, `history --json`, `--serve`/`--print-url` transports —
+so no Rust FFI/staticlib work is needed to prototype; the panel
+is Qt widgets calling the playr binary and feeding chosen items
+to the playlist model. A Rust FFI (`libplayr` staticlib) is a
+later decision only if subprocess overhead/latency hurts.
+
+## Phase 0 — build feasibility spike (one subagent, /tmp build)
+
+1. Shallow-clone `3.0.x` to /tmp; obtain build tools without sudo
+   if possible (pip --user meson/ninja are NOT the 3.0.x path —
+   autotools: check autoconf/automake/libtool/gettext presence;
+   report exactly what's missing).
+2. Attempt a minimal `./configure` (record full flag set + every
+   missing-dependency error verbatim); then a timeboxed `make -j`
+   attempt. Report: configure verdict, build progress reached,
+   wall time, binary size(s) produced if any, `vlc --version` from
+   the built tree if it links.
+3. Map the Qt hook points (files/functions) for: adding a dock/
+   dialog/panel, a search text field + results list, feeding items
+   to the playlist, and where engine search results would render.
+   Cite paths.
+4. Verdict doc: BUILD-FEASIBLE (with the exact recipe + time) /
+   BUILD-PAINFUL (blockers listed) — committed as
+   `docs/minimal-vlc-spike-findings.md` on the spike branch.
+
+## Later phases (only if spike says feasible)
+
+Phase 1: search panel prototype in the fork (subprocess backend),
+screenshot-verified on Wayland. Phase 2: minimal-profile pruning +
+module audit. Phase 3: packaging (AppImage/tarball; Arch PKGBUILD
+only if user wants omarchy-pkgs), upstream-rebase runbook in docs.
+Each phase gets its own plan + subagent distribution per standing
+workflow; the fork lives in its own repo (videolan fork under the
+user's GitHub), playr main repo only tracks the integration
+contract + findings.
+
+## Out of scope
+
+- VLC 4/master rebasing work.
+- Rewriting VLC UI in QtQuick/Rust.
+- Shipping the fork before the Lua MVP has users (sequencing
+  decided with the user after the spike).

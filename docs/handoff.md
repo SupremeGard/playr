@@ -106,6 +106,13 @@ a loopback fixture HTTP server (endpoint envs `PLAYR_KNABEN_URL`,
   - ffmpeg windows/aarch64 pinned asset (specs unit-testable; no
     runtime verification on Linux).
   - `run.rs` refactor round 2 (setup/doctor, find flows) — internal.
+- **Own minimal VLC fork (user direction, long-term track; plan in
+  `docs/minimal-vlc-plan.md`):** fork upstream `3.0.x` (Qt Widgets,
+  autotools), prune modules to a minimal profile, add a playr
+  search panel in `modules/gui/qt` over the same subprocess
+  contracts. Gated on a Phase-0 build-feasibility spike (findings
+  doc on spike branch); the Lua extension below is the fast MVP
+  that ships first either way.
 - **VLC search UI — direction changed to VLC-native Lua extension**
   (user correction; plan in `docs/vlc-lua-plan.md`): search inside
   VLC using VLC's own Lua dialog widgets (`add_text_input`,
