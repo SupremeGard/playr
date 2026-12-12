@@ -1592,7 +1592,7 @@ fn find_records_watch_history() {
 
 /// A dry-run `find "Breaking Bad"` against the Knaben fixture server,
 /// with watch history under `state` (the first fixture hit's title is
-/// "Breaking Bad S01E02 1080p WEBRip" and its magnet `dn` is
+/// "Breaking Bad S01E02 1080p `WEBRip`" and its magnet `dn` is
 /// "Breaking Bad", so the plan line reads `magnet "Breaking Bad" ...`).
 /// Inherited subtitle env vars are removed so they cannot leak in.
 fn knaben_find_dry_run(server_base: &str, state: &Path) -> Command {
