@@ -8,14 +8,6 @@ Cargo's 0.x semantics: a minor bump may break the library API.
 
 ### Added
 
-- GPUI front-end (`gui-gpui/`): a Zed-style desktop GUI (command
-  palette, search/results, history sidebar, status bar) built on
-  GPUI via the pinned `gpui-kit` crate. It is a detached binary
-  that delegates searching/playback to the `playr` CLI contracts
-  (`find --list --json`, `find --pick`, `history --json`), built
-  with the current stable toolchain separately from playr's
-  1.85 MSRV core and shipped as additional release assets.
-  Embedded in-window video playback is a separate later spike.
 - `doctor --json`: structured diagnostics (player, yt-dlp,
   ffmpeg, VPN interface, history path, features) for GUI status
   displays; text output unchanged.
