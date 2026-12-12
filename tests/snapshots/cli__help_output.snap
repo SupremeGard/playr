@@ -114,6 +114,9 @@ Options:
       --allow-no-vpn
           Play magnet links without a VPN interface (bypasses the fail-closed VPN gate; your traffic is then not VPN-protected)
 
+      --torrent-file <TEXT>
+          In a torrent, play the file whose path contains this text (case-insensitive; the largest match wins)
+
   -h, --help
           Print help (see a summary with '-h')
 

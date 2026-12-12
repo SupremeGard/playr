@@ -589,6 +589,41 @@ fn magnet_dry_run_prints_the_embedded_plan_without_a_vpn() {
 }
 
 #[test]
+fn magnet_dry_run_mentions_the_torrent_file_hint() {
+    // --torrent-file is threaded into the embedded plan printed by
+    // dry-run; offline, with no VPN or network needed.
+    let dir = tempfile::tempdir().expect("tempdir");
+    let player = logging_player(dir.path());
+
+    playr()
+        .arg("--player")
+        .arg(&player)
+        .arg("--torrent-file")
+        .arg("S01E03")
+        .arg("-n")
+        .arg("magnet:?xt=urn:btih:a779fa758f2229586eebc2e5960eb32fe5659596&dn=Sintel")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("embedded torrent (librqbit)"))
+        .stdout(predicate::str::contains(
+            "magnet \"Sintel\" file matching \"S01E03\"",
+        ));
+}
+
+#[test]
+fn torrent_file_hint_does_not_preempt_invalid_magnet_validation() {
+    // The offline magnet parse still runs first: an invalid magnet
+    // is InvalidMagnet, never TorrentFileNotFound.
+    playr()
+        .arg("--torrent-file")
+        .arg("S01E03")
+        .arg("magnet:?xt=urn:btih:deadbeef")
+        .assert()
+        .code(1)
+        .stderr(predicate::str::contains("invalid magnet link"));
+}
+
+#[test]
 fn magnet_without_a_vpn_interface_is_refused() {
     playr()
         .arg("--vpn-iface")

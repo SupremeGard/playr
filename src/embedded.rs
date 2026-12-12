@@ -224,30 +224,60 @@ fn is_video(name: &str) -> bool {
     })
 }
 
-/// Index (into `files`) of the file to play: the requested episode's
-/// file when season/episode were asked for and one matches, else the
-/// largest playable video file. `None` when nothing is playable.
-#[must_use]
+/// Why [`choose_file`] could not pick a file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FileChoiceError {
+    /// A `--torrent-file` hint was given but matched no playable
+    /// video file (it matched nothing, or only non-video files).
+    HintNotFound,
+    /// The torrent carries no playable video file at all.
+    NoPlayableFile,
+}
+
+/// Index (into `files`) of the file to play. Preference order, each
+/// tier taking the largest file (ties: smallest index):
+/// (1) when `hint` is set, the largest video whose relative path
+/// contains the hint (substring, case-insensitive) — a hint that
+/// matches no video is [`FileChoiceError::HintNotFound`], never a
+/// fall-through to the later tiers;
+/// (2) the requested episode's file when season/episode were asked
+/// for and one matches;
+/// (3) the largest playable video file.
+///
+/// # Errors
+///
+/// Returns [`FileChoiceError::HintNotFound`] / [`FileChoiceError::NoPlayableFile`]
+/// as described above; the caller maps them to the public errors.
 pub(crate) fn choose_file(
     files: &[TorrentFile],
     season: Option<u32>,
     episode: Option<u32>,
-) -> Option<usize> {
+    hint: Option<&str>,
+) -> Result<usize, FileChoiceError> {
     let videos: Vec<usize> = files
         .iter()
         .enumerate()
         .filter(|(_, file)| is_video(&file.name))
         .map(|(index, _)| index)
         .collect();
-    if videos.is_empty() {
-        return None;
-    }
     let largest = |candidates: &[usize]| {
         candidates
             .iter()
             .copied()
             .max_by_key(|&index| (files[index].len, std::cmp::Reverse(index)))
     };
+    if let Some(hint) = hint {
+        let needle = hint.to_lowercase();
+        let matching: Vec<usize> = videos
+            .iter()
+            .copied()
+            .filter(|&index| files[index].name.to_lowercase().contains(&needle))
+            .collect();
+        return largest(&matching).ok_or(FileChoiceError::HintNotFound);
+    }
+    if videos.is_empty() {
+        return Err(FileChoiceError::NoPlayableFile);
+    }
     if let Some(wanted_season) = season {
         let matching: Vec<usize> = videos
             .iter()
@@ -265,10 +295,10 @@ pub(crate) fn choose_file(
             })
             .collect();
         if let Some(pick) = largest(&matching) {
-            return Some(pick);
+            return Ok(pick);
         }
     }
-    largest(&videos)
+    largest(&videos).ok_or(FileChoiceError::NoPlayableFile)
 }
 
 const SUBTITLE_EXTENSIONS: &[&str] = &["srt", "vtt", "ass", "sub"];
@@ -491,7 +521,9 @@ pub(crate) fn session_dir(infohash: &str) -> PathBuf {
 /// Returns [`Error::EmbeddedTorrentDisabled`] without the
 /// `embedded-torrent` feature, [`Error::TorrentMetadataTimeout`] when
 /// no peer serves the metadata in time, [`Error::TorrentNoPlayableFile`]
-/// when the torrent carries no video file, and [`Error::TorrentFailed`]
+/// when the torrent carries no video file,
+/// [`Error::TorrentFileNotFound`] when a `--torrent-file` hint matches
+/// no video file, and [`Error::TorrentFailed`]
 /// for session/stream failures; player failures propagate unchanged.
 #[allow(
     clippy::missing_const_for_fn,
@@ -525,6 +557,9 @@ pub(crate) struct MagnetPlayOptions<'a> {
     pub season: Option<u32>,
     /// Requested episode, when picking a file from a pack.
     pub episode: Option<u32>,
+    /// `--torrent-file` hint: play the largest video whose path
+    /// contains this text (case-insensitive); beats episode/largest.
+    pub file_hint: Option<&'a str>,
     /// Keep the session directory after playback.
     pub keep: bool,
     /// Resume position in seconds, when continuing a previous viewing.
@@ -551,6 +586,7 @@ fn play_embedded(
         audio,
         season,
         episode,
+        file_hint,
         keep,
         start_secs,
     } = *opts;
@@ -634,7 +670,13 @@ fn play_embedded(
             .map_err(|e| Error::TorrentFailed {
                 detail: format!("could not list torrent files: {e:#}"),
             })?;
-        let index = choose_file(&files, season, episode).ok_or(Error::TorrentNoPlayableFile)?;
+        let index = choose_file(&files, season, episode, file_hint).map_err(|error| match error {
+            FileChoiceError::HintNotFound => Error::TorrentFileNotFound {
+                // Invariant: HintNotFound is only returned for Some(hint).
+                hint: file_hint.unwrap_or_default().to_string(),
+            },
+            FileChoiceError::NoPlayableFile => Error::TorrentNoPlayableFile,
+        })?;
         debug!(file = %files[index].name, bytes = files[index].len, "torrent file chosen");
         // Subtitles are best-effort: pick/download before consuming
         // the file list, and never fail playback over them.
@@ -1018,13 +1060,13 @@ mod tests {
             file(4, "poster.jpg", 9999),
         ];
         // Episode asked: largest file *for that episode*, subs ignored.
-        assert_eq!(choose_file(&files, Some(1), Some(2)), Some(2));
+        assert_eq!(choose_file(&files, Some(1), Some(2), None), Ok(2));
         // Season only: largest in the season.
-        assert_eq!(choose_file(&files, Some(1), None), Some(0));
+        assert_eq!(choose_file(&files, Some(1), None, None), Ok(0));
         // No request: largest video overall.
-        assert_eq!(choose_file(&files, None, None), Some(0));
+        assert_eq!(choose_file(&files, None, None, None), Ok(0));
         // Unknown episode: falls back to the largest video.
-        assert_eq!(choose_file(&files, Some(1), Some(9)), Some(0));
+        assert_eq!(choose_file(&files, Some(1), Some(9), None), Ok(0));
     }
 
     #[test]
@@ -1033,11 +1075,82 @@ mod tests {
             file(0, "Show.S01E02-E03.mkv", 100),
             file(1, "readme.txt", 10),
         ];
-        assert_eq!(choose_file(&files, Some(1), Some(3)), Some(0));
-        assert_eq!(choose_file(&files, Some(2), Some(1)), Some(0));
+        assert_eq!(choose_file(&files, Some(1), Some(3), None), Ok(0));
+        assert_eq!(choose_file(&files, Some(2), Some(1), None), Ok(0));
         let subs_only = vec![file(0, "movie.srt", 100), file(1, "cover.jpg", 100)];
-        assert_eq!(choose_file(&subs_only, None, None), None);
-        assert_eq!(choose_file(&[], None, None), None);
+        assert_eq!(
+            choose_file(&subs_only, None, None, None),
+            Err(FileChoiceError::NoPlayableFile)
+        );
+        assert_eq!(
+            choose_file(&[], None, None, None),
+            Err(FileChoiceError::NoPlayableFile)
+        );
+    }
+
+    #[test]
+    fn choose_file_hint_beats_episode_and_largest() {
+        let files = vec![
+            file(0, "Show.S01E01.1080p.mkv", 900),
+            file(1, "Show.S01E02.1080p.mkv", 300),
+            file(2, "Show.S01E02.720p.mp4", 800),
+            file(3, "Show.S01E02.srt", 5000),
+        ];
+        // Hint wins over both the episode tier and the largest-tier
+        // fallback for an unknown episode.
+        assert_eq!(choose_file(&files, Some(1), Some(2), Some("720p")), Ok(2));
+        assert_eq!(choose_file(&files, Some(1), Some(9), Some("e01")), Ok(0));
+        // Case-insensitive substring over the full relative path,
+        // directories included.
+        let nested = vec![
+            file(0, "Season 1/Show.S01E01.mkv", 900),
+            file(1, "Extras/Show.Trailer.mkv", 100),
+        ];
+        assert_eq!(choose_file(&nested, None, None, Some("EXTRAS/")), Ok(1));
+        // Multiple hint matches: largest wins, ties smallest index.
+        let multi = vec![
+            file(0, "a/movie.mkv", 100),
+            file(1, "b/movie.mkv", 300),
+            file(2, "c/movie.mkv", 300),
+            file(3, "d/other.mkv", 9999),
+        ];
+        assert_eq!(choose_file(&multi, None, None, Some("movie")), Ok(1));
+    }
+
+    #[test]
+    fn choose_file_hint_matching_no_video_is_hint_not_found() {
+        let files = vec![
+            file(0, "Show.S01E01.mkv", 900),
+            file(1, "Show.S01E02.srt", 5000),
+            file(2, "poster.jpg", 10),
+        ];
+        // The hint matches only a non-video file: no playable pick,
+        // and no fall-through to the episode/largest tiers.
+        assert_eq!(
+            choose_file(&files, Some(1), Some(1), Some("S01E02")),
+            Err(FileChoiceError::HintNotFound)
+        );
+        assert_eq!(
+            choose_file(&files, None, None, Some("absent")),
+            Err(FileChoiceError::HintNotFound)
+        );
+        assert_eq!(
+            choose_file(&[], None, None, Some("x")),
+            Err(FileChoiceError::HintNotFound)
+        );
+        // The caller-side mapping: HintNotFound becomes the public
+        // structured error carrying the hint.
+        let public = match choose_file(&files, None, None, Some("S01E02")) {
+            Err(FileChoiceError::HintNotFound) => Error::TorrentFileNotFound {
+                hint: "S01E02".to_string(),
+            },
+            other => panic!("expected HintNotFound, got {other:?}"),
+        };
+        assert_eq!(
+            public.to_string(),
+            "torrent failed: no file matching \"S01E02\" in this torrent"
+        );
+        assert!(!public.is_usage());
     }
 
     #[test]
