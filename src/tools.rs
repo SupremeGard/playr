@@ -19,11 +19,13 @@
 //! Extraction via a `tar` subprocess for the Linux `.tar.xz` is the
 //! obvious follow-up once the other platforms have a story.
 //!
-//! Nothing here downloads during normal playback: [`crate::run`] only
-//! *resolves* an already-provisioned `yt-dlp` when the requested binary
-//! is the bare default name and is not on `PATH`. Downloading is
-//! initiated explicitly via [`provision`], for a future
-//! `--download-tools`/setup command to call.
+//! During normal playback [`crate::run`] only *resolves* an
+//! already-provisioned `yt-dlp` when the requested binary is the bare
+//! default name and is not on `PATH`, except for one auto-heal: when a
+//! web target needs `yt-dlp`, the bare default is missing, and
+//! `PLAYR_NO_AUTO_DOWNLOAD` is unset, playback provisions a managed
+//! copy via [`provision`] and retries once. `playr setup` does the same
+//! explicitly; `playr doctor` only reports.
 
 use std::fs;
 use std::io::Read as _;
@@ -362,13 +364,19 @@ pub(crate) fn install_from_file(tool: Tool, src: &Path, dir: &Path) -> Result<Pa
 /// # Errors
 ///
 /// As [`provision_in`].
-#[expect(
-    dead_code,
-    reason = "entry point for the future --download-tools/setup command; \
-              normal playback resolves only and never downloads"
-)]
 pub(crate) fn provision(tool: Tool) -> Result<PathBuf> {
     provision_in(tool, &default_tools_dir())
+}
+
+/// Force-provision `tool` into the default tools directory, re-downloading
+/// even when a copy is already provisioned (the outdated-extractor heal:
+/// the existing copy is exactly what is stale).
+///
+/// # Errors
+///
+/// As [`provision_in`].
+pub(crate) fn provision_force(tool: Tool) -> Result<PathBuf> {
+    provision_in_force(tool, &default_tools_dir(), true)
 }
 
 /// Provision `tool` into `dir`: return the already-provisioned path if
@@ -386,8 +394,16 @@ pub(crate) fn provision(tool: Tool) -> Result<PathBuf> {
 /// [`Error::ToolChecksumMismatch`] when the download fails verification;
 /// and [`Error::Io`] on filesystem failures.
 pub(crate) fn provision_in(tool: Tool, dir: &Path) -> Result<PathBuf> {
-    if let Some(path) = provisioned_path(tool, dir) {
-        return Ok(path);
+    provision_in_force(tool, dir, false)
+}
+
+/// [`provision_in`] with an explicit `force`: when `force` is set an
+/// already-provisioned copy is re-downloaded instead of returned.
+fn provision_in_force(tool: Tool, dir: &Path, force: bool) -> Result<PathBuf> {
+    if !force {
+        if let Some(path) = provisioned_path(tool, dir) {
+            return Ok(path);
+        }
     }
     // Reuse install_from_file's spec/archive gating before any download.
     // A nonexistent placeholder fails later checks only if we got past
@@ -468,6 +484,54 @@ pub(crate) fn resolve_ytdlp_bin(requested: &str) -> String {
         }
     }
     requested.to_string()
+}
+
+/// First non-empty, trimmed line of `--version` output. Pure.
+#[must_use]
+pub(crate) fn parse_version_output(text: &str) -> Option<String> {
+    text.lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .map(ToOwned::to_owned)
+}
+
+/// Probe `bin --version`: the first output line when the process runs
+/// and exits successfully, else `None` (missing, unspawnable, or failed).
+#[must_use]
+pub(crate) fn probe_version(bin: &str) -> Option<String> {
+    let output = std::process::Command::new(bin)
+        .arg("--version")
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    parse_version_output(&String::from_utf8_lossy(&output.stdout))
+}
+
+/// Whether auto-provisioning may replace `requested`: only the bare
+/// default name may be silently swapped for a managed copy — an
+/// explicit path/name chosen by the user is never overridden.
+#[must_use]
+pub(crate) fn may_auto_provision(requested: &str, auto_allowed: bool) -> bool {
+    auto_allowed && requested == "yt-dlp"
+}
+
+/// Pure auto-heal decision for a missing tool: provision only the bare
+/// default name, only when it does not already exist, and only when
+/// auto-download is allowed (`PLAYR_NO_AUTO_DOWNLOAD` unset).
+#[must_use]
+pub(crate) fn should_provision(requested: &str, exists: bool, auto_allowed: bool) -> bool {
+    may_auto_provision(requested, auto_allowed) && !exists
+}
+
+/// Whether `PLAYR_NO_AUTO_DOWNLOAD` permits auto-provisioning: unset or
+/// empty permits; any non-empty value opts out.
+#[must_use]
+pub(crate) fn auto_download_allowed() -> bool {
+    std::env::var_os("PLAYR_NO_AUTO_DOWNLOAD").is_none_or(|value| value.is_empty())
 }
 
 #[cfg(test)]
@@ -710,6 +774,45 @@ mod tests {
             "/opt/custom/yt-dlp"
         );
         assert_eq!(resolve_ytdlp_bin("yt-dlp-custom"), "yt-dlp-custom");
+    }
+
+    #[test]
+    fn version_output_parsing_takes_the_first_non_empty_line() {
+        assert_eq!(
+            parse_version_output("2026.12.06\nsecond line\n").as_deref(),
+            Some("2026.12.06")
+        );
+        assert_eq!(
+            parse_version_output("\n  2026.12.06  \n").as_deref(),
+            Some("2026.12.06")
+        );
+        assert_eq!(parse_version_output(""), None);
+        assert_eq!(parse_version_output("\n  \n"), None);
+        assert_eq!(
+            parse_version_output("yt-dlp 2024.01.01").as_deref(),
+            Some("yt-dlp 2024.01.01")
+        );
+    }
+
+    #[test]
+    fn probe_version_of_a_missing_binary_is_none() {
+        assert_eq!(probe_version("definitely-not-a-real-yt-dlp-xyz"), None);
+    }
+
+    #[test]
+    fn should_provision_only_for_the_missing_bare_default_name() {
+        // Bare default, missing, auto allowed -> provision.
+        assert!(should_provision("yt-dlp", false, true));
+        // Already present -> nothing to heal.
+        assert!(!should_provision("yt-dlp", true, true));
+        // Opted out via PLAYR_NO_AUTO_DOWNLOAD -> nothing.
+        assert!(!should_provision("yt-dlp", false, false));
+        // An explicit path/name is the user's choice, never replaced.
+        assert!(!should_provision("/opt/custom/yt-dlp", false, true));
+        assert!(!should_provision("yt-dlp-custom", false, true));
+        assert!(may_auto_provision("yt-dlp", true));
+        assert!(!may_auto_provision("yt-dlp", false));
+        assert!(!may_auto_provision("/opt/yt-dlp", true));
     }
 
     #[test]

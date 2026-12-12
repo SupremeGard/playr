@@ -52,6 +52,23 @@ impl YtDlp {
         }
     }
 
+    /// Executable name or path, for messages and provisioning decisions.
+    #[must_use]
+    pub(crate) fn bin(&self) -> &str {
+        &self.bin
+    }
+
+    /// A copy of this wrapper running a different executable (the
+    /// auto-heal swap: a freshly provisioned binary replaces the
+    /// missing/outdated one without rebuilding the extra arguments).
+    #[must_use]
+    pub(crate) fn with_bin(&self, bin: impl Into<String>) -> Self {
+        Self {
+            bin: bin.into(),
+            args: self.args.clone(),
+        }
+    }
+
     /// Fail early with a helpful message when yt-dlp is not on `PATH`.
     ///
     /// # Errors
@@ -214,10 +231,15 @@ impl YtDlp {
 
         let output = command.output()?;
         if !output.status.success() {
-            return Err(Self::classify(
-                target,
-                &String::from_utf8_lossy(&output.stderr),
-            ));
+            let report = String::from_utf8_lossy(&output.stderr);
+            // Preserve the outdated-extractor warning as the detail:
+            // `classify`/`error_line` would keep the ERROR line and drop
+            // the warning, and `run` matches on this detail to retry
+            // once with a freshly provisioned yt-dlp.
+            if let Some(line) = outdated_line(&report) {
+                return Err(Error::YtDlpFailed { detail: line });
+            }
+            return Err(Self::classify(target, &report));
         }
 
         let stdout = String::from_utf8_lossy(&output.stdout);
@@ -252,5 +274,53 @@ impl YtDlp {
                 detail: error_line(report),
             }
         }
+    }
+}
+
+/// Whether a yt-dlp failure detail/report says the extractor is outdated
+/// (upstream's `Please update` / `You are using an outdated version`
+/// warnings). Case-insensitive substring match.
+#[must_use]
+pub(crate) fn is_outdated(text: &str) -> bool {
+    outdated_line(text).is_some()
+}
+
+/// The first line of `report` carrying an outdated-extractor marker.
+fn outdated_line(report: &str) -> Option<String> {
+    report
+        .lines()
+        .map(str::trim)
+        .find(|line| {
+            let lower = line.to_ascii_lowercase();
+            lower.contains("outdated") || lower.contains("please update")
+        })
+        .map(ToOwned::to_owned)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn outdated_markers_are_case_insensitive() {
+        assert!(is_outdated(
+            "WARNING: You are using an outdated version of yt-dlp"
+        ));
+        assert!(is_outdated("Please update yt-dlp to the latest version"));
+        assert!(is_outdated("ERROR: please UPDATE now"));
+        assert!(!is_outdated("ERROR: Unsupported URL: https://x"));
+        assert!(!is_outdated(""));
+        assert_eq!(
+            outdated_line("noise\nPlease update yt-dlp\nother").as_deref(),
+            Some("Please update yt-dlp")
+        );
+    }
+
+    #[test]
+    fn with_bin_swaps_only_the_executable() {
+        let ytdlp = YtDlp::new("yt-dlp", vec!["--cookies-from-browser".to_string()]);
+        let swapped = ytdlp.with_bin("/data/playr/tools/yt-dlp");
+        assert_eq!(swapped.bin(), "/data/playr/tools/yt-dlp");
+        assert_eq!(ytdlp.bin(), "yt-dlp");
     }
 }
