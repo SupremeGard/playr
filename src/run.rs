@@ -20,7 +20,7 @@ use crate::library;
 use crate::media::{
     is_direct_media, is_existing_path, is_local_host, is_magnet, is_url, FormatSpec,
 };
-use crate::player::{IpcWatcher, Player};
+use crate::player::{Player, PositionWatcher};
 use crate::search::{self, Hit};
 use crate::util::describe;
 use crate::ytdlp::{Probe, YtDlp};
@@ -903,9 +903,9 @@ fn play(cli: &Cli, player: &Player, ytdlp: &YtDlp, spec: &FormatSpec, target: &s
 }
 
 /// Play a target, optionally resuming at `start_secs`, returning the
-/// player-reported final position when one was captured (mpv IPC on
-/// Unix, in direct and `--pipe` mode alike). Formats/downloads
-/// report `None`.
+/// player-reported final position when one was captured (mpv IPC /
+/// vlc RC polling, in direct and `--pipe` mode alike). Formats/
+/// downloads report `None`.
 fn play_inner(
     cli: &Cli,
     player: &Player,
@@ -1101,15 +1101,17 @@ fn play_merged(
 /// resuming at `start_secs` when given and returning the captured
 /// final position when one is available.
 ///
-/// Capture is mpv-only, exactly as in direct playback: for an
-/// mpv-like player a real (non-dry) run passes
-/// `--input-ipc-server=<default socket>` to the consumer and an
-/// [`IpcWatcher`] observes `time-pos` while it plays. The IPC
-/// argument is also included in the printed command for an mpv
-/// dry run (harmless and informative: it shows what a real run
-/// would do), but no watcher is started there. Non-mpv players get
-/// the resume argument only (`--start-time=` for vlc) and report
-/// `None`.
+/// Capture uses each player's own channel, exactly as in direct
+/// playback: for an mpv-like player a real (non-dry) run passes
+/// `--input-ipc-server=<default socket>` to the consumer and a
+/// [`PositionWatcher`] observes `time-pos` while it plays; for a
+/// vlc-like player it passes the oldrc RC arguments
+/// (`--extraintf oldrc --rc-fake-tty --rc-unix=<default socket>`,
+/// Unix only) and the watcher polls `get_time` about once a second.
+/// The capture arguments are also included in the printed command
+/// for a dry run (harmless and informative: it shows what a real run
+/// would do), but no watcher is started there. Other players get the
+/// resume argument only and report `None`.
 ///
 /// Outdated-extractor heal: the producer's stderr is captured
 /// (capped, see [`pipe_attempt`]) instead of inherited so a stale
@@ -1125,20 +1127,16 @@ fn play_merged(
 /// (e.g. SIGPIPE when the user quits early), and a consumer failure
 /// is the player error (the outdated marker is only debug-logged).
 ///
-/// VLC capture was investigated and is deliberately deferred. On
-/// the VLC 3.0.24 installed here, `vlc --list` shows only the
-/// `oldrc` control plugin (stdin RC, `get_time` command) and the
-/// Lua telnet interface; the RC-over-stdin channel is unusable in
-/// pipe mode because stdin *is* the media stream. `oldrc` does
-/// also accept `--rc-host=` (TCP or Unix socket, per its plugin
-/// strings: "Accept commands over a socket rather than stdin"), so
-/// a non-stdin channel exists on VLC 3 — but it is a
-/// request/response poll (`get_time` per query, no push events),
-/// tied to `oldrc` (absent/replaced in VLC 4's interface set, where
-/// the old telnet RC was removed), and enabling it changes the
-/// user's interface selection. That is not a clean, version-stable
-/// channel, so vlc pipe playback reports no position rather than
-/// guessing one from the wall clock.
+/// VLC capture (above) is live-verified on this host's VLC 3.0.24:
+/// `--rc-unix=<path>` (not `--rc-host`, which is oldrc's TCP
+/// `host:port` input and creates no socket) plus `--rc-fake-tty`
+/// — required because stdin is not a TTY here, above all in pipe
+/// mode where stdin *is* the media stream — makes `get_time` over
+/// the socket answer with plain integer seconds in both direct and
+/// pipe playback. It remains best-effort by design: polling-only,
+/// tied to the VLC 3 `oldrc` interface (gone in VLC 4), so any
+/// failure simply reports no position rather than guessing one
+/// from the wall clock. See `capture_args` in `player.rs`.
 fn pipe(
     cli: &Cli,
     player: &Player,
@@ -1149,9 +1147,10 @@ fn pipe(
 ) -> Result<Option<u64>> {
     if cli.dry_run {
         let producer = ytdlp.stream_command(target, spec);
-        // mpv consumers get the IPC socket argument even in dry-run
-        // prints (see above); the watcher itself only starts on a real run.
-        let ipc_socket = player.is_mpv().then(Player::default_ipc_socket_path);
+        // Capturable consumers get the capture socket argument even
+        // in dry-run prints (see above); the watcher itself only
+        // starts on a real run.
+        let ipc_socket = (player.is_mpv() || player.is_vlc()).then(Player::default_ipc_socket_path);
         let consumer = player.build_stdin_from(
             &cli.player_args,
             cli.audio,
@@ -1226,7 +1225,7 @@ fn pipe_attempt(
     const STDERR_CAP: usize = 64 * 1024;
 
     let mut producer = ytdlp.stream_command(target, spec);
-    let ipc_socket = player.is_mpv().then(Player::default_ipc_socket_path);
+    let ipc_socket = (player.is_mpv() || player.is_vlc()).then(Player::default_ipc_socket_path);
     let mut consumer = player.build_stdin_from(
         &cli.player_args,
         cli.audio,
@@ -1279,9 +1278,11 @@ fn pipe_attempt(
         };
     };
 
-    // Start the watcher just before the consumer (mpv) launches, so
+    // Start the watcher just before the consumer launches, so
     // spawn-failure paths above never leave a watcher thread behind.
-    let watcher = ipc_socket.as_deref().map(IpcWatcher::start);
+    let watcher = ipc_socket
+        .as_deref()
+        .map(|path| PositionWatcher::start(player, path));
 
     consumer.stdin(Stdio::from(stream));
     let (result, producer_status) = match consumer.status() {
@@ -1304,7 +1305,7 @@ fn pipe_attempt(
             // Finish (stop + join) the watcher even on consumer failure, so
             // its thread never outlives this call; the position is discarded
             // when playback failed, mirroring `play_from`.
-            let position = watcher.map(IpcWatcher::finish);
+            let position = watcher.map(PositionWatcher::finish);
             if let Some(socket) = ipc_socket.as_deref() {
                 let _ = fs::remove_file(socket);
             }
@@ -1320,7 +1321,7 @@ fn pipe_attempt(
             (result, producer_status)
         }
         Err(error) => {
-            let _ = watcher.map(IpcWatcher::finish);
+            let _ = watcher.map(PositionWatcher::finish);
             if let Some(socket) = ipc_socket.as_deref() {
                 let _ = fs::remove_file(socket);
             }

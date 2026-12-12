@@ -1,12 +1,14 @@
 //! Subprocess wrapper around the player (VLC by default).
 //!
 //! Resume: [`Player::play_from`] takes an optional start position
-//! (mpv `--start=`, vlc `--start-time=`, others none) and, on Unix
-//! with an mpv player and an explicit IPC socket, captures the final
-//! `time-pos` over mpv's `--input-ipc-server` socket for watch
-//! history; `--pipe` mode captures the same way (see
-//! [`Player::build_stdin_from`]). VLC position capture is not
-//! implemented (see the note in `run::pipe`).
+//! (mpv `--start=`, vlc `--start-time=`, others none) and, with an
+//! explicit capture socket, captures the final position for watch
+//! history: mpv over its `--input-ipc-server` socket (Unix socket, or
+//! Windows named pipe), vlc by polling `get_time` over the oldrc
+//! interface's Unix socket (Unix only, VLC 3.x). `--pipe` mode
+//! captures the same way (see [`Player::build_stdin_from`]). Capture
+//! is best-effort everywhere: any failure yields `None` and playback
+//! is unaffected.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -15,7 +17,7 @@ use std::str::FromStr;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 use tracing::debug;
 
 use crate::error::{Error, Result};
@@ -56,7 +58,7 @@ impl Player {
 
     /// Whether this player is mpv-like (binary name ends in `mpv`, the
     /// suffix sniff used everywhere in this module), so its position
-    /// can be captured over the IPC socket.
+    /// can be captured over the IPC socket/named pipe.
     #[must_use]
     pub(crate) fn is_mpv(&self) -> bool {
         is_mpv_bin(&self.bin)
@@ -120,12 +122,23 @@ impl Player {
         self.build_full(target, extra, audio, subtitle, start_secs, None)
     }
 
-    /// The default mpv IPC socket path: `playr-mpv-<pid>.sock` in the
-    /// system temp directory. Callers pass it as `ipc_socket` to
-    /// [`Player::play_from`] to capture the playback position.
+    /// The default capture socket path: `playr-mpv-<pid>.sock` in the
+    /// system temp directory on Unix (mpv IPC socket, or the vlc RC
+    /// socket — the same path semantics apply per player), and the
+    /// named pipe `\\.\pipe\playr-mpv-<pid>` on Windows (mpv's
+    /// `--input-ipc-server` transport there). Callers pass it as
+    /// `ipc_socket` to [`Player::play_from`] to capture the playback
+    /// position.
     #[must_use]
     pub fn default_ipc_socket_path() -> PathBuf {
-        std::env::temp_dir().join(format!("playr-mpv-{}.sock", std::process::id()))
+        #[cfg(windows)]
+        {
+            PathBuf::from(format!(r"\\.\pipe\playr-mpv-{}", std::process::id()))
+        }
+        #[cfg(not(windows))]
+        {
+            std::env::temp_dir().join(format!("playr-mpv-{}.sock", std::process::id()))
+        }
     }
 
     fn build_full(
@@ -141,14 +154,9 @@ impl Player {
         if let Some(arg) = start_arg(&self.bin, start_secs) {
             command.arg(arg);
         }
-        #[cfg(unix)]
-        if self.is_mpv() {
-            if let Some(socket) = ipc_socket {
-                command.arg(format!("--input-ipc-server={}", socket.display()));
-            }
+        if let Some(socket) = ipc_socket {
+            command.args(capture_args(&self.bin, socket));
         }
-        #[cfg(not(unix))]
-        let _ = ipc_socket;
         command.args(extra).arg(target);
         command
     }
@@ -160,14 +168,17 @@ impl Player {
     }
 
     /// Build the stdin (`--pipe`) command, optionally resuming at
-    /// `start_secs` and, for an mpv-like player, telling mpv to open
-    /// its IPC server at `ipc_socket` so the position can be captured.
+    /// `start_secs` and, for a capturable player, telling it to open
+    /// its capture channel at `ipc_socket` so the position can be
+    /// captured.
     ///
     /// Argument rules mirror the direct-play builder: mpv gets
     /// `--start=<secs>` (when `start_secs` is `Some` and > 0) and
-    /// `--input-ipc-server=<path>` (when a socket is given, Unix
-    /// only); vlc gets `--start-time=<secs>`; any other player gets
-    /// no resume or IPC argument. The media source is `-`.
+    /// `--input-ipc-server=<path>` (Unix socket, or Windows named
+    /// pipe); vlc gets `--start-time=<secs>` and, on Unix, the oldrc
+    /// capture arguments (`--extraintf oldrc --rc-fake-tty
+    /// --rc-unix=<path>`); any other player gets
+    /// no resume or capture argument. The media source is `-`.
     #[must_use]
     pub fn build_stdin_from(
         &self,
@@ -180,14 +191,9 @@ impl Player {
         if let Some(arg) = start_arg(&self.bin, start_secs) {
             command.arg(arg);
         }
-        #[cfg(unix)]
-        if self.is_mpv() {
-            if let Some(socket) = ipc_socket {
-                command.arg(format!("--input-ipc-server={}", socket.display()));
-            }
+        if let Some(socket) = ipc_socket {
+            command.args(capture_args(&self.bin, socket));
         }
-        #[cfg(not(unix))]
-        let _ = ipc_socket;
         command.args(extra).arg("-");
         command
     }
@@ -208,14 +214,18 @@ impl Player {
     /// return the final playback position in seconds when the player
     /// reported one.
     ///
-    /// Position capture is mpv-only, over its IPC socket (Unix only):
-    /// pass `ipc_socket: Some(path)` (see
-    /// [`Player::default_ipc_socket_path`]) with an mpv player and a
-    /// non-dry run, and the player is spawned with
-    /// `--input-ipc-server=<path>` while a watcher thread observes
-    /// `time-pos`. Any other player, no socket, a dry run, or a
-    /// non-Unix build yields `Ok(None)` for the position. Playback
-    /// failures are errors as usual (the position is then discarded).
+    /// Position capture uses the player's own channel: mpv over its
+    /// IPC socket (Unix; a Windows named pipe there), vlc by polling
+    /// `get_time` on the oldrc RC socket (Unix, VLC 3.x). Pass
+    /// `ipc_socket: Some(path)` (see
+    /// [`Player::default_ipc_socket_path`]) with such a player and a
+    /// watcher thread observes the position while it plays. The
+    /// capture arguments are shown even in a dry run (so the printed
+    /// command is what a real run would do, as in `run::pipe`), but
+    /// no watcher starts there. Any other player, no socket, a dry
+    /// run, or an unsupported platform (vlc capture off Unix) yields
+    /// `Ok(None)` for the position. Playback failures are errors as
+    /// usual (the position is then discarded).
     ///
     /// # Errors
     ///
@@ -237,13 +247,16 @@ impl Player {
         ipc_socket: Option<&Path>,
     ) -> Result<Option<u64>> {
         let ipc_path = ipc_capture_path(&self.bin, dry_run, ipc_socket);
+        // The printed (dry-run) command shows the capture arguments a
+        // real run would pass; the watcher path stays dry-run-gated.
+        let display_path = capture_socket_path(&self.bin, ipc_socket);
         let mut command = self.build_full(
             target,
             extra,
             audio,
             subtitle,
             start_secs,
-            ipc_path.as_deref(),
+            display_path.as_deref(),
         );
         self.run(&mut command, dry_run, ipc_path.as_deref())
     }
@@ -298,9 +311,9 @@ impl Player {
         }
 
         // A stale socket from an earlier crashed run would make mpv
-        // refuse to create its IPC server; `IpcWatcher::start` removes
+        // refuse to create its IPC server; the watcher start removes
         // it best-effort before spawning the watcher thread.
-        let watcher = ipc_path.map(IpcWatcher::start);
+        let watcher = ipc_path.map(|path| PositionWatcher::start(self, path));
 
         let outcome = command.status().map_err(|error| {
             if error.kind() == std::io::ErrorKind::NotFound {
@@ -310,7 +323,7 @@ impl Player {
             }
         });
 
-        let position = watcher.map(IpcWatcher::finish);
+        let position = watcher.map(PositionWatcher::finish);
 
         if let Some(socket) = ipc_path {
             let _ = std::fs::remove_file(socket);
@@ -355,28 +368,64 @@ fn start_arg(bin: &str, start_secs: Option<u64>) -> Option<String> {
     }
 }
 
-/// The socket path to capture from, when capture is enabled: an mpv
-/// binary, an explicit socket argument, and a real (non-dry) run, on
-/// Unix (mpv's `--input-ipc-server` transport here is a Unix socket).
-#[cfg_attr(
-    not(unix),
-    expect(
-        clippy::missing_const_for_fn,
-        reason = "non-Unix body is a trivial None stub; the Unix body clones a PathBuf"
-    )
-)]
-fn ipc_capture_path(bin: &str, dry_run: bool, ipc_socket: Option<&Path>) -> Option<PathBuf> {
+/// The player arguments that open its position-capture channel at
+/// `socket`, when the player/platform supports one:
+///
+/// - mpv (Unix socket, or Windows named pipe): `--input-ipc-server=`
+/// - vlc (Unix only): `--extraintf oldrc --rc-fake-tty --rc-unix=`
+///
+/// VLC evidence (live-verified on this host, VLC 3.0.24): oldrc's
+/// `--rc-host` is a *TCP* `host:port` input, not a Unix socket path
+/// (passing a path there creates no socket); the Unix-socket option
+/// is `--rc-unix=<path>`. `--rc-fake-tty` is required whenever vlc's
+/// stdin is not a TTY — always true in `--pipe` mode, where stdin is
+/// the media stream — otherwise oldrc refuses to initialize
+/// ("no suitable interface module"). With both, `get_time` over the
+/// socket replies with the position in plain integer seconds (see
+/// [`parse_rc_time`]), in direct and `--pipe` (`-`) playback alike.
+/// oldrc is a VLC 3.x interface (removed in VLC 4), hence capture is
+/// best-effort: on a vlc without it the watcher simply never
+/// connects and the position stays `None`.
+fn capture_args(bin: &str, socket: &Path) -> Vec<String> {
     #[cfg(unix)]
-    {
-        if !dry_run && is_mpv_bin(bin) {
-            return ipc_socket.map(Path::to_path_buf);
-        }
+    if is_vlc_bin(bin) {
+        return vec![
+            "--extraintf".to_string(),
+            "oldrc".to_string(),
+            "--rc-fake-tty".to_string(),
+            format!("--rc-unix={}", socket.display()),
+        ];
+    }
+    #[cfg(any(unix, windows))]
+    if is_mpv_bin(bin) {
+        return vec![format!("--input-ipc-server={}", socket.display())];
+    }
+    let _ = socket;
+    Vec::new()
+}
+
+/// The socket path capture is supported at for `bin`, when an
+/// explicit socket is given: mpv on Unix/Windows, vlc on Unix only
+/// (its RC socket transport here is a Unix socket; Windows vlc
+/// capture is deferred — see [`VlcRcWatcher`]).
+fn capture_socket_path(bin: &str, ipc_socket: Option<&Path>) -> Option<PathBuf> {
+    let supported =
+        (is_mpv_bin(bin) && cfg!(any(unix, windows))) || (is_vlc_bin(bin) && cfg!(unix));
+    if supported {
+        ipc_socket.map(Path::to_path_buf)
+    } else {
         None
     }
-    #[cfg(not(unix))]
-    {
-        let _ = (bin, dry_run, ipc_socket);
+}
+
+/// The socket path to capture from on a real run: as
+/// [`capture_socket_path`], but dry runs start no watcher (the
+/// capture arguments still print; see [`Player::play_from`]).
+fn ipc_capture_path(bin: &str, dry_run: bool, ipc_socket: Option<&Path>) -> Option<PathBuf> {
+    if dry_run {
         None
+    } else {
+        capture_socket_path(bin, ipc_socket)
     }
 }
 
@@ -385,10 +434,10 @@ fn ipc_capture_path(bin: &str, dry_run: bool, ipc_socket: Option<&Path>) -> Opti
 /// with a non-negative numeric `data` count; everything else (other
 /// events/properties, replies, malformed lines) is `None`.
 #[cfg_attr(
-    not(any(unix, test)),
+    not(any(unix, windows, test)),
     expect(
         dead_code,
-        reason = "mpv IPC parser: used by the Unix watcher and by tests on every platform"
+        reason = "mpv IPC parser: used by the Unix/Windows watcher and by tests on every platform"
     )
 )]
 pub(crate) fn parse_time_pos_event(line: &str) -> Option<u64> {
@@ -412,14 +461,17 @@ pub(crate) fn parse_time_pos_event(line: &str) -> Option<u64> {
 /// and the `--pipe` path in `run`.
 ///
 /// [`IpcWatcher::start`] spawns a thread that polls up to 5s for the
-/// socket file to appear (mpv creates it shortly after spawn),
+/// IPC endpoint to appear (mpv creates it shortly after spawn),
 /// connects, sends `observe_property` for `time-pos`, then reads JSON
-/// lines storing each parsed position into a shared atomic. Socket
-/// reads carry a 200ms timeout and every loop checks the stop flag,
-/// so [`IpcWatcher::finish`] (called once playback ends) stops and
-/// joins the thread promptly. All failures are `debug!`-logged;
-/// capture is best-effort and never fails playback. On non-Unix the
-/// watcher is inert and `finish` always yields `None`.
+/// lines storing each parsed position into a shared atomic. On Unix
+/// the endpoint is a socket file and reads carry a 200ms timeout, so
+/// [`IpcWatcher::finish`] (called once playback ends) stops and joins
+/// the thread promptly. On Windows the endpoint is a named pipe and
+/// std `File` reads have no timeout: `finish` sets the stop flag and
+/// detaches instead of joining (the thread ends when the exited
+/// player's pipe closes, and at process exit regardless). All
+/// failures are `debug!`-logged; capture is best-effort and never
+/// fails playback. On other platforms the watcher is inert.
 pub(crate) struct IpcWatcher {
     position: Arc<AtomicU64>,
     stop: Arc<AtomicBool>,
@@ -433,12 +485,20 @@ impl IpcWatcher {
     /// refuse to create its IPC server, so it is removed best-effort
     /// first.
     pub(crate) fn start(socket_path: &Path) -> Self {
-        let _ = std::fs::remove_file(socket_path);
         #[cfg(unix)]
         {
+            // A stale socket file would make mpv refuse to create its
+            // IPC server; removed best-effort. (Windows named pipes
+            // live in the pipe namespace and vanish with their name,
+            // so there is nothing to remove there.)
+            let _ = std::fs::remove_file(socket_path);
             Self::start_unix(socket_path.to_path_buf())
         }
-        #[cfg(not(unix))]
+        #[cfg(windows)]
+        {
+            Self::start_windows(socket_path.to_path_buf())
+        }
+        #[cfg(not(any(unix, windows)))]
         {
             let _ = socket_path;
             Self {
@@ -519,10 +579,276 @@ impl IpcWatcher {
         }
     }
 
+    /// Windows watcher: mpv's `--input-ipc-server` names a pipe
+    /// (`\\.\pipe\playr-mpv-<pid>`), opened read+write like any file
+    /// once mpv has created it. std has no read timeout for `File`,
+    /// so the read loop blocks until mpv (the pipe server) closes
+    /// the pipe — which happens when playback ends; `finish` detaches
+    /// rather than joining (see the struct doc). Unverified on a
+    /// real Windows host here (a cross-check was attempted but the
+    /// `ring` dependency's build needs a mingw C compiler that is
+    /// not installed): the windows-latest CI job compiles and
+    /// link-checks this path, and any runtime failure degrades to
+    /// `None` via the `debug!` logs.
+    #[cfg(windows)]
+    fn start_windows(socket_path: PathBuf) -> Self {
+        use std::io::{BufRead, BufReader, Write};
+        use std::time::{Duration, Instant};
+
+        let position = Arc::new(AtomicU64::new(IPC_POSITION_NONE));
+        let stop = Arc::new(AtomicBool::new(false));
+        let thread_position = Arc::clone(&position);
+        let thread_stop = Arc::clone(&stop);
+        let handle = std::thread::spawn(move || {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            let mut file = loop {
+                if thread_stop.load(Ordering::Relaxed) || Instant::now() >= deadline {
+                    return;
+                }
+                match std::fs::OpenOptions::new()
+                    .read(true)
+                    .write(true)
+                    .open(&socket_path)
+                {
+                    Ok(file) => break file,
+                    Err(_) => std::thread::sleep(Duration::from_millis(10)),
+                }
+            };
+            if let Err(error) = writeln!(
+                file,
+                "{{\"command\":[\"observe_property\",1,\"time-pos\"]}}"
+            ) {
+                debug!(%error, "mpv IPC (windows): could not observe time-pos");
+                return;
+            }
+            let mut reader = BufReader::new(file);
+            let mut line = String::new();
+            loop {
+                if thread_stop.load(Ordering::Relaxed) {
+                    break;
+                }
+                line.clear();
+                match reader.read_line(&mut line) {
+                    // mpv closed the pipe (player exiting).
+                    Ok(0) => break,
+                    Ok(_) => {
+                        if let Some(secs) = parse_time_pos_event(&line) {
+                            thread_position.store(secs, Ordering::Relaxed);
+                        }
+                    }
+                    Err(error) => {
+                        debug!(%error, "mpv IPC (windows): read failed; stopping capture");
+                        break;
+                    }
+                }
+            }
+        });
+        Self {
+            position,
+            stop,
+            handle,
+        }
+    }
+
     /// Stop the watcher thread and return the last captured position,
-    /// if any. The join is bounded (a few hundred ms at worst): socket
-    /// reads carry a short timeout and every loop checks the stop
-    /// flag, so this never blocks on a dead player's socket.
+    /// if any. On Unix the join is bounded (a few hundred ms at
+    /// worst): socket reads carry a short timeout and every loop
+    /// checks the stop flag, so this never blocks on a dead player's
+    /// socket. Elsewhere the handle is dropped without joining: on
+    /// Windows the thread may be blocked in a pipe read with no
+    /// timeout available, and joining could hang forever; the thread
+    /// ends when the exited player closes the pipe, and at process
+    /// exit regardless.
+    pub(crate) fn finish(self) -> Option<u64> {
+        self.stop.store(true, Ordering::Relaxed);
+        #[cfg(unix)]
+        let _ = self.handle.join();
+        #[cfg(not(unix))]
+        let _ = self.handle;
+        let value = self.position.load(Ordering::Relaxed);
+        if value == IPC_POSITION_NONE {
+            None
+        } else {
+            Some(value)
+        }
+    }
+}
+
+/// Parse one vlc oldrc reply line into a position in whole seconds.
+///
+/// Live-verified against VLC 3.0.24 (see [`capture_args`]): a
+/// `get_time` reply is the bare integer second count on its own line
+/// (`"12\r\n"`), possibly preceded/intermixed with unsolicited
+/// `status change: ...` lines, which are not positions. Anything
+/// else — negative, fractional, textual, empty — is `None`.
+#[cfg_attr(
+    not(any(unix, test)),
+    expect(
+        dead_code,
+        reason = "vlc RC parser: used by the Unix watcher and by tests on every platform"
+    )
+)]
+pub(crate) fn parse_rc_time(line: &str) -> Option<u64> {
+    line.trim().parse::<u64>().ok()
+}
+
+/// Player-kind position watcher shared by [`Player::play_from`] and
+/// the `--pipe` path in `run`: dispatches to the mpv IPC watcher or
+/// the vlc RC watcher by the player's binary sniff.
+pub(crate) enum PositionWatcher {
+    Mpv(IpcWatcher),
+    Vlc(VlcRcWatcher),
+}
+
+impl PositionWatcher {
+    /// Start watching `socket_path` with the channel `player` declares
+    /// (mpv IPC endpoint, or vlc RC socket).
+    pub(crate) fn start(player: &Player, socket_path: &Path) -> Self {
+        if player.is_vlc() {
+            Self::Vlc(VlcRcWatcher::start(socket_path))
+        } else {
+            Self::Mpv(IpcWatcher::start(socket_path))
+        }
+    }
+
+    /// Stop the watcher and return the last captured position, if any.
+    pub(crate) fn finish(self) -> Option<u64> {
+        match self {
+            Self::Mpv(watcher) => watcher.finish(),
+            Self::Vlc(watcher) => watcher.finish(),
+        }
+    }
+}
+
+/// VLC oldrc position watcher (Unix only): polls `get_time` on the
+/// RC socket vlc opens via `--rc-unix` (see [`capture_args`]) about
+/// once a second and stores each parsed reply. Unlike mpv there are
+/// no push events — this is request/response polling, which is why
+/// the thread both writes and reads. All failures are `debug!`-logged
+/// and yield `None`; capture never fails playback. On non-Unix the
+/// watcher is inert (Windows vlc capture is deferred: std offers no
+/// Unix sockets there, and oldrc's TCP `--rc-host` would mean port
+/// allocation/collision handling for a VLC 3-only interface).
+pub(crate) struct VlcRcWatcher {
+    position: Arc<AtomicU64>,
+    stop: Arc<AtomicBool>,
+    handle: std::thread::JoinHandle<()>,
+}
+
+impl VlcRcWatcher {
+    /// Start watching `socket_path` for vlc `get_time` replies.
+    pub(crate) fn start(socket_path: &Path) -> Self {
+        #[cfg(unix)]
+        {
+            // A stale socket file would make vlc refuse to bind its
+            // RC socket; removed best-effort, as for mpv IPC.
+            let _ = std::fs::remove_file(socket_path);
+            Self::start_unix(socket_path.to_path_buf())
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = socket_path;
+            Self {
+                position: Arc::new(AtomicU64::new(IPC_POSITION_NONE)),
+                stop: Arc::new(AtomicBool::new(false)),
+                handle: std::thread::spawn(|| {}),
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    fn start_unix(socket_path: PathBuf) -> Self {
+        use std::io::{BufRead, BufReader, Write};
+        use std::os::unix::net::UnixStream;
+        use std::time::{Duration, Instant};
+
+        let position = Arc::new(AtomicU64::new(IPC_POSITION_NONE));
+        let stop = Arc::new(AtomicBool::new(false));
+        let thread_position = Arc::clone(&position);
+        let thread_stop = Arc::clone(&stop);
+        let handle = std::thread::spawn(move || {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while !thread_stop.load(Ordering::Relaxed) && Instant::now() < deadline {
+                if socket_path.exists() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            if thread_stop.load(Ordering::Relaxed) {
+                return;
+            }
+            let stream = match UnixStream::connect(&socket_path) {
+                Ok(stream) => stream,
+                Err(error) => {
+                    debug!(path = %socket_path.display(), %error, "vlc RC: connect failed; no position capture");
+                    return;
+                }
+            };
+            let _ = stream.set_read_timeout(Some(Duration::from_millis(200)));
+            let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
+            let mut writer = match stream.try_clone() {
+                Ok(writer) => writer,
+                Err(error) => {
+                    debug!(%error, "vlc RC: could not clone socket; no position capture");
+                    return;
+                }
+            };
+            let mut reader = BufReader::new(stream);
+            let mut line = String::new();
+            // Poll `get_time` roughly once a second. A reply may be
+            // preceded by unsolicited status lines, so each poll reads
+            // until its first parseable integer or ~900ms elapse; the
+            // 200ms read timeout keeps the stop flag responsive.
+            'poll: loop {
+                if thread_stop.load(Ordering::Relaxed) {
+                    break;
+                }
+                let poll_start = Instant::now();
+                if let Err(error) = writeln!(writer, "get_time") {
+                    debug!(%error, "vlc RC: get_time write failed; stopping capture");
+                    break;
+                }
+                let reply_deadline = poll_start + Duration::from_millis(900);
+                while !thread_stop.load(Ordering::Relaxed) && Instant::now() < reply_deadline {
+                    line.clear();
+                    match reader.read_line(&mut line) {
+                        Ok(0) => break 'poll, // vlc closed the socket (exiting)
+                        Ok(_) => {
+                            if let Some(secs) = parse_rc_time(&line) {
+                                thread_position.store(secs, Ordering::Relaxed);
+                                break;
+                            }
+                        }
+                        Err(error)
+                            if matches!(
+                                error.kind(),
+                                std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                            ) => {}
+                        Err(error) => {
+                            debug!(%error, "vlc RC: read failed; stopping capture");
+                            break 'poll;
+                        }
+                    }
+                }
+                // Pace polls to ~1s, sleeping in stop-checkable slices.
+                while !thread_stop.load(Ordering::Relaxed)
+                    && poll_start.elapsed() < Duration::from_secs(1)
+                {
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+            }
+        });
+        Self {
+            position,
+            stop,
+            handle,
+        }
+    }
+
+    /// Stop the watcher thread and return the last captured position,
+    /// if any. Bounded like [`IpcWatcher::finish`]: reads time out
+    /// every 200ms and every loop checks the stop flag (the 1s poll
+    /// pacing sleeps in 50ms slices), so the join never blocks long.
     pub(crate) fn finish(self) -> Option<u64> {
         self.stop.store(true, Ordering::Relaxed);
         #[cfg(unix)]
@@ -705,6 +1031,118 @@ mod tests {
     }
 
     #[test]
+    fn parse_rc_time_extracts_only_plain_integer_replies() {
+        // Live VLC 3.0.24 replies are bare integer seconds with CRLF;
+        // unsolicited status lines intermixed must not parse.
+        let cases: [(&str, Option<u64>); 11] = [
+            ("3723\r\n", Some(3723)),
+            ("42\n", Some(42)),
+            ("0", Some(0)),
+            (" 7 ", Some(7)),
+            ("status change: ( play state: 3 )", None),
+            ("status change: ( new input: file:///tmp/x.mp4 )", None),
+            ("-1", None),
+            ("12.5", None),
+            ("get_time", None),
+            ("12 seconds", None),
+            ("", None),
+        ];
+        for (line, expected) in cases {
+            assert_eq!(parse_rc_time(line), expected, "{line:?}");
+        }
+    }
+
+    #[test]
+    fn capture_args_by_player_and_platform() {
+        // Direct-play builder: same capture arguments as --pipe.
+        let socket = Path::new("/tmp/playr-test-capture.sock");
+        let vlc = Player::parse("vlc").expect("valid spec");
+        let args = describe(&vlc.build_full("media.mkv", &[], false, None, None, Some(socket)));
+        assert_eq!(
+            args.contains(&format!("--rc-unix={}", socket.display())),
+            cfg!(unix),
+            "vlc: {args}"
+        );
+        assert_eq!(
+            args.contains("--extraintf oldrc"),
+            cfg!(unix),
+            "vlc: {args}"
+        );
+        assert!(!args.contains("--input-ipc-server"), "vlc: {args}");
+        assert!(args.ends_with("media.mkv"), "vlc: {args}");
+
+        let mpv = Player::parse("mpv").expect("valid spec");
+        let args = describe(&mpv.build_full("media.mkv", &[], false, None, None, Some(socket)));
+        assert_eq!(
+            args.contains(&format!("--input-ipc-server={}", socket.display())),
+            cfg!(any(unix, windows)),
+            "mpv: {args}"
+        );
+        assert!(!args.contains("--rc-unix"), "mpv: {args}");
+
+        // Other players never get capture arguments.
+        let other = Player::parse("totem").expect("valid spec");
+        let args = describe(&other.build_full("media.mkv", &[], false, None, None, Some(socket)));
+        assert!(!args.contains("--rc-unix"), "totem: {args}");
+        assert!(!args.contains("--input-ipc-server"), "totem: {args}");
+
+        // No socket: no capture arguments for anyone.
+        for spec in ["vlc", "mpv"] {
+            let player = Player::parse(spec).expect("valid spec");
+            let args = describe(&player.build_full("media.mkv", &[], false, None, None, None));
+            assert!(!args.contains("--rc-unix"), "{spec}: {args}");
+            assert!(!args.contains("--input-ipc-server"), "{spec}: {args}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn vlc_rc_watcher_captures_get_time_from_a_fake_vlc_socket() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::os::unix::net::UnixListener;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let socket = dir.path().join("vlc.sock");
+        let watcher = VlcRcWatcher::start(&socket);
+        let listener = UnixListener::bind(&socket).expect("bind fake vlc socket");
+        let (stream, _) = listener.accept().expect("watcher connects");
+        let mut reader = BufReader::new(stream.try_clone().expect("clone stream"));
+        let mut writer = stream;
+        // First poll: unsolicited status lines precede the integer.
+        let mut request = String::new();
+        reader.read_line(&mut request).expect("get_time request");
+        assert_eq!(request.trim(), "get_time", "{request:?}");
+        writeln!(writer, "status change: ( play state: 3 )").expect("write status");
+        writeln!(writer, "12").expect("write reply");
+        // Second poll (~1s later): a bare reply.
+        let mut request = String::new();
+        reader
+            .read_line(&mut request)
+            .expect("second get_time request");
+        assert_eq!(request.trim(), "get_time", "{request:?}");
+        writeln!(writer, "3723").expect("write reply");
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        assert_eq!(watcher.finish(), Some(3723));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn default_capture_path_is_a_unix_socket_path() {
+        let path = Player::default_ipc_socket_path();
+        let name = path.file_name().expect("file name").to_string_lossy();
+        assert!(name.starts_with("playr-mpv-"), "{name}");
+        assert!(name.ends_with(".sock"), "{name}");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn default_capture_path_is_a_windows_named_pipe() {
+        let path = Player::default_ipc_socket_path();
+        let text = path.to_string_lossy();
+        assert!(text.starts_with(r"\\.\pipe\playr-mpv-"), "{text}");
+    }
+
+    #[test]
     fn build_stdin_from_arg_rules_by_player_and_start() {
         let socket = Path::new("/tmp/playr-test-mpv.sock");
         let ipc_arg = format!("--input-ipc-server={}", socket.display());
@@ -720,11 +1158,11 @@ mod tests {
                 expect_resume,
                 "mpv {start:?} with ipc: {with_ipc}"
             );
-            // The IPC server argument is Unix-only (mpv IPC is a Unix
-            // socket); on other platforms the arg is omitted by design.
+            // The IPC server argument exists on Unix (socket) and
+            // Windows (named pipe); elsewhere it is omitted by design.
             assert_eq!(
                 with_ipc.contains(&ipc_arg),
-                cfg!(unix),
+                cfg!(any(unix, windows)),
                 "mpv {start:?}: {with_ipc}"
             );
             assert!(with_ipc.ends_with('-'), "mpv {start:?}: {with_ipc}");
@@ -741,7 +1179,10 @@ mod tests {
             );
         }
 
-        // vlc (and cvlc by suffix): resume via --start-time, never IPC.
+        // vlc (and cvlc by suffix): resume via --start-time, never the
+        // mpv IPC argument; on Unix a socket instead enables the
+        // oldrc capture arguments (--rc-unix, never --rc-host).
+        let rc_arg = format!("--rc-unix={}", socket.display());
         for spec in ["vlc", "cvlc"] {
             let player = Player::parse(spec).expect("valid spec");
             for (start, expect_resume) in [(None, false), (Some(0), false), (Some(3723), true)] {
@@ -756,6 +1197,23 @@ mod tests {
                         !args.contains("--input-ipc-server"),
                         "{spec} {start:?}: {args}"
                     );
+                    let expect_rc = ipc.is_some() && cfg!(unix);
+                    assert_eq!(
+                        args.contains(&rc_arg),
+                        expect_rc,
+                        "{spec} {start:?} ipc={ipc:?}: {args}"
+                    );
+                    assert_eq!(
+                        args.contains("--extraintf oldrc"),
+                        expect_rc,
+                        "{spec} {start:?} ipc={ipc:?}: {args}"
+                    );
+                    assert_eq!(
+                        args.contains("--rc-fake-tty"),
+                        expect_rc,
+                        "{spec} {start:?} ipc={ipc:?}: {args}"
+                    );
+                    assert!(!args.contains("--rc-host"), "{spec}: {args}");
                     assert!(args.ends_with('-'), "{spec} {start:?}: {args}");
                 }
             }
