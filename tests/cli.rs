@@ -370,6 +370,80 @@ fn find_lists_matches_best_first() {
 }
 
 #[test]
+fn find_json_emits_structured_matches() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let server_base = fake_catalog(dir.path(), TWO_MATCHES, SINTEL_FILES);
+
+    playr()
+        .env("PLAYR_KNABEN_URL", format!("{server_base}/v2/search"))
+        .env(
+            "PLAYR_YTS_URL",
+            format!("{server_base}/api/v2/list_movies.json"),
+        )
+        .env(
+            "PLAYR_ARCHIVE_API",
+            format!("{server_base}/advancedsearch.php"),
+        )
+        .env("PLAYR_ARCHIVE_METADATA", format!("{server_base}/metadata"))
+        .env("PLAYR_X1337_BASE", &server_base)
+        .args(["find", "Sintel", "--list", "--json"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("\"query\":\"Sintel\""))
+        .stdout(predicate::str::contains("\"index\":1"))
+        .stdout(predicate::str::contains("\"source\":\"archive\""))
+        .stdout(predicate::str::contains("\"engine\":\"Archive\""))
+        .stdout(predicate::str::contains("\"identifier\":\"sintel\""))
+        .stdout(predicate::str::contains(
+            "\"identifier\":\"sintel-trailer\"",
+        ))
+        .stdout(predicate::str::contains("\"season\":null"))
+        .stdout(predicate::str::contains("\"episode\":null"))
+        .stdout(predicate::str::contains("\"magnet\":null"))
+        .stdout(predicate::str::contains("\"page_url\":null"))
+        .stdout(predicate::str::contains("\"episode_title\":null"))
+        .stdout(predicate::str::ends_with("\n"))
+        .stdout(predicate::str::contains("\n").count(1))
+        .stdout(predicate::str::contains("(library)").not())
+        .stdout(predicate::str::contains(" 1. Sintel").not());
+}
+
+#[test]
+fn find_json_without_list_behaves_as_list() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let server_base = fake_catalog(dir.path(), TWO_MATCHES, SINTEL_FILES);
+    let player = logging_player(dir.path());
+    let log = dir.path().join("player.log");
+
+    playr()
+        .env("PLAYR_TEST_LOG", &log)
+        .env("PLAYR_KNABEN_URL", format!("{server_base}/v2/search"))
+        .env(
+            "PLAYR_YTS_URL",
+            format!("{server_base}/api/v2/list_movies.json"),
+        )
+        .env(
+            "PLAYR_ARCHIVE_API",
+            format!("{server_base}/advancedsearch.php"),
+        )
+        .env("PLAYR_ARCHIVE_METADATA", format!("{server_base}/metadata"))
+        .env("PLAYR_X1337_BASE", &server_base)
+        .arg("--player")
+        .arg(&player)
+        .args(["find", "Sintel", "--json"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("\"source\":\"archive\""))
+        .stdout(predicate::str::contains("\"identifier\":\"sintel\""));
+
+    assert!(
+        !log.exists(),
+        "--json without --list must list, not play; player log: {}",
+        fs::read_to_string(&log).unwrap_or_default()
+    );
+}
+
+#[test]
 fn find_plays_the_best_quality_file() {
     let dir = tempfile::tempdir().expect("tempdir");
     let server_base = fake_catalog(dir.path(), TWO_MATCHES, SINTEL_FILES);
