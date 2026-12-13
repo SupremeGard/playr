@@ -877,8 +877,9 @@ pub(crate) struct MagnetPlayOptions<'a> {
 /// Resolve an explicit `--sub-pick` against the ranked subtitle
 /// candidates (`ranked` holds indices into the file list, best first):
 /// `Some(0)` means no subtitle, `Some(n)` with `1 <= n <= ranked.len()`
-/// picks `ranked[n - 1]`, and `None` picks the automatic winner
-/// `ranked.first()`.
+/// picks `ranked[n - 1]`; `None` (no explicit pick) returns no
+/// subtitle — the automatic winner is the safety-gated
+/// [`subtitle::choose_subtitle`], never the raw ranked head.
 ///
 /// # Errors
 ///
@@ -886,13 +887,12 @@ pub(crate) struct MagnetPlayOptions<'a> {
 /// position beyond `ranked.len()`.
 fn pick_from_ranked(ranked: &[usize], sub_pick: Option<usize>) -> Result<Option<usize>> {
     match sub_pick {
-        Some(0) => Ok(None),
+        Some(0) | None => Ok(None),
         Some(n) if n <= ranked.len() => Ok(Some(ranked[n - 1])),
         Some(n) => Err(Error::SubtitlePickOutOfRange {
             pick: u32::try_from(n).unwrap_or(u32::MAX),
             available: u32::try_from(ranked.len()).unwrap_or(u32::MAX),
         }),
-        None => Ok(ranked.first().copied()),
     }
 }
 
@@ -968,23 +968,36 @@ fn derive_subtitle_pref(
 }
 
 /// Prompt on stderr for a subtitle choice among `ranked` (indices
-/// into `files`, best first, position 1 the default), reading lines
-/// from stdin. Empty input, EOF, a read failure, or three invalid
-/// attempts fall back to the default (`ranked[0]`); `0`/`n`/`none`
+/// into `files`, best first), reading lines from stdin. Empty
+/// input, EOF, a read failure, or three invalid attempts fall back
+/// to `default` — the safety-gated automatic winner
+/// ([`subtitle::choose_subtitle`]), or no subtitle when the ranked
+/// head is only a manual-only tier; `0`/`n`/`none`
 /// (case-insensitive) means no subtitle.
-fn prompt_for_subtitle_pick(files: &[TorrentFile], ranked: &[usize]) -> Option<usize> {
+fn prompt_for_subtitle_pick(
+    files: &[TorrentFile],
+    ranked: &[usize],
+    default: Option<usize>,
+) -> Option<usize> {
     use std::io::{IsTerminal as _, Write as _};
 
-    let default = ranked.first().copied();
     if ranked.len() <= 1 || !std::io::stdin().is_terminal() {
         return default;
     }
+    // The gated winner, when present, is always the ranked head
+    // (position 0); `usize::MAX` marks no default line at all.
+    let default_index = if default.is_some() { 0 } else { usize::MAX };
+    let enter_hint = if default.is_some() {
+        "Enter=1"
+    } else {
+        "Enter=none"
+    };
     let stdin = std::io::stdin();
     let mut lines = stdin.lock();
     for _attempt in 0..3 {
         eprint!(
-            "Subtitles:\n{}\nChoice [1-{}, 0=none, Enter=1]: ",
-            subtitle::format_subtitle_candidates(files, ranked, 0),
+            "Subtitles:\n{}\nChoice [1-{}, 0=none, {enter_hint}]: ",
+            subtitle::format_subtitle_candidates(files, ranked, default_index),
             ranked.len()
         );
         if std::io::stderr().flush().is_err() {
@@ -994,6 +1007,9 @@ fn prompt_for_subtitle_pick(files: &[TorrentFile], ranked: &[usize]) -> Option<u
         match std::io::BufRead::read_line(&mut lines, &mut input) {
             Ok(0) | Err(_) => return default,
             Ok(_) => {}
+        }
+        if input.trim().is_empty() {
+            return default;
         }
         match subtitle::parse_subtitle_pick(&input, ranked.len(), 0) {
             Ok(Some(position)) => return ranked.get(position).copied().or(default),
@@ -1253,11 +1269,18 @@ fn start_embedded(
             let (subtitle_index, source) = match sub_pick {
                 Some(_) => (pick_from_ranked(&ranked, sub_pick)?, SubtitleChoiceSource::ExplicitPick),
                 None if ranked.len() > 1 && std::io::stdin().is_terminal() => (
-                    prompt_for_subtitle_pick(&files, &ranked),
+                    prompt_for_subtitle_pick(
+                        &files,
+                        &ranked,
+                        subtitle::choose_subtitle(&files, &files[index].name, sub_lang),
+                    ),
                     SubtitleChoiceSource::Picker,
                 ),
                 None => (
-                    pick_from_ranked(&ranked, None)?,
+                    // Safety-gated automatic winner: never the raw
+                    // ranked head (manual-only tiers must not be
+                    // silently attached).
+                    subtitle::choose_subtitle(&files, &files[index].name, sub_lang),
                     if sub_lang.is_some() {
                         SubtitleChoiceSource::SubLangOnly
                     } else {
@@ -1911,10 +1934,12 @@ mod tests {
     }
 
     #[test]
-    fn pick_from_ranked_without_a_pick_returns_the_first_ranked_candidate() {
+    fn pick_from_ranked_without_a_pick_returns_no_subtitle() {
+        // No explicit pick must never fall back to the ranked head:
+        // the automatic winner is the safety-gated choose_subtitle.
         assert_eq!(
             pick_from_ranked(&[5, 2, 9], None).expect("no pick is not an error"),
-            Some(5)
+            None
         );
         assert_eq!(
             pick_from_ranked(&[], None).expect("no pick is not an error"),
@@ -1922,7 +1947,7 @@ mod tests {
         );
         assert_eq!(
             pick_from_ranked(&[7], None).expect("no pick is not an error"),
-            Some(7)
+            None
         );
     }
 

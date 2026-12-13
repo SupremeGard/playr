@@ -159,17 +159,16 @@ fn take_tier<F: FnMut(usize) -> bool>(
     tier
 }
 
-/// Indices (into `files`) of every subtitle candidate, each exactly
-/// once, in the preference order used by [`choose_subtitle`] for the
-/// video named `chosen_video_name`: tiers in order, largest-first
-/// within a tier (ties: smallest index). The first entry is the
-/// automatic winner; see [`choose_subtitle`] for the tier table.
-#[must_use]
-pub(crate) fn ranked_subtitle_candidates(
+/// Every subtitle candidate for `chosen_video_name` in tier order
+/// (see [`ranked_subtitle_candidates`]), plus the length of the
+/// confirmed prefix: entries before that count come from tiers
+/// automatic selection may pick (see [`choose_subtitle`]), entries
+/// at or after it are manual-only tiers.
+fn ranked_with_confirmed_count(
     files: &[TorrentFile],
     chosen_video_name: &str,
     preferred_lang: Option<&str>,
-) -> Vec<usize> {
+) -> (Vec<usize>, usize) {
     let mut remaining = subtitle_candidates(files);
     let mut ranked = Vec::with_capacity(remaining.len());
     let video_stem = file_stem(chosen_video_name);
@@ -196,11 +195,13 @@ pub(crate) fn ranked_subtitle_candidates(
         ranked.extend(take_tier(&mut remaining, files, |index| {
             is_stem_match(index) && is_requested(index)
         }));
+        // Tiers (1)-(3) are confirmed; what follows is manual-only.
+        let confirmed = ranked.len();
         // (4) language-stripped stem match, any tag.
         ranked.extend(take_tier(&mut remaining, files, is_stem_match));
         // (5) largest subtitle overall.
         ranked.extend(take_tier(&mut remaining, files, |_| true));
-        return ranked;
+        return (ranked, confirmed);
     }
 
     // (1) exact stem match.
@@ -210,43 +211,73 @@ pub(crate) fn ranked_subtitle_candidates(
     ranked.extend(take_tier(&mut remaining, files, |index| {
         subtitle_stem_key(&files[index].name).eq_ignore_ascii_case(&video_key)
     }));
+    // Tiers (1)-(2) are confirmed; what follows is manual-only.
+    let confirmed = ranked.len();
     // (3) largest subtitle overall.
     ranked.extend(take_tier(&mut remaining, files, |_| true));
-    ranked
+    (ranked, confirmed)
 }
 
-/// Index (into `files`) of the subtitle to use alongside the chosen
-/// video named `chosen_video_name`. Preference order, each tier
-/// taking the largest file (ties: smallest index):
+/// Indices (into `files`) of every subtitle candidate, each exactly
+/// once, in the preference order used by [`choose_subtitle`] for the
+/// video named `chosen_video_name`: tiers in order, largest-first
+/// within a tier (ties: smallest index). This is the MANUAL ranking
+/// (interactive picker, `--sub-pick`): it always lists every
+/// candidate, including the manual-only tiers automatic selection
+/// must not pick from, so when no confirmed tier has a candidate
+/// the first entry is NOT an automatic winner. Automatic selection
+/// uses [`choose_subtitle`], never this list's head alone.
+#[must_use]
+pub(crate) fn ranked_subtitle_candidates(
+    files: &[TorrentFile],
+    chosen_video_name: &str,
+    preferred_lang: Option<&str>,
+) -> Vec<usize> {
+    ranked_with_confirmed_count(files, chosen_video_name, preferred_lang).0
+}
+
+/// Index (into `files`) of the subtitle AUTOMATIC selection may
+/// attach alongside the chosen video named `chosen_video_name`, or
+/// `None` when only manual-only tiers remain. Each tier takes the
+/// largest file (ties: smallest index).
+///
+/// Confirmed tiers (automatic selection may pick these):
 ///
 /// Without `preferred_lang`: (1) a subtitle whose basename stem
 /// (extension stripped only) matches the video's,
 /// case-insensitively; (2) a subtitle whose [`subtitle_stem_key`]
 /// matches the video's key (so a language-tagged `Movie.en.srt`
-/// matches `Movie.mkv`); (3) the largest subtitle overall.
+/// matches `Movie.mkv`) — sync is proven by the stem and no
+/// language was requested to contradict.
 ///
 /// With `preferred_lang` (matched case-insensitively against the
 /// subtitle's [`subtitle_lang_tag`]): (1) exact stem match carrying
 /// the requested language tag; (2) exact stem match, untagged;
-/// (3) language-stripped stem match carrying the requested tag;
-/// (4) language-stripped stem match with any tag; (5) the largest
-/// subtitle overall. Note tier (2) outranks tier (3): an untagged
-/// exact `Movie.srt` beats `Movie.en.srt` for `--sub-lang en`.
+/// (3) language-stripped stem match carrying the requested tag.
+/// Note tier (2) outranks tier (3): an untagged exact `Movie.srt`
+/// beats `Movie.en.srt` for `--sub-lang en`.
 ///
-/// `None` when the torrent carries no subtitle.
-// Production playback now resolves via `ranked_subtitle_candidates`
-// directly, so this is exercised only by tests pinning the invariant
-// that the ranked head is the automatic winner.
-#[allow(dead_code)]
+/// Manual-only tiers (still listed by
+/// [`ranked_subtitle_candidates`] for the picker / `--sub-pick`,
+/// never auto-picked): a stem match whose tag differs from — or,
+/// when a language was requested, is unknown against — the request,
+/// and the largest subtitle overall. Picking either silently would
+/// attach a possibly wrong-language / wrong-sync subtitle, so
+/// `None` (play without a subtitle) is returned instead.
+///
+/// `None` also when the torrent carries no subtitle.
 #[must_use]
 pub(crate) fn choose_subtitle(
     files: &[TorrentFile],
     chosen_video_name: &str,
     preferred_lang: Option<&str>,
 ) -> Option<usize> {
-    ranked_subtitle_candidates(files, chosen_video_name, preferred_lang)
-        .first()
-        .copied()
+    let (ranked, confirmed) = ranked_with_confirmed_count(files, chosen_video_name, preferred_lang);
+    if confirmed == 0 {
+        None
+    } else {
+        ranked.first().copied()
+    }
 }
 
 /// Parses one line of interactive subtitle-picker input into the
@@ -454,7 +485,7 @@ mod tests {
     }
 
     #[test]
-    fn choose_subtitle_tier_order_exact_then_language_then_largest() {
+    fn choose_subtitle_tier_order_exact_then_language_then_none() {
         // Both language-tagged: largest wins within the tier.
         let both_lang = vec![
             file(0, "Movie.mkv", 900),
@@ -480,13 +511,14 @@ mod tests {
         // A language tag on the video side keys the same way.
         let video_lang = vec![file(0, "Movie.en.srt", 10), file(1, "Other.srt", 5000)];
         assert_eq!(choose_subtitle(&video_lang, "Movie.en.mkv", None), Some(0));
-        // No exact or language match: largest subtitle overall.
+        // No exact or language match: the largest-overall tier is
+        // manual-only, so automatic selection picks nothing.
         let none_match = vec![
             file(0, "Movie.mkv", 900),
             file(1, "Other.en.srt", 10),
             file(2, "Another.srt", 5000),
         ];
-        assert_eq!(choose_subtitle(&none_match, "Movie.mkv", None), Some(2));
+        assert_eq!(choose_subtitle(&none_match, "Movie.mkv", None), None);
     }
 
     #[test]
@@ -549,21 +581,25 @@ mod tests {
             file(2, "Other.srt", 9000),
         ];
         assert_eq!(choose_subtitle(&tier3, "Movie.mkv", Some("en")), Some(1));
-        // (4) requested absent: any-tag stem match, largest in tier.
+        // (4) requested absent: any-tag stem match is manual-only
+        // when a language was requested but every stem match carries
+        // a different tag, so automatic selection picks nothing.
         let tier4 = vec![
             file(0, "Movie.fr.srt", 100),
             file(1, "Movie.pt.srt", 300),
             file(2, "Other.srt", 5000),
         ];
-        assert_eq!(choose_subtitle(&tier4, "Movie.mkv", Some("en")), Some(1));
-        // (5) requested present but on unrelated stems only:
-        // falls back to the largest subtitle overall.
+        assert_eq!(choose_subtitle(&tier4, "Movie.mkv", Some("en")), None);
+        // (5) requested present but on unrelated stems only: the
+        // largest-overall tier is manual-only, so automatic
+        // selection picks nothing (the requested language is not
+        // silently overridden by a differently-tagged largest file).
         let tier5 = vec![
             file(0, "Another.en.srt", 10),
             file(1, "Other.srt", 5000),
             file(2, "Third.pt.srt", 100),
         ];
-        assert_eq!(choose_subtitle(&tier5, "Movie.mkv", Some("en")), Some(1));
+        assert_eq!(choose_subtitle(&tier5, "Movie.mkv", Some("en")), None);
         // Within a requested tier, largest wins; ties: smallest index.
         let tied = vec![
             file(0, "Movie.en.srt", 300),
@@ -596,9 +632,11 @@ mod tests {
             );
         }
         // A bare language does not match a region-tagged file as the
-        // requested tag, but tier (4) still picks it over unrelated.
+        // requested tag, and the any-tag stem-match tier is
+        // manual-only once a language was requested, so automatic
+        // selection picks nothing.
         let files = vec![file(0, "Movie.en-US.srt", 10), file(1, "Other.srt", 9000)];
-        assert_eq!(choose_subtitle(&files, "Movie.mkv", Some("en")), Some(0));
+        assert_eq!(choose_subtitle(&files, "Movie.mkv", Some("en")), None);
         // No preference: the requested-language tiers do not apply
         // (largest wins within the stem-key tier).
         let files = vec![file(0, "Movie.en.srt", 10), file(1, "Movie.fr.srt", 5000)];
@@ -606,7 +644,9 @@ mod tests {
     }
 
     #[test]
-    fn choose_subtitle_falls_back_to_the_largest_subtitle() {
+    fn choose_subtitle_has_no_largest_overall_fallback_but_largest_wins_within_a_confirmed_tier() {
+        // Only unrelated subtitles: the largest-overall tier is
+        // manual-only, so automatic selection picks nothing.
         let files = vec![
             file(0, "Movie.mkv", 900),
             file(1, "a.srt", 100),
@@ -614,14 +654,77 @@ mod tests {
             file(3, "c.sub", 200),
             file(4, "d.jpg", 9999),
         ];
-        assert_eq!(choose_subtitle(&files, "Movie.mkv", None), Some(2));
-        // Among stem matches the largest wins too.
+        assert_eq!(choose_subtitle(&files, "Movie.mkv", None), None);
+        // Among confirmed (exact-stem) matches the largest wins.
         let multi = vec![
             file(0, "Movie.mkv", 900),
             file(1, "Movie.srt", 100),
             file(2, "movie.ASS", 300),
         ];
         assert_eq!(choose_subtitle(&multi, "Movie.mkv", None), Some(2));
+    }
+
+    #[test]
+    fn no_auto_pick_when_only_unrelated_or_largest_candidates_exist() {
+        // No language requested: unrelated stems only.
+        let files = vec![
+            file(0, "a.srt", 100),
+            file(1, "b.ass", 300),
+            file(2, "c.sub", 200),
+        ];
+        assert_eq!(choose_subtitle(&files, "Movie.mkv", None), None);
+        // Language requested: the requested tag on an unrelated stem
+        // is not a confirmed match (sync is unproven), and the
+        // largest overall is manual-only.
+        let files = vec![file(0, "Another.en.srt", 10), file(1, "Other.srt", 5000)];
+        assert_eq!(choose_subtitle(&files, "Movie.mkv", Some("en")), None);
+        assert_eq!(choose_subtitle(&files, "Movie.mkv", None), None);
+    }
+
+    #[test]
+    fn no_auto_pick_when_only_any_tag_stem_match_and_a_language_was_requested() {
+        let files = vec![
+            file(0, "Movie.fr.srt", 100),
+            file(1, "Movie.pt.srt", 300),
+            file(2, "Other.srt", 5000),
+        ];
+        // Sync matches but the language contradicts the request:
+        // manual-only.
+        assert_eq!(choose_subtitle(&files, "Movie.mkv", Some("en")), None);
+        // Without a language request the same stem-match tier is
+        // confirmed (largest wins within it).
+        assert_eq!(choose_subtitle(&files, "Movie.mkv", None), Some(1));
+    }
+
+    #[test]
+    fn manual_ranking_still_surfaces_all_candidates_when_no_auto_pick_exists() {
+        let files = vec![
+            file(0, "Movie.mkv", 900),
+            file(1, "Movie.fr.srt", 100),
+            file(2, "Movie.pt.srt", 300),
+            file(3, "Other.srt", 5000),
+            file(4, "Another.en.srt", 10),
+        ];
+        // With `en` requested nothing is confirmed, yet the manual
+        // ranking still lists every candidate: any-tag stem matches
+        // largest-first, then the rest largest-first.
+        let ranked = ranked_subtitle_candidates(&files, "Movie.mkv", Some("en"));
+        assert_eq!(ranked, vec![2, 1, 3, 4]);
+        assert_eq!(choose_subtitle(&files, "Movie.mkv", Some("en")), None);
+        let mut sorted = ranked.clone();
+        sorted.sort_unstable();
+        assert_eq!(sorted, subtitle_candidates(&files));
+        // Largest-only ranking is likewise unchanged for manual use.
+        let unrelated = vec![
+            file(0, "a.srt", 100),
+            file(1, "b.ass", 300),
+            file(2, "c.sub", 200),
+        ];
+        assert_eq!(
+            ranked_subtitle_candidates(&unrelated, "Movie.mkv", None),
+            vec![1, 2, 0]
+        );
+        assert_eq!(choose_subtitle(&unrelated, "Movie.mkv", None), None);
     }
 
     #[test]
@@ -740,7 +843,7 @@ mod tests {
     }
 
     #[test]
-    fn ranked_subtitle_candidates_first_entry_matches_choose_subtitle_winner_on_fixture_shapes() {
+    fn choose_subtitle_winner_is_gated_on_fixture_shapes_while_ranking_keeps_every_candidate() {
         let cases = vec![
             (
                 vec![
@@ -771,7 +874,8 @@ mod tests {
                 ],
                 "Movie.mkv",
                 None,
-                Some(2),
+                // Largest overall is manual-only: no auto-pick.
+                None,
             ),
             (
                 vec![file(0, "Movie.srt", 10), file(1, "Movie.en.srt", 5000)],
@@ -787,7 +891,8 @@ mod tests {
                 ],
                 "Movie.mkv",
                 Some("en"),
-                Some(1),
+                // Only manual-only tiers remain: no auto-pick.
+                None,
             ),
             (vec![file(0, "Movie.mkv", 900)], "Movie.mkv", None, None),
             (vec![], "Movie.mkv", None, None),
@@ -795,14 +900,16 @@ mod tests {
         for (files, video, lang, winner) in cases {
             let ranked = ranked_subtitle_candidates(&files, video, lang);
             assert_eq!(
-                ranked.first().copied(),
+                choose_subtitle(&files, video, lang),
                 winner,
                 "video {video} lang {lang:?}"
             );
-            assert_eq!(
-                ranked.first().copied(),
-                choose_subtitle(&files, video, lang)
-            );
+            // A confirmed winner is the head of the manual ranking;
+            // when only manual-only tiers remain the ranking still
+            // lists every candidate but nothing is auto-picked.
+            if winner.is_some() {
+                assert_eq!(ranked.first().copied(), winner, "video {video}");
+            }
             let mut sorted = ranked.clone();
             sorted.sort_unstable();
             assert_eq!(sorted, subtitle_candidates(&files), "video {video}");
