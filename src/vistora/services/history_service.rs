@@ -4,6 +4,7 @@
 //! pure derivations (`next_episode`, watched checks) are safe anywhere and
 //! are exposed over an in-memory snapshot.
 
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
 use crate::history::{self, HistoryKind};
@@ -203,6 +204,57 @@ fn resume_from_entries(
         .filter(|secs| *secs > 3)
 }
 
+/// Resume positions for `title`, keyed for page rendering: `""` for the
+/// movie/non-episode entry, `"S01E02"` for each episode entry that carries
+/// a usable position.
+///
+/// Loads the shared history file once and delegates to
+/// [`resume_positions_from_entries`]; only positions
+/// [`resume_from_entries`] accepts (carried, most recently played wins,
+/// greater than 3 seconds) appear. Synchronous small-file read like
+/// [`resume_position_secs`], but one load serves a whole details page
+/// instead of one load per episode row.
+#[must_use]
+pub fn resume_positions_for_title(title: &str) -> HashMap<String, u64> {
+    let loaded = history::load(&history_path());
+    resume_positions_from_entries(&loaded.entries, title)
+}
+
+/// Pure core of [`resume_positions_for_title`] over already-loaded entries.
+fn resume_positions_from_entries(
+    entries: &[history::HistoryEntry],
+    title: &str,
+) -> HashMap<String, u64> {
+    let needle = crate::util::normalize(title);
+    let mut labels: HashSet<String> = HashSet::new();
+    for entry in entries {
+        if crate::util::normalize(&entry.title) != needle {
+            continue;
+        }
+        match entry.kind {
+            HistoryKind::Movie => {
+                labels.insert(String::new());
+            }
+            HistoryKind::Episode => {
+                if let (Some(season), Some(episode)) = (entry.season, entry.episode) {
+                    labels.insert(format!("S{season:02}E{episode:02}"));
+                }
+            }
+        }
+    }
+    labels
+        .into_iter()
+        .filter_map(|label| {
+            let query = if label.is_empty() {
+                None
+            } else {
+                Some(label.as_str())
+            };
+            resume_from_entries(entries, title, query).map(|secs| (label, secs))
+        })
+        .collect()
+}
+
 /// Format a resume position as `1:23:04` (or empty when unknown).
 #[must_use]
 pub fn format_position(position_secs: Option<u64>) -> String {
@@ -387,5 +439,25 @@ mod tests {
                 "label {label:?}"
             );
         }
+    }
+
+    #[test]
+    fn resume_positions_map_keys_movie_empty_and_episodes_by_label() {
+        use std::collections::HashMap;
+        let entries = vec![
+            movie("Dark", 100, Some(42)),
+            episode("Dark", 1, 2, 100, Some(600)),
+            episode("Dark", 1, 2, 200, Some(1200)),
+            episode("Dark", 1, 3, 200, Some(3)),
+            episode("Dark", 1, 4, 200, None),
+            episode("Other", 1, 2, 200, Some(999)),
+        ];
+        let expected: HashMap<String, u64> = [(String::new(), 42), ("S01E02".to_string(), 1200)]
+            .into_iter()
+            .collect();
+        // Most recent positioned episode wins; <=3s and position-less
+        // entries are omitted; other titles never leak in.
+        assert_eq!(resume_positions_from_entries(&entries, "dark"), expected);
+        assert!(resume_positions_from_entries(&entries, "Unknown").is_empty());
     }
 }

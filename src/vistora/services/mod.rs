@@ -16,6 +16,7 @@ pub mod playback_decision;
 pub mod playback_service;
 pub mod remux_service;
 pub mod report_service;
+pub mod search_recents;
 pub mod search_service;
 pub mod settings_service;
 pub mod stream_format_service;

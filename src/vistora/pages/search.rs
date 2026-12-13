@@ -6,6 +6,8 @@
 //! `catalog_service::CatalogFilters` (the compact filter bar below),
 //! mirroring the Explore controls over a different item list.
 
+use std::rc::Rc;
+
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -13,7 +15,7 @@ use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::Disableable as _;
 use gpui_kit::component::Sizable as _;
 use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::{div, App, IntoElement, ParentElement as _, Styled as _};
+use gpui_kit::{div, App, IntoElement, ParentElement as _, Styled as _, Window};
 
 use super::PlayHandler;
 use crate::vistora::components::filter_bar::filter_bar;
@@ -47,6 +49,33 @@ pub enum SearchState {
         /// Backend error message.
         message: String,
     },
+}
+
+/// Recent-search activation: fills the top-bar field with the chosen
+/// query and submits it.
+pub type RecentHandler = Rc<dyn Fn(&str, &mut Window, &mut App)>;
+
+/// Recently submitted queries, most recent first, shown only before any
+/// search has run. Clicking one fills the search field and submits it.
+fn render_recents(recents: &[String], on_recent: &RecentHandler, cx: &mut App) -> impl IntoElement {
+    let mut section = v_flex().gap_2().child(
+        div()
+            .text_sm()
+            .font_semibold()
+            .text_color(cx.theme().foreground)
+            .child("Recent searches"),
+    );
+    for (index, query) in recents.iter().enumerate() {
+        let handler = on_recent.clone();
+        let query = query.clone();
+        section = section.child(
+            Button::new(format!("search-recent-{index}"))
+                .small()
+                .label(query.clone())
+                .on_click(move |_, window, cx| handler(&query, window, cx)),
+        );
+    }
+    section
 }
 
 /// Render the Search page body (the input lives in the top bar).
@@ -96,6 +125,7 @@ fn render_result_cell(
 pub fn render(
     state: &SearchState,
     results: &[MediaRef],
+    recents: &[String],
     filters: CatalogFilters,
     columns: usize,
     watchlisted: &dyn Fn(&str) -> bool,
@@ -103,6 +133,7 @@ pub fn render(
     on_toggle_watchlist: WatchlistHandler,
     on_play: PlayHandler,
     on_set_filters: SetFiltersHandler,
+    on_recent_search: RecentHandler,
     cx: &mut App,
 ) -> impl IntoElement {
     let mut page = v_flex().gap_4().p_6();
@@ -115,9 +146,12 @@ pub fn render(
     );
     match state {
         SearchState::Idle => {
+            if !recents.is_empty() {
+                page = page.child(render_recents(recents, &on_recent_search, cx));
+            }
             page = page.child(empty_state(
                 "Search movies, series, files and URLs",
-                "Type a title, paste a link, or give a file path in the search bar and press Enter. Titles check your local library first, then the catalog engines.",
+                "Type a title, paste a link, or give a file path in the search bar — search runs as you type, and Enter runs it immediately. Titles check your local library first, then the catalog engines.",
                 cx,
             ));
         }

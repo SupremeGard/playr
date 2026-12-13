@@ -2,6 +2,7 @@
 //! honest placeholders until the metadata services land (Phase 5); local
 //! copies and playback/watchlist actions are wired to real services now.
 
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use gpui_kit::assets::IconName;
@@ -20,13 +21,57 @@ use super::PlayHandler;
 use crate::vistora::components::poster_card::WatchlistHandler;
 use crate::vistora::components::states::{empty_state, loading_state};
 use crate::vistora::services::episode_service::{
-    next_unwatched, season_label, EpisodeView, SeriesEpisodes,
+    next_unwatched, season_label, season_progress, EpisodeView, SeasonProgress, SeriesEpisodes,
 };
+use crate::vistora::services::history_service::format_position;
 use crate::vistora::services::MediaRef;
 
 /// "Report adult content" callback (shell records title+source for
 /// admin review and surfaces the outcome via its status line).
 pub type ReportHandler = Rc<dyn Fn(MediaRef, &mut gpui_kit::Window, &mut gpui_kit::App)>;
+
+/// Resume position for `episode_label` (`None` → the movie/non-episode
+/// `""` key) from a precomputed resume map, when it is over 3 seconds.
+/// Pure; the map is built by the caller (see
+/// `history_service::resume_positions_for_title`), so the page does no I/O.
+fn resume_position(map: &HashMap<String, u64>, episode_label: Option<&str>) -> Option<u64> {
+    map.get(episode_label.unwrap_or(""))
+        .copied()
+        .filter(|secs| *secs > 3)
+}
+
+/// `"Resume at {m:ss}"` for a resume position over 3 seconds, else empty.
+/// Mirrors home.rs's hero chip text (and its `format_position` shape);
+/// the near-end case is settled at apply time in the player, so any
+/// position the history layer accepted is labelled here.
+fn episode_resume_label(position: Option<u64>) -> String {
+    position
+        .filter(|secs| *secs > 3)
+        .map_or_else(String::new, |secs| {
+            format!("Resume at {}", format_position(Some(secs)))
+        })
+}
+
+/// Primary play-button label: resume text when the selected item/episode
+/// has a usable resume position, else plain `"Play"`.
+fn play_button_label(position: Option<u64>) -> String {
+    let label = episode_resume_label(position);
+    if label.is_empty() {
+        "Play".to_string()
+    } else {
+        label
+    }
+}
+
+/// Season header text, e.g. `"Season 2 — 1/3 watched"` (`0` → `"Specials …"`).
+fn season_header_text(progress: &SeasonProgress) -> String {
+    format!(
+        "{} — {}/{} watched",
+        season_label(progress.season),
+        progress.watched,
+        progress.total
+    )
+}
 
 /// Meta entries as small muted-looking chips (year · rating · kind · genres …).
 fn meta_row(meta: &[String], cx: &mut App) -> impl IntoElement {
@@ -53,6 +98,7 @@ fn meta_row(meta: &[String], cx: &mut App) -> impl IntoElement {
 fn action_row(
     media: &MediaRef,
     in_watchlist: bool,
+    play_label: &str,
     on_play: &PlayHandler,
     on_toggle_watchlist: &WatchlistHandler,
     on_report: &ReportHandler,
@@ -70,7 +116,7 @@ fn action_row(
             Button::new("details-play")
                 .primary()
                 .icon(IconName::Play)
-                .label("Play")
+                .label(play_label.to_string())
                 .disabled(!can_play)
                 .on_click(move |_, window, cx| play(play_media.clone(), window, cx)),
         )
@@ -98,6 +144,7 @@ fn info_block(
     media: &MediaRef,
     meta: &[String],
     in_watchlist: bool,
+    play_label: &str,
     on_play: &PlayHandler,
     on_toggle_watchlist: &WatchlistHandler,
     on_report: &ReportHandler,
@@ -150,6 +197,7 @@ fn info_block(
     block.child(action_row(
         media,
         in_watchlist,
+        play_label,
         on_play,
         on_toggle_watchlist,
         on_report,
@@ -163,6 +211,7 @@ fn render_hero(
     media: &MediaRef,
     meta: &[String],
     in_watchlist: bool,
+    play_label: &str,
     on_play: &PlayHandler,
     on_toggle_watchlist: &WatchlistHandler,
     on_report: &ReportHandler,
@@ -200,6 +249,7 @@ fn render_hero(
                         media,
                         meta,
                         in_watchlist,
+                        play_label,
                         on_play,
                         on_toggle_watchlist,
                         on_report,
@@ -235,6 +285,7 @@ fn render_hero(
         media,
         meta,
         in_watchlist,
+        play_label,
         on_play,
         on_toggle_watchlist,
         on_report,
@@ -253,7 +304,9 @@ fn render_hero(
 
 /// Render details for `media` (`None` → empty state).
 // DTO + handler params are passed directly (see home.rs rationale).
-#[allow(clippy::too_many_arguments)]
+// The resume map is the app-built std `HashMap` (history_service), not a
+// caller-chosen hasher, hence the implicit-hasher allowance.
+#[allow(clippy::too_many_arguments, clippy::implicit_hasher)]
 pub fn render(
     media: Option<&MediaRef>,
     in_watchlist: bool,
@@ -261,6 +314,7 @@ pub fn render(
     episodes: Option<&SeriesEpisodes>,
     episodes_loading: bool,
     episodes_error: Option<&str>,
+    resume_positions: &HashMap<String, u64>,
     on_play: PlayHandler,
     on_toggle_watchlist: WatchlistHandler,
     on_report: ReportHandler,
@@ -296,10 +350,16 @@ pub fn render(
         meta.push(media.genres.join(", "));
     }
 
+    let play_label = play_button_label(resume_position(
+        resume_positions,
+        media.episode_label.as_deref(),
+    ));
+
     page = page.child(render_hero(
         media,
         &meta,
         in_watchlist,
+        &play_label,
         &on_play,
         &on_toggle_watchlist,
         &on_report,
@@ -328,6 +388,7 @@ pub fn render(
             episodes,
             episodes_loading,
             episodes_error,
+            resume_positions,
             &on_play,
             cx,
         ));
@@ -364,6 +425,7 @@ fn episode_media_ref(media: &MediaRef, season: u32, episode: u32) -> MediaRef {
 fn render_episode_row(
     media: &MediaRef,
     episode: &EpisodeView,
+    resume_positions: &HashMap<String, u64>,
     on_play: &PlayHandler,
     cx: &mut App,
 ) -> impl IntoElement {
@@ -398,6 +460,19 @@ fn render_episode_row(
                 })
                 .child(title.clone()),
         );
+    let resume_label = episode_resume_label(resume_position(
+        resume_positions,
+        Some(&format!("S{:02}E{:02}", episode.season, episode.episode)),
+    ));
+    if !resume_label.is_empty() {
+        row = row.child(
+            div()
+                .flex_shrink_0()
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .child(resume_label),
+        );
+    }
     if watched {
         row = row.child(
             div()
@@ -431,6 +506,7 @@ fn render_episodes(
     episodes: Option<&SeriesEpisodes>,
     loading: bool,
     error: Option<&str>,
+    resume_positions: &HashMap<String, u64>,
     on_play: &PlayHandler,
     cx: &mut App,
 ) -> impl IntoElement {
@@ -509,10 +585,16 @@ fn render_episodes(
                 .text_base()
                 .font_semibold()
                 .text_color(cx.theme().foreground)
-                .child(season_label(season.season)),
+                .child(season_header_text(&season_progress(season))),
         );
         for episode in &season.episodes {
-            section = section.child(render_episode_row(media, episode, on_play, cx));
+            section = section.child(render_episode_row(
+                media,
+                episode,
+                resume_positions,
+                on_play,
+                cx,
+            ));
         }
     }
     section
@@ -562,5 +644,69 @@ mod tests {
         assert_eq!(ep.episode_label.as_deref(), Some("S01E02"));
         // The backend target token is unchanged.
         assert_eq!(ep.play_target.as_deref(), Some("Dark s01e02"));
+    }
+
+    #[test]
+    fn play_button_label_resumes_only_above_three_seconds() {
+        assert_eq!(play_button_label(None), "Play");
+        assert_eq!(play_button_label(Some(0)), "Play");
+        assert_eq!(play_button_label(Some(3)), "Play");
+        assert_eq!(play_button_label(Some(4)), "Resume at 0:04");
+        assert_eq!(play_button_label(Some(65)), "Resume at 1:05");
+        assert_eq!(play_button_label(Some(3661)), "Resume at 1:01:01");
+    }
+
+    #[test]
+    fn episode_resume_label_is_empty_at_or_below_three_seconds() {
+        assert_eq!(episode_resume_label(None), "");
+        assert_eq!(episode_resume_label(Some(3)), "");
+        assert_eq!(episode_resume_label(Some(83)), "Resume at 1:23");
+    }
+
+    #[test]
+    fn resume_lookup_keys_movie_on_empty_label_and_episodes_on_sxxexx() {
+        use std::collections::HashMap;
+        let map: HashMap<String, u64> = [
+            (String::new(), 42),
+            ("S01E02".to_string(), 1200),
+            ("S01E03".to_string(), 2),
+        ]
+        .into_iter()
+        .collect();
+        // No episode label: the movie/non-episode entry ("" key).
+        assert_eq!(resume_position(&map, None), Some(42));
+        // Full SxxExx label: that episode's entry only.
+        assert_eq!(resume_position(&map, Some("S01E02")), Some(1200));
+        // A position at/below 3s never surfaces, even if present in the map.
+        assert_eq!(resume_position(&map, Some("S01E03")), None);
+        assert_eq!(resume_position(&map, Some("S02E01")), None);
+    }
+
+    #[test]
+    fn season_header_text_shows_label_and_watched_fraction() {
+        assert_eq!(
+            season_header_text(&SeasonProgress {
+                season: 0,
+                watched: 1,
+                total: 2,
+            }),
+            "Specials — 1/2 watched"
+        );
+        assert_eq!(
+            season_header_text(&SeasonProgress {
+                season: 2,
+                watched: 3,
+                total: 3,
+            }),
+            "Season 2 — 3/3 watched"
+        );
+        assert_eq!(
+            season_header_text(&SeasonProgress {
+                season: 1,
+                watched: 0,
+                total: 0,
+            }),
+            "Season 1 — 0/0 watched"
+        );
     }
 }

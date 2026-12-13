@@ -183,20 +183,92 @@ pub fn next_unwatched(series: &SeriesEpisodes) -> Option<NextEpisode> {
     })
 }
 
+/// Watched/total counts for one season.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SeasonProgress {
+    /// Season number. Season `0` is specials.
+    pub season: u32,
+    /// Episodes with `watched == true`.
+    pub watched: usize,
+    /// All episodes in the season.
+    pub total: usize,
+}
+
+impl SeasonProgress {
+    /// Episodes in this season not yet watched (`total - watched`).
+    #[must_use]
+    pub const fn unwatched(self) -> usize {
+        self.total - self.watched
+    }
+}
+
+/// Watched/total counts for a whole series: per season plus overall.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SeriesProgress {
+    /// Per-season counts, in the series' stored season order.
+    pub seasons: Vec<SeasonProgress>,
+    /// Watched episodes across all seasons.
+    pub watched: usize,
+    /// All episodes across all seasons.
+    pub total: usize,
+}
+
+impl SeriesProgress {
+    /// Episodes in the series not yet watched (`total - watched`).
+    #[must_use]
+    pub const fn unwatched(&self) -> usize {
+        self.total - self.watched
+    }
+}
+
+/// Watched/total for one season. Pure: no network, no I/O.
+///
+/// Reads the per-episode `watched` flags (already derived from the
+/// caller's watched set when the series was grouped), so this is the
+/// single counting core behind [`series_progress`] and
+/// [`unwatched_count`]. Season `0` (specials) counts like any other
+/// season — unlike [`next_unwatched`], no specials deprioritisation
+/// applies; only numbered season-`0` episodes exist at this layer
+/// (TVMaze parsing skips unnumbered specials).
+#[must_use]
+pub fn season_progress(season: &SeasonEpisodes) -> SeasonProgress {
+    SeasonProgress {
+        season: season.season,
+        watched: season
+            .episodes
+            .iter()
+            .filter(|episode| episode.watched)
+            .count(),
+        total: season.episodes.len(),
+    }
+}
+
+/// Per-season and overall watched/total for `series`. Pure: no network,
+/// no I/O. See [`season_progress`] for the counting and specials rules.
+#[must_use]
+pub fn series_progress(series: &SeriesEpisodes) -> SeriesProgress {
+    let seasons: Vec<SeasonProgress> = series.seasons.iter().map(season_progress).collect();
+    SeriesProgress {
+        watched: seasons.iter().map(|p| p.watched).sum(),
+        total: seasons.iter().map(|p| p.total).sum(),
+        seasons,
+    }
+}
+
 /// Number of unwatched episodes in `series`, across all seasons including
 /// season `0` (specials). Pure: no network, no I/O.
 ///
 /// Unlike [`next_unwatched`], this count applies no specials rule: every
 /// episode with `watched == false` counts, season `0` included. An empty
-/// series (or one with every episode watched) counts as `0`.
+/// series (or one with every episode watched) counts as `0`. Delegates to
+/// [`season_progress`] so there is exactly one counting implementation.
 #[must_use]
 pub fn unwatched_count(series: &SeriesEpisodes) -> usize {
     series
         .seasons
         .iter()
-        .flat_map(|season| season.episodes.iter())
-        .filter(|episode| !episode.watched)
-        .count()
+        .map(|s| season_progress(s).unwatched())
+        .sum()
 }
 
 /// Group `infos` by season, ascending within and across seasons, marking
@@ -519,5 +591,97 @@ mod tests {
             season_group(2, vec![view(2, 1, Some("Back"), true)]),
         ]);
         assert_eq!(unwatched_count(&show), 3);
+    }
+
+    #[test]
+    fn season_progress_counts_watched_and_total_per_season_and_overall() {
+        // Table: (case, series, per-season (season,watched,total), overall)
+        // Specials (season 0) count like every other season here; only
+        // numbered season-0 episodes reach this layer at all (TVMaze
+        // parsing skips unnumbered specials), unlike `next_unwatched`
+        // where specials are deprioritised.
+        type ProgressCase = (
+            &'static str,
+            SeriesEpisodes,
+            Vec<(u32, usize, usize)>,
+            (usize, usize),
+        );
+        let cases: Vec<ProgressCase> = vec![
+            ("empty series", series(vec![]), vec![], (0, 0)),
+            (
+                "empty season group",
+                series(vec![season_group(1, vec![])]),
+                vec![(1, 0, 0)],
+                (0, 0),
+            ),
+            (
+                "all watched incl numbered specials",
+                series(vec![
+                    season_group(
+                        0,
+                        vec![
+                            view(0, 1, Some("Special"), true),
+                            view(0, 2, Some("Extra"), true),
+                        ],
+                    ),
+                    season_group(
+                        1,
+                        vec![
+                            view(1, 1, Some("Pilot"), true),
+                            view(1, 2, Some("The Fire"), true),
+                        ],
+                    ),
+                ]),
+                vec![(0, 2, 2), (1, 2, 2)],
+                (4, 4),
+            ),
+            (
+                "partial across seasons incl specials",
+                series(vec![
+                    season_group(
+                        0,
+                        vec![
+                            view(0, 1, Some("Special"), true),
+                            view(0, 2, Some("Extra"), false),
+                        ],
+                    ),
+                    season_group(
+                        1,
+                        vec![
+                            view(1, 1, Some("Pilot"), true),
+                            view(1, 2, Some("The Fire"), false),
+                            view(1, 3, Some("Manhunt"), false),
+                        ],
+                    ),
+                    season_group(2, vec![view(2, 1, Some("Back"), false)]),
+                ]),
+                vec![(0, 1, 2), (1, 1, 3), (2, 0, 1)],
+                (2, 6),
+            ),
+        ];
+        for (case, show, expected_seasons, expected_overall) in cases {
+            let progress = series_progress(&show);
+            let seasons: Vec<(u32, usize, usize)> = progress
+                .seasons
+                .iter()
+                .map(|p| (p.season, p.watched, p.total))
+                .collect();
+            assert_eq!(seasons, expected_seasons, "case: {case}");
+            assert_eq!(
+                (progress.watched, progress.total),
+                expected_overall,
+                "case: {case}"
+            );
+            // The single counting core backs `unwatched_count` too.
+            assert_eq!(
+                unwatched_count(&show),
+                progress.total - progress.watched,
+                "case: {case}"
+            );
+            for (season, expected) in show.seasons.iter().zip(&progress.seasons) {
+                assert_eq!(season_progress(season), *expected, "case: {case}");
+                assert_eq!(expected.unwatched(), expected.total - expected.watched);
+            }
+        }
     }
 }

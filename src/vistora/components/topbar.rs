@@ -2,8 +2,10 @@
 //!
 //! The field is a retained `InputState` owned by the shell view; this
 //! component only renders it (with the search affordance) and forwards the
-//! toggle command. Submitting (Enter) is handled by the shell's
-//! subscription, not here.
+//! toggle command. Submitting (Enter) and the debounced search on edits
+//! are handled by the shell's subscription, not here; recent searches
+//! are listed on the Search page, not in a dropdown here. The field's
+//! element id (`search-input`) is load-bearing for UI tests.
 
 use std::rc::Rc;
 

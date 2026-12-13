@@ -38,6 +38,7 @@ use super::services::playback_decision::{
 use super::services::playback_service::{PlayRequest, PlaybackEvent};
 use super::services::remux_service;
 use super::services::report_service;
+use super::services::search_recents;
 use super::services::settings_service::{self, UserSettings};
 use super::services::stream_format_service::{self, EmbedPlan};
 use super::services::watchlist_service::WatchlistItem;
@@ -321,6 +322,10 @@ pub struct VistoraView {
     search_state: SearchState,
     search_results: Vec<MediaRef>,
     search_revision: u64,
+    /// Recently submitted queries, most recent first (bounded in
+    /// `search_recents`); loaded once at construction and persisted on
+    /// every submit.
+    recent_searches: Vec<String>,
 
     selected: Option<MediaRef>,
     local_copy: Option<String>,
@@ -696,6 +701,22 @@ fn debounce_allows(last: Option<Instant>, now: Instant) -> bool {
         now.checked_duration_since(at)
             .is_some_and(|elapsed| elapsed >= COMMAND_DEBOUNCE)
     })
+}
+
+/// Idle time after the last search-field edit before a debounced
+/// search fires.
+const SEARCH_DEBOUNCE: Duration = Duration::from_millis(300);
+
+/// Whether a debounced search captured at `captured_revision` may fire
+/// against `current_revision`: only when no newer edit (or explicit
+/// submit) has bumped the revision since it was scheduled, and the
+/// query is non-empty.
+const fn search_debounce_should_fire(
+    captured_revision: u64,
+    current_revision: u64,
+    query_empty: bool,
+) -> bool {
+    !query_empty && captured_revision == current_revision
 }
 
 /// Whether a polling gesture counter (`esc`/`fs`, monotonic per
@@ -1088,12 +1109,22 @@ impl VistoraView {
                 .placeholder("Search titles, paste a URL or magnet, or name a local file…")
         });
         let focus = cx.focus_handle().tab_stop(true);
-        let subscription = cx.subscribe_in(&search, window, |this, state, event, window, cx| {
-            if matches!(event, InputEvent::PressEnter { .. }) {
-                let query = state.read(cx).value().to_string();
-                this.submit_search(&query, window, cx);
-            }
-        });
+        let subscription =
+            cx.subscribe_in(
+                &search,
+                window,
+                |this, state, event, _window, cx| match event {
+                    InputEvent::PressEnter { .. } => {
+                        let query = state.read(cx).value().to_string();
+                        this.submit_search(&query, cx);
+                    }
+                    InputEvent::Change => {
+                        let query = state.read(cx).value().to_string();
+                        this.on_search_text_changed(&query, cx);
+                    }
+                    _ => {}
+                },
+            );
         let (explore_query, explore_query_subscription) = Self::new_explore_query(window, cx);
 
         let settings = settings_service::load();
@@ -1115,6 +1146,7 @@ impl VistoraView {
             search_state: SearchState::Idle,
             search_results: Vec::new(),
             search_revision: 0,
+            recent_searches: search_recents::list(),
             selected: None,
             local_copy: None,
             episodes_state: EpisodesState::Idle,
@@ -1280,11 +1312,54 @@ impl VistoraView {
         self.tasks.push(task);
     }
 
-    fn submit_search(&mut self, raw: &str, _window: &mut Window, cx: &mut Context<Self>) {
+    /// Record a submitted query in the recents list and persist it.
+    /// Save failures are non-fatal (the in-memory list still updates):
+    /// a search must never fail because its history could not be written.
+    fn record_recent_search(&mut self, query: &str) {
+        if !search_recents::record(&mut self.recent_searches, query) {
+            return;
+        }
+        if let Err(message) = search_recents::save(&self.recent_searches) {
+            eprintln!("playr/vistora: could not save search recents: {message}");
+        }
+    }
+
+    /// Search-field edit handler (debounce): bump the revision so any
+    /// pending debounce timer and any in-flight search completion go
+    /// stale, then schedule a search after [`SEARCH_DEBOUNCE`] of idle.
+    /// The timer task re-checks the revision via
+    /// [`search_debounce_should_fire`] before submitting, so an Enter
+    /// submit (which bumps the revision in [`Self::submit_search`])
+    /// cancels the pending debounced search. An emptied field clears
+    /// the results back to idle instead of searching.
+    fn on_search_text_changed(&mut self, raw: &str, cx: &mut Context<Self>) {
+        self.search_revision = self.search_revision.saturating_add(1);
+        let revision = self.search_revision;
+        let query = raw.trim().to_string();
+        if query.is_empty() {
+            self.search_state = SearchState::Idle;
+            self.search_results.clear();
+            cx.notify();
+            return;
+        }
+        let task = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(SEARCH_DEBOUNCE).await;
+            let _ = this.update(cx, |view, cx| {
+                if !search_debounce_should_fire(revision, view.search_revision, query.is_empty()) {
+                    return; // superseded by a newer edit or an Enter submit
+                }
+                view.submit_search(&query, cx);
+            });
+        });
+        self.tasks.push(task);
+    }
+
+    fn submit_search(&mut self, raw: &str, cx: &mut Context<Self>) {
         let query = raw.trim().to_string();
         if query.is_empty() {
             return;
         }
+        self.record_recent_search(&query);
         self.search_revision = self.search_revision.saturating_add(1);
         let revision = self.search_revision;
 
@@ -3208,6 +3283,7 @@ impl VistoraView {
         pages::search::render(
             &self.search_state,
             &self.search_results,
+            &self.recent_searches,
             self.search_filters.clone(),
             columns,
             watchlisted,
@@ -3215,6 +3291,7 @@ impl VistoraView {
             handlers.watch.clone(),
             handlers.play.clone(),
             handlers.set_search_filters.clone(),
+            handlers.recent_search.clone(),
             cx,
         )
         .into_any_element()
@@ -3245,27 +3322,36 @@ impl VistoraView {
             .into_any_element(),
             Page::Explore => self.render_explore_page(handlers, columns, &watchlisted, cx),
             Page::Search => self.render_search_page(handlers, columns, &watchlisted, cx),
-            Page::Details => pages::details::render(
-                self.selected.as_ref(),
-                self.selected
+            Page::Details => {
+                let resume_positions = self
+                    .selected
                     .as_ref()
-                    .is_some_and(|media| self.watchlisted(&media.id)),
-                self.local_copy.as_deref(),
-                match &self.episodes_state {
-                    EpisodesState::Ready(series) => Some(series),
-                    _ => None,
-                },
-                matches!(self.episodes_state, EpisodesState::Loading),
-                match &self.episodes_state {
-                    EpisodesState::Failed(message) => Some(message.as_str()),
-                    _ => None,
-                },
-                handlers.play.clone(),
-                handlers.watch.clone(),
-                handlers.report.clone(),
-                cx,
-            )
-            .into_any_element(),
+                    .map_or_else(std::collections::HashMap::new, |media| {
+                        history_service::resume_positions_for_title(&media.title)
+                    });
+                pages::details::render(
+                    self.selected.as_ref(),
+                    self.selected
+                        .as_ref()
+                        .is_some_and(|media| self.watchlisted(&media.id)),
+                    self.local_copy.as_deref(),
+                    match &self.episodes_state {
+                        EpisodesState::Ready(series) => Some(series),
+                        _ => None,
+                    },
+                    matches!(self.episodes_state, EpisodesState::Loading),
+                    match &self.episodes_state {
+                        EpisodesState::Failed(message) => Some(message.as_str()),
+                        _ => None,
+                    },
+                    &resume_positions,
+                    handlers.play.clone(),
+                    handlers.watch.clone(),
+                    handlers.report.clone(),
+                    cx,
+                )
+                .into_any_element()
+            }
             Page::Watchlist => pages::watchlist::render(
                 &self.watchlist,
                 &handlers.remove,
@@ -3378,6 +3464,7 @@ impl VistoraView {
     fn build_handlers(
         entity: &Entity<Self>,
         explore_query: &Entity<InputState>,
+        search_input: &Entity<InputState>,
     ) -> (
         components::sidebar::SelectHandler,
         components::topbar::ToggleHandler,
@@ -3456,6 +3543,22 @@ impl VistoraView {
         };
         let (on_set_filters, on_set_search_filters) =
             Self::build_filter_handlers(entity, explore_query);
+        let on_recent_search: pages::search::RecentHandler = {
+            let entity = entity.clone();
+            let search_input = search_input.clone();
+            Rc::new(move |query, window, cx| {
+                let query = query.to_string();
+                // `set_value` does not emit `InputEvent::Change`, so no
+                // debounced search is scheduled for the filled text; the
+                // explicit submit below is the only search.
+                search_input.update(cx, |state, cx| {
+                    state.set_value(query.clone(), window, cx);
+                });
+                entity.update(cx, |view, cx| {
+                    view.submit_search(&query, cx);
+                });
+            })
+        };
         let on_save_settings: pages::settings::SettingsHandler = {
             let entity = entity.clone();
             Rc::new(move |_window, cx| {
@@ -3486,6 +3589,7 @@ impl VistoraView {
                 remove: on_remove,
                 set_filters: on_set_filters,
                 set_search_filters: on_set_search_filters,
+                recent_search: on_recent_search,
                 save_settings: on_save_settings,
                 cycle_quality: on_cycle_quality,
                 cycle_playback: on_cycle_playback,
@@ -3600,6 +3704,7 @@ struct PageHandlers {
     remove: pages::watchlist::RemoveHandler,
     set_filters: pages::explore::SetFiltersHandler,
     set_search_filters: pages::explore::SetFiltersHandler,
+    recent_search: pages::search::RecentHandler,
     save_settings: pages::settings::SettingsHandler,
     cycle_quality: pages::settings::SettingsHandler,
     cycle_playback: pages::settings::SettingsHandler,
@@ -3611,7 +3716,8 @@ impl Render for VistoraView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let entity = cx.entity().clone();
 
-        let (on_select, on_toggle, handlers) = Self::build_handlers(&entity, &self.explore_query);
+        let (on_select, on_toggle, handlers) =
+            Self::build_handlers(&entity, &self.explore_query, &self.search);
 
         let fullscreen_player = self.sync_fullscreen_layout(window);
         let status_to_show = if fullscreen_player {
@@ -3719,10 +3825,11 @@ mod tests {
         is_audio_only_target, parse_player_snapshot, player_command_for_ipc,
         probed_direct_external_reason, reconcile_player_snapshot_fields,
         retain_visible_history_items, retain_visible_media_refs, retain_visible_watchlist_items,
-        serve_generation_is_current, snapshot_has_no_video, snapshot_is_empty, stall_should_flag,
-        tmdb_title_is_visible, ErrorSurface, PlayerCommand, PlayerSnapshot, PlayerUiState,
-        CHROME_ANIM, CHROME_IDLE_HIDE, COMMAND_DEBOUNCE, IPC_DEDUP_WINDOW, IPC_KIND_BACK,
-        IPC_KIND_FULLSCREEN, STALL_POLL_THRESHOLD,
+        search_debounce_should_fire, serve_generation_is_current, snapshot_has_no_video,
+        snapshot_is_empty, stall_should_flag, tmdb_title_is_visible, ErrorSurface, PlayerCommand,
+        PlayerSnapshot, PlayerUiState, CHROME_ANIM, CHROME_IDLE_HIDE, COMMAND_DEBOUNCE,
+        IPC_DEDUP_WINDOW, IPC_KIND_BACK, IPC_KIND_FULLSCREEN, SEARCH_DEBOUNCE,
+        STALL_POLL_THRESHOLD,
     };
     use super::{metadata_service, FallbackReason, HistoryItem, MediaRef, WatchlistItem};
     use std::time::{Duration, Instant};
@@ -3743,6 +3850,18 @@ mod tests {
             "Spiderman No Way Home"
         );
         assert_eq!(clean_title_for_lookup("  "), "  ".trim());
+    }
+
+    #[test]
+    fn search_debounce_fires_only_for_the_latest_revision_with_a_query() {
+        // No newer edit/submit bumped the revision: the idle timer wins.
+        assert!(search_debounce_should_fire(7, 7, false));
+        // A newer keystroke (or an Enter submit) bumped it: stale, skip.
+        assert!(!search_debounce_should_fire(7, 8, false));
+        assert!(!search_debounce_should_fire(7, 9, false));
+        // Empty queries never fire a search.
+        assert!(!search_debounce_should_fire(7, 7, true));
+        assert_eq!(SEARCH_DEBOUNCE, Duration::from_millis(300));
     }
 
     fn snapshot(
