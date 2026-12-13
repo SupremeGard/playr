@@ -74,6 +74,15 @@ pub struct UserSettings {
     /// only the machine admin can override, via the moderation env,
     /// for support use). New saves always write `true`.
     pub safe_filter: bool,
+    /// Autoplay the next episode when integrated playback ends
+    /// (issue #25), default `false`. List-verified only: the next
+    /// episode must come from the verified TVMaze episode list for
+    /// the series — never the CLI `--next` unverified `+1` heuristic.
+    /// Applies to integrated (embedded) plays only: the GUI never
+    /// learns when an external player finishes, so external plays
+    /// cannot autoplay (accepted residual). A missing key in an older
+    /// settings file loads as `false`.
+    pub autoplay_next_episode: bool,
 }
 
 impl Default for UserSettings {
@@ -89,6 +98,7 @@ impl Default for UserSettings {
             playback_mode: PlaybackMode::default(),
             embedded_player: true,
             safe_filter: true,
+            autoplay_next_episode: false,
         }
     }
 }
@@ -143,6 +153,7 @@ impl UserSettings {
             // always re-derived from it, never the other way round here.
             embedded_player: self.playback_mode != PlaybackMode::AlwaysExternal,
             safe_filter: self.safe_filter,
+            autoplay_next_episode: self.autoplay_next_episode,
         }
     }
 
@@ -313,8 +324,8 @@ fn write_settings_temp(temp: &Path, contents: &str) -> Result<(), String> {
 ///
 /// Keys are `player`, `quality_cap`, `subtitle_lang`, `library_dirs`,
 /// `ytdlp_bin`, `tmdb_api_key`, `vpn_iface`, `playback_mode`,
-/// `embedded_player` and `safe_filter`; unset options serialize as
-/// `null`.
+/// `embedded_player`, `safe_filter` and `autoplay_next_episode`; unset
+/// options serialize as `null`.
 ///
 /// Both `playback_mode` (via [`PlaybackMode::as_str`]) and the legacy
 /// `embedded_player` mirror (`playback_mode != AlwaysExternal`, via
@@ -334,6 +345,7 @@ pub fn to_json_value(settings: &UserSettings) -> Value {
         "playback_mode": settings.playback_mode.as_str(),
         "embedded_player": settings.embedded_player,
         "safe_filter": settings.safe_filter,
+        "autoplay_next_episode": settings.autoplay_next_episode,
     })
 }
 
@@ -408,6 +420,11 @@ pub fn from_json_value(value: &Value) -> UserSettings {
             .get("safe_filter")
             .and_then(Value::as_bool)
             .unwrap_or(true),
+        // Issue #25: missing/wrong-typed key defaults off (safe).
+        autoplay_next_episode: object
+            .get("autoplay_next_episode")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
     }
 }
 
@@ -431,6 +448,7 @@ mod tests {
             playback_mode: PlaybackMode::IntegratedOnly,
             embedded_player: true,
             safe_filter: false,
+            autoplay_next_episode: true,
         }
     }
 
@@ -578,6 +596,31 @@ mod tests {
     }
 
     #[test]
+    fn autoplay_next_episode_defaults_off_and_roundtrips() {
+        // Safe default off, including for pre-existing settings files
+        // that carry no `autoplay_next_episode` key at all.
+        assert!(!UserSettings::default().autoplay_next_episode);
+        assert_eq!(
+            to_json_value(&UserSettings::default())["autoplay_next_episode"],
+            false
+        );
+        assert!(!from_json_value(&json!({})).autoplay_next_episode);
+        assert!(!from_json_value(&json!({ "player": "mpv" })).autoplay_next_episode);
+        // Wrong-typed values fall back to the safe default off.
+        assert!(!from_json_value(&json!({ "autoplay_next_episode": "yes" })).autoplay_next_episode);
+        assert!(!from_json_value(&json!({ "autoplay_next_episode": 1 })).autoplay_next_episode);
+        // Explicit values load as given and survive a round-trip.
+        assert!(from_json_value(&json!({ "autoplay_next_episode": true })).autoplay_next_episode);
+        assert!(!from_json_value(&json!({ "autoplay_next_episode": false })).autoplay_next_episode);
+        let on = UserSettings {
+            autoplay_next_episode: true,
+            ..UserSettings::default()
+        };
+        assert_eq!(from_json_value(&to_json_value(&on)), on);
+        assert!(on.normalized().autoplay_next_episode);
+    }
+
+    #[test]
     fn playback_mode_roundtrips_each_mode() {
         for mode in [
             PlaybackMode::IntegratedOnly,
@@ -707,6 +750,7 @@ mod tests {
             playback_mode: PlaybackMode::IntegratedFallback,
             embedded_player: true,
             safe_filter: true,
+            autoplay_next_episode: false,
         };
         let normalized = settings.normalized();
         assert_eq!(normalized.player, "mpv --fs");

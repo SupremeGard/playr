@@ -166,6 +166,34 @@ pub fn next_episode(title: &str, season: u32, episode: u32) -> Result<Option<(u3
     Ok(next_after(&infos, season, episode))
 }
 
+/// The episode after `(season, episode)` in an already-loaded verified
+/// TVMaze list (issue #25 autoplay seam). Pure: no network, no I/O.
+///
+/// Returns the smallest listed `(s, e)` strictly greater
+/// (lexicographically) than the input — same-season next, season
+/// rollover, or the next listed episode after a numbering gap — and
+/// `None` at/past the final listed episode. Verified-list only: this
+/// never invents `S/E+1` (unlike the CLI `--next` history heuristic),
+/// so `None` confidently means "no verified next" and the caller stops.
+/// Season `0` (specials) sorts before season `1`, so a special never
+/// follows a regular episode here (the specials deferral
+/// [`next_unwatched`] also applies), while after a special the next
+/// listed episode follows normally. Input order does not matter.
+#[must_use]
+pub fn next_after_episode(
+    series: &SeriesEpisodes,
+    season: u32,
+    episode: u32,
+) -> Option<(u32, u32)> {
+    series
+        .seasons
+        .iter()
+        .flat_map(|season_group| season_group.episodes.iter())
+        .map(|episode_view| (episode_view.season, episode_view.episode))
+        .filter(|candidate| *candidate > (season, episode))
+        .min()
+}
+
 /// Display label for a season heading: `"Specials"` for season `0`,
 /// `"Season N"` otherwise.
 #[must_use]
@@ -689,6 +717,50 @@ mod tests {
             Some(next(1, 2, Some("The Fire")))
         );
         assert_eq!(unwatched_count(&unsorted), unwatched_count(&sorted));
+    }
+
+    #[test]
+    fn next_after_episode_is_verified_list_only() {
+        // Verified-only (issue #25): the next episode is the smallest
+        // listed coordinate strictly after the current one — never an
+        // invented S/E+1.
+        let show = series(vec![
+            season_group(
+                1,
+                vec![
+                    view(1, 1, Some("Pilot"), true),
+                    view(1, 3, Some("Manhunt"), false),
+                ],
+            ),
+            season_group(2, vec![view(2, 1, Some("Back"), false)]),
+        ]);
+        // Gap in numbering: S01E02 is not invented; S01E03 is next.
+        assert_eq!(next_after_episode(&show, 1, 1), Some((1, 3)));
+        // Season rollover comes from the list itself.
+        assert_eq!(next_after_episode(&show, 1, 3), Some((2, 1)));
+        // At/past the final listed episode: no verified next (the CLI's
+        // unverified +1 heuristic must never be used for autoplay).
+        assert_eq!(next_after_episode(&show, 2, 1), None);
+        assert_eq!(next_after_episode(&show, 9, 9), None);
+        assert_eq!(next_after_episode(&series(vec![]), 1, 1), None);
+        // Unsorted input order does not matter.
+        let mut reversed = show.clone();
+        reversed.seasons.reverse();
+        assert_eq!(next_after_episode(&reversed, 1, 3), Some((2, 1)));
+    }
+
+    #[test]
+    fn next_after_episode_defers_specials_after_regular_episodes() {
+        // Season 0 sorts before season 1, so after a regular episode a
+        // special is never the chronological next (the specials
+        // deferral `next_unwatched` also applies); after a special the
+        // next listed episode follows normally.
+        let show = series(vec![
+            season_group(0, vec![view(0, 1, Some("Special"), false)]),
+            season_group(1, vec![view(1, 1, Some("Pilot"), false)]),
+        ]);
+        assert_eq!(next_after_episode(&show, 1, 1), None);
+        assert_eq!(next_after_episode(&show, 0, 1), Some((1, 1)));
     }
 
     #[test]

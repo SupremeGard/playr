@@ -393,11 +393,20 @@ pub struct VistoraView {
     /// [`reconcile_player_snapshot_fields`]), cleared by an
     /// `ended=false` snapshot (replay/seek-back) and on every
     /// session start/`close_player`. View-side because
-    /// `PlayerUiState` has no completed field; a later
-    /// autoplay-next / watched-completion consumer reads this.
+    /// `PlayerUiState` has no completed field; the autoplay-next
+    /// consumer (`maybe_autoplay_next_episode`, issue #25) reads the
+    /// false→true transition of this latch.
     /// Completion itself surfaces via `player_state.playing`/
     /// `buffering` (both false while latched).
     player_completed: bool,
+    /// Serve generation for which autoplay-next was already consumed
+    /// (issue #25): set when a completion commits to resolving the
+    /// next episode, before the latch is cleared / the next play
+    /// starts, so re-polled `ended=true` snapshots cannot loop.
+    /// Compared against `serve_generation` (see
+    /// [`autoplay_generation_consumed`]); cleared by the polling
+    /// caller whenever the completion latch is false (replay).
+    autoplay_consumed_generation: Option<u64>,
     /// Last page-reported `playbackRate` (report-only this slice:
     /// parsed and stored here; no speed command or UI until the
     /// rate-control issue). Reset to `1.0` on session start/close.
@@ -832,6 +841,81 @@ fn close_player_should_record_history(
     served_player_active || (player_webview_open && position_secs > 0.0)
 }
 
+/// Whether integrated playback completion may autoplay the next
+/// episode (issue #25): only when the user opted in
+/// (`autoplay_next_episode`, default off), this snapshot is the
+/// false→true completion transition (not a re-polled latched
+/// `ended`), a verified next episode exists in the TVMaze list, and
+/// the series has a playable source (the same `play_target` gate as
+/// the details Next-up row).
+#[must_use]
+#[allow(
+    clippy::fn_params_excessive_bools,
+    reason = "the four independent autoplay gates as a decision table"
+)]
+const fn should_autoplay_next_episode(
+    autoplay_enabled: bool,
+    completed_transition: bool,
+    has_verified_next: bool,
+    has_playable_source: bool,
+) -> bool {
+    autoplay_enabled && completed_transition && has_verified_next && has_playable_source
+}
+
+/// Whether autoplay was already consumed for player session
+/// `generation`: the one-shot guard against `ended` re-fire loops
+/// (re-polled `ended=true` snapshots, or a stale snapshot landing
+/// after the latch was consumed). A new session bumps
+/// `serve_generation`, so its completion may autoplay again; a
+/// replay (`ended=false`) clears the consumed marker in the polling
+/// caller, so re-ending after a replay may autoplay again too.
+#[must_use]
+const fn autoplay_generation_consumed(consumed: Option<u64>, generation: u64) -> bool {
+    match consumed {
+        Some(consumed_generation) => consumed_generation == generation,
+        None => false,
+    }
+}
+
+/// Current-episode `(season, episode)` for autoplay, from the played
+/// series ref's `episode_label` (`S01E02`, as details episode refs
+/// carry). `None` for movies, label-less plays (e.g. local files,
+/// whose refs carry no clean series label) and season-only labels —
+/// no verifiable current episode, so no autoplay guess is made.
+#[must_use]
+fn autoplay_episode_coords(media: &MediaRef) -> Option<(u32, u32)> {
+    if media.kind_label != "series" {
+        return None;
+    }
+    let info = crate::release::parse(media.episode_label.as_deref()?);
+    Some((info.season?, info.episode?))
+}
+
+/// The playable ref for the autoplay-next episode. Mirrors
+/// `episode_media_ref` in `pages/details.rs` (read-only there): the
+/// clean series title stays (history/resume key on it), the episode's
+/// own `SxxExx` label replaces any stale one, and only `play_target`
+/// carries the `sxxexx` token the backend uses to pick the file.
+#[must_use]
+fn autoplay_episode_media_ref(media: &MediaRef, season: u32, episode: u32) -> MediaRef {
+    let mut next = media.clone();
+    next.episode_label = Some(format!("S{season:02}E{episode:02}"));
+    next.play_target = Some(format!("{} s{season:02}e{episode:02}", media.title));
+    next
+}
+
+/// Whether `candidate` is the exact play already showing on the
+/// Player page (the re-click guard in `play_media`). Episode plays
+/// share the series `id`, so identity also requires the same episode
+/// label and play target: autoplay-next (same id, next episode's
+/// label/target) is a new play, not a re-click.
+#[must_use]
+fn is_same_play_request(current: &MediaRef, candidate: &MediaRef) -> bool {
+    current.id == candidate.id
+        && current.episode_label == candidate.episode_label
+        && current.play_target == candidate.play_target
+}
+
 /// Whether a [`MediaRef`] row may be shown: title + source label,
 /// with overview/genres/cast, the play target and the poster path as
 /// extra texts (all already on the row). `allow_override` must be the
@@ -1217,6 +1301,7 @@ impl VistoraView {
             settings_vpn: settings_inputs.vpn,
             player_state: PlayerUiState::default(),
             player_completed: false,
+            autoplay_consumed_generation: None,
             player_rate: 1.0,
             external_launch_in_progress: false,
             pending_fallback_position: None,
@@ -1686,7 +1771,7 @@ impl VistoraView {
             && self
                 .player_media
                 .as_ref()
-                .is_some_and(|current| current.id == media.id)
+                .is_some_and(|current| is_same_play_request(current, media))
         {
             return;
         }
@@ -2463,6 +2548,8 @@ impl VistoraView {
             if let Some(media) = self.player_media.as_ref() {
                 let title = media.title.clone();
                 let episode_label = media.episode_label.clone();
+                let tmdb_id = media.external_ids.tmdb.clone();
+                let genres = media.genres.clone();
                 let position = std::time::Duration::try_from_secs_f64(
                     self.player_state
                         .position_secs
@@ -2471,7 +2558,13 @@ impl VistoraView {
                 .map_or(0, |duration| duration.as_secs());
                 let task = cx.spawn(async move |this, cx| {
                     cx.background_spawn(async move {
-                        history_service::record_play(&title, episode_label.as_deref(), position);
+                        history_service::record_play_with_metadata(
+                            &title,
+                            episode_label.as_deref(),
+                            position,
+                            tmdb_id.as_deref(),
+                            &genres,
+                        );
                     })
                     .await;
                     let _ = this.update(cx, |view, cx| {
@@ -2765,46 +2858,85 @@ impl VistoraView {
                 };
                 let snapshot = parse_player_snapshot(&state);
                 let _ = this.update_in(cx, |view, window, cx| {
-                    // `apply_player_snapshot` has no `Window`, so it
-                    // returns counter-fallback commands for the
-                    // caller (which has one) to execute.
-                    let pending = view.apply_player_snapshot(
+                    view.handle_polled_player_snapshot(
                         &snapshot,
                         &mut empty_polls,
                         &mut had_error_note,
+                        window,
+                        cx,
                     );
-                    for command in pending {
-                        view.handle_player_command(command, window, cx);
-                    }
-                    // Apply a pending history resume once the bridge
-                    // reports a positive duration (on the first poll
-                    // the `started` play above may already have fired —
-                    // that is fine, the seek lands within a poll or
-                    // two). Near the end (`pos >= d - 5`) the resume is
-                    // dropped deliberately and playback continues from
-                    // the beginning. Duration still unknown: keep the
-                    // pending position for the next poll.
-                    if matches!(view.page, Page::Player) && view.player_state.can_embed {
-                        if let Some(pos) = view.pending_resume_secs {
-                            if let Some(duration) =
-                                snapshot.duration.filter(|duration| *duration > 0.0)
-                            {
-                                view.pending_resume_secs = None;
-                                if pos < duration - 5.0 {
-                                    view.eval_player_js(
-                                        cx,
-                                        &format!("window.__vistora?.seek({pos:.3})"),
-                                    );
-                                    view.eval_player_js(cx, "window.__vistora?.play()");
-                                }
-                            }
-                        }
-                    }
-                    cx.notify();
                 });
             }
         });
         self.tasks.push(task);
+    }
+
+    /// Apply one polled bridge snapshot inside the polling loop:
+    /// reconcile it, execute gesture-fallback commands, run the
+    /// autoplay-next completion transition (issue #25), then apply a
+    /// pending history resume. Split out of `start_player_polling`
+    /// (which has no `Window`) so this `Window`-needing tail lives in
+    /// a named method.
+    fn handle_polled_player_snapshot(
+        &mut self,
+        snapshot: &PlayerSnapshot,
+        empty_polls: &mut u32,
+        had_error_note: &mut bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let generation_before = self.serve_generation;
+        let was_completed = self.player_completed;
+        // `apply_player_snapshot` has no `Window`, so it
+        // returns counter-fallback commands for the
+        // caller (which has one) to execute.
+        let pending = self.apply_player_snapshot(snapshot, empty_polls, had_error_note);
+        for command in pending {
+            self.handle_player_command(command, window, cx);
+        }
+        // Autoplay-next (issue #25): only the false→true
+        // completion transition in this snapshot can
+        // start an attempt (the consumed-marker inside
+        // makes it one-shot per session; see
+        // `maybe_autoplay_next_episode`). Runs after the
+        // gesture commands above, so an Escape/Back that
+        // closed the player wins. The marker clears
+        // whenever the latch is false (replay / fresh
+        // session), re-arming a later completion.
+        if !self.player_completed {
+            self.autoplay_consumed_generation = None;
+        }
+        self.maybe_autoplay_next_episode(!was_completed && self.player_completed, window, cx);
+        // Apply a pending history resume once the bridge
+        // reports a positive duration (on the first poll
+        // the `started` play above may already have fired —
+        // that is fine, the seek lands within a poll or
+        // two). Near the end (`pos >= d - 5`) the resume is
+        // dropped deliberately and playback continues from
+        // the beginning. Duration still unknown: keep the
+        // pending position for the next poll.
+        // Skipped when autoplay just started the next
+        // episode (generation changed: this snapshot's
+        // duration belongs to the previous episode) and
+        // while ended (no resume seek on a finished
+        // session; the next session's first poll applies
+        // its own resume).
+        if matches!(self.page, Page::Player)
+            && self.player_state.can_embed
+            && !self.player_completed
+            && serve_generation_is_current(generation_before, self.serve_generation)
+        {
+            if let Some(pos) = self.pending_resume_secs {
+                if let Some(duration) = snapshot.duration.filter(|duration| *duration > 0.0) {
+                    self.pending_resume_secs = None;
+                    if pos < duration - 5.0 {
+                        self.eval_player_js(cx, &format!("window.__vistora?.seek({pos:.3})"));
+                        self.eval_player_js(cx, "window.__vistora?.play()");
+                    }
+                }
+            }
+        }
+        cx.notify();
     }
 
     /// Decode `esc`/`fs` counter increases into fallback commands
@@ -2980,6 +3112,149 @@ impl VistoraView {
         }
         *had_error_note = self.player_state.error_note.is_some();
         pending
+    }
+
+    /// Autoplay the next episode after integrated playback ends
+    /// (issue #25), called from the polling loop when the
+    /// `player_completed` latch transitions false→true.
+    ///
+    /// Integrated only: `ended` exists only in the embedded bridge's
+    /// snapshots, so external-player plays never latch completion
+    /// and never reach here — the GUI cannot observe an external
+    /// player's end (accepted residual for this slice).
+    ///
+    /// Verified-list only: the next episode comes from
+    /// [`episode_service::next_after_episode`] over the already-loaded
+    /// verified TVMaze list when it matches the playing series, else
+    /// from [`episode_service::next_episode`] resolved in the
+    /// background (TVMaze search + cached episode list +
+    /// `next_after` — season rollover included). The CLI `--next`
+    /// unverified `+1` heuristic is never used: no verified next
+    /// (final episode, unknown show, fetch error) simply stops with
+    /// the completed state intact and no error shown.
+    ///
+    /// Loop safety (one autoplay per completion): the attempt is
+    /// consumed for the current `serve_generation` before resolving
+    /// (`autoplay_consumed_generation`), and the latch is cleared
+    /// before the next play starts, whose session start bumps the
+    /// generation and resets `ended` state again. Re-polled
+    /// `ended=true` snapshots therefore cannot re-trigger.
+    fn maybe_autoplay_next_episode(
+        &mut self,
+        completed_transition: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.settings.autoplay_next_episode || !completed_transition {
+            return;
+        }
+        if self.page != Page::Player
+            || autoplay_generation_consumed(
+                self.autoplay_consumed_generation,
+                self.serve_generation,
+            )
+        {
+            return;
+        }
+        let Some(media) = self.player_media.clone() else {
+            return;
+        };
+        let Some(coords) = autoplay_episode_coords(&media) else {
+            return;
+        };
+        // Same playable-source gate as the details Next-up row: the
+        // series ref must carry a confirmed `play_target`.
+        if media.play_target.is_none() {
+            return;
+        }
+        // Commit to exactly one attempt for this completion/session
+        // before any resolution or play, so neither re-polled
+        // `ended=true` snapshots nor a stale background completion
+        // can start a second one.
+        let generation = self.serve_generation;
+        self.autoplay_consumed_generation = Some(generation);
+
+        // Fast path: the verified list for this series is already
+        // loaded (details page state) — resolve purely, no network.
+        if let EpisodesState::Ready(series) = &self.episodes_state {
+            let loaded_for_series = series
+                .show_name
+                .trim()
+                .eq_ignore_ascii_case(media.title.trim())
+                || self
+                    .selected
+                    .as_ref()
+                    .is_some_and(|selected| selected.title == media.title);
+            if loaded_for_series {
+                if let Some(next) = episode_service::next_after_episode(series, coords.0, coords.1)
+                {
+                    if should_autoplay_next_episode(
+                        self.settings.autoplay_next_episode,
+                        completed_transition,
+                        true,
+                        media.play_target.is_some(),
+                    ) {
+                        // Consume the latch before playing: the next
+                        // session's start resets it again, and a stale
+                        // `ended=true` poll in between must not re-fire.
+                        self.player_completed = false;
+                        let next_media = autoplay_episode_media_ref(&media, next.0, next.1);
+                        self.play_media(&next_media, window, cx);
+                    }
+                }
+                return;
+            }
+        }
+
+        // Slow path: resolve the verified next episode in the
+        // background over the TVMaze list (cached on disk by
+        // `tvmaze::episodes`). Never guess S/E+1 from history.
+        let title = media.title.clone();
+        let (season, episode) = coords;
+        let task = cx.spawn(async move |this, cx| {
+            let bg_title = title.clone();
+            let resolved = cx
+                .background_spawn(async move {
+                    episode_service::next_episode(&bg_title, season, episode)
+                })
+                .await;
+            let _ = this.update_in(cx, move |view, window, cx| {
+                // Stale attempt: a newer session owns the player, or
+                // this completion was already consumed/replayed
+                // (the polling caller clears the marker when the
+                // latch goes false), or playback is no longer ended.
+                if !serve_generation_is_current(generation, view.serve_generation)
+                    || !autoplay_generation_consumed(view.autoplay_consumed_generation, generation)
+                    || !view.player_completed
+                {
+                    return;
+                }
+                let Some(current) = view.player_media.clone() else {
+                    return;
+                };
+                if current.title != title
+                    || autoplay_episode_coords(&current) != Some((season, episode))
+                {
+                    return;
+                }
+                // Any resolution failure (unknown show, transport)
+                // and `Ok(None)` (final listed episode) stop here:
+                // completed state stays, no error is shown.
+                if let Some(next) = resolved.ok().flatten() {
+                    if should_autoplay_next_episode(
+                        view.settings.autoplay_next_episode,
+                        true,
+                        true,
+                        current.play_target.is_some(),
+                    ) {
+                        view.player_completed = false;
+                        let next_media = autoplay_episode_media_ref(&current, next.0, next.1);
+                        view.play_media(&next_media, window, cx);
+                    }
+                }
+            });
+        });
+        self.tasks.push(task);
     }
 
     fn play_external(&mut self, media: &MediaRef, cx: &mut Context<Self>) {
@@ -3723,6 +3998,9 @@ impl VistoraView {
             // Legacy/ignored field (see settings_service): blocking is
             // always on, so saves always write `true`.
             safe_filter: true,
+            // No settings-page toggle this slice: preserve the loaded
+            // value so a form save never silently resets it.
+            autoplay_next_episode: self.settings.autoplay_next_episode,
         }
         .normalized();
         match settings_service::save(&settings) {
@@ -3892,17 +4170,18 @@ impl Render for VistoraView {
 mod tests {
     use super::remux_service::CodecProbe;
     use super::{
-        activity_instant_from_idle, chrome_anim_progress, chrome_visible, clean_title_for_lookup,
+        activity_instant_from_idle, autoplay_episode_coords, autoplay_episode_media_ref,
+        autoplay_generation_consumed, chrome_anim_progress, chrome_visible, clean_title_for_lookup,
         close_player_should_record_history, command_should_fire, debounce_allows,
         error_surface_for, external_handoff_should_close_player, fold_page_activity, ipc_recent,
-        is_audio_only_target, parse_player_snapshot, player_command_for_ipc, player_html_name,
-        player_html_path, probed_direct_external_reason, reconcile_player_snapshot_fields,
-        retain_visible_history_items, retain_visible_media_refs, retain_visible_watchlist_items,
-        search_debounce_should_fire, serve_generation_is_current, snapshot_has_no_video,
-        snapshot_is_empty, stall_should_flag, tmdb_title_is_visible, ErrorSurface, PlayerCommand,
-        PlayerSnapshot, PlayerUiState, CHROME_ANIM, CHROME_IDLE_HIDE, COMMAND_DEBOUNCE,
-        IPC_DEDUP_WINDOW, IPC_KIND_BACK, IPC_KIND_FULLSCREEN, SEARCH_DEBOUNCE,
-        STALL_POLL_THRESHOLD,
+        is_audio_only_target, is_same_play_request, parse_player_snapshot, player_command_for_ipc,
+        player_html_name, player_html_path, probed_direct_external_reason,
+        reconcile_player_snapshot_fields, retain_visible_history_items, retain_visible_media_refs,
+        retain_visible_watchlist_items, search_debounce_should_fire, serve_generation_is_current,
+        should_autoplay_next_episode, snapshot_has_no_video, snapshot_is_empty, stall_should_flag,
+        tmdb_title_is_visible, ErrorSurface, PlayerCommand, PlayerSnapshot, PlayerUiState,
+        CHROME_ANIM, CHROME_IDLE_HIDE, COMMAND_DEBOUNCE, IPC_DEDUP_WINDOW, IPC_KIND_BACK,
+        IPC_KIND_FULLSCREEN, SEARCH_DEBOUNCE, STALL_POLL_THRESHOLD,
     };
     use super::{metadata_service, FallbackReason, HistoryItem, MediaRef, WatchlistItem};
     use std::time::{Duration, Instant};
@@ -4351,6 +4630,85 @@ mod tests {
         // backend `run()` path instead, never here.
         assert!(!close_player_should_record_history(false, false, 120.0));
         assert!(!close_player_should_record_history(false, false, 0.0));
+    }
+
+    fn autoplay_series_ref(episode_label: Option<&str>) -> MediaRef {
+        MediaRef {
+            id: "tmdb-tv-1".to_string(),
+            title: "Dark".to_string(),
+            kind_label: "series".to_string(),
+            episode_label: episode_label.map(str::to_string),
+            play_target: Some("Dark".to_string()),
+            ..MediaRef::default()
+        }
+    }
+
+    #[test]
+    fn should_autoplay_requires_setting_transition_verified_next_and_source() {
+        // Only the all-true row plays the next episode.
+        assert!(should_autoplay_next_episode(true, true, true, true));
+        for (setting, transition, verified, source) in [
+            (false, true, true, true),
+            (true, false, true, true),
+            (true, true, false, true),
+            (true, true, true, false),
+            (false, false, false, false),
+        ] {
+            assert!(
+                !should_autoplay_next_episode(setting, transition, verified, source),
+                "setting={setting} transition={transition} verified={verified} source={source}"
+            );
+        }
+    }
+
+    #[test]
+    fn autoplay_generation_consumed_only_for_the_same_generation() {
+        assert!(!autoplay_generation_consumed(None, 3));
+        assert!(autoplay_generation_consumed(Some(3), 3));
+        assert!(!autoplay_generation_consumed(Some(3), 4));
+    }
+
+    #[test]
+    fn autoplay_episode_coords_need_a_series_episode_label() {
+        assert_eq!(
+            autoplay_episode_coords(&autoplay_series_ref(Some("S01E02"))),
+            Some((1, 2))
+        );
+        assert_eq!(
+            autoplay_episode_coords(&autoplay_series_ref(Some("S02E10"))),
+            Some((2, 10))
+        );
+        // No label / season-only label: no verifiable current episode.
+        assert_eq!(autoplay_episode_coords(&autoplay_series_ref(None)), None);
+        assert_eq!(
+            autoplay_episode_coords(&autoplay_series_ref(Some("S01"))),
+            None
+        );
+        // Movies never autoplay into a next episode.
+        let mut movie = autoplay_series_ref(Some("S01E02"));
+        movie.kind_label = "movie".to_string();
+        assert_eq!(autoplay_episode_coords(&movie), None);
+    }
+
+    #[test]
+    fn autoplay_episode_media_ref_mirrors_details_next_up_construction() {
+        let base = autoplay_series_ref(Some("S01E02"));
+        let next = autoplay_episode_media_ref(&base, 2, 1);
+        assert_eq!(next.title, "Dark", "clean series title is kept");
+        assert_eq!(next.episode_label.as_deref(), Some("S02E01"));
+        assert_eq!(next.play_target.as_deref(), Some("Dark s02e01"));
+        assert_eq!(next.id, base.id, "same series identity as details rows");
+    }
+
+    #[test]
+    fn same_play_request_distinguishes_autoplay_next_from_reclick() {
+        let current = autoplay_series_ref(Some("S01E02"));
+        // True re-click: identical id, label and target.
+        assert!(is_same_play_request(&current, &current));
+        // Autoplay-next shares the series id but carries the next
+        // episode's label/target: a new play, not a re-click.
+        let next = autoplay_episode_media_ref(&current, 1, 3);
+        assert!(!is_same_play_request(&current, &next));
     }
 
     fn media_ref(title: &str, source_label: &str, overview: &str) -> MediaRef {

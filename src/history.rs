@@ -42,8 +42,13 @@
 //! reserved `"none"` for an explicit no-subtitles choice; it likewise is
 //! not part of the dedup key, and a malformed value (a non-string or an
 //! empty string) makes the whole entry malformed, exactly like a bad
-//! `season`. Both fields are additive within format version 1, like
-//! `position_secs`: older builds ignore the unknown field on read.
+//! `season`. `tmdb_id` (the TMDB id of the played media, as a string) and
+//! `genres` (its genre names) are likewise additive within version 1 and
+//! not part of the dedup key; a malformed value (a non-string `tmdb_id`,
+//! or a non-array / non-string-element `genres`) makes the whole entry
+//! malformed. All of these fields are omitted from JSON when absent
+//! (`None` / empty), so pre-existing entries serialize byte-identically,
+//! and older builds ignore the unknown fields on read.
 //! Unknown fields are ignored at every level. A missing, non-integer, or
 //! unknown future `version` loads as an empty history (with a `debug!`
 //! log) rather than being guessed at; when such a file is loaded from
@@ -175,6 +180,15 @@ pub(crate) struct HistoryEntry {
     /// made one; `None` the `Option` means no memory. Omitted from JSON
     /// when `None`; not part of the dedup key.
     pub subtitle_pref: Option<SubtitlePref>,
+    /// TMDB id of the played media (as a string, e.g. `"1399"`), when the
+    /// playing path knew it (a TMDB-sourced `MediaRef`'s
+    /// `external_ids.tmdb`); `None` when it did not. Omitted from JSON
+    /// when `None`; not part of the dedup key.
+    pub tmdb_id: Option<String>,
+    /// Genre names of the played media, when the playing path knew them;
+    /// empty when it did not. Omitted from JSON when empty; not part of
+    /// the dedup key.
+    pub genres: Vec<String>,
 }
 
 impl HistoryEntry {
@@ -188,6 +202,8 @@ impl HistoryEntry {
             played_at,
             position_secs: None,
             subtitle_pref: None,
+            tmdb_id: None,
+            genres: Vec::new(),
         }
     }
 
@@ -206,6 +222,8 @@ impl HistoryEntry {
             played_at,
             position_secs: None,
             subtitle_pref: None,
+            tmdb_id: None,
+            genres: Vec::new(),
         }
     }
 
@@ -227,6 +245,8 @@ impl HistoryEntry {
             played_at: Self::now_secs_saturating(),
             position_secs: None,
             subtitle_pref: None,
+            tmdb_id: None,
+            genres: Vec::new(),
         }
     }
 
@@ -246,6 +266,25 @@ impl HistoryEntry {
     #[must_use]
     pub(crate) fn with_subtitle_pref(mut self, subtitle_pref: Option<SubtitlePref>) -> Self {
         self.subtitle_pref = subtitle_pref;
+        self
+    }
+
+    /// Builder: attach the played media's TMDB id (`None` = unknown).
+    ///
+    /// Stored verbatim; callers pass a known id (e.g. `MediaRef`'s
+    /// `external_ids.tmdb`) or `None`, never a title-derived guess.
+    #[must_use]
+    pub(crate) fn with_tmdb_id(mut self, tmdb_id: Option<String>) -> Self {
+        self.tmdb_id = tmdb_id;
+        self
+    }
+
+    /// Builder: attach the played media's genre names (empty = unknown).
+    ///
+    /// Stored verbatim, in the given order.
+    #[must_use]
+    pub(crate) fn with_genres(mut self, genres: Vec<String>) -> Self {
+        self.genres = genres;
         self
     }
 
@@ -297,6 +336,20 @@ impl HistoryEntry {
                 Value::String(subtitle_pref.as_str().to_string()),
             );
         }
+        if let Some(tmdb_id) = &self.tmdb_id {
+            object.insert("tmdb_id".to_string(), Value::String(tmdb_id.clone()));
+        }
+        if !self.genres.is_empty() {
+            object.insert(
+                "genres".to_string(),
+                Value::Array(
+                    self.genres
+                        .iter()
+                        .map(|genre| Value::String(genre.clone()))
+                        .collect(),
+                ),
+            );
+        }
         Value::Object(object)
     }
 
@@ -312,6 +365,8 @@ impl HistoryEntry {
         let episode = optional_u32_field(object, "episode").ok()?;
         let position_secs = optional_u64_field(object, "position_secs").ok()?;
         let subtitle_pref = optional_subtitle_pref_field(object, "subtitle_pref").ok()?;
+        let tmdb_id = optional_string_field(object, "tmdb_id").ok()?;
+        let genres = optional_string_list_field(object, "genres").ok()?;
         Some(Self {
             title,
             kind,
@@ -320,6 +375,8 @@ impl HistoryEntry {
             played_at,
             position_secs,
             subtitle_pref,
+            tmdb_id,
+            genres,
         })
     }
 }
@@ -363,6 +420,32 @@ fn optional_subtitle_pref_field(
             .and_then(SubtitlePref::from_json)
             .map(Some)
             .ok_or(()),
+    }
+}
+
+/// An optional string field: missing or `null` is `Ok(None)`, a string is
+/// `Ok(Some(_))` (stored verbatim), anything else is `Err` (the whole
+/// entry is malformed).
+fn optional_string_field(object: &Map<String, Value>, key: &str) -> Result<Option<String>, ()> {
+    match object.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(value) => value.as_str().map(|text| Some(text.to_string())).ok_or(()),
+    }
+}
+
+/// An optional string-list field: missing or `null` is `Ok(vec![])`, an
+/// array of strings is `Ok` with the strings verbatim (order preserved),
+/// anything else (a non-array, or a non-string element) is `Err` (the
+/// whole entry is malformed).
+fn optional_string_list_field(object: &Map<String, Value>, key: &str) -> Result<Vec<String>, ()> {
+    match object.get(key) {
+        None | Some(Value::Null) => Ok(Vec::new()),
+        Some(value) => value
+            .as_array()
+            .ok_or(())?
+            .iter()
+            .map(|item| item.as_str().map(ToString::to_string).ok_or(()))
+            .collect(),
     }
 }
 
@@ -1019,6 +1102,155 @@ mod tests {
     }
 
     #[test]
+    fn tmdb_id_and_genres_roundtrip_and_omit_when_absent() {
+        // Constructors default to no tmdb id and no genres.
+        assert_eq!(movie("Sintel", 100).tmdb_id, None);
+        assert_eq!(movie("Sintel", 100).genres, [] as [String; 0]);
+        assert_eq!(episode("Dark", 1, 1, 100).tmdb_id, None);
+        assert_eq!(episode("Dark", 1, 1, 100).genres, [] as [String; 0]);
+        assert_eq!(
+            HistoryEntry::now("Sintel", HistoryKind::Movie, None, None).tmdb_id,
+            None
+        );
+
+        // Present: serialized and preserved through a roundtrip.
+        let mut with_meta = History::default();
+        with_meta.record(
+            movie("Sintel", 100)
+                .with_tmdb_id(Some("550".to_string()))
+                .with_genres(vec!["Drama".to_string(), "Comedy".to_string()]),
+        );
+        let text = with_meta.to_json_str();
+        assert!(text.contains("\"tmdb_id\":\"550\""), "{text}");
+        assert!(text.contains("\"genres\":[\"Drama\",\"Comedy\"]"), "{text}");
+        assert_eq!(History::from_json_str(&text), with_meta);
+
+        // Absent: omitted from JSON entirely, so entries recorded before
+        // this field existed stay byte-stable.
+        let mut without = History::default();
+        without.record(movie("Sintel", 100));
+        let text = without.to_json_str();
+        assert!(!text.contains("tmdb_id"), "{text}");
+        assert!(!text.contains("genres"), "{text}");
+        assert_eq!(History::from_json_str(&text), without);
+    }
+
+    #[test]
+    fn pre_change_v1_fixture_loads_with_none_tmdb_and_empty_genres() {
+        // A file written before tmdb_id/genres existed (and one carrying
+        // explicit nulls) still loads under version 1.
+        let old = History::from_json_str(
+            r#"{"version":1,"entries":[
+                {"title":"Sintel","kind":"movie","played_at":10},
+                {"title":"Dark","kind":"episode","season":1,"episode":2,"played_at":20,"tmdb_id":null,"genres":null}
+            ]}"#,
+        );
+        assert_eq!(old.entries.len(), 2);
+        assert_eq!(old.entries[0].tmdb_id, None);
+        assert_eq!(old.entries[0].genres, [] as [String; 0]);
+        assert_eq!(old.entries[1].tmdb_id, None);
+        assert_eq!(old.entries[1].genres, [] as [String; 0]);
+        // Re-serializing a pre-change entry reproduces the old shape.
+        let mut expected = serde_json::Map::new();
+        expected.insert("kind".to_string(), Value::String("movie".to_string()));
+        expected.insert("played_at".to_string(), Value::from(10));
+        expected.insert("title".to_string(), Value::String("Sintel".to_string()));
+        assert_eq!(old.entries[0].to_json_value(), Value::Object(expected));
+    }
+
+    #[test]
+    fn new_fields_keep_v1_top_level_shape_for_old_readers() {
+        // Forward compatibility: a reader that only shape-checks
+        // version + entries (the pre-change shape check) accepts new
+        // output unchanged — version stays 1 and no new top-level keys
+        // appear; the new data lives only inside entries, where the old
+        // reader ignores unknown fields.
+        let mut history = History::default();
+        history.record(
+            movie("Sintel", 100)
+                .with_tmdb_id(Some("550".to_string()))
+                .with_genres(vec!["Drama".to_string()]),
+        );
+        let value = history.to_json_value();
+        assert!(has_supported_shape(&value));
+        let object = value.as_object().expect("history is an object");
+        let mut top_keys: Vec<&str> = object.keys().map(String::as_str).collect();
+        top_keys.sort_unstable();
+        assert_eq!(top_keys, ["entries", "version"]);
+        assert_eq!(object.get("version"), Some(&Value::from(FORMAT_VERSION)));
+        assert_eq!(FORMAT_VERSION, 1);
+        // Simulated old reader: drop the unknown entry fields and the
+        // remaining entry still has every field the old format knew.
+        let entries = object
+            .get("entries")
+            .and_then(Value::as_array)
+            .expect("entries");
+        let old_entry = entries[0].as_object().expect("entry object");
+        assert_eq!(
+            old_entry.get("title"),
+            Some(&Value::String("Sintel".to_string()))
+        );
+        assert_eq!(
+            old_entry.get("kind"),
+            Some(&Value::String("movie".to_string()))
+        );
+        assert_eq!(old_entry.get("played_at"), Some(&Value::from(100)));
+    }
+
+    #[test]
+    fn malformed_tmdb_id_or_genres_skips_the_entry_but_siblings_survive() {
+        let text = r#"{"version":1,"entries":[
+            {"title":"Good Before","kind":"movie","played_at":10,"tmdb_id":"550","genres":["Drama"]},
+            {"title":"Numeric Id","kind":"movie","played_at":20,"tmdb_id":550},
+            {"title":"String Genres","kind":"movie","played_at":30,"genres":"Drama"},
+            {"title":"Numeric Genre","kind":"movie","played_at":40,"genres":["Drama",7]},
+            {"title":"Object Genres","kind":"movie","played_at":50,"genres":{"name":"Drama"}},
+            {"title":"Good After","kind":"movie","played_at":60}
+        ]}"#;
+        let history = History::from_json_str(text);
+        assert_eq!(
+            history.entries,
+            vec![
+                movie("Good Before", 10)
+                    .with_tmdb_id(Some("550".to_string()))
+                    .with_genres(vec!["Drama".to_string()]),
+                movie("Good After", 60),
+            ]
+        );
+    }
+
+    #[test]
+    fn tmdb_id_and_genres_are_not_part_of_the_dedup_key() {
+        let mut history = History::default();
+        history.record(
+            movie("Sintel", 100)
+                .with_tmdb_id(Some("550".to_string()))
+                .with_genres(vec!["Drama".to_string()]),
+        );
+        // Same dedup key, different metadata, newer stamp: one entry,
+        // carrying the latest metadata.
+        history.record(
+            movie("Sintel", 200)
+                .with_tmdb_id(Some("999".to_string()))
+                .with_genres(vec!["Comedy".to_string()]),
+        );
+        assert_eq!(history.entries.len(), 1);
+        assert_eq!(history.entries[0].tmdb_id.as_deref(), Some("999"));
+        assert_eq!(history.entries[0].genres, ["Comedy"]);
+
+        // A metadata-only difference never creates a second entry, and
+        // an older stamp leaves the stored entry untouched.
+        history.record(
+            movie("Sintel", 50)
+                .with_tmdb_id(Some("111".to_string()))
+                .with_genres(vec!["Horror".to_string()]),
+        );
+        assert_eq!(history.entries.len(), 1);
+        assert_eq!(history.entries[0].played_at, 200);
+        assert_eq!(history.entries[0].tmdb_id.as_deref(), Some("999"));
+    }
+
+    #[test]
     fn latest_picks_max_stamp() {
         let mut history = History::default();
         assert!(history.latest().is_none());
@@ -1321,22 +1553,34 @@ mod tests {
             any::<u64>(),
             prop::option::of(any::<u64>()),
             subtitle_pref_strategy(),
+            prop::option::of(".*"),
+            prop::collection::vec(".*", 0..4),
         )
             .prop_map(
-                |(title, is_episode, season, episode, played_at, position_secs, subtitle_pref)| {
-                    HistoryEntry {
-                        title,
-                        kind: if is_episode {
-                            HistoryKind::Episode
-                        } else {
-                            HistoryKind::Movie
-                        },
-                        season,
-                        episode,
-                        played_at,
-                        position_secs,
-                        subtitle_pref,
-                    }
+                |(
+                    title,
+                    is_episode,
+                    season,
+                    episode,
+                    played_at,
+                    position_secs,
+                    subtitle_pref,
+                    tmdb_id,
+                    genres,
+                )| HistoryEntry {
+                    title,
+                    kind: if is_episode {
+                        HistoryKind::Episode
+                    } else {
+                        HistoryKind::Movie
+                    },
+                    season,
+                    episode,
+                    played_at,
+                    position_secs,
+                    subtitle_pref,
+                    tmdb_id,
+                    genres,
                 },
             )
     }

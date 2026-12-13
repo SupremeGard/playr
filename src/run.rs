@@ -1569,6 +1569,11 @@ fn episode_title_for_hit(
 /// Record a successfully played catalog hit in the watch history.
 /// Dry-runs record nothing (nothing was watched), and history failures
 /// are logged only — they must never fail a playback that succeeded.
+/// `tmdb_id`/`genres` stay `None`/empty here: a catalog [`Hit`] carries
+/// neither (its source is an Archive identifier or a magnet/page URL —
+/// neither is a TMDB id, and genre data the engines may report is
+/// dropped before a `Hit` exists), so there is no genuine value to
+/// record; never derive one from the title.
 fn record_if_played(
     cli: &Cli,
     hit: &Hit,
@@ -1604,7 +1609,9 @@ fn record_history(hit: &Hit, position_secs: Option<u64>, subtitle_pref: Option<S
             position_secs,
         )
     })
-    .with_subtitle_pref(subtitle_pref);
+    .with_subtitle_pref(subtitle_pref)
+    .with_tmdb_id(None)
+    .with_genres(Vec::new());
     history.record(entry);
     if let Err(error) = crate::history::save(&path, &history) {
         debug!(%error, "could not save watch history");

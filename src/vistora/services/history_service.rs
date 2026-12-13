@@ -84,18 +84,64 @@ fn kind_season_episode(episode_label: Option<&str>) -> (HistoryKind, Option<u32>
 /// subtitle-choice surface yet); that remains a residual gap, unchanged
 /// by this slice. Save failures are ignored, matching the CLI's
 /// non-fatal history handling.
+///
+/// This is the metadata-free entry point: it records no `tmdb_id` /
+/// `genres`. Callers that played a media carrying them (a `MediaRef`'s
+/// `external_ids.tmdb` / `genres`) should use
+/// [`record_play_with_metadata`] instead.
 pub fn record_play(title: &str, episode_label: Option<&str>, position_secs: u64) {
-    let (kind, season, episode) = kind_season_episode(episode_label);
+    record_play_with_metadata(title, episode_label, position_secs, None, &[]);
+}
+
+/// Like [`record_play`], plus the played media's TMDB id and genres.
+///
+/// `tmdb_id` is the played `MediaRef`'s `external_ids.tmdb` (a string
+/// such as `"1399"`, or `None` when the source knew none) and `genres`
+/// its genre names (empty when unknown). Both are stored additively on
+/// the history entry (format version 1, not part of the dedup key), so a
+/// later metadata-aware play enriches the entry a plain play would have
+/// recorded without changing which entry it dedups against.
+pub fn record_play_with_metadata(
+    title: &str,
+    episode_label: Option<&str>,
+    position_secs: u64,
+    tmdb_id: Option<&str>,
+    genres: &[String],
+) {
     let path = history_path();
     let mut loaded = history::load(&path);
-    loaded.record(history::HistoryEntry::now_with_position(
+    loaded.record(play_entry(
+        title,
+        episode_label,
+        position_secs,
+        tmdb_id,
+        genres,
+    ));
+    let _ = history::save(&path, &loaded);
+}
+
+/// Pure core of [`record_play_with_metadata`]: the entry one play records.
+///
+/// Coordinates come from [`kind_season_episode`]; `tmdb_id`/`genres` are
+/// attached verbatim via the entry builders (`None`/empty for a play
+/// whose source knew neither).
+fn play_entry(
+    title: &str,
+    episode_label: Option<&str>,
+    position_secs: u64,
+    tmdb_id: Option<&str>,
+    genres: &[String],
+) -> history::HistoryEntry {
+    let (kind, season, episode) = kind_season_episode(episode_label);
+    history::HistoryEntry::now_with_position(
         title.to_owned(),
         kind,
         season,
         episode,
         Some(position_secs),
-    ));
-    let _ = history::save(&path, &loaded);
+    )
+    .with_tmdb_id(tmdb_id.map(ToString::to_string))
+    .with_genres(genres.to_vec())
 }
 
 /// Load history, most recently played first.
@@ -424,6 +470,32 @@ mod tests {
         // position, not the episode's.
         assert_eq!(loaded.entries.len(), 2);
         assert_eq!(resume_from_entries(&loaded.entries, "Dark", None), Some(42));
+    }
+
+    #[test]
+    fn play_entry_carries_tmdb_id_and_genres_from_the_played_media() {
+        // A TMDB-sourced play: the entry keeps the played media's tmdb id
+        // and genres alongside the derived coords and position.
+        let entry = play_entry(
+            "Dark",
+            Some("S01E02"),
+            1200,
+            Some("1399"),
+            &["Drama".to_string(), "Sci-Fi & Fantasy".to_string()],
+        );
+        assert_eq!(entry.kind, HistoryKind::Episode);
+        assert_eq!(entry.season, Some(1));
+        assert_eq!(entry.episode, Some(2));
+        assert_eq!(entry.position_secs, Some(1200));
+        assert_eq!(entry.tmdb_id.as_deref(), Some("1399"));
+        assert_eq!(entry.genres, ["Drama", "Sci-Fi & Fantasy"]);
+
+        // The plain record_play path (no metadata known): None / empty,
+        // exactly like a pre-metadata entry.
+        let plain = play_entry("Sintel", None, 42, None, &[]);
+        assert_eq!(plain.kind, HistoryKind::Movie);
+        assert_eq!(plain.tmdb_id, None);
+        assert_eq!(plain.genres, [] as [String; 0]);
     }
 
     #[test]
