@@ -87,6 +87,7 @@ pub fn render(
                 rating: None,
                 genres: Vec::new(),
                 cast: Vec::new(),
+                ..Default::default()
             };
             let play = on_play.clone();
             row.child(

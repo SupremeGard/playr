@@ -14,7 +14,7 @@ use crate::engine::{search_archive, search_torrent_group, SearchContext};
 use crate::media::Height;
 use crate::search::{Hit, HitSource};
 
-use super::MediaRef;
+use super::{ExternalIds, MediaKind, MediaRef};
 
 /// Hits kept per search (mirrors `run::SEARCH_LIMIT` headroom for the UI).
 const LIMIT: usize = 24;
@@ -57,15 +57,26 @@ fn to_media_ref(hit: &Hit) -> MediaRef {
         (Some(season), None) => Some(format!("S{season:02}")),
         _ => None,
     };
+    let kind = kind_for_hit(hit);
+    let mut external_ids = ExternalIds::default();
+    match &hit.source {
+        HitSource::Archive { identifier } => {
+            external_ids.archive = Some(identifier.clone());
+        }
+        HitSource::Magnet { magnet, .. } => {
+            external_ids.infohash = infohash_from_magnet(magnet);
+        }
+        // A Page hit's URL is a locator, not an external identifier, and
+        // its magnet is only fetched when the hit is chosen: no id.
+        HitSource::Page { .. } => {}
+    }
     MediaRef {
         id: format!("{}|{:?}", hit.title, hit.source),
         title: hit.title.clone(),
         year: hit.year,
-        kind_label: if hit.season.is_some() {
-            "series".to_string()
-        } else {
-            "movie".to_string()
-        },
+        kind,
+        external_ids,
+        kind_label: super::kind_label_for(kind).to_string(),
         source_label: source_label.to_string(),
         quality: hit.quality,
         seeds: hit.seeds,
@@ -77,6 +88,39 @@ fn to_media_ref(hit: &Hit) -> MediaRef {
         rating: None,
         genres: Vec::new(),
         cast: Vec::new(),
+    }
+}
+
+/// Structured kind for a search hit, from the fields the hit already
+/// carries. Season/episode take precedence (they produced the legacy
+/// `series` label); a direct magnet with neither is an unstructured
+/// external reference; anything else is a movie, as labelled before.
+const fn kind_for_hit(hit: &Hit) -> MediaKind {
+    if hit.episode.is_some() {
+        MediaKind::Episode
+    } else if hit.season.is_some() {
+        // Includes whole-season packs (`is_pack`): season known, no
+        // episode — shim-labelled `series` either way.
+        MediaKind::Season
+    } else if matches!(hit.source, HitSource::Magnet { .. }) {
+        MediaKind::ExternalRef
+    } else {
+        MediaKind::Movie
+    }
+}
+
+/// The `btih` infohash token from a magnet URI's `xt=urn:btih:` param,
+/// verbatim (no shape validation — the embedded engine validates when
+/// it actually adds the torrent). Case-insensitive on the param name;
+/// `None` when absent or empty. Pure.
+fn infohash_from_magnet(magnet: &str) -> Option<String> {
+    let lower = magnet.to_ascii_lowercase();
+    let start = lower.find("xt=urn:btih:")? + "xt=urn:btih:".len();
+    let hash = magnet[start..].split('&').next()?.trim();
+    if hash.is_empty() {
+        None
+    } else {
+        Some(hash.to_string())
     }
 }
 
@@ -116,6 +160,82 @@ mod tests {
         }));
         assert_eq!(page.play_target.as_deref(), Some("Sintel"));
         assert_eq!(page.source_label, "Stream");
+    }
+
+    #[test]
+    fn archive_hit_populates_archive_id_and_movie_kind() {
+        use crate::vistora::services::MediaKind;
+
+        let archive = to_media_ref(&hit(HitSource::Archive {
+            identifier: "sintel-2010".to_string(),
+        }));
+        assert_eq!(archive.external_ids.archive.as_deref(), Some("sintel-2010"));
+        assert_eq!(archive.external_ids.infohash, None);
+        assert_eq!(archive.external_ids.tmdb, None);
+        assert_eq!(archive.kind, MediaKind::Movie);
+        assert_eq!(archive.kind_label, "movie");
+    }
+
+    #[test]
+    fn magnet_movie_hit_is_external_ref_with_infohash() {
+        use crate::vistora::services::MediaKind;
+
+        let hash = "a779fa758f2229586eebc2e5960eb32fe5659596";
+        let magnet = to_media_ref(&hit(HitSource::Magnet {
+            magnet: format!("magnet:?xt=urn:btih:{hash}&dn=Sintel"),
+            engine: Engine::Yts,
+        }));
+        assert_eq!(magnet.kind, MediaKind::ExternalRef);
+        assert_eq!(magnet.external_ids.infohash.as_deref(), Some(hash));
+        assert_eq!(magnet.kind_label, "movie");
+    }
+
+    #[test]
+    fn pack_and_episode_hits_become_season_and_episode() {
+        use crate::vistora::services::MediaKind;
+
+        let mut pack = hit(HitSource::Page {
+            url: "https://1337x.to/example".to_string(),
+            engine: Engine::X1337,
+        });
+        pack.season = Some(1);
+        pack.is_pack = true;
+        let pack = to_media_ref(&pack);
+        assert_eq!(pack.kind, MediaKind::Season);
+        assert_eq!(pack.kind_label, "series");
+        assert_eq!(pack.episode_label.as_deref(), Some("S01"));
+
+        let mut episode = hit(HitSource::Magnet {
+            magnet: "magnet:?xt=urn:btih:abc".to_string(),
+            engine: Engine::Yts,
+        });
+        episode.season = Some(2);
+        episode.episode = Some(3);
+        let episode = to_media_ref(&episode);
+        assert_eq!(episode.kind, MediaKind::Episode);
+        assert_eq!(episode.kind_label, "series");
+        assert_eq!(episode.episode_label.as_deref(), Some("S02E03"));
+    }
+
+    #[test]
+    fn infohash_from_magnet_extracts_btih_param() {
+        use super::infohash_from_magnet;
+
+        assert_eq!(
+            infohash_from_magnet("magnet:?xt=urn:btih:ABC123&dn=Sintel&tr=udp://x"),
+            Some("ABC123".to_string())
+        );
+        assert_eq!(
+            infohash_from_magnet("magnet:?dn=Sintel&xt=urn:btih:DEF456"),
+            Some("DEF456".to_string())
+        );
+        assert_eq!(
+            infohash_from_magnet("magnet:?xt=URN:BTIH:abc&dn=x"),
+            Some("abc".to_string())
+        );
+        assert_eq!(infohash_from_magnet("magnet:?dn=Sintel"), None);
+        assert_eq!(infohash_from_magnet("magnet:?xt=urn:btih:&dn=x"), None);
+        assert_eq!(infohash_from_magnet("Sintel"), None);
     }
 
     #[test]

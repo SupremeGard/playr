@@ -36,8 +36,67 @@ pub struct AppServices {
 
 impl Global for AppServices {}
 
+/// Structured kind of a [`MediaRef`], replacing the stringly-typed
+/// [`MediaRef::kind_label`] as the primary signal. Additive (strangler):
+/// `kind_label` stays populated as a legacy shim via [`kind_label_for`]
+/// so existing consumers and on-disk records keep working untouched.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum MediaKind {
+    /// A feature film from a structured catalogue (e.g. TMDB `movie`).
+    Movie,
+    /// A TV series as a whole.
+    Series,
+    /// A whole season (season known, no episode).
+    Season,
+    /// A single episode (season + episode known).
+    Episode,
+    /// A local video file with no season/episode parse.
+    LocalVideo,
+    /// A local audio file. No current producer in these services emits
+    /// this; reserved so audio files need no new variant later.
+    LocalAudio,
+    /// Kind unknown / not structured by the producer (the default, for
+    /// `..Default::default()` spreads in older constructors).
+    #[default]
+    Generic,
+    /// An unstructured external reference (e.g. a direct magnet hit with
+    /// no season/episode parse).
+    ExternalRef,
+}
+
+/// Structured external identifiers for a [`MediaRef`], when the source
+/// knows them. All `None` by default; populated additively per producer.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ExternalIds {
+    /// Bare TMDB numeric id as a string (e.g. `"1399"` for a TV show);
+    /// the `tmdb-{movie|tv}-{id}` string remains in [`MediaRef::id`] for
+    /// legacy consumers.
+    pub tmdb: Option<String>,
+    /// Internet Archive identifier (see `HitSource::Archive`).
+    pub archive: Option<String>,
+    /// TVMaze id. No current producer in these services supplies one.
+    pub tvmaze: Option<String>,
+    /// BitTorrent v1 infohash extracted from a magnet URI's `btih` param.
+    pub infohash: Option<String>,
+}
+
+/// Legacy `kind_label` string for a [`MediaKind`], exactly as producers
+/// labelled the equivalent refs before the enum existed: season/episode
+/// refs were `series`, plain and local-video refs `movie`, unstructured
+/// external (magnet) refs fell in the `movie` bucket, and unknown kinds
+/// carried no recognised label (`""`).
+#[must_use]
+pub const fn kind_label_for(kind: MediaKind) -> &'static str {
+    match kind {
+        MediaKind::Movie | MediaKind::LocalVideo | MediaKind::ExternalRef => "movie",
+        MediaKind::Series | MediaKind::Season | MediaKind::Episode => "series",
+        MediaKind::LocalAudio => "audio",
+        MediaKind::Generic => "",
+    }
+}
+
 /// One playable-or-discoverable title as the UI sees it.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct MediaRef {
     /// Stable identity for element ids and watchlist keys (never a row index).
     pub id: String,
@@ -45,7 +104,14 @@ pub struct MediaRef {
     pub title: String,
     /// Release year, when the source knows it.
     pub year: Option<i64>,
-    /// `movie` or `series` as far as the source can tell.
+    /// Structured kind; see [`MediaKind`].
+    pub kind: MediaKind,
+    /// Structured external identifiers, when the source knows them.
+    pub external_ids: ExternalIds,
+    /// Legacy shim: `movie`/`series` as historically labelled, derived
+    /// from [`MediaRef::kind`] via [`kind_label_for`] by current
+    /// producers. Kept populated exactly as before this enum existed so
+    /// string-based consumers (e.g. app.rs) keep working untouched.
     pub kind_label: String,
     /// Where this came from: `Local Library`, `Stream` or `Catalog`.
     pub source_label: String,
@@ -84,15 +150,21 @@ impl MediaRef {
         poster_path: Option<PathBuf>,
         backdrop_path: Option<PathBuf>,
     ) -> Self {
+        let kind = if title.media_type == "tv" {
+            MediaKind::Series
+        } else {
+            MediaKind::Movie
+        };
         Self {
             id: format!("tmdb-{}-{}", title.media_type, title.id),
             title: title.title.clone(),
             year: title.year,
-            kind_label: if title.media_type == "tv" {
-                "series".to_string()
-            } else {
-                "movie".to_string()
+            kind,
+            external_ids: ExternalIds {
+                tmdb: Some(title.id.to_string()),
+                ..ExternalIds::default()
             },
+            kind_label: kind_label_for(kind).to_string(),
             source_label: "Catalog".to_string(),
             quality: None,
             seeds: 0,
@@ -114,5 +186,82 @@ impl MediaRef {
                 .collect(),
             cast: title.cast.clone(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use super::{kind_label_for, ExternalIds, MediaKind, MediaRef};
+    use crate::vistora::services::metadata_service::TmdbTitle;
+
+    fn tmdb(media_type: &str, id: i64) -> TmdbTitle {
+        TmdbTitle {
+            id,
+            media_type: media_type.to_string(),
+            title: "Example".to_string(),
+            year: Some(2020),
+            overview: String::new(),
+            poster_url: None,
+            backdrop_url: None,
+            rating: 0.0,
+            genre_ids: Vec::new(),
+            cast: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn tmdb_tv_becomes_series_with_structured_tmdb_id() {
+        let media = MediaRef::from_tmdb(&tmdb("tv", 1399), None, None);
+        assert_eq!(media.kind, MediaKind::Series);
+        assert_eq!(media.external_ids.tmdb.as_deref(), Some("1399"));
+        assert_eq!(media.external_ids.archive, None);
+        assert_eq!(media.external_ids.tvmaze, None);
+        assert_eq!(media.external_ids.infohash, None);
+        // Legacy shim + stable id unchanged for app.rs consumers.
+        assert_eq!(media.kind_label, "series");
+        assert_eq!(media.id, "tmdb-tv-1399");
+    }
+
+    #[test]
+    fn tmdb_movie_becomes_movie_with_structured_tmdb_id() {
+        let media = MediaRef::from_tmdb(&tmdb("movie", 42), None, None);
+        assert_eq!(media.kind, MediaKind::Movie);
+        assert_eq!(media.external_ids.tmdb.as_deref(), Some("42"));
+        assert_eq!(media.kind_label, "movie");
+        assert_eq!(media.id, "tmdb-movie-42");
+    }
+
+    #[test]
+    fn kind_label_shim_matches_legacy_labels_per_kind() {
+        assert_eq!(kind_label_for(MediaKind::Movie), "movie");
+        assert_eq!(kind_label_for(MediaKind::Series), "series");
+        assert_eq!(kind_label_for(MediaKind::Season), "series");
+        assert_eq!(kind_label_for(MediaKind::Episode), "series");
+        assert_eq!(kind_label_for(MediaKind::LocalVideo), "movie");
+        assert_eq!(kind_label_for(MediaKind::ExternalRef), "movie");
+        assert_eq!(kind_label_for(MediaKind::Generic), "");
+        assert_eq!(kind_label_for(MediaKind::LocalAudio), "audio");
+    }
+
+    #[test]
+    fn defaults_are_generic_and_id_less() {
+        assert_eq!(MediaKind::default(), MediaKind::Generic);
+        assert_eq!(
+            ExternalIds::default(),
+            ExternalIds {
+                tmdb: None,
+                archive: None,
+                tvmaze: None,
+                infohash: None,
+            }
+        );
+        let media = MediaRef {
+            poster_path: Some(PathBuf::from("p.jpg")),
+            ..MediaRef::default()
+        };
+        assert_eq!(media.kind, MediaKind::Generic);
+        assert_eq!(media.external_ids, ExternalIds::default());
     }
 }

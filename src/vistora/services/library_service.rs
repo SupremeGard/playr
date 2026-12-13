@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use crate::{library, media};
 
-use super::MediaRef;
+use super::{ExternalIds, MediaKind, MediaRef};
 
 /// Default library folders (explicit flags > `PLAYR_LIBRARY` > defaults),
 /// resolved exactly as the CLI resolves them.
@@ -65,12 +65,14 @@ fn media_ref_for(path: &Path) -> MediaRef {
             .and_then(|dir| dir.file_name())
             .and_then(|name| parse_year(&name.to_string_lossy()))
     });
-    let kind_label = kind_label_for(path, &title).to_string();
+    let kind = kind_for(path, &title);
     MediaRef {
         id: path.display().to_string(),
         title,
         year,
-        kind_label,
+        kind,
+        external_ids: ExternalIds::default(),
+        kind_label: super::kind_label_for(kind).to_string(),
         source_label: "Local Library".to_string(),
         quality: None,
         seeds: 0,
@@ -85,15 +87,22 @@ fn media_ref_for(path: &Path) -> MediaRef {
     }
 }
 
-/// `series` when [`crate::release::parse`] finds a season/episode in the
-/// file stem, falling back to the parent folder name (the usual
-/// `Show.S01E02.mkv` / `Show Season 1/track.mkv` layouts); otherwise
-/// `movie`. This is what makes the catalog Movies/Series filters work
-/// over the local library instead of labelling every file a movie. Pure.
-fn kind_label_for(path: &Path, title: &str) -> &'static str {
+/// [`MediaKind::Episode`] when [`crate::release::parse`] finds an
+/// episode in the file stem, falling back to the parent folder name
+/// (the usual `Show.S01E02.mkv` / `Show Season 1/track.mkv` layouts);
+/// [`MediaKind::Season`] when only a season is parsed there; otherwise
+/// [`MediaKind::LocalVideo`]. This reuses the exact season/episode
+/// detection that previously produced the `series`/`movie` labels (both
+/// Episode and Season shim-label as `series`, LocalVideo as `movie`),
+/// so catalog Movies/Series filters behave over the local library
+/// exactly as before. Pure.
+fn kind_for(path: &Path, title: &str) -> MediaKind {
     let from_stem = crate::release::parse(title);
-    if from_stem.season.is_some() || from_stem.episode.is_some() {
-        return "series";
+    if from_stem.episode.is_some() {
+        return MediaKind::Episode;
+    }
+    if from_stem.season.is_some() {
+        return MediaKind::Season;
     }
     let from_parent = path
         .parent()
@@ -101,11 +110,14 @@ fn kind_label_for(path: &Path, title: &str) -> &'static str {
         .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
     if !from_parent.is_empty() {
         let parsed = crate::release::parse(&from_parent);
-        if parsed.season.is_some() || parsed.episode.is_some() {
-            return "series";
+        if parsed.episode.is_some() {
+            return MediaKind::Episode;
+        }
+        if parsed.season.is_some() {
+            return MediaKind::Season;
         }
     }
-    "movie"
+    MediaKind::LocalVideo
 }
 
 /// Extract a release year from a media filename/folder name:
@@ -277,7 +289,8 @@ pub enum TargetKind {
 mod tests {
     use std::path::Path;
 
-    use super::{kind_label_for, local_artwork_for, media_ref_for, parse_nfo_poster, parse_year};
+    use super::{kind_for, local_artwork_for, media_ref_for, parse_nfo_poster, parse_year};
+    use crate::vistora::services::MediaKind;
 
     #[test]
     fn parse_year_finds_parenthesised_bracketed_and_bare_years() {
@@ -289,31 +302,31 @@ mod tests {
     }
 
     #[test]
-    fn kind_label_detects_series_from_stem_or_parent_folder() {
+    fn kind_detects_episode_season_and_local_video_from_stem_or_parent() {
         assert_eq!(
-            kind_label_for(Path::new("Show.S02E03.1080p.mkv"), "Show.S02E03.1080p"),
-            "series"
+            kind_for(Path::new("Show.S02E03.1080p.mkv"), "Show.S02E03.1080p"),
+            MediaKind::Episode
         );
         assert_eq!(
-            kind_label_for(Path::new("Sintel (2010).mkv"), "Sintel (2010)"),
-            "movie"
+            kind_for(Path::new("Sintel (2010).mkv"), "Sintel (2010)"),
+            MediaKind::LocalVideo
         );
-        // Generic episode file inside a series folder: the stem carries
-        // no marker, the parent folder does.
+        // Generic file inside a series folder: the stem carries no
+        // marker, the parent folder parses a season (no episode).
         assert_eq!(
-            kind_label_for(Path::new("Breaking Bad S01/video.mkv"), "video"),
-            "series"
+            kind_for(Path::new("Breaking Bad S01/video.mkv"), "video"),
+            MediaKind::Season
         );
         assert_eq!(
-            kind_label_for(
+            kind_for(
                 Path::new("Show Season 2 Episode 5.mkv"),
                 "Show Season 2 Episode 5"
             ),
-            "series"
+            MediaKind::Episode
         );
         assert_eq!(
-            kind_label_for(Path::new("Movies/Sintel (2010).mkv"), "Sintel (2010)"),
-            "movie"
+            kind_for(Path::new("Movies/Sintel (2010).mkv"), "Sintel (2010)"),
+            MediaKind::LocalVideo
         );
     }
 
@@ -324,6 +337,27 @@ mod tests {
         let film = media_ref_for(Path::new("Sintel (2010).mkv"));
         assert_eq!(film.kind_label, "movie");
         assert_eq!(film.year, Some(2010));
+    }
+
+    #[test]
+    fn media_ref_for_populates_kind_and_keeps_legacy_label() {
+        use crate::vistora::services::{ExternalIds, MediaKind};
+
+        let episode = media_ref_for(Path::new("Show.S01E01.mkv"));
+        assert_eq!(episode.kind, MediaKind::Episode);
+        assert_eq!(episode.kind_label, "series");
+        assert_eq!(episode.external_ids, ExternalIds::default());
+
+        let film = media_ref_for(Path::new("Sintel (2010).mkv"));
+        assert_eq!(film.kind, MediaKind::LocalVideo);
+        assert_eq!(film.kind_label, "movie");
+        assert_eq!(film.external_ids, ExternalIds::default());
+
+        // Season is parsed (from the parent folder) but no episode
+        // number is: Season, still shim-labelled `series` as before.
+        let in_season_folder = media_ref_for(Path::new("Breaking Bad S01/video.mkv"));
+        assert_eq!(in_season_folder.kind, MediaKind::Season);
+        assert_eq!(in_season_folder.kind_label, "series");
     }
 
     #[test]

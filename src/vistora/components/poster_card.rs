@@ -13,7 +13,7 @@ use gpui_kit::component::Sizable as _;
 use gpui_kit::{div, IntoElement, ParentElement as _, RenderOnce, Styled as _, Window};
 use gpui_kit::{InteractiveElement as _, StatefulInteractiveElement as _, StyledImage as _};
 
-use crate::vistora::services::MediaRef;
+use crate::vistora::services::{MediaKind, MediaRef};
 
 /// Open-details callback.
 pub type OpenHandler = Rc<dyn Fn(MediaRef, &mut Window, &mut gpui_kit::App)>;
@@ -211,5 +211,7 @@ pub fn media_from_title(title: &str, source_label: &str) -> MediaRef {
         rating: None,
         genres: Vec::new(),
         cast: Vec::new(),
+        kind: MediaKind::Movie,
+        ..Default::default()
     }
 }

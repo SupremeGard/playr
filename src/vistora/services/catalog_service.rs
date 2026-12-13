@@ -7,11 +7,14 @@
 //!
 //! Semantics worth knowing before wiring controls to it:
 //!
-//! - Kind comes from [`MediaRef::kind_label`], which the services set to
-//!   `movie` or `series`; anything else is "unknown" and passes only
-//!   [`KindFilter::All`]. Matching trims whitespace and ignores ASCII case.
-//!   Note the local library labels every file `movie`, so a Series filter
-//!   over local items hides them all.
+//! - Kind comes primarily from [`MediaRef::kind`] ([`MediaKind`]),
+//!   falling back to the legacy [`MediaRef::kind_label`] shim for refs
+//!   built by older producers that only set the label. Semantics are
+//!   preserved exactly: Movies accepts movie/local-video/external refs
+//!   and the `movie` label; Series accepts series/season/episode refs
+//!   and the `series` label; anything else is "unknown" and passes only
+//!   [`KindFilter::All`]. Label matching trims whitespace and ignores
+//!   ASCII case.
 //! - A year bound excludes items whose year is unknown (`None`): once the
 //!   user asks for e.g. "2000+", an item with no year cannot be shown to
 //!   satisfy it. With no bounds set, unknown years pass.
@@ -25,9 +28,10 @@
 //! - Every sort is stable: items comparing equal keep their input
 //!   (relevance/discovery) order. `Relevance` is the input order itself.
 
-use super::MediaRef;
+use super::{MediaKind, MediaRef};
 
-/// Which [`MediaRef::kind_label`]s a page shows.
+/// Which kinds a page shows (matched on [`MediaRef::kind`], with the
+/// legacy [`MediaRef::kind_label`] as fallback; see [`KindFilter::allows`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum KindFilter {
     /// Every kind, including labels this build does not recognise.
@@ -42,15 +46,34 @@ pub enum KindFilter {
 impl KindFilter {
     /// Whether `media` passes this filter.
     ///
-    /// [`KindFilter::Movies`] accepts a trimmed, ASCII-case-insensitive
-    /// `movie` label and [`KindFilter::Series`] a `series` one; unknown
-    /// labels (empty, `podcast`, …) pass only [`KindFilter::All`].
+    /// Matched on the structured [`MediaRef::kind`] first, with the
+    /// legacy [`MediaRef::kind_label`] as an equivalent fallback (trimmed,
+    /// ASCII-case-insensitive `movie`/`series`) for refs older producers
+    /// built with only the label. Outcome-preserved vs. the label-only
+    /// implementation: Movies = [`MediaKind::Movie`] /
+    /// [`MediaKind::LocalVideo`] / [`MediaKind::ExternalRef`] or a
+    /// `movie` label; Series = [`MediaKind::Series`] /
+    /// [`MediaKind::Season`] / [`MediaKind::Episode`] or a `series`
+    /// label (episode/season refs were labelled `series` before the
+    /// enum). Unknown kinds/labels (empty, `podcast`, …) pass only
+    /// [`KindFilter::All`].
     #[must_use]
     pub fn allows(&self, media: &MediaRef) -> bool {
+        let label = media.kind_label.trim();
         match self {
             KindFilter::All => true,
-            KindFilter::Movies => media.kind_label.trim().eq_ignore_ascii_case("movie"),
-            KindFilter::Series => media.kind_label.trim().eq_ignore_ascii_case("series"),
+            KindFilter::Movies => {
+                matches!(
+                    media.kind,
+                    MediaKind::Movie | MediaKind::LocalVideo | MediaKind::ExternalRef
+                ) || label.eq_ignore_ascii_case("movie")
+            }
+            KindFilter::Series => {
+                matches!(
+                    media.kind,
+                    MediaKind::Series | MediaKind::Season | MediaKind::Episode
+                ) || label.eq_ignore_ascii_case("series")
+            }
         }
     }
 }
@@ -207,6 +230,9 @@ mod tests {
             rating: None,
             genres: Vec::new(),
             cast: Vec::new(),
+            // `kind` = Generic and `external_ids` = default, so these
+            // fixtures exercise the legacy-label fallback in `allows`.
+            ..MediaRef::default()
         }
     }
 
@@ -285,6 +311,65 @@ mod tests {
         let mixed_series = media("s", "S", None, "Series", None, 0);
         assert!(KindFilter::Movies.allows(&loud_movie));
         assert!(KindFilter::Series.allows(&mixed_series));
+    }
+
+    #[test]
+    fn kind_filter_matches_on_media_kind_preserving_current_semantics() {
+        use crate::vistora::services::MediaKind;
+
+        fn with_kind(kind: MediaKind) -> MediaRef {
+            MediaRef {
+                kind,
+                ..media("k", "K", None, "", None, 0)
+            }
+        }
+
+        // Empty legacy label: the decision is purely the enum's.
+        assert!(KindFilter::Movies.allows(&with_kind(MediaKind::Movie)));
+        assert!(KindFilter::Movies.allows(&with_kind(MediaKind::LocalVideo)));
+        assert!(KindFilter::Movies.allows(&with_kind(MediaKind::ExternalRef)));
+        assert!(!KindFilter::Movies.allows(&with_kind(MediaKind::Series)));
+        assert!(!KindFilter::Movies.allows(&with_kind(MediaKind::Season)));
+        assert!(!KindFilter::Movies.allows(&with_kind(MediaKind::Episode)));
+        assert!(!KindFilter::Movies.allows(&with_kind(MediaKind::LocalAudio)));
+        assert!(!KindFilter::Movies.allows(&with_kind(MediaKind::Generic)));
+
+        // Episode/season hits were labelled `series` before this change,
+        // so the Series filter must keep accepting them.
+        assert!(KindFilter::Series.allows(&with_kind(MediaKind::Series)));
+        assert!(KindFilter::Series.allows(&with_kind(MediaKind::Season)));
+        assert!(KindFilter::Series.allows(&with_kind(MediaKind::Episode)));
+        assert!(!KindFilter::Series.allows(&with_kind(MediaKind::Movie)));
+        assert!(!KindFilter::Series.allows(&with_kind(MediaKind::LocalVideo)));
+        assert!(!KindFilter::Series.allows(&with_kind(MediaKind::LocalAudio)));
+        assert!(!KindFilter::Series.allows(&with_kind(MediaKind::Generic)));
+
+        assert!(KindFilter::All.allows(&with_kind(MediaKind::LocalAudio)));
+    }
+
+    #[test]
+    fn kind_filter_still_accepts_legacy_labels_when_kind_is_generic() {
+        use crate::vistora::services::MediaKind;
+
+        // Refs built by older/other producers carry only the label
+        // (kind = Generic via the Default spread): filter outcomes for
+        // the legacy values must be exactly what they were.
+        for (label, movies, series) in [
+            ("movie", true, false),
+            (" MOVIE ", true, false),
+            ("series", false, true),
+            ("Series", false, true),
+            ("podcast", false, false),
+            ("", false, false),
+        ] {
+            let item = MediaRef {
+                kind: MediaKind::Generic,
+                ..media("x", "X", None, label, None, 0)
+            };
+            assert_eq!(KindFilter::Movies.allows(&item), movies, "{label:?}");
+            assert_eq!(KindFilter::Series.allows(&item), series, "{label:?}");
+            assert!(KindFilter::All.allows(&item), "{label:?}");
+        }
     }
 
     #[test]

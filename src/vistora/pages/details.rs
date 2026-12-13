@@ -521,6 +521,7 @@ fn render_episodes(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::vistora::services::{ExternalIds, MediaKind};
 
     fn series_ref() -> MediaRef {
         MediaRef {
@@ -540,6 +541,11 @@ mod tests {
             rating: None,
             genres: Vec::new(),
             cast: Vec::new(),
+            kind: MediaKind::Series,
+            external_ids: ExternalIds {
+                tmdb: Some("1".to_string()),
+                ..Default::default()
+            },
         }
     }
 
