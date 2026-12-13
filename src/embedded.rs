@@ -157,8 +157,9 @@ pub(crate) fn parse_magnet(magnet: &str) -> Result<ParsedMagnet> {
 
 /// Whether a VPN interface is present among `ifaces`.
 ///
-/// A configured `wanted` name wins and must match exactly; otherwise
-/// any of the usual tunnel names (`tun0`/`tun1`, `wg0`/`wg1`,
+/// A configured `wanted` name wins and must satisfy
+/// [`wanted_matches`] (see there for the tightened pinned rule);
+/// otherwise any of the usual tunnel names (`tun0`/`tun1`, `wg0`/`wg1`,
 /// `tailscale0`, and numbered `tun<N>`/`wg<N>` beyond those) counts,
 /// as does a known desktop-VPN adapter name (see
 /// [`known_desktop_vpn`]) at any vendor spelling — e.g. Surfshark's
@@ -208,11 +209,22 @@ fn known_desktop_vpn(iface: &str) -> bool {
     MARKERS.iter().any(|marker| compact.contains(marker))
 }
 
-/// Whether `iface` satisfies a configured `wanted` name. Exact match
-/// wins, then case-insensitive equality, then spaceless containment
-/// either way — so `surfshark` matches the `SurfsharkWireGuard`
-/// adapter Windows actually creates, instead of failing closed on a
-/// casing/spelling difference in a user-typed setting.
+/// Whether `iface` satisfies a configured (pinned) `wanted` name.
+///
+/// Tightened rule (#15): exact match wins, then case-insensitive
+/// equality, then *compact* equality (lowercase alphanumeric only, so
+/// casing/spacing/punctuation variants of the full name match at any
+/// length). Failing that, spaceless prefix/suffix containment counts
+/// only when the compact pin is at least 3 bytes long — so
+/// `surfshark` matches the `SurfsharkWireGuard` adapter Windows
+/// actually creates, and `nordlynx`/`wg0` pins keep working, but a
+/// short pin such as `wg` cannot be satisfied by `wg0`. There is no
+/// reverse containment (the iface compact *inside* the pin) and no
+/// mid-name containment, so a typo'd pin such as `wg0garbage` is not
+/// silently satisfied by `wg0`. An empty/whitespace pin never matches
+/// (unpinned is `None` at this layer; blank settings are normalised
+/// to `None` by callers). The unpinned default matching in
+/// [`vpn_present`] is unaffected.
 fn wanted_matches(iface: &str, wanted: &str) -> bool {
     let wanted = wanted.trim();
     if wanted.is_empty() {
@@ -225,8 +237,9 @@ fn wanted_matches(iface: &str, wanted: &str) -> bool {
     let wanted_compact = compact_name(wanted);
     !wanted_compact.is_empty()
         && (iface_compact == wanted_compact
-            || iface_compact.contains(&wanted_compact)
-            || wanted_compact.contains(&iface_compact))
+            || (wanted_compact.len() >= 3
+                && (iface_compact.starts_with(&wanted_compact)
+                    || iface_compact.ends_with(&wanted_compact))))
 }
 
 /// Lowercase alphanumeric-only form of an interface name, for
@@ -1609,6 +1622,62 @@ mod tests {
             Some("nordvpn")
         ));
         assert!(!vpn_present(&names(&["Ethernet"]), Some("surfshark")));
+    }
+
+    #[test]
+    fn vpn_present_pinned_match_is_exact_or_a_long_prefix_or_suffix() {
+        // Tightened pinned matching (#15): a short pin must not be
+        // satisfied by prefix containment, a longer pin must not be
+        // satisfied by reverse containment (the iface being inside
+        // the pin), and a pin occurring only mid-name must not match.
+        for (iface, wanted) in [
+            ("wg0", "wg"),
+            ("wg1", "wg"),
+            ("wg0", "wg0garbage"),
+            ("tun0", "tun0garbage"),
+            ("Surfshark", "surfsharkwireguard"),
+            ("SurfsharkWireGuard", "shark"),
+            ("tun0", ""),
+            ("tun0", "   "),
+            ("wg0", "---"),
+        ] {
+            assert!(
+                !vpn_present(&names(&[iface]), Some(wanted)),
+                "pin {wanted:?} must not match {iface:?}"
+            );
+        }
+        // Exact compact equality always matches, whatever the length,
+        // and is spelling/case/space-insensitive.
+        for (iface, wanted) in [
+            ("wg0", "wg0"),
+            ("wg0", "WG0"),
+            ("wg", "wg"),
+            ("tun0", "tun0"),
+            ("NordLynx", "nordlynx"),
+            ("NordLynx", "NORDLYNX"),
+            ("NordLynx", "Nord Lynx"),
+            ("NordLynx", " nordlynx "),
+            ("WireGuard Tunnel", "wireguardtunnel"),
+            ("myvpn", "myvpn"),
+        ] {
+            assert!(
+                vpn_present(&names(&[iface]), Some(wanted)),
+                "pin {wanted:?} must match {iface:?}"
+            );
+        }
+        // Prefix/suffix containment still matches for pins of
+        // length >= 3, so vendor adapter names keep working.
+        for (iface, wanted) in [
+            ("NordLynx Tunnel", "nordlynx"),
+            ("SurfsharkWireGuard", "surfshark"),
+            ("SurfsharkWireGuard", "wireguard"),
+            ("OpenVPN Data Channel Offload for Surfshark", "surfshark"),
+        ] {
+            assert!(
+                vpn_present(&names(&[iface]), Some(wanted)),
+                "pin {wanted:?} must match {iface:?}"
+            );
+        }
     }
 
     #[test]
