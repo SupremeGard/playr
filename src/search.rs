@@ -663,15 +663,15 @@ mod tests {
             magnet.source_log_line(&magnet_source),
             "engine=Knaben kind=magnet url=magnet:?xt=urn:btih:abc"
         );
-        // Page engines (1337x/MoviesBazar): listing page + resolved source.
+        // Page engines (1337x): listing page + resolved source.
         let mut page = hit("sintel", "Sintel", 7);
         page.source = HitSource::Page {
-            url: "https://www.moviesbazar.video/watch/movie/sintel/13952".to_string(),
-            engine: Engine::MoviesBazar,
+            url: "https://1337x.to/torrent/13952/sintel/".to_string(),
+            engine: Engine::X1337,
         };
         assert_eq!(
             page.source_log_line(&resolved),
-            "engine=MoviesBazar page=https://www.moviesbazar.video/watch/movie/sintel/13952 \
+            "engine=1337x page=https://1337x.to/torrent/13952/sintel/ \
              source=https://vz.example.net/uuid/playlist.m3u8"
         );
     }
