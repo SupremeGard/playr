@@ -22,6 +22,8 @@
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 #[cfg(feature = "embedded-torrent")]
 use tracing::debug;
@@ -865,10 +867,57 @@ pub(crate) fn parse_request_head(head: &str) -> Option<(String, Option<String>)>
     Some((method, range))
 }
 
-/// Session directory for one torrent: `<temp>/playr-torrent/<infohash>`.
+/// Process-wide sequence for torrent session dirs: every call claims
+/// the next value (mirrors `artwork_service::TEMP_COUNTER`), so two
+/// sessions for the same infohash never share a leaf.
+static SESSION_DIR_COUNTER: AtomicUsize = AtomicUsize::new(0);
+
+/// Pure leaf-name construction behind [`session_dir`]:
+/// `<infohash>-<pid>-<nanos>-<seq>` (single leaf component).
+fn session_leaf_name(infohash: &str, pid: u32, nanos: u128, seq: usize) -> String {
+    format!("{infohash}-{pid}-{nanos}-{seq}")
+}
+
+/// Session directory for one torrent:
+/// `<temp>/playr-torrent/<infohash>-<pid>-<nanos>-<seq>`.
+///
+/// The `<infohash>-<pid>-` shape keeps the validated infohash hex as
+/// the leading component for debuggability (the magnet parser only
+/// admits hex/base32 infohashes, so traversal risk is low), while the
+/// pid+nanos+counter suffix makes the leaf unpredictable (issue #17,
+/// audit §15): the former bare-infohash leaf was predictable on a
+/// shared multi-user `/tmp`, where another local user could pre-plant
+/// a symlink the session writes (`overwrite: true`) would follow. The
+/// suffix pattern mirrors `remux_service::remux_output_path`. Cleanup
+/// is unchanged: the returned path is held by the session/`start_embedded`
+/// caller and removed on close unless `--keep`.
 #[must_use]
 pub(crate) fn session_dir(infohash: &str) -> PathBuf {
-    std::env::temp_dir().join("playr-torrent").join(infohash)
+    let seq = SESSION_DIR_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |duration| duration.as_nanos());
+    std::env::temp_dir()
+        .join("playr-torrent")
+        .join(session_leaf_name(infohash, std::process::id(), nanos, seq))
+}
+
+/// Best-effort `0700` on a just-created session leaf dir (Unix).
+/// `create_dir_all` cannot set the mode atomically, so this runs right
+/// after creation; with the unpredictable leaf name the pre-plant race
+/// window is negligible. Assumes a sticky-bit `/tmp` as usual (other
+/// users cannot delete/rename our entries; the mode stops them reading
+/// inside). Non-Unix: no-op.
+fn restrict_dir_perms(dir: &std::path::Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = dir;
+    }
 }
 
 /// What a magnet play produced that the caller may persist: the
@@ -1382,6 +1431,7 @@ fn start_embedded(
         path: dir.clone(),
         source,
     })?;
+    restrict_dir_perms(&dir);
 
     let magnet = magnet.to_string();
     // The torrent's overall name (`dn=`) for the moderation gate,
@@ -1848,6 +1898,32 @@ mod tests {
 
     fn names(ifaces: &[&str]) -> Vec<String> {
         ifaces.iter().map(|s| (*s).to_string()).collect()
+    }
+
+    #[test]
+    fn session_dir_is_unique_per_call_and_keeps_infohash_prefix() {
+        let infohash = "a779fa758f2229586eebc2e5960eb32fe5659596";
+        let first = session_dir(infohash);
+        let second = session_dir(infohash);
+        assert_ne!(first, second);
+        for dir in [&first, &second] {
+            assert_eq!(
+                dir.parent().and_then(|p| p.file_name()),
+                Some(std::ffi::OsStr::new("playr-torrent"))
+            );
+            let leaf = dir
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            assert!(
+                leaf.starts_with(&format!("{infohash}-{}-", std::process::id())),
+                "{leaf}"
+            );
+        }
+        assert_eq!(
+            session_leaf_name(infohash, 7, 42, 3),
+            format!("{infohash}-7-42-3")
+        );
     }
 
     #[test]
@@ -2708,9 +2784,10 @@ mod tests {
     ///
     /// This lives inside `mod tests` (not `tests/`) because it needs
     /// the crate-private `play_embedded`/`MagnetPlayOptions`. All four
-    /// cases run sequentially in one test: the fetcher's session
-    /// directory is fixed at `session_dir(infohash)`, so parallel
-    /// cases would collide there.
+    /// cases run sequentially in one test purely to share one seeder
+    /// and fake player; each case's session directory is unique
+    /// (`session_dir(infohash)` appends pid/nanos/counter, issue #17),
+    /// so cases no longer collide there.
     #[cfg(all(feature = "embedded-torrent", unix))]
     mod subtitle_torrent_fixture {
         use super::*;
@@ -2759,6 +2836,23 @@ mod tests {
             clippy::too_many_arguments,
             reason = "one shared loopback fixture threaded through every case"
         )]
+        /// Remove every session dir for `infohash` under
+        /// `<temp>/playr-torrent/` (leaves are `<infohash>-<unique>`,
+        /// since issue #17's unpredictable naming).
+        fn remove_session_dirs(infohash: &str) {
+            let root = std::env::temp_dir().join("playr-torrent");
+            let prefix = format!("{infohash}-");
+            if let Ok(entries) = std::fs::read_dir(&root) {
+                for entry in entries.flatten() {
+                    let name = entry.file_name();
+                    let name = name.to_string_lossy();
+                    if name == infohash || name.starts_with(&prefix) {
+                        let _ = std::fs::remove_dir_all(entry.path());
+                    }
+                }
+            }
+        }
+
         fn run_case(
             player: &Player,
             magnet: &str,
@@ -2769,12 +2863,10 @@ mod tests {
             log: &Path,
             snapshot: &Path,
         ) -> (Vec<String>, Option<String>, Option<SubtitlePref>) {
-            // The session directory is fixed per infohash; start each
-            // case from a clean one (the fetcher runs with keep=true).
-            let dir = session_dir(infohash);
-            if dir.exists() {
-                let _ = std::fs::remove_dir_all(&dir);
-            }
+            // Start each case from a clean slate for this infohash
+            // (the fetcher runs with keep=true, so its unique session
+            // dir persists until swept here / at fixture end).
+            remove_session_dirs(infohash);
             let _ = std::fs::remove_file(log);
             let _ = std::fs::remove_file(snapshot);
 
@@ -3029,7 +3121,7 @@ mod tests {
                 "case (d) pick 0 must remember the no-subtitles pref"
             );
 
-            let _ = std::fs::remove_dir_all(session_dir(&infohash));
+            remove_session_dirs(&infohash);
             seeder_runtime.block_on(async {
                 seeder_session.stop().await;
             });

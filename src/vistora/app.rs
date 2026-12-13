@@ -4,8 +4,9 @@
 
 use std::fmt::Write as _;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::input::{InputEvent, InputState};
@@ -46,6 +47,49 @@ use super::services::{
     artwork_service, metadata_service, playback_service, search_service, watchlist_service,
     MediaRef,
 };
+
+/// Process-wide sequence for embedded-player HTML files: every play
+/// claims the next value (mirrors `artwork_service::TEMP_COUNTER`), so
+/// successive plays never share a temp path.
+static PLAYER_HTML_COUNTER: AtomicUsize = AtomicUsize::new(0);
+
+/// Pure leaf-name construction behind [`player_html_path`]:
+/// `vistora-player-<pid>-<nanos>-<seq>.html`.
+fn player_html_name(pid: u32, nanos: u128, seq: usize) -> String {
+    format!("vistora-player-{pid}-{nanos}-{seq}.html")
+}
+
+/// Unpredictable per-play embedded-player HTML path (issue #17, audit
+/// §15): `temp_dir()/vistora-player-<pid>-<nanos>-<seq>.html`. The
+/// former pid-only name was predictable on a shared multi-user `/tmp`
+/// and `fs::write` would follow a pre-planted symlink there (truncating
+/// its target); a unique-per-play path plus `create_new` in
+/// [`write_player_html`] removes symlink-following by construction.
+/// Mirrors the remux output naming (`remux_service::remux_output_path`).
+fn player_html_path() -> std::path::PathBuf {
+    let seq = PLAYER_HTML_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |duration| duration.as_nanos());
+    std::env::temp_dir().join(player_html_name(std::process::id(), nanos, seq))
+}
+
+/// Write `html` to a fresh unique path with `create_new` semantics, so
+/// a (hypothetical) pre-existing entry at that name — symlink included —
+/// fails instead of being followed/truncated.
+///
+/// # Errors
+///
+/// Propagates the open/write failure.
+fn write_player_html(path: &std::path::Path, html: &str) -> std::io::Result<()> {
+    use std::io::Write as _;
+
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)?;
+    file.write_all(html.as_bytes())
+}
 
 /// Poster-grid column count for the current window width: cards are
 /// `w_48` (12rem) plus gaps, and the sidebar consumes part of the width,
@@ -444,6 +488,13 @@ pub struct VistoraView {
     /// `remux_service::cleanup_remux_output`, so a remuxed copy
     /// does not consume disk for the rest of the machine's uptime.
     remuxed_player_path: Option<std::path::PathBuf>,
+    /// Embedded-player HTML written for the current play, if any.
+    /// Unique per play (`player_html_path`, issue #17); tracked like
+    /// `remuxed_player_path` so the previous play's file is deleted
+    /// when a new play supersedes it and the current one on
+    /// close/quit — unique names would otherwise leak one file per
+    /// play in `/tmp` for the machine's uptime.
+    tracked_player_html_path: Option<std::path::PathBuf>,
     /// Shared async-completion guard (see
     /// [`serve_generation_is_current`]): bumped when a new player
     /// session starts (serve/remux starters, the integrated-play
@@ -1187,6 +1238,7 @@ impl VistoraView {
             last_mouse_pos: None,
             served_player: None,
             remuxed_player_path: None,
+            tracked_player_html_path: None,
             serve_generation: 0,
             watchlist: visible_watchlist_items(
                 watchlist_service::list(),
@@ -2253,14 +2305,20 @@ impl VistoraView {
             source_url,
             stream_format_service::mime_for(source_url),
         );
-        // Pid-suffixed so concurrent instances cannot race on one
-        // shared file; rewritten on every (re)load for this process.
-        let html_path =
-            std::env::temp_dir().join(format!("vistora-player-{}.html", std::process::id()));
-        if let Err(error) = std::fs::write(&html_path, &html) {
+        // Unique per play (pid+nanos+counter, issue #17) so concurrent
+        // instances — and a symlink pre-planted at a predicted pid-only
+        // name — can never be followed/truncated; written `create_new`.
+        // The previous play's HTML is deleted once this write lands
+        // (tracked like `remuxed_player_path`), so unique names do not
+        // leak one file per play.
+        let html_path = player_html_path();
+        if let Err(error) = write_player_html(&html_path, &html) {
             self.status = Some(format!("Couldn’t prepare embedded player: {error}"));
             cx.notify();
             return;
+        }
+        if let Some(previous) = self.tracked_player_html_path.replace(html_path.clone()) {
+            let _ = std::fs::remove_file(previous);
         }
         let file_url = file_url_for_path(&html_path.to_string_lossy());
         if let Some(existing) = &self.player_webview {
@@ -2373,6 +2431,19 @@ impl VistoraView {
         }
     }
 
+    /// Delete the tracked per-play player HTML, if any (best-effort).
+    /// Only paths this view itself created via [`player_html_path`]
+    /// are ever tracked, and `take` makes repeat calls no-ops. Called
+    /// from `close_player`/`on_quit`; a superseding play deletes the
+    /// previous file in `open_embedded_player_url`.
+    fn cleanup_tracked_player_html(&mut self) {
+        if let Some(path) = self.tracked_player_html_path.take() {
+            if path.parent() == Some(std::env::temp_dir().as_path()) {
+                let _ = std::fs::remove_file(path);
+            }
+        }
+    }
+
     /// Drop the embedded player entirely. Required on every navigation
     /// away from the Player page: an unmounted `WebView` element leaves
     /// its native child surface on screen over the new page (Windows).
@@ -2417,6 +2488,7 @@ impl VistoraView {
         }
         self.player_webview = None;
         self.cleanup_tracked_remux();
+        self.cleanup_tracked_player_html();
         self.pending_resume_secs = None;
         self.player_ipc_rx = None;
         self.player_media = None;
@@ -3007,6 +3079,7 @@ impl VistoraView {
             handle.close();
         }
         self.cleanup_tracked_remux();
+        self.cleanup_tracked_player_html();
         cx.quit();
     }
 
@@ -3822,8 +3895,8 @@ mod tests {
         activity_instant_from_idle, chrome_anim_progress, chrome_visible, clean_title_for_lookup,
         close_player_should_record_history, command_should_fire, debounce_allows,
         error_surface_for, external_handoff_should_close_player, fold_page_activity, ipc_recent,
-        is_audio_only_target, parse_player_snapshot, player_command_for_ipc,
-        probed_direct_external_reason, reconcile_player_snapshot_fields,
+        is_audio_only_target, parse_player_snapshot, player_command_for_ipc, player_html_name,
+        player_html_path, probed_direct_external_reason, reconcile_player_snapshot_fields,
         retain_visible_history_items, retain_visible_media_refs, retain_visible_watchlist_items,
         search_debounce_should_fire, serve_generation_is_current, snapshot_has_no_video,
         snapshot_is_empty, stall_should_flag, tmdb_title_is_visible, ErrorSurface, PlayerCommand,
@@ -3833,6 +3906,25 @@ mod tests {
     };
     use super::{metadata_service, FallbackReason, HistoryItem, MediaRef, WatchlistItem};
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn player_html_path_is_unique_per_play() {
+        assert_eq!(player_html_name(7, 42, 3), "vistora-player-7-42-3.html");
+        let first = player_html_path();
+        let second = player_html_path();
+        assert_ne!(first, second);
+        for path in [&first, &second] {
+            let leaf = path
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            assert!(
+                leaf.starts_with(&format!("vistora-player-{}-", std::process::id()))
+                    && leaf.ends_with(".html"),
+                "{leaf}"
+            );
+        }
+    }
 
     #[test]
     fn clean_title_cuts_at_year_and_quality_tokens() {
