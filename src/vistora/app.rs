@@ -242,6 +242,37 @@ fn not_embeddable_note(target: &str, detail: Option<&str>) -> String {
         )
 }
 
+/// Whether background work captured at serve generation `captured`
+/// still owns the current player session. This is the one shared
+/// guard for every background completion that can change the player
+/// page (serve results, local remux, local Direct codec probe): any
+/// newer play, player close, not-embeddable presentation, or quit
+/// bumps `serve_generation`, making older captured work stale.
+const fn serve_generation_is_current(captured: u64, current: u64) -> bool {
+    captured == current
+}
+
+/// Disposition of a finished local `Direct` codec probe: `Some` is
+/// the precise [`FallbackReason`] an [`CompatStatus::ExternalOnly`]
+/// verdict carries — the caller transitions to the not-embeddable /
+/// offer page with it, exactly as the former synchronous probe did.
+/// `None` keeps integrated playback: the codecs are eligible, the
+/// probe failed or was absent (`probe` is `None` — no ffprobe), or
+/// the verdict somehow carries no reason. That preserves the sync
+/// path's fall-through outcomes verbatim; runtime media-error
+/// detection remains the backstop for the unprobed/failed cases.
+fn probed_direct_external_reason(
+    target: &str,
+    probe: Option<&remux_service::CodecProbe>,
+) -> Option<FallbackReason> {
+    let probed = assess(target, Some(probe?));
+    if probed.compat == CompatStatus::ExternalOnly {
+        probed.reason
+    } else {
+        None
+    }
+}
+
 /// Parse a `tmdb-{movie|tv}-{id}` MediaRef id into (kind, tmdb id).
 fn parse_tmdb_id(id: &str) -> Option<(String, i64)> {
     let rest = id.strip_prefix("tmdb-")?;
@@ -404,6 +435,12 @@ pub struct VistoraView {
     /// `remux_service::cleanup_remux_output`, so a remuxed copy
     /// does not consume disk for the rest of the machine's uptime.
     remuxed_player_path: Option<std::path::PathBuf>,
+    /// Shared async-completion guard (see
+    /// [`serve_generation_is_current`]): bumped when a new player
+    /// session starts (serve/remux starters, the integrated-play
+    /// entry funnel, a not-embeddable presentation), when the player
+    /// closes, and on quit. Background completions capturing an old
+    /// value are stale no-ops.
     serve_generation: u64,
     watchlist: Vec<WatchlistItem>,
     status: Option<String>,
@@ -1639,6 +1676,15 @@ impl VistoraView {
         offer_external: bool,
         cx: &mut Context<Self>,
     ) {
+        // Presenting this page is a new player-page session: bump the
+        // shared generation so a still-pending background completion
+        // for the previous session (serve, remux, or the local Direct
+        // probe below) cannot later overwrite it. Callers that
+        // captured the generation have already checked it before
+        // calling (the serve/remux failure paths), and the probe
+        // reconciliation calls this only after its own check, so the
+        // bump never invalidates the caller's own verdict.
+        self.serve_generation = self.serve_generation.saturating_add(1);
         self.player_webview = None;
         self.cleanup_tracked_remux();
         self.player_polling = false;
@@ -1764,7 +1810,7 @@ impl VistoraView {
                 })
                 .await;
             let _ = this.update_in(cx, move |view, window, cx| {
-                if generation != view.serve_generation {
+                if !serve_generation_is_current(generation, view.serve_generation) {
                     // Stale completion (player closed / superseded
                     // while `ffmpeg` ran): nobody will play this
                     // output, so delete it instead of leaking a
@@ -1851,7 +1897,7 @@ impl VistoraView {
         let task = cx.spawn(async move |this, cx| {
             let outcome = cx.background_spawn(async move { rx.recv() }).await;
             let _ = this.update_in(cx, move |view, window, cx| {
-                if generation != view.serve_generation {
+                if !serve_generation_is_current(generation, view.serve_generation) {
                     return; // stale; dropping `outcome` closes any session
                 }
                 match outcome {
@@ -1945,7 +1991,10 @@ impl VistoraView {
     /// A local remux-candidate file takes the background-remux path
     /// and any other non-direct local target the not-embeddable
     /// page, so this entry point never builds player `HTML` for a
-    /// container a browser cannot decode.
+    /// container a browser cannot decode. A local `Direct` file
+    /// opens optimistically (like an unprobed remote source) and its
+    /// codec probe runs in the background — see
+    /// [`Self::start_local_direct_probe`].
     fn open_embedded_player(
         &mut self,
         media: &MediaRef,
@@ -1957,9 +2006,19 @@ impl VistoraView {
         // (the remux-success path calls `open_embedded_player_url`
         // directly and tracks its own output instead).
         self.cleanup_tracked_remux();
+        // This entry funnel covers every direct integrated play
+        // (local and remote alike), so bump the shared serve
+        // generation here: any background completion still in flight
+        // for the previous session (serve, remux, or a local Direct
+        // probe) becomes a stale no-op. Served/remuxed plays bump in
+        // their own starters (`begin_serve`/`start_local_remux`),
+        // and every player-page presentation or close bumps too, so
+        // no session-start path leaves the generation untouched.
+        self.serve_generation = self.serve_generation.saturating_add(1);
+        let mut local_direct_generation: Option<u64> = None;
         if library_service::classify(target) == TargetKind::LocalFile {
             // Lexical plan first (unprobed): only a `Direct` plan
-            // earns the codec pre-flight below, as before.
+            // earns the background codec probe below, as before.
             let assessment = assess(target, None);
             match assessment.plan {
                 EmbedPlan::RemuxCandidate => {
@@ -1983,25 +2042,12 @@ impl VistoraView {
                     // The container is embeddable, but its codecs may
                     // not be (e.g. an `.mp4` carrying HEVC): integrated
                     // playback then degrades to audio-only/black
-                    // instead of a media error. Probe local files and
-                    // route browser-undecodable codecs to the same
-                    // offer/failure page. A failed probe (no ffprobe)
-                    // proceeds as before rather than blocking.
-                    if let Ok(probe) = remux_service::probe_codecs(std::path::Path::new(target)) {
-                        // Probed verdict via the one contract:
-                        // `ExternalOnly` here is exactly the former
-                        // `reason_for_browser_decode` hit, and its
-                        // reason is that codec reason. A passed probe
-                        // (`Embeddable`) falls through to playback.
-                        let probed = assess(target, Some(&probe));
-                        if probed.compat == CompatStatus::ExternalOnly {
-                            if let Some(reason) = probed.reason {
-                                let mode = self.settings.playback_mode;
-                                self.show_reason(media, reason, mode, cx);
-                                return;
-                            }
-                        }
-                    }
+                    // instead of a media error. The probe that routes
+                    // browser-undecodable codecs to the offer/failure
+                    // page now runs in the background after the player
+                    // opens (never on the UI thread); a failed probe
+                    // (no ffprobe) still proceeds as before.
+                    local_direct_generation = Some(self.serve_generation);
                 }
             }
         }
@@ -2011,6 +2057,61 @@ impl VistoraView {
             target.to_string()
         };
         self.open_embedded_player_url(media, &source_url, window, cx);
+        if let Some(generation) = local_direct_generation {
+            self.start_local_direct_probe(media, target, generation, cx);
+        }
+    }
+
+    /// Probe a local `Direct` file's codecs off the UI thread and
+    /// reconcile with the optimistically opened player.
+    ///
+    /// Mirrors [`Self::start_local_remux`]'s background pattern,
+    /// minus the remux: `probe_codecs` (the `ffprobe`/`ffmpeg`
+    /// subprocesses) runs via `cx.background_spawn`, and the landing
+    /// completion is discarded unless the shared serve generation is
+    /// still the one captured when this session opened (the player
+    /// was closed, or another play/presentation superseded it
+    /// meanwhile). When the generation still matches and
+    /// `assess(target, Some(probe))` is `ExternalOnly` with a reason,
+    /// the player transitions to the exact not-embeddable/offer page
+    /// the former synchronous probe produced (`show_reason` with the
+    /// assess reason). Eligible codecs and probe failure leave the
+    /// already-open player untouched — the former sync fall-through
+    /// outcomes, with runtime media-error detection as backstop.
+    /// Resume is unaffected: `pending_resume_secs` was already set by
+    /// `open_embedded_player_url` and still applies via polling.
+    fn start_local_direct_probe(
+        &mut self,
+        media: &MediaRef,
+        target: &str,
+        generation: u64,
+        cx: &mut Context<Self>,
+    ) {
+        let media = media.clone();
+        let target = target.to_string();
+        let path = std::path::PathBuf::from(&target);
+        let mode = self.settings.playback_mode;
+        let task = cx.spawn(async move |this, cx| {
+            let probe = cx
+                .background_spawn(async move { remux_service::probe_codecs(&path) })
+                .await;
+            let _ = this.update(cx, move |view, cx| {
+                if !serve_generation_is_current(generation, view.serve_generation) {
+                    return; // stale; a newer session owns the player page
+                }
+                if let Some(reason) = probed_direct_external_reason(&target, probe.ok().as_ref())
+                {
+                    eprintln!(
+                        "playr/vistora: probed local file “{}” is not browser-decodable ({target}); showing the fallback offer",
+                        media.title
+                    );
+                    view.show_reason(&media, reason, mode, cx);
+                }
+                // Eligible codecs or a failed probe: the optimistic
+                // player is already playing it; leave it alone.
+            });
+        });
+        self.tasks.push(task);
     }
 
     /// Open the in-app WebView player for a ready-to-load source URL.
@@ -3522,18 +3623,20 @@ impl Render for VistoraView {
 
 #[cfg(test)]
 mod tests {
+    use super::remux_service::CodecProbe;
     use super::{
         activity_instant_from_idle, chrome_anim_progress, chrome_visible, clean_title_for_lookup,
         close_player_should_record_history, command_should_fire, debounce_allows,
         error_surface_for, external_handoff_should_close_player, fold_page_activity, ipc_recent,
         is_audio_only_target, parse_player_snapshot, player_command_for_ipc,
-        reconcile_player_snapshot_fields, retain_visible_history_items, retain_visible_media_refs,
-        retain_visible_watchlist_items, snapshot_has_no_video, snapshot_is_empty,
-        stall_should_flag, tmdb_title_is_visible, ErrorSurface, PlayerCommand, PlayerSnapshot,
-        PlayerUiState, CHROME_ANIM, CHROME_IDLE_HIDE, COMMAND_DEBOUNCE, IPC_DEDUP_WINDOW,
-        IPC_KIND_BACK, IPC_KIND_FULLSCREEN, STALL_POLL_THRESHOLD,
+        probed_direct_external_reason, reconcile_player_snapshot_fields,
+        retain_visible_history_items, retain_visible_media_refs, retain_visible_watchlist_items,
+        serve_generation_is_current, snapshot_has_no_video, snapshot_is_empty, stall_should_flag,
+        tmdb_title_is_visible, ErrorSurface, PlayerCommand, PlayerSnapshot, PlayerUiState,
+        CHROME_ANIM, CHROME_IDLE_HIDE, COMMAND_DEBOUNCE, IPC_DEDUP_WINDOW, IPC_KIND_BACK,
+        IPC_KIND_FULLSCREEN, STALL_POLL_THRESHOLD,
     };
-    use super::{metadata_service, HistoryItem, MediaRef, WatchlistItem};
+    use super::{metadata_service, FallbackReason, HistoryItem, MediaRef, WatchlistItem};
     use std::time::{Duration, Instant};
 
     #[test]
@@ -4174,5 +4277,68 @@ mod tests {
             }
             other => panic!("expected Unsupported, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn probed_direct_disposition_maps_probe_to_external_reason_or_play() {
+        fn probe(video: Option<&str>, audio: &[&str]) -> CodecProbe {
+            CodecProbe {
+                video: video.map(str::to_string),
+                audio: audio.iter().map(|codec| (*codec).to_string()).collect(),
+            }
+        }
+        let target = "/films/movie.mp4";
+        // Eligible codecs: keep integrated playback (no verdict to show).
+        assert_eq!(
+            probed_direct_external_reason(target, Some(&probe(Some("h264"), &["aac"]))),
+            None
+        );
+        // One supported audio stream is enough (mirrors the sync path).
+        assert_eq!(
+            probed_direct_external_reason(target, Some(&probe(Some("h264"), &["dts", "aac"]))),
+            None
+        );
+        // Audio-only probes have no picture to lose.
+        assert_eq!(
+            probed_direct_external_reason(target, Some(&probe(None, &["mp3"]))),
+            None
+        );
+        // Ineligible video/audio: the precise assess reason, unchanged.
+        assert_eq!(
+            probed_direct_external_reason(target, Some(&probe(Some("hevc"), &["aac"]))),
+            Some(FallbackReason::UnsupportedVideoCodec("hevc".to_string()))
+        );
+        assert_eq!(
+            probed_direct_external_reason(target, Some(&probe(Some("h264"), &["dts"]))),
+            Some(FallbackReason::UnsupportedAudioCodec("dts".to_string()))
+        );
+        // Video problems take precedence over audio problems.
+        assert_eq!(
+            probed_direct_external_reason(target, Some(&probe(Some("hevc"), &["dts"]))),
+            Some(FallbackReason::UnsupportedVideoCodec("hevc".to_string()))
+        );
+    }
+
+    #[test]
+    fn probed_direct_disposition_treats_probe_failure_as_play() {
+        // No ffprobe available (the probe `Err`ed): the former sync
+        // path fell through to integrated playback, and the async
+        // reconciliation must do the same (runtime detection backstops).
+        assert_eq!(
+            probed_direct_external_reason("/films/movie.mp4", None),
+            None
+        );
+    }
+
+    #[test]
+    fn serve_generation_current_only_when_unchanged() {
+        assert!(serve_generation_is_current(0, 0));
+        assert!(serve_generation_is_current(7, 7));
+        assert!(serve_generation_is_current(u64::MAX, u64::MAX));
+        // Any newer session (bumped once or more) makes it stale, in
+        // either comparison direction.
+        assert!(!serve_generation_is_current(7, 8));
+        assert!(!serve_generation_is_current(8, 7));
+        assert!(!serve_generation_is_current(0, u64::MAX));
     }
 }
