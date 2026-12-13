@@ -1181,7 +1181,7 @@ mod tests {
             "version": 1, "fetched_at": 6,
             "episodes": [
                 {"season": 1, "episode": 1, "name": "Pilot",
-                 "image": 42, "runtime": "long", "airdate": 20240101},
+                 "image": 42, "runtime": "long", "airdate": 20_240_101},
                 {"season": 1, "episode": 2, "name": "Next",
                  "image": "  ", "runtime": -3, "airdate": "  "}
             ]

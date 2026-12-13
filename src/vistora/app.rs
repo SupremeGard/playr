@@ -3916,11 +3916,12 @@ mod tests {
         for path in [&first, &second] {
             let leaf = path
                 .file_name()
-                .map(|name| name.to_string_lossy().into_owned())
-                .unwrap_or_default();
+                .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
             assert!(
                 leaf.starts_with(&format!("vistora-player-{}-", std::process::id()))
-                    && leaf.ends_with(".html"),
+                    && std::path::Path::new(&leaf)
+                        .extension()
+                        .is_some_and(|ext| ext == "html"),
                 "{leaf}"
             );
         }

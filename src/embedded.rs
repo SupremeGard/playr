@@ -1913,8 +1913,7 @@ mod tests {
             );
             let leaf = dir
                 .file_name()
-                .map(|name| name.to_string_lossy().into_owned())
-                .unwrap_or_default();
+                .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
             assert!(
                 leaf.starts_with(&format!("{infohash}-{}-", std::process::id())),
                 "{leaf}"
@@ -2853,6 +2852,10 @@ mod tests {
             }
         }
 
+        #[allow(
+            clippy::too_many_arguments,
+            reason = "loopback fixture case driver; a params struct would obscure the harness"
+        )]
         fn run_case(
             player: &Player,
             magnet: &str,

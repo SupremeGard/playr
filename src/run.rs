@@ -3995,8 +3995,7 @@ mod tests {
         assert_eq!(temp_leaf_name(7, 42, 3), "playr-7-42-3");
         let leaf = temp_dir()
             .file_name()
-            .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_default();
+            .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
         assert!(
             leaf.starts_with(&format!("playr-{}-", std::process::id())),
             "{leaf}"
