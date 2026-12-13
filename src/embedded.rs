@@ -595,19 +595,73 @@ fn is_preview_name(name: &str) -> bool {
 /// allow via [`crate::moderation::check`]. Blocked *and* uncertain
 /// verdicts refuse (strict family-safe mode). Pure apart from the
 /// moderation verdicts themselves, so it is unit-testable.
-fn chosen_file_blocked(name: &str, torrent_name: Option<&str>) -> bool {
+///
+/// Issue #14 extends the inputs beyond the file name and `dn=`:
+/// `internal_name` is the torrent's root name from its metadata
+/// `info` dict (post-init only — a cleanly named file inside an
+/// adult torrent with no `dn=` must still refuse), each entry of
+/// `trackers` is checked as a moderation *source* (the slot
+/// [`crate::moderation::check`] denylists tracker hosts through),
+/// and `subtitle_name` is the chosen subtitle file's name when one
+/// has been resolved. The tracker list a magnet session exposes is
+/// its magnet `tr=` set (see the call site), so that is the list
+/// checked here.
+fn chosen_file_blocked(
+    name: &str,
+    torrent_name: Option<&str>,
+    internal_name: Option<&str>,
+    trackers: &[String],
+    subtitle_name: Option<&str>,
+) -> bool {
+    chosen_file_blocked_with_override(
+        name,
+        torrent_name,
+        internal_name,
+        trackers,
+        subtitle_name,
+        crate::moderation::admin_override(),
+    )
+}
+
+/// [`chosen_file_blocked`] over an explicit override flag, so tests
+/// can exercise the admin lift without mutating the process env
+/// (the [`crate::moderation::is_visible_with_override`] pattern).
+fn chosen_file_blocked_with_override(
+    name: &str,
+    torrent_name: Option<&str>,
+    internal_name: Option<&str>,
+    trackers: &[String],
+    subtitle_name: Option<&str>,
+    allow_override: bool,
+) -> bool {
     use crate::moderation::Verdict;
 
-    if crate::moderation::admin_override() {
+    if allow_override {
         return false;
     }
-    let extra: Vec<&str> = torrent_name.into_iter().collect();
+    let mut extra: Vec<&str> = Vec::new();
+    extra.extend(torrent_name);
+    extra.extend(internal_name);
+    extra.extend(subtitle_name);
     if crate::moderation::check(name, &extra, None) != Verdict::Allow {
         return true;
     }
-    torrent_name.is_some_and(|torrent_name| {
-        crate::moderation::check(torrent_name, &[name], None) != Verdict::Allow
-    })
+    // Each other name text is also checked as the primary title
+    // (preserving the original `dn=` second check exactly, now
+    // generalised to the internal/subtitle names): a blank other
+    // name is `Uncertain` there and refuses fail-closed.
+    if [torrent_name, internal_name, subtitle_name]
+        .into_iter()
+        .flatten()
+        .any(|other| crate::moderation::check(other, &[name], None) != Verdict::Allow)
+    {
+        return true;
+    }
+    // Trackers are sources, not title texts: each is checked in the
+    // `source` slot so the source denylist applies to its host.
+    trackers
+        .iter()
+        .any(|tracker| crate::moderation::check(name, &extra, Some(tracker)) != Verdict::Allow)
 }
 
 /// Why [`choose_file`] could not pick a file.
@@ -1328,21 +1382,49 @@ fn start_embedded(
             }
             Err(_) => return Err(Error::TorrentMetadataTimeout),
         }
-        let files: Vec<TorrentFile> = torrent
+        let (files, internal_name): (Vec<TorrentFile>, Option<String>) = torrent
             .with_metadata(|meta| {
-                meta.file_infos
-                    .iter()
-                    .enumerate()
-                    .map(|(id, info)| TorrentFile {
-                        id,
-                        name: info.relative_filename.to_string_lossy().into_owned(),
-                        len: info.len,
-                    })
-                    .collect()
+                (
+                    meta.file_infos
+                        .iter()
+                        .enumerate()
+                        .map(|(id, info)| TorrentFile {
+                            id,
+                            name: info.relative_filename.to_string_lossy().into_owned(),
+                            len: info.len,
+                        })
+                        .collect(),
+                    // The torrent root name from the metadata `info`
+                    // dict (`TorrentMetadata::name`, librqbit 8.1.1
+                    // `torrent_state/mod.rs`): the internal name the
+                    // `dn=`-only gate never saw (issue #14). Preferring
+                    // this over `ManagedTorrent::name()` keeps it
+                    // distinct from the magnet `dn=` fallback.
+                    meta.name.clone(),
+                )
             })
             .map_err(|e| Error::TorrentFailed {
                 detail: format!("could not list torrent files: {e:#}"),
             })?;
+        // Trackers as the post-init handle exposes them
+        // (`ManagedTorrentShared::trackers`, via `shared()`).
+        // Residual (issue #14): for a magnet-resolved torrent this
+        // set is exactly the magnet's `tr=` trackers — librqbit
+        // builds it from `magnet.trackers` and synthesises the
+        // `.torrent` bytes from the info dict plus those trackers.
+        // The original torrent file's `announce`/`announce-list`
+        // live *outside* the info dict, which is all a BEP9
+        // metadata exchange transfers, and `TorrentMetaV1Info`
+        // carries no tracker fields, so no other tracker list is
+        // exposed after `wait_until_initialized`; checking this set
+        // is the sound available scope.
+        let mut trackers: Vec<String> = torrent
+            .shared()
+            .trackers
+            .iter()
+            .map(std::string::ToString::to_string)
+            .collect();
+        trackers.sort();
         let index = choose_file(&files, season, episode, file_hint).map_err(|error| match error {
             FileChoiceError::HintNotFound => Error::TorrentFileNotFound {
                 // Invariant: HintNotFound is only returned for Some(hint).
@@ -1352,11 +1434,22 @@ fn start_embedded(
         })?;
         debug!(file = %files[index].name, bytes = files[index].len, "torrent file chosen");
         // Strict playback gate: the chosen file (and the torrent's
-        // overall `dn=` name) must pass the adult-content filter
-        // before anything is served or handed to a player. This is
-        // the last line of defense for magnet playback — the caller
-        // treats the error as a failed copy and tries the next hit.
-        if chosen_file_blocked(&files[index].name, torrent_name.as_deref()) {
+        // overall `dn=` name, its internal metadata root name, and
+        // its trackers — issue #14) must pass the adult-content
+        // filter before anything is served or handed to a player.
+        // This is the last line of defense for magnet playback —
+        // the caller treats the error as a failed copy and tries
+        // the next hit. (Residual: this gate can only run here,
+        // after the metadata fetch behind the startup VPN gate —
+        // the post-contact nature is inherent to checking
+        // metadata-derived inputs.)
+        if chosen_file_blocked(
+            &files[index].name,
+            torrent_name.as_deref(),
+            internal_name.as_deref(),
+            &trackers,
+            None,
+        ) {
             return Err(Error::ModerationBlocked {
                 detail: files[index].name.clone(),
             });
@@ -1400,6 +1493,25 @@ fn start_embedded(
         } else {
             (None, None)
         };
+        // Subtitle gate (issue #14): the chosen subtitle is only
+        // known after the resolution above (explicit pick / picker /
+        // automatic winner), so it is checked here — the same gate
+        // and error shape as the video file — before any download.
+        // An explicit pick/picker choice of an adult-named subtitle
+        // refuses playback rather than being handed to the player.
+        if let Some(subtitle_file) = &subtitle {
+            if chosen_file_blocked(
+                &files[index].name,
+                torrent_name.as_deref(),
+                internal_name.as_deref(),
+                &trackers,
+                Some(&subtitle_file.name),
+            ) {
+                return Err(Error::ModerationBlocked {
+                    detail: subtitle_file.name.clone(),
+                });
+            }
+        }
         let chosen = files
             .into_iter()
             .nth(index)
@@ -1674,18 +1786,116 @@ mod tests {
 
     #[test]
     fn chosen_file_gate_allows_clean_names() {
-        assert!(!chosen_file_blocked("Sintel.2010.1080p.mkv", None));
         assert!(!chosen_file_blocked(
             "Sintel.2010.1080p.mkv",
-            Some("Sintel 2010")
+            None,
+            None,
+            &[],
+            None
+        ));
+        assert!(!chosen_file_blocked(
+            "Sintel.2010.1080p.mkv",
+            Some("Sintel 2010"),
+            Some("Sintel 2010"),
+            &["https://tracker.example.org/announce".to_string()],
+            Some("Sintel.2010.srt"),
         ));
         // Blocked chosen-file name, and a blocked torrent overall
         // name behind a clean file name, both refuse. (Assumes the
         // test process has no PLAYR_MODERATION_ADMIN=1 override.)
-        assert!(chosen_file_blocked("Hot.Porn.Stars.XXX.2023.mkv", None));
+        assert!(chosen_file_blocked(
+            "Hot.Porn.Stars.XXX.2023.mkv",
+            None,
+            None,
+            &[],
+            None
+        ));
         assert!(chosen_file_blocked(
             "movie.mkv",
-            Some("Hot.Porn.Stars.XXX.2023")
+            Some("Hot.Porn.Stars.XXX.2023"),
+            None,
+            &[],
+            None
+        ));
+    }
+
+    #[test]
+    fn chosen_file_gate_blocks_on_adult_internal_name_behind_clean_file() {
+        // Issue #14: a cleanly named file inside an adult torrent
+        // whose root/internal name (from metadata, not `dn=`) is
+        // adult must refuse even with no `dn=` at all.
+        assert!(chosen_file_blocked(
+            "video.mkv",
+            None,
+            Some("Hot.Porn.Stars.XXX.2023"),
+            &[],
+            None,
+        ));
+        assert!(chosen_file_blocked(
+            "video.mkv",
+            Some("A Clean Name"),
+            Some("Hot.Porn.Stars.XXX.2023"),
+            &[],
+            None,
+        ));
+    }
+
+    #[test]
+    fn chosen_file_gate_blocks_on_denylisted_tracker_host() {
+        // Issue #14: a denylisted tracker host (built-in source
+        // token) blocks even when every name is clean.
+        assert!(chosen_file_blocked(
+            "Sintel.2010.1080p.mkv",
+            Some("Sintel 2010"),
+            Some("Sintel 2010"),
+            &[
+                "https://tracker.example.org/announce".to_string(),
+                "https://pornhub.example/announce".to_string(),
+            ],
+            None,
+        ));
+        // A clean tracker list does not block.
+        assert!(!chosen_file_blocked(
+            "Sintel.2010.1080p.mkv",
+            Some("Sintel 2010"),
+            Some("Sintel 2010"),
+            &["https://tracker.example.org/announce".to_string()],
+            None,
+        ));
+    }
+
+    #[test]
+    fn chosen_file_gate_blocks_on_adult_subtitle_name() {
+        assert!(chosen_file_blocked(
+            "Sintel.2010.1080p.mkv",
+            Some("Sintel 2010"),
+            Some("Sintel 2010"),
+            &[],
+            Some("Hot.Porn.Stars.XXX.2023.srt"),
+        ));
+    }
+
+    #[test]
+    fn chosen_file_gate_admin_override_lifts_all_new_inputs() {
+        // The override is exercised through the explicit-flag inner
+        // gate (the `is_visible_with_override` pattern) so no test
+        // mutates `PLAYR_MODERATION_ADMIN` in the process env.
+        let trackers = vec!["https://pornhub.example/announce".to_string()];
+        assert!(!chosen_file_blocked_with_override(
+            "video.mkv",
+            None,
+            Some("Hot.Porn.Stars.XXX.2023"),
+            &trackers,
+            Some("Hot.Porn.Stars.XXX.2023.srt"),
+            true,
+        ));
+        assert!(chosen_file_blocked_with_override(
+            "video.mkv",
+            None,
+            Some("Hot.Porn.Stars.XXX.2023"),
+            &trackers,
+            Some("Hot.Porn.Stars.XXX.2023.srt"),
+            false,
         ));
     }
 
