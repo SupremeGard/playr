@@ -38,9 +38,9 @@ pub struct Diagnostics {
     /// (same failure mapping as `ytdlp_version`).
     pub ffmpeg_version: Option<String>,
     /// Network interface names seen by `embedded::list_interfaces`:
-    /// all interfaces on Linux, Up adapters only on Windows, empty
-    /// where enumeration is unsupported. Surfaced verbatim so users
-    /// can copy an exact desktop-VPN adapter name into Settings.
+    /// up interfaces on Linux and Windows, empty where enumeration
+    /// is unsupported. Surfaced verbatim so users can copy an exact
+    /// desktop-VPN adapter name into Settings.
     pub vpn_interfaces: Vec<String>,
     /// Whether any interface in `vpn_interfaces` counts as a VPN under
     /// the configured name (`embedded::vpn_present(ifaces, wanted)`):

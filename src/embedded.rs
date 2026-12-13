@@ -3,7 +3,7 @@
 //! in-process session, wait for its metadata, serve the chosen file to
 //! the player from a localhost HTTP range server, and clean up when the
 //! player exits. Torrent traffic is gated fail-closed on a VPN
-//! interface being present (see [`ensure_vpn`]).
+//! interface being up (see [`ensure_vpn`]).
 //!
 //! When the torrent also carries a subtitle file, it is downloaded
 //! fully (size-capped, see `MAX_SUBTITLE_BYTES`) into the session
@@ -257,16 +257,90 @@ fn numbered_tunnel(iface: &str, prefix: &str) -> bool {
         .is_some_and(|rest| !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit()))
 }
 
-/// Names of the network interfaces on this machine.
+/// Parse a Linux sysfs `flags` value (`0x1003\n`) and report whether
+/// `IFF_UP` (0x1) is set. Returns `None` for empty, non-hex, or
+/// overflowing input so callers can fail closed.
+fn parse_flags_up(flags: &str) -> Option<bool> {
+    let trimmed = flags.trim();
+    let hex = trimmed
+        .strip_prefix("0x")
+        .or_else(|| trimmed.strip_prefix("0X"))
+        .unwrap_or(trimmed);
+    if hex.is_empty() {
+        return None;
+    }
+    u32::from_str_radix(hex, 16)
+        .ok()
+        .map(|value| value & 0x1 != 0)
+}
+
+/// Whether an interface is up from its sysfs `flags`/`operstate`
+/// contents. An explicit `operstate` of `up`/`down` wins; any other
+/// value (`unknown` is common for tunnels, also blank/missing) falls
+/// back to the `IFF_UP` flags bit. Both missing or unparseable fails
+/// closed (`false`).
+fn iface_up_from(flags: Option<&str>, operstate: Option<&str>) -> bool {
+    if let Some(operstate) = operstate {
+        let operstate = operstate.trim();
+        if operstate.eq_ignore_ascii_case("up") {
+            return true;
+        }
+        if operstate.eq_ignore_ascii_case("down") {
+            return false;
+        }
+    }
+    flags.and_then(parse_flags_up).unwrap_or(false)
+}
+
+/// Whether the interface `name` under sysfs `root` is up. Unreadable
+/// `flags`/`operstate` for the matched interface fails closed.
+#[cfg(any(target_os = "linux", test))]
+fn iface_is_up_at(root: &std::path::Path, name: &str) -> bool {
+    let dir = root.join(name);
+    let flags = std::fs::read_to_string(dir.join("flags")).ok();
+    let operstate = std::fs::read_to_string(dir.join("operstate")).ok();
+    iface_up_from(flags.as_deref(), operstate.as_deref())
+}
+
+/// Names of the up interfaces under sysfs `root` (the `/sys/class/net`
+/// seam behind [`list_interfaces`], parameterised for tests).
+#[cfg(any(target_os = "linux", test))]
+fn list_up_interfaces_at(root: &std::path::Path) -> Vec<String> {
+    match std::fs::read_dir(root) {
+        Ok(entries) => entries
+            .filter_map(Result::ok)
+            .filter_map(|entry| {
+                let name = entry.file_name().into_string().ok()?;
+                iface_is_up_at(root, &name).then_some(name)
+            })
+            .collect(),
+        Err(error) => {
+            tracing::debug!(%error, root = %root.display(), "could not list interfaces; assuming no VPN interface is up");
+            Vec::new()
+        }
+    }
+}
+
+/// The Linux VPN gate against a sysfs `root`: a matching interface
+/// counts only when it is up (see [`iface_up_from`]).
+#[cfg(any(target_os = "linux", test))]
+fn vpn_present_linux_at(root: &std::path::Path, wanted: Option<&str>) -> bool {
+    vpn_present(&list_up_interfaces_at(root), wanted)
+}
+
+/// Names of the up network interfaces on this machine.
 ///
-/// Linux reads `/sys/class/net`; Windows enumerates adapters with
-/// their status via PowerShell (`Get-NetAdapter -IncludeHidden`) and
-/// keeps only `Up` ones (disconnected desktop-VPN adapters remain
-/// listed by Windows and must not satisfy the gate); other platforms
-/// have no enumeration and return an empty list. Desktop-VPN adapter
-/// names are recognised by [`vpn_present`] when Up, and a specific
-/// interface can always be configured as `wanted`; the gate semantics
-/// are unchanged (an empty or unmatched list fails closed).
+/// Linux reads `/sys/class/net` and keeps only interfaces that are up
+/// (sysfs `operstate`, falling back to the `IFF_UP` flags bit; a
+/// present-but-down `tun0` must not satisfy the gate, issue #12);
+/// Windows enumerates adapters with their status via PowerShell
+/// (`Get-NetAdapter -IncludeHidden`) and keeps only `Up` ones
+/// (disconnected desktop-VPN adapters remain listed by Windows and
+/// must not satisfy the gate); other platforms have no enumeration
+/// and return an empty list. Desktop-VPN adapter names are recognised
+/// by [`vpn_present`] when Up, and a specific interface can always be
+/// configured as `wanted`; the gate semantics are unchanged (an empty
+/// or unmatched list fails closed).
 #[must_use]
 #[cfg_attr(
     not(any(target_os = "linux", target_os = "windows")),
@@ -278,16 +352,7 @@ fn numbered_tunnel(iface: &str, prefix: &str) -> bool {
 pub(crate) fn list_interfaces() -> Vec<String> {
     #[cfg(target_os = "linux")]
     {
-        match std::fs::read_dir("/sys/class/net") {
-            Ok(entries) => entries
-                .filter_map(Result::ok)
-                .filter_map(|entry| entry.file_name().into_string().ok())
-                .collect(),
-            Err(error) => {
-                debug!(%error, "could not list /sys/class/net; assuming no VPN interface");
-                Vec::new()
-            }
-        }
+        list_up_interfaces_at(std::path::Path::new("/sys/class/net"))
     }
     #[cfg(target_os = "windows")]
     {
@@ -357,7 +422,13 @@ fn parse_adapter_names(output: &str) -> Vec<String> {
 }
 
 /// The fail-closed VPN gate: refuse to add any torrent unless a VPN
-/// interface is present, unless the caller explicitly bypassed it.
+/// interface is up, unless the caller explicitly bypassed it. On
+/// Linux the matching interface must be up per sysfs (see
+/// [`iface_up_from`]); Windows enumeration already keeps only Up
+/// adapters; other platforms enumerate nothing and fail closed. This
+/// is a startup check only: there is no mid-stream re-check and no
+/// route-metric check, and pinned librqbit 8.1.1 offers no interface
+/// binding to pin traffic to the tunnel (see the session site).
 ///
 /// # Errors
 ///
@@ -368,7 +439,17 @@ pub(crate) fn ensure_vpn(wanted: Option<&str>, allow_no_vpn: bool) -> Result<()>
         warn!("--allow-no-vpn given: starting torrent traffic without a VPN interface check");
         return Ok(());
     }
-    if vpn_present(&list_interfaces(), wanted) {
+    let present = {
+        #[cfg(target_os = "linux")]
+        {
+            vpn_present_linux_at(std::path::Path::new("/sys/class/net"), wanted)
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            vpn_present(&list_interfaces(), wanted)
+        }
+    };
+    if present {
         Ok(())
     } else {
         Err(Error::TorrentVpnDown {
@@ -1189,6 +1270,16 @@ fn start_embedded(
     let setup_dir = dir.clone();
     let (session, torrent, chosen, subtitle_path, subtitle_pref) =
         handle.block_on(async move {
+        // Residual (issue #12): pinned librqbit 8.1.1 cannot bind
+        // peer traffic to a named interface or local IP — its
+        // `SessionOptions` has no interface/bind/listen-IP field
+        // (only timeouts via `peer_opts`, `listen_port_range`, and a
+        // SOCKS proxy), its listener binds 0.0.0.0 when a port range
+        // is set (unset here), and outgoing peers use an unbound
+        // `TcpStream::connect`. So no binding is faked here: the
+        // startup up-check in `ensure_vpn` is the whole gate, with
+        // no mid-stream re-check. Closing this needs upstream
+        // binding support or a pin change.
         let session = librqbit::Session::new_with_opts(
             setup_dir.clone(),
             librqbit::SessionOptions {
@@ -1747,6 +1838,113 @@ mod tests {
             parse_adapter_names(output),
             names(&["Local Area Connection", "Tailscale"])
         );
+    }
+
+    #[test]
+    fn parse_flags_up_reads_the_iff_up_bit_from_sysfs_flags() {
+        for (flags, expected) in [
+            ("0x1003\n", Some(true)),
+            ("0x1002\n", Some(false)),
+            ("0x1", Some(true)),
+            ("0x0", Some(false)),
+            (" 0X91 \n", Some(true)),
+            ("0x90", Some(false)),
+            ("", None),
+            ("  \n", None),
+            ("garbage", None),
+            ("0x", None),
+            ("-1", None),
+            ("0x1_0000_0000_0000_0000", None),
+        ] {
+            assert_eq!(parse_flags_up(flags), expected, "{flags:?}");
+        }
+    }
+
+    #[test]
+    fn iface_up_from_prefers_operstate_up_down_and_falls_back_to_flags() {
+        for ((flags, operstate), expected) in [
+            ((Some("0x91"), Some("up")), true),
+            ((Some("0x90"), Some("up")), true),
+            ((Some("0x91"), Some("down")), false),
+            ((Some("0x91"), Some("unknown")), true),
+            ((Some("0x90"), Some("unknown")), false),
+            ((Some("0x91"), None), true),
+            ((Some("0x90"), None), false),
+            ((None, Some("up")), true),
+            ((None, Some("down")), false),
+            ((None, Some("unknown")), false),
+            ((None, None), false),
+            ((Some("garbage"), None), false),
+            ((Some("0x90"), Some("  UP\n")), true),
+            ((Some("0x91"), Some("Down")), false),
+            ((Some("garbage"), Some("unknown")), false),
+        ] {
+            assert_eq!(
+                iface_up_from(flags, operstate),
+                expected,
+                "flags={flags:?} operstate={operstate:?}"
+            );
+        }
+    }
+
+    fn write_fake_iface(
+        root: &std::path::Path,
+        name: &str,
+        flags: Option<&str>,
+        operstate: Option<&str>,
+    ) {
+        let dir = root.join(name);
+        std::fs::create_dir_all(&dir).expect("fake iface dir");
+        if let Some(flags) = flags {
+            std::fs::write(dir.join("flags"), flags).expect("write flags");
+        }
+        if let Some(operstate) = operstate {
+            std::fs::write(dir.join("operstate"), operstate).expect("write operstate");
+        }
+    }
+
+    #[test]
+    fn vpn_present_linux_at_requires_an_up_matching_interface() {
+        let root = tempfile::tempdir().expect("tempdir");
+        // A present-but-down tun0 must not satisfy the gate (issue #12):
+        // traffic would egress via eth0 instead.
+        write_fake_iface(root.path(), "tun0", Some("0x90\n"), Some("down\n"));
+        write_fake_iface(root.path(), "eth0", Some("0x1003\n"), Some("up\n"));
+        assert!(!vpn_present_linux_at(root.path(), None));
+        assert!(!vpn_present_linux_at(root.path(), Some("tun0")));
+        let mut listed = list_up_interfaces_at(root.path());
+        listed.sort();
+        assert_eq!(listed, names(&["eth0"]));
+    }
+
+    #[test]
+    fn vpn_present_linux_at_falls_back_to_flags_and_fails_closed_on_unreadable_sysfs() {
+        let root = tempfile::tempdir().expect("tempdir");
+        // operstate `unknown` (common for tunnels) falls back to flags.
+        write_fake_iface(root.path(), "tun0", Some("0x91\n"), Some("unknown\n"));
+        assert!(vpn_present_linux_at(root.path(), None));
+        assert!(vpn_present_linux_at(root.path(), Some("tun0")));
+
+        let unreadable = tempfile::tempdir().expect("tempdir");
+        write_fake_iface(unreadable.path(), "tun0", None, None);
+        assert!(!vpn_present_linux_at(unreadable.path(), None));
+        assert!(!vpn_present_linux_at(unreadable.path(), Some("tun0")));
+
+        let missing = unreadable.path().join("no-such-dir");
+        assert!(!vpn_present_linux_at(&missing, None));
+    }
+
+    #[test]
+    fn vpn_present_linux_at_any_up_match_passes_but_pinned_down_does_not() {
+        let root = tempfile::tempdir().expect("tempdir");
+        write_fake_iface(root.path(), "tun0", Some("0x90\n"), Some("down\n"));
+        // No operstate file: flags alone decide.
+        write_fake_iface(root.path(), "wg0", Some("0x1003\n"), None);
+        assert!(vpn_present_linux_at(root.path(), None));
+        assert!(!vpn_present_linux_at(root.path(), Some("tun0")));
+        assert!(vpn_present_linux_at(root.path(), Some("wg0")));
+        // The tightened pinned rule (#15) is not loosened by the up check.
+        assert!(!vpn_present_linux_at(root.path(), Some("wg")));
     }
 
     #[test]

@@ -310,9 +310,10 @@ struct DoctorHistory {
 /// when its `--version` probe answers (a bare existence check would
 /// report a broken binary as healthy).
 ///
-/// Note: `list_interfaces` enumerates `/sys/class/net` on Linux and
-/// Up adapters via PowerShell on Windows; other platforms return an
-/// empty list, which JSON exposes honestly (`present: false`).
+/// Note: `list_interfaces` enumerates up interfaces under
+/// `/sys/class/net` on Linux and Up adapters via PowerShell on
+/// Windows; other platforms return an empty list, which JSON
+/// exposes honestly (`present: false`).
 fn collect_doctor(cli: &Cli) -> DoctorReport {
     // Player: the parsed bin plus PATH presence (no version probe).
     // Probing `player --version` is deliberately not done: players
