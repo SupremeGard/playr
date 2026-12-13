@@ -1172,9 +1172,12 @@ mod tests {
         assert!(ExploreSource::Trending.is_remote());
         assert!(ExploreSource::Popular.is_remote());
         // Kind filter maps to TMDB media_type(s); Library fetches nothing.
-        assert!(ExploreSource::Library
-            .tmdb_media_types(KindFilter::All)
-            .is_empty());
+        assert_eq!(
+            ExploreSource::Library
+                .tmdb_media_types(KindFilter::All)
+                .len(),
+            0
+        );
         assert_eq!(
             ExploreSource::Trending.tmdb_media_types(KindFilter::All),
             ["movie", "tv"]

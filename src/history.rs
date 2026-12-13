@@ -743,7 +743,7 @@ pub(crate) fn canonical_history_path() -> PathBuf {
 /// so existing installs see no path change.
 #[must_use]
 pub(crate) fn default_history_path() -> PathBuf {
-    history_path_for_profile(resolve_state_home(), env_profile().as_deref())
+    state_dir_for_profile(env_profile().as_deref()).join("history.json")
 }
 
 fn resolve_state_home() -> Option<PathBuf> {
