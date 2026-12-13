@@ -263,7 +263,10 @@ pub fn mime_for(url: &str) -> Option<&'static str> {
 ///   current time, duration (`0` while unknown/`NaN`), paused flag,
 ///   buffered-ahead end in seconds (`0` when nothing is buffered),
 ///   the media error code (`0` when `el.error` is null), and its
-///   message (`''` when null), plus `esc`/`fs` command counters and
+///   message (`''` when null), plus `vol` (element volume, `0..=1`),
+///   `muted`, `ended`, and `rate` (`playbackRate`) so page-side
+///   mute/seek/ending reconcile into the host UI, plus `esc`/`fs`
+///   command counters and
 ///   `lastKey` (see "Command counters (polling fallback)" below),
 ///   `vw` (video width) and `vt`
 ///   (video-track count, `-1` when
@@ -491,6 +494,10 @@ const BRIDGE_SCRIPT_PREFIX: &str = r"<script>
         errorMessage: el.error ? (el.error.message || '') : '',
         vw: el.videoWidth || 0,
         vt: (el.videoTracks && typeof el.videoTracks.length === 'number') ? el.videoTracks.length : -1,
+        vol: el.volume,
+        muted: el.muted,
+        ended: el.ended,
+        rate: el.playbackRate,
         idle: Date.now() - lastActivity,
         esc: escSeq,
         fs: fsSeq,
@@ -1025,6 +1032,13 @@ mod tests {
             "state idle: {html}"
         );
         assert!(html.contains("vt: (el.videoTracks"), "state vt: {html}");
+        // Page-authoritative playback fields (issue #4): the host
+        // reconciles its volume/mute icons and ended/rate state from
+        // these; without them a page-side `m` mute desyncs the UI.
+        assert!(html.contains("vol: el.volume"), "state vol: {html}");
+        assert!(html.contains("muted: el.muted"), "state muted: {html}");
+        assert!(html.contains("ended: el.ended"), "state ended: {html}");
+        assert!(html.contains("rate: el.playbackRate"), "state rate: {html}");
         // Dataset mirrors for polling via JS evaluation.
         for attribute in [
             "data-wx-ready=",

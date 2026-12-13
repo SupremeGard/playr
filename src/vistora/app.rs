@@ -305,6 +305,19 @@ pub struct VistoraView {
     settings_tmdb: Entity<InputState>,
     settings_vpn: Entity<InputState>,
     player_state: PlayerUiState,
+    /// Session-ended latch: set by an `ended` bridge snapshot (see
+    /// [`reconcile_player_snapshot_fields`]), cleared by an
+    /// `ended=false` snapshot (replay/seek-back) and on every
+    /// session start/`close_player`. View-side because
+    /// `PlayerUiState` has no completed field; a later
+    /// autoplay-next / watched-completion consumer reads this.
+    /// Completion itself surfaces via `player_state.playing`/
+    /// `buffering` (both false while latched).
+    player_completed: bool,
+    /// Last page-reported `playbackRate` (report-only this slice:
+    /// parsed and stored here; no speed command or UI until the
+    /// rate-control issue). Reset to `1.0` on session start/close.
+    player_rate: f32,
     /// True while an external-player launch is in flight (set by
     /// `play_external` before spawning, cleared by its `Finished`
     /// handler on success and error alike): re-entry — e.g. an
@@ -467,6 +480,20 @@ fn activity_instant_from_idle(now: Instant, idle_ms: f64) -> Option<Instant> {
         return None;
     }
     now.checked_sub(Duration::from_millis(idle_ms as u64))
+}
+
+/// Fold a snapshot's `idle` report into the last-activity instant
+/// (pointer activity inside the WebView never reaches GPUI
+/// mouse-move, so the bridge reports its own idle time; taking the
+/// max keeps whichever source is fresher).
+fn fold_page_activity(last_activity: &mut Instant, idle_ms: Option<f64>) {
+    if let Some(activity) =
+        idle_ms.and_then(|idle| activity_instant_from_idle(Instant::now(), idle))
+    {
+        if activity > *last_activity {
+            *last_activity = activity;
+        }
+    }
 }
 
 /// How a WebView media error should surface in the player UI.
@@ -813,12 +840,33 @@ struct PlayerSnapshot {
     /// until the first). Diagnostic for whether page-side keyboard
     /// handling runs at all when focus is in the WebView.
     last_key: String,
+    /// `vol` — element volume (`0..=1`), if reported. `Option` like
+    /// `position`/`paused`: a missing field (older cached page, or
+    /// the `{}` not-ready poll) leaves the UI volume untouched
+    /// instead of resetting it to a default every poll.
+    volume: Option<f32>,
+    /// `muted` — element muted flag, if reported (page-side `m` key
+    /// flips this JS-only; without it the UI volume icon desyncs).
+    muted: Option<bool>,
+    /// `ended` — element ended flag, if reported. `Some(true)`
+    /// latches session completion (see
+    /// [`reconcile_player_snapshot_fields`]); `Some(false)` (replay /
+    /// seek back) clears it; missing leaves it unchanged.
+    ended: Option<bool>,
+    /// `rate` — element `playbackRate`, if reported. Report-only
+    /// this slice (stored view-side; no speed command/UI yet).
+    rate: Option<f32>,
 }
 
 /// Parse one decoded `window.__vistora.state()` JSON object into a
 /// [`PlayerSnapshot`]. Missing fields fall back to the pre-feature
 /// defaults (notably the gesture counters read as `0`, which never
-/// fires the polling fallback).
+/// fires the polling fallback; the `vol`/`muted`/`ended`/`rate`
+/// fields read as `None`, which preserves current UI state).
+#[allow(
+    clippy::cast_possible_truncation,
+    reason = "volume/rate precision beyond f32 is irrelevant for UI state"
+)]
 fn parse_player_snapshot(state: &serde_json::Value) -> PlayerSnapshot {
     PlayerSnapshot {
         position: state.get("t").and_then(serde_json::Value::as_f64),
@@ -856,6 +904,73 @@ fn parse_player_snapshot(state: &serde_json::Value) -> PlayerSnapshot {
             .and_then(serde_json::Value::as_str)
             .unwrap_or("")
             .to_string(),
+        volume: state
+            .get("vol")
+            .and_then(serde_json::Value::as_f64)
+            .map(|v| v as f32),
+        muted: state.get("muted").and_then(serde_json::Value::as_bool),
+        ended: state.get("ended").and_then(serde_json::Value::as_bool),
+        rate: state
+            .get("rate")
+            .and_then(serde_json::Value::as_f64)
+            .map(|v| v as f32),
+    }
+}
+
+/// Reconcile the page-authoritative snapshot fields (`vol`,
+/// `muted`, `ended`, `rate`) into the UI state, mirroring how
+/// position/duration/paused are reconciled in
+/// [`VistoraView::apply_player_snapshot`]: when a field is present
+/// the page wins (overwriting optimistic Rust writes from transport
+/// buttons); when it is missing (`None` — older cached page or the
+/// `{}` not-ready poll) the current UI value is left untouched.
+///
+/// * `volume`: finite values clamp to `0.0..=1.0` into
+///   `PlayerUiState::volume`; non-finite values are ignored.
+/// * `muted`: overwrites `PlayerUiState::muted`, so a page-side
+///   `m`-key mute reaches the volume icon/label.
+/// * `rate`: stored into `rate` (view-side, report-only this slice)
+///   when finite and positive; anything else keeps the last value.
+/// * `ended`: `Some(true)` latches `completed` (the session-ended
+///   flag a later autoplay-next/watched-completion consumer reads)
+///   and presents completion via existing `PlayerUiState` fields —
+///   `playing = false`, `buffering = false` (transport chrome also
+///   shows while paused). It is *not* a failure: `can_embed` and the
+///   error/fallback notes are untouched. `Some(false)` (replay or
+///   seek back from the end) clears the latch.
+fn reconcile_player_snapshot_fields(
+    state: &mut PlayerUiState,
+    snapshot: &PlayerSnapshot,
+    completed: &mut bool,
+    rate: &mut f32,
+) {
+    if let Some(volume) = snapshot.volume {
+        if volume.is_finite() {
+            state.volume = volume.clamp(0.0, 1.0);
+        }
+    }
+    if let Some(muted) = snapshot.muted {
+        state.muted = muted;
+    }
+    if let Some(new_rate) = snapshot.rate {
+        if new_rate.is_finite() && new_rate > 0.0 {
+            *rate = new_rate;
+        }
+    }
+    if let Some(ended) = snapshot.ended {
+        if ended != *completed {
+            eprintln!(
+                "playr/vistora: playback {} (ended={} rate={})",
+                if ended { "completed" } else { "resumed" },
+                ended,
+                *rate,
+            );
+        }
+        *completed = ended;
+        if ended {
+            state.playing = false;
+            state.buffering = false;
+        }
     }
 }
 
@@ -930,6 +1045,8 @@ impl VistoraView {
             settings_tmdb,
             settings_vpn,
             player_state: PlayerUiState::default(),
+            player_completed: false,
+            player_rate: 1.0,
             external_launch_in_progress: false,
             pending_fallback_position: None,
             pending_resume_secs: None,
@@ -1110,6 +1227,7 @@ impl VistoraView {
                     rating: None,
                     genres: Vec::new(),
                     cast: Vec::new(),
+                    ..MediaRef::default()
                 }];
                 self.search_state = SearchState::Ready {
                     query,
@@ -1517,6 +1635,8 @@ impl VistoraView {
         self.cleanup_tracked_remux();
         self.player_polling = false;
         self.player_media = Some(media.clone());
+        self.player_completed = false;
+        self.player_rate = 1.0;
         self.player_state = PlayerUiState {
             title: media.title.clone(),
             can_embed: false,
@@ -1606,6 +1726,8 @@ impl VistoraView {
         self.serve_generation = self.serve_generation.saturating_add(1);
         let generation = self.serve_generation;
         self.player_media = Some(media.clone());
+        self.player_completed = false;
+        self.player_rate = 1.0;
         self.player_state = PlayerUiState {
             title: media.title.clone(),
             buffering: true,
@@ -1954,6 +2076,8 @@ impl VistoraView {
         // against 0 and cannot phantom-fire.
         self.last_esc_seq = 0;
         self.last_fs_seq = 0;
+        self.player_completed = false;
+        self.player_rate = 1.0;
         self.last_ipc_at = None;
         self.last_back_at = None;
         self.last_fullscreen_at = None;
@@ -2042,6 +2166,8 @@ impl VistoraView {
         self.player_ipc_rx = None;
         self.player_media = None;
         self.player_polling = false;
+        self.player_completed = false;
+        self.player_rate = 1.0;
         self.player_state = PlayerUiState::default();
     }
 
@@ -2404,18 +2530,7 @@ impl VistoraView {
         empty_polls: &mut u32,
         had_error_note: &mut bool,
     ) -> Vec<PlayerCommand> {
-        // Pointer activity inside the WebView never reaches GPUI
-        // mouse-move (the native child surface owns those events),
-        // so the bridge reports its own idle time: fold it into the
-        // same activity instant the GPUI-side listener maintains.
-        // Taking the max keeps whichever source is fresher.
-        if let Some(idle_ms) = snapshot.idle_ms {
-            if let Some(activity) = activity_instant_from_idle(Instant::now(), idle_ms) {
-                if activity > self.last_pointer_activity {
-                    self.last_pointer_activity = activity;
-                }
-            }
-        }
+        fold_page_activity(&mut self.last_pointer_activity, snapshot.idle_ms);
         // Diagnostic: a changed page-side lastKey proves keydowns
         // reach the WebView page (vs. swallowed before it).
         if !snapshot.last_key.is_empty() && snapshot.last_key != self.last_page_key {
@@ -2444,6 +2559,15 @@ impl VistoraView {
                 self.player_state.duration_secs = d;
             }
         }
+        // Page-authoritative volume/muted/ended/rate (like position/
+        // duration above): page `m` mute + natural end reach the UI
+        // within one poll; `ended` latches `player_completed`.
+        reconcile_player_snapshot_fields(
+            &mut self.player_state,
+            snapshot,
+            &mut self.player_completed,
+            &mut self.player_rate,
+        );
         // Latched unsupported failure: position/duration above are the
         // only fields still applied. Skip everything else so the
         // latched notes are not overwritten every tick.
@@ -3373,12 +3497,13 @@ mod tests {
     use super::{
         activity_instant_from_idle, chrome_anim_progress, chrome_visible, clean_title_for_lookup,
         close_player_should_record_history, command_should_fire, debounce_allows,
-        error_surface_for, external_handoff_should_close_player, ipc_recent, is_audio_only_target,
-        player_command_for_ipc, retain_visible_history_items, retain_visible_media_refs,
+        error_surface_for, external_handoff_should_close_player, fold_page_activity, ipc_recent,
+        is_audio_only_target, parse_player_snapshot, player_command_for_ipc,
+        reconcile_player_snapshot_fields, retain_visible_history_items, retain_visible_media_refs,
         retain_visible_watchlist_items, snapshot_has_no_video, snapshot_is_empty,
         stall_should_flag, tmdb_title_is_visible, ErrorSurface, PlayerCommand, PlayerSnapshot,
-        CHROME_ANIM, CHROME_IDLE_HIDE, COMMAND_DEBOUNCE, IPC_DEDUP_WINDOW, IPC_KIND_BACK,
-        IPC_KIND_FULLSCREEN, STALL_POLL_THRESHOLD,
+        PlayerUiState, CHROME_ANIM, CHROME_IDLE_HIDE, COMMAND_DEBOUNCE, IPC_DEDUP_WINDOW,
+        IPC_KIND_BACK, IPC_KIND_FULLSCREEN, STALL_POLL_THRESHOLD,
     };
     use super::{metadata_service, HistoryItem, MediaRef, WatchlistItem};
     use std::time::{Duration, Instant};
@@ -3420,7 +3545,124 @@ mod tests {
             esc_seq: 0,
             fs_seq: 0,
             last_key: String::new(),
+            volume: None,
+            muted: None,
+            ended: None,
+            rate: None,
         }
+    }
+
+    #[test]
+    fn parse_player_snapshot_reads_volume_muted_ended_rate() {
+        let snap = parse_player_snapshot(&serde_json::json!({
+            "t": 12.0, "d": 100.0, "paused": false,
+            "vol": 0.4, "muted": true, "ended": false, "rate": 1.5,
+        }));
+        assert_eq!(snap.volume, Some(0.4));
+        assert_eq!(snap.muted, Some(true));
+        assert_eq!(snap.ended, Some(false));
+        assert_eq!(snap.rate, Some(1.5));
+
+        let ended = parse_player_snapshot(&serde_json::json!({ "ended": true }));
+        assert_eq!(ended.ended, Some(true));
+    }
+
+    #[test]
+    fn parse_player_snapshot_missing_new_fields_fall_back_to_none() {
+        // Older/cached bridge pages (and the `{}` not-ready poll) omit
+        // the new fields: parse must not break, and `None` preserves
+        // whatever UI state the host already has.
+        let snap = parse_player_snapshot(&serde_json::json!({}));
+        assert_eq!(snap.volume, None);
+        assert_eq!(snap.muted, None);
+        assert_eq!(snap.ended, None);
+        assert_eq!(snap.rate, None);
+        let nulls = parse_player_snapshot(&serde_json::Value::Null);
+        assert_eq!(nulls.volume, None);
+        assert_eq!(nulls.muted, None);
+        assert_eq!(nulls.ended, None);
+        assert_eq!(nulls.rate, None);
+    }
+
+    #[test]
+    fn snapshot_reconciles_page_mute_volume_and_rate_into_ui() {
+        // Default UI state: full volume, unmuted.
+        let mut ui = PlayerUiState::default();
+        let mut completed = false;
+        let mut rate = 1.0_f32;
+        let snap = PlayerSnapshot {
+            volume: Some(0.4),
+            muted: Some(true),
+            ended: Some(false),
+            rate: Some(1.5),
+            ..snapshot(None, 0, 0.0, -1)
+        };
+        reconcile_player_snapshot_fields(&mut ui, &snap, &mut completed, &mut rate);
+        // Page is authority: its `m`-key mute reaches the Rust UI.
+        assert!((ui.volume - 0.4).abs() < f32::EPSILON);
+        assert!(ui.muted);
+        assert!((rate - 1.5).abs() < f32::EPSILON);
+        assert!(!completed);
+
+        // Out-of-range/garbage page values are clamped or ignored.
+        let snap = PlayerSnapshot {
+            volume: Some(9.0),
+            muted: Some(false),
+            ended: None,
+            rate: Some(f32::NAN),
+            ..snapshot(None, 0, 0.0, -1)
+        };
+        reconcile_player_snapshot_fields(&mut ui, &snap, &mut completed, &mut rate);
+        assert_eq!(ui.volume, 1.0);
+        assert!(!ui.muted);
+        assert!((rate - 1.5).abs() < f32::EPSILON, "NaN rate ignored");
+    }
+
+    #[test]
+    fn snapshot_ended_latches_completion_and_clears_on_replay() {
+        let mut ui = PlayerUiState {
+            playing: true,
+            buffering: true,
+            ..PlayerUiState::default()
+        };
+        let mut completed = false;
+        let mut rate = 1.0_f32;
+        let ended = PlayerSnapshot {
+            ended: Some(true),
+            ..snapshot(None, 0, 0.0, -1)
+        };
+        reconcile_player_snapshot_fields(&mut ui, &ended, &mut completed, &mut rate);
+        assert!(completed, "ended latches the session-completed flag");
+        assert!(!ui.playing, "completed presentation: not playing");
+        assert!(!ui.buffering, "completed presentation: not buffering");
+        assert!(ui.can_embed, "ended is completion, not a failure latch");
+
+        // Replaying/seeking back reports ended=false: latch clears.
+        let replay = PlayerSnapshot {
+            ended: Some(false),
+            ..snapshot(None, 0, 0.0, -1)
+        };
+        reconcile_player_snapshot_fields(&mut ui, &replay, &mut completed, &mut rate);
+        assert!(!completed);
+    }
+
+    #[test]
+    fn snapshot_missing_new_fields_leave_ui_state_untouched() {
+        let mut ui = PlayerUiState {
+            volume: 0.3,
+            muted: true,
+            playing: true,
+            ..PlayerUiState::default()
+        };
+        let mut completed = true;
+        let mut rate = 1.5_f32;
+        let snap = snapshot(None, 0, 0.0, -1);
+        reconcile_player_snapshot_fields(&mut ui, &snap, &mut completed, &mut rate);
+        assert!((ui.volume - 0.3).abs() < f32::EPSILON);
+        assert!(ui.muted);
+        assert!(ui.playing);
+        assert!(completed, "missing ended must not clear the latch");
+        assert!((rate - 1.5).abs() < f32::EPSILON);
     }
 
     #[test]
@@ -3533,6 +3775,27 @@ mod tests {
         assert_eq!(activity_instant_from_idle(now, -1.0), None);
         assert_eq!(activity_instant_from_idle(now, f64::NAN), None);
         assert_eq!(activity_instant_from_idle(now, f64::INFINITY), None);
+    }
+
+    #[test]
+    fn fold_page_activity_keeps_freshest_instant() {
+        let old = Instant::now()
+            .checked_sub(Duration::from_secs(10))
+            .expect("10s ago is representable");
+        let mut last = old;
+        // Missing/garbage idle reports leave the instant untouched.
+        fold_page_activity(&mut last, None);
+        assert_eq!(last, old);
+        fold_page_activity(&mut last, Some(-1.0));
+        assert_eq!(last, old);
+        // A fresh page-activity report (small idle) advances it.
+        fold_page_activity(&mut last, Some(100.0));
+        assert!(last > old);
+        assert!(last <= Instant::now());
+        // A stale report (large idle) never moves it backwards.
+        let fresh = last;
+        fold_page_activity(&mut last, Some(3_600_000.0));
+        assert_eq!(last, fresh);
     }
 
     #[test]
@@ -3676,6 +3939,7 @@ mod tests {
             rating: None,
             genres: Vec::new(),
             cast: Vec::new(),
+            ..MediaRef::default()
         }
     }
 
