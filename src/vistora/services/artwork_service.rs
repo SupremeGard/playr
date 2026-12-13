@@ -23,6 +23,7 @@
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use tracing::debug;
@@ -246,13 +247,31 @@ fn download(url: &str) -> Option<Vec<u8>> {
     }
 }
 
-/// Sibling temp path for atomic writes (mirrors `history::save`).
-fn sibling_temp_path(path: &Path) -> PathBuf {
+/// Process-wide sequence for temp artwork writes: every fetch claims the
+/// next value, so two concurrent fetches of the same URL in one process
+/// never share a temp path (the pid alone would alias them).
+static TEMP_COUNTER: AtomicUsize = AtomicUsize::new(0);
+
+/// Pure temp-name construction behind [`sibling_temp_path`]: sibling of
+/// `path` named `<final>.<pid>.<seq>.tmp`. Deterministic for given
+/// `(pid, seq)` so the naming scheme is unit-testable without the counter.
+fn temp_path_for(path: &Path, pid: u32, seq: usize) -> PathBuf {
     let file_name = path.file_name().map_or_else(
         || "artwork".to_string(),
         |name| name.to_string_lossy().into_owned(),
     );
-    path.with_file_name(format!("{file_name}.{}.tmp", std::process::id()))
+    path.with_file_name(format!("{file_name}.{pid}.{seq}.tmp"))
+}
+
+/// Sibling temp path for atomic writes (mirrors `history::save`), unique
+/// per fetch within this process via [`TEMP_COUNTER`]. `fetch` removes
+/// this path on every failure after it is created, and a successful
+/// rename consumes it, so unique names do not leak on early returns.
+fn sibling_temp_path(path: &Path) -> PathBuf {
+    // Relaxed suffices: uniqueness only needs the fetch_add claim to be
+    // atomic, with no other memory ordering to publish.
+    let seq = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+    temp_path_for(path, std::process::id(), seq)
 }
 
 fn remove_quietly(path: &Path) {
@@ -363,6 +382,64 @@ mod tests {
         assert_eq!(resolved, fallback.join("playr").join("artwork"));
         let resolved = resolve_cache_dir(None, None, &fallback);
         assert_eq!(resolved, fallback.join("playr").join("artwork"));
+    }
+
+    #[test]
+    fn sibling_temp_paths_differ_for_same_final_path() {
+        // Two concurrent fetches of the same URL in one process must not
+        // share a temp path: they would write the same .tmp file and the
+        // loser's bytes could be renamed over the winner's final file.
+        let path = local_path_for("https://img.example.com/p/poster.jpg");
+        let first = sibling_temp_path(&path);
+        let second = sibling_temp_path(&path);
+        assert_ne!(first, second, "successive temp paths must differ");
+        // Both are siblings of the final path and keep the .tmp suffix.
+        assert_eq!(first.parent(), path.parent());
+        assert_eq!(second.parent(), path.parent());
+        assert!(first.extension().is_some_and(|ext| ext == "tmp"));
+        assert!(second.extension().is_some_and(|ext| ext == "tmp"));
+        // Naming scheme: <final>.<pid>.<counter>.tmp
+        let pid = std::process::id().to_string();
+        assert!(file_name(&first).contains(&format!(".{pid}.")));
+        assert!(file_name(&second).contains(&format!(".{pid}.")));
+    }
+
+    #[test]
+    fn temp_path_for_is_deterministic_and_seq_keyed() {
+        let path = PathBuf::from("/cache/playr/artwork/abc.jpg");
+        let first = temp_path_for(&path, 4242, 7);
+        assert_eq!(first, temp_path_for(&path, 4242, 7));
+        assert_eq!(file_name(&first), "abc.jpg.4242.7.tmp");
+        assert_eq!(first.parent(), path.parent());
+        // A different seq (or pid) must yield a different temp path.
+        assert_ne!(first, temp_path_for(&path, 4242, 8));
+        assert_ne!(first, temp_path_for(&path, 4243, 7));
+    }
+
+    #[test]
+    fn sibling_temp_paths_unique_across_rapid_successive_calls() {
+        let path = local_path_for("https://img.example.com/p/poster.jpg");
+        let parse_seq = |p: &Path| -> usize {
+            let name = file_name(p);
+            let stem = name.strip_suffix(".tmp").expect("temp suffix");
+            stem.rsplit('.')
+                .next()
+                .expect("counter component")
+                .parse()
+                .expect("counter is numeric")
+        };
+        let mut previous: Option<usize> = None;
+        let mut seen = std::collections::HashSet::new();
+        for _ in 0..100 {
+            let temp = sibling_temp_path(&path);
+            assert!(seen.insert(temp.clone()), "temp path reused: {temp:?}");
+            let seq = parse_seq(&temp);
+            if let Some(prev) = previous {
+                assert!(seq > prev, "counter must be monotonic: {prev} -> {seq}");
+            }
+            previous = Some(seq);
+        }
+        assert_eq!(seen.len(), 100);
     }
 
     #[test]
