@@ -311,6 +311,17 @@ pub enum Error {
         source: std::io::Error,
     },
 
+    /// A backup file is corrupt, has the wrong app/version, has a
+    /// malformed section, or an import would overwrite an existing
+    /// state file without `--force`. Nothing was written. This is a
+    /// usage error: the caller supplied a bad file or omitted
+    /// `--force`.
+    #[error("invalid backup file: {detail}")]
+    BackupInvalid {
+        /// What is wrong with the backup (or why the import refused).
+        detail: String,
+    },
+
     /// Wrapper for I/O failures around subprocesses and files.
     #[error(transparent)]
     Io(#[from] std::io::Error),
@@ -333,6 +344,7 @@ impl Error {
             | Self::StreamNeedsMerge
             | Self::NoWatchHistory
             | Self::TorrentVpnDown { .. }
+            | Self::BackupInvalid { .. }
             | Self::InvalidHeight { .. } => EXIT_USAGE,
             Self::Unsupported { .. }
             | Self::NoMatch(_)
@@ -358,6 +370,7 @@ impl Error {
                 | Self::StreamNeedsMerge
                 | Self::NoWatchHistory
                 | Self::TorrentVpnDown { .. }
+                | Self::BackupInvalid { .. }
                 | Self::InvalidHeight { .. }
         )
     }
@@ -394,7 +407,7 @@ mod tests {
         reason = "table-driven Display/exit-code pin covering every structured variant"
     )]
     fn structured_variants_preserve_messages_and_exit_codes() {
-        let cases: [(Error, &str, u8); 19] = [
+        let cases: [(Error, &str, u8); 20] = [
             (Error::EmptyPlayer, "--player is empty", EXIT_USAGE),
             (
                 Error::NothingToPlay,
@@ -501,6 +514,13 @@ mod tests {
                 },
                 "torrent failed: no file matching \"S01E03\" in this torrent",
                 EXIT_FAILURE,
+            ),
+            (
+                Error::BackupInvalid {
+                    detail: "version 2 is not supported (expected 1)".to_string(),
+                },
+                "invalid backup file: version 2 is not supported (expected 1)",
+                EXIT_USAGE,
             ),
             (
                 Error::ModerationBlocked {

@@ -13,7 +13,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use tracing::{debug, info};
 
-use crate::cli::{Cli, Command as CliCommand, DoctorArgs, FindArgs, HistoryArgs};
+use crate::cli::{
+    BackupAction, BackupArgs, Cli, Command as CliCommand, DoctorArgs, FindArgs, HistoryArgs,
+};
 use crate::engine::SearchContext;
 use crate::error::{Error, Result};
 use crate::history::SubtitlePref;
@@ -48,7 +50,7 @@ enum Source {
 /// unresolved stream, search, player, download, or I/O); call
 /// [`Error::exit_code`] for the documented process exit code.
 pub fn run(cli: &Cli) -> Result<()> {
-    // Setup/doctor/history run before player parsing etc.: all are
+    // Setup/doctor/history/backup run before player parsing etc.: all are
     // diagnostics/inspection about the environment, not playback, so an
     // empty --player must not keep `doctor` from reporting (it is meant
     // to exit 0 always) or `history` from printing.
@@ -62,6 +64,7 @@ pub fn run(cli: &Cli) -> Result<()> {
             history(args);
             return Ok(());
         }
+        Some(CliCommand::Backup(args)) => return backup(args),
         _ => {}
     }
 
@@ -526,6 +529,90 @@ fn history(args: &HistoryArgs) {
             println!("{}", history_line(index + 1, entry));
         }
     }
+}
+
+/// `playr backup export|import`: back up (or restore) the state files
+/// next to the history file — history, watchlist, settings (API keys
+/// stripped), and search recents — via [`crate::backup`]. The state
+/// directory is the history file's parent, exactly where the VISTORA
+/// services resolve their files, so this works in the default CLI
+/// build without the `vistora` feature.
+fn backup(args: &BackupArgs) -> Result<()> {
+    let state_dir = crate::backup::default_state_dir();
+    match &args.action {
+        BackupAction::Export(export) => {
+            let summary = crate::backup::export_backup(&state_dir, &export.path)?;
+            println!("backup written to {}", summary.destination.display());
+            println!(
+                "history: {}",
+                count_text(summary.history_entries, "entries")
+            );
+            println!(
+                "watchlist: {}",
+                count_text(summary.watchlist_items, "items")
+            );
+            match summary.settings_fields {
+                Some(fields) => {
+                    println!("settings: {fields} fields (api keys stripped)");
+                }
+                None => println!("settings: not included"),
+            }
+            println!(
+                "search_recents: {}",
+                count_text(summary.search_recents, "recents")
+            );
+        }
+        BackupAction::Import(import) => {
+            let summary = crate::backup::import_backup(&state_dir, &import.path, import.force)?;
+            println!(
+                "{}",
+                restored_line(
+                    crate::backup::HISTORY_FILE,
+                    summary.history_entries,
+                    "entries"
+                )
+            );
+            println!(
+                "{}",
+                restored_line(
+                    crate::backup::WATCHLIST_FILE,
+                    summary.watchlist_items,
+                    "items"
+                )
+            );
+            println!(
+                "{}",
+                restored_line(
+                    crate::backup::SETTINGS_FILE,
+                    summary.settings_fields,
+                    "fields"
+                )
+            );
+            println!(
+                "{}",
+                restored_line(
+                    crate::backup::SEARCH_RECENTS_FILE,
+                    summary.search_recents,
+                    "recents"
+                )
+            );
+        }
+    }
+    Ok(())
+}
+
+/// `{n} {noun}` for a present section count, `not included` otherwise.
+fn count_text(count: Option<usize>, noun: &str) -> String {
+    count.map_or_else(|| "not included".to_string(), |n| format!("{n} {noun}"))
+}
+
+/// One import summary line: `restored <file> ({n} {noun})` for a
+/// restored section, `skipped <file> (not in backup)` otherwise.
+fn restored_line(file: &str, count: Option<usize>, noun: &str) -> String {
+    count.map_or_else(
+        || format!("skipped {file} (not in backup)"),
+        |n| format!("restored {file} ({n} {noun})"),
+    )
 }
 
 /// The [`crate::history::HistoryEntry`] rows `playr history` may show:

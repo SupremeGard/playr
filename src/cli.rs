@@ -228,6 +228,10 @@ pub enum Command {
 
     /// Show watch history, most recent first
     History(HistoryArgs),
+
+    /// Export or restore a backup of the watch history, watchlist,
+    /// settings (without API keys), and search recents
+    Backup(BackupArgs),
 }
 
 /// Arguments for `playr find`.
@@ -272,6 +276,45 @@ pub struct HistoryArgs {
     /// Print history as JSON
     #[arg(long)]
     pub json: bool,
+}
+
+/// Arguments for `playr backup`.
+#[derive(Debug, Args)]
+pub struct BackupArgs {
+    /// What to do with the backup file
+    #[command(subcommand)]
+    pub action: BackupAction,
+}
+
+/// Backup subcommands.
+#[derive(Debug, Subcommand)]
+pub enum BackupAction {
+    /// Write a backup of the current state files to PATH
+    Export(BackupExportArgs),
+
+    /// Restore state files from the backup at PATH
+    Import(BackupImportArgs),
+}
+
+/// Arguments for `playr backup export`.
+#[derive(Debug, Args)]
+pub struct BackupExportArgs {
+    /// Backup file to write (parent directory is created if needed)
+    #[arg(value_name = "PATH")]
+    pub path: PathBuf,
+}
+
+/// Arguments for `playr backup import`.
+#[derive(Debug, Args)]
+pub struct BackupImportArgs {
+    /// Backup file to restore from
+    #[arg(value_name = "PATH")]
+    pub path: PathBuf,
+
+    /// Replace state files that already exist (without this flag,
+    /// import refuses when a state file it would replace exists)
+    #[arg(long)]
+    pub force: bool,
 }
 
 #[cfg(test)]
@@ -400,6 +443,43 @@ mod tests {
         assert!(cli.allow_adult);
         let cli = Cli::parse_from(["playr", "find", "sintel"]);
         assert!(!cli.allow_adult);
+    }
+
+    #[test]
+    fn backup_subcommand_parses_export_and_import() {
+        let cli = Cli::parse_from(["playr", "backup", "export", "playr-backup.json"]);
+        assert!(cli.target.is_none());
+        let Some(Command::Backup(backup)) = cli.command else {
+            panic!("expected the backup subcommand");
+        };
+        let BackupAction::Export(export) = backup.action else {
+            panic!("expected the export action");
+        };
+        assert_eq!(export.path, PathBuf::from("playr-backup.json"));
+
+        let cli = Cli::parse_from(["playr", "backup", "import", "playr-backup.json"]);
+        let Some(Command::Backup(backup)) = cli.command else {
+            panic!("expected the backup subcommand");
+        };
+        let BackupAction::Import(import) = backup.action else {
+            panic!("expected the import action");
+        };
+        assert_eq!(import.path, PathBuf::from("playr-backup.json"));
+        assert!(!import.force);
+
+        let cli = Cli::parse_from(["playr", "backup", "import", "playr-backup.json", "--force"]);
+        let Some(Command::Backup(backup)) = cli.command else {
+            panic!("expected the backup subcommand");
+        };
+        let BackupAction::Import(import) = backup.action else {
+            panic!("expected the import action");
+        };
+        assert!(import.force);
+
+        // The action and its PATH are both required.
+        assert!(Cli::try_parse_from(["playr", "backup"]).is_err());
+        assert!(Cli::try_parse_from(["playr", "backup", "export"]).is_err());
+        assert!(Cli::try_parse_from(["playr", "backup", "import"]).is_err());
     }
 
     #[test]

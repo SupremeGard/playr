@@ -17,6 +17,7 @@ Commands:
   setup    Ensure a working yt-dlp is available, downloading a managed copy if needed
   doctor   Print diagnostics for the player, yt-dlp, ffmpeg, VPN, and history path
   history  Show watch history, most recent first
+  backup   Export or restore a backup of the watch history, watchlist, settings (without API keys), and search recents
   help     Print this message or the help of the given subcommand(s)
 
 Arguments:
