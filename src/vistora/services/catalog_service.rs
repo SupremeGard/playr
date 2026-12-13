@@ -20,11 +20,15 @@
 //!   satisfy it. With no bounds set, unknown years pass.
 //! - A quality floor likewise excludes items with unknown quality
 //!   (`None`) when set; with no floor set they pass.
-//! - Seeds are torrent-only data: archive (`Catalog`) and local-library
-//!   hits carry `seeds == 0`, so any `min_seeds > 0` excludes them. That
-//!   is intended (a seed floor is a torrent-swarm filter), but the UI
-//!   should not offer it as a general "popularity" filter over mixed
-//!   sources without saying so.
+//! - Seeds are torrent-only data: `seeds` is non-optional, and unknown
+//!   (archive `Catalog` and local-library hits) sits at `0`, so any
+//!   `min_seeds > 0` excludes them — including the UI's `>=10`/`>=100`
+//!   presets. That is intended (a seed floor is a torrent-swarm filter),
+//!   but the UI should not offer it as a general "popularity" filter over
+//!   mixed sources without saying so. With the floor at `0` they pass.
+//! - The search-within `query` is a trimmed, case-insensitive substring
+//!   matched against the title only (not overview/id); an empty or
+//!   whitespace-only query restricts nothing.
 //! - Every sort is stable: items comparing equal keep their input
 //!   (relevance/discovery) order. `Relevance` is the input order itself.
 
@@ -94,10 +98,145 @@ pub enum SortOrder {
     TitleAsc,
 }
 
+/// Year-range presets offered by the filter-bar cycle control. Each
+/// preset is just a [`CatalogFilters::year_from`]/`year_to` pairing, so
+/// the existing bound semantics apply unchanged: any set bound excludes
+/// unknown-year items (see module docs).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum YearPreset {
+    /// No bounds: unknown years pass.
+    #[default]
+    Any,
+    /// 2020–2029 inclusive.
+    Decade2020s,
+    /// 2010–2019 inclusive.
+    Decade2010s,
+    /// Up to and including 2009.
+    Pre2010,
+}
+
+impl YearPreset {
+    /// The `(year_from, year_to)` bounds this preset encodes.
+    #[must_use]
+    pub const fn bounds(self) -> (Option<i64>, Option<i64>) {
+        match self {
+            YearPreset::Any => (None, None),
+            YearPreset::Decade2020s => (Some(2020), Some(2029)),
+            YearPreset::Decade2010s => (Some(2010), Some(2019)),
+            YearPreset::Pre2010 => (None, Some(2009)),
+        }
+    }
+
+    /// Short control label.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            YearPreset::Any => "Any",
+            YearPreset::Decade2020s => "2020s",
+            YearPreset::Decade2010s => "2010s",
+            YearPreset::Pre2010 => "pre-2010",
+        }
+    }
+
+    /// Next preset in the cycle: Any → 2020s → 2010s → pre-2010 → Any.
+    #[must_use]
+    pub const fn next(self) -> Self {
+        match self {
+            YearPreset::Any => YearPreset::Decade2020s,
+            YearPreset::Decade2020s => YearPreset::Decade2010s,
+            YearPreset::Decade2010s => YearPreset::Pre2010,
+            YearPreset::Pre2010 => YearPreset::Any,
+        }
+    }
+
+    /// The preset whose bounds exactly match `filters`, or `None` for
+    /// custom bounds no preset owns (the cycle then restarts at Any).
+    #[must_use]
+    pub fn from_filters(filters: &CatalogFilters) -> Option<Self> {
+        [
+            Self::Any,
+            Self::Decade2020s,
+            Self::Decade2010s,
+            Self::Pre2010,
+        ]
+        .into_iter()
+        .find(|preset| preset.bounds() == (filters.year_from, filters.year_to))
+    }
+
+    /// Write this preset's bounds into `filters`.
+    pub const fn apply_to(self, filters: &mut CatalogFilters) {
+        let (from, to) = self.bounds();
+        filters.year_from = from;
+        filters.year_to = to;
+    }
+}
+
+/// Seed-floor presets offered by the filter-bar cycle control. Each is a
+/// [`CatalogFilters::min_seeds`] value; unknown seeds are encoded as `0`
+/// on [`MediaRef`] (see module docs), so any positive preset excludes
+/// items with unknown seed counts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SeedPreset {
+    /// No floor (`min_seeds == 0`): everything passes.
+    #[default]
+    Any,
+    /// At least 10 seeds.
+    AtLeast10,
+    /// At least 100 seeds.
+    AtLeast100,
+}
+
+impl SeedPreset {
+    /// The `min_seeds` value this preset encodes.
+    #[must_use]
+    pub const fn min_seeds(self) -> i64 {
+        match self {
+            SeedPreset::Any => 0,
+            SeedPreset::AtLeast10 => 10,
+            SeedPreset::AtLeast100 => 100,
+        }
+    }
+
+    /// Short control label.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            SeedPreset::Any => "Any",
+            SeedPreset::AtLeast10 => "10+",
+            SeedPreset::AtLeast100 => "100+",
+        }
+    }
+
+    /// Next preset in the cycle: Any → 10+ → 100+ → Any.
+    #[must_use]
+    pub const fn next(self) -> Self {
+        match self {
+            SeedPreset::Any => SeedPreset::AtLeast10,
+            SeedPreset::AtLeast10 => SeedPreset::AtLeast100,
+            SeedPreset::AtLeast100 => SeedPreset::Any,
+        }
+    }
+
+    /// The preset matching `filters.min_seeds`, or `None` for a custom
+    /// floor no preset owns (the cycle then restarts at Any).
+    #[must_use]
+    pub fn from_filters(filters: &CatalogFilters) -> Option<Self> {
+        [Self::Any, Self::AtLeast10, Self::AtLeast100]
+            .into_iter()
+            .find(|preset| preset.min_seeds() == filters.min_seeds)
+    }
+
+    /// Write this preset's floor into `filters`.
+    pub const fn apply_to(self, filters: &mut CatalogFilters) {
+        filters.min_seeds = self.min_seeds();
+    }
+}
+
 /// The filter and sort state behind the Explore (and search-result)
 /// controls. All fields are plain values so a page can hold one of these,
 /// mutate a field per control event, and re-`apply` on every render.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+/// Not `Copy`: the search-within `query` owns a `String`.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct CatalogFilters {
     /// Kind restriction; [`KindFilter::All`] by default.
     pub kind: KindFilter,
@@ -111,6 +250,11 @@ pub struct CatalogFilters {
     /// everything, including archive and local hits, which carry no seed
     /// count and therefore sit at `0`; any positive value excludes them.
     pub min_seeds: i64,
+    /// Search-within text: trimmed, case-insensitive substring matched
+    /// against the title only. Empty/whitespace-only restricts nothing.
+    /// The Search page leaves this empty (its query lives in the top
+    /// bar); Explore wires it to the filter-bar text input.
+    pub query: String,
     /// Ordering of the surviving items.
     pub sort: SortOrder,
 }
@@ -124,9 +268,13 @@ impl CatalogFilters {
     /// order exactly, filtered or not.
     #[must_use]
     pub fn apply(&self, items: &[MediaRef]) -> Vec<MediaRef> {
+        // Lowercased once per apply (not per item); the per-title
+        // lowercase in `includes` only happens for a non-empty query,
+        // on top of the clone-every-survivor cost `apply` already pays.
+        let needle = self.query.trim().to_lowercase();
         let mut filtered: Vec<MediaRef> = items
             .iter()
-            .filter(|media| self.includes(media))
+            .filter(|media| self.includes(media, &needle))
             .cloned()
             .collect();
         match self.sort {
@@ -151,10 +299,11 @@ impl CatalogFilters {
 
     /// How many filters are currently restricting the list, for a UI
     /// badge: a non-`All` kind, each set year bound, a set quality floor,
-    /// and a positive seed floor each count one. The sort order is a
-    /// presentation choice, not a restriction, and never counts.
+    /// a positive seed floor, and a non-blank search-within query each
+    /// count one. The sort order is a presentation choice, not a
+    /// restriction, and never counts.
     #[must_use]
-    pub const fn active_filter_count(&self) -> usize {
+    pub fn active_filter_count(&self) -> usize {
         let mut count = 0;
         if !matches!(self.kind, KindFilter::All) {
             count += 1;
@@ -171,11 +320,19 @@ impl CatalogFilters {
         if self.min_seeds > 0 {
             count += 1;
         }
+        if !self.query.trim().is_empty() {
+            count += 1;
+        }
         count
     }
 
     /// Whether `media` survives every filter (sort order not consulted).
-    fn includes(&self, media: &MediaRef) -> bool {
+    /// `needle` is the trimmed, lowercased query (`apply` computes it
+    /// once); empty means no title restriction.
+    fn includes(&self, media: &MediaRef, needle: &str) -> bool {
+        if !needle.is_empty() && !media.title.to_lowercase().contains(needle) {
+            return false;
+        }
         if !self.kind.allows(media) {
             return false;
         }
@@ -581,27 +738,27 @@ mod tests {
         let base = CatalogFilters::default();
         let kind_only = CatalogFilters {
             kind: KindFilter::Movies,
-            ..base
+            ..base.clone()
         };
         assert_eq!(kind_only.active_filter_count(), 1);
         let year_from_only = CatalogFilters {
             year_from: Some(2000),
-            ..base
+            ..base.clone()
         };
         assert_eq!(year_from_only.active_filter_count(), 1);
         let year_to_only = CatalogFilters {
             year_to: Some(2010),
-            ..base
+            ..base.clone()
         };
         assert_eq!(year_to_only.active_filter_count(), 1);
         let quality_only = CatalogFilters {
             min_quality: Some(720),
-            ..base
+            ..base.clone()
         };
         assert_eq!(quality_only.active_filter_count(), 1);
         let seeds_only = CatalogFilters {
             min_seeds: 1,
-            ..base
+            ..base.clone()
         };
         assert_eq!(seeds_only.active_filter_count(), 1);
         assert_eq!(
@@ -611,7 +768,7 @@ mod tests {
                 year_to: Some(2010),
                 min_quality: Some(720),
                 min_seeds: 10,
-                ..base
+                ..base.clone()
             }
             .active_filter_count(),
             5
@@ -626,5 +783,199 @@ mod tests {
             ..CatalogFilters::default()
         };
         assert_eq!(filters.active_filter_count(), 0);
+    }
+
+    // ---- Issue #20: search-within query, year/seed presets ----
+
+    use super::{SeedPreset, YearPreset};
+
+    fn with_query(query: &str) -> CatalogFilters {
+        CatalogFilters {
+            query: query.to_string(),
+            ..CatalogFilters::default()
+        }
+    }
+
+    #[test]
+    fn default_query_is_empty() {
+        assert_eq!(CatalogFilters::default().query, "");
+    }
+
+    #[test]
+    fn query_matches_title_case_insensitive_substring() {
+        let items = shelf();
+        // "Bravo" (b item is "alpha"; a is "Bravo"), case + substring.
+        assert_eq!(ids(&with_query("BRAV").apply(&items)), ["a"]);
+        assert_eq!(ids(&with_query("alp").apply(&items)), ["b"]);
+        assert_eq!(ids(&with_query("Alpha").apply(&items)), ["b"]);
+        assert_eq!(
+            ids(&with_query("zzz-no-match").apply(&items)),
+            [] as [&str; 0]
+        );
+    }
+
+    #[test]
+    fn query_is_trimmed_and_empty_or_whitespace_passes_all() {
+        let items = shelf();
+        assert_eq!(
+            ids(&with_query("").apply(&items)),
+            ["a", "b", "c", "d", "e"]
+        );
+        assert_eq!(
+            ids(&with_query("   ").apply(&items)),
+            ["a", "b", "c", "d", "e"]
+        );
+        assert_eq!(ids(&with_query("  bravo  ").apply(&items)), ["a"]);
+    }
+
+    #[test]
+    fn query_matches_title_only_not_overview() {
+        let mut item = media("x", "Plain Title", None, "movie", None, 0);
+        item.overview = "contains needleword".to_string();
+        let items = vec![item];
+        assert_eq!(
+            ids(&with_query("needleword").apply(&items)),
+            [] as [&str; 0]
+        );
+        assert_eq!(ids(&with_query("plain").apply(&items)), ["x"]);
+    }
+
+    #[test]
+    fn query_combines_with_other_filters() {
+        let items = shelf();
+        let filters = CatalogFilters {
+            kind: KindFilter::Movies,
+            query: "char".to_string(),
+            ..CatalogFilters::default()
+        };
+        assert_eq!(ids(&filters.apply(&items)), ["c"]);
+    }
+
+    #[test]
+    fn query_counts_in_active_filter_count_only_when_nonblank() {
+        assert_eq!(with_query("bravo").active_filter_count(), 1);
+        assert_eq!(with_query("   ").active_filter_count(), 0);
+        assert_eq!(with_query("").active_filter_count(), 0);
+    }
+
+    #[test]
+    fn year_preset_bounds_and_cycle() {
+        assert_eq!(YearPreset::Any.bounds(), (None, None));
+        assert_eq!(YearPreset::Decade2020s.bounds(), (Some(2020), Some(2029)));
+        assert_eq!(YearPreset::Decade2010s.bounds(), (Some(2010), Some(2019)));
+        assert_eq!(YearPreset::Pre2010.bounds(), (None, Some(2009)));
+        assert_eq!(YearPreset::Any.next(), YearPreset::Decade2020s);
+        assert_eq!(YearPreset::Decade2020s.next(), YearPreset::Decade2010s);
+        assert_eq!(YearPreset::Decade2010s.next(), YearPreset::Pre2010);
+        assert_eq!(YearPreset::Pre2010.next(), YearPreset::Any);
+        assert_eq!(YearPreset::Any.label(), "Any");
+        assert_eq!(YearPreset::Decade2020s.label(), "2020s");
+        assert_eq!(YearPreset::Decade2010s.label(), "2010s");
+        assert_eq!(YearPreset::Pre2010.label(), "pre-2010");
+    }
+
+    #[test]
+    fn year_preset_apply_and_from_filters_roundtrip() {
+        for preset in [
+            YearPreset::Any,
+            YearPreset::Decade2020s,
+            YearPreset::Decade2010s,
+            YearPreset::Pre2010,
+        ] {
+            let mut filters = CatalogFilters::default();
+            preset.apply_to(&mut filters);
+            assert_eq!(filters.year_from, preset.bounds().0, "{preset:?}");
+            assert_eq!(filters.year_to, preset.bounds().1, "{preset:?}");
+            assert_eq!(YearPreset::from_filters(&filters), Some(preset));
+        }
+        // Bounds no preset owns are "custom": from_filters is None.
+        assert_eq!(
+            YearPreset::from_filters(&CatalogFilters {
+                year_from: Some(2000),
+                ..CatalogFilters::default()
+            }),
+            None
+        );
+    }
+
+    #[test]
+    fn year_preset_filters_boundaries_and_excludes_unknown_years() {
+        let items = vec![
+            media("y2019", "T", Some(2019), "movie", None, 0),
+            media("y2020", "T", Some(2020), "movie", None, 0),
+            media("y2029", "T", Some(2029), "movie", None, 0),
+            media("y2030", "T", Some(2030), "movie", None, 0),
+            media("y2009", "T", Some(2009), "movie", None, 0),
+            media("y2010", "T", Some(2010), "movie", None, 0),
+            media("y2019b", "T", Some(2019), "movie", None, 0),
+            media("yunk", "T", None, "movie", None, 0),
+        ];
+        let apply_preset = |preset: YearPreset| {
+            let mut filters = CatalogFilters::default();
+            preset.apply_to(&mut filters);
+            filters
+                .apply(&items)
+                .iter()
+                .map(|item| item.id.clone())
+                .collect::<Vec<String>>()
+        };
+        assert_eq!(apply_preset(YearPreset::Decade2020s), ["y2020", "y2029"]);
+        assert_eq!(
+            apply_preset(YearPreset::Decade2010s),
+            ["y2019", "y2010", "y2019b"]
+        );
+        // pre-2010 sets an upper bound, so unknown years still excluded.
+        assert_eq!(apply_preset(YearPreset::Pre2010), ["y2009"]);
+        assert_eq!(apply_preset(YearPreset::Any).len(), items.len());
+    }
+
+    #[test]
+    fn seed_preset_values_cycle_and_roundtrip() {
+        assert_eq!(SeedPreset::Any.min_seeds(), 0);
+        assert_eq!(SeedPreset::AtLeast10.min_seeds(), 10);
+        assert_eq!(SeedPreset::AtLeast100.min_seeds(), 100);
+        assert_eq!(SeedPreset::Any.next(), SeedPreset::AtLeast10);
+        assert_eq!(SeedPreset::AtLeast10.next(), SeedPreset::AtLeast100);
+        assert_eq!(SeedPreset::AtLeast100.next(), SeedPreset::Any);
+        assert_eq!(SeedPreset::Any.label(), "Any");
+        assert_eq!(SeedPreset::AtLeast10.label(), "10+");
+        assert_eq!(SeedPreset::AtLeast100.label(), "100+");
+        for preset in [
+            SeedPreset::Any,
+            SeedPreset::AtLeast10,
+            SeedPreset::AtLeast100,
+        ] {
+            let mut filters = CatalogFilters::default();
+            preset.apply_to(&mut filters);
+            assert_eq!(filters.min_seeds, preset.min_seeds(), "{preset:?}");
+            assert_eq!(SeedPreset::from_filters(&filters), Some(preset));
+        }
+        assert_eq!(
+            SeedPreset::from_filters(&CatalogFilters {
+                min_seeds: 5,
+                ..CatalogFilters::default()
+            }),
+            None
+        );
+    }
+
+    #[test]
+    fn seed_floor_semantics_unknown_zero_seeds_excluded_by_positive_floor() {
+        // `seeds` is non-optional: unknown (local/archive hits) sits at 0.
+        // Preserved semantics: any positive floor excludes 0-seed items;
+        // floor 0 keeps everything. >=100 keeps exactly-100, drops 99 and 0.
+        let items = vec![
+            media("zero", "T", None, "movie", None, 0),
+            media("n99", "T", None, "movie", None, 99),
+            media("n100", "T", None, "movie", None, 100),
+            media("n250", "T", None, "movie", None, 250),
+        ];
+        let mut filters = CatalogFilters::default();
+        SeedPreset::AtLeast100.apply_to(&mut filters);
+        assert_eq!(ids(&filters.apply(&items)), ["n100", "n250"]);
+        SeedPreset::AtLeast10.apply_to(&mut filters);
+        assert_eq!(ids(&filters.apply(&items)), ["n99", "n100", "n250"]);
+        SeedPreset::Any.apply_to(&mut filters);
+        assert_eq!(ids(&filters.apply(&items)), ["zero", "n99", "n100", "n250"]);
     }
 }

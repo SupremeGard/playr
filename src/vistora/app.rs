@@ -305,6 +305,10 @@ pub struct VistoraView {
     collapsed: bool,
     focus: FocusHandle,
     search: Entity<InputState>,
+    /// Explore search-within field; its text mirrors
+    /// `catalog_filters.query` (subscription writes in, the filter
+    /// handler writes back on Clear so the field empties with it).
+    explore_query: Entity<InputState>,
     _subscriptions: Vec<Subscription>,
     tasks: Vec<Task<()>>,
 
@@ -1011,7 +1015,72 @@ fn reconcile_player_snapshot_fields(
     }
 }
 
+/// Retained Settings form fields, built by `VistoraView::new_settings_inputs`.
+struct SettingsInputs {
+    player: Entity<InputState>,
+    subtitle: Entity<InputState>,
+    library: Entity<InputState>,
+    ytdlp: Entity<InputState>,
+    tmdb_key: Entity<InputState>,
+    vpn: Entity<InputState>,
+}
+
 impl VistoraView {
+    /// Explore search-within field and its subscription: every edit
+    /// mirrors the text into `catalog_filters.query` (the pure service
+    /// trims/matches it in `apply`).
+    fn new_explore_query(
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> (Entity<InputState>, Subscription) {
+        let input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Search within your library…"));
+        let subscription = cx.subscribe_in(&input, window, |this, state, event, _window, cx| {
+            if matches!(event, InputEvent::Change | InputEvent::PressEnter { .. }) {
+                this.catalog_filters.query = state.read(cx).value().to_string();
+                cx.notify();
+            }
+        });
+        (input, subscription)
+    }
+
+    /// Retained Settings form fields, seeded from the loaded settings.
+    fn new_settings_inputs(
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        settings: &UserSettings,
+    ) -> SettingsInputs {
+        let player =
+            cx.new(|cx| InputState::new(window, cx).default_value(settings.player.clone()));
+        let subtitle = cx.new(|cx| {
+            InputState::new(window, cx)
+                .default_value(settings.subtitle_lang.clone().unwrap_or_default())
+        });
+        let library = cx
+            .new(|cx| InputState::new(window, cx).default_value(settings.library_dirs.join("; ")));
+        let ytdlp = cx.new(|cx| {
+            InputState::new(window, cx)
+                .default_value(settings.ytdlp_bin.clone().unwrap_or_default())
+        });
+        let tmdb_key = cx.new(|cx| {
+            InputState::new(window, cx)
+                .masked(true)
+                .default_value(settings.tmdb_api_key.clone().unwrap_or_default())
+        });
+        let vpn = cx.new(|cx| {
+            InputState::new(window, cx)
+                .default_value(settings.vpn_iface.clone().unwrap_or_default())
+        });
+        SettingsInputs {
+            player,
+            subtitle,
+            library,
+            ytdlp,
+            tmdb_key,
+            vpn,
+        }
+    }
+
     /// Build the shell and kick off the initial background loads.
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let search = cx.new(|cx| {
@@ -1025,36 +1094,18 @@ impl VistoraView {
                 this.submit_search(&query, window, cx);
             }
         });
+        let (explore_query, explore_query_subscription) = Self::new_explore_query(window, cx);
 
         let settings = settings_service::load();
-        let settings_player =
-            cx.new(|cx| InputState::new(window, cx).default_value(settings.player.clone()));
-        let settings_subtitle = cx.new(|cx| {
-            InputState::new(window, cx)
-                .default_value(settings.subtitle_lang.clone().unwrap_or_default())
-        });
-        let settings_library = cx
-            .new(|cx| InputState::new(window, cx).default_value(settings.library_dirs.join("; ")));
-        let settings_ytdlp = cx.new(|cx| {
-            InputState::new(window, cx)
-                .default_value(settings.ytdlp_bin.clone().unwrap_or_default())
-        });
-        let settings_tmdb = cx.new(|cx| {
-            InputState::new(window, cx)
-                .masked(true)
-                .default_value(settings.tmdb_api_key.clone().unwrap_or_default())
-        });
-        let settings_vpn = cx.new(|cx| {
-            InputState::new(window, cx)
-                .default_value(settings.vpn_iface.clone().unwrap_or_default())
-        });
+        let settings_inputs = Self::new_settings_inputs(window, cx, &settings);
 
         let mut view = Self {
             page: Page::Home,
             collapsed: false,
             focus,
             search,
-            _subscriptions: vec![subscription],
+            explore_query,
+            _subscriptions: vec![subscription, explore_query_subscription],
             tasks: Vec::new(),
             history: Vec::new(),
             history_state: LoadState::Loading,
@@ -1075,12 +1126,12 @@ impl VistoraView {
             catalog_filters: CatalogFilters::default(),
             search_filters: CatalogFilters::default(),
             settings,
-            settings_player,
-            settings_subtitle,
-            settings_library,
-            settings_ytdlp,
-            settings_tmdb,
-            settings_vpn,
+            settings_player: settings_inputs.player,
+            settings_subtitle: settings_inputs.subtitle,
+            settings_library: settings_inputs.library,
+            settings_ytdlp: settings_inputs.ytdlp,
+            settings_tmdb: settings_inputs.tmdb_key,
+            settings_vpn: settings_inputs.vpn,
             player_state: PlayerUiState::default(),
             player_completed: false,
             player_rate: 1.0,
@@ -3123,6 +3174,52 @@ impl VistoraView {
             .into_any_element()
     }
 
+    /// Explore page: library scan state + search-within field wired in.
+    fn render_explore_page(
+        &self,
+        handlers: &PageHandlers,
+        columns: usize,
+        watchlisted: &dyn Fn(&str) -> bool,
+        cx: &mut App,
+    ) -> gpui_kit::AnyElement {
+        pages::explore::render(
+            &self.library,
+            &self.library_state,
+            self.catalog_filters.clone(),
+            columns,
+            watchlisted,
+            handlers.open.clone(),
+            handlers.watch.clone(),
+            &self.explore_query,
+            handlers.set_filters.clone(),
+            cx,
+        )
+        .into_any_element()
+    }
+
+    /// Search page: results narrowed through the shared filter bar.
+    fn render_search_page(
+        &self,
+        handlers: &PageHandlers,
+        columns: usize,
+        watchlisted: &dyn Fn(&str) -> bool,
+        cx: &mut App,
+    ) -> gpui_kit::AnyElement {
+        pages::search::render(
+            &self.search_state,
+            &self.search_results,
+            self.search_filters.clone(),
+            columns,
+            watchlisted,
+            handlers.open.clone(),
+            handlers.watch.clone(),
+            handlers.play.clone(),
+            handlers.set_search_filters.clone(),
+            cx,
+        )
+        .into_any_element()
+    }
+
     fn render_page(
         &self,
         handlers: &PageHandlers,
@@ -3146,30 +3243,8 @@ impl VistoraView {
                 cx,
             )
             .into_any_element(),
-            Page::Explore => pages::explore::render(
-                &self.library,
-                self.catalog_filters,
-                columns,
-                &watchlisted,
-                handlers.open.clone(),
-                handlers.watch.clone(),
-                handlers.set_filters.clone(),
-                cx,
-            )
-            .into_any_element(),
-            Page::Search => pages::search::render(
-                &self.search_state,
-                &self.search_results,
-                self.search_filters,
-                columns,
-                &watchlisted,
-                handlers.open.clone(),
-                handlers.watch.clone(),
-                handlers.play.clone(),
-                handlers.set_search_filters.clone(),
-                cx,
-            )
-            .into_any_element(),
+            Page::Explore => self.render_explore_page(handlers, columns, &watchlisted, cx),
+            Page::Search => self.render_search_page(handlers, columns, &watchlisted, cx),
             Page::Details => pages::details::render(
                 self.selected.as_ref(),
                 self.selected
@@ -3259,19 +3334,30 @@ impl VistoraView {
         (on_player, on_cycle_playback)
     }
 
-    /// Explore/Search filter-state callbacks.
+    /// Explore/Search filter-state callbacks. The Explore handler also
+    /// mirrors the dispatched query back into the search-within input
+    /// (only differs on Clear, which resets the filters wholesale), so
+    /// the retained field and `catalog_filters.query` never drift.
     fn build_filter_handlers(
         entity: &Entity<Self>,
+        explore_query: &Entity<InputState>,
     ) -> (
         pages::explore::SetFiltersHandler,
         pages::explore::SetFiltersHandler,
     ) {
         let on_set_filters: pages::explore::SetFiltersHandler = {
             let entity = entity.clone();
-            Rc::new(move |filters, _window, cx| {
+            let explore_query = explore_query.clone();
+            Rc::new(move |filters, window, cx| {
+                let query = filters.query.clone();
                 entity.update(cx, |view, cx| {
                     view.catalog_filters = filters;
                     cx.notify();
+                });
+                explore_query.update(cx, |state, cx| {
+                    if &*state.value() != query.as_str() {
+                        state.set_value(query, window, cx);
+                    }
                 });
             })
         };
@@ -3291,6 +3377,7 @@ impl VistoraView {
     #[allow(clippy::too_many_lines)]
     fn build_handlers(
         entity: &Entity<Self>,
+        explore_query: &Entity<InputState>,
     ) -> (
         components::sidebar::SelectHandler,
         components::topbar::ToggleHandler,
@@ -3367,7 +3454,8 @@ impl VistoraView {
                 });
             })
         };
-        let (on_set_filters, on_set_search_filters) = Self::build_filter_handlers(entity);
+        let (on_set_filters, on_set_search_filters) =
+            Self::build_filter_handlers(entity, explore_query);
         let on_save_settings: pages::settings::SettingsHandler = {
             let entity = entity.clone();
             Rc::new(move |_window, cx| {
@@ -3523,7 +3611,7 @@ impl Render for VistoraView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let entity = cx.entity().clone();
 
-        let (on_select, on_toggle, handlers) = Self::build_handlers(&entity);
+        let (on_select, on_toggle, handlers) = Self::build_handlers(&entity, &self.explore_query);
 
         let fullscreen_player = self.sync_fullscreen_layout(window);
         let status_to_show = if fullscreen_player {

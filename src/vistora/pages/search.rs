@@ -16,10 +16,11 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{div, App, IntoElement, ParentElement as _, Styled as _};
 
 use super::PlayHandler;
+use crate::vistora::components::filter_bar::filter_bar;
 use crate::vistora::components::poster_card::{poster_card, OpenHandler, WatchlistHandler};
 use crate::vistora::components::states::{empty_state, error_state, loading_state};
 use crate::vistora::pages::explore::SetFiltersHandler;
-use crate::vistora::services::catalog_service::{CatalogFilters, KindFilter, SortOrder};
+use crate::vistora::services::catalog_service::CatalogFilters;
 use crate::vistora::services::MediaRef;
 
 /// Search lifecycle as the page sees it.
@@ -46,114 +47,6 @@ pub enum SearchState {
         /// Backend error message.
         message: String,
     },
-}
-
-fn kind_button(
-    id: &'static str,
-    label: &'static str,
-    kind: KindFilter,
-    current: CatalogFilters,
-    on_set_filters: &SetFiltersHandler,
-) -> impl IntoElement {
-    let mut next = current;
-    next.kind = kind;
-    let handler = on_set_filters.clone();
-    let button = if current.kind == kind {
-        Button::new(id).primary().small().label(label)
-    } else {
-        Button::new(id).small().label(label)
-    };
-    button.on_click(move |_, window, cx| handler(next, window, cx))
-}
-
-const fn sort_label(sort: SortOrder) -> &'static str {
-    match sort {
-        SortOrder::Relevance => "Sort: Relevance",
-        SortOrder::YearNewest => "Sort: Newest",
-        SortOrder::QualityHighest => "Sort: Quality",
-        SortOrder::SeedsHighest => "Sort: Seeds",
-        SortOrder::TitleAsc => "Sort: Title",
-    }
-}
-
-const fn next_sort(sort: SortOrder) -> SortOrder {
-    match sort {
-        SortOrder::Relevance => SortOrder::YearNewest,
-        SortOrder::YearNewest => SortOrder::QualityHighest,
-        SortOrder::QualityHighest => SortOrder::SeedsHighest,
-        SortOrder::SeedsHighest => SortOrder::TitleAsc,
-        SortOrder::TitleAsc => SortOrder::Relevance,
-    }
-}
-
-/// Compact kind/quality/sort/clear controls reflecting the active filters.
-/// Each button dispatches a whole modified [`CatalogFilters`] copy.
-fn render_filter_bar(
-    filters: CatalogFilters,
-    on_set_filters: &SetFiltersHandler,
-) -> impl IntoElement {
-    let quality_label = filters.min_quality.map_or_else(
-        || "Quality: Any".to_string(),
-        |quality| format!("Quality: {quality}p+"),
-    );
-    let mut next_quality = filters;
-    next_quality.min_quality = match filters.min_quality {
-        None => Some(720),
-        Some(720) => Some(1080),
-        _ => None,
-    };
-    let quality_handler = on_set_filters.clone();
-    let mut next_sort_filters = filters;
-    next_sort_filters.sort = next_sort(filters.sort);
-    let sort_handler = on_set_filters.clone();
-    let clear_handler = on_set_filters.clone();
-
-    h_flex()
-        .gap_2()
-        .child(kind_button(
-            "search-filter-all",
-            "All",
-            KindFilter::All,
-            filters,
-            on_set_filters,
-        ))
-        .child(kind_button(
-            "search-filter-movies",
-            "Movies",
-            KindFilter::Movies,
-            filters,
-            on_set_filters,
-        ))
-        .child(kind_button(
-            "search-filter-series",
-            "TV Series",
-            KindFilter::Series,
-            filters,
-            on_set_filters,
-        ))
-        .child(
-            Button::new("search-filter-quality")
-                .ghost()
-                .small()
-                .label(quality_label)
-                .on_click(move |_, window, cx| quality_handler(next_quality, window, cx)),
-        )
-        .child(
-            Button::new("search-filter-sort")
-                .ghost()
-                .small()
-                .label(sort_label(filters.sort))
-                .on_click(move |_, window, cx| sort_handler(next_sort_filters, window, cx)),
-        )
-        .child(
-            Button::new("search-filter-clear")
-                .ghost()
-                .small()
-                .label("Clear filters")
-                .on_click(move |_, window, cx| {
-                    clear_handler(CatalogFilters::default(), window, cx);
-                }),
-        )
 }
 
 /// Render the Search page body (the input lives in the top bar).
@@ -262,7 +155,10 @@ pub fn render(
                     .text_color(cx.theme().muted_foreground)
                     .child(header),
             );
-            page = page.child(render_filter_bar(filters, &on_set_filters));
+            // Shared filter bar (no search-within input here: the
+            // query already lives in the shell top bar, so
+            // `search_filters.query` stays empty by construction).
+            page = page.child(filter_bar(&filters, &on_set_filters, "search-filter", None));
             if results.is_empty() {
                 page = page.child(empty_state(
                     "No matches",
