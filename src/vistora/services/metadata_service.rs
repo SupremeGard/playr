@@ -16,7 +16,7 @@
 use serde_json::Value;
 use tracing::debug;
 
-use crate::search::{get_text, percent_encode};
+use crate::search::{get_text, percent_encode, shared_agent};
 
 /// TMDB API base for v3 endpoints.
 const API_BASE: &str = "https://api.themoviedb.org/3";
@@ -640,12 +640,7 @@ fn parse_wikipedia_image(value: &Value) -> Option<String> {
 /// UA 429 (2026-12-12). Any failure becomes `None` (debug-logged).
 fn get_wikipedia_json(url: &str) -> Option<Value> {
     const WIKIPEDIA_USER_AGENT: &str = "Vistora/1.9.0 (https://github.com/SupremeGard/playr)";
-    let agent = ureq::Agent::new_with_config(
-        ureq::Agent::config_builder()
-            .timeout_global(Some(std::time::Duration::from_secs(30)))
-            .build(),
-    );
-    let mut response = match agent
+    let mut response = match shared_agent()
         .get(url)
         .header("User-Agent", WIKIPEDIA_USER_AGENT)
         .call()

@@ -515,16 +515,37 @@ fn metadata_api() -> String {
 /// pages are small; anything bigger is not a search result we can use.
 const MAX_RESPONSE_BYTES: u64 = 10 * 1024 * 1024;
 
+/// Process-wide shared ureq agent, built once and reused so its
+/// connection pool survives across requests (mirrors the `OnceLock`
+/// precedent in `crate::moderation_provider::default_moderator`).
+///
+/// Configuration equivalence: the three former per-request sites
+/// (`get_text`, `vistora::services::artwork_service::download`, and
+/// `vistora::services::metadata_service::get_wikipedia_json`) each set
+/// only `timeout_global(30s)` over ureq defaults — no explicit redirect
+/// or TLS config — so this agent is identical to each of them. In
+/// particular the rustls provider is not captured here: ureq resolves
+/// the process-wide default provider lazily at connect time, so the
+/// ring provider installed by the binary / Vistora entry points is
+/// unaffected. User-Agent headers stay per-request at the call sites;
+/// an `Agent` pools connections only. Agent construction from this
+/// config is infallible, so sharing adds no new error path.
+pub(crate) fn shared_agent() -> &'static ureq::Agent {
+    static SHARED_AGENT: std::sync::OnceLock<ureq::Agent> = std::sync::OnceLock::new();
+    SHARED_AGENT.get_or_init(|| {
+        ureq::Agent::new_with_config(
+            ureq::Agent::config_builder()
+                .timeout_global(Some(Duration::from_secs(30)))
+                .build(),
+        )
+    })
+}
+
 /// Read `url` as text over HTTPS with ureq. Shared by every search engine
 /// (archive, Knaben, YTS, 1337x), so every engine fails the same way:
 /// non-2xx and transport errors become [`Error::SearchRequestFailed`].
 pub(crate) fn get_text(url: &str) -> Result<String> {
-    let agent = ureq::Agent::new_with_config(
-        ureq::Agent::config_builder()
-            .timeout_global(Some(Duration::from_secs(30)))
-            .build(),
-    );
-    let mut response = agent
+    let mut response = shared_agent()
         .get(url)
         .header("User-Agent", USER_AGENT)
         .call()
@@ -595,6 +616,14 @@ mod tests {
                 identifier: identifier.to_string(),
             },
         }
+    }
+
+    #[test]
+    fn shared_agent_is_process_wide_singleton() {
+        assert!(
+            std::ptr::eq(shared_agent(), shared_agent()),
+            "shared_agent() must return the same process-wide Agent (connection reuse)"
+        );
     }
 
     #[test]

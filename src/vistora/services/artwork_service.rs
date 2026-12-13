@@ -24,11 +24,11 @@ use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::Duration;
 
 use tracing::debug;
 
 use crate::moderation_provider::{default_moderator, is_http_url, ImageVerdict};
+use crate::search::shared_agent;
 use crate::tools::sha256_hex;
 
 /// Descriptive User-Agent for artwork downloads. Wikimedia (upload/
@@ -213,16 +213,11 @@ pub fn poster_path(url: &str) -> Option<PathBuf> {
     fetch(url)
 }
 
-/// GET `url` as bytes with ureq (30 s global timeout, shared browser user
-/// agent, [`MAX_ARTWORK_BYTES`] cap — the `search::get_text` /
-/// `tools::download_bytes` shape). Any failure is `None`.
+/// GET `url` as bytes with ureq (30 s global timeout via the shared
+/// agent, descriptive user agent, [`MAX_ARTWORK_BYTES`] cap — the
+/// `search::get_text` shape). Any failure is `None`.
 fn download(url: &str) -> Option<Vec<u8>> {
-    let agent = ureq::Agent::new_with_config(
-        ureq::Agent::config_builder()
-            .timeout_global(Some(Duration::from_secs(30)))
-            .build(),
-    );
-    let mut response = match agent
+    let mut response = match shared_agent()
         .get(url)
         .header("User-Agent", ARTWORK_USER_AGENT)
         .call()
