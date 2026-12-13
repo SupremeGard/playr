@@ -2612,10 +2612,14 @@ fn download_stderr_progress_streams_live_before_exit() {
     use std::time::Duration;
 
     let dir = tempfile::tempdir().expect("tempdir");
+    // The `-g` pre-probe gate runs before the download; answer it
+    // instantly with a benign URL so the live-streaming timing below
+    // still measures the download invocation, not the probe.
     let ytdlp = script(
         dir.path(),
         "fake-ytdlp",
-        "echo '[download] early progress' >&2\n\
+        "for a in \"$@\"; do if [ \"$a\" = \"-g\" ]; then echo 'https://cdn.example.com/films/Sintel-probe.mp4'; exit 0; fi; done\n\
+         echo '[download] early progress' >&2\n\
          sleep 2\n\
          echo '[download] late progress' >&2\n\
          echo 'some-file.mp4'\nexit 0",
@@ -2894,10 +2898,14 @@ fn pipe_stderr_progress_streams_live_before_exit() {
     use std::time::Duration;
 
     let dir = tempfile::tempdir().expect("tempdir");
+    // The `-g` pre-probe gate runs before the producer; answer it
+    // instantly with a benign URL so the live-streaming timing below
+    // still measures the producer invocation, not the probe.
     let ytdlp = script(
         dir.path(),
         "fake-ytdlp",
-        "echo '[download] early progress' >&2\nsleep 2\necho 'media-bytes'\nexit 0",
+        "for a in \"$@\"; do if [ \"$a\" = \"-g\" ]; then echo 'https://cdn.example.com/films/Sintel-probe.mp4'; exit 0; fi; done\n\
+         echo '[download] early progress' >&2\nsleep 2\necho 'media-bytes'\nexit 0",
     );
     // Draining consumer using only shell builtins: log each stdin
     // line, exit 0 at EOF (the pattern from

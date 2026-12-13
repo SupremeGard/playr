@@ -1918,6 +1918,56 @@ fn url_path_tail(url: &str, count: usize) -> Vec<String> {
     segments
 }
 
+/// Every percent-decoded path segment of a URL, in order (see
+/// [`url_path_tail`]).
+fn url_path_all(url: &str) -> Vec<String> {
+    url_path_tail(url, usize::MAX)
+}
+
+/// The moderation texts carried by a URL's query and fragment: each is
+/// percent-decoded (`+` as space, as in a query), then split on
+/// non-alphanumeric boundaries into one space-joined token text, which
+/// is the tokenization the classifier's normalize step expects. A URL
+/// with neither yields no texts; a query/fragment of pure punctuation
+/// yields none either (no classifiable token).
+fn url_query_fragment_texts(url: &str) -> Vec<String> {
+    let query = url
+        .split_once('?')
+        .map(|(_, rest)| rest.split_once('#').map_or(rest, |(query, _)| query));
+    let fragment = url.split_once('#').map(|(_, rest)| rest);
+    let mut texts = Vec::new();
+    for raw in [query, fragment].into_iter().flatten() {
+        let decoded = percent_decode_minimal(raw, true);
+        let joined = decoded
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|token| !token.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ");
+        if !joined.is_empty() {
+            texts.push(joined);
+        }
+    }
+    texts
+}
+
+/// The moderation title texts of a URL: all of its percent-decoded
+/// path segments joined into one text (so adult terms and phrases in
+/// any segment — not just the last two — are classified, including
+/// phrases spanning a segment boundary), plus the query and fragment
+/// token texts (see [`url_query_fragment_texts`]). A path whose
+/// joined text has no alphanumeric token stays a text, so the
+/// classifier's fail-closed `Uncertain` blocks it rather than
+/// carrying no evidence at all.
+fn url_moderation_texts(url: &str) -> Vec<String> {
+    let mut texts = Vec::new();
+    let segments = url_path_all(url);
+    if !segments.is_empty() {
+        texts.push(segments.join(" "));
+    }
+    texts.extend(url_query_fragment_texts(url));
+    texts
+}
+
 /// Moderation texts for a local path: the file stem, plus the parent
 /// directory name when there is one.
 fn local_path_texts(path: &str) -> Vec<String> {
@@ -1946,10 +1996,10 @@ fn local_path_texts(path: &str) -> Vec<String> {
 /// The `(titles, sources)` moderation texts for a direct target, by
 /// kind: a magnet checks its decoded `dn=` name and each tracker host;
 /// an existing local path checks its file stem plus parent directory
-/// name; a URL checks its last two percent-decoded path segments and
-/// its host. Anything else (a bare title) returns `None`: the caller
-/// skips the early gate and the find/serve loop's chosen-hit check is
-/// the gate instead.
+/// name; a URL checks all of its path segments, its query and its
+/// fragment (see [`url_moderation_texts`]) and its host. Anything else
+/// (a bare title) returns `None`: the caller skips the early gate and
+/// the find/serve loop's chosen-hit check is the gate instead.
 fn target_moderation_texts(target: &str) -> Option<(Vec<String>, Vec<String>)> {
     if is_magnet(target) {
         return Some((
@@ -1962,7 +2012,7 @@ fn target_moderation_texts(target: &str) -> Option<(Vec<String>, Vec<String>)> {
     }
     if is_url(target) {
         return Some((
-            url_path_tail(target, 2),
+            url_moderation_texts(target),
             host_from_url(target).into_iter().collect(),
         ));
     }
@@ -2035,15 +2085,135 @@ fn ensure_target_allowed(cli: &Cli, target: &str) -> Result<()> {
         .map_or(Ok(()), |detail| Err(Error::ModerationBlocked { detail }))
 }
 
-/// The filename-ish text of a resolved source URL: the magnet `dn=`
-/// for a magnet, otherwise the last percent-decoded path segment
-/// (an archive direct URL's file name).
+/// The filename-ish texts of a resolved source URL: the magnet `dn=`
+/// for a magnet, otherwise the URL moderation texts (all path
+/// segments joined, plus query and fragment — see
+/// [`url_moderation_texts`]), or the last path segment for a
+/// non-URL spelling.
 fn source_url_texts(source_url: &str) -> Vec<String> {
     if is_magnet(source_url) {
         magnet_dn(source_url).into_iter().collect()
+    } else if is_url(source_url) {
+        url_moderation_texts(source_url)
     } else {
         url_path_tail(source_url, 1)
     }
+}
+
+/// The [`Error::ModerationBlocked`] detail for a yt-dlp-*resolved*
+/// target — the final stream URL (and its title, when the resolver
+/// surfaces one) — or `None` when it allows. `allow_adult` must
+/// already be [`crate::moderation::effective_allow_adult`]-gated by
+/// the caller. The resolved spelling is classified exactly like a
+/// direct target: a magnet by `dn=`/trackers, an existing local path
+/// by stem+parent, a URL by all path segments + query + fragment and
+/// host; any other resolved string is classified whole. This is the
+/// second gate behind [`ensure_target_allowed`]: a benign-looking
+/// page URL must not resolve past the filter to an adult stream.
+fn resolved_moderation_detail(
+    allow_adult: bool,
+    resolved_url: &str,
+    resolved_title: Option<&str>,
+) -> Option<String> {
+    if allow_adult {
+        return None;
+    }
+    let mut titles = Vec::new();
+    let mut sources = Vec::new();
+    if let Some(title) = resolved_title.filter(|title| !title.trim().is_empty()) {
+        titles.push(title.to_string());
+    }
+    if is_magnet(resolved_url) {
+        titles.extend(magnet_dn(resolved_url));
+        sources.extend(magnet_tracker_hosts(resolved_url));
+    } else if is_url(resolved_url) {
+        titles.extend(url_moderation_texts(resolved_url));
+        sources.extend(host_from_url(resolved_url));
+    } else if is_existing_path(resolved_url) {
+        titles.extend(local_path_texts(resolved_url));
+    } else if !resolved_url.trim().is_empty() {
+        titles.push(resolved_url.to_string());
+    }
+    moderation_detail_for_texts(&titles, &sources)
+}
+
+/// Hard-fail gate for a yt-dlp-resolved target (see
+/// [`resolved_moderation_detail`]): unless `--allow-adult` counts
+/// (admin env override — see
+/// [`crate::moderation::effective_allow_adult`]), a blocked/uncertain
+/// resolved URL or title is [`Error::ModerationBlocked`] (exit 3),
+/// never a fall-through to another resolution of the same target.
+///
+/// # Errors
+///
+/// Returns [`Error::ModerationBlocked`] for a blocked/uncertain
+/// resolved target.
+fn ensure_resolved_allowed(
+    cli: &Cli,
+    resolved_url: &str,
+    resolved_title: Option<&str>,
+) -> Result<()> {
+    let allow_adult = crate::moderation::effective_allow_adult(cli.allow_adult);
+    resolved_moderation_detail(allow_adult, resolved_url, resolved_title)
+        .map_or(Ok(()), |detail| Err(Error::ModerationBlocked { detail }))
+}
+
+/// Gate every URL of a multi-URL (merge) resolution: each probed URL
+/// is untrusted yt-dlp output and must pass the same resolved gate as
+/// a [`Probe::Single`] URL before any merge/play/pipe can consume it.
+///
+/// # Errors
+///
+/// Returns [`Error::ModerationBlocked`] for the first blocked URL.
+fn ensure_resolved_urls_allowed(cli: &Cli, resolved_urls: &[String]) -> Result<()> {
+    // Fail closed on an empty resolution: no URL must never sail
+    // through as a vacuous pass (unreachable via `probe()` today,
+    // which maps zero lines to an error, but the type allows it).
+    if resolved_urls.is_empty() {
+        return Err(Error::ModerationBlocked {
+            detail: "empty merged stream resolution".to_string(),
+        });
+    }
+    for url in resolved_urls {
+        ensure_resolved_allowed(cli, url, None)?;
+    }
+    Ok(())
+}
+
+/// Gate all URLs carried by a successful probe result.
+///
+/// # Errors
+///
+/// Returns [`Error::ModerationBlocked`] for any blocked URL.
+fn ensure_probe_allowed(cli: &Cli, probe: &Probe) -> Result<()> {
+    match probe {
+        Probe::Single(url) => ensure_resolved_allowed(cli, url, None),
+        Probe::Merge(urls) => ensure_resolved_urls_allowed(cli, urls),
+    }
+}
+
+/// Best-effort hard gate on a pre-probe result for the pipe/download
+/// paths, whose real resolution happens inside the producer/download
+/// and surfaces no final URL here: an `Ok` probe's URLs are gated
+/// exactly like a normal probe, while an `Err` probe falls through
+/// untouched so the existing heal-once and live-stderr paths own the
+/// real error (a failed probe must never swallow them, nor turn a
+/// healable failure into a hard error).
+///
+/// Residual TOCTOU: the probed URLs are classified as text only and
+/// are *not* what the producer/download will necessarily stream —
+/// expiring CDN URLs or a format pick can differ between probe and
+/// producer. Callers probing for pipe/download pass the `merge()`
+/// selector (via `probe_with_selector`), matching what the producer
+/// and download actually resolve; the early input gate still applies
+/// regardless.
+///
+/// # Errors
+///
+/// Returns [`Error::ModerationBlocked`] when an `Ok` probe carries a
+/// blocked URL.
+fn gate_best_effort_probe(cli: &Cli, probe: Result<Probe>) -> Result<()> {
+    probe.map_or(Ok(()), |probe| ensure_probe_allowed(cli, &probe))
 }
 
 /// The chosen-hit playback gate for the find/serve loops: unless
@@ -2093,6 +2263,9 @@ fn play_inner(
     start_secs: Option<u64>,
 ) -> Result<Option<u64>> {
     if cli.list_formats {
+        // No resolved-target gate here, deliberately: a format listing
+        // only prints yt-dlp's format table — it launches/plays
+        // nothing and exposes no playable stream URL to consume.
         ensure_ytdlp(cli, ytdlp)?;
         // Outdated-extractor heal: `formats` classifies that failure
         // as `YtDlpFailed` with the outdated line as detail; heal once
@@ -2116,6 +2289,17 @@ fn play_inner(
         if !cli.dry_run {
             ensure_ytdlp(cli, ytdlp)?;
         }
+        // Best-effort pre-probe gate (see `gate_best_effort_probe`):
+        // the download resolution runs inside yt-dlp and surfaces no
+        // final URL/title to this layer, so probe first and hard-gate
+        // an `Ok` result; a probe failure falls through to the real
+        // download (and its heal-once/live-stderr handling) untouched.
+        // Probe with the merge selector — the one download resolves
+        // with. Dry-run downloads nothing, so it skips the (real,
+        // network-touching) probe entirely.
+        if !cli.dry_run {
+            gate_best_effort_probe(cli, ytdlp.probe_with_selector(target, &spec.merge()))?;
+        }
         let dir = cli.to.clone().unwrap_or_else(|| PathBuf::from("."));
         fs::create_dir_all(&dir).map_err(|source| Error::TempDir {
             path: dir.clone(),
@@ -2128,6 +2312,10 @@ fn play_inner(
             Ok(()) => Ok(None),
             Err(Error::YtDlpFailed { detail }) if crate::ytdlp::is_outdated(&detail) => {
                 if heal_outdated(cli, ytdlp, &detail)? {
+                    // The healed binary may resolve different URLs
+                    // than the (failed) pre-probe saw: re-gate its
+                    // merge-selector probe before downloading.
+                    gate_best_effort_probe(cli, ytdlp.probe_with_selector(target, &spec.merge()))?;
                     ytdlp.download(target, spec, &dir, cli.dry_run)
                 } else {
                     Err(Error::YtDlpFailed { detail })
@@ -2193,6 +2381,16 @@ fn decide(cli: &Cli, ytdlp: &mut YtDlp, spec: &FormatSpec, target: &str) -> Resu
     // and its resume/capture plumbing — entirely).
     if cli.pipe && !cli.no_ytdlp && is_url(target) && !is_existing_path(target) {
         ensure_ytdlp(cli, ytdlp)?;
+        // Best-effort pre-probe gate (see `gate_best_effort_probe`):
+        // the streaming producer surfaces no final URL to gate, and
+        // probe-vs-producer TOCTOU remains an accepted residual.
+        // Probe with the merge selector — the one the producer
+        // streams — not the progressive-first probe selector.
+        // Dry-run plays nothing, so it does not pay a real
+        // extraction just to gate a printout.
+        if !cli.dry_run {
+            gate_best_effort_probe(cli, ytdlp.probe_with_selector(target, &spec.merge()))?;
+        }
         return Ok(Source::Merge);
     }
 
@@ -2203,18 +2401,37 @@ fn decide(cli: &Cli, ytdlp: &mut YtDlp, spec: &FormatSpec, target: &str) -> Resu
         || is_local_host(target);
 
     if skip_ytdlp {
+        // The target reaches the player (or `--print-url`/serve)
+        // verbatim; re-run the resolved gate on that spelling so this
+        // central point covers the no-probe spellings too (direct
+        // media, local host, `--no-ytdlp`, existing files).
+        ensure_resolved_allowed(cli, target, None)?;
         return Ok(Source::Direct(target.to_string()));
     }
 
     ensure_ytdlp(cli, ytdlp)?;
 
-    if cli.pipe {
-        return Ok(Source::Merge);
-    }
+    // No second `--pipe` arm here: reaching this point with
+    // `cli.pipe` set is impossible (the early pipe win above already
+    // fired for every URL target that does not skip yt-dlp).
 
     match ytdlp.probe(target, spec) {
-        Ok(Probe::Single(url)) => Ok(Source::Direct(url)),
-        Ok(Probe::Merge) => Ok(Source::Merge),
+        // Resolutions that surface final URLs to this layer: gate
+        // them before play/`--print-url`/serve can consume them (the
+        // probe API carries no title). Merge URLs are gated too —
+        // every probed URL, since any one of them can be the adult
+        // stream. The merged fetch's unconstrained retry and its
+        // heal retry are re-gated in `fetch_merged`; pipe/download
+        // get a best-effort merge-selector pre-probe gate on their
+        // own paths. Probe-vs-producer TOCTOU remains residual.
+        Ok(Probe::Single(url)) => {
+            ensure_resolved_allowed(cli, &url, None)?;
+            Ok(Source::Direct(url))
+        }
+        Ok(Probe::Merge(urls)) => {
+            ensure_resolved_urls_allowed(cli, &urls)?;
+            Ok(Source::Merge)
+        }
         Err(error @ Error::Unsupported { .. }) => Err(error),
         Err(error) => {
             debug!(%error, "no single URL; downloading and merging instead");
@@ -2299,6 +2516,17 @@ fn fetch_merged(
     target: &str,
     dir: &std::path::Path,
 ) -> Result<PathBuf> {
+    // `decide()` gated the capped probe's URLs, but `fetch()` may
+    // retry once at the unconstrained selector on a capped failure —
+    // different URLs that were never gated. Pre-gate that selector
+    // too (best-effort, like the pipe/download gates) whenever it
+    // differs from the capped merge selector.
+    if spec.merge() != spec.merge_unconstrained() {
+        gate_best_effort_probe(
+            cli,
+            ytdlp.probe_with_selector(target, &spec.merge_unconstrained()),
+        )?;
+    }
     // Outdated-extractor heal: when yt-dlp reports its extractor is
     // outdated, force-provision the pinned managed copy, swap it in,
     // and retry the fetch exactly once (see `heal_outdated`, shared
@@ -2308,6 +2536,16 @@ fn fetch_merged(
         Ok(path) => Ok(path),
         Err(Error::YtDlpFailed { detail }) if crate::ytdlp::is_outdated(&detail) => {
             if heal_outdated(cli, ytdlp, &detail)? {
+                // The healed binary may resolve different URLs than
+                // any probe before it saw: re-gate both selectors
+                // before the retry fetch.
+                gate_best_effort_probe(cli, ytdlp.probe(target, spec))?;
+                if spec.merge() != spec.merge_unconstrained() {
+                    gate_best_effort_probe(
+                        cli,
+                        ytdlp.probe_with_selector(target, &spec.merge_unconstrained()),
+                    )?;
+                }
                 ytdlp.fetch(target, spec, dir)
             } else {
                 Err(Error::YtDlpFailed { detail })
@@ -3063,23 +3301,37 @@ mod tests {
     }
 
     #[test]
-    fn url_moderation_texts_use_last_path_segments_and_host() {
+    fn url_moderation_texts_use_all_path_segments_query_fragment_and_host() {
         let url = "https://cdn.example.com/films/Some%20Film%20%282024%29/movie.mp4?token=x#t=1";
+        // The tail helper itself is unchanged (last `count` segments).
         assert_eq!(url_path_tail(url, 2), ["Some Film (2024)", "movie.mp4"]);
         assert_eq!(url_path_tail(url, 1), ["movie.mp4"]);
+        assert_eq!(
+            url_path_all(url),
+            ["films", "Some Film (2024)", "movie.mp4"]
+        );
+        // Query and fragment tokenize on non-alphanumeric boundaries.
+        assert_eq!(url_query_fragment_texts(url), ["token x", "t 1"]);
         assert_eq!(host_from_url(url).as_deref(), Some("cdn.example.com"));
         assert_eq!(
             host_from_url("https://user:pw@example.com:8443/a"),
             Some("example.com".to_string())
         );
+        // Gate texts: every path segment joined, then query, then
+        // fragment; the host is the only source.
         assert_eq!(
             target_moderation_texts(url),
             Some((
-                vec!["Some Film (2024)".to_string(), "movie.mp4".to_string()],
+                vec![
+                    "films Some Film (2024) movie.mp4".to_string(),
+                    "token x".to_string(),
+                    "t 1".to_string(),
+                ],
                 vec!["cdn.example.com".to_string()],
             ))
         );
-        // Query-only / pathless URLs yield no title segments.
+        // Pathless URLs yield no path segments (but a query still
+        // yields its token text).
         assert_eq!(
             url_path_tail("https://example.com", 2),
             Vec::<String>::new()
@@ -3088,6 +3340,418 @@ mod tests {
             url_path_tail("https://example.com/?v=abc", 2),
             Vec::<String>::new()
         );
+        assert_eq!(
+            target_moderation_texts("https://example.com/?v=abc"),
+            Some((vec!["v abc".to_string()], vec!["example.com".to_string()]))
+        );
+    }
+
+    #[test]
+    fn adult_terms_in_early_path_segments_query_and_fragment_block() {
+        // GAP 1: an adult term outside the last two path segments, or
+        // only in the query/fragment, must block the early gate.
+        for target in [
+            "https://cdn.example.com/x/porn/2024/file.mp4",
+            "https://cdn.example.com/porn/films/Sintel.mp4",
+            // A phrase spanning a segment boundary (joined path).
+            "https://cdn.example.com/sex/tape/file.mp4",
+            "https://cdn.example.com/films/Sintel.mp4?q=porn",
+            "https://example.com/watch?v=123&title=Hot.Porn.Stars",
+            "https://cdn.example.com/films/Sintel.mp4#porn",
+            "https://cdn.example.com/films/Sintel.mp4?next=/x/hentai/y.mp4",
+        ] {
+            let error = ensure_target_allowed(&cli(target), target)
+                .expect_err("adult term anywhere in the URL must block");
+            assert!(
+                matches!(error, Error::ModerationBlocked { .. }),
+                "{target}: {error:?}"
+            );
+            assert!(!error.is_usage(), "{target} must not be a usage error");
+            assert_eq!(error.exit_code(), std::process::ExitCode::from(3));
+        }
+        // Fail-closed: a path with no classifiable token is
+        // `Uncertain`, never silently allowed.
+        let punct_only = "https://example.com/---";
+        let error = ensure_target_allowed(&cli(punct_only), punct_only)
+            .expect_err("punctuation-only path must fail closed");
+        assert!(matches!(error, Error::ModerationBlocked { .. }));
+    }
+
+    #[test]
+    fn benign_urls_with_numbers_and_queries_pass_the_early_gate() {
+        for target in [
+            "https://example.com/docs/v1/guide?version=2&page=10#section-3",
+            "https://cdn.example.com/films/Sintel%202010.mp4?token=abc123&expires=1893456000",
+            "https://example.com/?v=abc123",
+            "https://example.com/watch?v=dQw4w9WgXcQ",
+            "http://127.0.0.1:3347/api/v1/torrent/abc/stream/5",
+        ] {
+            ensure_target_allowed(&cli(target), target).expect("benign URL must pass the gate");
+        }
+    }
+
+    #[test]
+    fn resolved_moderation_detail_gates_resolved_url_and_title() {
+        // An adult term anywhere in the resolved URL blocks, even
+        // when the input page URL was benign.
+        for url in [
+            "https://cdn.example.com/media/porn/clip.mp4",
+            "https://cdn.example.com/clip.mp4?title=porn",
+            "https://cdn.example.com/clip.mp4#hentai",
+            "https://pornhub.example.com/clip.mp4",
+        ] {
+            assert!(
+                resolved_moderation_detail(false, url, None).is_some(),
+                "resolved URL must block: {url}"
+            );
+        }
+        // A resolved title blocks even behind a benign URL (the
+        // helper accepts a title when a resolver surfaces one; the
+        // current probe API passes `None`).
+        assert!(resolved_moderation_detail(
+            false,
+            "https://cdn.example.com/clip.mp4",
+            Some("Hot Porn Stars"),
+        )
+        .is_some());
+        // Benign resolved URL + title allow; the admin-gated
+        // `allow_adult` (already effective-gated by the caller)
+        // allows anything.
+        assert_eq!(
+            resolved_moderation_detail(
+                false,
+                "https://cdn.example.com/films/Sintel.mp4?token=abc123",
+                Some("Sintel 2010"),
+            ),
+            None
+        );
+        assert_eq!(
+            resolved_moderation_detail(
+                true,
+                "https://cdn.example.com/media/porn/clip.mp4",
+                Some("Hot Porn Stars"),
+            ),
+            None
+        );
+        // The CLI-facing wrapper hard-fails blocked resolutions with
+        // ModerationBlocked (exit 3) and passes benign ones.
+        let blocked = "https://cdn.example.com/media/porn/clip.mp4";
+        let error = ensure_resolved_allowed(&cli(blocked), blocked, None)
+            .expect_err("blocked resolved URL must hard-fail");
+        assert!(matches!(error, Error::ModerationBlocked { .. }));
+        assert!(!error.is_usage());
+        assert_eq!(error.exit_code(), std::process::ExitCode::from(3));
+        let benign = "https://cdn.example.com/films/Sintel.mp4";
+        ensure_resolved_allowed(&cli(benign), benign, None).expect("benign resolved URL passes");
+    }
+
+    #[test]
+    fn merge_url_list_gates_every_url() {
+        let benign_video = "https://cdn.example.com/films/Sintel-video.mp4".to_string();
+        let benign_audio = "https://cdn.example.com/films/Sintel-audio.m4a".to_string();
+        let adult_audio = "https://cdn.example.com/media/porn/audio.m4a".to_string();
+
+        // All-benign merge URLs pass.
+        ensure_resolved_urls_allowed(
+            &cli("https://example.com/watch/1"),
+            &[benign_video.clone(), benign_audio.clone()],
+        )
+        .expect("benign merge URLs pass");
+
+        // An adult URL anywhere in the merge list blocks (exit 3,
+        // non-usage), even when the first URL is benign.
+        let error = ensure_resolved_urls_allowed(
+            &cli("https://example.com/watch/1"),
+            &[benign_video, adult_audio],
+        )
+        .expect_err("adult merge URL must hard-fail");
+        assert!(matches!(error, Error::ModerationBlocked { .. }));
+        assert!(!error.is_usage());
+        assert_eq!(error.exit_code(), std::process::ExitCode::from(3));
+
+        // And when it is first, too (no ordering shortcut).
+        let error = ensure_resolved_urls_allowed(
+            &cli("https://example.com/watch/1"),
+            &[
+                "https://cdn.example.com/media/porn/audio.m4a".to_string(),
+                benign_audio,
+            ],
+        )
+        .expect_err("adult first merge URL must hard-fail");
+        assert!(matches!(error, Error::ModerationBlocked { .. }));
+    }
+
+    #[test]
+    fn best_effort_probe_gate_blocks_adult_and_swallows_probe_errors() {
+        let cli = cli("https://example.com/watch/1");
+        // Ok probe carrying an adult URL (single or among merge URLs)
+        // hard-blocks with exit 3.
+        for probe in [
+            Probe::Single("https://cdn.example.com/media/porn/clip.mp4".to_string()),
+            Probe::Merge(vec![
+                "https://cdn.example.com/films/Sintel-video.mp4".to_string(),
+                "https://cdn.example.com/media/porn/audio.m4a".to_string(),
+            ]),
+        ] {
+            let error = gate_best_effort_probe(&cli, Ok(probe))
+                .expect_err("adult probed URL must hard-fail");
+            assert!(matches!(error, Error::ModerationBlocked { .. }));
+            assert!(!error.is_usage());
+            assert_eq!(error.exit_code(), std::process::ExitCode::from(3));
+        }
+        // Ok benign probe passes.
+        gate_best_effort_probe(
+            &cli,
+            Ok(Probe::Merge(vec![
+                "https://cdn.example.com/films/Sintel-video.mp4".to_string(),
+                "https://cdn.example.com/films/Sintel-audio.m4a".to_string(),
+            ])),
+        )
+        .expect("benign probe passes");
+        // Err probe falls through (heal/live paths own the real error).
+        gate_best_effort_probe(&cli, Err(Error::YtDlpNoUrl))
+            .expect("probe failure must fall through");
+        gate_best_effort_probe(
+            &cli,
+            Err(Error::YtDlpFailed {
+                detail: "outdated".to_string(),
+            }),
+        )
+        .expect("outdated probe failure must fall through to heal path");
+    }
+
+    /// Download-branch gate: a fake yt-dlp whose `-g` probe resolves
+    /// to an adult URL must block before the download invocation runs;
+    /// a benign probe falls through to the download. Unix-only (the
+    /// fake is a shell script).
+    #[cfg(unix)]
+    #[test]
+    fn download_branch_gates_adult_probe_before_downloading() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let run_case = |probe_url: &str| -> Result<Option<u64>> {
+            use clap::Parser;
+            let dir = std::env::temp_dir().join(format!(
+                "playr-dl-gate-{}-{}",
+                std::process::id(),
+                probe_url.contains("porn")
+            ));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).expect("case dir");
+            let bin = dir.join("fake-ytdlp");
+            std::fs::write(
+                &bin,
+                format!(
+                    "#!/bin/sh\n\
+                     for a in \"$@\"; do if [ \"$a\" = \"-g\" ]; then echo '{probe_url}'; exit 0; fi; done\n\
+                     echo 'downloaded-file.mp4'\n\
+                     exit 0\n"
+                ),
+            )
+            .expect("fake yt-dlp");
+            let mut perms = std::fs::metadata(&bin)
+                .expect("fake metadata")
+                .permissions();
+            perms.set_mode(0o755);
+            std::fs::set_permissions(&bin, perms).expect("chmod fake yt-dlp");
+
+            let out = dir.join("out");
+            let cli = Cli::parse_from([
+                "playr",
+                "--download",
+                "--to",
+                out.to_string_lossy().as_ref(),
+                "https://example.com/watch/1",
+            ]);
+            let player = Player::parse("mpv").expect("player");
+            let mut ytdlp = YtDlp::new(bin.to_string_lossy().into_owned(), Vec::new());
+            let spec = FormatSpec::default();
+            let result = play_inner(
+                &cli,
+                &player,
+                &mut ytdlp,
+                &spec,
+                "https://example.com/watch/1",
+                None,
+            );
+            let _ = std::fs::remove_dir_all(&dir);
+            result
+        };
+
+        // Adult probed URL: blocked (exit 3) before download starts.
+        let error = run_case("https://cdn.example.com/media/porn/clip.mp4")
+            .expect_err("adult probe must block the download branch");
+        assert!(
+            matches!(error, Error::ModerationBlocked { .. }),
+            "{error:?}"
+        );
+        assert_eq!(error.exit_code(), std::process::ExitCode::from(3));
+
+        // Benign probed URL: falls through to the real download.
+        run_case("https://cdn.example.com/films/Sintel.mp4")
+            .expect("benign probe must fall through to download");
+    }
+
+    #[test]
+    fn empty_merge_resolution_fails_closed() {
+        let error = ensure_probe_allowed(
+            &cli("https://example.com/watch/1"),
+            &Probe::Merge(Vec::new()),
+        )
+        .expect_err("empty merge resolution must fail closed");
+        assert!(matches!(error, Error::ModerationBlocked { .. }));
+        assert_eq!(error.exit_code(), std::process::ExitCode::from(3));
+    }
+
+    #[test]
+    fn allow_adult_flag_without_admin_env_still_blocks_probes() {
+        // `--allow-adult` alone never counts: only
+        // PLAYR_MODERATION_ADMIN=1 lifts the gate (tests must not
+        // mutate that env var; the allow direction is proven at the
+        // `resolved_moderation_detail` level above).
+        let mut adult_cli = cli("https://example.com/watch/1");
+        adult_cli.allow_adult = true;
+        let error = ensure_probe_allowed(
+            &adult_cli,
+            &Probe::Single("https://cdn.example.com/media/porn/clip.mp4".to_string()),
+        )
+        .expect_err("user flag alone must not lift the resolved gate");
+        assert!(matches!(error, Error::ModerationBlocked { .. }));
+    }
+
+    /// Call-site gate proof for `decide()`: a fake yt-dlp whose `-g`
+    /// probe returns two URLs (merge) or one adult URL under `--pipe`
+    /// must hard-fail in `decide()` itself, before any Source is
+    /// returned. Unix-only (shell-script fake).
+    #[cfg(unix)]
+    #[test]
+    fn decide_gates_merge_second_url_and_pipe_adult_probe() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let run_case = |label: &str, pipe: bool, probe_lines: &str| -> Result<Source> {
+            let dir = std::env::temp_dir()
+                .join(format!("playr-decide-gate-{label}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).expect("case dir");
+            let bin = dir.join("fake-ytdlp");
+            std::fs::write(
+                &bin,
+                format!(
+                    "#!/bin/sh\n\
+                     for a in \"$@\"; do if [ \"$a\" = \"-g\" ]; then printf '%s\\n' {probe_lines}; exit 0; fi; done\n\
+                     exit 0\n"
+                ),
+            )
+            .expect("fake yt-dlp");
+            let mut perms = std::fs::metadata(&bin)
+                .expect("fake metadata")
+                .permissions();
+            perms.set_mode(0o755);
+            std::fs::set_permissions(&bin, perms).expect("chmod fake yt-dlp");
+
+            let mut cli = cli("https://example.com/watch/1");
+            cli.pipe = pipe;
+            let mut ytdlp = YtDlp::new(bin.to_string_lossy().into_owned(), Vec::new());
+            let spec = FormatSpec::default();
+            let result = decide(&cli, &mut ytdlp, &spec, "https://example.com/watch/1");
+            let _ = std::fs::remove_dir_all(&dir);
+            result
+        };
+
+        // Merge probe whose SECOND URL is adult: decide() blocks.
+        let error = run_case(
+            "merge-adult-second",
+            false,
+            "'https://cdn.example.com/films/Sintel-video.mp4' 'https://cdn.example.com/media/porn/audio.m4a'",
+        )
+        .expect_err("adult second merge URL must block in decide()");
+        assert!(
+            matches!(error, Error::ModerationBlocked { .. }),
+            "{error:?}"
+        );
+        assert_eq!(error.exit_code(), std::process::ExitCode::from(3));
+
+        // Benign merge probe falls through to a merge source.
+        let source = run_case(
+            "merge-benign",
+            false,
+            "'https://cdn.example.com/films/Sintel-video.mp4' 'https://cdn.example.com/films/Sintel-audio.m4a'",
+        )
+        .expect("benign merge probe must pass decide()");
+        assert!(matches!(source, Source::Merge));
+
+        // Pipe probe resolving to an adult URL: decide() blocks
+        // before the streaming producer would ever spawn.
+        let error = run_case(
+            "pipe-adult",
+            true,
+            "'https://cdn.example.com/media/porn/clip.mp4'",
+        )
+        .expect_err("adult pipe probe must block in decide()");
+        assert!(
+            matches!(error, Error::ModerationBlocked { .. }),
+            "{error:?}"
+        );
+
+        // Benign pipe probe falls through to a merge source.
+        let source = run_case(
+            "pipe-benign",
+            true,
+            "'https://cdn.example.com/films/Sintel-video.mp4' 'https://cdn.example.com/films/Sintel-audio.m4a'",
+        )
+        .expect("benign pipe probe must pass decide()");
+        assert!(matches!(source, Source::Merge));
+    }
+
+    /// Dry-run downloads nothing, so it must not pay a real `-g`
+    /// extraction (and must not block) even when the probe would
+    /// resolve to an adult URL. Unix-only (shell-script fake).
+    #[cfg(unix)]
+    #[test]
+    fn download_dry_run_skips_the_probe_gate() {
+        use clap::Parser;
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = std::env::temp_dir().join(format!("playr-dl-dryrun-gate-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("case dir");
+        let bin = dir.join("fake-ytdlp");
+        std::fs::write(
+            &bin,
+            "#!/bin/sh\n\
+             for a in \"$@\"; do if [ \"$a\" = \"-g\" ]; then echo 'https://cdn.example.com/media/porn/clip.mp4'; exit 0; fi; done\n\
+             echo 'downloaded-file.mp4'\n\
+             exit 0\n",
+        )
+        .expect("fake yt-dlp");
+        let mut perms = std::fs::metadata(&bin)
+            .expect("fake metadata")
+            .permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&bin, perms).expect("chmod fake yt-dlp");
+
+        let out = dir.join("out");
+        let cli = Cli::parse_from([
+            "playr",
+            "--download",
+            "--dry-run",
+            "--to",
+            out.to_string_lossy().as_ref(),
+            "https://example.com/watch/1",
+        ]);
+        let player = Player::parse("mpv").expect("player");
+        let mut ytdlp = YtDlp::new(bin.to_string_lossy().into_owned(), Vec::new());
+        let spec = FormatSpec::default();
+        let result = play_inner(
+            &cli,
+            &player,
+            &mut ytdlp,
+            &spec,
+            "https://example.com/watch/1",
+            None,
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+        result.expect("dry-run download must skip the probe gate");
     }
 
     #[test]

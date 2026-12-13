@@ -21,8 +21,22 @@ use crate::util::{command_exists, describe, error_line, is_unsupported};
 pub(crate) enum Probe {
     /// A single progressive URL.
     Single(String),
-    /// Only separate video and audio exist; download and mux.
-    Merge,
+    /// Only separate video and audio exist; download and mux. Carries
+    /// every probed URL (untrusted text: gate, never re-pass as argv).
+    Merge(Vec<String>),
+}
+
+/// Parse `yt-dlp -g` stdout into probed URLs: one trimmed, non-empty
+/// URL per line, in order. Pure so the probe contract is testable
+/// without spawning the subprocess.
+#[must_use]
+pub(crate) fn parse_probe_urls(stdout: &str) -> Vec<String> {
+    stdout
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .map(ToOwned::to_owned)
+        .collect()
 }
 
 /// The `yt-dlp` executable.
@@ -91,9 +105,23 @@ impl YtDlp {
     /// target, [`Error::YtDlpFailed`] / [`Error::YtDlpNoUrl`] when the run fails otherwise or returns no
     /// URL, and [`Error::Io`] when the subprocess cannot be spawned.
     pub(crate) fn probe(&self, target: &str, spec: &FormatSpec) -> Result<Probe> {
-        let selector = spec.probe();
+        self.probe_with_selector(target, &spec.probe())
+    }
+
+    /// Like [`YtDlp::probe`], but with an explicit format selector.
+    ///
+    /// Moderation pre-probes for `--pipe`/`--download` and for the
+    /// merged-fetch retry use this with the `merge()` /
+    /// `merge_unconstrained()` selectors, so the URLs they gate are
+    /// the ones those paths will actually resolve — not the
+    /// progressive-first selection [`YtDlp::probe`] makes.
+    ///
+    /// # Errors
+    ///
+    /// Same errors as [`YtDlp::probe`].
+    pub(crate) fn probe_with_selector(&self, target: &str, selector: &str) -> Result<Probe> {
         let output = self
-            .command(&["-g", "--no-warnings", "-f", &selector])
+            .command(&["-g", "--no-warnings", "-f", selector])
             .arg(target)
             .stderr(Stdio::piped())
             .output()?;
@@ -106,16 +134,12 @@ impl YtDlp {
         }
 
         let stdout = String::from_utf8_lossy(&output.stdout);
-        let urls: Vec<&str> = stdout
-            .lines()
-            .map(str::trim)
-            .filter(|line| !line.is_empty())
-            .collect();
+        let urls = parse_probe_urls(&stdout);
 
         match urls.as_slice() {
             [] => Err(Error::YtDlpNoUrl),
-            [single] => Ok(Probe::Single((*single).to_string())),
-            _ => Ok(Probe::Merge),
+            [single] => Ok(Probe::Single(single.clone())),
+            _ => Ok(Probe::Merge(urls)),
         }
     }
 
@@ -586,6 +610,36 @@ mod tests {
             Some("WARNING: outdated version of yt-dlp")
         );
         assert!(!outdated_segment.unwrap().ends_with(['\r', '\n']));
+    }
+
+    #[test]
+    fn parse_probe_urls_handles_zero_one_and_many_lines() {
+        assert_eq!(parse_probe_urls(""), Vec::<String>::new());
+        assert_eq!(parse_probe_urls("\n  \n\n"), Vec::<String>::new());
+        assert_eq!(
+            parse_probe_urls("https://cdn.example.com/a.mp4\n"),
+            ["https://cdn.example.com/a.mp4"]
+        );
+        assert_eq!(
+            parse_probe_urls(
+                "  https://cdn.example.com/video.mp4  \n\nhttps://cdn.example.com/audio.m4a\n"
+            ),
+            [
+                "https://cdn.example.com/video.mp4",
+                "https://cdn.example.com/audio.m4a"
+            ]
+        );
+        // The merge contract carries every probed URL to the gate.
+        assert_eq!(
+            Probe::Merge(vec![
+                "https://cdn.example.com/video.mp4".to_string(),
+                "https://cdn.example.com/audio.m4a".to_string(),
+            ]),
+            Probe::Merge(vec![
+                "https://cdn.example.com/video.mp4".to_string(),
+                "https://cdn.example.com/audio.m4a".to_string(),
+            ])
+        );
     }
 
     #[test]

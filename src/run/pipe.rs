@@ -10,7 +10,7 @@ use std::process::Stdio;
 
 use tracing::debug;
 
-use super::heal_outdated;
+use super::{gate_best_effort_probe, heal_outdated};
 use crate::cli::Cli;
 use crate::error::{Error, Result};
 use crate::media::FormatSpec;
@@ -98,6 +98,10 @@ pub(super) fn pipe(
         if let Some(segment) = &attempt.outdated_segment {
             if heal_outdated(cli, ytdlp, segment)? {
                 debug!("retrying --pipe once with a freshly provisioned yt-dlp");
+                // The healed binary may resolve different URLs than
+                // the pre-probe saw: re-gate its merge-selector probe
+                // (the producer's selector) before retrying.
+                gate_best_effort_probe(cli, ytdlp.probe_with_selector(target, &spec.merge()))?;
                 let retry = pipe_attempt(cli, player, ytdlp, spec, target, start_secs);
                 return retry.result;
             }
