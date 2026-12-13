@@ -4,6 +4,7 @@
 //! background executor, never from `render`.
 
 use std::cmp::Ordering;
+use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
@@ -91,17 +92,54 @@ pub fn recently_added(items: &[MediaRef]) -> Vec<&MediaRef> {
 /// year parsed from the filename (or its folder), and poster artwork
 /// resolved from sidecar images next to the file before any remote
 /// lookup is attempted by the caller's enrichment pass.
+///
+/// Sibling `.nfo` precedence (the `.nfo` is user-owned metadata, MORE
+/// authoritative than anything derived from the filename):
+/// - title: non-blank NFO `<title>` > filename stem.
+/// - year: NFO `<year>`, else the year of NFO `<premiered>`, >
+///   filename/folder-parsed year.
+/// - genres / overview (`<plot>`, else `<outline>`) / rating: filled
+///   from the NFO (a fresh local ref starts empty/`None`, so this is
+///   fill-only in practice); absent NFO fields leave them empty.
+/// - poster: UNCHANGED — see `local_artwork_for_inner` (stem sidecar >
+///   single-video folder art > NFO poster/thumb ref > remote).
+/// - runtime / originaltitle: parsed by [`parse_nfo_metadata`] but not
+///   threaded onto the ref — `MediaRef` has no such fields today.
+/// - kind detection stays filename-based; episode `.nfo`s are not
+///   interpreted differently.
+///
+/// A missing, unreadable, or malformed `.nfo` never fails the scan:
+/// each field degrades independently to the filename-derived value.
 fn media_ref_for(path: &Path) -> MediaRef {
-    let title = path.file_stem().map_or_else(
+    let filename_title = path.file_stem().map_or_else(
         || path.display().to_string(),
         |stem| stem.to_string_lossy().into_owned(),
     );
-    let year = parse_year(&title).or_else(|| {
+    let filename_year = parse_year(&filename_title).or_else(|| {
         path.parent()
             .and_then(|dir| dir.file_name())
             .and_then(|name| parse_year(&name.to_string_lossy()))
     });
-    let kind = kind_for(path, &title);
+    let kind = kind_for(path, &filename_title);
+    let nfo = sibling_nfo_metadata(path);
+    let mut title = filename_title;
+    let mut year = filename_year;
+    let mut overview = String::new();
+    let mut rating = None;
+    let mut genres = Vec::new();
+    if let Some(meta) = &nfo {
+        if let Some(nfo_title) = &meta.title {
+            title.clone_from(nfo_title);
+        }
+        if let Some(nfo_year) = meta.year {
+            year = Some(nfo_year);
+        }
+        if let Some(nfo_overview) = &meta.overview {
+            overview.clone_from(nfo_overview);
+        }
+        rating = meta.rating;
+        genres.clone_from(&meta.genres);
+    }
     MediaRef {
         id: path.display().to_string(),
         title,
@@ -114,11 +152,11 @@ fn media_ref_for(path: &Path) -> MediaRef {
         seeds: 0,
         episode_label: None,
         play_target: Some(path.display().to_string()),
-        poster_path: local_artwork_for(path),
+        poster_path: local_artwork_for_inner(path, nfo.as_ref()),
         backdrop_path: None,
-        overview: String::new(),
-        rating: None,
-        genres: Vec::new(),
+        overview,
+        rating,
+        genres,
         cast: Vec::new(),
         added_at: modified_at(path),
     }
@@ -178,25 +216,254 @@ fn parse_year(name: &str) -> Option<i64> {
     None
 }
 
+/// Cap on `.nfo` bytes read per file (1 MiB): real Kodi/Jellyfin
+/// `.nfo`s are a few KiB, so this only bounds pathological inputs.
+const MAX_NFO_BYTES: usize = 1024 * 1024;
+
+/// Metadata extracted from one Kodi/Jellyfin-style `.nfo`. Every field
+/// is independently optional: malformed or partial XML degrades
+/// per-field instead of failing the whole parse. `runtime_minutes`
+/// and `original_title` are parsed (and tested) but not threaded onto
+/// `MediaRef` — it has no such fields today.
+#[derive(Debug, Clone, Default, PartialEq)]
+struct NfoMetadata {
+    /// `<title>` (never blank).
+    title: Option<String>,
+    /// `<originaltitle>` (never blank).
+    original_title: Option<String>,
+    /// `<year>`, else the leading year of `<premiered>` (validated to
+    /// the same 1900..=2100 range as [`parse_year`]).
+    year: Option<i64>,
+    /// `<plot>`, else `<outline>` (never blank).
+    overview: Option<String>,
+    /// Plain-float `<rating>` payload only (e.g. `8.5`); forms like
+    /// `85/100` or nested `<ratings><value>…` do not parse → `None`.
+    rating: Option<f64>,
+    /// Every non-blank `<genre>`, in document order.
+    genres: Vec<String>,
+    /// Plain-integer `<runtime>` in minutes.
+    runtime_minutes: Option<i64>,
+    /// First non-blank `<poster>`, else `<thumb>` payload.
+    poster_ref: Option<String>,
+}
+
 /// Sidecar poster text from a Kodi/Jellyfin `.nfo`: the first
 /// `<poster>…</poster>` or `<thumb …>…</thumb>` payload, trimmed. Pure.
 fn parse_nfo_poster(text: &str) -> Option<String> {
-    for tag in ["poster", "thumb"] {
-        let open = format!("<{tag}");
-        if let Some(start) = text.find(&open) {
-            let after_open = &text[start..];
-            if let Some(gt) = after_open.find('>') {
-                let rest = &after_open[gt + 1..];
-                if let Some(end) = rest.find(&format!("</{tag}>")) {
-                    let value = rest[..end].trim();
-                    if !value.is_empty() {
-                        return Some(value.to_string());
-                    }
+    nfo_tag_values(text, "poster")
+        .into_iter()
+        .next()
+        .or_else(|| nfo_tag_values(text, "thumb").into_iter().next())
+}
+
+/// Parse the fields this service threads from a Kodi/Jellyfin `.nfo`
+/// document (see [`NfoMetadata`] and the precedence table on
+/// [`media_ref_for`]). Hand-rolled tag scanning, like the poster
+/// extraction that preceded it — no XML dependency. Pure and total:
+/// empty/malformed input yields unset fields, never a panic/error.
+fn parse_nfo_metadata(text: &str) -> NfoMetadata {
+    let lower = text.to_ascii_lowercase();
+    let values = |tag: &str| nfo_tag_values_lower(text, &lower, tag);
+    let first = |tag: &str| values(tag).into_iter().next();
+    let year = first("year")
+        .and_then(|value| value.parse::<i64>().ok())
+        .filter(|year| (1900..=2100).contains(year))
+        .or_else(|| first("premiered").and_then(|value| year_prefix(&value)));
+    NfoMetadata {
+        title: first("title"),
+        original_title: first("originaltitle"),
+        year,
+        overview: first("plot").or_else(|| first("outline")),
+        rating: first("rating")
+            .and_then(|value| value.parse::<f64>().ok())
+            .filter(|rating| rating.is_finite()),
+        genres: values("genre"),
+        runtime_minutes: first("runtime")
+            .and_then(|value| value.parse::<i64>().ok())
+            .filter(|minutes| *minutes > 0),
+        poster_ref: first("poster").or_else(|| first("thumb")),
+    }
+}
+
+/// Leading `YYYY` of a `<premiered>` value (`1999-03-04` → `1999`),
+/// range-validated like [`parse_year`]; `None` for anything else.
+fn year_prefix(value: &str) -> Option<i64> {
+    let prefix = value.trim().get(..4)?;
+    if prefix.bytes().all(|b| b.is_ascii_digit()) {
+        prefix
+            .parse::<i64>()
+            .ok()
+            .filter(|year| (1900..=2100).contains(year))
+    } else {
+        None
+    }
+}
+
+/// All non-blank payloads of `<tag>…</tag>` in `text`, entity-decoded
+/// and trimmed, in document order. Tag matching is ASCII
+/// case-insensitive and boundary-checked (`<titles>` is not
+/// `<title>`); attributes on the opening tag are skipped. An
+/// unclosed tag ends the scan (that field is simply absent), and
+/// `<!-- … -->` comments are skipped. Pure.
+fn nfo_tag_values(text: &str, tag: &str) -> Vec<String> {
+    let lower = text.to_ascii_lowercase();
+    nfo_tag_values_lower(text, &lower, tag)
+}
+
+/// [`nfo_tag_values`] over a pre-lowercased copy: `to_ascii_lowercase`
+/// preserves byte lengths, so offsets into `lower` index `text` too.
+fn nfo_tag_values_lower(text: &str, lower: &str, tag: &str) -> Vec<String> {
+    let bytes = lower.as_bytes();
+    let mut values = Vec::new();
+    let mut pos = 0_usize;
+    while let Some(rel) = lower[pos..].find('<') {
+        let start = pos + rel;
+        if lower[start..].starts_with("<!--") {
+            match lower[start + 4..].find("-->") {
+                Some(end) => {
+                    pos = start + 4 + end + 3;
+                    continue;
                 }
+                None => break,
             }
         }
+        let name_start = start + 1;
+        let mut name_end = name_start;
+        while bytes.get(name_end).is_some_and(u8::is_ascii_alphanumeric) {
+            name_end += 1;
+        }
+        if name_end == name_start || &lower[name_start..name_end] != tag {
+            pos = name_start;
+            continue;
+        }
+        // Boundary: the byte after the name must be `>`, `/`
+        // (self-closing), or whitespace before attributes — anything
+        // else (e.g. `<title-x>`) is a different tag.
+        if !matches!(
+            bytes.get(name_end).copied(),
+            Some(b'>' | b'/' | b' ' | b'\t' | b'\r' | b'\n')
+        ) {
+            pos = name_end;
+            continue;
+        }
+        let Some(gt_rel) = lower[name_end..].find('>') else {
+            break;
+        };
+        if bytes[name_end + gt_rel - 1] == b'/' {
+            // Self-closing `<tag/>`: no payload.
+            pos = name_end + gt_rel + 1;
+            continue;
+        }
+        let content_start = name_end + gt_rel + 1;
+        let closing = format!("</{tag}>");
+        let Some(end_rel) = lower[content_start..].find(&closing) else {
+            // Unclosed tag: this field is absent, never an error.
+            break;
+        };
+        if let Some(value) = clean_nfo_value(&text[content_start..content_start + end_rel]) {
+            values.push(value);
+        }
+        pos = content_start + end_rel + closing.len();
     }
-    None
+    values
+}
+
+/// Trim one raw tag payload; unwrap a whole-value `<![CDATA[…]]>`
+/// verbatim (no entity decoding inside CDATA), otherwise decode XML
+/// entities. Blank payloads are `None`.
+fn clean_nfo_value(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    let cleaned = trimmed
+        .strip_prefix("<![CDATA[")
+        .and_then(|rest| rest.strip_suffix("]]>"))
+        .map_or_else(
+            || decode_xml_entities(trimmed).trim().to_string(),
+            |cdata| cdata.trim().to_string(),
+        );
+    if cleaned.is_empty() {
+        None
+    } else {
+        Some(cleaned)
+    }
+}
+
+/// Decode the basic XML entities in one left-to-right pass:
+/// `&amp; &lt; &gt; &quot; &apos;`, decimal `&#39;`, hex `&#x27;`.
+/// Single-pass means `&amp;lt;` decodes to the literal `&lt;`.
+/// Unknown, unterminated, or invalid (e.g. surrogate/out-of-range)
+/// entities are preserved verbatim. Pure.
+fn decode_xml_entities(text: &str) -> String {
+    if !text.contains('&') {
+        return text.to_string();
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(amp) = rest.find('&') {
+        out.push_str(&rest[..amp]);
+        let after = &rest[amp + 1..];
+        let decoded = after
+            .find(';')
+            .filter(|semi| *semi <= 10)
+            .and_then(|semi| decode_entity(&after[..semi]).map(|value| (value, semi)));
+        if let Some((value, semi)) = decoded {
+            out.push_str(&value);
+            rest = &after[semi + 1..];
+        } else {
+            out.push('&');
+            rest = after;
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// One entity body (between `&` and `;`) → its replacement, if known
+/// and valid. Numeric references must be a nonzero scalar value.
+fn decode_entity(entity: &str) -> Option<String> {
+    match entity {
+        "amp" => Some("&".to_string()),
+        "lt" => Some("<".to_string()),
+        "gt" => Some(">".to_string()),
+        "quot" => Some("\"".to_string()),
+        "apos" => Some("'".to_string()),
+        _ if entity.starts_with("#x") || entity.starts_with("#X") => {
+            u32::from_str_radix(&entity[2..], 16)
+                .ok()
+                .filter(|value| *value != 0)
+                .and_then(char::from_u32)
+                .map(|ch| ch.to_string())
+        }
+        _ if entity.starts_with('#') => entity[1..]
+            .parse::<u32>()
+            .ok()
+            .filter(|value| *value != 0)
+            .and_then(char::from_u32)
+            .map(|ch| ch.to_string()),
+        _ => None,
+    }
+}
+
+/// Read a `.nfo` file lossily as UTF-8, capped at [`MAX_NFO_BYTES`].
+/// Any I/O failure is `None` — a bad sidecar must never fail a scan.
+fn read_nfo_text(path: &Path) -> Option<String> {
+    let file = std::fs::File::open(path).ok()?;
+    let mut bytes = Vec::new();
+    let cap = u64::try_from(MAX_NFO_BYTES).unwrap_or(u64::MAX);
+    file.take(cap).read_to_end(&mut bytes).ok()?;
+    Some(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+/// Parsed sibling `{stem}.nfo` for `video`, when that sidecar exists
+/// and can be read. Fields beyond the read cap are simply absent.
+fn sibling_nfo_metadata(video: &Path) -> Option<NfoMetadata> {
+    let dir = video.parent()?;
+    let stem = video.file_stem()?.to_string_lossy();
+    let nfo = dir.join(format!("{stem}.nfo"));
+    if !nfo.is_file() {
+        return None;
+    }
+    let text = read_nfo_text(&nfo)?;
+    Some(parse_nfo_metadata(&text))
 }
 
 /// How many video files sit directly in `dir` (non-recursive). Used to
@@ -229,7 +496,16 @@ fn count_video_files(dir: &Path) -> usize {
 ///    (absolute or relative to the media folder).
 ///
 /// Filesystem probes only; call from a background executor.
+#[cfg(test)]
 fn local_artwork_for(video: &Path) -> Option<PathBuf> {
+    local_artwork_for_inner(video, None)
+}
+
+/// Artwork resolution (see `local_artwork_for`) with the sibling
+/// `.nfo` metadata already parsed by the caller (`Some` = reuse it,
+/// so the `.nfo` is not read a second time; `None` = read it here,
+/// on demand, only if the sidecar-image steps above miss).
+fn local_artwork_for_inner(video: &Path, nfo: Option<&NfoMetadata>) -> Option<PathBuf> {
     const EXTS: &[&str] = &["jpg", "jpeg", "png", "webp"];
     let dir = video.parent()?;
     let stem = video.file_stem()?.to_string_lossy();
@@ -259,19 +535,25 @@ fn local_artwork_for(video: &Path) -> Option<PathBuf> {
             }
         }
     }
-    let nfo = dir.join(format!("{stem}.nfo"));
-    if nfo.is_file() {
-        if let Ok(text) = std::fs::read_to_string(&nfo) {
-            if let Some(reference) = parse_nfo_poster(&text) {
-                let candidate = if Path::new(&reference).is_absolute() {
-                    PathBuf::from(&reference)
-                } else {
-                    dir.join(&reference)
-                };
-                if candidate.is_file() {
-                    return Some(candidate);
-                }
+    let reference = nfo.map_or_else(
+        || {
+            let nfo_path = dir.join(format!("{stem}.nfo"));
+            if nfo_path.is_file() {
+                read_nfo_text(&nfo_path).and_then(|text| parse_nfo_poster(&text))
+            } else {
+                None
             }
+        },
+        |meta| meta.poster_ref.clone(),
+    );
+    if let Some(reference) = reference {
+        let candidate = if Path::new(&reference).is_absolute() {
+            PathBuf::from(&reference)
+        } else {
+            dir.join(&reference)
+        };
+        if candidate.is_file() {
+            return Some(candidate);
         }
     }
     None
@@ -328,7 +610,8 @@ mod tests {
     use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
     use super::{
-        kind_for, local_artwork_for, media_ref_for, parse_nfo_poster, parse_year, recently_added,
+        decode_xml_entities, kind_for, local_artwork_for, media_ref_for, parse_nfo_metadata,
+        parse_nfo_poster, parse_year, read_nfo_text, recently_added, MAX_NFO_BYTES,
     };
     use crate::vistora::services::{MediaKind, MediaRef};
 
@@ -545,5 +828,185 @@ mod tests {
             local_artwork_for(&video2),
             Some(dir2.path().join("art.jpg"))
         );
+    }
+
+    #[test]
+    fn parse_nfo_metadata_reads_full_movie_fields() {
+        let nfo = "<movie>\
+            <title>Pretty Title</title>\
+            <originaltitle>Original Título</originaltitle>\
+            <year>2005</year>\
+            <premiered>2004-12-31</premiered>\
+            <rating>8.5</rating>\
+            <runtime>121</runtime>\
+            <plot>A long plot.</plot>\
+            <outline>A short outline.</outline>\
+            <genre>Drama</genre><genre>Comedy</genre>\
+            <poster>art/poster.jpg</poster>\
+            </movie>";
+        let meta = parse_nfo_metadata(nfo);
+        assert_eq!(meta.title.as_deref(), Some("Pretty Title"));
+        assert_eq!(meta.original_title.as_deref(), Some("Original Título"));
+        // <year> wins over <premiered> when both are present.
+        assert_eq!(meta.year, Some(2005));
+        assert_eq!(meta.rating, Some(8.5));
+        assert_eq!(meta.runtime_minutes, Some(121));
+        // <plot> wins over <outline>.
+        assert_eq!(meta.overview.as_deref(), Some("A long plot."));
+        assert_eq!(meta.genres, ["Drama", "Comedy"]);
+        assert_eq!(meta.poster_ref.as_deref(), Some("art/poster.jpg"));
+    }
+
+    #[test]
+    fn parse_nfo_metadata_decodes_xml_entities() {
+        let nfo = "<movie>\
+            <title>Tom &amp; Jerry &lt;3 &#39;toons&#39; &#65;&#x42; &quot;q&quot; &apos;a&apos;</title>\
+            <plot>Fish &amp;lt; chips &bogus; & bare</plot>\
+            </movie>";
+        let meta = parse_nfo_metadata(nfo);
+        assert_eq!(
+            meta.title.as_deref(),
+            Some("Tom & Jerry <3 'toons' AB \"q\" 'a'")
+        );
+        // Single-pass decoding: &amp;lt; stays literal "&lt;", unknown
+        // or unterminated entities are preserved verbatim.
+        assert_eq!(
+            meta.overview.as_deref(),
+            Some("Fish &lt; chips &bogus; & bare")
+        );
+        assert_eq!(decode_xml_entities("&gt;"), ">");
+        assert_eq!(decode_xml_entities("&#x1F600;"), "\u{1F600}");
+        assert_eq!(decode_xml_entities("&#xD800;"), "&#xD800;");
+        assert_eq!(decode_xml_entities("plain"), "plain");
+    }
+
+    #[test]
+    fn parse_nfo_metadata_handles_missing_and_blank_fields() {
+        let meta = parse_nfo_metadata("<movie><title>Only Title</title></movie>");
+        assert_eq!(meta.title.as_deref(), Some("Only Title"));
+        assert_eq!(meta.original_title, None);
+        assert_eq!(meta.year, None);
+        assert_eq!(meta.rating, None);
+        assert_eq!(meta.runtime_minutes, None);
+        assert_eq!(meta.overview, None);
+        assert_eq!(meta.genres, Vec::<String>::new());
+        assert_eq!(meta.poster_ref, None);
+
+        let blank = parse_nfo_metadata(
+            "<movie><title>  </title><plot></plot><genre> </genre><genre>Drama</genre></movie>",
+        );
+        assert_eq!(blank.title, None);
+        assert_eq!(blank.overview, None);
+        assert_eq!(blank.genres, ["Drama"]);
+    }
+
+    #[test]
+    fn parse_nfo_metadata_degrades_per_field_on_malformed_xml() {
+        assert_eq!(parse_nfo_metadata(""), parse_nfo_metadata("not xml at all"));
+        let meta = parse_nfo_metadata("<movie><title>Good</title><genre>Drama<rating>8.0</movie>");
+        // Complete fields survive; unclosed ones are dropped, no panic.
+        assert_eq!(meta.title.as_deref(), Some("Good"));
+        assert_eq!(meta.genres, Vec::<String>::new());
+        assert_eq!(meta.rating, None);
+    }
+
+    #[test]
+    fn parse_nfo_metadata_year_falls_back_to_premiered_and_validates_range() {
+        let from_premiered = parse_nfo_metadata("<movie><premiered>1999-03-04</premiered></movie>");
+        assert_eq!(from_premiered.year, Some(1999));
+        // Out-of-range <year> is ignored, then <premiered> applies.
+        let invalid_year =
+            parse_nfo_metadata("<movie><year>1899</year><premiered>2001-01-01</premiered></movie>");
+        assert_eq!(invalid_year.year, Some(2001));
+        let junk_year = parse_nfo_metadata("<movie><year>soon</year></movie>");
+        assert_eq!(junk_year.year, None);
+        let junk_premiered = parse_nfo_metadata("<movie><premiered>unknown</premiered></movie>");
+        assert_eq!(junk_premiered.year, None);
+    }
+
+    #[test]
+    fn parse_nfo_metadata_rating_accepts_plain_floats_only() {
+        let rating_of = |text: &str| {
+            parse_nfo_metadata(&format!("<movie><rating>{text}</rating></movie>")).rating
+        };
+        assert_eq!(rating_of("8.5"), Some(8.5));
+        assert_eq!(rating_of(" 7 "), Some(7.0));
+        assert_eq!(rating_of("85/100"), None);
+        assert_eq!(rating_of("N/A"), None);
+        assert_eq!(rating_of(""), None);
+    }
+
+    #[test]
+    fn parse_nfo_metadata_outline_fallback_runtime_and_tag_boundaries() {
+        let meta = parse_nfo_metadata(
+            "<movie><outline>Short.</outline><runtime> 90 </runtime><titles>Wrong</titles></movie>",
+        );
+        assert_eq!(meta.overview.as_deref(), Some("Short."));
+        assert_eq!(meta.runtime_minutes, Some(90));
+        // <titles> must not be read as <title>.
+        assert_eq!(meta.title, None);
+
+        let junk_runtime = parse_nfo_metadata("<movie><runtime>90 min</runtime></movie>");
+        assert_eq!(junk_runtime.runtime_minutes, None);
+    }
+
+    #[test]
+    fn parse_nfo_metadata_unwraps_cdata_in_plot() {
+        let meta =
+            parse_nfo_metadata("<movie><plot><![CDATA[A <b>raw</b> &amp; plot]]></plot></movie>");
+        assert_eq!(meta.overview.as_deref(), Some("A <b>raw</b> &amp; plot"));
+    }
+
+    #[test]
+    fn media_ref_for_nfo_fields_beat_filename_title_and_year() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let video = dir.path().join("Ugly-Filename-1999.mkv");
+        std::fs::write(&video, b"x").expect("video");
+        std::fs::write(
+            dir.path().join("Ugly-Filename-1999.nfo"),
+            "<movie><title>Pretty Title</title><year>2005</year>\
+             <rating>7.25</rating><plot>From the .nfo.</plot>\
+             <genre>Drama</genre><genre>Thriller</genre></movie>",
+        )
+        .expect("nfo");
+
+        let media = media_ref_for(&video);
+        assert_eq!(media.title, "Pretty Title");
+        assert_eq!(media.year, Some(2005));
+        assert_eq!(media.rating, Some(7.25));
+        assert_eq!(media.overview, "From the .nfo.");
+        assert_eq!(media.genres, ["Drama", "Thriller"]);
+    }
+
+    #[test]
+    fn media_ref_for_blank_or_malformed_nfo_keeps_filename_values() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let video = dir.path().join("Real Name (2010).mkv");
+        std::fs::write(&video, b"x").expect("video");
+        std::fs::write(
+            dir.path().join("Real Name (2010).nfo"),
+            "<movie><title>   </title><year>junk</movie>",
+        )
+        .expect("nfo");
+        let media = media_ref_for(&video);
+        assert_eq!(media.title, "Real Name (2010)");
+        assert_eq!(media.year, Some(2010));
+        assert_eq!(media.rating, None);
+        assert_eq!(media.genres, Vec::<String>::new());
+        assert_eq!(media.overview, "");
+    }
+
+    #[test]
+    fn read_nfo_text_caps_oversized_files() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let nfo = dir.path().join("big.nfo");
+        let mut content = "<movie><!--".to_string();
+        content.push_str(&"x".repeat(MAX_NFO_BYTES));
+        content.push_str("--><title>Late Title</title></movie>");
+        std::fs::write(&nfo, content).expect("nfo");
+        let text = read_nfo_text(&nfo).expect("capped read");
+        assert!(text.len() <= MAX_NFO_BYTES, "read must be capped");
+        // Fields beyond the cap are simply absent, never a failure.
+        assert_eq!(parse_nfo_metadata(&text).title, None);
     }
 }
