@@ -8,10 +8,17 @@
 //! and [`details`] returns `None`. Callers must render that as "no
 //! metadata configured", never substitute placeholder titles.
 //!
+//! Successful TMDB responses are cached in memory (see the TTL-cache
+//! notes at [`LIST_TTL`]): list results for [`LIST_TTL`], details for
+//! [`DETAILS_TTL`], serving the stale entry when a refetch fails.
+//!
 //! All network functions are blocking; run them on a background executor.
 //! Failures (transport, HTTP status, malformed JSON) are logged at
 //! `debug!` and collapse to empty/`None` — they never panic and never
 //! fabricate a result.
+
+use std::collections::HashMap;
+use std::time::{Duration, Instant};
 
 use serde_json::Value;
 use tracing::debug;
@@ -419,6 +426,12 @@ fn api_key_cache() -> &'static ApiKeyCache {
 /// a desktop app.
 pub(crate) fn invalidate_api_key_cache() {
     api_key_cache().invalidate();
+    // The TTL caches hold data fetched with the previous key, so a
+    // settings save clears them too (the per-entry key fingerprint in
+    // [`key_fingerprint`] additionally guards every entry, in case the
+    // resolved key changes without this hook).
+    list_cache().invalidate();
+    details_cache().invalidate();
 }
 
 /// Resolve the key from disk + environment (the cache-miss path only):
@@ -617,12 +630,223 @@ fn get_json(url: &str) -> Option<Value> {
     }
 }
 
+// ---------------------------------------------------------------------------
+// In-memory TTL cache (search / trending / popular / details)
+// ---------------------------------------------------------------------------
+//
+// Mirrors the TVMaze disk cache's freshness policy
+// (`crate::tvmaze`: fresh entry served without network; a failed refetch
+// serves the stale entry; no entry + failure propagates the failure) but
+// in memory only and with TMDB-appropriate TTLs — a persistent disk cache
+// is a later slice. Entries live only for the process lifetime, so
+// `Instant` (monotonic, no persistence) is the right clock.
+
+/// TTL for list results (search / trending / popular): 15 minutes.
+///
+/// Trending is "today's" list and popular/search results shift as TMDB
+/// ingests ratings and releases, so a quarter-hour keeps on-screen lists
+/// current while collapsing the repeated identical requests the UI makes
+/// while browsing (home sections, repeated searches).
+const LIST_TTL: Duration = Duration::from_mins(15);
+
+/// TTL for a single title's details: 6 hours.
+///
+/// Acceptable staleness: details carry a title's metadata plus its top-
+/// billed cast, which changes at most when a cast/re-credit change lands
+/// or a poster is replaced — all rare, and none of it breaks browsing.
+/// Six hours keeps a long browsing session off the network for repeat
+/// visits to the same title while still refreshing within a day.
+const DETAILS_TTL: Duration = Duration::from_hours(6);
+
+/// Maximum entries kept per cache (lists and details separately).
+///
+/// The map is otherwise unbounded by construction (every distinct search
+/// term adds an entry), so this caps growth: inserting into a cache that
+/// already holds more than this many entries clears it wholesale first.
+/// Crude — a clear loses every entry, including fresh ones — but bounded,
+/// simple, and unreachable in normal use (512 distinct searches/details
+/// in one process, each entry holding at most a page of titles).
+const CACHE_MAX_ENTRIES: usize = 512;
+
+/// Stable, non-secret fingerprint of a resolved API key (FNV-1a 64-bit
+/// over its bytes).
+///
+/// Entries remember the fingerprint of the key they were fetched with; a
+/// different resolved key is a miss (and never serves the other key's
+/// stale entry), so removing/rotating the key mid-session cannot keep
+/// serving TMDB data fetched under the old key. This is a cache-validity
+/// tag, not a credential safeguard — collisions only risk serving a
+/// cache entry fetched with a different key until its TTL expires, and
+/// [`invalidate_api_key_cache`] clearing the caches on settings save is
+/// the primary invalidation path. Pure and deterministic (unlike
+/// `DefaultHasher`, whose instance keys are not stable by contract).
+fn key_fingerprint(key: &str) -> u64 {
+    const OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
+    const PRIME: u64 = 0x0000_0100_0000_01b3;
+    let mut hash = OFFSET_BASIS;
+    for byte in key.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(PRIME);
+    }
+    hash
+}
+
+/// Which TMDB request a cache entry answers, mirroring the public
+/// functions one-to-one so results never cross between them.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum CacheKey {
+    Search {
+        media_type: &'static str,
+        /// The trimmed query, as sent to TMDB.
+        query: String,
+    },
+    Trending {
+        media_type: &'static str,
+    },
+    Popular {
+        media_type: &'static str,
+    },
+    Details {
+        media_type: &'static str,
+        id: i64,
+    },
+}
+
+#[derive(Debug)]
+struct CacheEntry<V> {
+    fetched_at: Instant,
+    fingerprint: u64,
+    value: V,
+}
+
+/// Process-wide in-memory TTL cache of already-parsed (hence already
+/// adult-filtered: [`parse_title`] rejects `adult == true` at parse time,
+/// before anything reaches this cache) TMDB results.
+///
+/// `get` semantics, mirroring `crate::tvmaze`'s disk cache:
+///
+/// * fresh hit (`now - fetched_at < ttl`, same key fingerprint): served
+///   without calling `loader`;
+/// * miss or expired: `loader` runs; `Some` replaces the entry (subject
+///   to the size cap) and is returned, `None` (the fetch/parse failure
+///   shape of [`get_json`]) serves the stale entry when one exists under
+///   the same fingerprint, else propagates `None` so callers keep their
+///   existing empty/`None` behaviour — and caches nothing, so the next
+///   call retries the fetch;
+/// * fingerprint mismatch: treated as no entry for both hit and stale.
+///
+/// Locking mirrors [`ApiKeyCache`] (a `Mutex` behind `OnceLock`, poison
+/// recovered via `into_inner`) with one deliberate difference: the lock
+/// is *not* held across `loader`. The key cache's load is a quick disk
+/// read, single-flight there; these loaders are 30 s network requests,
+/// and holding the lock across one would block fresh hits for unrelated
+/// keys behind a slow fetch. The cost is that two concurrent misses for
+/// the same key may both fetch (last store wins) — wasted work, never
+/// wrong data. `loader` must not re-enter this cache.
+#[derive(Debug)]
+struct TtlCache<V> {
+    entries: std::sync::Mutex<HashMap<CacheKey, CacheEntry<V>>>,
+    max_entries: usize,
+}
+
+impl<V> TtlCache<V> {
+    fn new(max_entries: usize) -> Self {
+        Self {
+            entries: std::sync::Mutex::new(HashMap::new()),
+            max_entries,
+        }
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<CacheKey, CacheEntry<V>>> {
+        self.entries
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn invalidate(&self) {
+        self.lock().clear();
+    }
+}
+
+impl<V: Clone> TtlCache<V> {
+    fn get(
+        &self,
+        key: CacheKey,
+        now: Instant,
+        ttl: Duration,
+        fingerprint: u64,
+        loader: impl FnOnce() -> Option<V>,
+    ) -> Option<V> {
+        {
+            let entries = self.lock();
+            if let Some(entry) = entries.get(&key) {
+                if entry.fingerprint == fingerprint
+                    && now.saturating_duration_since(entry.fetched_at) < ttl
+                {
+                    return Some(entry.value.clone());
+                }
+            }
+        }
+        // Miss/expired/mismatched: fetch with no lock held (see type docs).
+        if let Some(value) = loader() {
+            {
+                let mut entries = self.lock();
+                if entries.len() > self.max_entries {
+                    debug!(
+                        len = entries.len(),
+                        max = self.max_entries,
+                        "metadata: TMDB cache exceeded cap; clearing all entries"
+                    );
+                    entries.clear();
+                }
+                entries.insert(
+                    key,
+                    CacheEntry {
+                        fetched_at: now,
+                        fingerprint,
+                        value: value.clone(),
+                    },
+                );
+            }
+            Some(value)
+        } else {
+            // Serve stale (re-read under the lock, so a concurrently
+            // stored fresh entry wins over our older snapshot too).
+            let stale = {
+                let entries = self.lock();
+                entries
+                    .get(&key)
+                    .filter(|entry| entry.fingerprint == fingerprint)
+                    .map(|entry| entry.value.clone())
+            };
+            if stale.is_some() {
+                debug!("metadata: TMDB fetch failed; serving stale cached result");
+            }
+            stale
+        }
+    }
+}
+
+/// The process-wide caches, created on first use.
+static LIST_CACHE: std::sync::OnceLock<TtlCache<Vec<TmdbTitle>>> = std::sync::OnceLock::new();
+static DETAILS_CACHE: std::sync::OnceLock<TtlCache<TmdbTitle>> = std::sync::OnceLock::new();
+
+fn list_cache() -> &'static TtlCache<Vec<TmdbTitle>> {
+    LIST_CACHE.get_or_init(|| TtlCache::new(CACHE_MAX_ENTRIES))
+}
+
+fn details_cache() -> &'static TtlCache<TmdbTitle> {
+    DETAILS_CACHE.get_or_init(|| TtlCache::new(CACHE_MAX_ENTRIES))
+}
+
 /// Search TMDB for `query` within `media_type` (`movie` or `tv`; `series`
 /// is accepted as an alias for `tv`).
 ///
-/// Blocking network work — call from a background executor. Returns an
-/// empty vec when no API key is configured, the media type or query is
-/// unusable, or the request fails.
+/// Blocking network work — call from a background executor. Results are
+/// cached in memory for [`LIST_TTL`]; a failed refetch serves the stale
+/// cached list when one exists. Returns an empty vec when no API key is
+/// configured, the media type or query is unusable, or the request fails
+/// with nothing cached.
 #[must_use]
 pub fn search(query: &str, media_type: &str) -> Vec<TmdbTitle> {
     let Some(kind) = normalize_media_type(media_type) else {
@@ -644,15 +868,30 @@ pub fn search(query: &str, media_type: &str) -> Vec<TmdbTitle> {
         percent_encode(query.trim(), false)
     );
     let url = with_api_key(&url, &key);
-    get_json(&url).map_or_else(Vec::new, |value| parse_results(&value, kind))
+    // Cache the parsed (post-adult-filter) list only; a `None` from
+    // `get_json` is a fetch failure, so the cache serves any stale entry
+    // instead and `unwrap_or_default` keeps the empty-on-failure contract.
+    list_cache()
+        .get(
+            CacheKey::Search {
+                media_type: kind,
+                query: query.trim().to_string(),
+            },
+            Instant::now(),
+            LIST_TTL,
+            key_fingerprint(&key),
+            || get_json(&url).map(|value| parse_results(&value, kind)),
+        )
+        .unwrap_or_default()
 }
 
 /// Today's trending titles for `media_type` (`movie` or `tv`; `series` is
 /// accepted as an alias for `tv`).
 ///
-/// Blocking network work — call from a background executor. Returns an
-/// empty vec when no API key is configured, the media type is unusable, or
-/// the request fails.
+/// Blocking network work — call from a background executor. Cached for
+/// [`LIST_TTL`]; a failed refetch serves the stale cached list when one
+/// exists. Returns an empty vec when no API key is configured, the media
+/// type is unusable, or the request fails with nothing cached.
 #[must_use]
 pub fn trending(media_type: &str) -> Vec<TmdbTitle> {
     let Some(kind) = normalize_media_type(media_type) else {
@@ -668,7 +907,15 @@ pub fn trending(media_type: &str) -> Vec<TmdbTitle> {
     };
     let base = format!("{API_BASE}/trending/{kind}/day");
     let url = with_api_key(&base, &key);
-    get_json(&url).map_or_else(Vec::new, |value| parse_results(&value, kind))
+    list_cache()
+        .get(
+            CacheKey::Trending { media_type: kind },
+            Instant::now(),
+            LIST_TTL,
+            key_fingerprint(&key),
+            || get_json(&url).map(|value| parse_results(&value, kind)),
+        )
+        .unwrap_or_default()
 }
 
 /// URL for the popular-titles endpoint for an already-normalised `kind`
@@ -681,9 +928,10 @@ fn popular_url(kind: &str, key: &str) -> String {
 /// Popular titles for `media_type` (`movie` or `tv`; `series` is accepted
 /// as an alias for `tv`).
 ///
-/// Blocking network work — call from a background executor. Returns an
-/// empty vec when no API key is configured, the media type is unusable, or
-/// the request fails.
+/// Blocking network work — call from a background executor. Cached for
+/// [`LIST_TTL`]; a failed refetch serves the stale cached list when one
+/// exists. Returns an empty vec when no API key is configured, the media
+/// type is unusable, or the request fails with nothing cached.
 #[must_use]
 pub fn popular(media_type: &str) -> Vec<TmdbTitle> {
     let Some(kind) = normalize_media_type(media_type) else {
@@ -698,7 +946,15 @@ pub fn popular(media_type: &str) -> Vec<TmdbTitle> {
         return Vec::new();
     };
     let url = popular_url(kind, &key);
-    get_json(&url).map_or_else(Vec::new, |value| parse_results(&value, kind))
+    list_cache()
+        .get(
+            CacheKey::Popular { media_type: kind },
+            Instant::now(),
+            LIST_TTL,
+            key_fingerprint(&key),
+            || get_json(&url).map(|value| parse_results(&value, kind)),
+        )
+        .unwrap_or_default()
 }
 
 /// Full details for one title (`media_type` as in [`search`], `id` is the
@@ -706,9 +962,11 @@ pub fn popular(media_type: &str) -> Vec<TmdbTitle> {
 /// cast names from its `credits.cast[]` (requested via
 /// `append_to_response=credits`).
 ///
-/// Blocking network work — call from a background executor. Returns `None`
-/// when no API key is configured, the media type is unusable, or the
-/// request fails.
+/// Blocking network work — call from a background executor. Cached for
+/// [`DETAILS_TTL`]; a failed refetch serves the stale cached details when
+/// one exists. Returns `None` when no API key is configured, the media
+/// type is unusable, the payload has no usable (non-adult) title, or the
+/// request fails with nothing cached.
 #[must_use]
 pub fn details(media_type: &str, id: i64) -> Option<TmdbTitle> {
     let kind = normalize_media_type(media_type)?;
@@ -717,7 +975,19 @@ pub fn details(media_type: &str, id: i64) -> Option<TmdbTitle> {
     // one `?` separator in the final URL.
     let base = format!("{API_BASE}/{kind}/{id}?append_to_response=credits");
     let url = with_api_key(&base, &key);
-    get_json(&url).and_then(|value| parse_title(&value, kind))
+    // Only a successfully parsed (post-adult-filter) title is cached; a
+    // fetch failure — or an unparseable/adult payload — is a loader
+    // `None`, so any stale entry is served instead of propagating.
+    details_cache().get(
+        CacheKey::Details {
+            media_type: kind,
+            id,
+        },
+        Instant::now(),
+        DETAILS_TTL,
+        key_fingerprint(&key),
+        || get_json(&url).and_then(|value| parse_title(&value, kind)),
+    )
 }
 
 // ---------------------------------------------------------------------------
@@ -1351,6 +1621,281 @@ mod tests {
             None
         );
         assert_eq!(calls.get(), 2);
+    }
+
+    fn sample_title(id: i64) -> TmdbTitle {
+        TmdbTitle {
+            id,
+            media_type: "movie".to_string(),
+            title: format!("Title {id}"),
+            year: Some(2000),
+            overview: String::new(),
+            poster_url: None,
+            backdrop_url: None,
+            rating: 7.0,
+            genre_ids: vec![28],
+            cast: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn ttl_cache_fresh_hit_skips_loader_and_expired_refetches() {
+        use std::cell::Cell;
+        use std::time::Duration;
+
+        let cache: TtlCache<Vec<TmdbTitle>> = TtlCache::new(512);
+        let key = CacheKey::Search {
+            media_type: "movie",
+            query: "inception".to_string(),
+        };
+        let t0 = Instant::now();
+        let ttl = Duration::from_mins(15);
+        let calls = Cell::new(0_usize);
+
+        let first = cache.get(key.clone(), t0, ttl, 1, || {
+            calls.set(calls.get() + 1);
+            Some(vec![sample_title(1)])
+        });
+        assert_eq!(first, Some(vec![sample_title(1)]));
+        assert_eq!(calls.get(), 1);
+
+        let second = cache.get(key.clone(), t0 + Duration::from_mins(14), ttl, 1, || {
+            calls.set(calls.get() + 1);
+            Some(vec![sample_title(2)])
+        });
+        assert_eq!(second, Some(vec![sample_title(1)]));
+        assert_eq!(calls.get(), 1);
+
+        let third = cache.get(key.clone(), t0 + ttl, ttl, 1, || {
+            calls.set(calls.get() + 1);
+            Some(vec![sample_title(2)])
+        });
+        assert_eq!(third, Some(vec![sample_title(2)]));
+        assert_eq!(calls.get(), 2);
+    }
+
+    #[test]
+    fn ttl_cache_error_with_stale_serves_stale_and_error_without_entry_is_none() {
+        use std::cell::Cell;
+        use std::time::Duration;
+
+        let t0 = Instant::now();
+        let ttl = Duration::from_secs(60);
+        let key = CacheKey::Trending {
+            media_type: "movie",
+        };
+
+        let cache: TtlCache<Vec<TmdbTitle>> = TtlCache::new(512);
+        let calls = Cell::new(0_usize);
+        assert_eq!(
+            cache.get(key.clone(), t0, ttl, 7, || {
+                calls.set(calls.get() + 1);
+                Some(vec![sample_title(1)])
+            }),
+            Some(vec![sample_title(1)])
+        );
+        let stale = cache.get(
+            key.clone(),
+            t0 + ttl + Duration::from_secs(5),
+            ttl,
+            7,
+            || {
+                calls.set(calls.get() + 1);
+                None
+            },
+        );
+        assert_eq!(calls.get(), 2);
+        assert_eq!(stale, Some(vec![sample_title(1)]));
+
+        let empty_cache: TtlCache<Vec<TmdbTitle>> = TtlCache::new(512);
+        let miss_calls = Cell::new(0_usize);
+        for expected_calls in 1..=2 {
+            assert_eq!(
+                empty_cache.get(key.clone(), t0, ttl, 7, || {
+                    miss_calls.set(miss_calls.get() + 1);
+                    None
+                }),
+                None
+            );
+            assert_eq!(miss_calls.get(), expected_calls);
+        }
+    }
+
+    #[test]
+    fn ttl_cache_fingerprint_mismatch_is_miss_and_never_serves_stale() {
+        use std::cell::Cell;
+        use std::time::Duration;
+
+        let cache: TtlCache<TmdbTitle> = TtlCache::new(512);
+        let key = CacheKey::Details {
+            media_type: "movie",
+            id: 603,
+        };
+        let t0 = Instant::now();
+        let ttl = Duration::from_hours(6);
+        let calls = Cell::new(0_usize);
+
+        assert_eq!(
+            cache.get(key.clone(), t0, ttl, 1, || {
+                calls.set(calls.get() + 1);
+                Some(sample_title(603))
+            }),
+            Some(sample_title(603))
+        );
+        assert_eq!(
+            cache.get(key.clone(), t0, ttl, 2, || {
+                calls.set(calls.get() + 1);
+                None
+            }),
+            None
+        );
+        assert_eq!(calls.get(), 2);
+        let mut replacement = sample_title(603);
+        replacement.title = "Replacement".to_string();
+        assert_eq!(
+            cache.get(key.clone(), t0, ttl, 2, || {
+                calls.set(calls.get() + 1);
+                Some(replacement.clone())
+            }),
+            Some(replacement)
+        );
+        assert_eq!(
+            cache.get(key.clone(), t0, ttl, 1, || {
+                calls.set(calls.get() + 1);
+                None
+            }),
+            None
+        );
+        assert_eq!(calls.get(), 4);
+    }
+
+    #[test]
+    fn ttl_cache_keys_distinguish_kind_query_type_and_id() {
+        use std::cell::Cell;
+        use std::time::Duration;
+
+        let cache: TtlCache<Vec<TmdbTitle>> = TtlCache::new(512);
+        let t0 = Instant::now();
+        let ttl = Duration::from_secs(60);
+        let calls = Cell::new(0_usize);
+        let keys = vec![
+            CacheKey::Search {
+                media_type: "movie",
+                query: "dune".to_string(),
+            },
+            CacheKey::Search {
+                media_type: "tv",
+                query: "dune".to_string(),
+            },
+            CacheKey::Search {
+                media_type: "movie",
+                query: "inception".to_string(),
+            },
+            CacheKey::Trending {
+                media_type: "movie",
+            },
+            CacheKey::Popular {
+                media_type: "movie",
+            },
+        ];
+        for (index, key) in keys.iter().enumerate() {
+            let id = i64::try_from(index).expect("small index");
+            let value = cache.get(key.clone(), t0, ttl, 3, || {
+                calls.set(calls.get() + 1);
+                Some(vec![sample_title(id)])
+            });
+            assert_eq!(value, Some(vec![sample_title(id)]));
+        }
+        assert_eq!(calls.get(), keys.len());
+        for key in &keys {
+            assert!(cache
+                .get(key.clone(), t0, ttl, 3, || {
+                    calls.set(calls.get() + 1);
+                    None
+                })
+                .is_some());
+        }
+        assert_eq!(calls.get(), keys.len());
+    }
+
+    #[test]
+    fn ttl_cache_returns_clone_and_invalidate_clears() {
+        use std::cell::Cell;
+        use std::time::Duration;
+
+        let cache: TtlCache<Vec<TmdbTitle>> = TtlCache::new(512);
+        let key = CacheKey::Popular { media_type: "tv" };
+        let t0 = Instant::now();
+        let ttl = Duration::from_secs(60);
+        let calls = Cell::new(0_usize);
+
+        let mut first = cache
+            .get(key.clone(), t0, ttl, 9, || {
+                calls.set(calls.get() + 1);
+                Some(vec![sample_title(1)])
+            })
+            .expect("first loads");
+        first.push(sample_title(999));
+        assert_eq!(
+            cache.get(key.clone(), t0, ttl, 9, || {
+                calls.set(calls.get() + 1);
+                Some(vec![sample_title(2)])
+            }),
+            Some(vec![sample_title(1)])
+        );
+        assert_eq!(calls.get(), 1);
+
+        cache.invalidate();
+        assert_eq!(
+            cache.get(key.clone(), t0, ttl, 9, || {
+                calls.set(calls.get() + 1);
+                Some(vec![sample_title(2)])
+            }),
+            Some(vec![sample_title(2)])
+        );
+        assert_eq!(calls.get(), 2);
+    }
+
+    #[test]
+    fn ttl_cache_cap_clears_all_when_exceeded() {
+        use std::cell::Cell;
+        use std::time::Duration;
+
+        let cache: TtlCache<Vec<TmdbTitle>> = TtlCache::new(2);
+        let t0 = Instant::now();
+        let ttl = Duration::from_secs(60);
+        let calls = Cell::new(0_usize);
+        let make_key = |id: i64| CacheKey::Details {
+            media_type: "movie",
+            id,
+        };
+        for id in 1..=4 {
+            assert!(cache
+                .get(make_key(id), t0, ttl, 5, || {
+                    calls.set(calls.get() + 1);
+                    Some(vec![sample_title(id)])
+                })
+                .is_some());
+        }
+        let before = calls.get();
+        assert_eq!(
+            cache.get(make_key(1), t0, ttl, 5, || {
+                calls.set(calls.get() + 1);
+                Some(vec![sample_title(1)])
+            }),
+            Some(vec![sample_title(1)])
+        );
+        assert_eq!(calls.get(), before + 1);
+    }
+
+    #[test]
+    fn ttl_constants_and_key_fingerprint() {
+        assert_eq!(LIST_TTL, std::time::Duration::from_mins(15));
+        assert_eq!(DETAILS_TTL, std::time::Duration::from_hours(6));
+        assert_eq!(CACHE_MAX_ENTRIES, 512);
+        assert_eq!(key_fingerprint("key-a"), key_fingerprint("key-a"));
+        assert_ne!(key_fingerprint("key-a"), key_fingerprint("key-b"));
+        assert_ne!(key_fingerprint("key-a"), key_fingerprint("key-a "));
     }
 
     #[test]
