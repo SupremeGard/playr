@@ -71,6 +71,7 @@ use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::Disableable as _;
 use gpui_kit::component::Sizable as _;
+use gpui_kit::StyledImage as _;
 use gpui_kit::{
     div, px, relative, AnyElement, App, Bounds, InteractiveElement as _, IntoElement, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels,
@@ -121,6 +122,16 @@ pub enum PlayerCommand {
     NextEpisode,
     /// Play the verified previous episode (same verified-list rule).
     PrevEpisode,
+    /// Expand the mini-player back to the full Player page (issue
+    /// #34). The shell only changes the page — the same WebView
+    /// session keeps playing at the same position, no reload.
+    Expand,
+    /// Close the mini-player (issue #34): stop playback and end the
+    /// session (history recorded by the shell's `close_player`
+    /// rules) while *staying on the current page*. Unlike [`Self::Back`]
+    /// this never navigates — the #38 return-page logic applies only
+    /// to the full player's Back/OpenExternal.
+    Close,
 }
 
 /// Callback invoked for every [`PlayerCommand`] (owned by the shell).
@@ -1271,6 +1282,22 @@ pub fn render(
             video = video.child(buffering_indicator(cx));
         }
     } else {
+        // Keep the WebView entity mounted (zero-size, hidden) even on
+        // the failure/offer page: gpui-webview prepaints it with empty
+        // bounds, which hides the native surface while preserving the
+        // loaded document — an element omitted from the tree would
+        // leave its last native bounds on screen (Windows). See
+        // `render_mini` and the shell's mount invariant (issue #34).
+        video = video.child(
+            div()
+                .absolute()
+                .left_0()
+                .top_0()
+                .w(px(0.))
+                .h(px(0.))
+                .overflow_hidden()
+                .child(video_slot),
+        );
         video = video.child(not_embeddable(state, &on_command, cx));
     }
     let chrome = state.chrome_progress.clamp(0.0, 1.0);
@@ -1316,6 +1343,199 @@ pub fn render(
 /// little above the measured content height (seek track + button
 /// row + padding) so nothing clips at progress 1.
 const CONTROL_BAR_HEIGHT: f32 = 92.0;
+
+/// Mini-player video box size (issue #34): 16:9 at 320×180. The
+/// embed page's video fills its viewport, so the wry surface simply
+/// re-renders smaller when gpui-webview prepaints these bounds.
+const MINI_VIDEO_WIDTH: f32 = 320.0;
+const MINI_VIDEO_HEIGHT: f32 = 180.0;
+
+/// Render the mini-player strip (issue #34): the live video surface
+/// at mini size beside a compact transport (poster/title,
+/// play-pause, ±10s, episode neighbours when verified, Expand,
+/// Close). Shares the full player's [`PlayerUiState`] and
+/// [`PlayerCommand`] surface — no second player state.
+///
+/// Layout rule (gpui-webview 0.13.0): without window composition the
+/// native view covers GPUI content *inside its bounds* (and on
+/// Windows can only clip to them), so no GPUI control may overlap
+/// the video box. The transport therefore sits beside the surface,
+/// never over it — the same reason the full player's Back is
+/// duplicated in its bar. Fullscreen is deliberately not offered
+/// here: the shell's OS-fullscreen layout is Player-page-only, so
+/// Expand (then Fullscreen there) is the path.
+pub fn render_mini(
+    state: &PlayerUiState,
+    poster_path: Option<&std::path::Path>,
+    video_slot: AnyElement,
+    on_command: PlayerHandler,
+    cx: &mut App,
+) -> impl IntoElement {
+    h_flex()
+        .items_stretch()
+        .bg(cx.theme().secondary)
+        .border_t_1()
+        .border_color(cx.theme().border)
+        .child(
+            div()
+                .relative()
+                .flex_shrink_0()
+                .w(px(MINI_VIDEO_WIDTH))
+                .h(px(MINI_VIDEO_HEIGHT))
+                .overflow_hidden()
+                .bg(cx.theme().background)
+                .child(video_slot),
+        )
+        .child(
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .justify_center()
+                .gap_2()
+                .px_4()
+                .py_3()
+                .child(mini_title_row(state, poster_path, &on_command, cx))
+                .child(mini_transport_row(state, &on_command, cx)),
+        )
+}
+
+/// Mini title row: poster thumbnail (when the played media has
+/// cached artwork), the title, and the Close (stop) button.
+fn mini_title_row(
+    state: &PlayerUiState,
+    poster_path: Option<&std::path::Path>,
+    on_command: &PlayerHandler,
+    cx: &mut App,
+) -> impl IntoElement {
+    let close_handler = on_command.clone();
+    let mut title_row = h_flex().items_center().gap_2();
+    if let Some(path) = poster_path {
+        title_row = title_row.child(
+            gpui_kit::img(path.to_path_buf())
+                .w(px(28.))
+                .h(px(42.))
+                .rounded_sm()
+                .object_fit(gpui_kit::ObjectFit::Cover)
+                .flex_shrink_0(),
+        );
+    }
+    title_row = title_row
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .text_sm()
+                .font_semibold()
+                .text_color(cx.theme().foreground)
+                .line_clamp(1)
+                .child(state.title.clone()),
+        )
+        .child(
+            Button::new("mini-player-close")
+                .ghost()
+                .small()
+                .icon(IconName::X)
+                .tooltip("Stop playback and close mini-player")
+                .on_click(move |_, window, cx| {
+                    close_handler(PlayerCommand::Close, window, cx);
+                }),
+        );
+    title_row
+}
+
+/// Mini transport row: play/pause, ±10s, times, verified episode
+/// neighbours, buffering note, and Expand. Mirrors the full
+/// player's disabled rules (`can_embed`, known duration).
+fn mini_transport_row(
+    state: &PlayerUiState,
+    on_command: &PlayerHandler,
+    cx: &mut App,
+) -> impl IntoElement {
+    let transport_enabled = state.can_embed;
+    let seek_enabled =
+        transport_enabled && state.duration_secs.is_finite() && state.duration_secs > 0.0;
+    let seek_back = seek_target(state.position_secs, -10.0, state.duration_secs);
+    let seek_forward = seek_target(state.position_secs, 10.0, state.duration_secs);
+    let play_handler = on_command.clone();
+    let seek_back_handler = on_command.clone();
+    let seek_forward_handler = on_command.clone();
+    let expand_handler = on_command.clone();
+
+    let mut transport_row = h_flex().items_center().gap_2().children(vec![
+        Button::new("mini-toggle-play")
+            .primary()
+            .small()
+            .icon(if state.playing {
+                IconName::Pause
+            } else {
+                IconName::Play
+            })
+            .label(if state.playing { "Pause" } else { "Play" })
+            .disabled(!transport_enabled)
+            .on_click(move |_, window, cx| {
+                play_handler(PlayerCommand::TogglePlay, window, cx);
+            })
+            .into_any_element(),
+        Button::new("mini-seek-back")
+            .ghost()
+            .small()
+            .icon(IconName::RotateCcw)
+            .tooltip("Back 10 seconds")
+            .disabled(!seek_enabled)
+            .on_click(move |_, window, cx| {
+                seek_back_handler(PlayerCommand::SeekTo(seek_back), window, cx);
+            })
+            .into_any_element(),
+        Button::new("mini-seek-forward")
+            .ghost()
+            .small()
+            .icon(IconName::RotateCw)
+            .tooltip("Forward 10 seconds")
+            .disabled(!seek_enabled)
+            .on_click(move |_, window, cx| {
+                seek_forward_handler(PlayerCommand::SeekTo(seek_forward), window, cx);
+            })
+            .into_any_element(),
+        div()
+            .text_sm()
+            .text_color(cx.theme().foreground)
+            .child(format_clock(state.position_secs))
+            .into_any_element(),
+        div()
+            .text_sm()
+            .text_color(cx.theme().muted_foreground)
+            .child("/")
+            .into_any_element(),
+        div()
+            .text_sm()
+            .text_color(cx.theme().muted_foreground)
+            .child(format_clock(state.duration_secs))
+            .into_any_element(),
+    ]);
+    // Verified episode neighbours (same rule as the full player:
+    // shown only when the shell verified them, never guessed).
+    transport_row = transport_row.children(episode_nav_buttons(state, on_command));
+    if state.buffering {
+        transport_row = transport_row.child(
+            div()
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .child("Buffering…"),
+        );
+    }
+    transport_row = transport_row.child(div().flex_1().min_w_0()).child(
+        Button::new("mini-player-expand")
+            .ghost()
+            .small()
+            .icon(IconName::Maximize)
+            .label("Expand")
+            .tooltip("Open the full player")
+            .on_click(move |_, window, cx| {
+                expand_handler(PlayerCommand::Expand, window, cx);
+            }),
+    );
+    transport_row
+}
 
 #[cfg(test)]
 mod tests {

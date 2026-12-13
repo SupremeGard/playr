@@ -872,6 +872,43 @@ const fn resolve_player_return_page(origin: Option<Page>) -> Page {
     }
 }
 
+/// Whether the mini-player strip (issue #34) should be mounted this
+/// frame: a live embedded session (the `WebView` entity exists) on
+/// any page other than the full Player page.
+///
+/// Feasibility (gpui-webview 0.13.0, registry `src/lib.rs`): the
+/// native surface is bounds-driven — `WebViewElement::prepaint`
+/// (lib.rs:543-588) calls `WebView::set_geometry(bounds, clip)` every
+/// frame, and `set_geometry` (lib.rs:248-296) resizes/hides the wry
+/// surface *without* reloading the document ("Empty clips hide the
+/// native surface while preserving the loaded document", lib.rs:244).
+/// The same entity can therefore stay mounted across page switches:
+/// full-size on the Player page, mini-sized in the root strip
+/// elsewhere. The one hard rule is that it must be mounted *somewhere*
+/// every frame while it exists — an element omitted from the tree
+/// never gets a prepaint, so its last native bounds would stay on
+/// screen (the Windows bug behind `close_player`'s invariant). The
+/// root render guarantees exactly one mount (see `Render::render`).
+#[must_use]
+const fn mini_player_should_show(session_live: bool, page: Page) -> bool {
+    session_live && !matches!(page, Page::Player)
+}
+
+/// Whether navigating to `target` must tear the player session down
+/// (issue #34): only when no live WebView session exists to keep
+/// mounted as the mini-player. With a live session, browsing away
+/// (sidebar, search focus/submit) keeps the single session playing
+/// in the mini strip; the explicit exits are the mini Close button
+/// ([`PlayerCommand::Close`], which stays on the current page) and
+/// the full-player Back/OpenExternal (#38 return-page rules). Without
+/// a live session (still preparing, fallback offer, or already
+/// closed) navigation closes exactly as before, so a pending
+/// serve/remux completion is generation-staled by `close_player`.
+#[must_use]
+const fn navigation_away_should_close_player(session_live: bool, target: Page) -> bool {
+    !session_live && !matches!(target, Page::Player)
+}
+
 /// Whether closing the player should record the integrated session in
 /// history: every embedded session kind records — a served torrent
 /// session (`served_player_active`, the legacy path, recorded even at
@@ -1822,7 +1859,12 @@ impl VistoraView {
                     query,
                     kind: "Direct target".to_string(),
                 };
-                self.close_player(cx);
+                // Issue #34: a live session keeps playing in the
+                // mini-player while browsing the results.
+                if navigation_away_should_close_player(self.player_webview.is_some(), Page::Search)
+                {
+                    self.close_player(cx);
+                }
                 self.page = Page::Search;
                 cx.notify();
                 return;
@@ -1833,7 +1875,9 @@ impl VistoraView {
             query: query.clone(),
         };
         self.search_results.clear();
-        self.close_player(cx);
+        if navigation_away_should_close_player(self.player_webview.is_some(), Page::Search) {
+            self.close_player(cx);
+        }
         self.page = Page::Search;
         cx.notify();
 
@@ -2927,9 +2971,19 @@ impl VistoraView {
         }
     }
 
-    /// Drop the embedded player entirely. Required on every navigation
-    /// away from the Player page: an unmounted `WebView` element leaves
-    /// its native child surface on screen over the new page (Windows).
+    /// Drop the embedded player entirely, ending the session (history
+    /// recorded per [`close_player_should_record_history`]).
+    ///
+    /// This is the *only* place the `WebView` entity is dropped while
+    /// a session exists. Navigation away from the Player page no
+    /// longer calls it when a session is live (issue #34): the mini-
+    /// player keeps the same entity mounted every frame (full-size
+    /// on the Player page, mini box in the root strip elsewhere —
+    /// see [`mini_player_should_show`]), because a `WebView` element
+    /// simply omitted from the tree never gets gpui-webview's
+    /// prepaint and would leave its last native child surface on
+    /// screen over the new page (Windows). Dropping the entity here
+    /// hides that surface via `WebView::drop`.
     fn close_player(&mut self, cx: &mut Context<Self>) {
         // Persist this session's volume/muted before any reset
         // (issue #36; speed is persisted on cycle instead — see
@@ -3094,9 +3148,11 @@ impl VistoraView {
                 })
                 .await;
             let _ = this.update(cx, move |view, cx| {
-                if !serve_generation_is_current(generation, view.serve_generation)
-                    || view.page != Page::Player
-                {
+                // No page gate (issue #34): the generation + media
+                // identity checks below already scope this to the
+                // live session, and the mini-player's episode
+                // buttons need the flags while browsing too.
+                if !serve_generation_is_current(generation, view.serve_generation) {
                     return;
                 }
                 let Some(current) = view.player_media.as_ref() else {
@@ -3296,7 +3352,31 @@ impl VistoraView {
             PlayerCommand::NextEpisode => self.navigate_episode(true, window, cx),
             PlayerCommand::PrevEpisode => self.navigate_episode(false, window, cx),
             PlayerCommand::Fullscreen => {
-                self.set_player_fullscreen(window, !self.player_fullscreen);
+                // OS fullscreen is a full-Player-page layout (the
+                // sync in `sync_fullscreen_layout` exits it off-page),
+                // so a fullscreen gesture aimed at the mini surface
+                // (page double-click/`F` via IPC or polling) expands
+                // to the full player instead of flashing fullscreen.
+                if !matches!(self.page, Page::Player) && self.player_webview.is_some() {
+                    self.page = Page::Player;
+                } else {
+                    self.set_player_fullscreen(window, !self.player_fullscreen);
+                }
+            }
+            PlayerCommand::Expand => {
+                // Mini expand (issue #34): back to the full Player
+                // page with the same WebView session untouched — no
+                // reload, same position. No-op without a live session.
+                if self.player_webview.is_some() {
+                    self.page = Page::Player;
+                }
+            }
+            PlayerCommand::Close => {
+                // Mini close (issue #34): end the session (history
+                // rules unchanged in `close_player`) but STAY on the
+                // current page. The #38 return-page navigation is
+                // exclusive to the full player's Back/OpenExternal.
+                self.close_player(cx);
             }
             PlayerCommand::Back => {
                 if self.player_fullscreen {
@@ -3595,7 +3675,10 @@ impl VistoraView {
         // while ended (no resume seek on a finished
         // session; the next session's first poll applies
         // its own resume).
-        if matches!(self.page, Page::Player)
+        // Live-session gate instead of a page gate (issue #34): the
+        // resume seek is a bridge call on the same single session, so
+        // it applies identically from the mini-player strip.
+        if self.player_webview.is_some()
             && self.player_state.can_embed
             && !self.player_completed
             && serve_generation_is_current(generation_before, self.serve_generation)
@@ -4239,7 +4322,12 @@ impl VistoraView {
     }
 
     fn on_focus_search(&mut self, _: &FocusSearch, window: &mut Window, cx: &mut Context<Self>) {
-        self.close_player(cx);
+        // Browsing to Search keeps a live session in the mini-player
+        // (issue #34); only a session with no WebView to mini-mount
+        // is closed, exactly as before.
+        if navigation_away_should_close_player(self.player_webview.is_some(), Page::Search) {
+            self.close_player(cx);
+        }
         self.page = Page::Search;
         let handle = gpui_kit::Focusable::focus_handle(self.search.read(cx), cx);
         handle.focus(window, cx);
@@ -4271,6 +4359,32 @@ impl VistoraView {
         );
         pages::player::render(&self.player_state, video_slot, handlers.player.clone(), cx)
             .into_any_element()
+    }
+
+    /// Mini-player strip (issue #34): mounted by the root render on
+    /// every non-Player page while a WebView session is live, so the
+    /// same entity stays in the tree (and keeps receiving bounds
+    /// prepaints) across page switches — see
+    /// [`mini_player_should_show`]. Placed in the root column, never
+    /// inside the scrolling page container, so the native surface's
+    /// bounds always match its painted box.
+    fn render_mini_strip(&self, handlers: &PageHandlers, cx: &mut App) -> gpui_kit::AnyElement {
+        let video_slot: gpui_kit::AnyElement = self.player_webview.as_ref().map_or_else(
+            || div().into_any_element(),
+            |webview| webview.clone().into_any_element(),
+        );
+        let poster_path = self
+            .player_media
+            .as_ref()
+            .and_then(|media| media.poster_path.clone());
+        pages::player::render_mini(
+            &self.player_state,
+            poster_path.as_deref(),
+            video_slot,
+            handlers.player.clone(),
+            cx,
+        )
+        .into_any_element()
     }
 
     /// Explore page: library scan state + search-within field wired in,
@@ -4542,7 +4656,11 @@ impl VistoraView {
             let entity = entity.clone();
             Rc::new(move |page, _window, cx| {
                 entity.update(cx, |view, cx| {
-                    if page != Page::Player {
+                    // Issue #34: with a live WebView session the
+                    // sidebar no longer closes the player — the
+                    // session stays mounted as the mini-player while
+                    // browsing. Without one, close as before.
+                    if navigation_away_should_close_player(view.player_webview.is_some(), page) {
                         view.close_player(cx);
                     }
                     view.page = page;
@@ -4821,6 +4939,7 @@ impl Render for VistoraView {
             Self::build_handlers(&entity, &self.explore_query, &self.search);
 
         let fullscreen_player = self.sync_fullscreen_layout(window);
+        let show_mini_player = mini_player_should_show(self.player_webview.is_some(), self.page);
         let status_to_show = if fullscreen_player {
             None
         } else {
@@ -4913,6 +5032,15 @@ impl Render for VistoraView {
                             .child(content),
                     ),
             )
+            // Mini-player strip (issue #34): while a WebView session
+            // is live on a non-Player page, the SAME entity is mounted
+            // here instead of in the page content. Exactly one mount
+            // per frame (full player XOR mini) keeps gpui-webview's
+            // bounds prepaint driving the native surface with no
+            // unmount and no reload — see `mini_player_should_show`.
+            .when(show_mini_player, |this| {
+                this.child(self.render_mini_strip(&handlers, cx))
+            })
     }
 }
 
@@ -5435,6 +5563,58 @@ mod tests {
         // backend `run()` path instead, never here.
         assert!(!close_player_should_record_history(false, false, 120.0));
         assert!(!close_player_should_record_history(false, false, 0.0));
+    }
+
+    #[test]
+    fn mini_player_shows_only_for_a_live_session_off_the_player_page() {
+        use super::mini_player_should_show;
+        use crate::vistora::navigation::Page;
+        // Live session (WebView built) on every browsing page: mini on.
+        for page in [
+            Page::Home,
+            Page::Explore,
+            Page::Search,
+            Page::Watchlist,
+            Page::ContinueWatching,
+            Page::History,
+            Page::Library,
+            Page::Settings,
+            Page::Details,
+        ] {
+            assert!(mini_player_should_show(true, page), "{page:?}");
+        }
+        // The full Player page owns the surface: never mini there.
+        assert!(!mini_player_should_show(true, Page::Player));
+        // No live session (preparing, failed-offer, or closed): no mini,
+        // whatever the page.
+        for page in [Page::Home, Page::Player, Page::Details] {
+            assert!(!mini_player_should_show(false, page), "{page:?}");
+        }
+    }
+
+    #[test]
+    fn navigation_away_closes_player_only_without_a_live_session() {
+        use super::navigation_away_should_close_player;
+        use crate::vistora::navigation::Page;
+        // Browsing away with a live WebView keeps the single session
+        // alive in the mini-player: never close.
+        for target in [Page::Home, Page::Explore, Page::Search, Page::Details] {
+            assert!(
+                !navigation_away_should_close_player(true, target),
+                "{target:?}"
+            );
+        }
+        // No live session: navigating away closes any preparing/served
+        // player state exactly as before the mini-player existed.
+        for target in [Page::Home, Page::Explore, Page::Search, Page::Details] {
+            assert!(
+                navigation_away_should_close_player(false, target),
+                "{target:?}"
+            );
+        }
+        // Navigating *to* the Player page never closes it.
+        assert!(!navigation_away_should_close_player(false, Page::Player));
+        assert!(!navigation_away_should_close_player(true, Page::Player));
     }
 
     fn autoplay_series_ref(episode_label: Option<&str>) -> MediaRef {
