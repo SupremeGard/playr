@@ -444,21 +444,174 @@ fn with_api_key(url: &str, key: &str) -> String {
     format!("{url}{separator}api_key={}", percent_encode(key, false))
 }
 
+/// Replacement text for a redacted `api_key` value in log output.
+const REDACTED: &str = "REDACTED";
+
+/// Percent-decode `text` (`%XX` bytes, lossy UTF-8); invalid escapes are
+/// left as-is. Used only to recognise an `api_key` parameter name in its
+/// encoded spellings — never on the secret value itself.
+fn percent_decode(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let hex_value = |byte: u8| -> Option<u8> {
+        match byte {
+            b'0'..=b'9' => Some(byte - b'0'),
+            b'a'..=b'f' => Some(byte - b'a' + 10),
+            b'A'..=b'F' => Some(byte - b'A' + 10),
+            _ => None,
+        }
+    };
+    let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        let decoded = if bytes[index] == b'%' && index + 2 < bytes.len() {
+            match (hex_value(bytes[index + 1]), hex_value(bytes[index + 2])) {
+                (Some(high), Some(low)) => Some(high << 4 | low),
+                _ => None,
+            }
+        } else {
+            None
+        };
+        if let Some(byte) = decoded {
+            out.push(byte);
+            index += 3;
+        } else {
+            out.push(bytes[index]);
+            index += 1;
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// Whether a raw query parameter name spells `api_key` (percent-decoded,
+/// case-insensitive — defensive: TMDB only ever sends the literal name).
+fn is_api_key_name(raw_name: &str) -> bool {
+    percent_decode(raw_name).eq_ignore_ascii_case("api_key")
+}
+
+/// Copy of `url` with the value of every `api_key` query parameter
+/// replaced by [`REDACTED`]; everything else (path, other parameters and
+/// their order/encoding, fragment) is preserved byte-for-byte, and a URL
+/// without an `api_key` parameter is returned unchanged. Pure.
+///
+/// This is the only form in which a keyed TMDB request URL may reach a
+/// log line: the raw URL carries the credential as `?api_key=...`.
+fn redact_api_key(url: &str) -> String {
+    // The query string is the span between the first `?` and any `#`
+    // fragment; a `?` inside the fragment is not a query.
+    let fragment_at = url.find('#').unwrap_or(url.len());
+    let Some(query_at) = url[..fragment_at].find('?') else {
+        return url.to_string();
+    };
+    let (head, rest) = url.split_at(query_at + 1);
+    let (query, fragment) = rest.split_at(rest.find('#').unwrap_or(rest.len()));
+    let mut redacted = String::with_capacity(url.len());
+    redacted.push_str(head);
+    for (index, segment) in query.split('&').enumerate() {
+        if index > 0 {
+            redacted.push('&');
+        }
+        let name = segment.split('=').next().unwrap_or_default();
+        if is_api_key_name(name) {
+            redacted.push_str("api_key=");
+            redacted.push_str(REDACTED);
+        } else {
+            redacted.push_str(segment);
+        }
+    }
+    redacted.push_str(fragment);
+    redacted
+}
+
+/// Copy of free `text` (typically an error's `Display`) with the value of
+/// every `api_key=` assignment replaced by [`REDACTED`].
+///
+/// Needed because [`crate::search::get_text`] embeds the raw request URL
+/// in its error detail, so logging `%error` verbatim would leak the key
+/// even with the `url` log field redacted. A value runs until the next
+/// `&`, whitespace, quote, or similar delimiter, so surrounding prose
+/// and following parameters survive; text without an `api_key=`
+/// assignment is returned unchanged. Pure.
+fn redact_api_key_in_text(text: &str) -> String {
+    const fn is_delimiter(byte: u8) -> bool {
+        matches!(
+            byte,
+            b'&' | b' '
+                | b'\t'
+                | b'\r'
+                | b'\n'
+                | b'\''
+                | b'"'
+                | b'<'
+                | b'>'
+                | b'`'
+                | b','
+                | b';'
+                | b')'
+                | b']'
+                | b'}'
+        )
+    }
+    let bytes = text.as_bytes();
+    let mut out = String::with_capacity(text.len());
+    let mut copied_up_to = 0;
+    let mut search_from = 0;
+    while let Some(relative) = text[search_from..].find('=') {
+        let eq = search_from + relative;
+        // Parameter name: back to the preceding delimiter (a `?`/`&`
+        // starting a parameter, whitespace before `name=...` in prose,
+        // a quote/bracket, or the start of the text). A literal `=`
+        // inside the token (e.g. `other=api_key=...`) keeps the token
+        // from matching, mirroring query parsing.
+        let mut start = eq;
+        while start > 0 && !is_delimiter(bytes[start - 1]) && bytes[start - 1] != b'?' {
+            start -= 1;
+        }
+        if start < copied_up_to || !is_api_key_name(&text[start..eq]) {
+            search_from = eq + 1;
+            continue;
+        }
+        let value_start = eq + 1;
+        let mut value_end = value_start;
+        while value_end < bytes.len() && !is_delimiter(bytes[value_end]) {
+            value_end += 1;
+        }
+        out.push_str(&text[copied_up_to..=eq]);
+        out.push_str(REDACTED);
+        copied_up_to = value_end;
+        search_from = value_end;
+    }
+    out.push_str(&text[copied_up_to..]);
+    out
+}
+
 /// GET `url` as JSON via `crate::search::get_text` (30 s timeout, shared
 /// user agent, 10 MiB cap — the same failure shape as every search engine).
 /// Any failure is logged at `debug!` and becomes `None`.
+///
+/// `url` carries the TMDB key (`?api_key=...`), and `get_text` embeds the
+/// raw URL in its error detail, so both the `url` field and the error
+/// text are logged only in redacted form ([`redact_api_key`] /
+/// [`redact_api_key_in_text`]).
 fn get_json(url: &str) -> Option<Value> {
     let text = match get_text(url) {
         Ok(text) => text,
         Err(error) => {
-            debug!(%error, url, "metadata: TMDB request failed");
+            debug!(
+                error = %redact_api_key_in_text(&error.to_string()),
+                url = %redact_api_key(url),
+                "metadata: TMDB request failed"
+            );
             return None;
         }
     };
     match serde_json::from_str::<Value>(&text) {
         Ok(value) => Some(value),
         Err(error) => {
-            debug!(%error, url, "metadata: TMDB response was not JSON");
+            debug!(
+                error = %redact_api_key_in_text(&error.to_string()),
+                url = %redact_api_key(url),
+                "metadata: TMDB response was not JSON"
+            );
             None
         }
     }
@@ -640,6 +793,8 @@ fn parse_wikipedia_image(value: &Value) -> Option<String> {
 /// UA 429 (2026-12-12). Any failure becomes `None` (debug-logged).
 fn get_wikipedia_json(url: &str) -> Option<Value> {
     const WIKIPEDIA_USER_AGENT: &str = "Vistora/1.9.0 (https://github.com/SupremeGard/playr)";
+    // Wikipedia URLs carry no key, but log them through the same
+    // redaction as the TMDB paths so no request URL is ever logged raw.
     let mut response = match shared_agent()
         .get(url)
         .header("User-Agent", WIKIPEDIA_USER_AGENT)
@@ -647,7 +802,11 @@ fn get_wikipedia_json(url: &str) -> Option<Value> {
     {
         Ok(response) => response,
         Err(error) => {
-            debug!(%error, url, "metadata: Wikipedia request failed");
+            debug!(
+                error = %redact_api_key_in_text(&error.to_string()),
+                url = %redact_api_key(url),
+                "metadata: Wikipedia request failed"
+            );
             return None;
         }
     };
@@ -659,14 +818,22 @@ fn get_wikipedia_json(url: &str) -> Option<Value> {
     {
         Ok(bytes) => bytes,
         Err(error) => {
-            debug!(%error, url, "metadata: Wikipedia body read failed");
+            debug!(
+                error = %redact_api_key_in_text(&error.to_string()),
+                url = %redact_api_key(url),
+                "metadata: Wikipedia body read failed"
+            );
             return None;
         }
     };
     match serde_json::from_slice::<Value>(&bytes) {
         Ok(value) => Some(value),
         Err(error) => {
-            debug!(%error, url, "metadata: Wikipedia response was not JSON");
+            debug!(
+                error = %redact_api_key_in_text(&error.to_string()),
+                url = %redact_api_key(url),
+                "metadata: Wikipedia response was not JSON"
+            );
             None
         }
     }
@@ -960,6 +1127,115 @@ mod tests {
             "https://api.themoviedb.org/3/movie/603?append_to_response=credits&api_key=KEY"
         );
         assert_eq!(url.matches('?').count(), 1);
+    }
+
+    #[test]
+    fn redact_api_key_table() {
+        // Only param.
+        assert_eq!(
+            redact_api_key("https://api.themoviedb.org/3/movie/popular?api_key=SECRET"),
+            "https://api.themoviedb.org/3/movie/popular?api_key=REDACTED"
+        );
+        // Key in the middle: separators and neighbours preserved.
+        assert_eq!(
+            redact_api_key(
+                "https://api.themoviedb.org/3/search/movie?query=inception&api_key=SECRET&page=1"
+            ),
+            "https://api.themoviedb.org/3/search/movie?query=inception&api_key=REDACTED&page=1"
+        );
+        // Key at the end (the details-URL shape).
+        assert_eq!(
+            redact_api_key(
+                "https://api.themoviedb.org/3/movie/603?append_to_response=credits&api_key=SECRET"
+            ),
+            "https://api.themoviedb.org/3/movie/603?append_to_response=credits&api_key=REDACTED"
+        );
+        // Empty value, and a bare `api_key` with no `=`.
+        assert_eq!(
+            redact_api_key("https://x.test/?api_key=&page=1"),
+            "https://x.test/?api_key=REDACTED&page=1"
+        );
+        assert_eq!(
+            redact_api_key("https://x.test/?api_key&page=1"),
+            "https://x.test/?api_key=REDACTED&page=1"
+        );
+        // Encoded variants: percent-encoded value (incl. encoded `&`/`=`
+        // inside it) is replaced whole; percent-encoded / differently
+        // cased parameter names still match (defensive redaction).
+        assert_eq!(
+            redact_api_key("https://x.test/?api_key=ab%2Fcd%3D%26ef&page=1"),
+            "https://x.test/?api_key=REDACTED&page=1"
+        );
+        assert_eq!(
+            redact_api_key("https://x.test/?api%5Fkey=SECRET&page=1"),
+            "https://x.test/?api_key=REDACTED&page=1"
+        );
+        assert_eq!(
+            redact_api_key("https://x.test/?API_KEY=SECRET"),
+            "https://x.test/?api_key=REDACTED"
+        );
+        // Value containing `=` is replaced whole.
+        assert_eq!(
+            redact_api_key("https://x.test/?api_key=a=b=c&page=1"),
+            "https://x.test/?api_key=REDACTED&page=1"
+        );
+        // Repeated key params are all redacted.
+        assert_eq!(
+            redact_api_key("https://x.test/?api_key=ONE&api_key=TWO"),
+            "https://x.test/?api_key=REDACTED&api_key=REDACTED"
+        );
+        // Fragment is preserved and never treated as query.
+        assert_eq!(
+            redact_api_key("https://x.test/?api_key=SECRET#frag"),
+            "https://x.test/?api_key=REDACTED#frag"
+        );
+        assert_eq!(
+            redact_api_key("https://x.test/path#?api_key=SECRET"),
+            "https://x.test/path#?api_key=SECRET"
+        );
+        // No key: unchanged (incl. no query, empty query, other params,
+        // and a merely similar param name).
+        for url in [
+            "https://x.test/path",
+            "https://x.test/path?",
+            "https://x.test/?query=inception&page=1",
+            "https://x.test/?api_key_extra=SECRET&my_api_key=SECRET2",
+            "https://x.test/?other=api_key%3DSECRET",
+            "",
+        ] {
+            assert_eq!(redact_api_key(url), url, "input: {url:?}");
+        }
+    }
+
+    #[test]
+    fn redact_api_key_in_text_removes_key_from_error_detail() {
+        // `crate::search::get_text` embeds the raw request URL (with the
+        // key) in its error detail; logging `%error` verbatim would leak
+        // the key even if the `url` field itself were redacted.
+        assert_eq!(
+            redact_api_key_in_text(
+                "request to https://api.themoviedb.org/3/movie/popular?api_key=SECRET failed with HTTP 401"
+            ),
+            "request to https://api.themoviedb.org/3/movie/popular?api_key=REDACTED failed with HTTP 401"
+        );
+        // Key in the middle of the embedded URL: following params and
+        // prose survive.
+        assert_eq!(
+            redact_api_key_in_text(
+                "request to https://x.test/?a=1&api_key=SECRET&b=2 failed: boom"
+            ),
+            "request to https://x.test/?a=1&api_key=REDACTED&b=2 failed: boom"
+        );
+        // Encoded parameter name in free text still matches (its
+        // original spelling is preserved; only the value is replaced).
+        assert_eq!(
+            redact_api_key_in_text("failed ?api%5Fkey=SECRET&page=1 boom"),
+            "failed ?api%5Fkey=REDACTED&page=1 boom"
+        );
+        // No key: unchanged.
+        for text in ["request to https://x.test/?a=1 failed", "no url at all", ""] {
+            assert_eq!(redact_api_key_in_text(text), text, "input: {text:?}");
+        }
     }
 
     #[test]

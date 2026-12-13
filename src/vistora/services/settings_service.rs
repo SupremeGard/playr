@@ -37,7 +37,9 @@ pub struct UserSettings {
     pub ytdlp_bin: Option<String>,
     /// TMDB API key (user-supplied, free from themoviedb.org), when set.
     /// Stored in plaintext in this VISTORA-only settings file — anyone
-    /// with access to this file can read it; env `TMDB_API_KEY` remains
+    /// with access to this file can read it (on unix the file is written
+    /// owner-only `0600`, see [`save`], which limits that to the owning
+    /// user but does not encrypt it); env `TMDB_API_KEY` remains
     /// an alternative and a set value here wins over the environment.
     pub tmdb_api_key: Option<String>,
     /// Exact VPN interface name required for torrent playback
@@ -219,12 +221,41 @@ fn load_from(path: &Path) -> UserSettings {
 /// cached TMDB key is invalidated, so the next TMDB call re-reads this
 /// file; a failed save touches neither the file nor the cache.
 ///
+/// This file holds the TMDB key in plaintext (by design — see
+/// [`UserSettings::tmdb_api_key`]), so on unix the temp file is created
+/// owner-only (`0600`, tightened with an explicit `set_permissions`
+/// before any content is written, in case a stale temp file with looser
+/// permissions is lying around) and the rename carries that mode onto
+/// the destination: a pre-existing settings file with looser
+/// permissions is tightened on the next successful save. On non-unix
+/// targets the permission tightening is a no-op.
+///
 /// # Errors
 /// `Err(message)` when validation fails or the file cannot be written.
 pub fn save(settings: &UserSettings) -> Result<(), String> {
+    save_to(&settings_path(), settings)?;
+    // The file changed: drop the metadata service's cached resolved
+    // TMDB key so its next call re-reads settings (and the env vars).
+    // Invalidation happens only here, after `save_to`'s rename has
+    // succeeded — a failed save leaves the cached key untouched.
+    super::metadata_service::invalidate_api_key_cache();
+    Ok(())
+}
+
+/// Write `settings` to `path` atomically (sibling temp file + rename);
+/// the seam [`save`] delegates to with [`settings_path`], split out so
+/// the write — in particular its unix `0600` permissions — is testable
+/// against a tempdir without touching the process-global path.
+///
+/// The mode is set on the temp file *before* the rename, so it carries
+/// onto `path`; tightening an existing loose destination is a side
+/// effect of the rename replacing it. See [`save`] for the rationale.
+///
+/// # Errors
+/// `Err(message)` when validation fails or the file cannot be written.
+fn save_to(path: &Path, settings: &UserSettings) -> Result<(), String> {
     let normalized = settings.normalized();
     normalized.validate()?;
-    let path = settings_path();
     if let Some(parent) = path.parent() {
         if !parent.as_os_str().is_empty() {
             fs::create_dir_all(parent).map_err(|e| e.to_string())?;
@@ -233,14 +264,48 @@ pub fn save(settings: &UserSettings) -> Result<(), String> {
     let text =
         serde_json::to_string_pretty(&to_json_value(&normalized)).map_err(|e| e.to_string())?;
     let temp = path.with_extension("json.tmp");
-    fs::write(&temp, format!("{text}\n")).map_err(|e| e.to_string())?;
-    fs::rename(&temp, &path).map_err(|e| {
+    write_settings_temp(&temp, &format!("{text}\n"))?;
+    fs::rename(&temp, path).map_err(|e| {
         let _ = fs::remove_file(&temp);
         e.to_string()
     })?;
-    // The file changed: drop the metadata service's cached resolved
-    // TMDB key so its next call re-reads settings (and the env vars).
-    super::metadata_service::invalidate_api_key_cache();
+    Ok(())
+}
+
+/// Write `contents` to the sibling temp file at `temp`.
+///
+/// On unix the file is created owner-only (`0600`) via
+/// [`OpenOptionsExt::mode`](std::os::unix::fs::OpenOptionsExt::mode)
+/// and immediately tightened with an explicit `set_permissions(0o600)`
+/// (a stale temp file from an older build would otherwise keep its
+/// looser mode, since `mode` applies only at creation). Tightening
+/// happens before any content is written. On non-unix targets this is
+/// a plain `fs::write`.
+///
+/// # Errors
+/// `Err(message)` when the temp file cannot be created or written.
+fn write_settings_temp(temp: &Path, contents: &str) -> Result<(), String> {
+    #[cfg(unix)]
+    {
+        use std::io::Write as _;
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(temp)
+            .map_err(|e| e.to_string())?;
+        file.set_permissions(fs::Permissions::from_mode(0o600))
+            .map_err(|e| e.to_string())?;
+        file.write_all(contents.as_bytes())
+            .map_err(|e| e.to_string())?;
+    }
+    #[cfg(not(unix))]
+    {
+        fs::write(temp, contents).map_err(|e| e.to_string())?;
+    }
     Ok(())
 }
 
@@ -801,6 +866,51 @@ mod tests {
             0,
             "missing-file load must not create files"
         );
+    }
+
+    /// The settings file holds the plaintext TMDB key, so on unix a
+    /// save must land with owner-only (`0600`) permissions: the temp
+    /// file is created `0600` and the rename carries that mode onto
+    /// the destination, tightening a pre-existing loose file as well
+    /// as a stale loose temp file.
+    ///
+    /// `save` itself resolves the process-global [`settings_path`], so
+    /// this exercises the extracted write helper (`save_to`, the seam
+    /// `save` delegates to) against a tempdir instead of mutating any
+    /// environment/global path.
+    #[cfg(unix)]
+    #[test]
+    fn save_to_writes_owner_only_permissions_on_unix() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let mode_of =
+            |path: &Path| fs::metadata(path).expect("metadata").permissions().mode() & 0o777;
+
+        // Fresh destination (nothing there yet).
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("vistora-settings.json");
+        let mut settings = populated();
+        settings.tmdb_api_key = Some("test-key".to_string());
+        save_to(&path, &settings).expect("save_to fresh");
+        assert_eq!(mode_of(&path), 0o600, "fresh save must be owner-only");
+        assert_eq!(load_from(&path), settings.normalized());
+
+        // Pre-existing destination with loose perms is tightened by the
+        // rename on the next save.
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).expect("loosen destination");
+        assert_eq!(mode_of(&path), 0o644);
+        save_to(&path, &settings).expect("save_to over loose file");
+        assert_eq!(mode_of(&path), 0o600, "loose destination tightened");
+
+        // A stale loose temp file must not carry its mode through the
+        // rename either.
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("vistora-settings.json");
+        let temp = path.with_extension("json.tmp");
+        fs::write(&temp, "stale").expect("write stale temp");
+        fs::set_permissions(&temp, fs::Permissions::from_mode(0o644)).expect("loosen temp");
+        save_to(&path, &settings).expect("save_to over stale temp");
+        assert_eq!(mode_of(&path), 0o600, "stale loose temp tightened");
     }
 
     #[test]
