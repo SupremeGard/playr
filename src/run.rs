@@ -826,6 +826,8 @@ fn magnet(
             start_secs,
             initial_peers: None,
             disable_dht: false,
+            vpn_iface: cli.vpn_iface.as_deref(),
+            allow_no_vpn: cli.allow_no_vpn,
         },
     )
 }
@@ -1005,6 +1007,8 @@ fn serve_magnet_run(
             episode,
             file_hint,
             keep: cli.keep,
+            vpn_iface: cli.vpn_iface.as_deref(),
+            allow_no_vpn: cli.allow_no_vpn,
         },
     )?;
     // The server is live before anything reaches stdout: a caller

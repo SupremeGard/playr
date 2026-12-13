@@ -428,7 +428,9 @@ enum ServeAttemptError {
 }
 
 /// Parse a magnet, pass the fail-closed VPN gate (once per serve,
-/// tracked by `vpn_checked`), and start serving it.
+/// tracked by `vpn_checked`), and start serving it. The gate fields
+/// are also plumbed into the embedded options, so the engine
+/// self-enforces the same gate at its entry point (issue #16).
 fn start_served_magnet(
     magnet: &str,
     vpn_iface: Option<&str>,
@@ -452,9 +454,17 @@ fn start_served_magnet(
             episode,
             file_hint: None,
             keep: false,
+            vpn_iface,
+            allow_no_vpn,
         },
     )
-    .map_err(|error| ServeAttemptError::Retry(error.to_string()))
+    .map_err(|error| match error {
+        // The engine self-enforces the gate (issue #16); a VPN drop
+        // between hits (where the once-per-session pre-check above is
+        // skipped) must keep the fatal semantics, not retry per hit.
+        crate::error::Error::TorrentVpnDown { .. } => ServeAttemptError::Fatal(error.to_string()),
+        error => ServeAttemptError::Retry(error.to_string()),
+    })
 }
 
 /// Report a live session, then keep it here until the handle closes.

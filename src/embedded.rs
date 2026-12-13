@@ -428,27 +428,41 @@ fn parse_adapter_names(output: &str) -> Vec<String> {
 /// adapters; other platforms enumerate nothing and fail closed. This
 /// is a startup check only: there is no mid-stream re-check and no
 /// route-metric check, and pinned librqbit 8.1.1 offers no interface
-/// binding to pin traffic to the tunnel (see the session site).
+/// binding to pin traffic to the tunnel (see the session site). The
+/// engine entry points enforce this themselves at the top of
+/// `start_embedded` (issue #16), so callers need not pre-check —
+/// production callers keep their pre-check for earlier, clearer
+/// failure, and the double check is a cheap interface read.
 ///
 /// # Errors
 ///
 /// Returns [`Error::TorrentVpnDown`] (a usage error: no copy can work,
 /// so `find` treats it as fatal rather than trying the next hit).
 pub(crate) fn ensure_vpn(wanted: Option<&str>, allow_no_vpn: bool) -> Result<()> {
+    #[cfg(target_os = "linux")]
+    {
+        ensure_vpn_linux_at(std::path::Path::new("/sys/class/net"), wanted, allow_no_vpn)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        ensure_vpn_with_present(
+            wanted,
+            allow_no_vpn,
+            vpn_present(&list_interfaces(), wanted),
+        )
+    }
+}
+
+/// The VPN gate decision given whether a matching interface is
+/// present: the explicit `allow_no_vpn` opt-in bypasses (with a
+/// warning), a present interface passes, and anything else fails
+/// closed with [`Error::TorrentVpnDown`]. Split from [`ensure_vpn`]
+/// so the engine entry points and their tests share one decision.
+fn ensure_vpn_with_present(wanted: Option<&str>, allow_no_vpn: bool, present: bool) -> Result<()> {
     if allow_no_vpn {
         warn!("--allow-no-vpn given: starting torrent traffic without a VPN interface check");
         return Ok(());
     }
-    let present = {
-        #[cfg(target_os = "linux")]
-        {
-            vpn_present_linux_at(std::path::Path::new("/sys/class/net"), wanted)
-        }
-        #[cfg(not(target_os = "linux"))]
-        {
-            vpn_present(&list_interfaces(), wanted)
-        }
-    };
     if present {
         Ok(())
     } else {
@@ -459,6 +473,19 @@ pub(crate) fn ensure_vpn(wanted: Option<&str>, allow_no_vpn: bool) -> Result<()>
             ),
         })
     }
+}
+
+/// The Linux VPN gate against a sysfs `root`: the test seam behind
+/// [`ensure_vpn`] (mirroring [`vpn_present_linux_at`], issue #12), so
+/// the engine gate can be exercised against a fake `/sys/class/net`
+/// without depending on the host's real interfaces.
+#[cfg(any(target_os = "linux", test))]
+fn ensure_vpn_linux_at(
+    root: &std::path::Path,
+    wanted: Option<&str>,
+    allow_no_vpn: bool,
+) -> Result<()> {
+    ensure_vpn_with_present(wanted, allow_no_vpn, vpn_present_linux_at(root, wanted))
 }
 
 const VIDEO_EXTENSIONS: &[&str] = &[
@@ -860,13 +887,18 @@ pub(crate) struct EmbeddedOutcome {
 }
 
 /// Play a magnet with the embedded engine and block until the player
-/// exits. The caller has already validated the magnet and passed the
-/// VPN gate; dry-run never reaches here.
+/// exits. The caller has already validated the magnet; dry-run never
+/// reaches here. The VPN gate is self-enforced in `start_embedded`
+/// from `opts` (`vpn_iface`/`allow_no_vpn`), before any torrent is
+/// added (issue #16) — a caller-side pre-check is welcome but not
+/// load-bearing.
 ///
 /// # Errors
 ///
 /// Returns [`Error::EmbeddedTorrentDisabled`] without the
-/// `embedded-torrent` feature, [`Error::TorrentMetadataTimeout`] when
+/// `embedded-torrent` feature, [`Error::TorrentVpnDown`] when no VPN
+/// interface is up and `allow_no_vpn` is false,
+/// [`Error::TorrentMetadataTimeout`] when
 /// no peer serves the metadata in time, [`Error::TorrentNoPlayableFile`]
 /// when the torrent carries no video file,
 /// [`Error::TorrentFileNotFound`] when a `--torrent-file` hint matches
@@ -909,6 +941,12 @@ pub(crate) struct MagnetServeOptions<'a> {
     pub file_hint: Option<&'a str>,
     /// Keep the session directory after the serve wait ends.
     pub keep: bool,
+    /// Exact VPN interface name (`--vpn-iface`) for the fail-closed
+    /// VPN gate, as in [`MagnetPlayOptions`].
+    pub vpn_iface: Option<&'a str>,
+    /// Bypass the fail-closed VPN gate (`--allow-no-vpn`), as in
+    /// [`MagnetPlayOptions`].
+    pub allow_no_vpn: bool,
 }
 
 /// A live embedded serve session: the localhost range server is
@@ -942,8 +980,9 @@ impl ServedMagnet {
 
 /// Start the embedded engine for a magnet and serve the chosen file
 /// over localhost *without* launching a player and *without*
-/// downloading subtitles. The caller has already validated the magnet
-/// and passed the VPN gate; dry-run never reaches here. Nothing is
+/// downloading subtitles. The caller has already validated the magnet;
+/// dry-run never reaches here. The VPN gate is self-enforced in
+/// `start_embedded` from `opts` (issue #16). Nothing is
 /// printed by this function beyond the usual stderr streaming line:
 /// the caller owns the stdout line protocol and the signal wait, and
 /// must call [`ServedMagnet::close`] when the wait ends.
@@ -976,6 +1015,8 @@ pub(crate) fn serve_magnet(
             start_secs: None,
             initial_peers: None,
             disable_dht: false,
+            vpn_iface: opts.vpn_iface,
+            allow_no_vpn: opts.allow_no_vpn,
         };
         start_embedded(magnet, infohash, &play_opts, false, None)
     }
@@ -987,6 +1028,10 @@ pub(crate) fn serve_magnet(
 }
 
 /// Playback choices threaded from the CLI into [`play_magnet`].
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent playback switches threaded verbatim from the CLI; grouping them would hide the mapping"
+)]
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct MagnetPlayOptions<'a> {
     /// Extra arguments appended to the player command.
@@ -1020,6 +1065,16 @@ pub(crate) struct MagnetPlayOptions<'a> {
     /// Production passes `false`; tests set this to guarantee no
     /// external traffic.
     pub disable_dht: bool,
+    /// Exact VPN interface name (`--vpn-iface`) for the fail-closed
+    /// VPN gate enforced in `start_embedded` (issue #16); `None`
+    /// accepts any usual tunnel/desktop-VPN interface.
+    pub vpn_iface: Option<&'a str>,
+    /// Bypass the fail-closed VPN gate (`--allow-no-vpn`).
+    ///
+    /// Production passes the CLI flag verbatim (the GUI never sets
+    /// it); loopback tests set this explicitly, mirroring
+    /// `disable_dht`.
+    pub allow_no_vpn: bool,
 }
 
 /// Resolve an explicit `--sub-pick` against the ranked subtitle
@@ -1259,9 +1314,10 @@ fn play_embedded(
     })
 }
 
-/// Pre-player setup shared by player and serve modes: optionally
-/// ensure the player is installed (skipped in serve mode, where no
-/// player launches), build the runtime/session, add the torrent, wait
+/// Pre-player setup shared by player and serve modes: pass the
+/// self-enforced VPN gate (issue #16), optionally ensure the player
+/// is installed (skipped in serve mode, where no player launches),
+/// build the runtime/session, add the torrent, wait
 /// for metadata, choose the file, (player mode only) resolve and
 /// download the subtitle, then bind the range-server listener and
 /// spawn its accept thread. Returns with the server live; the caller
@@ -1297,8 +1353,18 @@ fn start_embedded(
         keep,
         initial_peers,
         disable_dht,
+        vpn_iface,
+        allow_no_vpn,
         ..
     } = *opts;
+
+    // Self-enforced fail-closed VPN gate (issue #16): every play/serve
+    // path funnels through here (`play_magnet` via `play_embedded`,
+    // `serve_magnet` directly), so no caller can add a torrent with
+    // the VPN down by forgetting its own pre-check. Production
+    // callers already checked; this re-check is a cheap interface
+    // read (name + up-state) and is load-bearing for future callers.
+    ensure_vpn(vpn_iface, allow_no_vpn)?;
 
     if let Some(player) = player {
         player.ensure_installed()?;
@@ -2158,6 +2224,43 @@ mod tests {
     }
 
     #[test]
+    fn engine_vpn_gate_fails_closed_when_no_vpn_is_present() {
+        // `start_embedded` runs this gate before creating its session
+        // or adding any torrent (issue #16), so a down/unpinned tunnel
+        // must trip `TorrentVpnDown` here, at the gate helper.
+        let root = tempfile::tempdir().expect("tempdir");
+        write_fake_iface(root.path(), "tun0", Some("0x90\n"), Some("down\n"));
+        write_fake_iface(root.path(), "eth0", Some("0x1003\n"), Some("up\n"));
+        let err = ensure_vpn_linux_at(root.path(), None, false)
+            .expect_err("no up VPN iface must fail the gate");
+        assert!(
+            matches!(err, Error::TorrentVpnDown { .. }),
+            "expected TorrentVpnDown, got {err:?}"
+        );
+        let err = ensure_vpn_linux_at(root.path(), Some("tun0"), false)
+            .expect_err("a pinned down iface must fail the gate");
+        assert!(
+            matches!(err, Error::TorrentVpnDown { ref wanted } if wanted == "tun0"),
+            "expected TorrentVpnDown for tun0, got {err:?}"
+        );
+    }
+
+    #[test]
+    fn engine_vpn_gate_bypasses_only_with_explicit_allow_no_vpn() {
+        let root = tempfile::tempdir().expect("tempdir");
+        write_fake_iface(root.path(), "tun0", Some("0x90\n"), Some("down\n"));
+        // Same down/absent tunnel, explicit opt-in: the loopback test
+        // fixtures rely on this bypass (issue #16).
+        ensure_vpn_linux_at(root.path(), None, true).expect("allow_no_vpn bypasses the gate");
+        ensure_vpn_linux_at(root.path(), Some("tun0"), true)
+            .expect("allow_no_vpn bypasses even a pinned iface");
+        // And an up pinned iface passes without the bypass.
+        write_fake_iface(root.path(), "wg0", Some("0x1003\n"), Some("up\n"));
+        ensure_vpn_linux_at(root.path(), Some("wg0"), false)
+            .expect("an up pinned iface passes the gate");
+    }
+
+    #[test]
     fn range_parsing_covers_full_open_ended_bounded_and_suffix() {
         assert_eq!(parse_range(None, 1000), ByteRange::Full);
         assert_eq!(
@@ -2691,6 +2794,11 @@ mod tests {
                 // no tracker (`tr=`) parameters.
                 initial_peers: Some(&initial_peers),
                 disable_dht: true,
+                // Loopback only, as with `disable_dht` above: the
+                // engine now self-enforces the VPN gate (issue #16),
+                // and this fixture has no VPN by construction.
+                vpn_iface: None,
+                allow_no_vpn: true,
             };
             let outcome =
                 play_embedded(player, magnet, infohash, &opts).expect("loopback playback");
