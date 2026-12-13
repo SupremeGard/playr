@@ -13,7 +13,7 @@ interface is present (fail-closed; see `--vpn-iface` / `--allow-no-vpn`).
 ```console
 $ playr "https://www.youtube.com/watch?v=aqz-KE-bpKQ"
 $ playr ~/Videos/film.mkv
-$ playr "night of the living dead"     # local library, then YTS / 1337x, then Archive
+$ playr "night of the living dead"     # local library, then Knaben / YTS / 1337x, then Archive
 $ playr "magnet:?xt=urn:btih:..."      # embedded torrent engine, behind the VPN gate
 $ playr -p "mpv --fs" https://youtu.be/aqz-KE-bpKQ
 ```
@@ -99,7 +99,7 @@ playr https://www.youtube.com/watch?v=ID   # VLC, best available quality
 playr ~/Videos/film.mkv                    # local file
 playr https://cdn.example.com/live.m3u8    # direct HLS stream, yt-dlp skipped
 
-playr "night of the living dead"           # local library first, then YTS / 1337x
+playr "night of the living dead"           # local library first, then Knaben / YTS / 1337x
 playr "DC League of Super-Pets"            # your own copy, if it is in ~/Videos
 playr find "sintel" --list                 # show the matches (Knaben, YTS, 1337x, Archive)
 playr find "breaking bad" --season 1 --episode 2 --list   # a specific series episode
@@ -215,7 +215,18 @@ Environment variables:
 | `PLAYR_YTDLP` | Default for `--ytdlp-bin` |
 | `PLAYR_VPN_IFACE` | Default for `--vpn-iface` |
 | `PLAYR_LIBRARY` | Colon-separated folders to scan instead of the defaults |
+| `PLAYR_SUB_LANG` | Default for `--sub-lang` |
+| `PLAYR_SUB_PICK` | Default for `--sub-pick` |
 | `PLAYR_LOG` | Log filter, e.g. `playr=debug`; overrides `-v` |
+| `PLAYR_NO_AUTO_DOWNLOAD` | Set to disable automatic managed `yt-dlp`/`ffmpeg` downloads |
+| `PLAYR_BLOCKED_SOURCES` | Colon-separated extra blocked sources for the adult-content filter |
+| `PLAYR_MODERATION_ADMIN` | `1` lets `--allow-adult` take effect (admin override; adult blocking otherwise stays on) |
+| `PLAYR_NSFW_ENDPOINT`, `PLAYR_NSFW_API_KEY`, `PLAYR_NSFW_THRESHOLD` | Optional NSFW image-moderation endpoint, API-key header, and score threshold (default `0.5`) |
+| `PLAYR_VISTORA_WAYLAND` | `1` forces Vistora's native Wayland window (integrated player then unavailable) |
+| `TMDB_API_KEY`, `PLAYR_TMDB_API_KEY` | Vistora TMDB key from the environment (a saved Settings value wins) |
+
+Further internal/test-only `PLAYR_*` overrides (engine endpoints, managed-tool
+download URLs/checksums) are documented at their use sites in the source.
 
 ## 6. How it works
 
@@ -383,7 +394,7 @@ toggle). See `docs/vistora-architecture.md` for the layered design
 | Wrong player opens | `--player` wins over everything; check `command -v vlc` resolves to the binary you expect. |
 | VLC decodes on the iGPU (`Using Intel iHD driver`) | On NVIDIA hybrid laptops VLC prefers VA-API. Force the dGPU: add `[avcodec]` / `avcodec-hw=vdpau_avcodec` to `~/.config/vlc/vlcrc` (VLC 3.0 also accepts `--avcodec-hw=vdpau`). Confirm with `nvidia-smi pmon`. |
 | `--print-url` exits 2 | That stream needs video+audio merging, so it has no single URL. Use playback or `-d` instead. |
-| `no playable match for "…"` (exit 3) | Neither your library, YTS, 1337x Movies, nor the curated Archive catalog has a film under those words. Try fewer words, check spelling, or pass a file/URL. |
+| `no playable match for "…"` (exit 3) | Neither your library, Knaben, YTS, 1337x Movies, nor the curated Archive catalog has a film under those words. Try fewer words, check spelling, or pass a file/URL. |
 | Magnet plays the wrong language or quality | The embedded engine picks the requested episode's file, else the largest video file; there is no per-file picker yet. |
 | `VPN is not connected: no … interface found` (exit 2) | Connect your VPN first (the name must match `--vpn-iface`, or be one of `tun0`/`tun1`/`wg0`/`wg1`/`tailscale0`); or pass `--allow-no-vpn` to proceed unprotected. |
 | `invalid magnet link: …` | The magnet could not be parsed offline (e.g. a truncated infohash); copy the full link. |
@@ -412,12 +423,17 @@ cargo test
 RUSTDOCFLAGS="-D warnings" cargo doc --no-deps
 ```
 
-The test suite is 224 unit tests (including proptest properties for the
-parsers and normalisation), 91 end-to-end tests that run the real binary
-against fake `yt-dlp` and player shell scripts plus a loopback fixture
-HTTP server, and 6 doctests, so
-nothing touches the network. CI (`.github/workflows/ci.yml`) runs the same
-commands, the rustdoc build, an MSRV (Rust 1.100) check, and a release build.
+The test suite (counts by `#[test]` at time of writing) is 309 unit tests
+in the library modules under `src/` (excluding `src/vistora/` and `src/bin/`;
+including proptest properties for the parsers and normalisation), 91
+end-to-end tests in `tests/cli.rs` that run the real binary against fake
+`yt-dlp` and player shell scripts plus a loopback fixture HTTP server, and
+6 doctests — about 406 tests in the default (no extra features) harness, so
+nothing touches the network. Feature-gated tests are not in that count:
+166 Vistora tests compile only under `--features vistora`, and 28
+`playr-gui` binary tests only under `--features gui`. CI
+(`.github/workflows/ci.yml`) runs the same commands, the rustdoc build,
+an MSRV (Rust 1.100) check, and a release build.
 
 Project layout:
 

@@ -47,12 +47,14 @@ path = "tests/vistora_ui.rs"
 required-features = ["vistora-tests"]
 
 [dependencies]
-# Embedded torrent client, pinned =8.1.1: the 9.x line (and its
-# transitive atoi 3 / newest url/icu/uuid pins) declares rustc > 1.85,
-# while 8.1.1 builds on MSRV 1.85 — Cargo.lock additionally pins a few
-# transitive versions (url, encoding_rs, idna_adapter, darling,
-# serde_with, uuid, parking_lot, atoi, leaky-bucket) to the newest
-# 1.85-compatible releases. Minimal features: no http-api server/client
+# Embedded torrent client, pinned =8.1.1 (chosen under the former 1.85
+# MSRV floor and retained unchanged after the raise to 1.100 in 1.9.0 —
+# see CHANGELOG): the 9.x line (and its transitive atoi 3 / newest
+# url/icu/uuid pins) declares rustc > 1.85, while 8.1.1 builds on 1.85 —
+# Cargo.lock additionally pins a few transitive versions (url,
+# encoding_rs, idna_adapter, darling, serde_with, uuid, parking_lot,
+# atoi, leaky-bucket) to the newest releases compatible with that
+# original 1.85 floor. Minimal features: no http-api server/client
 # and no postgres; rust-tls gives HTTPS tracker announces without
 # linking OpenSSL. tokio is declared explicitly because the range
 # server bridges its async FileStream API via a runtime Handle.
@@ -69,7 +71,9 @@ tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 serde_json = "1.0"
 # In-process HTTP for every built-in search engine (and tool downloads):
 # replaces the curl subprocess. ureq 3.6 declares rust-version 1.85,
-# matching our MSRV exactly. The rustls-no-provider build plus the
+# which matched the MSRV floor in force when this pin was chosen; the
+# pin is retained unchanged after the raise to 1.100 in 1.9.0. The
+# rustls-no-provider build plus the
 # explicit ring provider below (installed in main) keeps ONE crypto
 # backend in the binary: ureq's default aws-lc-rs clashed at link time
 # with librqbit/reqwest's ring on aarch64-musl (duplicate symbols).
@@ -78,8 +82,9 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 # SHA-256 verification of self-provisioned tools (src/tools.rs): a pinned
 # checksum is only worth having if it is computed in-process, not by
 # shelling out to sha256sum (which may itself be absent). This is the sole
-# new runtime dependency; sha2 0.10.x builds on the 1.85 MSRV (verified
-# with `cargo +1.85 test`).
+# new runtime dependency; sha2 0.10.x builds on the 1.85 floor in force
+# when it was chosen (verified then with `cargo +1.85 test`) and is
+# retained unchanged after the raise to 1.100 in 1.9.0.
 sha2 = "0.10"
 # SIGPIPE disposition reset in the binary (src/main.rs): restores the
 # conventional Unix behaviour so `playr … | head` exits quietly instead
@@ -88,16 +93,19 @@ libc = "0.2.191"
 # SIGTERM/SIGINT wait for --serve modes (src/run.rs): the iterator API
 # blocks a plain thread on a signal pipe, so the serve wait never needs
 # to block_on inside the embedded engine's tokio runtime. Pinned =0.4.6
-# (declares rust-version 1.66; verified on MSRV 1.85, see below) — only
-# the iterator feature (no low-level/channel extras).
+# (declares rust-version 1.66; verified on the then-MSRV 1.85 and
+# retained unchanged after the raise to 1.100 in 1.9.0) — only the
+# iterator feature (no low-level/channel extras).
 signal-hook = { version = "=0.4.6", default-features = false, features = ["iterator"] }
-# egui front-end, pinned =0.32.0: 0.33+ declares rust-version 1.88 (0.38
-# declares 1.95) while 0.32.0 declares exactly our MSRV 1.85 (verified
-# with `cargo +1.85 check --features gui`). Optional behind `gui`;
-# default features trimmed to the native glow/wayland/x11 path.
-# Cargo.lock additionally pins three transitive gui deps to the newest
-# 1.85-compatible releases (calloop 0.14.4, image 0.25.9,
-# wayland-protocols 0.32.12) — their newer releases declare >1.85.
+# egui front-end, pinned =0.32.0 (chosen under the former 1.85 MSRV
+# floor and retained unchanged after the raise to 1.100 in 1.9.0):
+# 0.33+ declares rust-version 1.88 (0.38 declares 1.95) while 0.32.0
+# declares 1.85 (verified then with `cargo +1.85 check --features gui`).
+# Optional behind `gui`; default features trimmed to the native
+# glow/wayland/x11 path. Cargo.lock additionally pins three transitive
+# gui deps to the newest releases compatible with that original 1.85
+# floor (calloop 0.14.4, image 0.25.9, wayland-protocols 0.32.12) —
+# their newer releases declare >1.85.
 eframe = { version = "=0.32.0", optional = true, default-features = false, features = ["default_fonts", "glow", "wayland", "x11"] }
 # VISTORA desktop app: the single sanctioned GUI dependency for the new
 # front-end (GPUI + styled components via gpui_kit::*). Opt-in only; see

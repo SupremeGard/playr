@@ -1,11 +1,9 @@
 # playr VLC extension (packaging)
 
-This directory ships the installer for a future **in-VLC search
-extension** for playr: a single-file VLC Lua extension, `playr.lua`,
-that would add search inside VLC itself, in VLC's own View menu and
-dialog widgets, instead of in a separate companion window. See
-[`docs/vlc-lua-plan.md`](../../docs/vlc-lua-plan.md) for the plan and
-rationale.
+This directory ships `playr.lua`, a complete single-file VLC 3.0 Lua
+extension that adds search inside VLC itself, in VLC's own View menu
+and dialog widgets, instead of in a separate companion window. It is
+playr's primary GUI (see the main README, section 7).
 
 The shipped extension is a single self-contained file: it embeds its
 JSON decoder inline. There is no separate `json.lua` to install
@@ -13,21 +11,30 @@ alongside it.
 
 ## Status
 
-The extension itself is in spike/prototype phase and **does not work
-today**. A parallel spike is prototyping `playr.lua` to answer the
-open transport question (how the sandboxed extension Lua talks to
-the `playr` binary — subprocess vs. a localhost HTTP mode); see the
-plan document. This directory ships the installer ahead of the
-extension so that, once a `playr.lua` exists, installing it is a
-solved, tested step. Until then, `install.sh` will fail cleanly with
-a "not found" error, by design.
+Working. From VLC's View menu (**playr search**), the extension
+opens a dialog with a query field plus quality/season/episode
+fields, a results list, and Play, Next episode, and Continue
+buttons, and a history panel (Refresh / Play history). Playback
+stays in the same VLC window via `playlist.add`: archive/direct
+results are resolved with `find --pick N --print-url`, while
+magnet/page results are handed to `playr --serve` /
+`playr find … --serve-find --pick N` (URL on line 1, `PID <n>` on
+line 2) so the embedded torrent engine serves them over localhost.
+
+Every backend call shells out to the `playr` binary via
+`io.popen` (`find --list --json` for search, `history --json` for
+the history panel) — searches block the VLC UI thread while they
+run, which is the accepted v1 behaviour. `install.sh` installs the
+shipped `playr.lua` next to it; it fails with a "not found" error
+only if that file is missing.
 
 ## Requirements
 
 - VLC 3.0.x (the extension targets the VLC 3.0 Lua API; VLC 4 may
   change that API).
-- The `playr` binary reachable on `PATH`, or installed as a sibling
-  of the extension, per the final extension's lookup.
+- The `playr` binary: `$PLAYR_BIN` when set, otherwise `playr` on
+  `PATH` (the extension's resolver also supports an injected
+  sibling directory, but the VLC runtime calls it without one).
 
 ## Install
 
@@ -76,8 +83,8 @@ cp playr.lua ~/.local/share/vlc/lua/extensions/
 ## Enable
 
 Restart VLC after installing. The extension then appears in VLC's
-own **View** menu; enable it there. (Exact menu label is whatever
-the shipped extension declares — the spike has not finalised it.)
+own **View** menu as **playr search** (the descriptor's
+`shortdesc`); enable it there.
 
 ## Uninstall
 

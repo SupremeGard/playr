@@ -23,8 +23,8 @@ use crate::media::Height;
                   other player.\n\nWeb pages are resolved to a real stream URL with \
                   yt-dlp first; direct media URLs and local files skip that step.\n\n\
                   Give a plain title instead of a URL and playr checks your local \
-                  film folders first, then the torrent indexes YTS and 1337x Movies \
-                  (the main search engines; the match is played from its magnet \
+                  film folders first, then Knaben, then the torrent indexes YTS and \
+                  1337x Movies (the main search engines; the match is played from its magnet \
                   link by the embedded torrent engine), and finally the Internet \
                   Archive film collection, and plays the best match.\n\n\
                   A magnet: link is played by the embedded torrent engine, which \
@@ -110,8 +110,8 @@ pub struct Cli {
     #[arg(long, global = true)]
     pub no_library: bool,
 
-    /// Do not search the torrent indexes (YTS, 1337x Movies); search only
-    /// the Internet Archive film collection
+    /// Do not search the torrent engines (Knaben, YTS, 1337x Movies);
+    /// search only the Internet Archive film collection
     #[arg(long, global = true)]
     pub no_torrent: bool,
 
@@ -217,7 +217,7 @@ pub struct Cli {
 /// Subcommands.
 #[derive(Debug, Subcommand)]
 pub enum Command {
-    /// Search YTS and 1337x Movies (then the Internet Archive) and play the best match
+    /// Search Knaben, YTS and 1337x Movies (then the Internet Archive) and play the best match
     Find(FindArgs),
 
     /// Ensure a working yt-dlp is available, downloading a managed copy if needed

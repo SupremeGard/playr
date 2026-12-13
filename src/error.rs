@@ -199,7 +199,7 @@ pub enum Error {
 
     /// A title search found nothing playable.
     #[error(
-        "no playable match for \"{0}\" in the local library, YTS, 1337x Movies, or the Internet Archive film collection\n  \
+        "no playable match for \"{0}\" in the local library, Knaben, YTS, 1337x Movies, or the Internet Archive film collection\n  \
          try different words, or pass a URL or a file directly"
     )]
     NoMatch(String),

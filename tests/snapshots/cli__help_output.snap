@@ -6,14 +6,14 @@ Play a web page, stream URL, or media file in VLC (default) or any other player.
 
 Web pages are resolved to a real stream URL with yt-dlp first; direct media URLs and local files skip that step.
 
-Give a plain title instead of a URL and playr checks your local film folders first, then the torrent indexes YTS and 1337x Movies (the main search engines; the match is played from its magnet link by the embedded torrent engine), and finally the Internet Archive film collection, and plays the best match.
+Give a plain title instead of a URL and playr checks your local film folders first, then Knaben, then the torrent indexes YTS and 1337x Movies (the main search engines; the match is played from its magnet link by the embedded torrent engine), and finally the Internet Archive film collection, and plays the best match.
 
 A magnet: link is played by the embedded torrent engine, which requires a VPN interface unless --allow-no-vpn is given.
 
 Usage: playr [OPTIONS] [URL_OR_FILE] [-- <PLAYER_ARGS>...] [COMMAND]
 
 Commands:
-  find     Search YTS and 1337x Movies (then the Internet Archive) and play the best match
+  find     Search Knaben, YTS and 1337x Movies (then the Internet Archive) and play the best match
   setup    Ensure a working yt-dlp is available, downloading a managed copy if needed
   doctor   Print diagnostics for the player, yt-dlp, ffmpeg, VPN, and history path
   history  Show watch history, most recent first
@@ -78,7 +78,7 @@ Options:
           Do not search local film folders; go straight to the catalog
 
       --no-torrent
-          Do not search the torrent indexes (YTS, 1337x Movies); search only the Internet Archive film collection
+          Do not search the torrent engines (Knaben, YTS, 1337x Movies); search only the Internet Archive film collection
 
       --allow-adult
           Allow adult/pornographic titles in title-search results.
