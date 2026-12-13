@@ -63,6 +63,31 @@ pub struct TmdbTitle {
     pub cast: Vec<String>,
 }
 
+/// One page of a TMDB list response (issue #37): the parsed titles plus
+/// the server-reported paging fields. `page`/`total_pages` are TMDB's
+/// 1-based values; when the payload omits them, `page` defaults to 1 and
+/// `total_pages` to that page, so [`TmdbPage::has_next`] is false rather
+/// than paging blindly. Titles are already adult-filtered at parse time
+/// ([`parse_title`] rejects `adult == true`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct TmdbPage {
+    /// Parsed (non-adult) titles on this page, in server order.
+    pub titles: Vec<TmdbTitle>,
+    /// 1-based page number this payload reports (1 when absent).
+    pub page: u32,
+    /// Total pages the server reports for this list (the fetched page
+    /// when absent).
+    pub total_pages: u32,
+}
+
+impl TmdbPage {
+    /// Whether a further page exists after this one.
+    #[must_use]
+    pub const fn has_next(&self) -> bool {
+        self.page < self.total_pages
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Pure parsing (unit-testable, no network)
 // ---------------------------------------------------------------------------
@@ -241,6 +266,39 @@ pub fn parse_title(value: &Value, media_type: &str) -> Option<TmdbTitle> {
         genre_ids: parse_genre_ids(value),
         cast: parse_cast(value),
     })
+}
+
+/// TMDB pages are 1-based; clamp a caller-supplied 0 to the first page.
+const fn normalize_page(page: u32) -> u32 {
+    if page == 0 {
+        1
+    } else {
+        page
+    }
+}
+
+/// Parse a TMDB list payload into one [`TmdbPage`]: titles via
+/// [`parse_results`] (adult-filtered), `page`/`total_pages` from the
+/// payload when present. Missing/invalid `page` defaults to 1 and
+/// missing/invalid `total_pages` defaults to the page itself, so
+/// pagination stops instead of looping on an unpaged payload. Pure.
+fn parse_page(value: &Value, media_type: &str) -> TmdbPage {
+    let page = value
+        .get("page")
+        .and_then(json_i64)
+        .and_then(|page| u32::try_from(page).ok())
+        .map_or(1, normalize_page);
+    let total_pages = value
+        .get("total_pages")
+        .and_then(json_i64)
+        .and_then(|total| u32::try_from(total).ok())
+        .filter(|total| *total >= page)
+        .unwrap_or(page);
+    TmdbPage {
+        titles: parse_results(value, media_type),
+        page,
+        total_pages,
+    }
 }
 
 /// Parse a TMDB list payload (`results` array) into titles.
@@ -702,9 +760,11 @@ enum CacheKey {
     },
     Trending {
         media_type: &'static str,
+        page: u32,
     },
     Popular {
         media_type: &'static str,
+        page: u32,
     },
     Details {
         media_type: &'static str,
@@ -827,11 +887,12 @@ impl<V: Clone> TtlCache<V> {
     }
 }
 
-/// The process-wide caches, created on first use.
-static LIST_CACHE: std::sync::OnceLock<TtlCache<Vec<TmdbTitle>>> = std::sync::OnceLock::new();
+/// The process-wide caches, created on first use. List entries are
+/// [`TmdbPage`]s (search wraps its single page as page 1 of 1).
+static LIST_CACHE: std::sync::OnceLock<TtlCache<TmdbPage>> = std::sync::OnceLock::new();
 static DETAILS_CACHE: std::sync::OnceLock<TtlCache<TmdbTitle>> = std::sync::OnceLock::new();
 
-fn list_cache() -> &'static TtlCache<Vec<TmdbTitle>> {
+fn list_cache() -> &'static TtlCache<TmdbPage> {
     LIST_CACHE.get_or_init(|| TtlCache::new(CACHE_MAX_ENTRIES))
 }
 
@@ -880,81 +941,122 @@ pub fn search(query: &str, media_type: &str) -> Vec<TmdbTitle> {
             Instant::now(),
             LIST_TTL,
             key_fingerprint(&key),
-            || get_json(&url).map(|value| parse_results(&value, kind)),
+            || {
+                get_json(&url).map(|value| TmdbPage {
+                    titles: parse_results(&value, kind),
+                    page: 1,
+                    total_pages: 1,
+                })
+            },
         )
-        .unwrap_or_default()
+        .map_or_else(Vec::new, |page| page.titles)
 }
 
-/// Today's trending titles for `media_type` (`movie` or `tv`; `series` is
-/// accepted as an alias for `tv`).
-///
-/// Blocking network work — call from a background executor. Cached for
-/// [`LIST_TTL`]; a failed refetch serves the stale cached list when one
-/// exists. Returns an empty vec when no API key is configured, the media
-/// type is unusable, or the request fails with nothing cached.
+/// URL for the trending endpoint for an already-normalised `kind`
+/// (`movie` / `tv`) and 1-based `page`, with the API key appended via
+/// [`with_api_key`]. Pure.
+fn trending_url(kind: &str, key: &str, page: u32) -> String {
+    let base = format!(
+        "{API_BASE}/trending/{kind}/day?page={}",
+        normalize_page(page)
+    );
+    with_api_key(&base, key)
+}
+
+/// Today's trending titles, page 1 (the historical Home behaviour).
+/// See [`trending_page`].
 #[must_use]
 pub fn trending(media_type: &str) -> Vec<TmdbTitle> {
+    trending_page(media_type, 1).map_or_else(Vec::new, |page| page.titles)
+}
+
+/// One 1-based page of today's trending titles for `media_type`
+/// (`movie` or `tv`; `series` is accepted as an alias for `tv`; `page`
+/// 0 clamps to 1), with the server-reported `total_pages`.
+///
+/// Blocking network work — call from a background executor. Cached per
+/// (media type, page) for [`LIST_TTL`]; a failed refetch serves the
+/// stale cached page when one exists. Returns `None` — distinct from a
+/// genuinely empty page — when no API key is configured, the media type
+/// is unusable, or the request fails with nothing cached, so callers
+/// doing "load more" can keep their existing items and offer a retry.
+#[must_use]
+pub fn trending_page(media_type: &str, page: u32) -> Option<TmdbPage> {
     let Some(kind) = normalize_media_type(media_type) else {
         debug!(
             media_type,
             "metadata: ignoring trending for unknown media type"
         );
-        return Vec::new();
+        return None;
     };
     let Some(key) = api_key() else {
         debug!("metadata: no TMDB API key configured; trending skipped");
-        return Vec::new();
+        return None;
     };
-    let base = format!("{API_BASE}/trending/{kind}/day");
-    let url = with_api_key(&base, &key);
-    list_cache()
-        .get(
-            CacheKey::Trending { media_type: kind },
-            Instant::now(),
-            LIST_TTL,
-            key_fingerprint(&key),
-            || get_json(&url).map(|value| parse_results(&value, kind)),
-        )
-        .unwrap_or_default()
+    let page = normalize_page(page);
+    let url = trending_url(kind, &key, page);
+    list_cache().get(
+        CacheKey::Trending {
+            media_type: kind,
+            page,
+        },
+        Instant::now(),
+        LIST_TTL,
+        key_fingerprint(&key),
+        || get_json(&url).map(|value| parse_page(&value, kind)),
+    )
 }
 
 /// URL for the popular-titles endpoint for an already-normalised `kind`
-/// (`movie` / `tv`), with the API key appended via [`with_api_key`]. Pure.
-fn popular_url(kind: &str, key: &str) -> String {
-    let base = format!("{API_BASE}/{kind}/popular");
+/// (`movie` / `tv`) and 1-based `page`, with the API key appended via
+/// [`with_api_key`]. Pure.
+fn popular_url(kind: &str, key: &str, page: u32) -> String {
+    let base = format!("{API_BASE}/{kind}/popular?page={}", normalize_page(page));
     with_api_key(&base, key)
 }
 
-/// Popular titles for `media_type` (`movie` or `tv`; `series` is accepted
-/// as an alias for `tv`).
-///
-/// Blocking network work — call from a background executor. Cached for
-/// [`LIST_TTL`]; a failed refetch serves the stale cached list when one
-/// exists. Returns an empty vec when no API key is configured, the media
-/// type is unusable, or the request fails with nothing cached.
+/// Popular titles, page 1 (the historical Home behaviour).
+/// See [`popular_page`].
 #[must_use]
 pub fn popular(media_type: &str) -> Vec<TmdbTitle> {
+    popular_page(media_type, 1).map_or_else(Vec::new, |page| page.titles)
+}
+
+/// One 1-based page of popular titles for `media_type` (`movie` or
+/// `tv`; `series` is accepted as an alias for `tv`; `page` 0 clamps to
+/// 1), with the server-reported `total_pages`.
+///
+/// Blocking network work — call from a background executor. Cached per
+/// (media type, page) for [`LIST_TTL`]; a failed refetch serves the
+/// stale cached page when one exists. Returns `None` — distinct from a
+/// genuinely empty page — when no API key is configured, the media type
+/// is unusable, or the request fails with nothing cached, so callers
+/// doing "load more" can keep their existing items and offer a retry.
+#[must_use]
+pub fn popular_page(media_type: &str, page: u32) -> Option<TmdbPage> {
     let Some(kind) = normalize_media_type(media_type) else {
         debug!(
             media_type,
             "metadata: ignoring popular for unknown media type"
         );
-        return Vec::new();
+        return None;
     };
     let Some(key) = api_key() else {
         debug!("metadata: no TMDB API key configured; popular skipped");
-        return Vec::new();
+        return None;
     };
-    let url = popular_url(kind, &key);
-    list_cache()
-        .get(
-            CacheKey::Popular { media_type: kind },
-            Instant::now(),
-            LIST_TTL,
-            key_fingerprint(&key),
-            || get_json(&url).map(|value| parse_results(&value, kind)),
-        )
-        .unwrap_or_default()
+    let page = normalize_page(page);
+    let url = popular_url(kind, &key, page);
+    list_cache().get(
+        CacheKey::Popular {
+            media_type: kind,
+            page,
+        },
+        Instant::now(),
+        LIST_TTL,
+        key_fingerprint(&key),
+        || get_json(&url).map(|value| parse_page(&value, kind)),
+    )
 }
 
 /// Full details for one title (`media_type` as in [`search`], `id` is the
@@ -1362,13 +1464,70 @@ mod tests {
     #[test]
     fn popular_url_builds_expected_endpoint() {
         assert_eq!(
-            popular_url("movie", "KEY"),
-            "https://api.themoviedb.org/3/movie/popular?api_key=KEY"
+            popular_url("movie", "KEY", 1),
+            "https://api.themoviedb.org/3/movie/popular?page=1&api_key=KEY"
         );
         assert_eq!(
-            popular_url("tv", "KEY"),
-            "https://api.themoviedb.org/3/tv/popular?api_key=KEY"
+            popular_url("tv", "KEY", 1),
+            "https://api.themoviedb.org/3/tv/popular?page=1&api_key=KEY"
         );
+    }
+
+    #[test]
+    fn paged_urls_carry_page_param_and_popular_page1_shape() {
+        assert_eq!(
+            popular_url("movie", "KEY", 1),
+            "https://api.themoviedb.org/3/movie/popular?page=1&api_key=KEY"
+        );
+        assert_eq!(
+            popular_url("tv", "KEY", 3),
+            "https://api.themoviedb.org/3/tv/popular?page=3&api_key=KEY"
+        );
+        assert_eq!(
+            trending_url("movie", "KEY", 2),
+            "https://api.themoviedb.org/3/trending/movie/day?page=2&api_key=KEY"
+        );
+        // Page 0 is clamped to TMDB's 1-based first page.
+        assert_eq!(
+            trending_url("tv", "KEY", 0),
+            "https://api.themoviedb.org/3/trending/tv/day?page=1&api_key=KEY"
+        );
+    }
+
+    #[test]
+    fn parse_page_reads_total_pages_and_filters_adult() {
+        let value = json!({
+            "page": 2,
+            "total_pages": 7,
+            "total_results": 140,
+            "results": [
+                { "id": 1, "title": "Keep", "release_date": "2020-01-01" },
+                { "id": 2, "title": "Drop", "adult": true }
+            ]
+        });
+        let page = parse_page(&value, "movie");
+        assert_eq!(page.page, 2);
+        assert_eq!(page.total_pages, 7);
+        assert_eq!(page.titles.len(), 1, "adult=true rejected at parse");
+        assert_eq!(page.titles[0].title, "Keep");
+        assert!(page.has_next());
+    }
+
+    #[test]
+    fn parse_page_defaults_when_paging_fields_missing() {
+        let value = json!({ "results": [{ "id": 1, "title": "Only" }] });
+        let page = parse_page(&value, "movie");
+        assert_eq!(page.page, 1);
+        // Unknown total defaults to the fetched page itself: listing
+        // stops instead of paging blindly forever.
+        assert_eq!(page.total_pages, 1);
+        assert!(!page.has_next());
+        let last = TmdbPage {
+            titles: Vec::new(),
+            page: 3,
+            total_pages: 3,
+        };
+        assert!(!last.has_next());
     }
 
     #[test]
@@ -1683,6 +1842,7 @@ mod tests {
         let ttl = Duration::from_secs(60);
         let key = CacheKey::Trending {
             media_type: "movie",
+            page: 1,
         };
 
         let cache: TtlCache<Vec<TmdbTitle>> = TtlCache::new(512);
@@ -1793,9 +1953,15 @@ mod tests {
             },
             CacheKey::Trending {
                 media_type: "movie",
+                page: 1,
+            },
+            CacheKey::Trending {
+                media_type: "movie",
+                page: 2,
             },
             CacheKey::Popular {
                 media_type: "movie",
+                page: 1,
             },
         ];
         for (index, key) in keys.iter().enumerate() {
@@ -1824,7 +1990,10 @@ mod tests {
         use std::time::Duration;
 
         let cache: TtlCache<Vec<TmdbTitle>> = TtlCache::new(512);
-        let key = CacheKey::Popular { media_type: "tv" };
+        let key = CacheKey::Popular {
+            media_type: "tv",
+            page: 1,
+        };
         let t0 = Instant::now();
         let ttl = Duration::from_secs(60);
         let calls = Cell::new(0_usize);

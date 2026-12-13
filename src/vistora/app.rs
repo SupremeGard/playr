@@ -28,7 +28,7 @@ use super::pages;
 use super::pages::history::LoadState;
 use super::pages::player::{PlayerCommand, PlayerUiState};
 use super::pages::search::SearchState;
-use super::services::catalog_service::CatalogFilters;
+use super::services::catalog_service::{CatalogFilters, ExploreSource, PagedCatalog};
 use super::services::diagnostics_service::{self, Diagnostics};
 use super::services::episode_service::{self, SeriesEpisodes};
 use super::services::history_service::{self, HistoryItem};
@@ -380,6 +380,20 @@ pub struct VistoraView {
     popular_movies: Vec<MediaRef>,
     popular_tv: Vec<MediaRef>,
     catalog_filters: CatalogFilters,
+    /// Explore source tab (issue #37): Library by default.
+    explore_source: ExploreSource,
+    /// Accumulated TMDB pages for the remote Explore sources.
+    explore_catalog: PagedCatalog,
+    /// Initial remote-page load state for Explore.
+    explore_remote_state: LoadState,
+    /// A "load more" fetch is in flight.
+    explore_loading_more: bool,
+    /// Last remote Explore fetch failure note (items are kept).
+    explore_load_error: Option<String>,
+    /// Stale-completion guard for remote Explore fetches: bumped on
+    /// every fetch start and source switch; completions capturing an
+    /// old value are no-ops.
+    explore_generation: u64,
     search_filters: CatalogFilters,
     settings: UserSettings,
     settings_player: Entity<InputState>,
@@ -1238,6 +1252,7 @@ impl VistoraView {
     }
 
     /// Build the shell and kick off the initial background loads.
+    #[allow(clippy::too_many_lines)]
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let search = cx.new(|cx| {
             InputState::new(window, cx)
@@ -1308,6 +1323,12 @@ impl VistoraView {
             popular_movies: Vec::new(),
             popular_tv: Vec::new(),
             catalog_filters: CatalogFilters::default(),
+            explore_source: ExploreSource::Library,
+            explore_catalog: PagedCatalog::new(),
+            explore_remote_state: LoadState::Ready,
+            explore_loading_more: false,
+            explore_load_error: None,
+            explore_generation: 0,
             search_filters: CatalogFilters::default(),
             settings,
             settings_player: settings_inputs.player,
@@ -1388,6 +1409,145 @@ impl VistoraView {
                 view.trending_tv = tv;
                 view.popular_movies = popular_movies;
                 view.popular_tv = popular_tv;
+                cx.notify();
+            });
+        });
+        self.tasks.push(task);
+    }
+
+    /// Switch the Explore source tab (issue #37). Remote sources start
+    /// a fresh page-1 fetch for the current kind filter; Library just
+    /// renders the local vec again (accumulated remote pages are kept
+    /// only until the next remote fetch resets them).
+    fn select_explore_source(&mut self, source: ExploreSource, cx: &mut Context<Self>) {
+        self.explore_source = source;
+        if source.is_remote() {
+            self.start_explore_fetch(1, false, cx);
+        } else {
+            self.explore_generation += 1;
+            self.explore_loading_more = false;
+            self.explore_remote_state = LoadState::Ready;
+            self.explore_load_error = None;
+        }
+        cx.notify();
+    }
+
+    /// "Load more" for the remote Explore sources: fetch the next
+    /// TMDB page (`next_page`, or page 1 as the retry when nothing
+    /// loaded yet). No-op while a fetch runs, off-remote, without a
+    /// TMDB key, or at the last page without a prior error to retry.
+    fn load_more_explore(&mut self, cx: &mut Context<Self>) {
+        if !self.explore_source.is_remote()
+            || self.explore_loading_more
+            || self.explore_remote_state == LoadState::Loading
+            || !metadata_service::has_api_key()
+        {
+            return;
+        }
+        if self.explore_catalog.is_empty() {
+            self.start_explore_fetch(1, false, cx);
+            return;
+        }
+        if !self.explore_catalog.has_next() && self.explore_load_error.is_none() {
+            return;
+        }
+        let page = self
+            .explore_catalog
+            .next_page()
+            .unwrap_or_else(|| self.explore_catalog.page() + 1);
+        self.start_explore_fetch(page, true, cx);
+    }
+
+    /// Start one remote Explore fetch for `page` of the current source
+    /// and kind filter. `load_more` keeps the accumulated items on
+    /// screen (and on failure); a first-page fetch resets them.
+    /// Blocking TMDB work (one request per mapped media type, posters
+    /// fetched like Home) runs on the background executor; failures
+    /// collapse to `Err` only when no media type produced a page, so a
+    /// partial success still appends what arrived. Adult rows are
+    /// rejected at TMDB parse time and re-checked here via
+    /// `tmdb_title_is_visible` before accumulation (same as Home).
+    fn start_explore_fetch(&mut self, page: u32, load_more: bool, cx: &mut Context<Self>) {
+        if !self.explore_source.is_remote() {
+            return;
+        }
+        if !metadata_service::has_api_key() {
+            self.explore_remote_state = LoadState::Ready;
+            self.explore_loading_more = false;
+            self.explore_load_error = None;
+            cx.notify();
+            return;
+        }
+        self.explore_generation += 1;
+        let generation = self.explore_generation;
+        let source = self.explore_source;
+        let media_types = source.tmdb_media_types(self.catalog_filters.kind);
+        if load_more {
+            self.explore_loading_more = true;
+        } else {
+            self.explore_loading_more = false;
+            self.explore_remote_state = LoadState::Loading;
+            self.explore_catalog.reset();
+            self.explore_load_error = None;
+        }
+        let allow_override = crate::moderation::admin_override();
+        let task = cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_spawn(async move {
+                    let mut items: Vec<MediaRef> = Vec::new();
+                    let mut total_pages = page;
+                    let mut any_ok = false;
+                    for media_type in media_types {
+                        let fetched = match source {
+                            ExploreSource::Trending => {
+                                metadata_service::trending_page(media_type, page)
+                            }
+                            ExploreSource::Popular => {
+                                metadata_service::popular_page(media_type, page)
+                            }
+                            ExploreSource::Library => None,
+                        };
+                        if let Some(fetched) = fetched {
+                            any_ok = true;
+                            total_pages = total_pages.max(fetched.total_pages);
+                            for title in fetched.titles {
+                                if !tmdb_title_is_visible(&title, allow_override) {
+                                    continue;
+                                }
+                                let poster =
+                                    title.poster_url.as_deref().and_then(artwork_service::fetch);
+                                items.push(MediaRef::from_tmdb(&title, poster, None));
+                            }
+                        }
+                    }
+                    if any_ok {
+                        Ok((items, total_pages, page))
+                    } else {
+                        Err(())
+                    }
+                })
+                .await;
+            let _ = this.update(cx, |view, cx| {
+                if view.explore_generation != generation {
+                    return;
+                }
+                view.explore_loading_more = false;
+                view.explore_remote_state = LoadState::Ready;
+                match result {
+                    Ok((items, total_pages, fetched_page)) => {
+                        view.explore_load_error = None;
+                        view.explore_catalog
+                            .append_page(fetched_page, total_pages, items);
+                    }
+                    Err(()) => {
+                        // Keep any accumulated items; the page re-offers
+                        // the same button as Retry.
+                        view.explore_load_error = Some(
+                            "TMDB could not be reached. Check your connection and try again."
+                                .to_string(),
+                        );
+                    }
+                }
                 cx.notify();
             });
         });
@@ -3614,7 +3774,8 @@ impl VistoraView {
             .into_any_element()
     }
 
-    /// Explore page: library scan state + search-within field wired in.
+    /// Explore page: library scan state + search-within field wired in,
+    /// plus the issue #37 source tab and accumulated remote pages.
     fn render_explore_page(
         &self,
         handlers: &PageHandlers,
@@ -3632,6 +3793,16 @@ impl VistoraView {
             handlers.watch.clone(),
             &self.explore_query,
             handlers.set_filters.clone(),
+            self.explore_source,
+            &pages::explore::RemoteExplore {
+                catalog: &self.explore_catalog,
+                state: &self.explore_remote_state,
+                loading_more: self.explore_loading_more,
+                load_error: self.explore_load_error.as_deref(),
+                has_key: metadata_service::has_api_key(),
+            },
+            handlers.set_explore_source.clone(),
+            handlers.load_more_explore.clone(),
             cx,
         )
         .into_any_element()
@@ -3790,12 +3961,15 @@ impl VistoraView {
     /// mirrors the dispatched query back into the search-within input
     /// (only differs on Clear, which resets the filters wholesale), so
     /// the retained field and `catalog_filters.query` never drift.
+    #[allow(clippy::too_many_lines)]
     fn build_filter_handlers(
         entity: &Entity<Self>,
         explore_query: &Entity<InputState>,
     ) -> (
         pages::explore::SetFiltersHandler,
         pages::explore::SetFiltersHandler,
+        pages::explore::SetSourceHandler,
+        pages::explore::LoadMoreHandler,
     ) {
         let on_set_filters: pages::explore::SetFiltersHandler = {
             let entity = entity.clone();
@@ -3803,7 +3977,15 @@ impl VistoraView {
             Rc::new(move |filters, window, cx| {
                 let query = filters.query.clone();
                 entity.update(cx, |view, cx| {
+                    // Issue #37: on a remote source the kind filter maps
+                    // to the fetched TMDB media_type, so changing it
+                    // restarts paging at page 1 (other filters/sort/query
+                    // stay client-side over the accumulated pages).
+                    let kind_changed = filters.kind != view.catalog_filters.kind;
                     view.catalog_filters = filters;
+                    if kind_changed && view.explore_source.is_remote() {
+                        view.start_explore_fetch(1, false, cx);
+                    }
                     cx.notify();
                 });
                 explore_query.update(cx, |state, cx| {
@@ -3822,7 +4004,28 @@ impl VistoraView {
                 });
             })
         };
-        (on_set_filters, on_set_search_filters)
+        let on_set_explore_source: pages::explore::SetSourceHandler = {
+            let entity = entity.clone();
+            Rc::new(move |source, _window, cx| {
+                entity.update(cx, |view, cx| {
+                    view.select_explore_source(source, cx);
+                });
+            })
+        };
+        let on_load_more_explore: pages::explore::LoadMoreHandler = {
+            let entity = entity.clone();
+            Rc::new(move |_window, cx| {
+                entity.update(cx, |view, cx| {
+                    view.load_more_explore(cx);
+                });
+            })
+        };
+        (
+            on_set_filters,
+            on_set_search_filters,
+            on_set_explore_source,
+            on_load_more_explore,
+        )
     }
 
     /// Build every page/shell callback from the view's entity handle.
@@ -3907,7 +4110,7 @@ impl VistoraView {
                 });
             })
         };
-        let (on_set_filters, on_set_search_filters) =
+        let (on_set_filters, on_set_search_filters, on_set_explore_source, on_load_more_explore) =
             Self::build_filter_handlers(entity, explore_query);
         let on_recent_search: pages::search::RecentHandler = {
             let entity = entity.clone();
@@ -3970,6 +4173,8 @@ impl VistoraView {
                 remove: on_remove,
                 set_filters: on_set_filters,
                 set_search_filters: on_set_search_filters,
+                set_explore_source: on_set_explore_source,
+                load_more_explore: on_load_more_explore,
                 recent_search: on_recent_search,
                 save_settings: on_save_settings,
                 cycle_quality: on_cycle_quality,
@@ -4092,6 +4297,8 @@ struct PageHandlers {
     remove: pages::watchlist::RemoveHandler,
     set_filters: pages::explore::SetFiltersHandler,
     set_search_filters: pages::explore::SetFiltersHandler,
+    set_explore_source: pages::explore::SetSourceHandler,
+    load_more_explore: pages::explore::LoadMoreHandler,
     recent_search: pages::search::RecentHandler,
     save_settings: pages::settings::SettingsHandler,
     cycle_quality: pages::settings::SettingsHandler,

@@ -1,34 +1,255 @@
-//! Explore: filter/sort controls over the local library grid, driven by
-//! `catalog_service` (pure logic). Catalog-wide browsing arrives with the
-//! metadata services; until then the grid is your library, filtered live.
+//! Explore: filter/sort controls over a browsable grid, driven by
+//! `catalog_service` (pure logic).
+//!
+//! Three sources (issue #37): `Library` is the local-library grid this
+//! page historically showed, byte-identical (full in-memory render, no
+//! paging — bounded by the user's own library). `Trending` and
+//! `Popular` browse real TMDB lists one 1-based page at a time via
+//! `metadata_service::trending_page`/`popular_page`, accumulated into a
+//! `catalog_service::PagedCatalog` (deduplicated by effective id,
+//! stopped at the server's `total_pages`). The shell owns fetching and
+//! the accumulated pages; this page is a pure render over them.
+//!
+//! Filtering honesty: `CatalogFilters::apply` runs client-side over
+//! whatever is accumulated — for remote sources that means the loaded
+//! pages only. The search-within box *filters loaded results*; it does
+//! not pretend to search TMDB or the title-query engines (which have
+//! no browse/pagination API and are not involved in browsing). The
+//! Movies/TV kind filter additionally maps to the TMDB `media_type`
+//! fetched initially and whenever it changes mid-browse.
+//!
+//! Moderation contract: TMDB rows are adult-filtered at parse time
+//! (`metadata_service::parse_title` rejects `adult == true`) and
+//! re-checked for visibility by the shell before accumulation; local
+//! library rows were already filtered upstream at load. Nothing here
+//! renders unfiltered rows.
 //!
 //! The filter bar is the shared `components::filter_bar` (also used by
 //! Search, with different id prefix and no query input); this page adds
-//! the search-within text input and the library loading state.
+//! the search-within text input, the source tabs, and the load-more
+//! footer.
+
+use std::rc::Rc;
 
 use gpui_kit::base::h_flex;
 use gpui_kit::base::v_flex;
 use gpui_kit::base::StyledExt as _;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::InputState;
 use gpui_kit::component::ActiveTheme as _;
-use gpui_kit::{div, App, Entity, IntoElement, ParentElement as _, Styled as _};
+use gpui_kit::component::Sizable as _;
+use gpui_kit::{div, App, Entity, IntoElement, ParentElement as _, Styled as _, Window};
 
 use crate::vistora::components::filter_bar::filter_bar;
 use crate::vistora::components::poster_card::{poster_card, OpenHandler, WatchlistHandler};
-use crate::vistora::components::states::{empty_state, loading_state};
+use crate::vistora::components::states::{empty_state, error_state, loading_state};
 use crate::vistora::pages::history::LoadState;
-use crate::vistora::services::catalog_service::CatalogFilters;
+use crate::vistora::services::catalog_service::{CatalogFilters, ExploreSource, PagedCatalog};
 use crate::vistora::services::MediaRef;
 
 /// Filter-change callback (shell owns the `CatalogFilters` state).
 /// Defined by the shared filter bar; re-exported for existing callers.
 pub use crate::vistora::components::filter_bar::SetFiltersHandler;
 
-/// Render Explore over the local library with working filters.
-/// `library_state` mirrors the Library page: while the initial scan is
-/// still running (and nothing has loaded yet) the page shows a loading
-/// state instead of claiming the library is empty. `query_input` is the
-/// retained search-within field owned by the shell.
+/// Source-tab callback (shell owns the current [`ExploreSource`] and
+/// the accumulated remote pages).
+pub type SetSourceHandler = Rc<dyn Fn(ExploreSource, &mut Window, &mut App)>;
+
+/// "Load more" callback (shell fetches the next TMDB page; on failure
+/// the accumulated items stay and this remains as the retry).
+pub type LoadMoreHandler = Rc<dyn Fn(&mut Window, &mut App)>;
+
+/// Remote-source render inputs: the accumulated pages plus the fetch
+/// lifecycle. `has_key` is the shell's `metadata_service::has_api_key()`
+/// snapshot — when false the page names the missing TMDB key instead of
+/// inventing rows.
+pub struct RemoteExplore<'a> {
+    /// Accumulated, deduplicated titles loaded so far.
+    pub catalog: &'a PagedCatalog,
+    /// Initial-page load state (spinner only while nothing is loaded).
+    pub state: &'a LoadState,
+    /// A "load more" fetch is in flight.
+    pub loading_more: bool,
+    /// Last fetch failure note; existing items stay on screen with it.
+    pub load_error: Option<&'a str>,
+    /// Whether a TMDB API key is configured.
+    pub has_key: bool,
+}
+
+/// Element id for a source-tab button.
+const fn source_button_id(source: ExploreSource) -> &'static str {
+    match source {
+        ExploreSource::Library => "explore-source-library",
+        ExploreSource::Trending => "explore-source-trending",
+        ExploreSource::Popular => "explore-source-popular",
+    }
+}
+
+/// Source tab row: Library | Trending | Popular, active tab primary.
+fn source_tabs(source: ExploreSource, on_set_source: &SetSourceHandler) -> impl IntoElement {
+    let mut row = h_flex().gap_2();
+    for tab in [
+        ExploreSource::Library,
+        ExploreSource::Trending,
+        ExploreSource::Popular,
+    ] {
+        let handler = on_set_source.clone();
+        let button = Button::new(source_button_id(tab))
+            .small()
+            .label(tab.label());
+        let button = if tab == source {
+            button.primary()
+        } else {
+            button
+        };
+        row = row.child(button.on_click(move |_, window, cx| handler(tab, window, cx)));
+    }
+    row
+}
+
+/// Poster-grid rows for `items` (shared by the Library and remote
+/// branches, which differ only in which slice they feed in).
+fn grid_rows(
+    items: &[MediaRef],
+    columns: usize,
+    watchlisted: &dyn Fn(&str) -> bool,
+    on_open: &OpenHandler,
+    on_toggle_watchlist: &WatchlistHandler,
+) -> Vec<gpui_kit::AnyElement> {
+    items
+        .chunks(columns.max(1))
+        .map(|chunk| {
+            h_flex()
+                .items_start()
+                .gap_3()
+                .children(chunk.iter().map(|media| {
+                    poster_card(
+                        media.clone(),
+                        watchlisted(&media.id),
+                        on_open.clone(),
+                        on_toggle_watchlist.clone(),
+                    )
+                    .into_any_element()
+                }))
+                .into_any_element()
+        })
+        .collect()
+}
+
+/// Remote (Trending/Popular) body + footer, as one nested flex column:
+/// honest no-key / loading / error / empty states, the accumulated
+/// grid filtered client-side, and the Load more (or Retry) footer
+/// pinned by `total_pages`.
+#[allow(clippy::too_many_arguments)]
+fn remote_body(
+    source: ExploreSource,
+    filters: &CatalogFilters,
+    columns: usize,
+    watchlisted: &dyn Fn(&str) -> bool,
+    on_open: &OpenHandler,
+    on_toggle_watchlist: &WatchlistHandler,
+    remote: &RemoteExplore<'_>,
+    on_load_more: &LoadMoreHandler,
+    cx: &mut App,
+) -> impl IntoElement {
+    let mut page = v_flex().gap_4();
+    let list_name = if source == ExploreSource::Trending {
+        "trending titles"
+    } else {
+        "popular titles"
+    };
+    if !remote.has_key {
+        page = page.child(empty_state(
+            "TMDB is not configured",
+            "Add a TMDB API key in Settings to browse trending and popular titles. Your local library is still available in the Library tab.",
+            cx,
+        ));
+        return page;
+    }
+    if *remote.state == LoadState::Loading && remote.catalog.is_empty() {
+        page = page.child(loading_state(list_name, cx));
+        return page;
+    }
+    if remote.catalog.is_empty() {
+        if let Some(error) = remote.load_error {
+            page = page.child(error_state(error, cx));
+        } else {
+            page = page.child(empty_state(
+                "No titles loaded",
+                "TMDB returned no titles for this list. Try Load more, or switch source.",
+                cx,
+            ));
+        }
+    } else {
+        let visible = filters.apply(remote.catalog.items());
+        if visible.is_empty() {
+            page = page.child(empty_state(
+                "Nothing matches these filters in the loaded results",
+                "Filters apply to loaded pages only. Load more pages, or loosen the filters.",
+                cx,
+            ));
+        } else {
+            for row in grid_rows(&visible, columns, watchlisted, on_open, on_toggle_watchlist) {
+                page = page.child(row);
+            }
+        }
+        if let Some(error) = remote.load_error {
+            page = page.child(
+                div()
+                    .text_sm()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(format!("Couldn’t load the next page: {error}")),
+            );
+        }
+    }
+    // Footer: Load more while the server reports another page (or as
+    // the retry after a failed fetch, including a failed first page);
+    // an explicit end-of-list note once `total_pages` is exhausted.
+    if remote.has_key && remote.loading_more {
+        page = page.child(
+            div()
+                .text_sm()
+                .text_color(cx.theme().muted_foreground)
+                .child("Loading more…"),
+        );
+    } else if remote.has_key && (remote.catalog.has_next() || remote.load_error.is_some()) {
+        let handler = on_load_more.clone();
+        let label = if remote.load_error.is_some() {
+            "Retry"
+        } else {
+            "Load more"
+        };
+        page = page.child(
+            Button::new("explore-load-more")
+                .small()
+                .label(label)
+                .on_click(move |_, window, cx| handler(window, cx)),
+        );
+    } else if remote.has_key && !remote.catalog.is_empty() {
+        let total = remote
+            .catalog
+            .total_pages()
+            .unwrap_or(remote.catalog.page());
+        page = page.child(
+            div()
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .child(format!(
+                    "End of list — page {} of {total}.",
+                    remote.catalog.page()
+                )),
+        );
+    }
+    page
+}
+
+/// Render Explore. `library`/`library_state` are used only by the
+/// Library source (unchanged behaviour); remote sources render over
+/// `remote`'s accumulated pages instead. `library_state` mirrors the
+/// Library page: while the initial scan is still running (and nothing
+/// has loaded yet) the page shows a loading state instead of claiming
+/// the library is empty. `query_input` is the retained search-within
+/// field owned by the shell.
 // DTO + handler (+ column count) params passed directly, as on other pages.
 #[allow(clippy::too_many_arguments)]
 pub fn render(
@@ -41,9 +262,12 @@ pub fn render(
     on_toggle_watchlist: WatchlistHandler,
     query_input: &Entity<InputState>,
     on_set_filters: SetFiltersHandler,
+    source: ExploreSource,
+    remote: &RemoteExplore<'_>,
+    on_set_source: SetSourceHandler,
+    on_load_more: LoadMoreHandler,
     cx: &mut App,
 ) -> impl IntoElement {
-    let visible = filters.apply(library);
     let active = filters.active_filter_count();
     let mut page = v_flex().gap_4().p_6();
     page = page.child(
@@ -61,50 +285,88 @@ pub fn render(
             }),
     );
 
+    page = page.child(source_tabs(source, &on_set_source));
     page = page.child(filter_bar(
         &filters,
         &on_set_filters,
         "explore",
         Some(query_input),
     ));
-    page = page.child(
-        div()
-            .text_xs()
-            .text_color(cx.theme().muted_foreground)
-            .child("Filtering your local library. Local files carry filename metadata only, so year/quality filters match titles the catalog has described, and seed floors exclude local files (0 seeds)."),
-    );
 
-    if *library_state == LoadState::Loading && library.is_empty() {
-        page = page.child(loading_state("your library", cx));
-    } else if library.is_empty() {
-        page = page.child(empty_state(
-            "Your library is empty",
-            "Configure folders in Local Library, or search the catalog from the search bar.",
-            cx,
-        ));
-    } else if visible.is_empty() {
-        page = page.child(empty_state(
-            "Nothing matches these filters",
-            "Local files are recognised as movies with unknown year/quality. Loosen the filters, or search the catalog for described titles.",
+    if source.is_remote() {
+        page = page.child(
+            div()
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .child("Filtering loaded results only: the text, year, quality and seed filters and the sort apply client-side to the TMDB pages loaded so far. Use Load more for the next page."),
+        );
+        page = page.child(remote_body(
+            source,
+            &filters,
+            columns,
+            watchlisted,
+            &on_open,
+            &on_toggle_watchlist,
+            remote,
+            &on_load_more,
             cx,
         ));
     } else {
-        for chunk in visible.chunks(columns.max(1)) {
-            page = page.child(
-                h_flex()
-                    .items_start()
-                    .gap_3()
-                    .children(chunk.iter().map(|media| {
-                        poster_card(
-                            media.clone(),
-                            watchlisted(&media.id),
-                            on_open.clone(),
-                            on_toggle_watchlist.clone(),
-                        )
-                        .into_any_element()
-                    })),
-            );
+        page = page.child(
+            div()
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .child("Filtering your local library. Local files carry filename metadata only, so year/quality filters match titles the catalog has described, and seed floors exclude local files (0 seeds)."),
+        );
+        let visible = filters.apply(library);
+        if *library_state == LoadState::Loading && library.is_empty() {
+            page = page.child(loading_state("your library", cx));
+        } else if library.is_empty() {
+            page = page.child(empty_state(
+                "Your library is empty",
+                "Configure folders in Local Library, or search the catalog from the search bar.",
+                cx,
+            ));
+        } else if visible.is_empty() {
+            page = page.child(empty_state(
+                "Nothing matches these filters",
+                "Local files are recognised as movies with unknown year/quality. Loosen the filters, or search the catalog for described titles.",
+                cx,
+            ));
+        } else {
+            for row in grid_rows(
+                &visible,
+                columns,
+                watchlisted,
+                &on_open,
+                &on_toggle_watchlist,
+            ) {
+                page = page.child(row);
+            }
         }
     }
     page
+}
+
+#[cfg(test)]
+mod tests {
+    use super::source_button_id;
+    use crate::vistora::services::catalog_service::ExploreSource;
+
+    /// Regression guard: tab ids are stable for UI tests, one per source.
+    #[test]
+    fn source_tab_ids_are_stable_and_distinct() {
+        assert_eq!(
+            source_button_id(ExploreSource::Library),
+            "explore-source-library"
+        );
+        assert_eq!(
+            source_button_id(ExploreSource::Trending),
+            "explore-source-trending"
+        );
+        assert_eq!(
+            source_button_id(ExploreSource::Popular),
+            "explore-source-popular"
+        );
+    }
 }
