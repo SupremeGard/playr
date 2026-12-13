@@ -12,6 +12,7 @@
 //! does not read the history file itself.
 
 use crate::tvmaze::{episodes, next_after, search_show, EpisodeInfo};
+use crate::vistora::services::artwork_service;
 
 /// One episode as the details page renders it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -24,6 +25,13 @@ pub struct EpisodeView {
     pub title: Option<String>,
     /// Whether this `(season, episode)` was in the caller's watched list.
     pub watched: bool,
+    /// Episode still URL (TVMaze `image.medium`, else `original`), when
+    /// the episode has artwork. This stays a remote URL here: the
+    /// details page resolves it through `artwork_service::cached` (the
+    /// moderated disk cache) and only ever renders the local file.
+    pub image: Option<String>,
+    /// Runtime in minutes, when TVMaze gives one.
+    pub runtime: Option<u32>,
 }
 
 /// All episodes of one season, in episode order.
@@ -68,7 +76,9 @@ pub struct NextEpisode {
 /// The show is resolved with `crate::tvmaze::search_show`, then its episodes
 /// are fetched and grouped by season in ascending order. Each episode is
 /// marked watched when its `(season, episode)` coordinate is a member of
-/// `watched`.
+/// `watched`. Episode stills are warmed into the artwork disk cache
+/// (see [`warm_episode_artwork`]) before returning, so the details page
+/// renders thumbnails from the local cache only.
 ///
 /// # Errors
 ///
@@ -83,12 +93,36 @@ pub fn load_episodes(title: &str, watched: &[(u32, u32)]) -> Result<SeriesEpisod
         .map_err(|error| error.to_string())?
         .ok_or_else(|| format!("No TVMaze match for \"{title}\""))?;
     let infos = episodes(show.id).map_err(|error| error.to_string())?;
+    warm_episode_artwork(&infos);
     Ok(SeriesEpisodes {
         show_name: show.name,
         show_id: show.id,
         poster_url: show.image,
         seasons: group_episodes(&infos, watched),
     })
+}
+
+/// Warm the artwork disk cache for every episode still in `infos`
+/// (issue #24), so the details page can render thumbnails from
+/// `artwork_service::cached` without any blocking work in `render`.
+///
+/// Blocking network + filesystem work, exactly like [`load_episodes`]
+/// itself — only call it from that loader's background-executor
+/// context, never from the UI thread. Every URL goes through
+/// `artwork_service::fetch`, the one moderated write path: the SSRF
+/// guard and (when configured) the NSFW image verdict run before any
+/// bytes are downloaded or cached, so a blocked/refused still is
+/// simply absent from the cache and the row renders without a
+/// thumbnail. Cache hits are a single stat, so repeat loads of a
+/// series cost no network. Results are discarded on purpose:
+/// [`EpisodeView::image`] keeps the remote URL and the render seam
+/// re-resolves it to the cached local path.
+fn warm_episode_artwork(infos: &[EpisodeInfo]) {
+    for info in infos {
+        if let Some(image) = &info.image {
+            let _ = artwork_service::fetch(image);
+        }
+    }
 }
 
 /// Poster image URL for the show titled `title`, from TVMaze (keyless).
@@ -284,6 +318,8 @@ fn group_episodes(infos: &[EpisodeInfo], watched: &[(u32, u32)]) -> Vec<SeasonEp
             episode: info.episode,
             title: info.name.clone(),
             watched: false,
+            image: info.image.clone(),
+            runtime: info.runtime,
         })
         .collect();
     views.sort_by_key(|view| (view.season, view.episode));
@@ -321,6 +357,26 @@ mod tests {
             season,
             episode,
             name: name.map(str::to_string),
+            image: None,
+            runtime: None,
+            airdate: None,
+        }
+    }
+
+    fn info_art(
+        season: u32,
+        episode: u32,
+        name: Option<&str>,
+        image: Option<&str>,
+        runtime: Option<u32>,
+    ) -> EpisodeInfo {
+        EpisodeInfo {
+            season,
+            episode,
+            name: name.map(str::to_string),
+            image: image.map(str::to_string),
+            runtime,
+            airdate: None,
         }
     }
 
@@ -330,6 +386,26 @@ mod tests {
             episode,
             title: title.map(str::to_string),
             watched,
+            image: None,
+            runtime: None,
+        }
+    }
+
+    fn view_art(
+        season: u32,
+        episode: u32,
+        title: Option<&str>,
+        watched: bool,
+        image: Option<&str>,
+        runtime: Option<u32>,
+    ) -> EpisodeView {
+        EpisodeView {
+            season,
+            episode,
+            title: title.map(str::to_string),
+            watched,
+            image: image.map(str::to_string),
+            runtime,
         }
     }
 
@@ -380,6 +456,59 @@ mod tests {
                 SeasonEpisodes {
                     season: 2,
                     episodes: vec![view(2, 1, Some("Back"), false), view(2, 2, None, false),],
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn group_episodes_carries_image_and_runtime_through() {
+        let infos = vec![
+            info_art(
+                1,
+                2,
+                Some("The Fire"),
+                Some("https://img.example.com/ep2-medium.jpg"),
+                Some(44),
+            ),
+            info_art(1, 1, Some("Pilot"), None, None),
+            info_art(
+                2,
+                1,
+                Some("Back"),
+                Some("https://img.example.com/s2e1-original.jpg"),
+                Some(51),
+            ),
+        ];
+        // Watched marking is unaffected by the artwork fields.
+        let grouped = group_episodes(&infos, &[(1, 1)]);
+        assert_eq!(
+            grouped,
+            vec![
+                SeasonEpisodes {
+                    season: 1,
+                    episodes: vec![
+                        view_art(1, 1, Some("Pilot"), true, None, None),
+                        view_art(
+                            1,
+                            2,
+                            Some("The Fire"),
+                            false,
+                            Some("https://img.example.com/ep2-medium.jpg"),
+                            Some(44),
+                        ),
+                    ],
+                },
+                SeasonEpisodes {
+                    season: 2,
+                    episodes: vec![view_art(
+                        2,
+                        1,
+                        Some("Back"),
+                        false,
+                        Some("https://img.example.com/s2e1-original.jpg"),
+                        Some(51),
+                    )],
                 },
             ]
         );

@@ -3,6 +3,7 @@
 //! copies and playback/watchlist actions are wired to real services now.
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::rc::Rc;
 
 use gpui_kit::assets::IconName;
@@ -20,6 +21,7 @@ use gpui_kit::{
 use super::PlayHandler;
 use crate::vistora::components::poster_card::WatchlistHandler;
 use crate::vistora::components::states::{empty_state, loading_state};
+use crate::vistora::services::artwork_service;
 use crate::vistora::services::episode_service::{
     next_unwatched, season_label, season_progress, EpisodeView, SeasonProgress, SeriesEpisodes,
 };
@@ -419,9 +421,24 @@ fn episode_media_ref(media: &MediaRef, season: u32, episode: u32) -> MediaRef {
     ep_media
 }
 
-/// One episode row: number, title, watched marker, and per-episode Play
-/// (same SxxExx target token as "Play next episode") when the series has
-/// a confirmed playable source.
+/// Local thumbnail path for an episode row, resolved through the
+/// artwork disk cache (issue #24): `artwork_service::cached` returns
+/// the file only when the still was previously downloaded by
+/// `artwork_service::fetch` — the moderated pipeline (SSRF guard, then
+/// the NSFW verdict when a moderator is configured, before any bytes
+/// are cached) — so a blocked or never-fetched still yields `None`
+/// here. The remote URL is never handed to an image element, and
+/// `cached` is a filesystem stat, safe to call during render (unlike
+/// the blocking `fetch`). `None` (no URL, or no cache hit) renders the
+/// row exactly as before, with no placeholder art.
+fn episode_thumbnail_path(episode: &EpisodeView) -> Option<PathBuf> {
+    episode.image.as_deref().and_then(artwork_service::cached)
+}
+
+/// One episode row: thumbnail (when cached artwork exists), number,
+/// title, watched marker, and per-episode Play (same SxxExx target
+/// token as "Play next episode") when the series has a confirmed
+/// playable source.
 fn render_episode_row(
     media: &MediaRef,
     episode: &EpisodeView,
@@ -436,10 +453,34 @@ fn render_episode_row(
     let watched = episode.watched;
     let mut row = h_flex()
         .gap_3()
+        .items_center()
         .rounded_lg()
         .px_3()
         .py_2()
-        .hover(|this| this.bg(cx.theme().secondary))
+        .hover(|this| this.bg(cx.theme().secondary));
+    // Episode still (issue #24): a small fixed-size thumbnail left of
+    // the episode number, only when the moderated artwork cache holds
+    // the file (see episode_thumbnail_path). No image -> no element at
+    // all, so the row keeps its honest no-thumbnail layout.
+    if let Some(thumb_path) = episode_thumbnail_path(episode) {
+        row = row.child(
+            div()
+                .w_20()
+                .h_12()
+                .flex_shrink_0()
+                .rounded_lg()
+                .border_1()
+                .border_color(cx.theme().border)
+                .overflow_hidden()
+                .child(
+                    gpui_kit::img(thumb_path)
+                        .w_full()
+                        .h_full()
+                        .object_fit(gpui_kit::ObjectFit::Cover),
+                ),
+        );
+    }
+    row = row
         .child(
             div()
                 .w_8()
@@ -623,12 +664,55 @@ mod tests {
             rating: None,
             genres: Vec::new(),
             cast: Vec::new(),
+            added_at: None,
             kind: MediaKind::Series,
             external_ids: ExternalIds {
                 tmdb: Some("1".to_string()),
                 ..Default::default()
             },
         }
+    }
+
+    fn episode_view(image: Option<&str>) -> EpisodeView {
+        EpisodeView {
+            season: 1,
+            episode: 2,
+            title: Some("The Fire".to_string()),
+            watched: false,
+            image: image.map(str::to_string),
+            runtime: None,
+        }
+    }
+
+    #[test]
+    fn episode_thumbnail_path_is_none_without_image_or_cache_hit() {
+        // No artwork URL: the row renders honestly without a thumbnail.
+        assert_eq!(episode_thumbnail_path(&episode_view(None)), None);
+        // A URL never fetched through artwork_service has no cached file:
+        // the seam must not invent a path (and render must never point an
+        // img element at the raw remote URL, bypassing moderation).
+        assert_eq!(
+            episode_thumbnail_path(&episode_view(Some(
+                "https://img.example.com/issue24-details-test/never-fetched.jpg"
+            ))),
+            None
+        );
+    }
+
+    #[test]
+    fn episode_thumbnail_path_resolves_cached_artwork_file() {
+        // Seed the artwork cache exactly where `artwork_service::fetch`
+        // would write (local_path_for), then remove it: the seam returns
+        // that local path, never the remote URL.
+        let url = "https://img.example.com/issue24-details-test/cached-thumb.jpg";
+        let path = crate::vistora::services::artwork_service::local_path_for(url);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).expect("artwork cache dir");
+        }
+        std::fs::write(&path, b"fake-jpeg-bytes").expect("seed artwork cache");
+        let resolved = episode_thumbnail_path(&episode_view(Some(url)));
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(resolved, Some(path));
     }
 
     #[test]

@@ -30,8 +30,13 @@
 //!   directory of [`crate::history::default_history_path`] (the state dir,
 //!   `<state_home>/playr/`; see [`episodes_cache_path`]/`default_cache_dir`).
 //! * Format (version 1): `{"version":1,"fetched_at":<unix secs>,
-//!   "episodes":[{"season":s,"episode":e,"name":...},...]}`; a missing,
-//!   unreadable, or malformed cache file is treated as no cache.
+//!   "episodes":[{"season":s,"episode":e,"name":...,"image":...,
+//!   "runtime":...,"airdate":...},...]}`; a missing, unreadable, or
+//!   malformed cache file is treated as no cache. The episode-artwork
+//!   fields (issue #24) are additive optionals inside version 1: a
+//!   missing/`null` key decodes as `None`, so pre-artwork cache files
+//!   stay readable with no version bump — they simply show no episode
+//!   thumbnails until the TTL refresh replaces them.
 //! * TTL: [`EPISODE_CACHE_TTL_SECS`] (7 days). A fresh entry is served
 //!   without any network request; a `fetched_at` in the future (clock skew)
 //!   counts as fresh.
@@ -74,6 +79,9 @@ const DEFAULT_API: &str = "https://api.tvmaze.com";
 pub(crate) const EPISODE_CACHE_TTL_SECS: u64 = 7 * 24 * 60 * 60;
 
 /// Current on-disk episode-cache format version, written as `"version"`.
+/// Stays `1` for the episode-artwork fields (issue #24): they are
+/// additive optionals, so pre-artwork files decode with `None` art and
+/// older readers ignore the new keys — no incompatible shape change.
 const CACHE_FORMAT_VERSION: u64 = 1;
 
 /// A show found by title search: the TVMaze numeric id plus its name.
@@ -98,6 +106,13 @@ pub(crate) struct EpisodeInfo {
     pub episode: u32,
     /// Episode title, when TVMaze gives one.
     pub name: Option<String>,
+    /// Episode still URL: TVMaze `image.medium` preferred, else
+    /// `image.original`, when the episode has artwork (issue #24).
+    pub image: Option<String>,
+    /// Runtime in minutes (`runtime`), when TVMaze gives a usable one.
+    pub runtime: Option<u32>,
+    /// Airdate (`YYYY-MM-DD`), when TVMaze gives a non-blank one.
+    pub airdate: Option<String>,
 }
 
 /// Parse a `/search/shows` response into the best (highest-score) valid show.
@@ -159,7 +174,10 @@ fn parse_show_ref(show: Option<&Value>) -> Option<ShowRef> {
 /// number for unnumbered specials/extras that have no `(season, episode)`
 /// coordinate to resume from. Season `0` entries *with* a number are kept
 /// (see [`EpisodeInfo::season`]). A missing/`null`/blank `name` becomes
-/// `None`. A non-array top level yields an empty list. The sort is stable,
+/// `None`; likewise a missing/`null`/blank `image.medium` falls back to
+/// `image.original` (else `None`), a missing/unusable `runtime` becomes
+/// `None`, and a missing/`null`/blank `airdate` becomes `None` (issue
+/// #24). A non-array top level yields an empty list. The sort is stable,
 /// so duplicate coordinates keep their API order.
 #[must_use]
 pub(crate) fn parse_episodes(value: &Value) -> Vec<EpisodeInfo> {
@@ -184,7 +202,35 @@ fn parse_episode(entry: &Value) -> Option<EpisodeInfo> {
         season,
         episode,
         name,
+        image: episode_image(entry),
+        runtime: u32_field(entry, "runtime"),
+        airdate: optional_string_field(entry, "airdate"),
     })
+}
+
+/// A trimmed, non-empty string field, or `None` when the field is
+/// missing, `null`, not a string, or blank.
+fn optional_string_field(entry: &Value, key: &str) -> Option<String> {
+    entry
+        .get(key)
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+}
+
+/// Episode still URL from the entry's `image` object: `medium` (the
+/// thumbnail-sized still) preferred, `original` as fallback. A blank or
+/// non-string preferred size falls back; nothing usable yields `None`.
+fn episode_image(entry: &Value) -> Option<String> {
+    let image = entry.get("image")?;
+    let usable = |candidate: Option<&Value>| {
+        candidate.and_then(Value::as_str).and_then(|url| {
+            let url = url.trim();
+            (!url.is_empty()).then(|| url.to_string())
+        })
+    };
+    usable(image.get("medium")).or_else(|| usable(image.get("original")))
 }
 
 /// A non-negative integer field within `u32`, or `None` when the field is
@@ -303,7 +349,10 @@ struct CachedEpisodes {
 }
 
 /// Encode an episode list as a version-1 cache document (see the module
-/// docs for the shape). An episode without a name carries `"name": null`.
+/// docs for the shape). Absent optional fields (`name`, `image`,
+/// `runtime`, `airdate`) carry explicit `null`s; the art fields are
+/// additive optionals, so older readers ignore the unknown keys and this
+/// reader decodes their absence as `None` — no version bump needed.
 fn encode_episodes_cache(episodes: &[EpisodeInfo], fetched_at: u64) -> Value {
     let mut object = Map::new();
     object.insert("version".to_string(), Value::from(CACHE_FORMAT_VERSION));
@@ -324,6 +373,24 @@ fn encode_episodes_cache(episodes: &[EpisodeInfo], fetched_at: u64) -> Value {
                             .as_ref()
                             .map_or(Value::Null, |name| Value::String(name.clone())),
                     );
+                    entry.insert(
+                        "image".to_string(),
+                        episode
+                            .image
+                            .as_ref()
+                            .map_or(Value::Null, |url| Value::String(url.clone())),
+                    );
+                    entry.insert(
+                        "runtime".to_string(),
+                        episode.runtime.map_or(Value::Null, Value::from),
+                    );
+                    entry.insert(
+                        "airdate".to_string(),
+                        episode
+                            .airdate
+                            .as_ref()
+                            .map_or(Value::Null, |date| Value::String(date.clone())),
+                    );
                     Value::Object(entry)
                 })
                 .collect(),
@@ -338,7 +405,11 @@ fn encode_episodes_cache(episodes: &[EpisodeInfo], fetched_at: u64) -> Value {
 /// at `debug!`, in the [`crate::history`] style). Individually malformed
 /// episode entries are skipped (also logged) so one bad record does not
 /// discard the rest; unknown fields are ignored everywhere. A missing or
-/// `null`/blank `name` decodes as `None`.
+/// `null`/blank `name` decodes as `None`. The additive art fields
+/// (`image`/`runtime`/`airdate`) decode the same forgiving way — a
+/// missing, `null`, blank, or malformed value becomes `None` for that
+/// field alone, so a pre-artwork (version-1) cache file decodes with no
+/// thumbnails instead of being discarded.
 fn decode_episodes_cache(value: &Value) -> Option<CachedEpisodes> {
     let object = value.as_object()?;
     let version = object.get("version").and_then(Value::as_u64);
@@ -391,6 +462,11 @@ fn decode_cached_episode(entry: &Value) -> Option<EpisodeInfo> {
         season,
         episode,
         name,
+        // Additive art fields: absent/`null`/blank/malformed degrade to
+        // None per field (old-format cache files stay readable).
+        image: optional_string_field(entry, "image"),
+        runtime: u32_field(entry, "runtime"),
+        airdate: optional_string_field(entry, "airdate"),
     })
 }
 
@@ -618,6 +694,27 @@ mod tests {
             season,
             episode,
             name: name.map(str::to_string),
+            image: None,
+            runtime: None,
+            airdate: None,
+        }
+    }
+
+    fn ep_art(
+        season: u32,
+        episode: u32,
+        name: Option<&str>,
+        image: Option<&str>,
+        runtime: Option<u32>,
+        airdate: Option<&str>,
+    ) -> EpisodeInfo {
+        EpisodeInfo {
+            season,
+            episode,
+            name: name.map(str::to_string),
+            image: image.map(str::to_string),
+            runtime,
+            airdate: airdate.map(str::to_string),
         }
     }
 
@@ -687,9 +784,75 @@ mod tests {
         assert_eq!(
             parse_episodes(&value),
             vec![
-                ep(1, 1, Some("Pilot")),
-                ep(1, 2, Some("The Fire")),
-                ep(1, 3, Some("Manhunt")),
+                ep_art(1, 1, Some("Pilot"), None, None, Some("2013-06-24")),
+                ep_art(1, 2, Some("The Fire"), None, None, Some("2013-07-01")),
+                ep_art(1, 3, Some("Manhunt"), None, None, Some("2013-07-08")),
+            ]
+        );
+    }
+
+    #[test]
+    fn episodes_parse_image_medium_preferred_runtime_and_airdate() {
+        // Real TVMaze episode shape (issue #24): each entry may carry
+        // `image: {medium, original}`, `runtime` (minutes, nullable),
+        // and `airdate` (blank when unknown). Medium is preferred for
+        // thumbnails, original is the fallback.
+        let value = json!([
+            {"id": 1, "name": "Pilot", "season": 1, "number": 1,
+             "airdate": "2024-01-01", "runtime": 42,
+             "image": {"medium": "https://img.example.com/ep1-medium.jpg",
+                       "original": "https://img.example.com/ep1-original.jpg"}},
+            {"id": 2, "name": "Original Only", "season": 1, "number": 2,
+             "airdate": "2024-01-08", "runtime": 45,
+             "image": {"original": "https://img.example.com/ep2-original.jpg"}},
+            {"id": 3, "name": "Medium Only", "season": 1, "number": 3,
+             "airdate": "", "runtime": null,
+             "image": {"medium": "https://img.example.com/ep3-medium.jpg"}},
+            {"id": 4, "name": "No Art", "season": 1, "number": 4,
+             "airdate": "2024-01-22"},
+            {"id": 5, "name": "Blank Medium Falls Back", "season": 1, "number": 5,
+             "runtime": "long",
+             "image": {"medium": "  ", "original": "https://img.example.com/ep5-original.jpg"}},
+            {"id": 6, "name": "Null Image", "season": 1, "number": 6,
+             "airdate": null, "runtime": 30.5, "image": null},
+        ]);
+        assert_eq!(
+            parse_episodes(&value),
+            vec![
+                ep_art(
+                    1,
+                    1,
+                    Some("Pilot"),
+                    Some("https://img.example.com/ep1-medium.jpg"),
+                    Some(42),
+                    Some("2024-01-01"),
+                ),
+                ep_art(
+                    1,
+                    2,
+                    Some("Original Only"),
+                    Some("https://img.example.com/ep2-original.jpg"),
+                    Some(45),
+                    Some("2024-01-08"),
+                ),
+                ep_art(
+                    1,
+                    3,
+                    Some("Medium Only"),
+                    Some("https://img.example.com/ep3-medium.jpg"),
+                    None,
+                    None,
+                ),
+                ep_art(1, 4, Some("No Art"), None, None, Some("2024-01-22")),
+                ep_art(
+                    1,
+                    5,
+                    Some("Blank Medium Falls Back"),
+                    Some("https://img.example.com/ep5-original.jpg"),
+                    None,
+                    None,
+                ),
+                ep_art(1, 6, Some("Null Image"), None, None, None),
             ]
         );
     }
@@ -947,6 +1110,92 @@ mod tests {
     }
 
     #[test]
+    fn cache_roundtrip_preserves_image_runtime_and_airdate() {
+        let episodes = vec![
+            ep_art(
+                1,
+                1,
+                Some("Pilot"),
+                Some("https://img.example.com/ep1-medium.jpg"),
+                Some(42),
+                Some("2024-01-01"),
+            ),
+            ep_art(1, 2, None, None, None, None),
+        ];
+        let value = encode_episodes_cache(&episodes, 1_700_000_100);
+        // Additive optional keys: absent art encodes as explicit nulls.
+        let first = value
+            .get("episodes")
+            .and_then(|eps| eps.get(0))
+            .expect("first cached episode");
+        assert_eq!(
+            first.get("image"),
+            Some(&json!("https://img.example.com/ep1-medium.jpg"))
+        );
+        assert_eq!(first.get("runtime"), Some(&json!(42)));
+        assert_eq!(first.get("airdate"), Some(&json!("2024-01-01")));
+        let second = value
+            .get("episodes")
+            .and_then(|eps| eps.get(1))
+            .expect("second cached episode");
+        assert_eq!(second.get("image"), Some(&Value::Null));
+        assert_eq!(second.get("runtime"), Some(&Value::Null));
+        assert_eq!(second.get("airdate"), Some(&Value::Null));
+        assert_eq!(
+            decode_episodes_cache(&value),
+            Some(CachedEpisodes {
+                fetched_at: 1_700_000_100,
+                episodes,
+            })
+        );
+    }
+
+    #[test]
+    fn cache_old_format_without_new_fields_decodes_as_none() {
+        // Decision (issue #24): the new fields are additive optionals in
+        // the SAME version-1 format — a missing key decodes as None, so
+        // pre-artwork cache files stay readable (they simply show no
+        // thumbnails until their TTL refresh). No version bump.
+        let old_format = json!({
+            "version": 1, "fetched_at": 5,
+            "episodes": [
+                {"season": 3, "episode": 8, "name": "Das Paradies"},
+                {"season": 3, "episode": 9, "name": null},
+                {"season": 3, "episode": 10}
+            ]
+        });
+        assert_eq!(
+            decode_episodes_cache(&old_format),
+            Some(CachedEpisodes {
+                fetched_at: 5,
+                episodes: vec![
+                    ep(3, 8, Some("Das Paradies")),
+                    ep(3, 9, None),
+                    ep(3, 10, None),
+                ],
+            })
+        );
+        // Malformed optional art fields degrade to None per-field rather
+        // than discarding the whole episode coordinate.
+        let degraded = json!({
+            "version": 1, "fetched_at": 6,
+            "episodes": [
+                {"season": 1, "episode": 1, "name": "Pilot",
+                 "image": 42, "runtime": "long", "airdate": 20240101},
+                {"season": 1, "episode": 2, "name": "Next",
+                 "image": "  ", "runtime": -3, "airdate": "  "}
+            ]
+        });
+        assert_eq!(
+            decode_episodes_cache(&degraded),
+            Some(CachedEpisodes {
+                fetched_at: 6,
+                episodes: vec![ep(1, 1, Some("Pilot")), ep(1, 2, Some("Next")),],
+            })
+        );
+    }
+
+    #[test]
     fn cache_decode_malformed_documents_are_none() {
         for value in [
             json!(null),
@@ -1048,9 +1297,9 @@ mod tests {
         assert_eq!(
             fetched,
             vec![
-                ep(1, 1, Some("Pilot")),
-                ep(1, 2, Some("The Fire")),
-                ep(1, 3, Some("Manhunt")),
+                ep_art(1, 1, Some("Pilot"), None, None, Some("2013-06-24")),
+                ep_art(1, 2, Some("The Fire"), None, None, Some("2013-07-01")),
+                ep_art(1, 3, Some("Manhunt"), None, None, Some("2013-07-08")),
             ]
         );
 
