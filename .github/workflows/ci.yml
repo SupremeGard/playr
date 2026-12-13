@@ -76,3 +76,90 @@ jobs:
 
       - name: Clippy (library only; e2e is Unix-only)
         run: cargo clippy --lib --locked -- -D warnings
+
+  # Optional GUI features: neither `gui` nor `vistora` is in the default
+  # feature set, so the `check` job above never compiles them. These two
+  # jobs clippy+test each feature on its own. (First run may surface
+  # pre-existing lint debt in GUI code that CI has never checked.)
+  gui:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      # wayland-sys's build script probes pkg-config for wayland-client
+      # (unless its dlopen feature is unified on); the xkbcommon packages
+      # cover winit's runtime dlopen of libxkbcommon/libxkbcommon-x11.
+      # eframe/glutin load EGL/GL via dlopen, so no mesa -dev packages are
+      # needed to compile (the bin unit tests never open a window).
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev
+
+      - name: Clippy (gui feature, all targets)
+        run: cargo clippy --features gui --all-targets --locked -- -D warnings
+
+      # Pure parsing/argument tests (playr-gui.rs #[cfg(test)]): they
+      # construct no window and need no display server.
+      - name: Tests (playr-gui binary only)
+        run: cargo test --features gui --bin playr-gui --locked
+        env:
+          INSTA_UPDATE: "no"
+
+  # VISTORA (GPUI) feature: src/vistora/** plus the vistora_ui integration
+  # test were previously compiled by no CI job at all.
+  vistora:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      # Trimmed from gpui-kit's verified Ubuntu 24.04 list
+      # (gpui-kit.com/docs/installation): libfontconfig-dev (fontconfig-sys
+      # pkg-config probe), libwayland-dev (wayland-sys probe),
+      # libwebkit2gtk-4.1-dev (wry -> webkit2gtk/gtk/soup/javascriptcore
+      # probes; pulls the gtk3/soup3/javascriptcore -dev packages),
+      # libxkbcommon-x11-dev + libx11-xcb-dev (gpui x11 feature),
+      # libvulkan1 (ash "loaded" mode dlopens it at runtime), xvfb.
+      # Omitted from upstream's list as unused by this locked graph:
+      # libssl-dev/libzstd-dev/libasound2-dev (no openssl/zstd/alsa-sys in
+      # Cargo.lock) and vulkan-validationlayers (runtime-only).
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libfontconfig-dev libwayland-dev libwebkit2gtk-4.1-dev libxkbcommon-x11-dev libx11-xcb-dev libvulkan1 xvfb
+
+      # vistora-tests is a superset of vistora (adds gpui-kit test-support),
+      # so linting it also lints tests/vistora_ui.rs.
+      - name: Clippy (vistora feature, all targets)
+        run: cargo clippy --features vistora-tests --all-targets --locked -- -D warnings
+
+      # Library unit tests only: the src/vistora tests are pure logic
+      # (classification, clock/seek math, service tables) with no window
+      # or TestAppContext construction, so no display is needed. Debug
+      # profile (unwind) — gpui test-support dislikes the release
+      # profile's panic=abort, which does not apply here.
+      - name: Tests (library unit tests)
+        run: cargo test --features vistora --lib --locked
+        env:
+          INSTA_UPDATE: "no"
+
+      # tests/vistora_ui.rs mounts the shell in gpui-kit's headless
+      # TestAppContext (no real display/WebKit window; direct-media
+      # target only, no network). xvfb-run is belt-and-braces for any
+      # incidental DISPLAY probing during view construction.
+      - name: Tests (VISTORA UI integration, headless under Xvfb)
+        run: xvfb-run -a cargo test --features vistora-tests --test vistora_ui --locked
