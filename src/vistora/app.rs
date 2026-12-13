@@ -113,9 +113,11 @@ fn run_title_search(
             }
         }
     }
-    if safe_filter {
-        hits.retain(|hit| !crate::content_filter::is_blocked_for_query(&hit.title, query));
-    }
+    // Display moderation (fail-closed): `safe_filter` is the caller's
+    // `!admin_override()`, so `!safe_filter` is the admin lift; engine
+    // hits it pre-filtered cover the catalog, this covers the local
+    // copy and TMDB rows (blank/denylisted/tainted rows included).
+    retain_visible_media_refs(&mut hits, !safe_filter);
     enrich_posters(&mut hits, 24);
     Ok(hits)
 }
@@ -690,6 +692,91 @@ fn close_player_should_record_history(
     served_player_active || (player_webview_open && position_secs > 0.0)
 }
 
+/// Whether a [`MediaRef`] row may be shown: title + source label,
+/// with overview/genres/cast, the play target and the poster path as
+/// extra texts (all already on the row). `allow_override` must be the
+/// captured [`crate::moderation::admin_override`] flag.
+fn media_ref_is_visible(media: &MediaRef, allow_override: bool) -> bool {
+    let genres = media.genres.join(" ");
+    let poster = media
+        .poster_path
+        .as_ref()
+        .map(|path| path.to_string_lossy().into_owned());
+    let mut extras: Vec<&str> = vec![media.overview.as_str()];
+    if !genres.is_empty() {
+        extras.push(genres.as_str());
+    }
+    if let Some(play_target) = media.play_target.as_deref() {
+        extras.push(play_target);
+    }
+    if let Some(poster) = poster.as_deref() {
+        extras.push(poster);
+    }
+    extras.extend(media.cast.iter().map(String::as_str));
+    crate::moderation::is_visible_with_override(
+        &media.title,
+        &extras,
+        Some(&media.source_label),
+        allow_override,
+    )
+}
+
+/// Drop every [`MediaRef`] row failing [`media_ref_is_visible`].
+fn retain_visible_media_refs(items: &mut Vec<MediaRef>, allow_override: bool) {
+    items.retain(|item| media_ref_is_visible(item, allow_override));
+}
+
+/// Whether a TMDB trending/search row may be shown: title, with the
+/// overview and cast as extra texts. `allow_override` must be the
+/// captured [`crate::moderation::admin_override`] flag.
+fn tmdb_title_is_visible(title: &metadata_service::TmdbTitle, allow_override: bool) -> bool {
+    let mut extras: Vec<&str> = vec![title.overview.as_str()];
+    extras.extend(title.cast.iter().map(String::as_str));
+    if let Some(poster) = title.poster_url.as_deref() {
+        extras.push(poster);
+    }
+    crate::moderation::is_visible_with_override(&title.title, &extras, Some("TMDB"), allow_override)
+}
+
+/// Whether a history row may be shown: title only (history stores no
+/// source), with the episode label as an extra text when present.
+fn history_item_is_visible(item: &HistoryItem, allow_override: bool) -> bool {
+    let extras: &[&str] = match item.episode_label.as_deref() {
+        Some(label) => &[label],
+        None => &[],
+    };
+    crate::moderation::is_visible_with_override(&item.title, extras, None, allow_override)
+}
+
+/// Drop every history row failing [`history_item_is_visible`]
+/// (display-only: the history file keeps its rows).
+fn retain_visible_history_items(items: &mut Vec<HistoryItem>, allow_override: bool) {
+    items.retain(|item| history_item_is_visible(item, allow_override));
+}
+
+/// Whether a watchlist row may be shown: title, with the stored play
+/// target as an extra text when present (no source label is stored).
+fn watchlist_item_is_visible(item: &WatchlistItem, allow_override: bool) -> bool {
+    let extras: Vec<&str> = item.play_target.iter().map(String::as_str).collect();
+    crate::moderation::is_visible_with_override(&item.title, &extras, None, allow_override)
+}
+
+/// Drop every watchlist row failing [`watchlist_item_is_visible`]
+/// (display-only: the watchlist file keeps its entries).
+fn retain_visible_watchlist_items(items: &mut Vec<WatchlistItem>, allow_override: bool) {
+    items.retain(|item| watchlist_item_is_visible(item, allow_override));
+}
+
+/// The watchlist rows to display from a freshly loaded vec; entries
+/// filtered out here stay on disk untouched.
+fn visible_watchlist_items(
+    mut items: Vec<WatchlistItem>,
+    allow_override: bool,
+) -> Vec<WatchlistItem> {
+    retain_visible_watchlist_items(&mut items, allow_override);
+    items
+}
+
 /// One parsed `window.__vistora.state()` snapshot from the bridge.
 struct PlayerSnapshot {
     /// `t` — current time in seconds, if reported.
@@ -864,7 +951,10 @@ impl VistoraView {
             served_player: None,
             remuxed_player_path: None,
             serve_generation: 0,
-            watchlist: watchlist_service::list(),
+            watchlist: visible_watchlist_items(
+                watchlist_service::list(),
+                crate::moderation::admin_override(),
+            ),
             status: None,
         };
         view.load_history(cx);
@@ -875,7 +965,7 @@ impl VistoraView {
     }
 
     fn load_trending(&mut self, cx: &mut Context<Self>) {
-        let safe_filter = !crate::moderation::admin_override();
+        let allow_override = crate::moderation::admin_override();
         let task = cx.spawn(async move |this, cx| {
             let (movies, tv, popular_movies, popular_tv) = cx
                 .background_spawn(async move {
@@ -885,13 +975,7 @@ impl VistoraView {
                     let convert = |titles: Vec<metadata_service::TmdbTitle>| {
                         titles
                             .into_iter()
-                            .filter(|title| {
-                                !safe_filter
-                                    || !crate::content_filter::is_blocked_for_query(
-                                        &title.title,
-                                        "",
-                                    )
-                            })
+                            .filter(|title| tmdb_title_is_visible(title, allow_override))
                             .take(12)
                             .map(|title| {
                                 let poster =
@@ -944,18 +1028,14 @@ impl VistoraView {
     }
 
     fn load_history(&mut self, cx: &mut Context<Self>) {
-        let safe_filter = !crate::moderation::admin_override();
+        let allow_override = crate::moderation::admin_override();
         let task = cx.spawn(async move |this, cx| {
             let items = cx
                 .background_spawn(async move {
                     let mut items = history_service::list_recent();
-                    if safe_filter {
-                        // Hide (do not delete) adult titles already in
-                        // history so they don't resurface on Home.
-                        items.retain(|item| {
-                            !crate::content_filter::is_blocked_for_query(&item.title, "")
-                        });
-                    }
+                    // Hide (do not delete) adult titles already in
+                    // history so they don't resurface on Home.
+                    retain_visible_history_items(&mut items, allow_override);
                     items
                 })
                 .await;
@@ -970,7 +1050,7 @@ impl VistoraView {
 
     fn load_library(&mut self, cx: &mut Context<Self>) {
         let settings_dirs = self.settings.library_dirs.clone();
-        let safe_filter = !crate::moderation::admin_override();
+        let allow_override = crate::moderation::admin_override();
         let task = cx.spawn(async move |this, cx| {
             let (dirs, items) = cx
                 .background_spawn(async move {
@@ -979,12 +1059,8 @@ impl VistoraView {
                         .map(|path| path.display().to_string())
                         .collect();
                     let mut items = library_service::list_local_with(&settings_dirs);
-                    if safe_filter {
-                        // Adult file names stay out of the library page.
-                        items.retain(|item| {
-                            !crate::content_filter::is_blocked_for_query(&item.title, "")
-                        });
-                    }
+                    // Adult file names stay out of the library page.
+                    retain_visible_media_refs(&mut items, allow_override);
                     enrich_posters(&mut items, 16);
                     (dirs, items)
                 })
@@ -1220,7 +1296,10 @@ impl VistoraView {
         };
         match result {
             Ok(()) => {
-                self.watchlist = watchlist_service::list();
+                self.watchlist = visible_watchlist_items(
+                    watchlist_service::list(),
+                    crate::moderation::admin_override(),
+                );
                 self.status = Some(if self.watchlist.iter().any(|i| i.id == media.id) {
                     format!("Saved “{}” to your watchlist", media.title)
                 } else {
@@ -3023,7 +3102,12 @@ impl VistoraView {
             Rc::new(move |id, _window, cx| {
                 entity.update(cx, |view, cx| {
                     match watchlist_service::remove(&id) {
-                        Ok(()) => view.watchlist = watchlist_service::list(),
+                        Ok(()) => {
+                            view.watchlist = visible_watchlist_items(
+                                watchlist_service::list(),
+                                crate::moderation::admin_override(),
+                            );
+                        }
                         Err(message) => view.status = Some(message),
                     }
                     cx.notify();
@@ -3290,11 +3374,13 @@ mod tests {
         activity_instant_from_idle, chrome_anim_progress, chrome_visible, clean_title_for_lookup,
         close_player_should_record_history, command_should_fire, debounce_allows,
         error_surface_for, external_handoff_should_close_player, ipc_recent, is_audio_only_target,
-        player_command_for_ipc, snapshot_has_no_video, snapshot_is_empty, stall_should_flag,
-        ErrorSurface, PlayerCommand, PlayerSnapshot, CHROME_ANIM, CHROME_IDLE_HIDE,
-        COMMAND_DEBOUNCE, IPC_DEDUP_WINDOW, IPC_KIND_BACK, IPC_KIND_FULLSCREEN,
-        STALL_POLL_THRESHOLD,
+        player_command_for_ipc, retain_visible_history_items, retain_visible_media_refs,
+        retain_visible_watchlist_items, snapshot_has_no_video, snapshot_is_empty,
+        stall_should_flag, tmdb_title_is_visible, ErrorSurface, PlayerCommand, PlayerSnapshot,
+        CHROME_ANIM, CHROME_IDLE_HIDE, COMMAND_DEBOUNCE, IPC_DEDUP_WINDOW, IPC_KIND_BACK,
+        IPC_KIND_FULLSCREEN, STALL_POLL_THRESHOLD,
     };
+    use super::{metadata_service, HistoryItem, MediaRef, WatchlistItem};
     use std::time::{Duration, Instant};
 
     #[test]
@@ -3571,6 +3657,146 @@ mod tests {
         // backend `run()` path instead, never here.
         assert!(!close_player_should_record_history(false, false, 120.0));
         assert!(!close_player_should_record_history(false, false, 0.0));
+    }
+
+    fn media_ref(title: &str, source_label: &str, overview: &str) -> MediaRef {
+        MediaRef {
+            id: format!("id-{title}"),
+            title: title.to_string(),
+            year: None,
+            kind_label: "movie".to_string(),
+            source_label: source_label.to_string(),
+            quality: None,
+            seeds: 0,
+            episode_label: None,
+            play_target: None,
+            poster_path: None,
+            backdrop_path: None,
+            overview: overview.to_string(),
+            rating: None,
+            genres: Vec::new(),
+            cast: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn retain_visible_media_refs_hides_blank_denylisted_and_tainted_without_override() {
+        let mut items = vec![
+            media_ref("Sintel", "Catalog", "A wholesome short film."),
+            media_ref("  ", "Catalog", ""),
+            media_ref("Clean Title 2024", "PornHub mirror", ""),
+            media_ref("Clean Title 2024", "Catalog", "a pornographic description"),
+            media_ref("Hot.Porn.Stars.XXX.2023", "Catalog", ""),
+        ];
+        retain_visible_media_refs(&mut items, false);
+        let titles: Vec<&str> = items.iter().map(|item| item.title.as_str()).collect();
+        assert_eq!(titles, ["Sintel"]);
+
+        // Admin override lifts every direction.
+        let mut items = vec![
+            media_ref("  ", "Catalog", ""),
+            media_ref("Hot.Porn.Stars.XXX.2023", "PornHub mirror", "pornographic"),
+        ];
+        retain_visible_media_refs(&mut items, true);
+        assert_eq!(items.len(), 2);
+    }
+
+    #[test]
+    fn retain_visible_history_items_hides_blank_and_adult_without_override() {
+        let mut items = vec![
+            HistoryItem {
+                title: "Sintel".to_string(),
+                kind_label: "movie".to_string(),
+                episode_label: None,
+                position_secs: None,
+                played_at: 100,
+            },
+            HistoryItem {
+                title: String::new(),
+                kind_label: "movie".to_string(),
+                episode_label: None,
+                position_secs: None,
+                played_at: 200,
+            },
+            HistoryItem {
+                title: "Hot.Porn.Stars.XXX.2023".to_string(),
+                kind_label: "movie".to_string(),
+                episode_label: None,
+                position_secs: None,
+                played_at: 300,
+            },
+        ];
+        retain_visible_history_items(&mut items, false);
+        let titles: Vec<&str> = items.iter().map(|item| item.title.as_str()).collect();
+        assert_eq!(titles, ["Sintel"]);
+
+        let mut items = vec![HistoryItem {
+            title: String::new(),
+            kind_label: "movie".to_string(),
+            episode_label: None,
+            position_secs: None,
+            played_at: 100,
+        }];
+        retain_visible_history_items(&mut items, true);
+        assert_eq!(items.len(), 1);
+    }
+
+    #[test]
+    fn retain_visible_watchlist_items_hides_blank_adult_and_tainted_target() {
+        let item = |id: &str, title: &str, play_target: Option<&str>| WatchlistItem {
+            id: id.to_string(),
+            title: title.to_string(),
+            kind_label: "movie".to_string(),
+            year: None,
+            play_target: play_target.map(ToString::to_string),
+        };
+        let mut items = vec![
+            item("clean", "Sintel", None),
+            item("blank", "", None),
+            item("adult", "Hot.Porn.Stars.XXX.2023", None),
+            item(
+                "tainted-target",
+                "Clean Title 2024",
+                Some("https://pornhub.example/watch"),
+            ),
+        ];
+        retain_visible_watchlist_items(&mut items, false);
+        let ids: Vec<&str> = items.iter().map(|item| item.id.as_str()).collect();
+        assert_eq!(ids, ["clean"]);
+
+        let mut items = vec![item("blank", "", None)];
+        retain_visible_watchlist_items(&mut items, true);
+        assert_eq!(items.len(), 1);
+    }
+
+    #[test]
+    fn tmdb_title_visibility_hides_blank_and_tainted_extras_without_override() {
+        let title = |title: &str, overview: &str, cast: &[&str]| metadata_service::TmdbTitle {
+            id: 1,
+            media_type: "movie".to_string(),
+            title: title.to_string(),
+            year: None,
+            overview: overview.to_string(),
+            poster_url: None,
+            backdrop_url: None,
+            rating: 0.0,
+            genre_ids: Vec::new(),
+            cast: cast.iter().copied().map(ToString::to_string).collect(),
+        };
+        assert!(tmdb_title_is_visible(
+            &title("Sintel", "A wholesome short film.", &["Cast Member"]),
+            false
+        ));
+        assert!(!tmdb_title_is_visible(&title("", "", &[]), false));
+        assert!(!tmdb_title_is_visible(
+            &title("Clean Title 2024", "a pornographic description", &[]),
+            false
+        ));
+        assert!(!tmdb_title_is_visible(
+            &title("Clean Title 2024", "wholesome", &["PornHub Star"]),
+            false
+        ));
+        assert!(tmdb_title_is_visible(&title("", "pornographic", &[]), true));
     }
 
     #[test]

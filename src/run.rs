@@ -505,18 +505,42 @@ fn doctor_json(report: &DoctorReport) -> String {
 ///
 /// [`crate::history::load`] reads a missing or corrupt file as an empty
 /// history, so an empty history prints `{"entries":[]}` (JSON) or
-/// `no watch history` (text) rather than failing.
+/// `no watch history` (text) rather than failing. Entries failing
+/// display moderation are omitted from both forms (see
+/// [`visible_history_entries`]); the history file is not modified.
 fn history(args: &HistoryArgs) {
     let history = crate::history::load(&crate::history::default_history_path());
+    // Display-only moderation: hidden entries stay in the history
+    // file untouched; both the text and `--json` paths print only the
+    // visible subset (fail-closed, admin override is the only lift).
+    let visible = visible_history_entries(&history.entries, crate::moderation::admin_override());
     if args.json {
-        println!("{}", history_json(&history.entries));
-    } else if history.entries.is_empty() {
+        println!("{}", history_json(&visible));
+    } else if visible.is_empty() {
         println!("no watch history");
     } else {
-        for (index, entry) in sorted_history_entries(&history.entries).iter().enumerate() {
+        for (index, entry) in sorted_history_entries(&visible).iter().enumerate() {
             println!("{}", history_line(index + 1, entry));
         }
     }
+}
+
+/// The [`crate::history::HistoryEntry`] rows `playr history` may show:
+/// those passing [`crate::moderation::is_visible_with_override`] for
+/// their title alone (history stores no source or extra texts).
+/// `allow_override` must already be [`crate::moderation::admin_override`]-gated
+/// by the caller.
+fn visible_history_entries(
+    entries: &[crate::history::HistoryEntry],
+    allow_override: bool,
+) -> Vec<crate::history::HistoryEntry> {
+    entries
+        .iter()
+        .filter(|entry| {
+            crate::moderation::is_visible_with_override(&entry.title, &[], None, allow_override)
+        })
+        .cloned()
+        .collect()
 }
 
 /// History entries in display order: `played_at` descending, with ties
@@ -2878,6 +2902,46 @@ mod tests {
 
         // Empty history is exactly the documented empty shape.
         assert_eq!(history_json(&[]), "{\"entries\":[]}");
+    }
+
+    #[test]
+    fn visible_history_entries_hides_blank_and_adult_for_both_text_and_json_paths() {
+        use crate::history::HistoryEntry;
+
+        let entries = vec![
+            HistoryEntry::movie("Sintel", 100),
+            HistoryEntry::movie("", 400),
+            HistoryEntry::movie("Hot.Porn.Stars.XXX.2023", 300),
+            HistoryEntry::episode("Dark", Some(1), Some(2), 200),
+        ];
+
+        // The display filter the `history` command applies before both
+        // the text loop and `history_json` (history file untouched).
+        let visible = visible_history_entries(&entries, false);
+        let titles: Vec<&str> = visible.iter().map(|entry| entry.title.as_str()).collect();
+        assert_eq!(titles, ["Sintel", "Dark"]);
+
+        // JSON path over the filtered entries excludes hidden rows.
+        let text = history_json(&visible);
+        let value: serde_json::Value =
+            serde_json::from_str(&text).expect("history_json emits valid JSON");
+        let listed = value["entries"].as_array().expect("entries array");
+        let json_titles: Vec<&str> = listed
+            .iter()
+            .map(|entry| entry["title"].as_str().expect("title"))
+            .collect();
+        assert_eq!(json_titles, ["Dark", "Sintel"]);
+
+        // Text path over the filtered entries applies the same filter.
+        let text_titles: Vec<&str> = sorted_history_entries(&visible)
+            .iter()
+            .map(|entry| entry.title.as_str())
+            .collect();
+        assert_eq!(text_titles, ["Dark", "Sintel"]);
+
+        // Admin override lifts every direction.
+        let visible = visible_history_entries(&entries, true);
+        assert_eq!(visible.len(), 4);
     }
 
     /// A report with every tool present, for the pure renderers.

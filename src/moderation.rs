@@ -289,6 +289,35 @@ pub(crate) fn effective_allow_adult(requested: bool) -> bool {
     requested && admin_override()
 }
 
+/// Whether `title` (plus `extra_texts`, from `source` when known) may
+/// be *shown*: `true` only when the admin override is present or
+/// [`check`] returns [`Verdict::Allow`]. Display gating fails closed
+/// exactly like playback: a blank title ([`Verdict::Uncertain`]),
+/// a blocked title/extra text, or a denylisted source all hide the
+/// row. Mirrors [`check`]'s signature.
+#[must_use]
+#[allow(
+    dead_code,
+    reason = "issue #2 display API; internal paths use is_visible_with_override with a captured flag"
+)]
+pub(crate) fn is_visible(title: &str, extra_texts: &[&str], source: Option<&str>) -> bool {
+    is_visible_with_override(title, extra_texts, source, admin_override())
+}
+
+/// [`is_visible`] over an explicit override flag (the
+/// `resolved_moderation_detail` pattern): `allow_override` must
+/// already be [`admin_override`]-gated by the caller. Lets tests and
+/// call sites that captured the override once stay deterministic.
+#[must_use]
+pub(crate) fn is_visible_with_override(
+    title: &str,
+    extra_texts: &[&str],
+    source: Option<&str>,
+    allow_override: bool,
+) -> bool {
+    allow_override || check(title, extra_texts, source) == Verdict::Allow
+}
+
 /// One-line moderation status for a Settings UI, e.g.
 /// `"Adult blocking: always on · admin override: off · blocked sources: 11 built-in + 2 configured"`.
 #[must_use]
@@ -458,6 +487,75 @@ mod tests {
         // Only the false side is env-independent; the true side needs
         // PLAYR_MODERATION_ADMIN=1, which tests must not mutate.
         assert!(!effective_allow_adult(false));
+    }
+
+    #[test]
+    fn is_visible_hides_blank_blocked_denylisted_and_tainted_without_override() {
+        // Blank -> Uncertain -> hidden (fail-closed), even with extras.
+        assert!(!is_visible_with_override("", &[], None, false));
+        assert!(!is_visible_with_override("   ", &[], None, false));
+        // Clean -> visible.
+        assert!(is_visible_with_override(
+            "Sintel 2010 1080p",
+            &[],
+            None,
+            false
+        ));
+        assert!(is_visible_with_override(
+            "Clean Title 2024",
+            &["a wholesome description"],
+            Some("YTS"),
+            false
+        ));
+        // Adult title -> hidden; tainted extra text -> hidden.
+        assert!(!is_visible_with_override(
+            "Hot.Porn.Stars.XXX.2023 1080p",
+            &[],
+            None,
+            false
+        ));
+        assert!(!is_visible_with_override(
+            "Clean Title 2024",
+            &["a pornographic description"],
+            None,
+            false
+        ));
+        // Denylisted source with a clean title -> hidden.
+        assert!(!is_visible_with_override(
+            "Clean Title 2024",
+            &[],
+            Some("PornHub mirror"),
+            false
+        ));
+    }
+
+    #[test]
+    fn is_visible_override_lifts_every_direction() {
+        // The admin override (PLAYR_MODERATION_ADMIN=1) is the only lift.
+        assert!(is_visible_with_override("", &[], None, true));
+        assert!(is_visible_with_override(
+            "Hot.Porn.Stars.XXX.2023 1080p",
+            &["a pornographic description"],
+            Some("PornHub mirror"),
+            true
+        ));
+    }
+
+    #[test]
+    fn is_visible_delegates_to_inner_with_current_admin_env() {
+        let cases: &[(&str, &[&str], Option<&str>)] = &[
+            ("", &[], None),
+            ("Sintel 2010 1080p", &[], Some("YTS")),
+            ("Clean Title 2024", &["a pornographic description"], None),
+            ("Clean Title 2024", &[], Some("xvideos.example")),
+        ];
+        for (title, extras, source) in cases {
+            assert_eq!(
+                is_visible(title, extras, *source),
+                is_visible_with_override(title, extras, *source, admin_override()),
+                "title={title:?} source={source:?}"
+            );
+        }
     }
 
     #[test]
