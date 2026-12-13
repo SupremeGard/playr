@@ -886,6 +886,13 @@ fn try_hit(
             hit.title
         ));
     }
+    // Chosen-hit source log (which website/engine supplies playback):
+    // mirrors the CLI `matched` line so Vistora runs show the same
+    // provenance in the terminal log.
+    eprintln!(
+        "playr/vistora: watching from {}",
+        hit.source_log_line(&source)
+    );
     if crate::media::is_magnet(&source.url) {
         match start_served_magnet(
             &source.url,

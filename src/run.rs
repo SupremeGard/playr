@@ -1281,7 +1281,7 @@ fn find_with_episode(
             last_error = Some(Error::ModerationBlocked { detail });
             continue;
         }
-        eprintln!("playr: matched \"{}\"", hit.describe());
+        log_chosen_source(hit, &source);
         info!(title = %source.title, magnet = is_magnet(&source.url), "catalog match");
 
         if !is_magnet(&source.url) {
@@ -1345,7 +1345,7 @@ fn find_with_episode(
                 );
                 last_error = Some(Error::ModerationBlocked { detail });
             } else {
-                eprintln!("playr: matched \"{}\"", hit.describe());
+                log_chosen_source(hit, &source);
                 info!(title = %source.title, magnet = is_magnet(&source.url), "catalog match");
                 let start_secs = resume_history
                     .last_played(&hit.title)
@@ -1440,7 +1440,7 @@ fn serve_find_with_episode(
             last_error = Some(Error::ModerationBlocked { detail });
             continue;
         }
-        eprintln!("playr: matched \"{}\"", hit.describe());
+        log_chosen_source(hit, &source);
         info!(title = %source.title, magnet = is_magnet(&source.url), "catalog match (serve)");
 
         let result = if is_magnet(&source.url) {
@@ -1486,7 +1486,7 @@ fn serve_find_with_episode(
                 );
                 last_error = Some(Error::ModerationBlocked { detail });
             } else {
-                eprintln!("playr: matched \"{}\"", hit.describe());
+                log_chosen_source(hit, &source);
                 info!(title = %source.title, magnet = is_magnet(&source.url), "catalog match (serve)");
                 return serve_direct_run_with_signals(
                     cli,
@@ -2348,6 +2348,16 @@ fn gate_best_effort_probe(cli: &Cli, probe: Result<Probe>) -> Result<()> {
 /// the hit title and the source host/trackers. Returns the
 /// [`Error::ModerationBlocked`] detail when blocked; the loops treat
 /// that as a failed copy and try the next hit.
+/// Log a chosen catalog hit with its resolved source provenance
+/// (which website/engine supplies playback, and the final URL).
+fn log_chosen_source(hit: &Hit, source: &crate::search::Source) {
+    eprintln!(
+        "playr: matched \"{}\" ({})",
+        hit.describe(),
+        hit.source_log_line(source)
+    );
+}
+
 fn hit_moderation_detail(allow_adult: bool, hit: &Hit, source_url: &str) -> Option<String> {
     use crate::moderation::Verdict;
 

@@ -138,6 +138,25 @@ impl Hit {
         format!("{base} [{}]", tags.join(" · "))
     }
 
+    /// One-line chosen-source log: which website/engine supplied this
+    /// hit and the playable URL it resolved to (page URL included for
+    /// detail-page engines, whose resolved source differs from the
+    /// listing the user picked from).
+    #[must_use]
+    pub(crate) fn source_log_line(&self, source: &Source) -> String {
+        match &self.source {
+            HitSource::Archive { identifier } => {
+                format!("engine=Archive id={identifier} url={}", source.url)
+            }
+            HitSource::Magnet { engine, .. } => {
+                format!("engine={engine} kind=magnet url={}", source.url)
+            }
+            HitSource::Page { url, engine } => {
+                format!("engine={engine} page={url} source={}", source.url)
+            }
+        }
+    }
+
     /// `S01E02` (or `S01E02-E03` / bare `S01`) label for [`Hit::describe`].
     fn episode_label(&self) -> Option<String> {
         match (self.season, self.episode) {
@@ -616,6 +635,45 @@ mod tests {
                 identifier: identifier.to_string(),
             },
         }
+    }
+
+    #[test]
+    fn source_log_line_names_engine_page_and_resolved_url() {
+        let resolved = Source {
+            url: "https://vz.example.net/uuid/playlist.m3u8".to_string(),
+            title: "Fixture Film".to_string(),
+        };
+        // Archive: identifier + resolved file URL.
+        let archive = hit("sintel", "Sintel", 7);
+        assert_eq!(
+            archive.source_log_line(&resolved),
+            "engine=Archive id=sintel url=https://vz.example.net/uuid/playlist.m3u8"
+        );
+        // Magnet engines: engine + kind + magnet URL.
+        let mut magnet = hit("sintel", "Sintel", 7);
+        magnet.source = HitSource::Magnet {
+            magnet: "magnet:?xt=urn:btih:abc".to_string(),
+            engine: Engine::Knaben,
+        };
+        let magnet_source = Source {
+            url: "magnet:?xt=urn:btih:abc".to_string(),
+            title: "Sintel".to_string(),
+        };
+        assert_eq!(
+            magnet.source_log_line(&magnet_source),
+            "engine=Knaben kind=magnet url=magnet:?xt=urn:btih:abc"
+        );
+        // Page engines (1337x/MoviesBazar): listing page + resolved source.
+        let mut page = hit("sintel", "Sintel", 7);
+        page.source = HitSource::Page {
+            url: "https://www.moviesbazar.video/watch/movie/sintel/13952".to_string(),
+            engine: Engine::MoviesBazar,
+        };
+        assert_eq!(
+            page.source_log_line(&resolved),
+            "engine=MoviesBazar page=https://www.moviesbazar.video/watch/movie/sintel/13952 \
+             source=https://vz.example.net/uuid/playlist.m3u8"
+        );
     }
 
     #[test]
