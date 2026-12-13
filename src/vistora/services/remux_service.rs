@@ -59,12 +59,16 @@ fn normalize_codec(token: &str) -> String {
 }
 
 /// Parse `ffprobe -show_entries stream=codec_type,codec_name` default
-/// output (`codec_type=video` / `codec_name=h264` lines, in stream
-/// order) into a [`CodecProbe`]. Pure; unknown lines are ignored.
+/// output into a [`CodecProbe`]. Pure; unknown lines are ignored.
+/// Real ffprobe emits `codec_name` BEFORE `codec_type` per stream
+/// (issue #40) — pairing is order-independent: a stream is recorded
+/// once both its name and type have been seen, in either order, and
+/// an incomplete trailing pair is dropped.
 #[must_use]
 pub fn parse_ffprobe_output(output: &str) -> CodecProbe {
     let mut probe = CodecProbe::default();
     let mut pending_type: Option<String> = None;
+    let mut pending_name: Option<String> = None;
     for line in output.lines() {
         let Some((key, value)) = line.split_once('=') else {
             continue;
@@ -72,20 +76,21 @@ pub fn parse_ffprobe_output(output: &str) -> CodecProbe {
         let value = value.trim();
         match key.trim() {
             "codec_type" => pending_type = Some(normalize_codec(value)),
-            "codec_name" => {
-                let codec = normalize_codec(value);
-                match pending_type.as_deref() {
-                    Some("video") => {
-                        if probe.video.is_none() {
-                            probe.video = Some(codec);
-                        }
+            "codec_name" => pending_name = Some(normalize_codec(value)),
+            _ => continue,
+        }
+        if let (Some(stream_type), Some(codec)) = (&pending_type, &pending_name) {
+            match stream_type.as_str() {
+                "video" => {
+                    if probe.video.is_none() {
+                        probe.video = Some(codec.clone());
                     }
-                    Some("audio") => probe.audio.push(codec),
-                    _ => {}
                 }
-                pending_type = None;
+                "audio" => probe.audio.push(codec.clone()),
+                _ => {}
             }
-            _ => {}
+            pending_type = None;
+            pending_name = None;
         }
     }
     probe
@@ -440,6 +445,34 @@ codec_type=audio\ncodec_name=dts\ncodec_type=subtitle\ncodec_name=ass\n";
         assert_eq!(
             parse_ffprobe_output(two_videos).video.as_deref(),
             Some("hevc")
+        );
+    }
+
+    #[test]
+    fn parses_ffprobe_name_first_output() {
+        // Real ffprobe emits codec_name BEFORE codec_type per stream
+        // (captured verbatim from ffprobe on an h264/aac/subrip MKV,
+        // issue #40): pairing must not shift by one stream.
+        let output = "\
+codec_name=h264\ncodec_type=video\ncodec_name=aac\ncodec_type=audio\n\
+codec_name=subrip\ncodec_type=subtitle\n";
+        let probe = parse_ffprobe_output(output);
+        assert_eq!(
+            probe,
+            CodecProbe {
+                video: Some("h264".to_string()),
+                audio: vec!["aac".to_string()],
+            }
+        );
+        assert!(is_copy_remux_eligible(&probe));
+        // Incomplete trailing pair (name without type) is dropped.
+        let truncated = "codec_name=hevc\ncodec_type=video\ncodec_name=aac\n";
+        assert_eq!(
+            parse_ffprobe_output(truncated),
+            CodecProbe {
+                video: Some("hevc".to_string()),
+                audio: Vec::new(),
+            }
         );
     }
 
