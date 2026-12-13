@@ -15,6 +15,7 @@ use crate::vistora::components::poster_card::{media_from_title, OpenHandler, Wat
 use crate::vistora::components::poster_row::poster_row;
 use crate::vistora::components::states::empty_state;
 use crate::vistora::services::history_service::{format_position, HistoryItem};
+use crate::vistora::services::library_service;
 use crate::vistora::services::MediaRef;
 
 /// Monogram poster tile anchoring the hero (history media carries no
@@ -154,6 +155,17 @@ fn render_hero(
         )
 }
 
+/// The 16 most recently added local titles for Home's row, by file
+/// mtime captured during the background library scan. The shared
+/// `library` slice keeps its path-sorted order for Explore/Library.
+fn recently_added_take(library: &[MediaRef]) -> Vec<MediaRef> {
+    library_service::recently_added(library)
+        .into_iter()
+        .take(16)
+        .cloned()
+        .collect()
+}
+
 /// Render Home.
 // Page renders take their DTO slices + handlers directly; bundling them
 // into a params struct would not add safety at this call-site count.
@@ -264,7 +276,7 @@ pub fn render(
             cx,
         ));
     } else {
-        let recent: Vec<MediaRef> = library.iter().take(16).cloned().collect();
+        let recent = recently_added_take(library);
         page = page.child(poster_row(
             "Recently added",
             &recent,

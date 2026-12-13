@@ -23,6 +23,7 @@ pub mod stream_format_service;
 pub mod watchlist_service;
 
 use std::path::PathBuf;
+use std::time::SystemTime;
 
 use gpui_kit::Global;
 
@@ -138,6 +139,13 @@ pub struct MediaRef {
     pub genres: Vec<String>,
     /// Top-billed cast names from metadata services, when known.
     pub cast: Vec<String>,
+    /// When this item's source was last modified, when known. For local
+    /// library files this is the file's modified time captured at scan
+    /// time (a background read — see `library_service`), *not* when the
+    /// file was added to this library's index: a copy that preserves
+    /// mtimes keeps its original date. `None` for non-local refs and
+    /// for files whose metadata could not be read.
+    pub added_at: Option<SystemTime>,
 }
 
 impl MediaRef {
@@ -186,6 +194,7 @@ impl MediaRef {
                 .map(ToString::to_string)
                 .collect(),
             cast: title.cast.clone(),
+            added_at: None,
         }
     }
 }

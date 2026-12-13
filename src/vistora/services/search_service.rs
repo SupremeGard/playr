@@ -88,6 +88,7 @@ fn to_media_ref(hit: &Hit) -> MediaRef {
         rating: None,
         genres: Vec::new(),
         cast: Vec::new(),
+        added_at: None,
     }
 }
 

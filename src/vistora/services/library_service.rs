@@ -3,7 +3,9 @@
 //! Directory resolution and walks are filesystem work: call from a
 //! background executor, never from `render`.
 
+use std::cmp::Ordering;
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 use crate::{library, media};
 
@@ -51,6 +53,40 @@ pub fn list_local_with(settings_dirs: &[String]) -> Vec<MediaRef> {
         .collect()
 }
 
+/// File modified time for `path`, when its metadata can be read.
+/// Filesystem probe; call from a background executor only (as
+/// [`media_ref_for`] already is), never from `render`.
+fn modified_at(path: &Path) -> Option<SystemTime> {
+    path.metadata().ok()?.modified().ok()
+}
+
+/// Items ordered for Home's "Recently added" row: most recent file
+/// modified time first ([`MediaRef::added_at`], captured at scan time —
+/// see that field's docs for the mtime-vs-indexed semantics), ties
+/// broken by path ascending, items with no timestamp last (also by
+/// path). Pure: reads only fields already captured by the background
+/// scan, so it is safe (and cheap) on the render path, and it does not
+/// mutate `items` — the caller's path-sorted order (Explore/Library)
+/// is unchanged.
+#[must_use]
+pub fn recently_added(items: &[MediaRef]) -> Vec<&MediaRef> {
+    fn path_key(media: &MediaRef) -> &str {
+        // For local refs both the play target and the id are the file
+        // path; prefer the play target, fall back to the id.
+        media.play_target.as_deref().unwrap_or(&media.id)
+    }
+    let mut ordered: Vec<&MediaRef> = items.iter().collect();
+    ordered.sort_by(|a, b| match (a.added_at, b.added_at) {
+        (Some(a_time), Some(b_time)) => b_time
+            .cmp(&a_time)
+            .then_with(|| path_key(a).cmp(path_key(b))),
+        (Some(_), None) => Ordering::Less,
+        (None, Some(_)) => Ordering::Greater,
+        (None, None) => path_key(a).cmp(path_key(b)),
+    });
+    ordered
+}
+
 /// Build the UI reference for one local video file, Jellyfin-style:
 /// year parsed from the filename (or its folder), and poster artwork
 /// resolved from sidecar images next to the file before any remote
@@ -84,6 +120,7 @@ fn media_ref_for(path: &Path) -> MediaRef {
         rating: None,
         genres: Vec::new(),
         cast: Vec::new(),
+        added_at: modified_at(path),
     }
 }
 
@@ -288,9 +325,107 @@ pub enum TargetKind {
 #[cfg(test)]
 mod tests {
     use std::path::Path;
+    use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-    use super::{kind_for, local_artwork_for, media_ref_for, parse_nfo_poster, parse_year};
-    use crate::vistora::services::MediaKind;
+    use super::{
+        kind_for, local_artwork_for, media_ref_for, parse_nfo_poster, parse_year, recently_added,
+    };
+    use crate::vistora::services::{MediaKind, MediaRef};
+
+    fn ref_at(path: &str, added_at: Option<SystemTime>) -> MediaRef {
+        MediaRef {
+            id: path.to_string(),
+            title: path.to_string(),
+            play_target: Some(path.to_string()),
+            added_at,
+            ..MediaRef::default()
+        }
+    }
+
+    fn at_secs(secs: u64) -> SystemTime {
+        UNIX_EPOCH + Duration::from_secs(secs)
+    }
+
+    #[test]
+    fn recently_added_sorts_by_mtime_desc_path_tiebreak_missing_last() {
+        let items = vec![
+            ref_at("/lib/A-old.mkv", Some(at_secs(100))),
+            ref_at("/lib/Y-missing.mkv", None),
+            ref_at("/lib/M-mid.mkv", Some(at_secs(200))),
+            ref_at("/lib/Z-new.mkv", Some(at_secs(300))),
+            ref_at("/lib/D-missing.mkv", None),
+            ref_at("/lib/C-tie.mkv", Some(at_secs(200))),
+            ref_at("/lib/B-tie.mkv", Some(at_secs(200))),
+        ];
+        let ordered: Vec<&str> = recently_added(&items)
+            .iter()
+            .map(|media| media.id.as_str())
+            .collect();
+        assert_eq!(
+            ordered,
+            [
+                "/lib/Z-new.mkv",
+                "/lib/B-tie.mkv",
+                "/lib/C-tie.mkv",
+                "/lib/M-mid.mkv",
+                "/lib/A-old.mkv",
+                "/lib/D-missing.mkv",
+                "/lib/Y-missing.mkv",
+            ]
+        );
+        // Input order is untouched (Explore keeps the path-sorted vec).
+        assert_eq!(items[0].id, "/lib/A-old.mkv");
+    }
+
+    #[test]
+    fn recently_added_handles_empty_input() {
+        let items: Vec<MediaRef> = Vec::new();
+        assert_eq!(recently_added(&items), Vec::<&MediaRef>::new());
+    }
+
+    #[test]
+    fn media_ref_for_captures_file_mtime_and_recently_added_prefers_it() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        // Alphabetically-first file is the OLD one: path order (the old
+        // `take(16)` behaviour) would wrongly surface it first.
+        let old = dir.path().join("A-old.mkv");
+        let new = dir.path().join("Z-new.mkv");
+        std::fs::write(&old, b"x").expect("old file");
+        std::fs::write(&new, b"x").expect("new file");
+        let backdate = |path: &Path, secs: u64| {
+            let file = std::fs::OpenOptions::new()
+                .write(true)
+                .open(path)
+                .expect("open for set_times");
+            file.set_times(
+                std::fs::FileTimes::new().set_modified(UNIX_EPOCH + Duration::from_secs(secs)),
+            )
+            .expect("set mtime");
+        };
+        backdate(&old, 1_000);
+        backdate(&new, 2_000);
+
+        let old_ref = media_ref_for(&old);
+        let new_ref = media_ref_for(&new);
+        assert_eq!(old_ref.added_at, Some(at_secs(1_000)));
+        assert_eq!(new_ref.added_at, Some(at_secs(2_000)));
+
+        let items = vec![old_ref, new_ref];
+        let ordered: Vec<&str> = recently_added(&items)
+            .iter()
+            .map(|media| media.id.as_str())
+            .collect();
+        assert!(
+            ordered[0].ends_with("Z-new.mkv"),
+            "most recent mtime first, got {ordered:?}"
+        );
+    }
+
+    #[test]
+    fn media_ref_for_missing_file_has_no_added_at() {
+        let media = media_ref_for(Path::new("/definitely/not/here-Nope.mkv"));
+        assert_eq!(media.added_at, None);
+    }
 
     #[test]
     fn parse_year_finds_parenthesised_bracketed_and_bare_years() {
