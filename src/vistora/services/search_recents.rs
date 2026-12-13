@@ -17,11 +17,37 @@ use crate::history;
 pub const MAX_RECENTS: usize = 20;
 
 /// The recents file for this process, next to the watch history.
+///
+/// Profile-aware through [`crate::history::default_history_path`]: a
+/// named `$PLAYR_PROFILE` profile keeps its recents under
+/// `profiles/<slug>/`; the default profile keeps the exact canonical
+/// sibling path (issue #32).
 #[must_use]
 pub fn recents_path() -> PathBuf {
     crate::history::default_history_path().parent().map_or_else(
         || PathBuf::from("vistora-search-recents.json"),
         |dir| dir.join("vistora-search-recents.json"),
+    )
+}
+
+/// The recents file for `profile`: the canonical sibling path for the
+/// default profile (`None`, empty, or invalid) and
+/// `profiles/<slug>/vistora-search-recents.json` for a valid named
+/// profile.
+#[must_use]
+pub fn recents_path_for_profile(profile: Option<&str>) -> PathBuf {
+    crate::history::parse_profile_value(profile).map_or_else(
+        || {
+            crate::history::canonical_history_path()
+                .parent()
+                .map_or_else(
+                    || PathBuf::from("vistora-search-recents.json"),
+                    |dir| dir.join("vistora-search-recents.json"),
+                )
+        },
+        |slug| {
+            crate::history::state_dir_for_profile(Some(&slug)).join("vistora-search-recents.json")
+        },
     )
 }
 
@@ -293,6 +319,30 @@ mod tests {
             let backups = corrupt_backups(dir.path(), "vistora-search-recents.json");
             assert_eq!(backups.len(), 1, "input: {text}");
         }
+    }
+
+    #[test]
+    fn recents_path_for_profile_keeps_default_canonical_and_nests_named() {
+        assert_eq!(
+            recents_path_for_profile(None),
+            crate::history::canonical_history_path()
+                .parent()
+                .expect("parent")
+                .join("vistora-search-recents.json")
+        );
+        assert_eq!(
+            recents_path_for_profile(Some("../x")),
+            recents_path_for_profile(None)
+        );
+        assert_eq!(
+            recents_path_for_profile(Some("kid-zone")),
+            crate::history::canonical_history_path()
+                .parent()
+                .expect("parent")
+                .join("profiles")
+                .join("kid-zone")
+                .join("vistora-search-recents.json")
+        );
     }
 
     #[test]

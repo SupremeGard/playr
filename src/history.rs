@@ -614,6 +614,61 @@ impl History {
     }
 }
 
+/// Environment variable selecting a local profile (issue #32): a valid
+/// slug (see [`valid_profile_slug`]) selects that profile's state
+/// directory; unset/empty/invalid means the default profile. This is the
+/// CLI/GUI-shared rule: the CLI reads it in [`default_history_path`], and
+/// the GUI boot mirrors a settings-selected profile into it (see
+/// `vistora::services::settings_service::load_for_boot`) so every
+/// history-path consumer agrees within a process.
+pub(crate) const PROFILE_ENV: &str = "PLAYR_PROFILE";
+
+/// Whether `slug` is a usable local-profile name: 1–32 characters of
+/// lowercase ASCII alphanumerics and `-`, starting and ending with an
+/// alphanumeric. Everything else — path separators, `..`, uppercase,
+/// unicode, underscores/dots, leading/trailing dashes — is rejected, so
+/// a slug can never traverse out of the `profiles/` root it is joined
+/// under. The empty string (the default profile) is *not* a valid slug;
+/// callers treat it as "no named profile" before ever validating.
+#[must_use]
+pub(crate) fn valid_profile_slug(slug: &str) -> bool {
+    // Length is in bytes here because every admitted character is ASCII:
+    // a multi-byte char fails the character check below regardless.
+    if slug.is_empty() || slug.len() > 32 {
+        return false;
+    }
+    let alnum = |byte: u8| byte.is_ascii_lowercase() || byte.is_ascii_digit();
+    slug.bytes().all(|byte| alnum(byte) || byte == b'-')
+        && alnum(slug.as_bytes()[0])
+        && alnum(slug.as_bytes()[slug.len() - 1])
+}
+
+/// Normalize a candidate profile value: trimmed, and `Some(slug)` only
+/// when it is a [`valid_profile_slug`]; `None` (the default profile) for
+/// missing/blank/invalid input. Pure — [`env_profile`] is the
+/// environment-reading wrapper.
+#[must_use]
+pub(crate) fn parse_profile_value(value: Option<&str>) -> Option<String> {
+    let trimmed = value?.trim();
+    valid_profile_slug(trimmed).then(|| trimmed.to_string())
+}
+
+/// The profile selected by `$PLAYR_PROFILE` for this process, or `None`
+/// for the default profile when the variable is unset, blank, or not a
+/// valid slug (an invalid value is ignored, never used as a path part).
+#[must_use]
+pub(crate) fn env_profile() -> Option<String> {
+    let raw = env::var(PROFILE_ENV).ok();
+    let profile = parse_profile_value(raw.as_deref());
+    if raw.is_some() && profile.is_none() {
+        debug!(
+            value = ?raw,
+            "history: ignoring invalid {PROFILE_ENV} (using default profile)"
+        );
+    }
+    profile
+}
+
 /// The history file under a state directory: `<state_home>/playr/history.json`.
 ///
 /// Pure: it reads no environment. The caller passes `$XDG_STATE_HOME`, or
@@ -621,6 +676,9 @@ impl History {
 /// resolved (`None`), the relative path `playr/history.json` is returned so
 /// the function stays total; see [`default_history_path`] for the
 /// environment-reading resolver.
+///
+/// This is the canonical (default-profile) path: with no named profile,
+/// every pre-profile install keeps exactly this location.
 #[must_use]
 pub(crate) fn history_path(state_home: Option<PathBuf>) -> PathBuf {
     // `None` defaults to the empty path, so the join yields the relative
@@ -631,12 +689,61 @@ pub(crate) fn history_path(state_home: Option<PathBuf>) -> PathBuf {
         .join("history.json")
 }
 
+/// The history path under `state_home` for `profile`: the canonical
+/// [`history_path`] for the default profile (`None`, empty, or invalid —
+/// an invalid slug never reaches a path join), and
+/// `<state_home>/playr/profiles/<slug>/history.json` for a valid named
+/// profile. Pure: reads no environment.
+#[must_use]
+pub(crate) fn history_path_for_profile(
+    state_home: Option<PathBuf>,
+    profile: Option<&str>,
+) -> PathBuf {
+    match parse_profile_value(profile) {
+        Some(slug) => state_home
+            .unwrap_or_default()
+            .join("playr")
+            .join("profiles")
+            .join(slug)
+            .join("history.json"),
+        None => history_path(state_home),
+    }
+}
+
+/// The state directory holding this process's profile-scoped state
+/// files: the parent of [`history_path_for_profile`] for `profile`
+/// (`<state_home>/playr`, or `.../playr/profiles/<slug>/`, falling back
+/// to the relative `playr` directory when unresolved). Sibling state
+/// files (settings/watchlist/recents) join their names onto this.
+#[must_use]
+pub(crate) fn state_dir_for_profile(profile: Option<&str>) -> PathBuf {
+    history_path_for_profile(resolve_state_home(), profile)
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .map_or_else(|| PathBuf::from("playr"), Path::to_path_buf)
+}
+
+/// The canonical (default-profile) history path for this process,
+/// resolving the state home from the environment but ignoring any
+/// profile selection. Global state that must stay profile-independent
+/// (e.g. the moderation denylist location in `moderation.rs`) belongs
+/// here rather than in [`default_history_path`]; older callers that
+/// have not migrated keep the default-profile location by construction.
+#[must_use]
+pub(crate) fn canonical_history_path() -> PathBuf {
+    history_path(resolve_state_home())
+}
+
 /// The history path for this process, resolving the state home from the
 /// environment at the edge: `$XDG_STATE_HOME` when set, absolute, and
-/// non-empty; otherwise `$HOME/.local/state`; otherwise unresolved.
+/// non-empty; otherwise `$HOME/.local/state`; otherwise unresolved —
+/// then applying the `$PLAYR_PROFILE` selection (see [`PROFILE_ENV`]):
+/// a valid named profile nests under `profiles/<slug>/`, while
+/// unset/empty/invalid yields the exact canonical default-profile path,
+/// so existing installs see no path change.
 #[must_use]
 pub(crate) fn default_history_path() -> PathBuf {
-    history_path(resolve_state_home())
+    history_path_for_profile(resolve_state_home(), env_profile().as_deref())
 }
 
 fn resolve_state_home() -> Option<PathBuf> {
@@ -1329,6 +1436,90 @@ mod tests {
             history_path(None),
             PathBuf::from("playr").join("history.json")
         );
+    }
+
+    #[test]
+    fn profile_slug_validation_table() {
+        // Valid: lowercase alnum + dash, 1..=32 chars, alnum at both ends.
+        for slug in ["a", "alice", "a1", "1a", "a-b", "a--b", "kid-zone-2"] {
+            assert!(valid_profile_slug(slug), "valid: {slug:?}");
+        }
+        assert!(valid_profile_slug(&"a".repeat(32)), "32 chars ok");
+        // Invalid: empty, traversal/separators, uppercase, unicode,
+        // underscores/dots, leading/trailing dash, over-long, whitespace.
+        for slug in [
+            "",
+            "../x",
+            "..",
+            ".",
+            "a/b",
+            "a\\b",
+            "/abs",
+            "Alice",
+            "ALICE",
+            "aB",
+            "caf\u{e9}",
+            "\u{65e5}\u{672c}",
+            "a_b",
+            "a.b",
+            ".hidden",
+            "-alice",
+            "alice-",
+            "-",
+            "a b",
+            " alice",
+            "alice ",
+        ] {
+            assert!(!valid_profile_slug(slug), "invalid: {slug:?}");
+        }
+        assert!(!valid_profile_slug(&"a".repeat(33)), "33 chars rejected");
+    }
+
+    #[test]
+    fn default_profile_resolves_to_exact_legacy_history_path() {
+        // THE compat test: None / empty / invalid profile -> canonical path.
+        let legacy = PathBuf::from("/state/playr/history.json");
+        for profile in [None, Some(""), Some("../x"), Some("Alice")] {
+            assert_eq!(
+                history_path_for_profile(Some(PathBuf::from("/state")), profile),
+                legacy,
+                "profile {profile:?} must keep the legacy path"
+            );
+        }
+        assert_eq!(
+            history_path_for_profile(None, None),
+            PathBuf::from("playr").join("history.json")
+        );
+    }
+
+    #[test]
+    fn named_profile_resolves_under_profiles_slug_dir() {
+        assert_eq!(
+            history_path_for_profile(Some(PathBuf::from("/state")), Some("alice")),
+            PathBuf::from("/state/playr/profiles/alice/history.json")
+        );
+        assert_eq!(
+            history_path_for_profile(None, Some("kid-zone")),
+            PathBuf::from("playr/profiles/kid-zone/history.json")
+        );
+    }
+
+    #[test]
+    fn parse_profile_value_trims_validates_and_defaults() {
+        assert_eq!(parse_profile_value(None), None);
+        assert_eq!(parse_profile_value(Some("")), None);
+        assert_eq!(parse_profile_value(Some("   ")), None);
+        assert_eq!(
+            parse_profile_value(Some("alice")),
+            Some("alice".to_string())
+        );
+        assert_eq!(
+            parse_profile_value(Some(" alice ")),
+            Some("alice".to_string())
+        );
+        for bad in ["../x", "a/b", "Alice", "-x", "x-", "a_b"] {
+            assert_eq!(parse_profile_value(Some(bad)), None, "input {bad:?}");
+        }
     }
 
     #[test]

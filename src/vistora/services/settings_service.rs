@@ -4,6 +4,21 @@
 //! (`<state-home>/playr/vistora-settings.json`), written atomically via a
 //! sibling temp file + rename, mirroring `watchlist_service::save`.
 //!
+//! Local profiles (issue #32, core slice): the persisted `profile`
+//! field names the active local profile (`""` = default). The default
+//! profile's settings stay at the canonical sibling path above — zero
+//! migration for existing users — while a named profile (`alice`) keeps
+//! *all* of its per-profile state (settings, watchlist, search recents,
+//! and the shared watch history) under
+//! `<state-home>/playr/profiles/alice/`. Boot order (see
+//! [`load_for_boot`]): `$PLAYR_PROFILE` wins; else the canonical
+//! settings file's `profile` selects the named profile's settings;
+//! else the canonical file is the settings. There is no profile
+//! switcher/avatar/PIN UI in this slice (follow-ups); profiles are
+//! selected only via the env var or a hand-edited canonical `profile`
+//! field. Moderation and VPN requirements are global/machine-level and
+//! are deliberately not per-profile here (see `history.rs`).
+//!
 //! Validation mirrors the CLI flags (`src/cli.rs`): `player` is a free-form
 //! command (default `vlc`, may carry arguments such as `mpv --fs`),
 //! `quality_cap` is a vertical-pixel cap in
@@ -83,6 +98,15 @@ pub struct UserSettings {
     /// cannot autoplay (accepted residual). A missing key in an older
     /// settings file loads as `false`.
     pub autoplay_next_episode: bool,
+    /// Active local profile slug (issue #32), `""` for the default
+    /// profile. A valid named slug (see
+    /// `history::valid_profile_slug`) means this settings file is the
+    /// named profile's own file under `profiles/<slug>/`; the default
+    /// profile's file is the canonical sibling of `history.json` and
+    /// carries `""`. In the canonical file the field doubles as the
+    /// boot-time selector (see [`load_for_boot`]). Invalid values load
+    /// and normalize to `""` (default profile), never to a path part.
+    pub profile: String,
 }
 
 impl Default for UserSettings {
@@ -99,6 +123,7 @@ impl Default for UserSettings {
             embedded_player: true,
             safe_filter: true,
             autoplay_next_episode: false,
+            profile: String::new(),
         }
     }
 }
@@ -154,6 +179,10 @@ impl UserSettings {
             embedded_player: self.playback_mode != PlaybackMode::AlwaysExternal,
             safe_filter: self.safe_filter,
             autoplay_next_episode: self.autoplay_next_episode,
+            // An invalid slug normalizes to the default profile so a
+            // hand-edited file can never smuggle a traversal into a
+            // path join; `validate` still rejects the raw value.
+            profile: history::parse_profile_value(Some(&self.profile)).unwrap_or_default(),
         }
     }
 
@@ -181,16 +210,97 @@ impl UserSettings {
                 ));
             }
         }
+        let profile = self.profile.trim();
+        if !profile.is_empty() && !history::valid_profile_slug(profile) {
+            return Err(format!(
+                "profile must be empty or a valid slug (lowercase letters, digits, dashes; got {:?})",
+                self.profile
+            ));
+        }
         Ok(())
     }
 }
 
 /// The settings file for this process, next to the watch history.
+///
+/// Profile-aware through [`history::default_history_path`]: with
+/// `$PLAYR_PROFILE` selecting a named profile this is that profile's
+/// file under `profiles/<slug>/`; otherwise the exact canonical
+/// default-profile sibling path.
 #[must_use]
 pub fn settings_path() -> PathBuf {
     history::default_history_path().parent().map_or_else(
         || PathBuf::from("vistora-settings.json"),
         |dir| dir.join("vistora-settings.json"),
+    )
+}
+
+/// The canonical (default-profile) settings file, next to the canonical
+/// history path and ignoring any profile selection: the file existing
+/// default-profile installs have always used, and the boot-time profile
+/// selector ([`load_for_boot`] reads its `profile` field first).
+#[must_use]
+pub fn canonical_settings_path() -> PathBuf {
+    history::canonical_history_path().parent().map_or_else(
+        || PathBuf::from("vistora-settings.json"),
+        |dir| dir.join("vistora-settings.json"),
+    )
+}
+
+/// The settings file for `profile`: the canonical path for the default
+/// profile (`None`, empty, or invalid — never a traversal) and
+/// `profiles/<slug>/vistora-settings.json` beside the canonical
+/// settings file for a valid named profile.
+#[must_use]
+pub fn settings_path_for_profile(profile: Option<&str>) -> PathBuf {
+    history::parse_profile_value(profile).map_or_else(canonical_settings_path, |slug| {
+        history::state_dir_for_profile(Some(&slug)).join("vistora-settings.json")
+    })
+}
+
+/// The active profile's settings, in boot order (issue #32): a valid
+/// `$PLAYR_PROFILE` wins; else the canonical settings file's `profile`
+/// field selects a named profile whose settings are loaded instead;
+/// else (default profile) the canonical settings themselves.
+///
+/// When a named profile is selected, the returned settings carry that
+/// slug in `profile` even if the profile's file was missing (fresh
+/// defaults) or stale, so in-process saves stay in the profile's file.
+/// The GUI calls this once at construction and mirrors a
+/// settings-selected slug into `$PLAYR_PROFILE` there, so sibling
+/// services (history/watchlist/recents) resolve the same profile.
+#[must_use]
+pub fn load_for_boot() -> UserSettings {
+    load_for_boot_from(
+        &canonical_settings_path(),
+        history::env_profile().as_deref(),
+        &|slug| settings_path_for_profile(Some(slug)),
+    )
+}
+
+/// [`load_for_boot`] over explicit paths (the boot seam the tests drive
+/// against a tempdir): `env_profile` is the already-parsed
+/// `$PLAYR_PROFILE` value, `profile_path` maps a slug to its settings
+/// file. Precedence: valid env slug > canonical file's `profile` >
+/// canonical file as-is.
+fn load_for_boot_from(
+    canonical: &Path,
+    env_profile: Option<&str>,
+    profile_path: &dyn Fn(&str) -> PathBuf,
+) -> UserSettings {
+    if let Some(slug) = history::parse_profile_value(env_profile) {
+        let mut settings = load_from(&profile_path(&slug));
+        settings.profile = slug;
+        return settings;
+    }
+    let canonical_settings = load_from(canonical);
+    history::parse_profile_value(Some(&canonical_settings.profile)).map_or(
+        canonical_settings,
+        |slug| {
+            let mut settings = load_from(&profile_path(&slug));
+            settings.profile = slug;
+            settings
+        },
     )
 }
 
@@ -346,6 +456,7 @@ pub fn to_json_value(settings: &UserSettings) -> Value {
         "embedded_player": settings.embedded_player,
         "safe_filter": settings.safe_filter,
         "autoplay_next_episode": settings.autoplay_next_episode,
+        "profile": settings.profile,
     })
 }
 
@@ -425,6 +536,9 @@ pub fn from_json_value(value: &Value) -> UserSettings {
             .get("autoplay_next_episode")
             .and_then(Value::as_bool)
             .unwrap_or(false),
+        // Issue #32: missing/wrong-typed/blank/invalid slug -> default
+        // profile (""); older files without the key are unaffected.
+        profile: history::parse_profile_value(string("profile")).unwrap_or_default(),
     }
 }
 
@@ -438,6 +552,7 @@ mod tests {
 
     fn populated() -> UserSettings {
         UserSettings {
+            profile: String::new(),
             player: "mpv --fs".to_string(),
             quality_cap: Some(720),
             subtitle_lang: Some("pt-BR".to_string()),
@@ -621,6 +736,143 @@ mod tests {
     }
 
     #[test]
+    fn profile_field_defaults_to_empty_and_roundtrips() {
+        // Default profile is "" (canonical paths, zero migration).
+        assert_eq!(UserSettings::default().profile, "");
+        assert_eq!(to_json_value(&UserSettings::default())["profile"], "");
+        // Old files without the field load as the default profile.
+        assert_eq!(from_json_value(&json!({})).profile, "");
+        assert_eq!(from_json_value(&json!({ "player": "mpv" })).profile, "");
+        // Wrong-typed / blank / invalid values load as default "".
+        for value in [json!(42), json!(null), json!(""), json!("  ")] {
+            assert_eq!(from_json_value(&json!({ "profile": value })).profile, "");
+        }
+        for bad in ["../x", "a/b", "Alice", "-a", "a-", "a_b", "a.b"] {
+            assert_eq!(
+                from_json_value(&json!({ "profile": bad })).profile,
+                "",
+                "invalid profile {bad:?} must load as default"
+            );
+        }
+        // A valid slug round-trips (padded input is trimmed).
+        let named = UserSettings {
+            profile: "alice".to_string(),
+            ..UserSettings::default()
+        };
+        assert_eq!(to_json_value(&named)["profile"], "alice");
+        assert_eq!(from_json_value(&to_json_value(&named)), named);
+        assert_eq!(
+            from_json_value(&json!({ "profile": " alice " })).profile,
+            "alice"
+        );
+    }
+
+    #[test]
+    fn profile_is_normalized_and_validated() {
+        let padded = UserSettings {
+            profile: " alice ".to_string(),
+            ..UserSettings::default()
+        };
+        assert_eq!(padded.normalized().profile, "alice");
+        assert!(padded.validate().is_ok());
+        // Invalid slugs normalize away to the default profile on save,
+        // but a raw invalid value fails validate().
+        for bad in ["../x", "Alice", "a/b"] {
+            let settings = UserSettings {
+                profile: bad.to_string(),
+                ..UserSettings::default()
+            };
+            assert_eq!(settings.normalized().profile, "", "{bad:?}");
+            assert!(settings.normalized().validate().is_ok(), "{bad:?}");
+            assert!(settings.validate().is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn settings_path_for_profile_keeps_default_canonical_and_nests_named() {
+        let canonical_dir = history::canonical_history_path()
+            .parent()
+            .expect("parent")
+            .to_path_buf();
+        // Default (and invalid) -> exact legacy sibling path.
+        assert_eq!(settings_path_for_profile(None), canonical_settings_path());
+        assert_eq!(
+            settings_path_for_profile(None),
+            canonical_dir.join("vistora-settings.json")
+        );
+        assert_eq!(
+            settings_path_for_profile(Some("../x")),
+            canonical_settings_path()
+        );
+        assert_eq!(
+            settings_path_for_profile(Some("")),
+            canonical_settings_path()
+        );
+        // Named -> profiles/<slug>/vistora-settings.json.
+        assert_eq!(
+            settings_path_for_profile(Some("alice")),
+            canonical_dir
+                .join("profiles")
+                .join("alice")
+                .join("vistora-settings.json")
+        );
+    }
+
+    #[test]
+    fn boot_resolution_prefers_env_then_canonical_profile_then_default() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let canonical = dir.path().join("vistora-settings.json");
+        let profile_path = |slug: &str| {
+            dir.path()
+                .join("profiles")
+                .join(slug)
+                .join("vistora-settings.json")
+        };
+        let write = |path: &Path, player: &str, profile: &str| {
+            let settings = UserSettings {
+                player: player.to_string(),
+                profile: profile.to_string(),
+                ..UserSettings::default()
+            };
+            fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
+            fs::write(
+                path,
+                serde_json::to_string_pretty(&to_json_value(&settings)).expect("json"),
+            )
+            .expect("write");
+        };
+        write(&canonical, "canonical-player", "alice");
+        write(&profile_path("alice"), "alice-player", "alice");
+        write(&profile_path("bob"), "bob-player", "bob");
+
+        // No env: canonical file's profile selects alice's settings.
+        let loaded = load_for_boot_from(&canonical, None, &profile_path);
+        assert_eq!(loaded.player, "alice-player");
+        assert_eq!(loaded.profile, "alice");
+
+        // Valid env wins over the canonical selector.
+        let loaded = load_for_boot_from(&canonical, Some("bob"), &profile_path);
+        assert_eq!(loaded.player, "bob-player");
+        assert_eq!(loaded.profile, "bob");
+
+        // Invalid env is ignored: canonical selector still applies.
+        let loaded = load_for_boot_from(&canonical, Some("../x"), &profile_path);
+        assert_eq!(loaded.player, "alice-player");
+
+        // Canonical default profile: no env -> canonical settings verbatim.
+        write(&canonical, "canonical-player", "");
+        let loaded = load_for_boot_from(&canonical, None, &profile_path);
+        assert_eq!(loaded.player, "canonical-player");
+        assert_eq!(loaded.profile, "");
+
+        // Valid env with a missing profile file -> defaults carrying the
+        // requested slug (per-profile prefs start fresh, never crash).
+        let loaded = load_for_boot_from(&canonical, Some("carol"), &profile_path);
+        assert_eq!(loaded.player, "vlc");
+        assert_eq!(loaded.profile, "carol");
+    }
+
+    #[test]
     fn playback_mode_roundtrips_each_mode() {
         for mode in [
             PlaybackMode::IntegratedOnly,
@@ -751,6 +1003,7 @@ mod tests {
             embedded_player: true,
             safe_filter: true,
             autoplay_next_episode: false,
+            profile: String::new(),
         };
         let normalized = settings.normalized();
         assert_eq!(normalized.player, "mpv --fs");

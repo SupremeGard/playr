@@ -18,10 +18,11 @@ use std::path::{Path, PathBuf};
 
 use crate::history;
 
-/// The reports file for this process, next to the watch history.
+/// The reports file for this process, next to the canonical watch
+/// history (admin-review file: global across profiles, #32).
 #[must_use]
 pub fn reports_path() -> PathBuf {
-    history::default_history_path().parent().map_or_else(
+    history::canonical_history_path().parent().map_or_else(
         || PathBuf::from("moderation-reports.txt"),
         |dir| dir.join("moderation-reports.txt"),
     )

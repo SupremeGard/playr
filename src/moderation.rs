@@ -31,8 +31,9 @@
 //!
 //! * `$XDG_STATE_HOME/playr/blocked-sources.txt` (fallback
 //!   `~/.local/state/playr/blocked-sources.txt`, resolved via the
-//!   parent of [`crate::history::default_history_path`]): one entry
-//!   per line, blank lines and `#` comments ignored.
+//!   parent of [`crate::history::canonical_history_path`] — global
+//!   across profiles): one entry per line, blank lines and `#`
+//!   comments ignored.
 //! * `PLAYR_BLOCKED_SOURCES`: colon-separated entries.
 //!
 //! A missing/unreadable admin file is ignored (logged at `debug!`);
@@ -123,12 +124,14 @@ fn parse_blocked_source_env(value: &str) -> Vec<String> {
 /// Never panics; an unreadable admin file contributes nothing.
 fn load_configured_sources() -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
-    // Same state-home resolution as the history file: the parent of
-    // the default history path is `<state_home>/playr`.
-    let path = crate::history::default_history_path().parent().map_or_else(
-        || std::path::PathBuf::from("blocked-sources.txt"),
-        |parent| parent.join("blocked-sources.txt"),
-    );
+    // Canonical state home (NOT profile-aware): blocked-sources.txt is
+    // a machine-admin file and must stay global across profiles (#32).
+    let path = crate::history::canonical_history_path()
+        .parent()
+        .map_or_else(
+            || std::path::PathBuf::from("blocked-sources.txt"),
+            |parent| parent.join("blocked-sources.txt"),
+        );
     match std::fs::read_to_string(&path) {
         Ok(text) => out.extend(parse_blocked_source_lines(&text)),
         Err(error) => {

@@ -40,11 +40,32 @@ impl From<&MediaRef> for WatchlistItem {
 }
 
 /// The watchlist file for this process.
+///
+/// Profile-aware through [`history::default_history_path`]: a named
+/// `$PLAYR_PROFILE` profile keeps its watchlist under
+/// `profiles/<slug>/`; the default profile keeps the exact canonical
+/// sibling path (issue #32).
 #[must_use]
 pub fn watchlist_path() -> PathBuf {
     history::default_history_path().parent().map_or_else(
         || PathBuf::from("vistora-watchlist.json"),
         |dir| dir.join("vistora-watchlist.json"),
+    )
+}
+
+/// The watchlist file for `profile`: the canonical sibling path for the
+/// default profile (`None`, empty, or invalid) and
+/// `profiles/<slug>/vistora-watchlist.json` for a valid named profile.
+#[must_use]
+pub fn watchlist_path_for_profile(profile: Option<&str>) -> PathBuf {
+    history::parse_profile_value(profile).map_or_else(
+        || {
+            history::canonical_history_path().parent().map_or_else(
+                || PathBuf::from("vistora-watchlist.json"),
+                |dir| dir.join("vistora-watchlist.json"),
+            )
+        },
+        |slug| history::state_dir_for_profile(Some(&slug)).join("vistora-watchlist.json"),
     )
 }
 
@@ -234,6 +255,37 @@ mod tests {
             fs::read_dir(dir.path()).expect("read dir").count(),
             0,
             "missing-file load must not create files"
+        );
+    }
+
+    #[test]
+    fn watchlist_path_for_profile_keeps_default_canonical_and_nests_named() {
+        // Default profile: exact sibling of the canonical history path.
+        assert_eq!(
+            watchlist_path_for_profile(None),
+            history::canonical_history_path()
+                .parent()
+                .expect("parent")
+                .join("vistora-watchlist.json")
+        );
+        // Invalid/empty also default (no traversal out of the state dir).
+        assert_eq!(
+            watchlist_path_for_profile(Some("../x")),
+            watchlist_path_for_profile(None)
+        );
+        assert_eq!(
+            watchlist_path_for_profile(Some("")),
+            watchlist_path_for_profile(None)
+        );
+        // Named profile nests under profiles/<slug>/.
+        assert_eq!(
+            watchlist_path_for_profile(Some("alice")),
+            history::canonical_history_path()
+                .parent()
+                .expect("parent")
+                .join("profiles")
+                .join("alice")
+                .join("vistora-watchlist.json")
         );
     }
 

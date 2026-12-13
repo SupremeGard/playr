@@ -1262,7 +1262,24 @@ impl VistoraView {
             );
         let (explore_query, explore_query_subscription) = Self::new_explore_query(window, cx);
 
-        let settings = settings_service::load();
+        // Profile boot (issue #32, core slice): `$PLAYR_PROFILE` wins,
+        // else the canonical settings file's `profile` field selects a
+        // named profile (see `settings_service::load_for_boot`). Mirror
+        // a settings-selected slug into the env var *before* any other
+        // state loads below (recents/watchlist here, history/settings
+        // on background threads), so every `*_path()` resolution —
+        // including services this slice does not own — agrees on the
+        // active profile's `profiles/<slug>/` directory. An env value
+        // already present (valid or not) is left untouched: explicit
+        // env selection, including an invalid value meaning "default",
+        // outranks the settings selector. Default profile: no env
+        // change and every path stays at its canonical location.
+        let settings = settings_service::load_for_boot();
+        if std::env::var_os(crate::history::PROFILE_ENV).is_none_or(|value| value.is_empty())
+            && !settings.profile.is_empty()
+        {
+            std::env::set_var(crate::history::PROFILE_ENV, &settings.profile);
+        }
         let settings_inputs = Self::new_settings_inputs(window, cx, &settings);
 
         let mut view = Self {
@@ -4018,6 +4035,9 @@ impl VistoraView {
             // No settings-page toggle this slice: preserve the loaded
             // value so a form save never silently resets it.
             autoplay_next_episode: self.settings.autoplay_next_episode,
+            // No profile switcher UI this slice: preserve the active
+            // profile so a form save stays in the profile's own file.
+            profile: self.settings.profile.clone(),
         }
         .normalized();
         match settings_service::save(&settings) {

@@ -27,7 +27,7 @@
 //!
 //! * Location: `<dir>/tvmaze-episodes-<id>.json`, where `<dir>` is
 //!   `$PLAYR_TVMAZE_CACHE_DIR` when set and non-empty, else the parent
-//!   directory of [`crate::history::default_history_path`] (the state dir,
+//!   directory of [`crate::history::canonical_history_path`] (shared state dir,
 //!   `<state_home>/playr/`; see [`episodes_cache_path`]/`default_cache_dir`).
 //! * Format (version 1): `{"version":1,"fetched_at":<unix secs>,
 //!   "episodes":[{"season":s,"episode":e,"name":...,"image":...,
@@ -325,9 +325,9 @@ pub(crate) fn episodes_cache_path(show_id: u64, cache_dir: Option<PathBuf>) -> P
 
 /// The episode-cache directory for this process, resolving the environment
 /// at the edge: `$PLAYR_TVMAZE_CACHE_DIR` when set and non-empty (after
-/// trimming), otherwise the parent directory of
-/// [`crate::history::default_history_path`] — the same `<state_home>/playr/`
-/// directory that holds the history file.
+/// trimming), otherwise the parent directory of the canonical history
+/// path — the shared `<state_home>/playr/` directory. The cache is
+/// global metadata, deliberately not per-profile (#32).
 fn default_cache_dir() -> PathBuf {
     if let Ok(value) = env::var("PLAYR_TVMAZE_CACHE_DIR") {
         let value = value.trim();
@@ -335,7 +335,7 @@ fn default_cache_dir() -> PathBuf {
             return PathBuf::from(value);
         }
     }
-    crate::history::default_history_path()
+    crate::history::canonical_history_path()
         .parent()
         .map_or_else(PathBuf::new, Path::to_path_buf)
 }
