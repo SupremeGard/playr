@@ -8,7 +8,7 @@ use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::{div, rems, App, IntoElement, ParentElement as _, Styled as _};
+use gpui_kit::{div, rems, AnyElement, App, IntoElement, ParentElement as _, Styled as _};
 
 use super::PlayHandler;
 use crate::vistora::components::poster_card::{media_from_title, OpenHandler, WatchlistHandler};
@@ -16,6 +16,7 @@ use crate::vistora::components::poster_row::poster_row;
 use crate::vistora::components::states::empty_state;
 use crate::vistora::services::history_service::{format_position, HistoryItem};
 use crate::vistora::services::library_service;
+use crate::vistora::services::recommender::{self, WatchedSignal};
 use crate::vistora::services::MediaRef;
 
 /// Monogram poster tile anchoring the hero (history media carries no
@@ -166,6 +167,104 @@ fn recently_added_take(library: &[MediaRef]) -> Vec<MediaRef> {
         .collect()
 }
 
+/// Recommendation signals for Home, from the params it already
+/// receives: one per history row. `HistoryItem` carries the
+/// tmdb_id/genres recorded at play time (#29); rows recorded by the
+/// CLI (or before #29) may lack them, so those are enriched from a
+/// pool media of the same (normalized) title when one is at hand,
+/// and otherwise contribute only watch-exclusion and kind.
+fn history_signals(history: &[HistoryItem], pool: &[MediaRef]) -> Vec<WatchedSignal> {
+    history
+        .iter()
+        .map(|item| {
+            let mut signal = WatchedSignal::from_history_item(item);
+            let needle = crate::util::normalize(&item.title);
+            if let Some(media) = pool
+                .iter()
+                .find(|media| crate::util::normalize(&media.title) == needle)
+            {
+                let enriched = WatchedSignal::from_media(media);
+                if signal.tmdb_id.is_none() {
+                    signal.tmdb_id = enriched.tmdb_id;
+                }
+                if signal.genres.is_empty() {
+                    signal.genres = enriched.genres;
+                }
+                if signal.kind_label.is_empty() {
+                    signal.kind_label = enriched.kind_label;
+                }
+            }
+            signal
+        })
+        .collect()
+}
+
+/// Group recommendations into `(heading, items)` rows, preserving the
+/// recommender's category grouping order. Empty input yields no rows.
+fn recommendation_rows(
+    recommendations: &[recommender::Recommendation],
+) -> Vec<(String, Vec<MediaRef>)> {
+    let mut rows: Vec<(String, Vec<MediaRef>)> = Vec::new();
+    for rec in recommendations {
+        let heading = rec.category.heading();
+        match rows.last_mut() {
+            Some((last_heading, items)) if *last_heading == heading => {
+                items.push(rec.item.clone());
+            }
+            _ => rows.push((heading, vec![rec.item.clone()])),
+        }
+    }
+    rows
+}
+
+/// Local recommendation rows, computed purely from the params
+/// `render` already receives: the candidate pool is the same
+/// already-display-filtered trending/popular/library vecs this page
+/// renders (the recommender's documented moderation contract), with
+/// watchlisted ids pre-filtered via the `watchlisted` predicate —
+/// Home holds no watchlist list to pass as signals. No rows at all
+/// when the signals carry no genre evidence (honest empty).
+#[allow(clippy::too_many_arguments)]
+fn recommendation_elements(
+    history: &[HistoryItem],
+    library: &[MediaRef],
+    trending_movies: &[MediaRef],
+    trending_tv: &[MediaRef],
+    popular_movies: &[MediaRef],
+    popular_tv: &[MediaRef],
+    watchlisted: &dyn Fn(&str) -> bool,
+    on_open: &OpenHandler,
+    on_toggle_watchlist: &WatchlistHandler,
+    cx: &mut App,
+) -> Vec<AnyElement> {
+    let mut pool: Vec<MediaRef> = trending_movies
+        .iter()
+        .chain(trending_tv)
+        .chain(popular_movies)
+        .chain(popular_tv)
+        .chain(library)
+        .cloned()
+        .collect();
+    pool.retain(|media| !watchlisted(&media.id));
+    let popular_pool: Vec<MediaRef> = popular_movies.iter().chain(popular_tv).cloned().collect();
+    let signals = history_signals(history, &pool);
+    let recommendations = recommender::recommend(&signals, &[], &pool, &popular_pool);
+    recommendation_rows(&recommendations)
+        .into_iter()
+        .map(|(heading, items)| {
+            poster_row(
+                heading,
+                &items,
+                watchlisted,
+                on_open.clone(),
+                on_toggle_watchlist.clone(),
+                cx,
+            )
+            .into_any_element()
+        })
+        .collect()
+}
+
 /// Render Home.
 // Page renders take their DTO slices + handlers directly; bundling them
 // into a params struct would not add safety at this call-site count.
@@ -220,45 +319,37 @@ pub fn render(
         ));
     }
 
-    if !trending_movies.is_empty() {
-        page = page.child(poster_row(
-            "Trending movies",
-            trending_movies,
-            watchlisted,
-            on_open.clone(),
-            on_toggle_watchlist.clone(),
-            cx,
-        ));
+    for row in recommendation_elements(
+        history,
+        library,
+        trending_movies,
+        trending_tv,
+        popular_movies,
+        popular_tv,
+        watchlisted,
+        &on_open,
+        &on_toggle_watchlist,
+        cx,
+    ) {
+        page = page.child(row);
     }
-    if !trending_tv.is_empty() {
-        page = page.child(poster_row(
-            "Trending TV series",
-            trending_tv,
-            watchlisted,
-            on_open.clone(),
-            on_toggle_watchlist.clone(),
-            cx,
-        ));
-    }
-    if !popular_movies.is_empty() {
-        page = page.child(poster_row(
-            "Popular movies",
-            popular_movies,
-            watchlisted,
-            on_open.clone(),
-            on_toggle_watchlist.clone(),
-            cx,
-        ));
-    }
-    if !popular_tv.is_empty() {
-        page = page.child(poster_row(
-            "Popular TV series",
-            popular_tv,
-            watchlisted,
-            on_open.clone(),
-            on_toggle_watchlist.clone(),
-            cx,
-        ));
+
+    for (title, items) in [
+        ("Trending movies", trending_movies),
+        ("Trending TV series", trending_tv),
+        ("Popular movies", popular_movies),
+        ("Popular TV series", popular_tv),
+    ] {
+        if !items.is_empty() {
+            page = page.child(poster_row(
+                title,
+                items,
+                watchlisted,
+                on_open.clone(),
+                on_toggle_watchlist.clone(),
+                cx,
+            ));
+        }
     }
     if trending_movies.is_empty() && trending_tv.is_empty() {
         page = page.child(
@@ -288,4 +379,94 @@ pub fn render(
     }
 
     page
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn history_item(title: &str) -> HistoryItem {
+        HistoryItem {
+            title: title.to_string(),
+            kind_label: "movie".to_string(),
+            episode_label: None,
+            position_secs: None,
+            played_at: 100,
+            tmdb_id: None,
+            genres: Vec::new(),
+        }
+    }
+
+    fn media(title: &str, genres: &[&str]) -> MediaRef {
+        MediaRef {
+            id: format!("cand-{title}"),
+            title: title.to_string(),
+            kind_label: "movie".to_string(),
+            genres: genres.iter().map(ToString::to_string).collect(),
+            ..MediaRef::default()
+        }
+    }
+
+    #[test]
+    fn history_signals_enrich_genres_from_a_pool_match() {
+        let pool = vec![
+            media("Anchor Film", &["Drama", "Thriller"]),
+            media("Other", &["Comedy"]),
+        ];
+        let signals = history_signals(&[history_item("anchor film!")], &pool);
+        assert_eq!(signals.len(), 1);
+        assert_eq!(signals[0].genres, ["Drama", "Thriller"]);
+        // No pool match: title/kind only, no invented evidence.
+        let signals = history_signals(&[history_item("Unmatched")], &pool);
+        assert_eq!(signals[0].genres.len(), 0);
+        assert_eq!(signals[0].tmdb_id, None);
+    }
+
+    #[test]
+    fn recommendation_rows_group_by_category_heading_in_order() {
+        use crate::vistora::services::recommender::{Recommendation, RecommendationCategory};
+        let rec = |title: &str, category: RecommendationCategory| Recommendation {
+            item: media(title, &[]),
+            reason: String::new(),
+            category,
+            score: 10,
+        };
+        let recs = vec![
+            rec("A", RecommendationCategory::BecauseYouWatched),
+            rec("B", RecommendationCategory::BecauseYouWatched),
+            rec(
+                "C",
+                RecommendationCategory::PopularInYourGenres("Drama".to_string()),
+            ),
+            rec("D", RecommendationCategory::RecommendedForYou),
+        ];
+        let rows = recommendation_rows(&recs);
+        let headings: Vec<&str> = rows.iter().map(|(heading, _)| heading.as_str()).collect();
+        assert_eq!(
+            headings,
+            [
+                "Because you watched",
+                "Popular in Drama",
+                "Recommended for you"
+            ]
+        );
+        assert_eq!(rows[0].1.len(), 2);
+        assert_eq!(recommendation_rows(&[]).len(), 0);
+    }
+
+    #[test]
+    fn enriched_signals_drive_an_end_to_end_recommendation() {
+        // The exact path render() takes, minus GPUI: history title
+        // matched in the pool lends its genres, and an unseen
+        // same-genre candidate is recommended because of it.
+        let pool = vec![
+            media("Anchor Film", &["Drama", "Thriller"]),
+            media("Similar Pick", &["Drama", "Thriller"]),
+        ];
+        let signals = history_signals(&[history_item("Anchor Film")], &pool);
+        let recs = recommender::recommend(&signals, &[], &pool, &[]);
+        let titles: Vec<&str> = recs.iter().map(|r| r.item.title.as_str()).collect();
+        assert_eq!(titles, ["Similar Pick"]);
+        assert_eq!(recs[0].reason, "Because you watched Anchor Film");
+    }
 }

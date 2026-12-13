@@ -22,6 +22,10 @@ pub struct HistoryItem {
     pub position_secs: Option<u64>,
     /// When it was played, in Unix seconds.
     pub played_at: u64,
+    /// TMDB id recorded at play time (#29), when known.
+    pub tmdb_id: Option<String>,
+    /// Genres recorded at play time (#29); empty when unknown.
+    pub genres: Vec<String>,
 }
 
 impl HistoryItem {
@@ -40,6 +44,8 @@ impl HistoryItem {
             episode_label,
             position_secs: entry.position_secs,
             played_at: entry.played_at,
+            tmdb_id: entry.tmdb_id.clone(),
+            genres: entry.genres.clone(),
         }
     }
 }

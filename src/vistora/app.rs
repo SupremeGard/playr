@@ -4781,6 +4781,8 @@ mod tests {
                 episode_label: None,
                 position_secs: None,
                 played_at: 100,
+                tmdb_id: None,
+                genres: Vec::new(),
             },
             HistoryItem {
                 title: String::new(),
@@ -4788,6 +4790,8 @@ mod tests {
                 episode_label: None,
                 position_secs: None,
                 played_at: 200,
+                tmdb_id: None,
+                genres: Vec::new(),
             },
             HistoryItem {
                 title: "Hot.Porn.Stars.XXX.2023".to_string(),
@@ -4795,6 +4799,8 @@ mod tests {
                 episode_label: None,
                 position_secs: None,
                 played_at: 300,
+                tmdb_id: None,
+                genres: Vec::new(),
             },
         ];
         retain_visible_history_items(&mut items, false);
@@ -4807,6 +4813,8 @@ mod tests {
             episode_label: None,
             position_secs: None,
             played_at: 100,
+            tmdb_id: None,
+            genres: Vec::new(),
         }];
         retain_visible_history_items(&mut items, true);
         assert_eq!(items.len(), 1);

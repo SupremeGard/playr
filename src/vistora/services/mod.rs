@@ -14,6 +14,7 @@ pub mod library_service;
 pub mod metadata_service;
 pub mod playback_decision;
 pub mod playback_service;
+pub mod recommender;
 pub mod remux_service;
 pub mod report_service;
 pub mod search_recents;
