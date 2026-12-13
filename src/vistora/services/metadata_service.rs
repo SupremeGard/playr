@@ -1,7 +1,9 @@
 //! TMDB metadata client (movies / TV), with no fake data.
 //!
-//! The API key comes from the environment (`TMDB_API_KEY`, falling back to
-//! `PLAYR_TMDB_API_KEY`). When neither is set every network function is a
+//! The API key comes from the persisted Settings value first, else the
+//! environment (`TMDB_API_KEY`, falling back to `PLAYR_TMDB_API_KEY`); the
+//! resolved key is cached in-process (see the cache notes at [`api_key`]).
+//! When neither is set every network function is a
 //! no-op: [`search`], [`trending`] and [`popular`] return an empty vector
 //! and [`details`] returns `None`. Callers must render that as "no
 //! metadata configured", never substitute placeholder titles.
@@ -311,7 +313,9 @@ const fn combined_genre_name(id: i64) -> Option<&'static str> {
 // Network (blocking: call from a background executor)
 // ---------------------------------------------------------------------------
 
-/// Whether a TMDB API key is configured (Settings or env, no network).
+/// Whether a TMDB API key is configured (Settings or env, no network;
+/// resolves through the cached key, so this is a memory read after the
+/// first call).
 ///
 /// Lets the UI distinguish "TMDB not configured" (hide TMDB sections,
 /// show a hint) from "configured but no results".
@@ -337,14 +341,100 @@ fn resolve_api_key(configured: Option<&String>, env: Option<String>) -> Option<S
         .or_else(|| env.and_then(|value| pick(&value)))
 }
 
-/// TMDB API key: the persisted Settings value first, else the
-/// `TMDB_API_KEY` / `PLAYR_TMDB_API_KEY` environment variables.
-fn api_key() -> Option<String> {
+/// [`resolve_api_key`] over the two env vars named explicitly, so the
+/// full precedence is pure-testable: settings, then `TMDB_API_KEY`, then
+/// `PLAYR_TMDB_API_KEY`. The env vars are coalesced by *presence* (as
+/// before this cache): a present-but-blank `TMDB_API_KEY` is the env
+/// value and does not fall through to `PLAYR_TMDB_API_KEY`, while a
+/// blank settings value does fall through to the environment.
+fn resolve_api_key_from(
+    configured: Option<&String>,
+    env_tmdb: Option<String>,
+    env_playr: Option<String>,
+) -> Option<String> {
+    resolve_api_key(configured, env_tmdb.or(env_playr))
+}
+
+/// In-process cache of the *resolved* TMDB key.
+///
+/// `Unresolved` means unpopulated; `Resolved(None)` is a cached "no key"
+/// so repeated calls never re-read the settings file or environment.
+/// The lock is held across the single-flight load on a miss only: that
+/// makes a concurrent invalidation either happen before the load (the
+/// load then re-reads fresh state) or after the store (clearing it), so
+/// a stale store can never overwrite an invalidation. The lock is held
+/// only for that load itself on a miss — a cache hit drops it without
+/// any IO, and no network work happens under it. A poisoned lock is
+/// recovered rather than panicking — callers here never panic on failure.
+#[derive(Debug, Default)]
+enum CachedKey {
+    #[default]
+    Unresolved,
+    Resolved(Option<String>),
+}
+
+#[derive(Debug, Default)]
+struct ApiKeyCache {
+    resolved: std::sync::Mutex<CachedKey>,
+}
+
+impl ApiKeyCache {
+    fn get_or_load(&self, load: impl FnOnce() -> Option<String>) -> Option<String> {
+        let mut slot = self
+            .resolved
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let CachedKey::Resolved(cached) = &*slot {
+            return cached.clone();
+        }
+        let resolved = load();
+        *slot = CachedKey::Resolved(resolved.clone());
+        resolved
+    }
+
+    fn invalidate(&self) {
+        let mut slot = self
+            .resolved
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *slot = CachedKey::Unresolved;
+    }
+}
+
+/// The process-wide resolved-key cache, created on first use.
+static API_KEY_CACHE: std::sync::OnceLock<ApiKeyCache> = std::sync::OnceLock::new();
+
+fn api_key_cache() -> &'static ApiKeyCache {
+    API_KEY_CACHE.get_or_init(ApiKeyCache::default)
+}
+
+/// Drop the cached resolved TMDB key so the next [`api_key`] re-reads
+/// the settings file and environment. Called by
+/// `settings_service::save` after a successful persist.
+///
+/// Caveat (mirroring the `OnceLock` note in `crate::moderation`):
+/// hand-edits to `vistora-settings.json` and environment changes are
+/// *not* seen until settings are next saved through the app or the
+/// process restarts — restart to reload them, which is acceptable for
+/// a desktop app.
+pub(crate) fn invalidate_api_key_cache() {
+    api_key_cache().invalidate();
+}
+
+/// Resolve the key from disk + environment (the cache-miss path only):
+/// the persisted Settings value first, else `TMDB_API_KEY` / falling
+/// back to `PLAYR_TMDB_API_KEY`.
+fn load_resolved_api_key() -> Option<String> {
     let configured = crate::vistora::services::settings_service::load().tmdb_api_key;
-    let env = std::env::var("TMDB_API_KEY")
-        .ok()
-        .or_else(|| std::env::var("PLAYR_TMDB_API_KEY").ok());
-    resolve_api_key(configured.as_ref(), env)
+    let env_tmdb = std::env::var("TMDB_API_KEY").ok();
+    let env_playr = std::env::var("PLAYR_TMDB_API_KEY").ok();
+    resolve_api_key_from(configured.as_ref(), env_tmdb, env_playr)
+}
+
+/// TMDB API key: the cached resolved key (see [`ApiKeyCache`]); repeated
+/// calls are pure memory reads and never re-read the settings file.
+fn api_key() -> Option<String> {
+    api_key_cache().get_or_load(load_resolved_api_key)
 }
 
 /// Append the (percent-encoded) API key to `url`, choosing `?` or `&`
@@ -895,6 +985,101 @@ mod tests {
             resolve_api_key(None, Some("  env-key  ".to_string())).as_deref(),
             Some("env-key")
         );
+    }
+
+    #[test]
+    fn resolve_api_key_from_precedence_table() {
+        let s = |v: &str| Some(v.to_string());
+        // Settings wins over both env vars; blank settings falls through.
+        assert_eq!(
+            resolve_api_key_from(s("settings").as_ref(), s("tmdb"), s("playr")).as_deref(),
+            Some("settings")
+        );
+        assert_eq!(
+            resolve_api_key_from(s("  ").as_ref(), s("tmdb"), s("playr")).as_deref(),
+            Some("tmdb")
+        );
+        // TMDB wins over PLAYR_TMDB_API_KEY.
+        assert_eq!(
+            resolve_api_key_from(None, s("tmdb"), s("playr")).as_deref(),
+            Some("tmdb")
+        );
+        assert_eq!(
+            resolve_api_key_from(None, None, s("playr")).as_deref(),
+            Some("playr")
+        );
+        // Empty/blank everywhere is no key.
+        assert_eq!(resolve_api_key_from(s("").as_ref(), None, None), None);
+        assert_eq!(resolve_api_key_from(s("  ").as_ref(), s(""), s("  ")), None);
+        assert_eq!(resolve_api_key_from(None, None, None), None);
+        // Current coalescing pinned: a present-but-blank TMDB_API_KEY
+        // counts as the env value and does not fall through to PLAYR_*.
+        assert_eq!(resolve_api_key_from(None, s("  "), s("playr")), None);
+        // Surrounding whitespace is trimmed from whichever source wins.
+        assert_eq!(
+            resolve_api_key_from(s("  settings  ").as_ref(), s("tmdb"), s("playr")).as_deref(),
+            Some("settings")
+        );
+        assert_eq!(
+            resolve_api_key_from(None, s("  tmdb  "), s("playr")).as_deref(),
+            Some("tmdb")
+        );
+    }
+
+    #[test]
+    fn api_key_cache_hit_avoids_second_load_and_invalidate_reloads() {
+        use std::cell::Cell;
+
+        let cache = ApiKeyCache::default();
+        let calls = Cell::new(0_usize);
+        let first = cache.get_or_load(|| {
+            calls.set(calls.get() + 1);
+            Some(format!("key-{}", calls.get()))
+        });
+        assert_eq!(first.as_deref(), Some("key-1"));
+        // Cache hit: the loader must not run again (no second disk read).
+        let second = cache.get_or_load(|| {
+            calls.set(calls.get() + 1);
+            Some(format!("key-{}", calls.get()))
+        });
+        assert_eq!(second.as_deref(), Some("key-1"));
+        assert_eq!(calls.get(), 1);
+
+        cache.invalidate();
+        let third = cache.get_or_load(|| {
+            calls.set(calls.get() + 1);
+            Some(format!("key-{}", calls.get()))
+        });
+        assert_eq!(third.as_deref(), Some("key-2"));
+        assert_eq!(calls.get(), 2);
+    }
+
+    #[test]
+    fn api_key_cache_caches_none_without_reloading() {
+        use std::cell::Cell;
+
+        let cache = ApiKeyCache::default();
+        let calls = Cell::new(0_usize);
+        for _ in 0..3 {
+            assert_eq!(
+                cache.get_or_load(|| {
+                    calls.set(calls.get() + 1);
+                    None
+                }),
+                None
+            );
+        }
+        // Even a resolved "no key" is cached; only invalidation reloads.
+        assert_eq!(calls.get(), 1);
+        cache.invalidate();
+        assert_eq!(
+            cache.get_or_load(|| {
+                calls.set(calls.get() + 1);
+                None
+            }),
+            None
+        );
+        assert_eq!(calls.get(), 2);
     }
 
     #[test]

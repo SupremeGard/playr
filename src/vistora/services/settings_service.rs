@@ -215,7 +215,9 @@ fn load_from(path: &Path) -> UserSettings {
 /// Persist `settings` atomically (sibling temp file + rename).
 ///
 /// The normalized form is validated before anything touches disk and is
-/// what gets written.
+/// what gets written. On a successful persist the metadata service's
+/// cached TMDB key is invalidated, so the next TMDB call re-reads this
+/// file; a failed save touches neither the file nor the cache.
 ///
 /// # Errors
 /// `Err(message)` when validation fails or the file cannot be written.
@@ -235,7 +237,11 @@ pub fn save(settings: &UserSettings) -> Result<(), String> {
     fs::rename(&temp, &path).map_err(|e| {
         let _ = fs::remove_file(&temp);
         e.to_string()
-    })
+    })?;
+    // The file changed: drop the metadata service's cached resolved
+    // TMDB key so its next call re-reads settings (and the env vars).
+    super::metadata_service::invalidate_api_key_cache();
+    Ok(())
 }
 
 /// `settings` as a JSON object (the normalized form), for persistence/tests.
@@ -658,6 +664,25 @@ mod tests {
         let normalized = settings.normalized();
         assert_eq!(normalized.subtitle_lang, None);
         assert_eq!(normalized.ytdlp_bin, None);
+    }
+
+    #[test]
+    fn blank_tmdb_api_key_loads_and_normalizes_as_none() {
+        // An empty-string key setting means "no key": it loads as `None`
+        // (so the env fallback in metadata_service can still apply) and
+        // a blank value being saved normalizes away the same way.
+        for text in ["", "   ", "\t\n"] {
+            let settings = from_json_value(&json!({ "tmdb_api_key": text }));
+            assert_eq!(settings.tmdb_api_key, None, "input: {text:?}");
+        }
+        let settings = UserSettings {
+            tmdb_api_key: Some("  ".to_string()),
+            ..UserSettings::default()
+        };
+        assert_eq!(settings.normalized().tmdb_api_key, None);
+        // A padded real key survives, trimmed.
+        let settings = from_json_value(&json!({ "tmdb_api_key": "  key  " }));
+        assert_eq!(settings.tmdb_api_key.as_deref(), Some("key"));
     }
 
     #[test]
