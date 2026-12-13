@@ -27,7 +27,8 @@ use super::navigation::{
 use super::pages;
 use super::pages::history::LoadState;
 use super::pages::player::{
-    next_subtitle_offset, next_subtitle_size, PlayerCommand, PlayerUiState,
+    clamp_speed, next_audio_track, next_speed, next_subtitle_offset, next_subtitle_size,
+    PlayerCommand, PlayerUiState,
 };
 use super::pages::search::SearchState;
 use super::services::catalog_service::{CatalogFilters, ExploreSource, PagedCatalog};
@@ -423,10 +424,23 @@ pub struct VistoraView {
     /// [`autoplay_generation_consumed`]); cleared by the polling
     /// caller whenever the completion latch is false (replay).
     autoplay_consumed_generation: Option<u64>,
-    /// Last page-reported `playbackRate` (report-only this slice:
-    /// parsed and stored here; no speed command or UI until the
-    /// rate-control issue). Reset to `1.0` on session start/close.
+    /// Last page-reported `playbackRate` (issue #36: also mirrors
+    /// `player_state.speed`, seeded from settings at session start
+    /// and driven by the CycleSpeed button via bridge `setSpeed`).
     player_rate: f32,
+    /// Initial-prefs apply stage for a fresh player page (issue #36):
+    /// `0` = nothing pending, `1` = seeded prefs not yet sent to the
+    /// new page, `2` = sent, awaiting the first post-apply snapshot
+    /// (whose volume/rate must reconcile normally). Prevents the
+    /// fresh element's `1.0` defaults from overwriting the seeded UI
+    /// state for one poll before the apply lands.
+    player_prefs_apply_stage: u8,
+    /// Page Back/OpenExternal returns to after playback (#38):
+    /// captured in `play_media` when playback starts from a
+    /// non-Player page (autoplay/next-episode supersedes from the
+    /// Player page keep the original origin); `None` resolves to
+    /// Home. Taken (one-shot) by the Back/OpenExternal handlers.
+    player_return_page: Option<Page>,
     /// True while an external-player launch is in flight (set by
     /// `play_external` before spawning, cleared by its `Finished`
     /// handler on success and error alike): re-entry — e.g. an
@@ -846,6 +860,18 @@ const fn external_handoff_should_close_player(
     has_media && has_target && !launch_in_progress
 }
 
+/// Where Back/OpenExternal lands after playback (#38): the page the
+/// play started from, recorded at `play_media` entry. A missing
+/// origin (or a stale `Player` origin, which can never be a return
+/// target) falls back to Home — the pre-#38 unconditional behavior.
+#[must_use]
+const fn resolve_player_return_page(origin: Option<Page>) -> Page {
+    match origin {
+        Some(page) if !matches!(page, Page::Player) => page,
+        _ => Page::Home,
+    }
+}
+
 /// Whether closing the player should record the integrated session in
 /// history: every embedded session kind records — a served torrent
 /// session (`served_player_active`, the legacy path, recorded even at
@@ -926,6 +952,46 @@ fn autoplay_episode_media_ref(media: &MediaRef, season: u32, episode: u32) -> Me
     next.episode_label = Some(format!("S{season:02}E{episode:02}"));
     next.play_target = Some(format!("{} s{season:02}e{episode:02}", media.title));
     next
+}
+
+/// `(volume, muted, speed)` seeding every new integrated player
+/// session (issue #36), sanitized from the persisted settings.
+const fn seeded_player_prefs(settings: &UserSettings) -> (f32, bool, f32) {
+    (
+        settings_service::sanitize_player_volume(settings.player_volume),
+        settings.player_muted,
+        settings_service::sanitize_playback_speed(settings.playback_speed),
+    )
+}
+
+/// `(has_next, has_prev)` for `(season, episode)` against an
+/// already-loaded verified episode list (issue #36). Pure:
+/// verified-list only, never a guessed `±1`.
+fn episode_nav_flags_from_list(series: &SeriesEpisodes, season: u32, episode: u32) -> (bool, bool) {
+    (
+        episode_service::next_after_episode(series, season, episode).is_some(),
+        episode_service::prev_before_episode(series, season, episode).is_some(),
+    )
+}
+
+/// The already-loaded verified episode list for `media`, when the
+/// details-page list (`episodes_state`) is for this series (issue
+/// #25/#36 fast path). Mirrors the matching rule in
+/// [`VistoraView::maybe_autoplay_next_episode`].
+fn loaded_series_for<'a>(
+    episodes_state: &'a EpisodesState,
+    selected: Option<&MediaRef>,
+    media: &MediaRef,
+) -> Option<&'a SeriesEpisodes> {
+    let EpisodesState::Ready(series) = episodes_state else {
+        return None;
+    };
+    let loaded_for_series = series
+        .show_name
+        .trim()
+        .eq_ignore_ascii_case(media.title.trim())
+        || selected.is_some_and(|selected| selected.title == media.title);
+    loaded_for_series.then_some(series)
 }
 
 /// Whether `candidate` is the exact play already showing on the
@@ -1074,9 +1140,14 @@ struct PlayerSnapshot {
     /// [`reconcile_player_snapshot_fields`]); `Some(false)` (replay /
     /// seek back) clears it; missing leaves it unchanged.
     ended: Option<bool>,
-    /// `rate` — element `playbackRate`, if reported. Report-only
-    /// this slice (stored view-side; no speed command/UI yet).
+    /// `rate` — element `playbackRate`, if reported.
     rate: Option<f32>,
+    /// `ac` — audio-track count (`-1` when the engine does not
+    /// expose `audioTracks`), if reported; `None` when missing.
+    audio_count: Option<i32>,
+    /// `aa` — active audio-track index (`-1` when none/unknown,
+    /// parsed to `None`), if reported; `None` when missing.
+    audio_active: Option<usize>,
 }
 
 /// Parse one decoded `window.__vistora.state()` JSON object into a
@@ -1135,6 +1206,16 @@ fn parse_player_snapshot(state: &serde_json::Value) -> PlayerSnapshot {
             .get("rate")
             .and_then(serde_json::Value::as_f64)
             .map(|v| v as f32),
+        audio_count: state
+            .get("ac")
+            .and_then(serde_json::Value::as_i64)
+            .and_then(|count| i32::try_from(count).ok())
+            .filter(|count| *count >= -1),
+        audio_active: state
+            .get("aa")
+            .and_then(serde_json::Value::as_i64)
+            .filter(|index| *index >= 0)
+            .and_then(|index| usize::try_from(index).ok()),
     }
 }
 
@@ -1150,8 +1231,11 @@ fn parse_player_snapshot(state: &serde_json::Value) -> PlayerSnapshot {
 ///   `PlayerUiState::volume`; non-finite values are ignored.
 /// * `muted`: overwrites `PlayerUiState::muted`, so a page-side
 ///   `m`-key mute reaches the volume icon/label.
-/// * `rate`: stored into `rate` (view-side, report-only this slice)
-///   when finite and positive; anything else keeps the last value.
+/// * `rate`: stored into `rate` and clamped into
+///   `PlayerUiState::speed` when finite and positive; anything else
+///   keeps the last value.
+/// * `ac`/`aa` (issue #36): overwrite `audio_track_count` /
+///   `audio_active` when present; missing preserves both.
 /// * `ended`: `Some(true)` latches `completed` (the session-ended
 ///   flag a later autoplay-next/watched-completion consumer reads)
 ///   and presents completion via existing `PlayerUiState` fields —
@@ -1164,18 +1248,32 @@ fn reconcile_player_snapshot_fields(
     snapshot: &PlayerSnapshot,
     completed: &mut bool,
     rate: &mut f32,
+    sync_prefs: bool,
 ) {
-    if let Some(volume) = snapshot.volume {
-        if volume.is_finite() {
-            state.volume = volume.clamp(0.0, 1.0);
+    // `sync_prefs` is false for the one snapshot captured before the
+    // seeded initial prefs were applied to a fresh page (issue #36):
+    // its element defaults (vol/rate 1.0) must not overwrite the
+    // seeded UI state; the next snapshot reconciles normally.
+    if sync_prefs {
+        if let Some(volume) = snapshot.volume {
+            if volume.is_finite() {
+                state.volume = volume.clamp(0.0, 1.0);
+            }
         }
-    }
-    if let Some(muted) = snapshot.muted {
-        state.muted = muted;
-    }
-    if let Some(new_rate) = snapshot.rate {
-        if new_rate.is_finite() && new_rate > 0.0 {
-            *rate = new_rate;
+        if let Some(muted) = snapshot.muted {
+            state.muted = muted;
+        }
+        if let Some(new_rate) = snapshot.rate {
+            if new_rate.is_finite() && new_rate > 0.0 {
+                *rate = new_rate;
+                state.speed = clamp_speed(new_rate);
+            }
+        }
+        if let Some(count) = snapshot.audio_count {
+            state.audio_track_count = count;
+        }
+        if let Some(active) = snapshot.audio_active {
+            state.audio_active = Some(active);
         }
     }
     if let Some(ended) = snapshot.ended {
@@ -1351,6 +1449,8 @@ impl VistoraView {
             player_completed: false,
             autoplay_consumed_generation: None,
             player_rate: 1.0,
+            player_prefs_apply_stage: 0,
+            player_return_page: None,
             external_launch_in_progress: false,
             pending_fallback_position: None,
             pending_resume_secs: None,
@@ -1964,6 +2064,12 @@ impl VistoraView {
         {
             return;
         }
+        // Remember where Back should land (#38): the page playback
+        // starts from. Superseding plays from the Player page itself
+        // (autoplay-next, Next/Prev) keep the original origin.
+        if self.page != Page::Player {
+            self.player_return_page = Some(self.page);
+        }
         let mode = self.settings.playback_mode;
         // Unprobed at dispatch: an embeddable container reads
         // `Unchecked` here, never verified-`Embeddable` (see
@@ -2148,7 +2254,11 @@ impl VistoraView {
         self.player_polling = false;
         self.player_media = Some(media.clone());
         self.player_completed = false;
-        self.player_rate = 1.0;
+        // Seed persisted playback prefs + verified episode-nav flags
+        // like every other session start (issue #36).
+        let (volume, muted, speed) = seeded_player_prefs(&self.settings);
+        let (has_next_episode, has_prev_episode) = self.episode_nav_flags_for(media);
+        self.player_rate = speed;
         self.player_subtitle_lang = None;
         self.player_subtitle_explicit = false;
         self.player_state = PlayerUiState {
@@ -2158,6 +2268,11 @@ impl VistoraView {
             fallback_reason: offer_external.then_some(note),
             external_allowed: offer_external,
             buffering: false,
+            volume,
+            muted,
+            speed,
+            has_next_episode,
+            has_prev_episode,
             ..PlayerUiState::default()
         };
         self.page = Page::Player;
@@ -2242,10 +2357,17 @@ impl VistoraView {
         let generation = self.serve_generation;
         self.player_media = Some(media.clone());
         self.player_completed = false;
-        self.player_rate = 1.0;
+        let (volume, muted, speed) = seeded_player_prefs(&self.settings);
+        let (has_next_episode, has_prev_episode) = self.episode_nav_flags_for(media);
+        self.player_rate = speed;
         self.player_state = PlayerUiState {
             title: media.title.clone(),
             buffering: true,
+            volume,
+            muted,
+            speed,
+            has_next_episode,
+            has_prev_episode,
             ..PlayerUiState::default()
         };
         self.page = Page::Player;
@@ -2697,8 +2819,15 @@ impl VistoraView {
                 }
             }
         }
+        // A superseding play (autoplay-next, Next/Prev, a fresh play
+        // started over a live session) ends the previous session's
+        // volume/mute choices: persist them before reseeding, exactly
+        // as `close_player` does. No-op without a previous session.
+        self.persist_player_volume_muted();
         self.player_media = Some(media.clone());
         let subtitle_available = subtitle_track.is_some();
+        let (volume, muted, speed) = seeded_player_prefs(&self.settings);
+        let (has_next_episode, has_prev_episode) = self.episode_nav_flags_for(media);
         self.player_state = PlayerUiState {
             title: media.title.clone(),
             can_embed: true,
@@ -2706,6 +2835,11 @@ impl VistoraView {
             buffering: true,
             subtitle_available,
             subtitle_note: subtitle_error.clone(),
+            volume,
+            muted,
+            speed,
+            has_next_episode,
+            has_prev_episode,
             ..PlayerUiState::default()
         };
         // Fresh subtitle session state (see the view fields): the
@@ -2732,10 +2866,17 @@ impl VistoraView {
         self.last_esc_seq = 0;
         self.last_fs_seq = 0;
         self.player_completed = false;
-        self.player_rate = 1.0;
+        self.player_rate = speed;
         self.last_ipc_at = None;
         self.last_back_at = None;
         self.last_fullscreen_at = None;
+        // Apply the seeded volume/muted/speed to the fresh page on
+        // the first poll (see `handle_polled_player_snapshot`).
+        self.player_prefs_apply_stage = 1;
+        // Verified-list flags are seeded above from the loaded list
+        // when available; otherwise resolve them in the background
+        // (issue #36) — unknown stays hidden until verified.
+        self.maybe_spawn_episode_nav_flag_resolve(cx);
         // Saved resume position for this title/episode, applied by the
         // polling loop once a positive duration arrives (see
         // `pending_resume_secs`). The lookup is a synchronous read +
@@ -2790,6 +2931,12 @@ impl VistoraView {
     /// away from the Player page: an unmounted `WebView` element leaves
     /// its native child surface on screen over the new page (Windows).
     fn close_player(&mut self, cx: &mut Context<Self>) {
+        // Persist this session's volume/muted before any reset
+        // (issue #36; speed is persisted on cycle instead — see
+        // `persist_playback_speed` — because the speed button is the
+        // only speed changer and can save immediately, while volume
+        // also changes page-side and is only final here).
+        self.persist_player_volume_muted();
         // Explicit subtitle intent this session (toggle/delay/size
         // touches only; an auto-chosen track records nothing), derived
         // before any state reset below.
@@ -2855,8 +3002,199 @@ impl VistoraView {
         self.player_media = None;
         self.player_polling = false;
         self.player_completed = false;
-        self.player_rate = 1.0;
+        self.player_prefs_apply_stage = 0;
+        self.player_rate = self.settings.playback_speed;
         self.player_state = PlayerUiState::default();
+    }
+
+    /// `(has_next, has_prev)` for `media` from the already-loaded
+    /// verified episode list (issue #36); `(false, false)` for movies,
+    /// label-less plays, target-less series, or when no verified list
+    /// for the series is loaded (the background resolve may fill the
+    /// flags in after session start — see
+    /// [`Self::maybe_spawn_episode_nav_flag_resolve`]).
+    fn episode_nav_flags_for(&self, media: &MediaRef) -> (bool, bool) {
+        if media.play_target.is_none() {
+            return (false, false);
+        }
+        let Some(coords) = autoplay_episode_coords(media) else {
+            return (false, false);
+        };
+        loaded_series_for(&self.episodes_state, self.selected.as_ref(), media)
+            .map_or((false, false), |series| {
+                episode_nav_flags_from_list(series, coords.0, coords.1)
+            })
+    }
+
+    /// Save the in-memory settings, logging (never surfacing) a
+    /// failure: playback-pref persistence must not interrupt play.
+    fn save_player_settings_quiet(&self) {
+        if let Err(error) = settings_service::save(&self.settings) {
+            eprintln!("playr/vistora: could not persist playback prefs: {error}");
+        }
+    }
+
+    /// Persist the current session's volume/muted (issue #36).
+    ///
+    /// Persistence points, documented choice: volume/muted are saved
+    /// when a session ends — `close_player`, and the superseding
+    /// `open_embedded_player_url` reseeding (autoplay-next/Next/Prev
+    /// start the next episode without an intervening close) — because
+    /// volume also changes page-side (bridge `m` key, snapshot
+    /// reconciled) and only the final UI state is authoritative.
+    /// Speed instead saves on every CycleSpeed press (the button is
+    /// its only changer), in [`Self::persist_playback_speed`]. No-op
+    /// without a live session (`player_media`), so a stray close can
+    /// never overwrite stored prefs with idle defaults.
+    fn persist_player_volume_muted(&mut self) {
+        if self.player_media.is_none() {
+            return;
+        }
+        self.settings.player_volume =
+            settings_service::sanitize_player_volume(self.player_state.volume);
+        self.settings.player_muted = self.player_state.muted;
+        self.save_player_settings_quiet();
+    }
+
+    /// Persist a newly cycled playback speed (issue #36): immediate,
+    /// on the CycleSpeed press (see [`Self::persist_player_volume_muted`]
+    /// for why speed differs from volume/muted).
+    fn persist_playback_speed(&mut self, speed: f32) {
+        self.settings.playback_speed = settings_service::sanitize_playback_speed(speed);
+        self.save_player_settings_quiet();
+    }
+
+    /// Resolve verified episode-nav flags in the background when the
+    /// loaded list could not seed them (issue #36): one TVMaze fetch
+    /// via [`episode_service::episode_neighbors`], guarded by the
+    /// serve generation and the session's media/coords so a stale
+    /// completion never flags buttons for a newer play. Failures and
+    /// `Ok` nones simply leave the buttons hidden.
+    fn maybe_spawn_episode_nav_flag_resolve(&mut self, cx: &mut Context<Self>) {
+        let Some(media) = self.player_media.clone() else {
+            return;
+        };
+        if media.play_target.is_none() {
+            return;
+        }
+        let Some(coords) = autoplay_episode_coords(&media) else {
+            return;
+        };
+        if loaded_series_for(&self.episodes_state, self.selected.as_ref(), &media).is_some() {
+            return;
+        }
+        let generation = self.serve_generation;
+        let title = media.title.clone();
+        let (season, episode) = coords;
+        let task = cx.spawn(async move |this, cx| {
+            let bg_title = title.clone();
+            let resolved = cx
+                .background_spawn(async move {
+                    episode_service::episode_neighbors(&bg_title, season, episode)
+                })
+                .await;
+            let _ = this.update(cx, move |view, cx| {
+                if !serve_generation_is_current(generation, view.serve_generation)
+                    || view.page != Page::Player
+                {
+                    return;
+                }
+                let Some(current) = view.player_media.as_ref() else {
+                    return;
+                };
+                if current.title != title
+                    || autoplay_episode_coords(current) != Some((season, episode))
+                {
+                    return;
+                }
+                if let Ok((next, prev)) = resolved {
+                    view.player_state.has_next_episode = next.is_some();
+                    view.player_state.has_prev_episode = prev.is_some();
+                    cx.notify();
+                }
+            });
+        });
+        self.tasks.push(task);
+    }
+
+    /// Play the verified next (`next == true`) or previous episode
+    /// (issue #36), mirroring [`Self::maybe_autoplay_next_episode`]'s
+    /// verified-only resolution: the loaded list when it matches the
+    /// series, else [`episode_service::episode_neighbors`] in the
+    /// background. The neighbour ref is built by
+    /// [`autoplay_episode_media_ref`] (clean title + `SxxExx` label +
+    /// `sxxexx` play target, as in details' episode rows). No verified
+    /// neighbour (final/first episode, unknown show, fetch error)
+    /// keeps the current play and notes it in the status line.
+    fn navigate_episode(&mut self, next: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(media) = self.player_media.clone() else {
+            return;
+        };
+        let Some(coords) = autoplay_episode_coords(&media) else {
+            return;
+        };
+        if media.play_target.is_none() {
+            return;
+        }
+        let direction = if next { "next" } else { "previous" };
+        if let Some(series) =
+            loaded_series_for(&self.episodes_state, self.selected.as_ref(), &media)
+        {
+            let target = if next {
+                episode_service::next_after_episode(series, coords.0, coords.1)
+            } else {
+                episode_service::prev_before_episode(series, coords.0, coords.1)
+            };
+            if let Some((season, episode)) = target {
+                let neighbour = autoplay_episode_media_ref(&media, season, episode);
+                self.play_media(&neighbour, window, cx);
+            } else {
+                self.status = Some(format!(
+                    "No {direction} episode listed for “{}”",
+                    media.title
+                ));
+                cx.notify();
+            }
+            return;
+        }
+        let generation = self.serve_generation;
+        let title = media.title.clone();
+        let (season, episode) = coords;
+        let task = cx.spawn(async move |this, cx| {
+            let bg_title = title.clone();
+            let resolved = cx
+                .background_spawn(async move {
+                    episode_service::episode_neighbors(&bg_title, season, episode)
+                })
+                .await;
+            let _ = this.update_in(cx, move |view, window, cx| {
+                if !serve_generation_is_current(generation, view.serve_generation) {
+                    return; // stale; a newer session owns the player
+                }
+                let Some(current) = view.player_media.clone() else {
+                    return;
+                };
+                if current.title != title
+                    || autoplay_episode_coords(&current) != Some((season, episode))
+                {
+                    return;
+                }
+                let target = match resolved {
+                    Ok((next_episode, _prev_episode)) if next => next_episode,
+                    Ok((_next_episode, prev_episode)) => prev_episode,
+                    Err(_) => None,
+                };
+                if let Some((target_season, target_episode)) = target {
+                    let neighbour =
+                        autoplay_episode_media_ref(&current, target_season, target_episode);
+                    view.play_media(&neighbour, window, cx);
+                } else {
+                    view.status = Some(format!("No {direction} episode listed for “{title}”"));
+                    cx.notify();
+                }
+            });
+        });
+        self.tasks.push(task);
     }
 
     /// Apply a player-page command to the WebView and optimistic UI state.
@@ -2935,6 +3273,28 @@ impl VistoraView {
                 self.player_subtitle_explicit = true;
                 self.eval_player_js(cx, &format!("window.__vistora?.setSubSize({next})"));
             }
+            PlayerCommand::CycleSpeed => {
+                let next = next_speed(self.player_state.speed);
+                self.player_state.speed = next;
+                self.player_rate = next;
+                self.eval_player_js(cx, &format!("window.__vistora?.setSpeed({next:.3})"));
+                // Speed persists immediately on cycle (issue #36).
+                self.persist_playback_speed(next);
+            }
+            PlayerCommand::CycleAudioTrack => {
+                if let Some(index) = next_audio_track(
+                    self.player_state.audio_track_count,
+                    self.player_state.audio_active,
+                ) {
+                    self.eval_player_js(
+                        cx,
+                        &format!("window.__vistora?.selectAudioTrack({index})"),
+                    );
+                    self.player_state.audio_active = Some(index);
+                }
+            }
+            PlayerCommand::NextEpisode => self.navigate_episode(true, window, cx),
+            PlayerCommand::PrevEpisode => self.navigate_episode(false, window, cx),
             PlayerCommand::Fullscreen => {
                 self.set_player_fullscreen(window, !self.player_fullscreen);
             }
@@ -2944,8 +3304,9 @@ impl VistoraView {
                     // the player; a second one leaves the player.
                     self.set_player_fullscreen(window, false);
                 } else {
+                    let return_page = resolve_player_return_page(self.player_return_page.take());
                     self.close_player(cx);
-                    self.page = Page::Home;
+                    self.page = return_page;
                 }
             }
             PlayerCommand::Escape => {
@@ -2996,8 +3357,9 @@ impl VistoraView {
                     has_target,
                     self.external_launch_in_progress,
                 ) {
+                    let return_page = resolve_player_return_page(self.player_return_page.take());
                     self.close_player(cx);
-                    self.page = Page::Home;
+                    self.page = return_page;
                 }
                 if let Some(media) = media {
                     self.play_external(&media, cx);
@@ -3177,10 +3539,32 @@ impl VistoraView {
     ) {
         let generation_before = self.serve_generation;
         let was_completed = self.player_completed;
+        // Apply seeded prefs to a fresh page once (issue #36, stage
+        // 1 → 2): this snapshot was captured before the apply, so its
+        // volume/muted/rate/audio must not reconcile this tick; the
+        // next snapshot (stage 2) reflects the applied values and
+        // reconciles normally, clearing the stage.
+        let prefs_just_applied = self.player_prefs_apply_stage == 1;
+        if prefs_just_applied {
+            let volume = self.player_state.volume;
+            let muted = self.player_state.muted;
+            let speed = self.player_state.speed;
+            self.eval_player_js(cx, &format!("window.__vistora?.setVolume({volume:.3})"));
+            self.eval_player_js(cx, &format!("window.__vistora?.setSpeed({speed:.3})"));
+            if muted {
+                // The fresh element starts unmuted; one toggle lands it.
+                self.eval_player_js(cx, "window.__vistora?.toggleMute()");
+            }
+            self.player_prefs_apply_stage = 2;
+        }
         // `apply_player_snapshot` has no `Window`, so it
         // returns counter-fallback commands for the
         // caller (which has one) to execute.
-        let pending = self.apply_player_snapshot(snapshot, empty_polls, had_error_note);
+        let pending =
+            self.apply_player_snapshot(snapshot, empty_polls, had_error_note, !prefs_just_applied);
+        if self.player_prefs_apply_stage == 2 && !prefs_just_applied {
+            self.player_prefs_apply_stage = 0;
+        }
         for command in pending {
             self.handle_player_command(command, window, cx);
         }
@@ -3278,6 +3662,7 @@ impl VistoraView {
         snapshot: &PlayerSnapshot,
         empty_polls: &mut u32,
         had_error_note: &mut bool,
+        sync_prefs: bool,
     ) -> Vec<PlayerCommand> {
         fold_page_activity(&mut self.last_pointer_activity, snapshot.idle_ms);
         // Diagnostic: a changed page-side lastKey proves keydowns
@@ -3316,6 +3701,7 @@ impl VistoraView {
             snapshot,
             &mut self.player_completed,
             &mut self.player_rate,
+            sync_prefs,
         );
         // Latched unsupported failure: position/duration above are the
         // only fields still applied. Skip everything else so the
@@ -4356,6 +4742,12 @@ impl VistoraView {
             // No profile switcher UI this slice: preserve the active
             // profile so a form save stays in the profile's own file.
             profile: self.settings.profile.clone(),
+            // No playback-pref fields on the settings form (issue
+            // #36): preserve the loaded/cycled values so a form save
+            // never silently resets speed/volume/muted.
+            playback_speed: self.settings.playback_speed,
+            player_volume: self.settings.player_volume,
+            player_muted: self.settings.player_muted,
         }
         .normalized();
         match settings_service::save(&settings) {
@@ -4531,11 +4923,12 @@ mod tests {
         activity_instant_from_idle, autoplay_episode_coords, autoplay_episode_media_ref,
         autoplay_generation_consumed, chrome_anim_progress, chrome_visible, clean_title_for_lookup,
         close_player_should_record_history, command_should_fire, debounce_allows,
-        error_surface_for, external_handoff_should_close_player, fold_page_activity, ipc_recent,
-        is_audio_only_target, is_same_play_request, parse_player_snapshot, player_command_for_ipc,
-        player_html_name, player_html_path, probed_direct_external_reason,
-        reconcile_player_snapshot_fields, retain_visible_history_items, retain_visible_media_refs,
-        retain_visible_watchlist_items, search_debounce_should_fire, serve_generation_is_current,
+        episode_nav_flags_from_list, error_surface_for, external_handoff_should_close_player,
+        fold_page_activity, ipc_recent, is_audio_only_target, is_same_play_request,
+        parse_player_snapshot, player_command_for_ipc, player_html_name, player_html_path,
+        probed_direct_external_reason, reconcile_player_snapshot_fields,
+        retain_visible_history_items, retain_visible_media_refs, retain_visible_watchlist_items,
+        search_debounce_should_fire, seeded_player_prefs, serve_generation_is_current,
         should_autoplay_next_episode, snapshot_has_no_video, snapshot_is_empty, stall_should_flag,
         tmdb_title_is_visible, ErrorSurface, PlayerCommand, PlayerSnapshot, PlayerUiState,
         CHROME_ANIM, CHROME_IDLE_HIDE, COMMAND_DEBOUNCE, IPC_DEDUP_WINDOW, IPC_KIND_BACK,
@@ -4617,6 +5010,8 @@ mod tests {
             muted: None,
             ended: None,
             rate: None,
+            audio_count: None,
+            audio_active: None,
         }
     }
 
@@ -4665,7 +5060,7 @@ mod tests {
             rate: Some(1.5),
             ..snapshot(None, 0, 0.0, -1)
         };
-        reconcile_player_snapshot_fields(&mut ui, &snap, &mut completed, &mut rate);
+        reconcile_player_snapshot_fields(&mut ui, &snap, &mut completed, &mut rate, true);
         // Page is authority: its `m`-key mute reaches the Rust UI.
         assert!((ui.volume - 0.4).abs() < f32::EPSILON);
         assert!(ui.muted);
@@ -4680,7 +5075,7 @@ mod tests {
             rate: Some(f32::NAN),
             ..snapshot(None, 0, 0.0, -1)
         };
-        reconcile_player_snapshot_fields(&mut ui, &snap, &mut completed, &mut rate);
+        reconcile_player_snapshot_fields(&mut ui, &snap, &mut completed, &mut rate, true);
         assert_eq!(ui.volume, 1.0);
         assert!(!ui.muted);
         assert!((rate - 1.5).abs() < f32::EPSILON, "NaN rate ignored");
@@ -4699,7 +5094,7 @@ mod tests {
             ended: Some(true),
             ..snapshot(None, 0, 0.0, -1)
         };
-        reconcile_player_snapshot_fields(&mut ui, &ended, &mut completed, &mut rate);
+        reconcile_player_snapshot_fields(&mut ui, &ended, &mut completed, &mut rate, true);
         assert!(completed, "ended latches the session-completed flag");
         assert!(!ui.playing, "completed presentation: not playing");
         assert!(!ui.buffering, "completed presentation: not buffering");
@@ -4710,7 +5105,7 @@ mod tests {
             ended: Some(false),
             ..snapshot(None, 0, 0.0, -1)
         };
-        reconcile_player_snapshot_fields(&mut ui, &replay, &mut completed, &mut rate);
+        reconcile_player_snapshot_fields(&mut ui, &replay, &mut completed, &mut rate, true);
         assert!(!completed);
     }
 
@@ -4725,7 +5120,7 @@ mod tests {
         let mut completed = true;
         let mut rate = 1.5_f32;
         let snap = snapshot(None, 0, 0.0, -1);
-        reconcile_player_snapshot_fields(&mut ui, &snap, &mut completed, &mut rate);
+        reconcile_player_snapshot_fields(&mut ui, &snap, &mut completed, &mut rate, true);
         assert!((ui.volume - 0.3).abs() < f32::EPSILON);
         assert!(ui.muted);
         assert!(ui.playing);
@@ -4999,6 +5394,27 @@ mod tests {
         assert_eq!(off.subtitle_pref, Some(SubtitlePref::None));
         let plain = play_entry_with_pref("Sintel", None, 42, None, &[], None);
         assert_eq!(plain.subtitle_pref, None);
+    }
+
+    #[test]
+    fn resolve_player_return_page_keeps_origin_and_falls_back_home() {
+        use super::resolve_player_return_page;
+        use crate::vistora::navigation::Page;
+        // #38: Back returns to wherever playback started from.
+        assert_eq!(
+            resolve_player_return_page(Some(Page::Explore)),
+            Page::Explore
+        );
+        assert_eq!(
+            resolve_player_return_page(Some(Page::Details)),
+            Page::Details
+        );
+        assert_eq!(resolve_player_return_page(Some(Page::Search)), Page::Search);
+        assert_eq!(resolve_player_return_page(Some(Page::Home)), Page::Home);
+        // No recorded origin (or a stale Player origin) falls back
+        // to the pre-#38 unconditional Home.
+        assert_eq!(resolve_player_return_page(None), Page::Home);
+        assert_eq!(resolve_player_return_page(Some(Page::Player)), Page::Home);
     }
 
     #[test]
@@ -5383,6 +5799,112 @@ mod tests {
             probed_direct_external_reason("/films/movie.mp4", None),
             None
         );
+    }
+
+    #[test]
+    fn snapshot_parses_audio_fields_defensively() {
+        let snap = parse_player_snapshot(&serde_json::json!({
+            "ac": 2, "aa": 1, "rate": 1.5,
+        }));
+        assert_eq!(snap.audio_count, Some(2));
+        assert_eq!(snap.audio_active, Some(1));
+        // -1 sentinels: unknown count, no active track.
+        let unknown = parse_player_snapshot(&serde_json::json!({ "ac": -1, "aa": -1 }));
+        assert_eq!(unknown.audio_count, Some(-1));
+        assert_eq!(unknown.audio_active, None);
+        // Missing fields -> None (preserve UI), never a reset.
+        let missing = parse_player_snapshot(&serde_json::json!({}));
+        assert_eq!(missing.audio_count, None);
+        assert_eq!(missing.audio_active, None);
+        // Wrong-typed / absurd values -> None.
+        let garbage = parse_player_snapshot(&serde_json::json!({
+            "ac": "many", "aa": -7,
+        }));
+        assert_eq!(garbage.audio_count, None);
+        assert_eq!(garbage.audio_active, None);
+    }
+
+    #[test]
+    fn reconcile_applies_audio_and_rate_to_ui_state() {
+        let mut state = PlayerUiState::new("Dark");
+        let mut completed = false;
+        let mut rate = 1.0f32;
+        let snap = parse_player_snapshot(&serde_json::json!({
+            "ac": 3, "aa": 2, "rate": 1.25,
+        }));
+        reconcile_player_snapshot_fields(&mut state, &snap, &mut completed, &mut rate, true);
+        assert_eq!(state.audio_track_count, 3);
+        assert_eq!(state.audio_active, Some(2));
+        assert_eq!(state.speed, 1.25);
+        assert_eq!(rate, 1.25);
+        // Missing audio fields preserve the current UI values.
+        let missing = parse_player_snapshot(&serde_json::json!({}));
+        reconcile_player_snapshot_fields(&mut state, &missing, &mut completed, &mut rate, true);
+        assert_eq!(state.audio_track_count, 3);
+        assert_eq!(state.audio_active, Some(2));
+        // Unknown count (-1) hides the audio button via count.
+        let unknown = parse_player_snapshot(&serde_json::json!({ "ac": -1, "aa": -1 }));
+        reconcile_player_snapshot_fields(&mut state, &unknown, &mut completed, &mut rate, true);
+        assert_eq!(state.audio_track_count, -1);
+    }
+
+    #[test]
+    fn seeded_player_prefs_come_from_settings_sanitized() {
+        use crate::vistora::services::settings_service::UserSettings;
+        let settings = UserSettings {
+            playback_speed: 1.5,
+            player_volume: 0.4,
+            player_muted: true,
+            ..UserSettings::default()
+        };
+        assert_eq!(seeded_player_prefs(&settings), (0.4, true, 1.5));
+        let garbage = UserSettings {
+            playback_speed: 99.0,
+            player_volume: f32::NAN,
+            player_muted: false,
+            ..UserSettings::default()
+        };
+        assert_eq!(seeded_player_prefs(&garbage), (1.0, false, 4.0));
+        let fresh = UserSettings::default();
+        assert_eq!(seeded_player_prefs(&fresh), (1.0, false, 1.0));
+    }
+
+    #[test]
+    fn episode_nav_flags_from_loaded_list_only() {
+        use crate::vistora::services::episode_service::{
+            EpisodeView, SeasonEpisodes, SeriesEpisodes,
+        };
+        let view = |season: u32, episode: u32| EpisodeView {
+            season,
+            episode,
+            title: None,
+            watched: false,
+            image: None,
+            runtime: None,
+        };
+        let series = SeriesEpisodes {
+            show_name: "Dark".to_string(),
+            show_id: 1,
+            poster_url: None,
+            seasons: vec![
+                SeasonEpisodes {
+                    season: 1,
+                    episodes: vec![view(1, 1), view(1, 2)],
+                },
+                SeasonEpisodes {
+                    season: 2,
+                    episodes: vec![view(2, 1)],
+                },
+            ],
+        };
+        assert_eq!(episode_nav_flags_from_list(&series, 1, 1), (true, false));
+        assert_eq!(episode_nav_flags_from_list(&series, 1, 2), (true, true));
+        assert_eq!(episode_nav_flags_from_list(&series, 2, 1), (false, true));
+        let empty = SeriesEpisodes {
+            seasons: vec![],
+            ..series.clone()
+        };
+        assert_eq!(episode_nav_flags_from_list(&empty, 1, 1), (false, false));
     }
 
     #[test]

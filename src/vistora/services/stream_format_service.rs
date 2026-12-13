@@ -276,6 +276,13 @@ pub fn mime_for(url: &str) -> Option<&'static str> {
 ///   the duration is known; non-finite input is ignored.
 /// * `setVolume(v)` — set volume, clamped to `[0, 1]`.
 /// * `toggleMute()` — flip the muted flag.
+/// * `setSpeed(r)` — set `playbackRate`, clamped to `0.25..=4.0`
+///   (non-finite input ignored).
+/// * `selectAudioTrack(i)` — enable audio track `i` (and disable the
+///   others) when the engine exposes `el.audioTracks`; a safe no-op
+///   otherwise. `state()` reports `ac` (audio-track count, `-1` when
+///   unsupported — WebKitGTK may not expose `audioTracks` at all) and
+///   `aa` (active/enabled index, `-1` when none/unsupported).
 /// * `setSubtitles(enabled)` / `setSubOffset(sec)` /
 ///   `setSubSize(pct)` — subtitle track mode, cue-time offset
 ///   (clamped `±10s`), and `::cue` size (clamped `50..=300%`);
@@ -623,6 +630,24 @@ const BRIDGE_SCRIPT_PREFIX: &str = r"<script>
       sync();
     },
     toggleMute() { el.muted = !el.muted; sync(); },
+    setSpeed(r) {
+      var n = Number(r);
+      if (!isFinite(n)) { return; }
+      el.playbackRate = Math.min(Math.max(n, 0.25), 4);
+      sync();
+    },
+    selectAudioTrack(i) {
+      try {
+        if (typeof el.audioTracks === 'undefined' || !el.audioTracks) { return; }
+        var n = Number(i);
+        if (!isFinite(n)) { return; }
+        n = Math.round(n);
+        for (var k = 0; k < el.audioTracks.length; k++) {
+          el.audioTracks[k].enabled = (k === n);
+        }
+      } catch (e) {}
+      sync();
+    },
     setSubtitles(enabled) {
       subEnabled = !!enabled;
       var t = firstTextTrack();
@@ -655,6 +680,17 @@ const BRIDGE_SCRIPT_PREFIX: &str = r"<script>
         errorMessage: el.error ? (el.error.message || '') : '',
         vw: el.videoWidth || 0,
         vt: (el.videoTracks && typeof el.videoTracks.length === 'number') ? el.videoTracks.length : -1,
+        ac: (typeof el.audioTracks !== 'undefined' && el.audioTracks && typeof el.audioTracks.length === 'number') ? el.audioTracks.length : -1,
+        aa: (function () {
+          try {
+            if (typeof el.audioTracks !== 'undefined' && el.audioTracks) {
+              for (var i = 0; i < el.audioTracks.length; i++) {
+                if (el.audioTracks[i].enabled) { return i; }
+              }
+            }
+          } catch (e) {}
+          return -1;
+        })(),
         vol: el.volume,
         muted: el.muted,
         ended: el.ended,
@@ -1577,6 +1613,36 @@ mod tests {
             html.contains("window.__vistora"),
             "bridge still present: {html}"
         );
+    }
+
+    #[test]
+    fn embed_html_bridge_exposes_speed_and_audio_track_api() {
+        let html = build_embed_html("Sintel", "https://cdn.example.com/sintel.mp4", None);
+        for member in ["setSpeed(r)", "selectAudioTrack(i)", "el.playbackRate"] {
+            assert!(html.contains(member), "bridge member {member}: {html}");
+        }
+        // Speed is clamped JS-side to 0.25..=4.0.
+        assert!(
+            html.contains("Math.min(Math.max(n, 0.25), 4)"),
+            "speed clamp: {html}"
+        );
+        // Audio tracks are feature-detected (WebKitGTK may not expose
+        // `audioTracks`): state reports `ac`/`aa` with -1 sentinels.
+        assert!(
+            html.contains("typeof el.audioTracks !== 'undefined'"),
+            "audioTracks feature-detect: {html}"
+        );
+        assert!(html.contains("ac:"), "state audio count: {html}");
+        assert!(html.contains("aa:"), "state audio active: {html}");
+        assert!(html.contains("enabled"), "enabled flags: {html}");
+        // selectAudioTrack must no-op safely when unsupported.
+        assert!(
+            html.contains("typeof el.audioTracks === 'undefined'"),
+            "selectAudioTrack guard: {html}"
+        );
+        let hls = build_embed_html("Live", "https://cdn.example.com/live.m3u8", None);
+        assert!(hls.contains("setSpeed(r)"), "hls setSpeed: {hls}");
+        assert!(hls.contains("ac:"), "hls audio count: {hls}");
     }
 
     #[test]

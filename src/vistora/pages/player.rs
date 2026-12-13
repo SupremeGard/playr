@@ -112,6 +112,15 @@ pub enum PlayerCommand {
     AdjustSubtitleOffset(f64),
     /// Cycle the subtitle text size (100% → 125% → 150%).
     CycleSubtitleSize,
+    /// Cycle playback speed (1.0 → 1.25 → 1.5 → 2.0 → 0.5 → 1.0).
+    CycleSpeed,
+    /// Cycle to the next audio track (only when more than one exists).
+    CycleAudioTrack,
+    /// Play the verified next episode (only for episode items with a
+    /// verified next in the loaded/resolved list).
+    NextEpisode,
+    /// Play the verified previous episode (same verified-list rule).
+    PrevEpisode,
 }
 
 /// Callback invoked for every [`PlayerCommand`] (owned by the shell).
@@ -171,6 +180,21 @@ pub struct PlayerUiState {
     /// Non-fatal subtitle load/conversion failure note, shown in the
     /// control bar while playback continues without subtitles.
     pub subtitle_note: Option<String>,
+    /// Playback speed (issue #36), seeded by the shell from settings at
+    /// session start and reconciled from the page's reported rate.
+    pub speed: f32,
+    /// Audio-track count from the bridge (`-1` unknown/unsupported:
+    /// WebKitGTK may not expose `audioTracks`); the Audio button shows
+    /// only when `> 1`.
+    pub audio_track_count: i32,
+    /// Active (enabled) audio-track index, when the bridge reports one.
+    pub audio_active: Option<usize>,
+    /// Whether a verified next episode exists (set by the shell at
+    /// session start from the verified episode list; `false` while
+    /// unknown, so Next is hidden rather than guessed).
+    pub has_next_episode: bool,
+    /// Whether a verified previous episode exists (same rule as next).
+    pub has_prev_episode: bool,
 }
 
 impl PlayerUiState {
@@ -195,6 +219,11 @@ impl PlayerUiState {
             subtitle_offset_secs: 0.0,
             subtitle_size_percent: 100,
             subtitle_note: None,
+            speed: 1.0,
+            audio_track_count: -1,
+            audio_active: None,
+            has_next_episode: false,
+            has_prev_episode: false,
         }
     }
 }
@@ -241,6 +270,74 @@ pub fn format_subtitle_offset(secs: f64) -> String {
     } else {
         format!("{normalized:+.1}s")
     }
+}
+
+/// Playback-speed cycle (issue #36), in button-press order.
+pub const SPEED_CYCLE: [f32; 5] = [1.0, 1.25, 1.5, 2.0, 0.5];
+
+/// Next speed in [`SPEED_CYCLE`] after `current`:
+/// 1.0 → 1.25 → 1.5 → 2.0 → 0.5 → 1.0. Unknown/off-cycle or
+/// non-finite currents restart at `1.0`. Pure. Matching is exact:
+/// every cycle value is exactly representable in binary floating
+/// point, and the page only ever reports values the bridge clamped
+/// from this cycle or the seeded settings value.
+#[must_use]
+#[allow(
+    clippy::float_cmp,
+    reason = "cycle values are exactly representable; equality is the cycle lookup"
+)]
+pub fn next_speed(current: f32) -> f32 {
+    SPEED_CYCLE
+        .iter()
+        .position(|speed| *speed == current)
+        .map_or(1.0, |index| SPEED_CYCLE[(index + 1) % SPEED_CYCLE.len()])
+}
+
+/// Playback speed clamped to the bridge range `0.25..=4.0`;
+/// non-finite input is `1.0`. Pure.
+#[must_use]
+pub const fn clamp_speed(speed: f32) -> f32 {
+    if speed.is_finite() {
+        speed.clamp(0.25, 4.0)
+    } else {
+        1.0
+    }
+}
+
+/// Speed button label: `1x`, `1.25x`, `0.5x` (trailing zeros trimmed;
+/// the value is clamped first). Pure.
+#[must_use]
+pub fn format_speed_label(speed: f32) -> String {
+    let clamped = clamp_speed(speed);
+    let text = format!("{clamped:.2}");
+    let trimmed = text.trim_end_matches('0').trim_end_matches('.');
+    format!("{trimmed}x")
+}
+
+/// Next audio-track index to select when cycling `count` tracks from
+/// `active`: `(active + 1) % count`, with a missing/out-of-range
+/// active restarting at `0`. `None` when there is nothing to cycle
+/// (`count <= 1`, including `-1` unknown). Pure.
+#[must_use]
+pub fn next_audio_track(count: i32, active: Option<usize>) -> Option<usize> {
+    let count = usize::try_from(count).ok().filter(|count| *count > 1)?;
+    Some(match active {
+        Some(index) if index < count => (index + 1) % count,
+        _ => 0,
+    })
+}
+
+/// Audio button label (`Audio 1/2`, 1-based active index), or `None`
+/// when the button must hide: fewer than two tracks or unknown count
+/// (`-1`). An unreported active index renders as `?` rather than
+/// guessing. Pure.
+#[must_use]
+pub fn format_audio_track_label(count: i32, active: Option<usize>) -> Option<String> {
+    let count = usize::try_from(count).ok().filter(|count| *count > 1)?;
+    let current = active
+        .filter(|index| *index < count)
+        .map_or_else(|| "?".to_string(), |index| (index + 1).to_string());
+    Some(format!("Audio {current}/{count}"))
 }
 
 impl Default for PlayerUiState {
@@ -869,6 +966,7 @@ fn control_bar(
             .gap_2()
             .children(transport_controls(state, on_command, cx))
             .children(subtitle_controls(state, on_command, cx))
+            .children(playback_controls(state, on_command, cx))
             .children(right_controls(state, on_command, cx)),
     )
 }
@@ -891,7 +989,7 @@ fn transport_controls(
     let seek_back = seek_target(state.position_secs, -10.0, state.duration_secs);
     let seek_forward = seek_target(state.position_secs, 10.0, state.duration_secs);
 
-    vec![
+    let mut controls = vec![
         Button::new("player-back-bar")
             .ghost()
             .small()
@@ -962,7 +1060,97 @@ fn transport_controls(
             .line_clamp(1)
             .child(state.title.clone())
             .into_any_element(),
-    ]
+    ];
+    // Episode navigation (issue #36): Back, Prev?, Play, Next?, …
+    let mut nav = episode_nav_buttons(state, on_command).into_iter();
+    if state.has_prev_episode {
+        if let Some(button) = nav.next() {
+            controls.insert(1, button);
+        }
+    }
+    if state.has_next_episode {
+        let at = if state.has_prev_episode { 3 } else { 2 };
+        if let Some(button) = nav.next() {
+            controls.insert(at, button);
+        }
+    }
+    controls
+}
+
+/// Prev/Next episode buttons (issue #36), in that order and each only
+/// when the shell verified that neighbour (`has_*` seeded at session
+/// start from the verified episode list); unknown neighbours hide
+/// the buttons entirely — never guessed.
+fn episode_nav_buttons(state: &PlayerUiState, on_command: &PlayerHandler) -> Vec<AnyElement> {
+    let mut buttons = Vec::new();
+    if state.has_prev_episode {
+        let handler = on_command.clone();
+        buttons.push(
+            Button::new("player-prev-episode")
+                .ghost()
+                .small()
+                .label("Prev")
+                .tooltip("Previous episode")
+                .on_click(move |_, window, cx| {
+                    handler(PlayerCommand::PrevEpisode, window, cx);
+                })
+                .into_any_element(),
+        );
+    }
+    if state.has_next_episode {
+        let handler = on_command.clone();
+        buttons.push(
+            Button::new("player-next-episode")
+                .ghost()
+                .small()
+                .label("Next")
+                .tooltip("Next episode")
+                .on_click(move |_, window, cx| {
+                    handler(PlayerCommand::NextEpisode, window, cx);
+                })
+                .into_any_element(),
+        );
+    }
+    buttons
+}
+
+/// Speed-cycle button (always, showing the current rate) and the
+/// audio-track cycle button (only when the bridge reported more than
+/// one audio track; hidden when the count is unknown — WebKitGTK may
+/// not expose `audioTracks` at all).
+fn playback_controls(
+    state: &PlayerUiState,
+    on_command: &PlayerHandler,
+    _cx: &mut App,
+) -> Vec<AnyElement> {
+    let transport_enabled = state.can_embed;
+    let speed_handler = on_command.clone();
+    let audio_handler = on_command.clone();
+    let mut controls = vec![Button::new("player-cycle-speed")
+        .ghost()
+        .small()
+        .label(format_speed_label(state.speed))
+        .tooltip("Playback speed")
+        .disabled(!transport_enabled)
+        .on_click(move |_, window, cx| {
+            speed_handler(PlayerCommand::CycleSpeed, window, cx);
+        })
+        .into_any_element()];
+    if let Some(label) = format_audio_track_label(state.audio_track_count, state.audio_active) {
+        controls.push(
+            Button::new("player-cycle-audio-track")
+                .ghost()
+                .small()
+                .label(label)
+                .tooltip("Audio track")
+                .disabled(!transport_enabled)
+                .on_click(move |_, window, cx| {
+                    audio_handler(PlayerCommand::CycleAudioTrack, window, cx);
+                })
+                .into_any_element(),
+        );
+    }
+    controls
 }
 
 /// Volume cluster, external-player shortcut, and fullscreen.
@@ -1528,6 +1716,73 @@ mod tests {
         };
         assert_eq!(display_fraction(&state, Some(drag)), 0.0);
         assert_eq!(display_position_secs(&state, Some(drag)), 30.0);
+    }
+
+    #[test]
+    fn speed_cycle_table_wraps_and_restarts_on_unknown() {
+        use super::next_speed;
+        assert_eq!(next_speed(1.0), 1.25);
+        assert_eq!(next_speed(1.25), 1.5);
+        assert_eq!(next_speed(1.5), 2.0);
+        assert_eq!(next_speed(2.0), 0.5);
+        assert_eq!(next_speed(0.5), 1.0);
+        // Unknown / off-cycle values restart at 1.0, never panic.
+        assert_eq!(next_speed(1.75), 1.0);
+        assert_eq!(next_speed(0.0), 1.0);
+        assert_eq!(next_speed(f32::NAN), 1.0);
+    }
+
+    #[test]
+    fn speed_label_and_clamp() {
+        use super::{clamp_speed, format_speed_label};
+        assert_eq!(format_speed_label(1.0), "1x");
+        assert_eq!(format_speed_label(1.25), "1.25x");
+        assert_eq!(format_speed_label(1.5), "1.5x");
+        assert_eq!(format_speed_label(2.0), "2x");
+        assert_eq!(format_speed_label(0.5), "0.5x");
+        assert_eq!(clamp_speed(0.1), 0.25);
+        assert_eq!(clamp_speed(9.0), 4.0);
+        assert_eq!(clamp_speed(1.25), 1.25);
+        assert_eq!(clamp_speed(f32::NAN), 1.0);
+    }
+
+    #[test]
+    fn audio_track_cycle_and_label_hide_when_single_or_unknown() {
+        use super::{format_audio_track_label, next_audio_track};
+        assert_eq!(next_audio_track(2, Some(0)), Some(1));
+        assert_eq!(next_audio_track(2, Some(1)), Some(0));
+        assert_eq!(next_audio_track(3, Some(2)), Some(0));
+        assert_eq!(next_audio_track(2, None), Some(0));
+        assert_eq!(next_audio_track(2, Some(9)), Some(0));
+        assert_eq!(next_audio_track(1, Some(0)), None);
+        assert_eq!(next_audio_track(0, None), None);
+        assert_eq!(next_audio_track(-1, None), None);
+        assert_eq!(
+            format_audio_track_label(2, Some(0)).as_deref(),
+            Some("Audio 1/2")
+        );
+        assert_eq!(
+            format_audio_track_label(2, Some(1)).as_deref(),
+            Some("Audio 2/2")
+        );
+        assert_eq!(format_audio_track_label(1, Some(0)), None);
+        assert_eq!(format_audio_track_label(-1, None), None);
+        assert_eq!(format_audio_track_label(0, None), None);
+    }
+
+    #[test]
+    fn new_state_defaults_for_speed_audio_and_episode_nav() {
+        let state = PlayerUiState::new("Sintel");
+        assert_eq!(state.speed, 1.0);
+        assert_eq!(state.audio_track_count, -1);
+        assert_eq!(state.audio_active, None);
+        assert!(!state.has_next_episode);
+        assert!(!state.has_prev_episode);
+        let default = PlayerUiState::default();
+        assert_eq!(default.speed, 1.0);
+        assert_eq!(default.audio_track_count, -1);
+        assert!(!default.has_next_episode);
+        assert!(!default.has_prev_episode);
     }
 
     #[test]

@@ -166,6 +166,39 @@ pub fn next_episode(title: &str, season: u32, episode: u32) -> Result<Option<(u3
     Ok(next_after(&infos, season, episode))
 }
 
+/// Verified `(next, prev)` neighbours of a `(season, episode)`
+/// coordinate, as returned by [`episode_neighbors`].
+pub type NeighborEpisodes = (Option<(u32, u32)>, Option<(u32, u32)>);
+
+/// Both verified neighbours of `(season, episode)` for the show titled
+/// `title`, resolved against the real TVMaze episode list in one fetch
+/// (blocking — background executor only). `(next, prev)`: each is
+/// `None` when no listed episode exists on that side.
+///
+/// # Errors
+///
+/// * `Err("No TVMaze match for ...")` when TVMaze has no valid show for
+///   `title` (a blank title included), as in [`next_episode`].
+/// * The propagated TVMaze error text when the search request or the
+///   episode fetch fails.
+pub fn episode_neighbors(
+    title: &str,
+    season: u32,
+    episode: u32,
+) -> Result<NeighborEpisodes, String> {
+    let show = search_show(title)
+        .map_err(|error| error.to_string())?
+        .ok_or_else(|| format!("No TVMaze match for \"{title}\""))?;
+    let infos = episodes(show.id).map_err(|error| error.to_string())?;
+    let next = next_after(&infos, season, episode);
+    let prev = infos
+        .iter()
+        .map(|info| (info.season, info.episode))
+        .filter(|candidate| *candidate < (season, episode))
+        .max();
+    Ok((next, prev))
+}
+
 /// The episode after `(season, episode)` in an already-loaded verified
 /// TVMaze list (issue #25 autoplay seam). Pure: no network, no I/O.
 ///
@@ -192,6 +225,33 @@ pub fn next_after_episode(
         .map(|episode_view| (episode_view.season, episode_view.episode))
         .filter(|candidate| *candidate > (season, episode))
         .min()
+}
+
+/// The episode before `(season, episode)` in an already-loaded verified
+/// TVMaze list (issue #36 Prev seam). Pure: no network, no I/O.
+///
+/// Mirror of [`next_after_episode`]: returns the largest listed
+/// `(s, e)` strictly smaller (lexicographically) than the input —
+/// same-season previous, rollover back to the previous season's last
+/// listed episode, or the previous listed episode before a numbering
+/// gap — and `None` at/before the first listed episode. Verified-list
+/// only: never invents `S/E-1`. Season `0` (specials) sorts before
+/// season `1`, exactly as in [`next_after_episode`], so the prev of
+/// `S01E01` is the last special when specials are listed. Input order
+/// does not matter.
+#[must_use]
+pub fn prev_before_episode(
+    series: &SeriesEpisodes,
+    season: u32,
+    episode: u32,
+) -> Option<(u32, u32)> {
+    series
+        .seasons
+        .iter()
+        .flat_map(|season_group| season_group.episodes.iter())
+        .map(|episode_view| (episode_view.season, episode_view.episode))
+        .filter(|candidate| *candidate < (season, episode))
+        .max()
 }
 
 /// Display label for a season heading: `"Specials"` for season `0`,
@@ -761,6 +821,47 @@ mod tests {
         ]);
         assert_eq!(next_after_episode(&show, 1, 1), None);
         assert_eq!(next_after_episode(&show, 0, 1), Some((1, 1)));
+    }
+
+    #[test]
+    fn prev_before_episode_is_verified_list_only() {
+        // Mirror of next_after_episode (issue #36 Prev button): the
+        // largest listed coordinate strictly before the current one.
+        let show = series(vec![
+            season_group(
+                1,
+                vec![
+                    view(1, 1, Some("Pilot"), true),
+                    view(1, 3, Some("Manhunt"), false),
+                ],
+            ),
+            season_group(2, vec![view(2, 1, Some("Back"), false)]),
+        ]);
+        // Gap: before S01E03 is S01E01, never an invented S01E02.
+        assert_eq!(prev_before_episode(&show, 1, 3), Some((1, 1)));
+        assert_eq!(prev_before_episode(&show, 1, 2), Some((1, 1)));
+        // Season rollover back comes from the list itself.
+        assert_eq!(prev_before_episode(&show, 2, 1), Some((1, 3)));
+        // First listed episode / past-the-start: no verified prev.
+        assert_eq!(prev_before_episode(&show, 1, 1), None);
+        assert_eq!(prev_before_episode(&show, 0, 9), None);
+        assert_eq!(prev_before_episode(&series(vec![]), 1, 1), None);
+        let mut reversed = show.clone();
+        reversed.seasons.reverse();
+        assert_eq!(prev_before_episode(&reversed, 2, 1), Some((1, 3)));
+    }
+
+    #[test]
+    fn prev_before_episode_mirrors_specials_ordering() {
+        // Season 0 sorts before season 1 (same ordering as
+        // next_after_episode): prev of S01E01 is the special, and a
+        // special has no prev.
+        let show = series(vec![
+            season_group(0, vec![view(0, 1, Some("Special"), false)]),
+            season_group(1, vec![view(1, 1, Some("Pilot"), false)]),
+        ]);
+        assert_eq!(prev_before_episode(&show, 1, 1), Some((0, 1)));
+        assert_eq!(prev_before_episode(&show, 0, 1), None);
     }
 
     #[test]

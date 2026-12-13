@@ -38,7 +38,12 @@ use crate::history;
 use crate::media::Height;
 
 /// User settings persisted by VISTORA.
-#[derive(Debug, Clone, PartialEq, Eq)]
+// `PartialEq` only (no `Eq`): the issue #36 playback prefs are `f32`.
+#[derive(Debug, Clone, PartialEq)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent persisted toggles (embedded mirror, legacy safe_filter, autoplay, muted)"
+)]
 pub struct UserSettings {
     /// Player command; may contain arguments, e.g. `mpv --fs`.
     pub player: String,
@@ -107,6 +112,41 @@ pub struct UserSettings {
     /// boot-time selector (see [`load_for_boot`]). Invalid values load
     /// and normalize to `""` (default profile), never to a path part.
     pub profile: String,
+    /// Preferred integrated-player playback speed (issue #36),
+    /// `0.25..=4.0`, persisted on every speed-button cycle. Default
+    /// `1.0`. A missing/wrong-typed key in an older file loads as
+    /// `1.0`; finite out-of-range values clamp (see
+    /// [`sanitize_playback_speed`]).
+    pub playback_speed: f32,
+    /// Preferred integrated-player volume `0.0..=1.0` (issue #36),
+    /// persisted when a player session closes (and when a new play
+    /// supersedes one). Default `1.0`.
+    pub player_volume: f32,
+    /// Preferred integrated-player muted flag (issue #36), persisted
+    /// with `player_volume`. Default `false`.
+    pub player_muted: bool,
+}
+
+/// Preferred playback speed: finite values clamp to `0.25..=4.0`
+/// (the bridge's range); non-finite input is the `1.0` default.
+#[must_use]
+pub const fn sanitize_playback_speed(speed: f32) -> f32 {
+    if speed.is_finite() {
+        speed.clamp(0.25, 4.0)
+    } else {
+        1.0
+    }
+}
+
+/// Preferred player volume: finite values clamp to `0.0..=1.0`;
+/// non-finite input is the `1.0` default.
+#[must_use]
+pub const fn sanitize_player_volume(volume: f32) -> f32 {
+    if volume.is_finite() {
+        volume.clamp(0.0, 1.0)
+    } else {
+        1.0
+    }
 }
 
 impl Default for UserSettings {
@@ -124,6 +164,9 @@ impl Default for UserSettings {
             safe_filter: true,
             autoplay_next_episode: false,
             profile: String::new(),
+            playback_speed: 1.0,
+            player_volume: 1.0,
+            player_muted: false,
         }
     }
 }
@@ -183,6 +226,9 @@ impl UserSettings {
             // hand-edited file can never smuggle a traversal into a
             // path join; `validate` still rejects the raw value.
             profile: history::parse_profile_value(Some(&self.profile)).unwrap_or_default(),
+            playback_speed: sanitize_playback_speed(self.playback_speed),
+            player_volume: sanitize_player_volume(self.player_volume),
+            player_muted: self.player_muted,
         }
     }
 
@@ -457,6 +503,9 @@ pub fn to_json_value(settings: &UserSettings) -> Value {
         "safe_filter": settings.safe_filter,
         "autoplay_next_episode": settings.autoplay_next_episode,
         "profile": settings.profile,
+        "playback_speed": settings.playback_speed,
+        "player_volume": settings.player_volume,
+        "player_muted": settings.player_muted,
     })
 }
 
@@ -478,6 +527,10 @@ pub fn to_json_value(settings: &UserSettings) -> Value {
 /// (`IntegratedFallback`) applies. The returned `embedded_player` is
 /// always derived from the resolved mode.
 #[must_use]
+#[allow(
+    clippy::cast_possible_truncation,
+    reason = "speed/volume prefs are f32 by design; the f64 JSON number is clamped right after"
+)]
 pub fn from_json_value(value: &Value) -> UserSettings {
     let Some(object) = value.as_object() else {
         return UserSettings::default();
@@ -539,6 +592,20 @@ pub fn from_json_value(value: &Value) -> UserSettings {
         // Issue #32: missing/wrong-typed/blank/invalid slug -> default
         // profile (""); older files without the key are unaffected.
         profile: history::parse_profile_value(string("profile")).unwrap_or_default(),
+        // Issue #36: missing/wrong-typed keys -> defaults (1.0/1.0/false);
+        // finite out-of-range numbers clamp via the sanitizers.
+        playback_speed: object
+            .get("playback_speed")
+            .and_then(Value::as_f64)
+            .map_or(1.0, |speed| sanitize_playback_speed(speed as f32)),
+        player_volume: object
+            .get("player_volume")
+            .and_then(Value::as_f64)
+            .map_or(1.0, |volume| sanitize_player_volume(volume as f32)),
+        player_muted: object
+            .get("player_muted")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
     }
 }
 
@@ -564,6 +631,9 @@ mod tests {
             embedded_player: true,
             safe_filter: false,
             autoplay_next_episode: true,
+            playback_speed: 1.25,
+            player_volume: 0.75,
+            player_muted: true,
         }
     }
 
@@ -733,6 +803,52 @@ mod tests {
         };
         assert_eq!(from_json_value(&to_json_value(&on)), on);
         assert!(on.normalized().autoplay_next_episode);
+    }
+
+    #[test]
+    fn playback_prefs_default_roundtrip_and_sanitize() {
+        // Issue #36 additive keys: old files without them load defaults.
+        let defaults = UserSettings::default();
+        assert_eq!(defaults.playback_speed, 1.0);
+        assert_eq!(defaults.player_volume, 1.0);
+        assert!(!defaults.player_muted);
+        let loaded = from_json_value(&json!({ "player": "mpv" }));
+        assert_eq!(loaded.playback_speed, 1.0);
+        assert_eq!(loaded.player_volume, 1.0);
+        assert!(!loaded.player_muted);
+        // Explicit values round-trip.
+        let custom = UserSettings {
+            playback_speed: 1.5,
+            player_volume: 0.4,
+            player_muted: true,
+            ..UserSettings::default()
+        };
+        assert_eq!(from_json_value(&to_json_value(&custom)), custom);
+        let value = to_json_value(&custom);
+        assert_eq!(value["playback_speed"], 1.5);
+        assert_eq!(value["player_volume"], f64::from(0.4_f32));
+        assert_eq!(value["player_muted"], true);
+        // Out-of-range finite values clamp; wrong-typed -> defaults.
+        let clamped = from_json_value(&json!({
+            "playback_speed": 99.0, "player_volume": -2.0, "player_muted": "yes",
+        }));
+        assert_eq!(clamped.playback_speed, 4.0);
+        assert_eq!(clamped.player_volume, 0.0);
+        assert!(!clamped.player_muted);
+        let clamped_low = from_json_value(&json!({
+            "playback_speed": 0.01, "player_volume": 7.0,
+        }));
+        assert_eq!(clamped_low.playback_speed, 0.25);
+        assert_eq!(clamped_low.player_volume, 1.0);
+        // Normalized form sanitizes in-memory garbage too.
+        let garbage = UserSettings {
+            playback_speed: f32::NAN,
+            player_volume: f32::INFINITY,
+            ..UserSettings::default()
+        };
+        let normalized = garbage.normalized();
+        assert_eq!(normalized.playback_speed, 1.0);
+        assert_eq!(normalized.player_volume, 1.0);
     }
 
     #[test]
@@ -1004,6 +1120,9 @@ mod tests {
             safe_filter: true,
             autoplay_next_episode: false,
             profile: String::new(),
+            playback_speed: 1.0,
+            player_volume: 1.0,
+            player_muted: false,
         };
         let normalized = settings.normalized();
         assert_eq!(normalized.player, "mpv --fs");
