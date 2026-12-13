@@ -20,14 +20,27 @@
 //! already runs [`fetch`] on a background executor, that scan never
 //! touches the UI thread.
 //!
-//! Moderation: when an image-moderation endpoint is configured via
-//! the environment (see `crate::moderation_provider`), remote poster
-//! URLs are judged before a path is returned; an NSFW or uncertain
-//! verdict drops the poster (the cached file is removed and `None`
-//! returned, so the UI renders its placeholder like any other fetch
-//! failure). Unconfigured, the moderation layer is absent and this
-//! module behaves exactly as before. Local file paths are never
-//! judged — the user's own disk is trusted input.
+//! Moderation and SSRF guard (issue #13): before any bytes are
+//! downloaded, a cache-miss URL must pass the SSRF guard
+//! (`moderation_provider::url_is_fetchable`, via [`can_fetch`]) —
+//! loopback / private / link-local / alternate-encoding hosts are
+//! refused with `None` exactly like any other fetch failure. The
+//! guard is the floor and applies whether or not moderation is
+//! configured. When an image-moderation endpoint is configured via
+//! the environment (see `crate::moderation_provider`), the URL is
+//! then judged *before* downloading or caching anything (the
+//! endpoint contract is URL-based, so the verdict needs no bytes);
+//! an NSFW or uncertain verdict drops the poster with nothing
+//! written to disk. Unconfigured, the moderation layer is absent —
+//! by design — and the download proceeds under the SSRF guard
+//! alone. Redirects are followed manually (see [`download`]) so
+//! every hop is re-checked against the same guard; DNS rebinding
+//! to a private address from a public hostname remains a residual
+//! risk, as documented in `crate::moderation_provider`. Cached
+//! files were guard- and verdict-checked when written, so cache
+//! hits are returned without re-judging or re-downloading. Local
+//! file paths are never judged — the user's own disk is trusted
+//! input.
 
 use std::env;
 use std::fs;
@@ -38,7 +51,7 @@ use std::time::{Duration, SystemTime};
 
 use tracing::debug;
 
-use crate::moderation_provider::{default_moderator, is_http_url, ImageVerdict};
+use crate::moderation_provider::{default_moderator, is_http_url, url_is_fetchable, ImageVerdict};
 use crate::search::shared_agent;
 use crate::tools::sha256_hex;
 
@@ -52,6 +65,13 @@ const ARTWORK_USER_AGENT: &str = "Vistora/1.9.0 (https://github.com/SupremeGard/
 /// TMDB's sized image CDN are far below this; anything bigger is not
 /// artwork we can use.
 const MAX_ARTWORK_BYTES: u64 = 25 * 1024 * 1024;
+
+/// Redirect hops followed per download in [`download`]'s manual
+/// redirect loop. Matches the ureq agent default (10) that the
+/// shared agent previously applied transparently, so legitimate
+/// CDN redirect chains behave as before — except every hop is now
+/// re-checked against the SSRF guard before it is requested.
+const MAX_REDIRECTS: u32 = 10;
 
 /// Hard cap on the total artwork cache size, in bytes: 512 MiB.
 ///
@@ -164,62 +184,87 @@ pub fn cached(url: &str) -> Option<PathBuf> {
 }
 
 /// Download `url` into the cache (or reuse the cached copy) and return
-/// its local path. `None` on any failure: empty URL, transport/HTTP
-/// error, empty or oversized body, a filesystem error, or a blocking
-/// image-moderation verdict (see [`moderation_blocks`]).
+/// its local path. `None` on any failure: empty URL, a URL refused by
+/// the SSRF guard (see [`can_fetch`]), a blocking image-moderation
+/// verdict (see [`moderation_blocks`]), transport/HTTP error, empty or
+/// oversized body, or a filesystem error — every failure renders the
+/// UI placeholder, with no error surface change.
 ///
 /// Blocking network + filesystem work — call from a background executor.
 /// The bytes are written to a sibling temp file and renamed over the
 /// final path, so a crash mid-write cannot leave a partial image behind.
-/// When moderation is configured it adds one endpoint request per
-/// unique URL per process (verdicts are cached); the cached file is
-/// removed when a poster is blocked, so the next lookup re-downloads
-/// and is blocked again by the cached verdict without new HTTP.
+///
+/// Order on a cache miss (issue #13): SSRF guard first, then — when a
+/// moderator is configured — the verdict, and only then the download;
+/// bytes are never fetched or cached for a URL that is refused or
+/// blocked. When moderation is configured it adds one endpoint
+/// request per unique URL per process (verdicts are cached in the
+/// moderation layer). A cache hit was guard- and verdict-checked when
+/// it was written and is returned as-is, without re-judging the URL
+/// or re-downloading.
 pub fn fetch(url: &str) -> Option<PathBuf> {
     if url.trim().is_empty() {
         debug!("artwork: refusing to fetch an empty URL");
         return None;
     }
-    let path = if let Some(path) = cached(url) {
-        path
-    } else {
-        // First cache miss per process: bound the cache (see module
-        // docs). A miss is the only path that grows the cache, and
-        // `fetch` already runs on a background executor for every
-        // caller, so this one-time synchronous scan stays off the UI.
-        sweep_cache_once_per_process();
-        let bytes = download(url)?;
-        if bytes.is_empty() {
-            debug!(url, "artwork: download was empty");
-            return None;
-        }
-        let path = local_path_for(url);
-        if let Some(parent) = path.parent() {
-            if !parent.as_os_str().is_empty() {
-                if let Err(error) = fs::create_dir_all(parent) {
-                    debug!(path = %parent.display(), %error, "artwork: cache dir not creatable");
-                    return None;
-                }
+    if let Some(path) = cached(url) {
+        return Some(path);
+    }
+    // SSRF guard (issue #13): refuse before any GET is issued — and
+    // before the moderator is consulted — whether or not a moderator
+    // is configured. This is the floor the unconfigured path relies on.
+    if !can_fetch(url) {
+        debug!(url, "artwork: refusing to fetch URL rejected by SSRF guard");
+        return None;
+    }
+    // Verdict-before-cache (issue #13): the moderator contract is
+    // URL-based, so judge now; only a passing verdict downloads bytes.
+    if moderation_blocks(url) {
+        return None;
+    }
+    // First cache miss per process: bound the cache (see module
+    // docs). A miss is the only path that grows the cache, and
+    // `fetch` already runs on a background executor for every
+    // caller, so this one-time synchronous scan stays off the UI.
+    sweep_cache_once_per_process();
+    let bytes = download(url)?;
+    if bytes.is_empty() {
+        debug!(url, "artwork: download was empty");
+        return None;
+    }
+    let path = local_path_for(url);
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            if let Err(error) = fs::create_dir_all(parent) {
+                debug!(path = %parent.display(), %error, "artwork: cache dir not creatable");
+                return None;
             }
         }
-        let temp_path = sibling_temp_path(&path);
-        if let Err(error) = fs::write(&temp_path, &bytes) {
-            debug!(path = %temp_path.display(), %error, "artwork: temp write failed");
-            remove_quietly(&temp_path);
-            return None;
-        }
-        if let Err(error) = fs::rename(&temp_path, &path) {
-            debug!(path = %temp_path.display(), %error, "artwork: rename into cache failed");
-            remove_quietly(&temp_path);
-            return None;
-        }
-        path
-    };
-    if moderation_blocks(url) {
-        remove_quietly(&path);
+    }
+    let temp_path = sibling_temp_path(&path);
+    if let Err(error) = fs::write(&temp_path, &bytes) {
+        debug!(path = %temp_path.display(), %error, "artwork: temp write failed");
+        remove_quietly(&temp_path);
+        return None;
+    }
+    if let Err(error) = fs::rename(&temp_path, &path) {
+        debug!(path = %temp_path.display(), %error, "artwork: rename into cache failed");
+        remove_quietly(&temp_path);
         return None;
     }
     Some(path)
+}
+
+/// SSRF-guard seam for the artwork download path (issue #13): whether
+/// `url` may be fetched at all, per the shared literal predicate in
+/// `crate::moderation_provider`. A pure wrapper so the guard decision
+/// is unit-testable without the network, the filesystem, or the
+/// environment. Fail-closed: anything the predicate refuses —
+/// non-HTTP(S) schemes, `localhost` / single-label / `*.local`
+/// hosts, private/loopback/link-local IP literals (including
+/// IPv4-mapped IPv6), alternate IP encodings — is refused here too.
+fn can_fetch(url: &str) -> bool {
+    url_is_fetchable(url)
 }
 
 /// Whether image moderation blocks the poster at `url`: the default
@@ -251,30 +296,168 @@ pub fn poster_path(url: &str) -> Option<PathBuf> {
 /// GET `url` as bytes with ureq (30 s global timeout via the shared
 /// agent, descriptive user agent, [`MAX_ARTWORK_BYTES`] cap — the
 /// `search::get_text` shape). Any failure is `None`.
+///
+/// Redirects (issue #13): a fetchable URL redirecting to e.g.
+/// `169.254.169.254` would defeat a check of the initial URL alone,
+/// and ureq's transparent redirect following (up to 10, via the
+/// shared agent) cannot be intercepted per hop — middleware wraps
+/// the whole exchange, and the redirect history is only visible
+/// after the guarded request was already issued. So each request
+/// here sets a per-request `max_redirects(0)` (the request-level
+/// config still inherits the shared agent's 30 s timeout and
+/// status-as-error defaults) and this loop follows 3xx responses
+/// manually, re-validating every resolved `Location` with
+/// [`can_fetch`] before requesting it, up to [`MAX_REDIRECTS`] hops
+/// — the same budget ureq applied before. A 3xx without a usable
+/// `Location` (304 included) is treated as the final response,
+/// mirroring ureq-proto's own redirect predicate. Residual risk,
+/// unchanged and documented in `crate::moderation_provider`: a
+/// *public hostname* resolving (DNS rebinding, poisoned resolver)
+/// to a private address passes the literal check — no DNS
+/// resolution is available to this predicate.
 fn download(url: &str) -> Option<Vec<u8>> {
-    let mut response = match shared_agent()
-        .get(url)
-        .header("User-Agent", ARTWORK_USER_AGENT)
-        .call()
-    {
-        Ok(response) => response,
-        Err(error) => {
-            debug!(%error, url, "artwork: download failed");
+    let mut current = url.to_string();
+    for hop in 0..=MAX_REDIRECTS {
+        if !can_fetch(&current) {
+            debug!(url = %current, "artwork: refusing to request URL rejected by SSRF guard");
             return None;
         }
+        let mut response = match shared_agent()
+            .get(&current)
+            .config()
+            .max_redirects(0)
+            .max_redirects_will_error(false)
+            .build()
+            .header("User-Agent", ARTWORK_USER_AGENT)
+            .call()
+        {
+            Ok(response) => response,
+            Err(error) => {
+                debug!(%error, url = %current, "artwork: download failed");
+                return None;
+            }
+        };
+        let status = response.status();
+        // Mirror ureq-proto: a redirection other than 304 with a
+        // Location header is a redirect to follow; anything else is
+        // the final response.
+        if status.is_redirection() && status.as_u16() != 304 {
+            if let Some(location) = response.headers().get(ureq::http::header::LOCATION) {
+                let location = match location.to_str() {
+                    Ok(location) => location.to_string(),
+                    Err(error) => {
+                        debug!(%error, url = %current, "artwork: redirect Location is not valid text");
+                        return None;
+                    }
+                };
+                if hop == MAX_REDIRECTS {
+                    debug!(url = %current, "artwork: too many redirects");
+                    return None;
+                }
+                drop(response);
+                let Some(next) = resolve_redirect(&current, &location) else {
+                    debug!(url = %current, location, "artwork: redirect Location not resolvable");
+                    return None;
+                };
+                current = next;
+                continue;
+            }
+        }
+        return match response
+            .body_mut()
+            .with_config()
+            .limit(MAX_ARTWORK_BYTES)
+            .read_to_vec()
+        {
+            Ok(bytes) => Some(bytes),
+            Err(error) => {
+                debug!(%error, url = %current, "artwork: reading body failed");
+                None
+            }
+        };
+    }
+    None
+}
+
+/// Resolve a redirect `Location` against the URL that produced it
+/// (RFC 9112 §15.4 / RFC 3986 §5.2, simplified to the absolute-URI
+/// shapes a CDN emits): an absolute URI is used as-is, a
+/// scheme-relative `//host/…` inherits the current scheme, an
+/// absolute-path `/…` keeps scheme + authority, a query-only
+/// `?…` keeps the current path, and any other relative reference
+/// merges against the current path's directory with dot segments
+/// normalised. Empty and fragment-only references yield `None`
+/// (fail-closed: there is no new resource to fetch). The result is
+/// *not* trusted — callers must still pass it through [`can_fetch`]
+/// before requesting it.
+fn resolve_redirect(current: &str, location: &str) -> Option<String> {
+    let location = location.trim();
+    if location.is_empty() || location.starts_with('#') {
+        return None;
+    }
+    if location.contains("://") {
+        return Some(location.to_string());
+    }
+    let (scheme, rest) = current.trim().split_once("://")?;
+    if scheme.is_empty() {
+        return None;
+    }
+    let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let authority = &rest[..authority_end];
+    if authority.is_empty() {
+        return None;
+    }
+    if let Some(after_slashes) = location.strip_prefix("//") {
+        if after_slashes.is_empty() {
+            return None;
+        }
+        return Some(format!("{scheme}://{after_slashes}"));
+    }
+    let origin = format!("{scheme}://{authority}");
+    if let Some(query) = location.strip_prefix('?') {
+        let path = rest[authority_end..].split(['?', '#']).next().unwrap_or("");
+        let path = if path.is_empty() { "/" } else { path };
+        return Some(format!("{origin}{path}?{query}"));
+    }
+    let (location_path, suffix) = location
+        .find(['?', '#'])
+        .map_or((location, ""), |index| location.split_at(index));
+    let merged = if location_path.starts_with('/') {
+        location_path.to_string()
+    } else {
+        let current_path = rest[authority_end..].split(['?', '#']).next().unwrap_or("");
+        let directory = current_path
+            .rfind('/')
+            .map_or("/", |index| &current_path[..=index]);
+        format!("{directory}{location_path}")
     };
-    match response
-        .body_mut()
-        .with_config()
-        .limit(MAX_ARTWORK_BYTES)
-        .read_to_vec()
-    {
-        Ok(bytes) => Some(bytes),
-        Err(error) => {
-            debug!(%error, url, "artwork: reading body failed");
-            None
+    Some(format!("{origin}{}{suffix}", normalize_path(&merged)))
+}
+
+/// Remove `.` / `..` segments from an absolute path (RFC 3986
+/// §5.2.4), never climbing above the root. A trailing empty, `.`,
+/// or `..` segment keeps a trailing slash.
+fn normalize_path(path: &str) -> String {
+    let mut segments: Vec<&str> = Vec::new();
+    let mut trailing_slash = false;
+    for segment in path.split('/') {
+        match segment {
+            "" | "." => trailing_slash = true,
+            ".." => {
+                segments.pop();
+                trailing_slash = true;
+            }
+            segment => {
+                segments.push(segment);
+                trailing_slash = false;
+            }
         }
     }
+    let mut normalized = format!("/{}", segments.join("/"));
+    if trailing_slash && !normalized.ends_with('/') {
+        normalized.push('/');
+    }
+    normalized
 }
 
 /// Process-wide sequence for temp artwork writes: every fetch claims the
@@ -782,5 +965,180 @@ mod tests {
         );
         let remaining: u64 = cache_files(dir.path()).iter().map(|(_, len, _)| *len).sum();
         assert_eq!(remaining, 200, "artwork total back at cap");
+    }
+
+    // --- SSRF guard + verdict-before-cache (issue #13) ------------------
+
+    #[test]
+    fn can_fetch_matches_ssrf_guard_table() {
+        let allowed = [
+            "https://image.tmdb.org/t/p/w500/abc.jpg",
+            "http://img.example.com/poster.jpg",
+            "https://upload.wikimedia.org/wikipedia/en/thumb/poster.jpg",
+            "http://8.8.8.8/poster.jpg",
+            "https://[::ffff:808:808]/poster.jpg", // mapped public 8.8.8.8
+        ];
+        for url in allowed {
+            assert!(can_fetch(url), "expected allowed: {url}");
+        }
+        let blocked = [
+            "",
+            "poster.jpg",
+            "/home/user/poster.jpg",
+            "ftp://img.example.com/poster.jpg",
+            "file:///etc/passwd",
+            "http://127.0.0.1/x.jpg",
+            "http://127.1.2.3/poster.jpg",
+            "http://10.0.0.5/poster.jpg",
+            "http://172.16.0.1/poster.jpg",
+            "http://192.168.1.1/poster.jpg",
+            "http://169.254.169.254/latest/meta-data/",
+            "http://0.0.0.0/poster.jpg",
+            "https://localhost/poster.jpg",
+            "https://foo.localhost/poster.jpg",
+            "http://intranet/poster.jpg",
+            "http://printer.local/poster.jpg",
+            "https://[::1]/poster.jpg",
+            "https://[fe80::1]/poster.jpg",
+            "https://[fd00::1]/poster.jpg",
+            "https://[::ffff:127.0.0.1]/poster.jpg",
+            // Alternate IP encodings a resolver might interpret.
+            "http://2130706433/poster.jpg",
+            "http://0x7f000001/poster.jpg",
+            "http://0x7f.0.0.1/poster.jpg",
+            "http://0177.0.0.1/poster.jpg",
+            "http://127.1/poster.jpg",
+        ];
+        for url in blocked {
+            assert!(!can_fetch(url), "expected blocked: {url}");
+        }
+    }
+
+    #[test]
+    fn fetch_refuses_unfetchable_urls_without_cache_write() {
+        // None of these may issue a GET or leave a cache file: the SSRF
+        // guard runs before any network or disk write (unconfigured
+        // moderator included — that is the floor). The URLs are unique
+        // to this test so no earlier download can have cached them.
+        let blocked = [
+            "http://127.0.0.1/x.jpg",
+            "http://169.254.169.254/latest/meta-data/issue13-ssrf-test",
+            "http://192.168.1.1/issue13-ssrf-test.jpg",
+            "http://10.0.0.5/issue13-ssrf-test.jpg",
+            "https://[::1]/issue13-ssrf-test.jpg",
+            "https://[::ffff:127.0.0.1]/issue13-ssrf-test.jpg",
+            "http://2130706433/issue13-ssrf-test.jpg",
+            "http://0x7f000001/issue13-ssrf-test.jpg",
+            "http://0177.0.0.1/issue13-ssrf-test.jpg",
+            "https://localhost/issue13-ssrf-test.jpg",
+            "http://printer.local/issue13-ssrf-test.jpg",
+        ];
+        for url in blocked {
+            assert_eq!(fetch(url), None, "fetch must refuse: {url}");
+            assert_eq!(cached(url), None, "no cache file may be written: {url}");
+            assert!(
+                !local_path_for(url).exists(),
+                "cache path must not exist: {url}"
+            );
+        }
+    }
+
+    #[test]
+    fn resolve_redirect_table_and_target_validation() {
+        let cases = [
+            // Absolute Location is used as-is.
+            (
+                "https://img.example.com/a/b/poster.jpg",
+                "https://upload.wikimedia.org/x.jpg",
+                Some("https://upload.wikimedia.org/x.jpg"),
+            ),
+            // Scheme-relative inherits the current scheme.
+            (
+                "http://img.example.com/a/b.jpg",
+                "//cdn.example.com/x.jpg",
+                Some("http://cdn.example.com/x.jpg"),
+            ),
+            // Absolute-path keeps scheme + authority.
+            (
+                "https://img.example.com/a/b.jpg?z=1",
+                "/t/p/w500/x.jpg",
+                Some("https://img.example.com/t/p/w500/x.jpg"),
+            ),
+            // Relative path merges against the current directory.
+            (
+                "https://img.example.com/a/b/poster.jpg",
+                "next.jpg?size=2",
+                Some("https://img.example.com/a/b/next.jpg?size=2"),
+            ),
+            (
+                "https://img.example.com/a/b/poster.jpg",
+                "./sibling.jpg",
+                Some("https://img.example.com/a/b/sibling.jpg"),
+            ),
+            (
+                "https://img.example.com/a/b/poster.jpg",
+                "../other.jpg",
+                Some("https://img.example.com/a/other.jpg"),
+            ),
+            // Dot segments cannot climb above the root.
+            (
+                "https://img.example.com/a/",
+                "../../etc.jpg",
+                Some("https://img.example.com/etc.jpg"),
+            ),
+            // No current path: merge against the root.
+            (
+                "https://img.example.com",
+                "poster.jpg",
+                Some("https://img.example.com/poster.jpg"),
+            ),
+            // Query-only Location keeps the current path.
+            (
+                "https://img.example.com/a/b/poster.jpg?old=1",
+                "?new=2",
+                Some("https://img.example.com/a/b/poster.jpg?new=2"),
+            ),
+            // Absent policy: a redirect to a guarded target resolves
+            // verbatim — the caller must refuse it via can_fetch.
+            (
+                "https://img.example.com/a/b.jpg",
+                "http://169.254.169.254/latest/meta-data/",
+                Some("http://169.254.169.254/latest/meta-data/"),
+            ),
+            (
+                "https://img.example.com/a/b.jpg",
+                "//127.0.0.1/admin",
+                Some("https://127.0.0.1/admin"),
+            ),
+            // Empty / fragment-only Locations are not followable.
+            ("https://img.example.com/a/b.jpg", "", None),
+            ("https://img.example.com/a/b.jpg", "#frag", None),
+        ];
+        for (current, location, expected) in cases {
+            assert_eq!(
+                resolve_redirect(current, location),
+                expected.map(str::to_string),
+                "{current} + {location:?}"
+            );
+        }
+        // Redirect targets are re-validated hop by hop in download():
+        // guarded targets fail can_fetch, ordinary CDN targets pass.
+        for location in [
+            "http://169.254.169.254/latest/meta-data/",
+            "//127.0.0.1/admin",
+        ] {
+            let resolved = resolve_redirect("https://img.example.com/a/b.jpg", location)
+                .expect("redirect resolves");
+            assert!(!can_fetch(&resolved), "redirect target refused: {resolved}");
+        }
+        let resolved = resolve_redirect(
+            "https://img.example.com/a/b.jpg",
+            "https://upload.wikimedia.org/x.jpg",
+        )
+        .expect("redirect resolves");
+        assert!(
+            can_fetch(&resolved),
+            "CDN redirect target allowed: {resolved}"
+        );
     }
 }
