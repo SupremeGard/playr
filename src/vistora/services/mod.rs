@@ -12,7 +12,10 @@ pub mod episode_service;
 pub mod history_service;
 pub mod library_service;
 pub mod metadata_service;
+pub mod playback_decision;
 pub mod playback_service;
+pub mod remux_service;
+pub mod report_service;
 pub mod search_service;
 pub mod settings_service;
 pub mod stream_format_service;
@@ -71,8 +74,10 @@ pub struct MediaRef {
 }
 
 impl MediaRef {
-    /// Convert a TMDB title into a UI reference. Metadata only:
-    /// `play_target` stays `None` until playback confirms a source.
+    /// Convert a TMDB title into a UI reference. `play_target` is the
+    /// plain title: metadata hits resolve through the same title path at
+    /// play time (local library / `serve_title`, else external `run`
+    /// title search), so the details page can offer Play immediately.
     #[must_use]
     pub fn from_tmdb(
         title: &metadata_service::TmdbTitle,
@@ -92,7 +97,7 @@ impl MediaRef {
             quality: None,
             seeds: 0,
             episode_label: None,
-            play_target: None,
+            play_target: Some(title.title.clone()),
             poster_path,
             backdrop_path,
             overview: title.overview.clone(),

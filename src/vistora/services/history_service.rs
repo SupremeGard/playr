@@ -1,4 +1,4 @@
-//! History reads over `crate::history` (the CLI's watch history, shared).
+//! History reads and writes over `crate::history` (the CLI's watch history, shared).
 //!
 //! Loading is filesystem work and belongs on a background executor; the
 //! pure derivations (`next_episode`, watched checks) are safe anywhere and
@@ -49,6 +49,21 @@ pub fn history_path() -> PathBuf {
     history::default_history_path()
 }
 
+/// Record an embedded-player watch (Movie kind; no season/episode known).
+/// Save failures are ignored, matching the CLI's non-fatal history handling.
+pub fn record_play(title: &str, position_secs: u64) {
+    let path = history_path();
+    let mut loaded = history::load(&path);
+    loaded.record(history::HistoryEntry::now_with_position(
+        title.to_owned(),
+        HistoryKind::Movie,
+        None,
+        None,
+        Some(position_secs),
+    ));
+    let _ = history::save(&path, &loaded);
+}
+
 /// Load history, most recently played first.
 #[must_use]
 pub fn list_recent() -> Vec<HistoryItem> {
@@ -90,6 +105,67 @@ pub fn greatest_watched(title: &str) -> Option<(u32, u32)> {
     watched_episodes(title).into_iter().max()
 }
 
+/// Saved resume position for `title` (and `episode_label` like "S01E02"
+/// when present), in seconds.
+///
+/// Loads the shared history file and delegates to [`resume_from_entries`].
+/// This is a small synchronous file read + JSON parse (the history file is
+/// a few KB of entries), so it is acceptable on the UI thread at playback
+/// start, like the settings load; callers needing it off-thread can still
+/// spawn it as usual.
+///
+/// A position of 3 seconds or less is reported as `None` (start over);
+/// the caller additionally guards against a position near the end of the
+/// media once the duration is known.
+#[must_use]
+pub fn resume_position_secs(title: &str, episode_label: Option<&str>) -> Option<u64> {
+    let loaded = history::load(&history_path());
+    resume_from_entries(&loaded.entries, title, episode_label)
+}
+
+/// Pure core of [`resume_position_secs`] over already-loaded entries.
+///
+/// Matching is by `util::normalize`d title. When `episode_label` parses
+/// via [`crate::release::parse`] to both a season and an episode, only
+/// episode entries with exactly that `(season, episode)` are candidates;
+/// otherwise only movie entries are candidates (episode entries are
+/// ignored, so a movie never resumes into an episode's position and vice
+/// versa). Among candidates that carry a `position_secs`, the most
+/// recently played (`max played_at`, ties going to the entry recorded
+/// last, matching `History::last_played`) wins; its position is returned
+/// only when greater than 3 seconds.
+fn resume_from_entries(
+    entries: &[history::HistoryEntry],
+    title: &str,
+    episode_label: Option<&str>,
+) -> Option<u64> {
+    let needle = crate::util::normalize(title);
+    let parsed = episode_label.map(crate::release::parse);
+    let episode_coords = parsed
+        .as_ref()
+        .and_then(|info| Some((info.season?, info.episode?)));
+    let is_candidate = |entry: &history::HistoryEntry| {
+        if crate::util::normalize(&entry.title) != needle {
+            return false;
+        }
+        match episode_coords {
+            Some((season, episode)) => {
+                entry.kind == HistoryKind::Episode
+                    && entry.season == Some(season)
+                    && entry.episode == Some(episode)
+            }
+            None => entry.kind == HistoryKind::Movie,
+        }
+    };
+    entries
+        .iter()
+        .filter(|entry| is_candidate(entry))
+        .filter(|entry| entry.position_secs.is_some())
+        .max_by_key(|entry| entry.played_at)
+        .and_then(|entry| entry.position_secs)
+        .filter(|secs| *secs > 3)
+}
+
 /// Format a resume position as `1:23:04` (or empty when unknown).
 #[must_use]
 pub fn format_position(position_secs: Option<u64>) -> String {
@@ -104,5 +180,119 @@ pub fn format_position(position_secs: Option<u64>) -> String {
         format!("{hours}:{minutes:02}:{seconds:02}")
     } else {
         format!("{minutes}:{seconds:02}")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn movie(title: &str, played_at: u64, position_secs: Option<u64>) -> history::HistoryEntry {
+        history::HistoryEntry::movie(title, played_at).with_position(position_secs)
+    }
+
+    fn episode(
+        title: &str,
+        season: u32,
+        episode: u32,
+        played_at: u64,
+        position_secs: Option<u64>,
+    ) -> history::HistoryEntry {
+        history::HistoryEntry::episode(title, Some(season), Some(episode), played_at)
+            .with_position(position_secs)
+    }
+
+    #[test]
+    fn resume_matches_movie_by_normalized_title() {
+        let entries = vec![
+            movie("Sintel", 100, Some(436)),
+            movie("Other Film", 999, Some(12)),
+        ];
+        assert_eq!(resume_from_entries(&entries, "sintel", None), Some(436));
+        assert_eq!(resume_from_entries(&entries, "SINTEL!", None), Some(436));
+        assert_eq!(resume_from_entries(&entries, "Unknown", None), None);
+    }
+
+    #[test]
+    fn resume_matches_episode_by_season_episode_label() {
+        let entries = vec![
+            episode("Dark", 1, 2, 100, Some(1200)),
+            episode("Dark", 1, 3, 200, Some(999)),
+            movie("Dark", 300, Some(42)),
+        ];
+        assert_eq!(
+            resume_from_entries(&entries, "dark", Some("S01E02")),
+            Some(1200)
+        );
+        assert_eq!(
+            resume_from_entries(&entries, "Dark", Some("S01E03")),
+            Some(999)
+        );
+        assert_eq!(resume_from_entries(&entries, "Dark", Some("S02E01")), None);
+    }
+
+    #[test]
+    fn resume_for_a_movie_ignores_episode_entries() {
+        let only_episode = vec![episode("Dark", 1, 2, 100, Some(1200))];
+        assert_eq!(resume_from_entries(&only_episode, "Dark", None), None);
+
+        // The newer episode entry must not shadow the movie entry.
+        let entries = vec![
+            movie("Dark", 100, Some(42)),
+            episode("Dark", 1, 2, 200, Some(1200)),
+        ];
+        assert_eq!(resume_from_entries(&entries, "Dark", None), Some(42));
+    }
+
+    #[test]
+    fn resume_is_none_without_a_position() {
+        let entries = vec![movie("Sintel", 100, None)];
+        assert_eq!(resume_from_entries(&entries, "Sintel", None), None);
+        let entries = vec![episode("Dark", 1, 2, 100, None)];
+        assert_eq!(resume_from_entries(&entries, "Dark", Some("S01E02")), None);
+    }
+
+    #[test]
+    fn resume_is_none_at_or_below_three_seconds() {
+        for position in [0, 1, 3] {
+            let entries = vec![movie("Sintel", 100, Some(position))];
+            assert_eq!(
+                resume_from_entries(&entries, "Sintel", None),
+                None,
+                "position {position}"
+            );
+        }
+        let entries = vec![movie("Sintel", 100, Some(4))];
+        assert_eq!(resume_from_entries(&entries, "Sintel", None), Some(4));
+    }
+
+    #[test]
+    fn resume_picks_most_recent_positioned_candidate() {
+        let entries = vec![
+            movie("Sintel", 100, Some(100)),
+            movie("Sintel", 300, Some(300)),
+            movie("Sintel", 200, Some(200)),
+        ];
+        assert_eq!(resume_from_entries(&entries, "Sintel", None), Some(300));
+
+        // A newer entry without a position does not shadow an older
+        // positioned one: candidates are only entries carrying a position.
+        let entries = vec![movie("Sintel", 100, Some(100)), movie("Sintel", 999, None)];
+        assert_eq!(resume_from_entries(&entries, "Sintel", None), Some(100));
+    }
+
+    #[test]
+    fn resume_without_a_full_episode_label_falls_back_to_movie_entries() {
+        let entries = vec![
+            movie("Dark", 100, Some(42)),
+            episode("Dark", 1, 2, 200, Some(1200)),
+        ];
+        for label in [None, Some("S01"), Some("not an episode")] {
+            assert_eq!(
+                resume_from_entries(&entries, "Dark", label),
+                Some(42),
+                "label {label:?}"
+            );
+        }
     }
 }

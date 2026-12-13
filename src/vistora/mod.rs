@@ -12,7 +12,7 @@ pub mod services;
 pub mod theme;
 
 use gpui_kit::component::TitleBar;
-use gpui_kit::{application, init, open_window, AppContext as _, TaskExt as _, WindowOptions};
+use gpui_kit::{init, open_window, AppContext as _, TaskExt as _, WindowOptions};
 
 use services::AppServices;
 
@@ -37,10 +37,46 @@ fn ensure_tls_provider() {
     let _ = rustls::crypto::ring::default_provider().install_default();
 }
 
+/// The application to launch.
+///
+/// On Linux the embedded player is a `wry` WebView, which can only be
+/// created inside an X11 window — on a Wayland session its build fails
+/// with "WebView on Linux requires an X11 window" and every integrated
+/// playback attempt degrades to the external-player offer. So when an
+/// X11 display is available (`DISPLAY`, typically XWayland on Wayland
+/// sessions) the app starts restricted to X11 windowing; the window
+/// still appears on the user's desktop, just through XWayland.
+/// `PLAYR_VISTORA_WAYLAND=1` opts back into the platform default
+/// (native Wayland when available; the embedded player is then
+/// unavailable and playback falls back to the external offer).
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+fn launch_application() -> gpui_kit::Application {
+    let env_set = |name: &str| std::env::var_os(name).is_some_and(|value| !value.is_empty());
+    if env_set("DISPLAY") && !env_set("PLAYR_VISTORA_WAYLAND") {
+        gpui_kit::platform::linux(gpui_kit::WindowingModes::X11)
+    } else {
+        gpui_kit::platform::application()
+    }
+}
+
 /// Launch the VISTORA window. Blocks until the app quits (the GPUI event loop).
 pub fn run() {
     ensure_tls_provider();
-    application()
+    // WebKitGTK on X11/XWayland can render video as black frames with
+    // working audio when its DMA-BUF renderer is active (notably on
+    // NVIDIA): the decoder runs, the compositor drops the frames.
+    // Disabling the DMABUF renderer (unless the user set it) forces
+    // the classic paint path. Must be set before the first WebView
+    // (and its web processes) are created; harmless elsewhere.
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    if std::env::var_os("WEBKIT_DISABLE_DMABUF_RENDERER").is_none() {
+        std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1");
+    }
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    let app = launch_application();
+    #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
+    let app = gpui_kit::platform::application();
+    app
         // AllAssets (full Lucide catalog), not Assets: the component
         // bundle only embeds icons gpui-component itself draws, so app
         // icons like Home/Compass/Clapperboard rendered blank.

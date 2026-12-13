@@ -1,0 +1,517 @@
+//! Fast, re-encode-free remux of a local media file into `MP4` for the
+//! embedded player.
+//!
+//! A browser `<video>` element cannot decode Matroska/MPEG-TS
+//! containers, but many of them carry `H.264` video with `AAC` (or no,
+//! or `MP3`) audio, which `ffmpeg -c copy` can rewrap into `MP4` in
+//! seconds with no quality loss. This module probes a local file's
+//! codecs (`ffprobe` when present, otherwise the stream list in
+//! `ffmpeg -i` stderr — `ffmpeg` prints it and exits non-zero; both
+//! are best-effort, no new dependencies), decides copy-remux
+//! eligibility, and runs the remux to a unique temp file under
+//! `std::env::temp_dir()/playr-remux/`.
+//!
+//! Background-thread-safe pure/`std` work only: no `GPUI` types, and
+//! errors are [`String`]s (never panics). Scope is deliberately
+//! local files only — magnet-served files are not remuxed here (see
+//! the app shell's next-hit preference / not-embeddable page).
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+/// Codecs probed from one media file: the first video stream's codec
+/// and every audio stream's codec, lowercased (`h264`, `aac`, …).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CodecProbe {
+    /// First video stream codec name, if any was found.
+    pub video: Option<String>,
+    /// Every audio stream codec name, in stream order.
+    pub audio: Vec<String>,
+}
+
+/// Whether a probe is eligible for a copy-remux to `MP4`: video is
+/// `H.264` and every audio stream is `AAC` or `MP3` (or there is no
+/// audio at all). Anything else (HEVC video, DTS/AC-3 audio, no video
+/// stream) would need a re-encode or would not play in a browser
+/// `<video>` element even after rewrapping.
+#[must_use]
+pub fn is_copy_remux_eligible(probe: &CodecProbe) -> bool {
+    probe.video.as_deref() == Some("h264")
+        && probe
+            .audio
+            .iter()
+            .all(|codec| matches!(codec.as_str(), "aac" | "mp3"))
+}
+
+/// Normalise a probed codec token: lowercase, trim, drop a trailing
+/// parenthesised/profile suffix's leading punctuation. Aliases map to
+/// the canonical names the eligibility check understands.
+fn normalize_codec(token: &str) -> String {
+    let lower = token
+        .trim()
+        .trim_matches(|ch: char| !ch.is_alphanumeric())
+        .to_ascii_lowercase();
+    match lower.as_str() {
+        "avc" | "avc1" | "h264" => "h264".to_string(),
+        other => other.to_string(),
+    }
+}
+
+/// Parse `ffprobe -show_entries stream=codec_type,codec_name` default
+/// output (`codec_type=video` / `codec_name=h264` lines, in stream
+/// order) into a [`CodecProbe`]. Pure; unknown lines are ignored.
+#[must_use]
+pub fn parse_ffprobe_output(output: &str) -> CodecProbe {
+    let mut probe = CodecProbe::default();
+    let mut pending_type: Option<String> = None;
+    for line in output.lines() {
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        let value = value.trim();
+        match key.trim() {
+            "codec_type" => pending_type = Some(normalize_codec(value)),
+            "codec_name" => {
+                let codec = normalize_codec(value);
+                match pending_type.as_deref() {
+                    Some("video") => {
+                        if probe.video.is_none() {
+                            probe.video = Some(codec);
+                        }
+                    }
+                    Some("audio") => probe.audio.push(codec),
+                    _ => {}
+                }
+                pending_type = None;
+            }
+            _ => {}
+        }
+    }
+    probe
+}
+
+/// Parse the stream list `ffmpeg -i <file>` prints to stderr
+/// (`Stream #0:0: Video: h264 (High) …`, `… Audio: aac …`) into a
+/// [`CodecProbe`]. Pure and best-effort; works whether or not
+/// `ffprobe` is installed.
+#[must_use]
+pub fn parse_ffmpeg_stderr(output: &str) -> CodecProbe {
+    let mut probe = CodecProbe::default();
+    for line in output.lines() {
+        parse_ffmpeg_stream_line(line, &mut probe);
+    }
+    probe
+}
+
+/// Parse one `ffmpeg -i` stream line (see [`parse_ffmpeg_stderr`]).
+fn parse_ffmpeg_stream_line(line: &str, probe: &mut CodecProbe) {
+    let Some((_prefix, rest)) = line.split_once("Stream ") else {
+        return;
+    };
+    // rest: "#0:1(eng): Audio: aac (LC), ..."
+    let Some(audio_at) = rest.find("Audio:") else {
+        // Not audio; try video below.
+        let Some((_after_kind, video_rest)) = rest.split_once("Video:") else {
+            return;
+        };
+        if let Some(codec) = first_codec_token(video_rest) {
+            if probe.video.is_none() {
+                probe.video = Some(codec);
+            }
+        }
+        return;
+    };
+    let codec = first_codec_token(&rest[audio_at + "Audio:".len()..]);
+    if let Some(codec) = codec {
+        probe.audio.push(codec);
+    }
+}
+
+/// First whitespace-separated token after `Video:`/`Audio:` in an
+/// `ffmpeg -i` stream line, e.g. `h264` from `h264 (High), …`.
+fn first_codec_token(rest: &str) -> Option<String> {
+    let token = rest.split_whitespace().next()?;
+    let token = token.trim_matches(|ch: char| !ch.is_alphanumeric() && ch != '_');
+    (!token.is_empty()).then(|| normalize_codec(token))
+}
+
+/// Probe `path` with `ffprobe` if it spawns, else with `ffmpeg -i`.
+///
+/// Best effort by design: a spawn failure of `ffprobe` (not installed)
+/// falls back to `ffmpeg`; `ffmpeg -i` exits non-zero after printing
+/// the stream list, which is success for our purposes. Returns
+/// `Err` only when neither tool can be run, or neither found a video
+/// stream.
+///
+/// # Errors
+///
+/// Returns a human-readable message when `ffmpeg` cannot be run at
+/// all, or when no video codec could be determined for `path`.
+pub fn probe_codecs(path: &Path) -> Result<CodecProbe, String> {
+    let ffprobe = Command::new("ffprobe")
+        .args([
+            "-v",
+            "error",
+            "-show_entries",
+            "stream=codec_type,codec_name",
+            "-of",
+            "default=noprint_wrappers=1",
+        ])
+        .arg(path)
+        .output();
+    if let Ok(output) = ffprobe {
+        let probe = parse_ffprobe_output(&String::from_utf8_lossy(&output.stdout));
+        if probe.video.is_some() {
+            return Ok(probe);
+        }
+        // ffprobe ran but found nothing usable; try ffmpeg's list.
+    }
+    probe_with_ffmpeg(path)
+}
+
+/// Probe `path` by parsing `ffmpeg -i` stderr (see [`probe_codecs`]).
+fn probe_with_ffmpeg(path: &Path) -> Result<CodecProbe, String> {
+    let output = Command::new("ffmpeg")
+        .args(["-hide_banner", "-i"])
+        .arg(path)
+        .output()
+        .map_err(|error| {
+            format!(
+                "could not run ffmpeg/ffprobe to inspect “{}”: {error}",
+                path.display()
+            )
+        })?;
+    let mut text = String::from_utf8_lossy(&output.stderr).into_owned();
+    text.push_str(&String::from_utf8_lossy(&output.stdout));
+    let probe = parse_ffmpeg_stderr(&text);
+    if probe.video.is_none() {
+        return Err(format!(
+            "could not determine video codec of “{}”",
+            path.display()
+        ));
+    }
+    Ok(probe)
+}
+
+/// Build the `ffmpeg` argument list for a copy-remux:
+/// `-y -i <input> -map 0:v:0 -map 0:a? -c copy -dn -movflags
+/// +faststart <output>`.
+///
+/// Pure (no process is spawned): the input is read, the first video
+/// stream and every audio stream are stream-copied (`-c copy`, no
+/// re-encode), subtitle/data streams are dropped (`-dn`, several
+/// subtitle codecs cannot live in `MP4` even copied), and
+/// `+faststart` moves the `moov` atom to the front so the embedded
+/// player can start playback promptly. Arguments are passed as an
+/// argv vector (never through a shell), so paths with spaces or
+/// quotes need no quoting.
+#[must_use]
+pub fn build_remux_command(input: &Path, output: &Path) -> Vec<String> {
+    vec![
+        "-y".to_string(),
+        "-i".to_string(),
+        input.to_string_lossy().into_owned(),
+        "-map".to_string(),
+        "0:v:0".to_string(),
+        "-map".to_string(),
+        "0:a?".to_string(),
+        "-c".to_string(),
+        "copy".to_string(),
+        "-dn".to_string(),
+        "-movflags".to_string(),
+        "+faststart".to_string(),
+        output.to_string_lossy().into_owned(),
+    ]
+}
+
+/// Unique-ish temp `MP4` path for remuxing `input`:
+/// `std::env::temp_dir()/playr-remux/<stem>-<pid>-<nanos>.mp4`.
+/// The stem is sanitised to `[A-Za-z0-9._-]`; a missing stem becomes
+/// `video`. Pure apart from reading the clock/process id.
+#[must_use]
+pub fn remux_output_path(input: &Path) -> PathBuf {
+    let stem = input
+        .file_stem()
+        .map(|stem| stem.to_string_lossy().into_owned())
+        .filter(|stem| !stem.trim().is_empty())
+        .unwrap_or_else(|| "video".to_string());
+    let sanitised: String = stem
+        .chars()
+        .map(|ch| {
+            if ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '-') {
+                ch
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |duration| duration.as_nanos());
+    std::env::temp_dir()
+        .join("playr-remux")
+        .join(format!("{sanitised}-{}-{stamp}.mp4", std::process::id()))
+}
+
+/// Remux a local media file to a playable temp `MP4` with no
+/// re-encoding. Probes the codecs first: ineligible files (anything
+/// but `H.264` video with `AAC`/`MP3`/no audio) fail with a
+/// descriptive `Err` before `ffmpeg` is run for the remux itself.
+///
+/// Blocking (subprocesses + file I/O): call from a background thread.
+/// On failure any partial output file is removed.
+///
+/// # Errors
+///
+/// Returns a human-readable message when probing fails, the file is
+/// not copy-remux eligible, the remux directory cannot be created,
+/// `ffmpeg` cannot be run or exits non-zero, or no output is
+/// produced.
+pub fn remux_local_file(input: &Path) -> Result<PathBuf, String> {
+    let probe = probe_codecs(input)?;
+    if !is_copy_remux_eligible(&probe) {
+        let video = probe.video.as_deref().unwrap_or("unknown");
+        let audio = if probe.audio.is_empty() {
+            "none".to_string()
+        } else {
+            probe.audio.join(", ")
+        };
+        return Err(format!(
+            "“{}” uses {video} video / {audio} audio, which can't be copy-remuxed into the built-in player",
+            input.display()
+        ));
+    }
+    let output = remux_output_path(input);
+    if let Some(parent) = output.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|error| format!("could not create remux directory: {error}"))?;
+    }
+    let args = build_remux_command(input, &output);
+    let result = Command::new("ffmpeg")
+        .args(&args)
+        .output()
+        .map_err(|error| {
+            format!(
+                "could not run ffmpeg to remux “{}”: {error}",
+                input.display()
+            )
+        });
+    let output_process = match result {
+        Ok(output) => output,
+        Err(error) => {
+            let _ = std::fs::remove_file(&output);
+            return Err(error);
+        }
+    };
+    if !output_process.status.success() {
+        let _ = std::fs::remove_file(&output);
+        let stderr = String::from_utf8_lossy(&output_process.stderr);
+        let tail: String = stderr
+            .chars()
+            .rev()
+            .take(500)
+            .collect::<String>()
+            .chars()
+            .rev()
+            .collect();
+        let tail = tail.trim();
+        return Err(if tail.is_empty() {
+            format!("ffmpeg remux of “{}” failed", input.display())
+        } else {
+            format!("ffmpeg remux of “{}” failed: {tail}", input.display())
+        });
+    }
+    match std::fs::metadata(&output) {
+        Ok(metadata) if metadata.len() > 0 => Ok(output),
+        _ => {
+            let _ = std::fs::remove_file(&output);
+            Err(format!(
+                "ffmpeg remux of “{}” produced no output",
+                input.display()
+            ))
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        build_remux_command, is_copy_remux_eligible, parse_ffmpeg_stderr, parse_ffprobe_output,
+        remux_output_path, CodecProbe,
+    };
+    use std::path::{Path, PathBuf};
+
+    #[test]
+    fn eligibility_requires_h264_and_aac_or_mp3_or_no_audio() {
+        let eligible = [
+            CodecProbe {
+                video: Some("h264".to_string()),
+                audio: vec![],
+            },
+            CodecProbe {
+                video: Some("h264".to_string()),
+                audio: vec!["aac".to_string()],
+            },
+            CodecProbe {
+                video: Some("h264".to_string()),
+                audio: vec!["mp3".to_string()],
+            },
+            CodecProbe {
+                video: Some("h264".to_string()),
+                audio: vec!["aac".to_string(), "mp3".to_string()],
+            },
+        ];
+        for probe in &eligible {
+            assert!(is_copy_remux_eligible(probe), "eligible: {probe:?}");
+        }
+        let ineligible = [
+            CodecProbe {
+                video: Some("hevc".to_string()),
+                audio: vec!["aac".to_string()],
+            },
+            CodecProbe {
+                video: Some("av1".to_string()),
+                audio: vec![],
+            },
+            CodecProbe {
+                video: Some("mpeg4".to_string()),
+                audio: vec!["aac".to_string()],
+            },
+            CodecProbe {
+                video: Some("h264".to_string()),
+                audio: vec!["dts".to_string()],
+            },
+            CodecProbe {
+                video: Some("h264".to_string()),
+                audio: vec!["aac".to_string(), "ac3".to_string()],
+            },
+            CodecProbe {
+                video: None,
+                audio: vec!["aac".to_string()],
+            },
+            CodecProbe::default(),
+        ];
+        for probe in &ineligible {
+            assert!(!is_copy_remux_eligible(probe), "ineligible: {probe:?}");
+        }
+    }
+
+    #[test]
+    fn parses_ffprobe_default_output() {
+        let output = "\
+codec_type=video\ncodec_name=h264\ncodec_type=audio\ncodec_name=aac\n\
+codec_type=audio\ncodec_name=dts\ncodec_type=subtitle\ncodec_name=ass\n";
+        assert_eq!(
+            parse_ffprobe_output(output),
+            CodecProbe {
+                video: Some("h264".to_string()),
+                audio: vec!["aac".to_string(), "dts".to_string()],
+            }
+        );
+        assert_eq!(parse_ffprobe_output(""), CodecProbe::default());
+        // First video stream wins; later video (cover art) is ignored.
+        let two_videos = "codec_type=video\ncodec_name=hevc\ncodec_type=video\ncodec_name=mjpeg\n";
+        assert_eq!(
+            parse_ffprobe_output(two_videos).video.as_deref(),
+            Some("hevc")
+        );
+    }
+
+    #[test]
+    fn parses_ffmpeg_stderr_stream_list() {
+        let stderr = "\
+  Stream #0:0: Video: h264 (High) (yuv420p(progressive)), 1920x1080, 23.98 fps\n\
+  Stream #0:1(eng): Audio: aac (LC), 48000 Hz, 5.1(side), fltp, 384 kb/s (default)\n\
+  Stream #0:2(fre): Audio: mp3, 48000 Hz, stereo\n\
+  Stream #0:3(eng): Subtitle: subrip (srt)\n";
+        assert_eq!(
+            parse_ffmpeg_stderr(stderr),
+            CodecProbe {
+                video: Some("h264".to_string()),
+                audio: vec!["aac".to_string(), "mp3".to_string()],
+            }
+        );
+        // HEVC/DTS: parsed faithfully (eligibility rejects it).
+        let hevc = "Stream #0:0: Video: hevc (Main 10), yuv420p10le\n\
+                    Stream #0:1: Audio: dts (DTS-HD MA), 48000 Hz\n";
+        let probe = parse_ffmpeg_stderr(hevc);
+        assert_eq!(probe.video.as_deref(), Some("hevc"));
+        assert_eq!(probe.audio, vec!["dts".to_string()]);
+        assert!(!is_copy_remux_eligible(&probe));
+        assert_eq!(
+            parse_ffmpeg_stderr("no streams here"),
+            CodecProbe::default()
+        );
+    }
+
+    #[test]
+    fn remux_command_is_copy_with_faststart_and_no_shell_quoting() {
+        let input = Path::new("/films/My Movie (2020).mkv");
+        let output = Path::new("/tmp/playr-remux/My_Movie-clip.mp4");
+        let args = build_remux_command(input, output);
+        assert_eq!(
+            args,
+            vec![
+                "-y".to_string(),
+                "-i".to_string(),
+                "/films/My Movie (2020).mkv".to_string(),
+                "-map".to_string(),
+                "0:v:0".to_string(),
+                "-map".to_string(),
+                "0:a?".to_string(),
+                "-c".to_string(),
+                "copy".to_string(),
+                "-dn".to_string(),
+                "-movflags".to_string(),
+                "+faststart".to_string(),
+                "/tmp/playr-remux/My_Movie-clip.mp4".to_string(),
+            ]
+        );
+        // The path with spaces is a single argv entry: no quoting.
+        assert!(args.iter().any(|arg| arg == "/films/My Movie (2020).mkv"));
+    }
+
+    #[test]
+    fn remux_output_path_is_temp_mp4_with_sanitised_stem() {
+        let path: PathBuf = remux_output_path(Path::new("/films/My Movie (2020).mkv"));
+        assert!(path
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("mp4")));
+        assert_eq!(
+            path.parent()
+                .and_then(Path::file_name)
+                .and_then(|name| name.to_str()),
+            Some("playr-remux")
+        );
+        let file_name = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("");
+        assert!(
+            file_name.starts_with("My_Movie__2020_"),
+            "stem: {file_name}"
+        );
+        assert!(
+            file_name
+                .rsplit('.')
+                .next()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("mp4")),
+            "file: {file_name}"
+        );
+
+        let fallback = remux_output_path(Path::new("/films/.mkv"));
+        let fallback_name = fallback
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("");
+        assert!(
+            fallback_name
+                .rsplit('.')
+                .next()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("mp4")),
+            "file: {fallback_name}"
+        );
+    }
+}

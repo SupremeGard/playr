@@ -5,6 +5,7 @@
 use std::fmt::Write as _;
 use std::rc::Rc;
 use std::sync::mpsc;
+use std::time::{Duration, Instant};
 
 use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::input::{InputEvent, InputState};
@@ -31,9 +32,14 @@ use super::services::diagnostics_service::{self, Diagnostics};
 use super::services::episode_service::{self, SeriesEpisodes};
 use super::services::history_service::{self, HistoryItem};
 use super::services::library_service::{self, TargetKind};
+use super::services::playback_decision::{
+    self, decide, Decision, FallbackReason, MediaErrorKind, PlaybackMode,
+};
 use super::services::playback_service::{PlayRequest, PlaybackEvent};
+use super::services::remux_service;
+use super::services::report_service;
 use super::services::settings_service::{self, UserSettings};
-use super::services::stream_format_service::{self, EmbedCapability};
+use super::services::stream_format_service::{self, EmbedPlan};
 use super::services::watchlist_service::WatchlistItem;
 use super::services::{
     artwork_service, metadata_service, playback_service, search_service, watchlist_service,
@@ -81,6 +87,37 @@ fn clean_title_for_lookup(title: &str) -> String {
     } else {
         joined
     }
+}
+
+/// Title-search workhorse (background executor only): local copy
+/// first, then the catalog engines, then TMDB rows, safe-filtered
+/// when asked (engine hits arrive pre-filtered; this covers the
+/// local copy and TMDB rows), posters enriched last.
+fn run_title_search(
+    query: &str,
+    quality_cap: Option<u32>,
+    safe_filter: bool,
+    settings_dirs: &[String],
+) -> Result<Vec<MediaRef>, String> {
+    // Local copies first, exactly like the CLI.
+    let local = library_service::find_local_with(settings_dirs, query);
+    let mut hits = search_service::search_catalog(query, quality_cap, !safe_filter)?;
+    if let Some(local) = local {
+        hits.insert(0, local);
+    }
+    if metadata_service::has_api_key() {
+        for kind in ["movie", "tv"] {
+            for title in metadata_service::search(query, kind) {
+                let poster = title.poster_url.as_deref().and_then(artwork_service::fetch);
+                hits.push(MediaRef::from_tmdb(&title, poster, None));
+            }
+        }
+    }
+    if safe_filter {
+        hits.retain(|hit| !crate::content_filter::is_blocked_for_query(&hit.title, query));
+    }
+    enrich_posters(&mut hits, 24);
+    Ok(hits)
 }
 
 /// Best-effort remote poster enrichment for hits without artwork.
@@ -177,6 +214,32 @@ fn file_url_for_path(path: &str) -> String {
     out
 }
 
+/// Explanation shown on the Player page when a target cannot play in
+/// the built-in player. `detail` (e.g. a remux failure reason) is
+/// appended when present and non-blank.
+fn not_embeddable_note(target: &str, detail: Option<&str>) -> String {
+    let base = match stream_format_service::embed_plan(target) {
+        EmbedPlan::RemuxCandidate => {
+            "This file can't play in the built-in player — its codecs can't be \
+             copied into an MP4 the browser can play (for example MKV with \
+             HEVC/DTS)."
+        }
+        EmbedPlan::Direct | EmbedPlan::ExternalOnly => {
+            "This format can't be played in the built-in player."
+        }
+        EmbedPlan::Unknown => {
+            "The built-in player couldn't find a playable stream for this target."
+        }
+    };
+    detail
+        .map(str::trim)
+        .filter(|detail| !detail.is_empty())
+        .map_or_else(
+            || format!("{base} Open it in your external player instead."),
+            |detail| format!("{base} {detail} Open it in your external player instead."),
+        )
+}
+
 /// Parse a `tmdb-{movie|tv}-{id}` MediaRef id into (kind, tmdb id).
 fn parse_tmdb_id(id: &str) -> Option<(String, i64)> {
     let rest = id.strip_prefix("tmdb-")?;
@@ -198,6 +261,12 @@ enum EpisodesState {
 
 /// Retained tasks (search/load/playback). Dropping a `Task` cancels it, so
 /// they live here for the view's lifetime.
+// The bools are independent shell flags (sidebar collapsed, player
+// polling, player fullscreen), not a state machine.
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent shell flags, not interrelated states"
+)]
 pub struct VistoraView {
     page: Page,
     collapsed: bool,
@@ -234,11 +303,428 @@ pub struct VistoraView {
     settings_tmdb: Entity<InputState>,
     settings_vpn: Entity<InputState>,
     player_state: PlayerUiState,
+    /// True while an external-player launch is in flight (set by
+    /// `play_external` before spawning, cleared by its `Finished`
+    /// handler on success and error alike): re-entry — e.g. an
+    /// `OpenExternal` double-click — is a no-op, so no duplicate
+    /// player processes spawn.
+    external_launch_in_progress: bool,
+    /// One-shot resume handshake for the `OpenExternal` fallback: the
+    /// arm captures `player_state.position_secs` here *before*
+    /// `close_player` resets it, and `play_external` `take()`s it into
+    /// `PlayRequest::start_position_secs`. When it is `None` (fresh
+    /// plays), `play_external` falls back to the saved history resume
+    /// position for the title instead.
+    pending_fallback_position: Option<f64>,
+    /// Resume position (seconds) for the current embedded-player
+    /// session, looked up from history in `open_embedded_player_url`'s
+    /// common tail. Applied (and cleared) by `start_player_polling` on
+    /// the first poll that reports a positive duration: seeked to when
+    /// comfortably before the end, dropped when near the end. Cleared
+    /// also by `close_player`.
+    pending_resume_secs: Option<f64>,
     player_media: Option<MediaRef>,
     player_webview: Option<Entity<gpui_webview::WebView>>,
     player_polling: bool,
+    /// Receiver for page-side IPC commands from the embedded
+    /// player's `wry` handler (see `open_embedded_player_url`).
+    /// `Some` only between a fresh WebView build and
+    /// [`Self::start_player_ipc_task`], which `take()`s it into the
+    /// drain task — so a second starter call (WebView reuse) is a
+    /// no-op. `None` again after `close_player`.
+    player_ipc_rx: Option<std::sync::Arc<std::sync::Mutex<mpsc::Receiver<String>>>>,
+    /// Last `esc` / `fs` gesture counters seen via polling
+    /// snapshots (see [`PlayerSnapshot::esc_seq`]). Reset to `0` on
+    /// every (re)load in `open_embedded_player_url`, matching the
+    /// fresh page-side counters, so the first poll is a baseline and
+    /// never fires spuriously.
+    last_esc_seq: u64,
+    last_fs_seq: u64,
+    /// Last IPC-executed player command as `(kind, instant)` —
+    /// kind `0` = Escape/Back gesture family, `1` = Fullscreen
+    /// ([`IPC_KIND_BACK`] / [`IPC_KIND_FULLSCREEN`]). Lets the
+    /// polling fallback suppress re-firing a gesture the IPC path
+    /// already executed ([`ipc_recent`]).
+    last_ipc_at: Option<(u8, Instant)>,
+    /// Last executed Escape/Back / Fullscreen command instants, for
+    /// the host-level debounce in `handle_player_command`: one
+    /// physical Esc/F press can be delivered twice (IPC fast path +
+    /// polling counter fallback, in either arrival order), and
+    /// executing both turned a single Esc into "exit fullscreen AND
+    /// close player". Escape and Back share the `last_back_at`
+    /// slot, so a duplicate delivery across that family is likewise
+    /// collapsed. Any repeat within [`COMMAND_DEBOUNCE`] is dropped.
+    last_back_at: Option<Instant>,
+    last_fullscreen_at: Option<Instant>,
+    /// Whether the player page is in OS fullscreen (video-only
+    /// layout: no title bar, topbar, status strip, or sidebar).
+    /// Synced against `window.is_fullscreen()` in `render` so a
+    /// window-manager exit can't leave it stale.
+    player_fullscreen: bool,
+    /// When `player_fullscreen` last changed by our own toggle.
+    /// `Window::is_fullscreen` only updates once the window manager
+    /// answers the toggle request, so the sync in
+    /// `sync_fullscreen_layout` trusts our flag until this is older
+    /// than the grace period (and only then reconciles a
+    /// WM-initiated exit).
+    fullscreen_set_at: Option<Instant>,
+    /// Transport-chrome show/hide animation phase (fullscreen idle
+    /// auto-hide animates height+opacity instead of jumping).
+    chrome_phase: ChromePhase,
+    /// Last pointer activity (GPUI mouse-move over chrome, or the
+    /// WebView bridge's JS idle report via polling). Drives the
+    /// fullscreen transport-bar auto-hide.
+    last_pointer_activity: Instant,
+    /// Last page-reported keydown (`lastKey` in the bridge state),
+    /// for change logging in polling diagnostics.
+    last_page_key: String,
+    /// Last GPUI mouse position seen, to ignore no-op move events.
+    last_mouse_pos: Option<gpui_kit::Point<gpui_kit::Pixels>>,
+    served_player: Option<playback_service::ServeCloseHandle>,
+    serve_generation: u64,
     watchlist: Vec<WatchlistItem>,
     status: Option<String>,
+}
+
+/// Consecutive empty player polls (at ~700ms each) after which a
+/// stream that has produced no media at all is surfaced as a
+/// temporary "still loading" failure instead of an endless spinner.
+const STALL_POLL_THRESHOLD: u32 = 20;
+
+/// Idle time after which the transport chrome hides during
+/// fullscreen playback (mouse activity brings it back).
+const CHROME_IDLE_HIDE: Duration = Duration::from_secs(3);
+
+/// Whether player chrome (control bar + Back overlay) should be
+/// shown: always outside fullscreen, while paused, and on
+/// failure/offer pages (which need their buttons); only
+/// idle-while-playing fullscreen playback hides it. This is the
+/// *target* state; [`ChromePhase`] animates toward it.
+const fn chrome_visible(fullscreen: bool, playing: bool, can_embed: bool, idle: Duration) -> bool {
+    !fullscreen || !playing || !can_embed || idle.as_secs_f64() < CHROME_IDLE_HIDE.as_secs_f64()
+}
+
+/// Duration of the transport-chrome show/hide animation.
+const CHROME_ANIM: Duration = Duration::from_millis(220);
+
+/// Grace period after our own fullscreen toggle during which
+/// `Window::is_fullscreen` may still report the pre-toggle state
+/// (the X11/Wayland toggle is a request to the window manager,
+/// applied asynchronously) and must not be trusted over our flag.
+const FULLSCREEN_GRACE: Duration = Duration::from_millis(750);
+
+/// Transport-chrome animation phase. `Animating` carries the eased
+/// endpoints so reversing mid-flight starts from the current
+/// progress instead of snapping.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum ChromePhase {
+    /// Fully shown (progress 1).
+    Visible,
+    /// Fully hidden (progress 0).
+    Hidden,
+    /// Animating between `from` and `to` (0.0/1.0) since `started`.
+    Animating {
+        /// Progress at animation start.
+        from: f32,
+        /// Target progress (0.0 or 1.0).
+        to: f32,
+        /// When the animation started.
+        started: Instant,
+    },
+}
+
+/// Eased chrome progress `elapsed` after an animation from `from`
+/// to `to` started at `started` (easeOutQuad, clamped).
+#[allow(
+    clippy::cast_precision_loss,
+    reason = "millisecond counts are small; precision loss is irrelevant for animation progress"
+)]
+fn chrome_anim_progress(from: f32, to: f32, started: Instant, now: Instant) -> f32 {
+    let t = (now.duration_since(started).as_secs_f32() / CHROME_ANIM.as_secs_f32()).clamp(0.0, 1.0);
+    let eased = 1.0 - (1.0 - t) * (1.0 - t);
+    from + (to - from) * eased
+}
+
+/// The activity instant implied by a JS-reported idle duration:
+/// `now - idle`. `None` for non-finite or negative reports.
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "guarded finite and >= 0 above; millisecond truncation is fine for an idle timestamp"
+)]
+fn activity_instant_from_idle(now: Instant, idle_ms: f64) -> Option<Instant> {
+    if !idle_ms.is_finite() || idle_ms < 0.0 {
+        return None;
+    }
+    now.checked_sub(Duration::from_millis(idle_ms as u64))
+}
+
+/// How a WebView media error should surface in the player UI.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ErrorSurface {
+    /// No media error (`code == 0`).
+    None,
+    /// Genuinely unplayable media: latch the fallback offer
+    /// (`can_embed = false` with `fallback_reason`/`embed_note`).
+    Unsupported {
+        /// Human-readable explanation for the offer panel (`embed_note`).
+        note: String,
+        /// `FallbackReason::UnsupportedMedia` display text (stored as
+        /// `PlayerUiState::fallback_reason`).
+        reason: String,
+    },
+    /// Temporary network/loading problem (or unrecognised code):
+    /// show `error_note` with Retry; never claim unsupported.
+    Temporary {
+        /// Human-readable explanation shown with the Retry button.
+        note: String,
+    },
+}
+
+/// Whether `consecutive_empty_polls` empty snapshots (no duration,
+/// position, buffered data, or playback) should flag a stall.
+const fn stall_should_flag(consecutive_empty_polls: u32) -> bool {
+    consecutive_empty_polls >= STALL_POLL_THRESHOLD
+}
+
+/// Whether playback is advancing (position past the buffering
+/// warm-up) with no decoded video: no video tracks and zero video
+/// width. Some engines silently drop an undecodable video track and
+/// play only the audio — no media error fires, the picture stays
+/// black — so the host must detect it from the snapshot instead.
+/// Engines that don't report tracks (`video_tracks < 0`) never match.
+fn snapshot_has_no_video(snapshot: &PlayerSnapshot) -> bool {
+    snapshot.error_code == 0
+        && snapshot.video_tracks == 0
+        && snapshot.video_width <= 0.0
+        && snapshot.position.is_some_and(|t| t > 2.0)
+}
+
+/// Whether `target` names an audio-only file (by extension, query
+/// stripped). Such targets legitimately have no video track, so
+/// [`snapshot_has_no_video`] must not latch an unsupported failure
+/// for them.
+fn is_audio_only_target(target: &str) -> bool {
+    let path = target
+        .split(['?', '#'])
+        .next()
+        .unwrap_or(target)
+        .to_ascii_lowercase();
+    [
+        ".mp3", ".aac", ".flac", ".ogg", ".oga", ".opus", ".wav", ".m4a", ".wma",
+    ]
+    .iter()
+    .any(|ext| path.ends_with(ext))
+}
+
+/// Whether a `state()` snapshot has received no media at all:
+/// duration unknown/zero, position `0`, nothing buffered, and not
+/// playing. Missing fields (bridge not ready yet) count as empty.
+fn snapshot_is_empty(
+    position: Option<f64>,
+    duration: Option<f64>,
+    paused: Option<bool>,
+    buffered: Option<f64>,
+) -> bool {
+    let zero_or_missing = |value: Option<f64>| value.is_none_or(|v| !v.is_finite() || v <= 0.0);
+    zero_or_missing(duration)
+        && zero_or_missing(position)
+        && zero_or_missing(buffered)
+        && paused != Some(false)
+}
+
+/// Map a WebView media error code (`HTMLMediaElement.error.code`, as
+/// surfaced by the bridge's `state().error`) to its UI surface via
+/// `playback_decision::classify_webview_error`: unsupported/decoder
+/// failures latch the fallback offer, everything else (temporary
+/// network, aborted, unknown codes) is a temporary failure.
+fn error_surface_for(code: i64, message: &str) -> ErrorSurface {
+    if code == 0 {
+        return ErrorSurface::None;
+    }
+    match playback_decision::classify_webview_error(code) {
+        MediaErrorKind::UnsupportedMedia | MediaErrorKind::DecoderFailure => {
+            let trimmed = message.trim();
+            let note = if trimmed.is_empty() {
+                "The integrated player can't play this file.".to_string()
+            } else {
+                format!("The integrated player can't play this file ({trimmed}).")
+            };
+            ErrorSurface::Unsupported {
+                note,
+                reason: FallbackReason::UnsupportedMedia.to_string(),
+            }
+        }
+        // Never claim unsupported for a temporary or unrecognised code.
+        MediaErrorKind::TemporaryNetwork | MediaErrorKind::Aborted | MediaErrorKind::Unknown => {
+            ErrorSurface::Temporary {
+                note: "The stream is having trouble loading…".to_string(),
+            }
+        }
+    }
+}
+
+/// Map one page-side WebView IPC message body to the player
+/// command it requests: the embedded page posts
+/// `stream_format_service::IPC_FULLSCREEN` (fullscreen toggle /
+/// Esc-in-fullscreen handling lives in
+/// [`VistoraView::handle_player_command`]) or
+/// `stream_format_service::IPC_BACK`, which is the page's Escape
+/// gesture and maps to [`PlayerCommand::Escape`] (exit fullscreen
+/// only, never leaves the player). Surrounding whitespace is
+/// trimmed; anything else (including empty bodies) maps to `None`
+/// and is only debug-logged by the drain task, so future page-side
+/// messages stay forward-compatible.
+#[must_use]
+fn player_command_for_ipc(body: &str) -> Option<PlayerCommand> {
+    match body.trim() {
+        stream_format_service::IPC_FULLSCREEN => Some(PlayerCommand::Fullscreen),
+        stream_format_service::IPC_BACK => Some(PlayerCommand::Escape),
+        _ => None,
+    }
+}
+
+/// `last_ipc_at` kind for an Escape command — the Escape/Back
+/// gesture family (IPC dedup, see [`ipc_recent`]).
+const IPC_KIND_BACK: u8 = 0;
+/// `last_ipc_at` kind for a Fullscreen command (IPC dedup).
+const IPC_KIND_FULLSCREEN: u8 = 1;
+
+/// Window during which a polling-counter gesture is suppressed
+/// when the IPC path already executed the same command. Polling
+/// runs every ~700ms, so 1500ms covers a gesture whose IPC post
+/// and next poll both land for the same press (poll up to one tick
+/// late, plus dispatch latency) without suppressing a deliberate
+/// repeat press moments later for long.
+const IPC_DEDUP_WINDOW: Duration = Duration::from_millis(1500);
+
+/// Host-level debounce for Escape/Back/Fullscreen commands in
+/// `handle_player_command`. One physical Esc/F press can arrive
+/// twice (IPC fast path and polling-counter fallback, in either
+/// order — the polling-side dedup only covers polling-after-IPC).
+/// Executing both turned a single Esc into "exit fullscreen AND
+/// close player". Escape and Back share one debounce slot, so a
+/// duplicate delivery across that family is also collapsed. A
+/// repeat within this window is dropped; a deliberate second press
+/// after a beat still works.
+const COMMAND_DEBOUNCE: Duration = Duration::from_millis(600);
+
+/// Whether a debounced command may execute: always when it never
+/// ran, or when the last execution is at least
+/// [`COMMAND_DEBOUNCE`] ago. A future-dated record (clock games)
+/// counts as recent.
+fn debounce_allows(last: Option<Instant>, now: Instant) -> bool {
+    last.is_none_or(|at| {
+        now.checked_duration_since(at)
+            .is_some_and(|elapsed| elapsed >= COMMAND_DEBOUNCE)
+    })
+}
+
+/// Whether a polling gesture counter (`esc`/`fs`, monotonic per
+/// page load) advanced since the last snapshot: fire only on a
+/// strict increase. Equal counts (no new gesture) and decreases
+/// (page reload reset the counters without our reset landing
+/// first) never fire.
+#[must_use]
+const fn command_should_fire(last_seq: u64, now_seq: u64) -> bool {
+    now_seq > last_seq
+}
+
+/// Whether `last` is an IPC execution of the same `kind` within
+/// [`IPC_DEDUP_WINDOW`] of `now` — i.e. a polling-counter fire for
+/// that gesture would double-execute a command the page already
+/// posted over IPC. Different kinds, stale timestamps, and
+/// timestamps in the future relative to `now` never match.
+#[must_use]
+fn ipc_recent(last: Option<(u8, Instant)>, kind: u8, now: Instant) -> bool {
+    last.is_some_and(|(last_kind, at)| {
+        last_kind == kind
+            && now
+                .checked_duration_since(at)
+                .is_some_and(|elapsed| elapsed <= IPC_DEDUP_WINDOW)
+    })
+}
+
+/// One parsed `window.__vistora.state()` snapshot from the bridge.
+struct PlayerSnapshot {
+    /// `t` — current time in seconds, if reported.
+    position: Option<f64>,
+    /// `d` — duration in seconds, if reported.
+    duration: Option<f64>,
+    /// `paused` — whether the element reports paused, if reported.
+    paused: Option<bool>,
+    /// `buffered` — buffered-ahead end in seconds, if reported.
+    buffered: Option<f64>,
+    /// `error` — media error code (`0` when there is none).
+    error_code: i64,
+    /// `errorMessage` — media error message (empty when there is none).
+    error_message: String,
+    /// `vw` — decoded video width in pixels (`0` when no video frame
+    /// has been decoded / no video track).
+    video_width: f64,
+    /// `vt` — video track count (`-1` when the engine does not
+    /// report it).
+    video_tracks: i64,
+    /// `idle` — milliseconds since the last in-page pointer/key
+    /// activity, when reported.
+    idle_ms: Option<f64>,
+    /// `esc` — count of Esc gestures in the page since load
+    /// (`0` when unreported). Polling fallback for `IPC_BACK`
+    /// posts that never reach the host.
+    esc_seq: u64,
+    /// `fs` — count of fullscreen gestures in the page since load
+    /// (double-click or `F` key; `0` when unreported). Polling
+    /// fallback for `IPC_FULLSCREEN` posts that never reach the
+    /// host.
+    fs_seq: u64,
+    /// `lastKey` — the most recent keydown the page received (empty
+    /// until the first). Diagnostic for whether page-side keyboard
+    /// handling runs at all when focus is in the WebView.
+    last_key: String,
+}
+
+/// Parse one decoded `window.__vistora.state()` JSON object into a
+/// [`PlayerSnapshot`]. Missing fields fall back to the pre-feature
+/// defaults (notably the gesture counters read as `0`, which never
+/// fires the polling fallback).
+fn parse_player_snapshot(state: &serde_json::Value) -> PlayerSnapshot {
+    PlayerSnapshot {
+        position: state.get("t").and_then(serde_json::Value::as_f64),
+        duration: state.get("d").and_then(serde_json::Value::as_f64),
+        paused: state.get("paused").and_then(serde_json::Value::as_bool),
+        buffered: state.get("buffered").and_then(serde_json::Value::as_f64),
+        error_code: state
+            .get("error")
+            .and_then(serde_json::Value::as_i64)
+            .unwrap_or(0),
+        error_message: state
+            .get("errorMessage")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("")
+            .to_string(),
+        video_width: state
+            .get("vw")
+            .and_then(serde_json::Value::as_f64)
+            .unwrap_or(0.0),
+        video_tracks: state
+            .get("vt")
+            .and_then(serde_json::Value::as_i64)
+            .unwrap_or(-1),
+        idle_ms: state.get("idle").and_then(serde_json::Value::as_f64),
+        esc_seq: state
+            .get("esc")
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(0),
+        fs_seq: state
+            .get("fs")
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(0),
+        last_key: state
+            .get("lastKey")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("")
+            .to_string(),
+    }
 }
 
 impl VistoraView {
@@ -312,9 +798,26 @@ impl VistoraView {
             settings_tmdb,
             settings_vpn,
             player_state: PlayerUiState::default(),
+            external_launch_in_progress: false,
+            pending_fallback_position: None,
+            pending_resume_secs: None,
             player_media: None,
             player_webview: None,
             player_polling: false,
+            player_ipc_rx: None,
+            last_esc_seq: 0,
+            last_fs_seq: 0,
+            last_ipc_at: None,
+            last_back_at: None,
+            last_fullscreen_at: None,
+            player_fullscreen: false,
+            fullscreen_set_at: None,
+            chrome_phase: ChromePhase::Visible,
+            last_pointer_activity: Instant::now(),
+            last_page_key: String::new(),
+            last_mouse_pos: None,
+            served_player: None,
+            serve_generation: 0,
             watchlist: watchlist_service::list(),
             status: None,
         };
@@ -326,6 +829,7 @@ impl VistoraView {
     }
 
     fn load_trending(&mut self, cx: &mut Context<Self>) {
+        let safe_filter = !crate::moderation::admin_override();
         let task = cx.spawn(async move |this, cx| {
             let (movies, tv, popular_movies, popular_tv) = cx
                 .background_spawn(async move {
@@ -335,6 +839,13 @@ impl VistoraView {
                     let convert = |titles: Vec<metadata_service::TmdbTitle>| {
                         titles
                             .into_iter()
+                            .filter(|title| {
+                                !safe_filter
+                                    || !crate::content_filter::is_blocked_for_query(
+                                        &title.title,
+                                        "",
+                                    )
+                            })
                             .take(12)
                             .map(|title| {
                                 let poster =
@@ -387,9 +898,20 @@ impl VistoraView {
     }
 
     fn load_history(&mut self, cx: &mut Context<Self>) {
+        let safe_filter = !crate::moderation::admin_override();
         let task = cx.spawn(async move |this, cx| {
             let items = cx
-                .background_spawn(async move { history_service::list_recent() })
+                .background_spawn(async move {
+                    let mut items = history_service::list_recent();
+                    if safe_filter {
+                        // Hide (do not delete) adult titles already in
+                        // history so they don't resurface on Home.
+                        items.retain(|item| {
+                            !crate::content_filter::is_blocked_for_query(&item.title, "")
+                        });
+                    }
+                    items
+                })
                 .await;
             let _ = this.update(cx, |view, cx| {
                 view.history = items;
@@ -402,6 +924,7 @@ impl VistoraView {
 
     fn load_library(&mut self, cx: &mut Context<Self>) {
         let settings_dirs = self.settings.library_dirs.clone();
+        let safe_filter = !crate::moderation::admin_override();
         let task = cx.spawn(async move |this, cx| {
             let (dirs, items) = cx
                 .background_spawn(async move {
@@ -410,6 +933,12 @@ impl VistoraView {
                         .map(|path| path.display().to_string())
                         .collect();
                     let mut items = library_service::list_local_with(&settings_dirs);
+                    if safe_filter {
+                        // Adult file names stay out of the library page.
+                        items.retain(|item| {
+                            !crate::content_filter::is_blocked_for_query(&item.title, "")
+                        });
+                    }
                     enrich_posters(&mut items, 16);
                     (dirs, items)
                 })
@@ -464,7 +993,7 @@ impl VistoraView {
                     query,
                     kind: "Direct target".to_string(),
                 };
-                self.close_player();
+                self.close_player(cx);
                 self.page = Page::Search;
                 cx.notify();
                 return;
@@ -475,39 +1004,18 @@ impl VistoraView {
             query: query.clone(),
         };
         self.search_results.clear();
-        self.close_player();
+        self.close_player(cx);
         self.page = Page::Search;
         cx.notify();
 
         let quality_cap = self.settings.quality_cap;
         let settings_dirs = self.settings.library_dirs.clone();
+        let safe_filter = !crate::moderation::admin_override();
         let task = cx.spawn(async move |this, cx| {
             let query_for_search = query.clone();
             let result = cx
                 .background_spawn(async move {
-                    // Local copies first, exactly like the CLI.
-                    let local = library_service::find_local_with(&settings_dirs, &query_for_search);
-                    match search_service::search_catalog(&query_for_search, quality_cap) {
-                        Ok(mut hits) => {
-                            if let Some(local) = local {
-                                hits.insert(0, local);
-                            }
-                            if metadata_service::has_api_key() {
-                                for kind in ["movie", "tv"] {
-                                    for title in metadata_service::search(&query_for_search, kind) {
-                                        let poster = title
-                                            .poster_url
-                                            .as_deref()
-                                            .and_then(artwork_service::fetch);
-                                        hits.push(MediaRef::from_tmdb(&title, poster, None));
-                                    }
-                                }
-                            }
-                            enrich_posters(&mut hits, 24);
-                            Ok(hits)
-                        }
-                        Err(message) => Err(message),
-                    }
+                    run_title_search(&query_for_search, quality_cap, safe_filter, &settings_dirs)
                 })
                 .await;
             let kind = "Title search · Local Library first, then catalog".to_string();
@@ -680,9 +1188,16 @@ impl VistoraView {
         cx.notify();
     }
 
-    /// Route a Play request: embeddable targets (browser-playable
-    /// containers/URLs) play in-app when the embedded player setting is
-    /// on; everything else goes through the external player pipeline.
+    /// Playback Manager entry point: route one Play request by mode
+    /// (`settings.playback_mode`, Track B; the legacy
+    /// `embedded_player` bool is only its mirror now) and target kind,
+    /// with Track A's pure [`decide`] as the decision point for every
+    /// integrated attempt. Integrated playback is always tried first
+    /// in the integrated modes; the external player is launched
+    /// directly only in [`PlaybackMode::AlwaysExternal`] (the user's
+    /// explicit choice) or for web-page targets (below). Everything
+    /// else that the integrated player cannot play becomes an
+    /// explicit fallback offer — never a silent external launch.
     fn play_media(&mut self, media: &MediaRef, window: &mut Window, cx: &mut Context<Self>) {
         let Some(target) = media.play_target.clone() else {
             self.status = Some(format!(
@@ -692,16 +1207,463 @@ impl VistoraView {
             cx.notify();
             return;
         };
-        if self.settings.embedded_player
-            && stream_format_service::classify_embeddable(&target) == EmbedCapability::Embeddable
+        // Defense-in-depth playback gate, before any routing at all:
+        // only an :Allow verdict passes (blocked and uncertain both
+        // refuse), and the safe filter can only be lifted by the admin
+        // env override — never by a user setting. For Title targets
+        // the target text is the title itself.
+        if !crate::moderation::admin_override()
+            && crate::moderation::check(&media.title, &[target.as_str()], Some(&media.source_label))
+                != crate::moderation::Verdict::Allow
         {
-            self.open_embedded_player(media, &target, window, cx);
-        } else {
+            self.status = Some(format!("Blocked by adult-content filter: {}", media.title));
+            cx.notify();
+            return;
+        }
+        // Re-click guard: the Player page already showing this exact
+        // media must not relaunch a serve/external session. (Serve
+        // paths are generation-guarded and `play_external` has its
+        // own launch guard; this covers the page already open here.)
+        if self.page == Page::Player
+            && self
+                .player_media
+                .as_ref()
+                .is_some_and(|current| current.id == media.id)
+        {
+            return;
+        }
+        let mode = self.settings.playback_mode;
+        eprintln!(
+            "playr/vistora: play target={target:?} mode={mode:?} embedded_player={} kind={:?} embed={:?}",
+            self.settings.embedded_player,
+            library_service::classify(&target),
+            stream_format_service::classify_embeddable(&target),
+        );
+        // Compat mode: the user's explicit choice to always use the
+        // external player, whatever the format.
+        if mode == PlaybackMode::AlwaysExternal {
             self.play_external(media, cx);
+            return;
+        }
+        let kind = library_service::classify(&target);
+        if crate::media::is_magnet(&target) {
+            self.start_serve_play(media, cx);
+            return;
+        }
+        if kind == TargetKind::Title {
+            self.start_serve_title_play(media, cx);
+            return;
+        }
+        if kind == TargetKind::WebPage {
+            // A web page (watch page, article URL) has no integrated
+            // path at all: it must be resolved by the external
+            // yt-dlp pipeline, so this is not a fallback launch for
+            // integrated-capable media — it is the only path that can
+            // play the target. `play_external` announces it on the
+            // status line ("Playing … in your player…").
+            self.play_external(media, cx);
+            return;
+        }
+        // LocalFile / DirectMedia (including extensionless direct
+        // streams, whose plan is Unknown): let `decide` pick.
+        let plan = stream_format_service::embed_plan(&target);
+        match decide(mode, plan, None, None) {
+            Decision::PlayIntegrated => {
+                self.open_embedded_player(media, &target, window, cx);
+            }
+            Decision::RemuxThenIntegrate => {
+                if kind == TargetKind::LocalFile {
+                    // Local MKV/TS file: try a fast copy-remux to MP4
+                    // in the background instead of silently handing
+                    // the file to an external player.
+                    self.start_local_remux(media, &target, cx);
+                } else {
+                    // A remote remux candidate cannot be remuxed off
+                    // disk here; present it as unsupported instead of
+                    // launching externally.
+                    self.show_reason(
+                        media,
+                        FallbackReason::UnsupportedContainer("this container".to_string()),
+                        mode,
+                        cx,
+                    );
+                }
+            }
+            decision @ (Decision::OfferFallback { .. } | Decision::IntegratedFailed { .. }) => {
+                self.apply_decision(media, decision, cx);
+            }
+            // Unreachable for the integrated modes with no probe or
+            // runtime error (`decide` handled AlwaysExternal above),
+            // but stay total: ExternalNow keeps the mode's explicit
+            // meaning, TemporaryFailure asks the user to retry.
+            Decision::ExternalNow => self.play_external(media, cx),
+            Decision::TemporaryFailure => {
+                self.status = Some(format!(
+                    "Couldn’t play “{}” right now — please try again",
+                    media.title
+                ));
+                cx.notify();
+            }
         }
     }
 
+    /// Serve a magnet via the embedded torrent engine and play the
+    /// served URL in-app when it arrives (or show the
+    /// not-embeddable Player page when the served file cannot embed).
+    fn start_serve_play(&mut self, media: &MediaRef, cx: &mut Context<Self>) {
+        let Some(target) = media.play_target.clone() else {
+            self.status = Some(format!(
+                "No playable source confirmed for “{}” yet",
+                media.title
+            ));
+            cx.notify();
+            return;
+        };
+        let title = media.title.clone();
+        let vpn_iface = self.settings.vpn_iface.clone();
+        self.begin_serve(
+            media,
+            cx,
+            format!("Starting “{}” over the torrent engine…", media.title),
+            move |tx| {
+                let mut request = playback_service::ServeRequest::new(target, title);
+                request.vpn_iface = vpn_iface;
+                playback_service::serve_magnet(request, move |outcome| {
+                    let _ = tx.send(outcome);
+                });
+            },
+        );
+    }
+
+    /// Resolve a bare title over the catalog, then serve the first
+    /// embeddable workable match in-app (later hits are preferred
+    /// over an external-only first hit; if none embed, the
+    /// not-embeddable Player page is shown).
+    fn start_serve_title_play(&mut self, media: &MediaRef, cx: &mut Context<Self>) {
+        let Some(target) = media.play_target.clone() else {
+            self.status = Some(format!(
+                "No playable source confirmed for “{}” yet",
+                media.title
+            ));
+            cx.notify();
+            return;
+        };
+        let title = media.title.clone();
+        let quality_cap = self.settings.quality_cap;
+        let vpn_iface = self.settings.vpn_iface.clone();
+        // The safe filter is no longer user-disableable: only the
+        // admin env override lifts it (settings are ignored here).
+        let allow_adult = crate::moderation::admin_override();
+        self.begin_serve(
+            media,
+            cx,
+            format!("Resolving “{}” over the torrent engine…", media.title),
+            move |tx| {
+                let mut request = playback_service::ServeTitleRequest::new(target, title);
+                request.quality_cap = quality_cap;
+                request.vpn_iface = vpn_iface;
+                request.allow_adult = allow_adult;
+                playback_service::serve_title(request, move |outcome| {
+                    let _ = tx.send(outcome);
+                });
+            },
+        );
+    }
+
+    /// Show the Player page in its not-embeddable state:
+    /// `can_embed = false` with an explanation. When
+    /// `offer_external` is set, `fallback_reason` carries the same
+    /// text so the page renders the explicit "Open in external
+    /// player" offer (which works via `player_media` →
+    /// [`Self::play_external`] on click — never triggered
+    /// automatically here); otherwise `fallback_reason` stays `None`
+    /// and no external offer is presented. `player_media` is always
+    /// set so the explicit offer keeps working. Any embedded
+    /// surface/polling is dropped so no stale native surface
+    /// overlays the page.
+    fn show_not_embeddable(
+        &mut self,
+        media: &MediaRef,
+        note: String,
+        offer_external: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.player_webview = None;
+        self.player_polling = false;
+        self.player_media = Some(media.clone());
+        self.player_state = PlayerUiState {
+            title: media.title.clone(),
+            can_embed: false,
+            embed_note: Some(note.clone()),
+            fallback_reason: offer_external.then_some(note),
+            external_allowed: offer_external,
+            buffering: false,
+            ..PlayerUiState::default()
+        };
+        self.page = Page::Player;
+        cx.notify();
+    }
+
+    /// Show the not-embeddable page for a [`FallbackReason`] under
+    /// `mode`: the reason's `Display` text becomes the note, with the
+    /// external-player offer appended only where the mode allows one
+    /// ([`PlaybackMode::IntegratedFallback`]).
+    fn show_reason(
+        &mut self,
+        media: &MediaRef,
+        reason: FallbackReason,
+        mode: PlaybackMode,
+        cx: &mut Context<Self>,
+    ) {
+        let offer = mode.allows_fallback_offer();
+        let note = if offer {
+            format!("{reason}. Open it in your external player instead.")
+        } else {
+            format!("{reason}.")
+        };
+        self.show_not_embeddable(media, note, offer, cx);
+    }
+
+    /// Present a [`Decision`] that needs no further integrated
+    /// attempt: `OfferFallback`/`IntegratedFailed` show the
+    /// not-embeddable page (with/without the external offer) and
+    /// `TemporaryFailure` sets a retry status. Returns `false` for
+    /// decisions the caller must still act on itself
+    /// (`PlayIntegrated`, `RemuxThenIntegrate`, `ExternalNow`).
+    fn apply_decision(
+        &mut self,
+        media: &MediaRef,
+        decision: Decision,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        match decision {
+            Decision::OfferFallback { reason } => {
+                self.show_reason(media, reason, PlaybackMode::IntegratedFallback, cx);
+                true
+            }
+            Decision::IntegratedFailed { reason } => {
+                self.show_reason(media, reason, PlaybackMode::IntegratedOnly, cx);
+                true
+            }
+            Decision::TemporaryFailure => {
+                self.status = Some(format!(
+                    "Couldn’t play “{}” right now — please try again",
+                    media.title
+                ));
+                cx.notify();
+                true
+            }
+            Decision::PlayIntegrated | Decision::RemuxThenIntegrate | Decision::ExternalNow => {
+                false
+            }
+        }
+    }
+
+    /// Try a fast copy-remux (`ffmpeg -c copy`) of a local
+    /// remux-candidate file to a temp `MP4` on a background thread.
+    /// Success opens the embedded player on the remuxed file. On
+    /// failure the codecs are probed in the same background pass and
+    /// re-decided via `decide(mode, RemuxCandidate, Some(probe), _)`,
+    /// so an ineligible file shows the precise codec reason as a
+    /// fallback offer / integrated-failure page — never a silent
+    /// external launch. When no probe is available (or the probe was
+    /// eligible but `ffmpeg` itself failed) the detailed remux error
+    /// is shown instead. Bumping the serve generation makes a stale
+    /// completion (player closed / another play started meanwhile) a
+    /// no-op.
+    fn start_local_remux(&mut self, media: &MediaRef, target: &str, cx: &mut Context<Self>) {
+        if let Some(handle) = self.served_player.take() {
+            handle.close();
+        }
+        self.serve_generation = self.serve_generation.saturating_add(1);
+        let generation = self.serve_generation;
+        self.player_media = Some(media.clone());
+        self.player_state = PlayerUiState {
+            title: media.title.clone(),
+            buffering: true,
+            ..PlayerUiState::default()
+        };
+        self.page = Page::Player;
+        self.status = Some(format!(
+            "Preparing “{}” for the built-in player…",
+            media.title
+        ));
+        cx.notify();
+        let media = media.clone();
+        let target = target.to_string();
+        let path = std::path::PathBuf::from(&target);
+        let mode = self.settings.playback_mode;
+        let task = cx.spawn(async move |this, cx| {
+            // Probe alongside the remux attempt (the remux re-probes
+            // internally before running `ffmpeg`) so a failure can be
+            // re-decided with the precise codec reason below.
+            let (probe, result) = cx
+                .background_spawn(async move {
+                    let probe = remux_service::probe_codecs(&path);
+                    let result = remux_service::remux_local_file(&path);
+                    (probe, result)
+                })
+                .await;
+            let _ = this.update_in(cx, move |view, window, cx| {
+                if generation != view.serve_generation {
+                    return; // stale; a newer play/close owns the page
+                }
+                match result {
+                    Ok(mp4_path) => {
+                        eprintln!(
+                            "playr/vistora: remuxed local file to {} for “{}”",
+                            mp4_path.display(),
+                            media.title
+                        );
+                        let source_url = file_url_for_path(&mp4_path.to_string_lossy());
+                        view.open_embedded_player_url(&media, &source_url, window, cx);
+                    }
+                    Err(error) => {
+                        eprintln!(
+                            "playr/vistora: local remux failed for “{}” ({target}): {error}",
+                            media.title
+                        );
+                        // Probe-ineligible files are re-decided with
+                        // the probed codecs (precise reason text);
+                        // anything else (no probe, or eligible codecs
+                        // but `ffmpeg` failed) keeps the detailed
+                        // remux error. Either way: offer/failure
+                        // page only, never an automatic external
+                        // launch.
+                        let handled = probe.as_ref().is_ok_and(|probe| {
+                            view.apply_decision(
+                                &media,
+                                decide(mode, EmbedPlan::RemuxCandidate, Some(probe), None),
+                                cx,
+                            )
+                        });
+                        if !handled {
+                            let note = not_embeddable_note(&target, Some(&error));
+                            let offer = mode.allows_fallback_offer();
+                            view.show_not_embeddable(&media, note, offer, cx);
+                        }
+                    }
+                }
+            });
+        });
+        self.tasks.push(task);
+    }
+
+    /// Common serve machinery: close any live session, bump the
+    /// generation, run `start` to produce an outcome on the channel,
+    /// then play/fail from it when it arrives.
+    fn begin_serve(
+        &mut self,
+        media: &MediaRef,
+        cx: &mut Context<Self>,
+        status: String,
+        start: impl FnOnce(mpsc::Sender<playback_service::ServeOutcome>) + Send + 'static,
+    ) {
+        if let Some(handle) = self.served_player.take() {
+            handle.close();
+        }
+        self.serve_generation = self.serve_generation.saturating_add(1);
+        let generation = self.serve_generation;
+        self.status = Some(status);
+        cx.notify();
+        let (tx, rx) = mpsc::channel::<playback_service::ServeOutcome>();
+        start(tx);
+        let media = media.clone();
+        let mode = self.settings.playback_mode;
+        let task = cx.spawn(async move |this, cx| {
+            let outcome = cx.background_spawn(async move { rx.recv() }).await;
+            let _ = this.update_in(cx, move |view, window, cx| {
+                if generation != view.serve_generation {
+                    return; // stale; dropping `outcome` closes any session
+                }
+                match outcome {
+                    Ok(playback_service::ServeOutcome::Serving { url, close, .. }) => {
+                        let capability = stream_format_service::classify_embeddable(&url);
+                        let plan = stream_format_service::embed_plan(&url);
+                        eprintln!(
+                            "playr/vistora: serving {url} class={capability:?} plan={plan:?} for “{}”",
+                            media.title
+                        );
+                        match plan {
+                            EmbedPlan::Direct => {
+                                view.served_player = Some(close);
+                                view.open_embedded_player_url(&media, &url, window, cx);
+                            }
+                            // Served files are not remuxed (they may
+                            // only be partly streamed); `decide`
+                            // turns the plan into a fallback offer /
+                            // integrated-failure page — never a
+                            // silent external launch. A
+                            // RemuxCandidate decision cannot be
+                            // acted on for a served stream, so it is
+                            // presented as an unsupported container.
+                            // The session is closed first.
+                            EmbedPlan::RemuxCandidate
+                            | EmbedPlan::ExternalOnly
+                            | EmbedPlan::Unknown => {
+                                drop(close);
+                                let decision = decide(mode, plan, None, None);
+                                if !view.apply_decision(&media, decision, cx) {
+                                    view.show_reason(
+                                        &media,
+                                        FallbackReason::UnsupportedContainer(
+                                            "this container".to_string(),
+                                        ),
+                                        mode,
+                                        cx,
+                                    );
+                                }
+                            }
+                        }
+                    }
+                    Ok(playback_service::ServeOutcome::ExternalOnly { url, .. }) => {
+                        eprintln!(
+                            "playr/vistora: serve external-only {url} for “{}”",
+                            media.title
+                        );
+                        // Every workable hit was external-only (the
+                        // backend already closed the session, so the
+                        // URL is not live): `decide` the served plan
+                        // into an offer/failure page — never a
+                        // silent external launch, and never
+                        // PlayIntegrated for a dead URL.
+                        let plan = stream_format_service::embed_plan(&url);
+                        let decision = decide(mode, plan, None, None);
+                        if !view.apply_decision(&media, decision, cx) {
+                            view.show_reason(
+                                &media,
+                                FallbackReason::UnsupportedContainer("this container".to_string()),
+                                mode,
+                                cx,
+                            );
+                        }
+                    }
+                    Ok(playback_service::ServeOutcome::Failed { error, .. }) => {
+                        eprintln!(
+                            "playr/vistora: serve failed for “{}”: {error}",
+                            media.title
+                        );
+                        view.status = Some(format!("Couldn’t start “{}”: {error}", media.title));
+                        cx.notify();
+                    }
+                    Err(_) => {
+                        view.status = Some(format!(
+                            "Torrent engine stopped before “{}” was ready",
+                            media.title
+                        ));
+                        cx.notify();
+                    }
+                }
+            });
+        });
+        self.tasks.push(task);
+    }
+
     /// Open the in-app WebView player for an embeddable target.
+    /// A local remux-candidate file takes the background-remux path
+    /// and any other non-direct local target the not-embeddable
+    /// page, so this entry point never builds player `HTML` for a
+    /// container a browser cannot decode.
     fn open_embedded_player(
         &mut self,
         media: &MediaRef,
@@ -709,15 +1671,64 @@ impl VistoraView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if library_service::classify(target) == TargetKind::LocalFile {
+            match stream_format_service::embed_plan(target) {
+                EmbedPlan::RemuxCandidate => {
+                    self.start_local_remux(media, target, cx);
+                    return;
+                }
+                EmbedPlan::ExternalOnly | EmbedPlan::Unknown => {
+                    let mode = self.settings.playback_mode;
+                    let decision =
+                        decide(mode, stream_format_service::embed_plan(target), None, None);
+                    if !self.apply_decision(media, decision, cx) {
+                        self.show_reason(
+                            media,
+                            FallbackReason::UnsupportedContainer("this container".to_string()),
+                            mode,
+                            cx,
+                        );
+                    }
+                    return;
+                }
+                EmbedPlan::Direct => {
+                    // The container is embeddable, but its codecs may
+                    // not be (e.g. an `.mp4` carrying HEVC): integrated
+                    // playback then degrades to audio-only/black
+                    // instead of a media error. Probe local files and
+                    // route browser-undecodable codecs to the same
+                    // offer/failure page. A failed probe (no ffprobe)
+                    // proceeds as before rather than blocking.
+                    if let Ok(probe) = remux_service::probe_codecs(std::path::Path::new(target)) {
+                        if let Some(reason) = playback_decision::reason_for_browser_decode(&probe) {
+                            let mode = self.settings.playback_mode;
+                            self.show_reason(media, reason, mode, cx);
+                            return;
+                        }
+                    }
+                }
+            }
+        }
         let source_url = if library_service::classify(target) == TargetKind::LocalFile {
             file_url_for_path(target)
         } else {
             target.to_string()
         };
+        self.open_embedded_player_url(media, &source_url, window, cx);
+    }
+
+    /// Open the in-app WebView player for a ready-to-load source URL.
+    fn open_embedded_player_url(
+        &mut self,
+        media: &MediaRef,
+        source_url: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let html = stream_format_service::build_embed_html(
             &media.title,
-            &source_url,
-            stream_format_service::mime_for(target),
+            source_url,
+            stream_format_service::mime_for(source_url),
         );
         let html_path = std::env::temp_dir().join("vistora-player.html");
         if let Err(error) = std::fs::write(&html_path, &html) {
@@ -731,21 +1742,45 @@ impl VistoraView {
                 view.load_url(&file_url);
             });
         } else {
+            // Fresh WebView: fresh IPC channel. The handler owns the
+            // sender for the WebView's lifetime; dropping the
+            // WebView (close_player) drops the sender, which ends
+            // the drain task below. The reuse branch above keeps
+            // the original handler/channel untouched.
+            let (ipc_tx, ipc_rx) = mpsc::channel::<String>();
             let builder = wry::WebViewBuilder::new()
                 .with_autoplay(true)
                 .with_url(file_url)
-                .with_ipc_handler(|request| {
-                    tracing::debug!(body = %request.body(), "player: ipc");
+                .with_ipc_handler(move |request| {
+                    eprintln!("playr/vistora: ipc message={:?}", request.body());
+                    let _ = ipc_tx.send(request.body().clone());
                 });
             match gpui_webview::WebView::build(builder, window, cx) {
                 Ok(webview) => {
+                    eprintln!("playr/vistora: embedded WebView ready");
+                    self.player_ipc_rx = Some(std::sync::Arc::new(std::sync::Mutex::new(ipc_rx)));
                     self.player_webview = Some(cx.new(|_| webview));
                 }
                 Err(error) => {
-                    self.status = Some(format!(
-                        "Embedded player unavailable ({error}); opening externally"
-                    ));
-                    self.play_external(media, cx);
+                    eprintln!("playr/vistora: embedded WebView build failed: {error}");
+                    if let Some(handle) = self.served_player.take() {
+                        handle.close();
+                    }
+                    // Decoder-init failure: the integrated player
+                    // could not even start. Present the
+                    // fallback-offer page (the explicit external
+                    // button) in IntegratedFallback mode, or the
+                    // buttonless integrated-failure page in
+                    // IntegratedOnly mode — never a silent external
+                    // launch. AlwaysExternal never reaches the
+                    // embedded path; keep its explicit meaning.
+                    let mode = self.settings.playback_mode;
+                    if mode == PlaybackMode::AlwaysExternal {
+                        self.play_external(media, cx);
+                    } else {
+                        self.status = Some(format!("Embedded player unavailable ({error})"));
+                        self.show_reason(media, FallbackReason::DecoderInitFailed, mode, cx);
+                    }
                     return;
                 }
             }
@@ -754,11 +1789,39 @@ impl VistoraView {
         self.player_state = PlayerUiState {
             title: media.title.clone(),
             can_embed: true,
+            external_allowed: self.settings.playback_mode != PlaybackMode::IntegratedOnly,
             buffering: true,
             ..PlayerUiState::default()
         };
         self.page = Page::Player;
+        // Root track_focus handle must hold GPUI focus for
+        // PLAYER_CONTEXT keys (space/arrows/f/m/escape) to dispatch;
+        // otherwise they only work after chrome takes focus.
+        self.focus.focus(window, cx);
+        // Fresh page (fresh-build or `load_url` reuse alike: both
+        // funnel through this tail): its gesture counters restart
+        // at 0, so re-baseline here and drop any IPC dedup record
+        // from the previous page. The first poll then compares
+        // against 0 and cannot phantom-fire.
+        self.last_esc_seq = 0;
+        self.last_fs_seq = 0;
+        self.last_ipc_at = None;
+        self.last_back_at = None;
+        self.last_fullscreen_at = None;
+        // Saved resume position for this title/episode, applied by the
+        // polling loop once a positive duration arrives (see
+        // `pending_resume_secs`). The lookup is a synchronous read +
+        // parse of the small history JSON (a few KB), acceptable on
+        // the UI thread here like the settings load; positions of 3s
+        // or less already come back as `None`, and the filter repeats
+        // the guard in case that ever changes. Positions beyond
+        // `u32::MAX` seconds are ignored rather than wrapping.
+        self.pending_resume_secs =
+            history_service::resume_position_secs(&media.title, media.episode_label.as_deref())
+                .filter(|secs| *secs > 3)
+                .and_then(|secs| u32::try_from(secs).ok().map(f64::from));
         self.start_player_polling(cx);
+        self.start_player_ipc_task(cx);
         cx.notify();
     }
 
@@ -775,8 +1838,42 @@ impl VistoraView {
     /// Drop the embedded player entirely. Required on every navigation
     /// away from the Player page: an unmounted `WebView` element leaves
     /// its native child surface on screen over the new page (Windows).
-    fn close_player(&mut self) {
+    fn close_player(&mut self, cx: &mut Context<Self>) {
+        // Record an embedded torrent watch before resetting player state.
+        if self.served_player.is_some() {
+            if let Some(media) = self.player_media.as_ref() {
+                let title = if self.player_state.title.is_empty() {
+                    media.title.clone()
+                } else {
+                    self.player_state.title.clone()
+                };
+                let position = std::time::Duration::try_from_secs_f64(
+                    self.player_state
+                        .position_secs
+                        .clamp(0.0, std::time::Duration::MAX.as_secs_f64()),
+                )
+                .map_or(0, |duration| duration.as_secs());
+                let task = cx.spawn(async move |this, cx| {
+                    cx.background_spawn(async move {
+                        history_service::record_play(&title, position);
+                    })
+                    .await;
+                    let _ = this.update(cx, |view, cx| {
+                        view.history_state = LoadState::Loading;
+                        view.load_history(cx);
+                    });
+                });
+                self.tasks.push(task);
+            }
+        }
+        self.serve_generation = self.serve_generation.saturating_add(1);
+        if let Some(handle) = self.served_player.take() {
+            handle.close();
+        }
         self.player_webview = None;
+        self.pending_resume_secs = None;
+        self.player_ipc_rx = None;
+        self.player_media = None;
         self.player_polling = false;
         self.player_state = PlayerUiState::default();
     }
@@ -788,6 +1885,26 @@ impl VistoraView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        eprintln!("playr/vistora: player command {command:?}");
+        // Host-level debounce: collapse duplicate deliveries of one
+        // physical Escape/Back/Fullscreen press (IPC + polling
+        // fallback, either order). Escape and Back share the
+        // `last_back_at` slot, so an Esc that exits fullscreen cannot
+        // be immediately followed by a duplicate-delivery Back
+        // closing the player (and vice versa).
+        let debounce_slot = match &command {
+            PlayerCommand::Back | PlayerCommand::Escape => Some(&mut self.last_back_at),
+            PlayerCommand::Fullscreen => Some(&mut self.last_fullscreen_at),
+            _ => None,
+        };
+        if let Some(slot) = debounce_slot {
+            let now = Instant::now();
+            if !debounce_allows(*slot, now) {
+                eprintln!("playr/vistora: debounced duplicate {command:?}");
+                return;
+            }
+            *slot = Some(now);
+        }
         match command {
             PlayerCommand::TogglePlay => {
                 let to_play = !self.player_state.playing;
@@ -816,14 +1933,52 @@ impl VistoraView {
                 self.player_state.muted = !self.player_state.muted;
             }
             PlayerCommand::Fullscreen => {
-                window.toggle_fullscreen();
+                self.set_player_fullscreen(window, !self.player_fullscreen);
             }
             PlayerCommand::Back => {
-                self.close_player();
-                self.page = Page::Home;
+                if self.player_fullscreen {
+                    // First Back leaves fullscreen and stays on
+                    // the player; a second one leaves the player.
+                    self.set_player_fullscreen(window, false);
+                } else {
+                    self.close_player(cx);
+                    self.page = Page::Home;
+                }
+            }
+            PlayerCommand::Escape => {
+                // Escape only exits fullscreen; it never leaves the
+                // player (that is the Back button's job). Outside
+                // fullscreen this is a deliberate no-op.
+                if self.player_fullscreen {
+                    self.set_player_fullscreen(window, false);
+                }
+            }
+            PlayerCommand::Retry => {
+                // Temporary failure only: clear the note, show the
+                // spinner again, and re-issue play. The stall counter
+                // lives in the polling closure, which detects this
+                // cleared note and resets itself — resetting it here
+                // is not possible (and not needed once media flows,
+                // since any non-empty snapshot resets it too).
+                self.player_state.error_note = None;
+                self.player_state.buffering = true;
+                self.eval_player_js(cx, "window.__vistora?.play()");
             }
             PlayerCommand::OpenExternal => {
-                if let Some(media) = self.player_media.clone() {
+                // Capture before `close_player` clears `player_media`
+                // and resets `player_state`: stash the position for
+                // `play_external` to resume from (only when there is a
+                // media to launch, so the one-shot value cannot leak
+                // into a later fresh play).
+                let media = self.player_media.clone();
+                if media.is_some() {
+                    let pos = self.player_state.position_secs;
+                    self.pending_fallback_position = (pos > 1.0).then_some(pos);
+                }
+                if self.served_player.is_some() {
+                    self.close_player(cx);
+                }
+                if let Some(media) = media {
                     self.play_external(&media, cx);
                 }
             }
@@ -831,8 +1986,81 @@ impl VistoraView {
         cx.notify();
     }
 
+    /// Drain page-side IPC messages from the embedded player's
+    /// `wry` handler and dispatch them through
+    /// [`Self::handle_player_command`] (mirrors the polling task's
+    /// `mpsc` + `background_spawn(recv)` pattern). Started once per
+    /// WebView creation: the starter `take()`s `player_ipc_rx`, so
+    /// on the WebView-reuse path (or any second call) it sees `None`
+    /// and spawns nothing. The task ends when the channel closes —
+    /// dropping `player_webview` in `close_player` drops the sole
+    /// sender in the `wry` handler, `recv` errors, and the loop
+    /// breaks. Unknown bodies are debug-logged only (see
+    /// [`player_command_for_ipc`]).
+    fn start_player_ipc_task(&mut self, cx: &mut Context<Self>) {
+        let Some(rx) = self.player_ipc_rx.take() else {
+            return;
+        };
+        let task = cx.spawn(async move |this, cx| {
+            loop {
+                let rx2 = rx.clone();
+                let received = cx
+                    .background_spawn(async move {
+                        rx2.lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner)
+                            .recv()
+                    })
+                    .await;
+                let Ok(body) = received else {
+                    break; // channel closed: WebView gone, end task
+                };
+                let _ =
+                    this.update_in(cx, |view, window, cx| match player_command_for_ipc(&body) {
+                        Some(command) => {
+                            // Record the execution *before* handling
+                            // so the
+                            // polling-counter fallback suppresses its
+                            // duplicate delivery of this same gesture
+                            // for [`IPC_DEDUP_WINDOW`]. Only the two
+                            // commands `player_command_for_ipc` can
+                            // yield have a dedup kind.
+                            let kind = match command {
+                                PlayerCommand::Escape => Some(IPC_KIND_BACK),
+                                PlayerCommand::Fullscreen => Some(IPC_KIND_FULLSCREEN),
+                                _ => None,
+                            };
+                            if let Some(kind) = kind {
+                                view.last_ipc_at = Some((kind, Instant::now()));
+                            }
+                            view.handle_player_command(command, window, cx);
+                        }
+                        None => {
+                            tracing::debug!(body = %body.trim(), "player: unknown ipc message");
+                        }
+                    });
+            }
+        });
+        self.tasks.push(task);
+    }
+
     /// Poll the embedded player's `state()` snapshot ~every 700ms while
     /// it exists, keeping position/duration/playing UI state truthful.
+    ///
+    /// Error state machine, driven by the bridge's `error` /
+    /// `errorMessage` fields (see `stream_format_service`):
+    ///
+    /// * Unsupported/decoder codes latch `can_embed = false` with
+    ///   `fallback_reason`/`embed_note` set (the external-player
+    ///   offer). Once latched, snapshots only update position/
+    ///   duration — re-applying them would churn the latched notes
+    ///   every tick, and `Retry` is not offered in that state.
+    /// * Temporary/unknown codes set `error_note` (Retry panel) and
+    ///   stop the spinner; polling continues so a later recovery (or
+    ///   the user pressing Retry) is picked up.
+    /// * No error but no media at all (`snapshot_is_empty`) for
+    ///   [`STALL_POLL_THRESHOLD`] consecutive polls is also a
+    ///   temporary failure ("still loading"), never a fallback offer;
+    ///   any non-empty snapshot resets the counter and clears the note.
     fn start_player_polling(&mut self, cx: &mut Context<Self>) {
         if self.player_polling {
             return;
@@ -842,6 +2070,8 @@ impl VistoraView {
         let rx = std::sync::Arc::new(std::sync::Mutex::new(rx));
         let task = cx.spawn(async move |this, cx| {
             let mut started = false;
+            let mut empty_polls: u32 = 0;
+            let mut had_error_note = false;
             loop {
                 cx.background_executor()
                     .timer(std::time::Duration::from_millis(700))
@@ -895,24 +2125,42 @@ impl VistoraView {
                     }
                     other => other.clone(),
                 };
-                let position = state.get("t").and_then(serde_json::Value::as_f64);
-                let duration = state.get("d").and_then(serde_json::Value::as_f64);
-                let paused = state.get("paused").and_then(serde_json::Value::as_bool);
-                let buffered_end = state.get("buffered").and_then(serde_json::Value::as_f64);
-                let _ = this.update(cx, |view, cx| {
-                    if let Some(t) = position {
-                        view.player_state.position_secs = t;
+                let snapshot = parse_player_snapshot(&state);
+                let _ = this.update_in(cx, |view, window, cx| {
+                    // `apply_player_snapshot` has no `Window`, so it
+                    // returns counter-fallback commands for the
+                    // caller (which has one) to execute.
+                    let pending = view.apply_player_snapshot(
+                        &snapshot,
+                        &mut empty_polls,
+                        &mut had_error_note,
+                    );
+                    for command in pending {
+                        view.handle_player_command(command, window, cx);
                     }
-                    if let Some(d) = duration {
-                        if d > 0.0 {
-                            view.player_state.duration_secs = d;
+                    // Apply a pending history resume once the bridge
+                    // reports a positive duration (on the first poll
+                    // the `started` play above may already have fired —
+                    // that is fine, the seek lands within a poll or
+                    // two). Near the end (`pos >= d - 5`) the resume is
+                    // dropped deliberately and playback continues from
+                    // the beginning. Duration still unknown: keep the
+                    // pending position for the next poll.
+                    if matches!(view.page, Page::Player) && view.player_state.can_embed {
+                        if let Some(pos) = view.pending_resume_secs {
+                            if let Some(duration) =
+                                snapshot.duration.filter(|duration| *duration > 0.0)
+                            {
+                                view.pending_resume_secs = None;
+                                if pos < duration - 5.0 {
+                                    view.eval_player_js(
+                                        cx,
+                                        &format!("window.__vistora?.seek({pos:.3})"),
+                                    );
+                                    view.eval_player_js(cx, "window.__vistora?.play()");
+                                }
+                            }
                         }
-                    }
-                    if let Some(paused) = paused {
-                        view.player_state.playing = !paused;
-                    }
-                    if let (Some(t), Some(buffered)) = (position, buffered_end) {
-                        view.player_state.buffering = buffered < t + 2.0;
                     }
                     cx.notify();
                 });
@@ -921,7 +2169,219 @@ impl VistoraView {
         self.tasks.push(task);
     }
 
+    /// Decode `esc`/`fs` counter increases into fallback commands
+    /// (the page may have eaten the keydown or the IPC post may
+    /// have no-opped, so an increased counter is the reliable
+    /// signal). A counter whose IPC execution is still recent
+    /// ([`ipc_recent`]) is suppressed; the recorded counters
+    /// always advance to the snapshot values, so a suppressed
+    /// fire is not retried and a reload-reset decrease simply
+    /// re-baselines without firing.
+    fn gesture_fallback_commands(
+        &mut self,
+        snapshot: &PlayerSnapshot,
+        now: Instant,
+    ) -> Vec<PlayerCommand> {
+        let mut pending: Vec<PlayerCommand> = Vec::new();
+        if command_should_fire(self.last_esc_seq, snapshot.esc_seq)
+            && !ipc_recent(self.last_ipc_at, IPC_KIND_BACK, now)
+        {
+            pending.push(PlayerCommand::Escape);
+        }
+        self.last_esc_seq = snapshot.esc_seq;
+        if command_should_fire(self.last_fs_seq, snapshot.fs_seq)
+            && !ipc_recent(self.last_ipc_at, IPC_KIND_FULLSCREEN, now)
+        {
+            pending.push(PlayerCommand::Fullscreen);
+        }
+        self.last_fs_seq = snapshot.fs_seq;
+        pending
+    }
+
+    /// Apply one polling snapshot to `player_state` (see the error
+    /// state machine documented on [`Self::start_player_polling`]).
+    /// `empty_polls`/`had_error_note` are the polling closure's stall
+    /// tracking, passed in because Retry clears `error_note` from
+    /// `handle_player_command` where the counter is unreachable.
+    ///
+    /// Returns gesture-fallback commands decoded from the `esc`/`fs`
+    /// counters (see [`PlayerSnapshot::esc_seq`]) for the caller to
+    /// execute via [`Self::handle_player_command`]: this fn has no
+    /// `&mut Window`, which the Fullscreen/Back arms need. A counter
+    /// increase fires its command unless the IPC path already
+    /// executed the same gesture within [`IPC_DEDUP_WINDOW`]
+    /// ([`ipc_recent`]); the recorded counters always advance to
+    /// the snapshot values, so a suppressed fire is not retried and
+    /// a reload-reset decrease simply re-baselines without firing.
+    fn apply_player_snapshot(
+        &mut self,
+        snapshot: &PlayerSnapshot,
+        empty_polls: &mut u32,
+        had_error_note: &mut bool,
+    ) -> Vec<PlayerCommand> {
+        // Pointer activity inside the WebView never reaches GPUI
+        // mouse-move (the native child surface owns those events),
+        // so the bridge reports its own idle time: fold it into the
+        // same activity instant the GPUI-side listener maintains.
+        // Taking the max keeps whichever source is fresher.
+        if let Some(idle_ms) = snapshot.idle_ms {
+            if let Some(activity) = activity_instant_from_idle(Instant::now(), idle_ms) {
+                if activity > self.last_pointer_activity {
+                    self.last_pointer_activity = activity;
+                }
+            }
+        }
+        // Diagnostic: a changed page-side lastKey proves keydowns
+        // reach the WebView page (vs. swallowed before it).
+        if !snapshot.last_key.is_empty() && snapshot.last_key != self.last_page_key {
+            eprintln!(
+                "playr/vistora: page keydown lastKey={:?} esc={} fs={}",
+                snapshot.last_key, snapshot.esc_seq, snapshot.fs_seq
+            );
+            self.last_page_key.clone_from(&snapshot.last_key);
+        }
+        // Gesture counters before every other section — including
+        // the latched-unsupported skip below: Esc must still leave
+        // (or exit fullscreen on) a latched failure page.
+        let pending = self.gesture_fallback_commands(snapshot, Instant::now());
+        // Retry clears `error_note`; detect the transition and
+        // restart the stall count so the retry gets a full threshold
+        // before re-flagging.
+        if *had_error_note && self.player_state.error_note.is_none() && self.player_state.can_embed
+        {
+            *empty_polls = 0;
+        }
+        if let Some(t) = snapshot.position {
+            self.player_state.position_secs = t;
+        }
+        if let Some(d) = snapshot.duration {
+            if d > 0.0 {
+                self.player_state.duration_secs = d;
+            }
+        }
+        // Latched unsupported failure: position/duration above are the
+        // only fields still applied. Skip everything else so the
+        // latched notes are not overwritten every tick.
+        let latched_unsupported = !self.player_state.can_embed;
+        if !latched_unsupported {
+            if let Some(paused) = snapshot.paused {
+                self.player_state.playing = !paused;
+            }
+            if snapshot.error_code != 0 {
+                *empty_polls = 0;
+                match error_surface_for(snapshot.error_code, &snapshot.error_message) {
+                    ErrorSurface::Unsupported { note, reason } => {
+                        // Genuine unsupported media: latch the failure
+                        // page. The external offer (and button) exists
+                        // only in IntegratedFallback mode.
+                        let offer = self.settings.playback_mode.allows_fallback_offer();
+                        self.player_state.can_embed = false;
+                        self.player_state.embed_note = Some(note);
+                        self.player_state.external_allowed = offer;
+                        self.player_state.fallback_reason = offer.then_some(reason);
+                        self.player_state.error_note = None;
+                        self.player_state.buffering = false;
+                    }
+                    ErrorSurface::Temporary { note } => {
+                        self.player_state.error_note = Some(note);
+                        self.player_state.buffering = false;
+                    }
+                    ErrorSurface::None => {}
+                }
+            } else if snapshot_has_no_video(snapshot)
+                && !self
+                    .player_media
+                    .as_ref()
+                    .and_then(|media| media.play_target.as_deref())
+                    .is_some_and(is_audio_only_target)
+            {
+                // Audio is playing but no video track was decoded
+                // (the engine dropped an undecodable video track
+                // without firing a media error): latch the same
+                // unsupported-failure page as a decoder error. Audio
+                // files legitimately have no video track and skip this.
+                *empty_polls = 0;
+                let offer = self.settings.playback_mode.allows_fallback_offer();
+                self.player_state.can_embed = false;
+                self.player_state.embed_note = Some(
+                    "The integrated player is playing audio but no video \
+                     track could be decoded."
+                        .to_string(),
+                );
+                self.player_state.external_allowed = offer;
+                self.player_state.fallback_reason =
+                    offer.then_some(FallbackReason::UnsupportedMedia.to_string());
+                self.player_state.error_note = None;
+                self.player_state.buffering = false;
+            } else if snapshot_is_empty(
+                snapshot.position,
+                snapshot.duration,
+                snapshot.paused,
+                snapshot.buffered,
+            ) {
+                *empty_polls = empty_polls.saturating_add(1);
+                if stall_should_flag(*empty_polls) {
+                    self.player_state.error_note = Some(
+                        "Still loading — the integrated player hasn't \
+                         received any media yet."
+                            .to_string(),
+                    );
+                    self.player_state.buffering = false;
+                } else if self.player_state.error_note.is_none() {
+                    if let (Some(t), Some(buffered)) = (snapshot.position, snapshot.buffered) {
+                        self.player_state.buffering = buffered < t + 2.0;
+                    }
+                }
+            } else {
+                // Media has arrived: reset the stall count and clear
+                // any temporary-failure note.
+                *empty_polls = 0;
+                self.player_state.error_note = None;
+                if let (Some(t), Some(buffered)) = (snapshot.position, snapshot.buffered) {
+                    self.player_state.buffering = buffered < t + 2.0;
+                }
+            }
+        }
+        *had_error_note = self.player_state.error_note.is_some();
+        pending
+    }
+
     fn play_external(&mut self, media: &MediaRef, cx: &mut Context<Self>) {
+        // Consume the one-shot fallback position first so a blocked or
+        // target-less launch cannot leak it into a later fresh play.
+        let pending_fallback_position = self.pending_fallback_position.take();
+        // Start-position precedence: a mid-playback `OpenExternal`
+        // handoff (`pending_fallback_position`, the live embedded
+        // position captured before `close_player`) always wins.
+        // Fresh plays — AlwaysExternal mode, web-page targets resolved
+        // by yt-dlp, and direct files/URLs/magnets, where `run()`
+        // passes no start position of its own (`play`/`magnet` get
+        // `None`) — resume from history instead, mirroring the
+        // embedded player's conversion; `resume_position_secs` already
+        // filters positions `<= 3s`, and no history entry yields `None`
+        // (beginning). Direct files: `media.title` is the file stem,
+        // the same stem-ish title CLI/GUI plays of that file record,
+        // so the normalized history match finds it when present.
+        //
+        // Title targets are the one path where `run()` also resumes
+        // internally (`find_with_episode` looks up `hit.title` in
+        // history, `> 0` only) — harmless duplication: that arg is
+        // emitted by `build_full` before `player_args`, and ours
+        // travels as `player_args`, so ours lands later and wins
+        // (and carries the `> 3s`/episode-aware filtering). The GUI
+        // never passes `--continue`; no near-end guard is possible
+        // here (no duration is known), so a near-end resume simply
+        // plays the tail in VLC/mpv.
+        let start_position = pending_fallback_position.or_else(|| {
+            history_service::resume_position_secs(&media.title, media.episode_label.as_deref())
+                .and_then(|secs| u32::try_from(secs).ok())
+                .map(f64::from)
+        });
+        // Duplicate-launch guard: a launch is already in flight (e.g.
+        // an `OpenExternal` double-click). Status stays untouched.
+        if self.external_launch_in_progress {
+            return;
+        }
         let Some(target) = media.play_target.clone() else {
             self.status = Some(format!(
                 "No playable source confirmed for “{}” yet",
@@ -930,6 +2390,7 @@ impl VistoraView {
             cx.notify();
             return;
         };
+        self.external_launch_in_progress = true;
         self.status = Some(format!("Playing “{}” in your player…", media.title));
         cx.notify();
         let (tx, rx) = mpsc::channel::<PlaybackEvent>();
@@ -942,15 +2403,27 @@ impl VistoraView {
             .clone_from(&self.settings.subtitle_lang);
         request.ytdlp_bin.clone_from(&self.settings.ytdlp_bin);
         request.vpn_iface.clone_from(&self.settings.vpn_iface);
+        // `start_position` above already encodes the precedence
+        // (pending fallback > history resume > beginning);
+        // `start_args` re-checks finiteness/`> 1.0` downstream.
+        request.start_position_secs = start_position;
         playback_service::play(request, move |event| {
             let _ = tx.send(event);
         });
         let task = cx.spawn(async move |this, cx| {
             let event = cx.background_spawn(async move { rx.recv() }).await;
             let _ = this.update(cx, |view, cx| {
+                // Cleared on every completion path — success, playback
+                // error, and even a dead channel — so the guard can
+                // never stick.
+                view.external_launch_in_progress = false;
                 if let Ok(PlaybackEvent::Finished { title, outcome }) = event {
                     view.status = Some(if outcome == "Finished" {
                         format!("Finished “{title}”")
+                    } else if outcome.contains("player not found") {
+                        format!(
+                            "Stopped “{title}”: {outcome} Install VLC or choose mpv in Settings."
+                        )
                     } else {
                         format!("Stopped “{title}”: {outcome}")
                     });
@@ -964,9 +2437,11 @@ impl VistoraView {
         self.tasks.push(task);
     }
 
-    // Quit is application-level; the listener signature still needs `&mut self`.
-    #[allow(clippy::unused_self)]
     fn on_quit(&mut self, _: &Quit, _window: &mut Window, cx: &mut Context<Self>) {
+        self.serve_generation = self.serve_generation.saturating_add(1);
+        if let Some(handle) = self.served_player.take() {
+            handle.close();
+        }
         cx.quit();
     }
 
@@ -1021,11 +2496,161 @@ impl VistoraView {
     }
 
     fn on_player_back(&mut self, _: &PlayerBack, window: &mut Window, cx: &mut Context<Self>) {
-        self.handle_player_command(PlayerCommand::Back, window, cx);
+        // Keyboard Esc: exit fullscreen only — never leave the
+        // player (that is the Back button's job).
+        self.handle_player_command(PlayerCommand::Escape, window, cx);
+    }
+
+    /// Toggle OS fullscreen for the player, recording the change
+    /// time. Our flag is authoritative: the platform toggle is an
+    /// async request to the window manager whose effect
+    /// `is_fullscreen` only reflects after its reply, so reading it
+    /// back immediately (the old code) intermittently desynced the
+    /// flag and broke Esc-exits-fullscreen.
+    fn set_player_fullscreen(&mut self, window: &Window, value: bool) {
+        if value == self.player_fullscreen {
+            return;
+        }
+        window.toggle_fullscreen();
+        self.player_fullscreen = value;
+        self.fullscreen_set_at = Some(Instant::now());
+    }
+
+    /// Advance the chrome animation toward `desired` visibility and
+    /// return the current progress (1 = fully shown, 0 = hidden).
+    /// Reversals start from the in-flight progress, never snap.
+    fn sync_chrome(&mut self, desired: bool) -> f32 {
+        let now = Instant::now();
+        let target = if desired { 1.0 } else { 0.0 };
+        let (current, settled) = match self.chrome_phase {
+            ChromePhase::Visible => (1.0, true),
+            ChromePhase::Hidden => (0.0, true),
+            ChromePhase::Animating { from, to, started } => {
+                let progress = chrome_anim_progress(from, to, started, now);
+                let done = now.duration_since(started) >= CHROME_ANIM;
+                (progress, done)
+            }
+        };
+        if settled {
+            let done = (desired && current >= 1.0) || (!desired && current <= 0.0);
+            if done {
+                self.chrome_phase = if desired {
+                    ChromePhase::Visible
+                } else {
+                    ChromePhase::Hidden
+                };
+            } else {
+                self.chrome_phase = ChromePhase::Animating {
+                    from: current,
+                    to: target,
+                    started: now,
+                };
+            }
+            return current;
+        }
+        // Mid-animation: keep heading to `target`; reverse if flipped.
+        let heading_to_target = match self.chrome_phase {
+            ChromePhase::Animating { to, .. } => (to - target).abs() < f32::EPSILON,
+            ChromePhase::Visible | ChromePhase::Hidden => false,
+        };
+        if !heading_to_target {
+            self.chrome_phase = ChromePhase::Animating {
+                from: current,
+                to: target,
+                started: now,
+            };
+        }
+        current
+    }
+
+    /// Pointer press anywhere in the shell (GPUI receives these
+    /// even over the WebView: gpui-webview forwards presses to
+    /// GPUI). On the player page, reclaim GPUI focus for the root
+    /// handle: gpui-webview's press forwarding gives the page X
+    /// focus + GPUI focus to the WebView handle, after which keys
+    /// reach neither GPUI dispatch (wrong focus chain) nor,
+    /// under XWayland, the web content reliably — Esc/arrows/
+    /// space all went dead until GPUI chrome was clicked. Taking
+    /// root focus here hands X focus back to the GPUI window
+    /// (gpui-webview releases the page when GPUI focus moves), so
+    /// PLAYER_CONTEXT bindings receive every key. The page-local
+    /// JS handlers (click toggle etc.) still get the native press
+    /// on the surface itself; both paths coexist.
+    fn on_player_pointer_down(
+        &mut self,
+        _: &gpui_kit::MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.page == Page::Player {
+            self.focus.focus(window, cx);
+        }
+    }
+
+    /// GPUI-side pointer activity (moves over chrome; moves over
+    /// the WebView surface itself arrive via the bridge idle report
+    /// in polling instead). Refreshes the fullscreen chrome timer.
+    fn on_pointer_move(
+        &mut self,
+        event: &gpui_kit::MouseMoveEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.last_mouse_pos == Some(event.position) {
+            return;
+        }
+        self.last_mouse_pos = Some(event.position);
+        self.last_pointer_activity = Instant::now();
+        if self.player_fullscreen {
+            cx.notify();
+        }
+    }
+
+    /// Sync fullscreen layout state for this frame and compute the
+    /// transport-chrome visibility. Returns whether the chromeless
+    /// fullscreen player layout applies.
+    ///
+    /// Fullscreen is a player-only layout: the video fills the
+    /// window with no app chrome around it. The flag stays truthful:
+    /// a window-manager exit clears it, and navigating away from the
+    /// player exits fullscreen instead of stranding the shell
+    /// chromeless. Transport chrome auto-hides while idle during
+    /// fullscreen playback (polling notifies every ~700ms, so the
+    /// timeout lands without timer plumbing) and returns on the
+    /// next pointer move.
+    fn sync_fullscreen_layout(&mut self, window: &Window) -> bool {
+        if self.player_fullscreen && self.page != Page::Player {
+            // Leaving the player always exits fullscreen. Toggle
+            // unconditionally on our flag: a still-pending enter
+            // request is cancelled by the paired toggle, and a
+            // settled window simply toggles off.
+            self.set_player_fullscreen(window, false);
+        } else if self.player_fullscreen
+            && !window.is_fullscreen()
+            && self
+                .fullscreen_set_at
+                .is_some_and(|at| at.elapsed() > FULLSCREEN_GRACE)
+        {
+            // Our toggle settled long ago but the window is not
+            // fullscreen: the WM exited it behind our back. Trust
+            // the window now (until the grace elapses, is_fullscreen
+            // may merely be reporting the pre-toggle state).
+            self.player_fullscreen = false;
+            self.fullscreen_set_at = None;
+        }
+        let fullscreen_player = self.page == Page::Player && self.player_fullscreen;
+        let desired = chrome_visible(
+            fullscreen_player,
+            self.player_state.playing,
+            self.player_state.can_embed,
+            self.last_pointer_activity.elapsed(),
+        );
+        self.player_state.chrome_progress = self.sync_chrome(desired);
+        fullscreen_player
     }
 
     fn on_focus_search(&mut self, _: &FocusSearch, window: &mut Window, cx: &mut Context<Self>) {
-        self.close_player();
+        self.close_player(cx);
         self.page = Page::Search;
         let handle = gpui_kit::Focusable::focus_handle(self.search.read(cx), cx);
         handle.focus(window, cx);
@@ -1044,7 +2669,7 @@ impl VistoraView {
             self.diagnostics.as_ref(),
             handlers.save_settings.clone(),
             handlers.cycle_quality.clone(),
-            handlers.cycle_embedded.clone(),
+            handlers.cycle_playback.clone(),
             cx,
         )
         .into_any_element()
@@ -1123,6 +2748,7 @@ impl VistoraView {
                 },
                 handlers.play.clone(),
                 handlers.watch.clone(),
+                handlers.report.clone(),
                 cx,
             )
             .into_any_element(),
@@ -1165,7 +2791,7 @@ impl VistoraView {
         }
     }
 
-    /// Player-page and embedded-player toggle callbacks.
+    /// Player-page and playback-mode cycle callbacks.
     fn build_player_handlers(
         entity: &Entity<Self>,
     ) -> (
@@ -1180,16 +2806,18 @@ impl VistoraView {
                 });
             })
         };
-        let on_cycle_embedded: pages::settings::SettingsHandler = {
+        let on_cycle_playback: pages::settings::SettingsHandler = {
             let entity = entity.clone();
             Rc::new(move |_window, cx| {
                 entity.update(cx, |view, cx| {
-                    view.settings.embedded_player = !view.settings.embedded_player;
+                    view.settings.playback_mode = view.settings.playback_mode.next();
+                    view.settings.embedded_player =
+                        view.settings.playback_mode != PlaybackMode::AlwaysExternal;
                     cx.notify();
                 });
             })
         };
-        (on_player, on_cycle_embedded)
+        (on_player, on_cycle_playback)
     }
 
     /// Explore/Search filter-state callbacks.
@@ -1221,6 +2849,7 @@ impl VistoraView {
     }
 
     /// Build every page/shell callback from the view's entity handle.
+    #[allow(clippy::too_many_lines)]
     fn build_handlers(
         entity: &Entity<Self>,
     ) -> (
@@ -1233,7 +2862,7 @@ impl VistoraView {
             Rc::new(move |page, _window, cx| {
                 entity.update(cx, |view, cx| {
                     if page != Page::Player {
-                        view.close_player();
+                        view.close_player(cx);
                     }
                     view.page = page;
                     cx.notify();
@@ -1267,7 +2896,21 @@ impl VistoraView {
                 entity.update(cx, |view, cx| view.play_media(&media, window, cx));
             })
         };
-        let (on_player, on_cycle_embedded) = Self::build_player_handlers(entity);
+        let (on_player, on_cycle_playback) = Self::build_player_handlers(entity);
+        let on_report: pages::details::ReportHandler = {
+            let entity = entity.clone();
+            Rc::new(move |media, _window, cx| {
+                entity.update(cx, |view, cx| {
+                    view.status = Some(
+                        match report_service::report_title(&media.title, &media.source_label) {
+                            Ok(()) => format!("Reported “{}” for admin review", media.title),
+                            Err(message) => format!("Couldn’t report “{}”: {message}", media.title),
+                        },
+                    );
+                    cx.notify();
+                });
+            })
+        };
         let on_remove: pages::watchlist::RemoveHandler = {
             let entity = entity.clone();
             Rc::new(move |id, _window, cx| {
@@ -1313,7 +2956,8 @@ impl VistoraView {
                 set_search_filters: on_set_search_filters,
                 save_settings: on_save_settings,
                 cycle_quality: on_cycle_quality,
-                cycle_embedded: on_cycle_embedded,
+                cycle_playback: on_cycle_playback,
+                report: on_report,
                 player: on_player,
             },
         )
@@ -1365,7 +3009,11 @@ impl VistoraView {
                     Some(value)
                 }
             },
-            embedded_player: self.settings.embedded_player,
+            playback_mode: self.settings.playback_mode,
+            embedded_player: self.settings.playback_mode != PlaybackMode::AlwaysExternal,
+            // Legacy/ignored field (see settings_service): blocking is
+            // always on, so saves always write `true`.
+            safe_filter: true,
         }
         .normalized();
         match settings_service::save(&settings) {
@@ -1422,7 +3070,8 @@ struct PageHandlers {
     set_search_filters: pages::explore::SetFiltersHandler,
     save_settings: pages::settings::SettingsHandler,
     cycle_quality: pages::settings::SettingsHandler,
-    cycle_embedded: pages::settings::SettingsHandler,
+    cycle_playback: pages::settings::SettingsHandler,
+    report: pages::details::ReportHandler,
     player: pages::player::PlayerHandler,
 }
 
@@ -1431,6 +3080,14 @@ impl Render for VistoraView {
         let entity = cx.entity().clone();
 
         let (on_select, on_toggle, handlers) = Self::build_handlers(&entity);
+
+        let fullscreen_player = self.sync_fullscreen_layout(window);
+        let status_to_show = if fullscreen_player {
+            None
+        } else {
+            self.status.clone()
+        };
+
         let content = self.render_page(&handlers, window, cx);
         // The player needs a definite height: inside the scroll container
         // its flex-1 video area would otherwise collapse to the WebView's
@@ -1457,23 +3114,32 @@ impl Render for VistoraView {
             .on_action(cx.listener(Self::on_player_fullscreen))
             .on_action(cx.listener(Self::on_player_mute))
             .on_action(cx.listener(Self::on_player_back))
+            .on_mouse_move(cx.listener(Self::on_pointer_move))
+            .on_mouse_down(
+                gpui_kit::MouseButton::Left,
+                cx.listener(Self::on_player_pointer_down),
+            )
             .size_full()
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
-            .child(
-                TitleBar::new().child(
-                    div()
-                        .text_sm()
-                        .text_color(cx.theme().muted_foreground)
-                        .child("Your movies. Your streams. One player."),
-                ),
-            )
-            .child(components::topbar::render(
-                &self.search.clone(),
-                on_toggle,
-                cx,
-            ))
-            .when_some(self.status.clone(), |this, status| {
+            .when(!fullscreen_player, |this| {
+                this.child(
+                    TitleBar::new().child(
+                        div()
+                            .text_sm()
+                            .text_color(cx.theme().muted_foreground)
+                            .child("Your movies. Your streams. One player."),
+                    ),
+                )
+            })
+            .when(!fullscreen_player, |this| {
+                this.child(components::topbar::render(
+                    &self.search.clone(),
+                    on_toggle,
+                    cx,
+                ))
+            })
+            .when_some(status_to_show, |this, status| {
                 this.child(
                     div()
                         .px_4()
@@ -1489,12 +3155,14 @@ impl Render for VistoraView {
                     .items_stretch()
                     .flex_1()
                     .min_h_0()
-                    .child(components::sidebar::render(
-                        self.page,
-                        self.collapsed,
-                        on_select,
-                        cx,
-                    ))
+                    .when(!fullscreen_player, |this| {
+                        this.child(components::sidebar::render(
+                            self.page,
+                            self.collapsed,
+                            on_select,
+                            cx,
+                        ))
+                    })
                     .child(
                         div()
                             .id("page-scroll")
@@ -1511,7 +3179,15 @@ impl Render for VistoraView {
 
 #[cfg(test)]
 mod tests {
-    use super::clean_title_for_lookup;
+    use super::{
+        activity_instant_from_idle, chrome_anim_progress, chrome_visible, clean_title_for_lookup,
+        command_should_fire, debounce_allows, error_surface_for, ipc_recent, is_audio_only_target,
+        player_command_for_ipc, snapshot_has_no_video, snapshot_is_empty, stall_should_flag,
+        ErrorSurface, PlayerCommand, PlayerSnapshot, CHROME_ANIM, CHROME_IDLE_HIDE,
+        COMMAND_DEBOUNCE, IPC_DEDUP_WINDOW, IPC_KIND_BACK, IPC_KIND_FULLSCREEN,
+        STALL_POLL_THRESHOLD,
+    };
+    use std::time::{Duration, Instant};
 
     #[test]
     fn clean_title_cuts_at_year_and_quality_tokens() {
@@ -1529,5 +3205,314 @@ mod tests {
             "Spiderman No Way Home"
         );
         assert_eq!(clean_title_for_lookup("  "), "  ".trim());
+    }
+
+    fn snapshot(
+        position: Option<f64>,
+        error_code: i64,
+        video_width: f64,
+        video_tracks: i64,
+    ) -> PlayerSnapshot {
+        PlayerSnapshot {
+            position,
+            duration: None,
+            paused: None,
+            buffered: None,
+            error_code,
+            error_message: String::new(),
+            video_width,
+            video_tracks,
+            idle_ms: None,
+            esc_seq: 0,
+            fs_seq: 0,
+            last_key: String::new(),
+        }
+    }
+
+    #[test]
+    fn no_video_snapshot_detects_audio_only_playback() {
+        // Advancing position, no tracks, no decoded frames: latched.
+        assert!(snapshot_has_no_video(&snapshot(Some(3.0), 0, 0.0, 0)));
+        // Warm-up, real video, unreported tracks, and media errors
+        // must never latch from this signal.
+        assert!(!snapshot_has_no_video(&snapshot(Some(1.0), 0, 0.0, 0)));
+        assert!(!snapshot_has_no_video(&snapshot(Some(3.0), 0, 1920.0, 1)));
+        assert!(!snapshot_has_no_video(&snapshot(Some(3.0), 0, 0.0, -1)));
+        assert!(!snapshot_has_no_video(&snapshot(Some(3.0), 4, 0.0, 0)));
+        assert!(!snapshot_has_no_video(&snapshot(None, 0, 0.0, 0)));
+    }
+
+    #[test]
+    fn audio_only_targets_are_recognised_by_extension() {
+        for target in [
+            "/home/u/song.mp3",
+            "track.FLAC?token=1",
+            "https://cdn.example.com/a.opus",
+            "/music/album.m4a",
+        ] {
+            assert!(is_audio_only_target(target), "{target:?}");
+        }
+        for target in [
+            "/films/morphology.mp4",
+            "Sintel",
+            "https://x.test/movie.mkv",
+        ] {
+            assert!(!is_audio_only_target(target), "{target:?}");
+        }
+    }
+
+    #[test]
+    fn chrome_hides_only_when_fullscreen_playing_and_idle() {
+        let idle = CHROME_IDLE_HIDE + Duration::from_secs(1);
+        let fresh = Duration::from_millis(10);
+        // Fullscreen + playing + idle past the threshold: hidden.
+        assert!(!chrome_visible(true, true, true, idle));
+        // Any recent activity: shown.
+        assert!(chrome_visible(true, true, true, fresh));
+        assert!(chrome_visible(
+            true,
+            true,
+            true,
+            Duration::from_millis(2900)
+        ));
+        assert!(!chrome_visible(
+            true,
+            true,
+            true,
+            CHROME_IDLE_HIDE + Duration::from_millis(1)
+        ));
+        // Paused, windowed, and failure/offer pages always show.
+        assert!(chrome_visible(true, false, true, idle));
+        assert!(chrome_visible(false, true, true, idle));
+        assert!(chrome_visible(true, true, false, idle));
+    }
+
+    #[test]
+    fn chrome_animation_eases_between_endpoints() {
+        let start = Instant::now();
+        // Hide: 1 -> 0 over CHROME_ANIM (easeOutQuad: fast start).
+        assert_eq!(chrome_anim_progress(1.0, 0.0, start, start), 1.0);
+        assert_eq!(
+            chrome_anim_progress(1.0, 0.0, start, start + CHROME_ANIM),
+            0.0
+        );
+        assert_eq!(
+            chrome_anim_progress(1.0, 0.0, start, start + CHROME_ANIM * 4),
+            0.0
+        );
+        let mid = chrome_anim_progress(1.0, 0.0, start, start + CHROME_ANIM / 2);
+        assert!((mid - 0.25).abs() < 0.01, "easeOutQuad midpoint: {mid}");
+        // Show: 0 -> 1.
+        assert_eq!(chrome_anim_progress(0.0, 1.0, start, start), 0.0);
+        assert_eq!(
+            chrome_anim_progress(0.0, 1.0, start, start + CHROME_ANIM),
+            1.0
+        );
+        // Reversal midpoint: from mid-progress toward the other end.
+        let reversed = chrome_anim_progress(0.25, 1.0, start, start + CHROME_ANIM);
+        assert_eq!(reversed, 1.0);
+    }
+
+    #[test]
+    fn command_debounce_collapses_duplicate_deliveries() {
+        let t0 = Instant::now();
+        // Never ran: allowed. Duplicate inside the window: dropped.
+        assert!(debounce_allows(None, t0));
+        assert!(!debounce_allows(Some(t0), t0));
+        assert!(!debounce_allows(Some(t0), t0 + Duration::from_millis(599)));
+        // After the window, a deliberate repeat press goes through.
+        assert!(debounce_allows(Some(t0), t0 + COMMAND_DEBOUNCE));
+        assert!(debounce_allows(
+            Some(t0),
+            t0 + COMMAND_DEBOUNCE + Duration::from_secs(5)
+        ));
+        // A future-dated record counts as recent (blocked).
+        assert!(!debounce_allows(Some(t0 + Duration::from_secs(1)), t0));
+    }
+
+    #[test]
+    fn activity_instant_from_idle_rejects_garbage() {
+        let now = Instant::now();
+        let at = activity_instant_from_idle(now, 1500.0).expect("valid idle");
+        assert!(at < now);
+        assert!(now.duration_since(at) >= Duration::from_millis(1500));
+        assert_eq!(activity_instant_from_idle(now, -1.0), None);
+        assert_eq!(activity_instant_from_idle(now, f64::NAN), None);
+        assert_eq!(activity_instant_from_idle(now, f64::INFINITY), None);
+    }
+
+    #[test]
+    fn ipc_bodies_map_to_player_commands() {
+        use crate::vistora::services::stream_format_service::{IPC_BACK, IPC_FULLSCREEN};
+
+        // Exact page-side bodies.
+        assert_eq!(
+            player_command_for_ipc(IPC_FULLSCREEN),
+            Some(PlayerCommand::Fullscreen)
+        );
+        assert_eq!(
+            player_command_for_ipc(IPC_BACK),
+            Some(PlayerCommand::Escape)
+        );
+        // Surrounding whitespace is trimmed.
+        assert_eq!(
+            player_command_for_ipc(&format!("  {IPC_FULLSCREEN}\n")),
+            Some(PlayerCommand::Fullscreen)
+        );
+        assert_eq!(
+            player_command_for_ipc(&format!("\t{IPC_BACK} ")),
+            Some(PlayerCommand::Escape)
+        );
+        // Unknown and empty bodies are not commands.
+        assert_eq!(player_command_for_ipc("vistora-play"), None);
+        assert_eq!(player_command_for_ipc(""), None);
+        assert_eq!(player_command_for_ipc("   "), None);
+    }
+
+    #[test]
+    fn gesture_seq_fires_only_on_increase() {
+        // Baseline and steady state: no gesture, no fire.
+        assert!(!command_should_fire(0, 0));
+        assert!(!command_should_fire(3, 3));
+        // Each new gesture increments the counter exactly once.
+        assert!(command_should_fire(0, 1));
+        assert!(command_should_fire(3, 4));
+        // A jump (gestures between polls) still fires once.
+        assert!(command_should_fire(3, 7));
+        // Counter reset (page reload) decreases: re-baseline, no fire.
+        assert!(!command_should_fire(5, 0));
+        assert!(!command_should_fire(5, 3));
+    }
+
+    #[test]
+    fn ipc_recent_matches_same_kind_within_dedup_window() {
+        let t0 = Instant::now();
+        // No IPC execution recorded yet.
+        assert!(!ipc_recent(None, IPC_KIND_BACK, t0));
+        // Same kind, now and just inside the window edge.
+        assert!(ipc_recent(Some((IPC_KIND_BACK, t0)), IPC_KIND_BACK, t0));
+        assert!(ipc_recent(
+            Some((IPC_KIND_BACK, t0)),
+            IPC_KIND_BACK,
+            t0 + IPC_DEDUP_WINDOW,
+        ));
+        assert!(ipc_recent(
+            Some((IPC_KIND_FULLSCREEN, t0)),
+            IPC_KIND_FULLSCREEN,
+            t0 + Duration::from_millis(700),
+        ));
+        // Past the window the record is stale: fire again.
+        assert!(!ipc_recent(
+            Some((IPC_KIND_BACK, t0)),
+            IPC_KIND_BACK,
+            t0 + IPC_DEDUP_WINDOW + Duration::from_millis(1),
+        ));
+        assert!(!ipc_recent(
+            Some((IPC_KIND_BACK, t0)),
+            IPC_KIND_BACK,
+            t0 + Duration::from_secs(60),
+        ));
+        // A different kind never suppresses, however fresh.
+        assert!(!ipc_recent(
+            Some((IPC_KIND_FULLSCREEN, t0)),
+            IPC_KIND_BACK,
+            t0 + Duration::from_millis(10),
+        ));
+        assert!(!ipc_recent(
+            Some((IPC_KIND_BACK, t0)),
+            IPC_KIND_FULLSCREEN,
+            t0 + Duration::from_millis(10),
+        ));
+        // A timestamp ahead of `now` is not "recent".
+        assert!(!ipc_recent(
+            Some((IPC_KIND_BACK, t0 + Duration::from_secs(1))),
+            IPC_KIND_BACK,
+            t0,
+        ));
+    }
+
+    #[test]
+    fn stall_flags_only_at_threshold() {
+        assert!(!stall_should_flag(0));
+        assert!(!stall_should_flag(STALL_POLL_THRESHOLD - 1));
+        assert!(stall_should_flag(STALL_POLL_THRESHOLD));
+        assert!(stall_should_flag(STALL_POLL_THRESHOLD + 5));
+    }
+
+    #[test]
+    fn snapshot_emptiness() {
+        // Nothing received yet (and bridge-not-ready missing fields).
+        assert!(snapshot_is_empty(None, None, None, None));
+        assert!(snapshot_is_empty(
+            Some(0.0),
+            Some(0.0),
+            Some(true),
+            Some(0.0)
+        ));
+        // Any sign of media makes it non-empty.
+        assert!(!snapshot_is_empty(
+            Some(0.0),
+            Some(42.0),
+            Some(true),
+            Some(0.0)
+        ));
+        assert!(!snapshot_is_empty(
+            Some(0.0),
+            Some(0.0),
+            Some(true),
+            Some(3.0)
+        ));
+        assert!(!snapshot_is_empty(
+            Some(0.0),
+            Some(0.0),
+            Some(false),
+            Some(0.0)
+        ));
+        assert!(!snapshot_is_empty(
+            Some(1.5),
+            Some(0.0),
+            Some(true),
+            Some(0.0)
+        ));
+    }
+
+    #[test]
+    fn media_error_codes_surface() {
+        // HTMLMediaElement codes: 1 aborted, 2 network, 3 decode,
+        // 4 src-not-supported.
+        assert_eq!(error_surface_for(0, ""), ErrorSurface::None);
+        for code in [3, 4] {
+            assert!(
+                matches!(
+                    error_surface_for(code, ""),
+                    ErrorSurface::Unsupported { .. }
+                ),
+                "code {code} should latch unsupported"
+            );
+        }
+        for code in [1, 2, 99] {
+            assert!(
+                matches!(error_surface_for(code, ""), ErrorSurface::Temporary { .. }),
+                "code {code} should be temporary, never unsupported"
+            );
+        }
+        // Unsupported note names the browser's message when present.
+        match error_surface_for(4, "MEDIA_ERR_SRC_NOT_SUPPORTED") {
+            ErrorSurface::Unsupported { note, reason } => {
+                assert!(note.contains("MEDIA_ERR_SRC_NOT_SUPPORTED"), "{note}");
+                assert!(note.contains("can't play this file"), "{note}");
+                assert!(
+                    reason.contains("can't be played by the integrated player"),
+                    "{reason}"
+                );
+            }
+            other => panic!("expected Unsupported, got {other:?}"),
+        }
+        match error_surface_for(4, "  ") {
+            ErrorSurface::Unsupported { note, .. } => {
+                assert_eq!(note, "The integrated player can't play this file.");
+            }
+            other => panic!("expected Unsupported, got {other:?}"),
+        }
     }
 }

@@ -379,6 +379,143 @@ fn is_video(name: &str) -> bool {
     })
 }
 
+/// File-name tokens advertising a preview/extra rather than the feature
+/// itself (a torrent's sample or trailer must not win over the film just
+/// because it happens to be the largest video in the pack).
+const PREVIEW_TOKENS: &[&str] = &[
+    "sample", "samples", "trailer", "trailers", "teaser", "teasers", "proof", "proofs", "preview",
+    "previews", "extra", "extras", "bonus", "bonuses", "outtake", "outtakes",
+];
+
+/// Whether `token` (already normalised) is release junk that carries no
+/// title meaning: a year, a resolution, a codec tag, or an `S01E02` /
+/// `1x02`-style episode code. Used only by [`is_preview_name`]'s
+/// title-start guard.
+fn is_release_junk_token(token: &str) -> bool {
+    if token.bytes().all(|byte| byte.is_ascii_digit()) {
+        return true;
+    }
+    if token.len() > 1
+        && token.ends_with('p')
+        && token[..token.len() - 1]
+            .bytes()
+            .all(|byte| byte.is_ascii_digit())
+    {
+        return true;
+    }
+    // Episode codes survive normalisation as e.g. `s01e02`, `s01`, `e02`.
+    let digits_after = |text: &str, prefix_len: usize| {
+        let rest = &text[prefix_len..];
+        !rest.is_empty() && rest.bytes().all(|byte| byte.is_ascii_digit())
+    };
+    if let Some(rest) = token.strip_prefix('s') {
+        if digits_after(token, 1) {
+            return true;
+        }
+        if let Some(episode) = rest.split_once('e') {
+            return !episode.0.is_empty()
+                && episode.0.bytes().all(|byte| byte.is_ascii_digit())
+                && !episode.1.is_empty()
+                && episode.1.bytes().all(|byte| byte.is_ascii_digit());
+        }
+    }
+    if token.starts_with('e') && digits_after(token, 1) {
+        return true;
+    }
+    matches!(
+        token,
+        "480p"
+            | "720p"
+            | "1080p"
+            | "1440p"
+            | "2160p"
+            | "4k"
+            | "uhd"
+            | "bluray"
+            | "blu"
+            | "ray"
+            | "brrip"
+            | "bdrip"
+            | "dvdrip"
+            | "webrip"
+            | "web"
+            | "hdtv"
+            | "x264"
+            | "x265"
+            | "h264"
+            | "h265"
+            | "hevc"
+            | "avc"
+            | "aac"
+            | "ac3"
+            | "dts"
+            | "proper"
+            | "repack"
+            | "internal"
+            | "limited"
+            | "complete"
+    )
+}
+
+/// Whether the *base name* of `name` advertises a preview/extra. Tokens are
+/// matched whole (after [`crate::util::normalize`]) on the file stem only,
+/// never on a directory component. One guard against false positives: when
+/// the sole marker is the first token and at least two further title tokens
+/// follow it, the marker is read as part of the title itself — so
+/// `Trailer Park Boys S01E01.mkv` stays a real episode while
+/// `Trailer.mkv`, `Trailer.2024.1080p.mkv` and `Movie.Trailer.mkv` are
+/// previews. A genuine film literally titled e.g. `Sample People` is still
+/// (mis)classified as a preview; that trade-off is deliberate, as a leading
+/// `Sample`/`Trailer` token on a release file is far more often the suffix
+/// convention moved to the front than a title.
+fn is_preview_name(name: &str) -> bool {
+    let base = name.rsplit(['/', '\\']).next().unwrap_or(name);
+    let stem = base.rsplit_once('.').map_or(base, |(stem, _)| stem);
+    let normalized = crate::util::normalize(stem);
+    let tokens: Vec<&str> = normalized.split_whitespace().collect();
+    let markers: Vec<usize> = tokens
+        .iter()
+        .enumerate()
+        .filter(|(_, token)| PREVIEW_TOKENS.contains(token))
+        .map(|(index, _)| index)
+        .collect();
+    if markers.is_empty() {
+        return false;
+    }
+    if markers == [0] {
+        let title_tokens_after = tokens[1..]
+            .iter()
+            .filter(|token| !is_release_junk_token(token))
+            .count();
+        if title_tokens_after >= 2 {
+            return false;
+        }
+    }
+    true
+}
+
+/// Whether serving the chosen torrent file must be refused by the
+/// strict adult-content filter: unless the admin env override holds
+/// ([`crate::moderation::admin_override`]), the chosen file's name —
+/// and the torrent's overall name (`dn=`) when available — must all
+/// allow via [`crate::moderation::check`]. Blocked *and* uncertain
+/// verdicts refuse (strict family-safe mode). Pure apart from the
+/// moderation verdicts themselves, so it is unit-testable.
+fn chosen_file_blocked(name: &str, torrent_name: Option<&str>) -> bool {
+    use crate::moderation::Verdict;
+
+    if crate::moderation::admin_override() {
+        return false;
+    }
+    let extra: Vec<&str> = torrent_name.into_iter().collect();
+    if crate::moderation::check(name, &extra, None) != Verdict::Allow {
+        return true;
+    }
+    torrent_name.is_some_and(|torrent_name| {
+        crate::moderation::check(torrent_name, &[name], None) != Verdict::Allow
+    })
+}
+
 /// Why [`choose_file`] could not pick a file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum FileChoiceError {
@@ -397,7 +534,15 @@ pub(crate) enum FileChoiceError {
 /// fall-through to the later tiers;
 /// (2) the requested episode's file when season/episode were asked
 /// for and one matches;
-/// (3) the largest playable video file.
+/// (3) the largest *real-feature* video: preview/extra-named files
+/// (see [`is_preview_name`]) are skipped while any non-preview video
+/// exists, so a torrent's big sample/trailer cannot beat the film.
+/// No size heuristic is applied beyond "largest within the tier" —
+/// short films are legit and name tokens alone decide the tier;
+/// (4) the largest playable video overall. Tier (4) is reached only
+/// when every video is preview-named, in which case falling back to
+/// the largest preview beats failing: the caller still gets a
+/// playable file instead of `NoPlayableFile`.
 ///
 /// # Errors
 ///
@@ -452,6 +597,14 @@ pub(crate) fn choose_file(
         if let Some(pick) = largest(&matching) {
             return Ok(pick);
         }
+    }
+    let real_features: Vec<usize> = videos
+        .iter()
+        .copied()
+        .filter(|&index| !is_preview_name(&files[index].name))
+        .collect();
+    if let Some(pick) = largest(&real_features) {
+        return Ok(pick);
     }
     largest(&videos).ok_or(FileChoiceError::NoPlayableFile)
 }
@@ -1001,6 +1154,9 @@ fn start_embedded(
     })?;
 
     let magnet = magnet.to_string();
+    // The torrent's overall name (`dn=`) for the moderation gate,
+    // extracted before the magnet string moves into the setup future.
+    let torrent_name = parse_magnet(&magnet).ok().and_then(|parsed| parsed.name);
     let setup_dir = dir.clone();
     let (session, torrent, chosen, subtitle_path, subtitle_pref) =
         handle.block_on(async move {
@@ -1075,6 +1231,16 @@ fn start_embedded(
             FileChoiceError::NoPlayableFile => Error::TorrentNoPlayableFile,
         })?;
         debug!(file = %files[index].name, bytes = files[index].len, "torrent file chosen");
+        // Strict playback gate: the chosen file (and the torrent's
+        // overall `dn=` name) must pass the adult-content filter
+        // before anything is served or handed to a player. This is
+        // the last line of defense for magnet playback — the caller
+        // treats the error as a failed copy and tries the next hit.
+        if chosen_file_blocked(&files[index].name, torrent_name.as_deref()) {
+            return Err(Error::ModerationBlocked {
+                detail: files[index].name.clone(),
+            });
+        }
         // Subtitles (player mode only; serve mode skips resolution and
         // download entirely — no player consumes a subtitle file):
         // explicit --sub-pick wins, then the interactive TTY picker,
@@ -1380,6 +1546,23 @@ mod tests {
     }
 
     #[test]
+    fn chosen_file_gate_allows_clean_names() {
+        assert!(!chosen_file_blocked("Sintel.2010.1080p.mkv", None));
+        assert!(!chosen_file_blocked(
+            "Sintel.2010.1080p.mkv",
+            Some("Sintel 2010")
+        ));
+        // Blocked chosen-file name, and a blocked torrent overall
+        // name behind a clean file name, both refuse. (Assumes the
+        // test process has no PLAYR_MODERATION_ADMIN=1 override.)
+        assert!(chosen_file_blocked("Hot.Porn.Stars.XXX.2023.mkv", None));
+        assert!(chosen_file_blocked(
+            "movie.mkv",
+            Some("Hot.Porn.Stars.XXX.2023")
+        ));
+    }
+
+    #[test]
     fn vpn_present_honours_a_configured_name_over_the_defaults() {
         assert!(vpn_present(&names(&["myvpn"]), Some("myvpn")));
         assert!(!vpn_present(&names(&["tun0"]), Some("myvpn")));
@@ -1646,6 +1829,85 @@ mod tests {
             "torrent failed: no file matching \"S01E02\" in this torrent"
         );
         assert!(!public.is_usage());
+    }
+
+    #[test]
+    fn choose_file_skips_largest_preview_when_a_real_feature_exists() {
+        // The classic movie-torrent shape: a big sample and a trailer
+        // must not beat the (smaller) feature, and non-video game
+        // payloads are ignored outright.
+        let files = vec![
+            file(0, "Game.iso", 9_000_000),
+            file(1, "Movie.2024.1080p.mkv", 1_000),
+            file(2, "Movie.2024.sample.mkv", 5_000),
+            file(3, "Movie.2024.Trailer.mkv", 4_000),
+            file(4, "setup.exe", 8_000_000),
+        ];
+        assert_eq!(choose_file(&files, None, None, None), Ok(1));
+        // Even when the requested episode has no match, the real-feature
+        // tier (not the largest overall) is the fallback.
+        assert_eq!(choose_file(&files, Some(1), Some(2), None), Ok(1));
+    }
+
+    #[test]
+    fn choose_file_non_video_payloads_alone_are_no_playable_file() {
+        let files = vec![
+            file(0, "Game.iso", 9_000_000),
+            file(1, "setup.exe", 8_000_000),
+            file(2, "crack/keygen.exe", 10),
+            file(3, "readme.nfo", 10),
+        ];
+        assert_eq!(
+            choose_file(&files, None, None, None),
+            Err(FileChoiceError::NoPlayableFile)
+        );
+    }
+
+    #[test]
+    fn choose_file_falls_back_to_largest_preview_when_only_previews_exist() {
+        // Coordinator decision: a preview-only torrent still yields its
+        // largest preview (playable) rather than NoPlayableFile.
+        let files = vec![
+            file(0, "Movie.sample.mkv", 300),
+            file(1, "Movie.trailer.mkv", 900),
+            file(2, "Movie.teaser.mkv", 100),
+        ];
+        assert_eq!(choose_file(&files, None, None, None), Ok(1));
+    }
+
+    #[test]
+    fn choose_file_hint_still_selects_a_preview_explicitly() {
+        // The hint tier is unchanged: an explicit hint for the trailer
+        // picks the trailer even though a real feature exists.
+        let files = vec![
+            file(0, "Movie.2024.mkv", 5_000),
+            file(1, "Movie.Trailer.mkv", 900),
+        ];
+        assert_eq!(choose_file(&files, None, None, Some("trailer")), Ok(1));
+        // And a hint matching nothing still fails closed (no fall-through
+        // to the real-feature tier).
+        assert_eq!(
+            choose_file(&files, None, None, Some("absent")),
+            Err(FileChoiceError::HintNotFound)
+        );
+    }
+
+    #[test]
+    fn is_preview_name_detects_markers_without_nuking_title_start_markers() {
+        assert!(is_preview_name("Movie.2024.sample.mkv"));
+        assert!(is_preview_name("Movie Trailer.mp4"));
+        assert!(is_preview_name("Movie.teaser.mkv"));
+        assert!(is_preview_name("Extras/Bonus Feature.mkv"));
+        assert!(is_preview_name("proof.mkv"));
+        assert!(is_preview_name("Sample.mkv"));
+        assert!(is_preview_name("Trailer.2024.1080p.mkv"));
+        // "Trailer" as the first title word of a series name is a title,
+        // not a preview marker.
+        assert!(!is_preview_name("Trailer Park Boys S01E01.mkv"));
+        assert!(!is_preview_name("Trailer Park Boys.mkv"));
+        assert!(!is_preview_name("Movie.2024.1080p.mkv"));
+        // Whole tokens only: these merely *contain* a marker substring.
+        assert!(!is_preview_name("The Sampler mit.mkv"));
     }
 
     #[test]

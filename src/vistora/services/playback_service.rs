@@ -2,7 +2,11 @@
 //! thread, so yt-dlp resolution, the embedded torrent engine and its
 //! fail-closed VPN gate, mpv position capture and history recording behave
 //! exactly as they do from the terminal. Never call the player or the
-//! embedded engine from GPUI code directly.
+//! embedded engine from GPUI code directly — with two exceptions:
+//! [`serve_magnet`]/[`serve_title`] start the engine without a player
+//! (no subtitles, like CLI `--serve`) on its own thread, which keeps
+//! the session there and hands GPUI only the served URL and a
+//! [`ServeCloseHandle`].
 //!
 //! For GUI plays the UI settings are authoritative over the
 //! `PLAYR_SUB_LANG`, `PLAYR_SUB_PICK` and `PLAYR_YTDLP` environment
@@ -16,8 +20,10 @@ use clap::Parser as _;
 
 use crate::cli::Cli;
 
+use super::stream_format_service::{embed_plan, EmbedPlan};
+
 /// A typed playback request leaving the UI.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct PlayRequest {
     /// What `run()` should play: a path, URL, magnet or plain title.
     pub target: String,
@@ -38,6 +44,11 @@ pub struct PlayRequest {
     /// plays; desktop VPN adapters usually need this since their names
     /// rarely match the `tun*`/`wg*` defaults.
     pub vpn_iface: Option<String>,
+    /// Optional resume position in seconds, forwarded to known players
+    /// as a trailing player arg (`--start-time=` for VLC, `--start=` for
+    /// mpv; see [`start_args`]). `None` (the default) plays from the
+    /// beginning, as do non-finite or `<= 1.0` values.
+    pub start_position_secs: Option<f64>,
 }
 
 impl PlayRequest {
@@ -52,7 +63,40 @@ impl PlayRequest {
             subtitle_lang: None,
             ytdlp_bin: None,
             vpn_iface: None,
+            start_position_secs: None,
         }
+    }
+}
+
+/// Trailing player args resuming `player` at `secs`, or empty when no
+/// resume arg should be sent. Pure.
+///
+/// VLC (`--start-time=<secs>`) and mpv (`--start=<secs>`) are recognised
+/// by a case-insensitive substring sniff of the whole player command
+/// (so `mpv --fs` and a Windows path such as `C:\VideoLAN\vlc.exe`
+/// both match; VLC wins if both substrings appear). Unknown players
+/// get nothing — safer than guessing an arg that could break an
+/// arbitrary wrapper. Non-finite positions and positions `<= 1.0`
+/// (effectively the beginning) also get nothing; fractional seconds
+/// truncate, matching the whole-second args both players accept.
+#[must_use]
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "secs is finite and > 1.0 here; whole-second resume args truncate fractions by design"
+)]
+pub fn start_args(player: &str, secs: f64) -> Vec<String> {
+    if !secs.is_finite() || secs <= 1.0 {
+        return Vec::new();
+    }
+    let secs = secs as u64;
+    let lower = player.to_ascii_lowercase();
+    if lower.contains("vlc") {
+        vec![format!("--start-time={secs}")]
+    } else if lower.contains("mpv") {
+        vec![format!("--start={secs}")]
+    } else {
+        Vec::new()
     }
 }
 
@@ -70,6 +114,141 @@ pub enum PlaybackEvent {
         title: String,
         /// Human-readable outcome (`Ok` or the backend error).
         outcome: String,
+    },
+}
+
+/// A typed serve request leaving the UI: start the embedded engine for
+/// a magnet and serve the chosen file locally, without launching a
+/// player (see [`serve_magnet`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServeRequest {
+    /// The magnet link to serve.
+    pub target: String,
+    /// Display title for status/history messaging.
+    pub title: String,
+    /// Optional exact VPN interface name (`--vpn-iface`) for the
+    /// fail-closed VPN gate, as in [`PlayRequest::vpn_iface`].
+    pub vpn_iface: Option<String>,
+    /// Bypass the fail-closed VPN gate (`--allow-no-vpn`). The UI
+    /// never sets this; it exists for headless probes/tests.
+    pub allow_no_vpn: bool,
+}
+
+impl ServeRequest {
+    /// A request with no VPN interface override.
+    #[must_use]
+    pub fn new(target: impl Into<String>, title: impl Into<String>) -> Self {
+        Self {
+            target: target.into(),
+            title: title.into(),
+            vpn_iface: None,
+            allow_no_vpn: false,
+        }
+    }
+}
+
+/// Typed resolve-then-serve request leaving the UI: search a bare
+/// title like `run::find`, then serve the first workable match
+/// without launching a player (see [`serve_title`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServeTitleRequest {
+    /// The bare title (or episode query) to resolve.
+    pub target: String,
+    /// Display title for status/history messaging.
+    pub title: String,
+    /// Optional quality cap in vertical pixels.
+    pub quality_cap: Option<u32>,
+    /// Optional exact VPN interface name (`--vpn-iface`) for the
+    /// fail-closed VPN gate, as in [`PlayRequest::vpn_iface`].
+    pub vpn_iface: Option<String>,
+    /// Bypass the fail-closed VPN gate (`--allow-no-vpn`). The UI
+    /// never sets this; it exists for headless probes/tests.
+    pub allow_no_vpn: bool,
+    /// Request to disable the safe (adult) filter for this resolution
+    /// (`--allow-adult`); it only takes effect under the admin env
+    /// override (see [`crate::moderation::effective_allow_adult`]),
+    /// never from a user setting alone.
+    pub allow_adult: bool,
+}
+
+impl ServeTitleRequest {
+    /// A request with no quality cap or VPN interface override.
+    #[must_use]
+    pub fn new(target: impl Into<String>, title: impl Into<String>) -> Self {
+        Self {
+            target: target.into(),
+            title: title.into(),
+            quality_cap: None,
+            vpn_iface: None,
+            allow_no_vpn: false,
+            allow_adult: false,
+        }
+    }
+}
+
+/// Handle to the serve thread's embedded session. Dropping the handle
+/// without calling [`ServeCloseHandle::close`] also shuts the session
+/// down: the sender drop makes the serve thread's `recv()` return, and
+/// it closes the session before exiting.
+#[derive(Debug)]
+pub struct ServeCloseHandle {
+    /// Signals the serve thread to close the session; `None` once
+    /// [`ServeCloseHandle::close`] has taken it.
+    tx: Option<std::sync::mpsc::Sender<()>>,
+}
+
+impl ServeCloseHandle {
+    /// A no-op handle for an in-memory/direct URL with no session to
+    /// close.
+    #[must_use]
+    pub const fn none() -> Self {
+        Self { tx: None }
+    }
+
+    /// Signal the serve thread to close the session. Consumes `self`;
+    /// dropping the handle without calling this has the same effect.
+    pub fn close(mut self) {
+        if let Some(tx) = self.tx.take() {
+            let _ = tx.send(());
+        }
+    }
+}
+
+/// Outcome of a [`serve_magnet`] request, reported through its callback.
+#[derive(Debug)]
+pub enum ServeOutcome {
+    /// The engine is serving the file at `url`; keep `close` alive for
+    /// as long as the URL should stay live, then close or drop it.
+    Serving {
+        /// Title that was requested.
+        title: String,
+        /// Localhost URL the chosen file is being served from.
+        url: String,
+        /// Closes the session when called or dropped.
+        close: ServeCloseHandle,
+    },
+    /// Every workable hit served a file the embedded player cannot
+    /// play (external-only/unknown container, e.g. `.mkv`); the
+    /// session has already been closed. `url` is the first such
+    /// served/direct URL, kept for diagnostics — it is not live.
+    /// The shell shows its not-embeddable player state (with an
+    /// explicit external-player button) instead of silently
+    /// launching an external player. Only [`serve_title`] reports
+    /// this; a directly requested magnet ([`serve_magnet`]) still
+    /// reports [`ServeOutcome::Serving`] and the shell decides.
+    ExternalOnly {
+        /// Title that was requested.
+        title: String,
+        /// First non-embeddable URL that was served (now closed).
+        url: String,
+    },
+    /// Starting the serve session failed (bad magnet, VPN gate, or the
+    /// engine itself, e.g. a `--no-default-features` build).
+    Failed {
+        /// Title that was requested.
+        title: String,
+        /// Human-readable backend error.
+        error: String,
     },
 }
 
@@ -164,6 +343,21 @@ pub fn play(request: PlayRequest, on_done: impl FnOnce(PlaybackEvent) + Send + '
             argv.push(iface.clone());
         }
         argv.push(request.target.clone());
+        // Resume position as trailing player args. Plumbing: everything
+        // after `--` is captured by `Cli::player_args`
+        // (`#[arg(last = true)]` in cli.rs) and `crate::run` forwards
+        // it verbatim as the player command's `extra` args
+        // (`Player::play_from`, before the target) on the direct,
+        // merged and embedded-magnet paths. With no `--player` the
+        // CLI default is `vlc`, hence the `unwrap_or("vlc")` sniff.
+        if let Some(secs) = request.start_position_secs {
+            let player_cmd = request.player.as_deref().unwrap_or("vlc");
+            let resume = start_args(player_cmd, secs);
+            if !resume.is_empty() {
+                argv.push("--".to_string());
+                argv.extend(resume);
+            }
+        }
         // Parse under the lock with the leaking `PLAYR_*` variables hidden;
         // the guard (and lock) drop at the end of this block, restoring
         // the environment before `crate::run` executes.
@@ -190,4 +384,562 @@ pub fn play(request: PlayRequest, on_done: impl FnOnce(PlaybackEvent) + Send + '
         };
         on_done(PlaybackEvent::Finished { title, outcome });
     });
+}
+
+/// Start serving a magnet's chosen file over localhost without launching
+/// a player (no subtitles, like CLI `--serve`) on a dedicated thread.
+/// Returns immediately; the outcome is reported through `on_done`
+/// (called on that thread — marshal back to GPUI via the caller's
+/// channel/weak entity).
+///
+/// The session and its runtime stay on the serve thread for their whole
+/// lifetime: the caller receives only the served URL and a
+/// [`ServeCloseHandle`], and the thread closes the session when that
+/// handle is closed or dropped. The VPN gate is fail-closed unless
+/// the request opts in with `allow_no_vpn`, matching the external
+/// magnet path (the UI never opts in).
+pub fn serve_magnet(request: ServeRequest, on_done: impl FnOnce(ServeOutcome) + Send + 'static) {
+    thread::spawn(move || {
+        let title = request.title.clone();
+        let mut vpn_checked = false;
+        match start_served_magnet(
+            &request.target,
+            request.vpn_iface.as_deref(),
+            request.allow_no_vpn,
+            None,
+            None,
+            &mut vpn_checked,
+        ) {
+            // No next hit exists for a directly requested magnet, so
+            // `Retry` (engine start failure) reports `Failed` at once.
+            Err(ServeAttemptError::Fatal(error) | ServeAttemptError::Retry(error)) => {
+                on_done(ServeOutcome::Failed { title, error });
+            }
+            Ok(served) => hold_served(title, served, on_done),
+        }
+    });
+}
+
+/// Why starting one magnet failed: `Fatal` (VPN gate) cannot work for
+/// any other copy; `Retry` may work for the next hit.
+enum ServeAttemptError {
+    Fatal(String),
+    Retry(String),
+}
+
+/// Parse a magnet, pass the fail-closed VPN gate (once per serve,
+/// tracked by `vpn_checked`), and start serving it.
+fn start_served_magnet(
+    magnet: &str,
+    vpn_iface: Option<&str>,
+    allow_no_vpn: bool,
+    season: Option<u32>,
+    episode: Option<u32>,
+    vpn_checked: &mut bool,
+) -> Result<crate::embedded::ServedMagnet, ServeAttemptError> {
+    let parsed = crate::embedded::parse_magnet(magnet)
+        .map_err(|error| ServeAttemptError::Retry(error.to_string()))?;
+    if !*vpn_checked {
+        crate::embedded::ensure_vpn(vpn_iface, allow_no_vpn)
+            .map_err(|error| ServeAttemptError::Fatal(error.to_string()))?;
+        *vpn_checked = true;
+    }
+    crate::embedded::serve_magnet(
+        magnet,
+        &parsed.infohash,
+        &crate::embedded::MagnetServeOptions {
+            season,
+            episode,
+            file_hint: None,
+            keep: false,
+        },
+    )
+    .map_err(|error| ServeAttemptError::Retry(error.to_string()))
+}
+
+/// Report a live session, then keep it here until the handle closes.
+fn hold_served<F: FnOnce(ServeOutcome) + Send>(
+    title: String,
+    served: crate::embedded::ServedMagnet,
+    on_done: F,
+) {
+    let url = served.url().to_owned();
+    let (close_tx, close_rx) = std::sync::mpsc::channel();
+    on_done(ServeOutcome::Serving {
+        title,
+        url,
+        close: ServeCloseHandle { tx: Some(close_tx) },
+    });
+    // A dropped handle disconnects the channel, so this returns either
+    // way; then close the session here, on the thread that started it.
+    let _ = close_rx.recv();
+    served.close();
+}
+
+/// Resolve a bare title over the catalog engines (mirroring that many
+/// hits as `run::find`), then serve the first workable match without
+/// launching a player on a dedicated thread: magnet hits go through
+/// the embedded engine, direct hits are handed over as-is. The
+/// session and its runtime stay on this thread for their whole
+/// lifetime, as in [`serve_magnet`].
+///
+/// A hit whose served/direct URL is not embeddable (its
+/// [`EmbedPlan`](super::stream_format_service::EmbedPlan) is not
+/// `Direct`, e.g. an `.mkv`) does not stop the search: its session is
+/// closed, it is remembered as a fallback candidate, and the next
+/// hit is tried (torrent hits first, then archive hits). Only when
+/// every hit is external-only/unknown is
+/// [`ServeOutcome::ExternalOnly`] reported; embeddable hits behave
+/// exactly as before. Magnet-served files are deliberately not
+/// remuxed here — a later hit that serves an embeddable file (or an
+/// honest not-embeddable result) is preferred over rewrap tricks on
+/// a partially-streamed torrent file.
+#[allow(
+    clippy::too_many_lines,
+    reason = "one linear resolve-then-serve pipeline over torrent hits with an archive fallback"
+)]
+pub fn serve_title(
+    request: ServeTitleRequest,
+    on_done: impl FnOnce(ServeOutcome) + Send + 'static,
+) {
+    thread::spawn(move || {
+        let title = request.title.clone();
+        let (query, season, episode) = crate::release::query_episode(&request.target);
+        let quality = request.quality_cap.and_then(crate::media::Height::new);
+        let context = crate::engine::SearchContext {
+            quality,
+            limit: 10,
+            season,
+            episode,
+            // Only counts under the admin env override, never alone.
+            allow_adult: crate::moderation::effective_allow_adult(request.allow_adult),
+        };
+        let mut vpn_checked = false;
+        let mut last_error: Option<String> = None;
+        let mut fallback_url: Option<String> = None;
+
+        let mut hits = crate::engine::search_torrent_group(&context, &query);
+        let had_torrent_hits = !hits.is_empty();
+        if hits.is_empty() {
+            hits = match crate::engine::search_archive(&context, &query) {
+                Ok(hits) => hits,
+                Err(error) => {
+                    on_done(ServeOutcome::Failed {
+                        title,
+                        error: error.to_string(),
+                    });
+                    return;
+                }
+            };
+        }
+        if season.is_some() {
+            // Stable partition: requested-episode hits first.
+            hits.sort_by_key(|hit| {
+                u8::from(
+                    !(hit.season == season
+                        && episode.is_none_or(|episode| hit.episode == Some(episode))),
+                )
+            });
+        }
+        match try_hits(
+            &hits,
+            quality,
+            season,
+            episode,
+            request.vpn_iface.as_deref(),
+            request.allow_no_vpn,
+            context.allow_adult,
+            &mut vpn_checked,
+            &mut fallback_url,
+            &mut last_error,
+        ) {
+            Some(AcceptedHit::Served(served)) => {
+                hold_served(title, *served, on_done);
+                return;
+            }
+            Some(AcceptedHit::Direct(url)) => {
+                on_done(ServeOutcome::Serving {
+                    title,
+                    url,
+                    close: ServeCloseHandle::none(),
+                });
+                return;
+            }
+            Some(AcceptedHit::Fatal(error)) => {
+                on_done(ServeOutcome::Failed { title, error });
+                return;
+            }
+            None => {}
+        }
+
+        if had_torrent_hits {
+            if let Ok(archive_hits) = crate::engine::search_archive(&context, &query) {
+                match try_hits(
+                    &archive_hits,
+                    quality,
+                    season,
+                    episode,
+                    request.vpn_iface.as_deref(),
+                    request.allow_no_vpn,
+                    context.allow_adult,
+                    &mut vpn_checked,
+                    &mut fallback_url,
+                    &mut last_error,
+                ) {
+                    Some(AcceptedHit::Served(served)) => {
+                        hold_served(title, *served, on_done);
+                        return;
+                    }
+                    Some(AcceptedHit::Direct(url)) => {
+                        on_done(ServeOutcome::Serving {
+                            title,
+                            url,
+                            close: ServeCloseHandle::none(),
+                        });
+                        return;
+                    }
+                    Some(AcceptedHit::Fatal(error)) => {
+                        on_done(ServeOutcome::Failed { title, error });
+                        return;
+                    }
+                    None => {}
+                }
+            }
+        }
+
+        on_done(final_serve_outcome(title, fallback_url, last_error, &query));
+    });
+}
+
+/// Whether a served/direct URL from one hit should be played now or
+/// deferred while later hits are tried.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ServedDisposition {
+    /// Embeddable container: serve it exactly as before.
+    Direct,
+    /// Not embeddable (external-only, remux-candidate or unknown):
+    /// remember as fallback and try the next hit.
+    Defer,
+}
+
+/// Decide from the URL alone (via [`embed_plan`]) whether to accept
+/// this hit immediately. Pure.
+fn served_disposition(url: &str) -> ServedDisposition {
+    match embed_plan(url) {
+        EmbedPlan::Direct => ServedDisposition::Direct,
+        EmbedPlan::RemuxCandidate | EmbedPlan::ExternalOnly | EmbedPlan::Unknown => {
+            ServedDisposition::Defer
+        }
+    }
+}
+
+/// Remember the first deferred URL as the fallback candidate; later
+/// deferred URLs do not replace it. Pure.
+fn remember_fallback(slot: &mut Option<String>, url: &str) {
+    if slot.is_none() {
+        *slot = Some(url.to_string());
+    }
+}
+
+/// Final [`serve_title`] outcome once every hit has been tried: a
+/// remembered fallback wins over the last error, so the shell can
+/// show its not-embeddable state instead of a plain failure. Pure.
+fn final_serve_outcome(
+    title: String,
+    fallback_url: Option<String>,
+    last_error: Option<String>,
+    query: &str,
+) -> ServeOutcome {
+    match fallback_url {
+        Some(url) => ServeOutcome::ExternalOnly { title, url },
+        None => ServeOutcome::Failed {
+            title,
+            error: last_error.unwrap_or_else(|| format!("no match for \"{query}\"")),
+        },
+    }
+}
+
+/// A hit accepted by [`try_hits`]: serve/play it now, or stop on a
+/// fatal error. `None` from `try_hits` means every hit was deferred
+/// or failed recoverably.
+enum AcceptedHit {
+    /// The hit's magnet is being served embeddably.
+    Served(Box<crate::embedded::ServedMagnet>),
+    /// The hit resolved to an embeddable direct URL.
+    Direct(String),
+    /// Nothing further can work (VPN gate down).
+    Fatal(String),
+}
+
+/// Try `hits` in order: accept the first embeddable served/direct
+/// hit, defer non-embeddable ones (closing served sessions and
+/// remembering the first URL in `fallback_url`), record recoverable
+/// failures in `last_error`, and stop on a fatal error.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "mirrors try_hit parameters plus fallback/error accumulators"
+)]
+fn try_hits(
+    hits: &[crate::search::Hit],
+    quality: Option<crate::media::Height>,
+    season: Option<u32>,
+    episode: Option<u32>,
+    vpn_iface: Option<&str>,
+    allow_no_vpn: bool,
+    allow_adult: bool,
+    vpn_checked: &mut bool,
+    fallback_url: &mut Option<String>,
+    last_error: &mut Option<String>,
+) -> Option<AcceptedHit> {
+    for hit in hits {
+        match try_hit(
+            hit,
+            quality,
+            season,
+            episode,
+            vpn_iface,
+            allow_no_vpn,
+            allow_adult,
+            vpn_checked,
+        ) {
+            HitOutcome::Served(served) => {
+                let url = served.url().to_owned();
+                match served_disposition(&url) {
+                    ServedDisposition::Direct => return Some(AcceptedHit::Served(served)),
+                    ServedDisposition::Defer => {
+                        remember_fallback(fallback_url, &url);
+                        (*served).close();
+                    }
+                }
+            }
+            HitOutcome::Direct(url) => match served_disposition(&url) {
+                ServedDisposition::Direct => return Some(AcceptedHit::Direct(url)),
+                ServedDisposition::Defer => remember_fallback(fallback_url, &url),
+            },
+            HitOutcome::Next(error) => *last_error = Some(error),
+            HitOutcome::Fatal(error) => return Some(AcceptedHit::Fatal(error)),
+        }
+    }
+    None
+}
+
+/// Outcome of trying one catalog hit in [`serve_title`].
+enum HitOutcome {
+    /// The hit's magnet is being served.
+    Served(Box<crate::embedded::ServedMagnet>),
+    /// The hit resolved to a direct (non-magnet) URL.
+    Direct(String),
+    /// This copy failed; try the next hit.
+    Next(String),
+    /// Nothing further can work (VPN gate down).
+    Fatal(String),
+}
+
+/// Resolve one hit: serve its magnet, hand over its direct URL, or
+/// move on to the next hit / stop on a fatal error. A direct
+/// (non-magnet) hit must pass [`crate::moderation::check_hit`] first
+/// unless `allow_adult` (already admin-gated by the caller) holds:
+/// blocked and uncertain verdicts skip to the next hit. Magnet hits
+/// are gated by the engine filter and the embedded chosen-file gate,
+/// so no extra check happens here; the VPN fatal semantics are
+/// untouched.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "mirrors try_hits parameters plus the admin-gated allow_adult flag"
+)]
+fn try_hit(
+    hit: &crate::search::Hit,
+    quality: Option<crate::media::Height>,
+    season: Option<u32>,
+    episode: Option<u32>,
+    vpn_iface: Option<&str>,
+    allow_no_vpn: bool,
+    allow_adult: bool,
+    vpn_checked: &mut bool,
+) -> HitOutcome {
+    use crate::moderation::Verdict;
+
+    let source = match crate::search::best_source(hit, quality) {
+        Ok(source) => source,
+        Err(error) => return HitOutcome::Next(error.to_string()),
+    };
+    if !crate::media::is_magnet(&source.url)
+        && !allow_adult
+        && crate::moderation::check_hit(hit) != Verdict::Allow
+    {
+        return HitOutcome::Next(format!(
+            "blocked by adult-content filter: \"{}\"",
+            hit.title
+        ));
+    }
+    if crate::media::is_magnet(&source.url) {
+        match start_served_magnet(
+            &source.url,
+            vpn_iface,
+            allow_no_vpn,
+            season,
+            episode,
+            vpn_checked,
+        ) {
+            Ok(served) => HitOutcome::Served(Box::new(served)),
+            Err(ServeAttemptError::Retry(error)) => HitOutcome::Next(error),
+            Err(ServeAttemptError::Fatal(error)) => HitOutcome::Fatal(error),
+        }
+    } else {
+        HitOutcome::Direct(source.url)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use clap::Parser as _;
+
+    use super::{
+        final_serve_outcome, remember_fallback, served_disposition, start_args, ServeOutcome,
+        ServedDisposition,
+    };
+    use crate::cli::Cli;
+
+    #[test]
+    fn served_disposition_accepts_only_direct_plans() {
+        for url in [
+            "http://127.0.0.1:3347/Sintel.mp4",
+            "https://cdn.example.com/film.webm",
+            "https://cdn.example.com/live.m3u8",
+        ] {
+            assert_eq!(
+                served_disposition(url),
+                ServedDisposition::Direct,
+                "url: {url}"
+            );
+        }
+        for url in [
+            // External-only and remux-candidate served files defer to
+            // the next hit.
+            "http://127.0.0.1:3347/Sintel.mkv",
+            "http://127.0.0.1:3347/Sintel.avi",
+            "https://cdn.example.com/film.mkv",
+            // Unknown direct targets defer too.
+            "https://www.youtube.com/watch?v=abc123",
+            "https://cdn.example.com/stream/12345",
+        ] {
+            assert_eq!(
+                served_disposition(url),
+                ServedDisposition::Defer,
+                "url: {url}"
+            );
+        }
+    }
+
+    #[test]
+    fn remember_fallback_keeps_the_first_url() {
+        let mut slot: Option<String> = None;
+        remember_fallback(&mut slot, "http://127.0.0.1:1/first.mkv");
+        remember_fallback(&mut slot, "http://127.0.0.1:2/second.mkv");
+        assert_eq!(slot.as_deref(), Some("http://127.0.0.1:1/first.mkv"));
+    }
+
+    #[test]
+    fn final_outcome_prefers_external_only_fallback_over_error() {
+        let outcome = final_serve_outcome(
+            "Sintel".to_string(),
+            Some("http://127.0.0.1:3347/Sintel.mkv".to_string()),
+            Some("boom".to_string()),
+            "sintel",
+        );
+        match outcome {
+            ServeOutcome::ExternalOnly { title, url } => {
+                assert_eq!(title, "Sintel");
+                assert_eq!(url, "http://127.0.0.1:3347/Sintel.mkv");
+            }
+            other => panic!("expected ExternalOnly, got {other:?}"),
+        }
+
+        let outcome = final_serve_outcome(
+            "Sintel".to_string(),
+            None,
+            Some("boom".to_string()),
+            "sintel",
+        );
+        match outcome {
+            ServeOutcome::Failed { title, error } => {
+                assert_eq!(title, "Sintel");
+                assert_eq!(error, "boom");
+            }
+            other => panic!("expected Failed, got {other:?}"),
+        }
+
+        let outcome = final_serve_outcome("Sintel".to_string(), None, None, "sintel");
+        match outcome {
+            ServeOutcome::Failed { error, .. } => {
+                assert_eq!(error, "no match for \"sintel\"");
+            }
+            other => panic!("expected Failed, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn start_args_by_player() {
+        assert_eq!(start_args("vlc", 3723.0), ["--start-time=3723"]);
+        assert_eq!(
+            start_args(r"C:\VideoLAN\VLC\vlc.exe", 3723.0),
+            ["--start-time=3723"]
+        );
+        assert_eq!(start_args("VLC", 90.0), ["--start-time=90"]);
+        assert_eq!(start_args("mpv --fs", 3723.0), ["--start=3723"]);
+        assert_eq!(start_args("mpv", 3723.9), ["--start=3723"]);
+        assert_eq!(start_args("totem", 3723.0).len(), 0);
+    }
+
+    #[test]
+    fn start_args_rejects_beginning_and_non_finite_positions() {
+        for secs in [
+            0.0,
+            0.5,
+            1.0,
+            -5.0,
+            f64::NAN,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+        ] {
+            assert!(start_args("vlc", secs).is_empty(), "vlc {secs}");
+            assert!(start_args("mpv", secs).is_empty(), "mpv {secs}");
+        }
+    }
+
+    #[test]
+    fn start_args_parse_via_cli_into_player_args() {
+        // The exact argv shape `play()` builds for a VLC resume: the
+        // `--start-time=` arg after `--` must land in `Cli::player_args`
+        // (which `run` forwards to the player), not in `target`.
+        let cli = Cli::try_parse_from([
+            "playr",
+            "--ytdlp-bin",
+            "yt-dlp",
+            "https://example.com/a.mp4",
+            "--",
+            "--start-time=3723",
+        ])
+        .expect("argv parses");
+        assert_eq!(cli.target.as_deref(), Some("https://example.com/a.mp4"));
+        assert_eq!(cli.player_args, ["--start-time=3723"]);
+
+        let cli = Cli::try_parse_from([
+            "playr",
+            "--player",
+            "mpv --fs",
+            "https://example.com/a.mp4",
+            "--",
+            "--start=3723",
+        ])
+        .expect("argv parses");
+        assert_eq!(cli.player, "mpv --fs");
+        assert_eq!(cli.player_args, ["--start=3723"]);
+
+        // Unknown player: `play()` emits no `--` at all, so nothing is
+        // captured as trailing player args.
+        let cli = Cli::try_parse_from(["playr", "--player", "totem", "https://example.com/a.mp4"])
+            .expect("argv parses");
+        assert_eq!(cli.player_args.len(), 0);
+    }
 }

@@ -2,6 +2,8 @@
 //! honest placeholders until the metadata services land (Phase 5); local
 //! copies and playback/watchlist actions are wired to real services now.
 
+use std::rc::Rc;
+
 use gpui_kit::assets::IconName;
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::base::{h_flex, v_flex};
@@ -21,6 +23,10 @@ use crate::vistora::services::episode_service::{
     next_unwatched, season_label, EpisodeView, SeriesEpisodes,
 };
 use crate::vistora::services::MediaRef;
+
+/// "Report adult content" callback (shell records title+source for
+/// admin review and surfaces the outcome via its status line).
+pub type ReportHandler = Rc<dyn Fn(MediaRef, &mut gpui_kit::Window, &mut gpui_kit::App)>;
 
 /// Meta entries as small muted-looking chips (year · rating · kind · genres …).
 fn meta_row(meta: &[String], cx: &mut App) -> impl IntoElement {
@@ -49,12 +55,15 @@ fn action_row(
     in_watchlist: bool,
     on_play: &PlayHandler,
     on_toggle_watchlist: &WatchlistHandler,
+    on_report: &ReportHandler,
 ) -> impl IntoElement {
     let can_play = media.play_target.is_some();
     let play_media = media.clone();
     let play = on_play.clone();
     let watch_media = media.clone();
     let watch = on_toggle_watchlist.clone();
+    let report_media = media.clone();
+    let report = on_report.clone();
     h_flex()
         .gap_2()
         .child(
@@ -74,6 +83,12 @@ fn action_row(
                 })
                 .on_click(move |_, window, cx| watch(watch_media.clone(), window, cx)),
         )
+        .child(
+            Button::new("details-report")
+                .icon(IconName::Flag)
+                .label("Report adult content")
+                .on_click(move |_, window, cx| report(report_media.clone(), window, cx)),
+        )
 }
 
 /// Title + meta + overview + cast + actions block, used both overlaid on the
@@ -85,6 +100,7 @@ fn info_block(
     in_watchlist: bool,
     on_play: &PlayHandler,
     on_toggle_watchlist: &WatchlistHandler,
+    on_report: &ReportHandler,
     big_title: bool,
     cx: &mut App,
 ) -> impl IntoElement {
@@ -136,6 +152,7 @@ fn info_block(
         in_watchlist,
         on_play,
         on_toggle_watchlist,
+        on_report,
     ))
 }
 
@@ -148,6 +165,7 @@ fn render_hero(
     in_watchlist: bool,
     on_play: &PlayHandler,
     on_toggle_watchlist: &WatchlistHandler,
+    on_report: &ReportHandler,
     cx: &mut App,
 ) -> impl IntoElement {
     if let Some(path) = &media.backdrop_path {
@@ -184,6 +202,7 @@ fn render_hero(
                         in_watchlist,
                         on_play,
                         on_toggle_watchlist,
+                        on_report,
                         true,
                         cx,
                     ))),
@@ -218,6 +237,7 @@ fn render_hero(
         in_watchlist,
         on_play,
         on_toggle_watchlist,
+        on_report,
         false,
         cx,
     )));
@@ -243,6 +263,7 @@ pub fn render(
     episodes_error: Option<&str>,
     on_play: PlayHandler,
     on_toggle_watchlist: WatchlistHandler,
+    on_report: ReportHandler,
     cx: &mut App,
 ) -> impl IntoElement {
     let mut page = v_flex().gap_4().p_6();
@@ -281,6 +302,7 @@ pub fn render(
         in_watchlist,
         &on_play,
         &on_toggle_watchlist,
+        &on_report,
         cx,
     ));
 

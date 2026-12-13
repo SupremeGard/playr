@@ -54,6 +54,10 @@ fn only_directories(paths: impl Iterator<Item = PathBuf>) -> Vec<PathBuf> {
 ///
 /// Higher scores win: exact name, then prefix, then substring, then all words
 /// present in any order. Ties are broken by path so the result is stable.
+/// Preview-named files (see [`is_preview_stem`]) are demoted by one point
+/// (clamped at 0): a `Movie.Trailer.mkv` loses to the film itself, yet a
+/// preview remains the answer when it is the only match (`--library`
+/// searches by name, and `playr "some trailer"` may mean exactly that).
 #[must_use]
 pub(crate) fn search(dirs: &[PathBuf], query: &str) -> Option<PathBuf> {
     let needle = crate::util::normalize(query);
@@ -92,13 +96,18 @@ pub(crate) fn search(dirs: &[PathBuf], query: &str) -> Option<PathBuf> {
 ///
 /// The listing counterpart of [`search`]: same walk, same extension filter,
 /// no scoring. Added for the VISTORA library page; the CLI search path is
-/// unchanged.
+/// unchanged. Preview-named files (stem tokens sample/trailer/teaser/
+/// proof/preview — see [`is_preview_stem`]) are skipped: a downloaded
+/// `Movie.Trailer.mkv` is not the film and must not appear as a library
+/// row. Hidden and non-video skips from the walk are unchanged.
 #[must_use]
+#[cfg_attr(not(feature = "vistora"), allow(dead_code))]
 pub(crate) fn list(dirs: &[PathBuf]) -> Vec<PathBuf> {
     let mut files = Vec::new();
     for dir in dirs {
         walk(dir, 0, &mut files);
     }
+    files.retain(|path| !is_preview_path(path));
     files.sort();
     files
 }
@@ -143,6 +152,104 @@ fn is_video(path: &Path) -> bool {
         })
 }
 
+/// File-stem tokens advertising a trailer/sample/teaser/proof/preview
+/// rather than the film itself. A downloaded `Movie.Trailer.mkv` is not
+/// the film, so [`list`] hides it and [`search`] demotes it.
+const PREVIEW_TOKENS: &[&str] = &[
+    "sample", "samples", "trailer", "trailers", "teaser", "teasers", "proof", "proofs", "preview",
+    "previews",
+];
+
+/// Whether `token` (already normalised) is release junk with no title
+/// meaning (year, resolution, codec, episode code). Used only by
+/// [`is_preview_stem`]'s title-start guard.
+fn is_release_junk_token(token: &str) -> bool {
+    if token.bytes().all(|byte| byte.is_ascii_digit()) {
+        return true;
+    }
+    if token.len() > 1
+        && token.ends_with('p')
+        && token[..token.len() - 1]
+            .bytes()
+            .all(|byte| byte.is_ascii_digit())
+    {
+        return true;
+    }
+    if let Some(rest) = token.strip_prefix('s') {
+        let all_digits =
+            |text: &str| !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit());
+        if all_digits(rest) {
+            return true;
+        }
+        if let Some((season_digits, episode_digits)) = rest.split_once('e') {
+            return all_digits(season_digits) && all_digits(episode_digits);
+        }
+    }
+    token
+        .strip_prefix('e')
+        .is_some_and(|rest| !rest.is_empty() && rest.bytes().all(|byte| byte.is_ascii_digit()))
+        || matches!(
+            token,
+            "4k" | "uhd"
+                | "bluray"
+                | "brrip"
+                | "bdrip"
+                | "dvdrip"
+                | "webrip"
+                | "web"
+                | "hdtv"
+                | "x264"
+                | "x265"
+                | "h264"
+                | "h265"
+                | "hevc"
+                | "aac"
+                | "ac3"
+                | "dts"
+                | "proper"
+                | "repack"
+        )
+}
+
+/// Whether a file stem advertises a preview. Whole tokens only.
+/// Title-start guard: a sole marker in first position followed by at
+/// least two further title tokens reads as part of the title itself, so
+/// `Trailer Park Boys S01E01.mkv` stays a real episode while
+/// `Movie.Trailer.mkv`, `Sample.mkv` and `Trailer.2024.1080p.mkv` are
+/// previews. A genuine film literally titled e.g. `Sample People`
+/// (marker + one title token) is still classified as a preview — a
+/// deliberate, documented trade-off.
+fn is_preview_stem(stem: &str) -> bool {
+    let normalized = crate::util::normalize(stem);
+    let tokens: Vec<&str> = normalized.split_whitespace().collect();
+    let markers: Vec<usize> = tokens
+        .iter()
+        .enumerate()
+        .filter(|(_, token)| PREVIEW_TOKENS.contains(token))
+        .map(|(index, _)| index)
+        .collect();
+    if markers.is_empty() {
+        return false;
+    }
+    if markers == [0] {
+        let title_tokens_after = tokens[1..]
+            .iter()
+            .filter(|token| !is_release_junk_token(token))
+            .count();
+        if title_tokens_after >= 2 {
+            return false;
+        }
+    }
+    true
+}
+
+/// Whether `path`'s stem advertises a preview (see [`is_preview_stem`]).
+#[cfg_attr(not(feature = "vistora"), allow(dead_code))]
+fn is_preview_path(path: &Path) -> bool {
+    path.file_stem()
+        .is_some_and(|stem| is_preview_stem(&stem.to_string_lossy()))
+}
+
 fn score(path: &Path, needle: &str) -> Option<u8> {
     let stem = path.file_stem()?.to_string_lossy();
     let parent = path
@@ -152,7 +259,18 @@ fn score(path: &Path, needle: &str) -> Option<u8> {
 
     let score = rank(&crate::util::normalize(&stem), needle)
         .max(rank(&crate::util::normalize(&parent), needle));
-    (score > 0).then_some(score)
+    if score == 0 {
+        return None;
+    }
+    // Demote previews by one point (clamped at 0, and still returned as a
+    // candidate: it can only win when nothing scores higher). Note the
+    // title-start guard in `is_preview_stem` keeps e.g. a "Trailer Park
+    // Boys" episode at full score.
+    Some(if is_preview_stem(&stem) {
+        score.saturating_sub(1)
+    } else {
+        score
+    })
 }
 
 fn rank(name: &str, needle: &str) -> u8 {
@@ -209,6 +327,68 @@ mod tests {
         assert_eq!(search(&dirs, "sintel"), Some(by_name));
         assert_eq!(search(&dirs, "DC League of Super-Pets"), Some(by_folder));
         assert_eq!(search(&dirs, "not here"), None);
+    }
+
+    #[test]
+    fn list_skips_previews_but_keeps_title_start_series() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let film = touch(dir.path(), "Sintel (2010).mkv");
+        touch(dir.path(), "Sintel.Trailer.mkv");
+        touch(dir.path(), "Sintel.sample.mkv");
+        touch(dir.path(), "Sintel.teaser.mkv");
+        touch(dir.path(), "Sintel.proof.mkv");
+        touch(dir.path(), "Sintel.preview.mp4");
+        touch(dir.path(), "notes.txt");
+        let episode = touch(dir.path(), "Trailer Park Boys S01E01.mkv");
+
+        let dirs = vec![dir.path().to_path_buf()];
+        let mut expected = vec![film, episode];
+        expected.sort();
+        assert_eq!(list(&dirs), expected);
+    }
+
+    #[test]
+    fn search_demotes_previews_below_the_real_film() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let film = touch(dir.path(), "Sintel (2010).mkv");
+        touch(dir.path(), "Sintel Trailer.mkv");
+
+        let dirs = vec![dir.path().to_path_buf()];
+        // Both prefix-match "sintel" (score 3); the trailer's demotion
+        // hands the win to the film.
+        assert_eq!(search(&dirs, "sintel"), Some(film));
+    }
+
+    #[test]
+    fn search_still_finds_a_preview_when_it_is_the_only_match() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let trailer = touch(dir.path(), "Sintel Trailer.mkv");
+
+        let dirs = vec![dir.path().to_path_buf()];
+        assert_eq!(search(&dirs, "sintel"), Some(trailer.clone()));
+        assert_eq!(search(&dirs, "sintel trailer"), Some(trailer));
+    }
+
+    #[test]
+    fn search_clamps_a_weak_preview_match_to_zero_but_still_returns_it() {
+        // "sintel the" only word-matches the trailer stem in the wrong
+        // order (raw score 1); demotion clamps to 0, which must still
+        // beat no match at all.
+        let dir = tempfile::tempdir().expect("tempdir");
+        let trailer = touch(dir.path(), "The Sintel Trailer Cut.mkv");
+
+        let dirs = vec![dir.path().to_path_buf()];
+        assert_eq!(search(&dirs, "sintel the"), Some(trailer));
+    }
+
+    #[test]
+    fn is_preview_stem_handles_title_start_markers() {
+        assert!(is_preview_stem("Movie Trailer"));
+        assert!(is_preview_stem("Sample"));
+        assert!(is_preview_stem("Trailer 2024 1080p"));
+        assert!(!is_preview_stem("Trailer Park Boys S01E01"));
+        assert!(!is_preview_stem("Trailer Park Boys"));
+        assert!(!is_preview_stem("Sintel 2010"));
     }
 
     #[test]

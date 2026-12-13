@@ -16,11 +16,14 @@ pub mod util;
 
 // Search engines, the local-library walk and the yt-dlp wrapper are part of
 // the binary's wiring, not a supported external API.
+pub(crate) mod content_filter;
 pub(crate) mod embedded;
 pub(crate) mod engine;
 pub(crate) mod history;
 pub(crate) mod knaben;
 pub(crate) mod library;
+pub(crate) mod moderation;
+pub(crate) mod moderation_provider;
 pub(crate) mod release;
 pub(crate) mod search;
 pub(crate) mod tools;

@@ -115,6 +115,15 @@ pub struct Cli {
     #[arg(long, global = true)]
     pub no_torrent: bool,
 
+    /// Allow adult/pornographic titles in title-search results.
+    ///
+    /// Title search applies a safe filter by default and drops hits
+    /// advertising pornographic content (whole-word matches such as
+    /// `porn` or `xxx`). This flag disables that filter. The filter
+    /// applies even when the query itself names such a term.
+    #[arg(long, global = true)]
+    pub allow_adult: bool,
+
     /// Search this directory for local films; repeat for several
     ///
     /// Default: `~/Videos`, `~/Movies`, `~/Downloads`, or the colon-separated
@@ -381,6 +390,16 @@ mod tests {
         // --serve-find is find-only: at top level with a target it is
         // an unknown argument (use global --serve there instead).
         assert!(Cli::try_parse_from(["playr", "--serve-find", "sintel"]).is_err());
+    }
+
+    #[test]
+    fn allow_adult_flag_parses_globally() {
+        let cli = Cli::parse_from(["playr", "--allow-adult", "find", "sintel"]);
+        assert!(cli.allow_adult);
+        let cli = Cli::parse_from(["playr", "find", "sintel", "--allow-adult"]);
+        assert!(cli.allow_adult);
+        let cli = Cli::parse_from(["playr", "find", "sintel"]);
+        assert!(!cli.allow_adult);
     }
 
     #[test]

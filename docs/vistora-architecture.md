@@ -130,7 +130,7 @@ Rules enforced by construction:
 Goal: Play inside VISTORA instead of always launching VLC/mpv. No new
 decoder is written; the routes were evaluated as follows:
 
-- **WebView first (this phase):** gpui-kit’s WebView component hosts an
+- **WebView first (this phase):** gpui-kit's WebView component hosts an
   HTML5 `<video>` surface. The embedded torrent engine already serves
   streams over a localhost range HTTP server, and direct/local
   MP4/WebM/MOV URLs and local files are browser-playable, so those play
@@ -140,6 +140,27 @@ decoder is written; the routes were evaluated as follows:
   files) and web-page targets (yt-dlp resolution) keep the existing
   external-player path via `run()` — the UI labels this honestly
   (“Open in external player”) instead of pretending to embed.
+- **Magnets and titles serve first:** a magnet target is `Unknown` to
+  the lexical classifier, and so is a bare title (Home hero, Continue
+  Watching, History rows carry title targets). When the embedded-player
+  setting is on, `play_media` therefore resolves before playing:
+  magnets go through `playback_service::serve_magnet` (parse →
+  fail-closed VPN gate → `embedded::serve_magnet`, no player, no
+  subtitles); bare titles (incl. `Title s01e02` tokens) go through
+  `playback_service::serve_title`, which mirrors `run::find`'s
+  resolution (episode token parse → torrent-group search → archive
+  fallback → `best_source`, dead copies falling through to the next
+  hit, season/episode threaded into the serve) and then serves the
+  winner the same way. The served/direct URL is then re-classified: `Embeddable`
+  (e.g. `…/Sintel.mp4`) plays in-app with the session held by a
+  `ServeCloseHandle` (closing it — Back, navigation, “Open in external
+  player”, quit — stops the session; the session itself never leaves
+  its serve thread), `ExternalOnly`/`Unknown` closes the session and
+  falls back to the normal external path, and a serve failure (VPN
+  gate, engine disabled) is surfaced without retrying externally.
+  Embedded magnet plays record history on close
+  (`history_service::record_play`, movie kind — `MediaRef` carries no
+  numeric season/episode, so serve file-picking uses engine defaults).
 - **Native decode (later, if needed):** libmpv render-to-texture or
   ffmpeg-frame piping, per the feasibility comparison in the Phase 9
   research notes. Both are substantially larger; neither is required

@@ -9,13 +9,16 @@
 //! `quality_cap` is a vertical-pixel cap in
 //! [`Height::MIN`]..=[`Height::MAX`] (144..=4320), `subtitle_lang` is a
 //! language code such as `en`/`pt-BR`, `library_dirs` are directories to
-//! search, and `ytdlp_bin` overrides the yt-dlp executable.
+//! search, `ytdlp_bin` overrides the yt-dlp executable, and
+//! The persisted `safe_filter` field is legacy and ignored (see its
+//! doc): adult blocking is always on and is not a user setting.
 
 use std::fs;
 use std::path::PathBuf;
 
 use serde_json::{json, Value};
 
+use super::playback_decision::PlaybackMode;
 use crate::history;
 use crate::media::Height;
 
@@ -42,9 +45,33 @@ pub struct UserSettings {
     /// (`tun*`/`wg*`/`tailscale0`). Desktop VPNs (NordVPN, Mullvad, …)
     /// usually need their adapter name here.
     pub vpn_iface: Option<String>,
-    /// Play browser-embeddable streams inside VISTORA (WebView video)
-    /// instead of always launching the external player. Default on.
+    /// Three-state playback mode (authoritative; default
+    /// [`PlaybackMode::IntegratedFallback`]: integrated player first,
+    /// VLC only offered when the integrated player cannot play).
+    ///
+    /// Precedence: when both this and the legacy `embedded_player`
+    /// mirror are set (UI/settings saves), `playback_mode` wins and
+    /// `embedded_player` is derived from it (see
+    /// [`normalized`](Self::normalized)).
+    pub playback_mode: PlaybackMode,
+    /// Legacy mirror of `playback_mode`, kept in sync as
+    /// `playback_mode != PlaybackMode::AlwaysExternal` so older builds
+    /// (and not-yet-migrated readers) see a sane boolean: `true` meant
+    /// "play browser-embeddable streams inside VISTORA (WebView video)
+    /// instead of always launching the external player". New code
+    /// should read `playback_mode`; this field is kept only for
+    /// transition/file compatibility and is rewritten on every save
+    /// (and written back to JSON alongside `playback_mode`).
     pub embedded_player: bool,
+    /// Legacy, ignored: blocking is always on.
+    ///
+    /// Kept only for file compatibility — old settings files that
+    /// carry `"safe_filter": false` still load, and the key still
+    /// round-trips, but nothing honors it as a user toggle any more:
+    /// normal users cannot disable adult filtering (STRICT mode;
+    /// only the machine admin can override, via the moderation env,
+    /// for support use). New saves always write `true`.
+    pub safe_filter: bool,
 }
 
 impl Default for UserSettings {
@@ -57,7 +84,9 @@ impl Default for UserSettings {
             ytdlp_bin: None,
             tmdb_api_key: None,
             vpn_iface: None,
+            playback_mode: PlaybackMode::default(),
             embedded_player: true,
+            safe_filter: true,
         }
     }
 }
@@ -107,7 +136,11 @@ impl UserSettings {
             ytdlp_bin: normalized_optional(self.ytdlp_bin.as_ref()),
             tmdb_api_key: normalized_optional(self.tmdb_api_key.as_ref()),
             vpn_iface: normalized_optional(self.vpn_iface.as_ref()),
-            embedded_player: self.embedded_player,
+            playback_mode: self.playback_mode,
+            // `playback_mode` is authoritative: the legacy mirror is
+            // always re-derived from it, never the other way round here.
+            embedded_player: self.playback_mode != PlaybackMode::AlwaysExternal,
+            safe_filter: self.safe_filter,
         }
     }
 
@@ -192,7 +225,14 @@ pub fn save(settings: &UserSettings) -> Result<(), String> {
 /// `settings` as a JSON object (the normalized form), for persistence/tests.
 ///
 /// Keys are `player`, `quality_cap`, `subtitle_lang`, `library_dirs`,
-/// `ytdlp_bin` and `tmdb_api_key`; unset options serialize as `null`.
+/// `ytdlp_bin`, `tmdb_api_key`, `vpn_iface`, `playback_mode`,
+/// `embedded_player` and `safe_filter`; unset options serialize as
+/// `null`.
+///
+/// Both `playback_mode` (via [`PlaybackMode::as_str`]) and the legacy
+/// `embedded_player` mirror (`playback_mode != AlwaysExternal`, via
+/// the normalized form) are written, so older builds reading the file
+/// behave sanely.
 #[must_use]
 pub fn to_json_value(settings: &UserSettings) -> Value {
     let settings = settings.normalized();
@@ -204,7 +244,9 @@ pub fn to_json_value(settings: &UserSettings) -> Value {
         "ytdlp_bin": settings.ytdlp_bin,
         "tmdb_api_key": settings.tmdb_api_key,
         "vpn_iface": settings.vpn_iface,
+        "playback_mode": settings.playback_mode.as_str(),
         "embedded_player": settings.embedded_player,
+        "safe_filter": settings.safe_filter,
     })
 }
 
@@ -217,12 +259,30 @@ pub fn to_json_value(settings: &UserSettings) -> Value {
 /// negative, or oversized one) yields `None`; blank `subtitle_lang`/
 /// `ytdlp_bin` strings yield `None`; non-string or blank `library_dirs`
 /// entries are skipped individually. Unknown fields are ignored.
+///
+/// `playback_mode` migration: a present, parseable `playback_mode`
+/// string wins. Otherwise the legacy `embedded_player` boolean is
+/// migrated (`true` → [`PlaybackMode::IntegratedFallback`], `false` →
+/// [`PlaybackMode::AlwaysExternal`]); with neither (or an unparseable
+/// `playback_mode` and no legacy key) the default
+/// (`IntegratedFallback`) applies. The returned `embedded_player` is
+/// always derived from the resolved mode.
 #[must_use]
 pub fn from_json_value(value: &Value) -> UserSettings {
     let Some(object) = value.as_object() else {
         return UserSettings::default();
     };
     let string = |key: &str| object.get(key).and_then(Value::as_str);
+    // Playback mode: parseable `playback_mode` wins; else migrate the
+    // legacy `embedded_player` boolean; else the default.
+    let legacy_embedded = object.get("embedded_player").and_then(Value::as_bool);
+    let playback_mode = string("playback_mode")
+        .and_then(PlaybackMode::parse)
+        .unwrap_or_else(|| match legacy_embedded {
+            Some(true) => PlaybackMode::IntegratedFallback,
+            Some(false) => PlaybackMode::AlwaysExternal,
+            None => PlaybackMode::default(),
+        });
     let optional = |key: &str| {
         string(key)
             .map(str::trim)
@@ -254,8 +314,11 @@ pub fn from_json_value(value: &Value) -> UserSettings {
         ytdlp_bin: optional("ytdlp_bin"),
         tmdb_api_key: optional("tmdb_api_key"),
         vpn_iface: optional("vpn_iface"),
-        embedded_player: object
-            .get("embedded_player")
+        playback_mode,
+        // Legacy mirror, always derived from the authoritative mode.
+        embedded_player: playback_mode != PlaybackMode::AlwaysExternal,
+        safe_filter: object
+            .get("safe_filter")
             .and_then(Value::as_bool)
             .unwrap_or(true),
     }
@@ -276,7 +339,9 @@ mod tests {
             ytdlp_bin: Some("/opt/yt-dlp".to_string()),
             tmdb_api_key: None,
             vpn_iface: None,
+            playback_mode: PlaybackMode::IntegratedOnly,
             embedded_player: true,
+            safe_filter: false,
         }
     }
 
@@ -286,7 +351,7 @@ mod tests {
         assert_eq!(settings.player, "vlc");
         assert_eq!(settings.quality_cap, None);
         assert_eq!(settings.subtitle_lang, None);
-        assert!(settings.library_dirs.is_empty());
+        assert_eq!(settings.library_dirs.len(), 0);
         assert_eq!(settings.ytdlp_bin, None);
         assert!(settings.validate().is_ok());
     }
@@ -325,7 +390,7 @@ mod tests {
         assert_eq!(settings.player, "mpv --fs");
         assert_eq!(settings.quality_cap, None);
         assert_eq!(settings.subtitle_lang, None);
-        assert!(settings.library_dirs.is_empty());
+        assert_eq!(settings.library_dirs.len(), 0);
         assert_eq!(settings.ytdlp_bin, None);
 
         // Every field wrong-typed -> wholesale default; unknown ignored.
@@ -401,6 +466,141 @@ mod tests {
     }
 
     #[test]
+    fn safe_filter_defaults_on_and_roundtrips() {
+        // Legacy/ignored field: the JSON round-trip (old files load,
+        // the key survives) is all that is still guaranteed — it no
+        // longer acts as a user toggle.
+        assert!(UserSettings::default().safe_filter);
+        assert_eq!(to_json_value(&UserSettings::default())["safe_filter"], true);
+        // `populated` carries `safe_filter: false`; it must survive JSON.
+        assert!(!populated().safe_filter);
+        assert_eq!(from_json_value(&to_json_value(&populated())), populated());
+        // Explicit values load as given; missing/wrong-typed default on.
+        assert!(from_json_value(&json!({ "safe_filter": true })).safe_filter);
+        assert!(!from_json_value(&json!({ "safe_filter": false })).safe_filter);
+        assert!(from_json_value(&json!({})).safe_filter);
+        assert!(from_json_value(&json!({ "safe_filter": "no" })).safe_filter);
+        // Normalized form preserves the flag untouched.
+        let off = UserSettings {
+            safe_filter: false,
+            ..UserSettings::default()
+        };
+        assert!(!off.normalized().safe_filter);
+    }
+
+    #[test]
+    fn playback_mode_roundtrips_each_mode() {
+        for mode in [
+            PlaybackMode::IntegratedOnly,
+            PlaybackMode::IntegratedFallback,
+            PlaybackMode::AlwaysExternal,
+        ] {
+            let settings = UserSettings {
+                playback_mode: mode,
+                embedded_player: mode != PlaybackMode::AlwaysExternal,
+                ..UserSettings::default()
+            };
+            let loaded = from_json_value(&to_json_value(&settings));
+            assert_eq!(loaded, settings, "{mode:?} should round-trip");
+            // Both keys are written: the new string and the legacy mirror.
+            let value = to_json_value(&settings);
+            assert_eq!(value["playback_mode"], mode.as_str());
+            assert_eq!(
+                value["embedded_player"],
+                mode != PlaybackMode::AlwaysExternal
+            );
+        }
+        // `populated` carries a non-default mode; it must survive JSON.
+        assert_eq!(from_json_value(&to_json_value(&populated())), populated());
+    }
+
+    #[test]
+    fn playback_mode_defaults_to_integrated_fallback() {
+        assert_eq!(
+            UserSettings::default().playback_mode,
+            PlaybackMode::IntegratedFallback
+        );
+        // Missing both keys -> default.
+        let settings = from_json_value(&json!({}));
+        assert_eq!(settings.playback_mode, PlaybackMode::IntegratedFallback);
+        assert!(settings.embedded_player);
+    }
+
+    #[test]
+    fn legacy_embedded_player_migrates_when_playback_mode_missing() {
+        // Pinned migration: a legacy file with only the boolean.
+        let settings = from_json_value(&json!({ "embedded_player": false }));
+        assert_eq!(settings.playback_mode, PlaybackMode::AlwaysExternal);
+        assert!(!settings.embedded_player);
+
+        let settings = from_json_value(&json!({ "embedded_player": true }));
+        assert_eq!(settings.playback_mode, PlaybackMode::IntegratedFallback);
+        assert!(settings.embedded_player);
+    }
+
+    #[test]
+    fn garbage_playback_mode_falls_back_to_legacy_then_default() {
+        // Unparseable string -> legacy derivation.
+        let settings = from_json_value(&json!({
+            "playback_mode": "banana",
+            "embedded_player": false,
+        }));
+        assert_eq!(settings.playback_mode, PlaybackMode::AlwaysExternal);
+        assert!(!settings.embedded_player);
+
+        let settings = from_json_value(&json!({
+            "playback_mode": "banana",
+            "embedded_player": true,
+        }));
+        assert_eq!(settings.playback_mode, PlaybackMode::IntegratedFallback);
+
+        // Unparseable string and no legacy key -> default.
+        let settings = from_json_value(&json!({ "playback_mode": "banana" }));
+        assert_eq!(settings.playback_mode, PlaybackMode::IntegratedFallback);
+        assert!(settings.embedded_player);
+
+        // Wrong-typed playback_mode behaves like unparseable.
+        let settings = from_json_value(&json!({ "playback_mode": 42 }));
+        assert_eq!(settings.playback_mode, PlaybackMode::IntegratedFallback);
+    }
+
+    #[test]
+    fn playback_mode_wins_over_contradictory_legacy_key() {
+        let settings = from_json_value(&json!({
+            "playback_mode": "integrated_only",
+            "embedded_player": false,
+        }));
+        assert_eq!(settings.playback_mode, PlaybackMode::IntegratedOnly);
+        // Mirror is re-derived, not taken from the file.
+        assert!(settings.embedded_player);
+
+        let settings = from_json_value(&json!({
+            "playback_mode": "always_external",
+            "embedded_player": true,
+        }));
+        assert_eq!(settings.playback_mode, PlaybackMode::AlwaysExternal);
+        assert!(!settings.embedded_player);
+    }
+
+    #[test]
+    fn normalized_syncs_embedded_player_from_playback_mode() {
+        for (mode, expected) in [
+            (PlaybackMode::IntegratedOnly, true),
+            (PlaybackMode::IntegratedFallback, true),
+            (PlaybackMode::AlwaysExternal, false),
+        ] {
+            // Deliberately inconsistent mirror on input: normalized wins.
+            let settings = UserSettings {
+                playback_mode: mode,
+                embedded_player: !expected,
+                ..UserSettings::default()
+            };
+            assert_eq!(settings.normalized().embedded_player, expected);
+            assert_eq!(settings.normalized().playback_mode, mode);
+        }
+    }
+
+    #[test]
     fn normalize_trims_and_drops_blanks() {
         let settings = UserSettings {
             player: "  mpv --fs  ".to_string(),
@@ -415,7 +615,9 @@ mod tests {
             ytdlp_bin: Some("  yt-dlp ".to_string()),
             tmdb_api_key: None,
             vpn_iface: None,
+            playback_mode: PlaybackMode::IntegratedFallback,
             embedded_player: true,
+            safe_filter: true,
         };
         let normalized = settings.normalized();
         assert_eq!(normalized.player, "mpv --fs");

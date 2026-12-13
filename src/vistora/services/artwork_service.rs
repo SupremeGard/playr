@@ -10,6 +10,15 @@
 //!
 //! [`fetch`] / [`poster_path`] do blocking network + filesystem work —
 //! call them from a background executor.
+//!
+//! Moderation: when an image-moderation endpoint is configured via
+//! the environment (see `crate::moderation_provider`), remote poster
+//! URLs are judged before a path is returned; an NSFW or uncertain
+//! verdict drops the poster (the cached file is removed and `None`
+//! returned, so the UI renders its placeholder like any other fetch
+//! failure). Unconfigured, the moderation layer is absent and this
+//! module behaves exactly as before. Local file paths are never
+//! judged — the user's own disk is trusted input.
 
 use std::env;
 use std::fs;
@@ -18,13 +27,14 @@ use std::time::Duration;
 
 use tracing::debug;
 
+use crate::moderation_provider::{default_moderator, is_http_url, ImageVerdict};
 use crate::tools::sha256_hex;
 
 /// Descriptive User-Agent for artwork downloads. Wikimedia (upload/
 /// thumb hosts) rate-limits generic browser UAs with HTTP 429 but
 /// accepts an identifying UA per its robot policy; TMDB's CDN accepts
 /// any UA, so use the descriptive one for every artwork host.
-const ARTWORK_USER_AGENT: &str = "Vistora/1.8.0 (https://github.com/SupremeGard/playr)";
+const ARTWORK_USER_AGENT: &str = "Vistora/1.9.0 (https://github.com/SupremeGard/playr)";
 
 /// Largest artwork download accepted, in bytes. Posters/backdrops from
 /// TMDB's sized image CDN are far below this; anything bigger is not
@@ -124,45 +134,75 @@ pub fn cached(url: &str) -> Option<PathBuf> {
 
 /// Download `url` into the cache (or reuse the cached copy) and return
 /// its local path. `None` on any failure: empty URL, transport/HTTP
-/// error, empty or oversized body, or a filesystem error.
+/// error, empty or oversized body, a filesystem error, or a blocking
+/// image-moderation verdict (see [`moderation_blocks`]).
 ///
 /// Blocking network + filesystem work — call from a background executor.
 /// The bytes are written to a sibling temp file and renamed over the
 /// final path, so a crash mid-write cannot leave a partial image behind.
+/// When moderation is configured it adds one endpoint request per
+/// unique URL per process (verdicts are cached); the cached file is
+/// removed when a poster is blocked, so the next lookup re-downloads
+/// and is blocked again by the cached verdict without new HTTP.
 pub fn fetch(url: &str) -> Option<PathBuf> {
-    if let Some(path) = cached(url) {
-        return Some(path);
-    }
     if url.trim().is_empty() {
         debug!("artwork: refusing to fetch an empty URL");
         return None;
     }
-    let bytes = download(url)?;
-    if bytes.is_empty() {
-        debug!(url, "artwork: download was empty");
-        return None;
-    }
-    let path = local_path_for(url);
-    if let Some(parent) = path.parent() {
-        if !parent.as_os_str().is_empty() {
-            if let Err(error) = fs::create_dir_all(parent) {
-                debug!(path = %parent.display(), %error, "artwork: cache dir not creatable");
-                return None;
+    let path = if let Some(path) = cached(url) {
+        path
+    } else {
+        let bytes = download(url)?;
+        if bytes.is_empty() {
+            debug!(url, "artwork: download was empty");
+            return None;
+        }
+        let path = local_path_for(url);
+        if let Some(parent) = path.parent() {
+            if !parent.as_os_str().is_empty() {
+                if let Err(error) = fs::create_dir_all(parent) {
+                    debug!(path = %parent.display(), %error, "artwork: cache dir not creatable");
+                    return None;
+                }
             }
         }
-    }
-    let temp_path = sibling_temp_path(&path);
-    if let Err(error) = fs::write(&temp_path, &bytes) {
-        debug!(path = %temp_path.display(), %error, "artwork: temp write failed");
-        remove_quietly(&temp_path);
-        return None;
-    }
-    if let Err(error) = fs::rename(&temp_path, &path) {
-        debug!(path = %temp_path.display(), %error, "artwork: rename into cache failed");
-        remove_quietly(&temp_path);
+        let temp_path = sibling_temp_path(&path);
+        if let Err(error) = fs::write(&temp_path, &bytes) {
+            debug!(path = %temp_path.display(), %error, "artwork: temp write failed");
+            remove_quietly(&temp_path);
+            return None;
+        }
+        if let Err(error) = fs::rename(&temp_path, &path) {
+            debug!(path = %temp_path.display(), %error, "artwork: rename into cache failed");
+            remove_quietly(&temp_path);
+            return None;
+        }
+        path
+    };
+    if moderation_blocks(url) {
+        remove_quietly(&path);
         return None;
     }
     Some(path)
+}
+
+/// Whether image moderation blocks the poster at `url`: the default
+/// moderator is configured, `url` is a remote HTTP(S) URL (local
+/// sidecar paths are trusted input and skipped), and its verdict is
+/// NSFW or uncertain (fail-closed). An unconfigured moderator (layer
+/// absent) and a `Safe` verdict never block.
+fn moderation_blocks(url: &str) -> bool {
+    let moderator = default_moderator();
+    if !moderator.is_configured() || !is_http_url(url) {
+        return false;
+    }
+    match moderator.verdict_for_url(url) {
+        ImageVerdict::Safe | ImageVerdict::NotConfigured => false,
+        verdict => {
+            debug!(url, ?verdict, "artwork: poster blocked by image moderation");
+            true
+        }
+    }
 }
 
 /// Convenience alias for [`fetch`] for poster/backdrop URLs: the cached

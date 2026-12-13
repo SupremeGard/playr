@@ -116,6 +116,7 @@ fn parse_hits(value: &Value) -> Vec<Hit> {
             episode: info.episode,
             episode_end: info.episode_end,
             is_pack: info.is_pack,
+            source_name: tracker_name(hit),
             source: HitSource::Magnet {
                 magnet,
                 engine: Engine::Knaben,
@@ -145,6 +146,17 @@ fn magnet_for(hit: &Value, title: &str) -> Option<String> {
         }
     }
     None
+}
+
+/// Tracker/site name as reported by Knaben (`tracker`), trimmed;
+/// blank or non-string values become `None`. Kept for moderation
+/// source-denylist checks (see [`crate::moderation`]).
+fn tracker_name(hit: &Value) -> Option<String> {
+    hit.get("tracker")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map(ToString::to_string)
 }
 
 /// Seed count, preferring the aggregate `seeders` over a tracker's
@@ -212,6 +224,9 @@ mod tests {
         assert_eq!((hits[0].season, hits[0].episode), (Some(1), Some(2)));
         assert_eq!(hits[0].quality, Some(1080));
         assert_eq!(hits[0].seeds, 42);
+        // The reported tracker is kept for moderation source checks.
+        assert_eq!(hits[0].source_name.as_deref(), Some("1337x"));
+        assert_eq!(hits[1].source_name.as_deref(), Some("YTS"));
         assert!(matches!(
             &hits[0].source,
             HitSource::Magnet { magnet, engine: Engine::Knaben }
@@ -240,6 +255,24 @@ mod tests {
         assert_eq!(parse_hits(&json!({"total": 0})).len(), 0);
         assert_eq!(parse_hits(&json!([])).len(), 0);
         assert_eq!(parse_hits(&json!({"hits": [{"title": "  "}]})).len(), 0);
+    }
+
+    #[test]
+    fn missing_or_blank_tracker_is_no_source_name() {
+        for payload in [
+            json!({"title": "Old Film", "hash": "CCCC"}),
+            json!({"title": "Old Film", "hash": "CCCC", "tracker": "  "}),
+            json!({"title": "Old Film", "hash": "CCCC", "tracker": null}),
+            json!({"title": "Old Film", "hash": "CCCC", "tracker": 42}),
+        ] {
+            let hits = parse_hits(&json!({"hits": [payload]}));
+            assert_eq!(hits[0].source_name, None, "{hits:?}");
+        }
+        // Surrounding whitespace is trimmed, case preserved as reported.
+        let hits = parse_hits(&json!({"hits": [
+            {"title": "Old Film", "hash": "CCCC", "tracker": "  YTS  "}
+        ]}));
+        assert_eq!(hits[0].source_name.as_deref(), Some("YTS"));
     }
 
     #[test]

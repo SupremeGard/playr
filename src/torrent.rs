@@ -120,6 +120,20 @@ fn search_yts(query: &str, limit: usize) -> Result<Vec<Hit>> {
     Ok(parse_yts_movies(&value))
 }
 
+/// Whether any YTS `genres` string on `movie` is adult-blocked by
+/// [`crate::content_filter`] (pure; missing/non-string genres are clean).
+fn yts_genres_blocked(movie: &Value) -> bool {
+    movie
+        .get("genres")
+        .and_then(Value::as_array)
+        .is_some_and(|genres| {
+            genres
+                .iter()
+                .filter_map(Value::as_str)
+                .any(|genre| crate::content_filter::is_blocked_for_query(genre, ""))
+        })
+}
+
 /// Parse a YTS `list_movies.json` response into one hit per torrent variant.
 /// A response with no `movies` key is an empty result, not an error.
 fn parse_yts_movies(value: &Value) -> Vec<Hit> {
@@ -144,6 +158,12 @@ fn parse_yts_movies(value: &Value) -> Vec<Hit> {
             .and_then(Value::as_str)
             .map_or_else(|| title.clone(), str::to_owned);
         let year = movie.get("year").and_then(number);
+        // YTS is a mainstream movies-only index; a movie whose reported
+        // genres are themselves adult-blocked never becomes a hit (the
+        // engine's moderation title/source check still applies on top).
+        if yts_genres_blocked(movie) {
+            continue;
+        }
         let Some(torrents) = movie.get("torrents").and_then(Value::as_array) else {
             continue;
         };
@@ -167,6 +187,7 @@ fn parse_yts_movies(value: &Value) -> Vec<Hit> {
                 episode: None,
                 episode_end: None,
                 is_pack: false,
+                source_name: None,
                 source: HitSource::Magnet {
                     magnet: magnet_from_hash(hash, &display),
                     engine: Engine::Yts,
@@ -246,6 +267,7 @@ fn parse_1337x_listing(html: &str) -> Vec<Hit> {
             episode: info.episode,
             episode_end: info.episode_end,
             is_pack: info.is_pack,
+            source_name: None,
             source: HitSource::Page {
                 url: absolutize(&href),
                 engine: Engine::X1337,
@@ -501,6 +523,8 @@ mod tests {
         assert_eq!(hits[0].quality, Some(720));
         assert_eq!(hits[0].seeds, 39);
         assert_eq!(hits[1].quality, Some(1080));
+        // Direct-engine hits carry no aggregator tracker name.
+        assert_eq!(hits[0].source_name, None);
         assert_eq!(hits[0].describe(), "Sintel (2010) [720p · YTS · 39 seeds]");
         assert!(matches!(
             &hits[0].source,
@@ -509,6 +533,25 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn yts_movies_with_blocked_genres_are_skipped() {
+        let value = json!({"data": {"movies": [
+            {"title": "Clean Film", "year": 2020, "genres": ["Drama", "Comedy"],
+             "torrents": [{"hash": "AAAA", "quality": "720p", "seeds": 1}]},
+            {"title": "Shady Film", "year": 2020, "genres": ["Drama", "Porn"],
+             "torrents": [{"hash": "BBBB", "quality": "720p", "seeds": 99}]},
+            {"title": "Genreless Film", "year": 2020,
+             "torrents": [{"hash": "CCCC", "quality": "720p", "seeds": 2}]}
+        ]}});
+        let hits = parse_yts_movies(&value);
+        let titles: Vec<&str> = hits.iter().map(|hit| hit.title.as_str()).collect();
+        assert_eq!(titles, ["Clean Film", "Genreless Film"], "{hits:?}");
+        assert!(yts_genres_blocked(&value["data"]["movies"][1]));
+        assert!(!yts_genres_blocked(&value["data"]["movies"][0]));
+        assert!(!yts_genres_blocked(&json!({})));
+        assert!(!yts_genres_blocked(&json!({"genres": "Porn"})));
     }
 
     #[test]
@@ -538,6 +581,7 @@ mod tests {
         );
         assert_eq!(hits[1].seeds, 42);
         assert_eq!(hits[1].quality, Some(720));
+        assert_eq!(hits[0].source_name, None);
     }
 
     #[test]
@@ -583,6 +627,7 @@ mod tests {
             episode: None,
             episode_end: None,
             is_pack: false,
+            source_name: None,
             source: HitSource::Magnet {
                 magnet: "magnet:?xt=urn:btih:deadbeef".to_string(),
                 engine: Engine::Yts,
@@ -625,6 +670,7 @@ mod tests {
             episode: None,
             episode_end: None,
             is_pack: false,
+            source_name: None,
             source: HitSource::Magnet {
                 magnet: "magnet:?xt=urn:btih:deadbeef".to_string(),
                 engine: Engine::X1337,
@@ -640,6 +686,7 @@ mod tests {
             episode: None,
             episode_end: None,
             is_pack: false,
+            source_name: None,
             source: HitSource::Magnet {
                 magnet: "magnet:?xt=urn:btih:cafebabe".to_string(),
                 engine: Engine::X1337,
@@ -663,6 +710,7 @@ mod tests {
             episode: None,
             episode_end: None,
             is_pack: false,
+            source_name: None,
             source: HitSource::Magnet {
                 magnet: "magnet:?xt=urn:btih:deadbeef".to_string(),
                 engine: Engine::Yts,

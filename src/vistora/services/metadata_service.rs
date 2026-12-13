@@ -184,6 +184,10 @@ fn parse_cast(value: &Value) -> Vec<String> {
 /// itself (trending `all` results) is honoured. Returns `None` when there
 /// is no usable id, no display title, or no recognisable media type.
 ///
+/// Adult blocking is strict: a payload with `adult == true` is rejected
+/// (`None`) here, whatever the caller asked for (see
+/// [`crate::moderation`]); a missing or `false` flag parses normally.
+///
 /// Field rules: title from `title`/`name` (plus `original_*` fallbacks),
 /// year from the leading digits of `release_date` / `first_air_date`,
 /// `rating` from `vote_average` (`0.0` when absent), poster/backdrop URLs
@@ -192,6 +196,10 @@ fn parse_cast(value: &Value) -> Vec<String> {
 /// names from a details payload's `credits.cast[]` (empty when absent).
 #[must_use]
 pub fn parse_title(value: &Value, media_type: &str) -> Option<TmdbTitle> {
+    // Strict moderation: TMDB's own adult flag is authoritative here.
+    if value.get("adult").and_then(Value::as_bool) == Some(true) {
+        return None;
+    }
     let kind = normalize_media_type(media_type).or_else(|| {
         value
             .get("media_type")
@@ -541,7 +549,7 @@ fn parse_wikipedia_image(value: &Value) -> Option<String> {
 /// from `en.wikipedia.org`. Verified live: descriptive UA 200, browser
 /// UA 429 (2026-12-12). Any failure becomes `None` (debug-logged).
 fn get_wikipedia_json(url: &str) -> Option<Value> {
-    const WIKIPEDIA_USER_AGENT: &str = "Vistora/1.8.0 (https://github.com/SupremeGard/playr)";
+    const WIKIPEDIA_USER_AGENT: &str = "Vistora/1.9.0 (https://github.com/SupremeGard/playr)";
     let agent = ureq::Agent::new_with_config(
         ureq::Agent::config_builder()
             .timeout_global(Some(std::time::Duration::from_secs(30)))
@@ -686,8 +694,52 @@ mod tests {
         assert_eq!(parsed.poster_url, None);
         assert_eq!(parsed.backdrop_url, None);
         assert_eq!(parsed.rating, 0.0);
-        assert!(parsed.genre_ids.is_empty());
-        assert!(parsed.cast.is_empty());
+        assert_eq!(parsed.genre_ids.len(), 0);
+        assert_eq!(parsed.cast.len(), 0);
+    }
+
+    #[test]
+    fn parse_rejects_adult_true_but_allows_false_or_missing() {
+        // Strict moderation: `adult == true` is dropped outright.
+        assert_eq!(
+            parse_title(
+                &json!({ "id": 7, "title": "Adult Film", "adult": true }),
+                "movie"
+            ),
+            None
+        );
+        assert_eq!(
+            parse_title(
+                &json!({ "id": 7, "name": "Adult Show", "adult": true }),
+                "tv"
+            ),
+            None
+        );
+        // Explicit false and a missing flag both parse normally.
+        let parsed = parse_title(
+            &json!({ "id": 7, "title": "Clean Film", "adult": false }),
+            "movie",
+        )
+        .expect("adult=false parses");
+        assert_eq!(parsed.title, "Clean Film");
+        let parsed = parse_title(&json!({ "id": 8, "title": "Flagless Film" }), "movie")
+            .expect("missing adult flag parses");
+        assert_eq!(parsed.title, "Flagless Film");
+        // A non-boolean adult value is not `true`, so it does not reject.
+        let parsed = parse_title(
+            &json!({ "id": 9, "title": "Odd Flag Film", "adult": "true" }),
+            "movie",
+        )
+        .expect("non-boolean adult flag does not reject");
+        assert_eq!(parsed.title, "Odd Flag Film");
+        // Trending-style payloads carry the flag too, via their own type.
+        assert_eq!(
+            parse_title(
+                &json!({ "id": 10, "title": "T", "media_type": "movie", "adult": true }),
+                "all"
+            ),
+            None
+        );
     }
 
     #[test]
@@ -781,7 +833,7 @@ mod tests {
             json!({ "id": 1, "title": "Null Cast", "credits": { "cast": null } }),
         ] {
             let parsed = parse_title(&value, "movie").expect("payload parses");
-            assert!(parsed.cast.is_empty());
+            assert_eq!(parsed.cast.len(), 0);
         }
     }
 

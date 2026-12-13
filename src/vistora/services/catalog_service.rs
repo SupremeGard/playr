@@ -248,7 +248,7 @@ mod tests {
             sort: SortOrder::TitleAsc,
             ..CatalogFilters::default()
         };
-        assert!(filters.apply(&[]).is_empty());
+        assert_eq!(filters.apply(&[]).len(), 0);
     }
 
     #[test]

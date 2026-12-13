@@ -6,8 +6,59 @@ Cargo's 0.x semantics: a minor bump may break the library API.
 
 ## [Unreleased]
 
+## [1.9.0] - 2026-12-13
+
+### Added
+
+- VISTORA playback manager: every Play entry point funnels through one
+  decision (`playback_decision`) with three modes — integrated only,
+  integrated with VLC fallback (default), always external (`playback_mode`
+  setting, legacy `embedded_player` migrated). The integrated WebView
+  player is always attempted first; the external player is only
+  *offered* on genuine unsupported-media failures (container/codec/
+  decoder, detected pre-flight via ffprobe or at runtime via WebView
+  media errors and no-video-track detection), never silently launched
+  and never for temporary network/stall errors (Retry instead).
+  Local H.264/AAC MKV/TS files are copy-remuxed to MP4 for integrated
+  playback; torrent title search tries the next hit before offering
+  the fallback. Fallback launches preserve playback position
+  (`--start-time`/`--start`), are duplicate-launch guarded, and report
+  a missing player helpfully.
+- VISTORA player interaction: click the video to pause/play,
+  double-click for fullscreen, click-to-seek on the seek bar,
+  keyboard (Space/arrows/F/M/Esc) working regardless of whether
+  focus is in the WebView (page bridge + IPC + polling-counter
+  fallback, deduped), Esc exits fullscreen only and never closes
+  the player, chromeless fullscreen layout with an auto-hiding
+  transport bar (220ms slide/fade), and Linux startup on X11
+  windowing (required by the WebView; `PLAYR_VISTORA_WAYLAND=1`
+  opts back to native Wayland).
+- Resume playback: saved history positions are now applied when
+  playing (embedded seek-on-ready and external start args, near-end
+  and ≤3s positions start over); episode-aware lookup.
+- Strict, non-disableable adult-content moderation (family-safe
+  mode): expanded title classifier (de-obfuscation included),
+  central fail-closed verdict service with cache and a configurable
+  source denylist (`blocked-sources.txt`, `PLAYR_BLOCKED_SOURCES`),
+  applied in every search provider and again as a playback gate for
+  direct files/URLs/magnets/downloads/serves (`ModerationBlocked`),
+  an optional env-configured NSFW thumbnail provider
+  (`PLAYR_NSFW_ENDPOINT` et al., fail-closed when configured), a
+  locked always-on Settings status, and a "Report adult content"
+  action. `--allow-adult` is honored only with
+  `PLAYR_MODERATION_ADMIN=1`.
+- Playable-only picking: sample/trailer/extras files no longer win
+  over the real feature in torrent/archive/local picking; Archive,
+  1337x-page and TMDB hits resolve through the normal title path
+  instead of dead-ending; local files get real movie/series labels.
+
 ### Changed
 
+- The VISTORA safe-filter user toggle was removed: adult blocking is
+  always on (see Added). The persisted `safe_filter` field is kept
+  for file compatibility and ignored.
+- `playr find` / title search now drop adult hits by default (see
+  Added); `--allow-adult` requires the admin env var above.
 - VISTORA: TMDB API key is now a Settings field (masked input, persisted
   in `vistora-settings.json`, winning over `TMDB_API_KEY` env) instead
   of env-only. The keyless iTunes artwork fallback was removed; remote
@@ -19,6 +70,15 @@ Cargo's 0.x semantics: a minor bump may break the library API.
 
 ### Added
 
+- VISTORA: magnet and bare-title plays now serve first — with the
+  embedded-player setting on, the target is resolved (magnet as-is;
+  titles through the catalog engines like `run::find`) and the torrent
+  engine serves the chosen file over localhost
+  (behind the same fail-closed VPN gate, no player launched) and the
+  UI re-classifies the served URL: browser-playable containers
+  (`.mp4`/`.webm`/…) play in the embedded WebView player (session held
+  until Back/navigation/quit; history recorded on close), while
+  external-only containers (`.mkv`/…) fall back to VLC/mpv as before.
 - VISTORA: a native GPUI desktop media-center front-end (`vistora`
   binary, opt-in `vistora` feature) over the existing backend —
   sidebar navigation, cinematic Home (history/library rows, TMDB

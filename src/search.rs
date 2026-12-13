@@ -87,6 +87,11 @@ pub(crate) struct Hit {
     pub episode_end: Option<u32>,
     /// Whole-season pack (season present, no episode).
     pub is_pack: bool,
+    /// Tracker/site name as reported by the aggregating engine
+    /// (Knaben `tracker`, e.g. `"1337x"` / `"YTS"`), for moderation
+    /// source checks. `None` for archive hits and for direct-engine
+    /// hits, whose engine is already carried by [`HitSource`].
+    pub source_name: Option<String>,
     /// Where the playable source comes from.
     pub source: HitSource,
 }
@@ -301,6 +306,7 @@ fn parse_hit(doc: &Value) -> Option<Hit> {
         episode: None,
         episode_end: None,
         is_pack: false,
+        source_name: None,
         source: HitSource::Archive { identifier },
     })
 }
@@ -346,7 +352,100 @@ fn parse_file(file: &Value) -> Option<Choice> {
     })
 }
 
-/// Pick the tallest file, preferring the largest rip within the same height.
+/// File-name tokens advertising a trailer/sample/teaser preview rather
+/// than the feature itself. Archive entries bundle previews next to the
+/// film, and a preview rip can be taller than the feature's own file.
+const PREVIEW_TOKENS: &[&str] = &[
+    "sample", "samples", "trailer", "trailers", "teaser", "teasers", "proof", "proofs", "preview",
+    "previews",
+];
+
+/// Whether `token` (already normalised) is release junk with no title
+/// meaning (year, resolution, codec, episode code). Used only by
+/// [`is_preview_name`]'s title-start guard.
+fn is_release_junk_token(token: &str) -> bool {
+    if token.bytes().all(|byte| byte.is_ascii_digit()) {
+        return true;
+    }
+    if token.len() > 1
+        && token.ends_with('p')
+        && token[..token.len() - 1]
+            .bytes()
+            .all(|byte| byte.is_ascii_digit())
+    {
+        return true;
+    }
+    if let Some(rest) = token.strip_prefix('s') {
+        let all_digits =
+            |text: &str| !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit());
+        if all_digits(rest) {
+            return true;
+        }
+        if let Some((season_digits, episode_digits)) = rest.split_once('e') {
+            return all_digits(season_digits) && all_digits(episode_digits);
+        }
+    }
+    token
+        .strip_prefix('e')
+        .is_some_and(|rest| !rest.is_empty() && rest.bytes().all(|byte| byte.is_ascii_digit()))
+        || matches!(
+            token,
+            "4k" | "uhd"
+                | "bluray"
+                | "brrip"
+                | "bdrip"
+                | "dvdrip"
+                | "webrip"
+                | "web"
+                | "hdtv"
+                | "x264"
+                | "x265"
+                | "h264"
+                | "h265"
+                | "hevc"
+                | "aac"
+                | "ac3"
+                | "dts"
+                | "proper"
+                | "repack"
+        )
+}
+
+/// Whether the file name `name` advertises a preview. Whole tokens only,
+/// matched on the stem. Title-start guard: a sole marker in first
+/// position followed by at least two further title tokens reads as part
+/// of the title (`Trailer Park Boys S01E01`), not as a preview marker,
+/// so a series so named is never skipped in favour of an extra.
+fn is_preview_name(name: &str) -> bool {
+    let stem = name.rsplit_once('.').map_or(name, |(stem, _)| stem);
+    let normalized = normalize(stem);
+    let tokens: Vec<&str> = normalized.split_whitespace().collect();
+    let markers: Vec<usize> = tokens
+        .iter()
+        .enumerate()
+        .filter(|(_, token)| PREVIEW_TOKENS.contains(token))
+        .map(|(index, _)| index)
+        .collect();
+    if markers.is_empty() {
+        return false;
+    }
+    if markers == [0] {
+        let title_tokens_after = tokens[1..]
+            .iter()
+            .filter(|token| !is_release_junk_token(token))
+            .count();
+        if title_tokens_after >= 2 {
+            return false;
+        }
+    }
+    true
+}
+
+/// Pick the tallest file, preferring the largest rip within the same
+/// height. Preview-named files (sample/trailer/…) are skipped while any
+/// non-preview choice survives the height cap; when only previews exist
+/// the old tallest-wins behaviour is kept rather than failing, so an
+/// archive entry carrying nothing else still yields a playable file.
 fn choose_file(files: &[Value], quality: Option<Height>) -> Option<Choice> {
     let mut choices: Vec<Choice> = files.iter().filter_map(parse_file).collect();
     if choices.is_empty() {
@@ -364,7 +463,18 @@ fn choose_file(files: &[Value], quality: Option<Height>) -> Option<Choice> {
         }
     }
 
-    choices.into_iter().max_by_key(|c| (c.height, c.size))
+    let real_features: Vec<Choice> = choices
+        .iter()
+        .filter(|choice| !is_preview_name(&choice.name))
+        .cloned()
+        .collect();
+    let pool = if real_features.is_empty() {
+        choices
+    } else {
+        real_features
+    };
+
+    pool.into_iter().max_by_key(|c| (c.height, c.size))
 }
 
 /// Browser user agent sent by every search engine. 1337x sits behind a
@@ -480,6 +590,7 @@ mod tests {
             episode: None,
             episode_end: None,
             is_pack: false,
+            source_name: None,
             source: HitSource::Archive {
                 identifier: identifier.to_string(),
             },
@@ -538,6 +649,38 @@ mod tests {
 
         let capped = choose_file(&files, Height::new(720)).expect("a video");
         assert_eq!(capped.name, "film-240.mp4");
+    }
+
+    #[test]
+    fn preview_files_lose_to_a_real_feature_even_when_taller_and_bigger() {
+        let files = vec![
+            json!({"name": "movie-1080.mp4", "size": "500", "height": "1080"}),
+            json!({"name": "sample-1080.mp4", "size": "9999", "height": "2160"}),
+            json!({"name": "movie-trailer.mp4", "size": "8888", "height": "2160"}),
+            json!({"name": "movie.en.srt", "size": "1"}),
+        ];
+        let best = choose_file(&files, None).expect("a video");
+        assert_eq!(best.name, "movie-1080.mp4");
+    }
+
+    #[test]
+    fn preview_files_still_win_when_they_are_the_only_choice() {
+        let files = vec![
+            json!({"name": "sample-720.mp4", "size": "100", "height": "720"}),
+            json!({"name": "sample-1080.mp4", "size": "50", "height": "1080"}),
+        ];
+        let best = choose_file(&files, None).expect("a video");
+        assert_eq!(best.name, "sample-1080.mp4");
+    }
+
+    #[test]
+    fn title_start_trailer_series_is_not_a_preview() {
+        let files = vec![
+            json!({"name": "Trailer Park Boys S01E01-1080.mp4", "size": "10", "height": "720"}),
+            json!({"name": "Trailer Park Boys S01E01-sample.mp4", "size": "9999", "height": "1080"}),
+        ];
+        let best = choose_file(&files, None).expect("a video");
+        assert_eq!(best.name, "Trailer Park Boys S01E01-1080.mp4");
     }
 
     #[test]

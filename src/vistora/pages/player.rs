@@ -29,16 +29,21 @@
 //! [`render`] receives only `&mut App` — no `Window`, no owner `Context` —
 //! so it cannot create/sync an `Entity<SliderState>` from
 //! `position_secs` / `duration_secs`, nor subscribe to its events, without
-//! new shell-side plumbing beyond this page's DTO. The seek bar is therefore
-//! a display-only track (a fill `div` sized with `gpui_kit::relative(frac)`,
-//! verified: `pub const fn relative(fraction: f32) -> DefiniteLength` in
+//! new shell-side plumbing beyond this page's DTO. That limitation is now
+//! only partly binding: the seek bar (a fill `div` sized with
+//! `gpui_kit::relative(frac)`, verified:
+//! `pub const fn relative(fraction: f32) -> DefiniteLength` in
 //! `gpui-pre-0.3.16/src/geometry.rs:3818`, and `.max_w(relative(..))` is used
-//! the same way in gpui-component's `bubble.rs:134`), and seeking is offered
-//! through keyboard-focusable −10s/+10s `Button`s that emit
-//! `PlayerCommand::SeekTo`. Volume follows the same pattern (mute toggle plus
-//! −/+ `Button`s emitting `PlayerCommand::SetVolume`): media controls stay
-//! `Button`s, never clickable `div`s. If the shell later owns
-//! `SliderState` entities and subscriptions, a real `Slider` can replace the
+//! the same way in gpui-component's `bubble.rs:134`) is clickable-to-seek —
+//! an outer hit-area `div` captures the track's bounds in
+//! `Div::on_children_prepainted` and turns a left `on_mouse_down` into a
+//! [`PlayerCommand::SeekTo`] at the clicked fraction. Drag-scrubbing is
+//! still not implemented (it needs retained pointer/`SliderState` plumbing),
+//! and precise seeking is still offered through keyboard-focusable
+//! −10s/+10s `Button`s emitting `PlayerCommand::SeekTo`. Volume follows the
+//! button-only pattern (mute toggle plus −/+ `Button`s emitting
+//! `PlayerCommand::SetVolume`). If the shell later owns `SliderState`
+//! entities and subscriptions, a real `Slider` (with drag) can replace the
 //! track without changing the [`PlayerCommand`] surface.
 //!
 //! The video area uses the theme `background` token (the closest theme-side
@@ -46,6 +51,7 @@
 //! overlay and buffering label keep theme contrast in both light and dark
 //! themes, and the control bar sits on the `secondary` token.
 
+use std::cell::RefCell;
 use std::rc::Rc;
 
 use gpui_kit::assets::IconName;
@@ -56,7 +62,8 @@ use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::Disableable as _;
 use gpui_kit::component::Sizable as _;
 use gpui_kit::{
-    div, relative, AnyElement, App, IntoElement, ParentElement as _, Styled as _, Window,
+    div, px, relative, AnyElement, App, Bounds, InteractiveElement as _, IntoElement, MouseButton,
+    MouseDownEvent, ParentElement as _, Pixels, Styled as _, Window,
 };
 
 use crate::vistora::components::states::empty_state;
@@ -79,8 +86,14 @@ pub enum PlayerCommand {
     Fullscreen,
     /// Leave the player and return to the previous page.
     Back,
+    /// Escape key semantics: exit fullscreen if fullscreen, otherwise
+    /// no-op; NEVER leaves the player — that is Back (button).
+    Escape,
     /// Open the current media in the external player.
     OpenExternal,
+    /// Retry loading/playing after a temporary failure (the error
+    /// panel shown while `error_note` is set).
+    Retry,
 }
 
 /// Callback invoked for every [`PlayerCommand`] (owned by the shell).
@@ -98,6 +111,24 @@ pub struct PlayerUiState {
     pub can_embed: bool,
     /// Why embedding is unavailable (shown when `can_embed` is false).
     pub embed_note: Option<String>,
+    /// Human-readable reason the integrated player gave up on this
+    /// media (shown with the fallback/external-player offer when
+    /// `can_embed` is false); `None` while embedding is viable.
+    pub fallback_reason: Option<String>,
+    /// Temporary loading failure text, shown with a Retry button
+    /// while `can_embed` is still true. Distinct from `embed_note`:
+    /// a temporary failure does not claim the media is unsupported.
+    pub error_note: Option<String>,
+    /// Whether "Open in external player" may be shown at all:
+    /// false in Integrated-player-only mode (no VLC offer anywhere),
+    /// true otherwise. The failure-offer panel additionally requires
+    /// `fallback_reason.is_some()`.
+    pub external_allowed: bool,
+    /// Transport-chrome show/hide progress: `1.0` fully shown,
+    /// `0.0` fully hidden, animated in between. The shell drops it
+    /// after a few idle seconds during fullscreen playback so the
+    /// video fills the window; always `1.0` outside fullscreen.
+    pub chrome_progress: f32,
     /// Whether playback is currently running (Play/Pause icon state).
     pub playing: bool,
     /// Playback position in seconds.
@@ -119,6 +150,10 @@ impl PlayerUiState {
             title: title.into(),
             can_embed: true,
             embed_note: None,
+            fallback_reason: None,
+            error_note: None,
+            external_allowed: true,
+            chrome_progress: 1.0,
             playing: false,
             position_secs: 0.0,
             duration_secs: 0.0,
@@ -169,6 +204,27 @@ fn seek_target(position_secs: f64, delta_secs: f64, duration_secs: f64) -> f64 {
     (position + delta_secs).clamp(0.0, duration_secs)
 }
 
+/// Fraction of the track at window x `position_x`, given the track's
+/// `origin_x` and `width` (all in pixels). `None` when `width` is
+/// non-positive or any input is non-finite; clicks outside the track
+/// clamp to `0.0` / `1.0`.
+fn seek_fraction(position_x: f32, origin_x: f32, width: f32) -> Option<f32> {
+    if !position_x.is_finite() || !origin_x.is_finite() || !width.is_finite() || width <= 0.0 {
+        return None;
+    }
+    Some(((position_x - origin_x) / width).clamp(0.0, 1.0))
+}
+
+/// Absolute seek target (seconds) at `frac` of a `duration_secs` media.
+/// `None` when the duration is non-finite/non-positive or `frac` is
+/// non-finite; the result clamps to `[0.0, duration_secs]`.
+fn seek_target_for_fraction(frac: f32, duration_secs: f64) -> Option<f64> {
+    if !frac.is_finite() || !duration_secs.is_finite() || duration_secs <= 0.0 {
+        return None;
+    }
+    Some((f64::from(frac) * duration_secs).clamp(0.0, duration_secs))
+}
+
 /// Volume clamped to `0.0..=1.0`; non-finite input is silence.
 const fn clamp_volume(volume: f32) -> f32 {
     if volume.is_finite() {
@@ -189,14 +245,18 @@ fn volume_icon(volume: f32, muted: bool) -> IconName {
     }
 }
 
-/// Display-only seek track: muted bar with a primary fill sized to the
-/// elapsed fraction (see module docs for why this is not a `Slider`).
+/// Clickable-to-seek track: muted bar with a primary fill sized to the
+/// elapsed fraction, inside a taller (`py_2`) hit area (see module docs
+/// for why this is not a `Slider`, and why drag is not implemented).
+/// A left click seeks to the clicked fraction; with an unknown/invalid
+/// duration (or when embedding is unavailable, mirroring the ±10s
+/// buttons) the click is a no-op.
 #[allow(
     clippy::cast_precision_loss,
     clippy::cast_possible_truncation,
     reason = "elapsed fraction for a relative-width fill; precision is irrelevant"
 )]
-fn seek_bar(state: &PlayerUiState, cx: &mut App) -> impl IntoElement {
+fn seek_bar(state: &PlayerUiState, on_command: &PlayerHandler, cx: &mut App) -> impl IntoElement {
     let fraction = if state.duration_secs.is_finite() && state.duration_secs > 0.0 {
         let position = if state.position_secs.is_finite() {
             state.position_secs
@@ -207,21 +267,60 @@ fn seek_bar(state: &PlayerUiState, cx: &mut App) -> impl IntoElement {
     } else {
         0.0
     };
-    div()
-        .relative()
-        .w_full()
-        .h_1p5()
-        .rounded_full()
-        .bg(cx.theme().muted)
+    let seek_enabled =
+        state.can_embed && state.duration_secs.is_finite() && state.duration_secs > 0.0;
+    let duration_secs = state.duration_secs;
+    // Track bounds captured at prepaint (children[0] below) and read by
+    // the mouse handler from the same render's element tree.
+    let bounds_slot: Rc<RefCell<Option<Bounds<Pixels>>>> = Rc::new(RefCell::new(None));
+    let prepaint_slot = Rc::clone(&bounds_slot);
+    let click_handler = on_command.clone();
+    let mut hit_area = div().w_full().py_2();
+    if seek_enabled {
+        hit_area = hit_area.cursor_pointer();
+    }
+    hit_area
+        .on_children_prepainted(move |children, _window, _cx| {
+            *prepaint_slot.borrow_mut() = children.first().copied();
+        })
+        .on_mouse_down(
+            MouseButton::Left,
+            move |event: &MouseDownEvent, window, cx| {
+                if !seek_enabled {
+                    return;
+                }
+                let Some(bounds) = *bounds_slot.borrow() else {
+                    return;
+                };
+                let Some(frac) = seek_fraction(
+                    f32::from(event.position.x),
+                    f32::from(bounds.origin.x),
+                    f32::from(bounds.size.width),
+                ) else {
+                    return;
+                };
+                if let Some(target) = seek_target_for_fraction(frac, duration_secs) {
+                    click_handler(PlayerCommand::SeekTo(target), window, cx);
+                }
+            },
+        )
         .child(
             div()
-                .absolute()
-                .left_0()
-                .top_0()
-                .h_full()
-                .w(relative(fraction))
+                .relative()
+                .w_full()
+                .h_1p5()
                 .rounded_full()
-                .bg(cx.theme().primary),
+                .bg(cx.theme().muted)
+                .child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .top_0()
+                        .h_full()
+                        .w(relative(fraction))
+                        .rounded_full()
+                        .bg(cx.theme().primary),
+                ),
         )
 }
 
@@ -237,6 +336,37 @@ fn not_embeddable(
             .to_string()
     });
     let handler = on_command.clone();
+    let mut panel = v_flex()
+        .size_full()
+        .items_center()
+        .justify_center()
+        .gap_3()
+        .p_6()
+        .child(empty_state("This title can't be embedded", &body, cx));
+    // The external offer exists only where the mode allows fallback
+    // (`external_allowed`) and a genuine failure was latched
+    // (`fallback_reason` set by the shell) — Integrated-only mode
+    // shows the explanation with no VLC button anywhere.
+    if state.external_allowed && state.fallback_reason.is_some() {
+        panel = panel.child(
+            Button::new("player-open-external-embed")
+                .primary()
+                .icon(IconName::ExternalLink)
+                .label("Open in external player")
+                .on_click(move |_, window, cx| {
+                    handler(PlayerCommand::OpenExternal, window, cx);
+                }),
+        );
+    }
+    div().absolute().inset_0().child(panel)
+}
+
+/// Centered panel for a temporary loading failure: the media itself
+/// is not claimed unsupported, so the offer is Retry ([`PlayerCommand::Retry`]),
+/// not the external player. Mirrors [`not_embeddable`]'s layout; the
+/// transport bar stays visible underneath (see [`render`]).
+fn temporary_error_panel(note: &str, on_command: &PlayerHandler, cx: &mut App) -> impl IntoElement {
+    let handler = on_command.clone();
     div().absolute().inset_0().child(
         v_flex()
             .size_full()
@@ -244,14 +374,14 @@ fn not_embeddable(
             .justify_center()
             .gap_3()
             .p_6()
-            .child(empty_state("This title can't be embedded", &body, cx))
+            .child(empty_state("The stream is having trouble", note, cx))
             .child(
-                Button::new("player-open-external-embed")
+                Button::new("player-retry")
                     .primary()
-                    .icon(IconName::ExternalLink)
-                    .label("Open in external player")
+                    .icon(IconName::RotateCw)
+                    .label("Try again")
                     .on_click(move |_, window, cx| {
-                        handler(PlayerCommand::OpenExternal, window, cx);
+                        handler(PlayerCommand::Retry, window, cx);
                     }),
             ),
     )
@@ -288,7 +418,7 @@ fn control_bar(
         .bg(cx.theme().secondary)
         .border_t_1()
         .border_color(cx.theme().border)
-        .child(seek_bar(state, cx))
+        .child(seek_bar(state, on_command, cx))
         .child(
             h_flex()
                 .items_center()
@@ -408,7 +538,7 @@ fn right_controls(
         format!("{:.0}%", volume * 100.0)
     };
 
-    vec![
+    let mut controls = vec![
         Button::new("player-volume-down")
             .ghost()
             .small()
@@ -444,15 +574,6 @@ fn right_controls(
             .text_color(cx.theme().muted_foreground)
             .child(volume_label)
             .into_any_element(),
-        Button::new("player-open-external")
-            .ghost()
-            .small()
-            .icon(IconName::ExternalLink)
-            .label("Open in external player")
-            .on_click(move |_, window, cx| {
-                external_handler(PlayerCommand::OpenExternal, window, cx);
-            })
-            .into_any_element(),
         Button::new("player-fullscreen")
             .ghost()
             .small()
@@ -463,7 +584,27 @@ fn right_controls(
                 fullscreen_handler(PlayerCommand::Fullscreen, window, cx);
             })
             .into_any_element(),
-    ]
+    ];
+    // Manual external escape hatch: present only where fallback is
+    // allowed (hidden entirely in Integrated-player-only mode). It
+    // stays available during successful integrated playback in
+    // fallback mode as a user choice; automatic fallback happens
+    // only via the failure offer panel.
+    if state.external_allowed {
+        controls.insert(
+            controls.len() - 1,
+            Button::new("player-open-external")
+                .ghost()
+                .small()
+                .icon(IconName::ExternalLink)
+                .label("Open in external player")
+                .on_click(move |_, window, cx| {
+                    external_handler(PlayerCommand::OpenExternal, window, cx);
+                })
+                .into_any_element(),
+        );
+    }
+    controls
 }
 
 /// Render the embedded player: full-height video area (Back overlay,
@@ -485,37 +626,64 @@ pub fn render(
         .bg(cx.theme().background);
     if state.can_embed {
         video = video.child(video_slot);
-        if state.buffering {
+        if let Some(note) = &state.error_note {
+            // Temporary failure takes precedence over the spinner:
+            // buffering is cleared when the note is set, but guard
+            // anyway so the Retry panel is never hidden behind it.
+            video = video.child(temporary_error_panel(note, &on_command, cx));
+        } else if state.buffering {
             video = video.child(buffering_indicator(cx));
         }
     } else {
         video = video.child(not_embeddable(state, &on_command, cx));
     }
-    video = video.child(
-        div().absolute().top_4().left_4().child(
-            Button::new("player-back")
-                .ghost()
-                .icon(IconName::ArrowLeft)
-                .label("Back")
-                .on_click(move |_, window, cx| {
-                    back_handler(PlayerCommand::Back, window, cx);
-                }),
-        ),
-    );
+    let chrome = state.chrome_progress.clamp(0.0, 1.0);
+    if chrome > 0.0 {
+        video = video.child(
+            div().absolute().top_4().left_4().opacity(chrome).child(
+                Button::new("player-back")
+                    .ghost()
+                    .icon(IconName::ArrowLeft)
+                    .label("Back")
+                    .on_click(move |_, window, cx| {
+                        back_handler(PlayerCommand::Back, window, cx);
+                    }),
+            ),
+        );
+    }
 
-    v_flex()
+    let mut page = v_flex()
         .flex_1()
         .h_full()
         .min_h_0()
         .w_full()
         .bg(cx.theme().background)
-        .child(video)
-        .child(control_bar(state, &on_command, cx))
+        .child(video);
+    if chrome >= 1.0 {
+        page = page.child(control_bar(state, &on_command, cx));
+    } else if chrome > 0.0 {
+        // Mid-animation: shrink + fade the bar so the video grows
+        // smoothly into the freed space instead of jumping.
+        page = page.child(
+            div()
+                .h(px(chrome * CONTROL_BAR_HEIGHT))
+                .overflow_hidden()
+                .opacity(chrome)
+                .child(control_bar(state, &on_command, cx)),
+        );
+    }
+    page
 }
+
+/// Natural height of the transport control bar in pixels, used to
+/// animate its collapse (height × progress, overflow hidden). A
+/// little above the measured content height (seek track + button
+/// row + padding) so nothing clips at progress 1.
+const CONTROL_BAR_HEIGHT: f32 = 76.0;
 
 #[cfg(test)]
 mod tests {
-    use super::format_clock;
+    use super::{format_clock, seek_fraction, seek_target_for_fraction, PlayerUiState};
 
     #[test]
     fn clock_is_minutes_and_seconds_under_an_hour() {
@@ -540,6 +708,83 @@ mod tests {
         assert_eq!(format_clock(9.9), "0:09");
         assert_eq!(format_clock(59.99), "0:59");
         assert_eq!(format_clock(3599.9), "59:59");
+    }
+
+    #[test]
+    fn new_state_has_no_error_or_fallback_notes() {
+        let state = PlayerUiState::new("Sintel");
+        assert!(state.can_embed);
+        assert_eq!(state.embed_note, None);
+        assert_eq!(state.fallback_reason, None);
+        assert_eq!(state.error_note, None);
+        assert!(state.external_allowed);
+        assert!(!state.buffering);
+        assert!(!state.playing);
+        let default = PlayerUiState::default();
+        assert_eq!(default.fallback_reason, None);
+        assert_eq!(default.error_note, None);
+    }
+
+    #[test]
+    fn seek_fraction_maps_the_middle_of_the_track() {
+        assert_eq!(seek_fraction(50.0, 0.0, 100.0), Some(0.5));
+        assert_eq!(seek_fraction(25.0, 0.0, 100.0), Some(0.25));
+        assert_eq!(seek_fraction(0.0, 0.0, 100.0), Some(0.0));
+        assert_eq!(seek_fraction(100.0, 0.0, 100.0), Some(1.0));
+        // Non-zero origin: (35 - 10) / 100.
+        assert_eq!(seek_fraction(35.0, 10.0, 100.0), Some(0.25));
+    }
+
+    #[test]
+    fn seek_fraction_clamps_outside_the_track() {
+        assert_eq!(seek_fraction(-10.0, 0.0, 100.0), Some(0.0));
+        assert_eq!(seek_fraction(5.0, 10.0, 100.0), Some(0.0));
+        assert_eq!(seek_fraction(150.0, 0.0, 100.0), Some(1.0));
+        assert_eq!(seek_fraction(210.0, 10.0, 100.0), Some(1.0));
+    }
+
+    #[test]
+    fn seek_fraction_rejects_unusable_geometry() {
+        assert_eq!(seek_fraction(50.0, 0.0, 0.0), None);
+        assert_eq!(seek_fraction(50.0, 0.0, -100.0), None);
+        assert_eq!(seek_fraction(f32::NAN, 0.0, 100.0), None);
+        assert_eq!(seek_fraction(50.0, f32::NAN, 100.0), None);
+        assert_eq!(seek_fraction(50.0, 0.0, f32::NAN), None);
+        assert_eq!(seek_fraction(f32::INFINITY, 0.0, 100.0), None);
+        assert_eq!(seek_fraction(50.0, 0.0, f32::INFINITY), None);
+    }
+
+    #[test]
+    fn seek_target_for_fraction_scales_and_clamps() {
+        assert_eq!(seek_target_for_fraction(0.0, 120.0), Some(0.0));
+        assert_eq!(seek_target_for_fraction(0.5, 120.0), Some(60.0));
+        assert_eq!(seek_target_for_fraction(0.25, 120.0), Some(30.0));
+        assert_eq!(seek_target_for_fraction(1.0, 120.0), Some(120.0));
+        assert_eq!(seek_target_for_fraction(1.5, 120.0), Some(120.0));
+        assert_eq!(seek_target_for_fraction(-0.5, 120.0), Some(0.0));
+    }
+
+    #[test]
+    fn seek_target_for_fraction_rejects_unusable_input() {
+        assert_eq!(seek_target_for_fraction(0.5, 0.0), None);
+        assert_eq!(seek_target_for_fraction(0.5, -10.0), None);
+        assert_eq!(seek_target_for_fraction(0.5, f64::NAN), None);
+        assert_eq!(seek_target_for_fraction(0.5, f64::INFINITY), None);
+        assert_eq!(seek_target_for_fraction(f32::NAN, 120.0), None);
+        assert_eq!(seek_target_for_fraction(f32::INFINITY, 120.0), None);
+    }
+
+    #[test]
+    fn default_state_is_unseekable_and_otherwise_unchanged() {
+        let state = PlayerUiState::default();
+        assert_eq!(state.title, "");
+        assert_eq!(state.position_secs, 0.0);
+        assert_eq!(state.duration_secs, 0.0);
+        assert_eq!(state.volume, 1.0);
+        assert!(!state.muted);
+        assert_eq!(state.chrome_progress, 1.0);
+        // Unknown duration: a seek-bar click computes no target.
+        assert_eq!(seek_target_for_fraction(0.5, state.duration_secs), None);
     }
 
     #[test]

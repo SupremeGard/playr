@@ -58,6 +58,23 @@ pub struct Diagnostics {
     /// (`library_service::directories_with` over the configured dirs
     /// passed to [`collect_with`]); empty when none exist or resolve.
     pub library_dirs: Vec<String>,
+    /// Adult-content blocking status line (see
+    /// [`adult_blocking_status`]); shown in Settings diagnostics so
+    /// the machine admin can see the effective moderation state.
+    pub moderation_status: String,
+}
+
+/// Adult-content blocking status line for display.
+///
+/// Adult blocking is always on for normal users (STRICT mode); only
+/// the machine admin can override it via the moderation env. This is
+/// the single place the Settings UI reads the status from; it
+/// delegates to `crate::moderation::status_summary` (Track B), so
+/// the locked Settings row plus the diagnostics row stay in sync
+/// with the backend counts/admin-override state.
+#[must_use]
+pub fn adult_blocking_status() -> String {
+    crate::moderation::status_summary()
 }
 
 impl Diagnostics {
@@ -201,6 +218,7 @@ pub fn collect_with(
             .iter()
             .map(|path| path.display().to_string())
             .collect(),
+        moderation_status: adult_blocking_status(),
     }
 }
 
@@ -222,6 +240,7 @@ mod tests {
             vpn_interface: None,
             history_file: "playr/history.json".to_string(),
             library_dirs: Vec::new(),
+            moderation_status: adult_blocking_status(),
         }
     }
 

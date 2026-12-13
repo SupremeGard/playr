@@ -107,6 +107,27 @@ const MIME_TABLE: &[(&str, &str)] = &[
 /// when the script is unavailable.
 const HLS_CDN_URL: &str = "https://cdnjs.cloudflare.com/ajax/libs/hls.js/1.5.13/hls.min.js";
 
+/// `IPC` message body posted by the embedded page (via `window.ipc.postMessage`,
+/// available when the host sets `wry`'s `with_ipc_handler` — `WebKitGTK` and
+/// `WebView2` both expose it) when the user double-clicks the video or
+/// presses `f`/`F`: the host should toggle fullscreen.
+///
+/// The message body is exactly this string, with no payload. The host
+/// owns what fullscreen means (enter/exit) and must handle the message
+/// from its `IPC` handler; the page itself cannot enter OS fullscreen
+/// reliably. See [`build_embed_html`] for the full interaction contract.
+pub const IPC_FULLSCREEN: &str = "vistora-fullscreen";
+
+/// `IPC` message body posted by the embedded page (via `window.ipc.postMessage`,
+/// available when the host sets `wry`'s `with_ipc_handler`) when the user
+/// presses `Esc`.
+///
+/// The message body is exactly this string, with no payload. Mirroring
+/// the `GPUI` `Esc` behaviour, the host should exit fullscreen first if
+/// fullscreen, and otherwise leave the player. See [`build_embed_html`]
+/// for the full interaction contract.
+pub const IPC_BACK: &str = "vistora-back";
+
 /// Classify a playback target (local path, `http(s)` URL, magnet URI,
 /// web page, or bare title) by whether the embedded player can play it.
 ///
@@ -134,6 +155,63 @@ pub fn classify_embeddable(target: &str) -> EmbedCapability {
         EmbedCapability::ExternalOnly
     } else {
         EmbedCapability::Unknown
+    }
+}
+
+/// What the embedded player should do with a target: play it directly,
+/// try a fast copy-remux first (codec probe decides), or report it as
+/// not embeddable. Derived purely from the container via
+/// [`classify_embeddable`]; whether a plan is *actionable* for a given
+/// source (a local file can be remuxed on disk; a magnet-served
+/// localhost URL may not be) is the caller's decision.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum EmbedPlan {
+    /// Browser-playable container: load it in the embedded player.
+    Direct,
+    /// A container browsers cannot decode, but which often carries
+    /// `H.264`/`AAC` that can be copy-remuxed into `MP4` without
+    /// re-encoding (Matroska / MPEG-TS family). Eligibility still
+    /// depends on the probed codecs.
+    RemuxCandidate,
+    /// A known container browsers cannot decode and which is not a
+    /// plausible copy-remux source (e.g. `.avi`, `.wmv`, `.mpd`).
+    ExternalOnly,
+    /// Not decidable from the target string (magnet, web page, bare
+    /// title, extensionless or unrecognised extension).
+    #[default]
+    Unknown,
+}
+
+/// Containers that often carry `H.264`/`AAC` and can be copy-remuxed
+/// to `MP4` with `ffmpeg -c copy` when the codecs allow.
+const REMUX_CANDIDATE_EXTENSIONS: &[&str] = &["m2ts", "mkv", "mts", "ts"];
+
+/// Plan how (or whether) the embedded player can play `target`.
+///
+/// [`EmbedCapability::Embeddable`] maps to [`EmbedPlan::Direct`],
+/// [`EmbedCapability::Unknown`] to [`EmbedPlan::Unknown`], and
+/// [`EmbedCapability::ExternalOnly`] splits by container: the
+/// Matroska/MPEG-TS family ([`REMUX_CANDIDATE_EXTENSIONS`]) becomes
+/// [`EmbedPlan::RemuxCandidate`], everything else
+/// [`EmbedPlan::ExternalOnly`]. The extension is read from the last
+/// path segment with query/fragment stripped, so both local paths
+/// (`/films/Sintel.mkv`) and served localhost URLs
+/// (`http://127.0.0.1:3347/Sintel.mkv`) classify alike; magnets and
+/// web pages stay [`EmbedPlan::Unknown`].
+#[must_use]
+pub fn embed_plan(target: &str) -> EmbedPlan {
+    match classify_embeddable(target) {
+        EmbedCapability::Embeddable => EmbedPlan::Direct,
+        EmbedCapability::Unknown => EmbedPlan::Unknown,
+        EmbedCapability::ExternalOnly => {
+            let is_candidate = container_extension(target)
+                .is_some_and(|ext| REMUX_CANDIDATE_EXTENSIONS.contains(&ext.as_str()));
+            if is_candidate {
+                EmbedPlan::RemuxCandidate
+            } else {
+                EmbedPlan::ExternalOnly
+            }
+        }
     }
 }
 
@@ -181,17 +259,101 @@ pub fn mime_for(url: &str) -> Option<&'static str> {
 /// * `setVolume(v)` — set volume, clamped to `[0, 1]`.
 /// * `toggleMute()` — flip the muted flag.
 /// * `ready()` — whether metadata has loaded (`readyState >= 1`).
-/// * `state()` — `{ t, d, paused, buffered }`: current time, duration
-///   (`0` while unknown/`NaN`), paused flag, and buffered-ahead end in
-///   seconds (`0` when nothing is buffered).
+/// * `state()` — `{ t, d, paused, buffered, error, errorMessage }`:
+///   current time, duration (`0` while unknown/`NaN`), paused flag,
+///   buffered-ahead end in seconds (`0` when nothing is buffered),
+///   the media error code (`0` when `el.error` is null), and its
+///   message (`''` when null), plus `esc`/`fs` command counters and
+///   `lastKey` (see "Command counters (polling fallback)" below),
+///   `vw` (video width) and `vt`
+///   (video-track count, `-1` when
+///   unsupported) — `vt == 0` with playback advancing means audio is
+///   playing but no video track was decoded. The error fields are
+///   how the host distinguishes genuinely unplayable media (for
+///   example an unsupported codec) from a temporary
+///   network/loading failure.
+///
+/// Mouse and keyboard interaction is handled by the page itself,
+/// because the native web-view surface owns focus and events over the
+/// video while it is playing: `GPUI` keybindings and clicks never
+/// reach the host app during playback. The bridge therefore owns:
+///
+/// * Single click on the video toggles play/pause *locally* in the
+///   page. The first click arms a `pendingClick` debounce timer
+///   (`260ms`); only when it expires does the toggle happen, with the
+///   same `el.play()` promise-catch semantics as the `play()` bridge
+///   member. The toggle is page-local — the host `UI` learns about it
+///   on its next state poll (within ~`700ms`) and reconciles its
+///   transport icons from `state()`/dataset.
+/// * Double-click must not double-toggle: a second click within the
+///   debounce window cancels the pending timer (`clearTimeout`) and
+///   posts [`IPC_FULLSCREEN`] to the host (exactly one post per
+///   double-click gesture; the `dblclick` listener likewise clears a
+///   still-pending timer and posts, as a fallback for environments
+///   where the second `click` is not delivered). The host toggles
+///   fullscreen in response.
+/// * Keyboard, via a capture-phase `window` `keydown` listener that
+///   ignores events whose target is an `input`, `textarea`, or
+///   `contentEditable` element (so embedded page fields keep working),
+///   and refreshes `lastActivity` like the existing activity listener
+///   (which also covers `keydown`):
+///   `Esc` → `preventDefault()` + post [`IPC_BACK`] (the host exits
+///   fullscreen first, then leaves the player, mirroring `GPUI`
+///   `Esc`); `f`/`F` with no `ctrl`/`meta`/`alt` → post
+///   [`IPC_FULLSCREEN`]; `Space` → `preventDefault()` + local
+///   play/pause toggle; `ArrowLeft`/`ArrowRight` → local seek of
+///   `currentTime ∓/+ 10s`, clamped to `[0, duration]` when the
+///   duration is finite (same clamp as the `seek(t)` bridge member);
+///   `m`/`M` → local `toggleMute` (`el.muted` flip + `sync()`).
+///
+/// `IPC` posts go through a guarded `postToHost(msg)` helper that calls
+/// `window.ipc.postMessage(msg)` when the host's `with_ipc_handler`
+/// (`wry`; `WebKitGTK` and `WebView2`) provided it, and silently no-ops
+/// otherwise (for example when the generated `HTML` is opened in a
+/// plain browser). Message bodies are exactly [`IPC_FULLSCREEN`] /
+/// [`IPC_BACK`] with no payload; routing them (fullscreen toggle,
+/// back/exit-player) is the host's responsibility. Local actions
+/// (play/pause toggle, seek, mute) never post: the host observes them
+/// through its normal `state()`/dataset polling.
+///
+/// Command counters (polling fallback): `IPC` delivery from the page
+/// is best-effort — `WebKitGTK`/`GTK` may not deliver a keydown to page
+/// `JavaScript` reliably, and `window.ipc.postMessage` can silently
+/// no-op — so the `Esc`/fullscreen gestures also bump plain-number
+/// counters that the host reads back through its existing `state()`
+/// poll, which is known to reach the host. `state()` therefore
+/// additionally returns `esc`, `fs`, and `lastKey`: `esc` increments
+/// by one every time the `Esc` branch runs (in addition to its
+/// [`IPC_BACK`] post), and `fs` increments by one every time a
+/// fullscreen toggle is triggered from the page — a double-click
+/// gesture that posts [`IPC_FULLSCREEN`] (either the second-click
+/// debounce-cancel post or the `dblclick` fallback post, which are
+/// mutually exclusive per gesture) and the `f`/`F` key branch.
+/// Click-toggle, seek, and mute stay page-local and have no counters.
+/// The host polls `state()`, compares `esc`/`fs` against the counts
+/// it has already acted on (deduplicated against the `IPC` fast path,
+/// so a gesture delivered both ways fires only once), and fires any
+/// missing command itself. Both counters start at `0` on a fresh page
+/// load and reset to `0` on every page reload, so the host must
+/// re-baseline its seen counts on (re)load — a value going backwards
+/// means the page reloaded, not that commands were un-fired.
+/// `lastKey` is the `event.key` of the most recent `keydown` the page
+/// received (`''` before any, and unchanged by keys ignored because
+/// their target is a form field/`contentEditable` element) — a
+/// diagnostic for the host logs showing whether keydowns arrive at
+/// all, and as what.
 ///
 /// The video element also mirrors progress onto dataset attributes for
 /// polling without a return-value channel: `data-wx-ready`,
-/// `data-wx-time`, `data-wx-duration`, and `data-wx-paused` (readable
-/// in `JavaScript` as `dataset.wxReady` etc.), refreshed on
-/// `loadedmetadata`, `timeupdate`, `play`, `pause`, `seeked`, and
-/// related events. There are deliberately no native `controls`: the
-/// host `UI` owns transport and polls the bridge/dataset.
+/// `data-wx-time`, `data-wx-duration`, `data-wx-paused`,
+/// `data-wx-buffered`, `data-wx-error`, and `data-wx-error-message`
+/// (readable in `JavaScript` as `dataset.wxReady` etc.), refreshed on
+/// `loadedmetadata`, `timeupdate`, `play`, `pause`, `seeked`, `error`,
+/// and related events. The `error` listener is registered in capture
+/// phase on the video element, because an error on a child `<source>`
+/// element does not bubble in all browsers. There are deliberately no
+/// native `controls`: the host `UI` owns transport and polls the
+/// bridge/dataset.
 ///
 /// `title` fills the document `<title>` and `source_url` the stream
 /// `src`; `mime`, when non-empty after trimming, becomes the
@@ -229,7 +391,8 @@ pub fn build_embed_html(title: &str, source_url: &str, mime: Option<&str>) -> St
         "</head>\n<body>\n\
          <video id=\"v\" playsinline preload=\"metadata\" \
          data-wx-ready=\"false\" data-wx-time=\"0\" data-wx-duration=\"0\" \
-         data-wx-paused=\"true\">",
+         data-wx-paused=\"true\" data-wx-buffered=\"0\" data-wx-error=\"0\" \
+         data-wx-error-message=\"\">",
     );
     if !hls && !source.is_empty() {
         let _ = write!(html, "<source src=\"{}\"", escape_html_attr(source));
@@ -265,12 +428,39 @@ const BRIDGE_SCRIPT_PREFIX: &str = r"<script>
     } catch (e) {}
     return 0;
   }
+  var lastActivity = Date.now();
+  var escSeq = 0;
+  var fsSeq = 0;
+  var lastKey = '';
+  ['mousemove', 'touchstart', 'keydown'].forEach(function (name) {
+    window.addEventListener(name, function () { lastActivity = Date.now(); }, true);
+  });
   function sync() {
     el.dataset.wxReady = el.readyState >= 1 ? 'true' : 'false';
     el.dataset.wxTime = String(el.currentTime || 0);
     el.dataset.wxDuration = isFinite(el.duration) ? String(el.duration) : '0';
     el.dataset.wxPaused = el.paused ? 'true' : 'false';
     el.dataset.wxBuffered = String(bufferedEnd());
+    el.dataset.wxError = el.error ? String(el.error.code) : '0';
+    el.dataset.wxErrorMessage = el.error ? (el.error.message || '') : '';
+  }
+  function postToHost(msg) { try { if (window.ipc && window.ipc.postMessage) { window.ipc.postMessage(msg); } } catch (e) {} }
+  function togglePlay() {
+    if (el.paused) {
+      var p = el.play();
+      if (p && p.catch) { p.catch(function () {}); }
+    } else {
+      el.pause();
+    }
+    sync();
+  }
+  function seekBy(delta) {
+    var n = el.currentTime + delta;
+    if (!isFinite(n)) { return; }
+    n = Math.max(n, 0);
+    if (isFinite(el.duration)) { n = Math.min(n, el.duration); }
+    el.currentTime = n;
+    sync();
   }
   window.__vistora = {
     play() { var p = el.play(); if (p && p.catch) { p.catch(function () {}); } sync(); },
@@ -296,13 +486,68 @@ const BRIDGE_SCRIPT_PREFIX: &str = r"<script>
         t: el.currentTime || 0,
         d: isFinite(el.duration) ? el.duration : 0,
         paused: el.paused,
-        buffered: bufferedEnd()
+        buffered: bufferedEnd(),
+        error: el.error ? el.error.code : 0,
+        errorMessage: el.error ? (el.error.message || '') : '',
+        vw: el.videoWidth || 0,
+        vt: (el.videoTracks && typeof el.videoTracks.length === 'number') ? el.videoTracks.length : -1,
+        idle: Date.now() - lastActivity,
+        esc: escSeq,
+        fs: fsSeq,
+        lastKey: lastKey
       };
     }
   };
   ['loadedmetadata', 'durationchange', 'timeupdate', 'play', 'pause',
    'ended', 'canplay', 'seeking', 'seeked', 'progress', 'volumechange'
   ].forEach(function (name) { el.addEventListener(name, sync); });
+  el.addEventListener('error', sync, true);
+  var pendingClick = null;
+  el.addEventListener('click', function () {
+    if (pendingClick !== null) {
+      clearTimeout(pendingClick);
+      pendingClick = null;
+      fsSeq++;
+      postToHost('vistora-fullscreen');
+      return;
+    }
+    pendingClick = setTimeout(function () {
+      pendingClick = null;
+      togglePlay();
+    }, 260);
+  });
+  el.addEventListener('dblclick', function () {
+    if (pendingClick !== null) {
+      clearTimeout(pendingClick);
+      pendingClick = null;
+      fsSeq++;
+      postToHost('vistora-fullscreen');
+    }
+  });
+  window.addEventListener('keydown', function (event) {
+    var target = event.target;
+    if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) { return; }
+    lastKey = event.key || '';
+    lastActivity = Date.now();
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      escSeq++;
+      postToHost('vistora-back');
+    } else if ((event.key === 'f' || event.key === 'F') && !event.ctrlKey && !event.metaKey && !event.altKey) {
+      fsSeq++;
+      postToHost('vistora-fullscreen');
+    } else if (event.key === ' ') {
+      event.preventDefault();
+      togglePlay();
+    } else if (event.key === 'ArrowLeft') {
+      seekBy(-10);
+    } else if (event.key === 'ArrowRight') {
+      seekBy(10);
+    } else if (event.key === 'm' || event.key === 'M') {
+      el.muted = !el.muted;
+      sync();
+    }
+  }, true);
 ";
 
 /// Closing part of the bridge script, after any `HLS` bootstrap.
@@ -511,8 +756,9 @@ fn escape_js_string(input: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        build_embed_html, classify_embeddable, escape_html_attr, escape_html_text,
-        escape_js_string, is_browser_playable_container, mime_for, EmbedCapability,
+        build_embed_html, classify_embeddable, embed_plan, escape_html_attr, escape_html_text,
+        escape_js_string, is_browser_playable_container, mime_for, EmbedCapability, EmbedPlan,
+        IPC_BACK, IPC_FULLSCREEN,
     };
 
     #[test]
@@ -669,6 +915,66 @@ mod tests {
     }
 
     #[test]
+    fn embed_plan_table() {
+        let cases: &[(&str, EmbedPlan)] = &[
+            // Direct: browser-playable containers, local and remote.
+            (
+                "https://cdn.example.com/film.mp4?token=1",
+                EmbedPlan::Direct,
+            ),
+            ("https://cdn.example.com/film.webm", EmbedPlan::Direct),
+            ("https://cdn.example.com/live.m3u8", EmbedPlan::Direct),
+            ("/home/user/film.mp4", EmbedPlan::Direct),
+            (r"C:\Users\playground\Videos\clip.webm", EmbedPlan::Direct),
+            ("http://127.0.0.1:3347/Sintel.mp4", EmbedPlan::Direct),
+            // Remux candidates: Matroska / MPEG-TS containers that
+            // commonly carry H.264/AAC, as local paths and as served
+            // localhost URLs (callers decide if a remux is feasible
+            // for the latter; the plan is container-only).
+            ("/home/user/film.mkv", EmbedPlan::RemuxCandidate),
+            ("movie.MKV", EmbedPlan::RemuxCandidate),
+            (r"C:\Videos\Film.mkv", EmbedPlan::RemuxCandidate),
+            (
+                "http://127.0.0.1:3347/Sintel.mkv",
+                EmbedPlan::RemuxCandidate,
+            ),
+            (
+                "http://127.0.0.1:3347/My%20Film%2Emkv",
+                EmbedPlan::RemuxCandidate,
+            ),
+            ("/home/user/film.ts", EmbedPlan::RemuxCandidate),
+            ("movie.m2ts", EmbedPlan::RemuxCandidate),
+            ("movie.mts", EmbedPlan::RemuxCandidate),
+            (
+                "https://cdn.example.com/film.ts?sig=1",
+                EmbedPlan::RemuxCandidate,
+            ),
+            // External only: known containers that are not plausible
+            // copy-remux sources.
+            ("/home/user/film.avi", EmbedPlan::ExternalOnly),
+            ("movie.wmv", EmbedPlan::ExternalOnly),
+            ("movie.flv", EmbedPlan::ExternalOnly),
+            ("movie.mpg", EmbedPlan::ExternalOnly),
+            ("movie.mpeg", EmbedPlan::ExternalOnly),
+            (
+                "https://cdn.example.com/manifest.mpd",
+                EmbedPlan::ExternalOnly,
+            ),
+            ("http://127.0.0.1:3347/Sintel.avi", EmbedPlan::ExternalOnly),
+            // Unknown: magnets, web pages, titles, extensionless.
+            ("magnet:?xt=urn:btih:abc&dn=film.mkv", EmbedPlan::Unknown),
+            ("https://www.youtube.com/watch?v=abc123", EmbedPlan::Unknown),
+            ("https://example.com/watch?v=film.mp4", EmbedPlan::Unknown),
+            ("http://127.0.0.1:3347/media", EmbedPlan::Unknown),
+            ("Sintel", EmbedPlan::Unknown),
+            ("", EmbedPlan::Unknown),
+        ];
+        for (target, expected) in cases {
+            assert_eq!(embed_plan(target), *expected, "target: {target:?}");
+        }
+    }
+
+    #[test]
     fn embed_html_has_video_bridge_and_dataset() {
         let html = build_embed_html(
             "Sintel",
@@ -708,25 +1014,180 @@ mod tests {
             html.contains("buffered: bufferedEnd()"),
             "state buffered: {html}"
         );
+        assert!(html.contains("error: el.error"), "state error: {html}");
+        assert!(
+            html.contains("errorMessage: el.error"),
+            "state errorMessage: {html}"
+        );
+        assert!(html.contains("vw: el.videoWidth"), "state vw: {html}");
+        assert!(
+            html.contains("idle: Date.now() - lastActivity"),
+            "state idle: {html}"
+        );
+        assert!(html.contains("vt: (el.videoTracks"), "state vt: {html}");
         // Dataset mirrors for polling via JS evaluation.
         for attribute in [
             "data-wx-ready=",
             "data-wx-time=",
             "data-wx-duration=",
             "data-wx-paused=",
+            "data-wx-error=\"0\"",
+            "data-wx-error-message=",
             "wxReady",
             "wxTime",
             "wxDuration",
             "wxPaused",
+            "wxBuffered",
+            "wxError",
+            "wxErrorMessage",
         ] {
             assert!(html.contains(attribute), "dataset {attribute}: {html}");
         }
         assert!(html.contains("addEventListener"), "listeners: {html}");
+        assert!(
+            html.contains("addEventListener('error', sync, true)"),
+            "capture error listener: {html}"
+        );
         assert!(html.contains("'timeupdate'"), "timeupdate listener: {html}");
         assert!(
             html.contains("'loadedmetadata'"),
             "metadata listener: {html}"
         );
+    }
+
+    #[test]
+    fn embed_html_bridge_handles_mouse_keyboard_and_posts_ipc() {
+        // The IPC contract strings are locked here: Track B (the host
+        // `with_ipc_handler` routing) matches on exactly these bodies,
+        // with no payload, so changing either side alone must fail.
+        assert_eq!(IPC_FULLSCREEN, "vistora-fullscreen");
+        assert_eq!(IPC_BACK, "vistora-back");
+
+        let html = build_embed_html(
+            "Sintel",
+            "https://cdn.example.com/sintel.mp4",
+            Some("video/mp4"),
+        );
+        // IPC posts: literal bodies carried in the page, sent through
+        // the guarded postToHost helper (no-op without window.ipc).
+        assert!(html.contains(IPC_FULLSCREEN), "fullscreen IPC: {html}");
+        assert!(html.contains(IPC_BACK), "back IPC: {html}");
+        assert!(
+            html.contains("function postToHost(msg)"),
+            "postToHost helper: {html}"
+        );
+        assert!(
+            html.contains("window.ipc && window.ipc.postMessage"),
+            "postMessage guard: {html}"
+        );
+        assert!(
+            html.contains("window.ipc.postMessage(msg)"),
+            "postMessage call: {html}"
+        );
+        // Click-to-toggle with a debounce: first click arms a 260ms
+        // pendingClick timer, a second click (or dblclick) cancels it
+        // and posts fullscreen instead of double-toggling.
+        assert!(html.contains("pendingClick"), "pendingClick: {html}");
+        assert!(
+            html.contains("addEventListener('click'"),
+            "click listener: {html}"
+        );
+        assert!(
+            html.contains("addEventListener('dblclick'"),
+            "dblclick listener: {html}"
+        );
+        assert!(html.contains("setTimeout"), "debounce timer: {html}");
+        assert!(html.contains("260"), "debounce window: {html}");
+        assert!(
+            html.contains("clearTimeout(pendingClick)"),
+            "debounce cancel: {html}"
+        );
+        // Keyboard handling in a capture-phase window keydown listener:
+        // Esc posts back, f/F fullscreen, Space toggles, arrows seek
+        // by 10s, m/M mutes; editable targets are ignored.
+        assert!(
+            html.contains("addEventListener('keydown'"),
+            "keydown listener: {html}"
+        );
+        assert!(html.contains("'Escape'"), "Escape key: {html}");
+        assert!(html.contains("'ArrowLeft'"), "ArrowLeft key: {html}");
+        assert!(html.contains("'ArrowRight'"), "ArrowRight key: {html}");
+        assert!(html.contains("'f'"), "f key: {html}");
+        assert!(html.contains("'F'"), "F key: {html}");
+        assert!(html.contains("'m'"), "m key: {html}");
+        assert!(html.contains("'M'"), "M key: {html}");
+        assert!(html.contains("preventDefault"), "preventDefault: {html}");
+        assert!(html.contains("seekBy(-10)"), "seek back 10s: {html}");
+        assert!(html.contains("seekBy(10)"), "seek fwd 10s: {html}");
+        assert!(html.contains("'INPUT'"), "input guard: {html}");
+        assert!(html.contains("'TEXTAREA'"), "textarea guard: {html}");
+        assert!(
+            html.contains("isContentEditable"),
+            "contentEditable guard: {html}"
+        );
+        // The interaction listeners live in the shared bridge prefix,
+        // so the HLS variant (bootstrap spliced after it) has them too.
+        let hls = build_embed_html("Live", "https://cdn.example.com/live.m3u8", None);
+        assert!(hls.contains("pendingClick"), "hls pendingClick: {hls}");
+        assert!(hls.contains(IPC_FULLSCREEN), "hls fullscreen IPC: {hls}");
+        assert!(hls.contains(IPC_BACK), "hls back IPC: {hls}");
+    }
+
+    #[test]
+    fn embed_html_exposes_polling_command_counters() {
+        let html = build_embed_html(
+            "Sintel",
+            "https://cdn.example.com/sintel.mp4",
+            Some("video/mp4"),
+        );
+        // Counters start at 0 on a fresh page load (and reset on
+        // reload — the host re-baselines its seen counts then).
+        assert!(html.contains("var escSeq = 0;"), "escSeq init: {html}");
+        assert!(html.contains("var fsSeq = 0;"), "fsSeq init: {html}");
+        assert!(html.contains("var lastKey = '';"), "lastKey init: {html}");
+        // state() exposes them as plain numbers/strings for polling.
+        assert!(html.contains("esc: escSeq"), "state esc: {html}");
+        assert!(html.contains("fs: fsSeq"), "state fs: {html}");
+        assert!(html.contains("lastKey: lastKey"), "state lastKey: {html}");
+        // Fullscreen increments: the second-click debounce-cancel post,
+        // the dblclick fallback post (mutually exclusive with it per
+        // gesture via the pendingClick guard), and the f/F key branch.
+        // Click-toggle/seek/mute stay local with no counters.
+        assert_eq!(
+            html.matches("fsSeq++").count(),
+            3,
+            "fsSeq increments: {html}"
+        );
+        // Esc increments once per Esc branch run, in addition to the
+        // (kept) IPC_BACK post.
+        assert_eq!(
+            html.matches("escSeq++").count(),
+            1,
+            "escSeq increments: {html}"
+        );
+        assert!(html.contains(IPC_BACK), "back IPC kept: {html}");
+        assert!(html.contains(IPC_FULLSCREEN), "fullscreen IPC kept: {html}");
+        // lastKey records every keydown that passes the form-field
+        // ignore check, before the key branches run.
+        assert!(
+            html.contains("lastKey = event.key || '';"),
+            "lastKey assignment: {html}"
+        );
+        let guard = html.find("'INPUT'").expect("input guard");
+        let assign = html
+            .find("lastKey = event.key")
+            .expect("lastKey assignment");
+        let escape = html.find("'Escape'").expect("Escape branch");
+        assert!(
+            guard < assign && assign < escape,
+            "lastKey set after ignore check, before branches: {html}"
+        );
+        // The counters live in the shared bridge prefix, so the HLS
+        // variant exposes them too.
+        let hls = build_embed_html("Live", "https://cdn.example.com/live.m3u8", None);
+        assert!(hls.contains("esc: escSeq"), "hls state esc: {hls}");
+        assert!(hls.contains("fs: fsSeq"), "hls state fs: {hls}");
+        assert!(hls.contains("lastKey"), "hls lastKey: {hls}");
     }
 
     #[test]

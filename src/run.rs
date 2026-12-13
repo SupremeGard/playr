@@ -63,6 +63,19 @@ pub fn run(cli: &Cli) -> Result<()> {
         _ => {}
     }
 
+    // Strict playback gate for direct targets (file / URL / magnet,
+    // including --serve, --download, --print-url and --pipe spellings
+    // of those targets): runs before any player launch, yt-dlp
+    // resolution, VPN check, or torrent traffic. Bare titles and the
+    // find subcommand have no direct target here — the engine filter
+    // already ran there and the find/serve loops gate each chosen hit
+    // (see `hit_moderation_detail`); a library-matched local path is
+    // gated at its call site below. `--allow-adult` only counts when
+    // the admin env override is set (`effective_allow_adult`).
+    if let Some(target) = cli.target.as_deref() {
+        ensure_target_allowed(cli, target)?;
+    }
+
     let player = Player::parse(&cli.player)?;
     let ytdlp = build_ytdlp(cli);
     let spec = FormatSpec {
@@ -124,10 +137,14 @@ pub fn run(cli: &Cli) -> Result<()> {
             let dirs = library::directories(&cli.library);
             if let Some(path) = library::search(&dirs, target) {
                 eprintln!("playr: matched \"{}\" (library)", display_name(&path));
+                // A bare title skipped the early gate; the matched
+                // local file must pass it before any play/serve.
+                let path_text = path.to_string_lossy().into_owned();
+                ensure_target_allowed(cli, &path_text)?;
                 if cli.serve {
-                    return serve_direct_run(cli, &ytdlp, &spec, &path.to_string_lossy());
+                    return serve_direct_run(cli, &ytdlp, &spec, &path_text);
                 }
-                return play(cli, &player, &ytdlp, &spec, &path.to_string_lossy());
+                return play(cli, &player, &ytdlp, &spec, &path_text);
             }
         }
 
@@ -1077,6 +1094,7 @@ fn find_with_episode(
         limit: SEARCH_LIMIT,
         season,
         episode,
+        allow_adult: crate::moderation::effective_allow_adult(cli.allow_adult),
     };
     let mut hits = if cli.no_torrent {
         Vec::new()
@@ -1111,6 +1129,7 @@ fn find_with_episode(
     // there. `--continue` picks the latest title; this lookup is what
     // attaches the saved position to the chosen hit.
     let resume_history = crate::history::load(&crate::history::default_history_path());
+    let allow_adult = crate::moderation::effective_allow_adult(cli.allow_adult);
     let mut last_error: Option<Error> = None;
     for hit in &hits[start..] {
         let start_secs = resume_history
@@ -1133,6 +1152,17 @@ fn find_with_episode(
                 continue;
             }
         };
+        // Playback gate for the chosen hit (defense in depth over the
+        // engine filter): a blocked/uncertain hit is a failed copy —
+        // log it and fall through to the next match, never fatal here.
+        if let Some(detail) = hit_moderation_detail(allow_adult, hit, &source.url) {
+            eprintln!(
+                "playr: skipping \"{}\": blocked by adult-content filter: {detail}",
+                hit.describe()
+            );
+            last_error = Some(Error::ModerationBlocked { detail });
+            continue;
+        }
         eprintln!("playr: matched \"{}\"", hit.describe());
         info!(title = %source.title, magnet = is_magnet(&source.url), "catalog match");
 
@@ -1190,18 +1220,26 @@ fn find_with_episode(
         };
         if let Some(hit) = archive_hits.first() {
             let source = search::best_source(hit, cli.quality)?;
-            eprintln!("playr: matched \"{}\"", hit.describe());
-            info!(title = %source.title, magnet = is_magnet(&source.url), "catalog match");
-            let start_secs = resume_history
-                .last_played(&hit.title)
-                .and_then(|entry| entry.position_secs)
-                .filter(|secs| *secs > 0);
-            let remembered_pref = resume_history
-                .last_played(&hit.title)
-                .and_then(|entry| entry.subtitle_pref.clone());
-            let result = play_inner(cli, player, &mut ytdlp, spec, &source.url, start_secs);
-            record_if_played(cli, hit, &result, remembered_pref);
-            return result.map(|_position| ());
+            if let Some(detail) = hit_moderation_detail(allow_adult, hit, &source.url) {
+                eprintln!(
+                    "playr: skipping \"{}\": blocked by adult-content filter: {detail}",
+                    hit.describe()
+                );
+                last_error = Some(Error::ModerationBlocked { detail });
+            } else {
+                eprintln!("playr: matched \"{}\"", hit.describe());
+                info!(title = %source.title, magnet = is_magnet(&source.url), "catalog match");
+                let start_secs = resume_history
+                    .last_played(&hit.title)
+                    .and_then(|entry| entry.position_secs)
+                    .filter(|secs| *secs > 0);
+                let remembered_pref = resume_history
+                    .last_played(&hit.title)
+                    .and_then(|entry| entry.subtitle_pref.clone());
+                let result = play_inner(cli, player, &mut ytdlp, spec, &source.url, start_secs);
+                record_if_played(cli, hit, &result, remembered_pref);
+                return result.map(|_position| ());
+            }
         }
     }
 
@@ -1244,6 +1282,7 @@ fn serve_find_with_episode(
         limit: SEARCH_LIMIT,
         season,
         episode,
+        allow_adult: crate::moderation::effective_allow_adult(cli.allow_adult),
     };
     let mut hits = if cli.no_torrent {
         Vec::new()
@@ -1262,6 +1301,7 @@ fn serve_find_with_episode(
     // Registered before the first serve attempt: SIGTERM during a
     // (possibly long) metadata wait is queued, not lost.
     let mut signals = SignalWait::new()?;
+    let allow_adult = crate::moderation::effective_allow_adult(cli.allow_adult);
     let mut last_error: Option<Error> = None;
     for hit in &hits[start..] {
         let source = match search::best_source(hit, cli.quality) {
@@ -1272,6 +1312,16 @@ fn serve_find_with_episode(
                 continue;
             }
         };
+        // Same chosen-hit gate as the play pipeline: blocked copies
+        // fall through to the next match before any URL is printed.
+        if let Some(detail) = hit_moderation_detail(allow_adult, hit, &source.url) {
+            eprintln!(
+                "playr: skipping \"{}\": blocked by adult-content filter: {detail}",
+                hit.describe()
+            );
+            last_error = Some(Error::ModerationBlocked { detail });
+            continue;
+        }
         eprintln!("playr: matched \"{}\"", hit.describe());
         info!(title = %source.title, magnet = is_magnet(&source.url), "catalog match (serve)");
 
@@ -1311,9 +1361,23 @@ fn serve_find_with_episode(
         };
         if let Some(hit) = archive_hits.first() {
             let source = search::best_source(hit, cli.quality)?;
-            eprintln!("playr: matched \"{}\"", hit.describe());
-            info!(title = %source.title, magnet = is_magnet(&source.url), "catalog match (serve)");
-            return serve_direct_run_with_signals(cli, &mut ytdlp, spec, &source.url, &mut signals);
+            if let Some(detail) = hit_moderation_detail(allow_adult, hit, &source.url) {
+                eprintln!(
+                    "playr: skipping \"{}\": blocked by adult-content filter: {detail}",
+                    hit.describe()
+                );
+                last_error = Some(Error::ModerationBlocked { detail });
+            } else {
+                eprintln!("playr: matched \"{}\"", hit.describe());
+                info!(title = %source.title, magnet = is_magnet(&source.url), "catalog match (serve)");
+                return serve_direct_run_with_signals(
+                    cli,
+                    &mut ytdlp,
+                    spec,
+                    &source.url,
+                    &mut signals,
+                );
+            }
         }
     }
 
@@ -1750,6 +1814,264 @@ fn pick_index(hits: &[Hit], wanted: Option<u32>) -> Result<usize> {
     }
 }
 
+/// Minimal percent-decoding for moderation texts: `%XX` hex byte
+/// sequences decode to that byte, a literal `+` becomes a space only
+/// when `plus_as_space` holds (magnet `dn=` values), and invalid `%`
+/// sequences pass through unchanged. The result is lossy UTF-8.
+fn percent_decode_minimal(input: &str, plus_as_space: bool) -> String {
+    let bytes = input.as_bytes();
+    let mut decoded: Vec<u8> = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        match bytes[index] {
+            b'+' if plus_as_space => {
+                decoded.push(b' ');
+                index += 1;
+            }
+            b'%' if index + 2 < bytes.len() => {
+                let hex = std::str::from_utf8(&bytes[index + 1..index + 3]).unwrap_or("");
+                if let Ok(byte) = u8::from_str_radix(hex, 16) {
+                    decoded.push(byte);
+                    index += 3;
+                } else {
+                    decoded.push(bytes[index]);
+                    index += 1;
+                }
+            }
+            byte => {
+                decoded.push(byte);
+                index += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&decoded).into_owned()
+}
+
+/// The percent-decoded `dn=` display name of a magnet link, when it
+/// carries one.
+fn magnet_dn(magnet: &str) -> Option<String> {
+    magnet
+        .split('?')
+        .nth(1)?
+        .split('&')
+        .find_map(|param| {
+            let (key, value) = param.split_once('=')?;
+            key.eq_ignore_ascii_case("dn")
+                .then(|| percent_decode_minimal(value, true))
+        })
+        .filter(|name| !name.trim().is_empty())
+}
+
+/// The host of every `tr=` tracker in a magnet link, in order. Tracker
+/// values are percent-decoded first (magnets usually encode them), then
+/// the host is the substring between `://` and the next `:` or `/`
+/// (see [`host_from_url`]).
+fn magnet_tracker_hosts(magnet: &str) -> Vec<String> {
+    let Some(query) = magnet.split('?').nth(1) else {
+        return Vec::new();
+    };
+    query
+        .split('&')
+        .filter_map(|param| {
+            let (key, value) = param.split_once('=')?;
+            key.eq_ignore_ascii_case("tr")
+                .then(|| percent_decode_minimal(value, false))
+        })
+        .filter_map(|tracker| host_from_url(&tracker))
+        .collect()
+}
+
+/// The host substring of a URL: between `://` and the next `:`, `/`,
+/// `?` or `#`, with any `user@` prefix stripped. A bracketed IPv6
+/// literal keeps its brackets' contents whole.
+fn host_from_url(url: &str) -> Option<String> {
+    let (_, rest) = url.split_once("://")?;
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or(rest);
+    let authority = authority.rsplit('@').next().unwrap_or(authority);
+    let host = authority.strip_prefix('[').map_or_else(
+        || authority.split(':').next().unwrap_or(authority),
+        |bracketed| bracketed.split(']').next().unwrap_or(bracketed),
+    );
+    (!host.is_empty()).then(|| host.to_string())
+}
+
+/// The last `count` percent-decoded path segments of a URL (query and
+/// fragment dropped). A URL with no path yields no segments.
+fn url_path_tail(url: &str, count: usize) -> Vec<String> {
+    if count == 0 {
+        return Vec::new();
+    }
+    let after_scheme = url.split_once("://").map_or(url, |(_, rest)| rest);
+    let path = after_scheme
+        .split_once('/')
+        .map_or("", |(_, path)| path)
+        .split(['?', '#'])
+        .next()
+        .unwrap_or("");
+    let mut segments: Vec<String> = path
+        .split('/')
+        .filter(|segment| !segment.is_empty())
+        .map(|segment| percent_decode_minimal(segment, false))
+        .collect();
+    let excess = segments.len().saturating_sub(count);
+    segments.drain(..excess);
+    segments
+}
+
+/// Moderation texts for a local path: the file stem, plus the parent
+/// directory name when there is one.
+fn local_path_texts(path: &str) -> Vec<String> {
+    let path = std::path::Path::new(path);
+    let mut texts = Vec::new();
+    if let Some(stem) = path
+        .file_stem()
+        .map(|stem| stem.to_string_lossy().into_owned())
+    {
+        if !stem.is_empty() {
+            texts.push(stem);
+        }
+    }
+    if let Some(parent) = path
+        .parent()
+        .and_then(std::path::Path::file_name)
+        .map(|name| name.to_string_lossy().into_owned())
+    {
+        if !parent.is_empty() {
+            texts.push(parent);
+        }
+    }
+    texts
+}
+
+/// The `(titles, sources)` moderation texts for a direct target, by
+/// kind: a magnet checks its decoded `dn=` name and each tracker host;
+/// an existing local path checks its file stem plus parent directory
+/// name; a URL checks its last two percent-decoded path segments and
+/// its host. Anything else (a bare title) returns `None`: the caller
+/// skips the early gate and the find/serve loop's chosen-hit check is
+/// the gate instead.
+fn target_moderation_texts(target: &str) -> Option<(Vec<String>, Vec<String>)> {
+    if is_magnet(target) {
+        return Some((
+            magnet_dn(target).into_iter().collect(),
+            magnet_tracker_hosts(target),
+        ));
+    }
+    if is_existing_path(target) {
+        return Some((local_path_texts(target), Vec::new()));
+    }
+    if is_url(target) {
+        return Some((
+            url_path_tail(target, 2),
+            host_from_url(target).into_iter().collect(),
+        ));
+    }
+    None
+}
+
+/// The detail for a [`Error::ModerationBlocked`] when any of `titles`
+/// (checked against every source in `sources`, each title seeing the
+/// other titles as extra context), or any blocked source host itself,
+/// is not [`crate::moderation::Verdict::Allow`]. `None` allows.
+fn moderation_detail_for_texts(titles: &[String], sources: &[String]) -> Option<String> {
+    use crate::moderation::Verdict;
+
+    for source in sources {
+        if crate::moderation::is_source_blocked(source) {
+            return Some(format!("source \"{source}\""));
+        }
+    }
+    if titles.is_empty() {
+        // No title text to classify (a magnet without `dn=`, a
+        // pathless URL): `check("")` is always Uncertain, which would
+        // fail-closed-block every such clean target. The source
+        // denylist loop above is the gate here — it is exactly the
+        // source half of `moderation::check`.
+        return None;
+    }
+    let source_options: Vec<Option<&str>> = if sources.is_empty() {
+        vec![None]
+    } else {
+        sources.iter().map(|source| Some(source.as_str())).collect()
+    };
+    for (index, title) in titles.iter().enumerate() {
+        let extra: Vec<&str> = titles
+            .iter()
+            .enumerate()
+            .filter(|(other, _)| *other != index)
+            .map(|(_, text)| text.as_str())
+            .collect();
+        for source in &source_options {
+            if crate::moderation::check(title, &extra, *source) != Verdict::Allow {
+                return Some(source.map_or_else(
+                    || format!("\"{title}\""),
+                    |source| format!("\"{title}\" from {source}"),
+                ));
+            }
+        }
+    }
+    None
+}
+
+/// The early playback gate for a direct target: unless
+/// `--allow-adult` counts (admin env override — see
+/// [`crate::moderation::effective_allow_adult`]), the target's
+/// moderation texts must all allow, or this returns
+/// [`Error::ModerationBlocked`] before any resolution, player launch,
+/// VPN check, download, or serve.
+///
+/// # Errors
+///
+/// Returns [`Error::ModerationBlocked`] for a blocked/uncertain title
+/// or source.
+fn ensure_target_allowed(cli: &Cli, target: &str) -> Result<()> {
+    if crate::moderation::effective_allow_adult(cli.allow_adult) {
+        return Ok(());
+    }
+    let Some((titles, sources)) = target_moderation_texts(target) else {
+        return Ok(());
+    };
+    moderation_detail_for_texts(&titles, &sources)
+        .map_or(Ok(()), |detail| Err(Error::ModerationBlocked { detail }))
+}
+
+/// The filename-ish text of a resolved source URL: the magnet `dn=`
+/// for a magnet, otherwise the last percent-decoded path segment
+/// (an archive direct URL's file name).
+fn source_url_texts(source_url: &str) -> Vec<String> {
+    if is_magnet(source_url) {
+        magnet_dn(source_url).into_iter().collect()
+    } else {
+        url_path_tail(source_url, 1)
+    }
+}
+
+/// The chosen-hit playback gate for the find/serve loops: unless
+/// `allow_adult` (already admin-gated by the caller) holds, the hit
+/// itself must allow via [`crate::moderation::check_hit`], and so
+/// must its resolved source text (see [`source_url_texts`]) against
+/// the hit title and the source host/trackers. Returns the
+/// [`Error::ModerationBlocked`] detail when blocked; the loops treat
+/// that as a failed copy and try the next hit.
+fn hit_moderation_detail(allow_adult: bool, hit: &Hit, source_url: &str) -> Option<String> {
+    use crate::moderation::Verdict;
+
+    if allow_adult {
+        return None;
+    }
+    if crate::moderation::check_hit(hit) != Verdict::Allow {
+        return Some(format!("\"{}\"", hit.title));
+    }
+    let mut titles = vec![hit.title.clone()];
+    titles.extend(source_url_texts(source_url));
+    let sources: Vec<String> = if is_magnet(source_url) {
+        magnet_tracker_hosts(source_url)
+    } else {
+        host_from_url(source_url).into_iter().collect()
+    };
+    moderation_detail_for_texts(&titles, &sources)
+}
+
 fn play(cli: &Cli, player: &Player, ytdlp: &YtDlp, spec: &FormatSpec, target: &str) -> Result<()> {
     // Own a clone so the auto-heal can swap in a provisioned binary
     // (see `ensure_ytdlp`) without changing the shared reference that
@@ -2108,6 +2430,7 @@ mod tests {
             episode,
             episode_end: end,
             is_pack: false,
+            source_name: None,
             source: HitSource::Archive {
                 identifier: "x".to_string(),
             },
@@ -2152,6 +2475,7 @@ mod tests {
             episode,
             episode_end: end,
             is_pack,
+            source_name: None,
             source: HitSource::Archive {
                 identifier: "x".to_string(),
             },
@@ -2535,6 +2859,7 @@ mod tests {
             episode,
             episode_end: None,
             is_pack: false,
+            source_name: None,
             source: HitSource::Archive {
                 identifier: "x".to_string(),
             },
@@ -2572,6 +2897,7 @@ mod tests {
             episode: Some(2),
             episode_end: Some(3),
             is_pack: true,
+            source_name: None,
             source: HitSource::Archive {
                 identifier: "unused".to_string(),
             },
@@ -2662,6 +2988,7 @@ mod tests {
             episode: None,
             episode_end: None,
             is_pack: false,
+            source_name: None,
             source: HitSource::Archive {
                 identifier: "sintel".to_string(),
             },
@@ -2712,6 +3039,114 @@ mod tests {
             &custom,
             "WARNING: You are using an outdated version of yt-dlp"
         ));
+    }
+
+    #[test]
+    fn magnet_moderation_texts_decode_dn_and_tracker_hosts() {
+        let magnet = "magnet:?xt=urn:btih:ABC123\
+                      &dn=Hot+Room%20Remix%20%282024%29\
+                      &tr=udp%3A%2F%2Ftracker.example.com%3A1337%2Fannounce\
+                      &tr=https://bad.example.org:443/announce";
+        assert_eq!(magnet_dn(magnet).as_deref(), Some("Hot Room Remix (2024)"));
+        assert_eq!(
+            magnet_tracker_hosts(magnet),
+            ["tracker.example.com", "bad.example.org"]
+        );
+        // No dn / no trackers: empty texts, still a gated magnet kind.
+        let bare = "magnet:?xt=urn:btih:ABC123";
+        assert_eq!(magnet_dn(bare), None);
+        assert_eq!(magnet_tracker_hosts(bare), Vec::<String>::new());
+        assert_eq!(
+            target_moderation_texts(bare),
+            Some((Vec::new(), Vec::new()))
+        );
+    }
+
+    #[test]
+    fn url_moderation_texts_use_last_path_segments_and_host() {
+        let url = "https://cdn.example.com/films/Some%20Film%20%282024%29/movie.mp4?token=x#t=1";
+        assert_eq!(url_path_tail(url, 2), ["Some Film (2024)", "movie.mp4"]);
+        assert_eq!(url_path_tail(url, 1), ["movie.mp4"]);
+        assert_eq!(host_from_url(url).as_deref(), Some("cdn.example.com"));
+        assert_eq!(
+            host_from_url("https://user:pw@example.com:8443/a"),
+            Some("example.com".to_string())
+        );
+        assert_eq!(
+            target_moderation_texts(url),
+            Some((
+                vec!["Some Film (2024)".to_string(), "movie.mp4".to_string()],
+                vec!["cdn.example.com".to_string()],
+            ))
+        );
+        // Query-only / pathless URLs yield no title segments.
+        assert_eq!(
+            url_path_tail("https://example.com", 2),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            url_path_tail("https://example.com/?v=abc", 2),
+            Vec::<String>::new()
+        );
+    }
+
+    #[test]
+    fn local_moderation_texts_use_stem_and_parent_dir() {
+        assert_eq!(
+            local_path_texts("/home/user/Videos/Some.Film.2024.mkv"),
+            ["Some.Film.2024", "Videos"]
+        );
+        assert_eq!(local_path_texts("movie.mp4"), ["movie"]);
+        // Existing path kind: the texts are the local ones.
+        let dir = std::env::temp_dir();
+        let file = dir.join("PlayrGateProbe.mkv");
+        std::fs::write(&file, b"").expect("probe file");
+        let texts = target_moderation_texts(&file.to_string_lossy());
+        let _ = std::fs::remove_file(&file);
+        assert_eq!(
+            texts,
+            Some((
+                vec![
+                    "PlayrGateProbe".to_string(),
+                    dir.file_name()
+                        .expect("temp dir name")
+                        .to_string_lossy()
+                        .into_owned(),
+                ],
+                Vec::new(),
+            ))
+        );
+    }
+
+    #[test]
+    fn bare_titles_skip_the_early_gate_and_clean_targets_pass_it() {
+        // A bare title is not a direct target: no early texts.
+        assert_eq!(target_moderation_texts("Sintel"), None);
+        assert_eq!(target_moderation_texts("some.words.here"), None);
+        // Clean direct targets pass the gate (no admin env in tests is
+        // fine: Allow verdicts pass regardless).
+        for target in [
+            "https://cdn.example.com/films/Sintel%20%282010%29.mkv",
+            "magnet:?xt=urn:btih:ABC123&dn=Sintel&tr=udp://tracker.example.com:1337/announce",
+            // No dn and a clean tracker: the source denylist alone gates.
+            "magnet:?xt=urn:btih:ABC123&tr=udp://tracker.example.com:1337/announce",
+        ] {
+            ensure_target_allowed(&cli(target), target).expect("clean target passes");
+        }
+        // Blocked direct targets fail fatal with ModerationBlocked,
+        // for every spelling that reaches play/download/serve.
+        for target in [
+            "https://cdn.example.com/films/Hot.Porn.Stars.XXX.2023.mkv",
+            "magnet:?xt=urn:btih:ABC123&dn=Hot.Porn.Stars.XXX.2023",
+            "magnet:?xt=urn:btih:ABC123&dn=Sintel&tr=udp://pornhub.example.com:1337/announce",
+        ] {
+            let error = ensure_target_allowed(&cli(target), target).expect_err("blocked target");
+            assert!(
+                matches!(error, Error::ModerationBlocked { .. }),
+                "{target}: {error:?}"
+            );
+            assert!(!error.is_usage(), "{target} must not be a usage error");
+        }
     }
 
     #[test]

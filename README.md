@@ -334,9 +334,17 @@ when a TMDB API key is configured (Settings or `TMDB_API_KEY` env),
 TVMaze episode lists with watched status, and settings (player,
 quality, subtitle language, library folders, yt-dlp binary, TMDB API
 key) persisted next to the history file as
-`vistora-settings.json`. Playback always goes through the `playr`
-pipeline above (VLC/mpv, yt-dlp resolution, embedded torrent engine
-behind its VPN gate) — there is no built-in video decoder.
+`vistora-settings.json`. Playback goes through the `playr` pipeline
+above (yt-dlp resolution, embedded torrent engine behind its VPN
+gate) — there is no built-in video decoder, but browser-playable
+streams (direct/local MP4/WebM/MOV/HLS, and magnet streams the torrent
+engine serves as those containers) play in Vistora's embedded WebView
+player; the Playback setting (Settings) chooses between integrated
+only, integrated with an external-player fallback offered only when
+the integrated player genuinely cannot play the media, and always
+external. Local H.264/AAC `.mkv` files are copy-remuxed to MP4 for
+integrated playback; other `.mkv` files and web-page targets use the
+external player.
 
 Build and run it (Rust 1.100+, GPUI platform libraries; see
 <https://gpui-kit.com/docs/installation.md>):
@@ -346,6 +354,12 @@ cargo run --features vistora --bin vistora
 # or, installing the binary:
 cargo install --path . --features vistora
 ```
+
+On Linux the embedded WebView player requires an X11 window, so when
+`DISPLAY` is available (XWayland on Wayland sessions) Vistora starts
+its window through X11 automatically. Set `PLAYR_VISTORA_WAYLAND=1`
+to force the native Wayland window instead — the integrated player
+is then unavailable and playback offers the external player.
 
 The `vistora` feature is opt-in and non-default, so the `playr` binary,
 its MSRV (1.100) build, and release artifacts are unchanged.

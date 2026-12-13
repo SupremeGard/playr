@@ -204,6 +204,19 @@ pub enum Error {
     )]
     NoMatch(String),
 
+    /// The target was blocked by the strict adult-content filter at
+    /// playback time: no player was launched, no torrent traffic was
+    /// started, and nothing was downloaded or served. `detail` names
+    /// the blocked title or source.
+    #[error(
+        "blocked by adult-content filter: {detail}\n  \
+         strict family-safe mode does not allow this title"
+    )]
+    ModerationBlocked {
+        /// The blocked title or source that triggered the filter.
+        detail: String,
+    },
+
     /// A magnet link could not be parsed (offline, before any torrent
     /// traffic). `detail` is the parser's own message.
     #[error("invalid magnet link: {detail}")]
@@ -321,9 +334,10 @@ impl Error {
             | Self::NoWatchHistory
             | Self::TorrentVpnDown { .. }
             | Self::InvalidHeight { .. } => EXIT_USAGE,
-            Self::Unsupported { .. } | Self::NoMatch(_) | Self::SeriesFinished { .. } => {
-                EXIT_UNSUPPORTED
-            }
+            Self::Unsupported { .. }
+            | Self::NoMatch(_)
+            | Self::SeriesFinished { .. }
+            | Self::ModerationBlocked { .. } => EXIT_UNSUPPORTED,
             _ => EXIT_FAILURE,
         };
         ExitCode::from(code)
@@ -380,7 +394,7 @@ mod tests {
         reason = "table-driven Display/exit-code pin covering every structured variant"
     )]
     fn structured_variants_preserve_messages_and_exit_codes() {
-        let cases: [(Error, &str, u8); 18] = [
+        let cases: [(Error, &str, u8); 19] = [
             (Error::EmptyPlayer, "--player is empty", EXIT_USAGE),
             (
                 Error::NothingToPlay,
@@ -487,6 +501,14 @@ mod tests {
                 },
                 "torrent failed: no file matching \"S01E03\" in this torrent",
                 EXIT_FAILURE,
+            ),
+            (
+                Error::ModerationBlocked {
+                    detail: "\"Hot.Porn.Stars.XXX.2023\"".to_string(),
+                },
+                "blocked by adult-content filter: \"Hot.Porn.Stars.XXX.2023\"\n  \
+                 strict family-safe mode does not allow this title",
+                EXIT_UNSUPPORTED,
             ),
         ];
         for (error, message, code) in cases {
