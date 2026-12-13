@@ -46,7 +46,10 @@
 //! `position_secs`: older builds ignore the unknown field on read.
 //! Unknown fields are ignored at every level. A missing, non-integer, or
 //! unknown future `version` loads as an empty history (with a `debug!`
-//! log) rather than being guessed at.
+//! log) rather than being guessed at; when such a file is loaded from
+//! disk via [`load`], it is first quarantined to a sibling
+//! `<filename>.corrupt-<unix-secs>.bak` so the next save cannot destroy
+//! the only copy.
 
 #![cfg_attr(
     not(test),
@@ -574,15 +577,100 @@ fn resolve_state_home() -> Option<PathBuf> {
     }
 }
 
+/// Move an existing-but-corrupt file at `path` aside beside itself, as
+/// `<filename>.corrupt-<unix-secs>.bak`, so the next save cannot silently
+/// overwrite the only copy of the data. Best-effort: returns whether a
+/// rename happened and ignores every error (logged at `debug!`).
+///
+/// When the plain seconds-stamped name already exists, pid/nanos-suffixed
+/// variants are tried so an earlier backup is never knowingly clobbered.
+/// This is still a check-then-rename race in multi-process use: two
+/// processes quarantining in the same instant can pick the same candidate,
+/// and on Unix the second rename then replaces the first backup (the
+/// pid/nanos variants only help processes that observe the collision).
+/// After a successful rename the original path is gone, so the next load
+/// takes the missing-file path and quarantines nothing more.
+pub(crate) fn quarantine_corrupt(path: &Path) -> bool {
+    if !path.exists() {
+        return false;
+    }
+    let Some(file_name) = path.file_name() else {
+        return false;
+    };
+    let file_name = file_name.to_string_lossy();
+    let elapsed = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default();
+    let secs = elapsed.as_secs();
+    let nanos = elapsed.as_nanos();
+    let pid = std::process::id();
+    let candidates = [
+        format!("{file_name}.corrupt-{secs}.bak"),
+        format!("{file_name}.corrupt-{secs}-{pid}-{nanos}.bak"),
+        format!("{file_name}.corrupt-{secs}-{pid}-{nanos}-1.bak"),
+        format!("{file_name}.corrupt-{secs}-{pid}-{nanos}-2.bak"),
+    ];
+    for candidate in candidates {
+        let target = path.with_file_name(candidate);
+        if target.exists() {
+            continue;
+        }
+        match fs::rename(path, &target) {
+            Ok(()) => {
+                debug!(path = %path.display(), backup = %target.display(), "quarantined corrupt file");
+                return true;
+            }
+            Err(error) => {
+                debug!(path = %path.display(), %error, "could not quarantine corrupt file");
+            }
+        }
+    }
+    false
+}
+
+/// Whether `value` has the top-level shape [`History::from_json_value`]
+/// accepts: an object with `version` equal to [`FORMAT_VERSION`] and an
+/// array `entries`. Individually malformed entries do not affect this.
+fn has_supported_shape(value: &Value) -> bool {
+    let Some(object) = value.as_object() else {
+        return false;
+    };
+    object.get("version").and_then(Value::as_u64) == Some(FORMAT_VERSION)
+        && object.get("entries").is_some_and(Value::is_array)
+}
+
 /// Load the history at `path`.
 ///
-/// A missing, unreadable, or corrupt file loads as an empty history. The
-/// failure is logged at `debug!` rather than silently discarded, so a
-/// history that mysteriously emptied can be diagnosed with `-v`.
+/// A missing file loads as an empty history and quarantines nothing. A
+/// file that exists but is unparseable (invalid UTF-8, invalid JSON, a
+/// non-object top level, a missing/unsupported `version`, or a
+/// missing/non-array `entries`) is quarantined once via
+/// [`quarantine_corrupt`] and then loads as empty, so a later [`save`]
+/// cannot destroy the only copy. Any other read error (e.g. permissions)
+/// also loads as empty but quarantines nothing: the file was not proven
+/// corrupt. The failure is logged at `debug!` so a history that
+/// mysteriously emptied can be diagnosed with `-v`.
 #[must_use]
 pub(crate) fn load(path: &Path) -> History {
     match fs::read_to_string(path) {
-        Ok(text) => History::from_json_str(&text),
+        Ok(text) => match serde_json::from_str::<Value>(&text) {
+            Ok(value) if has_supported_shape(&value) => History::from_json_value(&value),
+            Ok(_) => {
+                debug!(path = %path.display(), "history: unsupported shape; quarantining and starting empty");
+                quarantine_corrupt(path);
+                History::default()
+            }
+            Err(error) => {
+                debug!(path = %path.display(), %error, "history: unparseable JSON; quarantining and starting empty");
+                quarantine_corrupt(path);
+                History::default()
+            }
+        },
+        Err(error) if error.kind() == std::io::ErrorKind::InvalidData => {
+            debug!(path = %path.display(), %error, "history: invalid UTF-8; quarantining and starting empty");
+            quarantine_corrupt(path);
+            History::default()
+        }
         Err(error) => {
             debug!(path = %path.display(), %error, "history: not readable; starting empty");
             History::default()
@@ -1040,6 +1128,144 @@ mod tests {
         let corrupt = dir.path().join("corrupt.json");
         fs::write(&corrupt, "{not json").expect("write corrupt file");
         assert_eq!(load(&corrupt), History::default());
+    }
+
+    /// Sibling `.corrupt-*.bak` files for `file_name` inside `dir`, sorted.
+    fn corrupt_backups(dir: &Path, file_name: &str) -> Vec<PathBuf> {
+        let prefix = format!("{file_name}.corrupt-");
+        let mut backups: Vec<PathBuf> = fs::read_dir(dir)
+            .expect("read dir")
+            .filter_map(Result::ok)
+            .map(|entry| entry.path())
+            .filter(|path| {
+                path.file_name()
+                    .and_then(|name| name.to_str())
+                    .is_some_and(|name| {
+                        name.starts_with(&prefix)
+                            && std::path::Path::new(name)
+                                .extension()
+                                .is_some_and(|ext| ext == "bak")
+                    })
+            })
+            .collect();
+        backups.sort();
+        backups
+    }
+
+    #[test]
+    fn load_quarantines_garbage_file_once_and_returns_empty() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("history.json");
+        let garbage: &[u8] = b"\xff\xfe\x00 not json {";
+        fs::write(&path, garbage).expect("write garbage file");
+
+        assert_eq!(load(&path), History::default());
+        assert!(!path.exists(), "corrupt original must be moved aside");
+
+        let backups = corrupt_backups(dir.path(), "history.json");
+        assert_eq!(backups.len(), 1, "exactly one quarantine backup");
+        assert_eq!(fs::read(&backups[0]).expect("read backup"), garbage);
+
+        // Second load sees a missing file: no further quarantine.
+        assert_eq!(load(&path), History::default());
+        assert_eq!(corrupt_backups(dir.path(), "history.json").len(), 1);
+    }
+
+    #[test]
+    fn quarantine_corrupt_never_clobbers_an_existing_backup() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("history.json");
+        let garbage: &[u8] = b"corrupt history bytes";
+        fs::write(&path, garbage).expect("write corrupt file");
+
+        // A backup already holding this second's plain name (if the clock
+        // ticks over before the call, the pre-created file is simply a
+        // second, older backup; either way it must survive untouched).
+        let secs = HistoryEntry::now_secs_saturating();
+        let preexisting = dir.path().join(format!("history.json.corrupt-{secs}.bak"));
+        fs::write(&preexisting, b"earlier backup").expect("write earlier backup");
+
+        assert!(quarantine_corrupt(&path));
+        assert!(!path.exists());
+        assert_eq!(
+            fs::read(&preexisting).expect("read earlier backup"),
+            b"earlier backup"
+        );
+        let mut contents: Vec<Vec<u8>> = corrupt_backups(dir.path(), "history.json")
+            .iter()
+            .map(|backup| fs::read(backup).expect("read backup"))
+            .collect();
+        contents.sort();
+        assert_eq!(
+            contents,
+            vec![
+                b"corrupt history bytes".to_vec(),
+                b"earlier backup".to_vec()
+            ]
+        );
+
+        // Original is gone now: nothing left to quarantine.
+        assert!(!quarantine_corrupt(&path));
+    }
+
+    #[test]
+    fn load_quarantines_unsupported_version_and_bad_shapes() {
+        let cases = [
+            "{\"version\": 99, \"entries\": [{\"title\": \"Sintel\", \"kind\": \"movie\", \"played_at\": 1}]}",
+            "[]",
+            "{\"version\": 1}",
+            "{\"version\": 1, \"entries\": {}}",
+        ];
+        for text in cases {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let path = dir.path().join("history.json");
+            fs::write(&path, text).expect("write bad-shape file");
+
+            assert_eq!(load(&path), History::default(), "input: {text}");
+            assert!(!path.exists(), "bad-shape original quarantined: {text}");
+            let backups = corrupt_backups(dir.path(), "history.json");
+            assert_eq!(backups.len(), 1, "input: {text}");
+            assert_eq!(
+                fs::read_to_string(&backups[0]).expect("read backup"),
+                text,
+                "input: {text}"
+            );
+        }
+    }
+
+    #[test]
+    fn load_of_missing_file_does_not_quarantine_anything() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("history.json");
+        assert_eq!(load(&path), History::default());
+        assert_eq!(
+            corrupt_backups(dir.path(), "history.json"),
+            [] as [std::path::PathBuf; 0]
+        );
+        assert_eq!(
+            fs::read_dir(dir.path()).expect("read dir").count(),
+            0,
+            "missing-file load must not create files"
+        );
+    }
+
+    #[test]
+    fn load_of_valid_file_with_one_bad_entry_does_not_quarantine() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("history.json");
+        let text = r#"{"version":1,"entries":[
+            {"title":"Sintel","kind":"movie","played_at":10},
+            {"title":"Broken","kind":"special","played_at":20}
+        ]}"#;
+        fs::write(&path, text).expect("write history file");
+
+        let loaded = load(&path);
+        assert_eq!(loaded.entries, vec![movie("Sintel", 10)]);
+        assert!(path.exists(), "partially valid file stays in place");
+        assert_eq!(
+            corrupt_backups(dir.path(), "history.json"),
+            [] as [std::path::PathBuf; 0]
+        );
     }
 
     #[test]

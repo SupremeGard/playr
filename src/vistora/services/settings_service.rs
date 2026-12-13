@@ -14,7 +14,7 @@
 //! doc): adult blocking is always on and is not a user setting.
 
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde_json::{json, Value};
 
@@ -184,16 +184,32 @@ pub fn settings_path() -> PathBuf {
 /// Load the settings; a missing/corrupt file loads as the default.
 ///
 /// Per-field fallbacks apply (see [`from_json_value`]), so the result
-/// always passes [`UserSettings::validate`].
+/// always passes [`UserSettings::validate`]. A file that exists but is
+/// unparseable (invalid UTF-8/JSON or a non-object top level) is
+/// quarantined once via [`history::quarantine_corrupt`] before the
+/// default is returned, so the next [`save`] cannot destroy the only
+/// copy; a missing or otherwise unreadable file quarantines nothing.
 #[must_use]
 pub fn load() -> UserSettings {
-    let Ok(text) = fs::read_to_string(settings_path()) else {
-        return UserSettings::default();
-    };
-    let Ok(value) = serde_json::from_str::<Value>(&text) else {
-        return UserSettings::default();
-    };
-    from_json_value(&value)
+    load_from(&settings_path())
+}
+
+/// Load the settings at `path`; see [`load`] for the fallback rules.
+fn load_from(path: &Path) -> UserSettings {
+    match fs::read_to_string(path) {
+        Ok(text) => match serde_json::from_str::<Value>(&text) {
+            Ok(value) if value.is_object() => from_json_value(&value),
+            Ok(_) | Err(_) => {
+                history::quarantine_corrupt(path);
+                UserSettings::default()
+            }
+        },
+        Err(error) if error.kind() == std::io::ErrorKind::InvalidData => {
+            history::quarantine_corrupt(path);
+            UserSettings::default()
+        }
+        Err(_) => UserSettings::default(),
+    }
 }
 
 /// Persist `settings` atomically (sibling temp file + rename).
@@ -326,6 +342,8 @@ pub fn from_json_value(value: &Value) -> UserSettings {
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
     use serde_json::json;
 
     use super::*;
@@ -679,5 +697,105 @@ mod tests {
         };
         assert!(settings.validate().is_ok());
         assert!(settings.normalized().validate().is_ok());
+    }
+
+    /// Sibling `.corrupt-*.bak` files for `file_name` inside `dir`, sorted.
+    fn corrupt_backups(dir: &Path, file_name: &str) -> Vec<PathBuf> {
+        let prefix = format!("{file_name}.corrupt-");
+        let mut backups: Vec<PathBuf> = fs::read_dir(dir)
+            .expect("read dir")
+            .filter_map(Result::ok)
+            .map(|entry| entry.path())
+            .filter(|path| {
+                path.file_name()
+                    .and_then(|name| name.to_str())
+                    .is_some_and(|name| {
+                        name.starts_with(&prefix)
+                            && std::path::Path::new(name)
+                                .extension()
+                                .is_some_and(|ext| ext == "bak")
+                    })
+            })
+            .collect();
+        backups.sort();
+        backups
+    }
+
+    #[test]
+    fn load_from_quarantines_garbage_file_once_and_returns_default() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("vistora-settings.json");
+        let garbage: &[u8] = b"\xff\xfe\x00 not json {";
+        fs::write(&path, garbage).expect("write garbage file");
+
+        assert_eq!(load_from(&path), UserSettings::default());
+        assert!(!path.exists(), "corrupt original must be moved aside");
+
+        let backups = corrupt_backups(dir.path(), "vistora-settings.json");
+        assert_eq!(backups.len(), 1, "exactly one quarantine backup");
+        assert_eq!(fs::read(&backups[0]).expect("read backup"), garbage);
+
+        // Second load sees a missing file: no further quarantine.
+        assert_eq!(load_from(&path), UserSettings::default());
+        assert_eq!(
+            corrupt_backups(dir.path(), "vistora-settings.json").len(),
+            1
+        );
+    }
+
+    #[test]
+    fn load_from_quarantines_non_object_json() {
+        for text in ["[]", "\"nope\"", "42"] {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let path = dir.path().join("vistora-settings.json");
+            fs::write(&path, text).expect("write non-object file");
+
+            assert_eq!(load_from(&path), UserSettings::default(), "input: {text}");
+            assert!(!path.exists(), "non-object original quarantined: {text}");
+            let backups = corrupt_backups(dir.path(), "vistora-settings.json");
+            assert_eq!(backups.len(), 1, "input: {text}");
+            assert_eq!(
+                fs::read_to_string(&backups[0]).expect("read backup"),
+                text,
+                "input: {text}"
+            );
+        }
+    }
+
+    #[test]
+    fn load_from_missing_file_does_not_quarantine_anything() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("vistora-settings.json");
+        assert_eq!(load_from(&path), UserSettings::default());
+        assert_eq!(
+            corrupt_backups(dir.path(), "vistora-settings.json").len(),
+            0
+        );
+        assert_eq!(
+            fs::read_dir(dir.path()).expect("read dir").count(),
+            0,
+            "missing-file load must not create files"
+        );
+    }
+
+    #[test]
+    fn load_from_valid_object_with_wrong_typed_fields_does_not_quarantine() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("vistora-settings.json");
+        fs::write(
+            &path,
+            r#"{"player":"mpv","quality_cap":"720","subtitle_lang":"en"}"#,
+        )
+        .expect("write settings file");
+
+        let loaded = load_from(&path);
+        assert_eq!(loaded.player, "mpv");
+        assert_eq!(loaded.quality_cap, None);
+        assert_eq!(loaded.subtitle_lang.as_deref(), Some("en"));
+        assert!(path.exists(), "partially valid file stays in place");
+        assert_eq!(
+            corrupt_backups(dir.path(), "vistora-settings.json").len(),
+            0
+        );
     }
 }

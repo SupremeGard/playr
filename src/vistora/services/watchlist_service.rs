@@ -5,7 +5,7 @@
 //! sibling temp file + rename, mirroring `history::save`.
 
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde_json::{json, Value};
 
@@ -49,15 +49,34 @@ pub fn watchlist_path() -> PathBuf {
 }
 
 /// Load the watchlist; a missing/corrupt file loads as empty.
+///
+/// A file that exists but is unparseable (invalid UTF-8/JSON or a
+/// non-array top level) is quarantined once via
+/// [`history::quarantine_corrupt`] before the empty list is returned, so
+/// the next save cannot destroy the only copy; a missing or otherwise
+/// unreadable file quarantines nothing.
 #[must_use]
 pub fn list() -> Vec<WatchlistItem> {
-    let Ok(text) = fs::read_to_string(watchlist_path()) else {
-        return Vec::new();
-    };
-    let Ok(Value::Array(rows)) = serde_json::from_str::<Value>(&text) else {
-        return Vec::new();
-    };
-    rows.iter().filter_map(from_json).collect()
+    list_from(&watchlist_path())
+}
+
+/// Load the watchlist at `path`; see [`list`] for the fallback rules.
+fn list_from(path: &Path) -> Vec<WatchlistItem> {
+    match fs::read_to_string(path) {
+        Ok(text) => {
+            if let Ok(Value::Array(rows)) = serde_json::from_str::<Value>(&text) {
+                rows.iter().filter_map(from_json).collect()
+            } else {
+                history::quarantine_corrupt(path);
+                Vec::new()
+            }
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::InvalidData => {
+            history::quarantine_corrupt(path);
+            Vec::new()
+        }
+        Err(_) => Vec::new(),
+    }
 }
 
 fn from_json(value: &Value) -> Option<WatchlistItem> {
@@ -131,4 +150,118 @@ fn save(items: &[WatchlistItem]) -> Result<(), String> {
         let _ = fs::remove_file(&temp);
         e.to_string()
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use super::*;
+
+    /// Sibling `.corrupt-*.bak` files for `file_name` inside `dir`, sorted.
+    fn corrupt_backups(dir: &Path, file_name: &str) -> Vec<PathBuf> {
+        let prefix = format!("{file_name}.corrupt-");
+        let mut backups: Vec<PathBuf> = fs::read_dir(dir)
+            .expect("read dir")
+            .filter_map(Result::ok)
+            .map(|entry| entry.path())
+            .filter(|path| {
+                path.file_name()
+                    .and_then(|name| name.to_str())
+                    .is_some_and(|name| {
+                        name.starts_with(&prefix)
+                            && std::path::Path::new(name)
+                                .extension()
+                                .is_some_and(|ext| ext == "bak")
+                    })
+            })
+            .collect();
+        backups.sort();
+        backups
+    }
+
+    #[test]
+    fn list_from_quarantines_garbage_file_once_and_returns_empty() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("vistora-watchlist.json");
+        let garbage: &[u8] = b"\xff\xfe\x00 not json {";
+        fs::write(&path, garbage).expect("write garbage file");
+
+        assert_eq!(list_from(&path).len(), 0);
+        assert!(!path.exists(), "corrupt original must be moved aside");
+
+        let backups = corrupt_backups(dir.path(), "vistora-watchlist.json");
+        assert_eq!(backups.len(), 1, "exactly one quarantine backup");
+        assert_eq!(fs::read(&backups[0]).expect("read backup"), garbage);
+
+        // Second load sees a missing file: no further quarantine.
+        assert_eq!(list_from(&path).len(), 0);
+        assert_eq!(
+            corrupt_backups(dir.path(), "vistora-watchlist.json").len(),
+            1
+        );
+    }
+
+    #[test]
+    fn list_from_quarantines_non_array_json() {
+        for text in ["{}", "\"nope\"", "42"] {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let path = dir.path().join("vistora-watchlist.json");
+            fs::write(&path, text).expect("write non-array file");
+
+            assert!(list_from(&path).is_empty(), "input: {text}");
+            assert!(!path.exists(), "non-array original quarantined: {text}");
+            let backups = corrupt_backups(dir.path(), "vistora-watchlist.json");
+            assert_eq!(backups.len(), 1, "input: {text}");
+            assert_eq!(
+                fs::read_to_string(&backups[0]).expect("read backup"),
+                text,
+                "input: {text}"
+            );
+        }
+    }
+
+    #[test]
+    fn list_from_missing_file_does_not_quarantine_anything() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("vistora-watchlist.json");
+        assert_eq!(list_from(&path).len(), 0);
+        assert_eq!(
+            corrupt_backups(dir.path(), "vistora-watchlist.json").len(),
+            0
+        );
+        assert_eq!(
+            fs::read_dir(dir.path()).expect("read dir").count(),
+            0,
+            "missing-file load must not create files"
+        );
+    }
+
+    #[test]
+    fn list_from_valid_array_with_one_bad_entry_does_not_quarantine() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("vistora-watchlist.json");
+        let text = r#"[
+            {"id":"a","title":"Sintel","kind_label":"movie","year":2010,"play_target":null},
+            {"title":"Broken"}
+        ]"#;
+        fs::write(&path, text).expect("write watchlist file");
+
+        let loaded = list_from(&path);
+        assert_eq!(
+            loaded,
+            vec![WatchlistItem {
+                id: "a".to_string(),
+                title: "Sintel".to_string(),
+                kind_label: "movie".to_string(),
+                year: Some(2010),
+                play_target: None,
+            }]
+        );
+        assert!(path.exists(), "partially valid file stays in place");
+        assert_eq!(
+            corrupt_backups(dir.path(), "vistora-watchlist.json").len(),
+            0
+        );
+    }
 }
