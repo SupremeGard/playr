@@ -215,6 +215,24 @@ pub fn embed_plan(target: &str) -> EmbedPlan {
     }
 }
 
+/// The lowercased container token for `target` when the container is
+/// *known* — i.e. [`classify_embeddable`] reaches a verdict other than
+/// [`EmbedCapability::Unknown`] — and `None` otherwise (magnet, web
+/// page, bare title, extensionless, or unrecognised extension).
+///
+/// This is the accessor behind `playback_decision::assess`'s
+/// `SourceAssessment::container`: the raw [`container_extension`]
+/// helper also returns tokens for unknown bare words (`"watch"`,
+/// `"sintel"`), which are not containers and must not be presented
+/// as such.
+#[must_use]
+pub(crate) fn known_container_token(target: &str) -> Option<String> {
+    if matches!(classify_embeddable(target), EmbedCapability::Unknown) {
+        return None;
+    }
+    container_extension(target)
+}
+
 /// Whether `container` names a container a browser can play natively
 /// (or, for `.m3u8`, with the `hls.js` bootstrap from
 /// [`build_embed_html`]).
@@ -764,8 +782,8 @@ fn escape_js_string(input: &str) -> String {
 mod tests {
     use super::{
         build_embed_html, classify_embeddable, embed_plan, escape_html_attr, escape_html_text,
-        escape_js_string, is_browser_playable_container, mime_for, EmbedCapability, EmbedPlan,
-        IPC_BACK, IPC_FULLSCREEN,
+        escape_js_string, is_browser_playable_container, known_container_token, mime_for,
+        EmbedCapability, EmbedPlan, IPC_BACK, IPC_FULLSCREEN,
     };
 
     #[test]
@@ -978,6 +996,32 @@ mod tests {
         ];
         for (target, expected) in cases {
             assert_eq!(embed_plan(target), *expected, "target: {target:?}");
+        }
+    }
+
+    #[test]
+    fn known_container_token_only_for_known_containers() {
+        let cases: &[(&str, Option<&str>)] = &[
+            ("https://cdn.example.com/Film.MP4?token=1", Some("mp4")),
+            ("/home/user/film.mkv", Some("mkv")),
+            ("http://127.0.0.1:3347/Sintel.avi", Some("avi")),
+            ("track.mp3", Some("mp3")),
+            ("video/mp4", Some("mp4")),
+            // Unknown classifications carry no container token, even
+            // when the last path segment looks like a word/extension.
+            ("https://www.youtube.com/watch?v=abc123", None),
+            ("https://cdn.example.com/stream/12345", None),
+            ("magnet:?xt=urn:btih:abc&dn=film.mp4", None),
+            ("Sintel", None),
+            ("https://example.com/poster.jpg", None),
+            ("", None),
+        ];
+        for (target, expected) in cases {
+            assert_eq!(
+                known_container_token(target).as_deref(),
+                *expected,
+                "target: {target:?}"
+            );
         }
     }
 

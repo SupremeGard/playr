@@ -20,7 +20,7 @@ use clap::Parser as _;
 
 use crate::cli::Cli;
 
-use super::stream_format_service::{embed_plan, EmbedPlan};
+use super::playback_decision::{assess, CompatStatus};
 
 /// A typed playback request leaving the UI.
 #[derive(Debug, Clone, PartialEq)]
@@ -483,9 +483,9 @@ fn hold_served<F: FnOnce(ServeOutcome) + Send>(
 /// session and its runtime stay on this thread for their whole
 /// lifetime, as in [`serve_magnet`].
 ///
-/// A hit whose served/direct URL is not embeddable (its
-/// [`EmbedPlan`](super::stream_format_service::EmbedPlan) is not
-/// `Direct`, e.g. an `.mkv`) does not stop the search: its session is
+/// A hit whose served/direct URL is not embeddable (its unprobed
+/// [`CompatStatus`](super::playback_decision::CompatStatus) is not
+/// `Unchecked`, e.g. an `.mkv`) does not stop the search: its session is
 /// closed, it is remembered as a fallback candidate, and the next
 /// hit is tried (torrent hits first, then archive hits). Only when
 /// every hit is external-only/unknown is
@@ -622,12 +622,15 @@ enum ServedDisposition {
     Defer,
 }
 
-/// Decide from the URL alone (via [`embed_plan`]) whether to accept
-/// this hit immediately. Pure.
+/// Decide from the URL alone (via [`assess`], unprobed) whether to
+/// accept this hit immediately. Pure. An unprobed served/direct URL
+/// is [`CompatStatus::Unchecked`] — accepted for integrated playback
+/// exactly as a lexical `Direct` plan was before, minus any claim
+/// that its codecs are verified.
 fn served_disposition(url: &str) -> ServedDisposition {
-    match embed_plan(url) {
-        EmbedPlan::Direct => ServedDisposition::Direct,
-        EmbedPlan::RemuxCandidate | EmbedPlan::ExternalOnly | EmbedPlan::Unknown => {
+    match assess(url, None).compat {
+        CompatStatus::Unchecked | CompatStatus::Embeddable => ServedDisposition::Direct,
+        CompatStatus::Remuxable | CompatStatus::ExternalOnly | CompatStatus::Unknown => {
             ServedDisposition::Defer
         }
     }

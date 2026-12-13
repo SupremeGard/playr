@@ -13,6 +13,12 @@
 //! * optionally a [`MediaErrorKind`] classified from a web-view media
 //!   error via [`classify_webview_error`].
 //!
+//! [`assess`] is the single compatibility contract over those facts:
+//! it composes `embed_plan` with the probe reasons below into a
+//! [`SourceAssessment`], so unprobed (e.g. remote/served) sources are
+//! reported [`CompatStatus::Unchecked`] rather than verified — while
+//! their lexical `plan` still feeds [`decide`] unchanged.
+//!
 //! [`decide`] turns those facts into a [`Decision`]. Two contracts are
 //! worth stating explicitly:
 //!
@@ -44,7 +50,7 @@
 use std::fmt;
 
 use super::remux_service::{is_copy_remux_eligible, CodecProbe};
-use super::stream_format_service::EmbedPlan;
+use super::stream_format_service::{embed_plan, known_container_token, EmbedPlan};
 
 /// How the user wants media played back: integrated web-view player
 /// only, integrated with an external-player fallback offer, or always
@@ -398,6 +404,156 @@ pub fn reason_for_browser_decode(probe: &CodecProbe) -> Option<FallbackReason> {
     None
 }
 
+/// How compatible a target is with the integrated player, as judged
+/// by [`assess`]. This is the single honesty contract for
+/// compatibility verdicts: a lexically embeddable container is never
+/// reported as verified without a codec probe behind it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CompatStatus {
+    /// The container is lexically embeddable but no codec probe was
+    /// supplied, so its codecs are unverified. Callers still attempt
+    /// integrated playback (runtime detection remains the backstop),
+    /// exactly as they did when the lexical plan was the only signal;
+    /// only the *label* differs from a verified verdict.
+    Unchecked,
+    /// A probe was supplied and [`reason_for_browser_decode`] passes:
+    /// the codecs are verified browser-decodable in this container.
+    Embeddable,
+    /// The container is a copy-remux candidate (Matroska/MPEG-TS
+    /// family). With `probe: None` this is only the candidate
+    /// *class* — eligibility is unverified; with a probe it means the
+    /// probe is copy-remux eligible (see [`reason_for_probe`]).
+    /// [`SourceAssessment::probed`] distinguishes the two.
+    Remuxable,
+    /// Integrated playback is impossible: either a known container
+    /// that is neither embeddable nor a remux candidate, or a probed
+    /// file whose codecs fail (see [`SourceAssessment::reason`] for
+    /// the precise container/codec reason).
+    ExternalOnly,
+    /// The target string reveals no known container (magnet, web
+    /// page, bare title, extensionless or unrecognised extension).
+    Unknown,
+}
+
+/// The one compatibility verdict for a target: container, lexical
+/// plan, probed-or-not compatibility, and (where integrated playback
+/// is impossible) the reason. Produced by [`assess`]; see its docs
+/// for the precedence rules.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SourceAssessment {
+    /// Lowercased container token from the target's extension
+    /// (`"mp4"`, `"mkv"`, …) when the container is known, else `None`.
+    pub container: Option<String>,
+    /// The compatibility verdict.
+    pub compat: CompatStatus,
+    /// Why integrated playback is impossible, when
+    /// [`CompatStatus::ExternalOnly`] or [`CompatStatus::Unknown`]:
+    /// a codec/media reason for probed failures, a container reason
+    /// for lexical failures (carrying the container token when known,
+    /// `"unknown format"` when not). `None` when integrated playback
+    /// is possible or merely unverified.
+    pub reason: Option<FallbackReason>,
+    /// The lexical [`EmbedPlan`] for the target — the input
+    /// [`decide`] has always consumed. Preserved verbatim so feeding
+    /// it to `decide` (with the same probe) reproduces the pre-`assess`
+    /// decisions exactly; note `decide` renders its own generic
+    /// container tokens for `ExternalOnly`/`Unknown` plans, while
+    /// [`SourceAssessment::reason`] carries the precise token.
+    pub plan: EmbedPlan,
+    /// Whether a codec probe backed this assessment.
+    pub probed: bool,
+}
+
+impl SourceAssessment {
+    /// Whether compatibility is *verified* embeddable — a probe was
+    /// supplied and passed [`reason_for_browser_decode`]. Unprobed
+    /// lexically-embeddable containers are
+    /// [`CompatStatus::Unchecked`], never this.
+    #[must_use]
+    pub const fn is_verified_embeddable(&self) -> bool {
+        matches!(self.compat, CompatStatus::Embeddable)
+    }
+}
+
+/// Assess one target's compatibility with the integrated player from
+/// its string and an optional codec probe. Pure composition of the
+/// existing contracts — [`embed_plan`] for the container class,
+/// [`reason_for_browser_decode`] for direct playback,
+/// [`reason_for_probe`] (copy-remux eligibility) for remux
+/// candidates — with no duplicated tables.
+///
+/// Semantics by lexical plan:
+///
+/// * [`EmbedPlan::Direct`] + no probe → [`CompatStatus::Unchecked`]:
+///   the container is embeddable but the codecs inside it are
+///   unverified (the common remote/served case). This is the honesty
+///   fix: such sources were previously indistinguishable from probed
+///   local files. Playback routing is unchanged — callers still
+///   attempt integrated playback via `decide(.., assessment.plan, ..)`
+///   and rely on runtime detection.
+/// * [`EmbedPlan::Direct`] + probe → [`CompatStatus::Embeddable`]
+///   iff [`reason_for_browser_decode`] passes, else
+///   [`CompatStatus::ExternalOnly`] with that codec reason. Audio-only
+///   probes mirror `reason_for_browser_decode` (no video to lose).
+/// * [`EmbedPlan::RemuxCandidate`] with no probe →
+///   [`CompatStatus::Remuxable`] (candidate class only, unverified);
+///   with a probe → `Remuxable` iff copy-remux eligible
+///   ([`reason_for_probe`] is `None`), else `ExternalOnly` with the
+///   remux codec reason — even for browser-decodable codecs such as
+///   VP9, whose MKV container still cannot play directly.
+/// * [`EmbedPlan::ExternalOnly`] → [`CompatStatus::ExternalOnly`]
+///   with a container reason, probe or not.
+/// * [`EmbedPlan::Unknown`] → [`CompatStatus::Unknown`] with
+///   `container: None` and an `"unknown format"` container reason.
+///
+/// `container` is the extension token when the container is known
+/// (see `stream_format_service::known_container_token`).
+///
+/// Placement: this module already depends on
+/// `stream_format_service::EmbedPlan` and owns the codec-reason
+/// helpers and [`FallbackReason`], so composing them here keeps
+/// `stream_format_service` purely lexical and avoids a dependency
+/// cycle (putting `assess` there would make the lexical module
+/// depend on the decision module that depends on it).
+#[must_use]
+pub fn assess(target: &str, probe: Option<&CodecProbe>) -> SourceAssessment {
+    let plan = embed_plan(target);
+    let container = known_container_token(target);
+    let (compat, reason) = match plan {
+        EmbedPlan::Direct => probe.map_or((CompatStatus::Unchecked, None), |probe| {
+            reason_for_browser_decode(probe).map_or((CompatStatus::Embeddable, None), |reason| {
+                (CompatStatus::ExternalOnly, Some(reason))
+            })
+        }),
+        EmbedPlan::RemuxCandidate => probe.map_or((CompatStatus::Remuxable, None), |probe| {
+            reason_for_probe(probe).map_or((CompatStatus::Remuxable, None), |reason| {
+                (CompatStatus::ExternalOnly, Some(reason))
+            })
+        }),
+        EmbedPlan::ExternalOnly => (
+            CompatStatus::ExternalOnly,
+            Some(FallbackReason::UnsupportedContainer(
+                container
+                    .clone()
+                    .unwrap_or_else(|| "this container".to_string()),
+            )),
+        ),
+        EmbedPlan::Unknown => (
+            CompatStatus::Unknown,
+            Some(FallbackReason::UnsupportedContainer(
+                "unknown format".to_string(),
+            )),
+        ),
+    };
+    SourceAssessment {
+        container,
+        compat,
+        reason,
+        plan,
+        probed: probe.is_some(),
+    }
+}
+
 /// Map an "integrated playback is impossible" reason to the mode's
 /// consequence: an offer where allowed, a buttonless failure in
 /// integrated-only mode, and straight-external in always-external mode
@@ -478,8 +634,9 @@ pub fn decide(
 #[cfg(test)]
 mod tests {
     use super::{
-        classify_webview_error, container_label, decide, reason_for_browser_decode,
-        reason_for_probe, Decision, FallbackReason, MediaErrorKind, PlaybackMode,
+        assess, classify_webview_error, container_label, decide, reason_for_browser_decode,
+        reason_for_probe, CompatStatus, Decision, FallbackReason, MediaErrorKind, PlaybackMode,
+        SourceAssessment,
     };
     use crate::vistora::services::remux_service::{is_copy_remux_eligible, CodecProbe};
     use crate::vistora::services::stream_format_service::EmbedPlan;
@@ -1134,5 +1291,296 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one table covering every plan x probe class"
+    )]
+    fn assess_table() {
+        // (target, probe, compat, container, reason, lexical plan)
+        type Case = (
+            &'static str,
+            Option<CodecProbe>,
+            CompatStatus,
+            Option<&'static str>,
+            Option<FallbackReason>,
+            EmbedPlan,
+        );
+        use CompatStatus::{Embeddable, ExternalOnly, Remuxable, Unchecked, Unknown};
+        let video_reason =
+            |codec: &str| Some(FallbackReason::UnsupportedVideoCodec(codec.to_string()));
+        let audio_reason =
+            |codec: &str| Some(FallbackReason::UnsupportedAudioCodec(codec.to_string()));
+        let container_reason =
+            |token: &str| Some(FallbackReason::UnsupportedContainer(token.to_string()));
+        let cases: &[Case] = &[
+            // Unprobed embeddable containers are Unchecked, never
+            // Embeddable — remote and local alike: without a probe the
+            // codecs inside the container are unknown.
+            (
+                "https://cdn.example.com/film.mp4?token=1",
+                None,
+                Unchecked,
+                Some("mp4"),
+                None,
+                EmbedPlan::Direct,
+            ),
+            (
+                "/home/user/film.mp4",
+                None,
+                Unchecked,
+                Some("mp4"),
+                None,
+                EmbedPlan::Direct,
+            ),
+            (
+                "http://127.0.0.1:3347/Sintel.mp4",
+                None,
+                Unchecked,
+                Some("mp4"),
+                None,
+                EmbedPlan::Direct,
+            ),
+            (
+                "https://cdn.example.com/live.m3u8",
+                None,
+                Unchecked,
+                Some("m3u8"),
+                None,
+                EmbedPlan::Direct,
+            ),
+            // Probed direct containers: browser-decodable codecs are
+            // verified Embeddable; anything else is ExternalOnly with
+            // the precise codec reason.
+            (
+                "/home/user/film.mp4",
+                Some(probe(Some("h264"), &["aac"])),
+                Embeddable,
+                Some("mp4"),
+                None,
+                EmbedPlan::Direct,
+            ),
+            (
+                "/home/user/film.mp4",
+                Some(probe(Some("hevc"), &["aac"])),
+                ExternalOnly,
+                Some("mp4"),
+                video_reason("hevc"),
+                EmbedPlan::Direct,
+            ),
+            (
+                "/home/user/film.mp4",
+                Some(probe(Some("h264"), &["dts"])),
+                ExternalOnly,
+                Some("mp4"),
+                audio_reason("dts"),
+                EmbedPlan::Direct,
+            ),
+            // Browser sets are wider than copy-remux eligibility.
+            (
+                "/home/user/film.webm",
+                Some(probe(Some("vp9"), &["opus"])),
+                Embeddable,
+                Some("webm"),
+                None,
+                EmbedPlan::Direct,
+            ),
+            // Remux candidates: unprobed is the Remuxable *class*
+            // (candidate, not verified eligible); probed eligible is
+            // Remuxable; probed ineligible is ExternalOnly with the
+            // remux codec reason, even when the codecs would decode
+            // if the container were playable (VP9 in MKV).
+            (
+                "/home/user/film.mkv",
+                None,
+                Remuxable,
+                Some("mkv"),
+                None,
+                EmbedPlan::RemuxCandidate,
+            ),
+            (
+                "http://127.0.0.1:3347/Sintel.mkv",
+                None,
+                Remuxable,
+                Some("mkv"),
+                None,
+                EmbedPlan::RemuxCandidate,
+            ),
+            (
+                "/home/user/film.mkv",
+                Some(probe(Some("h264"), &["aac"])),
+                Remuxable,
+                Some("mkv"),
+                None,
+                EmbedPlan::RemuxCandidate,
+            ),
+            (
+                "/home/user/film.mkv",
+                Some(probe(Some("hevc"), &["aac"])),
+                ExternalOnly,
+                Some("mkv"),
+                video_reason("hevc"),
+                EmbedPlan::RemuxCandidate,
+            ),
+            (
+                "/home/user/film.mkv",
+                Some(probe(Some("vp9"), &["opus"])),
+                ExternalOnly,
+                Some("mkv"),
+                video_reason("vp9"),
+                EmbedPlan::RemuxCandidate,
+            ),
+            (
+                "/home/user/film.mkv",
+                Some(probe(Some("h264"), &["dts"])),
+                ExternalOnly,
+                Some("mkv"),
+                audio_reason("dts"),
+                EmbedPlan::RemuxCandidate,
+            ),
+            // Known non-remux containers stay ExternalOnly whether or
+            // not a probe happens to be supplied.
+            (
+                "/home/user/film.avi",
+                None,
+                ExternalOnly,
+                Some("avi"),
+                container_reason("avi"),
+                EmbedPlan::ExternalOnly,
+            ),
+            (
+                "/home/user/film.avi",
+                Some(probe(Some("h264"), &["aac"])),
+                ExternalOnly,
+                Some("avi"),
+                container_reason("avi"),
+                EmbedPlan::ExternalOnly,
+            ),
+            // Unknown targets carry no container token.
+            (
+                "https://cdn.example.com/stream/12345",
+                None,
+                Unknown,
+                None,
+                container_reason("unknown format"),
+                EmbedPlan::Unknown,
+            ),
+            (
+                "magnet:?xt=urn:btih:abc&dn=film.mp4",
+                None,
+                Unknown,
+                None,
+                container_reason("unknown format"),
+                EmbedPlan::Unknown,
+            ),
+            (
+                "Sintel",
+                None,
+                Unknown,
+                None,
+                container_reason("unknown format"),
+                EmbedPlan::Unknown,
+            ),
+            // Audio mirrors reason_for_browser_decode: audio-only
+            // probes have no video to lose.
+            (
+                "https://cdn.example.com/track.mp3",
+                None,
+                Unchecked,
+                Some("mp3"),
+                None,
+                EmbedPlan::Direct,
+            ),
+            (
+                "/home/user/track.mp3",
+                Some(probe(None, &["mp3"])),
+                Embeddable,
+                Some("mp3"),
+                None,
+                EmbedPlan::Direct,
+            ),
+            (
+                "/home/user/track.mp3",
+                Some(probe(None, &["dts"])),
+                ExternalOnly,
+                Some("mp3"),
+                audio_reason("dts"),
+                EmbedPlan::Direct,
+            ),
+        ];
+        for (target, candidate, compat, container, reason, plan) in cases {
+            let assessment = assess(target, candidate.as_ref());
+            assert_eq!(
+                assessment,
+                SourceAssessment {
+                    container: container.map(ToString::to_string),
+                    compat: *compat,
+                    reason: reason.clone(),
+                    plan: *plan,
+                    probed: candidate.is_some(),
+                },
+                "target: {target:?} probe: {candidate:?}"
+            );
+            // Honesty invariant: verified Embeddable requires a probe.
+            if candidate.is_none() {
+                assert_ne!(
+                    assessment.compat,
+                    CompatStatus::Embeddable,
+                    "unprobed must never verify: {target:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn assess_unprobed_direct_is_unchecked_and_decide_still_plays_integrated() {
+        // Behavior preservation: the honesty delta is the compat
+        // label only. Feeding the lexical plan to decide() exactly as
+        // before still attempts integrated playback for unprobed
+        // embeddable containers (runtime detection remains the
+        // backstop), and probed local verdicts still round-trip to
+        // the same decisions the pre-assess call sites produced.
+        let remote = assess("https://cdn.example.com/film.mp4", None);
+        assert_eq!(remote.compat, CompatStatus::Unchecked);
+        assert!(!remote.is_verified_embeddable());
+        assert_eq!(
+            decide(PlaybackMode::IntegratedFallback, remote.plan, None, None),
+            Decision::PlayIntegrated
+        );
+
+        let hevc = probe(Some("hevc"), &["aac"]);
+        let local_hevc = assess("/home/user/film.mp4", Some(&hevc));
+        assert_eq!(local_hevc.compat, CompatStatus::ExternalOnly);
+        assert_eq!(
+            local_hevc.reason,
+            Some(FallbackReason::UnsupportedVideoCodec("hevc".to_string()))
+        );
+
+        let eligible = probe(Some("h264"), &["aac"]);
+        let local_mkv = assess("/home/user/film.mkv", Some(&eligible));
+        assert_eq!(local_mkv.compat, CompatStatus::Remuxable);
+        assert_eq!(
+            decide(
+                PlaybackMode::IntegratedFallback,
+                local_mkv.plan,
+                Some(&eligible),
+                None
+            ),
+            Decision::RemuxThenIntegrate
+        );
+        let bad_mkv = assess("/home/user/film.mkv", Some(&hevc));
+        assert_eq!(
+            decide(
+                PlaybackMode::IntegratedFallback,
+                bad_mkv.plan,
+                Some(&hevc),
+                None
+            ),
+            Decision::OfferFallback {
+                reason: FallbackReason::UnsupportedVideoCodec("hevc".to_string())
+            }
+        );
     }
 }

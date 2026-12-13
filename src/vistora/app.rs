@@ -33,7 +33,7 @@ use super::services::episode_service::{self, SeriesEpisodes};
 use super::services::history_service::{self, HistoryItem};
 use super::services::library_service::{self, TargetKind};
 use super::services::playback_decision::{
-    self, decide, Decision, FallbackReason, MediaErrorKind, PlaybackMode,
+    self, assess, decide, CompatStatus, Decision, FallbackReason, MediaErrorKind, PlaybackMode,
 };
 use super::services::playback_service::{PlayRequest, PlaybackEvent};
 use super::services::remux_service;
@@ -220,7 +220,7 @@ fn file_url_for_path(path: &str) -> String {
 /// the built-in player. `detail` (e.g. a remux failure reason) is
 /// appended when present and non-blank.
 fn not_embeddable_note(target: &str, detail: Option<&str>) -> String {
-    let base = match stream_format_service::embed_plan(target) {
+    let base = match assess(target, None).plan {
         EmbedPlan::RemuxCandidate => {
             "This file can't play in the built-in player — its codecs can't be \
              copied into an MP4 the browser can play (for example MKV with \
@@ -1476,11 +1476,18 @@ impl VistoraView {
             return;
         }
         let mode = self.settings.playback_mode;
+        // Unprobed at dispatch: an embeddable container reads
+        // `Unchecked` here, never verified-`Embeddable` (see
+        // `playback_decision::assess`). Local files get their codec
+        // pre-flight later, in `open_embedded_player`.
+        let assessment = assess(&target, None);
         eprintln!(
-            "playr/vistora: play target={target:?} mode={mode:?} embedded_player={} kind={:?} embed={:?}",
+            "playr/vistora: play target={target:?} mode={mode:?} embedded_player={} kind={:?} compat={:?} container={:?} plan={:?}",
             self.settings.embedded_player,
             library_service::classify(&target),
-            stream_format_service::classify_embeddable(&target),
+            assessment.compat,
+            assessment.container,
+            assessment.plan,
         );
         // Compat mode: the user's explicit choice to always use the
         // external player, whatever the format.
@@ -1508,9 +1515,10 @@ impl VistoraView {
             return;
         }
         // LocalFile / DirectMedia (including extensionless direct
-        // streams, whose plan is Unknown): let `decide` pick.
-        let plan = stream_format_service::embed_plan(&target);
-        match decide(mode, plan, None, None) {
+        // streams, whose plan is Unknown): let `decide` pick, on the
+        // assessment's lexical plan — identical to the former direct
+        // `embed_plan` call, so every decision here is preserved.
+        match decide(mode, assessment.plan, None, None) {
             Decision::PlayIntegrated => {
                 self.open_embedded_player(media, &target, window, cx);
             }
@@ -1709,7 +1717,8 @@ impl VistoraView {
     /// remux-candidate file to a temp `MP4` on a background thread.
     /// Success opens the embedded player on the remuxed file. On
     /// failure the codecs are probed in the same background pass and
-    /// re-decided via `decide(mode, RemuxCandidate, Some(probe), _)`,
+    /// re-assessed via `assess(target, Some(probe))` and re-decided
+    /// via `decide(mode, assessment.plan, Some(probe), _)`,
     /// so an ineligible file shows the precise codec reason as a
     /// fallback offer / integrated-failure page — never a silent
     /// external launch. When no probe is available (or the probe was
@@ -1793,9 +1802,14 @@ impl VistoraView {
                         // page only, never an automatic external
                         // launch.
                         let handled = probe.as_ref().is_ok_and(|probe| {
+                            // assessment.plan is RemuxCandidate for
+                            // this target, as hardcoded before; its
+                            // compat/reason carry the same probed
+                            // verdict `decide` re-derives below.
+                            let assessment = assess(&target, Some(probe));
                             view.apply_decision(
                                 &media,
-                                decide(mode, EmbedPlan::RemuxCandidate, Some(probe), None),
+                                decide(mode, assessment.plan, Some(probe), None),
                                 cx,
                             )
                         });
@@ -1842,11 +1856,15 @@ impl VistoraView {
                 }
                 match outcome {
                     Ok(playback_service::ServeOutcome::Serving { url, close, .. }) => {
-                        let capability = stream_format_service::classify_embeddable(&url);
-                        let plan = stream_format_service::embed_plan(&url);
+                        // Served URLs are unprobed: a `.mp4` here is
+                        // `Unchecked`, not verified `Embeddable`, but
+                        // still takes the integrated path below
+                        // exactly as a lexical `Direct` plan did.
+                        let assessment = assess(&url, None);
+                        let plan = assessment.plan;
                         eprintln!(
-                            "playr/vistora: serving {url} class={capability:?} plan={plan:?} for “{}”",
-                            media.title
+                            "playr/vistora: serving {url} compat={:?} container={:?} plan={plan:?} for “{}”",
+                            assessment.compat, assessment.container, media.title
                         );
                         match plan {
                             EmbedPlan::Direct => {
@@ -1891,7 +1909,7 @@ impl VistoraView {
                         // into an offer/failure page — never a
                         // silent external launch, and never
                         // PlayIntegrated for a dead URL.
-                        let plan = stream_format_service::embed_plan(&url);
+                        let plan = assess(&url, None).plan;
                         let decision = decide(mode, plan, None, None);
                         if !view.apply_decision(&media, decision, cx) {
                             view.show_reason(
@@ -1940,15 +1958,17 @@ impl VistoraView {
         // directly and tracks its own output instead).
         self.cleanup_tracked_remux();
         if library_service::classify(target) == TargetKind::LocalFile {
-            match stream_format_service::embed_plan(target) {
+            // Lexical plan first (unprobed): only a `Direct` plan
+            // earns the codec pre-flight below, as before.
+            let assessment = assess(target, None);
+            match assessment.plan {
                 EmbedPlan::RemuxCandidate => {
                     self.start_local_remux(media, target, cx);
                     return;
                 }
                 EmbedPlan::ExternalOnly | EmbedPlan::Unknown => {
                     let mode = self.settings.playback_mode;
-                    let decision =
-                        decide(mode, stream_format_service::embed_plan(target), None, None);
+                    let decision = decide(mode, assessment.plan, None, None);
                     if !self.apply_decision(media, decision, cx) {
                         self.show_reason(
                             media,
@@ -1968,10 +1988,18 @@ impl VistoraView {
                     // offer/failure page. A failed probe (no ffprobe)
                     // proceeds as before rather than blocking.
                     if let Ok(probe) = remux_service::probe_codecs(std::path::Path::new(target)) {
-                        if let Some(reason) = playback_decision::reason_for_browser_decode(&probe) {
-                            let mode = self.settings.playback_mode;
-                            self.show_reason(media, reason, mode, cx);
-                            return;
+                        // Probed verdict via the one contract:
+                        // `ExternalOnly` here is exactly the former
+                        // `reason_for_browser_decode` hit, and its
+                        // reason is that codec reason. A passed probe
+                        // (`Embeddable`) falls through to playback.
+                        let probed = assess(target, Some(&probe));
+                        if probed.compat == CompatStatus::ExternalOnly {
+                            if let Some(reason) = probed.reason {
+                                let mode = self.settings.playback_mode;
+                                self.show_reason(media, reason, mode, cx);
+                                return;
+                            }
                         }
                     }
                 }
