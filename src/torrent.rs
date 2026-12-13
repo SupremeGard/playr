@@ -59,26 +59,60 @@ const TRACKERS: &[&str] = &[
     "https://tracker.pmman.tech:443/announce",
 ];
 
-/// Search YTS, then 1337x Movies, best match first within each engine.
+/// Search YTS and 1337x Movies concurrently, best match first within
+/// each engine.
 ///
-/// Engines are tried in order and their results concatenated: YTS is the
-/// main engine, 1337x fills in what YTS does not carry. A failed engine
-/// contributes no hits instead of an error, so an empty result here means
-/// "no torrent match anywhere"; the caller then falls back to the archive.
+/// The two fetches overlap (issue #11) instead of stacking their
+/// timeouts, but their results are concatenated in order — YTS first,
+/// then 1337x — exactly as the old serial loop did: YTS is the main
+/// engine, 1337x fills in what YTS does not carry, and `rank`'s stable
+/// sort keeps full-key ties in concatenation order. A failed (or
+/// panicking) engine contributes no hits instead of an error, so an
+/// empty result here means "no torrent match anywhere"; the caller then
+/// falls back to the archive.
 pub(crate) fn search_all(query: &str, limit: usize, quality: Option<Height>) -> Vec<Hit> {
-    let mut hits = Vec::new();
-    match search_yts(query, limit) {
-        Ok(found) => hits.extend(found),
-        Err(error) => debug!(%error, engine = "YTS", "torrent search failed; skipping"),
-    }
-    match search_1337x(query) {
-        Ok(found) => hits.extend(found),
-        Err(error) => debug!(%error, engine = "1337x", "torrent search failed; skipping"),
-    }
+    let mut hits = search_two_parallel(
+        ("YTS", move || search_yts(query, limit)),
+        ("1337x", move || search_1337x(query)),
+    );
 
     rank(&mut hits, query);
     apply_quality_cap(&mut hits, quality);
     hits.truncate(limit.max(1));
+    hits
+}
+
+/// Run two engine searches on scoped threads and concatenate their hits
+/// in argument order, whatever order they finish in.
+///
+/// A search that returns `Err` is logged and skipped, exactly as the
+/// serial loop did; a panicking search thread is treated the same way
+/// (join failure → logged, contributes nothing) rather than crashing
+/// the search. `None` below marks the panicked case.
+fn search_two_parallel<F, G>(first: (&'static str, F), second: (&'static str, G)) -> Vec<Hit>
+where
+    F: FnOnce() -> Result<Vec<Hit>> + Send,
+    G: FnOnce() -> Result<Vec<Hit>> + Send,
+{
+    let (first_name, first) = first;
+    let (second_name, second) = second;
+    let (first_outcome, second_outcome) = std::thread::scope(|scope| {
+        let first_handle = scope.spawn(first);
+        let second_handle = scope.spawn(second);
+        (first_handle.join().ok(), second_handle.join().ok())
+    });
+    let mut hits = Vec::new();
+    for (name, outcome) in [(first_name, first_outcome), (second_name, second_outcome)] {
+        match outcome {
+            Some(Ok(found)) => hits.extend(found),
+            Some(Err(error)) => {
+                debug!(%error, engine = name, "torrent search failed; skipping");
+            }
+            None => {
+                debug!(engine = name, "torrent search panicked; skipping");
+            }
+        }
+    }
     hits
 }
 
@@ -439,6 +473,8 @@ pub(crate) fn apply_quality_cap(hits: &mut Vec<Hit>, quality: Option<Height>) {
 
 #[cfg(test)]
 mod tests {
+    use std::time::{Duration, Instant};
+
     use proptest::prelude::*;
     use serde_json::json;
 
@@ -718,6 +754,78 @@ mod tests {
         }];
         apply_quality_cap(&mut hits, Height::new(720));
         assert_eq!(hits.len(), 1);
+    }
+
+    fn fake_hit(title: &str) -> Hit {
+        Hit {
+            title: title.to_string(),
+            year: None,
+            downloads: 0,
+            seeds: 0,
+            quality: None,
+            season: None,
+            episode: None,
+            episode_end: None,
+            is_pack: false,
+            source_name: None,
+            source: HitSource::Magnet {
+                magnet: "magnet:?xt=urn:btih:deadbeef".to_string(),
+                engine: Engine::Yts,
+            },
+        }
+    }
+
+    #[test]
+    fn parallel_pair_overlaps_delays_and_keeps_argument_order() {
+        // Serial baseline for 2x200 ms would be ~400 ms; overlapping
+        // must land well under that (generous 350 ms bound), with the
+        // slower first search still concatenated first.
+        let start = Instant::now();
+        let hits = search_two_parallel(
+            ("YTS", || {
+                std::thread::sleep(Duration::from_millis(200));
+                Ok(vec![fake_hit("Sintel YTS")])
+            }),
+            ("1337x", || {
+                std::thread::sleep(Duration::from_millis(200));
+                Ok(vec![fake_hit("Sintel 1337x")])
+            }),
+        );
+        let elapsed = start.elapsed();
+        eprintln!("torrent pair parallel (2x200ms): {elapsed:?}");
+        let titles: Vec<&str> = hits.iter().map(|hit| hit.title.as_str()).collect();
+        assert_eq!(titles, ["Sintel YTS", "Sintel 1337x"]);
+        assert!(
+            elapsed >= Duration::from_millis(150),
+            "delays should have elapsed: {elapsed:?}"
+        );
+        assert!(
+            elapsed < Duration::from_millis(350),
+            "parallel pair must beat the ~400 ms serial sum: {elapsed:?}"
+        );
+    }
+
+    #[test]
+    fn parallel_pair_skips_failures_and_panics() {
+        // First engine fails, second answers instantly but must still
+        // land alone; then a panicking first engine likewise.
+        let hits = search_two_parallel(
+            ("YTS", || {
+                Err(crate::error::Error::SearchRequestFailed {
+                    detail: "fake failure".to_string(),
+                })
+            }),
+            ("1337x", || Ok(vec![fake_hit("Sintel 1337x")])),
+        );
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].title, "Sintel 1337x");
+
+        let hits = search_two_parallel(
+            ("YTS", || panic!("fake YTS panic")),
+            ("1337x", || Ok(vec![fake_hit("Sintel 1337x")])),
+        );
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].title, "Sintel 1337x");
     }
 
     // The hand-rolled HTML parsers must never panic on arbitrary page
