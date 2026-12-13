@@ -249,9 +249,34 @@ pub fn remux_output_path(input: &Path) -> PathBuf {
     let stamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |duration| duration.as_nanos());
-    std::env::temp_dir()
-        .join("playr-remux")
-        .join(format!("{sanitised}-{}-{stamp}.mp4", std::process::id()))
+    remux_temp_dir().join(format!("{sanitised}-{}-{stamp}.mp4", std::process::id()))
+}
+
+/// Directory holding every remux output this process creates:
+/// `std::env::temp_dir()/playr-remux/`.
+#[must_use]
+pub fn remux_temp_dir() -> PathBuf {
+    std::env::temp_dir().join("playr-remux")
+}
+
+/// Whether `path` is a direct child of [`remux_temp_dir`] — i.e. a
+/// file [`remux_output_path`] created. Only such paths are ever
+/// deleted by [`cleanup_remux_output`], so files the user owns
+/// elsewhere (or nested below the remux dir) are never touched.
+#[must_use]
+pub fn is_remux_output_path(path: &Path) -> bool {
+    path.parent() == Some(remux_temp_dir().as_path())
+}
+
+/// Best-effort deletion of a remux output created under
+/// [`remux_temp_dir`] (see [`is_remux_output_path`]); errors —
+/// including an already-deleted file — are ignored. Callers track
+/// the successful output of [`remux_local_file`] and clean it up
+/// when the player session that plays it ends.
+pub fn cleanup_remux_output(path: &Path) {
+    if is_remux_output_path(path) {
+        let _ = std::fs::remove_file(path);
+    }
 }
 
 /// Remux a local media file to a playable temp `MP4` with no
@@ -337,8 +362,8 @@ pub fn remux_local_file(input: &Path) -> Result<PathBuf, String> {
 #[cfg(test)]
 mod tests {
     use super::{
-        build_remux_command, is_copy_remux_eligible, parse_ffmpeg_stderr, parse_ffprobe_output,
-        remux_output_path, CodecProbe,
+        build_remux_command, cleanup_remux_output, is_copy_remux_eligible, is_remux_output_path,
+        parse_ffmpeg_stderr, parse_ffprobe_output, remux_output_path, remux_temp_dir, CodecProbe,
     };
     use std::path::{Path, PathBuf};
 
@@ -513,5 +538,53 @@ codec_type=audio\ncodec_name=dts\ncodec_type=subtitle\ncodec_name=ass\n";
                 .is_some_and(|ext| ext.eq_ignore_ascii_case("mp4")),
             "file: {fallback_name}"
         );
+    }
+
+    #[test]
+    fn cleanup_only_deletes_direct_children_of_remux_temp_dir() {
+        // Paths we create are recognised; everything else is not.
+        let created = remux_output_path(Path::new("/films/clip.mkv"));
+        assert!(is_remux_output_path(&created), "{created:?}");
+        assert!(!is_remux_output_path(&remux_temp_dir()));
+        assert!(
+            !is_remux_output_path(&remux_temp_dir().join("nested/clip.mp4")),
+            "nested paths must not be treated as our outputs"
+        );
+        assert!(
+            !is_remux_output_path(&std::env::temp_dir().join("user-film.mp4")),
+            "a user file in the temp root must not be treated as ours"
+        );
+        assert!(
+            !is_remux_output_path(Path::new("/films/clip.mp4")),
+            "a user file outside the temp dir must not be treated as ours"
+        );
+    }
+
+    #[test]
+    fn cleanup_removes_created_output_and_spares_other_files() {
+        let dir = remux_temp_dir();
+        std::fs::create_dir_all(&dir).expect("create remux temp dir");
+
+        // A file we created under playr-remux/ is deleted.
+        let owned = remux_output_path(Path::new("/films/cleanup-owned.mkv"));
+        std::fs::write(&owned, b"remuxed").expect("write owned remux output");
+        assert!(owned.exists());
+        cleanup_remux_output(&owned);
+        assert!(!owned.exists(), "owned remux output should be removed");
+
+        // A file outside playr-remux/ is left alone (then removed by
+        // hand so the test leaves nothing behind).
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |duration| duration.as_nanos());
+        let foreign = std::env::temp_dir().join(format!(
+            "playr-remux-foreign-test-{}-{stamp}.mp4",
+            std::process::id()
+        ));
+        std::fs::write(&foreign, b"user file").expect("write foreign file");
+        cleanup_remux_output(&foreign);
+        let foreign_survived = foreign.exists();
+        let _ = std::fs::remove_file(&foreign);
+        assert!(foreign_survived, "foreign file must not be deleted");
     }
 }

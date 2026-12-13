@@ -341,6 +341,23 @@ pub fn render(
     page
 }
 
+/// The playable ref for one episode of `media`'s series.
+///
+/// The title stays the clean series title and `episode_label` becomes
+/// the episode's own `SxxExx`: that pair is what history recording,
+/// watched marking and per-episode resume all key on (the CLI records
+/// episodes under the clean series title with numeric season/episode),
+/// so a GUI episode watch must produce exactly it. Suffixing the title
+/// with `SxxExx` or inheriting a stale series label would miss every
+/// such lookup. Only `play_target` carries the `sxxexx` token, which is how
+/// the backend picks the right file for the episode.
+fn episode_media_ref(media: &MediaRef, season: u32, episode: u32) -> MediaRef {
+    let mut ep_media = media.clone();
+    ep_media.episode_label = Some(format!("S{season:02}E{episode:02}"));
+    ep_media.play_target = Some(format!("{} s{season:02}e{episode:02}", media.title));
+    ep_media
+}
+
 /// One episode row: number, title, watched marker, and per-episode Play
 /// (same SxxExx target token as "Play next episode") when the series has
 /// a confirmed playable source.
@@ -391,15 +408,7 @@ fn render_episode_row(
         );
     }
     if media.play_target.is_some() {
-        let mut ep_media = media.clone();
-        ep_media.play_target = Some(format!(
-            "{} s{:02}e{:02}",
-            media.title, episode.season, episode.episode
-        ));
-        ep_media.title = format!(
-            "{} S{:02}E{:02}",
-            media.title, episode.season, episode.episode
-        );
+        let ep_media = episode_media_ref(media, episode.season, episode.episode);
         let play = on_play.clone();
         row = row.child(
             Button::new(format!(
@@ -480,12 +489,7 @@ fn render_episodes(
         // Playable only when the series itself has a confirmed source;
         // the SxxExx token in the target lets the backend pick the episode.
         if media.play_target.is_some() {
-            let mut next_media = media.clone();
-            next_media.play_target = Some(format!(
-                "{} s{:02}e{:02}",
-                media.title, next.season, next.episode
-            ));
-            next_media.title = format!("{} S{:02}E{:02}", media.title, next.season, next.episode);
+            let next_media = episode_media_ref(media, next.season, next.episode);
             let play = on_play.clone();
             next_row = next_row.child(
                 Button::new("details-next-episode")
@@ -512,4 +516,45 @@ fn render_episodes(
         }
     }
     section
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn series_ref() -> MediaRef {
+        MediaRef {
+            id: "tmdb-tv-1".to_string(),
+            title: "Dark".to_string(),
+            year: Some(2017),
+            kind_label: "series".to_string(),
+            source_label: "Catalog".to_string(),
+            quality: None,
+            seeds: 0,
+            // Deliberately stale: a per-episode ref must not inherit it.
+            episode_label: Some("S03E09".to_string()),
+            play_target: Some("Dark".to_string()),
+            poster_path: None,
+            backdrop_path: None,
+            overview: String::new(),
+            rating: None,
+            genres: Vec::new(),
+            cast: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn episode_row_media_keeps_clean_title_and_own_label() {
+        let media = series_ref();
+        let ep = episode_media_ref(&media, 1, 2);
+
+        // Clean series title (no "Dark S01E02" suffix), so history
+        // recording and resume lookup match the CLI's clean-title
+        // episode entries.
+        assert_eq!(ep.title, "Dark");
+        // The episode's OWN label, replacing any stale series label.
+        assert_eq!(ep.episode_label.as_deref(), Some("S01E02"));
+        // The backend target token is unchanged.
+        assert_eq!(ep.play_target.as_deref(), Some("Dark s01e02"));
+    }
 }

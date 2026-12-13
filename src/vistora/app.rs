@@ -381,6 +381,14 @@ pub struct VistoraView {
     /// Last GPUI mouse position seen, to ignore no-op move events.
     last_mouse_pos: Option<gpui_kit::Point<gpui_kit::Pixels>>,
     served_player: Option<playback_service::ServeCloseHandle>,
+    /// Successful local-remux output currently being played by the
+    /// embedded player, if any. Created under
+    /// `temp_dir()/playr-remux/` by `remux_service::remux_local_file`;
+    /// deleted (best-effort) when the session ends — `close_player`,
+    /// a superseding play, or quit — via
+    /// `remux_service::cleanup_remux_output`, so a remuxed copy
+    /// does not consume disk for the rest of the machine's uptime.
+    remuxed_player_path: Option<std::path::PathBuf>,
     serve_generation: u64,
     watchlist: Vec<WatchlistItem>,
     status: Option<String>,
@@ -645,6 +653,43 @@ fn ipc_recent(last: Option<(u8, Instant)>, kind: u8, now: Instant) -> bool {
     })
 }
 
+/// Whether an `OpenExternal` handoff must tear the integrated
+/// session down before launching the external player: only with a
+/// media to launch that actually has a target, and only while no
+/// external launch is already in flight ([`play_external`]'s
+/// duplicate-launch guard would bail, so closing the WebView then
+/// would strand the user with no player at all). Applies to every
+/// integrated session — served, local-file, direct, and remuxed
+/// alike — not just served ones, so the WebView can never keep
+/// playing alongside the external player.
+#[must_use]
+const fn external_handoff_should_close_player(
+    has_media: bool,
+    has_target: bool,
+    launch_in_progress: bool,
+) -> bool {
+    has_media && has_target && !launch_in_progress
+}
+
+/// Whether closing the player should record the integrated session in
+/// history: every embedded session kind records — a served torrent
+/// session (`served_player_active`, the legacy path, recorded even at
+/// position 0) and a WebView session with a captured position (local
+/// direct, local remux and remote-direct plays have no served handle,
+/// so they previously recorded nothing). A WebView session with no
+/// captured position is still preparing and records nothing, and
+/// external-only plays / fallback-offer pages (neither flag) never
+/// record here: external plays are recorded by the `run()` backend
+/// path, so this guard is what keeps the two from double-recording.
+#[must_use]
+fn close_player_should_record_history(
+    served_player_active: bool,
+    player_webview_open: bool,
+    position_secs: f64,
+) -> bool {
+    served_player_active || (player_webview_open && position_secs > 0.0)
+}
+
 /// One parsed `window.__vistora.state()` snapshot from the bridge.
 struct PlayerSnapshot {
     /// `t` — current time in seconds, if reported.
@@ -817,6 +862,7 @@ impl VistoraView {
             last_page_key: String::new(),
             last_mouse_pos: None,
             served_player: None,
+            remuxed_player_path: None,
             serve_generation: 0,
             watchlist: watchlist_service::list(),
             status: None,
@@ -1389,6 +1435,7 @@ impl VistoraView {
         cx: &mut Context<Self>,
     ) {
         self.player_webview = None;
+        self.cleanup_tracked_remux();
         self.player_polling = false;
         self.player_media = Some(media.clone());
         self.player_state = PlayerUiState {
@@ -1475,6 +1522,8 @@ impl VistoraView {
         if let Some(handle) = self.served_player.take() {
             handle.close();
         }
+        // Superseding the previous session: its remux output is done.
+        self.cleanup_tracked_remux();
         self.serve_generation = self.serve_generation.saturating_add(1);
         let generation = self.serve_generation;
         self.player_media = Some(media.clone());
@@ -1506,7 +1555,14 @@ impl VistoraView {
                 .await;
             let _ = this.update_in(cx, move |view, window, cx| {
                 if generation != view.serve_generation {
-                    return; // stale; a newer play/close owns the page
+                    // Stale completion (player closed / superseded
+                    // while `ffmpeg` ran): nobody will play this
+                    // output, so delete it instead of leaking a
+                    // full copy under `playr-remux/`.
+                    if let Ok(mp4_path) = result {
+                        remux_service::cleanup_remux_output(&mp4_path);
+                    }
+                    return;
                 }
                 match result {
                     Ok(mp4_path) => {
@@ -1515,6 +1571,11 @@ impl VistoraView {
                             mp4_path.display(),
                             media.title
                         );
+                        // Track the output so `close_player` (and
+                        // superseding plays) delete it when this
+                        // session ends instead of leaking it.
+                        view.cleanup_tracked_remux();
+                        view.remuxed_player_path = Some(mp4_path.clone());
                         let source_url = file_url_for_path(&mp4_path.to_string_lossy());
                         view.open_embedded_player_url(&media, &source_url, window, cx);
                     }
@@ -1562,6 +1623,8 @@ impl VistoraView {
         if let Some(handle) = self.served_player.take() {
             handle.close();
         }
+        // Superseding the previous session: its remux output is done.
+        self.cleanup_tracked_remux();
         self.serve_generation = self.serve_generation.saturating_add(1);
         let generation = self.serve_generation;
         self.status = Some(status);
@@ -1671,6 +1734,10 @@ impl VistoraView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // Superseding the previous session: its remux output is done
+        // (the remux-success path calls `open_embedded_player_url`
+        // directly and tracks its own output instead).
+        self.cleanup_tracked_remux();
         if library_service::classify(target) == TargetKind::LocalFile {
             match stream_format_service::embed_plan(target) {
                 EmbedPlan::RemuxCandidate => {
@@ -1730,7 +1797,10 @@ impl VistoraView {
             source_url,
             stream_format_service::mime_for(source_url),
         );
-        let html_path = std::env::temp_dir().join("vistora-player.html");
+        // Pid-suffixed so concurrent instances cannot race on one
+        // shared file; rewritten on every (re)load for this process.
+        let html_path =
+            std::env::temp_dir().join(format!("vistora-player-{}.html", std::process::id()));
         if let Err(error) = std::fs::write(&html_path, &html) {
             self.status = Some(format!("Couldn’t prepare embedded player: {error}"));
             cx.notify();
@@ -1835,18 +1905,35 @@ impl VistoraView {
         }
     }
 
+    /// Delete the tracked remux output of the current session, if
+    /// any (best-effort; only paths under `temp_dir()/playr-remux/`
+    /// are ever removed — see `remux_service::cleanup_remux_output`).
+    /// Idempotent: the tracked path is taken, so repeat calls no-op.
+    fn cleanup_tracked_remux(&mut self) {
+        if let Some(path) = self.remuxed_player_path.take() {
+            remux_service::cleanup_remux_output(&path);
+        }
+    }
+
     /// Drop the embedded player entirely. Required on every navigation
     /// away from the Player page: an unmounted `WebView` element leaves
     /// its native child surface on screen over the new page (Windows).
     fn close_player(&mut self, cx: &mut Context<Self>) {
-        // Record an embedded torrent watch before resetting player state.
-        if self.served_player.is_some() {
+        // Record an embedded watch before resetting player state, for
+        // every integrated session kind (served, local direct/remux,
+        // remote direct) — see `close_player_should_record_history`.
+        // The played `MediaRef` is authoritative for title + episode
+        // label (every path that sets `player_state.title` copies it
+        // from `media.title`), so episode plays record under the clean
+        // series title with their own season/episode coordinates.
+        if close_player_should_record_history(
+            self.served_player.is_some(),
+            self.player_webview.is_some(),
+            self.player_state.position_secs,
+        ) {
             if let Some(media) = self.player_media.as_ref() {
-                let title = if self.player_state.title.is_empty() {
-                    media.title.clone()
-                } else {
-                    self.player_state.title.clone()
-                };
+                let title = media.title.clone();
+                let episode_label = media.episode_label.clone();
                 let position = std::time::Duration::try_from_secs_f64(
                     self.player_state
                         .position_secs
@@ -1855,7 +1942,7 @@ impl VistoraView {
                 .map_or(0, |duration| duration.as_secs());
                 let task = cx.spawn(async move |this, cx| {
                     cx.background_spawn(async move {
-                        history_service::record_play(&title, position);
+                        history_service::record_play(&title, episode_label.as_deref(), position);
                     })
                     .await;
                     let _ = this.update(cx, |view, cx| {
@@ -1871,6 +1958,7 @@ impl VistoraView {
             handle.close();
         }
         self.player_webview = None;
+        self.cleanup_tracked_remux();
         self.pending_resume_secs = None;
         self.player_ipc_rx = None;
         self.player_media = None;
@@ -1975,8 +2063,26 @@ impl VistoraView {
                     let pos = self.player_state.position_secs;
                     self.pending_fallback_position = (pos > 1.0).then_some(pos);
                 }
-                if self.served_player.is_some() {
+                // Tear the integrated session down for *every*
+                // session kind (served, local/direct, remuxed, and a
+                // latched runtime failure over a live WebView), not
+                // just served ones: otherwise the WebView keeps
+                // playing (and polling) alongside the external
+                // player and the page stays on Player. The position
+                // was captured above, before `close_player` resets
+                // it, and `play_external` still owns the
+                // duplicate-launch guard (set before spawn, cleared
+                // on every completion path).
+                let has_target = media
+                    .as_ref()
+                    .is_some_and(|media| media.play_target.is_some());
+                if external_handoff_should_close_player(
+                    media.is_some(),
+                    has_target,
+                    self.external_launch_in_progress,
+                ) {
                     self.close_player(cx);
+                    self.page = Page::Home;
                 }
                 if let Some(media) = media {
                     self.play_external(&media, cx);
@@ -2442,6 +2548,7 @@ impl VistoraView {
         if let Some(handle) = self.served_player.take() {
             handle.close();
         }
+        self.cleanup_tracked_remux();
         cx.quit();
     }
 
@@ -3181,7 +3288,8 @@ impl Render for VistoraView {
 mod tests {
     use super::{
         activity_instant_from_idle, chrome_anim_progress, chrome_visible, clean_title_for_lookup,
-        command_should_fire, debounce_allows, error_surface_for, ipc_recent, is_audio_only_target,
+        close_player_should_record_history, command_should_fire, debounce_allows,
+        error_surface_for, external_handoff_should_close_player, ipc_recent, is_audio_only_target,
         player_command_for_ipc, snapshot_has_no_video, snapshot_is_empty, stall_should_flag,
         ErrorSurface, PlayerCommand, PlayerSnapshot, CHROME_ANIM, CHROME_IDLE_HIDE,
         COMMAND_DEBOUNCE, IPC_DEDUP_WINDOW, IPC_KIND_BACK, IPC_KIND_FULLSCREEN,
@@ -3429,6 +3537,40 @@ mod tests {
             IPC_KIND_BACK,
             t0,
         ));
+    }
+
+    #[test]
+    fn external_handoff_closes_player_only_when_launch_proceeds() {
+        // Normal handoff: media with a target, no launch in flight.
+        assert!(external_handoff_should_close_player(true, true, false));
+        // No media to launch, or no target for `play_external`:
+        // keep the integrated session rather than stranding the user.
+        assert!(!external_handoff_should_close_player(false, true, false));
+        assert!(!external_handoff_should_close_player(true, false, false));
+        assert!(!external_handoff_should_close_player(false, false, false));
+        // A launch is already in flight (duplicate-launch guard in
+        // `play_external` will bail): do not tear the player down.
+        assert!(!external_handoff_should_close_player(true, true, true));
+    }
+
+    #[test]
+    fn close_player_records_every_integrated_kind_but_not_external_only() {
+        // Served torrent session (the legacy path): records even before
+        // any position was reported.
+        assert!(close_player_should_record_history(true, false, 0.0));
+        assert!(close_player_should_record_history(true, true, 120.0));
+        // Local direct, local remux and remote-direct embedded plays:
+        // no served handle, but the WebView session is live and a
+        // position has been captured.
+        assert!(close_player_should_record_history(false, true, 120.0));
+        // A WebView session with no captured position yet (still
+        // preparing): recording would only pollute history.
+        assert!(!close_player_should_record_history(false, true, 0.0));
+        // External-only plays and fallback-offer pages: no served
+        // handle and no WebView. External plays are recorded by the
+        // backend `run()` path instead, never here.
+        assert!(!close_player_should_record_history(false, false, 120.0));
+        assert!(!close_player_should_record_history(false, false, 0.0));
     }
 
     #[test]

@@ -49,16 +49,49 @@ pub fn history_path() -> PathBuf {
     history::default_history_path()
 }
 
-/// Record an embedded-player watch (Movie kind; no season/episode known).
-/// Save failures are ignored, matching the CLI's non-fatal history handling.
-pub fn record_play(title: &str, position_secs: u64) {
+/// Episode coordinates for a played title, derived from its
+/// `episode_label` (`S01E02`, `S01`, …) via [`crate::release::parse`].
+///
+/// Mirrors the CLI's `record_history` in `run.rs` exactly: a label with a
+/// season is an [`HistoryKind::Episode`] entry (episode number when the
+/// label carries one); anything else — no label, an unparseable label, or
+/// an episode number with no season — is a movie. The title is stored
+/// verbatim by the caller, never re-parsed here, so a label-less local
+/// file (title = file stem) keeps recording as a movie and its resume
+/// lookup keeps matching it that way.
+fn kind_season_episode(episode_label: Option<&str>) -> (HistoryKind, Option<u32>, Option<u32>) {
+    let Some(info) = episode_label.map(crate::release::parse) else {
+        return (HistoryKind::Movie, None, None);
+    };
+    match info.season {
+        Some(season) => (HistoryKind::Episode, Some(season), info.episode),
+        None => (HistoryKind::Movie, None, None),
+    }
+}
+
+/// Record an embedded-player watch for `title`.
+///
+/// `episode_label` is the played media's own `SxxExx` label when known
+/// (see [`kind_season_episode`]); `title` is stored verbatim — for
+/// episodes callers pass the clean series title, matching the CLI's
+/// episode entries, so the core dedup key `(normalized title, kind,
+/// season, episode)` keeps movies and episodes of the same title apart
+/// and [`watched_episodes`]/[`resume_position_secs`] find the entry.
+///
+/// `subtitle_pref` is deliberately not set: GUI recording has never
+/// recorded an explicit subtitle choice (the integrated player has no
+/// subtitle-choice surface yet); that remains a residual gap, unchanged
+/// by this slice. Save failures are ignored, matching the CLI's
+/// non-fatal history handling.
+pub fn record_play(title: &str, episode_label: Option<&str>, position_secs: u64) {
+    let (kind, season, episode) = kind_season_episode(episode_label);
     let path = history_path();
     let mut loaded = history::load(&path);
     loaded.record(history::HistoryEntry::now_with_position(
         title.to_owned(),
-        HistoryKind::Movie,
-        None,
-        None,
+        kind,
+        season,
+        episode,
         Some(position_secs),
     ));
     let _ = history::save(&path, &loaded);
@@ -86,9 +119,13 @@ pub fn next_episode(title: &str) -> Option<(u32, u32)> {
 #[must_use]
 pub fn watched_episodes(title: &str) -> Vec<(u32, u32)> {
     let loaded = history::load(&history_path());
+    watched_from_entries(&loaded.entries, title)
+}
+
+/// Pure core of [`watched_episodes`] over already-loaded entries.
+fn watched_from_entries(entries: &[history::HistoryEntry], title: &str) -> Vec<(u32, u32)> {
     let needle = crate::util::normalize(title);
-    let mut pairs: Vec<(u32, u32)> = loaded
-        .entries
+    let mut pairs: Vec<(u32, u32)> = entries
         .iter()
         .filter(|entry| entry.kind == HistoryKind::Episode)
         .filter(|entry| crate::util::normalize(&entry.title) == needle)
@@ -279,6 +316,62 @@ mod tests {
         // positioned one: candidates are only entries carrying a position.
         let entries = vec![movie("Sintel", 100, Some(100)), movie("Sintel", 999, None)];
         assert_eq!(resume_from_entries(&entries, "Sintel", None), Some(100));
+    }
+
+    #[test]
+    fn play_coords_derive_episode_from_label() {
+        // No label: a movie (the pre-existing GUI behaviour).
+        assert_eq!(kind_season_episode(None), (HistoryKind::Movie, None, None));
+        // Full episode label: an episode entry with both numbers.
+        assert_eq!(
+            kind_season_episode(Some("S01E02")),
+            (HistoryKind::Episode, Some(1), Some(2))
+        );
+        // Season-only label: still an episode entry (mirrors the CLI's
+        // `record_history`, which keys on `season.is_some()`), with no
+        // episode number.
+        assert_eq!(
+            kind_season_episode(Some("S01")),
+            (HistoryKind::Episode, Some(1), None)
+        );
+        // Unparseable / episode-number-only labels carry no season, so
+        // they stay movies, exactly as the CLI treats them.
+        assert_eq!(
+            kind_season_episode(Some("not an episode")),
+            (HistoryKind::Movie, None, None)
+        );
+        assert_eq!(
+            kind_season_episode(Some("E02")),
+            (HistoryKind::Movie, None, None)
+        );
+    }
+
+    #[test]
+    fn gui_episode_play_marks_watched_resumes_and_spares_the_movie_entry() {
+        // A GUI episode play as the details rows now produce it: clean
+        // series title + the episode's own `SxxExx` label. Recording it
+        // via the derived coords must behave exactly like a CLI episode
+        // recording.
+        let (kind, season, episode) = kind_season_episode(Some("S01E02"));
+        assert_eq!(kind, HistoryKind::Episode);
+        let mut loaded = history::History::default();
+        loaded.record(movie("Dark", 100, Some(42)));
+        loaded.record(
+            history::HistoryEntry::episode("Dark", season, episode, 200).with_position(Some(1200)),
+        );
+
+        // (a) The episode shows up as watched for the clean series title.
+        assert_eq!(watched_from_entries(&loaded.entries, "Dark"), vec![(1, 2)]);
+        // (b) Per-episode resume finds it by clean title + label.
+        assert_eq!(
+            resume_from_entries(&loaded.entries, "Dark", Some("S01E02")),
+            Some(1200)
+        );
+        // (c) It does not collide with the same-titled movie entry: two
+        // entries survive, and movie resume still sees the movie's
+        // position, not the episode's.
+        assert_eq!(loaded.entries.len(), 2);
+        assert_eq!(resume_from_entries(&loaded.entries, "Dark", None), Some(42));
     }
 
     #[test]
