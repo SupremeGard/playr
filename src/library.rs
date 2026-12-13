@@ -4,9 +4,10 @@
 //! Internet Archive. Only filenames are matched, so nothing is downloaded or
 //! indexed permanently; the scan is a walk over a few directories.
 
+use std::collections::HashSet;
 use std::env;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use tracing::debug;
 
@@ -65,10 +66,7 @@ pub(crate) fn search(dirs: &[PathBuf], query: &str) -> Option<PathBuf> {
         return None;
     }
 
-    let mut files = Vec::new();
-    for dir in dirs {
-        walk(dir, 0, &mut files);
-    }
+    let files = collect(dirs);
 
     let mut best: Option<(u8, PathBuf)> = None;
     for path in files {
@@ -96,20 +94,81 @@ pub(crate) fn search(dirs: &[PathBuf], query: &str) -> Option<PathBuf> {
 ///
 /// The listing counterpart of [`search`]: same walk, same extension filter,
 /// no scoring. Added for the VISTORA library page; the CLI search path is
-/// unchanged. Preview-named files (stem tokens sample/trailer/teaser/
-/// proof/preview — see [`is_preview_stem`]) are skipped: a downloaded
+/// unchanged. Overlapping or symlinked roots are deduplicated by
+/// canonical path (see [`collect`]). Preview-named files (stem tokens
+/// sample/trailer/teaser/proof/preview — see [`is_preview_stem`]) are
+/// skipped: a downloaded
 /// `Movie.Trailer.mkv` is not the film and must not appear as a library
 /// row. Hidden and non-video skips from the walk are unchanged.
 #[must_use]
 #[cfg_attr(not(feature = "vistora"), allow(dead_code))]
 pub(crate) fn list(dirs: &[PathBuf]) -> Vec<PathBuf> {
+    let mut files = collect(dirs);
+    files.retain(|path| !is_preview_path(path));
+    files.sort();
+    files
+}
+
+/// Walk every directory and return each distinct video file once.
+///
+/// Overlapping configured directories (e.g. `~/Videos` and
+/// `~/Videos/Movies`, or the same directory twice) make the walk yield
+/// the same file repeatedly, and a symlinked directory passed as a
+/// library root yields its files under the alias spelling too. Files
+/// are deduplicated by canonical path (see [`dedup_key`]), keeping the
+/// first-seen spelling — so `list` output and `search` candidates are
+/// unique for every consumer. Symlinked entries *inside* a walked
+/// tree are still skipped by [`walk`] (`file_type` reports the link,
+/// neither dir nor file), as are unreadable entries.
+fn collect(dirs: &[PathBuf]) -> Vec<PathBuf> {
     let mut files = Vec::new();
     for dir in dirs {
         walk(dir, 0, &mut files);
     }
-    files.retain(|path| !is_preview_path(path));
-    files.sort();
-    files
+    let mut seen: HashSet<PathBuf> = HashSet::new();
+    let mut unique = Vec::with_capacity(files.len());
+    for path in files {
+        if seen.insert(dedup_key(&path)) {
+            unique.push(path);
+        }
+    }
+    unique
+}
+
+/// Identity of a walked file for deduplication: its canonical path,
+/// so spellings arriving via different roots or a symlinked root
+/// collapse to one key. Falls back to a lexically normalised absolute
+/// path when canonicalisation fails (e.g. the file vanished between
+/// the walk and this call), which still collapses `.`/`..`/relative
+/// spellings of the same path.
+fn dedup_key(path: &Path) -> PathBuf {
+    fs::canonicalize(path).unwrap_or_else(|_| normalized_absolute(path))
+}
+
+/// Lexically normalise `path` to an absolute path: join the current
+/// directory when relative, drop `.` components, and resolve `..`
+/// components without touching the filesystem.
+fn normalized_absolute(path: &Path) -> PathBuf {
+    let absolute = if path.is_absolute() {
+        path.to_path_buf()
+    } else if let Ok(cwd) = env::current_dir() {
+        cwd.join(path)
+    } else {
+        path.to_path_buf()
+    };
+    let mut normalized = PathBuf::new();
+    for component in absolute.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                normalized.pop();
+            }
+            Component::RootDir => normalized.push(Path::new("/")),
+            Component::Prefix(prefix) => normalized.push(prefix.as_os_str()),
+            Component::Normal(name) => normalized.push(name),
+        }
+    }
+    normalized
 }
 
 fn walk(dir: &Path, depth: usize, files: &mut Vec<PathBuf>) {
@@ -389,6 +448,54 @@ mod tests {
         assert!(!is_preview_stem("Trailer Park Boys S01E01"));
         assert!(!is_preview_stem("Trailer Park Boys"));
         assert!(!is_preview_stem("Sintel 2010"));
+    }
+
+    #[test]
+    fn list_dedups_overlapping_directories_and_stays_sorted() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root_film = touch(dir.path(), "Alpha (2001).mkv");
+        let sub_film = touch(dir.path(), "sub/Bravo (2002).mkv");
+        let nested_film = touch(dir.path(), "sub/deep/Charlie (2003).mkv");
+
+        // Parent + child + the child again: the walk yields the nested
+        // films from both spellings; the listing must contain each once.
+        let dirs = vec![
+            dir.path().to_path_buf(),
+            dir.path().join("sub"),
+            dir.path().join("sub"),
+        ];
+        let mut expected = vec![root_film, sub_film, nested_film];
+        expected.sort();
+        assert_eq!(list(&dirs), expected);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn list_dedups_symlinked_dir_alias_and_skips_broken_symlink() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let film = touch(dir.path(), "sub/Sintel (2010).mkv");
+        // Alias to the subdir itself, passed as a configured library dir.
+        let alias = dir.path().join("alias");
+        std::os::unix::fs::symlink(dir.path().join("sub"), &alias).expect("symlink alias");
+        // A broken symlink inside the tree: the walk reports a symlink
+        // entry (not a file), so it is skipped as before.
+        std::os::unix::fs::symlink(
+            dir.path().join("missing.mkv"),
+            dir.path().join("Broken.mkv"),
+        )
+        .expect("broken symlink");
+
+        let dirs = vec![dir.path().to_path_buf(), alias];
+        assert_eq!(list(&dirs), vec![film]);
+    }
+
+    #[test]
+    fn search_over_overlapping_directories_still_finds_the_film_once() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let film = touch(dir.path(), "sub/Sintel (2010).mkv");
+
+        let dirs = vec![dir.path().to_path_buf(), dir.path().join("sub")];
+        assert_eq!(search(&dirs, "sintel"), Some(film));
     }
 
     #[test]

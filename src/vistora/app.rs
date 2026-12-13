@@ -3731,6 +3731,7 @@ impl VistoraView {
                 &watchlisted,
                 handlers.open.clone(),
                 handlers.watch.clone(),
+                handlers.rescan_library.clone(),
                 cx,
             )
             .into_any_element(),
@@ -3913,6 +3914,21 @@ impl VistoraView {
                 entity.update(cx, Self::save_settings);
             })
         };
+        let on_rescan_library: pages::library::RescanHandler = {
+            let entity = entity.clone();
+            Rc::new(move |_window, cx| {
+                entity.update(cx, |view, cx| {
+                    // The button is disabled while a scan runs; stay
+                    // guarded here too so a stray activation can never
+                    // spawn a second overlapping scan.
+                    if view.library_state != LoadState::Loading {
+                        view.library_state = LoadState::Loading;
+                        view.load_library(cx);
+                        cx.notify();
+                    }
+                });
+            })
+        };
         let on_cycle_quality: pages::settings::SettingsHandler = {
             let entity = entity.clone();
             Rc::new(move |_window, cx| {
@@ -3943,6 +3959,7 @@ impl VistoraView {
                 cycle_playback: on_cycle_playback,
                 report: on_report,
                 player: on_player,
+                rescan_library: on_rescan_library,
             },
         )
     }
@@ -4061,6 +4078,7 @@ struct PageHandlers {
     cycle_playback: pages::settings::SettingsHandler,
     report: pages::details::ReportHandler,
     player: pages::player::PlayerHandler,
+    rescan_library: pages::library::RescanHandler,
 }
 
 impl Render for VistoraView {
