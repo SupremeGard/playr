@@ -11,6 +11,15 @@
 //! [`fetch`] / [`poster_path`] do blocking network + filesystem work —
 //! call them from a background executor.
 //!
+//! The cache is bounded: on the first cache miss per process, [`fetch`]
+//! sweeps the directory once and evicts oldest-first until the total is
+//! at most [`CAP_BYTES`] (512 MiB), never touching files younger than
+//! [`MIN_EVICTION_AGE`] (24 h) — see the constants. Sweeping only on a
+//! miss (the only path that grows the cache) and only once per process
+//! keeps the cost to one directory scan per run, and since every caller
+//! already runs [`fetch`] on a background executor, that scan never
+//! touches the UI thread.
+//!
 //! Moderation: when an image-moderation endpoint is configured via
 //! the environment (see `crate::moderation_provider`), remote poster
 //! URLs are judged before a path is returned; an NSFW or uncertain
@@ -24,6 +33,8 @@ use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::OnceLock;
+use std::time::{Duration, SystemTime};
 
 use tracing::debug;
 
@@ -41,6 +52,25 @@ const ARTWORK_USER_AGENT: &str = "Vistora/1.9.0 (https://github.com/SupremeGard/
 /// TMDB's sized image CDN are far below this; anything bigger is not
 /// artwork we can use.
 const MAX_ARTWORK_BYTES: u64 = 25 * 1024 * 1024;
+
+/// Hard cap on the total artwork cache size, in bytes: 512 MiB.
+///
+/// Posters/backdrops from the sized image CDNs are typically
+/// 100–500 KB each, so 512 MiB holds roughly a thousand to several
+/// thousand images — generous headroom for an active library, while
+/// still bounding a cache that would otherwise grow monotonically for
+/// years. Hardcoded by design (issue #10: settings-driven
+/// configurability is deferred until there is a real tuning need).
+const CAP_BYTES: u64 = 512 * 1024 * 1024;
+
+/// Age floor for eviction: files modified within this window are never
+/// evicted, even when the cache is over [`CAP_BYTES`]. The UI holds
+/// paths to recently fetched posters, so evicting a fresh file would
+/// force a redundant re-download (and a visible placeholder flicker)
+/// for artwork being displayed right now. The cache may therefore sit
+/// modestly over cap until files age past the floor; the next process
+/// run's sweep then brings it back under.
+const MIN_EVICTION_AGE: Duration = Duration::from_hours(24);
 
 /// Artwork cache directory for this process: `$XDG_CACHE_HOME/playr/artwork`
 /// when `XDG_CACHE_HOME` is set, absolute, and non-empty; otherwise
@@ -153,6 +183,11 @@ pub fn fetch(url: &str) -> Option<PathBuf> {
     let path = if let Some(path) = cached(url) {
         path
     } else {
+        // First cache miss per process: bound the cache (see module
+        // docs). A miss is the only path that grows the cache, and
+        // `fetch` already runs on a background executor for every
+        // caller, so this one-time synchronous scan stays off the UI.
+        sweep_cache_once_per_process();
         let bytes = download(url)?;
         if bytes.is_empty() {
             debug!(url, "artwork: download was empty");
@@ -267,6 +302,155 @@ fn sibling_temp_path(path: &Path) -> PathBuf {
     // atomic, with no other memory ordering to publish.
     let seq = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
     temp_path_for(path, std::process::id(), seq)
+}
+
+/// Whether `name` is one of this module's own cache files: a 64-char
+/// lowercase hex SHA-256 stem (see [`local_path_for`]) plus a
+/// whitelisted image extension. The cache directory is ours alone, but
+/// the sweep must never count or delete a foreign file that happens to
+/// land there — nor a sibling `<final>.<pid>.<seq>.tmp` write in flight.
+fn is_artwork_cache_file_name(name: &str) -> bool {
+    let Some((stem, extension)) = name.rsplit_once('.') else {
+        return false;
+    };
+    matches!(extension, "jpg" | "png" | "webp")
+        && stem.len() == 64
+        && stem
+            .chars()
+            .all(|ch| ch.is_ascii_hexdigit() && !ch.is_ascii_uppercase())
+}
+
+/// List the cache's own files in `dir` as `(path, len, modified)`
+/// triples. Only regular files with our naming pattern (see
+/// [`is_artwork_cache_file_name`]) are listed: directories are skipped
+/// and symlinks are never followed (`DirEntry::file_type` does not
+/// traverse them, and a symlink reports as neither file nor dir here).
+/// A missing/unreadable directory or a vanished entry yields fewer (or
+/// no) results — the sweep is best-effort and must never fail `fetch`.
+fn cache_files(dir: &Path) -> Vec<(PathBuf, u64, SystemTime)> {
+    let entries = match fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(error) => {
+            debug!(path = %dir.display(), %error, "artwork: cache dir not listable, skipping sweep");
+            return Vec::new();
+        }
+    };
+    let mut files = Vec::new();
+    for entry in entries {
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(error) => {
+                debug!(%error, "artwork: cache entry unreadable, skipping it");
+                continue;
+            }
+        };
+        match entry.file_type() {
+            Ok(file_type) if file_type.is_file() => {}
+            Ok(_) => continue,
+            Err(error) => {
+                debug!(path = %entry.path().display(), %error, "artwork: cache entry not statable, skipping it");
+                continue;
+            }
+        }
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else {
+            continue;
+        };
+        if !is_artwork_cache_file_name(name) {
+            continue;
+        }
+        match entry.metadata() {
+            Ok(metadata) => match metadata.modified() {
+                Ok(modified) => files.push((entry.path(), metadata.len(), modified)),
+                Err(error) => {
+                    debug!(path = %entry.path().display(), %error, "artwork: cache file mtime unreadable, skipping it");
+                }
+            },
+            Err(error) => {
+                debug!(path = %entry.path().display(), %error, "artwork: cache file not statable, skipping it");
+            }
+        }
+    }
+    files
+}
+
+/// Pure eviction choice: given the cache inventory, the byte cap, and
+/// "now", return the paths to delete — oldest first, stopping as soon
+/// as the remainder fits under the cap. Files newer than
+/// [`MIN_EVICTION_AGE`] are never chosen, even if the cache stays over
+/// cap without them. Ties on mtime break by path so the result is
+/// deterministic for a given inventory.
+fn eviction_candidates(
+    files: &[(PathBuf, u64, SystemTime)],
+    cap_bytes: u64,
+    now: SystemTime,
+) -> Vec<PathBuf> {
+    let total: u64 = files
+        .iter()
+        .fold(0_u64, |acc, (_, len, _)| acc.saturating_add(*len));
+    if total <= cap_bytes {
+        return Vec::new();
+    }
+    let floor = now
+        .checked_sub(MIN_EVICTION_AGE)
+        .unwrap_or(SystemTime::UNIX_EPOCH);
+    let mut eligible: Vec<&(PathBuf, u64, SystemTime)> = files
+        .iter()
+        .filter(|(_, _, modified)| *modified <= floor)
+        .collect();
+    eligible.sort_by(|a, b| a.2.cmp(&b.2).then_with(|| a.0.cmp(&b.0)));
+    let mut remaining = total;
+    let mut candidates = Vec::new();
+    for (path, len, _) in eligible {
+        if remaining <= cap_bytes {
+            break;
+        }
+        candidates.push(path.clone());
+        remaining = remaining.saturating_sub(*len);
+    }
+    candidates
+}
+
+/// Sweep `dir` down to `cap_bytes` as of `now`: list the cache, pick
+/// [`eviction_candidates`], delete them oldest-first. Best-effort —
+/// every failure is a `debug!` log and the sweep carries on, so a
+/// racing cleanup or a locked file can never fail a fetch.
+fn sweep_cache_at(dir: &Path, cap_bytes: u64, now: SystemTime) {
+    let files = cache_files(dir);
+    let candidates = eviction_candidates(&files, cap_bytes, now);
+    if candidates.is_empty() {
+        return;
+    }
+    let total: u64 = files
+        .iter()
+        .fold(0_u64, |acc, (_, len, _)| acc.saturating_add(*len));
+    debug!(
+        dir = %dir.display(),
+        total,
+        cap_bytes,
+        evict = candidates.len(),
+        "artwork: cache over cap, evicting oldest files"
+    );
+    for path in &candidates {
+        if let Err(error) = fs::remove_file(path) {
+            debug!(path = %path.display(), %error, "artwork: sweep could not evict cache file");
+        }
+    }
+}
+
+/// Process-wide once-flag for the cache sweep. `get_or_init` also
+/// serialises concurrent first-miss callers: the loser waits for the
+/// winner's sweep instead of scanning the directory a second time.
+static CACHE_SWEEP_DONE: OnceLock<()> = OnceLock::new();
+
+/// Run the bounded-cache sweep ([`CAP_BYTES`] against [`cache_dir`])
+/// at most once per process, synchronously, on the calling thread —
+/// which is a background executor thread for every `fetch` caller
+/// (see the module docs), never the UI thread.
+fn sweep_cache_once_per_process() {
+    CACHE_SWEEP_DONE.get_or_init(|| {
+        sweep_cache_at(&cache_dir(), CAP_BYTES, SystemTime::now());
+    });
 }
 
 fn remove_quietly(path: &Path) {
@@ -443,5 +627,160 @@ mod tests {
         // cache file cannot exist and cached() must be None (no network).
         let url = "https://img.example.com/artwork-service-test/never-fetched.jpg";
         assert_eq!(cached(url), None);
+    }
+
+    // --- Bounded cache (issue #10) -------------------------------------
+
+    fn fixed_now() -> std::time::SystemTime {
+        std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000)
+    }
+
+    fn cache_entry(
+        name: &str,
+        len: u64,
+        modified: std::time::SystemTime,
+    ) -> (PathBuf, u64, std::time::SystemTime) {
+        (PathBuf::from(name), len, modified)
+    }
+
+    #[test]
+    fn cache_cap_and_age_floor_constants_match_issue() {
+        assert_eq!(CAP_BYTES, 512 * 1024 * 1024);
+        assert_eq!(MIN_EVICTION_AGE, std::time::Duration::from_hours(24));
+    }
+
+    #[test]
+    fn eviction_candidates_none_at_or_under_cap() {
+        let now = fixed_now();
+        let old = now - std::time::Duration::from_hours(48);
+        let files = vec![
+            cache_entry("a.jpg", 100, old),
+            cache_entry("b.jpg", 100, old),
+        ];
+        // Exact-cap boundary: total == cap evicts nothing.
+        assert_eq!(eviction_candidates(&files, 200, now), Vec::<PathBuf>::new());
+        assert_eq!(eviction_candidates(&files, 201, now), Vec::<PathBuf>::new());
+        assert_eq!(eviction_candidates(&[], 0, now), Vec::<PathBuf>::new());
+    }
+
+    #[test]
+    fn eviction_candidates_oldest_first_until_fits() {
+        let now = fixed_now();
+        let oldest = cache_entry("oldest.jpg", 100, now - std::time::Duration::from_hours(72));
+        let middle = cache_entry("middle.jpg", 100, now - std::time::Duration::from_hours(48));
+        let newest_eligible =
+            cache_entry("newest.jpg", 100, now - std::time::Duration::from_hours(25));
+        // Deliberately shuffled: selection must sort by mtime, not input order.
+        let files = vec![newest_eligible.clone(), oldest.clone(), middle.clone()];
+        let path = |entry: &(PathBuf, u64, std::time::SystemTime)| entry.0.clone();
+        assert_eq!(
+            eviction_candidates(&files, 200, now),
+            vec![path(&oldest)],
+            "one notch over: only the oldest goes"
+        );
+        assert_eq!(eviction_candidates(&files, 299, now), vec![path(&oldest)]);
+        assert_eq!(
+            eviction_candidates(&files, 100, now),
+            vec![path(&oldest), path(&middle)],
+            "evict oldest-first until the remainder fits"
+        );
+        assert_eq!(
+            eviction_candidates(&files, 0, now),
+            vec![path(&oldest), path(&middle), path(&newest_eligible)]
+        );
+    }
+
+    #[test]
+    fn eviction_age_floor_protects_recent_even_when_over_cap() {
+        let now = fixed_now();
+        let day = std::time::Duration::from_hours(24);
+        let old = cache_entry("old.jpg", 100, now - 2 * day);
+        // Exactly 24h old is eligible ("newer than 24h" is protected).
+        let exactly_a_day = cache_entry("exact.jpg", 100, now - day);
+        let just_inside_floor = cache_entry(
+            "recent.jpg",
+            100,
+            now - day + std::time::Duration::from_secs(1),
+        );
+        let recent = cache_entry("fresh.jpg", 100, now - std::time::Duration::from_secs(3600));
+        let files = vec![
+            recent.clone(),
+            just_inside_floor.clone(),
+            exactly_a_day.clone(),
+            old.clone(),
+        ];
+        // Total 400, cap 50: even evicting every eligible file leaves the
+        // cache over cap, but the protected recent files must survive.
+        assert_eq!(
+            eviction_candidates(&files, 50, now),
+            vec![old.0.clone(), exactly_a_day.0.clone()]
+        );
+        // All-recent over-cap cache: nothing is evictable.
+        let protected_only = vec![recent, just_inside_floor];
+        assert_eq!(
+            eviction_candidates(&protected_only, 10, now),
+            Vec::<PathBuf>::new()
+        );
+    }
+
+    #[test]
+    fn sweep_evicts_old_artwork_and_spares_recent_and_foreign_entries() {
+        use std::time::Duration;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let now = std::time::SystemTime::now();
+        let write_file = |name: &str, len: usize, modified: std::time::SystemTime| {
+            let path = dir.path().join(name);
+            fs::write(&path, vec![0xABu8; len]).expect("write cache file");
+            let file = fs::OpenOptions::new()
+                .write(true)
+                .open(&path)
+                .expect("open cache file");
+            file.set_times(std::fs::FileTimes::new().set_modified(modified))
+                .expect("backdate cache file");
+            path
+        };
+        let artwork_name = |ch: char| format!("{}.jpg", ch.to_string().repeat(64));
+
+        let oldest = write_file(&artwork_name('a'), 100, now - Duration::from_hours(72));
+        let middle = write_file(&artwork_name('b'), 100, now - Duration::from_hours(48));
+        let surviving_old = write_file(&artwork_name('c'), 100, now - Duration::from_hours(25));
+        let recent = write_file(&artwork_name('d'), 100, now - Duration::from_secs(3600));
+        // Foreign entries the sweep must never count or remove: a
+        // non-artwork file, a directory wearing an artwork name, and
+        // (unix) a symlink wearing an artwork name.
+        let foreign = write_file("notes.txt", 100, now - Duration::from_hours(96));
+        let dir_entry = dir.path().join(artwork_name('f'));
+        fs::create_dir(&dir_entry).expect("create dir entry");
+        #[cfg(unix)]
+        let link_entry = {
+            let link = dir.path().join(artwork_name('e'));
+            std::os::unix::fs::symlink(&recent, &link).expect("create symlink");
+            link
+        };
+
+        // 400 bytes of artwork, cap 200: the two oldest go, the rest fit.
+        sweep_cache_at(dir.path(), 200, now);
+
+        assert!(!oldest.exists(), "oldest artwork evicted");
+        assert!(!middle.exists(), "second-oldest artwork evicted");
+        assert!(
+            surviving_old.exists(),
+            "third-oldest survives once under cap"
+        );
+        assert!(recent.exists(), "recent artwork survives (age floor)");
+        assert!(foreign.exists(), "non-artwork file untouched");
+        assert!(dir_entry.is_dir(), "directory untouched");
+        #[cfg(unix)]
+        assert!(
+            link_entry
+                .symlink_metadata()
+                .expect("symlink metadata")
+                .file_type()
+                .is_symlink(),
+            "symlink not followed or removed"
+        );
+        let remaining: u64 = cache_files(dir.path()).iter().map(|(_, len, _)| *len).sum();
+        assert_eq!(remaining, 200, "artwork total back at cap");
     }
 }
