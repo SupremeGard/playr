@@ -114,14 +114,31 @@ pub fn record_play_with_metadata(
     tmdb_id: Option<&str>,
     genres: &[String],
 ) {
+    record_play_with_subtitle_pref(title, episode_label, position_secs, tmdb_id, genres, None);
+}
+
+/// Like [`record_play_with_metadata`], plus an explicit subtitle
+/// preference (#35): `Some` only when the user explicitly chose a
+/// subtitle state during the play (toggle/delay/size touch), so
+/// automatic choices record nothing — mirroring
+/// `derive_subtitle_pref`'s explicit-intent rule.
+pub(crate) fn record_play_with_subtitle_pref(
+    title: &str,
+    episode_label: Option<&str>,
+    position_secs: u64,
+    tmdb_id: Option<&str>,
+    genres: &[String],
+    subtitle_pref: Option<history::SubtitlePref>,
+) {
     let path = history_path();
     let mut loaded = history::load(&path);
-    loaded.record(play_entry(
+    loaded.record(play_entry_with_pref(
         title,
         episode_label,
         position_secs,
         tmdb_id,
         genres,
+        subtitle_pref,
     ));
     let _ = history::save(&path, &loaded);
 }
@@ -148,6 +165,19 @@ fn play_entry(
     )
     .with_tmdb_id(tmdb_id.map(ToString::to_string))
     .with_genres(genres.to_vec())
+}
+
+/// [`play_entry`] plus an explicit subtitle preference (#35).
+pub(crate) fn play_entry_with_pref(
+    title: &str,
+    episode_label: Option<&str>,
+    position_secs: u64,
+    tmdb_id: Option<&str>,
+    genres: &[String],
+    subtitle_pref: Option<history::SubtitlePref>,
+) -> history::HistoryEntry {
+    play_entry(title, episode_label, position_secs, tmdb_id, genres)
+        .with_subtitle_pref(subtitle_pref)
 }
 
 /// Load history, most recently played first.

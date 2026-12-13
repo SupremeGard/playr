@@ -276,6 +276,11 @@ pub fn mime_for(url: &str) -> Option<&'static str> {
 ///   the duration is known; non-finite input is ignored.
 /// * `setVolume(v)` — set volume, clamped to `[0, 1]`.
 /// * `toggleMute()` — flip the muted flag.
+/// * `setSubtitles(enabled)` / `setSubOffset(sec)` /
+///   `setSubSize(pct)` — subtitle track mode, cue-time offset
+///   (clamped `±10s`), and `::cue` size (clamped `50..=300%`);
+///   no-ops when no track is present (see
+///   [`build_embed_html_with_subtitles`]).
 /// * `ready()` — whether metadata has loaded (`readyState >= 1`).
 /// * `state()` — `{ t, d, paused, buffered, error, errorMessage }`:
 ///   current time, duration (`0` while unknown/`NaN`), paused flag,
@@ -387,8 +392,62 @@ pub fn mime_for(url: &str) -> Option<&'static str> {
 /// with native `HLS` as the fallback where `hls.js` is unavailable; no
 /// `<source>` element is emitted then, because `hls.js` must own the
 /// element's `src`.
+/// One subtitle `<track>` for [`build_embed_html_with_subtitles`].
+/// `src` is a ready-to-use URL (the shell builds `file:///` URLs for
+/// on-disk WebVTT exactly like local video sources); it is
+/// attribute-escaped here regardless. `size_percent` seeds the
+/// `::cue` font size and is clamped to `50..=300`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SubtitleTrack {
+    /// Track source URL (already resolved, e.g. a `file:///` URL).
+    pub src: String,
+    /// BCP-47 language tag for `srclang`, when known.
+    pub lang: Option<String>,
+    /// Human-readable track label; defaults to `"Subtitles"`.
+    pub label: Option<String>,
+    /// Initial `::cue` font size in percent (clamped `50..=300`).
+    pub size_percent: u32,
+}
+
+/// Clamp a `::cue` font-size percent to the supported range.
+#[must_use]
+fn clamp_subtitle_size_percent(percent: u32) -> u32 {
+    percent.clamp(50, 300)
+}
+
+/// [`build_embed_html`] without a subtitle track (unchanged output).
 #[must_use]
 pub fn build_embed_html(title: &str, source_url: &str, mime: Option<&str>) -> String {
+    build_embed_html_with_subtitles(title, source_url, mime, None)
+}
+
+/// Like [`build_embed_html`], plus an optional subtitle `<track>`:
+/// when `subtitle` is present the page gains a
+/// `<track kind="subtitles" … default>` inside the `<video>`, a
+/// `::cue` style rule (id `wx-sub-style`, seeded at the track's size
+/// percent), and the bridge gains `setSubtitles(enabled)`,
+/// `setSubOffset(sec)`, and `setSubSize(pct)` (present in every
+/// page; no-ops without a track).
+///
+/// Delay mechanism and its honest limits: `setSubOffset` snapshots
+/// each loaded cue's original start/end times on first use, then
+/// rewrites them by the clamped delta (`±10s`, never before `0`) on
+/// every change; `setSubtitles` toggles `textTracks[0].mode`
+/// between `showing`/`hidden`. Both depend on WebKitGTK honouring
+/// `VTTCue.startTime` writes and `::cue` styling for a `file://`
+/// track loaded from a `file://` page — spec-supported, but not
+/// verifiable headlessly; manual GUI verification is a residual.
+///
+/// `title`/`source_url`/`mime` are escaped exactly as in
+/// [`build_embed_html`]; the track's `src`/`srclang`/`label` are
+/// attribute-escaped the same way.
+#[must_use]
+pub fn build_embed_html_with_subtitles(
+    title: &str,
+    source_url: &str,
+    mime: Option<&str>,
+    subtitle: Option<&SubtitleTrack>,
+) -> String {
     let source = source_url.trim();
     let mime = mime.map(str::trim).filter(|value| !value.is_empty());
     let hls = is_hls_source(source, mime);
@@ -405,6 +464,14 @@ pub fn build_embed_html(title: &str, source_url: &str, mime: Option<&str>) -> St
          video{display:block;width:100%;height:100%;background:#000}\
          </style>\n",
     );
+    if let Some(track) = subtitle {
+        let percent = clamp_subtitle_size_percent(track.size_percent);
+        let _ = writeln!(
+            html,
+            "<style id=\"wx-sub-style\">video::cue{{font-size:{percent}%;\
+             background:rgba(0,0,0,0.75);color:#fff}}</style>"
+        );
+    }
     if hls {
         let _ = writeln!(html, "<script src=\"{HLS_CDN_URL}\"></script>");
     }
@@ -421,6 +488,28 @@ pub fn build_embed_html(title: &str, source_url: &str, mime: Option<&str>) -> St
             let _ = write!(html, " type=\"{}\"", escape_html_attr(mime));
         }
         html.push('>');
+    }
+    if let Some(track) = subtitle {
+        let label = track
+            .label
+            .as_deref()
+            .map(str::trim)
+            .filter(|label| !label.is_empty())
+            .unwrap_or("Subtitles");
+        let _ = write!(
+            html,
+            "<track kind=\"subtitles\" src=\"{}\"",
+            escape_html_attr(track.src.trim())
+        );
+        if let Some(lang) = track
+            .lang
+            .as_deref()
+            .map(str::trim)
+            .filter(|lang| !lang.is_empty())
+        {
+            let _ = write!(html, " srclang=\"{}\"", escape_html_attr(lang));
+        }
+        let _ = write!(html, " label=\"{}\" default>", escape_html_attr(label));
     }
     html.push_str("</video>\n");
     html.push_str(BRIDGE_SCRIPT_PREFIX);
@@ -483,6 +572,39 @@ const BRIDGE_SCRIPT_PREFIX: &str = r"<script>
     el.currentTime = n;
     sync();
   }
+  var subEnabled = true;
+  var subOffset = 0;
+  var subOrigTimes = null;
+  function firstTextTrack() {
+    try { return (el.textTracks && el.textTracks.length > 0) ? el.textTracks[0] : null; } catch (e) { return null; }
+  }
+  function subMode() { var t = firstTextTrack(); return t ? String(t.mode || '') : ''; }
+  function applySubOffset() {
+    var t = firstTextTrack();
+    if (!t || !t.cues) { return; }
+    try {
+      if (!subOrigTimes) {
+        subOrigTimes = [];
+        for (var i = 0; i < t.cues.length; i++) {
+          subOrigTimes.push({ s: t.cues[i].startTime, e: t.cues[i].endTime });
+        }
+      }
+      for (var j = 0; j < t.cues.length && j < subOrigTimes.length; j++) {
+        var cue = t.cues[j];
+        var ns = Math.max(0, subOrigTimes[j].s + subOffset);
+        var ne = Math.max(ns + 0.001, subOrigTimes[j].e + subOffset);
+        if (isFinite(ns)) { cue.startTime = ns; }
+        if (isFinite(ne)) { cue.endTime = ne; }
+      }
+    } catch (e) {}
+  }
+  el.addEventListener('loadedmetadata', function () {
+    if (subEnabled) {
+      var t = firstTextTrack();
+      if (t) { try { t.mode = 'showing'; } catch (e) {} }
+    }
+    applySubOffset();
+  });
   window.__vistora = {
     play() { var p = el.play(); if (p && p.catch) { p.catch(function () {}); } sync(); },
     pause() { el.pause(); sync(); },
@@ -501,6 +623,27 @@ const BRIDGE_SCRIPT_PREFIX: &str = r"<script>
       sync();
     },
     toggleMute() { el.muted = !el.muted; sync(); },
+    setSubtitles(enabled) {
+      subEnabled = !!enabled;
+      var t = firstTextTrack();
+      if (t) { try { t.mode = subEnabled ? 'showing' : 'hidden'; } catch (e) {} }
+      sync();
+    },
+    setSubOffset(sec) {
+      var n = Number(sec);
+      if (!isFinite(n)) { return; }
+      subOffset = Math.min(Math.max(n, -10), 10);
+      applySubOffset();
+      sync();
+    },
+    setSubSize(pct) {
+      var n = Number(pct);
+      if (!isFinite(n)) { return; }
+      n = Math.round(Math.min(Math.max(n, 50), 300));
+      var st = document.getElementById('wx-sub-style');
+      if (st) { st.textContent = 'video::cue{font-size:' + n + '%;background:rgba(0,0,0,0.75);color:#fff}'; }
+      sync();
+    },
     ready() { return el.readyState >= 1; },
     state() {
       return {
@@ -516,6 +659,9 @@ const BRIDGE_SCRIPT_PREFIX: &str = r"<script>
         muted: el.muted,
         ended: el.ended,
         rate: el.playbackRate,
+        subs: subMode(),
+        subEnabled: subEnabled,
+        subOffset: subOffset,
         idle: Date.now() - lastActivity,
         esc: escSeq,
         fs: fsSeq,
@@ -1023,6 +1169,91 @@ mod tests {
                 "target: {target:?}"
             );
         }
+    }
+
+    #[test]
+    fn embed_html_with_subtitles_injects_track_and_cue_style() {
+        use super::{build_embed_html_with_subtitles, SubtitleTrack};
+        let track = SubtitleTrack {
+            src: "file:///tmp/playr-torrent/x/subtitle.vtt".to_string(),
+            lang: Some("en".to_string()),
+            label: Some("English".to_string()),
+            size_percent: 125,
+        };
+        let html = build_embed_html_with_subtitles(
+            "Sintel",
+            "https://cdn.example.com/sintel.mp4",
+            Some("video/mp4"),
+            Some(&track),
+        );
+        assert!(
+            html.contains(
+                "<track kind=\"subtitles\" src=\"file:///tmp/playr-torrent/x/subtitle.vtt\" \
+                 srclang=\"en\" label=\"English\" default>"
+            ),
+            "track element: {html}"
+        );
+        assert!(html.contains("id=\"wx-sub-style\""), "cue style: {html}");
+        assert!(html.contains("font-size:125%"), "cue size: {html}");
+        assert!(html.contains("video::cue"), "cue rule: {html}");
+        // Bridge subtitle API, present with the track.
+        for member in [
+            "setSubtitles(enabled)",
+            "setSubOffset(sec)",
+            "setSubSize(pct)",
+        ] {
+            assert!(html.contains(member), "bridge member {member}: {html}");
+        }
+        assert!(html.contains("textTracks"), "textTracks use: {html}");
+        assert!(html.contains("subOffset"), "offset state: {html}");
+    }
+
+    #[test]
+    fn embed_html_subtitle_track_escapes_attributes_and_clamps_size() {
+        use super::{build_embed_html_with_subtitles, SubtitleTrack};
+        let track = SubtitleTrack {
+            src: "file:///tmp/a b\" injected=\"x.vtt".to_string(),
+            lang: Some("en\" bad".to_string()),
+            label: Some("Bad \"label\"".to_string()),
+            size_percent: 0,
+        };
+        let html =
+            build_embed_html_with_subtitles("T", "https://x.example/a.mp4", None, Some(&track));
+        assert!(
+            html.contains("&quot;"),
+            "quotes must be entity-escaped: {html}"
+        );
+        assert!(
+            !html.contains("\" injected=\"x"),
+            "no attribute breakout: {html}"
+        );
+        assert!(html.contains("font-size:50%"), "size clamped low: {html}");
+
+        let huge = SubtitleTrack {
+            size_percent: 9999,
+            ..track
+        };
+        let html =
+            build_embed_html_with_subtitles("T", "https://x.example/a.mp4", None, Some(&huge));
+        assert!(html.contains("font-size:300%"), "size clamped high: {html}");
+    }
+
+    #[test]
+    fn embed_html_without_subtitles_has_no_track_or_cue_style() {
+        use super::build_embed_html_with_subtitles;
+        let plain = build_embed_html("Sintel", "https://cdn.example.com/sintel.mp4", None);
+        let none = build_embed_html_with_subtitles(
+            "Sintel",
+            "https://cdn.example.com/sintel.mp4",
+            None,
+            None,
+        );
+        assert_eq!(plain, none, "absent track keeps the legacy page");
+        assert!(!plain.contains("<track"), "no track element: {plain}");
+        assert!(
+            !plain.contains("<style id=\"wx-sub-style\">"),
+            "no cue style element (the JS setters stay as no-ops): {plain}"
+        );
     }
 
     #[test]

@@ -4,9 +4,10 @@
 //! exactly as they do from the terminal. Never call the player or the
 //! embedded engine from GPUI code directly — with two exceptions:
 //! [`serve_magnet`]/[`serve_title`] start the engine without a player
-//! (no subtitles, like CLI `--serve`) on its own thread, which keeps
-//! the session there and hands GPUI only the served URL and a
-//! [`ServeCloseHandle`].
+//! on its own thread, which keeps the session there and hands GPUI
+//! only the served URL, an optional converted WebVTT subtitle path
+//! (when the request asked for subtitles; CLI `--serve` still never
+//! resolves one), and a [`ServeCloseHandle`].
 //!
 //! For GUI plays the UI settings are authoritative over the
 //! `PLAYR_SUB_LANG`, `PLAYR_SUB_PICK` and `PLAYR_YTDLP` environment
@@ -132,10 +133,21 @@ pub struct ServeRequest {
     /// Bypass the fail-closed VPN gate (`--allow-no-vpn`). The UI
     /// never sets this; it exists for headless probes/tests.
     pub allow_no_vpn: bool,
+    /// Resolve and download a torrent subtitle for the integrated
+    /// player (converted to WebVTT before reporting). The GUI sets
+    /// this; CLI `--serve` never does.
+    pub include_subtitles: bool,
+    /// Preferred subtitle language (the `subtitle_lang` setting),
+    /// threaded to the gated automatic choice; `None` means no
+    /// language preference.
+    pub subtitle_lang: Option<String>,
+    /// Explicit ranked subtitle pick; the GUI never sets one (the
+    /// integrated player has no picker), so it stays `None`.
+    pub subtitle_pick: Option<usize>,
 }
 
 impl ServeRequest {
-    /// A request with no VPN interface override.
+    /// A request with no VPN interface override and no subtitles.
     #[must_use]
     pub fn new(target: impl Into<String>, title: impl Into<String>) -> Self {
         Self {
@@ -143,6 +155,9 @@ impl ServeRequest {
             title: title.into(),
             vpn_iface: None,
             allow_no_vpn: false,
+            include_subtitles: false,
+            subtitle_lang: None,
+            subtitle_pick: None,
         }
     }
 }
@@ -169,10 +184,18 @@ pub struct ServeTitleRequest {
     /// override (see [`crate::moderation::effective_allow_adult`]),
     /// never from a user setting alone.
     pub allow_adult: bool,
+    /// Resolve a subtitle for the chosen torrent hit when one is
+    /// served (see [`ServeRequest::include_subtitles`]); direct
+    /// (non-torrent) hits carry no subtitle track.
+    pub include_subtitles: bool,
+    /// Preferred subtitle language, as [`ServeRequest::subtitle_lang`].
+    pub subtitle_lang: Option<String>,
+    /// Explicit ranked subtitle pick; the GUI never sets one.
+    pub subtitle_pick: Option<usize>,
 }
 
 impl ServeTitleRequest {
-    /// A request with no quality cap or VPN interface override.
+    /// A request with no quality cap, VPN override, or subtitles.
     #[must_use]
     pub fn new(target: impl Into<String>, title: impl Into<String>) -> Self {
         Self {
@@ -182,6 +205,9 @@ impl ServeTitleRequest {
             vpn_iface: None,
             allow_no_vpn: false,
             allow_adult: false,
+            include_subtitles: false,
+            subtitle_lang: None,
+            subtitle_pick: None,
         }
     }
 }
@@ -224,6 +250,18 @@ pub enum ServeOutcome {
         title: String,
         /// Localhost URL the chosen file is being served from.
         url: String,
+        /// Converted WebVTT subtitle beside the downloaded subtitle
+        /// inside the serve session directory, when the request asked
+        /// for subtitles and conversion succeeded. Lives exactly as
+        /// long as `close` keeps the session alive.
+        subtitle_path: Option<std::path::PathBuf>,
+        /// Language tag of the chosen subtitle, when tagged.
+        subtitle_lang: Option<String>,
+        /// Why subtitles are unavailable when the request asked for
+        /// them but none landed (download/conversion failure);
+        /// `None` when a track is present or none was requested or
+        /// the torrent simply carried no confirmed subtitle.
+        subtitle_error: Option<String>,
         /// Closes the session when called or dropped.
         close: ServeCloseHandle,
     },
@@ -387,7 +425,12 @@ pub fn play(request: PlayRequest, on_done: impl FnOnce(PlaybackEvent) + Send + '
 }
 
 /// Start serving a magnet's chosen file over localhost without launching
-/// a player (no subtitles, like CLI `--serve`) on a dedicated thread.
+/// a player on a dedicated thread. Subtitles are resolved only when
+/// the request sets `include_subtitles` (the GUI integrated path);
+/// the plain serve stays subtitle-free like CLI `--serve`. A chosen
+/// subtitle is converted to WebVTT here, on the serve thread, inside
+/// the session directory; a conversion failure is reported in the
+/// outcome's `subtitle_error` and serving continues without it.
 /// Returns immediately; the outcome is reported through `on_done`
 /// (called on that thread — marshal back to GPUI via the caller's
 /// channel/weak entity).
@@ -402,12 +445,18 @@ pub fn serve_magnet(request: ServeRequest, on_done: impl FnOnce(ServeOutcome) + 
     thread::spawn(move || {
         let title = request.title.clone();
         let mut vpn_checked = false;
+        let subtitles = crate::embedded::ServeSubtitleOptions {
+            include_subtitles: request.include_subtitles,
+            sub_lang: request.subtitle_lang.as_deref(),
+            sub_pick: request.subtitle_pick,
+        };
         match start_served_magnet(
             &request.target,
             request.vpn_iface.as_deref(),
             request.allow_no_vpn,
             None,
             None,
+            &subtitles,
             &mut vpn_checked,
         ) {
             // No next hit exists for a directly requested magnet, so
@@ -437,6 +486,7 @@ fn start_served_magnet(
     allow_no_vpn: bool,
     season: Option<u32>,
     episode: Option<u32>,
+    subtitles: &crate::embedded::ServeSubtitleOptions<'_>,
     vpn_checked: &mut bool,
 ) -> Result<crate::embedded::ServedMagnet, ServeAttemptError> {
     let parsed = crate::embedded::parse_magnet(magnet)
@@ -446,7 +496,7 @@ fn start_served_magnet(
             .map_err(|error| ServeAttemptError::Fatal(error.to_string()))?;
         *vpn_checked = true;
     }
-    crate::embedded::serve_magnet(
+    crate::embedded::serve_magnet_subtitled(
         magnet,
         &parsed.infohash,
         &crate::embedded::MagnetServeOptions {
@@ -457,6 +507,7 @@ fn start_served_magnet(
             vpn_iface,
             allow_no_vpn,
         },
+        subtitles,
     )
     .map_err(|error| match error {
         // The engine self-enforces the gate (issue #16); a VPN drop
@@ -467,6 +518,35 @@ fn start_served_magnet(
     })
 }
 
+/// The subtitle outcome for a live session: convert the downloaded
+/// subtitle to WebVTT beside it (inside the session directory, so
+/// cleanup stays session-owned). Conversion failure never fails
+/// serving: it yields no track plus a `subtitle_error` the shell can
+/// surface while playback continues without subtitles. Pure apart
+/// from the conversion itself, so the mapping is table-testable.
+fn served_subtitle_outcome(
+    served: &crate::embedded::ServedMagnet,
+) -> (Option<std::path::PathBuf>, Option<String>, Option<String>) {
+    let lang = served.subtitle_lang().map(ToOwned::to_owned);
+    match served.subtitle_path() {
+        Some(path) => match super::subtitle_service::convert_file_to_webvtt(path) {
+            Ok(vtt) => (Some(vtt), lang, None),
+            Err(error) => {
+                eprintln!(
+                    "playr/vistora: subtitle conversion failed for {}: {error}",
+                    path.display()
+                );
+                (
+                    None,
+                    lang,
+                    Some(format!("{error}; playing without subtitles")),
+                )
+            }
+        },
+        None => (None, lang, served.subtitle_error().map(ToOwned::to_owned)),
+    }
+}
+
 /// Report a live session, then keep it here until the handle closes.
 fn hold_served<F: FnOnce(ServeOutcome) + Send>(
     title: String,
@@ -474,10 +554,14 @@ fn hold_served<F: FnOnce(ServeOutcome) + Send>(
     on_done: F,
 ) {
     let url = served.url().to_owned();
+    let (subtitle_path, subtitle_lang, subtitle_error) = served_subtitle_outcome(&served);
     let (close_tx, close_rx) = std::sync::mpsc::channel();
     on_done(ServeOutcome::Serving {
         title,
         url,
+        subtitle_path,
+        subtitle_lang,
+        subtitle_error,
         close: ServeCloseHandle { tx: Some(close_tx) },
     });
     // A dropped handle disconnects the channel, so this returns either
@@ -527,6 +611,11 @@ pub fn serve_title(
         let mut vpn_checked = false;
         let mut last_error: Option<String> = None;
         let mut fallback_url: Option<String> = None;
+        let subtitles = crate::embedded::ServeSubtitleOptions {
+            include_subtitles: request.include_subtitles,
+            sub_lang: request.subtitle_lang.as_deref(),
+            sub_pick: request.subtitle_pick,
+        };
 
         let mut hits = crate::engine::search_torrent_group(&context, &query);
         let had_torrent_hits = !hits.is_empty();
@@ -559,6 +648,7 @@ pub fn serve_title(
             request.vpn_iface.as_deref(),
             request.allow_no_vpn,
             context.allow_adult,
+            &subtitles,
             &mut vpn_checked,
             &mut fallback_url,
             &mut last_error,
@@ -571,6 +661,10 @@ pub fn serve_title(
                 on_done(ServeOutcome::Serving {
                     title,
                     url,
+                    // Direct hits are not torrent-served: no subtitle.
+                    subtitle_path: None,
+                    subtitle_lang: None,
+                    subtitle_error: None,
                     close: ServeCloseHandle::none(),
                 });
                 return;
@@ -592,6 +686,7 @@ pub fn serve_title(
                     request.vpn_iface.as_deref(),
                     request.allow_no_vpn,
                     context.allow_adult,
+                    &subtitles,
                     &mut vpn_checked,
                     &mut fallback_url,
                     &mut last_error,
@@ -604,6 +699,9 @@ pub fn serve_title(
                         on_done(ServeOutcome::Serving {
                             title,
                             url,
+                            subtitle_path: None,
+                            subtitle_lang: None,
+                            subtitle_error: None,
                             close: ServeCloseHandle::none(),
                         });
                         return;
@@ -700,6 +798,7 @@ fn try_hits(
     vpn_iface: Option<&str>,
     allow_no_vpn: bool,
     allow_adult: bool,
+    subtitles: &crate::embedded::ServeSubtitleOptions<'_>,
     vpn_checked: &mut bool,
     fallback_url: &mut Option<String>,
     last_error: &mut Option<String>,
@@ -713,6 +812,7 @@ fn try_hits(
             vpn_iface,
             allow_no_vpn,
             allow_adult,
+            subtitles,
             vpn_checked,
         ) {
             HitOutcome::Served(served) => {
@@ -768,6 +868,7 @@ fn try_hit(
     vpn_iface: Option<&str>,
     allow_no_vpn: bool,
     allow_adult: bool,
+    subtitles: &crate::embedded::ServeSubtitleOptions<'_>,
     vpn_checked: &mut bool,
 ) -> HitOutcome {
     use crate::moderation::Verdict;
@@ -792,6 +893,7 @@ fn try_hit(
             allow_no_vpn,
             season,
             episode,
+            subtitles,
             vpn_checked,
         ) {
             Ok(served) => HitOutcome::Served(Box::new(served)),
@@ -889,6 +991,18 @@ mod tests {
             }
             other => panic!("expected Failed, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn serve_requests_default_to_no_subtitles() {
+        let request = super::ServeRequest::new("magnet:?xt=urn:btih:abc", "Sintel");
+        assert!(!request.include_subtitles);
+        assert_eq!(request.subtitle_lang, None);
+        assert_eq!(request.subtitle_pick, None);
+        let title_request = super::ServeTitleRequest::new("Sintel", "Sintel");
+        assert!(!title_request.include_subtitles);
+        assert_eq!(title_request.subtitle_lang, None);
+        assert_eq!(title_request.subtitle_pick, None);
     }
 
     #[test]

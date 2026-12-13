@@ -26,7 +26,9 @@ use super::navigation::{
 };
 use super::pages;
 use super::pages::history::LoadState;
-use super::pages::player::{PlayerCommand, PlayerUiState};
+use super::pages::player::{
+    next_subtitle_offset, next_subtitle_size, PlayerCommand, PlayerUiState,
+};
 use super::pages::search::SearchState;
 use super::services::catalog_service::{CatalogFilters, ExploreSource, PagedCatalog};
 use super::services::diagnostics_service::{self, Diagnostics};
@@ -518,6 +520,14 @@ pub struct VistoraView {
     /// close/quit — unique names would otherwise leak one file per
     /// play in `/tmp` for the machine's uptime.
     tracked_player_html_path: Option<std::path::PathBuf>,
+    /// Language tag of the current session's subtitle track, when
+    /// tagged (solely for the remembered-pref derivation at close).
+    player_subtitle_lang: Option<String>,
+    /// Whether the user explicitly touched any subtitle control
+    /// (toggle/delay/size) this session. Only then does close
+    /// record a subtitle pref — an auto-chosen track alone records
+    /// nothing (see `subtitle_service::explicit_subtitle_pref`).
+    player_subtitle_explicit: bool,
     /// Shared async-completion guard (see
     /// [`serve_generation_is_current`]): bumped when a new player
     /// session starts (serve/remux starters, the integrated-play
@@ -1362,6 +1372,8 @@ impl VistoraView {
             served_player: None,
             remuxed_player_path: None,
             tracked_player_html_path: None,
+            player_subtitle_lang: None,
+            player_subtitle_explicit: false,
             serve_generation: 0,
             watchlist: visible_watchlist_items(
                 watchlist_service::list(),
@@ -2049,6 +2061,7 @@ impl VistoraView {
         };
         let title = media.title.clone();
         let vpn_iface = self.settings.vpn_iface.clone();
+        let subtitle_lang = self.settings.subtitle_lang.clone();
         self.begin_serve(
             media,
             cx,
@@ -2056,6 +2069,8 @@ impl VistoraView {
             move |tx| {
                 let mut request = playback_service::ServeRequest::new(target, title);
                 request.vpn_iface = vpn_iface;
+                request.include_subtitles = true;
+                request.subtitle_lang = subtitle_lang;
                 playback_service::serve_magnet(request, move |outcome| {
                     let _ = tx.send(outcome);
                 });
@@ -2079,6 +2094,7 @@ impl VistoraView {
         let title = media.title.clone();
         let quality_cap = self.settings.quality_cap;
         let vpn_iface = self.settings.vpn_iface.clone();
+        let subtitle_lang = self.settings.subtitle_lang.clone();
         // The safe filter is no longer user-disableable: only the
         // admin env override lifts it (settings are ignored here).
         let allow_adult = crate::moderation::admin_override();
@@ -2091,6 +2107,8 @@ impl VistoraView {
                 request.quality_cap = quality_cap;
                 request.vpn_iface = vpn_iface;
                 request.allow_adult = allow_adult;
+                request.include_subtitles = true;
+                request.subtitle_lang = subtitle_lang;
                 playback_service::serve_title(request, move |outcome| {
                     let _ = tx.send(outcome);
                 });
@@ -2131,6 +2149,8 @@ impl VistoraView {
         self.player_media = Some(media.clone());
         self.player_completed = false;
         self.player_rate = 1.0;
+        self.player_subtitle_lang = None;
+        self.player_subtitle_explicit = false;
         self.player_state = PlayerUiState {
             title: media.title.clone(),
             can_embed: false,
@@ -2273,7 +2293,15 @@ impl VistoraView {
                         view.cleanup_tracked_remux();
                         view.remuxed_player_path = Some(mp4_path.clone());
                         let source_url = file_url_for_path(&mp4_path.to_string_lossy());
-                        view.open_embedded_player_url(&media, &source_url, window, cx);
+                        view.open_embedded_player_url(
+                            &media,
+                            &source_url,
+                            None,
+                            None,
+                            None,
+                            window,
+                            cx,
+                        );
                     }
                     Err(error) => {
                         eprintln!(
@@ -2314,6 +2342,10 @@ impl VistoraView {
     /// Common serve machinery: close any live session, bump the
     /// generation, run `start` to produce an outcome on the channel,
     /// then play/fail from it when it arrives.
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one linear serve-outcome dispatch (playing/external/failure presentations)"
+    )]
     fn begin_serve(
         &mut self,
         media: &MediaRef,
@@ -2341,7 +2373,14 @@ impl VistoraView {
                     return; // stale; dropping `outcome` closes any session
                 }
                 match outcome {
-                    Ok(playback_service::ServeOutcome::Serving { url, close, .. }) => {
+                    Ok(playback_service::ServeOutcome::Serving {
+                        url,
+                        close,
+                        subtitle_path,
+                        subtitle_lang,
+                        subtitle_error,
+                        ..
+                    }) => {
                         // Served URLs are unprobed: a `.mp4` here is
                         // `Unchecked`, not verified `Embeddable`, but
                         // still takes the integrated path below
@@ -2355,7 +2394,23 @@ impl VistoraView {
                         match plan {
                             EmbedPlan::Direct => {
                                 view.served_player = Some(close);
-                                view.open_embedded_player_url(&media, &url, window, cx);
+                                let subtitle_track = subtitle_path.as_ref().map(|path| {
+                                    stream_format_service::SubtitleTrack {
+                                        src: file_url_for_path(&path.to_string_lossy()),
+                                        lang: subtitle_lang.clone(),
+                                        label: subtitle_lang.clone(),
+                                        size_percent: 100,
+                                    }
+                                });
+                                view.open_embedded_player_url(
+                                    &media,
+                                    &url,
+                                    subtitle_track,
+                                    subtitle_lang,
+                                    subtitle_error,
+                                    window,
+                                    cx,
+                                );
                             }
                             // Served files are not remuxed (they may
                             // only be partly streamed); `decide`
@@ -2496,7 +2551,7 @@ impl VistoraView {
         } else {
             target.to_string()
         };
-        self.open_embedded_player_url(media, &source_url, window, cx);
+        self.open_embedded_player_url(media, &source_url, None, None, None, window, cx);
         if let Some(generation) = local_direct_generation {
             self.start_local_direct_probe(media, target, generation, cx);
         }
@@ -2554,18 +2609,29 @@ impl VistoraView {
         self.tasks.push(task);
     }
 
-    /// Open the in-app WebView player for a ready-to-load source URL.
+    /// Open the in-app WebView player for a ready-to-load source URL,
+    /// optionally with a subtitle track (torrent-serve plays) and/or
+    /// a non-fatal subtitle failure note (shown in the control bar
+    /// and status while playback continues without subtitles).
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the subtitle track/lang/note triple is threaded verbatim from the serve outcome"
+    )]
     fn open_embedded_player_url(
         &mut self,
         media: &MediaRef,
         source_url: &str,
+        subtitle_track: Option<stream_format_service::SubtitleTrack>,
+        subtitle_lang: Option<String>,
+        subtitle_error: Option<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let html = stream_format_service::build_embed_html(
+        let html = stream_format_service::build_embed_html_with_subtitles(
             &media.title,
             source_url,
             stream_format_service::mime_for(source_url),
+            subtitle_track.as_ref(),
         );
         // Unique per play (pid+nanos+counter, issue #17) so concurrent
         // instances — and a symlink pre-planted at a predicted pid-only
@@ -2632,13 +2698,27 @@ impl VistoraView {
             }
         }
         self.player_media = Some(media.clone());
+        let subtitle_available = subtitle_track.is_some();
         self.player_state = PlayerUiState {
             title: media.title.clone(),
             can_embed: true,
             external_allowed: self.settings.playback_mode != PlaybackMode::IntegratedOnly,
             buffering: true,
+            subtitle_available,
+            subtitle_note: subtitle_error.clone(),
             ..PlayerUiState::default()
         };
+        // Fresh subtitle session state (see the view fields): the
+        // auto-chosen track alone must not record a pref at close.
+        self.player_subtitle_lang = subtitle_lang;
+        self.player_subtitle_explicit = false;
+        if let Some(note) = &subtitle_error {
+            eprintln!(
+                "playr/vistora: subtitles unavailable for “{}”: {note}",
+                media.title
+            );
+            self.status = Some(format!("Subtitles unavailable: {note}"));
+        }
         self.page = Page::Player;
         // Root track_focus handle must hold GPUI focus for
         // PLAYER_CONTEXT keys (space/arrows/f/m/escape) to dispatch;
@@ -2710,6 +2790,14 @@ impl VistoraView {
     /// away from the Player page: an unmounted `WebView` element leaves
     /// its native child surface on screen over the new page (Windows).
     fn close_player(&mut self, cx: &mut Context<Self>) {
+        // Explicit subtitle intent this session (toggle/delay/size
+        // touches only; an auto-chosen track records nothing), derived
+        // before any state reset below.
+        let subtitle_pref = super::services::subtitle_service::explicit_subtitle_pref(
+            self.player_subtitle_explicit,
+            self.player_state.subtitles_enabled,
+            self.player_subtitle_lang.as_deref(),
+        );
         // Record an embedded watch before resetting player state, for
         // every integrated session kind (served, local direct/remux,
         // remote direct) — see `close_player_should_record_history`.
@@ -2735,12 +2823,13 @@ impl VistoraView {
                 .map_or(0, |duration| duration.as_secs());
                 let task = cx.spawn(async move |this, cx| {
                     cx.background_spawn(async move {
-                        history_service::record_play_with_metadata(
+                        history_service::record_play_with_subtitle_pref(
                             &title,
                             episode_label.as_deref(),
                             position,
                             tmdb_id.as_deref(),
                             &genres,
+                            subtitle_pref,
                         );
                     })
                     .await;
@@ -2759,6 +2848,8 @@ impl VistoraView {
         self.player_webview = None;
         self.cleanup_tracked_remux();
         self.cleanup_tracked_player_html();
+        self.player_subtitle_lang = None;
+        self.player_subtitle_explicit = false;
         self.pending_resume_secs = None;
         self.player_ipc_rx = None;
         self.player_media = None;
@@ -2769,6 +2860,10 @@ impl VistoraView {
     }
 
     /// Apply a player-page command to the WebView and optimistic UI state.
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one match over every PlayerCommand variant, each arm a few lines"
+    )]
     fn handle_player_command(
         &mut self,
         command: PlayerCommand,
@@ -2821,6 +2916,24 @@ impl VistoraView {
             PlayerCommand::ToggleMute => {
                 self.eval_player_js(cx, "window.__vistora?.toggleMute()");
                 self.player_state.muted = !self.player_state.muted;
+            }
+            PlayerCommand::ToggleSubtitles => {
+                let enabled = !self.player_state.subtitles_enabled;
+                self.player_state.subtitles_enabled = enabled;
+                self.player_subtitle_explicit = true;
+                self.eval_player_js(cx, &format!("window.__vistora?.setSubtitles({enabled})"));
+            }
+            PlayerCommand::AdjustSubtitleOffset(delta) => {
+                let next = next_subtitle_offset(self.player_state.subtitle_offset_secs, delta);
+                self.player_state.subtitle_offset_secs = next;
+                self.player_subtitle_explicit = true;
+                self.eval_player_js(cx, &format!("window.__vistora?.setSubOffset({next:.3})"));
+            }
+            PlayerCommand::CycleSubtitleSize => {
+                let next = next_subtitle_size(self.player_state.subtitle_size_percent);
+                self.player_state.subtitle_size_percent = next;
+                self.player_subtitle_explicit = true;
+                self.eval_player_js(cx, &format!("window.__vistora?.setSubSize({next})"));
             }
             PlayerCommand::Fullscreen => {
                 self.set_player_fullscreen(window, !self.player_fullscreen);
@@ -4855,6 +4968,37 @@ mod tests {
         // A launch is already in flight (duplicate-launch guard in
         // `play_external` will bail): do not tear the player down.
         assert!(!external_handoff_should_close_player(true, true, true));
+    }
+
+    #[test]
+    fn played_entry_with_pref_carries_pref_and_derived_coords() {
+        use crate::history::{HistoryKind, SubtitlePref};
+        use crate::vistora::services::history_service::play_entry_with_pref;
+        // Explicit language pref on an episode play: pref lands on
+        // the episode entry with the played media's metadata.
+        let entry = play_entry_with_pref(
+            "Dark",
+            Some("S01E02"),
+            1200,
+            Some("1399"),
+            &["Drama".to_string()],
+            Some(SubtitlePref::Lang("en".to_string())),
+        );
+        assert_eq!(entry.kind, HistoryKind::Episode);
+        assert_eq!((entry.season, entry.episode), (Some(1), Some(2)));
+        assert_eq!(entry.position_secs, Some(1200));
+        assert_eq!(entry.tmdb_id.as_deref(), Some("1399"));
+        assert_eq!(entry.genres, ["Drama"]);
+        assert_eq!(
+            entry.subtitle_pref,
+            Some(SubtitlePref::Lang("en".to_string()))
+        );
+        // Explicit-off pref, and the no-pref plain path unchanged.
+        let off = play_entry_with_pref("Sintel", None, 42, None, &[], Some(SubtitlePref::None));
+        assert_eq!(off.kind, HistoryKind::Movie);
+        assert_eq!(off.subtitle_pref, Some(SubtitlePref::None));
+        let plain = play_entry_with_pref("Sintel", None, 42, None, &[], None);
+        assert_eq!(plain.subtitle_pref, None);
     }
 
     #[test]

@@ -21,6 +21,7 @@ pub mod search_recents;
 pub mod search_service;
 pub mod settings_service;
 pub mod stream_format_service;
+pub mod subtitle_service;
 pub mod watchlist_service;
 
 use std::path::PathBuf;

@@ -105,6 +105,13 @@ pub enum PlayerCommand {
     /// Retry loading/playing after a temporary failure (the error
     /// panel shown while `error_note` is set).
     Retry,
+    /// Show or hide the embedded subtitle track.
+    ToggleSubtitles,
+    /// Shift subtitle cues by this delta in seconds (the shell
+    /// clamps/snaps to ±10s in 0.5s steps).
+    AdjustSubtitleOffset(f64),
+    /// Cycle the subtitle text size (100% → 125% → 150%).
+    CycleSubtitleSize,
 }
 
 /// Callback invoked for every [`PlayerCommand`] (owned by the shell).
@@ -152,6 +159,18 @@ pub struct PlayerUiState {
     pub muted: bool,
     /// Whether the surface is buffering (centered spinner).
     pub buffering: bool,
+    /// Whether this play carries a subtitle track (controls show
+    /// only then).
+    pub subtitle_available: bool,
+    /// Whether subtitles are currently shown.
+    pub subtitles_enabled: bool,
+    /// Current subtitle cue offset in seconds (`±10`, 0.5 steps).
+    pub subtitle_offset_secs: f64,
+    /// Current subtitle size percent (100/125/150 cycle).
+    pub subtitle_size_percent: u32,
+    /// Non-fatal subtitle load/conversion failure note, shown in the
+    /// control bar while playback continues without subtitles.
+    pub subtitle_note: Option<String>,
 }
 
 impl PlayerUiState {
@@ -171,7 +190,56 @@ impl PlayerUiState {
             volume: 1.0,
             muted: false,
             buffering: false,
+            subtitle_available: false,
+            subtitles_enabled: true,
+            subtitle_offset_secs: 0.0,
+            subtitle_size_percent: 100,
+            subtitle_note: None,
         }
+    }
+}
+
+/// Subtitle delay step and limit, in seconds (issue #35).
+pub const SUBTITLE_OFFSET_STEP_SECS: f64 = 0.5;
+/// Maximum absolute subtitle offset, in seconds.
+pub const SUBTITLE_OFFSET_MAX_SECS: f64 = 10.0;
+/// Subtitle size cycle, in percent.
+pub const SUBTITLE_SIZE_CYCLE: [u32; 3] = [100, 125, 150];
+
+/// Next subtitle offset after applying `delta` to `current`:
+/// snapped to the 0.5s grid and clamped to `±10s`; non-finite
+/// inputs count as `0.0`. Pure.
+#[must_use]
+pub fn next_subtitle_offset(current: f64, delta: f64) -> f64 {
+    let base = if current.is_finite() { current } else { 0.0 };
+    let step = if delta.is_finite() { delta } else { 0.0 };
+    let snapped = ((base + step) / SUBTITLE_OFFSET_STEP_SECS).round() * SUBTITLE_OFFSET_STEP_SECS;
+    snapped.clamp(-SUBTITLE_OFFSET_MAX_SECS, SUBTITLE_OFFSET_MAX_SECS)
+}
+
+/// Next subtitle size percent in the 100 → 125 → 150 cycle; unknown
+/// current values restart at 100. Pure.
+#[must_use]
+pub const fn next_subtitle_size(current: u32) -> u32 {
+    match current {
+        100 => 125,
+        125 => 150,
+        _ => 100,
+    }
+}
+
+/// Human-readable subtitle offset: `0.0s`, `+0.5s`, `-1.0s`.
+#[must_use]
+#[allow(
+    clippy::float_cmp,
+    reason = "the snapped offset is exactly 0.0 when no step has accumulated"
+)]
+pub fn format_subtitle_offset(secs: f64) -> String {
+    let normalized = next_subtitle_offset(secs, 0.0);
+    if normalized == 0.0 {
+        "0.0s".to_string()
+    } else {
+        format!("{normalized:+.1}s")
     }
 }
 
@@ -692,27 +760,117 @@ fn buffering_indicator(cx: &mut App) -> impl IntoElement {
     )
 }
 
+/// Subtitle cluster (empty unless this play has a track): CC
+/// toggle, −/+ delay in 0.5s steps with the current offset label,
+/// and the size-cycle button. Delay/size apply only while subtitles
+/// are shown.
+fn subtitle_controls(
+    state: &PlayerUiState,
+    on_command: &PlayerHandler,
+    cx: &mut App,
+) -> Vec<AnyElement> {
+    if !state.subtitle_available {
+        return Vec::new();
+    }
+    let transport_enabled = state.can_embed;
+    let enabled = state.subtitles_enabled;
+    let at_min = state.subtitle_offset_secs <= -SUBTITLE_OFFSET_MAX_SECS;
+    let at_max = state.subtitle_offset_secs >= SUBTITLE_OFFSET_MAX_SECS;
+    let toggle_handler = on_command.clone();
+    let earlier_handler = on_command.clone();
+    let later_handler = on_command.clone();
+    let size_handler = on_command.clone();
+    vec![
+        Button::new("player-toggle-subtitles")
+            .ghost()
+            .small()
+            .label("CC")
+            .tooltip(if enabled {
+                "Subtitles on — hide them"
+            } else {
+                "Subtitles off — show them"
+            })
+            .disabled(!transport_enabled)
+            .on_click(move |_, window, cx| {
+                toggle_handler(PlayerCommand::ToggleSubtitles, window, cx);
+            })
+            .into_any_element(),
+        Button::new("player-sub-offset-earlier")
+            .ghost()
+            .small()
+            .icon(IconName::Minus)
+            .tooltip("Subtitles earlier (0.5s)")
+            .disabled(!transport_enabled || !enabled || at_min)
+            .on_click(move |_, window, cx| {
+                earlier_handler(
+                    PlayerCommand::AdjustSubtitleOffset(-SUBTITLE_OFFSET_STEP_SECS),
+                    window,
+                    cx,
+                );
+            })
+            .into_any_element(),
+        div()
+            .text_xs()
+            .text_color(cx.theme().muted_foreground)
+            .child(format_subtitle_offset(state.subtitle_offset_secs))
+            .into_any_element(),
+        Button::new("player-sub-offset-later")
+            .ghost()
+            .small()
+            .icon(IconName::Plus)
+            .tooltip("Subtitles later (0.5s)")
+            .disabled(!transport_enabled || !enabled || at_max)
+            .on_click(move |_, window, cx| {
+                later_handler(
+                    PlayerCommand::AdjustSubtitleOffset(SUBTITLE_OFFSET_STEP_SECS),
+                    window,
+                    cx,
+                );
+            })
+            .into_any_element(),
+        Button::new("player-sub-size")
+            .ghost()
+            .small()
+            .label(format!("{}%", state.subtitle_size_percent))
+            .tooltip("Subtitle size")
+            .disabled(!transport_enabled || !enabled)
+            .on_click(move |_, window, cx| {
+                size_handler(PlayerCommand::CycleSubtitleSize, window, cx);
+            })
+            .into_any_element(),
+    ]
+}
+
 /// Always-visible transport bar: seek track, times, title, and controls.
 fn control_bar(
     state: &PlayerUiState,
     on_command: &PlayerHandler,
     cx: &mut App,
 ) -> impl IntoElement {
-    v_flex()
+    let mut bar = v_flex()
         .gap_2()
         .px_4()
         .py_3()
         .bg(cx.theme().secondary)
         .border_t_1()
         .border_color(cx.theme().border)
-        .child(seek_bar(state, on_command, cx))
-        .child(
-            h_flex()
-                .items_center()
-                .gap_2()
-                .children(transport_controls(state, on_command, cx))
-                .children(right_controls(state, on_command, cx)),
-        )
+        .child(seek_bar(state, on_command, cx));
+    if let Some(note) = &state.subtitle_note {
+        bar = bar.child(
+            div()
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .child(note.clone()),
+        );
+    }
+    bar.child(
+        h_flex()
+            .items_center()
+            .gap_2()
+            .children(transport_controls(state, on_command, cx))
+            .children(subtitle_controls(state, on_command, cx))
+            .children(right_controls(state, on_command, cx)),
+    )
 }
 
 /// Back, play/pause, ±10s seek, times, and the (flexible) title. The
@@ -969,7 +1127,7 @@ pub fn render(
 /// animate its collapse (height × progress, overflow hidden). A
 /// little above the measured content height (seek track + button
 /// row + padding) so nothing clips at progress 1.
-const CONTROL_BAR_HEIGHT: f32 = 76.0;
+const CONTROL_BAR_HEIGHT: f32 = 92.0;
 
 #[cfg(test)]
 mod tests {
@@ -1001,6 +1159,45 @@ mod tests {
         assert_eq!(format_clock(9.9), "0:09");
         assert_eq!(format_clock(59.99), "0:59");
         assert_eq!(format_clock(3599.9), "59:59");
+    }
+
+    #[test]
+    fn subtitle_offset_steps_snaps_and_clamps() {
+        use super::{format_subtitle_offset, next_subtitle_offset};
+        assert_eq!(next_subtitle_offset(0.0, 0.5), 0.5);
+        assert_eq!(next_subtitle_offset(0.5, 0.5), 1.0);
+        assert_eq!(next_subtitle_offset(0.5, -0.5), 0.0);
+        assert_eq!(next_subtitle_offset(0.0, -0.5), -0.5);
+        // Off-grid inputs snap to the nearest 0.5 step.
+        assert_eq!(next_subtitle_offset(0.24, 0.0), 0.0);
+        assert_eq!(next_subtitle_offset(0.26, 0.0), 0.5);
+        // Clamped at ±10s.
+        assert_eq!(next_subtitle_offset(10.0, 0.5), 10.0);
+        assert_eq!(next_subtitle_offset(9.5, 5.0), 10.0);
+        assert_eq!(next_subtitle_offset(-10.0, -0.5), -10.0);
+        assert_eq!(next_subtitle_offset(-9.5, -5.0), -10.0);
+        // Non-finite input counts as zero.
+        assert_eq!(next_subtitle_offset(f64::NAN, 0.5), 0.5);
+        assert_eq!(next_subtitle_offset(1.0, f64::INFINITY), 1.0);
+        assert_eq!(format_subtitle_offset(0.0), "0.0s");
+        assert_eq!(format_subtitle_offset(0.5), "+0.5s");
+        assert_eq!(format_subtitle_offset(-1.5), "-1.5s");
+        assert_eq!(format_subtitle_offset(99.0), "+10.0s");
+    }
+
+    #[test]
+    fn subtitle_size_cycles_and_defaults_are_trackless() {
+        use super::next_subtitle_size;
+        assert_eq!(next_subtitle_size(100), 125);
+        assert_eq!(next_subtitle_size(125), 150);
+        assert_eq!(next_subtitle_size(150), 100);
+        assert_eq!(next_subtitle_size(0), 100);
+        let state = PlayerUiState::new("Sintel");
+        assert!(!state.subtitle_available);
+        assert!(state.subtitles_enabled);
+        assert_eq!(state.subtitle_offset_secs, 0.0);
+        assert_eq!(state.subtitle_size_percent, 100);
+        assert_eq!(state.subtitle_note, None);
     }
 
     #[test]

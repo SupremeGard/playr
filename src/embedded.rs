@@ -33,7 +33,10 @@ use crate::error::{Error, Result};
 use crate::history::SubtitlePref;
 use crate::player::Player;
 
-mod subtitle;
+/// Pure subtitle selection (see the module docs); `pub(crate)` so the
+/// VISTORA subtitle service can reuse [`subtitle::subtitle_lang_tag`]
+/// read-only instead of replicating the tag parse.
+pub(crate) mod subtitle;
 
 /// Seconds to wait for a subtitle file before playing without it.
 pub(crate) const SUBTITLE_TIMEOUT_SECS: u64 = 30;
@@ -977,9 +980,11 @@ pub(crate) fn play_magnet(
 }
 
 /// Choices threaded from the CLI into [`serve_magnet`]. Subtitle
-/// parameters are deliberately absent: serve mode never downloads a
-/// subtitle (no player is launched to consume one), so `--sub-lang` /
-/// `--sub-pick` have no effect there.
+/// parameters are deliberately absent there: CLI serve mode never
+/// downloads a subtitle (no player is launched to consume one), so
+/// `--sub-lang` / `--sub-pick` have no effect there. The GUI's
+/// integrated serve uses [`serve_magnet_subtitled`] instead, which
+/// threads subtitle choices through [`ServeSubtitleOptions`].
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct MagnetServeOptions<'a> {
     /// Requested season, when picking a file from a pack.
@@ -1024,6 +1029,27 @@ impl ServedMagnet {
     /// No-op cleanup for the stub.
     pub(crate) fn close(self) {
         drop(self);
+    }
+
+    /// The stub never downloads a subtitle.
+    #[must_use]
+    pub(crate) const fn subtitle_path(&self) -> Option<&std::path::Path> {
+        let _ = self;
+        None
+    }
+
+    /// The stub never resolves a subtitle language.
+    #[must_use]
+    pub(crate) const fn subtitle_lang(&self) -> Option<&str> {
+        let _ = self;
+        None
+    }
+
+    /// The stub never records a subtitle load error.
+    #[must_use]
+    pub(crate) const fn subtitle_error(&self) -> Option<&str> {
+        let _ = self;
+        None
     }
 }
 
@@ -1072,6 +1098,89 @@ pub(crate) fn serve_magnet(
     #[cfg(not(feature = "embedded-torrent"))]
     {
         let _ = (magnet, infohash, opts);
+        Err(Error::EmbeddedTorrentDisabled)
+    }
+}
+
+/// Subtitle choices for [`serve_magnet_subtitled`] (GUI integrated
+/// playback): when `include_subtitles` is set, the serve session
+/// resolves and downloads a subtitle exactly like player mode —
+/// subject to the same issue-#14 subtitle-name moderation gate —
+/// and exposes it via [`EmbeddedSession::subtitle_path`]. CLI
+/// `--serve` never sets this (see [`serve_magnet`]).
+#[derive(Debug, Clone, Copy)]
+#[cfg_attr(
+    not(feature = "vistora"),
+    allow(
+        dead_code,
+        reason = "only the VISTORA GUI serve path constructs this; CLI builds never call it"
+    )
+)]
+pub(crate) struct ServeSubtitleOptions<'a> {
+    /// Resolve and download a subtitle for the served file.
+    pub include_subtitles: bool,
+    /// Preferred subtitle language (`--sub-lang` equivalent), when given.
+    pub sub_lang: Option<&'a str>,
+    /// Explicit subtitle choice (`--sub-pick` equivalent): ranked
+    /// 1-based position, or `0` for explicitly none; `None` (the GUI
+    /// case) uses the safety-gated automatic winner.
+    pub sub_pick: Option<usize>,
+}
+
+/// Serve-mode counterpart of [`serve_magnet`] for the GUI's
+/// integrated player: identical session setup, but when
+/// `subs.include_subtitles` holds the chosen subtitle is resolved
+/// (explicit pick, then the safety-gated automatic winner — never
+/// the TTY picker, which has no GUI surface), moderation-gated by
+/// name like player mode, downloaded into the session directory,
+/// and exposed on the returned session. Conversion to WebVTT is the
+/// caller's job (the GUI service layer); a download failure leaves
+/// `subtitle_path` `None` with `subtitle_error` set, and serving
+/// continues without subtitles.
+///
+/// # Errors
+///
+/// Same failures as [`serve_magnet`], plus
+/// [`Error::SubtitlePickOutOfRange`] for an explicit out-of-range pick.
+#[allow(
+    clippy::missing_const_for_fn,
+    reason = "const-eligible only in the no-engine build, where it just returns the disabled error"
+)]
+#[cfg_attr(
+    not(feature = "vistora"),
+    allow(
+        dead_code,
+        reason = "only the VISTORA GUI serve path calls this; CLI --serve keeps the subtitle-free serve_magnet"
+    )
+)]
+pub(crate) fn serve_magnet_subtitled(
+    magnet: &str,
+    infohash: &str,
+    opts: &MagnetServeOptions<'_>,
+    subs: &ServeSubtitleOptions<'_>,
+) -> Result<ServedMagnet> {
+    #[cfg(feature = "embedded-torrent")]
+    {
+        let play_opts = MagnetPlayOptions {
+            player_args: &[],
+            audio: false,
+            season: opts.season,
+            episode: opts.episode,
+            file_hint: opts.file_hint,
+            sub_lang: subs.sub_lang,
+            sub_pick: subs.sub_pick,
+            keep: opts.keep,
+            start_secs: None,
+            initial_peers: None,
+            disable_dht: false,
+            vpn_iface: opts.vpn_iface,
+            allow_no_vpn: opts.allow_no_vpn,
+        };
+        start_embedded(magnet, infohash, &play_opts, subs.include_subtitles, None)
+    }
+    #[cfg(not(feature = "embedded-torrent"))]
+    {
+        let _ = (magnet, infohash, opts, subs);
         Err(Error::EmbeddedTorrentDisabled)
     }
 }
@@ -1145,6 +1254,37 @@ fn pick_from_ranked(ranked: &[usize], sub_pick: Option<usize>) -> Result<Option<
             pick: u32::try_from(n).unwrap_or(u32::MAX),
             available: u32::try_from(ranked.len()).unwrap_or(u32::MAX),
         }),
+    }
+}
+
+/// Resolve the subtitle index for GUI serve mode (no TTY picker):
+/// an explicit ranked pick wins (including `0` for none and entries
+/// in manual-only tiers, which only an explicit choice may pick);
+/// otherwise the safety-gated automatic winner
+/// ([`subtitle::choose_subtitle`], confirmed tiers only) — never the
+/// raw ranked head. This is the selection the integrated player
+/// relies on, so the GUI serve path and its tests share it.
+///
+/// # Errors
+///
+/// Returns [`Error::SubtitlePickOutOfRange`] when `sub_pick` names a
+/// position beyond the ranked candidates.
+fn serve_subtitle_index(
+    files: &[TorrentFile],
+    chosen_video_name: &str,
+    sub_lang: Option<&str>,
+    sub_pick: Option<usize>,
+) -> Result<Option<usize>> {
+    match sub_pick {
+        Some(_) => {
+            let ranked = subtitle::ranked_subtitle_candidates(files, chosen_video_name, sub_lang);
+            pick_from_ranked(&ranked, sub_pick)
+        }
+        None => Ok(subtitle::choose_subtitle(
+            files,
+            chosen_video_name,
+            sub_lang,
+        )),
     }
 }
 
@@ -1284,6 +1424,27 @@ fn prompt_for_subtitle_pick(
 pub(crate) struct EmbeddedSession {
     url: String,
     subtitle_path: Option<PathBuf>,
+    /// Language tag of the chosen subtitle file, when it carries one
+    /// (serve/GUI mode labels the embedded `<track>` with it).
+    #[cfg_attr(
+        not(feature = "vistora"),
+        allow(
+            dead_code,
+            reason = "read only by the VISTORA GUI serve path (via the accessors below)"
+        )
+    )]
+    subtitle_lang: Option<String>,
+    /// Why a resolved subtitle did not land on disk (download
+    /// failure/timeout), when one was chosen; `None` when no subtitle
+    /// was chosen or it downloaded. Playback continues regardless.
+    #[cfg_attr(
+        not(feature = "vistora"),
+        allow(
+            dead_code,
+            reason = "read only by the VISTORA GUI serve path (via the accessors below)"
+        )
+    )]
+    subtitle_error: Option<String>,
     /// Remembered explicit subtitle preference for this play,
     /// derived at resolution time (player mode only; `None` in serve
     /// mode, on an automatic choice, or for a tagless explicit pick).
@@ -1307,6 +1468,47 @@ impl EmbeddedSession {
     #[must_use]
     pub(crate) fn url(&self) -> &str {
         &self.url
+    }
+
+    /// Downloaded subtitle file in the session directory, when one
+    /// was resolved and downloaded (serve/GUI mode consumes this;
+    /// player mode hands it to the external player).
+    #[must_use]
+    #[cfg_attr(
+        not(feature = "vistora"),
+        allow(
+            dead_code,
+            reason = "player mode reads the field directly; only the VISTORA GUI serve path calls this accessor"
+        )
+    )]
+    pub(crate) fn subtitle_path(&self) -> Option<&std::path::Path> {
+        self.subtitle_path.as_deref()
+    }
+
+    /// Language tag of the chosen subtitle, when tagged.
+    #[must_use]
+    #[cfg_attr(
+        not(feature = "vistora"),
+        allow(
+            dead_code,
+            reason = "only the VISTORA GUI serve path calls this accessor"
+        )
+    )]
+    pub(crate) fn subtitle_lang(&self) -> Option<&str> {
+        self.subtitle_lang.as_deref()
+    }
+
+    /// Why a chosen subtitle is unavailable, when it is.
+    #[must_use]
+    #[cfg_attr(
+        not(feature = "vistora"),
+        allow(
+            dead_code,
+            reason = "only the VISTORA GUI serve path calls this accessor"
+        )
+    )]
+    pub(crate) fn subtitle_error(&self) -> Option<&str> {
+        self.subtitle_error.as_deref()
     }
 
     /// Stop the range server and session, then purge the session
@@ -1438,7 +1640,11 @@ fn start_embedded(
     // extracted before the magnet string moves into the setup future.
     let torrent_name = parse_magnet(&magnet).ok().and_then(|parsed| parsed.name);
     let setup_dir = dir.clone();
-    let (session, torrent, chosen, subtitle_path, subtitle_pref) =
+    // The interactive TTY picker exists only for the external-player
+    // path; GUI serve (`player` is `None` with subtitles included)
+    // must never block on a terminal prompt nobody can answer.
+    let allow_picker = player.is_some();
+    let (session, torrent, chosen, subtitle_path, subtitle_pref, subtitle_lang, subtitle_error) =
         handle.block_on(async move {
         // Residual (issue #12): pinned librqbit 8.1.1 cannot bind
         // peer traffic to a named interface or local IP — its
@@ -1570,18 +1776,20 @@ fn start_embedded(
                 detail: files[index].name.clone(),
             });
         }
-        // Subtitles (player mode only; serve mode skips resolution and
-        // download entirely — no player consumes a subtitle file):
-        // explicit --sub-pick wins, then the interactive TTY picker,
-        // then the automatic ranked winner. Unlike the download below
-        // this resolution is not best-effort: an out-of-range
-        // --sub-pick is a usage error.
-        let (subtitle, subtitle_pref) = if include_subtitles {
+        // Subtitles: resolved when the caller asks for them —
+        // player mode always, GUI serve mode via
+        // `serve_magnet_subtitled`, CLI serve mode never (no player
+        // consumes a subtitle file there). Explicit --sub-pick wins,
+        // then (external-player path only) the interactive TTY
+        // picker, then the safety-gated automatic winner. Unlike the
+        // download below this resolution is not best-effort: an
+        // out-of-range --sub-pick is a usage error.
+        let (subtitle, subtitle_pref, subtitle_lang) = if include_subtitles {
             let ranked =
                 subtitle::ranked_subtitle_candidates(&files, &files[index].name, sub_lang);
             let (subtitle_index, source) = match sub_pick {
                 Some(_) => (pick_from_ranked(&ranked, sub_pick)?, SubtitleChoiceSource::ExplicitPick),
-                None if ranked.len() > 1 && std::io::stdin().is_terminal() => (
+                None if allow_picker && ranked.len() > 1 && std::io::stdin().is_terminal() => (
                     prompt_for_subtitle_pick(
                         &files,
                         &ranked,
@@ -1590,10 +1798,12 @@ fn start_embedded(
                     SubtitleChoiceSource::Picker,
                 ),
                 None => (
-                    // Safety-gated automatic winner: never the raw
-                    // ranked head (manual-only tiers must not be
-                    // silently attached).
-                    subtitle::choose_subtitle(&files, &files[index].name, sub_lang),
+                    // Safety-gated automatic winner (also the GUI
+                    // serve resolution: `serve_subtitle_index` with
+                    // no pick): never the raw ranked head
+                    // (manual-only tiers must not be silently
+                    // attached).
+                    serve_subtitle_index(&files, &files[index].name, sub_lang, sub_pick)?,
                     if sub_lang.is_some() {
                         SubtitleChoiceSource::SubLangOnly
                     } else {
@@ -1602,12 +1812,15 @@ fn start_embedded(
                 ),
             };
             let subtitle_pref = derive_subtitle_pref(&files, subtitle_index, source, sub_lang);
+            let subtitle_lang = subtitle_index
+                .and_then(|sub_index| subtitle::subtitle_lang_tag(&files[sub_index].name));
             (
                 subtitle_index.map(|sub_index| files[sub_index].clone()),
                 subtitle_pref,
+                subtitle_lang,
             )
         } else {
-            (None, None)
+            (None, None, None)
         };
         // Subtitle gate (issue #14): the chosen subtitle is only
         // known after the resolution above (explicit pick / picker /
@@ -1634,26 +1847,48 @@ fn start_embedded(
             .ok_or_else(|| Error::TorrentFailed {
                 detail: "chosen torrent file vanished from the file list".to_string(),
             })?;
-        let subtitle_path = match subtitle {
+        let (subtitle_path, subtitle_error) = match subtitle {
             Some(subtitle) => {
                 debug!(file = %subtitle.name, bytes = subtitle.len, "torrent subtitle chosen");
                 // Bounded: a piece-starved subtitle must not delay playback
                 // forever; on timeout we simply play without it.
-                if let Ok(path) = tokio::time::timeout(
+                match tokio::time::timeout(
                     Duration::from_secs(SUBTITLE_TIMEOUT_SECS),
                     download_subtitle(torrent.clone(), &subtitle, &setup_dir),
                 )
                 .await
                 {
-                    path
-                } else {
-                    debug!(file = %subtitle.name, secs = SUBTITLE_TIMEOUT_SECS, "subtitle download timed out; playing without it");
-                    None
+                    Ok(Some(path)) => (Some(path), None),
+                    Ok(None) => (
+                        None,
+                        Some(format!(
+                            "subtitle {} could not be downloaded; playing without it",
+                            subtitle.name
+                        )),
+                    ),
+                    Err(_) => {
+                        debug!(file = %subtitle.name, secs = SUBTITLE_TIMEOUT_SECS, "subtitle download timed out; playing without it");
+                        (
+                            None,
+                            Some(format!(
+                                "subtitle {} timed out after {SUBTITLE_TIMEOUT_SECS}s; playing without it",
+                                subtitle.name
+                            )),
+                        )
+                    }
                 }
             }
-            None => None,
+            None => (None, None),
         };
-        Ok((session, torrent, chosen, subtitle_path, subtitle_pref))
+        Ok((
+            session,
+            torrent,
+            chosen,
+            subtitle_path,
+            subtitle_pref,
+            subtitle_lang,
+            subtitle_error,
+        ))
     })?;
 
     let listener = std::net::TcpListener::bind("127.0.0.1:0").map_err(Error::Io)?;
@@ -1701,6 +1936,8 @@ fn start_embedded(
     Ok(EmbeddedSession {
         url,
         subtitle_path,
+        subtitle_lang,
+        subtitle_error,
         subtitle_pref,
         dir,
         keep,
@@ -2632,6 +2869,75 @@ mod tests {
             pick_from_ranked(&[5, 2, 9], Some(3)).expect("in-range pick is not an error"),
             Some(9)
         );
+    }
+
+    #[test]
+    fn serve_subtitle_index_auto_picks_confirmed_tiers_only() {
+        // Confirmed stem match: auto-picked without a pick.
+        let files = vec![
+            file(0, "Movie.mkv", 900),
+            file(1, "Movie.en.srt", 100),
+            file(2, "Other.srt", 5000),
+        ];
+        assert_eq!(
+            serve_subtitle_index(&files, "Movie.mkv", None, None).expect("no pick"),
+            Some(1)
+        );
+        // Only manual-only tiers (unrelated largest, or wrong-language
+        // stem match with a language requested): no auto-pick, never
+        // the raw ranked head.
+        let unrelated = vec![
+            file(0, "Movie.mkv", 900),
+            file(1, "a.srt", 100),
+            file(2, "b.ass", 300),
+        ];
+        assert_eq!(
+            serve_subtitle_index(&unrelated, "Movie.mkv", None, None).expect("no pick"),
+            None
+        );
+        let wrong_lang = vec![file(0, "Movie.fr.srt", 100), file(1, "Other.srt", 5000)];
+        assert_eq!(
+            serve_subtitle_index(&wrong_lang, "Movie.mkv", Some("en"), None).expect("no pick"),
+            None
+        );
+        // Requested-language confirmed tier picks.
+        let wanted = vec![file(0, "Movie.fr.srt", 5000), file(1, "Movie.en.srt", 10)];
+        assert_eq!(
+            serve_subtitle_index(&wanted, "Movie.mkv", Some("en"), None).expect("no pick"),
+            Some(1)
+        );
+    }
+
+    #[test]
+    fn serve_subtitle_index_explicit_pick_may_choose_manual_tiers_and_zero_means_none() {
+        let files = vec![
+            file(0, "Movie.mkv", 900),
+            file(1, "Movie.fr.srt", 100),
+            file(2, "Other.srt", 5000),
+        ];
+        // Ranked (en requested): stem match (manual-only tier) first,
+        // then largest overall. An explicit pick may take either.
+        assert_eq!(
+            serve_subtitle_index(&files, "Movie.mkv", Some("en"), Some(1)).expect("pick 1"),
+            Some(1)
+        );
+        assert_eq!(
+            serve_subtitle_index(&files, "Movie.mkv", Some("en"), Some(2)).expect("pick 2"),
+            Some(2)
+        );
+        assert_eq!(
+            serve_subtitle_index(&files, "Movie.mkv", Some("en"), Some(0)).expect("pick 0"),
+            None
+        );
+        let error =
+            serve_subtitle_index(&files, "Movie.mkv", Some("en"), Some(9)).expect_err("pick 9");
+        assert!(matches!(
+            error,
+            Error::SubtitlePickOutOfRange {
+                pick: 9,
+                available: 2
+            }
+        ));
     }
 
     #[test]
