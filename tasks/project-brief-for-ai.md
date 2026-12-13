@@ -205,7 +205,7 @@ for security-sensitive changes, measure-before/after for perf work.
 - Torrent-served MKVs aren't remuxed for integrated playback (next-hit/VLC offer);
   only local H.264/AAC copy-remux. HEVC/EAC3 needs external VLC (and this
   machine's WebKitGTK has no HEVC GStreamer decoders installed).
-- Integrated HLS uses CDN hls.js on a file:// page (restored after a revert);
+- Integrated HLS uses CDN hls.js on a file:// page;
   WebKitGTK MSE `sourceopen` does not fire for opaque file origins, so direct
   HLS may stall integrated on Linux — external VLC handles HLS fine.
 - No bundled ML NSFW model (endpoint-gated only; frame judging returns Uncertain).
