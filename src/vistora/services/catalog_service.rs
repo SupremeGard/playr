@@ -31,6 +31,39 @@
 //!   whitespace-only query restricts nothing.
 //! - Every sort is stable: items comparing equal keep their input
 //!   (relevance/discovery) order. `Relevance` is the input order itself.
+//! - Genre selection (issue #61) is any-of: an item passes when one of
+//!   its genres equals (trimmed, case-insensitively) any selected genre.
+//!   An empty/blank-only selection restricts nothing; with a selection
+//!   set, items carrying no genres are excluded (unknown = cannot be
+//!   shown to satisfy the selection, like unknown years above).
+//! - A `min_rating` floor likewise excludes items with unknown rating
+//!   (`None`, or a non-finite value) when set; `None`/`0.0` (after
+//!   sanitizing) restricts nothing. Floors clamp to `0.0..=10.0`.
+//! - Watched status (issue #61) is title-level and caller-supplied: the
+//!   predicate does no I/O. Callers pass a watched-key set built from
+//!   completed history (see `history_service::completed_watched_keys`);
+//!   an item is watched when the set holds any key from
+//!   [`media_watched_keys`] — `title:<normalized title>` (via
+//!   `util::normalize`, mirroring the history resume/watched helpers)
+//!   and, when known, `tmdb:<movie|series|audio>:<id>`. An item with no
+//!   key in the set is unwatched, so [`CatalogFilters::apply`] (empty
+//!   set) treats every item as unwatched — callers that offer a Watched
+//!   control must use [`CatalogFilters::apply_with_watched`].
+//! - `missing_metadata_only` keeps only items that are missing metadata
+//!   under the exact predicate in [`media_is_missing_metadata`]: the
+//!   title is present (non-blank) but the overview is blank, no genre
+//!   is known, and both rating and year are unknown. With the flag off
+//!   nothing is excluded for metadata completeness.
+//! - `missing_artwork_only` keeps only items with neither a poster nor
+//!   a backdrop path ([`media_is_missing_artwork`]).
+//! - `local_only` keeps only refs whose `source_label` is (trimmed)
+//!   `"Local Library"`; `available_only` keeps only refs whose
+//!   `available` flag is set (non-local refs carry `true` by default,
+//!   see `MediaRef::available`).
+
+use std::collections::HashSet;
+
+use serde_json::{json, Value};
 
 use super::{kind_label_for, MediaKind, MediaRef};
 
@@ -232,11 +265,140 @@ impl SeedPreset {
     }
 }
 
+/// Watched-status restriction (issue #61), driven by the caller's
+/// watched-key set (see the module docs for the key definition).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum WatchedStatus {
+    /// Watched and unwatched both pass.
+    #[default]
+    Any,
+    /// Only items with a key in the watched set pass.
+    Watched,
+    /// Only items with no key in the watched set pass.
+    Unwatched,
+}
+
+impl WatchedStatus {
+    /// Short control label.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Any => "Any",
+            Self::Watched => "Watched",
+            Self::Unwatched => "Unwatched",
+        }
+    }
+
+    /// Next status in the cycle: Any → Watched → Unwatched → Any.
+    #[must_use]
+    pub const fn next(self) -> Self {
+        match self {
+            Self::Any => Self::Watched,
+            Self::Watched => Self::Unwatched,
+            Self::Unwatched => Self::Any,
+        }
+    }
+
+    /// JSON spelling used in persisted filter sets.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Any => "any",
+            Self::Watched => "watched",
+            Self::Unwatched => "unwatched",
+        }
+    }
+
+    /// Parse the JSON spelling (trimmed, case-insensitive).
+    #[must_use]
+    pub fn parse(text: &str) -> Option<Self> {
+        let text = text.trim().to_ascii_lowercase();
+        match text.as_str() {
+            "any" => Some(Self::Any),
+            "watched" => Some(Self::Watched),
+            "unwatched" => Some(Self::Unwatched),
+            _ => None,
+        }
+    }
+}
+
+/// Minimum-rating presets offered by the filter-bar cycle control
+/// (issue #61), mirroring [`YearPreset`]/[`SeedPreset`]: each preset is
+/// just a [`CatalogFilters::min_rating`] value, so the unknown-rating
+/// exclusion applies unchanged.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum RatingPreset {
+    /// No floor (`min_rating == None`): everything passes.
+    #[default]
+    Any,
+    /// At least 7.0.
+    AtLeast7,
+    /// At least 8.0.
+    AtLeast8,
+}
+
+impl RatingPreset {
+    /// The `min_rating` value this preset encodes.
+    #[must_use]
+    pub const fn min_rating(self) -> Option<f64> {
+        match self {
+            Self::Any => None,
+            Self::AtLeast7 => Some(7.0),
+            Self::AtLeast8 => Some(8.0),
+        }
+    }
+
+    /// Short control label.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Any => "Any",
+            Self::AtLeast7 => "7+",
+            Self::AtLeast8 => "8+",
+        }
+    }
+
+    /// Next preset in the cycle: Any → 7+ → 8+ → Any.
+    #[must_use]
+    pub const fn next(self) -> Self {
+        match self {
+            Self::Any => Self::AtLeast7,
+            Self::AtLeast7 => Self::AtLeast8,
+            Self::AtLeast8 => Self::Any,
+        }
+    }
+
+    /// The preset matching `filters.min_rating` (after sanitizing, so a
+    /// stored `0.0` reads as Any), or `None` for a custom floor no
+    /// preset owns (the cycle then restarts at Any).
+    #[must_use]
+    #[allow(
+        clippy::float_cmp,
+        reason = "preset floors are exact literals and sanitizing preserves loaded values"
+    )]
+    pub fn from_filters(filters: &CatalogFilters) -> Option<Self> {
+        let floor = sanitize_min_rating(filters.min_rating);
+        [Self::Any, Self::AtLeast7, Self::AtLeast8]
+            .into_iter()
+            .find(|preset| preset.min_rating() == floor)
+    }
+
+    /// Write this preset's floor into `filters`.
+    pub const fn apply_to(self, filters: &mut CatalogFilters) {
+        filters.min_rating = self.min_rating();
+    }
+}
+
 /// The filter and sort state behind the Explore (and search-result)
 /// controls. All fields are plain values so a page can hold one of these,
 /// mutate a field per control event, and re-`apply` on every render.
 /// Not `Copy`: the search-within `query` owns a `String`.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+// `PartialEq` only (no `Eq`): `min_rating` is an `f64` (issue #61).
+#[derive(Debug, Clone, PartialEq, Default)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent filter toggles (missing-metadata/artwork, local-only, available-only)"
+)]
 pub struct CatalogFilters {
     /// Kind restriction; [`KindFilter::All`] by default.
     pub kind: KindFilter,
@@ -325,13 +487,42 @@ impl CatalogFilters {
         if !self.query.trim().is_empty() {
             count += 1;
         }
+        if !sanitize_genres(&self.genres).is_empty() {
+            count += 1;
+        }
+        if sanitize_min_rating(self.min_rating).is_some() {
+            count += 1;
+        }
+        if !matches!(self.watched, WatchedStatus::Any) {
+            count += 1;
+        }
+        if self.missing_metadata_only {
+            count += 1;
+        }
+        if self.missing_artwork_only {
+            count += 1;
+        }
+        if self.local_only {
+            count += 1;
+        }
+        if self.available_only {
+            count += 1;
+        }
         count
     }
 
     /// Whether `media` survives every filter (sort order not consulted).
-    /// `needle` is the trimmed, lowercased query (`apply` computes it
-    /// once); empty means no title restriction.
-    fn includes(&self, media: &MediaRef, needle: &str) -> bool {
+    /// `needle` is the trimmed, lowercased query (`apply_with_watched`
+    /// computes it once); empty means no title restriction.
+    /// `selected_genres` are the sanitized, lowercased selected genres.
+    fn includes(
+        &self,
+        media: &MediaRef,
+        needle: &str,
+        selected_genres: &[String],
+        min_rating: Option<f64>,
+        watched_keys: &HashSet<String>,
+    ) -> bool {
         if !needle.is_empty() && !media.title.to_lowercase().contains(needle) {
             return false;
         }
@@ -354,8 +545,208 @@ impl CatalogFilters {
                 return false;
             }
         }
-        media.seeds >= self.min_seeds
+        if media.seeds < self.min_seeds {
+            return false;
+        }
+        if !selected_genres.is_empty()
+            && !media.genres.iter().any(|genre| {
+                selected_genres
+                    .iter()
+                    .any(|w| w == &genre.trim().to_lowercase())
+            })
+        {
+            return false;
+        }
+        if let Some(floor) = min_rating {
+            if media
+                .rating
+                .is_none_or(|rating| !rating.is_finite() || rating < floor)
+            {
+                return false;
+            }
+        }
+        match self.watched {
+            WatchedStatus::Any => {}
+            WatchedStatus::Watched => {
+                if !media_is_watched(media, watched_keys) {
+                    return false;
+                }
+            }
+            WatchedStatus::Unwatched => {
+                if media_is_watched(media, watched_keys) {
+                    return false;
+                }
+            }
+        }
+        if self.missing_metadata_only && !media_is_missing_metadata(media) {
+            return false;
+        }
+        if self.missing_artwork_only && !media_is_missing_artwork(media) {
+            return false;
+        }
+        if self.local_only && media.source_label.trim() != "Local Library" {
+            return false;
+        }
+        if self.available_only && !media.available {
+            return false;
+        }
+        true
     }
+}
+
+/// Maximum named filter presets kept (issue #61), most recently saved
+/// surviving — mirroring the search-recents bound.
+pub const MAX_FILTER_PRESETS: usize = 10;
+
+/// Maximum preset-name length in chars (issue #61).
+pub const MAX_FILTER_PRESET_NAME_CHARS: usize = 40;
+
+/// A named snapshot of a [`CatalogFilters`] set (issue #61), persisted
+/// per-profile in settings alongside the active filter set.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FilterPreset {
+    /// Sanitized display name (see [`sanitize_filter_preset_name`]).
+    pub name: String,
+    /// The saved filter set (normalized on save/load).
+    pub filters: CatalogFilters,
+}
+
+impl FilterPreset {
+    /// `self` as a JSON object (`{"name": …, "filters": …}`) for
+    /// persistence; see [`filter_presets_from_json_value`].
+    #[must_use]
+    pub fn to_json_value(&self) -> Value {
+        json!({
+            "name": sanitize_filter_preset_name(&self.name).unwrap_or_default(),
+            "filters": self.filters.to_json_value(),
+        })
+    }
+
+    /// A preset from a persisted JSON value, or `None` when it carries
+    /// no usable name (see [`sanitize_filter_preset_name`]). A missing
+    /// or non-object `filters` value loads as the default filter set.
+    #[must_use]
+    pub fn from_json_value(value: &Value) -> Option<Self> {
+        let object = value.as_object()?;
+        let name = sanitize_filter_preset_name(object.get("name").and_then(Value::as_str)?)?;
+        let filters = object
+            .get("filters")
+            .map_or_else(CatalogFilters::default, CatalogFilters::from_json_value);
+        Some(Self { name, filters })
+    }
+}
+
+/// The sanitized preset name (issue #61): trimmed, truncated to
+/// [`MAX_FILTER_PRESET_NAME_CHARS`] chars, or `None` when blank after
+/// trimming. Pure.
+#[must_use]
+pub fn sanitize_filter_preset_name(name: &str) -> Option<String> {
+    let trimmed = name.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    Some(
+        trimmed
+            .chars()
+            .take(MAX_FILTER_PRESET_NAME_CHARS)
+            .collect::<String>(),
+    )
+}
+
+/// Sanitized presets (issue #61): names sanitized (blank dropped),
+/// case-insensitive duplicates dropped (first occurrence — the most
+/// recent, by [`upsert_filter_preset`] ordering — wins), filters
+/// normalized, bounded to [`MAX_FILTER_PRESETS`]. Pure.
+#[must_use]
+pub fn sanitize_filter_presets(presets: &[FilterPreset]) -> Vec<FilterPreset> {
+    let mut out: Vec<FilterPreset> = Vec::new();
+    for preset in presets {
+        let Some(name) = sanitize_filter_preset_name(&preset.name) else {
+            continue;
+        };
+        if out
+            .iter()
+            .any(|kept| kept.name.to_lowercase() == name.to_lowercase())
+        {
+            continue;
+        }
+        out.push(FilterPreset {
+            name,
+            filters: preset.filters.normalized(),
+        });
+        if out.len() >= MAX_FILTER_PRESETS {
+            break;
+        }
+    }
+    out
+}
+
+/// Save `filters` under `name` (issue #61, pure): the name is
+/// sanitized (a blank name changes nothing and returns `false`); an
+/// existing preset with the same name (case-insensitive) is replaced —
+/// latest casing wins — and the saved preset moves to the front,
+/// mirroring `search_recents::record`. The list is bounded to
+/// [`MAX_FILTER_PRESETS`]. Returns whether the list changed.
+pub fn upsert_filter_preset(
+    presets: &mut Vec<FilterPreset>,
+    name: &str,
+    filters: CatalogFilters,
+) -> bool {
+    let Some(name) = sanitize_filter_preset_name(name) else {
+        return false;
+    };
+    let before = presets.clone();
+    *presets = sanitize_filter_presets(presets);
+    let lowered = name.to_lowercase();
+    presets.retain(|preset| preset.name.to_lowercase() != lowered);
+    presets.insert(
+        0,
+        FilterPreset {
+            name,
+            filters: filters.normalized(),
+        },
+    );
+    presets.truncate(MAX_FILTER_PRESETS);
+    *presets != before
+}
+
+/// Remove the preset named `name` (case-insensitive, issue #61, pure).
+/// Returns whether the list changed.
+pub fn remove_filter_preset(presets: &mut Vec<FilterPreset>, name: &str) -> bool {
+    let Some(name) = sanitize_filter_preset_name(name) else {
+        return false;
+    };
+    let before = presets.clone();
+    let lowered = name.to_lowercase();
+    presets.retain(|preset| preset.name.to_lowercase() != lowered);
+    *presets != before
+}
+
+/// Presets as a JSON array for persistence (sanitized form; see
+/// [`filter_presets_from_json_value`]).
+#[must_use]
+pub fn filter_presets_to_json_value(presets: &[FilterPreset]) -> Value {
+    Value::Array(
+        sanitize_filter_presets(presets)
+            .iter()
+            .map(FilterPreset::to_json_value)
+            .collect(),
+    )
+}
+
+/// Presets from a persisted JSON value (issue #61): a non-array yields
+/// none; entries without a usable name are skipped individually and
+/// the rest are sanitized (see [`sanitize_filter_presets`]).
+#[must_use]
+pub fn filter_presets_from_json_value(value: &Value) -> Vec<FilterPreset> {
+    let Some(rows) = value.as_array() else {
+        return Vec::new();
+    };
+    let raw: Vec<FilterPreset> = rows
+        .iter()
+        .filter_map(FilterPreset::from_json_value)
+        .collect();
+    sanitize_filter_presets(&raw)
 }
 
 /// Which source the Explore page is browsing (issue #37).

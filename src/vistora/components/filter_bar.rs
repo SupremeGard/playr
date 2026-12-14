@@ -40,11 +40,37 @@ use gpui_kit::component::Sizable as _;
 use gpui_kit::{div, App, Entity, IntoElement, ParentElement as _, Styled as _, Window};
 
 use crate::vistora::services::catalog_service::{
-    CatalogFilters, KindFilter, SeedPreset, SortOrder, YearPreset,
+    cycle_genre_selection, sanitize_genres, CatalogFilters, FilterPreset, KindFilter, RatingPreset,
+    SeedPreset, SortOrder, WatchedStatus, YearPreset,
 };
 
 /// Filter-change callback (shell owns the `CatalogFilters` state).
 pub type SetFiltersHandler = Rc<dyn Fn(CatalogFilters, &mut Window, &mut App)>;
+
+/// Save-preset callback (shell persists the named snapshot; issue #61).
+pub type SavePresetHandler = Rc<dyn Fn(String, CatalogFilters, &mut Window, &mut App)>;
+
+/// Delete-preset callback (shell removes the named snapshot; issue #61).
+pub type DeletePresetHandler = Rc<dyn Fn(&str, &mut Window, &mut App)>;
+
+/// Page-supplied extras for the bar (issue #61): the genres present in
+/// the page's current items, the saved presets, and — only on pages
+/// whose filter set is the persisted one (Explore/Library) — the
+/// retained preset-name field plus save/delete callbacks. Search
+/// passes empty presets and no input/handlers, so no preset row
+/// renders there.
+pub struct FilterBarExtras<'a> {
+    /// Genres present in the page's current (unfiltered) items.
+    pub available_genres: &'a [String],
+    /// Saved filter presets, most recently saved first.
+    pub presets: &'a [FilterPreset],
+    /// Retained preset-name input (save row), when presets are offered.
+    pub preset_name_input: Option<&'a Entity<InputState>>,
+    /// Save callback for the preset row, when offered.
+    pub on_save_preset: Option<&'a SavePresetHandler>,
+    /// Delete callback for preset chips, when offered.
+    pub on_delete_preset: Option<&'a DeletePresetHandler>,
+}
 
 /// Element id for one bar control: `{prefix}-{suffix}`.
 fn button_id(prefix: &str, suffix: &str) -> String {
@@ -106,14 +132,171 @@ fn cycle_button(
         .on_click(move |_, window, cx| handler(next.clone(), window, cx))
 }
 
+/// On/off toggle label for a boolean criterion (issue #61).
+fn toggle_label(name: &str, on: bool) -> String {
+    format!("{name}: {}", if on { "On" } else { "Off" })
+}
+
+/// The issue-#61 criteria row: genre cycle (only when there is a
+/// genre to cycle to or away from), rating/watched cycles, and the
+/// missing-metadata / missing-artwork / local-only / available-only
+/// toggles — each dispatching a whole modified clone like the
+/// first-row cycles.
+fn criteria_row(
+    prefix: &str,
+    filters: &CatalogFilters,
+    on_set_filters: &SetFiltersHandler,
+    extras: &FilterBarExtras<'_>,
+) -> impl IntoElement {
+    let mut row = h_flex().gap_2();
+
+    let selected_genres = sanitize_genres(&filters.genres);
+    if !extras.available_genres.is_empty() || !selected_genres.is_empty() {
+        let genre_label = match selected_genres.len() {
+            0 => "Genre: Any".to_string(),
+            1 => format!("Genre: {}", selected_genres[0]),
+            count => format!("Genre: {count} selected"),
+        };
+        let next_genres = cycle_genre_selection(&filters.genres, extras.available_genres);
+        row = row.child(cycle_button(
+            button_id(prefix, "genre"),
+            genre_label,
+            filters.clone(),
+            move |next| next.genres.clone_from(&next_genres),
+            on_set_filters,
+        ));
+    }
+
+    let rating_label = RatingPreset::from_filters(filters).map_or_else(
+        || "Rating: Custom".to_string(),
+        |preset| format!("Rating: {}", preset.label()),
+    );
+    let next_rating =
+        RatingPreset::from_filters(filters).map_or(RatingPreset::Any, RatingPreset::next);
+    row = row.child(cycle_button(
+        button_id(prefix, "rating"),
+        rating_label,
+        filters.clone(),
+        move |next| next_rating.apply_to(next),
+        on_set_filters,
+    ));
+
+    let next_watched: WatchedStatus = filters.watched.next();
+    row = row.child(cycle_button(
+        button_id(prefix, "watched"),
+        format!("Watched: {}", filters.watched.label()),
+        filters.clone(),
+        move |next| next.watched = next_watched,
+        on_set_filters,
+    ));
+
+    let missing_metadata = filters.missing_metadata_only;
+    row = row.child(cycle_button(
+        button_id(prefix, "missing-metadata"),
+        toggle_label("Missing metadata", missing_metadata),
+        filters.clone(),
+        move |next| next.missing_metadata_only = !missing_metadata,
+        on_set_filters,
+    ));
+
+    let missing_artwork = filters.missing_artwork_only;
+    row = row.child(cycle_button(
+        button_id(prefix, "missing-artwork"),
+        toggle_label("Missing artwork", missing_artwork),
+        filters.clone(),
+        move |next| next.missing_artwork_only = !missing_artwork,
+        on_set_filters,
+    ));
+
+    let local_only = filters.local_only;
+    row = row.child(cycle_button(
+        button_id(prefix, "local-only"),
+        toggle_label("Local only", local_only),
+        filters.clone(),
+        move |next| next.local_only = !local_only,
+        on_set_filters,
+    ));
+
+    let available_only = filters.available_only;
+    row = row.child(cycle_button(
+        button_id(prefix, "available-only"),
+        toggle_label("Available only", available_only),
+        filters.clone(),
+        move |next| next.available_only = !available_only,
+        on_set_filters,
+    ));
+
+    row
+}
+
+/// The saved-presets row (issue #61): one apply chip per preset (plus
+/// a delete button when the page offers deletion) and, when a
+/// preset-name input + save handler are supplied, the save controls
+/// snapshotting the page's current filters under the typed name.
+fn presets_row(
+    prefix: &str,
+    filters: &CatalogFilters,
+    on_set_filters: &SetFiltersHandler,
+    extras: &FilterBarExtras<'_>,
+) -> impl IntoElement {
+    let mut row = h_flex().gap_2();
+    for (index, preset) in extras.presets.iter().enumerate() {
+        let handler = on_set_filters.clone();
+        let preset_filters = preset.filters.clone();
+        row = row.child(
+            Button::new(button_id(prefix, &format!("preset-{index}")))
+                .small()
+                .label(preset.name.clone())
+                .on_click(move |_, window, cx| handler(preset_filters.clone(), window, cx)),
+        );
+        if let Some(on_delete) = extras.on_delete_preset {
+            let handler = on_delete.clone();
+            let name = preset.name.clone();
+            row = row.child(
+                Button::new(button_id(prefix, &format!("preset-delete-{index}")))
+                    .ghost()
+                    .small()
+                    .label("×")
+                    .on_click(move |_, window, cx| handler(&name, window, cx)),
+            );
+        }
+    }
+    if let (Some(input), Some(on_save)) = (extras.preset_name_input, extras.on_save_preset) {
+        let handler = on_save.clone();
+        let input = input.clone();
+        let current = filters.clone();
+        row = row
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(Input::new(&input).id(button_id(prefix, "preset-name"))),
+            )
+            .child(
+                Button::new(button_id(prefix, "preset-save"))
+                    .ghost()
+                    .small()
+                    .label("Save preset")
+                    .on_click(move |_, window, cx| {
+                        let name = input.read(cx).value().to_string();
+                        handler(name, current.clone(), window, cx);
+                    }),
+            );
+    }
+    row
+}
+
 /// Kind/quality/year/seeds/sort/clear controls reflecting the active
-/// filters, plus the optional search-within input row. Each button
-/// dispatches a whole modified [`CatalogFilters`] clone.
+/// filters, the issue-#61 criteria row, the saved-presets row (when
+/// the page offers presets), plus the optional search-within input
+/// row. Each button dispatches a whole modified [`CatalogFilters`]
+/// clone.
 pub fn filter_bar(
     filters: &CatalogFilters,
     on_set_filters: &SetFiltersHandler,
     prefix: &str,
     query_input: Option<&Entity<InputState>>,
+    extras: &FilterBarExtras<'_>,
 ) -> impl IntoElement {
     let quality_label = filters.min_quality.map_or_else(
         || "Quality: Any".to_string(),

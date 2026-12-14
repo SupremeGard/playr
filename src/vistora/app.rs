@@ -469,6 +469,9 @@ pub struct VistoraView {
     /// `catalog_filters.query` (subscription writes in, the filter
     /// handler writes back on Clear so the field empties with it).
     explore_query: Entity<InputState>,
+    /// Preset-name field for the filter-bar preset row (issue #61);
+    /// retained like `explore_query`, shared by Explore and Library.
+    filter_preset_name: Entity<InputState>,
     _subscriptions: Vec<Subscription>,
     tasks: Vec<Task<()>>,
 
@@ -510,6 +513,11 @@ pub struct VistoraView {
     trending_tv: Vec<MediaRef>,
     popular_movies: Vec<MediaRef>,
     popular_tv: Vec<MediaRef>,
+    /// Catalog-row load lifecycle (#56): `Loading` from view creation
+    /// until the TMDB fetch (or its API-key early return) completes, so
+    /// Home can show honest skeleton rows instead of silently empty
+    /// sections.
+    trending_state: LoadState,
     catalog_filters: CatalogFilters,
     /// Explore source tab (issue #37): Library by default.
     explore_source: ExploreSource,
@@ -4265,6 +4273,74 @@ impl VistoraView {
         self.save_player_settings_quiet();
     }
 
+    /// Persist a newly chosen subtitle size/delay or audio track
+    /// (issue #55): immediate, on the explicit player change only
+    /// (mirroring [`Self::persist_playback_speed`]), never
+    /// speculatively on session open. The per-title subtitle-pref
+    /// intent flag is set by the command handlers, unchanged.
+    fn persist_subtitle_size(&mut self, size: u32) {
+        store_subtitle_size_pref(&mut self.settings, size);
+        self.save_player_settings_quiet();
+    }
+
+    fn persist_subtitle_delay(&mut self, delay: f64) {
+        store_subtitle_delay_pref(&mut self.settings, delay);
+        self.save_player_settings_quiet();
+    }
+
+    fn persist_audio_track(&mut self, index: usize) {
+        store_audio_track_pref(&mut self.settings, index);
+        self.save_player_settings_quiet();
+    }
+
+    /// Persist the active Explore/Library filter set (issue #61) into
+    /// settings and save quietly. Called from the filter-bar handler
+    /// only — never per search-within keystroke (the query rides
+    /// along on the next bar change). While PIN-locked or
+    /// boot-blocked this writes nothing at all (issue #58/#51):
+    /// no filter state persists behind the gate.
+    fn persist_catalog_filters(&mut self) {
+        if self.pin_gate.is_some() || self.profile_boot_error.is_some() {
+            return;
+        }
+        self.settings.catalog_filters = self.catalog_filters.normalized();
+        self.save_player_settings_quiet();
+    }
+
+    /// Save `filters` as a named preset in settings (issue #61),
+    /// guarded exactly like [`persist_catalog_filters`](Self::persist_catalog_filters).
+    fn persist_filter_preset(&mut self, name: &str, filters: CatalogFilters) {
+        if self.pin_gate.is_some() || self.profile_boot_error.is_some() {
+            return;
+        }
+        if upsert_filter_preset(&mut self.settings.filter_presets, name, filters) {
+            self.save_player_settings_quiet();
+        }
+    }
+
+    /// Delete a named preset from settings (issue #61), guarded
+    /// exactly like [`persist_catalog_filters`](Self::persist_catalog_filters).
+    fn remove_filter_preset_by_name(&mut self, name: &str) {
+        if self.pin_gate.is_some() || self.profile_boot_error.is_some() {
+            return;
+        }
+        if remove_filter_preset(&mut self.settings.filter_presets, name) {
+            self.save_player_settings_quiet();
+        }
+    }
+
+    /// Enter in the preset-name field (issue #61): snapshot the
+    /// current Explore/Library filter set under the typed name and
+    /// clear the field. Blank names change nothing (the pure upsert
+    /// rejects them); the field is cleared either way.
+    fn submit_filter_preset_name(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let name = Self::raw_input_value(&self.filter_preset_name.clone(), cx);
+        let filters = self.catalog_filters.clone();
+        self.persist_filter_preset(&name, filters);
+        Self::clear_input(&self.filter_preset_name.clone(), window, cx);
+        cx.notify();
+    }
+
     /// Resolve verified episode-nav flags in the background when the
     /// loaded list could not seed them (issue #36): one TVMaze fetch
     /// via [`episode_service::episode_neighbors`], guarded by the
@@ -5985,10 +6061,16 @@ impl VistoraView {
         watchlisted: &dyn Fn(&str) -> bool,
         cx: &mut App,
     ) -> gpui_kit::AnyElement {
+        let watched_keys = history_service::completed_watched_keys(&self.history);
         pages::explore::render(
             &self.library,
             &self.library_state,
             self.catalog_filters.clone(),
+            &watched_keys,
+            &self.settings.filter_presets,
+            &self.filter_preset_name,
+            &handlers.save_filter_preset,
+            &handlers.delete_filter_preset,
             columns,
             watchlisted,
             handlers.open.clone(),
@@ -6018,11 +6100,13 @@ impl VistoraView {
         watchlisted: &dyn Fn(&str) -> bool,
         cx: &mut App,
     ) -> gpui_kit::AnyElement {
+        let watched_keys = history_service::completed_watched_keys(&self.history);
         pages::search::render(
             &self.search_state,
             &self.search_results,
             &self.recent_searches,
             self.search_filters.clone(),
+            &watched_keys,
             columns,
             watchlisted,
             handlers.open.clone(),
@@ -6225,11 +6309,14 @@ impl VistoraView {
     fn build_filter_handlers(
         entity: &Entity<Self>,
         explore_query: &Entity<InputState>,
+        preset_name_input: &Entity<InputState>,
     ) -> (
         pages::explore::SetFiltersHandler,
         pages::explore::SetFiltersHandler,
         pages::explore::SetSourceHandler,
         pages::explore::LoadMoreHandler,
+        components::filter_bar::SavePresetHandler,
+        components::filter_bar::DeletePresetHandler,
     ) {
         let on_set_filters: pages::explore::SetFiltersHandler = {
             let entity = entity.clone();
@@ -6243,6 +6330,9 @@ impl VistoraView {
                     // stay client-side over the accumulated pages).
                     let kind_changed = filters.kind != view.catalog_filters.kind;
                     view.catalog_filters = filters;
+                    // Issue #61: the Explore/Library set persists on
+                    // every bar change (PIN/boot guarded inside).
+                    view.persist_catalog_filters();
                     if kind_changed && view.explore_source.is_remote() {
                         view.start_explore_fetch(1, false, cx);
                     }
@@ -6280,11 +6370,40 @@ impl VistoraView {
                 });
             })
         };
+        // Issue #61 preset save/delete: mutate the persisted preset
+        // list (PIN/boot guarded inside the view methods) and clear
+        // the name field after a save attempt.
+        let on_save_filter_preset: components::filter_bar::SavePresetHandler = {
+            let entity = entity.clone();
+            let preset_name_input = preset_name_input.clone();
+            Rc::new(move |name, filters, window, cx| {
+                entity.update(cx, |view, cx| {
+                    view.persist_filter_preset(&name, filters);
+                    cx.notify();
+                });
+                preset_name_input.update(cx, |state, cx| {
+                    if !state.value().is_empty() {
+                        state.set_value(String::new(), window, cx);
+                    }
+                });
+            })
+        };
+        let on_delete_filter_preset: components::filter_bar::DeletePresetHandler = {
+            let entity = entity.clone();
+            Rc::new(move |name, _window, cx| {
+                entity.update(cx, |view, cx| {
+                    view.remove_filter_preset_by_name(name);
+                    cx.notify();
+                });
+            })
+        };
         (
             on_set_filters,
             on_set_search_filters,
             on_set_explore_source,
             on_load_more_explore,
+            on_save_filter_preset,
+            on_delete_filter_preset,
         )
     }
 
@@ -6383,8 +6502,14 @@ impl VistoraView {
                 });
             })
         };
-        let (on_set_filters, on_set_search_filters, on_set_explore_source, on_load_more_explore) =
-            Self::build_filter_handlers(entity, explore_query);
+        let (
+            on_set_filters,
+            on_set_search_filters,
+            on_set_explore_source,
+            on_load_more_explore,
+            on_save_filter_preset,
+            on_delete_filter_preset,
+        ) = Self::build_filter_handlers(entity, explore_query, preset_name_input);
         let on_recent_search: pages::search::RecentHandler = {
             let entity = entity.clone();
             let search_input = search_input.clone();
@@ -7270,56 +7395,88 @@ struct PageHandlers {
     set_search_filters: pages::explore::SetFiltersHandler,
     set_explore_source: pages::explore::SetSourceHandler,
     load_more_explore: pages::explore::LoadMoreHandler,
+    save_filter_preset: components::filter_bar::SavePresetHandler,
+    delete_filter_preset: components::filter_bar::DeletePresetHandler,
     recent_search: pages::search::RecentHandler,
+    clear_search_recents: pages::search::ClearRecentsHandler,
+    profile_action: pages::settings::ProfileActionHandler,
+    storage_action: pages::settings::StorageActionHandler,
+    collection_action: pages::collection::CollectionActionHandler,
     save_settings: pages::settings::SettingsHandler,
     cycle_quality: pages::settings::SettingsHandler,
     cycle_playback: pages::settings::SettingsHandler,
+    toggle_autoplay: pages::settings::SettingsHandler,
+    cycle_autoplay_countdown: pages::settings::SettingsHandler,
+    cycle_subtitle_size: pages::settings::SettingsHandler,
+    subtitle_delay_down: pages::settings::SettingsHandler,
+    subtitle_delay_up: pages::settings::SettingsHandler,
     report: pages::details::ReportHandler,
+    rate: pages::details::RatingHandler,
     player: pages::player::PlayerHandler,
     rescan_library: pages::library::RescanHandler,
+    cancel_library_scan: pages::library::RescanHandler,
+    toggle_duplicate_view: pages::library::RescanHandler,
+    toggle_hash_duplicates: pages::library::RescanHandler,
+    hash_duplicate_action: pages::library::RescanHandler,
+    toggle_hash_setting: pages::settings::SettingsHandler,
 }
 
 impl Render for VistoraView {
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one shell render; mechanical wiring additions (issue #61) should not force a split"
+    )]
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let entity = cx.entity().clone();
 
-        let (on_select, on_toggle, handlers) =
-            Self::build_handlers(&entity, &self.explore_query, &self.search);
+        let (on_select, on_toggle, handlers) = Self::build_handlers(
+            &entity,
+            &self.explore_query,
+            &self.filter_preset_name,
+            &self.search,
+        );
 
         let fullscreen_player = self.sync_fullscreen_layout(window);
-        let show_mini_player = mini_player_should_show(self.player_webview.is_some(), self.page);
-        let status_to_show = if fullscreen_player {
+        // Issue #58 PIN gate: while locked, the gate surface below is the
+        // only child — titlebar/topbar/sidebar/content/mini-player are all
+        // suppressed, and the page content is not even built.
+        let pin_gate_active = self.pin_gate.is_some();
+        let show_mini_player =
+            !pin_gate_active && mini_player_should_show(self.player_webview.is_some(), self.page);
+        let status_to_show = if fullscreen_player || pin_gate_active {
             None
         } else {
             self.status.clone()
         };
 
-        let content = self.render_page(&handlers, window, cx);
-        // The player needs a definite height: inside the scroll container
-        // its flex-1 video area would otherwise collapse to the WebView's
-        // intrinsic (zero) size. Other pages size to their content.
-        let content = if self.page == Page::Player {
-            div().h_full().child(content).into_any_element()
-        } else {
-            content
-        };
+        let on_palette_run = Self::build_palette_run_handler(&entity);
+
+        // Boot PIN gate element (issue #58), prebuilt as an owned element
+        // so the `when` below can mount it without borrowing the gate.
+        let pin_gate_element = self.render_pin_gate(&entity, cx);
+
+        let content = self.render_gated_content(&handlers, window, cx, pin_gate_active);
 
         v_flex()
             .track_focus(&self.focus)
-            .key_context(if self.page == Page::Player {
-                pages::player::PLAYER_CONTEXT
-            } else {
-                super::navigation::CONTEXT
-            })
+            .key_context(self.root_key_context())
             .on_action(cx.listener(Self::on_quit))
             .on_action(cx.listener(Self::on_toggle_sidebar))
             .on_action(cx.listener(Self::on_focus_search))
+            .on_action(cx.listener(Self::on_focus_palette))
+            .on_key_down(cx.listener(Self::on_palette_key_down))
             .on_action(cx.listener(Self::on_player_toggle))
             .on_action(cx.listener(Self::on_player_seek_back))
             .on_action(cx.listener(Self::on_player_seek_forward))
             .on_action(cx.listener(Self::on_player_fullscreen))
             .on_action(cx.listener(Self::on_player_mute))
+            .on_action(cx.listener(Self::on_player_volume_up))
+            .on_action(cx.listener(Self::on_player_volume_down))
+            .on_action(cx.listener(Self::on_player_cycle_speed))
+            .on_action(cx.listener(Self::on_player_next_episode))
+            .on_action(cx.listener(Self::on_player_prev_episode))
             .on_action(cx.listener(Self::on_player_back))
+            .on_key_down(cx.listener(Self::on_player_digit_key_down))
             .on_mouse_move(cx.listener(Self::on_pointer_move))
             .on_mouse_down(
                 gpui_kit::MouseButton::Left,

@@ -41,11 +41,15 @@ use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::Sizable as _;
 use gpui_kit::{div, App, Entity, IntoElement, ParentElement as _, Styled as _, Window};
 
-use crate::vistora::components::filter_bar::filter_bar;
+use crate::vistora::components::filter_bar::{
+    filter_bar, DeletePresetHandler, FilterBarExtras, SavePresetHandler,
+};
 use crate::vistora::components::poster_card::{poster_card, OpenHandler, WatchlistHandler};
 use crate::vistora::components::states::{empty_state, error_state, loading_state};
 use crate::vistora::pages::history::LoadState;
-use crate::vistora::services::catalog_service::{CatalogFilters, ExploreSource, PagedCatalog};
+use crate::vistora::services::catalog_service::{
+    available_genres, CatalogFilters, ExploreSource, FilterPreset, PagedCatalog,
+};
 use crate::vistora::services::MediaRef;
 
 /// Filter-change callback (shell owns the `CatalogFilters` state).
@@ -145,6 +149,7 @@ fn grid_rows(
 fn remote_body(
     source: ExploreSource,
     filters: &CatalogFilters,
+    watched_keys: &HashSet<String>,
     columns: usize,
     watchlisted: &dyn Fn(&str) -> bool,
     on_open: &OpenHandler,
@@ -182,7 +187,7 @@ fn remote_body(
             ));
         }
     } else {
-        let visible = filters.apply(remote.catalog.items());
+        let visible = filters.apply_with_watched(remote.catalog.items(), watched_keys);
         if visible.is_empty() {
             page = page.child(empty_state(
                 "Nothing matches these filters in the loaded results",
@@ -253,10 +258,19 @@ fn remote_body(
 /// field owned by the shell.
 // DTO + handler (+ column count) params passed directly, as on other pages.
 #[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::implicit_hasher,
+    reason = "the shell passes the standard HashSet from completed_watched_keys"
+)]
 pub fn render(
     library: &[MediaRef],
     library_state: &LoadState,
     filters: CatalogFilters,
+    watched_keys: &HashSet<String>,
+    presets: &[FilterPreset],
+    preset_name_input: &Entity<InputState>,
+    on_save_preset: &SavePresetHandler,
+    on_delete_preset: &DeletePresetHandler,
     columns: usize,
     watchlisted: &dyn Fn(&str) -> bool,
     on_open: OpenHandler,
@@ -315,11 +329,12 @@ pub fn render(
             div()
                 .text_xs()
                 .text_color(cx.theme().muted_foreground)
-                .child("Filtering loaded results only: the text, year, quality and seed filters and the sort apply client-side to the TMDB pages loaded so far. Use Load more for the next page."),
+                .child("Filtering loaded results only: all filters above and the sort apply client-side to the TMDB pages loaded so far. Use Load more for the next page."),
         );
         page = page.child(remote_body(
             source,
             &filters,
+            watched_keys,
             columns,
             watchlisted,
             &on_open,
@@ -335,7 +350,7 @@ pub fn render(
                 .text_color(cx.theme().muted_foreground)
                 .child("Filtering your local library. Local files carry filename metadata only, so year/quality filters match titles the catalog has described, and seed floors exclude local files (0 seeds)."),
         );
-        let visible = filters.apply(library);
+        let visible = filters.apply_with_watched(library, watched_keys);
         if *library_state == LoadState::Loading && library.is_empty() {
             page = page.child(loading_state("your library", cx));
         } else if library.is_empty() {

@@ -123,11 +123,20 @@ fn render_result_cell(
 // into a params struct would not add safety at this call-site count (see home.rs).
 /// Render the Search page body (the input lives in the top bar).
 #[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_lines,
+    reason = "one page render (issue #64 grouped + grid branches); splitting would bury the state match"
+)]
+#[allow(
+    clippy::implicit_hasher,
+    reason = "the shell passes the standard HashSet from completed_watched_keys"
+)]
 pub fn render(
     state: &SearchState,
     results: &[MediaRef],
     recents: &[String],
     filters: CatalogFilters,
+    watched_keys: &HashSet<String>,
     columns: usize,
     watchlisted: &dyn Fn(&str) -> bool,
     on_open: OpenHandler,
@@ -169,7 +178,7 @@ pub fn render(
             page = page.child(error_state(message, cx));
         }
         SearchState::Ready { query, kind } => {
-            let visible = filters.apply(results);
+            let visible = filters.apply_with_watched(results, watched_keys);
             let active_filter_count = filters.active_filter_count();
             let header = if active_filter_count > 0 {
                 format!(
@@ -193,7 +202,25 @@ pub fn render(
             // Shared filter bar (no search-within input here: the
             // query already lives in the shell top bar, so
             // `search_filters.query` stays empty by construction).
-            page = page.child(filter_bar(&filters, &on_set_filters, "search-filter", None));
+            // Issue #61: criteria controls apply here too (genres from
+            // the results at hand), but the preset row does not —
+            // search narrowing is session-only in the shell, while
+            // presets belong to the persisted Explore/Library set.
+            let genres = available_genres(results);
+            let bar_extras = FilterBarExtras {
+                available_genres: &genres,
+                presets: &[],
+                preset_name_input: None,
+                on_save_preset: None,
+                on_delete_preset: None,
+            };
+            page = page.child(filter_bar(
+                &filters,
+                &on_set_filters,
+                "search-filter",
+                None,
+                &bar_extras,
+            ));
             if results.is_empty() {
                 page = page.child(empty_state(
                     "No matches",

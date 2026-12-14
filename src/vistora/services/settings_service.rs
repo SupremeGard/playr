@@ -33,6 +33,10 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{json, Value};
 
+use super::catalog_service::{
+    filter_presets_from_json_value, filter_presets_to_json_value, sanitize_filter_presets,
+    CatalogFilters, FilterPreset,
+};
 use super::playback_decision::PlaybackMode;
 use crate::history;
 use crate::media::Height;
@@ -578,58 +582,20 @@ fn save_to(path: &Path, settings: &UserSettings) -> Result<(), String> {
     }
     let text =
         serde_json::to_string_pretty(&to_json_value(&normalized)).map_err(|e| e.to_string())?;
-    let temp = path.with_extension("json.tmp");
-    write_settings_temp(&temp, &format!("{text}\n"))?;
-    fs::rename(&temp, path).map_err(|e| {
-        let _ = fs::remove_file(&temp);
-        e.to_string()
-    })?;
-    Ok(())
-}
-
-/// Write `contents` to the sibling temp file at `temp`.
-///
-/// On unix the file is created owner-only (`0600`) via
-/// [`OpenOptionsExt::mode`](std::os::unix::fs::OpenOptionsExt::mode)
-/// and immediately tightened with an explicit `set_permissions(0o600)`
-/// (a stale temp file from an older build would otherwise keep its
-/// looser mode, since `mode` applies only at creation). Tightening
-/// happens before any content is written. On non-unix targets this is
-/// a plain `fs::write`.
-///
-/// # Errors
-/// `Err(message)` when the temp file cannot be created or written.
-fn write_settings_temp(temp: &Path, contents: &str) -> Result<(), String> {
-    #[cfg(unix)]
-    {
-        use std::io::Write as _;
-        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-
-        let mut file = fs::OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .mode(0o600)
-            .open(temp)
-            .map_err(|e| e.to_string())?;
-        file.set_permissions(fs::Permissions::from_mode(0o600))
-            .map_err(|e| e.to_string())?;
-        file.write_all(contents.as_bytes())
-            .map_err(|e| e.to_string())?;
-    }
-    #[cfg(not(unix))]
-    {
-        fs::write(temp, contents).map_err(|e| e.to_string())?;
-    }
-    Ok(())
+    // Unique O_EXCL temp (pid+nanos+seq), 0600 at creation on unix,
+    // renamed over `path`; temp cleaned on failure.
+    crate::util::atomic_write_unique(path, format!("{text}\n").as_bytes(), true)
+        .map_err(|e| e.to_string())
 }
 
 /// `settings` as a JSON object (the normalized form), for persistence/tests.
 ///
 /// Keys are `player`, `quality_cap`, `subtitle_lang`, `library_dirs`,
 /// `ytdlp_bin`, `tmdb_api_key`, `vpn_iface`, `playback_mode`,
-/// `embedded_player`, `safe_filter` and `autoplay_next_episode`; unset
-/// options serialize as `null`.
+/// `embedded_player`, `safe_filter`, `autoplay_next_episode`,
+/// `catalog_filters`, `filter_presets` (issue #61),
+/// `hash_duplicates` (issue #62) and `artwork_cache_cap_mib`
+/// (issue #68); unset options serialize as `null`.
 ///
 /// Both `playback_mode` (via [`PlaybackMode::as_str`]) and the legacy
 /// `embedded_player` mirror (`playback_mode != AlwaysExternal`, via
@@ -650,10 +616,18 @@ pub fn to_json_value(settings: &UserSettings) -> Value {
         "embedded_player": settings.embedded_player,
         "safe_filter": settings.safe_filter,
         "autoplay_next_episode": settings.autoplay_next_episode,
+        "autoplay_countdown_secs": settings.autoplay_countdown_secs,
         "profile": settings.profile,
         "playback_speed": settings.playback_speed,
         "player_volume": settings.player_volume,
         "player_muted": settings.player_muted,
+        "audio_track": settings.audio_track,
+        "subtitle_size": settings.subtitle_size,
+        "subtitle_delay_secs": settings.subtitle_delay_secs,
+        "catalog_filters": settings.catalog_filters.to_json_value(),
+        "filter_presets": filter_presets_to_json_value(&settings.filter_presets),
+        "hash_duplicates": settings.hash_duplicates,
+        "artwork_cache_cap_mib": settings.artwork_cache_cap_mib,
     })
 }
 
@@ -1699,5 +1673,180 @@ mod tests {
             corrupt_backups(dir.path(), "vistora-settings.json").len(),
             0
         );
+    }
+
+    // ---- Issue #61: persisted catalog filters + presets ----
+
+    use crate::vistora::services::catalog_service::{CatalogFilters, FilterPreset, WatchedStatus};
+
+    fn filters_with_preset() -> (CatalogFilters, Vec<FilterPreset>) {
+        (
+            CatalogFilters {
+                min_rating: Some(7.5),
+                genres: vec!["Drama".to_string()],
+                watched: WatchedStatus::Unwatched,
+                available_only: true,
+                ..CatalogFilters::default()
+            },
+            vec![FilterPreset {
+                name: "Weekend".to_string(),
+                filters: CatalogFilters {
+                    genres: vec!["Comedy".to_string()],
+                    ..CatalogFilters::default()
+                },
+            }],
+        )
+    }
+
+    #[test]
+    fn issue61_filter_fields_default_and_legacy_files_load_them() {
+        let defaults = UserSettings::default();
+        assert_eq!(defaults.catalog_filters, CatalogFilters::default());
+        assert_eq!(defaults.filter_presets, [] as [FilterPreset; 0]);
+        // Legacy files without the keys load defaults for the new fields.
+        for value in [json!({}), json!({ "player": "mpv" })] {
+            let loaded = from_json_value(&value);
+            assert_eq!(loaded.catalog_filters, CatalogFilters::default(), "{value}");
+            assert!(loaded.filter_presets.is_empty(), "{value}");
+        }
+        // Wrong-typed containers fall back per-field, neighbours intact.
+        let loaded = from_json_value(&json!({
+            "player": "mpv",
+            "catalog_filters": "nope",
+            "filter_presets": 42,
+        }));
+        assert_eq!(loaded.player, "mpv");
+        assert_eq!(loaded.catalog_filters, CatalogFilters::default());
+        assert_eq!(loaded.filter_presets, [] as [FilterPreset; 0]);
+    }
+
+    #[test]
+    fn issue61_filters_and_presets_roundtrip_through_json() {
+        let (filters, presets) = filters_with_preset();
+        let settings = UserSettings {
+            catalog_filters: filters,
+            filter_presets: presets,
+            ..UserSettings::default()
+        };
+        let value = to_json_value(&settings);
+        assert_eq!(value["catalog_filters"]["min_rating"], 7.5);
+        assert_eq!(value["catalog_filters"]["watched"], "unwatched");
+        assert_eq!(value["filter_presets"][0]["name"], "Weekend");
+        assert_eq!(from_json_value(&value), settings);
+        assert_eq!(
+            from_json_value(&to_json_value(&UserSettings::default())),
+            UserSettings::default()
+        );
+    }
+
+    #[test]
+    fn issue61_normalized_sanitizes_filters_and_presets() {
+        let settings = UserSettings {
+            catalog_filters: CatalogFilters {
+                min_rating: Some(f64::INFINITY),
+                min_seeds: -4,
+                genres: vec![" Drama ".to_string(), "drama".to_string()],
+                ..CatalogFilters::default()
+            },
+            filter_presets: vec![
+                FilterPreset {
+                    name: "  ".to_string(),
+                    filters: CatalogFilters::default(),
+                },
+                FilterPreset {
+                    name: format!(" {}", "x".repeat(50)),
+                    filters: CatalogFilters {
+                        min_rating: Some(99.0),
+                        ..CatalogFilters::default()
+                    },
+                },
+                FilterPreset {
+                    name: "x".repeat(50),
+                    filters: CatalogFilters::default(),
+                },
+            ],
+            ..UserSettings::default()
+        };
+        let normalized = settings.normalized();
+        assert_eq!(normalized.catalog_filters.min_rating, None);
+        assert_eq!(normalized.catalog_filters.min_seeds, 0);
+        assert_eq!(normalized.catalog_filters.genres, ["Drama"]);
+        assert_eq!(normalized.filter_presets.len(), 1);
+        assert_eq!(normalized.filter_presets[0].name.chars().count(), 40);
+        assert_eq!(normalized.filter_presets[0].filters.min_rating, Some(10.0));
+    }
+
+    #[test]
+    fn issue61_two_profiles_keep_independent_filters_via_save_to() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let alice_path = dir
+            .path()
+            .join("profiles")
+            .join("alice")
+            .join("vistora-settings.json");
+        let bob_path = dir
+            .path()
+            .join("profiles")
+            .join("bob")
+            .join("vistora-settings.json");
+        let (alice_filters, alice_presets) = filters_with_preset();
+        let alice = UserSettings {
+            profile: "alice".to_string(),
+            catalog_filters: alice_filters,
+            filter_presets: alice_presets,
+            ..UserSettings::default()
+        };
+        let bob_filters = CatalogFilters {
+            local_only: true,
+            ..CatalogFilters::default()
+        };
+        let bob = UserSettings {
+            profile: "bob".to_string(),
+            catalog_filters: bob_filters,
+            ..UserSettings::default()
+        };
+        save_to(&alice_path, &alice).expect("save alice");
+        save_to(&bob_path, &bob).expect("save bob");
+        let loaded_alice = load_from(&alice_path);
+        let loaded_bob = load_from(&bob_path);
+        assert_eq!(loaded_alice, alice.normalized());
+        assert_eq!(loaded_bob, bob.normalized());
+        assert_ne!(loaded_alice.catalog_filters, loaded_bob.catalog_filters);
+        assert_eq!(loaded_alice.filter_presets.len(), 1);
+        assert_eq!(loaded_bob.filter_presets, [] as [FilterPreset; 0]);
+        // Re-saving alice's changed filters does not touch bob's file.
+        let alice_changed = UserSettings {
+            catalog_filters: CatalogFilters::default(),
+            filter_presets: Vec::new(),
+            ..alice.clone()
+        };
+        save_to(&alice_path, &alice_changed).expect("re-save alice");
+        assert_eq!(load_from(&bob_path), bob.normalized());
+        assert_eq!(load_from(&alice_path), alice_changed.normalized());
+    }
+
+    #[test]
+    fn issue62_hash_duplicates_defaults_off_and_loads_legacy_as_off() {
+        // Opt-in only (issue #62): default, legacy files without the
+        // key, and wrong-typed values all load as off.
+        assert!(!UserSettings::default().hash_duplicates);
+        assert_eq!(
+            to_json_value(&UserSettings::default())["hash_duplicates"],
+            false
+        );
+        assert!(!from_json_value(&json!({})).hash_duplicates);
+        assert!(!from_json_value(&json!({ "player": "mpv" })).hash_duplicates);
+        assert!(!from_json_value(&json!({ "hash_duplicates": "yes" })).hash_duplicates);
+        assert!(!from_json_value(&json!({ "hash_duplicates": 1 })).hash_duplicates);
+        assert!(!from_json_value(&json!({ "hash_duplicates": null })).hash_duplicates);
+        // An explicit true survives a round-trip and normalization.
+        assert!(from_json_value(&json!({ "hash_duplicates": true })).hash_duplicates);
+        let on = UserSettings {
+            hash_duplicates: true,
+            ..UserSettings::default()
+        };
+        assert_eq!(from_json_value(&to_json_value(&on)), on);
+        assert!(on.normalized().hash_duplicates);
+        assert!(!UserSettings::default().normalized().hash_duplicates);
     }
 }
