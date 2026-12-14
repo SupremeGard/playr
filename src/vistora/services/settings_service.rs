@@ -304,10 +304,25 @@ pub fn settings_path_for_profile(profile: Option<&str>) -> PathBuf {
     })
 }
 
-/// The active profile's settings, in boot order (issue #32): a valid
+/// The active profile's settings, in boot order (issue #32), failing
+/// closed on an invalid explicit profile (issue #51): a valid
 /// `$PLAYR_PROFILE` wins; else the canonical settings file's `profile`
 /// field selects a named profile whose settings are loaded instead;
-/// else (default profile) the canonical settings themselves.
+/// else (no explicit profile anywhere) the canonical settings
+/// themselves are the legitimate default profile.
+///
+/// # Errors
+/// `Err(message)` — and no settings are loaded at all — when an
+/// explicitly-set profile is invalid (non-blank `$PLAYR_PROFILE`, or a
+/// non-blank/invalid/wrong-typed `profile` field in the canonical
+/// file), or when the selected named profile's directory fails the
+/// symlink-containment check (`history::check_profile_dir`). The
+/// caller (the Vistora shell) surfaces the message and refuses to
+/// load or write any profile state for that boot, rather than
+/// silently falling back to the default profile and recording
+/// history/watchlist/settings there. The tolerant core path helpers
+/// (`history::default_history_path` & friends, used by the CLI) are
+/// unchanged; fail-closed lives here, at the GUI boot layer.
 ///
 /// When a named profile is selected, the returned settings carry that
 /// slug in `profile` even if the profile's file was missing (fresh
@@ -315,39 +330,82 @@ pub fn settings_path_for_profile(profile: Option<&str>) -> PathBuf {
 /// The GUI calls this once at construction and mirrors a
 /// settings-selected slug into `$PLAYR_PROFILE` there, so sibling
 /// services (history/watchlist/recents) resolve the same profile.
-#[must_use]
-pub fn load_for_boot() -> UserSettings {
-    load_for_boot_from(
-        &canonical_settings_path(),
-        history::env_profile().as_deref(),
-        &|slug| settings_path_for_profile(Some(slug)),
-    )
+pub fn load_for_boot() -> Result<UserSettings, String> {
+    let canonical = canonical_settings_path();
+    let profiles_root = canonical
+        .parent()
+        .map_or_else(|| PathBuf::from("profiles"), |dir| dir.join("profiles"));
+    let raw_env =
+        std::env::var_os(history::PROFILE_ENV).map(|value| value.to_string_lossy().into_owned());
+    load_for_boot_from(&canonical, raw_env.as_deref(), &profiles_root, &|slug| {
+        settings_path_for_profile(Some(slug))
+    })
+}
+
+/// The canonical file's raw `profile` field, strictly (issue #51):
+/// `Ok(None)` when the file is missing/corrupt/non-object (no explicit
+/// selection discernible — the corrupt-file quarantine/default rules
+/// in [`load_from`] still apply to the default load), missing, `null`,
+/// or blank; `Ok(Some(slug))` for a valid slug; `Err(..)` for any other
+/// present value (invalid slug string or wrong-typed field).
+fn raw_canonical_profile(canonical: &Path) -> Result<Option<String>, String> {
+    let Ok(text) = fs::read_to_string(canonical) else {
+        return Ok(None);
+    };
+    let Ok(value) = serde_json::from_str::<Value>(&text) else {
+        return Ok(None);
+    };
+    let Some(object) = value.as_object() else {
+        return Ok(None);
+    };
+    match object.get("profile") {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(raw)) => history::resolve_profile_strict(Some(raw)).map_err(|bad| {
+            format!(
+                "invalid profile {bad:?} in {} (expected a lowercase slug or \"\")",
+                canonical.display()
+            )
+        }),
+        Some(other) => Err(format!(
+            "invalid profile value {other} in {} (expected a lowercase slug or \"\")",
+            canonical.display()
+        )),
+    }
 }
 
 /// [`load_for_boot`] over explicit paths (the boot seam the tests drive
-/// against a tempdir): `env_profile` is the already-parsed
-/// `$PLAYR_PROFILE` value, `profile_path` maps a slug to its settings
-/// file. Precedence: valid env slug > canonical file's `profile` >
-/// canonical file as-is.
+/// against a tempdir): `env_raw` is the raw `$PLAYR_PROFILE` value,
+/// `profiles_root` is the containment root for the selected slug, and
+/// `profile_path` maps a slug to its settings file. Precedence: valid
+/// env slug > canonical file's `profile` > canonical file as-is.
+/// An explicitly-set but invalid env or canonical `profile`, or a
+/// symlinked/escaping `profiles/<slug>`, is `Err` (fail closed).
 fn load_for_boot_from(
     canonical: &Path,
-    env_profile: Option<&str>,
+    env_raw: Option<&str>,
+    profiles_root: &Path,
     profile_path: &dyn Fn(&str) -> PathBuf,
-) -> UserSettings {
-    if let Some(slug) = history::parse_profile_value(env_profile) {
+) -> Result<UserSettings, String> {
+    if let Some(slug) = history::resolve_profile_strict(env_raw).map_err(|bad| {
+        format!(
+            "invalid profile {bad:?} in ${} (expected a valid slug); refusing to load the default profile",
+            history::PROFILE_ENV
+        )
+    })? {
+        history::check_profile_dir(profiles_root, &slug)?;
         let mut settings = load_from(&profile_path(&slug));
         settings.profile = slug;
-        return settings;
+        return Ok(settings);
     }
-    let canonical_settings = load_from(canonical);
-    history::parse_profile_value(Some(&canonical_settings.profile)).map_or(
-        canonical_settings,
-        |slug| {
+    match raw_canonical_profile(canonical)? {
+        Some(slug) => {
+            history::check_profile_dir(profiles_root, &slug)?;
             let mut settings = load_from(&profile_path(&slug));
             settings.profile = slug;
-            settings
-        },
-    )
+            Ok(settings)
+        }
+        None => Ok(load_from(canonical)),
+    }
 }
 
 /// Load the settings; a missing/corrupt file loads as the default.
@@ -355,12 +413,22 @@ fn load_for_boot_from(
 /// Per-field fallbacks apply (see [`from_json_value`]), so the result
 /// always passes [`UserSettings::validate`]. A file that exists but is
 /// unparseable (invalid UTF-8/JSON or a non-object top level) is
-/// quarantined once via [`history::quarantine_corrupt`] before the
+/// quarantined once via `history::quarantine_corrupt` before the
 /// default is returned, so the next [`save`] cannot destroy the only
 /// copy; a missing or otherwise unreadable file quarantines nothing.
 #[must_use]
 pub fn load() -> UserSettings {
-    load_from(&settings_path())
+    // Issue #51 front-door guard: an explicitly invalid
+    // `$PLAYR_PROFILE` (or a symlinked profile dir) must not read the
+    // default profile's file through the tolerant path helpers.
+    if history::env_profile_is_explicitly_invalid() {
+        return UserSettings::default();
+    }
+    let path = settings_path();
+    if history::validate_profile_containment(&path).is_err() {
+        return UserSettings::default();
+    }
+    load_from(&path)
 }
 
 /// Load the settings at `path`; see [`load`] for the fallback rules.
@@ -389,17 +457,23 @@ fn load_from(path: &Path) -> UserSettings {
 /// file; a failed save touches neither the file nor the cache.
 ///
 /// This file holds the TMDB key in plaintext (by design — see
-/// [`UserSettings::tmdb_api_key`]), so on unix the temp file is created
-/// owner-only (`0600`, tightened with an explicit `set_permissions`
-/// before any content is written, in case a stale temp file with looser
-/// permissions is lying around) and the rename carries that mode onto
-/// the destination: a pre-existing settings file with looser
-/// permissions is tightened on the next successful save. On non-unix
-/// targets the permission tightening is a no-op.
+/// [`UserSettings::tmdb_api_key`]), so on unix the unique temp file is
+/// created owner-only (`0600` at creation, before any content is
+/// written — issue #51, via `crate::util::atomic_write_unique`) and
+/// the rename carries that mode onto the destination: a pre-existing
+/// settings file with looser permissions is tightened on the next
+/// successful save. On non-unix targets the permission tightening is
+/// a no-op.
 ///
 /// # Errors
 /// `Err(message)` when validation fails or the file cannot be written.
 pub fn save(settings: &UserSettings) -> Result<(), String> {
+    if history::env_profile_is_explicitly_invalid() {
+        return Err(format!(
+            "invalid profile in ${} (expected a valid slug); refusing to save to the default profile",
+            history::PROFILE_ENV
+        ));
+    }
     save_to(&settings_path(), settings)?;
     // The file changed: drop the metadata service's cached resolved
     // TMDB key so its next call re-reads settings (and the env vars).
@@ -423,6 +497,10 @@ pub fn save(settings: &UserSettings) -> Result<(), String> {
 fn save_to(path: &Path, settings: &UserSettings) -> Result<(), String> {
     let normalized = settings.normalized();
     normalized.validate()?;
+    // Issue #51: a symlinked `profiles/<slug>` (or `profiles/` root)
+    // must be rejected before any directory is created or file
+    // written under it; for the default profile this is a no-op.
+    history::ensure_profile_containment(path)?;
     if let Some(parent) = path.parent() {
         if !parent.as_os_str().is_empty() {
             fs::create_dir_all(parent).map_err(|e| e.to_string())?;

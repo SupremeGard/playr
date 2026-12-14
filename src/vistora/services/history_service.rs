@@ -56,6 +56,27 @@ pub fn history_path() -> PathBuf {
     history::default_history_path()
 }
 
+/// [`history_path`] gated by the issue #51 fail-closed checks: `None`
+/// when `$PLAYR_PROFILE` is explicitly invalid or the profile dir
+/// fails symlink containment, so Vistora load/record paths never read
+/// or write the default profile's history for a bad explicit profile
+/// (the CLI's tolerant core helpers are unchanged). Loaders map
+/// `None` to their empty/`None` result; recording becomes a no-op
+/// (matching the existing save-failures-are-ignored rule).
+fn checked_history_path() -> Option<PathBuf> {
+    if history::env_profile_is_explicitly_invalid() {
+        return None;
+    }
+    let path = history_path();
+    history::validate_profile_containment(&path).ok()?;
+    Some(path)
+}
+
+/// Load history through [`checked_history_path`]; `None` when blocked.
+fn load_checked() -> Option<history::History> {
+    checked_history_path().map(|path| history::load(&path))
+}
+
 /// Episode coordinates for a played title, derived from its
 /// `episode_label` (`S01E02`, `S01`, …) via [`crate::release::parse`].
 ///

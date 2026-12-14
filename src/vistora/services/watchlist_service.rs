@@ -73,12 +73,23 @@ pub fn watchlist_path_for_profile(profile: Option<&str>) -> PathBuf {
 ///
 /// A file that exists but is unparseable (invalid UTF-8/JSON or a
 /// non-array top level) is quarantined once via
-/// [`history::quarantine_corrupt`] before the empty list is returned, so
+/// `history::quarantine_corrupt` before the empty list is returned, so
 /// the next save cannot destroy the only copy; a missing or otherwise
 /// unreadable file quarantines nothing.
 #[must_use]
 pub fn list() -> Vec<WatchlistItem> {
-    list_from(&watchlist_path())
+    // Issue #51 front-door guards: an explicitly invalid
+    // `$PLAYR_PROFILE` or a symlinked profile dir loads nothing
+    // (never the default profile's watchlist through the tolerant
+    // path helpers); `save` surfaces the matching error.
+    if history::env_profile_is_explicitly_invalid() {
+        return Vec::new();
+    }
+    let path = watchlist_path();
+    if history::validate_profile_containment(&path).is_err() {
+        return Vec::new();
+    }
+    list_from(&path)
 }
 
 /// Load the watchlist at `path`; see [`list`] for the fallback rules.
@@ -157,7 +168,21 @@ pub fn remove(id: &str) -> Result<(), String> {
 }
 
 fn save(items: &[WatchlistItem]) -> Result<(), String> {
-    let path = watchlist_path();
+    if history::env_profile_is_explicitly_invalid() {
+        return Err(format!(
+            "invalid profile in ${} (expected a valid slug); refusing to save to the default profile",
+            history::PROFILE_ENV
+        ));
+    }
+    save_to(&watchlist_path(), items)
+}
+
+/// Write `items` to `path` atomically (unique O_EXCL temp + rename,
+/// issue #51); the seam [`save`] delegates to. A symlinked
+/// `profiles/<slug>` ancestor of `path` is rejected before any
+/// directory creation or write.
+fn save_to(path: &Path, items: &[WatchlistItem]) -> Result<(), String> {
+    history::ensure_profile_containment(path)?;
     if let Some(parent) = path.parent() {
         if !parent.as_os_str().is_empty() {
             fs::create_dir_all(parent).map_err(|e| e.to_string())?;
@@ -165,12 +190,8 @@ fn save(items: &[WatchlistItem]) -> Result<(), String> {
     }
     let value = Value::Array(items.iter().map(to_json).collect());
     let text = serde_json::to_string_pretty(&value).map_err(|e| e.to_string())?;
-    let temp = path.with_extension("json.tmp");
-    fs::write(&temp, format!("{text}\n")).map_err(|e| e.to_string())?;
-    fs::rename(&temp, &path).map_err(|e| {
-        let _ = fs::remove_file(&temp);
-        e.to_string()
-    })
+    crate::util::atomic_write_unique(path, format!("{text}\n").as_bytes(), false)
+        .map_err(|e| e.to_string())
 }
 
 #[cfg(test)]

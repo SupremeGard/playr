@@ -1760,6 +1760,12 @@ impl VistoraView {
     }
 
     fn load_history(&mut self, cx: &mut Context<Self>) {
+        if self.profile_boot_error.is_some() || self.pin_gate.is_some() {
+            // Issue #51: a blocked boot loads no profile history.
+            // Issue #58: a PIN-locked profile loads none either.
+            self.history_state = LoadState::Ready;
+            return;
+        }
         let allow_override = crate::moderation::admin_override();
         let task = cx.spawn(async move |this, cx| {
             let items = cx
@@ -2072,6 +2078,15 @@ impl VistoraView {
     }
 
     fn toggle_watchlist(&mut self, media: &MediaRef, cx: &mut Context<Self>) {
+        if self.pin_gate.is_some() {
+            cx.notify();
+            return; // issue #58: locked profiles persist nothing
+        }
+        if let Some(error) = self.profile_boot_error.clone() {
+            self.status = Some(error);
+            cx.notify();
+            return;
+        }
         let result = if self.watchlist.iter().any(|item| item.id == media.id) {
             watchlist_service::remove(&media.id)
         } else {
@@ -3115,8 +3130,11 @@ impl VistoraView {
     /// Save the in-memory settings, logging (never surfacing) a
     /// failure: playback-pref persistence must not interrupt play.
     fn save_player_settings_quiet(&self) {
+        if self.profile_boot_error.is_some() {
+            return; // issue #51: blocked boot writes no settings
+        }
         if let Err(error) = settings_service::save(&self.settings) {
-            eprintln!("playr/vistora: could not persist playback prefs: {error}");
+            tracing::warn!("could not persist playback prefs: {error}");
         }
     }
 
@@ -4742,10 +4760,26 @@ impl VistoraView {
                 });
             })
         };
+        let on_rate: pages::details::RatingHandler = {
+            let entity = entity.clone();
+            Rc::new(move |media, value, _window, cx| {
+                entity.update(cx, |view, cx| view.rate_media(&media, value, cx));
+            })
+        };
         let on_remove: pages::watchlist::RemoveHandler = {
             let entity = entity.clone();
             Rc::new(move |id, _window, cx| {
                 entity.update(cx, |view, cx| {
+                    if let Some(error) = view.profile_boot_error.clone() {
+                        view.status = Some(error);
+                        cx.notify();
+                        return;
+                    }
+                    if view.pin_gate.is_some() {
+                        view.status = Some("Unlock the profile PIN first".to_string());
+                        cx.notify();
+                        return; // issue #58
+                    }
                     match watchlist_service::remove(&id) {
                         Ok(()) => {
                             view.watchlist = visible_watchlist_items(

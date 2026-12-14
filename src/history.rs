@@ -889,30 +889,12 @@ pub(crate) fn save(path: &Path, history: &History) -> Result<()> {
         }
     }
 
-    let temp_path = sibling_temp_path(path);
-    if let Err(error) = fs::write(&temp_path, text) {
-        remove_quietly(&temp_path);
-        return Err(Error::Io(error));
-    }
-    if let Err(error) = fs::rename(&temp_path, path) {
-        remove_quietly(&temp_path);
-        return Err(Error::Io(error));
-    }
-    Ok(())
-}
-
-fn sibling_temp_path(path: &Path) -> PathBuf {
-    let file_name = path.file_name().map_or_else(
-        || "history.json".to_string(),
-        |name| name.to_string_lossy().into_owned(),
-    );
-    path.with_file_name(format!("{file_name}.{}.tmp", std::process::id()))
-}
-
-fn remove_quietly(path: &Path) {
-    if let Err(error) = fs::remove_file(path) {
-        debug!(path = %path.display(), %error, "history: could not remove temporary file");
-    }
+    // Issue #51: unique O_EXCL temp (pid+nanos+seq via
+    // `crate::util::atomic_write_unique`) instead of the former
+    // predictable `<file>.<pid>.tmp` opened with truncate, which a
+    // pre-planted symlink at that name could redirect. The helper
+    // renames over `path` and cleans the temp on failure.
+    crate::util::atomic_write_unique(path, text.as_bytes(), false).map_err(Error::Io)
 }
 
 #[cfg(test)]

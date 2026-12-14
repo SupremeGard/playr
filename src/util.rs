@@ -1,6 +1,92 @@
 //! Small helpers shared by the subprocess wrappers.
 
+use std::io::Write as _;
+use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+/// Process-wide sequence for unique sibling temp files (issue #51):
+/// every atomic write claims the next value, so successive/concurrent
+/// saves in this process never share a temp path.
+static TEMP_COUNTER: AtomicUsize = AtomicUsize::new(0);
+
+/// Sibling temp path for `target` with pid/nanos/seq uniqueness:
+/// `<file_name>.<pid>.<nanos>.<seq>.tmp`. Mirrors the embedded-player
+/// HTML naming in `vistora::app` (`create_new` there); predictable
+/// fixed names opened with truncate would follow a pre-planted symlink.
+#[must_use]
+pub(crate) fn unique_temp_path(target: &Path, pid: u32, nanos: u128, seq: usize) -> PathBuf {
+    let file_name = target.file_name().map_or_else(
+        || "state.json".to_string(),
+        |name| name.to_string_lossy().into_owned(),
+    );
+    target.with_file_name(format!("{file_name}.{pid}.{nanos}.{seq}.tmp"))
+}
+
+/// Write `contents` to `target` atomically: a unique sibling temp file
+/// opened with `create_new` (O_EXCL, so a pre-existing entry — symlink
+/// included — at a guessed name fails/retries instead of being
+/// followed or truncated), renamed over `target` on success, and
+/// removed best-effort on any failure. Parent directory creation is
+/// the caller's job.
+///
+/// When `owner_only` is set (settings, which hold the TMDB key), the
+/// temp file is created `0600` on unix via
+/// [`OpenOptionsExt::mode`](std::os::unix::fs::OpenOptionsExt::mode) —
+/// applied at creation, i.e. *before* any content is written — and the
+/// rename carries that mode onto `target`. Because every attempt uses
+/// a fresh name, no stale temp can carry looser permissions through.
+///
+/// Retries a bounded number of times on name collision
+/// (`AlreadyExists`); other errors return immediately.
+pub(crate) fn atomic_write_unique(
+    target: &Path,
+    contents: &[u8],
+    owner_only: bool,
+) -> std::io::Result<()> {
+    let mut last_error: Option<std::io::Error> = None;
+    for _ in 0..16 {
+        let seq = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |duration| duration.as_nanos());
+        let temp = unique_temp_path(target, std::process::id(), nanos, seq);
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(not(unix))]
+        let _ = owner_only;
+        #[cfg(unix)]
+        if owner_only {
+            use std::os::unix::fs::OpenOptionsExt as _;
+            options.mode(0o600);
+        }
+        let mut file = match options.open(&temp) {
+            Ok(file) => file,
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                last_error = Some(error);
+                continue;
+            }
+            Err(error) => return Err(error),
+        };
+        if let Err(error) = file.write_all(contents).and_then(|()| file.flush()) {
+            let _ = std::fs::remove_file(&temp);
+            return Err(error);
+        }
+        drop(file);
+        if let Err(error) = std::fs::rename(&temp, target) {
+            let _ = std::fs::remove_file(&temp);
+            return Err(error);
+        }
+        return Ok(());
+    }
+    Err(last_error.unwrap_or_else(|| {
+        std::io::Error::new(
+            std::io::ErrorKind::AlreadyExists,
+            "could not allocate a unique temp file name",
+        )
+    }))
+}
 
 /// Quote a string for display in a shell-like command line.
 ///
@@ -324,6 +410,54 @@ mod tests {
                 title_score(&title, &normalized_needle, reject) <= 3
             );
         }
+    }
+
+    #[test]
+    fn unique_temp_path_varies_with_seq_and_nanos() {
+        // Issue #51: successive saves must not share a predictable temp
+        // name (pid+nanos+seq), unlike the former fixed sibling names.
+        let target = std::path::Path::new("/state/playr/history.json");
+        let first = unique_temp_path(target, 42, 100, 0);
+        let second = unique_temp_path(target, 42, 100, 1);
+        let third = unique_temp_path(target, 42, 101, 0);
+        assert_ne!(first, second);
+        assert_ne!(first, third);
+        assert_eq!(
+            first.parent(),
+            target.parent(),
+            "temp stays a sibling of the target"
+        );
+    }
+
+    #[test]
+    fn atomic_write_unique_roundtrips_and_replaces() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let target = dir.path().join("state.json");
+        atomic_write_unique(&target, b"one", false).expect("first write");
+        atomic_write_unique(&target, b"two", false).expect("second write");
+        assert_eq!(std::fs::read(&target).expect("read"), b"two");
+        // No temp files are left behind on success.
+        let leftovers: Vec<_> = std::fs::read_dir(dir.path())
+            .expect("read dir")
+            .filter_map(Result::ok)
+            .filter(|entry| entry.file_name().to_string_lossy().ends_with(".tmp"))
+            .collect();
+        assert!(leftovers.is_empty(), "temp leftovers: {leftovers:?}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn atomic_write_unique_owner_only_is_0600_from_creation() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let target = dir.path().join("vistora-settings.json");
+        atomic_write_unique(&target, b"{}", true).expect("write");
+        let mode = std::fs::metadata(&target)
+            .expect("metadata")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o600);
     }
 
     #[cfg(windows)]

@@ -55,7 +55,15 @@ pub fn recents_path_for_profile(profile: Option<&str>) -> PathBuf {
 /// loads as empty.
 #[must_use]
 pub fn list() -> Vec<String> {
-    list_from(&recents_path())
+    // Issue #51 front-door guards (see `watchlist_service::list`).
+    if history::env_profile_is_explicitly_invalid() {
+        return Vec::new();
+    }
+    let path = recents_path();
+    if history::validate_profile_containment(&path).is_err() {
+        return Vec::new();
+    }
+    list_from(&path)
 }
 
 /// Load the recorded queries at `path`; see [`list`] for the fallback rules.
@@ -133,16 +141,26 @@ fn same_query(left: &str, right: &str) -> bool {
 
 /// Persist `recents` atomically (sibling temp file + rename).
 ///
-/// The sanitized form (see [`sanitize`]) is what gets written.
+/// The sanitized form (see `sanitize`) is what gets written.
 ///
 /// # Errors
 /// `Err(message)` when the file cannot be written.
 pub fn save(recents: &[String]) -> Result<(), String> {
+    if crate::history::env_profile_is_explicitly_invalid() {
+        return Err(format!(
+            "invalid profile in ${} (expected a valid slug); refusing to save to the default profile",
+            crate::history::PROFILE_ENV
+        ));
+    }
     save_to(&recents_path(), recents)
 }
 
 /// Write `recents` to `path` atomically; the seam [`save`] delegates to.
 fn save_to(path: &Path, recents: &[String]) -> Result<(), String> {
+    // Issue #51: reject a symlinked `profiles/<slug>` ancestor before
+    // creating or writing anything under it (no-op for the default
+    // profile); unique O_EXCL temp instead of the fixed `.json.tmp`.
+    history::ensure_profile_containment(path)?;
     if let Some(parent) = path.parent() {
         if !parent.as_os_str().is_empty() {
             fs::create_dir_all(parent).map_err(|e| e.to_string())?;
@@ -155,12 +173,8 @@ fn save_to(path: &Path, recents: &[String]) -> Result<(), String> {
             .collect::<Vec<_>>(),
     );
     let text = serde_json::to_string_pretty(&value).map_err(|e| e.to_string())?;
-    let temp = path.with_extension("json.tmp");
-    fs::write(&temp, format!("{text}\n")).map_err(|e| e.to_string())?;
-    fs::rename(&temp, path).map_err(|e| {
-        let _ = fs::remove_file(&temp);
-        e.to_string()
-    })
+    crate::util::atomic_write_unique(path, format!("{text}\n").as_bytes(), false)
+        .map_err(|e| e.to_string())
 }
 
 #[cfg(test)]
