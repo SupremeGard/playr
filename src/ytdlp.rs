@@ -379,8 +379,17 @@ const MAX_CAPTURED_STDERR: usize = 256 * 1024;
 fn run_streaming(command: &mut Command) -> Result<StreamedOutput> {
     command.stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = command.spawn()?;
-    let mut child_stdout = child.stdout.take().expect("stdout was piped");
-    let mut child_stderr = child.stderr.take().expect("stderr was piped");
+    // Both streams were configured piped above, so `take()` cannot
+    // legitimately fail; map it to a typed error anyway — no panics in
+    // library paths (issue #76).
+    let mut child_stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| std::io::Error::other("stdout was piped but missing"))?;
+    let mut child_stderr = child
+        .stderr
+        .take()
+        .ok_or_else(|| std::io::Error::other("stderr was piped but missing"))?;
 
     let stderr_thread = std::thread::spawn(move || {
         let err = std::io::stderr();
