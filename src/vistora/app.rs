@@ -553,9 +553,15 @@ pub struct VistoraView {
     /// never fires spuriously.
     last_esc_seq: u64,
     last_fs_seq: u64,
+    /// Issue #67 counterparts for the `spd` / `nxt` / `prv` bridge
+    /// counters, same baseline/reset discipline as `esc`/`fs`.
+    last_spd_seq: u64,
+    last_nxt_seq: u64,
+    last_prv_seq: u64,
     /// Last IPC-executed player command as `(kind, instant)` —
-    /// kind `0` = Escape/Back gesture family, `1` = Fullscreen
-    /// ([`IPC_KIND_BACK`] / [`IPC_KIND_FULLSCREEN`]). Lets the
+    /// kind `0` = Escape/Back gesture family, `1` = Fullscreen,
+    /// `2` = speed cycle, `3` = next episode, `4` = previous
+    /// episode (issue #67; see the `IPC_KIND_*` consts). Lets the
     /// polling fallback suppress re-firing a gesture the IPC path
     /// already executed ([`ipc_recent`]).
     last_ipc_at: Option<(u8, Instant)>,
@@ -569,6 +575,14 @@ pub struct VistoraView {
     /// collapsed. Any repeat within [`COMMAND_DEBOUNCE`] is dropped.
     last_back_at: Option<Instant>,
     last_fullscreen_at: Option<Instant>,
+    /// Issue #67 host debounce slots, same dual-delivery rationale
+    /// as Esc/Fullscreen above: speed-cycle presses share one slot,
+    /// next/previous episode share another (the episode-nav family,
+    /// like Escape/Back). A deliberate repeat within
+    /// [`COMMAND_DEBOUNCE`] is dropped — the documented tradeoff
+    /// for exactly-once delivery across the IPC + polling paths.
+    last_cycle_speed_at: Option<Instant>,
+    last_episode_nav_at: Option<Instant>,
     /// Whether the player page is in OS fullscreen (video-only
     /// layout: no title bar, topbar, status strip, or sidebar).
     /// Synced against `window.is_fullscreen()` in `render` so a
@@ -845,6 +859,12 @@ fn player_command_for_ipc(body: &str) -> Option<PlayerCommand> {
 const IPC_KIND_BACK: u8 = 0;
 /// `last_ipc_at` kind for a Fullscreen command (IPC dedup).
 const IPC_KIND_FULLSCREEN: u8 = 1;
+/// `last_ipc_at` kind for a speed-cycle gesture (issue #67 IPC dedup).
+const IPC_KIND_SPEED_CYCLE: u8 = 2;
+/// `last_ipc_at` kind for a next-episode gesture (issue #67 IPC dedup).
+const IPC_KIND_NEXT_EPISODE: u8 = 3;
+/// `last_ipc_at` kind for a previous-episode gesture (issue #67 IPC dedup).
+const IPC_KIND_PREV_EPISODE: u8 = 4;
 
 /// Window during which a polling-counter gesture is suppressed
 /// when the IPC path already executed the same command. Polling
@@ -1277,6 +1297,18 @@ struct PlayerSnapshot {
     /// fallback for `IPC_FULLSCREEN` posts that never reach the
     /// host.
     fs_seq: u64,
+    /// `spd` — count of speed-cycle gestures in the page since load
+    /// (issue #67; `0` when unreported). Polling fallback for
+    /// `IPC_SPEED_CYCLE` posts that never reach the host.
+    spd_seq: u64,
+    /// `nxt` — count of next-episode (`n`) gestures in the page
+    /// since load (issue #67; `0` when unreported). Polling
+    /// fallback for `IPC_NEXT_EPISODE`.
+    nxt_seq: u64,
+    /// `prv` — count of previous-episode (`p`) gestures in the page
+    /// since load (issue #67; `0` when unreported). Polling
+    /// fallback for `IPC_PREV_EPISODE`.
+    prv_seq: u64,
     /// `lastKey` — the most recent keydown the page received (empty
     /// until the first). Diagnostic for whether page-side keyboard
     /// handling runs at all when focus is in the WebView.
@@ -1343,6 +1375,18 @@ fn parse_player_snapshot(state: &serde_json::Value) -> PlayerSnapshot {
             .unwrap_or(0),
         fs_seq: state
             .get("fs")
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(0),
+        spd_seq: state
+            .get("spd")
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(0),
+        nxt_seq: state
+            .get("nxt")
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(0),
+        prv_seq: state
+            .get("prv")
             .and_then(serde_json::Value::as_u64)
             .unwrap_or(0),
         last_key: state
@@ -1643,9 +1687,14 @@ impl VistoraView {
             player_ipc_rx: None,
             last_esc_seq: 0,
             last_fs_seq: 0,
+            last_spd_seq: 0,
+            last_nxt_seq: 0,
+            last_prv_seq: 0,
             last_ipc_at: None,
             last_back_at: None,
             last_fullscreen_at: None,
+            last_cycle_speed_at: None,
+            last_episode_nav_at: None,
             player_fullscreen: false,
             fullscreen_set_at: None,
             chrome_phase: ChromePhase::Visible,
@@ -1704,6 +1753,7 @@ impl VistoraView {
                 view.trending_tv = tv;
                 view.popular_movies = popular_movies;
                 view.popular_tv = popular_tv;
+                view.trending_state = LoadState::Ready;
                 cx.notify();
             });
         });
@@ -1862,6 +1912,8 @@ impl VistoraView {
                         &ytdlp_bin,
                         &library_dirs,
                         vpn_iface.as_deref(),
+                        &webview_outcome,
+                        torrent_summary.as_deref(),
                     )
                 })
                 .await;
@@ -2954,7 +3006,8 @@ impl VistoraView {
     /// and status while playback continues without subtitles).
     #[allow(
         clippy::too_many_arguments,
-        reason = "the subtitle track/lang/note triple is threaded verbatim from the serve outcome"
+        clippy::too_many_lines,
+        reason = "the subtitle track/lang/note triple is threaded verbatim from the serve outcome; one linear session-start tail"
     )]
     fn open_embedded_player_url(
         &mut self,
@@ -3895,6 +3948,31 @@ impl VistoraView {
             pending.push(PlayerCommand::Fullscreen);
         }
         self.last_fs_seq = snapshot.fs_seq;
+        // Issue #67 host-owned shortcut gestures, identical
+        // discipline: increase fires once unless the IPC fast path
+        // already executed this kind within the dedup window; the
+        // baselines always advance (suppressed fires never retry,
+        // reload resets re-baseline silently). Volume ↑/↓ and digit
+        // seeks are page-local in the bridge and have no counters —
+        // they reconcile via the `vol`/`t` snapshot fields instead.
+        if command_should_fire(self.last_spd_seq, snapshot.spd_seq)
+            && !ipc_recent(self.last_ipc_at, IPC_KIND_SPEED_CYCLE, now)
+        {
+            pending.push(PlayerCommand::CycleSpeed);
+        }
+        self.last_spd_seq = snapshot.spd_seq;
+        if command_should_fire(self.last_nxt_seq, snapshot.nxt_seq)
+            && !ipc_recent(self.last_ipc_at, IPC_KIND_NEXT_EPISODE, now)
+        {
+            pending.push(PlayerCommand::NextEpisode);
+        }
+        self.last_nxt_seq = snapshot.nxt_seq;
+        if command_should_fire(self.last_prv_seq, snapshot.prv_seq)
+            && !ipc_recent(self.last_ipc_at, IPC_KIND_PREV_EPISODE, now)
+        {
+            pending.push(PlayerCommand::PrevEpisode);
+        }
+        self.last_prv_seq = snapshot.prv_seq;
         pending
     }
 
@@ -5203,6 +5281,7 @@ impl VistoraView {
     fn build_handlers(
         entity: &Entity<Self>,
         explore_query: &Entity<InputState>,
+        preset_name_input: &Entity<InputState>,
         search_input: &Entity<InputState>,
     ) -> (
         components::sidebar::SelectHandler,
@@ -5213,15 +5292,7 @@ impl VistoraView {
             let entity = entity.clone();
             Rc::new(move |page, _window, cx| {
                 entity.update(cx, |view, cx| {
-                    // Issue #34: with a live WebView session the
-                    // sidebar no longer closes the player — the
-                    // session stays mounted as the mini-player while
-                    // browsing. Without one, close as before.
-                    if navigation_away_should_close_player(view.player_webview.is_some(), page) {
-                        view.close_player(cx);
-                    }
-                    view.page = page;
-                    cx.notify();
+                    view.navigate_to_page(page, cx);
                 });
             })
         };
@@ -5922,6 +5993,9 @@ mod tests {
             idle_ms: None,
             esc_seq: 0,
             fs_seq: 0,
+            spd_seq: 0,
+            nxt_seq: 0,
+            prv_seq: 0,
             last_key: String::new(),
             volume: None,
             muted: None,
@@ -6211,7 +6285,9 @@ mod tests {
 
     #[test]
     fn ipc_bodies_map_to_player_commands() {
-        use crate::vistora::services::stream_format_service::{IPC_BACK, IPC_FULLSCREEN};
+        use crate::vistora::services::stream_format_service::{
+            IPC_BACK, IPC_FULLSCREEN, IPC_NEXT_EPISODE, IPC_PREV_EPISODE, IPC_SPEED_CYCLE,
+        };
 
         // Exact page-side bodies.
         assert_eq!(
@@ -6221,6 +6297,19 @@ mod tests {
         assert_eq!(
             player_command_for_ipc(IPC_BACK),
             Some(PlayerCommand::Escape)
+        );
+        // Issue #67 host-owned shortcut gestures.
+        assert_eq!(
+            player_command_for_ipc(IPC_SPEED_CYCLE),
+            Some(PlayerCommand::CycleSpeed)
+        );
+        assert_eq!(
+            player_command_for_ipc(IPC_NEXT_EPISODE),
+            Some(PlayerCommand::NextEpisode)
+        );
+        assert_eq!(
+            player_command_for_ipc(IPC_PREV_EPISODE),
+            Some(PlayerCommand::PrevEpisode)
         );
         // Surrounding whitespace is trimmed.
         assert_eq!(
@@ -6567,6 +6656,22 @@ mod tests {
         ];
         retain_visible_media_refs(&mut items, true);
         assert_eq!(items.len(), 2);
+    }
+
+    #[test]
+    fn person_search_blocked_title_never_surfaces_through_display_filter() {
+        // Issue #64 moderation regression: rows arriving via the TMDB
+        // person-search path are labelled Catalog exactly like title
+        // search rows (MediaRef::from_tmdb), and the same display
+        // filter that gates every other result path drops blocked
+        // ones — a blocked person-search hit must never surface.
+        let mut items = vec![
+            media_ref("Dune: Part Two", "Catalog", "A wholesome epic."),
+            media_ref("Hot.Porn.Stars.XXX.2023", "Catalog", ""),
+        ];
+        retain_visible_media_refs(&mut items, false);
+        let titles: Vec<&str> = items.iter().map(|item| item.title.as_str()).collect();
+        assert_eq!(titles, ["Dune: Part Two"]);
     }
 
     #[test]

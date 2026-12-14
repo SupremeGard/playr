@@ -21,6 +21,20 @@ pub enum LoadState {
     Ready,
 }
 
+/// Whether a history row belongs in "Continue watching" (#56): an
+/// episode that has been started (episodes track position per episode),
+/// or any row with a resume point. Rows known to be completed are
+/// excluded even when a stale resume point survived, so a finished
+/// title never nags for attention. Unknown completion (`None`) keeps
+/// the row resumable rather than hiding real progress.
+#[must_use]
+pub fn is_in_progress(item: &HistoryItem) -> bool {
+    if item.completed == Some(true) {
+        return false;
+    }
+    item.position_secs.is_some() || item.kind_label == "episode"
+}
+
 /// Render History (or Continue Watching when `continue_only`).
 pub fn render(
     items: &[HistoryItem],
@@ -45,10 +59,7 @@ pub fn render(
         return page.child(loading_state("history", cx));
     }
     let visible: Vec<&HistoryItem> = if continue_only {
-        items
-            .iter()
-            .filter(|item| item.position_secs.is_some() || item.kind_label == "episode")
-            .collect()
+        items.iter().filter(|item| is_in_progress(item)).collect()
     } else {
         items.iter().collect()
     };
@@ -114,4 +125,42 @@ pub fn render(
         );
     }
     page
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn item(position: Option<u64>, completed: Option<bool>, kind: &str) -> HistoryItem {
+        HistoryItem {
+            title: "Title".to_string(),
+            kind_label: kind.to_string(),
+            episode_label: None,
+            position_secs: position,
+            played_at: 0,
+            tmdb_id: None,
+            genres: Vec::new(),
+            duration_secs: None,
+            completed,
+            watched_secs: 0,
+            play_count: 0,
+        }
+    }
+
+    #[test]
+    fn is_in_progress_excludes_completed_even_with_a_resume_point() {
+        assert!(!is_in_progress(&item(Some(60), Some(true), "movie")));
+        assert!(!is_in_progress(&item(Some(60), Some(true), "episode")));
+    }
+
+    #[test]
+    fn is_in_progress_keeps_started_rows_and_unknown_completion() {
+        assert!(is_in_progress(&item(Some(60), None, "movie")));
+        assert!(is_in_progress(&item(Some(60), Some(false), "movie")));
+        // Episodes are tracked per episode, so an episode row is
+        // resumable even before the player reports a position.
+        assert!(is_in_progress(&item(None, None, "episode")));
+        // An untouched, never-started movie is not in progress.
+        assert!(!is_in_progress(&item(None, None, "movie")));
+    }
 }

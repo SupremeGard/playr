@@ -8,20 +8,93 @@ use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::{div, rems, AnyElement, App, IntoElement, ParentElement as _, Styled as _};
+use gpui_kit::{
+    div, rems, AnyElement, App, IntoElement, ParentElement as _, Styled as _, StyledImage as _,
+};
 
+use super::collection::{collections_row, CollectionActionHandler, CollectionSummary};
+use super::history::is_in_progress;
 use super::PlayHandler;
 use crate::vistora::components::poster_card::{media_from_title, OpenHandler, WatchlistHandler};
-use crate::vistora::components::poster_row::poster_row;
-use crate::vistora::components::states::empty_state;
+use crate::vistora::components::poster_row::{poster_row, poster_row_with_play};
+use crate::vistora::components::states::{empty_state, skeleton_row};
 use crate::vistora::services::history_service::{format_position, HistoryItem};
 use crate::vistora::services::library_service;
-use crate::vistora::services::recommender::{self, WatchedSignal};
+use crate::vistora::services::ratings_service::RatingItem;
+use crate::vistora::services::recommender::{self, RatingSignal, WatchedSignal, WatchlistSignal};
+use crate::vistora::services::watchlist_service::WatchlistItem;
 use crate::vistora::services::MediaRef;
 
-/// Monogram poster tile anchoring the hero (history media carries no
-/// artwork; same fallback as the poster card, sized up).
-fn render_hero_tile(latest: &HistoryItem, cx: &mut App) -> impl IntoElement {
+/// The hero title: the most recent history row that is not known to be
+/// completed (#56), falling back to the newest row when every entry is
+/// finished (so the hero still shows *something* the user played).
+fn hero_item(history: &[HistoryItem]) -> Option<&HistoryItem> {
+    history
+        .iter()
+        .find(|item| item.completed != Some(true))
+        .or_else(|| history.first())
+}
+
+/// Exact-match hero enrichment from pools Home already holds (library,
+/// trending, popular — all display-filtered upstream). Matching mirrors
+/// the remote-poster strictness (#50): normalized-title equality plus
+/// kind compatibility. History rows carry no year, so no year check is
+/// possible here; a non-unique title simply keeps its monogram rather
+/// than borrowing a possibly-wrong poster. No network call happens here.
+fn hero_match<'a>(latest: &HistoryItem, pool: &'a [MediaRef]) -> Option<&'a MediaRef> {
+    let wanted = crate::util::normalize(&latest.title);
+    if wanted.is_empty() {
+        return None;
+    }
+    let wanted_kind = if latest.kind_label == "episode" {
+        "series"
+    } else {
+        "movie"
+    };
+    pool.iter().find(|media| {
+        crate::util::normalize(&media.title) == wanted && media.kind_label == wanted_kind
+    })
+}
+
+/// Resume fraction for a card overlay, only when both numbers are
+/// known (#56). Position beyond a known duration clamps to 1.0.
+fn progress_fraction(position_secs: Option<u64>, duration_secs: Option<u64>) -> Option<f32> {
+    let position = position_secs?;
+    let duration = duration_secs?;
+    if duration == 0 {
+        return None;
+    }
+    #[allow(clippy::cast_precision_loss)]
+    let fraction = position as f64 / duration as f64;
+    #[allow(clippy::cast_possible_truncation)]
+    Some(fraction.clamp(0.0, 1.0) as f32)
+}
+
+/// Home's Continue Watching cards: only in-progress rows (the same
+/// predicate the dedicated page uses), each carrying its honest resume
+/// fraction when both position and duration are known (#56).
+fn continue_watching_items(history: &[HistoryItem]) -> Vec<MediaRef> {
+    history
+        .iter()
+        .filter(|item| is_in_progress(item))
+        .map(|item| {
+            let mut media = media_from_title(&item.title, "History");
+            media.episode_label.clone_from(&item.episode_label);
+            if item.kind_label == "episode" {
+                media.kind_label = "series".to_string();
+            }
+            if item.position_secs.is_some() {
+                media.quality = None;
+            }
+            media.progress = progress_fraction(item.position_secs, item.duration_secs);
+            media
+        })
+        .collect()
+}
+
+/// Monogram poster tile anchoring the hero (fallback when neither the
+/// history row nor a matched pool ref carries artwork).
+fn render_hero_tile_initial(latest: &HistoryItem, cx: &mut App) -> impl IntoElement {
     let initial = latest
         .title
         .chars()
@@ -50,20 +123,69 @@ fn render_hero_tile(latest: &HistoryItem, cx: &mut App) -> impl IntoElement {
         )
 }
 
-/// Cinematic hero for the most recently played title: a tall panel with a
-/// monogram poster tile (history media carries no artwork) beside the
-/// title block, resume chip, and Play / Details actions.
+/// Hero poster tile: real artwork from an exact-matched pool ref when
+/// available (#56), otherwise the honest monogram fallback.
+fn render_hero_tile(latest: &HistoryItem, enriched: Option<&MediaRef>, cx: &mut App) -> AnyElement {
+    let artwork = enriched.and_then(|media| {
+        media
+            .poster_path
+            .as_ref()
+            .or(media.backdrop_path.as_ref())
+            .cloned()
+    });
+    let Some(path) = artwork else {
+        return render_hero_tile_initial(latest, cx).into_any_element();
+    };
+    let border = cx.theme().border;
+    div()
+        .w_40()
+        .h_56()
+        .flex_shrink_0()
+        .rounded_lg()
+        .border_1()
+        .border_color(border)
+        .overflow_hidden()
+        .child(
+            gpui_kit::img(path)
+                .w_full()
+                .h_full()
+                .object_fit(gpui_kit::ObjectFit::Cover),
+        )
+        .into_any_element()
+}
+
+/// Cinematic hero for the most recently played (unfinished) title: a tall
+/// panel with poster artwork when an exact pool match provides it, beside
+/// the title block, enrichment metadata, resume chip, and Play / Details
+/// actions.
+// Page hero composition is one linear block; splitting it would scatter
+// the same theme lookups without adding clarity.
+#[allow(clippy::too_many_lines)]
 fn render_hero(
     latest: &HistoryItem,
+    enriched: Option<&MediaRef>,
     on_play: &PlayHandler,
     on_open: &OpenHandler,
     cx: &mut App,
 ) -> impl IntoElement {
-    let mut hero_media = media_from_title(&latest.title, "History");
+    let mut hero_media = enriched.cloned().unwrap_or_else(|| {
+        let mut media = media_from_title(&latest.title, "History");
+        media.episode_label.clone_from(&latest.episode_label);
+        if latest.kind_label == "episode" {
+            media.kind_label = "series".to_string();
+        }
+        media
+    });
+    // History identity always wins for the actions: play the recorded
+    // title/episode, not the matched pool row's own target.
+    hero_media.title.clone_from(&latest.title);
+    hero_media.source_label = "History".to_string();
     hero_media.episode_label.clone_from(&latest.episode_label);
     if latest.kind_label == "episode" {
         hero_media.kind_label = "series".to_string();
     }
+    hero_media.play_target = Some(latest.title.clone());
+    hero_media.progress = progress_fraction(latest.position_secs, latest.duration_secs);
     let play_media = hero_media.clone();
     let play = on_play.clone();
     let open_media = hero_media.clone();
@@ -84,7 +206,7 @@ fn render_hero(
             h_flex()
                 .gap_8()
                 .items_center()
-                .child(render_hero_tile(latest, cx))
+                .child(render_hero_tile(latest, enriched, cx))
                 .child(
                     v_flex()
                         .flex_1()
@@ -284,39 +406,58 @@ pub fn render(
 ) -> impl IntoElement {
     let mut page = v_flex().gap_6().p_6();
 
-    if let Some(latest) = history.first() {
-        page = page.child(render_hero(latest, &on_play, &on_open, cx));
+    // Pools Home already holds, all display-filtered upstream. The hero
+    // matches against these only — no extra network calls (#56).
+    let hero_pool: Vec<MediaRef> = library
+        .iter()
+        .chain(trending_movies)
+        .chain(trending_tv)
+        .chain(popular_movies)
+        .chain(popular_tv)
+        .cloned()
+        .collect();
+
+    if let Some(latest) = hero_item(history) {
+        let enriched = hero_match(latest, &hero_pool);
+        page = page.child(render_hero(latest, enriched, &on_play, &on_open, cx));
     }
 
     if history.is_empty() {
-        page = page.child(empty_state(
-            "Nothing played yet",
-            "Play a title from search or the terminal (`playr \"…\"`) and it will show up here with its resume position.",
-            cx,
-        ));
+        // Issue #65: a watchlist-only (or likes-only) user still gets
+        // recommendation rows below, so the nothing-played empty
+        // state shows only when there is truly no taste evidence.
+        if watchlist.is_empty() && ratings.is_empty() {
+            page = page.child(empty_state(
+                "Nothing played yet",
+                "Play a title from search or the terminal (`playr \"…\"`) and it will show up here with its resume position.",
+                cx,
+            ));
+        }
     } else {
-        let continue_items: Vec<MediaRef> = history
-            .iter()
-            .map(|item| {
-                let mut media = media_from_title(&item.title, "History");
-                media.episode_label.clone_from(&item.episode_label);
-                if item.kind_label == "episode" {
-                    media.kind_label = "series".to_string();
-                }
-                if item.position_secs.is_some() {
-                    media.quality = None;
-                }
-                media
-            })
-            .collect();
-        page = page.child(poster_row(
-            "Continue watching",
-            &continue_items,
-            watchlisted,
-            on_open.clone(),
-            on_toggle_watchlist.clone(),
-            cx,
-        ));
+        let continue_items = continue_watching_items(history);
+        if continue_items.is_empty() {
+            page = page.child(empty_state(
+                "Nothing to continue",
+                "Finished titles move out of this row. Start something new from search or your library.",
+                cx,
+            ));
+        } else {
+            page = page.child(poster_row_with_play(
+                "Continue watching",
+                &continue_items,
+                watchlisted,
+                on_open.clone(),
+                on_toggle_watchlist.clone(),
+                Some(on_play.clone()),
+                cx,
+            ));
+        }
+    }
+
+    // Issue #59: the Collections row exists only when the user has at
+    // least one collection — never an empty placeholder section.
+    if !collection_summaries.is_empty() {
+        page = page.child(collections_row(collection_summaries, on_collection, cx));
     }
 
     for row in recommendation_elements(
@@ -351,7 +492,17 @@ pub fn render(
             ));
         }
     }
-    if trending_movies.is_empty() && trending_tv.is_empty() {
+    let remote_rows_empty = trending_movies.is_empty()
+        && trending_tv.is_empty()
+        && popular_movies.is_empty()
+        && popular_tv.is_empty();
+    if remote_rows_empty && trending_loading {
+        // Genuine loading state (#56): neutral placeholders, replaced by
+        // the real rows when the catalog fetch lands.
+        page = page
+            .child(skeleton_row("Trending movies", 4, cx))
+            .child(skeleton_row("Popular movies", 4, cx));
+    } else if trending_movies.is_empty() && trending_tv.is_empty() {
         page = page.child(
             div()
                 .text_xs()
@@ -468,9 +619,94 @@ mod tests {
             media("Similar Pick", &["Drama", "Thriller"]),
         ];
         let signals = history_signals(&[history_item("Anchor Film")], &pool);
-        let recs = recommender::recommend(&signals, &[], &pool, &[]);
+        let recs = recommender::recommend(&signals, &[], &[], &pool, &[], &|_| true);
         let titles: Vec<&str> = recs.iter().map(|r| r.item.title.as_str()).collect();
         assert_eq!(titles, ["Similar Pick"]);
         assert_eq!(recs[0].reason, "Because you watched Anchor Film");
+    }
+
+    // ---- #56: premium Home -------------------------------------------------
+
+    fn in_progress_item(title: &str, position: Option<u64>, duration: Option<u64>) -> HistoryItem {
+        HistoryItem {
+            position_secs: position,
+            duration_secs: duration,
+            ..history_item(title)
+        }
+    }
+
+    fn completed_item(title: &str) -> HistoryItem {
+        HistoryItem {
+            completed: Some(true),
+            ..history_item(title)
+        }
+    }
+
+    #[test]
+    fn hero_prefers_the_newest_unfinished_title() {
+        let history = vec![
+            completed_item("Finished Film"),
+            in_progress_item("Watching Now", Some(120), Some(600)),
+        ];
+        assert_eq!(hero_item(&history).unwrap().title, "Watching Now");
+        // Everything finished: still show the newest played title rather
+        // than an empty hero.
+        let all_done = vec![completed_item("A"), completed_item("B")];
+        assert_eq!(hero_item(&all_done).unwrap().title, "A");
+        assert!(hero_item(&[]).is_none());
+    }
+
+    #[test]
+    fn hero_match_requires_normalized_title_and_kind() {
+        let pool = vec![
+            media("Wrong Year", &[]),
+            MediaRef {
+                title: "Anchor Film (2021)".to_string(),
+                kind_label: "movie".to_string(),
+                ..MediaRef::default()
+            },
+        ];
+        assert!(
+            hero_match(&history_item("anchor film 2021"), &pool).is_some(),
+            "punctuation-only differences must still match"
+        );
+        // A series history row never borrows a movie's artwork.
+        let mut series_row = history_item("Anchor Film (2021)");
+        series_row.kind_label = "episode".to_string();
+        assert!(hero_match(&series_row, &pool).is_none());
+        // No pool match -> monogram fallback (no borrowed artwork).
+        assert!(hero_match(&history_item("Unrelated"), &pool).is_none());
+        // A blank title can never match (and normalize("") is empty).
+        assert!(hero_match(&history_item("   "), &pool).is_none());
+    }
+
+    #[test]
+    fn progress_fraction_is_only_known_when_both_numbers_are() {
+        assert_eq!(progress_fraction(None, Some(600)), None);
+        assert_eq!(progress_fraction(Some(300), None), None);
+        assert_eq!(progress_fraction(Some(300), Some(0)), None);
+        assert_eq!(progress_fraction(Some(300), Some(600)), Some(0.5));
+        assert_eq!(progress_fraction(Some(900), Some(600)), Some(1.0));
+        // A position past the end never produces negative/over-fill.
+        assert_eq!(progress_fraction(Some(0), Some(600)), Some(0.0));
+    }
+
+    #[test]
+    fn continue_watching_excludes_completed_and_keeps_episodes() {
+        let history = vec![
+            in_progress_item("Resumable", Some(60), Some(600)),
+            completed_item("Finished"),
+            in_progress_item("Untouched", None, Some(600)),
+            HistoryItem {
+                kind_label: "episode".to_string(),
+                ..history_item("Started Episode")
+            },
+        ];
+        let items = continue_watching_items(&history);
+        let titles: Vec<&str> = items.iter().map(|m| m.title.as_str()).collect();
+        assert_eq!(titles, ["Resumable", "Started Episode"]);
+        // Progress rides on the card only when duration is known.
+        assert_eq!(items[0].progress, Some(0.1));
+        assert_eq!(items[1].progress, None);
     }
 }
