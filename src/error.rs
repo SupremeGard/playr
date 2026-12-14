@@ -102,6 +102,26 @@ pub enum Error {
         episode: u32,
     },
 
+    /// `--next` could not verify a next episode: TVMaze was unreachable,
+    /// does not know the show, or returned no episodes (issue #52).
+    /// Unlike [`Error::SeriesFinished`], nothing confident is known, so
+    /// playr refuses to guess `episode + 1`. Like `SeriesFinished` and
+    /// `NoMatch`, there is nothing verified to play, so it exits with
+    /// the unsupported-target code.
+    #[error(
+        "no verified next episode for \"{title}\" after S{season:02}E{episode:02}\n  \
+         TVMaze did not provide a verified episode list for this series; \
+         playr does not guess episode numbers"
+    )]
+    NoVerifiedNextEpisode {
+        /// Show title, cleaned.
+        title: String,
+        /// Last watched season.
+        season: u32,
+        /// Last watched episode.
+        episode: u32,
+    },
+
     /// A `--quality` value outside the supported resolution range.
     #[error("invalid quality height \"{value}\": expected 144..=4320 (e.g. 720, 1080, 2160)")]
     InvalidHeight {
@@ -349,6 +369,7 @@ impl Error {
             Self::Unsupported { .. }
             | Self::NoMatch(_)
             | Self::SeriesFinished { .. }
+            | Self::NoVerifiedNextEpisode { .. }
             | Self::ModerationBlocked { .. } => EXIT_UNSUPPORTED,
             _ => EXIT_FAILURE,
         };
@@ -528,6 +549,17 @@ mod tests {
                 },
                 "blocked by adult-content filter: \"Hot.Porn.Stars.XXX.2023\"\n  \
                  strict family-safe mode does not allow this title",
+                EXIT_UNSUPPORTED,
+            ),
+            (
+                Error::NoVerifiedNextEpisode {
+                    title: "Dark".to_string(),
+                    season: 1,
+                    episode: 2,
+                },
+                "no verified next episode for \"Dark\" after S01E02\n  \
+                 TVMaze did not provide a verified episode list for this series; \
+                 playr does not guess episode numbers",
                 EXIT_UNSUPPORTED,
             ),
         ];

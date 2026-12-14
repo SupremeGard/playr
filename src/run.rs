@@ -1726,40 +1726,63 @@ fn last_watched_from_history(history: &crate::history::History) -> Option<(Strin
     Some((title, latest.season?, latest.episode?))
 }
 
-/// The episode after `(season, episode)` for `title`: TVMaze metadata
-/// when it answers (correct season rollover, and a definitive
-/// end-of-series), otherwise the same-season heuristic.
+/// The episode after `(season, episode)` for `title`, verified-list
+/// only (issue #52): the next episode must come from the TVMaze episode
+/// list. A TVMaze failure, an unknown show, or an empty list yields
+/// [`Error::NoVerifiedNextEpisode`] — playr never invents
+/// `episode + 1`. A non-empty list with nothing after `(season,
+/// episode)` is a confident end-of-series ([`Error::SeriesFinished`],
+/// via [`verified_next_from_list`]).
 fn resolve_next(title: &str, season: u32, episode: u32) -> Result<(u32, u32)> {
-    let heuristic = (season, episode.saturating_add(1));
+    let no_verified = || Error::NoVerifiedNextEpisode {
+        title: title.to_string(),
+        season,
+        episode,
+    };
     let show = match crate::tvmaze::search_show(title) {
         Ok(show) => show,
         Err(error) => {
-            debug!(%error, title, "tvmaze lookup failed; using same-season next episode");
-            return Ok(heuristic);
+            debug!(%error, title, "tvmaze lookup failed; no verified next episode");
+            return Err(no_verified());
         }
     };
     let Some(show) = show else {
-        debug!(
-            title,
-            "tvmaze has no such show; using same-season next episode"
-        );
-        return Ok(heuristic);
+        debug!(title, "tvmaze has no such show; no verified next episode");
+        return Err(no_verified());
     };
     let episodes = match crate::tvmaze::episodes(show.id) {
         Ok(episodes) => episodes,
         Err(error) => {
-            debug!(%error, title, "tvmaze episode list failed; using same-season next episode");
-            return Ok(heuristic);
+            debug!(%error, title, "tvmaze episode list failed; no verified next episode");
+            return Err(no_verified());
         }
     };
+    verified_next_from_list(title, season, episode, &episodes)
+}
+
+/// The verified episode after `(season, episode)` in `episodes`.
+///
+/// An empty list verifies nothing ([`Error::NoVerifiedNextEpisode`]);
+/// a list with nothing strictly after the input is a confident
+/// end-of-series ([`Error::SeriesFinished`]). Pure: no network, no I/O.
+fn verified_next_from_list(
+    title: &str,
+    season: u32,
+    episode: u32,
+    episodes: &[crate::tvmaze::EpisodeInfo],
+) -> Result<(u32, u32)> {
     if episodes.is_empty() {
         debug!(
             title,
-            "tvmaze returned no episodes; using same-season next episode"
+            "tvmaze returned no episodes; no verified next episode"
         );
-        return Ok(heuristic);
+        return Err(Error::NoVerifiedNextEpisode {
+            title: title.to_string(),
+            season,
+            episode,
+        });
     }
-    crate::tvmaze::next_after(&episodes, season, episode).ok_or_else(|| Error::SeriesFinished {
+    crate::tvmaze::next_after(episodes, season, episode).ok_or_else(|| Error::SeriesFinished {
         title: title.to_string(),
         season,
         episode,
@@ -2940,6 +2963,78 @@ mod tests {
                 "S05 pack",
                 "movie",
             ]
+        );
+    }
+
+    #[test]
+    fn verified_next_from_list_returns_the_listed_next_episode() {
+        use crate::tvmaze::EpisodeInfo;
+
+        fn ep(season: u32, episode: u32) -> EpisodeInfo {
+            EpisodeInfo {
+                season,
+                episode,
+                name: None,
+                image: None,
+                runtime: None,
+                airdate: None,
+            }
+        }
+
+        let episodes = vec![ep(1, 1), ep(1, 3), ep(2, 1)];
+        // A numbering gap is not filled by invention: S01E03 is next.
+        assert_eq!(
+            verified_next_from_list("Dark", 1, 1, &episodes).expect("verified next"),
+            (1, 3)
+        );
+        // Season rollover comes from the list itself.
+        assert_eq!(
+            verified_next_from_list("Dark", 1, 3, &episodes).expect("verified rollover"),
+            (2, 1)
+        );
+    }
+
+    #[test]
+    fn verified_next_from_list_empty_list_is_no_verified_next_episode() {
+        // Issue #52: an empty list verifies nothing — never episode+1.
+        let error = verified_next_from_list("Dark", 1, 2, &[])
+            .expect_err("empty list has no verified next episode");
+        assert_eq!(
+            error.to_string(),
+            "no verified next episode for \"Dark\" after S01E02\n  \
+             TVMaze did not provide a verified episode list for this series; \
+             playr does not guess episode numbers"
+        );
+        assert_eq!(
+            error.exit_code(),
+            std::process::ExitCode::from(crate::EXIT_UNSUPPORTED)
+        );
+        assert!(!error.is_usage());
+    }
+
+    #[test]
+    fn verified_next_from_list_at_the_last_episode_is_series_finished() {
+        use crate::tvmaze::EpisodeInfo;
+
+        let episodes = vec![EpisodeInfo {
+            season: 1,
+            episode: 1,
+            name: None,
+            image: None,
+            runtime: None,
+            airdate: None,
+        }];
+        // A confident non-empty list with nothing later is the series
+        // end, distinct from "unverified" — and still never episode+1.
+        let error = verified_next_from_list("Dark", 1, 1, &episodes)
+            .expect_err("no listed episode after the last one");
+        assert_eq!(
+            error.to_string(),
+            "no next episode after \"Dark\" S01E01 (the series has ended)"
+        );
+        assert_eq!(
+            error.exit_code(),
+            std::process::ExitCode::from(crate::EXIT_UNSUPPORTED)
         );
     }
 

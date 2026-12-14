@@ -48,7 +48,8 @@
 //!   and a stale entry exists, the stale list is returned (logged at
 //!   `debug!`) instead of the error — a slightly old episode list beats no
 //!   rollover at all; with no cache at all the fetch error propagates, and
-//!   the caller may still fall back to its same-season heuristic.
+//!   `--next` then reports no verified next episode instead of guessing
+//!   (issue #52).
 
 #![cfg_attr(
     not(test),
@@ -252,11 +253,10 @@ fn u32_field(entry: &Value, key: &str) -> Option<u32> {
 /// always is.
 ///
 /// `None` means the input is at or after the last known episode: the series
-/// (as far as TVMaze knows) has ended. The caller decides the fallback —
-/// report the series finished, or fall back to the same-season `+1`
-/// heuristic from [`crate::history::History::next_episode`] (appropriate when
-/// TVMaze has no show/episodes at all, questionable when it confidently
-/// lists the final episode).
+/// (as far as TVMaze knows) has ended. The caller reports the series
+/// finished; when TVMaze provided no list at all, callers such as
+/// `--next` report "no verified next episode" instead of guessing
+/// `episode + 1` (issue #52).
 #[must_use]
 pub(crate) fn next_after(
     episodes: &[EpisodeInfo],

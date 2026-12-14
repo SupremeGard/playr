@@ -146,7 +146,7 @@ playr history [--json]
 | `find <TITLE>...` | Search Knaben, YTS and 1337x Movies (main engines), then the Internet Archive, and play the best match |
 | `--season <N>` | Series season to prefer (`1`–`99`); matching episodes rank first |
 | `--episode <N>` | Series episode to prefer (`1`–`999`, requires `--season`); an `S01E02` token in the title works too |
-| `--next` | Continue the most recently watched series at its next episode (from watch history in `$XDG_STATE_HOME/playr/history.json`) |
+| `--next` | Continue the most recently watched series at its next *verified* episode (last watched from watch history in `$XDG_STATE_HOME/playr/history.json`, successor from the TVMaze episode list; fails with "no verified next episode" instead of guessing when TVMaze is unreachable, unknown, or empty) |
 | `--continue` | Resume the most recently played title at its saved position (mpv positions are captured via IPC; VLC/mpv both accept resume args) |
 | `--torrent-file <TEXT>` | For magnet playback: only play the torrent file whose path contains TEXT (case-insensitive) |
 | `--sub-lang <CODE>` | Preferred subtitle language for torrent playback (e.g. `en`, `pt-BR`; env `PLAYR_SUB_LANG`). An explicit choice is remembered per title (see Limitations) |

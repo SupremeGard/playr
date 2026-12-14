@@ -43,7 +43,7 @@ Options:
           Series episode to search for (requires --season)
 
       --next
-          Continue the most recently watched series at its next episode
+          Continue the most recently watched series at its next verified episode (from TVMaze; fails instead of guessing when none is verified)
 
       --continue
           Resume the most recently watched title at its saved position
