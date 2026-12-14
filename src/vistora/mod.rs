@@ -14,8 +14,6 @@ pub mod theme;
 use gpui_kit::component::TitleBar;
 use gpui_kit::{init, open_window, AppContext as _, TaskExt as _, WindowOptions};
 
-use services::AppServices;
-
 /// Install the process-wide rustls crypto provider (ring).
 ///
 /// ureq is built with `rustls-no-provider`, so any TLS call (catalog
@@ -101,7 +99,6 @@ pub fn run() {
             init(cx);
             theme::apply(cx);
             navigation::bind_keys(cx);
-            cx.set_global(AppServices::default());
             open_window(
                 WindowOptions {
                     ..TitleBar::window_options()

@@ -35,19 +35,6 @@ pub mod watchlist_service;
 use std::path::PathBuf;
 use std::time::SystemTime;
 
-use gpui_kit::Global;
-
-/// App-wide service handles, stored as a GPUI global at bootstrap.
-#[derive(Clone, Default)]
-pub struct AppServices {
-    /// Quality cap (vertical pixels) applied to catalog searches.
-    pub quality_cap: Option<u32>,
-    /// Preferred subtitle language tag (`en`, `pt-BR`, …), when configured.
-    pub subtitle_lang: Option<String>,
-}
-
-impl Global for AppServices {}
-
 /// Structured kind of a [`MediaRef`], replacing the stringly-typed
 /// [`MediaRef::kind_label`] as the primary signal. Additive (strangler):
 /// `kind_label` stays populated as a legacy shim via [`kind_label_for`]
