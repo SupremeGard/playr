@@ -60,6 +60,17 @@
 //! surface to black; the theme color set has no black token), so the Back
 //! overlay and buffering label keep theme contrast in both light and dark
 //! themes, and the control bar sits on the `secondary` token.
+//!
+//! Keyboard (issue #67): the extra shortcuts (↑/↓ volume, `</>`
+//! speed, `n`/`p` episodes, digits 1–9 seek) are wired in both
+//! delivery layers — GPUI actions/digit keydown in the shell and
+//! the bridge's JS keydown — with dedup for the host-owned ones
+//! (see `stream_format_service`). A `?` help overlay is deliberately
+//! skipped: any overlay over the native video surface would be
+//! occluded by it, and the palette's layout-row model (shrinking
+//! the video bounds) is not trivial to reuse for a transient help
+//! card; the shortcut keys are instead named in the relevant
+//! button tooltips.
 
 use std::cell::RefCell;
 use std::rc::Rc;

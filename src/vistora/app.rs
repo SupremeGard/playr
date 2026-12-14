@@ -21,29 +21,43 @@ use gpui_kit::{InteractiveElement as _, StatefulInteractiveElement as _};
 
 use super::components;
 use super::navigation::{
-    FocusSearch, Page, PlayerBack, PlayerFullscreen, PlayerMute, PlayerSeekBack, PlayerSeekForward,
-    PlayerToggle, Quit, ToggleSidebar,
+    FocusPalette, FocusSearch, Page, PlayerBack, PlayerCycleSpeed, PlayerFullscreen, PlayerMute,
+    PlayerNextEpisode, PlayerPrevEpisode, PlayerSeekBack, PlayerSeekForward, PlayerToggle,
+    PlayerVolumeDown, PlayerVolumeUp, Quit, ToggleSidebar,
 };
 use super::pages;
+use super::pages::collection::CollectionSummary;
 use super::pages::history::LoadState;
 use super::pages::player::{
-    clamp_speed, next_audio_track, next_speed, next_subtitle_offset, next_subtitle_size,
-    PlayerCommand, PlayerUiState,
+    ab_loop_js, ab_marker_after_set, clamp_speed, next_audio_track, next_speed,
+    next_subtitle_offset, next_subtitle_size, percent_seek_target, volume_after_step, ChapterUi,
+    PlayerCommand, PlayerUiState, UpNextCard,
 };
 use super::pages::search::SearchState;
-use super::services::catalog_service::{CatalogFilters, ExploreSource, PagedCatalog};
+use super::services::catalog_service::{
+    remove_filter_preset, upsert_filter_preset, CatalogFilters, ExploreSource, PagedCatalog,
+};
+use super::services::collections_service::{self, Collection};
+use super::services::command_palette::{
+    self as palette_service, PaletteAction, PaletteCommand, PaletteEffect, PaletteKey, PaletteState,
+};
 use super::services::diagnostics_service::{self, Diagnostics};
 use super::services::episode_service::{self, SeriesEpisodes};
 use super::services::history_service::{self, HistoryItem};
-use super::services::library_service::{self, TargetKind};
+use super::services::library_service::{self, clean_title_for_lookup, TargetKind};
 use super::services::playback_decision::{
     self, assess, decide, CompatStatus, Decision, FallbackReason, MediaErrorKind, PlaybackMode,
 };
 use super::services::playback_service::{PlayRequest, PlaybackEvent};
+use super::services::profile_service::{self, Avatar, PinStatus, PinThrottle, PinVerify, Profile};
+use super::services::query_translation::{self, QueryKind};
+use super::services::ratings_service::{self, RatingItem, RatingValue};
 use super::services::remux_service;
 use super::services::report_service;
 use super::services::search_recents;
 use super::services::settings_service::{self, UserSettings};
+use super::services::stats_service;
+use super::services::storage_service;
 use super::services::stream_format_service::{self, EmbedPlan};
 use super::services::watchlist_service::WatchlistItem;
 use super::services::{
@@ -405,6 +419,22 @@ pub struct VistoraView {
     /// `search_recents`); loaded once at construction and persisted on
     /// every submit.
     recent_searches: Vec<String>,
+
+    /// Command-palette filter field (issue #54); retained like `search`,
+    /// focused only while the palette is open.
+    palette_input: Entity<InputState>,
+    /// Palette open/close/query/selection reducer (pure state in
+    /// `services::command_palette`); the shell owns focus around it.
+    palette: PaletteState,
+    /// Command list built from current shell state at palette open
+    /// (recent plays snapshot the history loaded by then).
+    palette_commands: Vec<PaletteCommand>,
+    /// Recently run command ids, most recent first (bounded in
+    /// `palette_service`); loaded once at construction like recents.
+    recent_commands: Vec<String>,
+    /// Focus handle captured when the palette opened, restored on close
+    /// (Esc) or on commands that stay on the current page.
+    palette_prior_focus: Option<FocusHandle>,
 
     selected: Option<MediaRef>,
     local_copy: Option<String>,
@@ -4418,9 +4448,18 @@ impl VistoraView {
     }
 
     fn on_focus_search(&mut self, _: &FocusSearch, window: &mut Window, cx: &mut Context<Self>) {
-        // Browsing to Search keeps a live session in the mini-player
-        // (issue #34); only a session with no WebView to mini-mount
-        // is closed, exactly as before.
+        self.focus_search(window, cx);
+    }
+
+    /// The pre-palette Ctrl+K behaviour, now dispatched by the palette's
+    /// "Search…" command (and kept as the keyless `FocusSearch` handler):
+    /// browse to Search and focus the topbar search field. Browsing to
+    /// Search keeps a live session in the mini-player (issue #34); only a
+    /// session with no WebView to mini-mount is closed, exactly as before.
+    fn focus_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.pin_gate.is_some() {
+            return; // issue #58: no shell surface is reachable while locked
+        }
         if navigation_away_should_close_player(self.player_webview.is_some(), Page::Search) {
             self.close_player(cx);
         }
@@ -4430,7 +4469,374 @@ impl VistoraView {
         cx.notify();
     }
 
+    /// Page switch shared by the sidebar and the palette's Go-to commands
+    /// (issue #34): with a live WebView session the session stays mounted
+    /// as the mini-player; without one, navigation closes it as before.
+    fn navigate_to_page(&mut self, page: Page, cx: &mut Context<Self>) {
+        if self.pin_gate.is_some() {
+            return; // issue #58: sidebar/palette navigation stays locked
+        }
+        if navigation_away_should_close_player(self.player_webview.is_some(), page) {
+            self.close_player(cx);
+        }
+        self.page = page;
+        cx.notify();
+    }
+
+    /// Visible palette command ids for `query` against the built list and
+    /// the recent-commands order (pure scoring lives in the service).
+    fn palette_visible_ids_for(&self, query: &str) -> Vec<String> {
+        palette_service::filter_commands(&self.palette_commands, query, &self.recent_commands)
+            .iter()
+            .map(|command| command.id.clone())
+            .collect()
+    }
+
+    /// Palette filter edit: re-filter and reset the selection to the top.
+    fn on_palette_query_changed(&mut self, query: &str, cx: &mut Context<Self>) {
+        if !self.palette.is_open() {
+            return; // stray input event after close: typing must not reopen
+        }
+        let visible = self.palette_visible_ids_for(query);
+        self.palette.set_query(query, visible);
+        cx.notify();
+    }
+
+    /// Open the palette over the current page (no page switch): snapshot
+    /// the command list from current state, remember prior focus, clear
+    /// the filter field, and focus it. The panel renders as a row in the
+    /// root column (see `Render`), outside every WebView rect.
+    fn open_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.pin_gate.is_some() || self.palette.is_open() {
+            return; // issue #58: the palette cannot open over the gate
+        }
+        self.palette_commands = palette_service::build_commands(&self.history);
+        let visible = self.palette_visible_ids_for("");
+        self.palette_prior_focus = window.focused(cx);
+        self.palette.open(visible);
+        self.palette_input.update(cx, |state, cx| {
+            state.set_value(String::new(), window, cx);
+        });
+        let handle = gpui_kit::Focusable::focus_handle(self.palette_input.read(cx), cx);
+        handle.focus(window, cx);
+        cx.notify();
+    }
+
+    /// Close the palette. With `restore`, focus returns to the element
+    /// captured at open (or the root handle when nothing was focused).
+    fn close_palette(&mut self, window: &mut Window, cx: &mut Context<Self>, restore: bool) {
+        if !self.palette.is_open() {
+            return;
+        }
+        self.palette.close();
+        let prior = self.palette_prior_focus.take();
+        if restore {
+            self.focus_prior_or_root(prior, window, cx);
+        }
+        cx.notify();
+    }
+
+    fn focus_prior_or_root(
+        &mut self,
+        prior: Option<FocusHandle>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match prior {
+            Some(handle) => handle.focus(window, cx),
+            None => self.focus.focus(window, cx),
+        }
+    }
+
+    fn on_focus_palette(&mut self, _: &FocusPalette, window: &mut Window, cx: &mut Context<Self>) {
+        if self.palette.is_open() {
+            self.close_palette(window, cx, true);
+        } else {
+            self.open_palette(window, cx);
+        }
+    }
+
+    /// Palette keys while open (issue #54): ↑/↓ move the selection, Esc
+    /// closes and restores prior focus — and because the root carries
+    /// `PALETTE_CONTEXT` while open, this Esc can never reach the player
+    /// (it never leaves the player, let alone exits fullscreen). Enter is
+    /// deliberately not handled here: the palette input's `PressEnter`
+    /// subscription runs the selection, exactly like the search field.
+    /// Handled keys stop propagating so nothing underneath sees them.
+    fn on_palette_key_down(
+        &mut self,
+        event: &gpui_kit::KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.palette.is_open() {
+            return;
+        }
+        let key = match event.keystroke.key.as_str() {
+            "up" => PaletteKey::Up,
+            "down" => PaletteKey::Down,
+            "escape" => PaletteKey::Escape,
+            _ => return,
+        };
+        match self.palette.handle_key(key) {
+            PaletteEffect::Close => {
+                // handle_key already closed the reducer state; restore
+                // focus like close_palette(restore=true) without the
+                // already-closed early return swallowing it.
+                let prior = self.palette_prior_focus.take();
+                self.focus_prior_or_root(prior, window, cx);
+                cx.notify();
+            }
+            PaletteEffect::Activate(id) => {
+                self.run_palette_command_by_id(&id, window, cx);
+            }
+            PaletteEffect::None => {}
+        }
+        cx.stop_propagation();
+    }
+
+    /// Run the currently selected palette command (Enter path).
+    fn run_selected_palette_command(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.palette.is_open() {
+            return; // a queued PressEnter after close must not re-run
+        }
+        let Some(id) = self.palette.selected_id().map(ToString::to_string) else {
+            return;
+        };
+        self.run_palette_command_by_id(&id, window, cx);
+    }
+
+    /// Record a run command id in the bounded recents (best-effort save,
+    /// mirroring `record_recent_search`).
+    fn record_recent_command(&mut self, id: &str) {
+        if self.profile_boot_error.is_some() {
+            return; // issue #51: blocked boot persists no recents
+        }
+        if !palette_service::record_recent(&mut self.recent_commands, id) {
+            return;
+        }
+        if let Err(message) = palette_service::save(&self.recent_commands) {
+            tracing::warn!("could not save command recents: {message}");
+        }
+    }
+
+    /// Close the palette and dispatch one command through the existing
+    /// shell actions only — page switches via [`Self::navigate_to_page`],
+    /// search focus via [`Self::focus_search`], recent plays via the same
+    /// `play_media` path (and `media_from_title` construction) as the
+    /// History page, scan via `load_library`, diagnostics via the
+    /// Settings page that hosts the section, sidebar via the toggle.
+    fn run_palette_command_by_id(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.palette.is_open() {
+            return;
+        }
+        let Some(command) = self
+            .palette_commands
+            .iter()
+            .find(|candidate| candidate.id == id)
+            .cloned()
+        else {
+            return;
+        };
+        self.record_recent_command(&command.id);
+        let prior = self.palette_prior_focus.take();
+        self.palette.close();
+        match command.action {
+            PaletteAction::GoTo(page) => {
+                self.navigate_to_page(page, cx);
+                self.focus.focus(window, cx);
+            }
+            PaletteAction::OpenDiagnostics => {
+                self.navigate_to_page(Page::Settings, cx);
+                self.focus.focus(window, cx);
+            }
+            PaletteAction::FocusSearch => self.focus_search(window, cx),
+            PaletteAction::ToggleSidebar => {
+                self.collapsed = !self.collapsed;
+                self.focus_prior_or_root(prior, window, cx);
+                cx.notify();
+            }
+            PaletteAction::ScanLibrary => {
+                // Same guard as the Library page's rescan button: never
+                // overlap a scan already in flight.
+                if self.library_state != LoadState::Loading {
+                    self.library_state = LoadState::Loading;
+                    self.load_library(cx);
+                }
+                self.focus_prior_or_root(prior, window, cx);
+                cx.notify();
+            }
+            PaletteAction::PlayRecent {
+                title,
+                episode_label,
+            } => {
+                // Mirror the History page's play construction exactly,
+                // plus the episode label the history row carries.
+                let mut media = components::poster_card::media_from_title(&title, "History");
+                if episode_label.is_some() {
+                    media.kind_label = "series".to_string();
+                    media.episode_label.clone_from(&episode_label);
+                }
+                self.play_media(&media, window, cx);
+            }
+        }
+    }
+
+    /// Root key context for this frame: the palette context while the
+    /// palette is open (focus trap, issue #54), else the player context
+    /// on the Player page, else the general shell context.
+    const fn root_key_context(&self) -> &'static str {
+        if self.palette.is_open() {
+            super::navigation::PALETTE_CONTEXT
+        } else if matches!(self.page, Page::Player) {
+            pages::player::PLAYER_CONTEXT
+        } else {
+            super::navigation::CONTEXT
+        }
+    }
+
+    /// Whether the command palette is open (test/UI-state access).
+    #[must_use]
+    pub const fn palette_is_open(&self) -> bool {
+        self.palette.is_open()
+    }
+
+    /// Whether the boot PIN gate is up (issue #58; test/UI-state access).
+    #[must_use]
+    pub const fn pin_gate_is_active(&self) -> bool {
+        self.pin_gate.is_some()
+    }
+
+    /// The PIN gate's surface message, if any (issue #58; never carries
+    /// PIN material — wrong guesses and corrupt blocks are generic).
+    #[must_use]
+    pub fn pin_gate_message(&self) -> Option<&str> {
+        self.pin_gate
+            .as_ref()
+            .and_then(|gate| gate.message.as_deref())
+    }
+
+    /// The retained palette filter input (test access; rendering uses it).
+    #[must_use]
+    pub fn palette_input(&self) -> Entity<InputState> {
+        self.palette_input.clone()
+    }
+
+    /// Row-click handler for the palette panel, built from the shell's
+    /// entity handle like every other page callback (see `build_handlers`).
+    fn build_palette_run_handler(
+        entity: &Entity<Self>,
+    ) -> components::command_palette::PaletteRunHandler {
+        let entity = entity.clone();
+        Rc::new(move |id, window, cx| {
+            entity.update(cx, |view, cx| {
+                view.run_palette_command_by_id(&id, window, cx);
+            });
+        })
+    }
+
+    /// The palette panel itself (issue #54) — video-bounds solution: the
+    /// root render mounts this as a row in the root column, between the
+    /// topbar and the page content, NEVER as an absolutely-positioned
+    /// overlay over the page. A native WebView surface occludes GPUI
+    /// content inside its bounds, so an overlay over live video would be
+    /// invisible; a layout row instead *shrinks* the video's bounds (the
+    /// gpui-webview prepaint re-geometries the surface every frame
+    /// without reloading — see `mini_player_should_show`). Sitting above
+    /// both mount points (the full player inside the content row and the
+    /// mini strip below it), the panel is disjoint from the WebView rect
+    /// in every state while the exactly-one-mount invariant is untouched.
+    /// Closing the palette simply gives the video its space back.
+    fn render_palette_panel(
+        &self,
+        on_run: components::command_palette::PaletteRunHandler,
+        cx: &mut App,
+    ) -> gpui_kit::AnyElement {
+        components::command_palette::render(
+            &self.palette_input.clone(),
+            &self.palette_commands,
+            &self.palette,
+            on_run,
+            cx,
+        )
+        .into_any_element()
+    }
+
+    /// Boot PIN gate element (issue #58), or `None` when unlocked. The
+    /// page renders presentationally; the unlock handler funnels back
+    /// into `submit_pin_gate` through the shell's entity handle.
+    fn render_pin_gate(&self, entity: &Entity<Self>, cx: &mut App) -> Option<gpui_kit::AnyElement> {
+        let gate = self.pin_gate.as_ref()?;
+        let on_unlock: pages::settings::SettingsHandler = {
+            let entity = entity.clone();
+            Rc::new(move |window, cx| {
+                entity.update(cx, |view, cx| view.submit_pin_gate(window, cx));
+            })
+        };
+        Some(
+            pages::settings::render_pin_gate(
+                &gate.label,
+                gate.message.as_deref(),
+                gate.corrupt,
+                gate.verifying,
+                &self.pin_gate_input.clone(),
+                on_unlock,
+                cx,
+            )
+            .into_any_element(),
+        )
+    }
+
+    /// Page content for the root render: empty while PIN-locked (issue
+    /// #58 — the page is not even built), otherwise the current page,
+    /// with the player height fix-up.
+    fn render_gated_content(
+        &self,
+        handlers: &PageHandlers,
+        window: &mut Window,
+        cx: &mut App,
+        pin_gate_active: bool,
+    ) -> gpui_kit::AnyElement {
+        if pin_gate_active {
+            return div().into_any_element();
+        }
+        let content = self.render_page(handlers, window, cx);
+        // The player needs a definite height: inside the scroll container
+        // its flex-1 video area would otherwise collapse to the WebView's
+        // intrinsic (zero) size. Other pages size to their content.
+        if self.page == Page::Player {
+            div().h_full().child(content).into_any_element()
+        } else {
+            content
+        }
+    }
+
     fn render_settings_page(&self, handlers: &PageHandlers, cx: &mut App) -> gpui_kit::AnyElement {
+        let profiles = pages::settings::ProfilesSection {
+            profiles: &self.profiles,
+            current_slug: &self.current_profile.slug,
+            ignored_entries: self.profiles_ignored,
+            new_avatar: self.profile_new_avatar,
+            rename_target: self.profile_rename_target.as_deref(),
+            delete_target: self.profile_delete_target.as_deref(),
+            message: self.profile_message.as_deref(),
+            new_slug_input: &self.profile_new_slug,
+            new_name_input: &self.profile_new_name,
+            rename_input: &self.profile_rename_input,
+            delete_input: &self.profile_delete_input,
+            pin_target: self.profile_pin_target.as_deref(),
+            pin_current_input: &self.profile_pin_current,
+            pin_new_input: &self.profile_pin_new,
+            pin_confirm_input: &self.profile_pin_confirm,
+            on_action: handlers.profile_action.clone(),
+        };
+        let storage = pages::settings::StorageSection {
+            cap_input: &self.settings_artwork_cap,
+            backup_input: &self.settings_backup_path,
+            confirm: self.storage_confirm,
+            message: self.storage_message.as_deref(),
+            on_action: handlers.storage_action.clone(),
+        };
         pages::settings::render(
             &self.settings,
             &self.settings_player,
@@ -5102,13 +5508,22 @@ impl Render for VistoraView {
                     ),
                 )
             })
-            .when(!fullscreen_player, |this| {
+            .when(!fullscreen_player && !pin_gate_active, |this| {
                 this.child(components::topbar::render(
                     &self.search.clone(),
+                    &self.current_profile,
                     on_toggle,
                     cx,
                 ))
             })
+            // Command palette panel (issue #54): a layout row in this
+            // column, outside every WebView rect — see
+            // `render_palette_panel` for the video-bounds rationale.
+            .when(!pin_gate_active && self.palette.is_open(), |this| {
+                this.child(self.render_palette_panel(on_palette_run, cx))
+            })
+            // Boot PIN gate (issue #58): the only surface while locked.
+            .when_some(pin_gate_element, gpui_kit::ParentElement::child)
             .when_some(status_to_show, |this, status| {
                 this.child(
                     div()
