@@ -321,6 +321,22 @@ pub(crate) fn is_visible_with_override(
     allow_override || check(title, extra_texts, source) == Verdict::Allow
 }
 
+/// Number of entries in the per-process verdict cache (issue #68):
+/// a diagnostics count only — the cache is in-memory and dies with
+/// the process, so there is nothing to clear. A poisoned lock
+/// recovers the inner map like [`check_inner`] does.
+#[must_use]
+#[allow(
+    dead_code,
+    reason = "consumed by the feature-gated Vistora diagnostics UI (issue #68)"
+)]
+pub(crate) fn verdict_cache_len() -> usize {
+    match VERDICT_CACHE.lock() {
+        Ok(guard) => guard.len(),
+        Err(poisoned) => poisoned.into_inner().len(),
+    }
+}
+
 /// One-line moderation status for a Settings UI, e.g.
 /// `"Adult blocking: always on · admin override: off · blocked sources: 11 built-in + 2 configured"`.
 #[must_use]
@@ -559,6 +575,15 @@ mod tests {
                 "title={title:?} source={source:?}"
             );
         }
+    }
+
+    #[test]
+    fn verdict_cache_len_counts_cached_verdicts() {
+        // Issue #68 diagnostics: the count is process-global, so
+        // only monotonicity after a fresh classification is asserted.
+        let before = verdict_cache_len();
+        let _verdict = check("A Genuinely Unique Title For Cache Len 987654", &[], None);
+        assert!(verdict_cache_len() > before);
     }
 
     #[test]

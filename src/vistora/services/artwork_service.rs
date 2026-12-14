@@ -13,8 +13,10 @@
 //!
 //! The cache is bounded: on the first cache miss per process, [`fetch`]
 //! sweeps the directory once and evicts oldest-first until the total is
-//! at most [`CAP_BYTES`] (512 MiB), never touching files younger than
-//! [`MIN_EVICTION_AGE`] (24 h) — see the constants. Sweeping only on a
+//! at most the configured cap (Settings → Storage, default
+//! `CAP_BYTES` = 512 MiB; read from the persisted settings at sweep
+//! time on the calling background thread), never touching files younger
+//! than `MIN_EVICTION_AGE` (24 h) — see the constants. Sweeping only on a
 //! miss (the only path that grows the cache) and only once per process
 //! keeps the cost to one directory scan per run, and since every caller
 //! already runs [`fetch`] on a background executor, that scan never
@@ -73,15 +75,33 @@ const MAX_ARTWORK_BYTES: u64 = 25 * 1024 * 1024;
 /// re-checked against the SSRF guard before it is requested.
 const MAX_REDIRECTS: u32 = 10;
 
-/// Hard cap on the total artwork cache size, in bytes: 512 MiB.
+/// Default hard cap on the total artwork cache size, in bytes:
+/// 512 MiB (issue #10). Since issue #68 the effective cap is the
+/// persisted `artwork_cache_cap_mib` setting (defaulting to this),
+/// converted by [`cap_bytes_for_mib`] and read at sweep time.
 ///
 /// Posters/backdrops from the sized image CDNs are typically
 /// 100–500 KB each, so 512 MiB holds roughly a thousand to several
 /// thousand images — generous headroom for an active library, while
 /// still bounding a cache that would otherwise grow monotonically for
-/// years. Hardcoded by design (issue #10: settings-driven
-/// configurability is deferred until there is a real tuning need).
+/// years.
+#[cfg_attr(
+    not(test),
+    allow(
+        dead_code,
+        reason = "the default-cap value; the effective cap is read from settings at sweep time (issue #68)"
+    )
+)]
 const CAP_BYTES: u64 = 512 * 1024 * 1024;
+
+/// Artwork-cache cap in bytes for a settings value in MiB (issue
+/// #68): the value is sanitized to the accepted range first, then
+/// scaled (saturating). Pure.
+#[must_use]
+pub(crate) fn cap_bytes_for_mib(mib: u32) -> u64 {
+    u64::from(super::settings_service::sanitize_artwork_cache_cap_mib(mib))
+        .saturating_mul(1024 * 1024)
+}
 
 /// Age floor for eviction: files modified within this window are never
 /// evicted, even when the cache is over [`CAP_BYTES`]. The UI holds
@@ -626,13 +646,23 @@ fn sweep_cache_at(dir: &Path, cap_bytes: u64, now: SystemTime) {
 /// winner's sweep instead of scanning the directory a second time.
 static CACHE_SWEEP_DONE: OnceLock<()> = OnceLock::new();
 
-/// Run the bounded-cache sweep ([`CAP_BYTES`] against [`cache_dir`])
-/// at most once per process, synchronously, on the calling thread —
-/// which is a background executor thread for every `fetch` caller
-/// (see the module docs), never the UI thread.
+/// Run the bounded-cache sweep (the configured cap against
+/// [`cache_dir`]) at most once per process, synchronously, on the
+/// calling thread — which is a background executor thread for every
+/// `fetch` caller (see the module docs), never the UI thread.
+///
+/// The cap is read from the persisted settings at sweep time
+/// (issue #68): [`fetch`] callers are numerous background closures,
+/// none of which owns the settings value, so threading it through
+/// every call site is impractical — reading the sanitized persisted
+/// setting once per process on this background thread is the
+/// explicit data flow (no mutable global; the `OnceLock` only
+/// bounds how often the file is read). A changed cap applies from
+/// the next process's first sweep.
 fn sweep_cache_once_per_process() {
     CACHE_SWEEP_DONE.get_or_init(|| {
-        sweep_cache_at(&cache_dir(), CAP_BYTES, SystemTime::now());
+        let cap_mib = super::settings_service::load().artwork_cache_cap_mib;
+        sweep_cache_at(&cache_dir(), cap_bytes_for_mib(cap_mib), SystemTime::now());
     });
 }
 
@@ -824,6 +854,16 @@ mod tests {
         modified: std::time::SystemTime,
     ) -> (PathBuf, u64, std::time::SystemTime) {
         (PathBuf::from(name), len, modified)
+    }
+
+    #[test]
+    fn cap_bytes_for_mib_sanitizes_and_scales() {
+        // Issue #68: the injected-cap parameter of sweep_cache_at is
+        // fed from the settings MiB value through this conversion.
+        assert_eq!(cap_bytes_for_mib(512), CAP_BYTES);
+        assert_eq!(cap_bytes_for_mib(0), 16 * 1024 * 1024);
+        assert_eq!(cap_bytes_for_mib(999_999), 8192 * 1024 * 1024);
+        assert_eq!(cap_bytes_for_mib(1024), 1024 * 1024 * 1024);
     }
 
     #[test]

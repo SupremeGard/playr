@@ -902,10 +902,67 @@ mod tests {
             embedded_player: true,
             safe_filter: false,
             autoplay_next_episode: true,
+            autoplay_countdown_secs: 5,
             playback_speed: 1.25,
             player_volume: 0.75,
             player_muted: true,
+            audio_track: Some(1),
+            subtitle_size: 125,
+            subtitle_delay_secs: 2.5,
+            catalog_filters: CatalogFilters::default(),
+            filter_presets: Vec::new(),
+            hash_duplicates: true,
+            artwork_cache_cap_mib: 1024,
         }
+    }
+
+    #[test]
+    fn artwork_cache_cap_defaults_clamps_and_roundtrips() {
+        // Issue #68: default is the former hardcoded 512 MiB; older
+        // files without the key load it; values clamp to 16..=8192.
+        assert_eq!(UserSettings::default().artwork_cache_cap_mib, 512);
+        assert_eq!(from_json_value(&json!({})).artwork_cache_cap_mib, 512);
+        assert_eq!(
+            from_json_value(&json!({ "artwork_cache_cap_mib": "lots" })).artwork_cache_cap_mib,
+            512
+        );
+        for (input, expected) in [
+            (0_u32, 16_u32),
+            (15, 16),
+            (16, 16),
+            (512, 512),
+            (8192, 8192),
+            (8193, 8192),
+            (999_999, 8192),
+        ] {
+            assert_eq!(
+                sanitize_artwork_cache_cap_mib(input),
+                expected,
+                "input {input}"
+            );
+            assert_eq!(
+                from_json_value(&json!({ "artwork_cache_cap_mib": input })).artwork_cache_cap_mib,
+                expected,
+                "input {input}"
+            );
+        }
+        // Negative / fractional / oversized JSON numbers -> default.
+        for input in [json!(-5), json!(1.5), json!(5_000_000_000_u64)] {
+            assert_eq!(
+                from_json_value(&json!({ "artwork_cache_cap_mib": input })).artwork_cache_cap_mib,
+                512,
+                "input {input}"
+            );
+        }
+        // Explicit values round-trip (populated carries 1024); the
+        // normalized form clamps in-memory garbage too.
+        assert_eq!(to_json_value(&populated())["artwork_cache_cap_mib"], 1024);
+        assert_eq!(from_json_value(&to_json_value(&populated())), populated());
+        let garbage = UserSettings {
+            artwork_cache_cap_mib: 0,
+            ..UserSettings::default()
+        };
+        assert_eq!(garbage.normalized().artwork_cache_cap_mib, 16);
     }
 
     #[test]

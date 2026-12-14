@@ -1012,6 +1012,32 @@ pub(crate) struct MagnetServeOptions<'a> {
 #[cfg(feature = "embedded-torrent")]
 pub(crate) type ServedMagnet = EmbeddedSession;
 
+/// Live torrent stats snapshot for diagnostics (issue #68), copied
+/// out of librqbit's `TorrentStats` so no engine types leak to the
+/// GUI layer. `live_peers`/`down_mbps`/`up_mbps` are `None` when
+/// the torrent is not in the live state (initializing/paused/
+/// error) — the counts are then honestly unknown, never zero-filled.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct LiveTorrentStats {
+    /// Engine state display (`live`, `paused`, `initializing`, …).
+    pub state: String,
+    /// Bytes downloaded-and-checked so far.
+    pub progress_bytes: u64,
+    /// Total torrent size in bytes (0 until metadata reports it).
+    pub total_bytes: u64,
+    /// Bytes uploaded to peers.
+    pub uploaded_bytes: u64,
+    /// All pieces present.
+    pub finished: bool,
+    /// Currently-live peers, when the engine reported them.
+    pub live_peers: Option<usize>,
+    /// Download speed estimate, when live (engine "mbps" field,
+    /// displayed by librqbit as MiB/s — see its `Speed` Display).
+    pub down_mbps: Option<f64>,
+    /// Upload speed estimate, when live.
+    pub up_mbps: Option<f64>,
+}
+
 /// Serve-mode stub without the engine (see [`serve_magnet`]).
 #[cfg(not(feature = "embedded-torrent"))]
 pub(crate) struct ServedMagnet {
@@ -1048,6 +1074,13 @@ impl ServedMagnet {
     /// The stub never records a subtitle load error.
     #[must_use]
     pub(crate) const fn subtitle_error(&self) -> Option<&str> {
+        let _ = self;
+        None
+    }
+
+    /// The stub has no engine, hence no live stats (issue #68).
+    #[must_use]
+    pub(crate) const fn live_stats(&self) -> Option<LiveTorrentStats> {
         let _ = self;
         None
     }

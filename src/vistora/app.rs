@@ -597,6 +597,12 @@ pub struct VistoraView {
     settings_ytdlp: Entity<InputState>,
     settings_tmdb: Entity<InputState>,
     settings_vpn: Entity<InputState>,
+    /// Artwork-cache cap (MiB) field (issue #68), saved with the
+    /// settings form.
+    settings_artwork_cap: Entity<InputState>,
+    /// Backup destination/source path field (issue #68), prefilled
+    /// beside the state files; blank resolves to the default.
+    settings_backup_path: Entity<InputState>,
     player_state: PlayerUiState,
     /// Session-ended latch: set by an `ended` bridge snapshot (see
     /// [`reconcile_player_snapshot_fields`]), cleared by an
@@ -746,6 +752,17 @@ pub struct VistoraView {
     /// Last GPUI mouse position seen, to ignore no-op move events.
     last_mouse_pos: Option<gpui_kit::Point<gpui_kit::Pixels>>,
     served_player: Option<playback_service::ServeCloseHandle>,
+    /// Live torrent stats cell of the current served session
+    /// (issue #68): set/cleared everywhere `served_player` is, and
+    /// read (snapshot only) at diagnostics-collect time.
+    served_live_stats: Option<playback_service::LiveStatsCell>,
+    /// Last fresh WebView build outcome this session (issue #68):
+    /// `NotAttempted` until the first integrated play builds one.
+    webview_build_outcome: diagnostics_service::WebViewBuildOutcome,
+    /// Pending Storage confirmation (issue #68).
+    storage_confirm: Option<pages::settings::StorageConfirm>,
+    /// Last storage-operation result line (issue #68).
+    storage_message: Option<String>,
     /// Successful local-remux output currently being played by the
     /// embedded player, if any. Created under
     /// `temp_dir()/playr-remux/` by `remux_service::remux_local_file`;
@@ -1465,6 +1482,21 @@ fn autoplay_episode_coords(media: &MediaRef) -> Option<(u32, u32)> {
     Some((info.season?, info.episode?))
 }
 
+/// Result line for a cache clear (issue #68): removed count, bytes
+/// freed, and honest failure count when some entries could not go.
+fn storage_clear_message(label: &str, report: &storage_service::ClearReport) -> String {
+    let failed = if report.failed > 0 {
+        format!("; {} could not be removed", report.failed)
+    } else {
+        String::new()
+    };
+    format!(
+        "{label}: removed {} files ({} freed){failed}",
+        report.removed_files,
+        storage_service::format_bytes(report.removed_bytes)
+    )
+}
+
 /// The playable ref for the autoplay-next episode. Mirrors
 /// `episode_media_ref` in `pages/details.rs` (read-only there): the
 /// clean series title stays (history/resume key on it), the episode's
@@ -2126,6 +2158,16 @@ impl VistoraView {
         let vpn = cx.new(|cx| {
             InputState::new(window, cx)
                 .default_value(settings.vpn_iface.clone().unwrap_or_default())
+        });
+        let artwork_cap = cx.new(|cx| {
+            InputState::new(window, cx).default_value(settings.artwork_cache_cap_mib.to_string())
+        });
+        let backup_path = cx.new(|cx| {
+            InputState::new(window, cx).default_value(
+                storage_service::default_backup_path(&crate::backup::default_state_dir())
+                    .display()
+                    .to_string(),
+            )
         });
         SettingsInputs {
             player,
@@ -4627,20 +4669,25 @@ impl VistoraView {
                 .with_autoplay(true)
                 .with_url(file_url)
                 .with_ipc_handler(move |request| {
-                    eprintln!("playr/vistora: ipc message={:?}", request.body());
+                    tracing::info!("ipc message={:?}", request.body());
                     let _ = ipc_tx.send(request.body().clone());
                 });
             match gpui_webview::WebView::build(builder, window, cx) {
                 Ok(webview) => {
-                    eprintln!("playr/vistora: embedded WebView ready");
+                    tracing::error!("embedded WebView ready");
+                    self.webview_build_outcome = diagnostics_service::WebViewBuildOutcome::BuiltOk;
                     self.player_ipc_rx = Some(std::sync::Arc::new(std::sync::Mutex::new(ipc_rx)));
                     self.player_webview = Some(cx.new(|_| webview));
+                    self.set_duplicate_hash_playback_blocked(true);
                 }
                 Err(error) => {
-                    eprintln!("playr/vistora: embedded WebView build failed: {error}");
+                    tracing::error!("embedded WebView build failed: {error}");
                     if let Some(handle) = self.served_player.take() {
                         handle.close();
                     }
+                    self.served_live_stats = None;
+                    self.webview_build_outcome =
+                        diagnostics_service::WebViewBuildOutcome::Failed(error.to_string());
                     // Decoder-init failure: the integrated player
                     // could not even start. Present the
                     // fallback-offer page (the explicit external

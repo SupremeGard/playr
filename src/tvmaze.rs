@@ -1083,6 +1083,20 @@ mod tests {
     }
 
     #[test]
+    fn episode_cache_file_name_pattern_is_strict() {
+        // Issue #68: the storage clear over the shared state dir
+        // must match only our cache files, never state files.
+        assert!(is_episode_cache_file_name("tvmaze-episodes-1.json"));
+        assert!(is_episode_cache_file_name("tvmaze-episodes-17861.json"));
+        assert!(!is_episode_cache_file_name("tvmaze-episodes-.json"));
+        assert!(!is_episode_cache_file_name("tvmaze-episodes-x.json"));
+        assert!(!is_episode_cache_file_name("tvmaze-episodes-1.json.bak"));
+        assert!(!is_episode_cache_file_name("history.json"));
+        assert!(!is_episode_cache_file_name("vistora-settings.json"));
+        assert!(!cache_dir().as_os_str().is_empty());
+    }
+
+    #[test]
     fn cache_path_joins_the_given_dir() {
         assert_eq!(
             episodes_cache_path(17861, Some(PathBuf::from("/state/playr"))),

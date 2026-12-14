@@ -240,8 +240,25 @@ impl ServeCloseHandle {
     }
 }
 
+/// Shared live-stats cell for a served torrent session (issue
+/// #68): the serve thread refreshes it from the engine's real
+/// `TorrentStats` while it holds the session; the shell reads a
+/// snapshot for diagnostics. `None` inside the cell means the
+/// engine reported no stats yet; `None` for the whole cell means
+/// the play is not torrent-served (direct/archive hit).
+#[allow(
+    private_interfaces,
+    reason = "vistora services are crate-internal (the vistora module itself is pub(crate)); the cell type stays crate-visible like ServedMagnet"
+)]
+pub type LiveStatsCell =
+    std::sync::Arc<std::sync::Mutex<Option<crate::embedded::LiveTorrentStats>>>;
+
 /// Outcome of a [`serve_magnet`] request, reported through its callback.
 #[derive(Debug)]
+#[allow(
+    private_interfaces,
+    reason = "see LiveStatsCell: vistora services are crate-internal despite the pub chain"
+)]
 pub enum ServeOutcome {
     /// The engine is serving the file at `url`; keep `close` alive for
     /// as long as the URL should stay live, then close or drop it.
@@ -264,6 +281,10 @@ pub enum ServeOutcome {
         subtitle_error: Option<String>,
         /// Closes the session when called or dropped.
         close: ServeCloseHandle,
+        /// Live torrent stats cell (issue #68): refreshed by the
+        /// serve thread from the engine while the session lives;
+        /// `None` for non-torrent (direct) hits.
+        live_stats: Option<LiveStatsCell>,
     },
     /// Every workable hit served a file the embedded player cannot
     /// play (external-only/unknown container, e.g. `.mkv`); the
@@ -555,6 +576,9 @@ fn hold_served<F: FnOnce(ServeOutcome) + Send>(
 ) {
     let url = served.url().to_owned();
     let (subtitle_path, subtitle_lang, subtitle_error) = served_subtitle_outcome(&served);
+    // Live stats cell (issue #68): seeded now, refreshed below from
+    // this thread (the session's owner) while we wait for close.
+    let live_stats: LiveStatsCell = std::sync::Arc::new(std::sync::Mutex::new(served.live_stats()));
     let (close_tx, close_rx) = std::sync::mpsc::channel();
     on_done(ServeOutcome::Serving {
         title,

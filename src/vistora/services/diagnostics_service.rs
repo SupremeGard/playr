@@ -7,6 +7,8 @@
 //! `render`. [`Diagnostics::headline`] is a pure rendering of an
 //! already-collected snapshot and is safe anywhere.
 
+use std::path::Path;
+
 use crate::embedded;
 use crate::history;
 use crate::player::Player;
@@ -15,6 +17,10 @@ use crate::util;
 
 /// Snapshot of the external tools and paths playback depends on.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent snapshot flags (player/mpv presence, VPN connected, torrent compiled-in)"
+)]
 pub struct Diagnostics {
     /// Player executable checked for: the configured player passed to
     /// [`collect_with`], trimmed, or `"vlc"` when it is blank (the
@@ -62,6 +68,150 @@ pub struct Diagnostics {
     /// [`adult_blocking_status`]); shown in Settings diagnostics so
     /// the machine admin can see the effective moderation state.
     pub moderation_status: String,
+    /// Total bytes of regular files in the artwork cache (issue #70),
+    /// computed by the same background walk as the rest of this
+    /// snapshot. `None` when the cache root itself is missing or
+    /// unreadable; individual unreadable entries are skipped so one
+    /// bad entry never blanks the total.
+    pub artwork_cache_bytes: Option<u64>,
+    /// Integrated-player WebView status line (issue #68), built by
+    /// [`webview_status_line`] from the app-tracked last build
+    /// outcome and the platform. No probe WebView is ever built for
+    /// diagnostics — "Not built yet this session" is the honest
+    /// pre-first-play state.
+    pub webview_status: String,
+    /// Whether the embedded torrent engine is compiled into this
+    /// build (`embedded-torrent` feature; issue #68).
+    pub torrent_compiled_in: bool,
+    /// Torrent engine/session line (issue #68), built by
+    /// [`torrent_status_line`]: compiled-in state plus, when the
+    /// app holds a live served session, its real librqbit stats
+    /// summary ([`torrent_live_summary`]).
+    pub torrent_status: String,
+    /// Total bytes of TVMaze episode-cache files
+    /// (`tvmaze-episodes-<id>.json`) in the resolved TVMaze cache
+    /// dir (issue #68). Pattern-scoped: the default dir is the
+    /// shared state dir, so history/settings bytes never count.
+    /// `None` when that root is missing/unreadable/a symlink.
+    pub tvmaze_cache_bytes: Option<u64>,
+    /// File count behind [`Self::tvmaze_cache_bytes`]; `None` under
+    /// the same root conditions.
+    pub tvmaze_cache_files: Option<u64>,
+    /// Total bytes of the provisioned-tools directory (issue #68),
+    /// same walk/`None` semantics as `artwork_cache_bytes`.
+    pub tools_cache_bytes: Option<u64>,
+    /// Entries in the in-memory moderation verdict cache (issue
+    /// #68): a diagnostics count only; the cache dies with the
+    /// process and there is nothing to clear.
+    pub verdict_cache_entries: usize,
+    /// Display path of the active profile's watchlist file
+    /// (`watchlist_service::watchlist_path`); sibling of
+    /// `history_file` in the usual layout.
+    pub watchlist_file: String,
+}
+
+/// Last integrated-player WebView build outcome, tracked by the app
+/// (issue #68): set in `open_embedded_player_url` on every fresh
+/// WebView build attempt (success or failure) and passed into
+/// [`collect_with`]. Reuse (`load_url`) does not change it — it is
+/// the outcome of the last *build*, honestly.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WebViewBuildOutcome {
+    /// No WebView build attempted yet this session.
+    NotAttempted,
+    /// The last build succeeded.
+    BuiltOk,
+    /// The last build failed; carries the (possibly long) error
+    /// text, shortened by [`webview_status_line`].
+    Failed(String),
+}
+
+/// WebView status line from the tracked outcome and the platform
+/// (issue #68). Pure. Linux gets the windowing constraint named:
+/// the Vistora shell forces X11 windowing there so the WebView can
+/// be created inside the window (XWayland counts), unless
+/// `PLAYR_VISTORA_WAYLAND=1` opts into native Wayland (where the
+/// integrated player is unavailable). Failure text is flattened to
+/// one line and capped so a verbose backend error cannot blow up
+/// the row.
+#[must_use]
+pub fn webview_status_line(outcome: &WebViewBuildOutcome, os: &str) -> String {
+    let base = match outcome {
+        WebViewBuildOutcome::NotAttempted => "Not built yet this session".to_string(),
+        WebViewBuildOutcome::BuiltOk => "Built OK".to_string(),
+        WebViewBuildOutcome::Failed(error) => {
+            let flat: String = error.split_whitespace().collect::<Vec<_>>().join(" ");
+            let short: String = flat.chars().take(80).collect();
+            if flat.chars().count() > 80 {
+                format!("Build failed: {short}…")
+            } else {
+                format!("Build failed: {short}")
+            }
+        }
+    };
+    if os == "linux" {
+        format!("{base} · Linux: WebView needs an X11 window (XWayland counts; PLAYR_VISTORA_WAYLAND=1 opts into native Wayland, where the integrated player is unavailable)")
+    } else {
+        format!("{base} · {os}")
+    }
+}
+
+/// Torrent engine line (issue #68): honest compiled-in state plus
+/// the live-session summary when one exists. Pure.
+#[must_use]
+pub fn torrent_status_line(compiled_in: bool, live_summary: Option<&str>) -> String {
+    if !compiled_in {
+        return "Engine not compiled in (embedded-torrent feature off)".to_string();
+    }
+    live_summary.map_or_else(
+        || "Engine compiled in · no active session".to_string(),
+        |summary| format!("Engine compiled in · session active ({summary})"),
+    )
+}
+
+/// Live served-session summary from real librqbit stats (issue
+/// #68): progress percent + byte totals + live peer count when the
+/// engine reported one. Pure; `total_bytes == 0` (metadata known
+/// but length not yet reported) renders honestly instead of a
+/// fake percentage.
+#[must_use]
+pub fn torrent_live_summary(
+    progress_bytes: u64,
+    total_bytes: u64,
+    live_peers: Option<usize>,
+    finished: bool,
+) -> String {
+    let progress = progress_bytes
+        .saturating_mul(100)
+        .checked_div(total_bytes)
+        .map_or_else(
+            || "progress unknown".to_string(),
+            |pct| {
+                format!(
+                    "{pct}% ({})",
+                    super::storage_service::format_bytes(progress_bytes)
+                )
+            },
+        );
+    let peers = live_peers.map_or_else(
+        || "peer count unknown".to_string(),
+        |peers| format!("{peers} live peers"),
+    );
+    if finished {
+        format!("complete · {progress} · {peers}")
+    } else {
+        format!("{progress} · {peers}")
+    }
+}
+
+/// Total size in bytes of the regular files under `dir`, walked
+/// iteratively (subdirectories included; symlinks are not followed,
+/// so a linked tree can neither inflate the total nor loop).
+/// `None` only when the root itself cannot be read. Delegates to
+/// the shared storage walker (issue #68), which additionally
+/// refuses a symlinked root.
+fn dir_total_bytes(dir: &Path) -> Option<u64> {
+    super::storage_service::dir_stats(dir).map(|(bytes, _files)| bytes)
 }
 
 /// Adult-content blocking status line for display.
@@ -140,12 +290,20 @@ fn effective_ytdlp_bin(ytdlp_bin: &str) -> &str {
 
 /// Probe the environment once and snapshot it as [`Diagnostics`],
 /// using the CLI defaults: player `"vlc"`, `yt-dlp` bin `"yt-dlp"`,
-/// and no configured library dirs. Equivalent to
-/// `collect_with("vlc", "yt-dlp", &[])`; see [`collect_with`] for the
-/// blocking and platform caveats.
+/// no configured library dirs, no WebView build attempted, and no
+/// live torrent session. Equivalent to
+/// `collect_with("vlc", "yt-dlp", &[], None, &WebViewBuildOutcome::NotAttempted, None)`;
+/// see [`collect_with`] for the blocking and platform caveats.
 #[must_use]
 pub fn collect() -> Diagnostics {
-    collect_with("vlc", "yt-dlp", &[], None)
+    collect_with(
+        "vlc",
+        "yt-dlp",
+        &[],
+        None,
+        &WebViewBuildOutcome::NotAttempted,
+        None,
+    )
 }
 
 /// Probe the environment once, settings-aware, and snapshot it as
@@ -193,6 +351,8 @@ pub fn collect_with(
     ytdlp_bin: &str,
     library_dirs: &[String],
     vpn_iface: Option<&str>,
+    webview_outcome: &WebViewBuildOutcome,
+    torrent_summary: Option<&str>,
 ) -> Diagnostics {
     let player_bin = effective_player(player);
     let player_present =
@@ -205,6 +365,11 @@ pub fn collect_with(
 
     let vpn_interfaces = embedded::list_interfaces();
     let vpn_connected = embedded::vpn_present(&vpn_interfaces, vpn_iface);
+
+    let tvmaze_stats = super::storage_service::matching_files_stats(
+        &crate::tvmaze::cache_dir(),
+        crate::tvmaze::is_episode_cache_file_name,
+    );
 
     Diagnostics {
         player_bin,
@@ -222,11 +387,24 @@ pub fn collect_with(
             .map(|path| path.display().to_string())
             .collect(),
         moderation_status: adult_blocking_status(),
+        artwork_cache_bytes: dir_total_bytes(&super::artwork_service::cache_dir()),
+        webview_status: webview_status_line(webview_outcome, std::env::consts::OS),
+        torrent_compiled_in: cfg!(feature = "embedded-torrent"),
+        torrent_status: torrent_status_line(cfg!(feature = "embedded-torrent"), torrent_summary),
+        tvmaze_cache_bytes: tvmaze_stats.map(|(bytes, _files)| bytes),
+        tvmaze_cache_files: tvmaze_stats.map(|(_bytes, files)| files),
+        tools_cache_bytes: dir_total_bytes(&crate::tools::default_tools_dir()),
+        verdict_cache_entries: crate::moderation::verdict_cache_len(),
+        watchlist_file: super::watchlist_service::watchlist_path()
+            .display()
+            .to_string(),
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
     use super::*;
 
     /// An all-missing snapshot; tests mutate the fields they exercise.
@@ -244,7 +422,112 @@ mod tests {
             history_file: "playr/history.json".to_string(),
             library_dirs: Vec::new(),
             moderation_status: adult_blocking_status(),
+            artwork_cache_bytes: None,
+            webview_status: webview_status_line(&WebViewBuildOutcome::NotAttempted, "linux"),
+            torrent_compiled_in: false,
+            torrent_status: torrent_status_line(false, None),
+            tvmaze_cache_bytes: None,
+            tvmaze_cache_files: None,
+            tools_cache_bytes: None,
+            verdict_cache_entries: 0,
+            watchlist_file: "playr/vistora-watchlist.json".to_string(),
         }
+    }
+
+    #[test]
+    fn webview_status_line_reports_outcome_and_platform() {
+        assert_eq!(
+            webview_status_line(&WebViewBuildOutcome::NotAttempted, "macos"),
+            "Not built yet this session · macos"
+        );
+        assert_eq!(
+            webview_status_line(&WebViewBuildOutcome::BuiltOk, "windows"),
+            "Built OK · windows"
+        );
+        assert_eq!(
+            webview_status_line(
+                &WebViewBuildOutcome::Failed("WebView on Linux requires an X11 window".into()),
+                "macos"
+            ),
+            "Build failed: WebView on Linux requires an X11 window · macos"
+        );
+        // Linux names the windowing constraint instead of a bare OS.
+        let linux = webview_status_line(&WebViewBuildOutcome::BuiltOk, "linux");
+        assert!(
+            linux.starts_with("Built OK · Linux: WebView needs an X11 window"),
+            "{linux}"
+        );
+        assert!(linux.contains("PLAYR_VISTORA_WAYLAND=1"), "{linux}");
+        // Whitespace flattens and very long errors cap at 80 chars.
+        let long = webview_status_line(
+            &WebViewBuildOutcome::Failed("boom\n\t".to_string() + &"x".repeat(200)),
+            "macos",
+        );
+        assert!(long.starts_with("Build failed: boom "), "{long}");
+        assert!(long.ends_with("… · macos"), "{long}");
+        assert!(long.matches('x').count() <= 80, "{long}");
+    }
+
+    #[test]
+    fn torrent_status_lines_are_honest_about_engine_and_session() {
+        assert_eq!(
+            torrent_status_line(false, Some("42%")),
+            "Engine not compiled in (embedded-torrent feature off)"
+        );
+        assert_eq!(
+            torrent_status_line(true, None),
+            "Engine compiled in · no active session"
+        );
+        assert_eq!(
+            torrent_status_line(true, Some("42% (1.0 GiB) · 3 live peers")),
+            "Engine compiled in · session active (42% (1.0 GiB) · 3 live peers)"
+        );
+        assert_eq!(
+            torrent_live_summary(512, 1024, Some(3), false),
+            "50% (512 B) · 3 live peers"
+        );
+        assert_eq!(
+            torrent_live_summary(1024, 1024, Some(0), true),
+            "complete · 100% (1.0 KiB) · 0 live peers"
+        );
+        // Unknown total/peers stay honest — no fake percentage.
+        assert_eq!(
+            torrent_live_summary(0, 0, None, false),
+            "progress unknown · peer count unknown"
+        );
+    }
+
+    #[test]
+    fn dir_total_bytes_sums_nested_regular_files() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        fs::write(dir.path().join("a.jpg"), [0_u8; 100]).expect("write a");
+        let nested = dir.path().join("sub");
+        fs::create_dir(&nested).expect("mkdir");
+        fs::write(nested.join("b.jpg"), [0_u8; 23]).expect("write b");
+        assert_eq!(dir_total_bytes(dir.path()), Some(123));
+    }
+
+    #[test]
+    fn dir_total_bytes_missing_or_empty_root() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        assert_eq!(dir_total_bytes(&dir.path().join("never-created")), None);
+        assert_eq!(dir_total_bytes(dir.path()), Some(0));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dir_total_bytes_skips_symlinks_without_blanking_the_total() {
+        // Issue #70: one odd entry (here: links, whose targets are
+        // never followed) must not turn the whole total into None.
+        let dir = tempfile::tempdir().expect("tempdir");
+        fs::write(dir.path().join("real.jpg"), [0_u8; 10]).expect("write real");
+        let outside = tempfile::tempdir().expect("tempdir");
+        fs::write(outside.path().join("big.jpg"), [0_u8; 100]).expect("write outside");
+        std::os::unix::fs::symlink(outside.path(), dir.path().join("linked-dir"))
+            .expect("link dir");
+        std::os::unix::fs::symlink(dir.path().join("nope"), dir.path().join("broken-link"))
+            .expect("link broken");
+        assert_eq!(dir_total_bytes(dir.path()), Some(10));
     }
 
     #[test]

@@ -1,16 +1,21 @@
 //! Settings page: editable playback preferences (persisted via
 //! `settings_service`) plus the live environment diagnostics snapshot,
-//! grouped under section headings (§14): Playback, Subtitles, Library,
-//! Discovery, Network, Security, Storage, Diagnostics. Nothing here
+//! grouped under section headings (§14): Profiles, Playback, Subtitles,
+//! Library, Discovery, Network, Security, Storage, Diagnostics. The
+//! Profiles section (issue #57) lists local profiles, creates/renames/
+//! deletes their metadata and switches profiles (choice persisted, then
+//! the shell restarts). Nothing here
 //! pretends a preference exists when it does not: values map 1:1 onto
 //! `playr` CLI flags at playback/search time, and there is deliberately
 //! no General section — no persisted theme/appearance/startup/
 //! language/notification setting exists to put in one (sidebar collapse
-//! is view state, not a setting). Storage is read-only display of the
-//! artwork cache location and size; cleanup stays automatic in
-//! `artwork_service` (no manual clear control is offered).
+//! is view state, not a setting). Storage (issue #68) shows cache
+//! sizes from the diagnostics snapshot and offers confirmed manual
+//! clears (artwork/TVMaze caches — pattern-scoped, never state
+//! files), an age-gated expired-temp cleanup, the configurable
+//! artwork cap, and GUI backup/restore over the core `backup`
+//! writer; the shell owns every filesystem effect.
 
-use std::path::Path;
 use std::rc::Rc;
 
 use gpui_kit::base::StyledExt as _;
@@ -866,56 +871,27 @@ fn section_header(title: &str, help: &str, cx: &mut App) -> impl IntoElement {
         )
 }
 
-/// Total size in bytes of the regular files under `dir`, walked
-/// iteratively (subdirectories included; symlinks are not followed, so
-/// a linked tree can neither inflate the total nor loop). `None` when
-/// `dir` does not exist or cannot be read — the honest answer for a
-/// cache directory nothing has been fetched into yet.
-fn dir_total_bytes(dir: &Path) -> Option<u64> {
-    let mut total: u64 = 0;
-    let mut stack = vec![dir.to_path_buf()];
-    while let Some(current) = stack.pop() {
-        let entries = std::fs::read_dir(&current).ok()?;
-        for entry in entries {
-            let entry = entry.ok()?;
-            let file_type = entry.file_type().ok()?;
-            if file_type.is_dir() {
-                stack.push(entry.path());
-            } else if file_type.is_file() {
-                total += entry.metadata().ok()?.len();
-            }
-        }
-    }
-    Some(total)
-}
-
 /// Human-readable byte size (`512 B`, `1.5 KiB`, `512.0 MiB`, …).
-fn format_bytes(bytes: u64) -> String {
-    const UNITS: [&str; 5] = ["B", "KiB", "MiB", "GiB", "TiB"];
-    let mut divisor: u64 = 1;
-    let mut unit = 0;
-    while unit < UNITS.len() - 1 && bytes >= divisor * 1024 {
-        divisor *= 1024;
-        unit += 1;
-    }
-    if unit == 0 {
-        format!("{bytes} B")
-    } else {
-        // One decimal, truncated: display only, computed in integers.
-        let whole = bytes / divisor;
-        let tenth = (bytes % divisor) * 10 / divisor;
-        format!("{whole}.{tenth} {}", UNITS[unit])
-    }
+/// Delegates to the one implementation in `storage_service`
+/// (issue #68), shared with the Library duplicates view (#62) and
+/// the diagnostics summaries.
+pub(crate) fn format_bytes(bytes: u64) -> String {
+    storage_service::format_bytes(bytes)
 }
 
-/// Storage size-row value for the artwork cache at `dir`: its total
-/// size, or an honest "not created yet" / "unable to read" rather than
-/// a made-up number.
-fn cache_size_label(dir: &Path) -> String {
-    match dir_total_bytes(dir) {
-        Some(bytes) => format_bytes(bytes),
-        None if !dir.exists() => "Not created yet".to_string(),
-        None => "Unable to read cache directory".to_string(),
+/// Artwork-cache size-row value from the diagnostics snapshot
+/// (#70): the background-computed total, or an honest
+/// not-created-yet. The page never walks the filesystem itself.
+fn artwork_cache_label(bytes: Option<u64>) -> String {
+    bytes.map_or_else(|| "Not created yet".to_string(), format_bytes)
+}
+
+/// TVMaze cache row value (issue #68): size plus file count, or the
+/// honest not-created state while the snapshot is still probing.
+fn tvmaze_cache_label(bytes: Option<u64>, files: Option<u64>) -> String {
+    match (bytes, files) {
+        (Some(bytes), Some(files)) => format!("{} ({files} files)", format_bytes(bytes)),
+        _ => "Not created yet".to_string(),
     }
 }
 
@@ -966,11 +942,220 @@ fn render_diagnostics(diagnostics: Option<&Diagnostics>, cx: &mut App) -> impl I
                 cx,
             ))
             .child(row("VPN", &vpn, cx))
-            .child(row("Watch history file", &diag.history_file, cx));
+            .child(row("WebView", &diag.webview_status, cx))
+            .child(row("Torrent engine", &diag.torrent_status, cx))
+            .child(row(
+                "Moderation verdict cache",
+                &format!("{} entries (in memory only)", diag.verdict_cache_entries),
+                cx,
+            ))
+            .child(row("Watch history file", &diag.history_file, cx))
+            .child(row("Watchlist file", &diag.watchlist_file, cx));
     } else {
         section = section.child(row("Environment", "Probing tools…", cx));
     }
     section
+}
+
+/// One small Storage-section button wired to the shell handler.
+fn storage_button(
+    id: &str,
+    label: &str,
+    action: StorageAction,
+    on_action: &StorageActionHandler,
+) -> gpui_kit::AnyElement {
+    let handler = Rc::clone(on_action);
+    Button::new(id.to_string())
+        .ghost()
+        .small()
+        .label(label.to_string())
+        .on_click(move |_, window, cx| handler(action, window, cx))
+        .into_any_element()
+}
+
+/// Two-step confirmation panel for a pending destructive storage
+/// action (issue #68), mirroring the collection/profile panels.
+fn storage_confirm_panel(
+    section: &StorageSection<'_>,
+    confirm: StorageConfirm,
+    cx: &mut App,
+) -> impl IntoElement {
+    let (title, body, confirm_label, confirm_action) = match confirm {
+        StorageConfirm::ClearArtwork => (
+            "Clear artwork cache?",
+            "Removes only this app's cached poster/backdrop images from the directory above. They re-download on demand; your library and history are untouched.",
+            "Clear artwork cache",
+            StorageAction::ConfirmClearArtwork,
+        ),
+        StorageConfirm::ClearTvmaze => (
+            "Clear TVMaze cache?",
+            "Removes only TVMaze episode-cache files (tvmaze-episodes-*.json). History, settings and watchlist are never touched; episode lists re-fetch when needed.",
+            "Clear TVMaze cache",
+            StorageAction::ConfirmClearTvmaze,
+        ),
+        StorageConfirm::CleanTemps => (
+            "Clean expired temps?",
+            "Removes only entries older than 24 hours under playr-remux/, playr-torrent/ and playr-moderation/, plus aged player-HTML and merged-download leftovers in the temp folder. Live sessions (younger than 24 hours) are kept. The same sweep also runs automatically at startup.",
+            "Clean expired temps",
+            StorageAction::ConfirmCleanTemps,
+        ),
+        StorageConfirm::ImportBackup => (
+            "Restore backup?",
+            "Replaces the active profile's history, watchlist, settings and search-recents files present in the backup at the path above (absent sections are left untouched; API keys and PIN material are never restored). This cannot be undone without another backup.",
+            "Restore backup",
+            StorageAction::ConfirmImport,
+        ),
+    };
+    profile_panel_shell(title.to_string(), cx)
+        .child(
+            div()
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .child(body),
+        )
+        .child(
+            h_flex()
+                .gap_2()
+                .child(storage_button(
+                    "storage-confirm",
+                    confirm_label,
+                    confirm_action,
+                    &section.on_action,
+                ))
+                .child(storage_button(
+                    "storage-confirm-cancel",
+                    "Cancel",
+                    StorageAction::CancelConfirm,
+                    &section.on_action,
+                )),
+        )
+}
+
+/// The Storage section (issue #68): cache sizes from the background
+/// diagnostics snapshot, the artwork cap field (saved with the form
+/// above), confirmed clears/cleanup, and GUI backup/restore. The
+/// page touches no filesystem beyond the cache-dir *path* display;
+/// the shell executes and reports counts.
+fn render_storage_section(
+    section: &StorageSection<'_>,
+    diagnostics: Option<&Diagnostics>,
+    cx: &mut App,
+) -> impl IntoElement {
+    let cache_dir_label = artwork_service::cache_dir().display().to_string();
+    let artwork_size = diagnostics.map_or_else(
+        || "Loading…".to_string(),
+        |diag| artwork_cache_label(diag.artwork_cache_bytes),
+    );
+    let tvmaze_size = diagnostics.map_or_else(
+        || "Loading…".to_string(),
+        |diag| tvmaze_cache_label(diag.tvmaze_cache_bytes, diag.tvmaze_cache_files),
+    );
+    let tools_size = diagnostics.map_or_else(
+        || "Loading…".to_string(),
+        |diag| artwork_cache_label(diag.tools_cache_bytes),
+    );
+
+    let mut body = v_flex()
+        .gap_3()
+        .child(section_header(SECTION_TITLES[7], STORAGE_HELP, cx))
+        .child(row("Artwork cache directory", &cache_dir_label, cx))
+        .child(row("Artwork cache size", &artwork_size, cx))
+        .child(edit_row("Artwork cache cap (MiB)", section.cap_input, cx))
+        .child(
+            h_flex()
+                .gap_2()
+                .child(storage_button(
+                    "storage-clear-artwork",
+                    "Clear artwork cache…",
+                    StorageAction::BeginClearArtwork,
+                    &section.on_action,
+                ))
+                .child(storage_button(
+                    "storage-clear-tvmaze",
+                    "Clear TVMaze cache…",
+                    StorageAction::BeginClearTvmaze,
+                    &section.on_action,
+                ))
+                .child(storage_button(
+                    "storage-clean-temps",
+                    "Clean expired temps…",
+                    StorageAction::BeginCleanTemps,
+                    &section.on_action,
+                )),
+        )
+        .child(row("TVMaze cache", &tvmaze_size, cx))
+        .child(row("Provisioned tools cache", &tools_size, cx))
+        .child(edit_row("Backup file", section.backup_input, cx))
+        .child(
+            h_flex()
+                .gap_2()
+                .child(storage_button(
+                    "storage-export-backup",
+                    "Export backup",
+                    StorageAction::ExportBackup,
+                    &section.on_action,
+                ))
+                .child(storage_button(
+                    "storage-import-backup",
+                    "Import backup…",
+                    StorageAction::BeginImport,
+                    &section.on_action,
+                )),
+        );
+
+    if let Some(message) = section.message {
+        body = body.child(
+            div()
+                .text_sm()
+                .text_color(cx.theme().primary)
+                .child(message.to_string()),
+        );
+    }
+    if let Some(confirm) = section.confirm {
+        body = body.child(storage_confirm_panel(section, confirm, cx));
+    }
+    body
+}
+
+/// Generic On/Off toggle label (issues #55/#62).
+#[must_use]
+pub const fn on_off_label(enabled: bool) -> &'static str {
+    if enabled {
+        "On"
+    } else {
+        "Off"
+    }
+}
+
+/// Autoplay-next toggle label (issue #55).
+#[must_use]
+pub const fn autoplay_next_label(enabled: bool) -> &'static str {
+    on_off_label(enabled)
+}
+
+/// Autoplay-next countdown label (issue #67): sanitized seconds,
+/// with `0` named honestly as the immediate legacy behaviour.
+#[must_use]
+pub fn autoplay_countdown_label(secs: u32) -> String {
+    let secs = sanitize_autoplay_countdown_secs(secs);
+    if secs == 0 {
+        "Immediate (0s)".to_string()
+    } else {
+        format!("{secs}s")
+    }
+}
+
+/// Subtitle-size default label (issue #55), sanitized to `50..=300%`.
+#[must_use]
+pub fn subtitle_size_label(size: u32) -> String {
+    format!("{}%", sanitize_subtitle_size(size))
+}
+
+/// Subtitle-delay default label (issue #55): snapped/clamped like
+/// the player UI (`0.0s`, `+0.5s`, `-1.0s`).
+#[must_use]
+pub fn subtitle_delay_label(secs: f64) -> String {
+    format_subtitle_offset(secs)
 }
 
 /// Render Settings with editable preferences and diagnostics.
@@ -1095,17 +1280,14 @@ pub fn render(
     }
 
     page = page
-        .child(section_header(SECTION_TITLES[6], STORAGE_HELP, cx))
-        .child(row("Artwork cache directory", &cache_dir_label, cx))
-        .child(row("Artwork cache size", &cache_size, cx))
-        .child(section_header(SECTION_TITLES[7], DIAGNOSTICS_HELP, cx));
+        .child(render_storage_section(storage, diagnostics, cx))
+        .child(section_header(SECTION_TITLES[8], DIAGNOSTICS_HELP, cx));
 
     page.child(render_diagnostics(diagnostics, cx))
 }
 
 #[cfg(test)]
 mod tests {
-    use std::fs;
 
     use super::*;
 
@@ -1163,6 +1345,8 @@ mod tests {
             "probes via `sh` on Windows, so “not detected” there can be a false negative",
             "magnet playback stays behind the embedded engine's VPN gate",
             "`playr doctor` prints the same diagnostics in the terminal",
+            "Switching saves the choice and restarts Vistora",
+            "The default profile is this install's existing data and can never be deleted",
         ] {
             assert!(all.contains(needle), "help lost caveat: {needle}");
         }
