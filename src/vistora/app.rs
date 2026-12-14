@@ -2563,10 +2563,31 @@ impl VistoraView {
     }
 
     fn load_diagnostics(&mut self, cx: &mut Context<Self>) {
+        if self.pin_gate.is_some() {
+            return; // issue #58: locked profiles load nothing
+        }
         let player = self.settings.player.clone();
         let ytdlp_bin = self.settings.ytdlp_bin.clone().unwrap_or_default();
         let library_dirs = self.settings.library_dirs.clone();
         let vpn_iface = self.settings.vpn_iface.clone();
+        // Issue #68: the tracked WebView build outcome (no probe
+        // build) and the live served-session summary from the real
+        // engine stats cell when a torrent session is active.
+        let webview_outcome = self.webview_build_outcome.clone();
+        let torrent_summary = self.served_live_stats.as_ref().and_then(|cell| {
+            let snapshot = cell
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone();
+            snapshot.map(|stats| {
+                diagnostics_service::torrent_live_summary(
+                    stats.progress_bytes,
+                    stats.total_bytes,
+                    stats.live_peers,
+                    stats.finished,
+                )
+            })
+        });
         let task = cx.spawn(async move |this, cx| {
             let diag = cx
                 .background_spawn(async move {
@@ -4098,6 +4119,7 @@ impl VistoraView {
                         subtitle_path,
                         subtitle_lang,
                         subtitle_error,
+                        live_stats,
                         ..
                     }) => {
                         // Served URLs are unprobed: a `.mp4` here is
@@ -5770,6 +5792,7 @@ impl VistoraView {
         if let Some(handle) = self.served_player.take() {
             handle.close();
         }
+        self.served_live_stats = None;
         self.cleanup_tracked_remux();
         self.cleanup_tracked_player_html();
         cx.quit();

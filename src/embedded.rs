@@ -1453,6 +1453,9 @@ pub(crate) struct EmbeddedSession {
     keep: bool,
     handle: tokio::runtime::Handle,
     session: std::sync::Arc<librqbit::Session>,
+    /// The managed torrent, retained for live diagnostics stats
+    /// (issue #68): `stats()` is a cheap in-memory snapshot.
+    torrent: std::sync::Arc<librqbit::ManagedTorrent>,
     shutdown: std::sync::Arc<std::sync::atomic::AtomicBool>,
     server: Option<std::thread::JoinHandle<()>>,
     /// Owned (never read) so the runtime lives exactly as long as the
@@ -1509,6 +1512,35 @@ impl EmbeddedSession {
     )]
     pub(crate) fn subtitle_error(&self) -> Option<&str> {
         self.subtitle_error.as_deref()
+    }
+
+    /// Live torrent stats snapshot (issue #68): a cheap lock-and-copy
+    /// of librqbit's `TorrentStats`, mapped onto [`LiveTorrentStats`].
+    #[must_use]
+    #[cfg_attr(
+        not(feature = "vistora"),
+        allow(
+            dead_code,
+            reason = "only the VISTORA GUI diagnostics path calls this accessor"
+        )
+    )]
+    #[allow(
+        clippy::unnecessary_wraps,
+        reason = "Option mirrors the no-engine stub's signature so call sites compile in both builds; a None cell means not-yet-reported"
+    )]
+    pub(crate) fn live_stats(&self) -> Option<LiveTorrentStats> {
+        let stats = self.torrent.stats();
+        let live = stats.live.as_ref();
+        Some(LiveTorrentStats {
+            state: stats.state.to_string(),
+            progress_bytes: stats.progress_bytes,
+            total_bytes: stats.total_bytes,
+            uploaded_bytes: stats.uploaded_bytes,
+            finished: stats.finished,
+            live_peers: live.map(|live| live.snapshot.peer_stats.live),
+            down_mbps: live.map(|live| live.download_speed.mbps),
+            up_mbps: live.map(|live| live.upload_speed.mbps),
+        })
     }
 
     /// Stop the range server and session, then purge the session

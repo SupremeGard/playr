@@ -10,6 +10,7 @@ pub mod library;
 pub mod player;
 pub mod search;
 pub mod settings;
+pub mod statistics;
 pub mod watchlist;
 
 use std::rc::Rc;

@@ -563,10 +563,24 @@ fn hold_served<F: FnOnce(ServeOutcome) + Send>(
         subtitle_lang,
         subtitle_error,
         close: ServeCloseHandle { tx: Some(close_tx) },
+        live_stats: Some(std::sync::Arc::clone(&live_stats)),
     });
     // A dropped handle disconnects the channel, so this returns either
     // way; then close the session here, on the thread that started it.
-    let _ = close_rx.recv();
+    // The timeout doubles as the stats-refresh tick (issue #68):
+    // a cheap in-memory snapshot every 2 s on this otherwise-idle
+    // thread — no extra task, no unbounded polling elsewhere.
+    loop {
+        match close_rx.recv_timeout(std::time::Duration::from_secs(2)) {
+            Ok(()) | Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                let mut cell = live_stats
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                *cell = served.live_stats();
+            }
+        }
+    }
     served.close();
 }
 
@@ -666,6 +680,7 @@ pub fn serve_title(
                     subtitle_lang: None,
                     subtitle_error: None,
                     close: ServeCloseHandle::none(),
+                    live_stats: None,
                 });
                 return;
             }
@@ -703,6 +718,7 @@ pub fn serve_title(
                             subtitle_lang: None,
                             subtitle_error: None,
                             close: ServeCloseHandle::none(),
+                            live_stats: None,
                         });
                         return;
                     }

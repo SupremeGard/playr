@@ -181,12 +181,18 @@ pub enum Page {
     ContinueWatching,
     /// Full watch history.
     History,
+    /// Watch statistics derived from playback facts (issue #66).
+    Statistics,
     /// Local files.
     Library,
     /// Preferences and diagnostics.
     Settings,
     /// Title details for the currently selected item.
     Details,
+    /// One manual collection's detail view (issue #59; reached by
+    /// opening a collection card, never a sidebar destination —
+    /// collections are listed on Home and the Library page).
+    Collection,
     /// Embedded in-app playback for the currently playing item.
     Player,
 }
@@ -200,6 +206,7 @@ impl Page {
         Self::Watchlist,
         Self::ContinueWatching,
         Self::History,
+        Self::Statistics,
         Self::Library,
         Self::Settings,
     ];
@@ -209,8 +216,10 @@ impl Page {
     pub const fn section(&self) -> &'static str {
         match self {
             Self::Home | Self::Explore | Self::Search => "Discover",
-            Self::Watchlist | Self::ContinueWatching | Self::History => "Your Space",
-            Self::Library | Self::Details | Self::Player => "Library",
+            Self::Watchlist | Self::ContinueWatching | Self::History | Self::Statistics => {
+                "Your Space"
+            }
+            Self::Library | Self::Details | Self::Player | Self::Collection => "Library",
             Self::Settings => "Settings",
         }
     }
@@ -225,9 +234,11 @@ impl Page {
             Self::Watchlist => "watchlist",
             Self::ContinueWatching => "continue-watching",
             Self::History => "history",
+            Self::Statistics => "statistics",
             Self::Library => "library",
             Self::Settings => "settings",
             Self::Details => "details",
+            Self::Collection => "collection",
             Self::Player => "player",
         }
     }
@@ -242,9 +253,11 @@ impl Page {
             Self::Watchlist => "Watchlist",
             Self::ContinueWatching => "Continue Watching",
             Self::History => "History",
+            Self::Statistics => "Statistics",
             Self::Library => "Local Library",
             Self::Settings => "Settings",
             Self::Details => "Details",
+            Self::Collection => "Collection",
             Self::Player => "Player",
         }
     }
@@ -259,9 +272,11 @@ impl Page {
             Self::Watchlist => IconName::Bookmark,
             Self::ContinueWatching => IconName::MonitorPlay,
             Self::History => IconName::Clock,
+            Self::Statistics => IconName::ChartColumn,
             Self::Library => IconName::FolderOpen,
             Self::Settings => IconName::Settings,
             Self::Details => IconName::Clapperboard,
+            Self::Collection => IconName::Folder,
             Self::Player => IconName::Play,
         }
     }

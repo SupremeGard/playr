@@ -154,7 +154,10 @@ pub fn collect() -> Diagnostics {
 /// `player` and `ytdlp_bin` are the configured executables (blank
 /// values fall back to `"vlc"` and `"yt-dlp"` respectively; see the
 /// pure helpers above); `library_dirs` are the configured library
-/// folders.
+/// folders. `webview_outcome` is the app-tracked last WebView build
+/// outcome (issue #68; no probe build is ever attempted here) and
+/// `torrent_summary` is the app's live served-session summary
+/// (real librqbit stats when a session is active, else `None`).
 ///
 /// Blocking: runs `yt-dlp --version` and `ffmpeg --version`
 /// subprocesses plus `PATH` lookups, so callers must dispatch this to
