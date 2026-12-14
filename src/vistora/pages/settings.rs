@@ -47,16 +47,20 @@ const SECTION_TITLES: [&str; 9] = [
     "Diagnostics",
 ];
 
+/// Profile management help (issue #57): what is separate, what switching
+/// actually does, and what is cosmetic.
+const PROFILES_HELP: &str = "Each profile keeps its own watch history, watchlist, search recents and settings. The default profile is this install's existing data and can never be deleted. Switching saves the choice and restarts Vistora — playback stops and the new profile's state loads. Display names and the bundled avatar colours are cosmetic; a profile's slug is permanent in this version. A profile may also have a PIN (hashed with Argon2id, never stored in plaintext): a PIN-protected profile asks for its PIN at startup before any of its history or settings load, and wrong PINs are throttled with a growing wait that resets on restart. The PIN only gates this app — the profile files themselves are not encrypted, so anyone with access to the files can remove a PIN from profile.json.";
+
 /// Per-section help, split out of the former single help paragraph;
 /// every factual claim from it is preserved under its owning section.
-const PLAYBACK_HELP: &str = "Player may embed arguments (e.g. “mpv --fs”; split on whitespace, so quoted paths with spaces will break). Quality cycles Auto → 720p → 1080p → 2160p. Playback cycles Integrated only → Integrated + VLC fallback → Always external: the integrated player plays first, VLC is only offered when the integrated player can’t play the stream, and Always external is the compatibility mode that always launches the external player. On Linux, PLAYR_VISTORA_WAYLAND=1 opts into a native Wayland window, where the integrated player is unavailable and playback falls back to the external offer.";
+const PLAYBACK_HELP: &str = "Player may embed arguments (e.g. “mpv --fs”; split on whitespace, so quoted paths with spaces will break). Quality cycles Auto → 720p → 1080p → 2160p. Playback cycles Integrated only → Integrated + VLC fallback → Always external: the integrated player plays first, VLC is only offered when the integrated player can’t play the stream, and Always external is the compatibility mode that always launches the external player. Autoplay next episode applies to integrated playback only and plays the verified next episode when playback ends. On Linux, PLAYR_VISTORA_WAYLAND=1 opts into a native Wayland window, where the integrated player is unavailable and playback falls back to the external offer.";
 /// Torrent-only scope and the override of per-title remembered choices.
 const SUBTITLES_HELP: &str =
-    "Subtitle language applies to torrent plays only, and when set it overrides any per-title remembered choice.";
+    "Subtitle language applies to torrent plays only, and when set it overrides any per-title remembered choice. Subtitle size cycles 100% → 125% → 150% and subtitle delay steps within ±10s in 0.5s steps; both are starting defaults for each player session and can also be changed during playback.";
 /// Separator and `PLAYR_LIBRARY` precedence (the configured folders win
 /// while set).
 const LIBRARY_HELP: &str =
-    "Library folders are separated by “;” and override PLAYR_LIBRARY while set.";
+    "Library folders are separated by “;” and override PLAYR_LIBRARY while set. Content hashing for duplicate candidates is off by default; when turned on, the Library duplicates view can hash same-size candidate files by SHA-256 in the background (never during playback) to verify exact duplicates. Hashing is grouping only \u{2014} no file is ever deleted, moved, or changed.";
 /// Includes the plaintext-storage disclosure for the saved key.
 const DISCOVERY_HELP: &str = "The TMDB API key (free at themoviedb.org) enables trending rows, ratings, cast and poster enrichment; it is stored in plaintext in vistora-settings.json — the TMDB_API_KEY environment variable works too, and a saved key here wins over it.";
 /// yt-dlp fallback behaviour plus VPN-interface auto-detection.

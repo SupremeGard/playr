@@ -301,6 +301,36 @@ fn parse_page(value: &Value, media_type: &str) -> TmdbPage {
     }
 }
 
+/// Parse a `/search/person` payload (issue #64): every person's
+/// `known_for` titles, flattened in payload order and deduplicated by
+/// (media type, id). Each title goes through [`parse_title`] with an
+/// unrecognised caller media type, so its media type comes from the
+/// payload itself — and the parse-time adult rejection applies to
+/// person results exactly as to title search. Pure.
+fn parse_person_results(value: &Value) -> Vec<TmdbTitle> {
+    let mut titles: Vec<TmdbTitle> = Vec::new();
+    let Some(people) = value.get("results").and_then(Value::as_array) else {
+        return titles;
+    };
+    for person in people {
+        let Some(known_for) = person.get("known_for").and_then(Value::as_array) else {
+            continue;
+        };
+        for item in known_for {
+            let Some(title) = parse_title(item, "") else {
+                continue;
+            };
+            if !titles
+                .iter()
+                .any(|kept| kept.media_type == title.media_type && kept.id == title.id)
+            {
+                titles.push(title);
+            }
+        }
+    }
+    titles
+}
+
 /// Parse a TMDB list payload (`results` array) into titles.
 fn parse_results(value: &Value, media_type: &str) -> Vec<TmdbTitle> {
     value

@@ -835,7 +835,7 @@ fn effective_id(media: &MediaRef) -> String {
 
 /// Accumulator for one remote Explore source's loaded pages (issue
 /// #37): items appended page by page, deduplicated by effective id
-/// ([`effective_id`]), with last-page detection from the server's
+/// (`effective_id`), with last-page detection from the server's
 /// `total_pages`.
 ///
 /// Pure: no I/O. Callers fetch a page (TMDB `page=N`, 1-based), then

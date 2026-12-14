@@ -46,7 +46,7 @@ use crate::media::Height;
 #[derive(Debug, Clone, PartialEq)]
 #[allow(
     clippy::struct_excessive_bools,
-    reason = "independent persisted toggles (embedded mirror, legacy safe_filter, autoplay, muted)"
+    reason = "independent persisted toggles (embedded mirror, legacy safe_filter, autoplay, muted, hash_duplicates)"
 )]
 pub struct UserSettings {
     /// Player command; may contain arguments, e.g. `mpv --fs`.

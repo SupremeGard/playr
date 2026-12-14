@@ -1976,4 +1976,711 @@ mod tests {
         // Fields beyond the cap are simply absent, never a failure.
         assert_eq!(parse_nfo_metadata(&text).title, None);
     }
+
+    // ---- Issue #62: duplicate grouping (grouping only) ----
+
+    fn dup_ref(
+        path: &str,
+        title: &str,
+        year: Option<i64>,
+        kind: MediaKind,
+        added_at: Option<SystemTime>,
+    ) -> MediaRef {
+        MediaRef {
+            id: path.to_string(),
+            title: title.to_string(),
+            year,
+            kind,
+            kind_label: kind_label_for(kind).to_string(),
+            source_label: "Local Library".to_string(),
+            play_target: Some(path.to_string()),
+            added_at,
+            ..MediaRef::default()
+        }
+    }
+
+    fn sizes_of(pairs: &[(&str, u64)]) -> std::collections::BTreeMap<String, u64> {
+        pairs
+            .iter()
+            .map(|(path, size)| ((*path).to_string(), *size))
+            .collect()
+    }
+
+    fn empty_hashes() -> HashCache {
+        HashCache::new()
+    }
+
+    #[test]
+    fn issue62_clean_title_for_lookup_cuts_at_year_and_quality() {
+        // Moved from app.rs verbatim for reuse by duplicate grouping.
+        assert_eq!(
+            clean_title_for_lookup("Batman.1989.AIUP.2160p.BluRay.60FPS"),
+            "Batman"
+        );
+        assert_eq!(clean_title_for_lookup("Sintel"), "Sintel");
+        assert_eq!(
+            clean_title_for_lookup("Sintel.2010.1080p.WEBRip.x264-GROUP"),
+            "Sintel"
+        );
+    }
+
+    #[test]
+    fn issue62_exact_same_size_group_is_likely_duplicate_and_ordered() {
+        let items = vec![
+            dup_ref(
+                "/lib/b/Sintel (2010).mkv",
+                "Sintel (2010)",
+                Some(2010),
+                MediaKind::LocalVideo,
+                None,
+            ),
+            dup_ref(
+                "/lib/c/Sintel 2010 720p.mkv",
+                "Sintel 2010 720p",
+                Some(2010),
+                MediaKind::LocalVideo,
+                None,
+            ),
+            dup_ref(
+                "/lib/a/Sintel.2010.1080p.BluRay.x264.mkv",
+                "Sintel.2010.1080p.BluRay.x264",
+                Some(2010),
+                MediaKind::LocalVideo,
+                None,
+            ),
+        ];
+        let sizes = sizes_of(&[
+            ("/lib/a/Sintel.2010.1080p.BluRay.x264.mkv", 100),
+            ("/lib/b/Sintel (2010).mkv", 100),
+            ("/lib/c/Sintel 2010 720p.mkv", 50),
+        ]);
+        let groups = group_duplicates(&items, &sizes, &empty_hashes());
+        assert_eq!(groups.len(), 1, "release-name variants of one film group");
+        let group = &groups[0];
+        assert_eq!(group.normalized_title, "sintel");
+        assert_eq!(group.display_title, "Sintel");
+        assert_eq!(group.year, Some(2010));
+        assert_eq!(
+            group.classification,
+            DuplicateClassification::LikelyDuplicate,
+            "shared (title, year, size) pair flags likely duplicate"
+        );
+        let paths: Vec<&str> = group.members.iter().map(DuplicateMember::path).collect();
+        assert_eq!(
+            paths,
+            [
+                "/lib/a/Sintel.2010.1080p.BluRay.x264.mkv",
+                "/lib/b/Sintel (2010).mkv",
+                "/lib/c/Sintel 2010 720p.mkv",
+            ],
+            "size desc, then path asc"
+        );
+        assert_eq!(group.members[0].size, Some(100));
+        assert_eq!(group.members[2].size, Some(50));
+    }
+
+    #[test]
+    fn issue62_distinct_titles_years_and_kinds_never_merge() {
+        let items = vec![
+            dup_ref(
+                "/lib/a/Sintel (2010).mkv",
+                "Sintel (2010)",
+                Some(2010),
+                MediaKind::LocalVideo,
+                None,
+            ),
+            dup_ref(
+                "/lib/b/Sintel (2010) copy.mkv",
+                "Sintel (2010)",
+                Some(2010),
+                MediaKind::LocalVideo,
+                None,
+            ),
+            dup_ref(
+                "/lib/c/Other (2010).mkv",
+                "Other (2010)",
+                Some(2010),
+                MediaKind::LocalVideo,
+                None,
+            ),
+            dup_ref(
+                "/lib/d/Sintel (2022).mkv",
+                "Sintel (2022)",
+                Some(2022),
+                MediaKind::LocalVideo,
+                None,
+            ),
+            dup_ref(
+                "/lib/e/Sintel (2010).mkv",
+                "Sintel (2010)",
+                Some(2010),
+                MediaKind::Episode,
+                None,
+            ),
+        ];
+        let sizes = sizes_of(&[
+            ("/lib/a/Sintel (2010).mkv", 100),
+            ("/lib/b/Sintel (2010) copy.mkv", 100),
+            ("/lib/c/Other (2010).mkv", 100),
+            ("/lib/d/Sintel (2022).mkv", 100),
+            ("/lib/e/Sintel (2010).mkv", 100),
+        ]);
+        let groups = group_duplicates(&items, &sizes, &empty_hashes());
+        assert_eq!(
+            groups.len(),
+            1,
+            "only the same title+year+family pair groups"
+        );
+        assert_eq!(groups[0].members.len(), 2);
+        assert_eq!(groups[0].year, Some(2010));
+    }
+
+    #[test]
+    fn issue62_episode_codes_keep_distinct_episodes_apart() {
+        let items = vec![
+            dup_ref(
+                "/lib/a/Show.S01E01.1080p.mkv",
+                "Show.S01E01.1080p",
+                None,
+                MediaKind::Episode,
+                None,
+            ),
+            dup_ref(
+                "/lib/b/Show.S01E01.720p.mkv",
+                "Show.S01E01.720p",
+                None,
+                MediaKind::Episode,
+                None,
+            ),
+            dup_ref(
+                "/lib/c/Show.S01E02.1080p.mkv",
+                "Show.S01E02.1080p",
+                None,
+                MediaKind::Episode,
+                None,
+            ),
+        ];
+        let sizes = sizes_of(&[
+            ("/lib/a/Show.S01E01.1080p.mkv", 10),
+            ("/lib/b/Show.S01E01.720p.mkv", 10),
+            ("/lib/c/Show.S01E02.1080p.mkv", 10),
+        ]);
+        let groups = group_duplicates(&items, &sizes, &empty_hashes());
+        assert_eq!(groups.len(), 1, "only the E01 copies group");
+        assert_eq!(groups[0].normalized_title, "show s01e01");
+        assert_eq!(groups[0].members.len(), 2);
+    }
+
+    #[test]
+    fn issue62_year_none_joins_single_known_year_but_not_ambiguous_years() {
+        // Exactly one known year for the title: unknown-year copies
+        // join that bucket.
+        let items = vec![
+            dup_ref(
+                "/lib/a/Alpha (2001).mkv",
+                "Alpha (2001)",
+                Some(2001),
+                MediaKind::LocalVideo,
+                None,
+            ),
+            dup_ref(
+                "/lib/b/Alpha.mkv",
+                "Alpha",
+                None,
+                MediaKind::LocalVideo,
+                None,
+            ),
+        ];
+        let sizes = sizes_of(&[("/lib/a/Alpha (2001).mkv", 10), ("/lib/b/Alpha.mkv", 10)]);
+        let groups = group_duplicates(&items, &sizes, &empty_hashes());
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].year, Some(2001));
+        assert_eq!(groups[0].members.len(), 2);
+
+        // Two known years: unknown-year copies stay in their own
+        // None bucket (never merged into a guessed year).
+        let items = vec![
+            dup_ref(
+                "/lib/a/Alpha (2001).mkv",
+                "Alpha (2001)",
+                Some(2001),
+                MediaKind::LocalVideo,
+                None,
+            ),
+            dup_ref(
+                "/lib/b/Alpha (2003).mkv",
+                "Alpha (2003)",
+                Some(2003),
+                MediaKind::LocalVideo,
+                None,
+            ),
+            dup_ref(
+                "/lib/c/Alpha.mkv",
+                "Alpha",
+                None,
+                MediaKind::LocalVideo,
+                None,
+            ),
+            dup_ref(
+                "/lib/d/Alpha copy.mkv",
+                "Alpha",
+                None,
+                MediaKind::LocalVideo,
+                None,
+            ),
+        ];
+        let sizes = sizes_of(&[
+            ("/lib/a/Alpha (2001).mkv", 10),
+            ("/lib/b/Alpha (2003).mkv", 10),
+            ("/lib/c/Alpha.mkv", 10),
+            ("/lib/d/Alpha copy.mkv", 10),
+        ]);
+        let groups = group_duplicates(&items, &sizes, &empty_hashes());
+        assert_eq!(groups.len(), 1, "only the unknown-year pair groups");
+        assert_eq!(groups[0].year, None);
+        assert_eq!(groups[0].members.len(), 2);
+        assert!(groups[0]
+            .members
+            .iter()
+            .all(|member| member.path().starts_with("/lib/c/")
+                || member.path().starts_with("/lib/d/")));
+    }
+
+    #[test]
+    fn issue62_same_title_different_sizes_are_variants_and_groups_sort() {
+        let items = vec![
+            dup_ref(
+                "/lib/z/Bravo (2002).mkv",
+                "Bravo (2002)",
+                Some(2002),
+                MediaKind::LocalVideo,
+                None,
+            ),
+            dup_ref(
+                "/lib/y/Bravo.2002.720p.mkv",
+                "Bravo.2002.720p",
+                Some(2002),
+                MediaKind::LocalVideo,
+                None,
+            ),
+            dup_ref(
+                "/lib/b/Alpha (2001).mkv",
+                "Alpha (2001)",
+                Some(2001),
+                MediaKind::LocalVideo,
+                None,
+            ),
+            dup_ref(
+                "/lib/a/Alpha (2001).mkv",
+                "Alpha (2001)",
+                Some(2001),
+                MediaKind::LocalVideo,
+                None,
+            ),
+        ];
+        // Bravo's second copy has no known size (absent from the map).
+        let sizes = sizes_of(&[
+            ("/lib/z/Bravo (2002).mkv", 100),
+            ("/lib/b/Alpha (2001).mkv", 10),
+            ("/lib/a/Alpha (2001).mkv", 10),
+        ]);
+        let groups = group_duplicates(&items, &sizes, &empty_hashes());
+        assert_eq!(groups.len(), 2);
+        assert_eq!(groups[0].normalized_title, "alpha", "groups sorted by key");
+        assert_eq!(groups[1].normalized_title, "bravo");
+        assert_eq!(
+            groups[1].classification,
+            DuplicateClassification::Variants,
+            "no shared size => variants, never likely"
+        );
+        assert_eq!(groups[1].members[1].size, None, "unknown sizes sort last");
+
+        let summary = duplicate_summary(&groups);
+        assert_eq!(summary.groups, 2);
+        assert_eq!(summary.likely_duplicates, 1);
+        assert_eq!(summary.variants, 1);
+        assert_eq!(summary.files, 4);
+        assert_eq!(
+            summary.line(),
+            "2 groups \u{b7} 1 likely duplicate \u{b7} 1 variant"
+        );
+        assert_eq!(
+            duplicate_summary(&[]).line(),
+            "0 groups \u{b7} 0 likely duplicates"
+        );
+    }
+
+    #[test]
+    fn issue62_same_path_twice_is_not_a_duplicate_group() {
+        let one = dup_ref(
+            "/lib/a/Solo (2000).mkv",
+            "Solo (2000)",
+            Some(2000),
+            MediaKind::LocalVideo,
+            None,
+        );
+        let items = vec![one.clone(), one];
+        let sizes = sizes_of(&[("/lib/a/Solo (2000).mkv", 10)]);
+        assert_eq!(
+            group_duplicates(&items, &sizes, &empty_hashes()),
+            [] as [DuplicateGroup; 0]
+        );
+    }
+
+    #[test]
+    fn issue62_equal_hashes_upgrade_to_exact_and_mark_members() {
+        let stamp = at_secs(1_700_000_000);
+        let items = vec![
+            dup_ref(
+                "/lib/a/Film (2005).mkv",
+                "Film (2005)",
+                Some(2005),
+                MediaKind::LocalVideo,
+                Some(stamp),
+            ),
+            dup_ref(
+                "/lib/b/Film (2005).mkv",
+                "Film (2005)",
+                Some(2005),
+                MediaKind::LocalVideo,
+                Some(stamp),
+            ),
+            dup_ref(
+                "/lib/c/Film (2005).mkv",
+                "Film (2005)",
+                Some(2005),
+                MediaKind::LocalVideo,
+                Some(stamp),
+            ),
+        ];
+        let sizes = sizes_of(&[
+            ("/lib/a/Film (2005).mkv", 100),
+            ("/lib/b/Film (2005).mkv", 100),
+            ("/lib/c/Film (2005).mkv", 100),
+        ]);
+        let mut hashes = HashCache::new();
+        for (path, hash) in [
+            ("/lib/a/Film (2005).mkv", "aa".repeat(32)),
+            ("/lib/b/Film (2005).mkv", "aa".repeat(32)),
+            ("/lib/c/Film (2005).mkv", "bb".repeat(32)),
+        ] {
+            hashes.insert(
+                path.to_string(),
+                FileHash {
+                    path: path.to_string(),
+                    sha256: hash,
+                    size: Some(100),
+                    modified: Some(stamp),
+                },
+            );
+        }
+        let groups = group_duplicates(&items, &sizes, &hashes);
+        assert_eq!(groups.len(), 1);
+        assert_eq!(
+            groups[0].classification,
+            DuplicateClassification::ExactDuplicate
+        );
+        assert!(matches!(
+            groups[0].members[0].hash_state,
+            DuplicateHashState::ExactMatch(_)
+        ));
+        assert!(matches!(
+            groups[0].members[1].hash_state,
+            DuplicateHashState::ExactMatch(_)
+        ));
+        assert!(matches!(
+            groups[0].members[2].hash_state,
+            DuplicateHashState::Hashed(_)
+        ));
+        let summary = duplicate_summary(&groups);
+        assert_eq!(summary.exact_duplicates, 1);
+        assert_eq!(
+            summary.line(),
+            "1 group \u{b7} 1 likely duplicate \u{b7} 1 exact by hash"
+        );
+
+        // Hash targets: only same-size members of groups, skipping
+        // members whose hash is already validated. Groups built
+        // without hashes target all three; the hashed groups target
+        // none (their members already carry validated states).
+        let unhashed_groups = group_duplicates(&items, &sizes, &empty_hashes());
+        let targets = duplicate_hash_targets(&unhashed_groups, &HashCache::new());
+        assert_eq!(targets.len(), 3);
+        let targets = duplicate_hash_targets(&groups, &hashes);
+        assert_eq!(targets.len(), 0, "already-validated hashes are not redone");
+    }
+
+    #[test]
+    fn issue62_hash_targets_only_cover_shared_sizes() {
+        let items = vec![
+            dup_ref(
+                "/lib/a/Film (2005).mkv",
+                "Film (2005)",
+                Some(2005),
+                MediaKind::LocalVideo,
+                None,
+            ),
+            dup_ref(
+                "/lib/b/Film (2005).mkv",
+                "Film (2005)",
+                Some(2005),
+                MediaKind::LocalVideo,
+                None,
+            ),
+            dup_ref(
+                "/lib/c/Film (2005).mkv",
+                "Film (2005)",
+                Some(2005),
+                MediaKind::LocalVideo,
+                None,
+            ),
+        ];
+        let sizes = sizes_of(&[
+            ("/lib/a/Film (2005).mkv", 100),
+            ("/lib/b/Film (2005).mkv", 100),
+            ("/lib/c/Film (2005).mkv", 50),
+        ]);
+        let groups = group_duplicates(&items, &sizes, &empty_hashes());
+        let targets = duplicate_hash_targets(&groups, &empty_hashes());
+        let paths: Vec<&str> = targets.iter().map(|target| target.path.as_str()).collect();
+        assert_eq!(
+            paths,
+            ["/lib/a/Film (2005).mkv", "/lib/b/Film (2005).mkv"],
+            "identical content requires identical size; the 50-byte variant is never read"
+        );
+    }
+
+    #[test]
+    fn issue62_stale_hashes_are_ignored_and_pruned_on_stamp_change() {
+        let hashed_at = at_secs(1_700_000_000);
+        let touched_at = at_secs(1_700_000_500);
+        // File was touched after hashing: its scan stamp no longer
+        // matches the cached hash stamp.
+        let items = vec![
+            dup_ref(
+                "/lib/a/Film (2005).mkv",
+                "Film (2005)",
+                Some(2005),
+                MediaKind::LocalVideo,
+                Some(touched_at),
+            ),
+            dup_ref(
+                "/lib/b/Film (2005).mkv",
+                "Film (2005)",
+                Some(2005),
+                MediaKind::LocalVideo,
+                Some(hashed_at),
+            ),
+        ];
+        let sizes = sizes_of(&[
+            ("/lib/a/Film (2005).mkv", 100),
+            ("/lib/b/Film (2005).mkv", 100),
+        ]);
+        let mut hashes = HashCache::new();
+        hashes.insert(
+            "/lib/a/Film (2005).mkv".to_string(),
+            FileHash {
+                path: "/lib/a/Film (2005).mkv".to_string(),
+                sha256: "aa".repeat(32),
+                size: Some(100),
+                modified: Some(hashed_at),
+            },
+        );
+        hashes.insert(
+            "/lib/b/Film (2005).mkv".to_string(),
+            FileHash {
+                path: "/lib/b/Film (2005).mkv".to_string(),
+                sha256: "aa".repeat(32),
+                size: Some(100),
+                modified: Some(hashed_at),
+            },
+        );
+        hashes.insert(
+            "/lib/gone/Film (2005).mkv".to_string(),
+            FileHash {
+                path: "/lib/gone/Film (2005).mkv".to_string(),
+                sha256: "cc".repeat(32),
+                size: Some(100),
+                modified: Some(hashed_at),
+            },
+        );
+        let groups = group_duplicates(&items, &sizes, &hashes);
+        assert_eq!(groups.len(), 1);
+        assert_eq!(
+            groups[0].classification,
+            DuplicateClassification::LikelyDuplicate,
+            "a stale hash must not upgrade the group to exact"
+        );
+        assert_eq!(
+            groups[0].members[0].hash_state,
+            DuplicateHashState::NotHashed
+        );
+        assert!(matches!(
+            groups[0].members[1].hash_state,
+            DuplicateHashState::Hashed(_)
+        ));
+
+        prune_stale_hashes(&mut hashes, &items, &sizes);
+        assert_eq!(hashes.len(), 1, "stale and vanished entries dropped");
+        assert!(hashes.contains_key("/lib/b/Film (2005).mkv"));
+    }
+
+    fn hash_target_for(path: &Path) -> HashTarget {
+        let meta = std::fs::metadata(path).expect("fixture metadata");
+        HashTarget {
+            path: path.display().to_string(),
+            size: Some(meta.len()),
+            modified: meta.modified().ok(),
+        }
+    }
+
+    #[test]
+    fn issue62_hashing_matches_known_sha256_vectors_in_chunks() {
+        use sha2::{Digest, Sha256};
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let empty = dir.path().join("empty.mkv");
+        let abc = dir.path().join("abc.mkv");
+        let big = dir.path().join("big.mkv");
+        std::fs::write(&empty, b"").expect("empty");
+        std::fs::write(&abc, b"abc").expect("abc");
+        let big_bytes = vec![b'x'; 200_000];
+        std::fs::write(&big, &big_bytes).expect("big");
+        let targets = vec![
+            hash_target_for(&empty),
+            hash_target_for(&abc),
+            hash_target_for(&big),
+        ];
+        let progress = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen = std::sync::Arc::clone(&progress);
+        let outcome =
+            hash_candidate_files(&targets, &CancelToken::new(), &|| false, &move |step| {
+                seen.lock().expect("progress lock").push(step);
+            });
+        assert!(!outcome.cancelled);
+        assert!(!outcome.aborted_for_playback);
+        assert_eq!(outcome.failed_files, 0);
+        assert_eq!(outcome.hashes.len(), 3);
+        assert_eq!(
+            outcome.hashes[0].sha256,
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        );
+        assert_eq!(
+            outcome.hashes[1].sha256,
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+        let mut hasher = Sha256::new();
+        hasher.update(&big_bytes);
+        assert_eq!(outcome.hashes[2].sha256, format!("{:x}", hasher.finalize()));
+        let progress = progress.lock().expect("progress lock");
+        assert_eq!(progress.len(), 3);
+        assert_eq!(progress[2].completed, 3);
+        assert_eq!(progress[2].total, 3);
+    }
+
+    #[test]
+    fn issue62_hashing_cancellation_stops_mid_job_keeping_partial_results() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut targets = Vec::new();
+        for index in 0..3 {
+            let file = dir.path().join(format!("film{index}.mkv"));
+            std::fs::write(&file, b"data").expect("fixture");
+            targets.push(hash_target_for(&file));
+        }
+        let token = CancelToken::new();
+        let canceller = token.clone();
+        let outcome = hash_candidate_files(&targets, &token, &|| false, &move |step| {
+            if step.completed >= 1 {
+                canceller.cancel();
+            }
+        });
+        assert!(outcome.cancelled);
+        assert_eq!(outcome.hashes.len(), 1, "the finished file keeps its hash");
+        assert_eq!(outcome.completed_files, 1);
+
+        // A token cancelled before the job starts hashes nothing.
+        let token = CancelToken::new();
+        token.cancel();
+        let outcome = hash_candidate_files(&targets, &token, &|| false, &|_| {});
+        assert!(outcome.cancelled);
+        assert_eq!(outcome.hashes, [] as [FileHash; 0]);
+        assert_eq!(outcome.completed_files, 0);
+    }
+
+    #[test]
+    fn issue62_hashing_aborts_when_playback_starts_and_skips_unreadable() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut targets = Vec::new();
+        for index in 0..3 {
+            let file = dir.path().join(format!("film{index}.mkv"));
+            std::fs::write(&file, b"data").expect("fixture");
+            targets.push(hash_target_for(&file));
+        }
+        let blocked = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let shared = std::sync::Arc::clone(&blocked);
+        let outcome = hash_candidate_files(
+            &targets,
+            &CancelToken::new(),
+            &move || shared.load(std::sync::atomic::Ordering::Relaxed),
+            &move |step| {
+                if step.completed >= 1 {
+                    blocked.store(true, std::sync::atomic::Ordering::Relaxed);
+                }
+            },
+        );
+        assert!(outcome.aborted_for_playback);
+        assert!(!outcome.cancelled);
+        assert_eq!(outcome.hashes.len(), 1);
+
+        // An unreadable candidate is skipped and counted, not fatal.
+        let mut targets = vec![hash_target_for(&dir.path().join("film0.mkv"))];
+        targets.push(HashTarget {
+            path: dir.path().join("missing.mkv").display().to_string(),
+            size: Some(4),
+            modified: Some(at_secs(1_700_000_000)),
+        });
+        targets.push(hash_target_for(&dir.path().join("film1.mkv")));
+        let outcome = hash_candidate_files(&targets, &CancelToken::new(), &|| false, &|_| {});
+        assert_eq!(outcome.failed_files, 1);
+        assert_eq!(outcome.hashes.len(), 2);
+        assert_eq!(outcome.completed_files, 3);
+    }
+
+    #[test]
+    fn issue62_indexed_scan_sizes_feed_grouping_across_release_names() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let index_path = dir.path().join("state/vistora-library-index.json");
+        let a_dir = dir.path().join("a");
+        let b_dir = dir.path().join("b");
+        std::fs::create_dir_all(&a_dir).expect("mkdir a");
+        std::fs::create_dir_all(&b_dir).expect("mkdir b");
+        std::fs::write(
+            a_dir.join("Sintel.2010.1080p.BluRay.x264.mkv"),
+            b"0123456789",
+        )
+        .expect("a copy");
+        std::fs::write(b_dir.join("Sintel (2010).mkv"), b"9876543210").expect("b copy");
+        std::fs::write(dir.path().join("Other (2020).mkv"), b"short").expect("other");
+        let settings = vec![dir.path().to_string_lossy().into_owned()];
+
+        let (items, sizes) =
+            match list_local_indexed_at(&settings, &index_path, &CancelToken::new(), &|_| {}) {
+                IndexedScanOutcome::Complete(items, _report, sizes) => (items, sizes),
+                IndexedScanOutcome::Cancelled => panic!("scan unexpectedly cancelled"),
+            };
+        assert_eq!(items.len(), 3);
+        assert_eq!(sizes.len(), 3, "every scanned file carries its walk size");
+
+        let groups = group_duplicates(&items, &sizes, &empty_hashes());
+        assert_eq!(groups.len(), 1, "the two Sintel rips group, Other does not");
+        assert_eq!(groups[0].normalized_title, "sintel");
+        assert_eq!(
+            groups[0].classification,
+            DuplicateClassification::LikelyDuplicate
+        );
+        assert!(groups[0]
+            .members
+            .iter()
+            .all(|member| member.size == Some(10)));
+    }
 }
