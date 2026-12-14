@@ -14,6 +14,7 @@ use crate::engine::{search_archive, search_torrent_group, SearchContext};
 use crate::media::Height;
 use crate::search::{Hit, HitSource};
 
+use super::query_translation::StructuredQuery;
 use super::{ExternalIds, MediaKind, MediaRef};
 
 /// Hits kept per search (mirrors `run::SEARCH_LIMIT` headroom for the UI).
@@ -29,18 +30,110 @@ pub fn search_catalog(
     quality_cap: Option<u32>,
     allow_adult: bool,
 ) -> Result<Vec<MediaRef>, String> {
+    search_catalog_with(query, None, None, quality_cap, allow_adult)
+}
+
+/// Shared engine run: torrent group, archive only when it came back
+/// empty, then the episode-tier sort (a no-op without a season).
+fn search_catalog_with(
+    query: &str,
+    season: Option<u32>,
+    episode: Option<u32>,
+    quality_cap: Option<u32>,
+    allow_adult: bool,
+) -> Result<Vec<MediaRef>, String> {
     let context = SearchContext {
         quality: quality_cap.and_then(Height::new),
         limit: LIMIT,
-        season: None,
-        episode: None,
+        season,
+        episode,
         allow_adult,
     };
     let mut hits = search_torrent_group(&context, query);
     if hits.is_empty() {
         hits = search_archive(&context, query).map_err(|error| error.to_string())?;
     }
+    prefer_episode_hits(&mut hits, season, episode);
     Ok(hits.iter().map(to_media_ref).collect())
+}
+
+/// Structured catalog search (issue #64): the query's season/episode
+/// ride in the engine context and the hits are tier-ordered exactly
+/// like the CLI's `run::prefer_episode`. The engine text is the
+/// query's `search_text` (translated terms, raw fallback when every
+/// word was consumed). Genre/person/year/kind constraints do NOT
+/// filter catalog hits here: engine hits carry no genre/cast fields
+/// to satisfy them with, and the engines already ranked by text —
+/// those constraints compose afterwards via the Search page filters.
+///
+/// # Errors
+/// Propagates the archive engine's error when it was the only engine
+/// that could run (same contract as [`search_catalog`]).
+pub fn search_catalog_structured(
+    query: &StructuredQuery,
+    raw: &str,
+    quality_cap: Option<u32>,
+    allow_adult: bool,
+) -> Result<Vec<MediaRef>, String> {
+    let text = query.search_text(raw);
+    search_catalog_with(&text, query.season, query.episode, quality_cap, allow_adult)
+}
+
+/// Stable episode-tier sort, mirroring `run::prefer_episode` exactly
+/// (issue #64 GUI/CLI parity): with an episode requested, exact
+/// episode > episode range containing it > matching-season pack >
+/// covering pack > rest; season-only: matching season first, then
+/// covering packs, then rest. No season requested: order untouched
+/// (the movie path). Ranking within a tier is preserved (stable sort
+/// by tier key).
+pub(crate) fn prefer_episode_hits(hits: &mut [Hit], season: Option<u32>, episode: Option<u32>) {
+    let Some(season) = season else {
+        return;
+    };
+    hits.sort_by_key(|hit| episode_tier(hit, season, episode));
+}
+
+/// Tier for one hit under a requested season (and episode, when
+/// given); lower sorts first. Mirrors `run::episode_tier` tier for
+/// tier, including the covering-pack reading of `episode_end` — see
+/// the note there for why that encoding is best-effort.
+fn episode_tier(hit: &Hit, season: u32, episode: Option<u32>) -> u8 {
+    let covering_pack = hit.is_pack
+        && hit.episode.is_none()
+        && matches!(hit.season, Some(start) if start <= season)
+        && hit.episode_end.is_some_and(|end| end >= season);
+    episode.map_or_else(
+        || {
+            if hit.season == Some(season) {
+                0
+            } else if covering_pack {
+                1
+            } else {
+                2
+            }
+        },
+        |wanted| {
+            if hit.season == Some(season)
+                && hit.episode == Some(wanted)
+                && hit.episode_end.is_none()
+            {
+                0
+            } else if hit.season == Some(season)
+                && matches!(
+                    (hit.episode, hit.episode_end),
+                    (Some(start), Some(end)) if (start..=end).contains(&wanted)
+                )
+            {
+                1
+            } else if covering_pack {
+                3
+            } else if hit.is_pack && hit.season == Some(season) && hit.episode.is_none() {
+                2
+            } else {
+                4
+            }
+        },
+    )
 }
 
 fn to_media_ref(hit: &Hit) -> MediaRef {

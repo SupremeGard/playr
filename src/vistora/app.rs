@@ -123,70 +123,74 @@ fn grid_columns(window: &Window) -> usize {
     columns
 }
 
-/// Strip release-name noise ("Batman.1989.<quality...>") down to a title
-/// TMDB can match: cut at the first year or quality/codec token.
-fn clean_title_for_lookup(title: &str) -> String {
-    const STOP_TOKENS: &[&str] = &[
-        "480p", "720p", "1080p", "2160p", "bluray", "brrip", "webrip", "hdrip", "bdrip", "x264",
-        "x265", "hevc", "av1", "hdr", "dts", "aac", "proper", "repack", "amzn", "nf",
-    ];
-    let cleaned: String = title
-        .chars()
-        .map(|c| if c == '.' || c == '_' { ' ' } else { c })
-        .collect();
-    let mut kept: Vec<&str> = Vec::new();
-    for token in cleaned.split_whitespace() {
-        let lower = token.to_ascii_lowercase();
-        let bare = lower.trim_matches(|c: char| !c.is_alphanumeric());
-        let is_year = bare.len() == 4 && bare.bytes().all(|b| b.is_ascii_digit());
-        if is_year || STOP_TOKENS.contains(&lower.as_str()) {
-            break;
-        }
-        kept.push(token);
-    }
-    let joined = kept.join(" ");
-    if joined.is_empty() {
-        title.trim().to_string()
-    } else {
-        joined
-    }
-}
-
-/// Title-search workhorse (background executor only): local copy
-/// first, then the catalog engines, then TMDB rows, safe-filtered
-/// when asked (engine hits arrive pre-filtered; this covers the
-/// local copy and TMDB rows), posters enriched last.
+/// Title-search workhorse (background executor only): structured
+/// query (issue #64) drives local matches, the catalog engines (with
+/// episode context) and TMDB (title search with the single-year
+/// filter, person search for `with`/`starring`/`directed by` terms),
+/// per-source rankings preserved, then cross-source merge/dedup
+/// (local card survives a same-film collapse), safe-filtered when
+/// asked (engine hits arrive pre-filtered; this covers local copies
+/// and TMDB rows — person-search rows included, having already passed
+/// TMDB parse-time adult filtering), posters enriched last.
+///
+/// Degradations, honestly: without a TMDB key there are no TMDB rows
+/// at all (title or person); genre constraints apply post-hoc to TMDB
+/// title rows (no discover client in this slice — see
+/// `query_translation` docs); catalog hits carry no genre/cast fields,
+/// so genre/person constraints never filter them.
 fn run_title_search(
     query: &str,
     quality_cap: Option<u32>,
     safe_filter: bool,
     settings_dirs: &[String],
 ) -> Result<Vec<MediaRef>, String> {
-    // Local copies first, exactly like the CLI.
-    let local = library_service::find_local_with(settings_dirs, query);
-    let mut hits = search_service::search_catalog(query, quality_cap, !safe_filter)?;
-    if let Some(local) = local {
-        hits.insert(0, local);
-    }
+    let structured = query_translation::translate(query, &query_translation::genre_vocab());
+    let local = library_service::search_local_structured(settings_dirs, &structured, query);
+    let catalog =
+        search_service::search_catalog_structured(&structured, query, quality_cap, !safe_filter)?;
+    let mut tmdb_refs: Vec<MediaRef> = Vec::new();
     if metadata_service::has_api_key() {
-        for kind in ["movie", "tv"] {
-            for title in metadata_service::search(query, kind) {
+        let kinds: &[QueryKind] = match structured.kind {
+            Some(kind) => match kind {
+                QueryKind::Movie => &[QueryKind::Movie],
+                QueryKind::Series => &[QueryKind::Series],
+            },
+            None => &[QueryKind::Movie, QueryKind::Series],
+        };
+        let text = structured.search_text(query);
+        let year = structured.single_year();
+        for kind in kinds {
+            for title in
+                metadata_service::search_with_year(text.as_str(), kind.tmdb_media_type(), year)
+            {
                 let poster = title.poster_url.as_deref().and_then(artwork_service::fetch);
-                hits.push(MediaRef::from_tmdb(&title, poster, None));
+                tmdb_refs.push(MediaRef::from_tmdb(&title, poster, None));
             }
         }
+        for person in &structured.person_terms {
+            for title in metadata_service::search_person(person) {
+                let poster = title.poster_url.as_deref().and_then(artwork_service::fetch);
+                tmdb_refs.push(MediaRef::from_tmdb(&title, poster, None));
+            }
+        }
+        // Post-hoc structured constraints for TMDB rows: year (ranges
+        // TMDB's single-year param cannot express), kind (person rows
+        // come from both catalogues), genre (title rows carry genre
+        // ids; there is no discover endpoint in this client yet).
+        tmdb_refs.retain(|media| structured.tmdb_passes(media));
     }
+    let mut hits = query_translation::merge_search_results(local, catalog, tmdb_refs);
     // Display moderation (fail-closed): `safe_filter` is the caller's
     // `!admin_override()`, so `!safe_filter` is the admin lift; engine
     // hits it pre-filtered cover the catalog, this covers the local
-    // copy and TMDB rows (blank/denylisted/tainted rows included).
+    // copies and TMDB rows (blank/denylisted/tainted rows included).
     retain_visible_media_refs(&mut hits, !safe_filter);
     enrich_posters(&mut hits, 24);
     Ok(hits)
 }
 
 /// Best-effort remote poster enrichment for hits without artwork.
-/// Chain: TMDB (year-matched, when a key is configured) -> TVMaze
+/// Chain: TMDB (exact title/kind/year match, when a key is configured) -> TVMaze
 /// (series, keyless) -> Wikipedia lead image (keyless). Local sidecars
 /// (already resolved by the library service) always win over all three.
 ///
@@ -2002,7 +2006,7 @@ impl VistoraView {
                 |this, state, event, _window, cx| match event {
                     InputEvent::PressEnter { .. } => {
                         let query = state.read(cx).value().to_string();
-                        this.submit_search(&query, cx);
+                        this.submit_search(&query, true, cx);
                     }
                     InputEvent::Change => {
                         let query = state.read(cx).value().to_string();
@@ -3039,64 +3043,62 @@ impl VistoraView {
                 if !search_debounce_should_fire(revision, view.search_revision, query.is_empty()) {
                     return; // superseded by a newer edit or an Enter submit
                 }
-                view.submit_search(&query, cx);
+                // Debounced auto-search: never recorded in recents (#64).
+                view.submit_search(&query, false, cx);
             });
         });
         self.tasks.push(task);
     }
 
-    fn submit_search(&mut self, raw: &str, cx: &mut Context<Self>) {
+    /// Run one search. `explicit` marks a deliberate submit (Enter,
+    /// recent-click, palette-driven focus + Enter): only those enter
+    /// the recents list; debounced auto-searches pass `false`
+    /// (issue #64).
+    fn submit_search(&mut self, raw: &str, explicit: bool, cx: &mut Context<Self>) {
+        if self.pin_gate.is_some() {
+            return; // issue #58: the gate surface owns the shell while locked
+        }
         let query = raw.trim().to_string();
         if query.is_empty() {
             return;
         }
-        self.record_recent_search(&query);
+        self.record_recent_search(&query, explicit);
         self.search_revision = self.search_revision.saturating_add(1);
         let revision = self.search_revision;
 
         // Direct targets never touch the catalog engines (mirrors run.rs).
-        match library_service::classify(&query) {
-            TargetKind::Title => {}
-            kind => {
-                let (label, item_kind) = match kind {
-                    TargetKind::Magnet => ("Stream", "magnet"),
-                    TargetKind::LocalFile => ("Local Library", "file"),
-                    TargetKind::DirectMedia => ("Stream", "direct media"),
-                    TargetKind::WebPage => ("Stream", "web page"),
-                    TargetKind::Title => unreachable!(),
-                };
-                self.search_results = vec![MediaRef {
-                    id: query.clone(),
-                    title: query.clone(),
-                    year: None,
-                    kind_label: item_kind.to_string(),
-                    source_label: label.to_string(),
-                    quality: None,
-                    seeds: 0,
-                    episode_label: None,
-                    play_target: Some(query.clone()),
-                    poster_path: None,
-                    backdrop_path: None,
-                    overview: String::new(),
-                    rating: None,
-                    genres: Vec::new(),
-                    cast: Vec::new(),
-                    ..MediaRef::default()
-                }];
-                self.search_state = SearchState::Ready {
-                    query,
-                    kind: "Direct target".to_string(),
-                };
-                // Issue #34: a live session keeps playing in the
-                // mini-player while browsing the results.
-                if navigation_away_should_close_player(self.player_webview.is_some(), Page::Search)
-                {
-                    self.close_player(cx);
-                }
-                self.page = Page::Search;
-                cx.notify();
-                return;
+        let kind = library_service::classify(&query);
+        if let Some((label, item_kind)) = direct_search_label(kind) {
+            self.search_results = vec![MediaRef {
+                id: query.clone(),
+                title: query.clone(),
+                year: None,
+                kind_label: item_kind.to_string(),
+                source_label: label.to_string(),
+                quality: None,
+                seeds: 0,
+                episode_label: None,
+                play_target: Some(query.clone()),
+                poster_path: None,
+                backdrop_path: None,
+                overview: String::new(),
+                rating: None,
+                genres: Vec::new(),
+                cast: Vec::new(),
+                ..MediaRef::default()
+            }];
+            self.search_state = SearchState::Ready {
+                query,
+                kind: "Direct target".to_string(),
+            };
+            // Issue #34: a live session keeps playing in the
+            // mini-player while browsing the results.
+            if navigation_away_should_close_player(self.player_webview.is_some(), Page::Search) {
+                self.close_player(cx);
             }
+            self.page = Page::Search;
+            cx.notify();
+            return;
         }
 
         self.search_state = SearchState::Loading {
@@ -6951,7 +6953,19 @@ impl VistoraView {
                     state.set_value(query.clone(), window, cx);
                 });
                 entity.update(cx, |view, cx| {
-                    view.submit_search(&query, cx);
+                    // Clicking a recent is an explicit submit (#64).
+                    view.submit_search(&query, true, cx);
+                });
+            })
+        };
+        // Clear search recents (issue #64): distinct from the
+        // palette's own recent commands (#54) — this clears only the
+        // search-query recents list.
+        let on_clear_search_recents: pages::search::ClearRecentsHandler = {
+            let entity = entity.clone();
+            Rc::new(move |_window, cx| {
+                entity.update(cx, |view, cx| {
+                    view.clear_recent_searches(cx);
                 });
             })
         };

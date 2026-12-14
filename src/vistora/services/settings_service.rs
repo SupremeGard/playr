@@ -17,7 +17,11 @@
 //! switcher/avatar/PIN UI in this slice (follow-ups); profiles are
 //! selected only via the env var or a hand-edited canonical `profile`
 //! field. Moderation and VPN requirements are global/machine-level and
-//! are deliberately not per-profile here (see `history.rs`).
+//! are deliberately not per-profile here (see `history.rs`). An
+//! explicitly-set but invalid profile (env or canonical field) fails
+//! the boot closed (issue #51): no profile state is loaded or written
+//! rather than silently using the default profile; a symlinked
+//! `profiles/<slug>` is likewise rejected before any read/write.
 //!
 //! Validation mirrors the CLI flags (`src/cli.rs`): `player` is a free-form
 //! command (default `vlc`, may carry arguments such as `mpv --fs`),
@@ -1285,32 +1289,94 @@ mod tests {
         write(&canonical, "canonical-player", "alice");
         write(&profile_path("alice"), "alice-player", "alice");
         write(&profile_path("bob"), "bob-player", "bob");
+        let profiles_root = dir.path().join("profiles");
 
         // No env: canonical file's profile selects alice's settings.
-        let loaded = load_for_boot_from(&canonical, None, &profile_path);
+        let loaded =
+            load_for_boot_from(&canonical, None, &profiles_root, &profile_path).expect("boot");
         assert_eq!(loaded.player, "alice-player");
         assert_eq!(loaded.profile, "alice");
 
         // Valid env wins over the canonical selector.
-        let loaded = load_for_boot_from(&canonical, Some("bob"), &profile_path);
+        let loaded = load_for_boot_from(&canonical, Some("bob"), &profiles_root, &profile_path)
+            .expect("boot");
         assert_eq!(loaded.player, "bob-player");
         assert_eq!(loaded.profile, "bob");
 
-        // Invalid env is ignored: canonical selector still applies.
-        let loaded = load_for_boot_from(&canonical, Some("../x"), &profile_path);
+        // Blank env is not explicit: canonical selector still applies.
+        let loaded = load_for_boot_from(&canonical, Some("  "), &profiles_root, &profile_path)
+            .expect("boot");
         assert_eq!(loaded.player, "alice-player");
+
+        // Issue #51: an explicitly invalid env slug fails closed —
+        // it must NOT silently load the canonical/default profile.
+        let error = load_for_boot_from(&canonical, Some("../x"), &profiles_root, &profile_path)
+            .expect_err("invalid explicit env slug must fail closed");
+        assert!(error.contains("../x"), "error names the bad slug: {error}");
 
         // Canonical default profile: no env -> canonical settings verbatim.
         write(&canonical, "canonical-player", "");
-        let loaded = load_for_boot_from(&canonical, None, &profile_path);
+        let loaded =
+            load_for_boot_from(&canonical, None, &profiles_root, &profile_path).expect("boot");
         assert_eq!(loaded.player, "canonical-player");
         assert_eq!(loaded.profile, "");
 
         // Valid env with a missing profile file -> defaults carrying the
         // requested slug (per-profile prefs start fresh, never crash).
-        let loaded = load_for_boot_from(&canonical, Some("carol"), &profile_path);
+        let loaded = load_for_boot_from(&canonical, Some("carol"), &profiles_root, &profile_path)
+            .expect("boot");
         assert_eq!(loaded.player, "vlc");
         assert_eq!(loaded.profile, "carol");
+    }
+
+    #[test]
+    fn boot_rejects_invalid_canonical_profile_field() {
+        // Issue #51: a hand-edited canonical `profile` that is set but
+        // invalid/wrong-typed fails closed instead of selecting the
+        // default profile (raw JSON: `to_json_value` would normalize
+        // the bad slug away, so write it literally).
+        for raw in [
+            r#"{"player":"mpv","profile":"Alice"}"#,
+            r#"{"player":"mpv","profile":42}"#,
+        ] {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let canonical = dir.path().join("vistora-settings.json");
+            fs::write(&canonical, raw).expect("write canonical");
+            let profiles_root = dir.path().join("profiles");
+            let profile_path = |slug: &str| {
+                dir.path()
+                    .join("profiles")
+                    .join(slug)
+                    .join("vistora-settings.json")
+            };
+            let error = load_for_boot_from(&canonical, None, &profiles_root, &profile_path)
+                .expect_err("invalid canonical profile must fail closed");
+            assert!(error.contains("invalid profile"), "{raw}: {error}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn boot_rejects_symlinked_profile_dir() {
+        // Issue #51: `profiles/<slug>` as a symlink escaping the state
+        // home is rejected at boot, before any profile file is read.
+        let dir = tempfile::tempdir().expect("tempdir");
+        let outside = tempfile::tempdir().expect("outside tempdir");
+        let canonical = dir.path().join("vistora-settings.json");
+        fs::write(&canonical, r#"{"player":"mpv","profile":"alice"}"#).expect("canonical");
+        let profiles_root = dir.path().join("profiles");
+        fs::create_dir_all(&profiles_root).expect("mkdir profiles");
+        std::os::unix::fs::symlink(outside.path(), profiles_root.join("alice"))
+            .expect("plant symlink");
+        let profile_path = |slug: &str| {
+            dir.path()
+                .join("profiles")
+                .join(slug)
+                .join("vistora-settings.json")
+        };
+        let error = load_for_boot_from(&canonical, None, &profiles_root, &profile_path)
+            .expect_err("symlinked profile dir must fail closed");
+        assert!(error.contains("symlink"), "error: {error}");
     }
 
     #[test]

@@ -152,6 +152,28 @@ pub(crate) fn search(dirs: &[PathBuf], query: &str) -> Option<PathBuf> {
     })
 }
 
+/// Every local file matching `query`, best first (issue #64).
+///
+/// The all-matches counterpart of [`search`]: same walk, same
+/// [`score`] (preview demotion included, weaker previews last), ordered
+/// by score descending then path ascending — exactly the order
+/// [`search`]'s best-pick tie-breaks by, extended to the whole ranked
+/// list. An empty normalized query matches nothing.
+#[must_use]
+#[cfg_attr(not(feature = "vistora"), allow(dead_code))]
+pub(crate) fn search_all(dirs: &[PathBuf], query: &str) -> Vec<PathBuf> {
+    let needle = crate::util::normalize(query);
+    if needle.is_empty() {
+        return Vec::new();
+    }
+    let mut scored: Vec<(u8, PathBuf)> = collect(dirs)
+        .into_iter()
+        .filter_map(|path| score(&path, &needle).map(|value| (value, path)))
+        .collect();
+    scored.sort_by(|left, right| right.0.cmp(&left.0).then_with(|| left.1.cmp(&right.1)));
+    scored.into_iter().map(|(_, path)| path).collect()
+}
+
 /// Every video file under `dirs`, sorted by path.
 ///
 /// The listing counterpart of [`search`]: same walk, same extension filter,
@@ -742,6 +764,22 @@ mod tests {
 
         let dirs = vec![dir.path().to_path_buf(), alias];
         assert_eq!(list(&dirs), vec![film]);
+    }
+
+    #[test]
+    fn search_all_ranks_every_match_best_first_then_path() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let film = touch(dir.path(), "Sintel (2010).mkv");
+        let trailer = touch(dir.path(), "Sintel Trailer.mkv");
+        touch(dir.path(), "Other Film (2020).mkv");
+
+        let dirs = vec![dir.path().to_path_buf()];
+        // Both Sintel files match (score 3, trailer demoted to 2), best
+        // first — search_all returns the ranking search() picks from.
+        assert_eq!(search_all(&dirs, "sintel"), vec![film.clone(), trailer]);
+        assert_eq!(search(&dirs, "sintel"), Some(film));
+        assert_eq!(search_all(&dirs, ""), Vec::<PathBuf>::new());
+        assert_eq!(search_all(&dirs, "not here"), Vec::<PathBuf>::new());
     }
 
     #[test]

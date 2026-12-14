@@ -116,6 +116,26 @@ pub fn record(recents: &mut Vec<String>, query: &str) -> bool {
     *recents != before
 }
 
+/// Record `query` only when the submit was explicit (issue #64).
+///
+/// Debounced auto-searches as the user types must never enter recents:
+/// callers pass `explicit = false` for the debounce path and `true`
+/// for Enter / button / recent-click submits. Returns whether the
+/// list changed (mirrors [`record`]).
+pub fn record_explicit(recents: &mut Vec<String>, query: &str, explicit: bool) -> bool {
+    explicit && record(recents, query)
+}
+
+/// Drop every recorded query (issue #64: the Search page's
+/// clear-recents action). Returns whether anything was dropped.
+pub fn clear(recents: &mut Vec<String>) -> bool {
+    if recents.is_empty() {
+        return false;
+    }
+    recents.clear();
+    true
+}
+
 /// Trim, drop blanks, deduplicate case-insensitively (first occurrence —
 /// the most recent — wins), and bound to [`MAX_RECENTS`] (pure).
 fn sanitize(raw: &[String]) -> Vec<String> {
@@ -182,6 +202,32 @@ mod tests {
     use std::fs;
 
     use super::*;
+
+    #[test]
+    fn record_explicit_only_records_explicit_submits() {
+        let mut recents = vec!["Sintel".to_string()];
+        // Debounce fragments must not enter recents (issue #64).
+        assert!(!record_explicit(&mut recents, "sin", false));
+        assert!(!record_explicit(&mut recents, "sint", false));
+        assert_eq!(recents, ["Sintel"]);
+        // An explicit submit (Enter/button/recent click) records.
+        assert!(record_explicit(&mut recents, "Dune", true));
+        assert_eq!(recents, ["Dune", "Sintel"]);
+        // Explicit but blank still records nothing.
+        assert!(!record_explicit(&mut recents, "  ", true));
+        assert_eq!(recents, ["Dune", "Sintel"]);
+    }
+
+    #[test]
+    fn clear_drops_everything_and_reports_what_it_did() {
+        let mut recents = vec!["Dune".to_string(), "Sintel".to_string()];
+        assert!(clear(&mut recents));
+        assert_eq!(recents, Vec::<String>::new());
+        assert!(
+            !clear(&mut recents),
+            "clearing an empty list changes nothing"
+        );
+    }
 
     #[test]
     fn record_trims_and_prepends() {

@@ -19,11 +19,13 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{div, App, IntoElement, ParentElement as _, Styled as _, Window};
 
 use super::PlayHandler;
-use crate::vistora::components::filter_bar::filter_bar;
+use crate::vistora::components::filter_bar::{filter_bar, FilterBarExtras};
 use crate::vistora::components::poster_card::{poster_card, OpenHandler, WatchlistHandler};
+use crate::vistora::components::poster_row::poster_row_with_play;
 use crate::vistora::components::states::{empty_state, error_state, loading_state};
 use crate::vistora::pages::explore::SetFiltersHandler;
-use crate::vistora::services::catalog_service::CatalogFilters;
+use crate::vistora::services::catalog_service::{available_genres, CatalogFilters};
+use crate::vistora::services::query_translation::group_search_results;
 use crate::vistora::services::MediaRef;
 
 /// Search lifecycle as the page sees it.
@@ -56,9 +58,19 @@ pub enum SearchState {
 /// query and submits it.
 pub type RecentHandler = Rc<dyn Fn(&str, &mut Window, &mut App)>;
 
+/// Clear-recents activation (issue #64): drops every recorded search
+/// query. Distinct from the palette's own recent commands (#54).
+pub type ClearRecentsHandler = Rc<dyn Fn(&mut Window, &mut App)>;
+
 /// Recently submitted queries, most recent first, shown only before any
 /// search has run. Clicking one fills the search field and submits it.
-fn render_recents(recents: &[String], on_recent: &RecentHandler, cx: &mut App) -> impl IntoElement {
+/// The clear button drops the whole list (issue #64).
+fn render_recents(
+    recents: &[String],
+    on_recent: &RecentHandler,
+    on_clear_recents: &ClearRecentsHandler,
+    cx: &mut App,
+) -> impl IntoElement {
     let mut section = v_flex().gap_2().child(
         div()
             .text_sm()
@@ -76,6 +88,13 @@ fn render_recents(recents: &[String], on_recent: &RecentHandler, cx: &mut App) -
                 .on_click(move |_, window, cx| handler(&query, window, cx)),
         );
     }
+    let clear = on_clear_recents.clone();
+    section = section.child(
+        Button::new("search-clear-recents")
+            .small()
+            .label("Clear recent searches")
+            .on_click(move |_, window, cx| clear(window, cx)),
+    );
     section
 }
 
@@ -144,6 +163,7 @@ pub fn render(
     on_play: PlayHandler,
     on_set_filters: SetFiltersHandler,
     on_recent_search: RecentHandler,
+    on_clear_recents: ClearRecentsHandler,
     cx: &mut App,
 ) -> impl IntoElement {
     let mut page = v_flex().gap_4().p_6();
@@ -157,7 +177,12 @@ pub fn render(
     match state {
         SearchState::Idle => {
             if !recents.is_empty() {
-                page = page.child(render_recents(recents, &on_recent_search, cx));
+                page = page.child(render_recents(
+                    recents,
+                    &on_recent_search,
+                    &on_clear_recents,
+                    cx,
+                ));
             }
             page = page.child(empty_state(
                 "Search movies, series, files and URLs",

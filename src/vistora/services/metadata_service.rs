@@ -934,12 +934,21 @@ fn details_cache() -> &'static TtlCache<TmdbTitle> {
 /// is accepted as an alias for `tv`).
 ///
 /// Blocking network work — call from a background executor. Results are
-/// cached in memory for [`LIST_TTL`]; a failed refetch serves the stale
+/// cached in memory for `LIST_TTL`; a failed refetch serves the stale
 /// cached list when one exists. Returns an empty vec when no API key is
 /// configured, the media type or query is unusable, or the request fails
 /// with nothing cached.
 #[must_use]
 pub fn search(query: &str, media_type: &str) -> Vec<TmdbTitle> {
+    search_with_year(query, media_type, None)
+}
+
+/// [`search`] with an optional single-year filter (issue #64): `year`
+/// rides TMDB's own year parameter (see `search_url`) and is part of
+/// the cache key, so a year-filtered search never serves an unfiltered
+/// cache entry. `None` is exactly [`search`].
+#[must_use]
+pub fn search_with_year(query: &str, media_type: &str, year: Option<i64>) -> Vec<TmdbTitle> {
     let Some(kind) = normalize_media_type(media_type) else {
         debug!(
             media_type,
@@ -974,6 +983,81 @@ pub fn search(query: &str, media_type: &str) -> Vec<TmdbTitle> {
             || {
                 get_json(&url).map(|value| TmdbPage {
                     titles: parse_results(&value, kind),
+                    page: 1,
+                    total_pages: 1,
+                })
+            },
+        )
+        .map_or_else(Vec::new, |page| page.titles)
+}
+
+/// URL for the title-search endpoint (issue #64): `year` adds TMDB's
+/// year filter (`year=` for movies, `first_air_date_year=` for TV)
+/// when set, and is omitted entirely otherwise so [`search`] URLs are
+/// byte-identical to before. `kind` is the normalised `movie`/`tv`.
+/// Pure.
+fn search_url(kind: &str, query: &str, year: Option<i64>, key: &str) -> String {
+    let mut url = format!(
+        "{API_BASE}/search/{kind}?query={}&include_adult=false",
+        percent_encode(query.trim(), false)
+    );
+    if let Some(year) = year {
+        let param = if kind == "movie" {
+            "year"
+        } else {
+            "first_air_date_year"
+        };
+        url.push('&');
+        url.push_str(param);
+        url.push('=');
+        url.push_str(&year.to_string());
+    }
+    url.push_str("&page=1");
+    with_api_key(&url, key)
+}
+
+/// URL for the person-search endpoint (issue #64), with the API key
+/// appended via [`with_api_key`]. Pure.
+fn person_search_url(name: &str, key: &str) -> String {
+    let base = format!(
+        "{API_BASE}/search/person?query={}&include_adult=false&page=1",
+        percent_encode(name.trim(), false)
+    );
+    with_api_key(&base, key)
+}
+
+/// Search TMDB people by name and return their `known_for` titles
+/// (issue #64), flattened via `parse_person_results` (adult-filtered
+/// at parse time, like every other TMDB path).
+///
+/// Blocking network work — call from a background executor. Cached in
+/// the shared list cache for `LIST_TTL` under the person query; a
+/// failed refetch serves the stale cached list when one exists.
+/// Returns an empty vec when no API key is configured, the name is
+/// blank, or the request fails with nothing cached — the honest
+/// degradation when TMDB is unavailable (callers surface local hits
+/// and title search only).
+#[must_use]
+pub fn search_person(name: &str) -> Vec<TmdbTitle> {
+    if name.trim().is_empty() {
+        return Vec::new();
+    }
+    let Some(key) = api_key() else {
+        debug!("metadata: no TMDB API key configured; person search skipped");
+        return Vec::new();
+    };
+    let url = person_search_url(name, &key);
+    list_cache()
+        .get(
+            CacheKey::PersonSearch {
+                query: name.trim().to_string(),
+            },
+            Instant::now(),
+            LIST_TTL,
+            key_fingerprint(&key),
+            || {
+                get_json(&url).map(|value| TmdbPage {
+                    titles: parse_person_results(&value),
                     page: 1,
                     total_pages: 1,
                 })
