@@ -1291,6 +1291,29 @@ const fn navigation_away_should_close_player(session_live: bool, target: Page) -
     !session_live && !matches!(target, Page::Player)
 }
 
+/// Whether a superseding play should record the outgoing session's
+/// facts first (issue #73): only when an embedded session actually
+/// began (`player_session_started_at` stamped at open) AND the close
+/// predicate passes for the outgoing state. The started-at gate is
+/// what makes supersede-time recording safe to call unconditionally
+/// at every new-play entry point: after `close_player` (or before any
+/// session) it is `None`, so a close-then-play sequence cannot
+/// double-record.
+#[must_use]
+fn should_record_outgoing_facts(
+    session_started: bool,
+    served_player_active: bool,
+    player_webview_open: bool,
+    position_secs: f64,
+) -> bool {
+    session_started
+        && close_player_should_record_history(
+            served_player_active,
+            player_webview_open,
+            position_secs,
+        )
+}
+
 /// Whether closing the player should record the integrated session in
 /// history: every embedded session kind records — a served torrent
 /// session (`served_player_active`, the legacy path, recorded even at
@@ -4200,18 +4223,24 @@ impl VistoraView {
         if let Some(handle) = self.served_player.take() {
             handle.close();
         }
+        self.served_live_stats = None;
         // Superseding the previous session: its remux output is done.
         self.cleanup_tracked_remux();
         self.serve_generation = self.serve_generation.saturating_add(1);
         let generation = self.serve_generation;
+        self.record_outgoing_session_facts(cx);
         self.player_media = Some(media.clone());
         self.player_completed = false;
-        let (volume, muted, speed) = seeded_player_prefs(&self.settings);
+        self.player_session_started_at = None;
+        let (volume, muted, speed, _audio_track, subtitle_size, subtitle_delay) =
+            seeded_player_prefs(&self.settings);
         let (has_next_episode, has_prev_episode) = self.episode_nav_flags_for(media);
         self.player_rate = speed;
         self.player_state = PlayerUiState {
             title: media.title.clone(),
             buffering: true,
+            subtitle_offset_secs: subtitle_delay,
+            subtitle_size_percent: subtitle_size,
             volume,
             muted,
             speed,
@@ -4336,9 +4365,11 @@ impl VistoraView {
         status: String,
         start: impl FnOnce(mpsc::Sender<playback_service::ServeOutcome>) + Send + 'static,
     ) {
+        self.record_outgoing_session_facts(cx);
         if let Some(handle) = self.served_player.take() {
             handle.close();
         }
+        self.served_live_stats = None;
         // Superseding the previous session: its remux output is done.
         self.cleanup_tracked_remux();
         self.serve_generation = self.serve_generation.saturating_add(1);
@@ -4702,13 +4733,18 @@ impl VistoraView {
             }
         }
         // A superseding play (autoplay-next, Next/Prev, a fresh play
-        // started over a live session) ends the previous session's
-        // volume/mute choices: persist them before reseeding, exactly
-        // as `close_player` does. No-op without a previous session.
+        // started over a live session) ends the previous session:
+        // record its playback facts and persist its volume/mute
+        // choices before reseeding, exactly as `close_player` does
+        // (issues #53/#73; the completion latch is still set here —
+        // it clears in the tail below). No-ops without a previous
+        // session.
+        self.record_outgoing_session_facts(cx);
         self.persist_player_volume_muted();
         self.player_media = Some(media.clone());
         let subtitle_available = subtitle_track.is_some();
-        let (volume, muted, speed) = seeded_player_prefs(&self.settings);
+        let (volume, muted, speed, audio_track, subtitle_size, subtitle_delay) =
+            seeded_player_prefs(&self.settings);
         let (has_next_episode, has_prev_episode) = self.episode_nav_flags_for(media);
         self.player_state = PlayerUiState {
             title: media.title.clone(),
@@ -4859,9 +4895,103 @@ impl VistoraView {
         self.player_media = None;
         self.player_polling = false;
         self.player_completed = false;
+        self.up_next_pending = None;
+        self.player_session_started_at = None;
         self.player_prefs_apply_stage = 0;
+        self.player_audio_track_seed_pending = false;
         self.player_rate = self.settings.playback_speed;
         self.player_state = PlayerUiState::default();
+    }
+
+    /// Record this embedded session's history row + playback facts
+    /// (#53) — the shared tail of `close_player` and of every
+    /// superseding play (#73), so the two paths cannot drift. The
+    /// played `MediaRef` is authoritative for title + episode label
+    /// (every path that sets `player_state.title` copies it from
+    /// `media.title`), so episode plays record under the clean series
+    /// title with their own season/episode coordinates.
+    fn record_session_facts(&mut self, cx: &mut Context<Self>) {
+        self.record_facts_inner(cx, false);
+    }
+
+    /// Record the outgoing session's facts before a superseding play
+    /// overwrites media/state. No-op unless an embedded session
+    /// actually began (see `should_record_outgoing_facts`).
+    fn record_outgoing_session_facts(&mut self, cx: &mut Context<Self>) {
+        self.record_facts_inner(cx, true);
+    }
+
+    fn record_facts_inner(&mut self, cx: &mut Context<Self>, superseding: bool) {
+        if self.profile_boot_error.is_some() {
+            return;
+        }
+        let recordable = if superseding {
+            should_record_outgoing_facts(
+                self.player_session_started_at.is_some(),
+                self.served_player.is_some(),
+                self.player_webview.is_some(),
+                self.player_state.position_secs,
+            )
+        } else {
+            close_player_should_record_history(
+                self.served_player.is_some(),
+                self.player_webview.is_some(),
+                self.player_state.position_secs,
+            )
+        };
+        if !recordable {
+            return;
+        }
+        let Some(media) = self.player_media.as_ref() else {
+            return;
+        };
+        // Explicit subtitle intent this session (toggle/delay/size
+        // touches only; an auto-chosen track records nothing).
+        let subtitle_pref = super::services::subtitle_service::explicit_subtitle_pref(
+            self.player_subtitle_explicit,
+            self.player_state.subtitles_enabled,
+            self.player_subtitle_lang.as_deref(),
+        );
+        let title = media.title.clone();
+        let episode_label = media.episode_label.clone();
+        let tmdb_id = media.external_ids.tmdb.clone();
+        let genres = media.genres.clone();
+        let position = std::time::Duration::try_from_secs_f64(
+            self.player_state
+                .position_secs
+                .clamp(0.0, std::time::Duration::MAX.as_secs_f64()),
+        )
+        .map_or(0, |duration| duration.as_secs());
+        // Playback facts from state already known here (#53):
+        // duration only when the player reported a positive one,
+        // completion only when the ended latch fired (external
+        // sessions never reach this hook, so no completion is ever
+        // inferred from process exit), and watched time from the
+        // session start instant (0 when timing is unavailable).
+        let facts = history_service::PlayFacts {
+            duration_secs: known_duration_secs(self.player_state.duration_secs),
+            completed: self.player_completed.then_some(true),
+            watched_secs: watched_secs_since(self.player_session_started_at, Instant::now()),
+        };
+        let task = cx.spawn(async move |this, cx| {
+            cx.background_spawn(async move {
+                history_service::record_play_with_facts(
+                    &title,
+                    episode_label.as_deref(),
+                    position,
+                    tmdb_id.as_deref(),
+                    &genres,
+                    subtitle_pref,
+                    facts,
+                );
+            })
+            .await;
+            let _ = this.update(cx, |view, cx| {
+                view.history_state = LoadState::Loading;
+                view.load_history(cx);
+            });
+        });
+        self.tasks.push(task);
     }
 
     /// `(has_next, has_prev)` for `media` from the already-loaded
@@ -6138,6 +6268,7 @@ impl VistoraView {
     }
 
     fn play_external(&mut self, media: &MediaRef, cx: &mut Context<Self>) {
+        self.record_outgoing_session_facts(cx);
         // Consume the one-shot fallback position first so a blocked or
         // target-less launch cannot leak it into a later fresh play.
         let pending_fallback_position = self.pending_fallback_position.take();
@@ -8614,15 +8745,19 @@ mod tests {
     use super::{
         activity_instant_from_idle, autoplay_episode_coords, autoplay_episode_media_ref,
         autoplay_generation_consumed, chrome_anim_progress, chrome_visible, clean_title_for_lookup,
-        close_player_should_record_history, command_should_fire, debounce_allows,
-        episode_nav_flags_from_list, error_surface_for, external_handoff_should_close_player,
-        fold_page_activity, ipc_recent, is_audio_only_target, is_same_play_request,
-        parse_player_snapshot, player_command_for_ipc, player_html_name, player_html_path,
-        probed_direct_external_reason, reconcile_player_snapshot_fields,
-        retain_visible_history_items, retain_visible_media_refs, retain_visible_watchlist_items,
-        search_debounce_should_fire, seeded_player_prefs, serve_generation_is_current,
-        should_autoplay_next_episode, snapshot_has_no_video, snapshot_is_empty, stall_should_flag,
-        tmdb_title_is_visible, ErrorSurface, PlayerCommand, PlayerSnapshot, PlayerUiState,
+        close_player_should_record_history, collection_summaries, command_should_fire,
+        debounce_allows, episode_nav_flags_from_list, error_surface_for, exact_tmdb_poster,
+        external_handoff_should_close_player, fold_page_activity, ipc_recent, is_audio_only_target,
+        is_same_play_request, known_duration_secs, library_generation_is_current,
+        mark_unavailable_by_id, parse_player_snapshot, player_command_for_ipc, player_html_name,
+        player_html_path, probed_direct_external_reason, reconcile_player_snapshot_fields,
+        resolve_collection_members, retain_visible_history_items, retain_visible_media_refs,
+        retain_visible_watchlist_items, search_debounce_should_fire, seeded_audio_track,
+        seeded_player_prefs, serve_generation_is_current, should_autoplay_next_episode,
+        should_record_outgoing_facts, snapshot_has_no_video, snapshot_is_empty, stall_should_flag,
+        store_audio_track_pref, store_subtitle_delay_pref, store_subtitle_size_pref,
+        tmdb_title_is_visible, toggle_autoplay_next_episode, visible_collections,
+        watched_secs_since, ErrorSurface, PlayerCommand, PlayerSnapshot, PlayerUiState,
         CHROME_ANIM, CHROME_IDLE_HIDE, COMMAND_DEBOUNCE, IPC_DEDUP_WINDOW, IPC_KIND_BACK,
         IPC_KIND_FULLSCREEN, SEARCH_DEBOUNCE, STALL_POLL_THRESHOLD,
     };
@@ -9379,6 +9514,22 @@ mod tests {
         // backend `run()` path instead, never here.
         assert!(!close_player_should_record_history(false, false, 120.0));
         assert!(!close_player_should_record_history(false, false, 0.0));
+    }
+
+    #[test]
+    fn outgoing_facts_record_only_after_a_session_actually_began() {
+        // Issue #73: supersede recording additionally requires the
+        // session-start stamp the embedded-open tail sets. Without
+        // it (first play ever, or right after close_player) even a
+        // recordable-looking state must not record — that is what
+        // makes the supersede call sites safe to invoke blindly.
+        assert!(should_record_outgoing_facts(true, false, true, 120.0));
+        assert!(should_record_outgoing_facts(true, true, false, 0.0));
+        assert!(!should_record_outgoing_facts(false, true, true, 120.0));
+        assert!(!should_record_outgoing_facts(false, false, true, 120.0));
+        // And the close predicate still applies on top of the gate.
+        assert!(!should_record_outgoing_facts(true, false, true, 0.0));
+        assert!(!should_record_outgoing_facts(true, false, false, 120.0));
     }
 
     #[test]
