@@ -1396,28 +1396,36 @@ mod tests {
     }
 
     #[test]
-    fn dir_total_bytes_sums_nested_regular_files() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        fs::write(dir.path().join("a.jpg"), [0_u8; 100]).expect("write a");
-        let nested = dir.path().join("sub");
-        fs::create_dir(&nested).expect("mkdir");
-        fs::write(nested.join("b.jpg"), [0_u8; 23]).expect("write b");
-        assert_eq!(dir_total_bytes(dir.path()), Some(123));
-        assert_eq!(cache_size_label(dir.path()), "123 B");
+    fn tvmaze_cache_label_shows_size_and_count() {
+        assert_eq!(tvmaze_cache_label(Some(1536), Some(3)), "1.5 KiB (3 files)");
+        assert_eq!(tvmaze_cache_label(None, None), "Not created yet");
+        assert_eq!(tvmaze_cache_label(Some(10), None), "Not created yet");
     }
 
     #[test]
-    fn dir_total_bytes_missing_dir_is_none_and_label_is_honest() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let missing = dir.path().join("never-created");
-        assert_eq!(dir_total_bytes(&missing), None);
-        assert_eq!(cache_size_label(&missing), "Not created yet");
+    fn storage_help_states_cap_clears_sweep_and_backup_scope() {
+        // Issue #68: the help must not claim "no manual clear" any
+        // more, and must name the containment/backup limits.
+        assert!(!STORAGE_HELP.contains("no manual clear"), "{STORAGE_HELP}");
+        for needle in [
+            "default 512 MiB; 16–8192 MiB",
+            "only this app's own cache files",
+            "never history, settings, watchlist or media",
+            "older than 24 hours",
+            "also runs automatically at startup",
+            "API keys and PIN material stripped",
+            "active profile only",
+        ] {
+            assert!(STORAGE_HELP.contains(needle), "STORAGE_HELP lost: {needle}");
+        }
+        assert!(DIAGNOSTICS_HELP.contains("last integrated-player build outcome"));
+        assert!(DIAGNOSTICS_HELP.contains("live engine stats"));
     }
 
     #[test]
-    fn dir_total_bytes_empty_dir_is_zero() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        assert_eq!(dir_total_bytes(dir.path()), Some(0));
-        assert_eq!(cache_size_label(dir.path()), "0 B");
+    fn artwork_cache_label_formats_snapshot_values() {
+        assert_eq!(artwork_cache_label(Some(123)), "123 B");
+        assert_eq!(artwork_cache_label(Some(0)), "0 B");
+        assert_eq!(artwork_cache_label(None), "Not created yet");
     }
 }
