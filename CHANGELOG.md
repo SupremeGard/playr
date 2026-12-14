@@ -6,6 +6,124 @@ Cargo's 0.x semantics: a minor bump may break the library API.
 
 ## [Unreleased]
 
+### Fixed
+
+- `playr --next` no longer invents `episode + 1` when TVMaze fails, does
+  not know the show, or returns no episodes. It now fails with a typed
+  "no verified next episode" error (exit 3), matching the GUI's
+  verified-list-only rule. A verified next episode (including season
+  rollover) still plays exactly as before, and a confident end-of-series
+  still reports `SeriesFinished`.
+- Library scans can no longer race: a slower earlier scan finishing after
+  a fresher one is discarded instead of overwriting the library. Missing
+  or unreadable configured library folders are now reported on the
+  Library page instead of looking like an empty library.
+- Remote poster enrichment now requires an exact title/kind match (and
+  year, when known) instead of accepting the first poster-bearing result
+  for a different title.
+- Profile handling hardened: an invalid explicit profile (env var or
+  settings file) now fails closed with a visible error instead of
+  silently recording into the default profile; symlinked
+  `profiles/<slug>` directories are rejected; state files are written
+  via unique `O_EXCL` temp names with the settings file `0600` from
+  creation. (Vistora; the CLI keeps its tolerant slug handling.)
+- Resume positions and watched state again apply to local files whose
+  history was recorded under pre-clean-title file stems (matching is
+  now release-clean-title based, while never crossing different
+  release years).
+
+### Added
+
+- History now records playback facts alongside the resume position:
+  duration, completion state, accumulated watched time, and play count
+  (additive format; older history files load unchanged, and unknown
+  facts stay absent rather than guessed).
+- Command palette: `Ctrl/Cmd+K` opens a keyboard-first palette over the
+  current page (it never draws over live video) with page navigation,
+  recent-title playback, library rescan, diagnostics, and sidebar
+  toggle, plus persisted recent commands. The palette's "Search…"
+  command preserves the old focus-search behaviour.
+- Audio-track choice, subtitle size, and subtitle delay now persist
+  per profile (previously session-only), and Settings gained an
+  "Autoplay next episode" toggle for the existing setting.
+- Premium Home: the hero shows real artwork/overview/genres/rating when
+  an exact match exists among already-loaded titles (monogram fallback
+  otherwise); Continue Watching lists only unfinished titles with
+  resume-progress bars and a quick-play button; trending/popular rows
+  show loading placeholders while fetching.
+- Profile management (Settings → Profiles): list local profiles with
+  bundled avatar colours, create profiles, rename display names, set
+  avatar, delete a profile behind typed confirmation, and switch
+  profiles (persisted selection + restart). The current profile is
+  shown in the top bar.
+- Optional profile PINs (Settings → Profiles → PIN): a profile can be
+  protected with a PIN stored only as an Argon2id hash (salt and
+  parameters included; never plaintext). A protected profile shows a
+  lock gate at startup and loads none of its history or settings until
+  the PIN is entered; wrong PINs get a generic error and an
+  exponentially growing wait (in-memory only, resets on restart). The
+  PIN gates the app only — profile files are not encrypted.
+- Universal search 2.0 (Vistora): free text is translated by a fixed
+  grammar into a structured query — kind words (`movies`, `series`),
+  years and ranges (`after 2020`, `before 2010`, `2020s`, `1999-2005`),
+  genres from the TMDB vocabulary (`sci-fi` included), people
+  (`with`/`starring`/`directed by`), and episode IDs (`S01E02`,
+  GUI parity with the CLI's episode tiers). All local matches (not
+  just the best) are scored and filtered by those constraints, TMDB
+  adds single-year title search plus person search (`known_for`)
+  when a key is configured, and results merge with cross-source
+  dedup into Local / Stream / Catalog sections. Debounced typing no
+  longer pollutes search recents (only Enter/button/recent clicks
+  record), and recents can be cleared from the Search page.
+- Diagnostics & storage (Vistora Settings): the diagnostics snapshot
+  now reports the integrated WebView's last build outcome, the
+  torrent engine (compiled-in state plus live librqbit stats while
+  a torrent is serving), TVMaze/tools cache sizes, the moderation
+  verdict-cache count, and the watchlist path. Storage gained
+  confirmed manual clears for the artwork and TVMaze caches
+  (pattern-scoped — history/settings/watchlist are never clear
+  targets; symlinked cache roots are refused), an age-gated
+  expired-temp cleanup that also runs at startup, a configurable
+  artwork-cache cap (16–8192 MiB, default 512), and GUI
+  backup/restore over the existing CLI backup core (active profile
+  only; API keys and PIN material stay stripped).
+- Collections (Vistora): named, ordered collections of titles with
+  create/rename/delete, reorderable members, and a dedicated
+  collection page reached from Home, the Library, and per-title
+  Add/Remove controls on Details. Deleting a collection never
+  deletes media files.
+- Library scanning is incremental (a per-profile index reuses parsed
+  metadata for unchanged files), shows scan progress with a working
+  Cancel, and refuses to play local files that vanished since the
+  scan with an explanation instead of a dead launch.
+- Smart filters (Vistora Explore/Library): genre, minimum rating,
+  watched/unwatched, missing-metadata, missing-artwork, local-only,
+  and available-only criteria composable with the existing filters,
+  with named presets persisted per profile. Local episodes group
+  into series/seasons on the Library page with watched marks, and a
+  Duplicates view groups likely-duplicate files by title/year/size
+  (optional background hashing verifies exact content matches;
+  grouping only — playr never deletes media).
+- Recommendations 2.0 (Vistora Home): watchlist saves, rewatch
+  frequency, and explicit Like / Don't-recommend ratings (Details
+  page) now feed the local recommender; rows explain themselves
+  ("Because you watched X", "Because you saved X"), a Continue Your
+  Series row surfaces unwatched episodes, disliked titles/genres are
+  suppressed, and every candidate passes through the same display
+  moderation as the rest of the UI before it can be recommended.
+- Statistics page (Vistora): tracked watch time, movies/episodes
+  completed, series in progress, top genres, monthly/yearly
+  activity, average completion, and most-watched titles computed
+  from recorded playback facts, labelled with how much history is
+  actually tracked (legacy plays without facts are not guessed at).
+- Player 2.0 (Vistora): autoplay-next now offers a cancelable
+  Up-Next countdown card; the mini-player gained a seek bar;
+  keyboard shortcuts extended (arrows volume, `,`/`.` speed,
+  `n`/`p` episode navigation, digit keys seek by percentage) in
+  both the app and the embedded page; local files with chapters
+  get chapter ticks, a chapter list, and prev/next-chapter buttons;
+  and A–B loop markers work on any embedded stream.
+
 ## [1.9.0] - 2026-12-13
 
 ### Added
