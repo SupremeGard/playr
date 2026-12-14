@@ -10,27 +10,36 @@ use gpui_kit::assets::IconName;
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::Disableable as _;
 use gpui_kit::component::Sizable as _;
 use gpui_kit::{
-    div, App, InteractiveElement as _, IntoElement, ParentElement as _, Styled as _,
+    div, App, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Styled as _,
     StyledImage as _,
 };
 
+use super::collection::{CollectionAction, CollectionActionHandler};
 use super::PlayHandler;
 use crate::vistora::components::poster_card::WatchlistHandler;
 use crate::vistora::components::states::{empty_state, loading_state};
 use crate::vistora::services::artwork_service;
+use crate::vistora::services::collections_service::Collection;
 use crate::vistora::services::episode_service::{
     next_unwatched, season_label, season_progress, EpisodeView, SeasonProgress, SeriesEpisodes,
 };
 use crate::vistora::services::history_service::format_position;
+use crate::vistora::services::ratings_service::RatingValue;
 use crate::vistora::services::MediaRef;
 
 /// "Report adult content" callback (shell records title+source for
 /// admin review and surfaces the outcome via its status line).
 pub type ReportHandler = Rc<dyn Fn(MediaRef, &mut gpui_kit::Window, &mut gpui_kit::App)>;
+
+/// Like/dislike callback (issue #65): the shell records the rating
+/// for this profile; rating the already-active value again clears it.
+pub type RatingHandler =
+    Rc<dyn Fn(MediaRef, RatingValue, &mut gpui_kit::Window, &mut gpui_kit::App)>;
 
 /// Resume position for `episode_label` (`None` → the movie/non-episode
 /// `""` key) from a precomputed resume map, when it is over 3 seconds.
@@ -63,6 +72,152 @@ fn play_button_label(position: Option<u64>) -> String {
     } else {
         label
     }
+}
+
+/// Like-button label: names the active state when this title is
+/// liked (clicking again clears the rating, issue #65).
+const fn like_button_label(rating: Option<RatingValue>) -> &'static str {
+    match rating {
+        Some(RatingValue::Like) => "Liked",
+        _ => "Like",
+    }
+}
+
+/// Dislike-button label: names the active state when this title is
+/// disliked (clicking again clears the rating, issue #65).
+const fn dislike_button_label(rating: Option<RatingValue>) -> &'static str {
+    match rating {
+        Some(RatingValue::Dislike) => "Not recommended",
+        _ => "Don't recommend",
+    }
+}
+
+/// Like / Don't-recommend actions (issue #65), following the
+/// watchlist button's pattern: the shell owns the ratings store and
+/// the toggle-off semantics, this row only dispatches.
+fn rating_row(
+    media: &MediaRef,
+    rating: Option<RatingValue>,
+    on_rate: &RatingHandler,
+) -> impl IntoElement {
+    let like_media = media.clone();
+    let like = on_rate.clone();
+    let dislike_media = media.clone();
+    let dislike = on_rate.clone();
+    h_flex()
+        .gap_2()
+        .child(
+            Button::new("details-like")
+                .small()
+                .label(like_button_label(rating))
+                .on_click(move |_, window, cx| {
+                    like(like_media.clone(), RatingValue::Like, window, cx);
+                }),
+        )
+        .child(
+            Button::new("details-dislike")
+                .small()
+                .label(dislike_button_label(rating))
+                .on_click(move |_, window, cx| {
+                    dislike(dislike_media.clone(), RatingValue::Dislike, window, cx);
+                }),
+        )
+}
+
+/// Membership toggle label for one collection row (issue #59).
+const fn collection_toggle_label(is_member: bool) -> &'static str {
+    if is_member {
+        "Remove from collection"
+    } else {
+        "Add to collection"
+    }
+}
+
+/// The collections section (issue #59): one toggle per collection for
+/// the selected title, plus create-and-add. The shell owns the store;
+/// every button dispatches a [`CollectionAction`] with this title.
+fn collections_section(
+    media: &MediaRef,
+    collections: &[Collection],
+    new_name_input: &Entity<InputState>,
+    on_collection: &CollectionActionHandler,
+    cx: &mut App,
+) -> impl IntoElement {
+    let mut section = v_flex().gap_2().child(
+        div()
+            .text_base()
+            .font_semibold()
+            .text_color(cx.theme().foreground)
+            .child("Collections"),
+    );
+    if collections.is_empty() {
+        section = section.child(
+            div()
+                .text_sm()
+                .text_color(cx.theme().muted_foreground)
+                .child("No collections yet. Name one below to create it with this title."),
+        );
+    }
+    for collection in collections {
+        let toggle = on_collection.clone();
+        let toggle_media = media.clone();
+        let toggle_id = collection.id.clone();
+        let is_member = collection.contains_member(&media.id);
+        section = section.child(
+            h_flex()
+                .items_center()
+                .gap_2()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_sm()
+                        .text_color(cx.theme().foreground)
+                        .child(collection.name.clone()),
+                )
+                .child(
+                    Button::new(format!("details-collection-{}", collection.id))
+                        .small()
+                        .label(collection_toggle_label(is_member))
+                        .on_click(move |_, window, cx| {
+                            toggle(
+                                CollectionAction::ToggleMember(
+                                    toggle_media.clone(),
+                                    toggle_id.clone(),
+                                ),
+                                window,
+                                cx,
+                            );
+                        }),
+                ),
+        );
+    }
+    let create = on_collection.clone();
+    let create_media = media.clone();
+    section = section.child(
+        h_flex()
+            .items_center()
+            .gap_2()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(Input::new(new_name_input).id("details-collection-new-name")),
+            )
+            .child(
+                Button::new("details-collection-create")
+                    .small()
+                    .label("New collection")
+                    .on_click(move |_, window, cx| {
+                        create(
+                            CollectionAction::CreateAndAdd(create_media.clone()),
+                            window,
+                            cx,
+                        );
+                    }),
+            ),
+    );
+    section
 }
 
 /// Season header text, e.g. `"Season 2 — 1/3 watched"` (`0` → `"Specials …"`).
@@ -312,13 +467,18 @@ fn render_hero(
 pub fn render(
     media: Option<&MediaRef>,
     in_watchlist: bool,
+    rating: Option<RatingValue>,
     local_copy: Option<&str>,
     episodes: Option<&SeriesEpisodes>,
     episodes_loading: bool,
     episodes_error: Option<&str>,
     resume_positions: &HashMap<String, u64>,
+    collections: &[Collection],
+    collection_new_name_input: &Entity<InputState>,
+    on_collection: &CollectionActionHandler,
     on_play: PlayHandler,
     on_toggle_watchlist: WatchlistHandler,
+    on_rate: RatingHandler,
     on_report: ReportHandler,
     cx: &mut App,
 ) -> impl IntoElement {

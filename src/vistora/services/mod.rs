@@ -7,19 +7,27 @@
 
 pub mod artwork_service;
 pub mod catalog_service;
+pub mod collections_service;
+pub mod command_palette;
 pub mod diagnostics_service;
 pub mod episode_service;
 pub mod history_service;
+pub mod library_index;
 pub mod library_service;
 pub mod metadata_service;
 pub mod playback_decision;
 pub mod playback_service;
+pub mod profile_service;
+pub mod query_translation;
+pub mod ratings_service;
 pub mod recommender;
 pub mod remux_service;
 pub mod report_service;
 pub mod search_recents;
 pub mod search_service;
 pub mod settings_service;
+pub mod stats_service;
+pub mod storage_service;
 pub mod stream_format_service;
 pub mod subtitle_service;
 pub mod watchlist_service;

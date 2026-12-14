@@ -2,9 +2,10 @@
 //! state machines. Business logic lives in `services/`; this view only
 //! dispatches typed requests and renders the resulting state.
 
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::rc::Rc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -1342,6 +1343,153 @@ fn visible_watchlist_items(
     items
 }
 
+/// Whether a rating row may be shown (and its title used as a
+/// recommendation anchor, issue #65): title, with the stored play
+/// target as an extra text when present — the watchlist predicate.
+fn rating_item_is_visible(item: &RatingItem, allow_override: bool) -> bool {
+    let extras: Vec<&str> = item.play_target.iter().map(String::as_str).collect();
+    crate::moderation::is_visible_with_override(&item.title, &extras, None, allow_override)
+}
+
+/// Drop every rating row failing [`rating_item_is_visible`]
+/// (display-only: the ratings file keeps its entries).
+fn retain_visible_rating_items(items: &mut Vec<RatingItem>, allow_override: bool) {
+    items.retain(|item| rating_item_is_visible(item, allow_override));
+}
+
+/// The rating rows to display from a freshly loaded vec; entries
+/// filtered out here stay on disk untouched.
+fn visible_rating_items(mut items: Vec<RatingItem>, allow_override: bool) -> Vec<RatingItem> {
+    retain_visible_rating_items(&mut items, allow_override);
+    items
+}
+
+/// Whether a collection's own name may be shown (issue #59): user
+/// labels get the same display filtering as every other title text,
+/// on the name alone (members are filtered individually at resolve).
+fn collection_is_visible(collection: &Collection, allow_override: bool) -> bool {
+    crate::moderation::is_visible_with_override(&collection.name, &[], None, allow_override)
+}
+
+/// Drop every collection whose name fails [`collection_is_visible`]
+/// (display-only: the collections file keeps its entries).
+fn visible_collections(mut collections: Vec<Collection>, allow_override: bool) -> Vec<Collection> {
+    collections.retain(|collection| collection_is_visible(collection, allow_override));
+    collections
+}
+
+/// A display ref from a stored watchlist-shaped row (watchlist item or
+/// collection-member snapshot), mirroring the watchlist page's
+/// construction exactly: no artwork is ever invented here.
+fn media_ref_from_snapshot(item: &WatchlistItem, source_label: &str) -> MediaRef {
+    MediaRef {
+        id: item.id.clone(),
+        title: item.title.clone(),
+        year: item.year,
+        kind_label: item.kind_label.clone(),
+        source_label: source_label.to_string(),
+        play_target: item.play_target.clone(),
+        ..MediaRef::default()
+    }
+}
+
+/// Resolve a collection's curated members to display refs (issue
+/// #59), in stored order. Resolution runs only through already
+/// display-filtered pools (the shell's loaded library/catalog/search
+/// vecs, indexed by id — re-checked here against moderation), then
+/// the shell's equally filtered watchlist, then the member's own
+/// stored snapshot (filtered by the watchlist predicate). A member
+/// resolving nowhere visible is omitted from display (never deleted,
+/// never shown raw): a pool hit that fails the re-check does NOT fall
+/// back to its snapshot, so blocked art/text can never leak through
+/// the fallback path.
+#[allow(clippy::implicit_hasher)]
+fn resolve_collection_members(
+    collection: &Collection,
+    pool_index: &std::collections::HashMap<&str, &MediaRef>,
+    watchlist: &[WatchlistItem],
+    allow_override: bool,
+) -> Vec<MediaRef> {
+    let mut resolved = Vec::new();
+    for member in &collection.members {
+        if let Some(pool_media) = pool_index.get(member.id.as_str()) {
+            if media_ref_is_visible(pool_media, allow_override) {
+                resolved.push((*pool_media).clone());
+            }
+            continue;
+        }
+        if let Some(item) = watchlist.iter().find(|item| item.id == member.id) {
+            if watchlist_item_is_visible(item, allow_override) {
+                resolved.push(media_ref_from_snapshot(item, "Watchlist"));
+            }
+            continue;
+        }
+        let snapshot = WatchlistItem::from(member);
+        if watchlist_item_is_visible(&snapshot, allow_override) {
+            resolved.push(media_ref_from_snapshot(&snapshot, "Collection"));
+        }
+    }
+    resolved
+}
+
+/// Home/Library collection cards (issue #59): the collection name,
+/// its first *visible* member's cached artwork (poster, else
+/// backdrop — `None` when the first member has none, never borrowed
+/// from a later member), and the visible member count.
+#[allow(clippy::implicit_hasher)]
+fn collection_summaries(
+    collections: &[Collection],
+    pool_index: &std::collections::HashMap<&str, &MediaRef>,
+    watchlist: &[WatchlistItem],
+    allow_override: bool,
+) -> Vec<CollectionSummary> {
+    collections
+        .iter()
+        .map(|collection| {
+            let members =
+                resolve_collection_members(collection, pool_index, watchlist, allow_override);
+            CollectionSummary {
+                id: collection.id.clone(),
+                name: collection.name.clone(),
+                poster_path: members.first().and_then(|member| {
+                    member
+                        .poster_path
+                        .clone()
+                        .or_else(|| member.backdrop_path.clone())
+                }),
+                member_count: members.len(),
+            }
+        })
+        .collect()
+}
+
+/// Display name of the collection `id`, if the shell holds it.
+fn collection_name_lookup(collections: &[Collection], id: &str) -> Option<String> {
+    collections
+        .iter()
+        .find(|collection| collection.id == id)
+        .map(|collection| collection.name.clone())
+}
+
+/// Stored member title for status messages (`None` when either the
+/// collection or the member is unknown to the shell).
+fn collection_member_title(
+    collections: &[Collection],
+    collection_id: &str,
+    member_id: &str,
+) -> Option<String> {
+    collections
+        .iter()
+        .find(|collection| collection.id == collection_id)
+        .and_then(|collection| {
+            collection
+                .members
+                .iter()
+                .find(|member| member.id == member_id)
+        })
+        .map(|member| member.title.clone())
+}
+
 /// One parsed `window.__vistora.state()` snapshot from the bridge.
 struct PlayerSnapshot {
     /// `t` — current time in seconds, if reported.
@@ -2620,6 +2768,293 @@ impl VistoraView {
             }
         }
         cx.notify();
+    }
+
+    /// Refresh the shell's ratings from disk (issue #65),
+    /// display-filtered exactly like the boot load.
+    fn reload_ratings(&mut self) {
+        self.ratings =
+            visible_rating_items(ratings_service::list(), crate::moderation::admin_override());
+    }
+
+    /// Like/dislike `media` (issue #65): rating the active value
+    /// again clears it; the other value replaces it. PIN- and
+    /// boot-guards mirror `toggle_watchlist`: while locked or
+    /// boot-blocked, nothing loads or persists.
+    fn rate_media(&mut self, media: &MediaRef, value: RatingValue, cx: &mut Context<Self>) {
+        if self.pin_gate.is_some() {
+            self.status = Some("Unlock the profile PIN first".to_string());
+            cx.notify();
+            return; // issue #58: locked profiles persist nothing
+        }
+        if let Some(error) = self.profile_boot_error.clone() {
+            self.status = Some(error);
+            cx.notify();
+            return;
+        }
+        let current = ratings_service::rating_for(&self.ratings, media);
+        let result: Result<(), String> = if current == Some(value) {
+            ratings_service::clear(media)
+        } else {
+            ratings_service::set(media, value).map(|_| ())
+        };
+        match result {
+            Ok(()) => {
+                self.reload_ratings();
+                self.status = Some(if current == Some(value) {
+                    format!("Removed your rating for “{}”", media.title)
+                } else if value == RatingValue::Like {
+                    format!(
+                        "Liked “{}” — similar titles will be recommended",
+                        media.title
+                    )
+                } else {
+                    format!("Marked “{}” as not recommended", media.title)
+                });
+            }
+            Err(message) => {
+                self.status = Some(format!("Couldn’t update your rating: {message}"));
+            }
+        }
+        cx.notify();
+    }
+
+    /// Id → pool-ref index over every already display-filtered vec
+    /// the shell holds (issue #59), first pool wins (library first:
+    /// local artwork precedence). Built per render only by callers
+    /// that need collection resolution.
+    fn collection_pool_index(&self) -> std::collections::HashMap<&str, &MediaRef> {
+        let mut index = std::collections::HashMap::new();
+        for pool in [
+            &self.library,
+            &self.trending_movies,
+            &self.trending_tv,
+            &self.popular_movies,
+            &self.popular_tv,
+            &self.search_results,
+        ] {
+            for media in pool {
+                index.entry(media.id.as_str()).or_insert(media);
+            }
+        }
+        for media in self.explore_catalog.items() {
+            index.entry(media.id.as_str()).or_insert(media);
+        }
+        index
+    }
+
+    /// Home/Library collection cards for the current state (issue
+    /// #59); empty without touching the pools when there are no
+    /// collections.
+    fn collection_summaries_now(&self) -> Vec<CollectionSummary> {
+        if self.collections.is_empty() {
+            return Vec::new();
+        }
+        collection_summaries(
+            &self.collections,
+            &self.collection_pool_index(),
+            &self.watchlist,
+            crate::moderation::admin_override(),
+        )
+    }
+
+    /// Refresh the shell's collections from disk (issue #59),
+    /// display-filtered exactly like the boot load.
+    fn reload_collections(&mut self) {
+        self.collections = visible_collections(
+            collections_service::list(),
+            crate::moderation::admin_override(),
+        );
+    }
+
+    /// Handle a collections action (issue #59) from Home/Library
+    /// cards, the Details add/remove rows, or the Collection page.
+    /// PIN- and boot-guards mirror `toggle_watchlist`: while locked
+    /// or boot-blocked, nothing loads or persists.
+    fn handle_collection_action(
+        &mut self,
+        action: pages::collection::CollectionAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use collections_service::MoveDirection;
+        use pages::collection::CollectionAction;
+        if self.pin_gate.is_some() {
+            self.status = Some("Unlock the profile PIN first".to_string());
+            cx.notify();
+            return; // issue #58: locked profiles persist nothing
+        }
+        if let Some(error) = self.profile_boot_error.clone() {
+            self.status = Some(error);
+            cx.notify();
+            return;
+        }
+        match action {
+            CollectionAction::Create => {
+                self.create_collection_from_input(None, window, cx);
+            }
+            CollectionAction::CreateAndAdd(media) => {
+                self.create_collection_from_input(Some(&media), window, cx);
+            }
+            CollectionAction::ToggleMember(media, collection_id) => {
+                match collections_service::toggle_member(&collection_id, &media) {
+                    Ok(collection) => {
+                        let added = collection.contains_member(&media.id);
+                        self.reload_collections();
+                        self.status = Some(if added {
+                            format!("Added “{}” to “{}”", media.title, collection.name)
+                        } else {
+                            format!("Removed “{}” from “{}”", media.title, collection.name)
+                        });
+                    }
+                    Err(message) => self.status = Some(message),
+                }
+            }
+            CollectionAction::Open(collection_id) => {
+                if self
+                    .collections
+                    .iter()
+                    .any(|collection| collection.id == collection_id)
+                {
+                    self.selected_collection = Some(collection_id);
+                    self.collection_rename_target = None;
+                    self.collection_delete_target = None;
+                    self.navigate_to_page(Page::Collection, cx);
+                    return;
+                }
+                self.status = Some("Collection not found".to_string());
+            }
+            CollectionAction::BackToLibrary => {
+                self.navigate_to_page(Page::Library, cx);
+                return;
+            }
+            CollectionAction::BeginRename(collection_id) => {
+                self.collection_rename_target = Some(collection_id.clone());
+                self.collection_delete_target = None;
+                // Seed the panel with the current name (the profile
+                // rename panel starts blank; here the name being
+                // replaced is one click away, so prefill it).
+                if let Some(name) = collection_name_lookup(&self.collections, &collection_id) {
+                    let input = self.collection_rename_input.clone();
+                    input.update(cx, |state, cx| state.set_value(name, window, cx));
+                }
+            }
+            CollectionAction::ApplyRename => {
+                self.apply_collection_rename(window, cx);
+            }
+            CollectionAction::CancelRename => self.collection_rename_target = None,
+            CollectionAction::BeginDelete(collection_id) => {
+                self.collection_delete_target = Some(collection_id);
+                self.collection_rename_target = None;
+            }
+            CollectionAction::ConfirmDelete(collection_id) => {
+                self.confirm_collection_delete(&collection_id, cx);
+            }
+            CollectionAction::CancelDelete => self.collection_delete_target = None,
+            CollectionAction::RemoveMember(collection_id, member_id) => {
+                let title = collection_member_title(&self.collections, &collection_id, &member_id)
+                    .unwrap_or_else(|| member_id.clone());
+                match collections_service::remove_member(&collection_id, &member_id) {
+                    Ok(collection) => {
+                        self.reload_collections();
+                        self.status = Some(format!("Removed “{title}” from “{}”", collection.name));
+                    }
+                    Err(message) => self.status = Some(message),
+                }
+            }
+            CollectionAction::MoveMember(collection_id, member_id, direction) => {
+                let title = collection_member_title(&self.collections, &collection_id, &member_id)
+                    .unwrap_or_else(|| member_id.clone());
+                match collections_service::move_member(&collection_id, &member_id, direction) {
+                    Ok(collection) => {
+                        self.reload_collections();
+                        let verb = match direction {
+                            MoveDirection::Up => "up",
+                            MoveDirection::Down => "down",
+                        };
+                        self.status =
+                            Some(format!("Moved “{title}” {verb} in “{}”", collection.name));
+                    }
+                    Err(message) => self.status = Some(message),
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    /// Create a collection from the retained new-name input (issue
+    /// #59), optionally seeded with one title (Details page).
+    fn create_collection_from_input(
+        &mut self,
+        seed: Option<&MediaRef>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let name = Self::input_value(&self.collection_new_name_input.clone(), cx);
+        let result = seed.map_or_else(
+            || collections_service::create(&name),
+            |media| collections_service::create_with_member(&name, media),
+        );
+        match result {
+            Ok(created) => {
+                Self::clear_input(&self.collection_new_name_input.clone(), window, cx);
+                self.reload_collections();
+                self.status = Some(match seed {
+                    Some(media) => format!(
+                        "Created collection “{}” and added “{}”",
+                        created.name, media.title
+                    ),
+                    None => format!("Created collection “{}”", created.name),
+                });
+            }
+            Err(message) => self.status = Some(message),
+        }
+    }
+
+    /// Apply the Collection-page rename panel (issue #59).
+    fn apply_collection_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(collection_id) = self.collection_rename_target.clone() else {
+            return;
+        };
+        let name = Self::input_value(&self.collection_rename_input.clone(), cx);
+        match collections_service::rename(&collection_id, &name) {
+            Ok(renamed) => {
+                self.collection_rename_target = None;
+                Self::clear_input(&self.collection_rename_input.clone(), window, cx);
+                self.reload_collections();
+                self.status = Some(format!("Renamed collection to “{}”", renamed.name));
+            }
+            Err(message) => self.status = Some(message),
+        }
+    }
+
+    /// Confirm-delete the pending collection (issue #59): only the
+    /// BeginDelete target may be confirmed; deleting the open
+    /// collection returns the shell to the Library page.
+    fn confirm_collection_delete(&mut self, collection_id: &str, cx: &mut Context<Self>) {
+        if self.collection_delete_target.as_deref() == Some(collection_id) {
+            let name = collection_name_lookup(&self.collections, collection_id).unwrap_or_default();
+            match collections_service::delete(collection_id) {
+                Ok(()) => {
+                    self.collection_delete_target = None;
+                    if self.collection_rename_target.as_deref() == Some(collection_id) {
+                        self.collection_rename_target = None;
+                    }
+                    let was_selected = self.selected_collection.as_deref() == Some(collection_id);
+                    self.reload_collections();
+                    self.status = Some(format!(
+                        "Deleted collection “{name}” — its titles were not deleted"
+                    ));
+                    if was_selected {
+                        self.selected_collection = None;
+                        self.navigate_to_page(Page::Library, cx);
+                    }
+                }
+                Err(message) => self.status = Some(message),
+            }
+        } else {
+            self.status = Some("Choose “Delete collection” first".to_string());
+        }
     }
 
     /// Playback Manager entry point: route one Play request by mode
@@ -5425,11 +5860,51 @@ impl VistoraView {
             handlers.play.clone(),
             handlers.set_search_filters.clone(),
             handlers.recent_search.clone(),
+            handlers.clear_search_recents.clone(),
             cx,
         )
         .into_any_element()
     }
 
+    /// Collection detail page (issue #59): the selected collection
+    /// resolved through the filtered pools at render time.
+    fn render_collection_page(
+        &self,
+        handlers: &PageHandlers,
+        watchlisted: &dyn Fn(&str) -> bool,
+        cx: &mut App,
+    ) -> gpui_kit::AnyElement {
+        let collection = self
+            .collections
+            .iter()
+            .find(|collection| self.selected_collection.as_deref() == Some(collection.id.as_str()));
+        let members = collection.map_or_else(Vec::new, |collection| {
+            resolve_collection_members(
+                collection,
+                &self.collection_pool_index(),
+                &self.watchlist,
+                crate::moderation::admin_override(),
+            )
+        });
+        pages::collection::render(
+            collection,
+            &members,
+            self.collection_rename_target.as_deref(),
+            self.collection_delete_target.as_deref(),
+            &self.collection_rename_input,
+            watchlisted,
+            handlers.open.clone(),
+            handlers.watch.clone(),
+            &handlers.collection_action,
+            cx,
+        )
+        .into_any_element()
+    }
+
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one match arm per page; mechanical arg additions (#60) should not force a split"
+    )]
     fn render_page(
         &self,
         handlers: &PageHandlers,
@@ -5438,6 +5913,13 @@ impl VistoraView {
     ) -> gpui_kit::AnyElement {
         let columns = grid_columns(window);
         let watchlisted = |id: &str| self.watchlist.iter().any(|item| item.id == id);
+        // Issue #59: Home/Library collection cards, resolved through
+        // the filtered pools; empty (and pool-free) with no collections.
+        let collection_summaries = self.collection_summaries_now();
+        // Issue #65: the recommender's self-moderation guard gets
+        // the same display predicate every other row uses.
+        let allow_override = crate::moderation::admin_override();
+        let media_visible = |media: &MediaRef| media_ref_is_visible(media, allow_override);
         match self.page {
             Page::Home => pages::home::render(
                 &self.history,
@@ -5446,7 +5928,13 @@ impl VistoraView {
                 &self.trending_tv,
                 &self.popular_movies,
                 &self.popular_tv,
+                self.trending_state == LoadState::Loading,
                 &watchlisted,
+                &self.watchlist,
+                &self.ratings,
+                &media_visible,
+                &collection_summaries,
+                &handlers.collection_action,
                 handlers.open.clone(),
                 handlers.watch.clone(),
                 handlers.play.clone(),
@@ -5478,13 +5966,18 @@ impl VistoraView {
                         _ => None,
                     },
                     &resume_positions,
+                    &self.collections,
+                    &self.collection_new_name_input,
+                    &handlers.collection_action,
                     handlers.play.clone(),
                     handlers.watch.clone(),
+                    handlers.rate.clone(),
                     handlers.report.clone(),
                     cx,
                 )
                 .into_any_element()
             }
+            Page::Collection => self.render_collection_page(handlers, &watchlisted, cx),
             Page::Watchlist => pages::watchlist::render(
                 &self.watchlist,
                 &handlers.remove,
@@ -7398,6 +7891,11 @@ mod tests {
         );
         assert_eq!(resolve_player_return_page(Some(Page::Search)), Page::Search);
         assert_eq!(resolve_player_return_page(Some(Page::Home)), Page::Home);
+        // Issue #59: playback started from a collection returns there.
+        assert_eq!(
+            resolve_player_return_page(Some(Page::Collection)),
+            Page::Collection
+        );
         // No recorded origin (or a stale Player origin) falls back
         // to the pre-#38 unconditional Home.
         assert_eq!(resolve_player_return_page(None), Page::Home);
@@ -7436,9 +7934,11 @@ mod tests {
             Page::Watchlist,
             Page::ContinueWatching,
             Page::History,
+            Page::Statistics,
             Page::Library,
             Page::Settings,
             Page::Details,
+            Page::Collection,
         ] {
             assert!(mini_player_should_show(true, page), "{page:?}");
         }
@@ -7704,6 +8204,187 @@ mod tests {
         let mut items = vec![item("blank", "", None)];
         retain_visible_watchlist_items(&mut items, true);
         assert_eq!(items.len(), 1);
+    }
+
+    #[test]
+    fn visible_collections_hides_blocked_names_without_override() {
+        use crate::vistora::services::collections_service::Collection;
+        let collection = |id: &str, name: &str| Collection {
+            id: id.to_string(),
+            name: name.to_string(),
+            members: Vec::new(),
+            created_at: None,
+        };
+        let visible = visible_collections(
+            vec![
+                collection("a", "Sintel Picks"),
+                collection("b", "Hot.Porn.Stars.XXX.2023"),
+            ],
+            false,
+        );
+        let ids: Vec<&str> = visible.iter().map(|c| c.id.as_str()).collect();
+        assert_eq!(ids, ["a"]);
+
+        // The admin override lifts the hide, exactly like watchlist rows.
+        let visible = visible_collections(
+            vec![
+                collection("a", "Sintel Picks"),
+                collection("b", "Hot.Porn.Stars.XXX.2023"),
+            ],
+            true,
+        );
+        assert_eq!(visible.len(), 2);
+    }
+
+    #[test]
+    fn resolve_collection_members_prefers_pools_then_watchlist_then_snapshot() {
+        use std::collections::HashMap;
+
+        use crate::vistora::services::collections_service::{Collection, CollectionMember};
+        let member = |id: &str, title: &str| CollectionMember {
+            id: id.to_string(),
+            title: title.to_string(),
+            kind_label: "movie".to_string(),
+            year: None,
+            play_target: Some(title.to_string()),
+        };
+        let collection = Collection {
+            id: "c1".to_string(),
+            name: "List".to_string(),
+            members: vec![
+                member("pool", "Stale Snapshot Name"),
+                member("pool-bad", "Clean Snapshot Name"),
+                member("wl", "Old Snapshot Name"),
+                member("snap", "Snapshot Title"),
+                member("bad", "Hot.Porn.Stars.XXX.2023"),
+            ],
+            created_at: None,
+        };
+        let pool_media = MediaRef {
+            id: "pool".to_string(),
+            title: "Pool Title".to_string(),
+            kind_label: "movie".to_string(),
+            play_target: Some("Pool Title".to_string()),
+            poster_path: Some(std::path::PathBuf::from("/posters/pool.jpg")),
+            ..MediaRef::default()
+        };
+        // The pool row for this id is itself blocked: the clean-looking
+        // snapshot must NOT leak through as a fallback.
+        let pool_bad = MediaRef {
+            id: "pool-bad".to_string(),
+            title: "Hot.Porn.Stars.XXX.2023".to_string(),
+            kind_label: "movie".to_string(),
+            play_target: Some("Hot.Porn.Stars.XXX.2023".to_string()),
+            ..MediaRef::default()
+        };
+        let mut pool_index: HashMap<&str, &MediaRef> = HashMap::new();
+        pool_index.insert("pool", &pool_media);
+        pool_index.insert("pool-bad", &pool_bad);
+        let watchlist = vec![WatchlistItem {
+            id: "wl".to_string(),
+            title: "Watchlist Title".to_string(),
+            kind_label: "movie".to_string(),
+            year: Some(2011),
+            play_target: Some("Watchlist Title".to_string()),
+        }];
+
+        let resolved = resolve_collection_members(&collection, &pool_index, &watchlist, false);
+        let titles: Vec<&str> = resolved.iter().map(|m| m.title.as_str()).collect();
+        assert_eq!(titles, ["Pool Title", "Watchlist Title", "Snapshot Title"]);
+        // Pool artwork wins; snapshot/watchlist fallbacks carry none.
+        assert_eq!(
+            resolved[0].poster_path,
+            Some(std::path::PathBuf::from("/posters/pool.jpg"))
+        );
+        assert_eq!(resolved[1].source_label, "Watchlist");
+        assert_eq!(resolved[1].poster_path, None);
+        assert_eq!(resolved[2].source_label, "Collection");
+        assert_eq!(resolved[2].poster_path, None);
+
+        // The admin override shows the blocked snapshot member too
+        // (and still never the blocked pool row's clean snapshot).
+        let resolved = resolve_collection_members(&collection, &pool_index, &watchlist, true);
+        let titles: Vec<&str> = resolved.iter().map(|m| m.title.as_str()).collect();
+        assert_eq!(
+            titles,
+            [
+                "Pool Title",
+                "Hot.Porn.Stars.XXX.2023",
+                "Watchlist Title",
+                "Snapshot Title",
+                "Hot.Porn.Stars.XXX.2023"
+            ]
+        );
+    }
+
+    #[test]
+    fn collection_summaries_use_first_visible_member_artwork_and_count() {
+        use std::collections::HashMap;
+
+        use crate::vistora::services::collections_service::{Collection, CollectionMember};
+        let member = |id: &str, title: &str| CollectionMember {
+            id: id.to_string(),
+            title: title.to_string(),
+            kind_label: "movie".to_string(),
+            year: None,
+            play_target: Some(title.to_string()),
+        };
+        let pool_media = MediaRef {
+            id: "pool".to_string(),
+            title: "Pool Title".to_string(),
+            kind_label: "movie".to_string(),
+            play_target: Some("Pool Title".to_string()),
+            poster_path: Some(std::path::PathBuf::from("/posters/pool.jpg")),
+            ..MediaRef::default()
+        };
+        let mut pool_index: HashMap<&str, &MediaRef> = HashMap::new();
+        pool_index.insert("pool", &pool_media);
+
+        // First member has no artwork: the card shows none (later
+        // members' art is never borrowed as "first member artwork").
+        let snapshot_first = Collection {
+            id: "c1".to_string(),
+            name: "Snapshot First".to_string(),
+            members: vec![
+                member("snap", "Snapshot Title"),
+                member("pool", "Pool Title"),
+            ],
+            created_at: None,
+        };
+        // A blocked first member is skipped: the pool member becomes
+        // the first visible one and supplies the artwork.
+        let blocked_first = Collection {
+            id: "c2".to_string(),
+            name: "Blocked First".to_string(),
+            members: vec![
+                member("bad", "Hot.Porn.Stars.XXX.2023"),
+                member("pool", "Pool Title"),
+            ],
+            created_at: None,
+        };
+        let empty = Collection {
+            id: "c3".to_string(),
+            name: "Empty".to_string(),
+            members: Vec::new(),
+            created_at: None,
+        };
+
+        let summaries = collection_summaries(
+            &[snapshot_first, blocked_first, empty],
+            &pool_index,
+            &[],
+            false,
+        );
+        assert_eq!(summaries.len(), 3);
+        assert_eq!(summaries[0].poster_path, None);
+        assert_eq!(summaries[0].member_count, 2);
+        assert_eq!(
+            summaries[1].poster_path,
+            Some(std::path::PathBuf::from("/posters/pool.jpg"))
+        );
+        assert_eq!(summaries[1].member_count, 1, "blocked member not counted");
+        assert_eq!(summaries[2].poster_path, None);
+        assert_eq!(summaries[2].member_count, 0);
     }
 
     #[test]

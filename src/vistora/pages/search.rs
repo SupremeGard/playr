@@ -6,6 +6,7 @@
 //! `catalog_service::CatalogFilters` (the compact filter bar below),
 //! mirroring the Explore controls over a different item list.
 
+use std::collections::HashSet;
 use std::rc::Rc;
 
 use gpui_kit::base::StyledExt as _;

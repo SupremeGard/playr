@@ -1,6 +1,7 @@
 //! Page views. Each page renders DTOs from the service layer plus handler
 //! callbacks owned by the shell; no page touches the backend directly.
 
+pub mod collection;
 pub mod details;
 pub mod explore;
 pub mod history;

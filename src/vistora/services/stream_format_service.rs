@@ -337,7 +337,20 @@ pub fn mime_for(url: &str) -> Option<&'static str> {
 ///   play/pause toggle; `ArrowLeft`/`ArrowRight` → local seek of
 ///   `currentTime ∓/+ 10s`, clamped to `[0, duration]` when the
 ///   duration is finite (same clamp as the `seek(t)` bridge member);
-///   `m`/`M` → local `toggleMute` (`el.muted` flip + `sync()`).
+///   `m`/`M` → local `toggleMute` (`el.muted` flip + `sync()`);
+///   `ArrowUp`/`ArrowDown` → local volume `±0.1` (unmuting, like the
+///   host `SetVolume` handler); digits `1`-`9` → local seek to that
+///   tenth of the duration (only when finite/positive);
+///   `</>`/`,`/`.` (no ctrl/meta/alt) → post [`IPC_SPEED_CYCLE`]
+///   (the host's `CycleSpeed`, persisted shell-side), `n`/`N` →
+///   [`IPC_NEXT_EPISODE`], `p`/`P` → [`IPC_PREV_EPISODE`] (issue
+///   #67; the host gates episodes on its verified-neighbour flags).
+///   Volume/digit seeks stay page-local like `ArrowLeft`/`Space`
+///   (no IPC, no counter — the host reconciles `vol`/`t`/`d` by
+///   polling, and the two focus surfaces are exclusive), while the
+///   three host-owned gestures also bump `spd`/`nxt`/`prv` counters
+///   so the polling fallback fires them exactly once (deduped
+///   against the `IPC` fast path host-side).
 ///
 /// `IPC` posts go through a guarded `postToHost(msg)` helper that calls
 /// `window.ipc.postMessage(msg)` when the host's `with_ipc_handler`

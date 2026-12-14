@@ -29,6 +29,7 @@
 //! the search-within text input, the source tabs, and the load-more
 //! footer.
 
+use std::collections::HashSet;
 use std::rc::Rc;
 
 use gpui_kit::base::h_flex;

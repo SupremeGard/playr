@@ -4,12 +4,18 @@
 //! background executor, never from `render`.
 
 use std::cmp::Ordering;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
+use std::sync::Arc;
 use std::time::SystemTime;
+
+use sha2::{Digest, Sha256};
 
 use crate::{library, media};
 
+use super::library_index::{self, CachedMedia, IndexEntry};
 use super::{ExternalIds, MediaKind, MediaRef};
 
 /// Default library folders (explicit flags > `PLAYR_LIBRARY` > defaults),

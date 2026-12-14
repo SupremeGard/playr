@@ -578,7 +578,7 @@ fn hold_served<F: FnOnce(ServeOutcome) + Send>(
 /// lifetime, as in [`serve_magnet`].
 ///
 /// A hit whose served/direct URL is not embeddable (its unprobed
-/// [`CompatStatus`](super::playback_decision::CompatStatus) is not
+/// [`CompatStatus`] is not
 /// `Unchecked`, e.g. an `.mkv`) does not stop the search: its session is
 /// closed, it is remembered as a fallback candidate, and the next
 /// hit is tried (torrent hits first, then archive hits). Only when

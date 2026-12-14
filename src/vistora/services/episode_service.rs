@@ -77,7 +77,7 @@ pub struct NextEpisode {
 /// are fetched and grouped by season in ascending order. Each episode is
 /// marked watched when its `(season, episode)` coordinate is a member of
 /// `watched`. Episode stills are warmed into the artwork disk cache
-/// (see [`warm_episode_artwork`]) before returning, so the details page
+/// (see `warm_episode_artwork`) before returning, so the details page
 /// renders thumbnails from the local cache only.
 ///
 /// # Errors
