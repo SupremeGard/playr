@@ -6088,6 +6088,40 @@ mod tests {
     }
 
     #[test]
+    fn overlapping_library_loads_keep_only_the_fresh_generation() {
+        // Two overlapping loads: the first captures generation 1, the
+        // second bumps to 2 before the first finishes. The stale
+        // completion must not overwrite the fresher load's state.
+        let first_load = 1_u64;
+        let second_load = 2_u64;
+        assert!(!library_generation_is_current(first_load, second_load));
+        assert!(library_generation_is_current(second_load, second_load));
+        assert!(library_generation_is_current(0, 0));
+        assert!(!library_generation_is_current(0, u64::MAX));
+    }
+
+    #[test]
+    fn mark_unavailable_by_id_only_marks_the_matching_ref() {
+        // Issue #60: a failed play-time recheck flips only the ref
+        // whose file vanished; neighbours stay available.
+        let mut items = vec![
+            MediaRef {
+                id: "/lib/Gone (2021).mkv".to_string(),
+                ..MediaRef::default()
+            },
+            MediaRef {
+                id: "/lib/Present (2020).mkv".to_string(),
+                ..MediaRef::default()
+            },
+        ];
+        mark_unavailable_by_id(&mut items, "/lib/Gone (2021).mkv");
+        assert!(!items[0].available);
+        assert!(items[1].available);
+        mark_unavailable_by_id(&mut items, "/no/such/id.mkv");
+        assert!(items[1].available, "unknown id marks nothing");
+    }
+
+    #[test]
     fn serve_generation_current_only_when_unchanged() {
         assert!(serve_generation_is_current(0, 0));
         assert!(serve_generation_is_current(7, 7));

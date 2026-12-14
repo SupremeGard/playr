@@ -51,6 +51,53 @@ fn only_directories(paths: impl Iterator<Item = PathBuf>) -> Vec<PathBuf> {
     paths.filter(|path| path.is_dir()).collect()
 }
 
+/// Split `paths` into the existing directories and everything else
+/// (missing, or a non-directory), preserving order in both halves.
+fn partition_directories(paths: impl Iterator<Item = PathBuf>) -> (Vec<PathBuf>, Vec<PathBuf>) {
+    let mut existing = Vec::new();
+    let mut missing = Vec::new();
+    for path in paths {
+        if path.is_dir() {
+            existing.push(path);
+        } else {
+            missing.push(path);
+        }
+    }
+    (existing, missing)
+}
+
+/// Cap on unreadable paths retained in a [`ScanReport`]: the count is
+/// exact, but the names shown are only the first few, so a pathological
+/// tree cannot grow the report without bound.
+const MAX_SCAN_REPORT_PATHS: usize = 3;
+
+/// What a library walk could not fully scan, in the order it was met.
+///
+/// `missing_dirs` holds top-level directories that are not existing
+/// directories plus, when threaded in by the caller, configured folders
+/// the resolver filtered out (see [`directories_with_missing`]).
+/// `unreadable_paths` keeps at most [`MAX_SCAN_REPORT_PATHS`] names;
+/// `unreadable_count` counts every unreadable directory/entry skipped.
+/// `depth_capped` records that the `MAX_DEPTH` descent limit cut the
+/// walk short somewhere.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[cfg_attr(not(feature = "vistora"), allow(dead_code))]
+pub(crate) struct ScanReport {
+    pub(crate) missing_dirs: Vec<PathBuf>,
+    pub(crate) unreadable_paths: Vec<PathBuf>,
+    pub(crate) unreadable_count: usize,
+    pub(crate) depth_capped: bool,
+}
+
+impl ScanReport {
+    fn note_unreadable(&mut self, path: PathBuf) {
+        self.unreadable_count += 1;
+        if self.unreadable_paths.len() < MAX_SCAN_REPORT_PATHS {
+            self.unreadable_paths.push(path);
+        }
+    }
+}
+
 /// Best local file whose name or folder matches `query`.
 ///
 /// Higher scores win: exact name, then prefix, then substring, then all words
@@ -109,6 +156,185 @@ pub(crate) fn list(dirs: &[PathBuf]) -> Vec<PathBuf> {
     files
 }
 
+/// [`list`] plus a [`ScanReport`] of everything the walk could not scan.
+///
+/// The files are exactly [`list`]'s; the report is additive. Top-level
+/// entries of `dirs` that are not existing directories land in
+/// `missing_dirs` (pass the unfiltered configured folders — see
+/// [`directories_with_missing`] — to surface resolver-filtered ones).
+#[must_use]
+#[cfg_attr(not(feature = "vistora"), allow(dead_code))]
+pub(crate) fn list_with_report(dirs: &[PathBuf]) -> (Vec<PathBuf>, ScanReport) {
+    let (mut files, report) = collect_with_report(dirs);
+    files.retain(|path| !is_preview_path(path));
+    files.sort();
+    (files, report)
+}
+
+/// File counts reported while a scan walk runs (issue #60): video
+/// files encountered so far and directories entered so far. Totals
+/// are unknowable before the walk ends (the tree size is the thing
+/// being measured), so consumers must present these as running
+/// counts, never as a percentage.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[cfg_attr(not(feature = "vistora"), allow(dead_code))]
+pub(crate) struct ScanProgress {
+    /// Video files encountered so far, before preview filtering and
+    /// deduplication (it is a walk-activity count, not a result count).
+    pub(crate) files_seen: usize,
+    /// Directories successfully opened so far.
+    pub(crate) dirs_seen: usize,
+}
+
+/// One video file found by [`list_scanned_with_progress`], with the
+/// metadata an incremental index needs captured during the same walk
+/// (no second stat pass per file at the call site).
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(not(feature = "vistora"), allow(dead_code))]
+pub(crate) struct ScannedFile {
+    /// First-seen spelling, exactly as the walk yielded it (the same
+    /// path [`list`] returns).
+    pub(crate) path: PathBuf,
+    /// Deduplication/index identity: the canonical path (see
+    /// [`dedup_key`]).
+    pub(crate) key: PathBuf,
+    /// File modified time, when its metadata could be read.
+    pub(crate) modified: Option<SystemTime>,
+    /// File size in bytes, when its metadata could be read.
+    pub(crate) size: Option<u64>,
+}
+
+/// [`list_with_report`] plus per-file metadata, live progress, and
+/// cooperative cancellation (issue #60; additive — `list`,
+/// `list_with_report` and `search` are unchanged).
+///
+/// `should_cancel` is polled before every directory and every entry;
+/// when it returns `true` the walk stops promptly and the whole scan
+/// returns `None`, so a cancelled scan yields no partial results for
+/// a caller to mistake for a complete library. `on_progress` fires
+/// after each directory is opened and each video file is found, with
+/// running counts (see [`ScanProgress`]).
+///
+/// The files are exactly [`list`]'s (same walk, extension filter,
+/// preview filter, dedup, and sort); each additionally carries its
+/// canonical dedup key, mtime, and size.
+#[must_use]
+#[cfg_attr(not(feature = "vistora"), allow(dead_code))]
+pub(crate) fn list_scanned_with_progress(
+    dirs: &[PathBuf],
+    should_cancel: &dyn Fn() -> bool,
+    on_progress: &dyn Fn(ScanProgress),
+) -> Option<(Vec<ScannedFile>, ScanReport)> {
+    let mut files = Vec::new();
+    let mut report = ScanReport::default();
+    let mut progress = ScanProgress::default();
+    for dir in dirs {
+        if should_cancel() {
+            return None;
+        }
+        if dir.is_dir() {
+            if !walk_scanned(
+                dir,
+                0,
+                &mut files,
+                &mut report,
+                &mut progress,
+                should_cancel,
+                on_progress,
+            ) {
+                return None;
+            }
+        } else {
+            report.missing_dirs.push(dir.clone());
+        }
+    }
+    let mut seen: HashSet<PathBuf> = HashSet::new();
+    let mut unique = Vec::with_capacity(files.len());
+    for file in files {
+        if seen.insert(file.key.clone()) {
+            unique.push(file);
+        }
+    }
+    unique.retain(|file| !is_preview_path(&file.path));
+    unique.sort_by(|a, b| a.path.cmp(&b.path));
+    Some((unique, report))
+}
+
+/// Recursive core of [`list_scanned_with_progress`]; `false` means
+/// cancellation was requested and the caller must abandon the scan.
+/// Mirrors [`walk`]'s rules exactly (hidden/depth/unreadable handling
+/// and report notes) and additionally captures per-file metadata.
+fn walk_scanned(
+    dir: &Path,
+    depth: usize,
+    files: &mut Vec<ScannedFile>,
+    report: &mut ScanReport,
+    progress: &mut ScanProgress,
+    should_cancel: &dyn Fn() -> bool,
+    on_progress: &dyn Fn(ScanProgress),
+) -> bool {
+    if should_cancel() {
+        return false;
+    }
+    if depth > MAX_DEPTH {
+        report.depth_capped = true;
+        return true;
+    }
+    let Ok(entries) = fs::read_dir(dir) else {
+        debug!(path = %dir.display(), "library directory not readable; skipping");
+        report.note_unreadable(dir.to_path_buf());
+        return true;
+    };
+    progress.dirs_seen += 1;
+    on_progress(*progress);
+    for entry in entries {
+        if should_cancel() {
+            return false;
+        }
+        let Ok(entry) = entry else {
+            debug!(path = %dir.display(), "unreadable library entry; skipping");
+            report.note_unreadable(dir.to_path_buf());
+            continue;
+        };
+        let name = entry.file_name();
+        if name.to_string_lossy().starts_with('.') {
+            continue;
+        }
+        let Ok(kind) = entry.file_type() else {
+            debug!(path = %entry.path().display(), "unreadable library file type; skipping");
+            report.note_unreadable(entry.path());
+            continue;
+        };
+        let path = entry.path();
+        if kind.is_dir() {
+            if !walk_scanned(
+                &path,
+                depth + 1,
+                files,
+                report,
+                progress,
+                should_cancel,
+                on_progress,
+            ) {
+                return false;
+            }
+        } else if kind.is_file() && is_video(&path) {
+            let metadata = fs::metadata(&path).ok();
+            let modified = metadata.as_ref().and_then(|meta| meta.modified().ok());
+            let size = metadata.map(|meta| meta.len());
+            files.push(ScannedFile {
+                key: dedup_key(&path),
+                path,
+                modified,
+                size,
+            });
+            progress.files_seen += 1;
+            on_progress(*progress);
+        }
+    }
+    true
+}
+
 /// Walk every directory and return each distinct video file once.
 ///
 /// Overlapping configured directories (e.g. `~/Videos` and
@@ -121,9 +347,19 @@ pub(crate) fn list(dirs: &[PathBuf]) -> Vec<PathBuf> {
 /// tree are still skipped by [`walk`] (`file_type` reports the link,
 /// neither dir nor file), as are unreadable entries.
 fn collect(dirs: &[PathBuf]) -> Vec<PathBuf> {
+    collect_with_report(dirs).0
+}
+
+/// [`collect`] plus the [`ScanReport`] accumulated during the walk.
+fn collect_with_report(dirs: &[PathBuf]) -> (Vec<PathBuf>, ScanReport) {
     let mut files = Vec::new();
+    let mut report = ScanReport::default();
     for dir in dirs {
-        walk(dir, 0, &mut files);
+        if dir.is_dir() {
+            walk(dir, 0, &mut files, &mut report);
+        } else {
+            report.missing_dirs.push(dir.clone());
+        }
     }
     let mut seen: HashSet<PathBuf> = HashSet::new();
     let mut unique = Vec::with_capacity(files.len());
@@ -132,7 +368,7 @@ fn collect(dirs: &[PathBuf]) -> Vec<PathBuf> {
             unique.push(path);
         }
     }
-    unique
+    (unique, report)
 }
 
 /// Identity of a walked file for deduplication: its canonical path,
@@ -171,17 +407,20 @@ fn normalized_absolute(path: &Path) -> PathBuf {
     normalized
 }
 
-fn walk(dir: &Path, depth: usize, files: &mut Vec<PathBuf>) {
+fn walk(dir: &Path, depth: usize, files: &mut Vec<PathBuf>, report: &mut ScanReport) {
     if depth > MAX_DEPTH {
+        report.depth_capped = true;
         return;
     }
     let Ok(entries) = fs::read_dir(dir) else {
         debug!(path = %dir.display(), "library directory not readable; skipping");
+        report.note_unreadable(dir.to_path_buf());
         return;
     };
     for entry in entries {
         let Ok(entry) = entry else {
             debug!(path = %dir.display(), "unreadable library entry; skipping");
+            report.note_unreadable(dir.to_path_buf());
             continue;
         };
         let name = entry.file_name();
@@ -190,11 +429,12 @@ fn walk(dir: &Path, depth: usize, files: &mut Vec<PathBuf>) {
         }
         let Ok(kind) = entry.file_type() else {
             debug!(path = %entry.path().display(), "unreadable library file type; skipping");
+            report.note_unreadable(entry.path());
             continue;
         };
         let path = entry.path();
         if kind.is_dir() {
-            walk(&path, depth + 1, files);
+            walk(&path, depth + 1, files, report);
         } else if kind.is_file() && is_video(&path) {
             files.push(path);
         }
@@ -506,5 +746,196 @@ mod tests {
 
         let dirs = vec![dir.path().to_path_buf()];
         assert_eq!(search(&dirs, "sintel"), None);
+    }
+
+    #[test]
+    fn list_with_report_reports_missing_configured_dir() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let film = touch(dir.path(), "Sintel (2010).mkv");
+        let missing = dir.path().join("no-such-folder");
+
+        let (files, report) = list_with_report(&[dir.path().to_path_buf(), missing.clone()]);
+        assert_eq!(files, vec![film]);
+        assert_eq!(report.missing_dirs, vec![missing]);
+        assert_eq!(report.unreadable_count, 0);
+        assert!(!report.depth_capped);
+    }
+
+    #[test]
+    fn directories_with_missing_partitions_explicit_dirs_and_keeps_directories() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let missing = dir.path().join("gone");
+        let explicit = vec![missing.clone(), dir.path().to_path_buf()];
+
+        let (existing, missing_dirs) = directories_with_missing(&explicit);
+        assert_eq!(existing, vec![dir.path().to_path_buf()]);
+        assert_eq!(missing_dirs, vec![missing]);
+        // The pre-existing resolver keeps its exact filtering behaviour.
+        assert_eq!(directories(&explicit), existing);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn list_with_report_reports_unreadable_subdirectory() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let film = touch(dir.path(), "Sintel (2010).mkv");
+        let locked = dir.path().join("locked");
+        touch(&locked, "Hidden Film (2020).mkv");
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).expect("lock dir");
+        if fs::read_dir(&locked).is_ok() {
+            // Running as root: permission bits do not block reads, so
+            // the unreadable path cannot be exercised here.
+            fs::set_permissions(&locked, fs::Permissions::from_mode(0o700)).expect("unlock dir");
+            return;
+        }
+
+        let (files, report) = list_with_report(&[dir.path().to_path_buf()]);
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o700)).expect("unlock dir");
+        assert_eq!(files, vec![film]);
+        assert_eq!(report.unreadable_count, 1);
+        assert_eq!(report.unreadable_paths, vec![locked]);
+        assert_eq!(report.missing_dirs, Vec::<PathBuf>::new());
+    }
+
+    #[test]
+    fn list_with_report_flags_depth_cap_and_truncates_the_walk() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut deep = dir.path().to_path_buf();
+        for _ in 0..(MAX_DEPTH + 2) {
+            deep = deep.join("nested");
+        }
+        touch(&deep, "Deep Film (2020).mkv");
+
+        let (files, report) = list_with_report(&[dir.path().to_path_buf()]);
+        assert!(files.is_empty(), "film past the depth cap must be skipped");
+        assert!(report.depth_capped);
+    }
+
+    #[test]
+    fn list_scanned_with_progress_reports_counts_and_matches_list() {
+        use std::sync::{Arc, Mutex};
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let film = touch(dir.path(), "Alpha (2001).mkv");
+        let nested = touch(dir.path(), "sub/Bravo (2002).mkv");
+        let third = touch(dir.path(), "sub/Charlie (2003).mkv");
+        touch(dir.path(), "Alpha.Trailer.mkv");
+        touch(dir.path(), "notes.txt");
+
+        let dirs = vec![dir.path().to_path_buf()];
+        let progresses = Arc::new(Mutex::new(Vec::new()));
+        let seen = Arc::clone(&progresses);
+        let (scanned, report) = list_scanned_with_progress(&dirs, &|| false, &move |progress| {
+            seen.lock().expect("lock").push(progress);
+        })
+        .expect("uncancelled scan completes");
+        assert!(!report.depth_capped);
+
+        let scanned_paths: Vec<PathBuf> = scanned.iter().map(|file| file.path.clone()).collect();
+        assert_eq!(
+            scanned_paths,
+            list(&dirs),
+            "scanned paths are exactly list()'s (previews filtered, sorted)"
+        );
+        assert_eq!(scanned_paths.len(), 3);
+        for file in &scanned {
+            assert_eq!(
+                file.size,
+                Some(1),
+                "size captured for {}",
+                file.path.display()
+            );
+            assert!(file.modified.is_some(), "mtime captured");
+            assert_eq!(
+                file.key,
+                fs::canonicalize(&file.path).expect("canonicalize"),
+                "index key is the canonical path"
+            );
+        }
+        assert!(scanned_paths.contains(&film));
+        assert!(scanned_paths.contains(&nested));
+        assert!(scanned_paths.contains(&third));
+
+        let progresses = progresses.lock().expect("lock");
+        assert!(!progresses.is_empty(), "progress callback fired");
+        let last = *progresses.last().expect("last progress");
+        // files_seen counts video files encountered during the walk,
+        // including the preview the listing later filters out.
+        assert_eq!(last.files_seen, 4);
+        assert!(
+            last.dirs_seen >= 2,
+            "root + sub scanned, got {}",
+            last.dirs_seen
+        );
+        for window in progresses.windows(2) {
+            assert!(
+                window[1].files_seen >= window[0].files_seen,
+                "files monotonic"
+            );
+            assert!(window[1].dirs_seen >= window[0].dirs_seen, "dirs monotonic");
+        }
+    }
+
+    #[test]
+    fn list_scanned_with_progress_cancel_stops_walk_and_returns_none() {
+        use std::sync::{
+            atomic::{AtomicBool, Ordering},
+            Arc, Mutex,
+        };
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        for index in 0..12 {
+            touch(
+                &dir.path().join("sub"),
+                &format!("Film {index:02} (2020).mkv"),
+            );
+        }
+
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let progresses = Arc::new(Mutex::new(Vec::new()));
+        let poll_flag = Arc::clone(&cancelled);
+        let set_flag = Arc::clone(&cancelled);
+        let seen = Arc::clone(&progresses);
+        let result = list_scanned_with_progress(
+            &[dir.path().to_path_buf()],
+            &move || poll_flag.load(Ordering::Relaxed),
+            &move |progress| {
+                seen.lock().expect("lock").push(progress);
+                if progress.files_seen >= 2 {
+                    set_flag.store(true, Ordering::Relaxed);
+                }
+            },
+        );
+        assert!(
+            result.is_none(),
+            "cancelled scan returns None (no partial results)"
+        );
+        assert!(cancelled.load(Ordering::Relaxed));
+        let last = {
+            let progresses = progresses.lock().expect("lock");
+            *progresses.last().expect("progress fired before cancel")
+        };
+        assert!(
+            last.files_seen < 12,
+            "walk stopped promptly, saw {} of 12 files",
+            last.files_seen
+        );
+    }
+
+    #[test]
+    fn scan_report_caps_stored_unreadable_paths_but_counts_every_one() {
+        let mut report = ScanReport::default();
+        for index in 0..5 {
+            report.note_unreadable(PathBuf::from(format!("/lib/bad-{index}")));
+        }
+        assert_eq!(report.unreadable_count, 5);
+        assert_eq!(report.unreadable_paths.len(), MAX_SCAN_REPORT_PATHS);
+        assert_eq!(
+            report.unreadable_paths[0],
+            PathBuf::from("/lib/bad-0"),
+            "first paths are kept, in walk order"
+        );
     }
 }

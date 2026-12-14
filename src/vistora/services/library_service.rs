@@ -33,9 +33,87 @@ pub fn directories_with(settings_dirs: &[String]) -> Vec<PathBuf> {
         .filter(|path| !path.as_os_str().is_empty())
         .collect();
     if paths.is_empty() {
-        directories()
+        library::directories_with_missing(&[])
     } else {
-        library::directories(&paths)
+        library::directories_with_missing(&paths)
+    }
+}
+
+/// What a local-library scan could not fully cover, for the Library
+/// page to state honestly instead of collapsing every failure into
+/// the empty-library message. Threaded out of the background scan
+/// (see [`list_local_with_report`]); never blocks rendering.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ScanReport {
+    /// Configured folders that are not existing directories.
+    pub missing_dirs: Vec<PathBuf>,
+    /// First few unreadable directories/entries skipped, in walk order
+    /// (capped by the backend; the total is `unreadable_count`).
+    pub unreadable_paths: Vec<PathBuf>,
+    /// Every unreadable directory/entry skipped during the walk.
+    pub unreadable_count: usize,
+    /// The walk's depth cap cut off at least one subtree.
+    pub depth_capped: bool,
+}
+
+impl ScanReport {
+    /// Whether the scan covered everything it was asked to.
+    #[must_use]
+    pub const fn is_clean(&self) -> bool {
+        self.missing_dirs.is_empty() && self.unreadable_count == 0 && !self.depth_capped
+    }
+
+    /// One line naming every gap, or `None` for a clean scan. Paths
+    /// are shown verbatim (they are the user's own configured folders,
+    /// already displayed on the page) so the message stays specific:
+    /// a missing folder names itself instead of reading as "empty".
+    #[must_use]
+    pub fn summary_line(&self) -> Option<String> {
+        let display_list = |paths: &[PathBuf]| -> String {
+            paths
+                .iter()
+                .map(|path| path.display().to_string())
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        let mut parts = Vec::new();
+        if !self.missing_dirs.is_empty() {
+            let label = if self.missing_dirs.len() == 1 {
+                "Configured library folder not found"
+            } else {
+                "Configured library folders not found"
+            };
+            parts.push(format!("{label}: {}.", display_list(&self.missing_dirs)));
+        }
+        if self.unreadable_count > 0 {
+            let noun = if self.unreadable_count == 1 {
+                "entry"
+            } else {
+                "entries"
+            };
+            let more = self
+                .unreadable_count
+                .saturating_sub(self.unreadable_paths.len());
+            let suffix = if more > 0 {
+                format!(" (+{more} more)")
+            } else {
+                String::new()
+            };
+            parts.push(format!(
+                "{} unreadable {noun} skipped: {}{suffix}.",
+                self.unreadable_count,
+                display_list(&self.unreadable_paths)
+            ));
+        }
+        if self.depth_capped {
+            // 8 mirrors MAX_DEPTH in crate::library, where the walk stops.
+            parts.push("Folders deeper than 8 levels were not scanned.".to_string());
+        }
+        if parts.is_empty() {
+            None
+        } else {
+            Some(parts.join(" "))
+        }
     }
 }
 
