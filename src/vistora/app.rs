@@ -217,16 +217,48 @@ fn enrich_posters(hits: &mut [MediaRef], budget: usize) {
     }
 }
 
+/// The poster-bearing TMDB result that is exactly the queried title:
+/// normalized-title equality (via [`crate::util::normalize`], the same
+/// helper the recommender keys on), kind equality (`series` counts as
+/// `tv`), and year equality when both sides know a year. Anything else
+/// — a poster-bearing result for a different title, year, or kind — is
+/// not a fallback (issue #50); the caller stays monogram instead of
+/// showing the wrong poster. Pure: no network.
+fn exact_tmdb_poster<'a>(
+    results: &'a [metadata_service::TmdbTitle],
+    query: &str,
+    year: Option<i64>,
+    kind: &str,
+) -> Option<&'a metadata_service::TmdbTitle> {
+    fn normalized_kind(value: &str) -> Option<&'static str> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "movie" => Some("movie"),
+            "tv" | "series" => Some("tv"),
+            _ => None,
+        }
+    }
+    let wanted_kind = normalized_kind(kind)?;
+    let wanted_title = crate::util::normalize(query);
+    if wanted_title.is_empty() {
+        return None;
+    }
+    results.iter().find(|title| {
+        title.poster_url.is_some()
+            && normalized_kind(&title.media_type) == Some(wanted_kind)
+            && crate::util::normalize(&title.title) == wanted_title
+            && match (year, title.year) {
+                (Some(want), Some(got)) => want == got,
+                _ => true,
+            }
+    })
+}
+
 /// One remote poster lookup: TMDB -> TVMaze (series) -> Wikipedia.
 /// Returns `(poster_url, rating)` (rating 0.0 when the source has none).
 fn lookup_remote_poster(query: &str, year: Option<i64>, kind: &str) -> Option<(String, f64)> {
     if metadata_service::has_api_key() {
         let results = metadata_service::search(query, kind);
-        if let Some(title) = results
-            .iter()
-            .find(|title| title.poster_url.is_some() && title.year == year)
-            .or_else(|| results.iter().find(|title| title.poster_url.is_some()))
-        {
+        if let Some(title) = exact_tmdb_poster(&results, query, year, kind) {
             if let Some(url) = &title.poster_url {
                 return Some((url.clone(), title.rating));
             }
@@ -5101,6 +5133,110 @@ mod tests {
             "Spiderman No Way Home"
         );
         assert_eq!(clean_title_for_lookup("  "), "  ".trim());
+    }
+
+    #[test]
+    fn remote_poster_requires_exact_title_kind_and_year_when_known() {
+        // Issue #50: a poster-bearing wrong-title/wrong-year/wrong-kind
+        // result listed first must never be used as the remote poster;
+        // only an exact normalized-title (+kind, +year when both known)
+        // match with a poster qualifies.
+        let candidate = |id, media_type: &str, title: &str, year, poster: Option<&str>| {
+            metadata_service::TmdbTitle {
+                id,
+                media_type: media_type.to_string(),
+                title: title.to_string(),
+                year,
+                overview: String::new(),
+                poster_url: poster.map(ToString::to_string),
+                backdrop_url: None,
+                rating: 0.0,
+                genre_ids: Vec::new(),
+                cast: Vec::new(),
+            }
+        };
+        let results = vec![
+            candidate(
+                1,
+                "movie",
+                "Wrong Title",
+                Some(2021),
+                Some("wrong-title.jpg"),
+            ),
+            candidate(
+                2,
+                "movie",
+                "Spider-Man: No Way Home",
+                Some(2019),
+                Some("wrong-year.jpg"),
+            ),
+            candidate(
+                3,
+                "tv",
+                "Spider-Man: No Way Home",
+                Some(2021),
+                Some("wrong-kind.jpg"),
+            ),
+            candidate(4, "movie", "Spider-Man: No Way Home", Some(2021), None),
+            candidate(
+                5,
+                "movie",
+                "spider man no way home",
+                Some(2021),
+                Some("exact.jpg"),
+            ),
+        ];
+        let picked = exact_tmdb_poster(&results, "Spider-Man: No Way Home", Some(2021), "movie")
+            .expect("exact match enriches poster");
+        assert_eq!(picked.id, 5);
+        assert_eq!(picked.poster_url.as_deref(), Some("exact.jpg"));
+
+        // No exact candidate at all: the poster-bearing wrong ones are
+        // not a fallback.
+        assert!(exact_tmdb_poster(
+            &results[..3],
+            "Spider-Man: No Way Home",
+            Some(2021),
+            "movie"
+        )
+        .is_none());
+
+        // Year unknown on the candidate side still accepts an exact
+        // title+kind match. With no query year there is nothing to
+        // disambiguate by, so the first exact title+kind poster wins.
+        let undated = vec![candidate(
+            6,
+            "movie",
+            "Spider-Man: No Way Home",
+            None,
+            Some("undated.jpg"),
+        )];
+        assert_eq!(
+            exact_tmdb_poster(&undated, "Spider-Man: No Way Home", Some(2021), "movie")
+                .map(|title| title.id),
+            Some(6)
+        );
+        assert_eq!(
+            exact_tmdb_poster(&results, "Spider-Man: No Way Home", None, "movie")
+                .map(|title| title.id),
+            Some(2)
+        );
+
+        // The `series` alias counts as `tv` (mirroring TMDB parsing).
+        let series = vec![candidate(
+            7,
+            "series",
+            "Some Show",
+            Some(2020),
+            Some("tv.jpg"),
+        )];
+        assert_eq!(
+            exact_tmdb_poster(&series, "Some Show", Some(2020), "tv").map(|title| title.id),
+            Some(7)
+        );
+
+        // A blank query never matches.
+        assert!(exact_tmdb_poster(&results, "  ", Some(2021), "movie").is_none());
     }
 
     #[test]
