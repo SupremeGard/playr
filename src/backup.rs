@@ -304,6 +304,18 @@ pub(crate) fn import_backup(state_dir: &Path, source: &Path, force: bool) -> Res
         }
     }
 
+    // Issue #74: importing into a named-profile state dir must not
+    // follow a symlinked `profiles/<slug>` either — same containment
+    // `history::save` applies. Checked before anything is written.
+    crate::history::ensure_profile_containment(&state_dir.join(HISTORY_FILE)).map_err(
+        |message| {
+            Error::Io(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                message,
+            ))
+        },
+    )?;
+
     let mut summary = ImportSummary {
         history_entries: None,
         watchlist_items: None,

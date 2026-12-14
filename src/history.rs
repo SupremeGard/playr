@@ -776,6 +776,164 @@ pub(crate) fn parse_profile_value(value: Option<&str>) -> Option<String> {
     valid_profile_slug(trimmed).then(|| trimmed.to_string())
 }
 
+/// Strict profile resolution (issue #51, additive): `Ok(None)` for a
+/// missing/blank value (the legitimate profile-less default), `Ok(Some(slug))`
+/// for a [`valid_profile_slug`], and `Err(value)` for an explicitly-set
+/// non-blank value that is not a valid slug. Unlike
+/// [`parse_profile_value`], an invalid explicit value is *not* silently
+/// folded to the default profile — the Vistora boot path uses this to
+/// fail closed (see `vistora::services::settings_service`). The tolerant
+/// [`parse_profile_value`]/[`env_profile`] behaviour is deliberately
+/// kept for the core/CLI path helpers, whose semantics existing installs
+/// rely on; no CLI caller switches to the strict resolver here.
+#[cfg_attr(not(feature = "vistora"), allow(dead_code))]
+pub(crate) fn resolve_profile_strict(value: Option<&str>) -> Result<Option<String>, String> {
+    let Some(raw) = value else {
+        return Ok(None);
+    };
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    if valid_profile_slug(trimmed) {
+        Ok(Some(trimmed.to_string()))
+    } else {
+        Err(trimmed.to_string())
+    }
+}
+
+/// The `profiles/<slug>` ancestor of `path`, if any: `(profiles_root, slug)`
+/// for the *last* `profiles` component followed by a valid slug component
+/// (our state layout is `.../playr/profiles/<slug>/<file>`; taking the last
+/// match keeps a state home that itself contains a `profiles` component
+/// from shadowing the real one). Pure path arithmetic — no I/O.
+#[cfg_attr(not(feature = "vistora"), allow(dead_code))]
+fn profiles_ancestor(path: &Path) -> Option<(PathBuf, String)> {
+    use std::path::Component;
+    let mut found: Option<(PathBuf, String)> = None;
+    let mut prefix = PathBuf::new();
+    let mut components = path.components().peekable();
+    while let Some(component) = components.next() {
+        prefix.push(component.as_os_str());
+        if component.as_os_str() == "profiles" {
+            if let Some(Component::Normal(slug)) = components.clone().next() {
+                if let Some(slug) = slug.to_str().filter(|s| valid_profile_slug(s)) {
+                    found = Some((prefix.clone(), slug.to_string()));
+                }
+            }
+        }
+    }
+    found
+}
+
+/// Check the existing components of `<profiles_root>/<slug>`: each that
+/// exists must be a real directory (never a symlink, whatever it points
+/// to — a symlinked root or slug dir is how state escapes the state
+/// home), and when the slug dir exists its canonical path must stay
+/// under the canonical `profiles/` root. Missing components are fine
+/// (loads of a fresh profile; [`ensure_profile_dir`] creates them).
+/// Returns the profile dir path. No creation.
+///
+/// Residual TOCTOU: this is a check-close-to-use, not a capability.
+/// `std` has no `openat2`/`O_NOFOLLOW` dirfd walk, so an attacker who
+/// can already write inside the victim's state home could swap a
+/// component between this check and the subsequent open/rename.
+/// Re-checking after creation (in [`ensure_profile_dir`]) narrows but
+/// does not close that window; it is documented rather than claimed away.
+#[cfg_attr(not(feature = "vistora"), allow(dead_code))]
+pub(crate) fn check_profile_dir(profiles_root: &Path, slug: &str) -> Result<PathBuf, String> {
+    if !valid_profile_slug(slug) {
+        return Err(format!("invalid profile slug {slug:?}"));
+    }
+    let profile_dir = profiles_root.join(slug);
+    for candidate in [profiles_root, &profile_dir] {
+        match fs::symlink_metadata(candidate) {
+            Ok(metadata) if metadata.file_type().is_symlink() => {
+                return Err(format!(
+                    "refusing to use symlinked profile path {}",
+                    candidate.display()
+                ));
+            }
+            Ok(metadata) if !metadata.is_dir() => {
+                return Err(format!(
+                    "profile path {} is not a directory",
+                    candidate.display()
+                ));
+            }
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(format!("cannot inspect {}: {error}", candidate.display())),
+        }
+    }
+    if profile_dir.exists() {
+        let canonical_root = fs::canonicalize(profiles_root)
+            .map_err(|e| format!("cannot resolve {}: {e}", profiles_root.display()))?;
+        let canonical_dir = fs::canonicalize(&profile_dir)
+            .map_err(|e| format!("cannot resolve {}: {e}", profile_dir.display()))?;
+        if !canonical_dir.starts_with(&canonical_root) || canonical_dir == canonical_root {
+            return Err(format!(
+                "profile path {} escapes {}",
+                profile_dir.display(),
+                profiles_root.display()
+            ));
+        }
+    }
+    Ok(profile_dir)
+}
+
+/// Like [`check_profile_dir`], but creates `<profiles_root>/<slug>` when
+/// missing — after checking any existing components, and re-checking
+/// after creation so a component swapped in during creation is caught
+/// before the caller uses the path. See the TOCTOU note on
+/// [`check_profile_dir`].
+#[cfg_attr(not(feature = "vistora"), allow(dead_code))]
+pub(crate) fn ensure_profile_dir(profiles_root: &Path, slug: &str) -> Result<PathBuf, String> {
+    let profile_dir = check_profile_dir(profiles_root, slug)?;
+    fs::create_dir_all(&profile_dir)
+        .map_err(|e| format!("cannot create {}: {e}", profile_dir.display()))?;
+    check_profile_dir(profiles_root, slug)?;
+    Ok(profile_dir)
+}
+
+/// Validate containment for a profile-scoped state file `path` (no-op for
+/// the default profile, whose path has no `profiles/<slug>` ancestor).
+/// Used by the Vistora services before reading profile state. The core
+/// WRITE paths (`save`, backup import) route through the ensure
+/// variant below since issue #74; reads keep the tolerant behaviour
+/// the CLI has always had.
+#[cfg_attr(not(feature = "vistora"), allow(dead_code))]
+pub(crate) fn validate_profile_containment(path: &Path) -> Result<(), String> {
+    match profiles_ancestor(path) {
+        Some((root, slug)) => check_profile_dir(&root, &slug).map(|_| ()),
+        None => Ok(()),
+    }
+}
+
+/// Ensure-and-validate containment for a profile-scoped state file
+/// `path` before writing (creates `profiles/<slug>` when missing, after
+/// the symlink checks in [`check_profile_dir`]; no-op for the default
+/// profile).
+#[cfg_attr(not(feature = "vistora"), allow(dead_code))]
+pub(crate) fn ensure_profile_containment(path: &Path) -> Result<(), String> {
+    match profiles_ancestor(path) {
+        Some((root, slug)) => ensure_profile_dir(&root, &slug).map(|_| ()),
+        None => Ok(()),
+    }
+}
+
+/// Whether `$PLAYR_PROFILE` is set to a non-blank but invalid slug
+/// (issue #51): the Vistora front doors check this so an invalid
+/// explicit env selection can never read/write the default profile's
+/// files through the tolerant core path helpers. The CLI keeps its
+/// tolerant behaviour (see [`env_profile`]); this is only the strict
+/// test the GUI layer layers on top.
+#[cfg_attr(not(feature = "vistora"), allow(dead_code))]
+#[must_use]
+pub(crate) fn env_profile_is_explicitly_invalid() -> bool {
+    env::var_os(PROFILE_ENV)
+        .is_some_and(|value| resolve_profile_strict(Some(&value.to_string_lossy())).is_err())
+}
+
 /// The profile selected by `$PLAYR_PROFILE` for this process, or `None`
 /// for the default profile when the variable is unset, blank, or not a
 /// valid slug (an invalid value is ignored, never used as a path part).
@@ -1002,6 +1160,18 @@ pub(crate) fn save(path: &Path, history: &History) -> Result<()> {
         Error::Io(std::io::Error::new(std::io::ErrorKind::InvalidData, source))
     })?;
     let text = format!("{text}\n");
+
+    // Issue #74: the core writer enforces the same profile-dir
+    // containment the Vistora services apply (#51) — a symlinked
+    // `profiles/<slug>` must never redirect a CLI history write
+    // outside the state home. Default-profile paths (no
+    // `profiles/<slug>` ancestor) are a no-op here.
+    ensure_profile_containment(path).map_err(|message| {
+        Error::Io(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            message,
+        ))
+    })?;
 
     if let Some(parent) = path.parent() {
         if !parent.as_os_str().is_empty() {
@@ -1805,6 +1975,75 @@ mod tests {
         for bad in ["../x", "a/b", "Alice", "-x", "x-", "a_b"] {
             assert_eq!(parse_profile_value(Some(bad)), None, "input {bad:?}");
         }
+    }
+
+    #[test]
+    fn resolve_profile_strict_distinguishes_blank_valid_and_invalid() {
+        // Issue #51 additive strict resolver: blank is the legitimate
+        // profile-less default; explicit-but-invalid is an error, never
+        // silently the default. (Tolerant `parse_profile_value` above
+        // is unchanged for the CLI/core path helpers.)
+        assert_eq!(resolve_profile_strict(None), Ok(None));
+        assert_eq!(resolve_profile_strict(Some("")), Ok(None));
+        assert_eq!(resolve_profile_strict(Some("   ")), Ok(None));
+        assert_eq!(
+            resolve_profile_strict(Some(" alice ")),
+            Ok(Some("alice".to_string()))
+        );
+        for bad in ["../x", "a/b", "Alice", "-x", "x-", "a_b", "a.b"] {
+            assert_eq!(
+                resolve_profile_strict(Some(bad)),
+                Err(bad.to_string()),
+                "input {bad:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn profile_dir_containment_allows_real_dirs_and_creates_missing() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path().join("profiles");
+        // Missing components are fine for a load; ensure creates them.
+        assert_eq!(
+            check_profile_dir(&root, "alice").expect("check"),
+            root.join("alice")
+        );
+        let created = ensure_profile_dir(&root, "alice").expect("ensure");
+        assert!(created.is_dir());
+        // Default-profile paths (no profiles/<slug> ancestor) are no-ops.
+        validate_profile_containment(&dir.path().join("playr/history.json"))
+            .expect("default path is a no-op");
+        ensure_profile_containment(&dir.path().join("playr/profiles/alice/history.json"))
+            .expect("real profile dir validates");
+        // An invalid slug never reaches the filesystem checks.
+        assert!(check_profile_dir(&root, "../x").is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn profile_dir_containment_rejects_symlinked_root_and_slug() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let outside = tempfile::tempdir().expect("outside tempdir");
+        // Symlinked slug dir.
+        let root = dir.path().join("profiles");
+        fs::create_dir_all(&root).expect("mkdir");
+        std::os::unix::fs::symlink(outside.path(), root.join("alice")).expect("symlink slug");
+        let error = check_profile_dir(&root, "alice").expect_err("symlink slug rejected");
+        assert!(error.contains("symlink"), "{error}");
+        assert!(validate_profile_containment(&root.join("alice").join("history.json")).is_err());
+        assert!(ensure_profile_containment(&root.join("alice").join("history.json")).is_err());
+
+        // Symlinked profiles/ root itself.
+        let dir2 = tempfile::tempdir().expect("tempdir");
+        std::os::unix::fs::symlink(outside.path(), dir2.path().join("profiles"))
+            .expect("symlink root");
+        let root2 = dir2.path().join("profiles");
+        assert!(check_profile_dir(&root2, "alice").is_err());
+        assert!(ensure_profile_dir(&root2, "alice").is_err());
+        assert!(
+            !outside.path().join("alice").exists(),
+            "ensure must not create through a symlinked root"
+        );
     }
 
     #[test]
