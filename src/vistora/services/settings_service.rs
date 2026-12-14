@@ -105,20 +105,31 @@ pub struct UserSettings {
     /// Autoplay the next episode when integrated playback ends
     /// (issue #25), default `false`. List-verified only: the next
     /// episode must come from the verified TVMaze episode list for
-    /// the series — never the CLI `--next` unverified `+1` heuristic.
+    /// the series — never an invented `S/E+1` (the same verified-only
+    /// rule CLI `--next` follows since issue #52).
     /// Applies to integrated (embedded) plays only: the GUI never
     /// learns when an external player finishes, so external plays
     /// cannot autoplay (accepted residual). A missing key in an older
     /// settings file loads as `false`.
     pub autoplay_next_episode: bool,
+    /// Cancelable delay before an autoplay-next play starts (issue
+    /// #67): the Up-Next card counts down from this many seconds;
+    /// `0` restores the legacy immediate autoplay. Default `10`
+    /// (see [`DEFAULT_AUTOPLAY_COUNTDOWN_SECS`]); clamped to
+    /// `0..=30` by [`sanitize_autoplay_countdown_secs`]. A missing/
+    /// wrong-typed key in an older file loads as the default.
+    pub autoplay_countdown_secs: u32,
     /// Active local profile slug (issue #32), `""` for the default
     /// profile. A valid named slug (see
     /// `history::valid_profile_slug`) means this settings file is the
     /// named profile's own file under `profiles/<slug>/`; the default
     /// profile's file is the canonical sibling of `history.json` and
     /// carries `""`. In the canonical file the field doubles as the
-    /// boot-time selector (see [`load_for_boot`]). Invalid values load
-    /// and normalize to `""` (default profile), never to a path part.
+    /// boot-time selector (see [`load_for_boot`]). Per-field JSON
+    /// loading normalizes invalid values to `""` (never a path part),
+    /// but the boot path reads the raw canonical field and rejects an
+    /// explicitly invalid value instead of selecting the default
+    /// profile (issue #51).
     pub profile: String,
     /// Preferred integrated-player playback speed (issue #36),
     /// `0.25..=4.0`, persisted on every speed-button cycle. Default
@@ -207,6 +218,91 @@ pub const fn sanitize_player_volume(volume: f32) -> f32 {
     }
 }
 
+/// Preferred subtitle size percent (issue #55): clamped to the
+/// bridge's `::cue` range `50..=300`.
+#[must_use]
+pub const fn sanitize_subtitle_size(size: u32) -> u32 {
+    if size < 50 {
+        50
+    } else if size > 300 {
+        300
+    } else {
+        size
+    }
+}
+
+/// Default autoplay-next countdown in seconds (issue #67).
+pub const DEFAULT_AUTOPLAY_COUNTDOWN_SECS: u32 = 10;
+/// Maximum autoplay-next countdown in seconds (issue #67).
+pub const MAX_AUTOPLAY_COUNTDOWN_SECS: u32 = 30;
+
+/// Autoplay-next countdown seconds (issue #67): clamped to
+/// `0..=30` (`0` = immediate legacy autoplay, no Up-Next card).
+#[must_use]
+pub const fn sanitize_autoplay_countdown_secs(secs: u32) -> u32 {
+    if secs > MAX_AUTOPLAY_COUNTDOWN_SECS {
+        MAX_AUTOPLAY_COUNTDOWN_SECS
+    } else {
+        secs
+    }
+}
+
+/// Default artwork-cache cap in MiB (issue #68): the former
+/// hardcoded 512 MiB sweep cap.
+pub const DEFAULT_ARTWORK_CACHE_CAP_MIB: u32 = 512;
+/// Smallest accepted artwork-cache cap in MiB (issue #68).
+pub const MIN_ARTWORK_CACHE_CAP_MIB: u32 = 16;
+/// Largest accepted artwork-cache cap in MiB (issue #68).
+pub const MAX_ARTWORK_CACHE_CAP_MIB: u32 = 8192;
+
+/// Artwork-cache cap in MiB (issue #68): clamped to
+/// `16..=8192` so a hand-edited settings file can neither starve
+/// the cache to uselessness nor unbound it.
+#[must_use]
+pub const fn sanitize_artwork_cache_cap_mib(mib: u32) -> u32 {
+    if mib < MIN_ARTWORK_CACHE_CAP_MIB {
+        MIN_ARTWORK_CACHE_CAP_MIB
+    } else if mib > MAX_ARTWORK_CACHE_CAP_MIB {
+        MAX_ARTWORK_CACHE_CAP_MIB
+    } else {
+        mib
+    }
+}
+
+/// Next autoplay countdown in the Settings cycle
+/// `0 → 5 → 10 → 15 → 30 → 0`; off-cycle (or over-max, sanitized
+/// first) values restart at `0` (immediate). Pure.
+#[must_use]
+pub const fn next_autoplay_countdown_secs(current: u32) -> u32 {
+    match sanitize_autoplay_countdown_secs(current) {
+        0 => 5,
+        5 => 10,
+        10 => 15,
+        15 => 30,
+        _ => 0,
+    }
+}
+
+/// Preferred subtitle delay in seconds (issue #55): snapped to the
+/// player UI's `0.5s` grid and clamped to `-10.0..=10.0`;
+/// non-finite input is the `0.0` default.
+#[must_use]
+#[allow(
+    clippy::float_cmp,
+    reason = "normalizing -0.0 to the 0.0 default after snapping"
+)]
+pub fn sanitize_subtitle_delay_secs(secs: f64) -> f64 {
+    if !secs.is_finite() {
+        return 0.0;
+    }
+    let clamped = ((secs / 0.5).round() * 0.5).clamp(-10.0, 10.0);
+    if clamped == 0.0 {
+        0.0
+    } else {
+        clamped
+    }
+}
+
 impl Default for UserSettings {
     fn default() -> Self {
         Self {
@@ -288,6 +384,7 @@ impl UserSettings {
             embedded_player: self.playback_mode != PlaybackMode::AlwaysExternal,
             safe_filter: self.safe_filter,
             autoplay_next_episode: self.autoplay_next_episode,
+            autoplay_countdown_secs: sanitize_autoplay_countdown_secs(self.autoplay_countdown_secs),
             // An invalid slug normalizes to the default profile so a
             // hand-edited file can never smuggle a traversal into a
             // path join; `validate` still rejects the raw value.
@@ -715,6 +812,16 @@ pub fn from_json_value(value: &Value) -> UserSettings {
             .get("autoplay_next_episode")
             .and_then(Value::as_bool)
             .unwrap_or(false),
+        // Issue #67: missing/wrong-typed key defaults to 10s; finite
+        // values clamp to 0..=30 (0 = immediate legacy autoplay).
+        autoplay_countdown_secs: object
+            .get("autoplay_countdown_secs")
+            .and_then(Value::as_u64)
+            .and_then(|secs| u32::try_from(secs).ok())
+            .map_or(
+                DEFAULT_AUTOPLAY_COUNTDOWN_SECS,
+                sanitize_autoplay_countdown_secs,
+            ),
         // Issue #32: missing/wrong-typed/blank/invalid slug -> default
         // profile (""); older files without the key are unaffected.
         profile: history::parse_profile_value(string("profile")).unwrap_or_default(),
@@ -967,6 +1074,46 @@ mod tests {
         };
         assert_eq!(from_json_value(&to_json_value(&on)), on);
         assert!(on.normalized().autoplay_next_episode);
+    }
+
+    #[test]
+    fn autoplay_countdown_defaults_clamps_roundtrips_and_cycles() {
+        // Issue #67: default ON with 10s for legacy files; 0 = immediate.
+        assert_eq!(
+            UserSettings::default().autoplay_countdown_secs,
+            DEFAULT_AUTOPLAY_COUNTDOWN_SECS
+        );
+        assert_eq!(DEFAULT_AUTOPLAY_COUNTDOWN_SECS, 10);
+        assert_eq!(MAX_AUTOPLAY_COUNTDOWN_SECS, 30);
+        assert_eq!(from_json_value(&json!({})).autoplay_countdown_secs, 10);
+        assert_eq!(
+            from_json_value(&json!({ "autoplay_countdown_secs": "soon" })).autoplay_countdown_secs,
+            10
+        );
+        for (input, expected) in [(0_u32, 0_u32), (5, 5), (30, 30), (31, 30), (999, 30)] {
+            assert_eq!(
+                from_json_value(&json!({ "autoplay_countdown_secs": input }))
+                    .autoplay_countdown_secs,
+                expected,
+                "input {input}"
+            );
+            assert_eq!(sanitize_autoplay_countdown_secs(input), expected);
+        }
+        let custom = UserSettings {
+            autoplay_countdown_secs: 5,
+            ..UserSettings::default()
+        };
+        assert_eq!(to_json_value(&custom)["autoplay_countdown_secs"], 5);
+        assert_eq!(from_json_value(&to_json_value(&custom)), custom);
+        // Settings cycle: 0 (immediate) → 5 → 10 → 15 → 30 → 0;
+        // off-cycle values restart at 0 via the sanitized match.
+        assert_eq!(next_autoplay_countdown_secs(0), 5);
+        assert_eq!(next_autoplay_countdown_secs(5), 10);
+        assert_eq!(next_autoplay_countdown_secs(10), 15);
+        assert_eq!(next_autoplay_countdown_secs(15), 30);
+        assert_eq!(next_autoplay_countdown_secs(30), 0);
+        assert_eq!(next_autoplay_countdown_secs(7), 0);
+        assert_eq!(next_autoplay_countdown_secs(999), 0);
     }
 
     #[test]
@@ -1510,12 +1657,21 @@ mod tests {
             embedded_player: true,
             safe_filter: true,
             autoplay_next_episode: false,
+            autoplay_countdown_secs: 999,
             profile: String::new(),
             playback_speed: 1.0,
             player_volume: 1.0,
             player_muted: false,
+            audio_track: None,
+            subtitle_size: 100,
+            subtitle_delay_secs: 0.0,
+            catalog_filters: CatalogFilters::default(),
+            filter_presets: Vec::new(),
+            hash_duplicates: false,
+            artwork_cache_cap_mib: 512,
         };
         let normalized = settings.normalized();
+        assert_eq!(normalized.autoplay_countdown_secs, 30);
         assert_eq!(normalized.player, "mpv --fs");
         assert_eq!(normalized.quality_cap, Some(1080));
         assert_eq!(normalized.subtitle_lang.as_deref(), Some("en"));

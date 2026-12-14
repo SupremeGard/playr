@@ -623,6 +623,14 @@ pub struct VistoraView {
     /// [`autoplay_generation_consumed`]); cleared by the polling
     /// caller whenever the completion latch is false (replay).
     autoplay_consumed_generation: Option<u64>,
+    /// Verified next episode counting down on the Up-Next card
+    /// (issue #67): armed by `maybe_autoplay_next_episode` instead
+    /// of playing instantly when `autoplay_countdown_secs > 0`,
+    /// fired by the poll tick at its deadline or by Play-now, and
+    /// cleared by Cancel/Esc, any new play (`play_media`), and
+    /// `close_player`. Its `player_state.up_next` twin is display
+    /// only; this field is authoritative.
+    up_next_pending: Option<UpNextPending>,
     /// Last page-reported `playbackRate` (issue #36: also mirrors
     /// `player_state.speed`, seeded from settings at session start
     /// and driven by the CycleSpeed button via bridge `setSpeed`).
@@ -1057,6 +1065,61 @@ fn player_command_for_ipc(body: &str) -> Option<PlayerCommand> {
     match body.trim() {
         stream_format_service::IPC_FULLSCREEN => Some(PlayerCommand::Fullscreen),
         stream_format_service::IPC_BACK => Some(PlayerCommand::Escape),
+        // Issue #67 host-owned shortcut gestures (posted by the
+        // bridge keydown for `</>`, `n`, `p`; see
+        // `stream_format_service`). Execution still goes through
+        // `handle_player_command`, so verified-flag gating for
+        // episodes and speed persistence apply identically to the
+        // GPUI-layer deliveries of the same keys.
+        stream_format_service::IPC_SPEED_CYCLE => Some(PlayerCommand::CycleSpeed),
+        stream_format_service::IPC_NEXT_EPISODE => Some(PlayerCommand::NextEpisode),
+        stream_format_service::IPC_PREV_EPISODE => Some(PlayerCommand::PrevEpisode),
+        _ => None,
+    }
+}
+
+/// Extra player shortcuts (issue #67), mapped from a key name by
+/// [`player_key_action`] — the single classification both delivery
+/// layers mirror: GPUI unit actions (`navigation.rs`) for volume/
+/// speed/episodes, the shell's digit `on_key_down` for the
+/// parameterized digits, and the bridge's JS `keydown` branches in
+/// `stream_format_service` (page-local for volume/digits,
+/// `IPC`+counter for speed/episodes).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PlayerKeyAction {
+    VolumeUp,
+    VolumeDown,
+    CycleSpeed,
+    NextEpisode,
+    PrevEpisode,
+    Digit(u32),
+}
+
+/// Classify a key name as an extra-shortcut action: accepts both
+/// GPUI key names (`up`, `comma`, …) and JS `event.key` values
+/// (`ArrowUp`, `<`, …) so the pure mapping is testable against both
+/// layers. Modifier gating is the caller's job (GPUI bindings match
+/// modifiers by construction; the JS branch and the digit handler
+/// reject ctrl/meta/alt explicitly). Keys owned by pre-existing
+/// handlers (`f`, `m`, `escape`, `space`, arrows left/right) map to
+/// `None` here. Pure.
+#[must_use]
+fn player_key_action(key: &str) -> Option<PlayerKeyAction> {
+    match key {
+        "up" | "ArrowUp" => Some(PlayerKeyAction::VolumeUp),
+        "down" | "ArrowDown" => Some(PlayerKeyAction::VolumeDown),
+        "comma" | "period" | "," | "." | "<" | ">" => Some(PlayerKeyAction::CycleSpeed),
+        "n" | "N" => Some(PlayerKeyAction::NextEpisode),
+        "p" | "P" => Some(PlayerKeyAction::PrevEpisode),
+        "1" => Some(PlayerKeyAction::Digit(1)),
+        "2" => Some(PlayerKeyAction::Digit(2)),
+        "3" => Some(PlayerKeyAction::Digit(3)),
+        "4" => Some(PlayerKeyAction::Digit(4)),
+        "5" => Some(PlayerKeyAction::Digit(5)),
+        "6" => Some(PlayerKeyAction::Digit(6)),
+        "7" => Some(PlayerKeyAction::Digit(7)),
+        "8" => Some(PlayerKeyAction::Digit(8)),
+        "9" => Some(PlayerKeyAction::Digit(9)),
         _ => None,
     }
 }
@@ -1264,6 +1327,128 @@ const fn autoplay_generation_consumed(consumed: Option<u64>, generation: u64) ->
         Some(consumed_generation) => consumed_generation == generation,
         None => false,
     }
+}
+
+/// What a verified autoplay-next resolution should do (issue #67):
+/// nothing (a legacy gate failed), play immediately (countdown `0`,
+/// legacy behaviour), or arm the cancelable Up-Next countdown.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum UpNextDecision {
+    None,
+    PlayNow,
+    Countdown,
+}
+
+/// Resolve [`UpNextDecision`] from whether legacy autoplay would
+/// fire (the caller evaluates [`should_autoplay_next_episode`]'s
+/// four gates: setting on, completion transition, verified next
+/// exists, playable source) plus the persisted countdown setting.
+/// The decision only splits the would-fire row on
+/// `countdown_secs == 0` (sanitized). Pure.
+#[must_use]
+const fn up_next_arm_action(would_autoplay: bool, countdown_secs: u32) -> UpNextDecision {
+    if !would_autoplay {
+        return UpNextDecision::None;
+    }
+    if settings_service::sanitize_autoplay_countdown_secs(countdown_secs) == 0 {
+        UpNextDecision::PlayNow
+    } else {
+        UpNextDecision::Countdown
+    }
+}
+
+/// A verified next episode armed on the Up-Next countdown (issue
+/// #67): the exact play to start on expiry/play-now, the session
+/// generation it was armed for, and its deadline. Generation-guarded:
+/// any new play or close bumps `serve_generation` (and clears this),
+/// so a stale pending can never fire into a newer session.
+#[derive(Clone, Debug)]
+struct UpNextPending {
+    media: MediaRef,
+    generation: u64,
+    deadline: Instant,
+}
+
+impl UpNextPending {
+    fn new(media: MediaRef, generation: u64, now: Instant, countdown_secs: u32) -> Self {
+        Self {
+            media,
+            generation,
+            deadline: now + Duration::from_secs(u64::from(countdown_secs)),
+        }
+    }
+
+    /// Whole seconds left, ceiling-rounded (`10` at arm, `0` at/past
+    /// the deadline). Pure given `now`.
+    fn remaining_secs(&self, now: Instant) -> u32 {
+        let Some(remaining) = self.deadline.checked_duration_since(now) else {
+            return 0;
+        };
+        let secs = u32::try_from(remaining.as_secs()).unwrap_or(u32::MAX);
+        if remaining.subsec_nanos() > 0 {
+            secs.saturating_add(1)
+        } else {
+            secs
+        }
+    }
+}
+
+/// One countdown tick's verdict (issue #67; see [`up_next_tick`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum UpNextTick {
+    /// Nothing armed.
+    None,
+    /// Drop the pending play and its card (stale generation, or the
+    /// completion latch cleared by a replay/seek-back/new session).
+    Cancel,
+    /// Deadline reached: start the armed play via the normal path.
+    Fire,
+    /// Still counting: update the card to this many seconds.
+    Remaining(u32),
+}
+
+/// Advance the Up-Next state machine by one poll tick. Pure given
+/// `now`: stale generation cancels first (even past the deadline),
+/// then a cleared completion latch cancels (replay), then expiry
+/// fires, else the card's remaining seconds update.
+#[must_use]
+fn up_next_tick(
+    pending: Option<&UpNextPending>,
+    current_generation: u64,
+    completed: bool,
+    now: Instant,
+) -> UpNextTick {
+    let Some(pending) = pending else {
+        return UpNextTick::None;
+    };
+    if !serve_generation_is_current(pending.generation, current_generation) || !completed {
+        return UpNextTick::Cancel;
+    }
+    if now >= pending.deadline {
+        return UpNextTick::Fire;
+    }
+    UpNextTick::Remaining(pending.remaining_secs(now))
+}
+
+/// Whether Play-now may fire `pending`: only for the session
+/// generation it was armed in. Pure.
+#[must_use]
+const fn up_next_should_play_now(pending: &UpNextPending, current_generation: u64) -> bool {
+    serve_generation_is_current(pending.generation, current_generation)
+}
+
+/// Map probed `ffprobe` chapters to player-page rows (issue #67).
+/// Order/titles/fallbacks are the parser's job
+/// (`remux_service::parse_ffprobe_chapters`); this is display
+/// plumbing only.
+fn chapter_uis(chapters: Vec<remux_service::Chapter>) -> Vec<ChapterUi> {
+    chapters
+        .into_iter()
+        .map(|chapter| ChapterUi {
+            start_secs: chapter.start_secs,
+            title: chapter.title,
+        })
+        .collect()
 }
 
 /// Current-episode `(season, episode)` for autoplay, from the played
@@ -3676,6 +3861,10 @@ impl VistoraView {
         {
             return;
         }
+        // A new play cancels any armed Up-Next countdown (issue
+        // #67): the expiry/play-now paths pre-take their pending, so
+        // reaching here with one armed means a superseding play.
+        self.clear_up_next();
         // Remember where Back should land (#38): the page playback
         // starts from. Superseding plays from the Player page itself
         // (autoplay-next, Next/Prev) keep the original origin.
@@ -4002,11 +4191,16 @@ impl VistoraView {
             // Probe alongside the remux attempt (the remux re-probes
             // internally before running `ffmpeg`) so a failure can be
             // re-decided with the precise codec reason below.
-            let (probe, result) = cx
+            let (probe, result, chapters) = cx
                 .background_spawn(async move {
                     let probe = remux_service::probe_codecs(&path);
                     let result = remux_service::remux_local_file(&path);
-                    (probe, result)
+                    // Chapters of the ORIGINAL file (issue #67):
+                    // the copy-remux preserves timing, so these
+                    // starts/titles apply verbatim to the remuxed
+                    // MP4 session that opens below.
+                    let chapters = remux_service::probe_chapters(&path);
+                    (probe, result, chapters)
                 })
                 .await;
             let _ = this.update_in(cx, move |view, window, cx| {
@@ -4042,10 +4236,17 @@ impl VistoraView {
                             window,
                             cx,
                         );
+                        // Attach the original file's chapters
+                        // (issue #67) when the session actually
+                        // opened; a failed build already presented
+                        // the failure page with a reset state.
+                        if view.player_state.can_embed {
+                            view.player_state.chapters = chapter_uis(chapters);
+                        }
                     }
                     Err(error) => {
-                        eprintln!(
-                            "playr/vistora: local remux failed for “{}” ({target}): {error}",
+                        tracing::warn!(
+                            "local remux failed for “{}” ({target}): {error}",
                             media.title
                         );
                         // Probe-ineligible files are re-decided with
@@ -4334,8 +4535,15 @@ impl VistoraView {
         let path = std::path::PathBuf::from(&target);
         let mode = self.settings.playback_mode;
         let task = cx.spawn(async move |this, cx| {
-            let probe = cx
-                .background_spawn(async move { remux_service::probe_codecs(&path) })
+            // Codecs (existing reconciliation) plus chapters
+            // (issue #67) in the same background pass: one extra
+            // `ffprobe -show_chapters` spawn, best-effort empty.
+            let (probe, chapters) = cx
+                .background_spawn(async move {
+                    let probe = remux_service::probe_codecs(&path);
+                    let chapters = remux_service::probe_chapters(&path);
+                    (probe, chapters)
+                })
                 .await;
             let _ = this.update(cx, move |view, cx| {
                 if !serve_generation_is_current(generation, view.serve_generation) {
@@ -4343,14 +4551,21 @@ impl VistoraView {
                 }
                 if let Some(reason) = probed_direct_external_reason(&target, probe.ok().as_ref())
                 {
-                    eprintln!(
-                        "playr/vistora: probed local file “{}” is not browser-decodable ({target}); showing the fallback offer",
+                    tracing::debug!(
+                        "probed local file “{}” is not browser-decodable ({target}); showing the fallback offer",
                         media.title
                     );
                     view.show_reason(&media, reason, mode, cx);
+                } else {
+                    // Eligible codecs or a failed probe: the optimistic
+                    // player is already playing it; leave it alone —
+                    // except for attaching any probed chapters
+                    // (issue #67; empty = no chapter UI, unchanged).
+                    if view.player_state.can_embed {
+                        view.player_state.chapters = chapter_uis(chapters);
+                        cx.notify();
+                    }
                 }
-                // Eligible codecs or a failed probe: the optimistic
-                // player is already playing it; leave it alone.
             });
         });
         self.tasks.push(task);
@@ -4969,10 +5184,68 @@ impl VistoraView {
                         &format!("window.__vistora?.selectAudioTrack({index})"),
                     );
                     self.player_state.audio_active = Some(index);
+                    // Persist the audio preference immediately
+                    // (issue #55); a manual cycle also supersedes
+                    // any pending seed for this session.
+                    self.player_audio_track_seed_pending = false;
+                    self.persist_audio_track(index);
                 }
             }
-            PlayerCommand::NextEpisode => self.navigate_episode(true, window, cx),
-            PlayerCommand::PrevEpisode => self.navigate_episode(false, window, cx),
+            PlayerCommand::ToggleChapterList => {
+                // Issue #67: flips only when probed chapters exist;
+                // the button itself renders only then, so this is
+                // belt-and-braces for stale command deliveries.
+                if !self.player_state.chapters.is_empty() {
+                    self.player_state.show_chapters = !self.player_state.show_chapters;
+                }
+            }
+            PlayerCommand::SetLoopA | PlayerCommand::SetLoopB => {
+                // Issue #67: markers validate against the current
+                // position/duration in the pure setter (B <= A and
+                // A >= B rejected unchanged), then mirror to the
+                // bridge, which repeats the range on `timeupdate`.
+                // A rejected set re-evals the unchanged markers —
+                // harmless and keeps bridge/host from drifting.
+                let is_b = matches!(command, PlayerCommand::SetLoopB);
+                let (a, b) = ab_marker_after_set(
+                    self.player_state.loop_a,
+                    self.player_state.loop_b,
+                    self.player_state.position_secs,
+                    self.player_state.duration_secs,
+                    is_b,
+                );
+                self.player_state.loop_a = a;
+                self.player_state.loop_b = b;
+                let js = ab_loop_js(a, b);
+                self.eval_player_js(cx, &js);
+            }
+            PlayerCommand::ClearLoop => {
+                self.player_state.loop_a = None;
+                self.player_state.loop_b = None;
+                let js = ab_loop_js(None, None);
+                self.eval_player_js(cx, &js);
+            }
+            PlayerCommand::CancelUpNext => self.clear_up_next(),
+            PlayerCommand::PlayUpNextNow => self.fire_up_next(window, cx),
+            PlayerCommand::NextEpisode => {
+                // Issue #67 key gate: episode shortcuts (and the
+                // buttons, which only render when verified) fire
+                // only when the shell verified that neighbour —
+                // never a guessed ±1. Resolution itself stays
+                // verified-list-only inside `navigate_episode`.
+                if self.player_state.has_next_episode {
+                    self.navigate_episode(true, window, cx);
+                } else if let Some(media) = &self.player_media {
+                    self.status = Some(format!("No next episode listed for “{}”", media.title));
+                }
+            }
+            PlayerCommand::PrevEpisode => {
+                if self.player_state.has_prev_episode {
+                    self.navigate_episode(false, window, cx);
+                } else if let Some(media) = &self.player_media {
+                    self.status = Some(format!("No previous episode listed for “{}”", media.title));
+                }
+            }
             PlayerCommand::Fullscreen => {
                 // OS fullscreen is a full-Player-page layout (the
                 // sync in `sync_fullscreen_layout` exits it off-page),
@@ -5012,10 +5285,13 @@ impl VistoraView {
                 }
             }
             PlayerCommand::Escape => {
-                // Escape only exits fullscreen; it never leaves the
-                // player (that is the Back button's job). Outside
-                // fullscreen this is a deliberate no-op.
-                if self.player_fullscreen {
+                // Escape dismisses the Up-Next card first (issue
+                // #67), then only exits fullscreen; it never leaves
+                // the player (that is the Back button's job). Outside
+                // fullscreen/card this is a deliberate no-op.
+                if self.up_next_pending.is_some() || self.player_state.up_next.is_some() {
+                    self.clear_up_next();
+                } else if self.player_fullscreen {
                     self.set_player_fullscreen(window, false);
                 }
             }
@@ -5316,6 +5592,11 @@ impl VistoraView {
             self.autoplay_consumed_generation = None;
         }
         self.maybe_autoplay_next_episode(!was_completed && self.player_completed, window, cx);
+        // Up-Next countdown tick (issue #67): after autoplay above
+        // (its consumed-marker suppresses re-arming while armed), so
+        // an expiry fire bumps the generation and the resume guard
+        // below (`generation_before`) correctly skips this snapshot.
+        self.tick_up_next(window, cx);
         // Apply a pending history resume once the bridge
         // reports a positive duration (on the first poll
         // the `started` play above may already have fired —
@@ -5553,6 +5834,120 @@ impl VistoraView {
         pending
     }
 
+    /// Latch the unsupported-media failure page: embedding is dead for
+    /// this session, with the external offer present only in
+    /// IntegratedFallback mode (#72 dedup of the two latch sites in
+    /// [`Self::apply_player_snapshot`]).
+    fn latch_embed_failure(&mut self, note: String, reason: Option<String>) {
+        let offer = self.settings.playback_mode.allows_fallback_offer();
+        self.player_state.can_embed = false;
+        self.player_state.embed_note = Some(note);
+        self.player_state.external_allowed = offer;
+        self.player_state.fallback_reason = if offer { reason } else { None };
+        self.player_state.error_note = None;
+        self.player_state.buffering = false;
+    }
+
+    /// Drop any armed Up-Next countdown and its card (issue #67).
+    /// Idempotent; called on cancel/Esc, every new play, and close.
+    fn clear_up_next(&mut self) {
+        self.up_next_pending = None;
+        self.player_state.up_next = None;
+    }
+
+    /// Start (or count down to) a verified next episode (issue #67).
+    ///
+    /// Callers have already passed the legacy autoplay gates via
+    /// [`should_autoplay_next_episode`] and consumed this
+    /// generation's one attempt. With a `0s` countdown setting this
+    /// is the exact legacy behaviour (consume the latch, play now);
+    /// otherwise the play is armed generation-guarded and the poll
+    /// tick ([`Self::tick_up_next`]) fires it at the deadline. The
+    /// completion latch stays set while counting, so re-polled
+    /// `ended=true` snapshots cannot re-arm, and a replay
+    /// (`ended=false`) cancels via the tick.
+    fn start_up_next(
+        &mut self,
+        next_media: MediaRef,
+        generation: u64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let countdown_secs = settings_service::sanitize_autoplay_countdown_secs(
+            self.settings.autoplay_countdown_secs,
+        );
+        match up_next_arm_action(
+            should_autoplay_next_episode(
+                self.settings.autoplay_next_episode,
+                true,
+                true,
+                next_media.play_target.is_some(),
+            ),
+            countdown_secs,
+        ) {
+            UpNextDecision::None => {}
+            UpNextDecision::PlayNow => {
+                self.player_completed = false;
+                self.clear_up_next();
+                self.play_media(&next_media, window, cx);
+            }
+            UpNextDecision::Countdown => {
+                self.up_next_pending = Some(UpNextPending::new(
+                    next_media.clone(),
+                    generation,
+                    Instant::now(),
+                    countdown_secs,
+                ));
+                self.player_state.up_next = Some(UpNextCard {
+                    title: next_media.title.clone(),
+                    episode_label: next_media.episode_label.clone(),
+                    remaining_secs: countdown_secs,
+                });
+                cx.notify();
+            }
+        }
+    }
+
+    /// Fire the armed Up-Next play now (expiry or Play-now): takes
+    /// the pending play, clears its card, and routes it through the
+    /// normal `play_media` path (moderation/PIN gates included).
+    /// Stale-generation pendings are dropped, never played.
+    fn fire_up_next(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(pending) = self.up_next_pending.take() else {
+            return;
+        };
+        self.player_state.up_next = None;
+        if !up_next_should_play_now(&pending, self.serve_generation) {
+            return;
+        }
+        self.player_completed = false;
+        self.play_media(&pending.media, window, cx);
+    }
+
+    /// Poll-tick the Up-Next countdown (issue #67): update the
+    /// card's remaining seconds, cancel stale/replayed pendings, or
+    /// fire at the deadline. Runs after
+    /// [`Self::maybe_autoplay_next_episode`] in the poll handler,
+    /// whose consumed-marker keeps it from re-arming while a
+    /// countdown is pending for this generation.
+    fn tick_up_next(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match up_next_tick(
+            self.up_next_pending.as_ref(),
+            self.serve_generation,
+            self.player_completed,
+            Instant::now(),
+        ) {
+            UpNextTick::None => {}
+            UpNextTick::Cancel => self.clear_up_next(),
+            UpNextTick::Remaining(secs) => {
+                if let Some(card) = &mut self.player_state.up_next {
+                    card.remaining_secs = secs;
+                }
+            }
+            UpNextTick::Fire => self.fire_up_next(window, cx),
+        }
+    }
+
     /// Autoplay the next episode after integrated playback ends
     /// (issue #25), called from the polling loop when the
     /// `player_completed` latch transitions false→true.
@@ -5567,10 +5962,19 @@ impl VistoraView {
     /// verified TVMaze list when it matches the playing series, else
     /// from [`episode_service::next_episode`] resolved in the
     /// background (TVMaze search + cached episode list +
-    /// `next_after` — season rollover included). The CLI `--next`
-    /// unverified `+1` heuristic is never used: no verified next
-    /// (final episode, unknown show, fetch error) simply stops with
-    /// the completed state intact and no error shown.
+    /// `next_after` — season rollover included). No episode number is
+    /// ever guessed from history (the same verified-list-only rule CLI
+    /// `--next` follows since issue #52): no verified next (final
+    /// episode, unknown show, fetch error) simply stops with the
+    /// completed state intact and no error shown.
+    ///
+    /// Up-Next countdown (issue #67): a resolved verified next goes
+    /// through [`Self::start_up_next`] — played instantly only when
+    /// the countdown setting is `0s`, otherwise armed for the
+    /// cancelable card. The Player-page gate above is unchanged, so
+    /// mini-player completion never arms a countdown (the card is a
+    /// Player-page surface; expanding after the end does not re-arm,
+    /// exactly as autoplay never fired from the mini strip).
     ///
     /// Loop safety (one autoplay per completion): the attempt is
     /// consumed for the current `serve_generation` before resolving
@@ -5633,12 +6037,13 @@ impl VistoraView {
                         true,
                         media.play_target.is_some(),
                     ) {
-                        // Consume the latch before playing: the next
-                        // session's start resets it again, and a stale
-                        // `ended=true` poll in between must not re-fire.
-                        self.player_completed = false;
+                        // Consume the latch before playing/arm­ing:
+                        // the next session's start resets it again,
+                        // and a stale `ended=true` poll in between
+                        // must not re-fire (issue #67: with a
+                        // countdown the latch stays set while armed).
                         let next_media = autoplay_episode_media_ref(&media, next.0, next.1);
-                        self.play_media(&next_media, window, cx);
+                        self.start_up_next(next_media, generation, window, cx);
                     }
                 }
                 return;
@@ -5686,9 +6091,8 @@ impl VistoraView {
                         true,
                         current.play_target.is_some(),
                     ) {
-                        view.player_completed = false;
                         let next_media = autoplay_episode_media_ref(&current, next.0, next.1);
-                        view.play_media(&next_media, window, cx);
+                        view.start_up_next(next_media, generation, window, cx);
                     }
                 }
             });
@@ -5852,6 +6256,99 @@ impl VistoraView {
         // Keyboard Esc: exit fullscreen only — never leave the
         // player (that is the Back button's job).
         self.handle_player_command(PlayerCommand::Escape, window, cx);
+    }
+
+    /// ↑ volume (issue #67 GPUI layer): the same `SetVolume`
+    /// command the −/+ buttons emit, stepped/clamped by
+    /// [`volume_after_step`] (which also unmutes via the handler,
+    /// mirroring the bridge's page-local branch).
+    fn on_player_volume_up(
+        &mut self,
+        _: &PlayerVolumeUp,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let target = volume_after_step(self.player_state.volume, 0.1);
+        self.handle_player_command(PlayerCommand::SetVolume(target), window, cx);
+    }
+
+    /// ↓ volume (issue #67 GPUI layer); see [`Self::on_player_volume_up`].
+    fn on_player_volume_down(
+        &mut self,
+        _: &PlayerVolumeDown,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let target = volume_after_step(self.player_state.volume, -0.1);
+        self.handle_player_command(PlayerCommand::SetVolume(target), window, cx);
+    }
+
+    /// `</>` speed cycle (issue #67 GPUI layer): the existing
+    /// `CycleSpeed` handler (bridge `setSpeed` + persisted), so the
+    /// GPUI and WebView-focus paths share one cycle/persistence.
+    fn on_player_cycle_speed(
+        &mut self,
+        _: &PlayerCycleSpeed,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.handle_player_command(PlayerCommand::CycleSpeed, window, cx);
+    }
+
+    /// `n` next episode (issue #67 GPUI layer): gated on the
+    /// verified-neighbour flag inside `handle_player_command`.
+    fn on_player_next_episode(
+        &mut self,
+        _: &PlayerNextEpisode,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.handle_player_command(PlayerCommand::NextEpisode, window, cx);
+    }
+
+    /// `p` previous episode (issue #67 GPUI layer); same gate as next.
+    fn on_player_prev_episode(
+        &mut self,
+        _: &PlayerPrevEpisode,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.handle_player_command(PlayerCommand::PrevEpisode, window, cx);
+    }
+
+    /// Digit seeks 1-9 (issue #67 GPUI layer): parameterized keys
+    /// have no unit action, so they route here (the palette-key
+    /// precedent), classified by the same [`player_key_action`]
+    /// mapping the bridge mirrors in JS. Guards: Player page only,
+    /// palette closed, PIN gate clear (issue #58), no
+    /// ctrl/alt/platform/shift modifiers, and the root focus handle
+    /// itself must hold focus — digits typed into a search field
+    /// while the Player page is up must type, not seek. Only fires
+    /// when the duration is known ([`percent_seek_target`]).
+    fn on_player_digit_key_down(
+        &mut self,
+        event: &gpui_kit::KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.pin_gate.is_some() || self.palette.is_open() || !matches!(self.page, Page::Player) {
+            return;
+        }
+        let modifiers = event.keystroke.modifiers;
+        if modifiers.control || modifiers.alt || modifiers.platform || modifiers.shift {
+            return;
+        }
+        let Some(PlayerKeyAction::Digit(digit)) = player_key_action(&event.keystroke.key) else {
+            return;
+        };
+        if !matches!(window.focused(cx), Some(handle) if handle == self.focus) {
+            return;
+        }
+        let Some(target) = percent_seek_target(digit, self.player_state.duration_secs) else {
+            return;
+        };
+        self.handle_player_command(PlayerCommand::SeekTo(target), window, cx);
+        cx.stop_propagation();
     }
 
     /// Toggle OS fullscreen for the player, recording the change
@@ -8663,6 +9160,90 @@ mod tests {
     }
 
     #[test]
+    fn extra_shortcut_key_mapping_covers_gpui_and_js_key_names() {
+        use super::{player_key_action, PlayerKeyAction};
+        // Volume (↑/↓): GPUI key names and JS `event.key` values.
+        for key in ["up", "ArrowUp"] {
+            assert_eq!(
+                player_key_action(key),
+                Some(PlayerKeyAction::VolumeUp),
+                "{key}"
+            );
+        }
+        for key in ["down", "ArrowDown"] {
+            assert_eq!(
+                player_key_action(key),
+                Some(PlayerKeyAction::VolumeDown),
+                "{key}"
+            );
+        }
+        // Speed cycle (<1005 keys): GPUI names and JS values, both
+        // physical keys cycle forward (the existing CycleSpeed).
+        for key in ["comma", ",", "<", "period", ".", ">"] {
+            assert_eq!(
+                player_key_action(key),
+                Some(PlayerKeyAction::CycleSpeed),
+                "{key}"
+            );
+        }
+        // Episode neighbours.
+        for key in ["n", "N"] {
+            assert_eq!(
+                player_key_action(key),
+                Some(PlayerKeyAction::NextEpisode),
+                "{key}"
+            );
+        }
+        for key in ["p", "P"] {
+            assert_eq!(
+                player_key_action(key),
+                Some(PlayerKeyAction::PrevEpisode),
+                "{key}"
+            );
+        }
+        // Digits 1-9 seek by percent; 0 is not a seek.
+        for digit in 1..=9_u32 {
+            assert_eq!(
+                player_key_action(&digit.to_string()),
+                Some(PlayerKeyAction::Digit(digit)),
+                "{digit}"
+            );
+        }
+        for key in ["0", "x", "", "f", "m", "escape", "space"] {
+            assert_eq!(player_key_action(key), None, "{key}");
+        }
+    }
+
+    #[test]
+    fn extra_shortcut_ipc_kinds_dedup_like_back_and_fullscreen() {
+        use super::{IPC_KIND_NEXT_EPISODE, IPC_KIND_PREV_EPISODE, IPC_KIND_SPEED_CYCLE};
+        let t0 = Instant::now();
+        let soon = t0 + Duration::from_millis(700);
+        for kind in [
+            IPC_KIND_SPEED_CYCLE,
+            IPC_KIND_NEXT_EPISODE,
+            IPC_KIND_PREV_EPISODE,
+        ] {
+            assert!(
+                ipc_recent(Some((kind, t0)), kind, soon),
+                "kind {kind} recent"
+            );
+            assert!(
+                !ipc_recent(
+                    Some((kind, t0)),
+                    kind,
+                    t0 + IPC_DEDUP_WINDOW + Duration::from_millis(1)
+                ),
+                "kind {kind} stale"
+            );
+            assert!(
+                !ipc_recent(Some((IPC_KIND_BACK, t0)), kind, soon),
+                "other kind must not suppress {kind}"
+            );
+        }
+    }
+
+    #[test]
     fn external_handoff_closes_player_only_when_launch_proceeds() {
         // Normal handoff: media with a target, no launch in flight.
         assert!(external_handoff_should_close_player(true, true, false));
@@ -8851,6 +9432,79 @@ mod tests {
         assert!(!autoplay_generation_consumed(None, 3));
         assert!(autoplay_generation_consumed(Some(3), 3));
         assert!(!autoplay_generation_consumed(Some(3), 4));
+    }
+
+    #[test]
+    fn up_next_arm_decision_preserves_autoplay_gates() {
+        use super::{up_next_arm_action, UpNextDecision};
+        // Issue #67: countdown arms only when legacy autoplay would
+        // have fired (setting + transition + verified next + source).
+        assert_eq!(up_next_arm_action(true, 10), UpNextDecision::Countdown);
+        // 0s is the legacy immediate behaviour.
+        assert_eq!(up_next_arm_action(true, 0), UpNextDecision::PlayNow);
+        assert_eq!(up_next_arm_action(false, 10), UpNextDecision::None);
+        assert_eq!(up_next_arm_action(false, 0), UpNextDecision::None);
+        // Gate interaction: composing with the legacy four-gate
+        // predicate keeps autoplay-off / no-transition / unverified /
+        // source-less rows at None for both countdown settings.
+        for (setting, transition, verified, source) in [
+            (false, true, true, true),
+            (true, false, true, true),
+            (true, true, false, true),
+            (true, true, true, false),
+        ] {
+            let would = should_autoplay_next_episode(setting, transition, verified, source);
+            assert!(
+                !would,
+                "legacy gate row must not fire: {setting} {transition} {verified} {source}"
+            );
+            assert_eq!(up_next_arm_action(would, 10), UpNextDecision::None);
+            assert_eq!(up_next_arm_action(would, 0), UpNextDecision::None);
+        }
+    }
+
+    #[test]
+    fn up_next_pending_ticks_expires_cancels_and_guards_generation() {
+        use super::{up_next_should_play_now, up_next_tick, UpNextPending, UpNextTick};
+        let media = autoplay_series_ref(Some("S01E03"));
+        let now = Instant::now();
+        let pending = UpNextPending::new(media, 7, now, 10);
+        assert_eq!(pending.remaining_secs(now), 10);
+        assert_eq!(pending.remaining_secs(now + Duration::from_millis(900)), 10);
+        assert_eq!(pending.remaining_secs(now + Duration::from_secs(1)), 9);
+        assert_eq!(pending.remaining_secs(now + Duration::from_secs(10)), 0);
+        // Pending: remaining counts down (ceil to whole seconds).
+        assert_eq!(
+            up_next_tick(Some(&pending), 7, true, now),
+            UpNextTick::Remaining(10)
+        );
+        assert_eq!(
+            up_next_tick(Some(&pending), 7, true, now + Duration::from_secs(1)),
+            UpNextTick::Remaining(9)
+        );
+        // Expiry at/past the deadline fires exactly the armed play.
+        assert_eq!(
+            up_next_tick(Some(&pending), 7, true, now + Duration::from_secs(10)),
+            UpNextTick::Fire
+        );
+        assert_eq!(
+            up_next_tick(Some(&pending), 7, true, now + Duration::from_secs(11)),
+            UpNextTick::Fire
+        );
+        // Stale generation (a newer play/close superseded it) cancels,
+        // even past the deadline; a replay (latch cleared) cancels too.
+        assert_eq!(
+            up_next_tick(Some(&pending), 8, true, now + Duration::from_secs(11)),
+            UpNextTick::Cancel
+        );
+        assert_eq!(
+            up_next_tick(Some(&pending), 7, false, now),
+            UpNextTick::Cancel
+        );
+        assert_eq!(up_next_tick(None, 7, true, now), UpNextTick::None);
+        // Play-now is generation-guarded the same way.
+        assert!(up_next_should_play_now(&pending, 7));
+        assert!(!up_next_should_play_now(&pending, 8));
     }
 
     #[test]

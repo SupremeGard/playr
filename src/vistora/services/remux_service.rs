@@ -141,6 +141,148 @@ fn first_codec_token(rest: &str) -> Option<String> {
     (!token.is_empty()).then(|| normalize_codec(token))
 }
 
+/// One media chapter: its start time in seconds and its display
+/// title (issue #67). Titles come from the container's chapter
+/// tags; a chapter without a usable title is named `Chapter N`
+/// (1-based position after sorting/filtering) by the parser —
+/// never invented beyond that honest fallback label.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Chapter {
+    /// Chapter start time in seconds.
+    pub start_secs: f64,
+    /// Chapter title, or `Chapter N` when the container has none.
+    pub title: String,
+}
+
+/// Pending `[CHAPTER]` block while parsing (see
+/// [`parse_ffprobe_chapters`]); every field is optional until the
+/// block closes, so field order inside the block never matters.
+#[derive(Default)]
+struct ChapterBlock {
+    start_time: Option<f64>,
+    start: Option<f64>,
+    time_base: Option<(f64, f64)>,
+    title: Option<String>,
+}
+
+impl ChapterBlock {
+    /// Resolved start time: `start_time` when usable, else
+    /// `start * time_base` when both are present and sane.
+    fn start_secs(&self) -> Option<f64> {
+        if let Some(start) = self
+            .start_time
+            .filter(|value| value.is_finite() && *value >= 0.0)
+        {
+            return Some(start);
+        }
+        let (start, (numerator, denominator)) = (self.start?, self.time_base?);
+        let seconds = start * numerator / denominator;
+        (seconds.is_finite() && seconds >= 0.0).then_some(seconds)
+    }
+}
+
+/// Parse `ffprobe -show_chapters -of default=noprint_wrappers=0`
+/// output into chapters sorted by start time (issue #67). Pure.
+/// (Wrappers stay ON deliberately: with `noprint_wrappers=1` —
+/// the codec probe's spelling — ffprobe suppresses the
+/// `[CHAPTER]`/`[/CHAPTER]` block markers the parser flushes on,
+/// verified against real ffprobe output.)
+///
+/// Like [`parse_ffprobe_output`], pairing is order-independent
+/// (issue #40 lesson): a chapter is resolved only when its
+/// `[/CHAPTER]` block closes, from whatever fields arrived in any
+/// order. Entries with no usable start (missing, unparseable,
+/// negative, non-finite — including an unterminated trailing
+/// block) are dropped; duplicate starts keep the first title.
+/// A missing/blank `TAG:title` becomes `Chapter N` (1-based, after
+/// sorting). No chapters in the output yields an empty vec — the
+/// caller then shows no chapter UI at all (never faked).
+#[must_use]
+#[allow(
+    clippy::float_cmp,
+    reason = "identical start_time text parses to identical f64 bits; duplicate detection is exact by design"
+)]
+pub fn parse_ffprobe_chapters(output: &str) -> Vec<Chapter> {
+    let mut pending: Option<ChapterBlock> = None;
+    let mut raw: Vec<(f64, Option<String>)> = Vec::new();
+    for line in output.lines() {
+        let trimmed = line.trim();
+        if trimmed == "[CHAPTER]" {
+            pending = Some(ChapterBlock::default());
+            continue;
+        }
+        if trimmed == "[/CHAPTER]" {
+            if let Some(block) = pending.take() {
+                if let Some(start_secs) = block.start_secs() {
+                    let title = block
+                        .title
+                        .map(|title| title.trim().to_string())
+                        .filter(|title| !title.is_empty());
+                    raw.push((start_secs, title));
+                }
+            }
+            continue;
+        }
+        let Some(block) = pending.as_mut() else {
+            continue;
+        };
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        let value = value.trim();
+        match key.trim() {
+            "start_time" => block.start_time = value.parse().ok(),
+            "start" => block.start = value.parse().ok(),
+            "time_base" => {
+                block.time_base = value.split_once('/').and_then(|(num, den)| {
+                    let numerator: f64 = num.trim().parse().ok()?;
+                    let denominator: f64 = den.trim().parse().ok()?;
+                    (denominator != 0.0).then_some((numerator, denominator))
+                });
+            }
+            key if key.eq_ignore_ascii_case("TAG:title") => {
+                block.title = Some(value.to_string());
+            }
+            _ => {}
+        }
+    }
+    raw.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+    raw.dedup_by(|next, kept| next.0 == kept.0);
+    raw.into_iter()
+        .enumerate()
+        .map(|(index, (start_secs, title))| Chapter {
+            start_secs,
+            title: title.unwrap_or_else(|| format!("Chapter {}", index + 1)),
+        })
+        .collect()
+}
+
+/// Probe `path`'s chapters with `ffprobe -show_chapters`
+/// (issue #67). Best effort by design: any failure (no `ffprobe`,
+/// unreadable file, no chapters reported) yields an empty vec,
+/// which callers treat as "no chapter UI" — never an error state.
+/// Local files (and the originals behind local remuxes) only;
+/// remote/served streams are never probed this way.
+#[must_use]
+pub fn probe_chapters(path: &Path) -> Vec<Chapter> {
+    let output = Command::new("ffprobe")
+        .args([
+            "-v",
+            "error",
+            "-show_chapters",
+            "-of",
+            // Wrappers ON (see `parse_ffprobe_chapters`): the
+            // `[CHAPTER]` block markers are the flush boundaries.
+            "default=noprint_wrappers=0",
+        ])
+        .arg(path)
+        .output();
+    match output {
+        Ok(output) => parse_ffprobe_chapters(&String::from_utf8_lossy(&output.stdout)),
+        Err(_) => Vec::new(),
+    }
+}
+
 /// Probe `path` with `ffprobe` if it spawns, else with `ffmpeg -i`.
 ///
 /// Best effort by design: a spawn failure of `ffprobe` (not installed)
@@ -501,6 +643,80 @@ codec_name=subrip\ncodec_type=subtitle\n";
             parse_ffmpeg_stderr("no streams here"),
             CodecProbe::default()
         );
+    }
+
+    #[test]
+    fn parses_ffprobe_chapters_with_title_fallback_and_sorting() {
+        use super::{parse_ffprobe_chapters, Chapter};
+        // Realistic `-show_chapters` default output; entries are
+        // deliberately out of order and the third has no title.
+        let output = "\
+[CHAPTER]\nid=1\ntime_base=1/1000\nstart=600000\nstart_time=600.000000\nend=1200000\nend_time=1200.500000\nTAG:title=Main Feature\n[/CHAPTER]\n\
+[CHAPTER]\nid=0\ntime_base=1/1000000000\nstart=0\nstart_time=0.000000\nend=600000000\nend_time=600.000000\nTAG:title=Opening Credits\n[/CHAPTER]\n\
+[CHAPTER]\nid=2\nstart_time=1200.500000\nend_time=1800.000000\n[/CHAPTER]\n";
+        assert_eq!(
+            parse_ffprobe_chapters(output),
+            vec![
+                Chapter {
+                    start_secs: 0.0,
+                    title: "Opening Credits".to_string(),
+                },
+                Chapter {
+                    start_secs: 600.0,
+                    title: "Main Feature".to_string(),
+                },
+                Chapter {
+                    start_secs: 1200.5,
+                    title: "Chapter 3".to_string(),
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn parses_ffprobe_chapters_order_independent_and_start_fallback() {
+        use super::{parse_ffprobe_chapters, Chapter};
+        // Field order inside a block is not guaranteed (issue #40
+        // lesson): TAG/times/time_base shuffled must parse the
+        // same, and a missing `start_time` falls back to
+        // `start * time_base`.
+        let shuffled = "\
+[CHAPTER]\nTAG:title=Shuffled\nend_time=20.000000\nstart=5000\ntime_base=1/1000\nid=0\n[/CHAPTER]\n";
+        assert_eq!(
+            parse_ffprobe_chapters(shuffled),
+            vec![Chapter {
+                start_secs: 5.0,
+                title: "Shuffled".to_string(),
+            }]
+        );
+        // Title values containing '=' survive (split on first '=').
+        let equals = "[CHAPTER]\nstart_time=1.500000\nTAG:title=Part = One\n[/CHAPTER]\n";
+        assert_eq!(parse_ffprobe_chapters(equals)[0].title, "Part = One");
+    }
+
+    #[test]
+    fn ffprobe_chapters_absent_or_malformed_yield_no_chapters() {
+        use super::{parse_ffprobe_chapters, Chapter};
+        assert_eq!(parse_ffprobe_chapters(""), Vec::<Chapter>::new());
+        assert_eq!(
+            parse_ffprobe_chapters("codec_name=h264\ncodec_type=video\n"),
+            Vec::<Chapter>::new()
+        );
+        // Negative, unparseable, and start-less entries are dropped;
+        // an unterminated trailing block is dropped too.
+        let malformed = "\
+[CHAPTER]\nstart_time=-5.000000\nTAG:title=Negative\n[/CHAPTER]\n\
+[CHAPTER]\nstart_time=abc\nTAG:title=Garbage\n[/CHAPTER]\n\
+[CHAPTER]\nTAG:title=No Start\n[/CHAPTER]\n\
+[CHAPTER]\nstart_time=30.000000\nTAG:title=Unterminated\n";
+        assert_eq!(parse_ffprobe_chapters(malformed), Vec::<Chapter>::new());
+        // Duplicate starts keep the first title only.
+        let duplicates = "\
+[CHAPTER]\nstart_time=10.000000\nTAG:title=First\n[/CHAPTER]\n\
+[CHAPTER]\nstart_time=10.000000\nTAG:title=Second\n[/CHAPTER]\n";
+        let chapters = parse_ffprobe_chapters(duplicates);
+        assert_eq!(chapters.len(), 1);
+        assert_eq!(chapters[0].title, "First");
     }
 
     #[test]

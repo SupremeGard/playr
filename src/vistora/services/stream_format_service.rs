@@ -278,6 +278,11 @@ pub fn mime_for(url: &str) -> Option<&'static str> {
 /// * `toggleMute()` — flip the muted flag.
 /// * `setSpeed(r)` — set `playbackRate`, clamped to `0.25..=4.0`
 ///   (non-finite input ignored).
+/// * `setLoop(a, b)` / `clearLoop()` — A–B loop (issue #67): a
+///   `timeupdate` listener seeks back to A when playback reaches
+///   B (only for a valid `a < b` range; invalid B clears bridge-
+///   side, mirroring the host's marker validation). `state()`
+///   reports `loopA`/`loopB` (`null` when unset).
 /// * `selectAudioTrack(i)` — enable audio track `i` (and disable the
 ///   others) when the engine exposes `el.audioTracks`; a safe no-op
 ///   otherwise. `state()` reports `ac` (audio-track count, `-1` when
@@ -649,6 +654,15 @@ const BRIDGE_SCRIPT_PREFIX: &str = r"<script>
       el.playbackRate = Math.min(Math.max(n, 0.25), 4);
       sync();
     },
+    setLoop(a, b) {
+      var na = (a === null || a === undefined) ? null : Number(a);
+      var nb = (b === null || b === undefined) ? null : Number(b);
+      loopA = (na !== null && isFinite(na)) ? Math.max(na, 0) : null;
+      loopB = (nb !== null && isFinite(nb)) ? Math.max(nb, 0) : null;
+      if (loopA !== null && loopB !== null && loopB <= loopA) { loopB = null; }
+      sync();
+    },
+    clearLoop() { loopA = null; loopB = null; sync(); },
     selectAudioTrack(i) {
       try {
         if (typeof el.audioTracks === 'undefined' || !el.audioTracks) { return; }
@@ -1526,6 +1540,76 @@ mod tests {
         assert!(hls.contains("esc: escSeq"), "hls state esc: {hls}");
         assert!(hls.contains("fs: fsSeq"), "hls state fs: {hls}");
         assert!(hls.contains("lastKey"), "hls lastKey: {hls}");
+    }
+
+    #[test]
+    fn embed_html_extra_shortcuts_both_layers_with_counters() {
+        // Issue #67: ↑/↓ volume and digit seeks are page-local in
+        // the bridge (like arrows/space/m); speed and episode keys
+        // are host-owned, so they post IPC AND bump polling counters
+        // (the `fs` discipline) for the host's dedup.
+        let html = build_embed_html(
+            "Sintel",
+            "https://cdn.example.com/sintel.mp4",
+            Some("video/mp4"),
+        );
+        for needle in [
+            "'ArrowUp'",
+            "'ArrowDown'",
+            "'<'",
+            "'>'",
+            "'n'",
+            "'N'",
+            "'p'",
+            "'P'",
+            "spdSeq",
+            "nxtSeq",
+            "prvSeq",
+            "spd: spdSeq",
+            "nxt: nxtSeq",
+            "prv: prvSeq",
+            IPC_SPEED_CYCLE,
+            IPC_NEXT_EPISODE,
+            IPC_PREV_EPISODE,
+        ] {
+            assert!(html.contains(needle), "missing {needle}: {html}");
+        }
+        assert_eq!(html.matches("spdSeq++").count(), 1, "spdSeq: {html}");
+        assert_eq!(html.matches("nxtSeq++").count(), 1, "nxtSeq: {html}");
+        assert_eq!(html.matches("prvSeq++").count(), 1, "prvSeq: {html}");
+        // Digits 1-9 seek by percent, only with a finite duration.
+        assert!(html.contains("'1'"), "digit branch: {html}");
+        assert!(html.contains("digitSeek"), "digit seek: {html}");
+        // The new counters live in the shared bridge prefix.
+        let hls = build_embed_html("Live", "https://cdn.example.com/live.m3u8", None);
+        assert!(hls.contains("spd: spdSeq"), "hls spd: {hls}");
+        assert!(hls.contains("nxt: nxtSeq"), "hls nxt: {hls}");
+        assert!(hls.contains(IPC_NEXT_EPISODE), "hls next IPC: {hls}");
+    }
+
+    #[test]
+    fn embed_html_ab_loop_bridge() {
+        // Issue #67: A–B loop lives bridge-side — `setLoop(a, b)` /
+        // `clearLoop()` plus a `timeupdate` crossing check that
+        // seeks back to A at/past B. Invalid ranges clear B
+        // bridge-side the same way the host validates them.
+        let html = build_embed_html(
+            "Sintel",
+            "https://cdn.example.com/sintel.mp4",
+            Some("video/mp4"),
+        );
+        for needle in [
+            "setLoop(a, b)",
+            "clearLoop()",
+            "loopA",
+            "loopB",
+            "el.currentTime >= loopB",
+            "el.currentTime = loopA",
+        ] {
+            assert!(html.contains(needle), "missing {needle}: {html}");
+        }
+        let hls = build_embed_html("Live", "https://cdn.example.com/live.m3u8", None);
+        assert!(hls.contains("setLoop(a, b)"), "hls setLoop: {hls}");
     }
 
     #[test]

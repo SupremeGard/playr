@@ -137,6 +137,27 @@ pub enum PlayerCommand {
     /// #34). The shell only changes the page — the same WebView
     /// session keeps playing at the same position, no reload.
     Expand,
+    /// Cancel the pending Up-Next countdown (issue #67): stay on the
+    /// completed episode; the verified next episode is not played.
+    CancelUpNext,
+    /// Play the pending Up-Next episode now (issue #67), skipping the
+    /// rest of the countdown. Only valid while a countdown is armed
+    /// for the current session generation.
+    PlayUpNextNow,
+    /// Toggle the chapter list row (issue #67): only meaningful
+    /// when the shell probed chapters for this play (local/remuxed
+    /// files); with no chapters the shell ignores it and no chapter
+    /// UI is ever shown.
+    ToggleChapterList,
+    /// Set loop point A at the current position (issue #67).
+    /// Rejected (state unchanged) when it would not stay strictly
+    /// before an existing B.
+    SetLoopA,
+    /// Set loop point B at the current position (issue #67).
+    /// Rejected when it would not stay strictly after an existing A.
+    SetLoopB,
+    /// Clear both A–B loop points (issue #67).
+    ClearLoop,
     /// Close the mini-player (issue #34): stop playback and end the
     /// session (history recorded by the shell's `close_player`
     /// rules) while *staying on the current page*. Unlike [`Self::Back`]
@@ -147,6 +168,50 @@ pub enum PlayerCommand {
 
 /// Callback invoked for every [`PlayerCommand`] (owned by the shell).
 pub type PlayerHandler = Rc<dyn Fn(PlayerCommand, &mut Window, &mut App)>;
+
+/// Up-Next countdown card content (issue #67): the verified next
+/// episode the shell armed, with whole seconds left on the countdown.
+/// Rendered as a layout row (never over the native video surface);
+/// `None` in [`PlayerUiState`] means no card.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UpNextCard {
+    /// Clean series title of the next episode.
+    pub title: String,
+    /// `SxxExx` label of the next episode, when known.
+    pub episode_label: Option<String>,
+    /// Whole seconds remaining (ceiling), updated by the shell poll.
+    pub remaining_secs: u32,
+}
+
+/// Up-Next card headline: `Up next: Dark · S01E03 — 10s` (episode
+/// segment omitted when the label is unknown). Pure.
+#[must_use]
+pub fn up_next_label(card: &UpNextCard) -> String {
+    card.episode_label
+        .as_deref()
+        .filter(|label| !label.trim().is_empty())
+        .map_or_else(
+            || format!("Up next: {} — {}s", card.title, card.remaining_secs),
+            |label| {
+                format!(
+                    "Up next: {} · {} — {}s",
+                    card.title, label, card.remaining_secs
+                )
+            },
+        )
+}
+
+/// One probed chapter for display (issue #67): start time and title
+/// as reported by `ffprobe` for local/remuxed files. Empty in
+/// [`PlayerUiState`] means no chapter UI at all (remote/served
+/// streams, chapter-less files, failed probes) — never faked.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ChapterUi {
+    /// Chapter start time in seconds.
+    pub start_secs: f64,
+    /// Chapter title (`Chapter N` fallback applied by the parser).
+    pub title: String,
+}
 
 /// Render state for the embedded player.
 // The four bools are independent transport/UI flags (embeddable,
@@ -217,6 +282,27 @@ pub struct PlayerUiState {
     pub has_next_episode: bool,
     /// Whether a verified previous episode exists (same rule as next).
     pub has_prev_episode: bool,
+    /// Pending Up-Next countdown card (issue #67), `None` when no
+    /// verified next episode is counting down. Player-page only:
+    /// autoplay already required the Player page, so mini-player
+    /// completion never arms a card (documented limitation).
+    pub up_next: Option<UpNextCard>,
+    /// Probed chapters for this play (issue #67), sorted by start;
+    /// empty unless `ffprobe` reported chapters for a local (or
+    /// locally remuxed) file. Drives seek-bar ticks, the chapter
+    /// prev/next buttons, and the chapter list.
+    pub chapters: Vec<ChapterUi>,
+    /// Whether the chapter list row is shown (issue #67).
+    /// Session-only view state, reset with every new session.
+    pub show_chapters: bool,
+    /// A–B loop start in seconds (issue #67), `None` when unset.
+    /// Pure player-side state: the bridge repeats `loop_a..loop_b`
+    /// on `timeupdate`; markers never persist across sessions.
+    pub loop_a: Option<f64>,
+    /// A–B loop end in seconds (issue #67), `None` when unset.
+    /// A valid loop always has `loop_a < loop_b` (see
+    /// [`ab_marker_after_set`]).
+    pub loop_b: Option<f64>,
 }
 
 impl PlayerUiState {
@@ -246,6 +332,11 @@ impl PlayerUiState {
             audio_active: None,
             has_next_episode: false,
             has_prev_episode: false,
+            up_next: None,
+            chapters: Vec::new(),
+            show_chapters: false,
+            loop_a: None,
+            loop_b: None,
         }
     }
 }
@@ -386,6 +477,147 @@ pub fn format_clock(secs: f64) -> String {
         format!("{hours}:{minutes:02}:{seconds:02}")
     } else {
         format!("{minutes}:{seconds:02}")
+    }
+}
+
+/// Whether seek controls (full-player bar, mini bar, ±10s buttons)
+/// are live: the format must be embeddable and the duration known
+/// and positive. Shared by the full player and the mini strip
+/// (issue #67) so both enable/disable identically.
+fn seek_controls_enabled(state: &PlayerUiState) -> bool {
+    state.can_embed && state.duration_secs.is_finite() && state.duration_secs > 0.0
+}
+
+/// How far into the current chapter (seconds) Prev still means
+/// "restart this chapter" rather than "previous chapter" (issue
+/// #67): strictly more than this presumed-intent threshold
+/// restarts; at or under it, Prev steps back one chapter.
+pub const CHAPTER_PREV_RESTART_SECS: f64 = 3.0;
+
+/// Chapter-prev seek target (issue #67): if more than
+/// [`CHAPTER_PREV_RESTART_SECS`] into the current chapter, that
+/// chapter's start; otherwise the previous chapter's start (or the
+/// current chapter's when it is the first). Before the first
+/// chapter, the first chapter's start. `None` when there are no
+/// chapters. A non-finite position counts as `0.0`. Pure (chapters
+/// are kept sorted by the parser; unsorted input still resolves
+/// by scan order — callers pass probed, sorted chapters).
+#[must_use]
+pub fn prev_chapter_target(chapters: &[ChapterUi], position_secs: f64) -> Option<f64> {
+    let position = if position_secs.is_finite() {
+        position_secs
+    } else {
+        0.0
+    };
+    let Some(current) = chapters
+        .iter()
+        .rposition(|chapter| chapter.start_secs <= position)
+    else {
+        return chapters.first().map(|chapter| chapter.start_secs);
+    };
+    if position - chapters[current].start_secs > CHAPTER_PREV_RESTART_SECS || current == 0 {
+        return Some(chapters[current].start_secs);
+    }
+    Some(chapters[current - 1].start_secs)
+}
+
+/// Chapter-next seek target (issue #67): the first chapter starting
+/// strictly after `position_secs`; `None` at/after the last chapter
+/// (or with no chapters). A non-finite position counts as `0.0`.
+/// Pure.
+#[must_use]
+pub fn next_chapter_target(chapters: &[ChapterUi], position_secs: f64) -> Option<f64> {
+    let position = if position_secs.is_finite() {
+        position_secs
+    } else {
+        0.0
+    };
+    chapters
+        .iter()
+        .find(|chapter| chapter.start_secs > position)
+        .map(|chapter| chapter.start_secs)
+}
+
+/// Index of the chapter containing `position_secs` (last start at
+/// or before it), for list highlighting (issue #67); `None` before
+/// the first chapter or with none. Pure.
+#[must_use]
+pub fn current_chapter_index(chapters: &[ChapterUi], position_secs: f64) -> Option<usize> {
+    let position = if position_secs.is_finite() {
+        position_secs
+    } else {
+        0.0
+    };
+    chapters
+        .iter()
+        .rposition(|chapter| chapter.start_secs <= position)
+}
+
+/// A–B loop crossing check (issue #67): `Some(a)` when playback at
+/// `position_secs` has reached/crossed B (the bridge seeks back to
+/// A), else `None`. Only a valid range (`a < b`, all finite) loops;
+/// seeking backwards past A never loops because `position < a < b`
+/// fails the crossing test. This pure fn mirrors the bridge's
+/// `timeupdate` check exactly. Pure.
+#[must_use]
+pub fn ab_loop_target(a: Option<f64>, b: Option<f64>, position_secs: f64) -> Option<f64> {
+    let (a, b) = (a?, b?);
+    if a.is_finite() && b.is_finite() && position_secs.is_finite() && a < b && position_secs >= b {
+        Some(a)
+    } else {
+        None
+    }
+}
+
+/// New loop markers after setting A (`is_b == false`) or B at
+/// `position_secs` (issue #67). Rules: a non-finite or negative
+/// position is rejected unchanged; a finite position clamps to a
+/// known (`> 0`) duration but is not clamped by an unknown one;
+/// setting B at/before A, or A at/after B, is rejected unchanged
+/// (`B <= A` can never form). Re-setting a marker replaces it when
+/// the range stays valid. Pure.
+#[must_use]
+pub fn ab_marker_after_set(
+    a: Option<f64>,
+    b: Option<f64>,
+    position_secs: f64,
+    duration_secs: f64,
+    is_b: bool,
+) -> (Option<f64>, Option<f64>) {
+    if !position_secs.is_finite() || position_secs < 0.0 {
+        return (a, b);
+    }
+    let mut position = position_secs;
+    if duration_secs.is_finite() && duration_secs > 0.0 {
+        position = position.min(duration_secs);
+    }
+    if is_b {
+        if a.is_some_and(|start| position <= start) {
+            return (a, b);
+        }
+        (a, Some(position))
+    } else {
+        if b.is_some_and(|end| position >= end) {
+            return (a, b);
+        }
+        (Some(position), b)
+    }
+}
+
+/// Bridge JS that installs loop markers (issue #67): `setLoop` with
+/// `null` for an unset side, or `clearLoop()` when both are unset/
+/// unusable. Non-finite markers count as unset (the shell's setter
+/// already guarantees finite, this is belt-and-braces). Pure.
+#[must_use]
+pub fn ab_loop_js(a: Option<f64>, b: Option<f64>) -> String {
+    let usable = |marker: Option<f64>| marker.filter(|value| value.is_finite());
+    match (usable(a), usable(b)) {
+        (None, None) => "window.__vistora?.clearLoop()".to_string(),
+        (Some(start), end) => format!(
+            "window.__vistora?.setLoop({start:.3},{})",
+            end.map_or_else(|| "null".to_string(), |value| format!("{value:.3}"))
+        ),
+        (None, Some(end)) => format!("window.__vistora?.setLoop(null,{end:.3})"),
     }
 }
 
@@ -825,13 +1057,21 @@ fn seek_bar_with_id(
                 cancel_active_seek_drag(&hover_title, duration_secs, window);
             }
         })
-        .child(seek_track(fraction, cx))
+        .child(seek_track(state, fraction, cx))
 }
 
 /// The visible track inside the seek hit area: muted bar with a primary
-/// fill sized to `fraction` (elapsed, or the drag preview while scrubbing).
-fn seek_track(fraction: f32, cx: &mut App) -> impl IntoElement {
-    div()
+/// fill sized to `fraction` (elapsed, or the drag preview while scrubbing),
+/// plus chapter ticks (issue #67) — thin foreground marks at each
+/// probed chapter start strictly inside the track. No chapters
+/// (the common case) renders exactly the pre-#67 track. The mini
+/// seek bar shares this track, so it shows the same ticks.
+#[allow(
+    clippy::cast_possible_truncation,
+    reason = "tick position is a relative-width fraction; precision is irrelevant"
+)]
+fn seek_track(state: &PlayerUiState, fraction: f32, cx: &mut App) -> impl IntoElement {
+    let mut track = div()
         .relative()
         .w_full()
         .h_1p5()
@@ -846,7 +1086,24 @@ fn seek_track(fraction: f32, cx: &mut App) -> impl IntoElement {
                 .w(relative(fraction))
                 .rounded_full()
                 .bg(cx.theme().primary),
-        )
+        );
+    if seek_controls_enabled(state) {
+        for chapter in &state.chapters {
+            let tick = (chapter.start_secs / state.duration_secs) as f32;
+            if tick > 0.0 && tick < 1.0 {
+                track = track.child(
+                    div()
+                        .absolute()
+                        .left(relative(tick))
+                        .top_0()
+                        .h_full()
+                        .w(px(2.))
+                        .bg(cx.theme().foreground),
+                );
+            }
+        }
+    }
+    track
 }
 
 /// Centered material for the video area when the format cannot embed.
@@ -930,6 +1187,53 @@ fn buffering_indicator(cx: &mut App) -> impl IntoElement {
     )
 }
 
+/// Up-Next countdown card (issue #67): a layout row above the
+/// transport bar (never over the native video surface, which would
+/// occlude it). Cancel dismisses without playing; Play now skips the
+/// rest of the countdown. Esc dismisses via the shell's Escape arm.
+fn up_next_card(card: &UpNextCard, on_command: &PlayerHandler, cx: &mut App) -> impl IntoElement {
+    let cancel_handler = on_command.clone();
+    let play_handler = on_command.clone();
+    h_flex()
+        .items_center()
+        .gap_2()
+        .px_4()
+        .py_2()
+        .bg(cx.theme().secondary)
+        .border_t_1()
+        .border_color(cx.theme().border)
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .text_sm()
+                .font_semibold()
+                .text_color(cx.theme().foreground)
+                .line_clamp(1)
+                .child(up_next_label(card)),
+        )
+        .child(
+            Button::new("player-up-next-cancel")
+                .ghost()
+                .small()
+                .label("Cancel")
+                .tooltip("Don't play the next episode")
+                .on_click(move |_, window, cx| {
+                    cancel_handler(PlayerCommand::CancelUpNext, window, cx);
+                }),
+        )
+        .child(
+            Button::new("player-up-next-play-now")
+                .primary()
+                .small()
+                .label("Play now")
+                .tooltip("Play the next episode now")
+                .on_click(move |_, window, cx| {
+                    play_handler(PlayerCommand::PlayUpNextNow, window, cx);
+                }),
+        )
+}
+
 /// Subtitle cluster (empty unless this play has a track): CC
 /// toggle, −/+ delay in 0.5s steps with the current offset label,
 /// and the size-cycle button. Delay/size apply only while subtitles
@@ -1011,6 +1315,180 @@ fn subtitle_controls(
     ]
 }
 
+/// Chapter cluster (issue #67): prev/next chapter (targets computed
+/// from the current position by the pure nav fns, like the ±10s
+/// buttons) and the list toggle. Empty unless the shell probed
+/// chapters for this play — no chapters, no buttons, ever.
+fn chapter_controls(
+    state: &PlayerUiState,
+    on_command: &PlayerHandler,
+    cx: &mut App,
+) -> Vec<AnyElement> {
+    if state.chapters.is_empty() {
+        return Vec::new();
+    }
+    let transport_enabled = state.can_embed;
+    let prev_target = prev_chapter_target(&state.chapters, state.position_secs);
+    let next_target = next_chapter_target(&state.chapters, state.position_secs);
+    let prev_handler = on_command.clone();
+    let next_handler = on_command.clone();
+    let toggle_handler = on_command.clone();
+    vec![
+        Button::new("player-prev-chapter")
+            .ghost()
+            .small()
+            .label("Prev chapter")
+            .tooltip("Previous chapter")
+            .disabled(!transport_enabled || prev_target.is_none())
+            .on_click(move |_, window, cx| {
+                if let Some(target) = prev_target {
+                    prev_handler(PlayerCommand::SeekTo(target), window, cx);
+                }
+            })
+            .into_any_element(),
+        Button::new("player-next-chapter")
+            .ghost()
+            .small()
+            .label("Next chapter")
+            .tooltip("Next chapter")
+            .disabled(!transport_enabled || next_target.is_none())
+            .on_click(move |_, window, cx| {
+                if let Some(target) = next_target {
+                    next_handler(PlayerCommand::SeekTo(target), window, cx);
+                }
+            })
+            .into_any_element(),
+        Button::new("player-toggle-chapters")
+            .ghost()
+            .small()
+            .label(if state.show_chapters {
+                "Hide chapters"
+            } else {
+                "Chapters"
+            })
+            .tooltip("Chapter list")
+            .disabled(!transport_enabled)
+            .on_click(move |_, window, cx| {
+                toggle_handler(PlayerCommand::ToggleChapterList, window, cx);
+            })
+            .into_any_element(),
+        div()
+            .text_xs()
+            .text_color(cx.theme().muted_foreground)
+            .child(format!("{} chapters", state.chapters.len()))
+            .into_any_element(),
+    ]
+}
+
+/// Chapter list row (issue #67): one button per probed chapter
+/// (start clock + title, current chapter marked), click seeks.
+/// Scrolls internally so a long chapter list cannot push the
+/// transport bar off-screen. Only called with chapters present.
+fn chapter_list(
+    state: &PlayerUiState,
+    on_command: &PlayerHandler,
+    cx: &mut App,
+) -> impl IntoElement {
+    let current = current_chapter_index(&state.chapters, state.position_secs);
+    let mut list = v_flex().gap_1().px_4().py_2();
+    for (index, chapter) in state.chapters.iter().enumerate() {
+        let handler = on_command.clone();
+        let start = chapter.start_secs;
+        let marker = if current == Some(index) { "• " } else { "" };
+        list = list.child(
+            Button::new(format!("player-chapter-{index}"))
+                .ghost()
+                .small()
+                .label(format!(
+                    "{marker}{}  {}",
+                    format_clock(start),
+                    chapter.title
+                ))
+                .tooltip("Seek to this chapter")
+                .disabled(!state.can_embed)
+                .on_click(move |_, window, cx| {
+                    handler(PlayerCommand::SeekTo(start), window, cx);
+                }),
+        );
+    }
+    div()
+        .id("player-chapter-list")
+        .max_h(px(160.))
+        .overflow_scroll()
+        .bg(cx.theme().secondary)
+        .border_t_1()
+        .border_color(cx.theme().border)
+        .child(list)
+        .text_color(cx.theme().foreground)
+}
+
+/// A–B loop cluster (issue #67): Set A / Set B at the current
+/// position, the honest status label (`Loop A–B …` only when both
+/// markers form a valid range; the unset side named otherwise),
+/// and Clear (disabled until a marker exists — never a fake
+/// control). Works on any embedded source: the bridge repeats the
+/// range on `timeupdate`.
+fn loop_controls(
+    state: &PlayerUiState,
+    on_command: &PlayerHandler,
+    cx: &mut App,
+) -> Vec<AnyElement> {
+    let transport_enabled = state.can_embed;
+    let set_a_handler = on_command.clone();
+    let set_b_handler = on_command.clone();
+    let clear_handler = on_command.clone();
+    let mut controls = vec![
+        Button::new("player-loop-set-a")
+            .ghost()
+            .small()
+            .label("Set A")
+            .tooltip("Set loop start at the current position")
+            .disabled(!transport_enabled)
+            .on_click(move |_, window, cx| {
+                set_a_handler(PlayerCommand::SetLoopA, window, cx);
+            })
+            .into_any_element(),
+        Button::new("player-loop-set-b")
+            .ghost()
+            .small()
+            .label("Set B")
+            .tooltip("Set loop end at the current position")
+            .disabled(!transport_enabled)
+            .on_click(move |_, window, cx| {
+                set_b_handler(PlayerCommand::SetLoopB, window, cx);
+            })
+            .into_any_element(),
+    ];
+    let status = match (state.loop_a, state.loop_b) {
+        (Some(a), Some(b)) => Some(format!("Loop A–B {}–{}", format_clock(a), format_clock(b))),
+        (Some(a), None) => Some(format!("A {} · B unset", format_clock(a))),
+        (None, Some(b)) => Some(format!("A unset · B {}", format_clock(b))),
+        (None, None) => None,
+    };
+    if let Some(status) = status {
+        controls.push(
+            div()
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .child(status)
+                .into_any_element(),
+        );
+    }
+    controls.push(
+        Button::new("player-loop-clear")
+            .ghost()
+            .small()
+            .label("Clear loop")
+            .tooltip("Clear the A–B loop points")
+            .disabled(!transport_enabled || (state.loop_a.is_none() && state.loop_b.is_none()))
+            .on_click(move |_, window, cx| {
+                clear_handler(PlayerCommand::ClearLoop, window, cx);
+            })
+            .into_any_element(),
+    );
+    controls
+}
+
 /// Always-visible transport bar: seek track, times, title, and controls.
 fn control_bar(
     state: &PlayerUiState,
@@ -1033,6 +1511,9 @@ fn control_bar(
                 .child(note.clone()),
         );
     }
+    if state.show_chapters && !state.chapters.is_empty() {
+        bar = bar.child(chapter_list(state, on_command, cx));
+    }
     bar.child(
         h_flex()
             .items_center()
@@ -1040,6 +1521,8 @@ fn control_bar(
             .children(transport_controls(state, on_command, cx))
             .children(subtitle_controls(state, on_command, cx))
             .children(playback_controls(state, on_command, cx))
+            .children(chapter_controls(state, on_command, cx))
+            .children(loop_controls(state, on_command, cx))
             .children(right_controls(state, on_command, cx)),
     )
 }
@@ -1383,6 +1866,9 @@ pub fn render(
         .w_full()
         .bg(cx.theme().background)
         .child(video);
+    if let Some(card) = &state.up_next {
+        page = page.child(up_next_card(card, &on_command, cx));
+    }
     if chrome >= 1.0 {
         page = page.child(control_bar(state, &on_command, cx));
     } else if chrome > 0.0 {
@@ -2063,6 +2549,242 @@ mod tests {
         assert_eq!(default.audio_track_count, -1);
         assert!(!default.has_next_episode);
         assert!(!default.has_prev_episode);
+    }
+
+    #[test]
+    fn up_next_card_defaults_absent_and_labels_the_countdown() {
+        use super::{up_next_label, PlayerCommand, UpNextCard};
+        // No card until the shell arms a verified next episode.
+        let state = PlayerUiState::new("Sintel");
+        assert_eq!(state.up_next, None);
+        assert_ne!(PlayerCommand::CancelUpNext, PlayerCommand::PlayUpNextNow);
+        let card = UpNextCard {
+            title: "Dark".to_string(),
+            episode_label: Some("S01E03".to_string()),
+            remaining_secs: 10,
+        };
+        assert_eq!(up_next_label(&card), "Up next: Dark · S01E03 — 10s");
+        let bare = UpNextCard {
+            title: "Dark".to_string(),
+            episode_label: None,
+            remaining_secs: 0,
+        };
+        assert_eq!(up_next_label(&bare), "Up next: Dark — 0s");
+    }
+
+    #[test]
+    fn seek_controls_enabled_requires_embed_and_known_duration() {
+        use super::seek_controls_enabled;
+        // Issue #67 mini seek: the mini strip shares the full
+        // player's seek enablement (embeddable + known duration).
+        let mut state = PlayerUiState::new("Sintel");
+        assert!(!seek_controls_enabled(&state), "unknown duration");
+        state.duration_secs = 120.0;
+        assert!(seek_controls_enabled(&state));
+        state.can_embed = false;
+        assert!(!seek_controls_enabled(&state), "not embeddable");
+        state.can_embed = true;
+        state.duration_secs = f64::NAN;
+        assert!(!seek_controls_enabled(&state));
+        state.duration_secs = f64::INFINITY;
+        assert!(!seek_controls_enabled(&state));
+    }
+
+    #[test]
+    fn mini_seek_drag_reuses_the_full_player_reducer() {
+        // The mini seek bar (issue #67) drives the same
+        // `reduce_seek_drag` machine as the full player: press
+        // seeks, moves preview, release commits once.
+        let mut active = None;
+        assert_eq!(
+            reduce_seek_drag(&mut active, SeekDragEvent::Down(Some(0.25)), 120.0),
+            SeekDragOutcome::Seek(30.0)
+        );
+        assert_eq!(
+            reduce_seek_drag(&mut active, SeekDragEvent::Move(Some(0.5)), 120.0),
+            SeekDragOutcome::Preview(60.0)
+        );
+        assert_eq!(
+            reduce_seek_drag(&mut active, SeekDragEvent::Up(Some(0.75)), 120.0),
+            SeekDragOutcome::Seek(90.0)
+        );
+        assert_eq!(active, None);
+    }
+
+    #[test]
+    fn extra_shortcut_volume_and_digit_seek_math() {
+        use super::{digit_seek_fraction, percent_seek_target, volume_after_step};
+        // Volume steps (issue #67 ↑/↓): ±0.1 clamped to 0..=1.
+        assert!((volume_after_step(0.5, 0.1) - 0.6).abs() < 1e-6);
+        assert!((volume_after_step(0.5, -0.1) - 0.4).abs() < 1e-6);
+        assert_eq!(volume_after_step(0.95, 0.1), 1.0);
+        assert_eq!(volume_after_step(0.05, -0.1), 0.0);
+        assert_eq!(volume_after_step(f32::NAN, 0.1), 0.1);
+        assert_eq!(volume_after_step(0.5, f32::INFINITY), 0.5);
+        // Digits 1-9 seek to 10%..90%; 0 and 10+ are not seeks.
+        assert_eq!(digit_seek_fraction(1), Some(0.1));
+        assert_eq!(digit_seek_fraction(5), Some(0.5));
+        assert_eq!(digit_seek_fraction(9), Some(0.9));
+        assert_eq!(digit_seek_fraction(0), None);
+        assert_eq!(digit_seek_fraction(10), None);
+        assert_eq!(percent_seek_target(5, 120.0), Some(60.0));
+        // f32 fraction precision: within a microsecond of exact.
+        assert!((percent_seek_target(1, 120.0).unwrap() - 12.0).abs() < 1e-4);
+        assert!((percent_seek_target(9, 120.0).unwrap() - 108.0).abs() < 1e-4);
+        // Only when the duration is known.
+        assert_eq!(percent_seek_target(5, 0.0), None);
+        assert_eq!(percent_seek_target(5, f64::NAN), None);
+        assert_eq!(percent_seek_target(5, f64::INFINITY), None);
+        assert_eq!(percent_seek_target(0, 120.0), None);
+    }
+
+    #[test]
+    fn chapter_prev_next_navigation_math() {
+        use super::{next_chapter_target, prev_chapter_target, ChapterUi};
+        let chapters = vec![
+            ChapterUi {
+                start_secs: 0.0,
+                title: "Opening".to_string(),
+            },
+            ChapterUi {
+                start_secs: 600.0,
+                title: "Main".to_string(),
+            },
+            ChapterUi {
+                start_secs: 1200.0,
+                title: "Finale".to_string(),
+            },
+        ];
+        // Prev: >3s into a chapter restarts it; within 3s of its
+        // start (or exactly at it) goes to the previous chapter;
+        // the first chapter restarts at its own start.
+        assert_eq!(prev_chapter_target(&chapters, 650.0), Some(600.0));
+        assert_eq!(prev_chapter_target(&chapters, 602.0), Some(0.0));
+        assert_eq!(prev_chapter_target(&chapters, 600.0), Some(0.0));
+        assert_eq!(prev_chapter_target(&chapters, 2.0), Some(0.0));
+        assert_eq!(prev_chapter_target(&chapters, 0.0), Some(0.0));
+        assert_eq!(prev_chapter_target(&chapters, 1300.0), Some(1200.0));
+        // Next: the first chapter starting strictly after position.
+        assert_eq!(next_chapter_target(&chapters, 0.0), Some(600.0));
+        assert_eq!(next_chapter_target(&chapters, 599.0), Some(600.0));
+        assert_eq!(next_chapter_target(&chapters, 600.0), Some(1200.0));
+        assert_eq!(next_chapter_target(&chapters, 1200.0), None);
+        assert_eq!(next_chapter_target(&chapters, 1300.0), None);
+        // No chapters: no targets (callers show no chapter UI).
+        assert_eq!(prev_chapter_target(&[], 10.0), None);
+        assert_eq!(next_chapter_target(&[], 10.0), None);
+        // Position before the first chapter start: prev/next both
+        // land on that first chapter.
+        let offset = vec![ChapterUi {
+            start_secs: 10.0,
+            title: "Late".to_string(),
+        }];
+        assert_eq!(prev_chapter_target(&offset, 5.0), Some(10.0));
+        assert_eq!(next_chapter_target(&offset, 5.0), Some(10.0));
+        // Defaults: no chapters, list closed — never faked UI.
+        let state = PlayerUiState::new("Sintel");
+        assert_eq!(state.chapters, Vec::<ChapterUi>::new());
+        assert!(!state.show_chapters);
+    }
+
+    #[test]
+    fn ab_loop_crossing_detection() {
+        use super::ab_loop_target;
+        // Inside the loop: no seek until B is crossed.
+        assert_eq!(ab_loop_target(Some(10.0), Some(20.0), 19.9), None);
+        assert_eq!(ab_loop_target(Some(10.0), Some(20.0), 10.0), None);
+        // At/past B: loop back to A.
+        assert_eq!(ab_loop_target(Some(10.0), Some(20.0), 20.0), Some(10.0));
+        assert_eq!(ab_loop_target(Some(10.0), Some(20.0), 25.0), Some(10.0));
+        // Seeking backwards past A does not loop (position < A < B).
+        assert_eq!(ab_loop_target(Some(10.0), Some(20.0), 5.0), None);
+        assert_eq!(ab_loop_target(Some(10.0), Some(20.0), 0.0), None);
+        // Unset or invalid ranges never loop.
+        assert_eq!(ab_loop_target(None, Some(20.0), 25.0), None);
+        assert_eq!(ab_loop_target(Some(10.0), None, 25.0), None);
+        assert_eq!(ab_loop_target(None, None, 25.0), None);
+        assert_eq!(ab_loop_target(Some(20.0), Some(10.0), 25.0), None);
+        assert_eq!(ab_loop_target(Some(10.0), Some(10.0), 10.0), None);
+        assert_eq!(ab_loop_target(Some(10.0), Some(20.0), f64::NAN), None);
+        assert_eq!(ab_loop_target(Some(f64::NAN), Some(20.0), 25.0), None);
+    }
+
+    #[test]
+    fn ab_marker_setting_rejects_invalid_ranges() {
+        use super::{ab_loop_js, ab_marker_after_set};
+        // Set A (is_b=false), no B yet: accepted, clamped to a known
+        // duration; rejected unchanged outside usable positions.
+        assert_eq!(
+            ab_marker_after_set(None, None, 15.0, 120.0, false),
+            (Some(15.0), None)
+        );
+        assert_eq!(
+            ab_marker_after_set(None, None, 130.0, 120.0, false),
+            (Some(120.0), None)
+        );
+        assert_eq!(
+            ab_marker_after_set(None, None, -5.0, 120.0, false),
+            (None, None)
+        );
+        assert_eq!(
+            ab_marker_after_set(None, None, f64::NAN, 120.0, false),
+            (None, None)
+        );
+        // Unknown duration (0): no clamp invented.
+        assert_eq!(
+            ab_marker_after_set(None, None, 15.0, 0.0, false),
+            (Some(15.0), None)
+        );
+        // Set B: must be strictly after A.
+        assert_eq!(
+            ab_marker_after_set(Some(10.0), None, 20.0, 120.0, true),
+            (Some(10.0), Some(20.0))
+        );
+        assert_eq!(
+            ab_marker_after_set(Some(10.0), None, 10.0, 120.0, true),
+            (Some(10.0), None)
+        );
+        assert_eq!(
+            ab_marker_after_set(Some(10.0), None, 5.0, 120.0, true),
+            (Some(10.0), None)
+        );
+        // Set B without A is allowed (A can be set later, before B).
+        assert_eq!(
+            ab_marker_after_set(None, None, 20.0, 120.0, true),
+            (None, Some(20.0))
+        );
+        // Set A must stay strictly before an existing B.
+        assert_eq!(
+            ab_marker_after_set(None, Some(20.0), 15.0, 120.0, false),
+            (Some(15.0), Some(20.0))
+        );
+        assert_eq!(
+            ab_marker_after_set(None, Some(20.0), 20.0, 120.0, false),
+            (None, Some(20.0))
+        );
+        assert_eq!(
+            ab_marker_after_set(None, Some(20.0), 25.0, 120.0, false),
+            (None, Some(20.0))
+        );
+        // Re-setting a marker replaces it (still range-checked).
+        assert_eq!(
+            ab_marker_after_set(Some(10.0), Some(20.0), 12.0, 120.0, false),
+            (Some(12.0), Some(20.0))
+        );
+        assert_eq!(
+            ab_marker_after_set(Some(10.0), Some(20.0), 18.0, 120.0, true),
+            (Some(10.0), Some(18.0))
+        );
+        // JS bridge call formatting (null clears a side bridge-side).
+        assert_eq!(
+            ab_loop_js(Some(10.0), Some(20.0)),
+            "window.__vistora?.setLoop(10.000,20.000)"
+        );
+        assert_eq!(
+            ab_loop_js(Some(10.0), None),
+            "window.__vistora?.setLoop(10.000,null)"
+        );
+        assert_eq!(ab_loop_js(None, None), "window.__vistora?.clearLoop()");
     }
 
     #[test]
