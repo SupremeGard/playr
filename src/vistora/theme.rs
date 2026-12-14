@@ -7,7 +7,25 @@
 //! the registered theme over the palette.
 
 use gpui_kit::component::{ActiveTheme as _, Theme, ThemeMode};
-use gpui_kit::{px, rgb, App};
+use gpui_kit::{px, rgb, App, Rgba};
+
+/// Bundled profile-avatar accent colours (issue #57), indexed by
+/// `profile_service::Avatar::color_index`. Kept here because this module is
+/// the one sanctioned place for raw `rgb(0x…)` literals; avatars are
+/// cosmetic monogram backgrounds, never network images.
+#[must_use]
+#[allow(clippy::unreadable_literal)] // RRGGBB brand colours by definition.
+pub fn avatar_color(index: usize) -> Rgba {
+    const COLORS: [u32; 6] = [
+        0xE5A84B, // orbit: the amber primary
+        0xD96A5A, // ember
+        0x5A9BD6, // tide
+        0x5FAE7E, // grove
+        0xA97BD6, // violet
+        0x8C93A3, // slate
+    ];
+    rgb(COLORS[index % COLORS.len()])
+}
 
 /// Apply the VISTORA dark theme. Call once, right after `gpui_kit::init`.
 ///

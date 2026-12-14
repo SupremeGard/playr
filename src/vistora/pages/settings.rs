@@ -64,14 +64,652 @@ const NETWORK_HELP: &str = "A custom yt-dlp binary disables the managed-copy fal
 /// Locked adult blocking: scope, machine-admin override, blocked-source
 /// list location/ownership, and the details-page reporting path.
 const SECURITY_HELP: &str = "Adult blocking is always on and cannot be turned off here: adult/porn content is blocked in search, library, history and playback, even when a search asks for it. Only the machine admin can override it via the PLAYR_MODERATION_ADMIN=1 environment variable (for support use); the blocked-source list lives in blocked-sources.txt next to the settings file and is admin-edited. Suspicious titles can be flagged for admin review with “Report adult content” on the details page.";
-/// Automatic cache sweep only — no manual cleanup control is offered,
-/// so none is rendered.
-const STORAGE_HELP: &str = "Poster and backdrop artwork is cached in this directory and swept automatically, oldest first and never touching files modified within the last 24 hours, when the total grows past 512 MiB. Cleanup is automatic — there is no manual clear control.";
+/// Cache-cap range, manual clears, temp sweep and backup scope
+/// (issue #68).
+const STORAGE_HELP: &str = "Poster and backdrop artwork is cached in this directory and swept automatically, oldest first and never touching files modified within the last 24 hours, when the total grows past the cap below (default 512 MiB; 16–8192 MiB; a changed cap applies from the next startup's sweep). Clearing is manual and confirmed: it removes only this app's own cache files — for TVMaze only its episode-cache files — and never history, settings, watchlist or media. “Clean expired temps” removes only entries older than 24 hours under this app's own temp folders (playr-remux, playr-torrent, playr-moderation, player HTML and merged-download leftovers); the same sweep also runs automatically at startup. Backup exports the active profile's history, watchlist, settings and search recents to the file below with API keys and PIN material stripped; importing replaces those files after confirmation. Backups cover the active profile only.";
 /// Probe caveats that used to trail the whole page.
-const DIAGNOSTICS_HELP: &str = "Player detection probes via `sh` on Windows, so “not detected” there can be a false negative; magnet playback stays behind the embedded engine's VPN gate. `playr doctor` prints the same diagnostics in the terminal.";
+const DIAGNOSTICS_HELP: &str = "Player detection probes via `sh` on Windows, so “not detected” there can be a false negative; magnet playback stays behind the embedded engine's VPN gate. The WebView row reports this session's last integrated-player build outcome (no probe build is attempted for diagnostics) and the torrent row shows live engine stats while a torrent is serving. `playr doctor` prints the same diagnostics in the terminal.";
 
 /// Save / cycle-quality callback (shell owns the settings state).
 pub type SettingsHandler = Rc<dyn Fn(&mut Window, &mut App)>;
+
+/// Profile-row actions (issue #57). The page only dispatches; the shell
+/// reads its retained inputs and calls `profile_service` — this page never
+/// touches profile state or the filesystem.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProfileAction {
+    /// Read the create inputs and create a profile.
+    Create,
+    /// Cycle the avatar choice for the next created profile.
+    NextAvatar,
+    /// Show the rename panel for this slug.
+    BeginRename(String),
+    /// Apply the rename input to the pending target.
+    ApplyRename,
+    /// Close the rename panel.
+    CancelRename,
+    /// Show the typed-confirmation delete panel for this slug.
+    BeginDelete(String),
+    /// Delete the pending target if the typed slug matches.
+    ConfirmDelete,
+    /// Close the delete panel.
+    CancelDelete,
+    /// Cycle an existing profile's avatar and persist it.
+    CycleAvatar(String),
+    /// Persist this profile as the boot selection and restart.
+    Switch(String),
+    /// Show the PIN panel for this slug (issue #58).
+    BeginPin(String),
+    /// Close the PIN panel.
+    CancelPin,
+    /// Set/change/reset the pending target's PIN from the panel inputs.
+    ApplyPin,
+    /// Remove the pending target's PIN (current PIN required).
+    RemovePin,
+}
+
+/// Human-readable PIN status for a profile row (issue #58).
+#[must_use]
+pub const fn pin_status_label(status: PinStatus) -> &'static str {
+    match status {
+        PinStatus::Unprotected => "No PIN",
+        PinStatus::Protected => "PIN protected",
+        PinStatus::Corrupt => "PIN damaged",
+    }
+}
+
+/// Profile action callback (shell owns state and filesystem).
+pub type ProfileActionHandler = Rc<dyn Fn(ProfileAction, &mut Window, &mut App)>;
+
+/// Everything the Profiles section renders, bundled so the page signature
+/// stays readable (issue #57). All state is owned by the shell.
+pub struct ProfilesSection<'a> {
+    /// Listed profiles, default first.
+    pub profiles: &'a [Profile],
+    /// Active profile slug (`""` for the default profile).
+    pub current_slug: &'a str,
+    /// `profiles/` entries skipped because they are not valid profiles.
+    pub ignored_entries: usize,
+    /// Avatar choice applied to the next created profile.
+    pub new_avatar: Avatar,
+    /// Pending rename target slug.
+    pub rename_target: Option<&'a str>,
+    /// Pending delete-confirmation target slug.
+    pub delete_target: Option<&'a str>,
+    /// Last profile-operation message (validation errors included).
+    pub message: Option<&'a str>,
+    /// Retained slug field for profile creation.
+    pub new_slug_input: &'a Entity<InputState>,
+    /// Retained display-name field for profile creation.
+    pub new_name_input: &'a Entity<InputState>,
+    /// Retained display-name field for the rename panel.
+    pub rename_input: &'a Entity<InputState>,
+    /// Retained typed-confirmation field for the delete panel.
+    pub delete_input: &'a Entity<InputState>,
+    /// Pending PIN-panel target slug (issue #58).
+    pub pin_target: Option<&'a str>,
+    /// Retained current-PIN field for the PIN panel (masked).
+    pub pin_current_input: &'a Entity<InputState>,
+    /// Retained new-PIN field for the PIN panel (masked).
+    pub pin_new_input: &'a Entity<InputState>,
+    /// Retained confirm-PIN field for the PIN panel (masked).
+    pub pin_confirm_input: &'a Entity<InputState>,
+    /// Dispatches every profile action to the shell.
+    pub on_action: ProfileActionHandler,
+}
+
+/// Storage actions (issue #68). The page only dispatches; the shell
+/// executes every filesystem effect (background, PIN/boot-guarded)
+/// and reports counts back through [`StorageSection::message`].
+/// Destructive actions are two-step: a `Begin*` shows the confirm
+/// panel, the matching `Confirm*` runs it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StorageAction {
+    /// Show the artwork-cache clear confirmation.
+    BeginClearArtwork,
+    /// Clear the artwork cache (confirmed).
+    ConfirmClearArtwork,
+    /// Show the TVMaze-cache clear confirmation.
+    BeginClearTvmaze,
+    /// Clear the TVMaze episode cache (confirmed).
+    ConfirmClearTvmaze,
+    /// Show the expired-temps cleanup confirmation.
+    BeginCleanTemps,
+    /// Sweep expired temps (confirmed).
+    ConfirmCleanTemps,
+    /// Show the backup-import (force-replace) confirmation.
+    BeginImport,
+    /// Import the backup at the path field (confirmed, force).
+    ConfirmImport,
+    /// Dismiss the pending confirmation panel.
+    CancelConfirm,
+    /// Export a backup to the path field (no confirmation: the
+    /// atomic core writer replaces only that destination file).
+    ExportBackup,
+}
+
+/// Pending destructive-action confirmation shown by the Storage
+/// section (issue #68), mirroring the collection two-step delete.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StorageConfirm {
+    /// Artwork-cache clear awaiting confirmation.
+    ClearArtwork,
+    /// TVMaze-cache clear awaiting confirmation.
+    ClearTvmaze,
+    /// Expired-temps sweep awaiting confirmation.
+    CleanTemps,
+    /// Backup import (force replace) awaiting confirmation.
+    ImportBackup,
+}
+
+/// Storage action callback (shell owns state and filesystem).
+pub type StorageActionHandler = Rc<dyn Fn(StorageAction, &mut Window, &mut App)>;
+
+/// Everything the Storage section renders, bundled like
+/// [`ProfilesSection`] (issue #68). All state is owned by the shell.
+pub struct StorageSection<'a> {
+    /// Retained artwork-cap (MiB) field, saved with the settings form.
+    pub cap_input: &'a Entity<InputState>,
+    /// Retained backup destination/source path field (prefilled with
+    /// the default beside the state files; blank means the default).
+    pub backup_input: &'a Entity<InputState>,
+    /// Pending two-step confirmation, when any.
+    pub confirm: Option<StorageConfirm>,
+    /// Last storage-operation result (counts removed/restored).
+    pub message: Option<&'a str>,
+    /// Dispatches every storage action to the shell.
+    pub on_action: StorageActionHandler,
+}
+
+/// One circular monogram badge in a bundled avatar colour.
+fn avatar_badge(profile: &Profile, cx: &mut App) -> impl IntoElement {
+    div()
+        .size(gpui_kit::px(28.))
+        .flex_shrink_0()
+        .rounded_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .bg(avatar_color(profile.avatar.color_index()))
+        .text_color(cx.theme().background)
+        .text_sm()
+        .font_semibold()
+        .child(profile.initial())
+}
+
+/// Action buttons for one profile row (switch hidden for the current
+/// profile, delete hidden for the default profile — neither may be
+/// offered where it cannot run).
+fn profile_row_actions(
+    profile: &Profile,
+    is_current: bool,
+    on_action: &ProfileActionHandler,
+) -> impl IntoElement {
+    let mut actions: Vec<gpui_kit::AnyElement> = Vec::new();
+    let slug = profile.slug.clone();
+    if !is_current {
+        let handler = Rc::clone(on_action);
+        let target = slug.clone();
+        actions.push(
+            Button::new(format!("profile-switch-{}", profile.slug))
+                .small()
+                .label("Switch & restart")
+                .on_click(move |_, window, cx| {
+                    handler(ProfileAction::Switch(target.clone()), window, cx);
+                })
+                .into_any_element(),
+        );
+    }
+    {
+        let handler = Rc::clone(on_action);
+        let target = slug.clone();
+        actions.push(
+            Button::new(format!("profile-rename-{}", profile.slug))
+                .ghost()
+                .small()
+                .label("Rename")
+                .on_click(move |_, window, cx| {
+                    handler(ProfileAction::BeginRename(target.clone()), window, cx);
+                })
+                .into_any_element(),
+        );
+    }
+    {
+        let handler = Rc::clone(on_action);
+        let target = slug.clone();
+        actions.push(
+            Button::new(format!("profile-avatar-{}", profile.slug))
+                .ghost()
+                .small()
+                .label(format!("Avatar: {}", profile.avatar.label()))
+                .tooltip("Cycle this profile's bundled avatar colour")
+                .on_click(move |_, window, cx| {
+                    handler(ProfileAction::CycleAvatar(target.clone()), window, cx);
+                })
+                .into_any_element(),
+        );
+    }
+    {
+        let handler = Rc::clone(on_action);
+        let target = slug.clone();
+        actions.push(
+            Button::new(format!("profile-pin-{}", profile.slug))
+                .ghost()
+                .small()
+                .label("PIN…")
+                .tooltip("Set, change or remove this profile's PIN")
+                .on_click(move |_, window, cx| {
+                    handler(ProfileAction::BeginPin(target.clone()), window, cx);
+                })
+                .into_any_element(),
+        );
+    }
+    if !profile.is_default() {
+        let handler = Rc::clone(on_action);
+        let target = slug.clone();
+        actions.push(
+            Button::new(format!("profile-delete-{}", profile.slug))
+                .ghost()
+                .small()
+                .label("Delete")
+                .on_click(move |_, window, cx| {
+                    handler(ProfileAction::BeginDelete(target.clone()), window, cx);
+                })
+                .into_any_element(),
+        );
+    }
+    h_flex().items_center().gap_2().children(actions)
+}
+
+/// One profile row: badge, labels, current marker, and its actions.
+fn profile_row(
+    profile: &Profile,
+    current_slug: &str,
+    on_action: &ProfileActionHandler,
+    cx: &mut App,
+) -> impl IntoElement {
+    let is_current = profile.slug == current_slug;
+
+    h_flex()
+        .items_center()
+        .gap_3()
+        .p_3()
+        .rounded_lg()
+        .bg(cx.theme().secondary)
+        .border_1()
+        .border_color(cx.theme().border)
+        .child(avatar_badge(profile, cx))
+        .child(
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .gap_0p5()
+                .child(
+                    div()
+                        .text_sm()
+                        .font_semibold()
+                        .text_color(cx.theme().foreground)
+                        .child(profile.label().to_string()),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(format!(
+                            "{} · {}",
+                            if profile.is_default() {
+                                "Default profile — canonical install".to_string()
+                            } else {
+                                format!("Slug: {}", profile.slug)
+                            },
+                            pin_status_label(profile.pin_status)
+                        )),
+                ),
+        )
+        .when(is_current, |row| {
+            row.child(
+                div()
+                    .px_2()
+                    .py_1()
+                    .rounded_md()
+                    .bg(cx.theme().primary)
+                    .text_color(cx.theme().primary_foreground)
+                    .text_xs()
+                    .font_semibold()
+                    .child("Current"),
+            )
+        })
+        .child(profile_row_actions(profile, is_current, on_action))
+}
+
+/// The Profiles section: current/list, create form, and the conditional
+/// rename/delete panels.
+fn render_profiles(section: &ProfilesSection<'_>, cx: &mut App) -> impl IntoElement {
+    let mut body = v_flex()
+        .gap_3()
+        .child(section_header(SECTION_TITLES[0], PROFILES_HELP, cx));
+
+    if let Some(message) = section.message {
+        body = body.child(
+            div()
+                .text_sm()
+                .text_color(cx.theme().primary)
+                .child(message.to_string()),
+        );
+    }
+    if section.ignored_entries > 0 {
+        body = body.child(
+            div()
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .child(format!(
+                    "{} entries in the profiles folder are not valid profile directories and are ignored.",
+                    section.ignored_entries
+                )),
+        );
+    }
+
+    for profile in section.profiles {
+        body = body.child(profile_row(
+            profile,
+            section.current_slug,
+            &section.on_action,
+            cx,
+        ));
+    }
+
+    body = body.child(profile_create_panel(section, cx));
+    if let Some(target) = section.rename_target {
+        body = body.child(profile_rename_panel(section, target, cx));
+    }
+    if let Some(target) = section.delete_target {
+        body = body.child(profile_delete_panel(section, target, cx));
+    }
+    if let Some(target) = section.pin_target {
+        body = body.child(profile_pin_panel(section, target, cx));
+    }
+    body
+}
+
+/// One action button wired to the shell's profile-action handler.
+fn action_button(
+    id: &str,
+    label: &str,
+    primary: bool,
+    action: ProfileAction,
+    on_action: &ProfileActionHandler,
+) -> gpui_kit::AnyElement {
+    let handler = Rc::clone(on_action);
+    let button = Button::new(id.to_string())
+        .small()
+        .label(label.to_string())
+        .on_click(move |_, window, cx| handler(action.clone(), window, cx));
+    if primary {
+        button.primary().into_any_element()
+    } else {
+        button.ghost().into_any_element()
+    }
+}
+
+/// Shared flat panel shell for the Profiles sub-panels.
+fn profile_panel_shell(title: String, cx: &mut App) -> gpui_kit::Div {
+    let _ = cx;
+    div()
+        .flex()
+        .flex_col()
+        .gap_2()
+        .p_3()
+        .rounded_lg()
+        .bg(cx.theme().secondary)
+        .border_1()
+        .border_color(cx.theme().border)
+        .child(
+            div()
+                .text_sm()
+                .font_semibold()
+                .text_color(cx.theme().foreground)
+                .child(title),
+        )
+}
+
+/// Create-profile form panel.
+fn profile_create_panel(section: &ProfilesSection<'_>, cx: &mut App) -> impl IntoElement {
+    let avatar_button = {
+        let handler = Rc::clone(&section.on_action);
+        Button::new("profile-new-avatar")
+            .small()
+            .label(format!("Avatar: {}", section.new_avatar.label()))
+            .on_click(move |_, window, cx| handler(ProfileAction::NextAvatar, window, cx))
+    };
+    profile_panel_shell("Create profile".to_string(), cx)
+        .child(
+            div()
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .child("Slug: 1–32 lowercase letters, digits or dashes, starting and ending with a letter or digit. The slug is permanent."),
+        )
+        .child(Input::new(section.new_slug_input).id("profile-new-slug"))
+        .child(Input::new(section.new_name_input).id("profile-new-name"))
+        .child(
+            h_flex()
+                .items_center()
+                .gap_2()
+                .child(avatar_button)
+                .child(action_button(
+                    "profile-create",
+                    "Create profile",
+                    true,
+                    ProfileAction::Create,
+                    &section.on_action,
+                )),
+        )
+}
+
+/// Rename display-name panel for the pending target.
+fn profile_rename_panel(
+    section: &ProfilesSection<'_>,
+    target: &str,
+    cx: &mut App,
+) -> impl IntoElement {
+    let label = section
+        .profiles
+        .iter()
+        .find(|profile| profile.slug == target)
+        .map_or_else(|| target.to_string(), |profile| profile.label().to_string());
+    profile_panel_shell(format!("Rename display name for {label}"), cx)
+        .child(Input::new(section.rename_input).id("profile-rename-name"))
+        .child(
+            h_flex()
+                .gap_2()
+                .child(action_button(
+                    "profile-rename-save",
+                    "Save name",
+                    true,
+                    ProfileAction::ApplyRename,
+                    &section.on_action,
+                ))
+                .child(action_button(
+                    "profile-rename-cancel",
+                    "Cancel",
+                    false,
+                    ProfileAction::CancelRename,
+                    &section.on_action,
+                )),
+        )
+}
+
+/// Typed-confirmation delete panel for the pending target.
+fn profile_delete_panel(
+    section: &ProfilesSection<'_>,
+    target: &str,
+    cx: &mut App,
+) -> impl IntoElement {
+    profile_panel_shell(format!("Delete profile \u{201c}{target}\u{201d} permanently?"), cx)
+        .child(
+            div()
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .child(format!(
+                    "This removes only profiles/{target}/ (history, watchlist, recents, settings, metadata). Type {target} to confirm."
+                )),
+        )
+        .child(Input::new(section.delete_input).id("profile-delete-confirm"))
+        .child(
+            h_flex()
+                .gap_2()
+                .child(action_button(
+                    "profile-delete-confirm-button",
+                    "Delete permanently",
+                    false,
+                    ProfileAction::ConfirmDelete,
+                    &section.on_action,
+                ))
+                .child(action_button(
+                    "profile-delete-cancel",
+                    "Cancel",
+                    false,
+                    ProfileAction::CancelDelete,
+                    &section.on_action,
+                )),
+        )
+}
+
+/// PIN panel for the pending target (issue #58): the fields offered follow
+/// the profile's stored status — set (unprotected), change/remove with the
+/// current PIN (protected), or reset (corrupt block). The shell reads the
+/// masked inputs and calls `profile_service`; PINs are never displayed or
+/// echoed back here.
+fn profile_pin_panel(
+    section: &ProfilesSection<'_>,
+    target: &str,
+    cx: &mut App,
+) -> impl IntoElement {
+    let profile = section
+        .profiles
+        .iter()
+        .find(|profile| profile.slug == target);
+    let (label, status) = profile.map_or_else(
+        || (target.to_string(), PinStatus::Unprotected),
+        |profile| (profile.label().to_string(), profile.pin_status),
+    );
+    let mut panel = profile_panel_shell(format!("PIN for {label}"), cx).child(
+        div()
+            .text_xs()
+            .text_color(cx.theme().muted_foreground)
+            .child(match status {
+                PinStatus::Unprotected => "At startup this profile will ask for its PIN before any of its state loads. At least 4 characters.",
+                PinStatus::Protected => "Enter the current PIN to change or remove it. At least 4 characters for a new PIN.",
+                PinStatus::Corrupt => "This profile's stored PIN data is damaged, so it stays locked. Setting a new PIN replaces the damaged data.",
+            }),
+    );
+    if status.is_protected() {
+        panel = panel.child(Input::new(section.pin_current_input).id("profile-pin-current"));
+    }
+    panel = panel
+        .child(Input::new(section.pin_new_input).id("profile-pin-new"))
+        .child(Input::new(section.pin_confirm_input).id("profile-pin-confirm"));
+    let apply_label = match status {
+        PinStatus::Protected => "Change PIN",
+        PinStatus::Corrupt => "Reset PIN",
+        PinStatus::Unprotected => "Set PIN",
+    };
+    let mut buttons = h_flex().gap_2().child(action_button(
+        "profile-pin-apply",
+        apply_label,
+        true,
+        ProfileAction::ApplyPin,
+        &section.on_action,
+    ));
+    if status.is_protected() {
+        buttons = buttons.child(action_button(
+            "profile-pin-remove",
+            "Remove PIN",
+            false,
+            ProfileAction::RemovePin,
+            &section.on_action,
+        ));
+    }
+    buttons = buttons.child(action_button(
+        "profile-pin-cancel",
+        "Cancel",
+        false,
+        ProfileAction::CancelPin,
+        &section.on_action,
+    ));
+    panel.child(buttons)
+}
+
+/// Boot PIN gate (issue #58): a full-surface lock screen shown instead of
+/// the shell until the active profile's PIN verifies. Presentational only
+/// — the shell owns the input, the throttle, and every load deferred
+/// behind this gate. A corrupt credential shows no input at all (nothing
+/// can verify against it; it fails closed).
+#[allow(clippy::too_many_arguments)]
+pub fn render_pin_gate(
+    label: &str,
+    message: Option<&str>,
+    corrupt: bool,
+    verifying: bool,
+    input: &Entity<InputState>,
+    on_unlock: SettingsHandler,
+    cx: &mut App,
+) -> impl IntoElement {
+    let mut card = v_flex()
+        .gap_3()
+        .p_6()
+        .w(gpui_kit::px(360.))
+        .rounded_lg()
+        .bg(cx.theme().secondary)
+        .border_1()
+        .border_color(cx.theme().border)
+        .child(
+            div()
+                .text_lg()
+                .font_semibold()
+                .text_color(cx.theme().foreground)
+                .child("Profile locked"),
+        )
+        .child(
+            div()
+                .text_sm()
+                .text_color(cx.theme().muted_foreground)
+                .child(format!(
+                    "{label} needs its PIN before its history and settings load."
+                )),
+        );
+    if corrupt {
+        card = card.child(
+            div()
+                .text_sm()
+                .text_color(cx.theme().muted_foreground)
+                .child("This profile's stored PIN data is damaged, so nothing can unlock it. Remove or fix the pin_phc entry in this profile's profile.json, or unlock another profile and reset the PIN from Settings → Profiles."),
+        );
+    } else {
+        card = card.child(Input::new(input).id("pin-gate-input")).child(
+            div().child(
+                Button::new("pin-gate-unlock")
+                    .primary()
+                    .label(if verifying { "Checking…" } else { "Unlock" })
+                    .on_click(move |_, window, cx| on_unlock(window, cx)),
+            ),
+        );
+    }
+    if let Some(message) = message {
+        card = card.child(
+            div()
+                .text_sm()
+                .text_color(cx.theme().primary)
+                .child(message.to_string()),
+        );
+    }
+    div()
+        .flex_1()
+        .size_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(card)
+}
 
 /// One read-only settings row: label + current effective value.
 fn row(label: &str, value: &str, cx: &mut App) -> impl IntoElement {

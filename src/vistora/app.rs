@@ -639,7 +639,84 @@ pub struct VistoraView {
     /// value are stale no-ops.
     serve_generation: u64,
     watchlist: Vec<WatchlistItem>,
+    /// Manual collections (issue #59) for the active profile, loaded
+    /// like the watchlist (name-visible only) and refreshed after
+    /// every mutation; empty while PIN-locked or boot-blocked.
+    collections: Vec<Collection>,
+    /// Like/dislike ratings (issue #65) for the active profile,
+    /// loaded like the watchlist (visible titles only) and refreshed
+    /// after every mutation; empty while PIN-locked or boot-blocked,
+    /// and never loaded while `pin_gate.is_some()`.
+    ratings: Vec<RatingItem>,
+    /// Collection id open on the Collection page, when any.
+    selected_collection: Option<String>,
+    /// Retained new-collection name field (Library create row +
+    /// Details create-and-add share this one entity — the pages are
+    /// never mounted together).
+    collection_new_name_input: Entity<InputState>,
+    /// Retained rename field for the Collection page panel.
+    collection_rename_input: Entity<InputState>,
+    /// Pending rename target (collection id), mirroring Profiles.
+    collection_rename_target: Option<String>,
+    /// Pending delete-confirmation target (collection id).
+    collection_delete_target: Option<String>,
     status: Option<String>,
+    /// Active profile metadata (issue #57) for the topbar chip: display
+    /// name/avatar loaded from the profile selected at boot.
+    current_profile: Profile,
+    /// Listed profiles (default first) and the count of non-conforming
+    /// entries in `profiles/`, refreshed after every profile operation.
+    profiles: Vec<Profile>,
+    profiles_ignored: usize,
+    /// Avatar choice applied to the next created profile.
+    profile_new_avatar: Avatar,
+    /// Retained profile form fields.
+    profile_new_slug: Entity<InputState>,
+    profile_new_name: Entity<InputState>,
+    profile_rename_input: Entity<InputState>,
+    profile_delete_input: Entity<InputState>,
+    /// Pending rename/delete-confirmation targets (slug).
+    profile_rename_target: Option<String>,
+    profile_delete_target: Option<String>,
+    /// Last profile-operation outcome (validation errors included).
+    profile_message: Option<String>,
+    /// Issue #51 fail-closed boot: `Some(message)` when the explicit
+    /// profile (env or canonical settings) was invalid or its dir
+    /// failed symlink containment. While set, no profile state is
+    /// loaded or written this boot (history/watchlist/recents/settings
+    /// saves are refused); the message is shown via `status`.
+    profile_boot_error: Option<String>,
+    /// Issue #58 PIN gate: `Some` while the boot-selected profile is
+    /// PIN-protected (or its credential block is corrupt) and unverified.
+    /// While set, the gate surface replaces the shell and no profile
+    /// history/settings/recents/watchlist load and no save runs — the
+    /// same fail-closed shape as `profile_boot_error`, with an unlock
+    /// path. Cleared only by a correct PIN (see `submit_pin_gate`).
+    pin_gate: Option<PinGateState>,
+    /// Retained masked PIN field for the boot gate.
+    pin_gate_input: Entity<InputState>,
+    /// Retained masked PIN-panel fields (Settings → Profiles, #58).
+    profile_pin_current: Entity<InputState>,
+    profile_pin_new: Entity<InputState>,
+    profile_pin_confirm: Entity<InputState>,
+    /// Pending PIN-panel target slug.
+    profile_pin_target: Option<String>,
+}
+
+/// Boot PIN-gate state (issue #58): which profile is locked, the in-memory
+/// attempt throttle, and the generic surface message. Holds no credential
+/// material — verification re-reads the stored Argon2id PHC via
+/// `profile_service::verify_pin`.
+struct PinGateState {
+    slug: String,
+    label: String,
+    corrupt: bool,
+    throttle: PinThrottle,
+    message: Option<String>,
+    /// A background verification is in flight (issue #58 follow-up):
+    /// repeat submits are ignored until it completes, so the Argon2id
+    /// hash never runs on the UI thread.
+    verifying: bool,
 }
 
 /// Consecutive empty player polls (at ~700ms each) after which a
@@ -1523,6 +1600,23 @@ struct SettingsInputs {
     ytdlp: Entity<InputState>,
     tmdb_key: Entity<InputState>,
     vpn: Entity<InputState>,
+    /// Artwork-cache cap field (issue #68).
+    artwork_cap: Entity<InputState>,
+    /// Backup path field (issue #68).
+    backup_path: Entity<InputState>,
+}
+
+/// Retained Profiles form fields (issue #57), built by
+/// `VistoraView::new_profile_inputs`.
+struct ProfileInputs {
+    new_slug: Entity<InputState>,
+    new_name: Entity<InputState>,
+    rename: Entity<InputState>,
+    delete: Entity<InputState>,
+    /// Masked PIN-panel fields (issue #58).
+    pin_current: Entity<InputState>,
+    pin_new: Entity<InputState>,
+    pin_confirm: Entity<InputState>,
 }
 
 impl VistoraView {
@@ -1578,6 +1672,45 @@ impl VistoraView {
             ytdlp,
             tmdb_key,
             vpn,
+            artwork_cap,
+            backup_path,
+        }
+    }
+
+    /// Retained Profiles form fields (issue #57).
+    fn new_profile_inputs(window: &mut Window, cx: &mut Context<Self>) -> ProfileInputs {
+        let new_slug =
+            cx.new(|cx| InputState::new(window, cx).placeholder("New profile slug (e.g. alice)"));
+        let new_name =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Display name (optional)"));
+        let rename = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("Display name (blank shows the slug)")
+        });
+        let delete =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Type the slug to confirm"));
+        let pin_current = cx.new(|cx| {
+            InputState::new(window, cx)
+                .masked(true)
+                .placeholder("Current PIN")
+        });
+        let pin_new = cx.new(|cx| {
+            InputState::new(window, cx)
+                .masked(true)
+                .placeholder("New PIN")
+        });
+        let pin_confirm = cx.new(|cx| {
+            InputState::new(window, cx)
+                .masked(true)
+                .placeholder("Confirm new PIN")
+        });
+        ProfileInputs {
+            new_slug,
+            new_name,
+            rename,
+            delete,
+            pin_current,
+            pin_new,
+            pin_confirm,
         }
     }
 
@@ -1702,25 +1835,92 @@ impl VistoraView {
             last_page_key: String::new(),
             last_mouse_pos: None,
             served_player: None,
+            served_live_stats: None,
+            webview_build_outcome: diagnostics_service::WebViewBuildOutcome::NotAttempted,
+            storage_confirm: None,
+            storage_message: None,
             remuxed_player_path: None,
             tracked_player_html_path: None,
             player_subtitle_lang: None,
             player_subtitle_explicit: false,
             serve_generation: 0,
-            watchlist: visible_watchlist_items(
-                watchlist_service::list(),
-                crate::moderation::admin_override(),
-            ),
-            status: None,
+            watchlist: initial_watchlist,
+            collections: initial_collections,
+            ratings: initial_ratings,
+            selected_collection: None,
+            collection_new_name_input: collection_new_name,
+            collection_rename_input: collection_rename,
+            collection_rename_target: None,
+            collection_delete_target: None,
+            status: profile_boot_error.clone(),
+            current_profile,
+            profiles: profile_list.profiles,
+            profiles_ignored: profile_list.ignored_entries,
+            profile_new_avatar: Avatar::default(),
+            profile_new_slug: profile_inputs.new_slug,
+            profile_new_name: profile_inputs.new_name,
+            profile_rename_input: profile_inputs.rename,
+            profile_delete_input: profile_inputs.delete,
+            profile_rename_target: None,
+            profile_delete_target: None,
+            profile_message: None,
+            profile_boot_error,
+            pin_gate,
+            pin_gate_input,
+            profile_pin_current: profile_inputs.pin_current,
+            profile_pin_new: profile_inputs.pin_new,
+            profile_pin_confirm: profile_inputs.pin_confirm,
+            profile_pin_target: None,
         };
-        view.load_history(cx);
-        view.load_library(cx);
-        view.load_diagnostics(cx);
-        view.load_trending(cx);
+        // Issue #61: seed the search-within field from the restored
+        // filter set's query (`set_value` emits no `Change`, so the
+        // subscription does not echo it back).
+        let boot_query = view.catalog_filters.query.clone();
+        if !boot_query.is_empty() {
+            let explore_query = view.explore_query.clone();
+            explore_query.update(cx, |state, cx| {
+                state.set_value(boot_query, window, cx);
+            });
+        }
+        if view.profile_boot_error.is_none() && view.pin_gate.is_none() {
+            view.load_history(cx);
+        }
+        // Issue #58: while PIN-locked, every load stays deferred until
+        // `finish_pin_unlock` runs them after a correct PIN. (The
+        // boot-error path keeps its existing library/diagnostics/
+        // trending loads in the branch below — unchanged by this gate.)
+        if view.pin_gate.is_none() {
+            view.load_library(cx);
+            view.load_diagnostics(cx);
+            view.load_trending(cx);
+        } else {
+            let handle = gpui_kit::Focusable::focus_handle(view.pin_gate_input.read(cx), cx);
+            handle.focus(window, cx);
+        }
+        // Issue #68 startup orphan sweep: background and
+        // unconditional — PIN/boot gates do not apply because it
+        // touches only machine temp space under our own known temp
+        // names, never profile data (see `storage_service`).
+        let sweep_task = cx.spawn(async move |_this, cx| {
+            let report = cx
+                .background_spawn(async { storage_service::sweep_expired_temps() })
+                .await;
+            if report.removed_entries > 0 || report.refused_roots > 0 {
+                tracing::info!(
+                    removed = report.removed_entries,
+                    refused = report.refused_roots,
+                    "storage: startup expired-temp sweep"
+                );
+            }
+        });
+        view.tasks.push(sweep_task);
         view
     }
 
     fn load_trending(&mut self, cx: &mut Context<Self>) {
+        if self.pin_gate.is_some() {
+            return; // issue #58: locked profiles load nothing
+        }
         let allow_override = crate::moderation::admin_override();
         let task = cx.spawn(async move |this, cx| {
             let (movies, tv, popular_movies, popular_tv) = cx
@@ -5514,23 +5714,612 @@ impl VistoraView {
                 set_search_filters: on_set_search_filters,
                 set_explore_source: on_set_explore_source,
                 load_more_explore: on_load_more_explore,
+                save_filter_preset: on_save_filter_preset,
+                delete_filter_preset: on_delete_filter_preset,
                 recent_search: on_recent_search,
+                clear_search_recents: on_clear_search_recents,
+                profile_action: on_profile_action,
+                storage_action: on_storage_action,
+                collection_action: on_collection_action,
                 save_settings: on_save_settings,
                 cycle_quality: on_cycle_quality,
                 cycle_playback: on_cycle_playback,
+                toggle_autoplay: on_toggle_autoplay,
+                cycle_autoplay_countdown: on_cycle_autoplay_countdown,
+                cycle_subtitle_size: on_cycle_subtitle_size,
+                subtitle_delay_down: on_subtitle_delay_down,
+                subtitle_delay_up: on_subtitle_delay_up,
                 report: on_report,
+                rate: on_rate,
                 player: on_player,
                 rescan_library: on_rescan_library,
+                cancel_library_scan: on_cancel_library_scan,
+                toggle_duplicate_view: on_toggle_duplicate_view,
+                toggle_hash_duplicates: on_toggle_hash_duplicates,
+                hash_duplicate_action: on_hash_duplicate_action,
+                toggle_hash_setting: on_toggle_hash_setting,
             },
         )
     }
 
+    /// Refresh the profile list from disk after a mutation (#57).
+    fn refresh_profiles(&mut self) {
+        let list = profile_service::list();
+        self.profiles = list.profiles;
+        self.profiles_ignored = list.ignored_entries;
+    }
+
+    /// Raw (untrimmed) retained-input value: PINs are compared verbatim,
+    /// unlike the trimmed form fields (`input_value`).
+    fn raw_input_value(input: &Entity<InputState>, cx: &mut Context<Self>) -> String {
+        input.read(cx).value().to_string()
+    }
+
+    /// Submit the boot PIN gate (issue #58): enforce the in-memory
+    /// exponential-backoff throttle first (refused attempts during the
+    /// wait neither hash nor escalate it), then verify via
+    /// `profile_service`. The typed PIN is cleared from the field
+    /// immediately and never logged. Wrong PINs get the generic
+    /// `PIN_INCORRECT_MESSAGE`; a correct PIN (or a profile whose PIN
+    /// was removed externally mid-boot) unlocks via `finish_pin_unlock`.
+    /// Like every other profile mutation in this shell, verification
+    /// runs synchronously on this explicit user action — the throttle
+    /// above is what keeps repeated hashing off the UI thread.
+    fn submit_pin_gate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(gate) = &self.pin_gate else {
+            return;
+        };
+        if gate.corrupt || gate.verifying {
+            return; // nothing can verify against a corrupt block; one
+                    // verification at a time (issue #58 follow-up)
+        }
+        let now = Instant::now();
+        let retry_after = gate.throttle.retry_after(now);
+        if !retry_after.is_zero() {
+            let secs = retry_after.as_secs() + u64::from(retry_after.subsec_millis() > 0);
+            if let Some(gate) = &mut self.pin_gate {
+                gate.message = Some(format!(
+                    "Too many incorrect attempts. Try again in {secs}s."
+                ));
+            }
+            // Never leave a refused guess sitting in the field.
+            Self::clear_input(&self.pin_gate_input.clone(), window, cx);
+            cx.notify();
+            return;
+        }
+        let slug = gate.slug.clone();
+        let pin = Self::raw_input_value(&self.pin_gate_input.clone(), cx);
+        Self::clear_input(&self.pin_gate_input.clone(), window, cx);
+        if let Some(gate) = &mut self.pin_gate {
+            gate.verifying = true;
+            gate.message = None;
+        }
+        cx.notify();
+        // Verify off the UI thread (issue #58 follow-up): Argon2id
+        // costs ~10^2 ms by design and must not hitch the GPUI thread.
+        // The throttle was already consulted above, so refused
+        // attempts never reach the hasher; completion records the
+        // outcome (failure backoff starts at completion time).
+        let task = cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_spawn(async move { profile_service::verify_pin(&slug, &pin) })
+                .await;
+            let _ = this.update_in(cx, |view, window, cx| {
+                view.complete_pin_gate(result, window, cx);
+            });
+        });
+        self.tasks.push(task);
+    }
+
+    /// Apply a finished background PIN verification (issue #58).
+    fn complete_pin_gate(
+        &mut self,
+        result: Result<PinVerify, String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match result {
+            Ok(PinVerify::Correct | PinVerify::Unprotected) => {
+                self.finish_pin_unlock(window, cx);
+                return;
+            }
+            Ok(PinVerify::Incorrect) => {
+                if let Some(gate) = &mut self.pin_gate {
+                    gate.verifying = false;
+                    gate.throttle.record_failure(Instant::now());
+                    gate.message = Some(profile_service::PIN_INCORRECT_MESSAGE.to_string());
+                }
+            }
+            Ok(PinVerify::Corrupt) => {
+                if let Some(gate) = &mut self.pin_gate {
+                    gate.verifying = false;
+                    gate.corrupt = true;
+                    gate.message =
+                        Some("This profile's PIN data is damaged and it stays locked.".to_string());
+                }
+            }
+            Err(_) => {
+                // Containment/IO trouble verifying: stay locked behind
+                // the same generic surface, never a detail that could
+                // carry credential material.
+                if let Some(gate) = &mut self.pin_gate {
+                    gate.verifying = false;
+                    gate.message = Some(profile_service::PIN_INCORRECT_MESSAGE.to_string());
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    /// Complete a correct-PIN unlock (issue #58): drop the gate, load the
+    /// real boot settings (replacing the blank locked placeholder), seed
+    /// the settings form from them, populate the deferred recents and
+    /// watchlist, and only now run the deferred background loads. If the
+    /// boot settings unexpectedly fail closed now (the profile changed
+    /// under us), degrade to the #51 boot-error surface instead of
+    /// loading anything.
+    fn finish_pin_unlock(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(gate) = self.pin_gate.take() else {
+            return;
+        };
+        match settings_service::load_for_boot() {
+            Ok(loaded) => {
+                self.settings = loaded;
+                self.seed_settings_inputs(window, cx);
+                // Issue #61: only now (gate cleared) does the persisted
+                // filter set load into the view; re-seed the
+                // search-within field from its restored query.
+                self.catalog_filters = self.settings.catalog_filters.clone();
+                let query = self.catalog_filters.query.clone();
+                let explore_query = self.explore_query.clone();
+                explore_query.update(cx, |state, cx| {
+                    state.set_value(query, window, cx);
+                });
+            }
+            Err(message) => {
+                self.settings = UserSettings {
+                    profile: gate.slug.clone(),
+                    ..UserSettings::default()
+                };
+                self.profile_boot_error = Some(message.clone());
+                self.status = Some(message);
+                cx.notify();
+                return;
+            }
+        }
+        self.recent_searches = search_recents::list();
+        self.recent_commands = palette_service::list();
+        self.watchlist = visible_watchlist_items(
+            watchlist_service::list(),
+            crate::moderation::admin_override(),
+        );
+        // Issue #59: collections load only now that the PIN gate is
+        // cleared (the gate was taken above), like the watchlist.
+        self.collections = visible_collections(
+            collections_service::list(),
+            crate::moderation::admin_override(),
+        );
+        // Issue #65: ratings load only now that the PIN gate is
+        // cleared (the gate was taken above), like the watchlist.
+        self.ratings =
+            visible_rating_items(ratings_service::list(), crate::moderation::admin_override());
+        self.load_history(cx);
+        self.load_library(cx);
+        self.load_diagnostics(cx);
+        self.load_trending(cx);
+    }
+
+    /// Re-seed the retained settings form fields from `self.settings`
+    /// (used when the PIN gate unlocks: the form was built from the
+    /// blank locked placeholder). `set_value` emits no `Change` event,
+    /// so no debounce/search side effects fire.
+    fn seed_settings_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let seed = [
+            (self.settings_player.clone(), self.settings.player.clone()),
+            (
+                self.settings_subtitle.clone(),
+                self.settings.subtitle_lang.clone().unwrap_or_default(),
+            ),
+            (
+                self.settings_library.clone(),
+                self.settings.library_dirs.join("; "),
+            ),
+            (
+                self.settings_ytdlp.clone(),
+                self.settings.ytdlp_bin.clone().unwrap_or_default(),
+            ),
+            (
+                self.settings_tmdb.clone(),
+                self.settings.tmdb_api_key.clone().unwrap_or_default(),
+            ),
+            (
+                self.settings_vpn.clone(),
+                self.settings.vpn_iface.clone().unwrap_or_default(),
+            ),
+            (
+                self.settings_artwork_cap.clone(),
+                self.settings.artwork_cache_cap_mib.to_string(),
+            ),
+        ];
+        for (input, value) in seed {
+            input.update(cx, |state, cx| {
+                state.set_value(value, window, cx);
+            });
+        }
+    }
+
+    /// Clear the three masked PIN-panel fields.
+    fn clear_pin_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        Self::clear_input(&self.profile_pin_current.clone(), window, cx);
+        Self::clear_input(&self.profile_pin_new.clone(), window, cx);
+        Self::clear_input(&self.profile_pin_confirm.clone(), window, cx);
+    }
+
+    /// Shared Settings PIN-panel completion: on success refresh the
+    /// profile list (and the current-profile chip when the panel targeted
+    /// it) and close the panel; the caller clears the masked fields.
+    fn finish_pin_panel_op(&mut self, result: Result<Profile, String>, success: &str) {
+        match result {
+            Ok(profile) => {
+                if profile.slug == self.current_profile.slug {
+                    self.current_profile = profile.clone();
+                }
+                self.refresh_profiles();
+                self.profile_pin_target = None;
+                self.profile_message = Some(format!("{success} {}", profile.label()));
+            }
+            Err(error) => self.profile_message = Some(error),
+        }
+    }
+
+    /// Apply the PIN panel (issue #58): set for an unprotected profile,
+    /// reset for a corrupt one, change (current PIN required) for a
+    /// protected one. New/confirm mismatch is refused before any hashing.
+    fn apply_profile_pin(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(slug) = self.profile_pin_target.clone() else {
+            return;
+        };
+        let new_pin = Self::raw_input_value(&self.profile_pin_new.clone(), cx);
+        let confirm = Self::raw_input_value(&self.profile_pin_confirm.clone(), cx);
+        if new_pin != confirm {
+            self.profile_message = Some("PINs do not match".to_string());
+            cx.notify();
+            return;
+        }
+        let status = self
+            .profiles
+            .iter()
+            .find(|profile| profile.slug == slug)
+            .map(|profile| profile.pin_status);
+        let result = match status {
+            Some(PinStatus::Protected) => {
+                let current = Self::raw_input_value(&self.profile_pin_current.clone(), cx);
+                profile_service::change_pin(&slug, &current, &new_pin)
+            }
+            // Unprotected sets, corrupt resets — both are `set_pin`;
+            // a stale status is still guarded inside the service.
+            _ => profile_service::set_pin(&slug, &new_pin),
+        };
+        let cleared = result.is_ok();
+        self.finish_pin_panel_op(result, "PIN updated for");
+        if cleared {
+            self.clear_pin_inputs(window, cx);
+        }
+    }
+
+    /// Remove the pending target's PIN (issue #58; current PIN required).
+    fn remove_profile_pin(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(slug) = self.profile_pin_target.clone() else {
+            return;
+        };
+        let current = Self::raw_input_value(&self.profile_pin_current.clone(), cx);
+        let result = profile_service::remove_pin(&slug, &current);
+        let cleared = result.is_ok();
+        self.finish_pin_panel_op(result, "PIN removed for");
+        if cleared {
+            self.clear_pin_inputs(window, cx);
+        }
+    }
+
+    /// Handle a Profiles-section action (#57). CRUD goes through
+    /// `profile_service`; switching persists the boot selection and
+    /// restarts the process (a live swap of the load-once view state is
+    /// unsafe — selection is a process-global env mirrored at boot).
+    fn handle_profile_action(
+        &mut self,
+        action: pages::settings::ProfileAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use pages::settings::ProfileAction;
+        if let Some(error) = self.profile_boot_error.clone() {
+            self.status = Some(error);
+            cx.notify();
+            return;
+        }
+        if self.pin_gate.is_some() {
+            // Issue #58: the gate surface replaces the shell while
+            // locked, so profile actions are unreachable — defense in
+            // depth, mirroring the boot-error refusal above.
+            self.profile_message = Some("Unlock the profile PIN first".to_string());
+            cx.notify();
+            return;
+        }
+        match action {
+            ProfileAction::Create => self.create_profile_from_inputs(window, cx),
+            ProfileAction::NextAvatar => {
+                self.profile_new_avatar = self.profile_new_avatar.next();
+            }
+            ProfileAction::BeginRename(slug) => {
+                self.profile_rename_target = Some(slug);
+                self.profile_message = None;
+            }
+            ProfileAction::ApplyRename => self.apply_profile_rename(window, cx),
+            ProfileAction::CancelRename => self.profile_rename_target = None,
+            ProfileAction::BeginDelete(slug) => {
+                self.profile_delete_target = Some(slug);
+                self.profile_message = None;
+            }
+            ProfileAction::ConfirmDelete => self.confirm_profile_delete(window, cx),
+            ProfileAction::CancelDelete => self.profile_delete_target = None,
+            ProfileAction::CycleAvatar(slug) => self.cycle_profile_avatar(&slug),
+            ProfileAction::BeginPin(slug) => {
+                self.profile_pin_target = Some(slug);
+                self.profile_message = None;
+            }
+            ProfileAction::CancelPin => {
+                self.profile_pin_target = None;
+                self.clear_pin_inputs(window, cx);
+            }
+            ProfileAction::ApplyPin => self.apply_profile_pin(window, cx),
+            ProfileAction::RemovePin => self.remove_profile_pin(window, cx),
+            ProfileAction::Switch(slug) => match profile_service::set_default(&slug) {
+                Ok(()) => {
+                    cx.restart();
+                    return;
+                }
+                Err(error) => self.profile_message = Some(error),
+            },
+        }
+        cx.notify();
+    }
+
+    /// Handle a Storage-section action (issue #68): two-step
+    /// confirmations for the destructive ops, background execution
+    /// (never the UI thread), count-reporting result messages, and
+    /// the same PIN/boot guards as every other mutation. Clears and
+    /// the sweep refresh the diagnostics snapshot so sizes update;
+    /// a successful import reloads the restored state files.
+    fn handle_storage_action(
+        &mut self,
+        action: pages::settings::StorageAction,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use pages::settings::{StorageAction, StorageConfirm};
+        if let Some(error) = self.profile_boot_error.clone() {
+            self.storage_message = Some(error);
+            cx.notify();
+            return;
+        }
+        if self.pin_gate.is_some() {
+            self.storage_message = Some("Unlock the profile PIN first".to_string());
+            cx.notify();
+            return;
+        }
+        match action {
+            StorageAction::BeginClearArtwork => {
+                self.storage_confirm = Some(StorageConfirm::ClearArtwork);
+                self.storage_message = None;
+            }
+            StorageAction::BeginClearTvmaze => {
+                self.storage_confirm = Some(StorageConfirm::ClearTvmaze);
+                self.storage_message = None;
+            }
+            StorageAction::BeginCleanTemps => {
+                self.storage_confirm = Some(StorageConfirm::CleanTemps);
+                self.storage_message = None;
+            }
+            StorageAction::BeginImport => {
+                self.storage_confirm = Some(StorageConfirm::ImportBackup);
+                self.storage_message = None;
+            }
+            StorageAction::CancelConfirm => self.storage_confirm = None,
+            StorageAction::ConfirmClearArtwork => {
+                self.spawn_storage_op(cx, false, move || {
+                    storage_service::clear_artwork_cache()
+                        .map(|report| storage_clear_message("Artwork cache cleared", &report))
+                });
+            }
+            StorageAction::ConfirmClearTvmaze => {
+                self.spawn_storage_op(cx, false, move || {
+                    storage_service::clear_tvmaze_cache()
+                        .map(|report| storage_clear_message("TVMaze cache cleared", &report))
+                });
+            }
+            StorageAction::ConfirmCleanTemps => {
+                self.spawn_storage_op(cx, false, move || {
+                    let report = storage_service::sweep_expired_temps();
+                    let refused = if report.refused_roots > 0 {
+                        format!(" ({} symlinked roots refused)", report.refused_roots)
+                    } else {
+                        String::new()
+                    };
+                    Ok(format!(
+                        "Expired temps cleaned: removed {} entries{refused}",
+                        report.removed_entries
+                    ))
+                });
+            }
+            StorageAction::ExportBackup => {
+                let state_dir = crate::backup::default_state_dir();
+                let destination = self.backup_path_from_input(cx);
+                self.spawn_storage_op(cx, false, move || {
+                    storage_service::export_to(&state_dir, &destination)
+                });
+            }
+            StorageAction::ConfirmImport => {
+                let state_dir = crate::backup::default_state_dir();
+                let source = self.backup_path_from_input(cx);
+                self.spawn_storage_op(cx, true, move || {
+                    storage_service::import_from(&state_dir, &source, true)
+                });
+            }
+        }
+        cx.notify();
+    }
+
+    /// The backup path field resolved against the active state dir
+    /// (blank means the default beside the state files).
+    fn backup_path_from_input(&self, cx: &mut Context<Self>) -> std::path::PathBuf {
+        let input = Self::input_value(&self.settings_backup_path.clone(), cx);
+        storage_service::resolve_backup_path(&input, &crate::backup::default_state_dir())
+    }
+
+    /// Run one confirmed storage operation on the background
+    /// executor; completion clears the pending confirmation, posts
+    /// the result message, refreshes diagnostics (sizes changed),
+    /// and — after a successful import (`reload_state`) — reloads
+    /// the restored settings/history/watchlist/recents so no stale
+    /// in-memory copy can overwrite the import on the next save.
+    fn spawn_storage_op(
+        &mut self,
+        cx: &mut Context<Self>,
+        reload_state: bool,
+        work: impl FnOnce() -> Result<String, String> + Send + 'static,
+    ) {
+        self.storage_confirm = None;
+        self.storage_message = Some("Working…".to_string());
+        let task = cx.spawn(async move |this, cx| {
+            let result = cx.background_spawn(async move { work() }).await;
+            let _ = this.update_in(cx, move |view, window, cx| {
+                let succeeded = result.is_ok();
+                view.storage_message = Some(match &result {
+                    Ok(message) => message.clone(),
+                    Err(error) => format!("Storage operation failed: {error}"),
+                });
+                if reload_state && succeeded {
+                    // The active boot profile stays authoritative
+                    // this process even if the imported settings
+                    // file names another profile (backups are
+                    // active-profile state; see storage docs).
+                    let active_slug = view.settings.profile.clone();
+                    let mut loaded = settings_service::load();
+                    loaded.profile = active_slug;
+                    view.settings = loaded;
+                    view.seed_settings_inputs(window, cx);
+                    view.catalog_filters = view.settings.catalog_filters.clone();
+                    view.recent_searches = search_recents::list();
+                    view.watchlist = visible_watchlist_items(
+                        watchlist_service::list(),
+                        crate::moderation::admin_override(),
+                    );
+                    view.load_history(cx);
+                }
+                view.load_diagnostics(cx);
+                cx.notify();
+            });
+        });
+        self.tasks.push(task);
+    }
+
+    fn input_value(input: &Entity<InputState>, cx: &mut Context<Self>) -> String {
+        input.read(cx).value().trim().to_string()
+    }
+
+    fn clear_input(input: &Entity<InputState>, window: &mut Window, cx: &mut Context<Self>) {
+        input.update(cx, |state, cx| {
+            state.set_value(String::new(), window, cx);
+        });
+    }
+
+    fn create_profile_from_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let slug = Self::input_value(&self.profile_new_slug.clone(), cx);
+        let name = Self::input_value(&self.profile_new_name.clone(), cx);
+        match profile_service::create(&slug, &name, self.profile_new_avatar) {
+            Ok(profile) => {
+                Self::clear_input(&self.profile_new_slug.clone(), window, cx);
+                Self::clear_input(&self.profile_new_name.clone(), window, cx);
+                self.refresh_profiles();
+                self.profile_message = Some(format!("Created profile {}", profile.label()));
+            }
+            Err(error) => self.profile_message = Some(error),
+        }
+    }
+
+    fn apply_profile_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(slug) = self.profile_rename_target.clone() else {
+            return;
+        };
+        let name = Self::input_value(&self.profile_rename_input.clone(), cx);
+        match profile_service::rename_display(&slug, &name) {
+            Ok(_profile) => {
+                self.profile_rename_target = None;
+                Self::clear_input(&self.profile_rename_input.clone(), window, cx);
+                self.refresh_profiles();
+                self.profile_message = Some(format!("Renamed {slug}"));
+            }
+            Err(error) => self.profile_message = Some(error),
+        }
+    }
+
+    fn confirm_profile_delete(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(slug) = self.profile_delete_target.clone() else {
+            return;
+        };
+        let typed = Self::input_value(&self.profile_delete_input.clone(), cx);
+        if typed != slug {
+            self.profile_message = Some(format!("Type {slug} exactly to delete it"));
+            return;
+        }
+        match profile_service::delete(&slug) {
+            Ok(()) => {
+                self.profile_delete_target = None;
+                Self::clear_input(&self.profile_delete_input.clone(), window, cx);
+                self.refresh_profiles();
+                self.profile_message = Some(format!("Deleted profile {slug}"));
+            }
+            Err(error) => self.profile_message = Some(error),
+        }
+    }
+
+    fn cycle_profile_avatar(&mut self, slug: &str) {
+        let current = self
+            .profiles
+            .iter()
+            .find(|profile| profile.slug == slug)
+            .map(|profile| profile.avatar);
+        if let Some(current) = current {
+            match profile_service::set_avatar(slug, current.next()) {
+                Ok(_) => {
+                    self.refresh_profiles();
+                    self.profile_message = None;
+                }
+                Err(error) => self.profile_message = Some(error),
+            }
+        }
+    }
+
     /// Persist the settings form values (quality keeps its cycled value).
     fn save_settings(&mut self, cx: &mut Context<Self>) {
+        if let Some(error) = self.profile_boot_error.clone() {
+            self.status = Some(error);
+            cx.notify();
+            return;
+        }
+        if self.pin_gate.is_some() {
+            self.status = Some("Unlock the profile PIN first".to_string());
+            cx.notify();
+            return; // issue #58: a locked profile writes nothing
+        }
         let read = |input: &Entity<InputState>, cx: &mut Context<Self>| {
             input.read(cx).value().trim().to_string()
         };
         let library_raw = read(&self.settings_library.clone(), cx);
+        // Issue #68: an unparseable cap keeps the current value and
+        // is reported in the saved-status line below (never silent).
+        let cap_parsed = read(&self.settings_artwork_cap.clone(), cx).parse::<u32>();
+        let cap_invalid = cap_parsed.is_err();
         let settings = UserSettings {
             player: read(&self.settings_player.clone(), cx),
             quality_cap: self.settings.quality_cap,
