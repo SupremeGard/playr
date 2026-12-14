@@ -77,6 +77,11 @@ const BACKUP_VERSION: u64 = 1;
 /// The one settings field stripped from exports (and from imports, as
 /// defense in depth): the plaintext TMDB API key.
 const SECRET_SETTINGS_KEY: &str = "tmdb_api_key";
+/// Profile-PIN credential key (issue #58) stripped the same way, as
+/// defense in depth: PIN material belongs only in a profile's
+/// `profile.json` — which is not one of the backup envelope's four
+/// files — and never in a settings section.
+const SECRET_PIN_KEY: &str = "pin_phc";
 
 /// The state directory holding all four state files: the parent of the
 /// default history path (the VISTORA services resolve their files the
@@ -740,6 +745,71 @@ mod tests {
             read_json(dst.path(), HISTORY_FILE)["entries"][0]["title"],
             json!("Sintel")
         );
+    }
+
+    #[test]
+    fn export_strips_pin_material_from_settings_and_profile_json() {
+        // Issue #58: PIN material must never ride a backup. It lives in
+        // `profile.json`, which is not one of the envelope's four files
+        // (proven here with a sibling `profile.json` in the state dir),
+        // and a smuggled `pin_phc` key in the settings section is
+        // stripped alongside `tmdb_api_key` as defense in depth.
+        let src = tempfile::tempdir().expect("tempdir");
+        let fake_phc = "$argon2id$v=19$m=19456,t=2,p=1$FAKESALTFAKE$FAKEHASHFAKE";
+        write(
+            src.path(),
+            SETTINGS_FILE,
+            &json!({
+                "theme": "dark",
+                "tmdb_api_key": SECRET,
+                "pin_phc": fake_phc,
+            })
+            .to_string(),
+        );
+        write(
+            src.path(),
+            "profile.json",
+            &json!({
+                "display_name": "Alice",
+                "avatar": "orbit",
+                "created_at": 1,
+                "pin_phc": fake_phc,
+            })
+            .to_string(),
+        );
+        let dest = src.path().join("backup.json");
+        export_backup(src.path(), &dest).expect("export");
+        let exported = fs::read_to_string(&dest).expect("read backup");
+        assert!(!exported.contains(fake_phc), "PIN hash leaked: {exported}");
+        assert!(
+            !exported.contains("pin_phc"),
+            "pin_phc key leaked: {exported}"
+        );
+        assert!(!exported.contains(SECRET), "secret leaked: {exported}");
+        let envelope: Value = serde_json::from_str(&exported).expect("parses");
+        assert_eq!(envelope["settings"], json!({ "theme": "dark" }));
+
+        // Defensively on the way in too: a hand-made backup cannot
+        // smuggle a `pin_phc` settings key onto disk.
+        let import_dir = tempfile::tempdir().expect("tempdir");
+        let smuggled = write(
+            import_dir.path(),
+            "smuggled.json",
+            &json!({
+                "app": "playr",
+                "version": 1,
+                "settings": { "theme": "dark", "pin_phc": fake_phc },
+            })
+            .to_string(),
+        );
+        import_backup(import_dir.path(), &smuggled, false).expect("import");
+        let imported =
+            fs::read_to_string(import_dir.path().join(SETTINGS_FILE)).expect("read settings");
+        assert!(
+            !imported.contains(fake_phc),
+            "PIN hash smuggled through import: {imported}"
+        );
+        assert!(!imported.contains("pin_phc"), "{imported}");
     }
 
     #[test]

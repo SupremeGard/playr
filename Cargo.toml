@@ -25,7 +25,7 @@ gui = ["dep:eframe"]
 # additive and non-default — the GPUI stack is large and platform-specific
 # (needs Rust 1.100+, now our MSRV), so the default CLI/release builds
 # must never pull it in.
-vistora = ["dep:gpui-kit", "dep:gpui-webview", "dep:wry"]
+vistora = ["dep:gpui-kit", "dep:gpui-webview", "dep:wry", "dep:argon2"]
 # UI integration tests for VISTORA (tests/vistora_ui.rs): enables gpui-kit's
 # test-support instrumentation only when explicitly opted in, so default
 # `cargo test` builds never compile the test harness.
@@ -118,6 +118,14 @@ gpui-kit = { version = "=0.13.0", optional = true }
 # must stay aligned with gpui-kit above.
 gpui-webview = { version = "=0.13.0", optional = true }
 wry = { version = "0.57.3", optional = true }
+# Profile PIN hashing (issue #58, Vistora only): RustCrypto Argon2id.
+# Pinned =0.6.0 (declares rust-version 1.85 in its registry metadata,
+# below this crate's 1.100 MSRV; verified with
+# `cargo check --features vistora` on rustc 1.100.1 before adoption —
+# see the #58 implementation report). Default features provide random
+# salt generation (`getrandom`) and the PHC string format; the stored
+# credential is that PHC string (salt + hash + params, no plaintext).
+argon2 = { version = "=0.6.0", optional = true }
 
 [dev-dependencies]
 assert_cmd = "2.0"

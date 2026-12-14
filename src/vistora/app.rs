@@ -1738,27 +1738,172 @@ impl VistoraView {
                     _ => {}
                 },
             );
+        // Command-palette filter field (issue #54): same retained-input
+        // pattern as the topbar search. Typing only re-filters (Change);
+        // Enter arrives as PressEnter and runs the selected command.
+        // Up/Down/Escape are handled by the root key-down listener.
+        let palette_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("Type a command…  ↑↓ to move, Enter to run, Esc to close")
+        });
+        let palette_subscription = cx.subscribe_in(
+            &palette_input,
+            window,
+            |this, state, event, window, cx| match event {
+                InputEvent::PressEnter { .. } => {
+                    this.run_selected_palette_command(window, cx);
+                }
+                InputEvent::Change => {
+                    let query = state.read(cx).value().to_string();
+                    this.on_palette_query_changed(&query, cx);
+                }
+                _ => {}
+            },
+        );
         let (explore_query, explore_query_subscription) = Self::new_explore_query(window, cx);
+        // Preset-name field (issue #61): Enter saves the current
+        // Explore/Library filter set under the typed name.
+        let filter_preset_name =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Preset name"));
+        let filter_preset_subscription = cx.subscribe_in(
+            &filter_preset_name,
+            window,
+            |this, _state, event, window, cx| {
+                if matches!(event, InputEvent::PressEnter { .. }) {
+                    this.submit_filter_preset_name(window, cx);
+                }
+            },
+        );
+        // Boot PIN-gate field (issue #58): masked, Enter submits. Only
+        // rendered while `pin_gate` is set; created unconditionally like
+        // every other retained input.
+        let pin_gate_input =
+            cx.new(|cx| InputState::new(window, cx).masked(true).placeholder("PIN"));
+        let pin_gate_subscription = cx.subscribe_in(
+            &pin_gate_input,
+            window,
+            |this, _state, event, window, cx| {
+                if matches!(event, InputEvent::PressEnter { .. }) {
+                    this.submit_pin_gate(window, cx);
+                }
+            },
+        );
 
-        // Profile boot (issue #32, core slice): `$PLAYR_PROFILE` wins,
-        // else the canonical settings file's `profile` field selects a
-        // named profile (see `settings_service::load_for_boot`). Mirror
-        // a settings-selected slug into the env var *before* any other
+        // Profile boot (issue #32 core slice; issue #51 fail-closed):
+        // `$PLAYR_PROFILE` wins, else the canonical settings file's
+        // `profile` field selects a named profile (see
+        // `settings_service::load_for_boot`). Mirror a
+        // settings-selected slug into the env var *before* any other
         // state loads below (recents/watchlist here, history/settings
         // on background threads), so every `*_path()` resolution —
         // including services this slice does not own — agrees on the
-        // active profile's `profiles/<slug>/` directory. An env value
-        // already present (valid or not) is left untouched: explicit
-        // env selection, including an invalid value meaning "default",
-        // outranks the settings selector. Default profile: no env
-        // change and every path stays at its canonical location.
-        let settings = settings_service::load_for_boot();
-        if std::env::var_os(crate::history::PROFILE_ENV).is_none_or(|value| value.is_empty())
-            && !settings.profile.is_empty()
+        // active profile's `profiles/<slug>/` directory. An explicitly
+        // invalid profile (env or canonical settings) or a symlinked
+        // `profiles/<slug>` fails closed: `profile_boot_error` carries
+        // the message (surfaced via `status`), no profile state is
+        // loaded, and every profile save path in this shell refuses
+        // for the rest of the boot — history is never silently
+        // recorded into the default profile. The legitimate
+        // profile-less default (nothing explicit set) boots normally.
+        let (settings, profile_boot_error) = match settings_service::load_for_boot() {
+            Ok(settings) => {
+                let env_blank = std::env::var_os(crate::history::PROFILE_ENV)
+                    .is_none_or(|value| value.to_string_lossy().trim().is_empty());
+                if env_blank && !settings.profile.is_empty() {
+                    std::env::set_var(crate::history::PROFILE_ENV, &settings.profile);
+                }
+                (settings, None)
+            }
+            Err(message) => (UserSettings::default(), Some(message)),
+        };
+        // Issue #58 PIN gate, layered on the #51 fail-closed boot above:
+        // when the boot-selected profile requires a PIN (protected, or a
+        // corrupt credential block — both fail closed), the gate replaces
+        // the shell and *nothing* of that profile loads into the view:
+        // the settings just loaded are discarded for a blank default
+        // carrying only the slug (the real settings reload on unlock in
+        // `finish_pin_unlock`), recents/watchlist stay empty, and the
+        // history/library/diagnostics/trending loads below are deferred
+        // until a correct PIN. A boot error (#51) takes precedence and
+        // never shows a gate. Switching to a protected profile persists
+        // the selection and restarts, so it lands here too.
+        let boot_profile = profile_service::load(&settings.profile)
+            .unwrap_or_else(|_| Profile::new(&settings.profile));
+        let pin_gate = if profile_boot_error.is_none() && boot_profile.pin_status.requires_unlock()
         {
-            std::env::set_var(crate::history::PROFILE_ENV, &settings.profile);
-        }
+            let corrupt = boot_profile.pin_status == PinStatus::Corrupt;
+            Some(PinGateState {
+                slug: settings.profile.clone(),
+                label: boot_profile.label().to_string(),
+                corrupt,
+                throttle: PinThrottle::new(),
+                verifying: false,
+                message: corrupt
+                    .then(|| "This profile's PIN data is damaged and it stays locked.".to_string()),
+            })
+        } else {
+            None
+        };
+        let pin_locked = pin_gate.is_some();
+        let settings = if pin_locked {
+            UserSettings {
+                profile: settings.profile.clone(),
+                ..UserSettings::default()
+            }
+        } else {
+            settings
+        };
+        let initial_recents = if profile_boot_error.is_some() || pin_locked {
+            Vec::new()
+        } else {
+            search_recents::list()
+        };
+        let initial_recent_commands = if profile_boot_error.is_some() || pin_locked {
+            Vec::new()
+        } else {
+            palette_service::list()
+        };
+        let initial_watchlist = if profile_boot_error.is_some() || pin_locked {
+            Vec::new()
+        } else {
+            visible_watchlist_items(
+                watchlist_service::list(),
+                crate::moderation::admin_override(),
+            )
+        };
+        // Issue #59: collections follow the watchlist's boot rules —
+        // nothing loads while boot-blocked or PIN-locked; the real
+        // load happens in `finish_pin_unlock` (issue #58).
+        let initial_collections = if profile_boot_error.is_some() || pin_locked {
+            Vec::new()
+        } else {
+            visible_collections(
+                collections_service::list(),
+                crate::moderation::admin_override(),
+            )
+        };
+        // Issue #65: ratings follow the watchlist's boot rules —
+        // nothing loads while boot-blocked or PIN-locked (never while
+        // pin_gate.is_some()); the real load happens in
+        // `finish_pin_unlock` (issue #58).
+        let initial_ratings = if profile_boot_error.is_some() || pin_locked {
+            Vec::new()
+        } else {
+            visible_rating_items(ratings_service::list(), crate::moderation::admin_override())
+        };
+        let collection_new_name =
+            cx.new(|cx| InputState::new(window, cx).placeholder("New collection name"));
+        let collection_rename =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Collection name"));
         let settings_inputs = Self::new_settings_inputs(window, cx, &settings);
+        // Profiles (issue #57): the active profile's metadata feeds the
+        // topbar chip; the list feeds Settings → Profiles. A boot error
+        // still lists profiles so a bad selection can be deleted/switched
+        // away from, but the chip falls back to the default entry.
+        let current_profile = profile_service::load(&settings.profile)
+            .unwrap_or_else(|_| Profile::new(&settings.profile));
+        let profile_list = profile_service::list();
+        let profile_inputs = Self::new_profile_inputs(window, cx);
 
         let mut view = Self {
             page: Page::Home,
@@ -2488,6 +2633,10 @@ impl VistoraView {
     /// else that the integrated player cannot play becomes an
     /// explicit fallback offer — never a silent external launch.
     fn play_media(&mut self, media: &MediaRef, window: &mut Window, cx: &mut Context<Self>) {
+        if self.pin_gate.is_some() {
+            cx.notify();
+            return; // issue #58: nothing plays from a locked profile
+        }
         let Some(target) = media.play_target.clone() else {
             self.status = Some(format!(
                 "No playable source confirmed for “{}” yet",
@@ -6516,7 +6665,7 @@ impl Render for VistoraView {
             .size_full()
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
-            .when(!fullscreen_player, |this| {
+            .when(!fullscreen_player && !pin_gate_active, |this| {
                 this.child(
                     TitleBar::new().child(
                         div()
@@ -6553,30 +6702,32 @@ impl Render for VistoraView {
                         .child(status),
                 )
             })
-            .child(
-                h_flex()
-                    .items_stretch()
-                    .flex_1()
-                    .min_h_0()
-                    .when(!fullscreen_player, |this| {
-                        this.child(components::sidebar::render(
-                            self.page,
-                            self.collapsed,
-                            on_select,
-                            cx,
-                        ))
-                    })
-                    .child(
-                        div()
-                            .id("page-scroll")
-                            .restrict_scroll_to_axis()
-                            .flex_1()
-                            .min_w_0()
-                            .min_h_0()
-                            .overflow_scroll()
-                            .child(content),
-                    ),
-            )
+            .when(!pin_gate_active, |this| {
+                this.child(
+                    h_flex()
+                        .items_stretch()
+                        .flex_1()
+                        .min_h_0()
+                        .when(!fullscreen_player, |this| {
+                            this.child(components::sidebar::render(
+                                self.page,
+                                self.collapsed,
+                                on_select,
+                                cx,
+                            ))
+                        })
+                        .child(
+                            div()
+                                .id("page-scroll")
+                                .restrict_scroll_to_axis()
+                                .flex_1()
+                                .min_w_0()
+                                .min_h_0()
+                                .overflow_scroll()
+                                .child(content),
+                        ),
+                )
+            })
             // Mini-player strip (issue #34): while a WebView session
             // is live on a non-Player page, the SAME entity is mounted
             // here instead of in the page content. Exactly one mount
