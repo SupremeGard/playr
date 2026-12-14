@@ -343,8 +343,73 @@ fn not_embeddable_note(target: &str, detail: Option<&str>) -> String {
 /// page (serve results, local remux, local Direct codec probe): any
 /// newer play, player close, not-embeddable presentation, or quit
 /// bumps `serve_generation`, making older captured work stale.
+/// Search display labels for a direct (non-title) target kind, or
+/// `None` for a plain title search (issue #76: exhaustive match, no
+/// unreachable arm).
+const fn direct_search_label(kind: TargetKind) -> Option<(&'static str, &'static str)> {
+    match kind {
+        TargetKind::Magnet => Some(("Stream", "magnet")),
+        TargetKind::LocalFile => Some(("Local Library", "file")),
+        TargetKind::DirectMedia => Some(("Stream", "direct media")),
+        TargetKind::WebPage => Some(("Stream", "web page")),
+        TargetKind::Title => None,
+    }
+}
+
 const fn serve_generation_is_current(captured: u64, current: u64) -> bool {
     captured == current
+}
+
+/// Whether a library scan captured at `captured` still owns the
+/// library page. Every `load_library` start bumps `library_generation`
+/// (mirroring the explore/search guards), so a slower earlier scan
+/// finishing after a fresher one is stale and must not overwrite it.
+const fn library_generation_is_current(captured: u64, current: u64) -> bool {
+    captured == current
+}
+
+/// Whether a duplicate-hashing job captured at `captured` still owns
+/// the Duplicates view (issue #62). Every hashing start and every
+/// toggle-off bumps `duplicate_hash_generation`; completions (and
+/// the progress poller) capturing an old value are no-ops, exactly
+/// like the library scan guard above.
+const fn duplicate_hash_generation_is_current(captured: u64, current: u64) -> bool {
+    captured == current
+}
+
+/// Mark every ref with `id` in `items` unavailable (issue #60): used
+/// when a play-time existence recheck finds a local file gone, so
+/// the row that just failed to play stops presenting as playable.
+/// Pure slice work; the caller applies it to each vec it owns.
+fn mark_unavailable_by_id(items: &mut [MediaRef], id: &str) {
+    for item in items.iter_mut() {
+        if item.id == id {
+            item.available = false;
+        }
+    }
+}
+
+/// Moderation-filter a finished indexed scan for display
+/// (issues #58/#62): adult file names stay out of the library page,
+/// posters enrich, and the scan sizes are pruned to the visible
+/// rows' ids so duplicate grouping only ever sees display-filtered
+/// files. Runs on the background executor (poster enrichment does
+/// network/filesystem work); a cancelled scan passes through.
+fn visible_indexed_outcome(
+    outcome: library_service::IndexedScanOutcome,
+    allow_override: bool,
+) -> library_service::IndexedScanOutcome {
+    match outcome {
+        library_service::IndexedScanOutcome::Complete(mut items, scan_report, mut sizes) => {
+            retain_visible_media_refs(&mut items, allow_override);
+            enrich_posters(&mut items, 16);
+            let visible_ids: std::collections::HashSet<&str> =
+                items.iter().map(|item| item.id.as_str()).collect();
+            sizes.retain(|id, _size| visible_ids.contains(id.as_str()));
+            library_service::IndexedScanOutcome::Complete(items, scan_report, sizes)
+        }
+        cancelled @ library_service::IndexedScanOutcome::Cancelled => cancelled,
+    }
 }
 
 /// Disposition of a finished local `Direct` codec probe: `Some` is
@@ -2446,25 +2511,112 @@ impl VistoraView {
     }
 
     fn load_library(&mut self, cx: &mut Context<Self>) {
+        if self.pin_gate.is_some() {
+            // Issue #58: a PIN-locked profile loads nothing (the gate
+            // surface replaces the shell, so this is defense in depth).
+            // This guard also covers the library index: no index file
+            // is read or written while locked (issue #60).
+            self.library_state = LoadState::Ready;
+            return;
+        }
+        // Set here (not only by callers) so every entry path — boot,
+        // rescan, palette, PIN unlock — drives the progress polling
+        // task and the page's scanning state identically.
+        self.library_state = LoadState::Loading;
+        self.library_generation += 1;
+        let generation = self.library_generation;
         let settings_dirs = self.settings.library_dirs.clone();
         let allow_override = crate::moderation::admin_override();
+        // Issue #60: fresh cancel token + progress cell for this scan.
+        // The walk writes counts into the cell from the background
+        // executor; a bounded polling task (below) mirrors them into
+        // view state, exiting as soon as the scan settles.
+        let cancel = library_service::CancelToken::new();
+        self.library_scan_cancel = Some(cancel.clone());
+        self.library_scan_progress = library_service::ScanProgress::default();
+        let shared_progress = std::sync::Arc::new(std::sync::Mutex::new(
+            library_service::ScanProgress::default(),
+        ));
+        {
+            let poll_progress = std::sync::Arc::clone(&shared_progress);
+            let poll_task = cx.spawn(async move |this, cx| loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(150))
+                    .await;
+                let keep_polling = this
+                    .update(cx, |view, cx| {
+                        if !library_generation_is_current(generation, view.library_generation)
+                            || view.library_state != LoadState::Loading
+                        {
+                            return false;
+                        }
+                        let snapshot = *poll_progress
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
+                        if snapshot != view.library_scan_progress {
+                            view.library_scan_progress = snapshot;
+                            cx.notify();
+                        }
+                        true
+                    })
+                    .unwrap_or_default();
+                if !keep_polling {
+                    break;
+                }
+            });
+            self.tasks.push(poll_task);
+        }
         let task = cx.spawn(async move |this, cx| {
-            let (dirs, items) = cx
+            let (dirs, outcome) = cx
                 .background_spawn(async move {
                     let dirs: Vec<String> = library_service::directories_with(&settings_dirs)
                         .iter()
                         .map(|path| path.display().to_string())
                         .collect();
-                    let mut items = library_service::list_local_with(&settings_dirs);
+                    let outcome = library_service::list_local_indexed_with_report(
+                        &settings_dirs,
+                        &cancel,
+                        &move |progress| {
+                            if let Ok(mut slot) = shared_progress.lock() {
+                                *slot = progress;
+                            }
+                        },
+                    );
                     // Adult file names stay out of the library page.
-                    retain_visible_media_refs(&mut items, allow_override);
-                    enrich_posters(&mut items, 16);
-                    (dirs, items)
+                    let outcome = visible_indexed_outcome(outcome, allow_override);
+                    (dirs, outcome)
                 })
                 .await;
             let _ = this.update(cx, |view, cx| {
-                view.library_dirs = dirs;
-                view.library = items;
+                if !library_generation_is_current(generation, view.library_generation) {
+                    return; // stale scan; a fresher load owns the page
+                }
+                view.library_scan_cancel = None;
+                view.library_scan_progress = library_service::ScanProgress::default();
+                match outcome {
+                    library_service::IndexedScanOutcome::Complete(items, scan_report, sizes) => {
+                        view.library_dirs = dirs;
+                        view.library = items;
+                        view.library_sizes = sizes;
+                        view.library_scan_report = scan_report;
+                        // Issue #62: duplicate groups derive from the
+                        // fresh library/sizes on every render, and
+                        // hashes whose stamp no longer matches (file
+                        // touched/resized/vanished) are dropped now.
+                        library_service::prune_stale_hashes(
+                            &mut view.duplicate_hashes,
+                            &view.library,
+                            &view.library_sizes,
+                        );
+                    }
+                    library_service::IndexedScanOutcome::Cancelled => {
+                        // Issue #60: keep the previous library, dirs,
+                        // and scan report exactly as they were; say so.
+                        view.status = Some(
+                            "Library scan cancelled — showing the previous results.".to_string(),
+                        );
+                    }
+                }
                 view.library_state = LoadState::Ready;
                 cx.notify();
             });
@@ -3090,6 +3242,23 @@ impl VistoraView {
                 != crate::moderation::Verdict::Allow
         {
             self.status = Some(format!("Blocked by adult-content filter: {}", media.title));
+            cx.notify();
+            return;
+        }
+        // Issue #60 availability revalidation: a local file deleted
+        // (or moved) after the scan refuses here, at press time, with
+        // the reason on the status line — before any routing can hand
+        // the stale path to a player. The row is also flipped to
+        // unavailable so it stops presenting as playable. One stat;
+        // the same probe class other handlers already run here.
+        if let Some(reason) = library_service::missing_local_file_reason(media) {
+            mark_unavailable_by_id(&mut self.library, &media.id);
+            mark_unavailable_by_id(&mut self.search_results, &media.id);
+            if let Some(selected) = self.selected.as_mut() {
+                let selected = std::slice::from_mut(selected);
+                mark_unavailable_by_id(selected, &media.id);
+            }
+            self.status = Some(reason);
             cx.notify();
             return;
         }
@@ -3898,15 +4067,16 @@ impl VistoraView {
             has_prev_episode,
             ..PlayerUiState::default()
         };
+        // Audio seed (issue #55): applied lazily on the first poll
+        // reporting a positive track count (see the polling handler);
+        // unknown counts never apply it.
+        self.player_audio_track_seed_pending = audio_track.is_some();
         // Fresh subtitle session state (see the view fields): the
         // auto-chosen track alone must not record a pref at close.
         self.player_subtitle_lang = subtitle_lang;
         self.player_subtitle_explicit = false;
         if let Some(note) = &subtitle_error {
-            eprintln!(
-                "playr/vistora: subtitles unavailable for “{}”: {note}",
-                media.title
-            );
+            tracing::warn!("subtitles unavailable for “{}”: {note}", media.title);
             self.status = Some(format!("Subtitles unavailable: {note}"));
         }
         self.page = Page::Player;

@@ -287,11 +287,27 @@ pub fn render(
     );
 
     page = page.child(source_tabs(source, &on_set_source));
+    // Issue #61: the genre cycle offers only genres present in the
+    // items this source currently shows (loaded pages when remote).
+    let genre_items: &[MediaRef] = if source.is_remote() {
+        remote.catalog.items()
+    } else {
+        library
+    };
+    let genres = available_genres(genre_items);
+    let bar_extras = FilterBarExtras {
+        available_genres: &genres,
+        presets,
+        preset_name_input: Some(preset_name_input),
+        on_save_preset: Some(on_save_preset),
+        on_delete_preset: Some(on_delete_preset),
+    };
     page = page.child(filter_bar(
         &filters,
         &on_set_filters,
         "explore",
         Some(query_input),
+        &bar_extras,
     ));
 
     if source.is_remote() {

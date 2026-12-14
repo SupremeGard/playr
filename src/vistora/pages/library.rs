@@ -64,19 +64,49 @@ pub fn render(
                 format!("Folders: {}", directories.join(", "))
             }),
     );
-    // Scanning progress is indeterminate: the folder walk reports no
-    // counts, so the page names the operation instead of inventing a
-    // percentage. On a rescan over an already-loaded grid the existing
-    // posters stay visible under this line until the scan lands.
+    // Scan gaps (missing/unreadable configured folders, depth-cap
+    // hits) are stated on their own line, above the grid or the empty
+    // state, so a folder problem never reads as an empty library.
+    if let Some(line) = scan_report.summary_line() {
+        page = page.child(
+            div()
+                .text_sm()
+                .text_color(cx.theme().foreground)
+                .child(line),
+        );
+    }
+    // Issue #59: the Collections section rides above the scan-dependent
+    // states below, so it stays reachable while scanning and when the
+    // local scan found nothing.
+    let collections_section: AnyElement = collections_library_section(
+        collection_summaries,
+        collection_new_name_input,
+        on_collection,
+        cx,
+    );
+    page = page.child(collections_section);
+    // Scanning progress (issue #60): the walk reports running counts
+    // (files seen / folders entered) which the shell mirrors into
+    // `scan_progress`; the page states them verbatim and never
+    // invents a total or percentage. On a rescan over an
+    // already-loaded grid the existing posters stay visible under
+    // this line until the scan lands (or is cancelled, keeping them).
     if loading && items.is_empty() {
-        return page.child(loading_state("local library folders", cx));
+        return page
+            .child(loading_state("local library folders", cx))
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(scan_progress_line(scan_progress)),
+            );
     }
     if loading {
         page = page.child(
             div()
                 .text_sm()
                 .text_color(cx.theme().muted_foreground)
-                .child("Scanning library folders…"),
+                .child(scan_progress_line(scan_progress)),
         );
     }
     if items.is_empty() {

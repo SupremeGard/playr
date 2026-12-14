@@ -8,13 +8,27 @@
 //! `search-filter-all`, …) — the historical ids both pages shipped
 //! with, preserved exactly so existing UI tests keep resolving. New
 //! controls add `{prefix}-year`, `{prefix}-seeds` and (Explore only)
-//! `{prefix}-query`.
+//! `{prefix}-query`, plus the issue-#61 criteria (`{prefix}-genre`,
+//! `{prefix}-rating`, `{prefix}-watched`, `{prefix}-missing-metadata`,
+//! `{prefix}-missing-artwork`, `{prefix}-local-only`,
+//! `{prefix}-available-only`) and the preset row
+//! (`{prefix}-preset-<n>`, `{prefix}-preset-delete-<n>`,
+//! `{prefix}-preset-name`, `{prefix}-preset-save`) when the page opts
+//! into presets via [`FilterBarExtras`].
 //!
 //! The search-within input is opt-in per page: Explore passes its
 //! retained `InputState`, Search passes `None` because its query
 //! already lives in the shell top bar and a second field would only
 //! duplicate it. The shell owns the input entity and mirrors its text
 //! into `CatalogFilters::query` (see `app.rs`).
+//!
+//! Genre is a cycle over the genres actually present in the page's
+//! current items (`FilterBarExtras::available_genres`, computed by
+//! the page with `catalog_service::available_genres`): the button is
+//! omitted entirely when neither an available genre nor an existing
+//! selection exists to cycle between, so it is never a dead control.
+//! The presets row (save/apply/delete named filter sets) likewise
+//! renders only where a page supplies a preset-name input.
 
 use std::rc::Rc;
 
@@ -219,5 +233,25 @@ mod tests {
         assert_eq!(button_id("explore", "query"), "explore-query");
         assert_eq!(button_id("search-filter", "year"), "search-filter-year");
         assert_eq!(button_id("search-filter", "seeds"), "search-filter-seeds");
+        // Issue #61 criteria + preset controls, on each prefix.
+        for suffix in [
+            "genre",
+            "rating",
+            "watched",
+            "missing-metadata",
+            "missing-artwork",
+            "local-only",
+            "available-only",
+            "preset-name",
+            "preset-save",
+        ] {
+            assert_eq!(button_id("explore", suffix), format!("explore-{suffix}"));
+            assert_eq!(button_id("library", suffix), format!("library-{suffix}"));
+        }
+        assert_eq!(button_id("explore", "preset-0"), "explore-preset-0");
+        assert_eq!(
+            button_id("library", "preset-delete-0"),
+            "library-preset-delete-0"
+        );
     }
 }

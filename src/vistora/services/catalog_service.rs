@@ -299,7 +299,9 @@ impl CatalogFilters {
 
     /// How many filters are currently restricting the list, for a UI
     /// badge: a non-`All` kind, each set year bound, a set quality floor,
-    /// a positive seed floor, and a non-blank search-within query each
+    /// a positive seed floor, a non-blank search-within query, a
+    /// non-empty genre selection, a set rating floor, a non-`Any`
+    /// watched status, and each set missing/local/available flag each
     /// count one. The sort order is a presentation choice, not a
     /// restriction, and never counts.
     #[must_use]

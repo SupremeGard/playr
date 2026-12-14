@@ -266,6 +266,16 @@ mod tests {
     }
 
     #[test]
+    fn defaults_are_available_so_non_local_refs_are_never_stale_rows() {
+        // `available` defaults true: catalog/stream/history refs have no
+        // local file to lose, so only a scan (or a failed play-time
+        // recheck) may mark a ref unavailable.
+        assert!(MediaRef::default().available);
+        let media = MediaRef::from_tmdb(&tmdb("movie", 42), None, None);
+        assert!(media.available);
+    }
+
+    #[test]
     fn defaults_are_generic_and_id_less() {
         assert_eq!(MediaKind::default(), MediaKind::Generic);
         assert_eq!(
