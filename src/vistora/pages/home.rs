@@ -326,31 +326,142 @@ fn history_signals(history: &[HistoryItem], pool: &[MediaRef]) -> Vec<WatchedSig
         .collect()
 }
 
+/// First pool ref matching by TMDB id, then exact id, then
+/// normalized title (issue #65 enrichment join, mirroring
+/// `history_signals`' title join plus the stronger TMDB/id keys).
+fn pool_match<'a>(
+    pool: &'a [MediaRef],
+    tmdb_id: Option<&str>,
+    id: &str,
+    title: &str,
+) -> Option<&'a MediaRef> {
+    if let Some(tmdb) = tmdb_id.map(str::trim).filter(|value| !value.is_empty()) {
+        if let Some(media) = pool
+            .iter()
+            .find(|media| recommender::media_tmdb_id(media).as_deref() == Some(tmdb))
+        {
+            return Some(media);
+        }
+    }
+    if let Some(media) = pool.iter().find(|media| media.id == id) {
+        return Some(media);
+    }
+    let needle = crate::util::normalize(title);
+    if needle.is_empty() {
+        return None;
+    }
+    pool.iter()
+        .find(|media| crate::util::normalize(&media.title) == needle)
+}
+
+/// Watchlist signals for Home (issue #65): persisted rows carry no
+/// genres, so each is joined to a pool ref (tmdb-id, then id, then
+/// title) to borrow genres/TMDB id/episode label when missing.
+/// Unmatched rows contribute title/id evidence (and exclusion) only.
+fn watchlist_signals(watchlist: &[WatchlistItem], pool: &[MediaRef]) -> Vec<WatchlistSignal> {
+    watchlist
+        .iter()
+        .map(|item| {
+            let mut signal = WatchlistSignal::from_watchlist_item(item);
+            if let Some(media) =
+                pool_match(pool, signal.tmdb_id.as_deref(), &signal.id, &signal.title)
+            {
+                if signal.tmdb_id.is_none() {
+                    signal.tmdb_id = recommender::media_tmdb_id(media);
+                }
+                if signal.genres.is_empty() {
+                    signal.genres.clone_from(&media.genres);
+                }
+                if signal.episode_label.is_none() {
+                    signal.episode_label.clone_from(&media.episode_label);
+                }
+            }
+            signal
+        })
+        .collect()
+}
+
+/// Rating signals for Home (issue #65): ratings snapshot their
+/// genres at rating time; an empty snapshot is enriched from a pool
+/// ref by the same tmdb-id/id/title join as the watchlist.
+fn rating_signals(ratings: &[RatingItem], pool: &[MediaRef]) -> Vec<RatingSignal> {
+    ratings
+        .iter()
+        .map(|item| {
+            let mut signal = RatingSignal::from_rating_item(item);
+            if let Some(media) =
+                pool_match(pool, signal.tmdb_id.as_deref(), &signal.id, &signal.title)
+            {
+                if signal.tmdb_id.is_none() {
+                    signal.tmdb_id = recommender::media_tmdb_id(media);
+                }
+                if signal.genres.is_empty() {
+                    signal.genres.clone_from(&media.genres);
+                }
+                if signal.episode_label.is_none() {
+                    signal.episode_label.clone_from(&media.episode_label);
+                }
+            }
+            signal
+        })
+        .collect()
+}
+
+/// Row heading for one recommendation category (issue #65): the
+/// anchor-carrying rows (BecauseYouWatched, SimilarToYourFavorites,
+/// and watchlist-anchored RecommendedForYou picks whose reason
+/// starts "Because you saved ") show their first (top-ranked)
+/// pick's reason so the anchor title is visible; every other row
+/// keeps its honest generic category heading.
+fn row_heading(category: &recommender::RecommendationCategory, first_reason: &str) -> String {
+    let anchored = matches!(
+        category,
+        recommender::RecommendationCategory::BecauseYouWatched
+            | recommender::RecommendationCategory::SimilarToYourFavorites
+    ) || first_reason.starts_with("Because you saved ");
+    if anchored && !first_reason.is_empty() {
+        first_reason.to_string()
+    } else {
+        category.heading()
+    }
+}
+
 /// Group recommendations into `(heading, items)` rows, preserving the
-/// recommender's category grouping order. Empty input yields no rows.
+/// recommender's category grouping order; anchor rows take their
+/// heading from the first pick's reason (see [`row_heading`]).
+/// Empty input yields no rows.
 fn recommendation_rows(
     recommendations: &[recommender::Recommendation],
 ) -> Vec<(String, Vec<MediaRef>)> {
-    let mut rows: Vec<(String, Vec<MediaRef>)> = Vec::new();
+    let mut rows: Vec<(recommender::RecommendationCategory, String, Vec<MediaRef>)> = Vec::new();
     for rec in recommendations {
-        let heading = rec.category.heading();
         match rows.last_mut() {
-            Some((last_heading, items)) if *last_heading == heading => {
+            Some((last_category, _, items)) if *last_category == rec.category => {
                 items.push(rec.item.clone());
             }
-            _ => rows.push((heading, vec![rec.item.clone()])),
+            _ => rows.push((
+                rec.category.clone(),
+                row_heading(&rec.category, &rec.reason),
+                vec![rec.item.clone()],
+            )),
         }
     }
-    rows
+    rows.into_iter()
+        .map(|(_, heading, items)| (heading, items))
+        .collect()
 }
 
 /// Local recommendation rows, computed purely from the params
-/// `render` already receives: the candidate pool is the same
-/// already-display-filtered trending/popular/library vecs this page
-/// renders (the recommender's documented moderation contract), with
-/// watchlisted ids pre-filtered via the `watchlisted` predicate —
-/// Home holds no watchlist list to pass as signals. No rows at all
-/// when the signals carry no genre evidence (honest empty).
+/// `render` already receives (issue #65): the candidate pool is the
+/// same already-display-filtered trending/popular/library vecs this
+/// page renders, watchlisted ids are still pre-filtered via the
+/// `watchlisted` predicate, and the real watchlist + rating signals
+/// are now passed through (enriched from the unfiltered pool, which
+/// also serves history enrichment). `allow` is the shell's display
+/// predicate, handed to the recommender's self-moderation guard so
+/// no raw-pool candidate can slip a blocked title into a row. No
+/// rows at all when the signals carry no genre evidence (honest
+/// empty).
 #[allow(clippy::too_many_arguments)]
 fn recommendation_elements(
     history: &[HistoryItem],
@@ -359,12 +470,15 @@ fn recommendation_elements(
     trending_tv: &[MediaRef],
     popular_movies: &[MediaRef],
     popular_tv: &[MediaRef],
+    watchlist: &[WatchlistItem],
+    ratings: &[RatingItem],
+    allow: &dyn Fn(&MediaRef) -> bool,
     watchlisted: &dyn Fn(&str) -> bool,
     on_open: &OpenHandler,
     on_toggle_watchlist: &WatchlistHandler,
     cx: &mut App,
 ) -> Vec<AnyElement> {
-    let mut pool: Vec<MediaRef> = trending_movies
+    let enrichment_pool: Vec<MediaRef> = trending_movies
         .iter()
         .chain(trending_tv)
         .chain(popular_movies)
@@ -372,10 +486,23 @@ fn recommendation_elements(
         .chain(library)
         .cloned()
         .collect();
-    pool.retain(|media| !watchlisted(&media.id));
+    let pool: Vec<MediaRef> = enrichment_pool
+        .iter()
+        .filter(|media| !watchlisted(&media.id))
+        .cloned()
+        .collect();
     let popular_pool: Vec<MediaRef> = popular_movies.iter().chain(popular_tv).cloned().collect();
-    let signals = history_signals(history, &pool);
-    let recommendations = recommender::recommend(&signals, &[], &pool, &popular_pool);
+    let signals = history_signals(history, &enrichment_pool);
+    let watchlist_signals = watchlist_signals(watchlist, &enrichment_pool);
+    let rating_signals = rating_signals(ratings, &enrichment_pool);
+    let recommendations = recommender::recommend(
+        &signals,
+        &watchlist_signals,
+        &rating_signals,
+        &pool,
+        &popular_pool,
+        allow,
+    );
     recommendation_rows(&recommendations)
         .into_iter()
         .map(|(heading, items)| {
@@ -478,6 +605,9 @@ pub fn render(
         trending_tv,
         popular_movies,
         popular_tv,
+        watchlist,
+        ratings,
+        allow,
         watchlisted,
         &on_open,
         &on_toggle_watchlist,
@@ -618,6 +748,155 @@ mod tests {
         );
         assert_eq!(rows[0].1.len(), 2);
         assert_eq!(recommendation_rows(&[]).len(), 0);
+    }
+
+    #[test]
+    fn recommendation_rows_heading_names_anchor_from_first_reason() {
+        use crate::vistora::services::recommender::{Recommendation, RecommendationCategory};
+        let mut first = Recommendation {
+            item: media("A", &[]),
+            reason: "Because you watched Anchor Film".to_string(),
+            category: RecommendationCategory::BecauseYouWatched,
+            score: 10,
+        };
+        let mut second = Recommendation {
+            item: media("B", &[]),
+            reason: "Because you watched Other Film".to_string(),
+            category: RecommendationCategory::BecauseYouWatched,
+            score: 9,
+        };
+        first.score = 10;
+        second.score = 9;
+        let rows = recommendation_rows(&[first, second]);
+        assert_eq!(
+            rows.len(),
+            1,
+            "one BecauseYouWatched row, not one per anchor"
+        );
+        assert_eq!(rows[0].0, "Because you watched Anchor Film");
+        assert_eq!(rows[0].1.len(), 2);
+    }
+
+    #[test]
+    fn watchlist_only_user_gets_recommendations_via_enriched_signals() {
+        use crate::vistora::services::watchlist_service::WatchlistItem;
+        // Persisted watchlist rows carry no genres; Home joins them to
+        // pool refs by tmdb-id (then id/title) to borrow genres.
+        let pool = vec![
+            MediaRef {
+                id: "tmdb-tv-1399".to_string(),
+                title: "Dark".to_string(),
+                kind_label: "series".to_string(),
+                genres: vec!["Drama".to_string(), "Sci-Fi".to_string()],
+                ..MediaRef::default()
+            },
+            media("Drama Pick", &["Drama"]),
+        ];
+        let saved = vec![WatchlistItem {
+            id: "tmdb-tv-1399".to_string(),
+            title: "Dark".to_string(),
+            kind_label: "series".to_string(),
+            year: Some(2017),
+            play_target: Some("Dark".to_string()),
+        }];
+        let signals = watchlist_signals(&saved, &pool);
+        assert_eq!(signals[0].genres, ["Drama", "Sci-Fi"]);
+        assert_eq!(signals[0].tmdb_id.as_deref(), Some("1399"));
+        // End to end: no history at all, saved title excluded, pick kept.
+        let recs = recommender::recommend(&[], &signals, &[], &pool, &[], &|_| true);
+        assert_eq!(
+            recs.iter()
+                .map(|r| r.item.title.as_str())
+                .collect::<Vec<_>>(),
+            ["Drama Pick"]
+        );
+        assert_eq!(recs[0].reason, "Because you saved Dark");
+        // A watchlist row with no pool match contributes exclusion only.
+        let orphan = vec![WatchlistItem {
+            id: "gone".to_string(),
+            title: "Gone".to_string(),
+            kind_label: "movie".to_string(),
+            year: None,
+            play_target: None,
+        }];
+        let signals = watchlist_signals(&orphan, &pool);
+        assert_eq!(signals[0].genres, [] as [String; 0]);
+    }
+
+    #[test]
+    fn rating_signals_enrich_genres_from_a_pool_match_by_tmdb() {
+        use crate::vistora::services::ratings_service::{RatingItem, RatingValue};
+        use crate::vistora::services::ExternalIds;
+        // A rating recorded without genres (empty snapshot) borrows
+        // them from the pool ref with the same TMDB id, then drives
+        // the Similar-to-Your-Favorites row end to end.
+        let pool = vec![
+            MediaRef {
+                id: "local-42".to_string(),
+                title: "Fav Drama".to_string(),
+                kind_label: "movie".to_string(),
+                external_ids: ExternalIds {
+                    tmdb: Some("42".to_string()),
+                    ..ExternalIds::default()
+                },
+                genres: vec!["Drama".to_string()],
+                ..MediaRef::default()
+            },
+            media("Drama Pick", &["Drama"]),
+        ];
+        let ratings = vec![RatingItem {
+            id: "rate-1".to_string(),
+            title: "Renamed Fav".to_string(),
+            kind_label: "movie".to_string(),
+            year: None,
+            play_target: None,
+            tmdb_id: Some("42".to_string()),
+            genres: Vec::new(),
+            episode_label: None,
+            value: RatingValue::Like,
+        }];
+        let signals = rating_signals(&ratings, &pool);
+        assert_eq!(signals[0].genres, ["Drama"]);
+        let recs = recommender::recommend(&[], &[], &signals, &pool, &[], &|_| true);
+        assert_eq!(
+            recs.iter()
+                .map(|r| r.item.title.as_str())
+                .collect::<Vec<_>>(),
+            ["Drama Pick"]
+        );
+        assert_eq!(recs[0].reason, "Because you liked Renamed Fav");
+    }
+
+    #[test]
+    fn favorites_and_saved_rows_take_their_heading_from_the_first_reason() {
+        use crate::vistora::services::recommender::{Recommendation, RecommendationCategory};
+        let rec = |title: &str, reason: &str, category: RecommendationCategory| Recommendation {
+            item: media(title, &[]),
+            reason: reason.to_string(),
+            category,
+            score: 10,
+        };
+        let rows = recommendation_rows(&[
+            rec(
+                "A",
+                "Because you liked Fav",
+                RecommendationCategory::SimilarToYourFavorites,
+            ),
+            rec(
+                "B",
+                "Because you saved Saved One",
+                RecommendationCategory::RecommendedForYou,
+            ),
+            rec(
+                "C",
+                "Because you like Drama",
+                RecommendationCategory::RecommendedForYou,
+            ),
+        ]);
+        assert_eq!(rows[0].0, "Because you liked Fav");
+        // Saved-anchored row: heading is the first pick's saved reason.
+        assert_eq!(rows[1].0, "Because you saved Saved One");
+        assert_eq!(rows[1].1.len(), 2);
     }
 
     #[test]

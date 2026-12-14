@@ -6586,6 +6586,9 @@ impl VistoraView {
                     self.selected
                         .as_ref()
                         .is_some_and(|media| self.watchlisted(&media.id)),
+                    self.selected
+                        .as_ref()
+                        .and_then(|media| ratings_service::rating_for(&self.ratings, media)),
                     self.local_copy.as_deref(),
                     match &self.episodes_state {
                         EpisodesState::Ready(series) => Some(series),

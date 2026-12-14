@@ -940,6 +940,28 @@ mod tests {
     }
 
     #[test]
+    fn rating_button_labels_name_the_active_state() {
+        assert_eq!(like_button_label(None), "Like");
+        assert_eq!(like_button_label(Some(RatingValue::Like)), "Liked");
+        assert_eq!(like_button_label(Some(RatingValue::Dislike)), "Like");
+        assert_eq!(dislike_button_label(None), "Don't recommend");
+        assert_eq!(
+            dislike_button_label(Some(RatingValue::Dislike)),
+            "Not recommended"
+        );
+        assert_eq!(
+            dislike_button_label(Some(RatingValue::Like)),
+            "Don't recommend"
+        );
+    }
+
+    #[test]
+    fn collection_toggle_label_names_the_action_it_will_take() {
+        assert_eq!(collection_toggle_label(true), "Remove from collection");
+        assert_eq!(collection_toggle_label(false), "Add to collection");
+    }
+
+    #[test]
     fn season_header_text_shows_label_and_watched_fraction() {
         assert_eq!(
             season_header_text(&SeasonProgress {
