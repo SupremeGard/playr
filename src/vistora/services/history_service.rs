@@ -1,13 +1,14 @@
 //! History reads and writes over `crate::history` (the CLI's watch history, shared).
 //!
 //! Loading is filesystem work and belongs on a background executor; the
-//! pure derivations (`next_episode`, watched checks) are safe anywhere and
-//! are exposed over an in-memory snapshot.
+//! pure derivations (watched checks) are safe anywhere and are exposed
+//! over an in-memory snapshot.
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
 use crate::history::{self, HistoryKind};
+use crate::vistora::services::catalog_service::{watched_key_title, watched_key_tmdb};
 
 /// One history row as the UI renders it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -354,18 +355,41 @@ pub fn resume_position_secs(title: &str, episode_label: Option<&str>) -> Option<
 /// recently played (`max played_at`, ties going to the entry recorded
 /// last, matching `History::last_played`) wins; its position is returned
 /// only when greater than 3 seconds.
+/// Whether two titles denote the same work for resume matching
+/// (issue #78): release-clean titles equal (normalized), with year
+/// compatibility checked when both sides carry a year — so a legacy
+/// raw-stem row (`Sintel.2010.1080p`) resumes onto the clean ref
+/// (`Sintel`), while `Movie 2020` never resumes onto `Movie 2021`.
+/// Falls back to plain normalized equality when a clean title is
+/// empty (bare-year titles like `1917`).
+fn titles_match_for_resume(a: &str, b: &str) -> bool {
+    let parsed_a = crate::release::parse(a);
+    let parsed_b = crate::release::parse(b);
+    let clean_a = crate::util::normalize(&parsed_a.clean_title);
+    let clean_b = crate::util::normalize(&parsed_b.clean_title);
+    if clean_a.is_empty() || clean_b.is_empty() {
+        return crate::util::normalize(a) == crate::util::normalize(b);
+    }
+    if clean_a != clean_b {
+        return false;
+    }
+    match (parsed_a.year, parsed_b.year) {
+        (Some(year_a), Some(year_b)) => year_a == year_b,
+        _ => true,
+    }
+}
+
 fn resume_from_entries(
     entries: &[history::HistoryEntry],
     title: &str,
     episode_label: Option<&str>,
 ) -> Option<u64> {
-    let needle = crate::util::normalize(title);
     let parsed = episode_label.map(crate::release::parse);
     let episode_coords = parsed
         .as_ref()
         .and_then(|info| Some((info.season?, info.episode?)));
     let is_candidate = |entry: &history::HistoryEntry| {
-        if crate::util::normalize(&entry.title) != needle {
+        if !titles_match_for_resume(&entry.title, title) {
             return false;
         }
         match episode_coords {
@@ -407,10 +431,9 @@ fn resume_positions_from_entries(
     entries: &[history::HistoryEntry],
     title: &str,
 ) -> HashMap<String, u64> {
-    let needle = crate::util::normalize(title);
     let mut labels: HashSet<String> = HashSet::new();
     for entry in entries {
-        if crate::util::normalize(&entry.title) != needle {
+        if !titles_match_for_resume(&entry.title, title) {
             continue;
         }
         match entry.kind {
@@ -435,6 +458,94 @@ fn resume_positions_from_entries(
             resume_from_entries(entries, title, query).map(|secs| (label, secs))
         })
         .collect()
+}
+
+/// Whether a history row is known to have been watched to completion
+/// (issue #61): the recorded `completed == Some(true)` fact, or — when
+/// both the resume position and a positive duration are known — a
+/// position at/past the duration. There is no pre-existing watched
+/// derivation to mirror (the Continue Watching predicate only excludes
+/// `completed == Some(true)`); this OR rule is the catalog filter's
+/// definition, documented here where the facts live. Unknown facts
+/// (legacy entries, external players) are never guessed as completed.
+#[must_use]
+pub fn history_item_is_completed(item: &HistoryItem) -> bool {
+    if item.completed == Some(true) {
+        return true;
+    }
+    matches!(
+        (item.position_secs, item.duration_secs),
+        (Some(position), Some(duration)) if duration > 0 && position >= duration
+    )
+}
+
+/// The watched-key set for the catalog watched filter (issue #61):
+/// keys (see `catalog_service::watched_key_title` /
+/// `watched_key_tmdb`) for every completed row (see
+/// [`history_item_is_completed`]). Title keys use the same
+/// `util::normalize` matching as the resume/watched helpers above;
+/// TMDB keys use the `movie` bucket for movie rows and the `series`
+/// bucket for episode rows (history rows carry no other kind), and a
+/// blank/whitespace TMDB id contributes no key. Granularity is the
+/// title/series: one completed episode marks its series title watched.
+/// Pure — callers pass the already-loaded history snapshot.
+#[must_use]
+pub fn completed_watched_keys(items: &[HistoryItem]) -> HashSet<String> {
+    let mut keys = HashSet::new();
+    for item in items {
+        if !history_item_is_completed(item) {
+            continue;
+        }
+        let title_key = watched_key_title(&item.title);
+        if title_key != "title:" {
+            keys.insert(title_key);
+        }
+        if let Some(tmdb) = item
+            .tmdb_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+        {
+            let bucket = if item.kind_label == "episode" {
+                "series"
+            } else {
+                "movie"
+            };
+            keys.insert(watched_key_tmdb(bucket, tmdb));
+        }
+    }
+    keys
+}
+
+/// Completed `(season, episode)` coordinates per normalized title
+/// (issue #63): the per-episode companion to [`completed_watched_keys`]
+/// (which is series-granular) for the Library's local series grouping.
+/// Only rows [`history_item_is_completed`] counts and whose
+/// `episode_label` parses to both a season and an episode contribute;
+/// keys are `util::normalize`d titles, matching the resume/watched
+/// helpers. Pure — callers pass the already-loaded history snapshot.
+#[must_use]
+pub fn completed_episode_coords(
+    items: &[HistoryItem],
+) -> std::collections::BTreeMap<String, std::collections::BTreeSet<(u32, u32)>> {
+    let mut coords: std::collections::BTreeMap<String, std::collections::BTreeSet<(u32, u32)>> =
+        std::collections::BTreeMap::new();
+    for item in items {
+        if !history_item_is_completed(item) {
+            continue;
+        }
+        let Some(info) = item.episode_label.as_deref().map(crate::release::parse) else {
+            continue;
+        };
+        let (Some(season), Some(episode)) = (info.season, info.episode) else {
+            continue;
+        };
+        coords
+            .entry(crate::util::normalize(&item.title))
+            .or_default()
+            .insert((season, episode));
+    }
+    coords
 }
 
 /// Format a resume position as `1:23:04` (or empty when unknown).
@@ -733,5 +844,173 @@ mod tests {
         // entries are omitted; other titles never leak in.
         assert_eq!(resume_positions_from_entries(&entries, "dark"), expected);
         assert!(resume_positions_from_entries(&entries, "Unknown").is_empty());
+    }
+
+    // ---- Issue #78: resume matching across pre-#63 raw-stem titles ----
+
+    #[test]
+    fn resume_matches_raw_stem_history_onto_clean_title() {
+        // Legacy rows recorded under the raw file stem resume onto
+        // today's clean ref title (the #63 consequence).
+        let entries = vec![
+            movie("Sintel.2010.1080p.BluRay.x264", 100, Some(436)),
+            movie("Dark.S01E02.720p.WEB-DL", 100, Some(50)),
+        ];
+        assert_eq!(resume_from_entries(&entries, "Sintel", None), Some(436));
+        // A needle still carrying its year matches the raw row too.
+        assert_eq!(
+            resume_from_entries(&entries, "Sintel 2010", None),
+            Some(436)
+        );
+        // Episode rows key by clean series title + coords.
+        let eps = vec![episode("Dark.S01E02.720p", 1, 2, 100, Some(600))];
+        assert_eq!(resume_from_entries(&eps, "Dark", Some("S01E02")), Some(600));
+        let positions = resume_positions_from_entries(&eps, "Dark");
+        assert_eq!(positions.get("S01E02"), Some(&600));
+    }
+
+    #[test]
+    fn resume_never_crosses_remake_years() {
+        let entries = vec![movie("Remake (2020).1080p", 100, Some(436))];
+        assert_eq!(resume_from_entries(&entries, "Remake 2021", None), None);
+        assert_eq!(
+            resume_from_entries(&entries, "Remake (2020)", None),
+            Some(436)
+        );
+        // Bare-year titles keep plain normalized matching (clean form
+        // is empty after year extraction).
+        let year_title = vec![movie("1917", 100, Some(60))];
+        assert_eq!(resume_from_entries(&year_title, "1917", None), Some(60));
+        assert_eq!(resume_from_entries(&year_title, "1918", None), None);
+    }
+
+    // ---- Issue #61: completed-watched keys for the catalog filter ----
+
+    fn history_item(
+        title: &str,
+        kind_label: &str,
+        tmdb_id: Option<&str>,
+        position_secs: Option<u64>,
+        duration_secs: Option<u64>,
+        completed: Option<bool>,
+    ) -> HistoryItem {
+        HistoryItem {
+            title: title.to_string(),
+            kind_label: kind_label.to_string(),
+            episode_label: None,
+            position_secs,
+            played_at: 0,
+            tmdb_id: tmdb_id.map(ToString::to_string),
+            genres: Vec::new(),
+            duration_secs,
+            completed,
+            watched_secs: 0,
+            play_count: 0,
+        }
+    }
+
+    #[test]
+    fn issue61_history_item_is_completed_from_facts() {
+        use super::history_item_is_completed;
+        // Explicit known completion wins on its own.
+        assert!(history_item_is_completed(&history_item(
+            "A",
+            "movie",
+            None,
+            Some(10),
+            None,
+            Some(true)
+        )));
+        // Position at/past a known positive duration counts as watched
+        // even without an explicit completed flag.
+        assert!(history_item_is_completed(&history_item(
+            "A",
+            "movie",
+            None,
+            Some(100),
+            Some(100),
+            None
+        )));
+        assert!(history_item_is_completed(&history_item(
+            "A",
+            "movie",
+            None,
+            Some(101),
+            Some(100),
+            Some(false)
+        )));
+        // Mid-playback, unknown facts, and zero duration are not watched.
+        assert!(!history_item_is_completed(&history_item(
+            "A",
+            "movie",
+            None,
+            Some(50),
+            Some(100),
+            None
+        )));
+        assert!(!history_item_is_completed(&history_item(
+            "A",
+            "movie",
+            None,
+            Some(100),
+            Some(0),
+            None
+        )));
+        assert!(!history_item_is_completed(&history_item(
+            "A", "movie", None, None, None, None
+        )));
+        assert!(!history_item_is_completed(&history_item(
+            "A",
+            "movie",
+            None,
+            Some(50),
+            None,
+            Some(false)
+        )));
+    }
+
+    #[test]
+    fn issue61_completed_watched_keys_only_from_completed_items() {
+        use super::completed_watched_keys;
+        use crate::vistora::services::catalog_service::{watched_key_title, watched_key_tmdb};
+        let items = vec![
+            history_item(
+                "Sintel!",
+                "movie",
+                Some(" 42 "),
+                Some(5400),
+                Some(5400),
+                None,
+            ),
+            history_item("Dark", "episode", Some("1399"), None, None, Some(true)),
+            history_item("Halfway", "movie", None, Some(50), Some(100), None),
+            history_item("Unknown Facts", "movie", None, None, None, None),
+        ];
+        let keys = completed_watched_keys(&items);
+        assert!(keys.contains(&watched_key_title("sintel")));
+        assert!(keys.contains(&watched_key_tmdb("movie", "42")));
+        assert!(keys.contains(&watched_key_title("Dark")));
+        assert!(keys.contains(&watched_key_tmdb("series", "1399")));
+        assert!(!keys.contains(&watched_key_title("Halfway")));
+        assert!(!keys.contains(&watched_key_title("Unknown Facts")));
+        assert_eq!(keys.len(), 4);
+    }
+
+    #[test]
+    fn issue63_completed_episode_coords_only_from_completed_episode_rows() {
+        use super::completed_episode_coords;
+        let mut watched_ep = history_item("Dark", "episode", None, None, None, Some(true));
+        watched_ep.episode_label = Some("S01E02".to_string());
+        let mut unfinished_ep = history_item("Dark", "episode", None, Some(10), Some(100), None);
+        unfinished_ep.episode_label = Some("S01E03".to_string());
+        let movie = history_item("Dark", "movie", None, None, None, Some(true));
+        let items = vec![watched_ep, unfinished_ep, movie];
+        let coords = completed_episode_coords(&items);
+        assert_eq!(
+            coords.get(&crate::util::normalize("Dark")),
+            Some(&std::collections::BTreeSet::from([(1_u32, 2_u32)])),
+            "only the completed episode row contributes its coordinate"
+        );
+        assert_eq!(coords.len(), 1);
     }
 }

@@ -419,10 +419,376 @@ pub struct CatalogFilters {
     pub query: String,
     /// Ordering of the surviving items.
     pub sort: SortOrder,
+    /// Selected genres (issue #61): any-of, trimmed case-insensitive
+    /// equality against [`MediaRef::genres`]. Empty/blank-only selects
+    /// nothing and restricts nothing; genre-less items are excluded
+    /// when a selection is set. Kept verbatim here; the predicate and
+    /// [`normalized`](Self::normalized) sanitize on use.
+    pub genres: Vec<String>,
+    /// Minimum community rating, inclusive (issue #61). `None` (and a
+    /// sanitized `0.0`) restricts nothing; when set, items with unknown
+    /// rating are excluded. Sanitized form clamps to `0.0..=10.0`.
+    pub min_rating: Option<f64>,
+    /// Watched/unwatched restriction (issue #61), evaluated against the
+    /// caller-supplied watched-key set (see
+    /// [`apply_with_watched`](Self::apply_with_watched)).
+    pub watched: WatchedStatus,
+    /// When true, only items missing metadata (see
+    /// [`media_is_missing_metadata`]) pass (issue #61).
+    pub missing_metadata_only: bool,
+    /// When true, only items with neither poster nor backdrop pass
+    /// (issue #61).
+    pub missing_artwork_only: bool,
+    /// When true, only `"Local Library"` refs pass (issue #61).
+    pub local_only: bool,
+    /// When true, only available refs pass (issue #61).
+    pub available_only: bool,
+}
+
+/// The sanitized `min_rating` floor (issue #61): finite values clamp
+/// to `0.0..=10.0`, with `0.0` (and any non-finite input) reading as no
+/// floor (`None`).
+#[must_use]
+pub fn sanitize_min_rating(min_rating: Option<f64>) -> Option<f64> {
+    let rating = min_rating?;
+    if !rating.is_finite() || rating <= 0.0 {
+        None
+    } else {
+        Some(rating.min(10.0))
+    }
+}
+
+/// Maximum selected genres retained by [`sanitize_genres`] (issue #61):
+/// a selection is a handful of names; the bound keeps a hand-edited
+/// settings file from bloating the persisted set without limit.
+pub const MAX_FILTER_GENRES: usize = 20;
+
+/// Trimmed, blank-dropped, case-insensitively deduplicated genres
+/// (first casing wins), bounded to [`MAX_FILTER_GENRES`] (issue #61).
+/// Pure.
+#[must_use]
+pub fn sanitize_genres(genres: &[String]) -> Vec<String> {
+    let mut sanitized = dedup_trimmed(genres);
+    sanitized.truncate(MAX_FILTER_GENRES);
+    sanitized
+}
+
+/// [`sanitize_genres`] without the count bound (for computing the
+/// genres actually present, and for cycle lists over them).
+fn dedup_trimmed(genres: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for genre in genres {
+        let trimmed = genre.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if out
+            .iter()
+            .any(|kept| kept.to_lowercase() == trimmed.to_lowercase())
+        {
+            continue;
+        }
+        out.push(trimmed.to_string());
+    }
+    out
+}
+
+/// The distinct genres present in `items` (issue #61): trimmed,
+/// non-blank, case-insensitively distinct (first casing wins), sorted
+/// case-insensitively so UI cycles/chips are deterministic. This is
+/// the only genre list the filter bar offers — a genre no loaded item
+/// carries is never presented as a working control.
+#[must_use]
+pub fn available_genres(items: &[MediaRef]) -> Vec<String> {
+    let mut present: Vec<String> = Vec::new();
+    for media in items {
+        present.extend(media.genres.iter().cloned());
+    }
+    let mut genres = dedup_trimmed(&present);
+    genres.sort_by_cached_key(|genre| genre.to_lowercase());
+    genres
+}
+
+/// The next single-genre selection in a cycle over `available`
+/// (issue #61): empty → first available → … → last → empty. A custom
+/// selection (multiple genres, or one not in `available`) restarts at
+/// empty, mirroring the Year/Seed preset cycles. Matching is trimmed
+/// and case-insensitive; the returned name uses `available`'s casing.
+#[must_use]
+pub fn cycle_genre_selection(current: &[String], available: &[String]) -> Vec<String> {
+    let available = dedup_trimmed(available);
+    let Some(first) = available.first() else {
+        return Vec::new();
+    };
+    let current = dedup_trimmed(current);
+    if current.is_empty() {
+        return vec![first.clone()];
+    }
+    if current.len() != 1 {
+        return Vec::new();
+    }
+    let wanted = current[0].to_lowercase();
+    match available
+        .iter()
+        .position(|genre| genre.to_lowercase() == wanted)
+    {
+        Some(index) if index + 1 < available.len() => vec![available[index + 1].clone()],
+        _ => Vec::new(),
+    }
+}
+
+/// Watched-set key for a title (issues #61/#78): `title:` + the
+/// normalized RELEASE-CLEAN title, so a pre-#63 history row recorded
+/// under a raw stem (`Sintel.2010.1080p`) keys identically to the
+/// clean ref title (`Sintel`). Year is deliberately not part of this
+/// key (the needle side usually carries none); remakes sharing a
+/// clean title therefore share title keys — the TMDB-id key, when
+/// present, stays precise and dominates. A title whose clean form
+/// normalizes to empty (e.g. a bare year) falls back to the plain
+/// normalized title. Yields the bare prefix `title:` only when both
+/// forms are empty; builders never insert that.
+#[must_use]
+pub fn watched_key_title(title: &str) -> String {
+    let clean = crate::util::normalize(&crate::release::parse(title).clean_title);
+    if clean.is_empty() {
+        return format!("title:{}", crate::util::normalize(title));
+    }
+    format!("title:{clean}")
+}
+
+/// Watched-set key for a TMDB id (issue #61):
+/// `tmdb:<bucket>:<id>` with the bucket trimmed/lowercased (`movie`,
+/// `series`, …) and the id trimmed. The bucket matters: TMDB movie and
+/// TV ids are separate namespaces.
+#[must_use]
+pub fn watched_key_tmdb(bucket: &str, tmdb_id: &str) -> String {
+    format!(
+        "tmdb:{}:{}",
+        bucket.trim().to_ascii_lowercase(),
+        tmdb_id.trim()
+    )
+}
+
+/// TMDB bucket for a ref's watched key: the structured kind's legacy
+/// label, falling back to the legacy `kind_label` for Generic refs
+/// (mirroring `effective_id`). `None` when neither names a bucket.
+fn tmdb_bucket(media: &MediaRef) -> Option<&'static str> {
+    match media.kind {
+        MediaKind::Movie | MediaKind::LocalVideo | MediaKind::ExternalRef => Some("movie"),
+        MediaKind::Series | MediaKind::Season | MediaKind::Episode => Some("series"),
+        MediaKind::LocalAudio => Some("audio"),
+        MediaKind::Generic => {
+            let label = media.kind_label.trim().to_ascii_lowercase();
+            match label.as_str() {
+                "movie" => Some("movie"),
+                "series" => Some("series"),
+                _ => None,
+            }
+        }
+    }
+}
+
+/// Every watched-set key under which `media` can be found watched
+/// (issue #61): its normalized-title key (when the title normalizes
+/// non-empty) and its TMDB key (when a bucket and a non-blank TMDB id
+/// are known). An item is watched when the caller's set holds *any* of
+/// these keys (see [`media_is_watched`]).
+#[must_use]
+pub fn media_watched_keys(media: &MediaRef) -> Vec<String> {
+    let mut keys = Vec::new();
+    let title_key = watched_key_title(&media.title);
+    if title_key != "title:" {
+        keys.push(title_key);
+    }
+    if let Some(tmdb) = media
+        .external_ids
+        .tmdb
+        .as_deref()
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+    {
+        if let Some(bucket) = tmdb_bucket(media) {
+            keys.push(watched_key_tmdb(bucket, tmdb));
+        }
+    }
+    keys
+}
+
+/// Whether `media` is watched under `watched_keys` (issue #61): any of
+/// [`media_watched_keys`] is present. Unknown/absent keys = unwatched.
+#[must_use]
+#[allow(
+    clippy::implicit_hasher,
+    reason = "callers pass the standard HashSet built by completed_watched_keys"
+)]
+pub fn media_is_watched(media: &MediaRef, watched_keys: &HashSet<String>) -> bool {
+    media_watched_keys(media)
+        .iter()
+        .any(|key| watched_keys.contains(key))
+}
+
+/// Whether `media` is missing metadata (issue #61), under the exact
+/// predicate the `missing_metadata_only` filter uses: the title is
+/// present (non-blank) but the overview is blank, no (non-blank) genre
+/// is known, and both rating and year are unknown. Kind, artwork,
+/// seeds, and cast are not part of the predicate.
+#[must_use]
+pub fn media_is_missing_metadata(media: &MediaRef) -> bool {
+    !media.title.trim().is_empty()
+        && media.overview.trim().is_empty()
+        && media.genres.iter().all(|genre| genre.trim().is_empty())
+        && media.rating.is_none()
+        && media.year.is_none()
+}
+
+/// Whether `media` has no artwork at all (issue #61): neither a poster
+/// nor a backdrop path is known.
+#[must_use]
+pub const fn media_is_missing_artwork(media: &MediaRef) -> bool {
+    media.poster_path.is_none() && media.backdrop_path.is_none()
 }
 
 impl CatalogFilters {
-    /// The items passing every filter, in `sort` order.
+    /// This filter set with the issue-#61 fields sanitized for
+    /// persistence/use: genres trimmed/deduped/bounded (see
+    /// [`sanitize_genres`]), `min_rating` via [`sanitize_min_rating`],
+    /// and a negative `min_seeds` floor raised to `0`. Every other
+    /// field is preserved verbatim (including `query`).
+    #[must_use]
+    pub fn normalized(&self) -> Self {
+        Self {
+            genres: sanitize_genres(&self.genres),
+            min_rating: sanitize_min_rating(self.min_rating),
+            min_seeds: self.min_seeds.max(0),
+            kind: self.kind,
+            year_from: self.year_from,
+            year_to: self.year_to,
+            min_quality: self.min_quality,
+            query: self.query.clone(),
+            sort: self.sort,
+            watched: self.watched,
+            missing_metadata_only: self.missing_metadata_only,
+            missing_artwork_only: self.missing_artwork_only,
+            local_only: self.local_only,
+            available_only: self.available_only,
+        }
+    }
+
+    /// `self` as a JSON object for persistence (the normalized form;
+    /// see [`from_json_value`](Self::from_json_value) for the shape and
+    /// the per-field fallbacks).
+    #[must_use]
+    pub fn to_json_value(&self) -> Value {
+        let this = self.normalized();
+        json!({
+            "kind": match this.kind {
+                KindFilter::All => "all",
+                KindFilter::Movies => "movies",
+                KindFilter::Series => "series",
+            },
+            "year_from": this.year_from,
+            "year_to": this.year_to,
+            "min_quality": this.min_quality,
+            "min_seeds": this.min_seeds,
+            "min_rating": this.min_rating,
+            "genres": this.genres,
+            "watched": this.watched.as_str(),
+            "missing_metadata_only": this.missing_metadata_only,
+            "missing_artwork_only": this.missing_artwork_only,
+            "local_only": this.local_only,
+            "available_only": this.available_only,
+            "query": this.query,
+            "sort": match this.sort {
+                SortOrder::Relevance => "relevance",
+                SortOrder::YearNewest => "year_newest",
+                SortOrder::QualityHighest => "quality_highest",
+                SortOrder::SeedsHighest => "seeds_highest",
+                SortOrder::TitleAsc => "title_asc",
+            },
+        })
+    }
+
+    /// A filter set from a persisted JSON value; never panics. A
+    /// non-object value yields the default. Per field, a missing or
+    /// wrong-typed value falls back to that field's default (unknown
+    /// `kind`/`sort`/`watched` spellings included) and the result is
+    /// [`normalized`](Self::normalized), so legacy files without the
+    /// issue-#61 keys load as the unconstrained default for them.
+    #[must_use]
+    pub fn from_json_value(value: &Value) -> Self {
+        let Some(object) = value.as_object() else {
+            return Self::default();
+        };
+        let string = |key: &str| object.get(key).and_then(Value::as_str);
+        let kind = match string("kind")
+            .map(str::trim)
+            .map(str::to_ascii_lowercase)
+            .as_deref()
+        {
+            Some("movies") => KindFilter::Movies,
+            Some("series") => KindFilter::Series,
+            _ => KindFilter::All,
+        };
+        let sort = match string("sort")
+            .map(str::trim)
+            .map(str::to_ascii_lowercase)
+            .as_deref()
+        {
+            Some("year_newest") => SortOrder::YearNewest,
+            Some("quality_highest") => SortOrder::QualityHighest,
+            Some("seeds_highest") => SortOrder::SeedsHighest,
+            Some("title_asc") => SortOrder::TitleAsc,
+            _ => SortOrder::Relevance,
+        };
+        let genres: Vec<String> = object
+            .get("genres")
+            .and_then(Value::as_array)
+            .map_or_default(|rows| {
+                rows.iter()
+                    .filter_map(Value::as_str)
+                    .map(ToString::to_string)
+                    .collect()
+            });
+        Self {
+            kind,
+            year_from: object.get("year_from").and_then(Value::as_i64),
+            year_to: object.get("year_to").and_then(Value::as_i64),
+            min_quality: object
+                .get("min_quality")
+                .and_then(Value::as_u64)
+                .and_then(|quality| u32::try_from(quality).ok()),
+            min_seeds: object.get("min_seeds").and_then(Value::as_i64).unwrap_or(0),
+            min_rating: object.get("min_rating").and_then(Value::as_f64),
+            genres,
+            watched: string("watched")
+                .and_then(WatchedStatus::parse)
+                .unwrap_or_default(),
+            missing_metadata_only: object
+                .get("missing_metadata_only")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+            missing_artwork_only: object
+                .get("missing_artwork_only")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+            local_only: object
+                .get("local_only")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+            available_only: object
+                .get("available_only")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+            query: string("query").map_or_default(ToString::to_string),
+            sort,
+        }
+        .normalized()
+    }
+
+    /// The items passing every filter, in `sort` order, against an
+    /// empty watched set (every item reads as unwatched for
+    /// [`WatchedStatus`]). Pages offering watched controls must use
+    /// [`apply_with_watched`](Self::apply_with_watched) instead.
     ///
     /// Pure: `items` is never mutated. All sorts are stable, so ties keep
     /// their input order (`Vec::sort_by` / `sort_by_cached_key` are stable
@@ -430,13 +796,38 @@ impl CatalogFilters {
     /// order exactly, filtered or not.
     #[must_use]
     pub fn apply(&self, items: &[MediaRef]) -> Vec<MediaRef> {
+        self.apply_with_watched(items, &HashSet::new())
+    }
+
+    /// The items passing every filter, in `sort` order, with watched
+    /// status (issue #61) evaluated against `watched_keys` (keys as
+    /// defined by [`watched_key_title`]/[`watched_key_tmdb`]; build the
+    /// set from completed history via
+    /// `history_service::completed_watched_keys`).
+    ///
+    /// Pure: `items` is never mutated. All sorts are stable, so ties keep
+    /// their input order; [`SortOrder::Relevance`] preserves the input
+    /// order exactly, filtered or not.
+    #[must_use]
+    pub fn apply_with_watched(
+        &self,
+        items: &[MediaRef],
+        watched_keys: &HashSet<String>,
+    ) -> Vec<MediaRef> {
         // Lowercased once per apply (not per item); the per-title
         // lowercase in `includes` only happens for a non-empty query,
         // on top of the clone-every-survivor cost `apply` already pays.
         let needle = self.query.trim().to_lowercase();
+        let selected_genres: Vec<String> = sanitize_genres(&self.genres)
+            .iter()
+            .map(|genre| genre.to_lowercase())
+            .collect();
+        let min_rating = sanitize_min_rating(self.min_rating);
         let mut filtered: Vec<MediaRef> = items
             .iter()
-            .filter(|media| self.includes(media, &needle))
+            .filter(|media| {
+                self.includes(media, &needle, &selected_genres, min_rating, watched_keys)
+            })
             .cloned()
             .collect();
         match self.sort {
@@ -1678,5 +2069,594 @@ mod tests {
         assert_eq!(ids(&filters.apply(&items)), ["n99", "n100", "n250"]);
         SeedPreset::Any.apply_to(&mut filters);
         assert_eq!(ids(&filters.apply(&items)), ["zero", "n99", "n100", "n250"]);
+    }
+
+    // ---- Issue #61: genre/rating/watched/missing/local/available ----
+
+    use super::{
+        available_genres, cycle_genre_selection, media_is_missing_artwork,
+        media_is_missing_metadata, media_is_watched, media_watched_keys, remove_filter_preset,
+        sanitize_filter_preset_name, sanitize_filter_presets, upsert_filter_preset, FilterPreset,
+        RatingPreset, WatchedStatus, MAX_FILTER_PRESETS, MAX_FILTER_PRESET_NAME_CHARS,
+    };
+    use std::collections::HashSet;
+
+    fn rich(id: &str, title: &str) -> MediaRef {
+        let mut item = media(id, title, Some(2020), "movie", None, 0);
+        item.overview = "A synopsis.".to_string();
+        item.rating = Some(8.0);
+        item.genres = vec!["Drama".to_string()];
+        item
+    }
+
+    #[test]
+    fn issue61_new_filter_fields_default_unconstrained() {
+        let filters = CatalogFilters::default();
+        assert_eq!(filters.genres, [] as [String; 0]);
+        assert_eq!(filters.min_rating, None);
+        assert_eq!(filters.watched, WatchedStatus::Any);
+        assert!(!filters.missing_metadata_only);
+        assert!(!filters.missing_artwork_only);
+        assert!(!filters.local_only);
+        assert!(!filters.available_only);
+        assert_eq!(WatchedStatus::default(), WatchedStatus::Any);
+        assert_eq!(RatingPreset::default(), RatingPreset::Any);
+    }
+
+    #[test]
+    fn issue61_genre_any_of_and_unknown_genre_excluded_when_selected() {
+        let mut comedy = rich("c", "Funny");
+        comedy.genres = vec!["Comedy".to_string()];
+        let mut none = rich("n", "Genreless");
+        none.genres = Vec::new();
+        let items = vec![rich("d", "Serious"), comedy, none];
+        let drama = CatalogFilters {
+            genres: vec!["drama".to_string()],
+            ..CatalogFilters::default()
+        };
+        assert_eq!(ids(&drama.apply(&items)), ["d"]);
+        let either = CatalogFilters {
+            genres: vec![" Comedy ".to_string(), "Horror".to_string()],
+            ..CatalogFilters::default()
+        };
+        assert_eq!(ids(&either.apply(&items)), ["c"]);
+        // Empty selection = no constraint (genre-less items pass again).
+        assert_eq!(
+            ids(&CatalogFilters::default().apply(&items)),
+            ["d", "c", "n"]
+        );
+        // Blank-only selections restrict nothing.
+        let blank = CatalogFilters {
+            genres: vec!["  ".to_string()],
+            ..CatalogFilters::default()
+        };
+        assert_eq!(ids(&blank.apply(&items)), ["d", "c", "n"]);
+    }
+
+    #[test]
+    fn issue61_min_rating_inclusive_and_excludes_unknown_rating() {
+        let mut low = rich("low", "Low");
+        low.rating = Some(6.99);
+        let mut edge = rich("edge", "Edge");
+        edge.rating = Some(7.0);
+        let mut unknown = rich("unk", "Unknown");
+        unknown.rating = None;
+        let items = vec![low, edge, unknown, rich("high", "High")];
+        for floor in [None, Some(0.0)] {
+            let filters = CatalogFilters {
+                min_rating: floor,
+                ..CatalogFilters::default()
+            };
+            assert_eq!(
+                ids(&filters.apply(&items)),
+                ["low", "edge", "unk", "high"],
+                "floor {floor:?} must not constrain"
+            );
+        }
+        let bounded = CatalogFilters {
+            min_rating: Some(7.0),
+            ..CatalogFilters::default()
+        };
+        assert_eq!(ids(&bounded.apply(&items)), ["edge", "high"]);
+    }
+
+    #[test]
+    fn issue61_rating_preset_cycle_and_roundtrip() {
+        assert_eq!(RatingPreset::Any.min_rating(), None);
+        assert_eq!(RatingPreset::AtLeast7.min_rating(), Some(7.0));
+        assert_eq!(RatingPreset::AtLeast8.min_rating(), Some(8.0));
+        assert_eq!(RatingPreset::Any.next(), RatingPreset::AtLeast7);
+        assert_eq!(RatingPreset::AtLeast7.next(), RatingPreset::AtLeast8);
+        assert_eq!(RatingPreset::AtLeast8.next(), RatingPreset::Any);
+        assert_eq!(RatingPreset::Any.label(), "Any");
+        assert_eq!(RatingPreset::AtLeast7.label(), "7+");
+        assert_eq!(RatingPreset::AtLeast8.label(), "8+");
+        for preset in [
+            RatingPreset::Any,
+            RatingPreset::AtLeast7,
+            RatingPreset::AtLeast8,
+        ] {
+            let mut filters = CatalogFilters::default();
+            preset.apply_to(&mut filters);
+            assert_eq!(filters.min_rating, preset.min_rating(), "{preset:?}");
+            assert_eq!(RatingPreset::from_filters(&filters), Some(preset));
+        }
+        assert_eq!(
+            RatingPreset::from_filters(&CatalogFilters {
+                min_rating: Some(5.0),
+                ..CatalogFilters::default()
+            }),
+            None
+        );
+    }
+
+    #[test]
+    fn issue78_watched_title_key_ignores_release_junk_but_keeps_bare_years() {
+        // Raw-stem and clean spellings key identically (#78).
+        assert_eq!(
+            super::watched_key_title("Sintel.2010.1080p.BluRay.x264"),
+            super::watched_key_title("Sintel")
+        );
+        assert_eq!(super::watched_key_title("Sintel"), "title:sintel");
+        // Bare-year titles fall back to plain normalization.
+        assert_eq!(super::watched_key_title("1917"), "title:1917");
+    }
+
+    #[test]
+    fn issue61_watched_status_uses_caller_supplied_keys() {
+        let items = vec![rich("a", "Sintel!"), rich("b", "Other Film")];
+        let watched: HashSet<String> = [super::watched_key_title("sintel")].into_iter().collect();
+        let only_watched = CatalogFilters {
+            watched: WatchedStatus::Watched,
+            ..CatalogFilters::default()
+        };
+        assert_eq!(
+            ids(&only_watched.apply_with_watched(&items, &watched)),
+            ["a"]
+        );
+        let unwatched = CatalogFilters {
+            watched: WatchedStatus::Unwatched,
+            ..CatalogFilters::default()
+        };
+        assert_eq!(ids(&unwatched.apply_with_watched(&items, &watched)), ["b"]);
+        // Unknown watched-key = unwatched: an empty set makes Watched
+        // match nothing and Unwatched match everything.
+        let empty: HashSet<String> = HashSet::new();
+        assert_eq!(
+            only_watched.apply_with_watched(&items, &empty),
+            [] as [MediaRef; 0]
+        );
+        assert_eq!(
+            ids(&unwatched.apply_with_watched(&items, &empty)),
+            ["a", "b"]
+        );
+        assert_eq!(WatchedStatus::Any.next(), WatchedStatus::Watched);
+        assert_eq!(WatchedStatus::Watched.next(), WatchedStatus::Unwatched);
+        assert_eq!(WatchedStatus::Unwatched.next(), WatchedStatus::Any);
+        assert_eq!(WatchedStatus::Watched.label(), "Watched");
+        assert_eq!(WatchedStatus::Unwatched.label(), "Unwatched");
+        assert_eq!(WatchedStatus::Any.label(), "Any");
+    }
+
+    #[test]
+    fn issue61_watched_keys_cover_tmdb_bucket_and_normalized_title() {
+        use crate::vistora::services::{ExternalIds, MediaKind};
+        let mut tmdb_item = rich("x", "Completely Different Title");
+        tmdb_item.kind = MediaKind::Series;
+        tmdb_item.external_ids = ExternalIds {
+            tmdb: Some("1399".to_string()),
+            ..ExternalIds::default()
+        };
+        let keys = media_watched_keys(&tmdb_item);
+        assert!(keys.contains(&super::watched_key_tmdb("series", "1399")));
+        assert!(keys.contains(&super::watched_key_title("Completely Different Title")));
+        // Same numeric tmdb id under the movie bucket is a different key.
+        let movie_bucket: HashSet<String> = [super::watched_key_tmdb("movie", "1399")]
+            .into_iter()
+            .collect();
+        assert!(!media_is_watched(&tmdb_item, &movie_bucket));
+        let series_bucket: HashSet<String> = [super::watched_key_tmdb("series", " 1399 ")]
+            .into_iter()
+            .collect();
+        assert!(media_is_watched(&tmdb_item, &series_bucket));
+        // Blank normalized titles contribute no title key.
+        let blank = rich("blank", "!!!");
+        assert!(media_watched_keys(&blank)
+            .iter()
+            .all(|key| key != &super::watched_key_title("!!!")));
+    }
+
+    #[test]
+    fn issue61_missing_metadata_predicate_is_exact() {
+        // Title present, everything else unknown -> missing.
+        let bare = media("bare", "Bare Title", None, "movie", None, 0);
+        assert!(media_is_missing_metadata(&bare));
+        // Any one known facet makes it not missing.
+        let mut with_overview = bare.clone();
+        with_overview.overview = "Words.".to_string();
+        assert!(!media_is_missing_metadata(&with_overview));
+        let mut with_genre = bare.clone();
+        with_genre.genres = vec!["Drama".to_string()];
+        assert!(!media_is_missing_metadata(&with_genre));
+        let mut blank_genre = bare.clone();
+        blank_genre.genres = vec!["  ".to_string()];
+        assert!(media_is_missing_metadata(&blank_genre));
+        let mut with_rating = bare.clone();
+        with_rating.rating = Some(5.0);
+        assert!(!media_is_missing_metadata(&with_rating));
+        let mut with_year = bare.clone();
+        with_year.year = Some(2001);
+        assert!(!media_is_missing_metadata(&with_year));
+        // No title at all: not "title present but missing metadata".
+        let titleless = media("t", "   ", None, "movie", None, 0);
+        assert!(!media_is_missing_metadata(&titleless));
+
+        let items = vec![bare, rich("full", "Full")];
+        let only_missing = CatalogFilters {
+            missing_metadata_only: true,
+            ..CatalogFilters::default()
+        };
+        assert_eq!(ids(&only_missing.apply(&items)), ["bare"]);
+        assert_eq!(
+            ids(&CatalogFilters::default().apply(&items)),
+            ["bare", "full"]
+        );
+    }
+
+    #[test]
+    fn issue61_missing_artwork_predicate_and_filter() {
+        use std::path::PathBuf;
+        let neither = rich("neither", "No Art");
+        let mut poster_only = rich("poster", "Poster");
+        poster_only.poster_path = Some(PathBuf::from("p.jpg"));
+        let mut backdrop_only = rich("backdrop", "Backdrop");
+        backdrop_only.backdrop_path = Some(PathBuf::from("b.jpg"));
+        assert!(media_is_missing_artwork(&neither));
+        assert!(!media_is_missing_artwork(&poster_only));
+        assert!(!media_is_missing_artwork(&backdrop_only));
+        let items = vec![neither, poster_only, backdrop_only];
+        let only_missing = CatalogFilters {
+            missing_artwork_only: true,
+            ..CatalogFilters::default()
+        };
+        assert_eq!(ids(&only_missing.apply(&items)), ["neither"]);
+    }
+
+    #[test]
+    fn issue61_local_only_and_available_only() {
+        let mut local = rich("local", "Local");
+        local.source_label = "Local Library".to_string();
+        let mut local_gone = local.clone();
+        local_gone.id = "gone".to_string();
+        local_gone.available = false;
+        let mut catalog = rich("cat", "Catalog");
+        catalog.source_label = "Catalog".to_string();
+        let items = vec![local.clone(), local_gone, catalog];
+        let local_only = CatalogFilters {
+            local_only: true,
+            ..CatalogFilters::default()
+        };
+        assert_eq!(ids(&local_only.apply(&items)), ["local", "gone"]);
+        let available_only = CatalogFilters {
+            available_only: true,
+            ..CatalogFilters::default()
+        };
+        assert_eq!(ids(&available_only.apply(&items)), ["local", "cat"]);
+        let both = CatalogFilters {
+            local_only: true,
+            available_only: true,
+            ..CatalogFilters::default()
+        };
+        assert_eq!(ids(&both.apply(&items)), ["local"]);
+        // Padded source label still counts as local (trimmed compare).
+        let mut padded = rich("padded", "Padded");
+        padded.source_label = " Local Library ".to_string();
+        assert_eq!(
+            CatalogFilters {
+                local_only: true,
+                ..CatalogFilters::default()
+            }
+            .apply(&[padded])
+            .len(),
+            1
+        );
+    }
+
+    #[test]
+    fn issue61_active_filter_count_counts_each_new_criterion_once() {
+        let base = CatalogFilters::default();
+        for filters in [
+            CatalogFilters {
+                genres: vec!["Drama".to_string()],
+                ..base.clone()
+            },
+            CatalogFilters {
+                min_rating: Some(7.0),
+                ..base.clone()
+            },
+            CatalogFilters {
+                watched: WatchedStatus::Watched,
+                ..base.clone()
+            },
+            CatalogFilters {
+                missing_metadata_only: true,
+                ..base.clone()
+            },
+            CatalogFilters {
+                missing_artwork_only: true,
+                ..base.clone()
+            },
+            CatalogFilters {
+                local_only: true,
+                ..base.clone()
+            },
+            CatalogFilters {
+                available_only: true,
+                ..base.clone()
+            },
+        ] {
+            assert_eq!(filters.active_filter_count(), 1, "{filters:?}");
+        }
+        // Blank genres / zero rating / Any watched count nothing.
+        assert_eq!(
+            CatalogFilters {
+                genres: vec![" ".to_string()],
+                min_rating: Some(0.0),
+                ..base
+            }
+            .active_filter_count(),
+            0
+        );
+    }
+
+    #[test]
+    fn issue61_available_genres_and_cycle_selection() {
+        let mut a = rich("a", "A");
+        a.genres = vec![" Drama ".to_string(), "comedy".to_string()];
+        let mut b = rich("b", "B");
+        b.genres = vec!["drama".to_string(), String::new(), "Horror".to_string()];
+        let items = vec![a, b, rich("c", "C")];
+        // Deterministic: trimmed, case-insensitively distinct (first
+        // casing wins), sorted case-insensitively.
+        assert_eq!(available_genres(&items), ["comedy", "Drama", "Horror"]);
+        let available = available_genres(&items);
+        assert_eq!(cycle_genre_selection(&[], &available), ["comedy"]);
+        assert_eq!(
+            cycle_genre_selection(&["comedy".to_string()], &available),
+            ["Drama"]
+        );
+        assert_eq!(
+            cycle_genre_selection(&["Horror".to_string()], &available),
+            [] as [String; 0]
+        );
+        // Custom/multi or unavailable selections restart at Any (empty).
+        assert_eq!(
+            cycle_genre_selection(&["Nope".to_string()], &available),
+            [] as [String; 0]
+        );
+        assert_eq!(
+            cycle_genre_selection(&["Comedy".to_string(), "Drama".to_string()], &available),
+            [] as [String; 0]
+        );
+        assert_eq!(cycle_genre_selection(&[], &[]), [] as [String; 0]);
+    }
+
+    #[test]
+    fn issue61_preset_name_sanitizer_trims_truncates_and_rejects_blank() {
+        assert_eq!(
+            sanitize_filter_preset_name("  Cozy Nights  ").as_deref(),
+            Some("Cozy Nights")
+        );
+        assert_eq!(sanitize_filter_preset_name("   "), None);
+        assert_eq!(sanitize_filter_preset_name(""), None);
+        let long = "é".repeat(50);
+        let sanitized = sanitize_filter_preset_name(&long).expect("name");
+        assert_eq!(sanitized.chars().count(), MAX_FILTER_PRESET_NAME_CHARS);
+    }
+
+    #[test]
+    fn issue61_preset_upsert_remove_bounds_and_dedup() {
+        let drama = CatalogFilters {
+            genres: vec!["Drama".to_string()],
+            ..CatalogFilters::default()
+        };
+        let mut presets: Vec<FilterPreset> = Vec::new();
+        assert!(upsert_filter_preset(&mut presets, "Weekend", drama.clone()));
+        assert_eq!(presets.len(), 1);
+        assert_eq!(presets[0].name, "Weekend");
+        // Re-saving the identical front preset changes nothing.
+        assert!(!upsert_filter_preset(
+            &mut presets,
+            "Weekend",
+            drama.clone()
+        ));
+        // Case-insensitive replace: latest casing wins, moves to front.
+        let rated = CatalogFilters {
+            min_rating: Some(8.0),
+            ..CatalogFilters::default()
+        };
+        assert!(upsert_filter_preset(&mut presets, "weekend", rated.clone()));
+        assert_eq!(presets.len(), 1);
+        assert_eq!(presets[0].name, "weekend");
+        assert_eq!(presets[0].filters.min_rating, Some(8.0));
+        // Blank names are rejected without touching the list.
+        assert!(!upsert_filter_preset(&mut presets, "  ", drama.clone()));
+        assert_eq!(presets.len(), 1);
+        // Bounded to MAX_FILTER_PRESETS most recent.
+        for i in 0..15 {
+            assert!(upsert_filter_preset(
+                &mut presets,
+                &format!("p{i}"),
+                CatalogFilters::default()
+            ));
+        }
+        assert_eq!(presets.len(), MAX_FILTER_PRESETS);
+        assert_eq!(presets[0].name, "p14");
+        // Remove is case-insensitive; absent names change nothing.
+        assert!(remove_filter_preset(&mut presets, "P14"));
+        assert!(!remove_filter_preset(&mut presets, "no-such"));
+        assert_eq!(presets.len(), MAX_FILTER_PRESETS - 1);
+    }
+
+    #[test]
+    fn issue61_sanitize_presets_dedups_bounds_and_normalizes() {
+        let mut raw: Vec<FilterPreset> = vec![
+            FilterPreset {
+                name: "  First ".to_string(),
+                filters: CatalogFilters {
+                    min_rating: Some(99.0),
+                    ..CatalogFilters::default()
+                },
+            },
+            FilterPreset {
+                name: "first".to_string(),
+                filters: CatalogFilters::default(),
+            },
+            FilterPreset {
+                name: "  ".to_string(),
+                filters: CatalogFilters::default(),
+            },
+        ];
+        for i in 0..15 {
+            raw.push(FilterPreset {
+                name: format!("p{i}"),
+                filters: CatalogFilters::default(),
+            });
+        }
+        let sanitized = sanitize_filter_presets(&raw);
+        assert_eq!(sanitized.len(), MAX_FILTER_PRESETS);
+        assert_eq!(sanitized[0].name, "First");
+        assert_eq!(sanitized[0].filters.min_rating, Some(10.0));
+        assert!(!sanitized
+            .iter()
+            .any(|preset| preset.name.contains("first") && preset.name != "First"));
+    }
+
+    #[test]
+    fn issue61_filters_json_roundtrip_and_legacy_defaults() {
+        let populated = CatalogFilters {
+            kind: KindFilter::Series,
+            year_from: Some(2010),
+            year_to: Some(2019),
+            min_quality: Some(720),
+            min_seeds: 10,
+            min_rating: Some(7.5),
+            genres: vec!["Drama".to_string(), "Sci-Fi".to_string()],
+            watched: WatchedStatus::Unwatched,
+            missing_metadata_only: true,
+            missing_artwork_only: true,
+            local_only: true,
+            available_only: true,
+            query: "dark".to_string(),
+            sort: SortOrder::TitleAsc,
+        };
+        let loaded = CatalogFilters::from_json_value(&populated.to_json_value());
+        assert_eq!(loaded, populated.normalized());
+        // Legacy object without the keys (and non-objects) -> default.
+        assert_eq!(
+            CatalogFilters::from_json_value(&serde_json::json!({})),
+            CatalogFilters::default()
+        );
+        for value in [
+            serde_json::json!([]),
+            serde_json::json!("x"),
+            serde_json::json!(null),
+        ] {
+            assert_eq!(
+                CatalogFilters::from_json_value(&value),
+                CatalogFilters::default(),
+                "{value}"
+            );
+        }
+    }
+
+    #[test]
+    fn issue61_filters_json_garbage_falls_back_per_field() {
+        let loaded = CatalogFilters::from_json_value(&serde_json::json!({
+            "kind": "banana",
+            "year_from": "2010",
+            "year_to": 2019,
+            "min_quality": "720",
+            "min_seeds": -5,
+            "min_rating": "high",
+            "genres": [" Drama ", 42, "", "drama", null],
+            "watched": "banana",
+            "missing_metadata_only": "yes",
+            "sort": "banana",
+            "query": 42,
+        }));
+        assert_eq!(loaded.kind, KindFilter::All);
+        assert_eq!(loaded.year_from, None);
+        assert_eq!(loaded.year_to, Some(2019));
+        assert_eq!(loaded.min_quality, None);
+        assert_eq!(loaded.min_seeds, 0);
+        assert_eq!(loaded.min_rating, None);
+        assert_eq!(loaded.genres, ["Drama"]);
+        assert_eq!(loaded.watched, WatchedStatus::Any);
+        assert!(!loaded.missing_metadata_only);
+        assert_eq!(loaded.sort, SortOrder::Relevance);
+        assert_eq!(loaded.query, "");
+        // Out-of-range rating clamps to the 10.0 ceiling; <=0 is none.
+        for (input, expected) in [
+            (serde_json::json!(99.0), Some(10.0)),
+            (serde_json::json!(0.0), None),
+            (serde_json::json!(-3.0), None),
+            (serde_json::json!(7.25), Some(7.25)),
+        ] {
+            let filters =
+                CatalogFilters::from_json_value(&serde_json::json!({ "min_rating": input }));
+            assert_eq!(filters.min_rating, expected, "{input}");
+        }
+        // Normalized form sanitizes in-memory garbage the same way.
+        let garbage = CatalogFilters {
+            min_rating: Some(f64::NAN),
+            min_seeds: -1,
+            genres: vec![" Drama ".to_string(), String::new(), "drama".to_string()],
+            ..CatalogFilters::default()
+        };
+        let normalized = garbage.normalized();
+        assert_eq!(normalized.min_rating, None);
+        assert_eq!(normalized.min_seeds, 0);
+        assert_eq!(normalized.genres, ["Drama"]);
+    }
+
+    #[test]
+    fn issue61_presets_json_roundtrip_and_garbage_entries_skipped() {
+        let presets = vec![
+            FilterPreset {
+                name: "Weekend".to_string(),
+                filters: CatalogFilters {
+                    genres: vec!["Comedy".to_string()],
+                    ..CatalogFilters::default()
+                },
+            },
+            FilterPreset {
+                name: "Highly rated".to_string(),
+                filters: CatalogFilters {
+                    min_rating: Some(8.0),
+                    watched: WatchedStatus::Watched,
+                    ..CatalogFilters::default()
+                },
+            },
+        ];
+        let value = super::filter_presets_to_json_value(&presets);
+        assert_eq!(super::filter_presets_from_json_value(&value), presets);
+        // Non-array -> empty; bad entries skipped, strangers bounded.
+        assert_eq!(
+            super::filter_presets_from_json_value(&serde_json::json!({})),
+            [] as [FilterPreset; 0]
+        );
+        let mixed = serde_json::json!([
+            {"name": "Ok", "filters": {"min_rating": 7.0}},
+            {"filters": {}},
+            {"name": "  ", "filters": {}},
+            "nope",
+            {"name": "Second", "filters": "garbage"},
+        ]);
+        let loaded = super::filter_presets_from_json_value(&mixed);
+        assert_eq!(loaded.len(), 2);
+        assert_eq!(loaded[0].name, "Ok");
+        assert_eq!(loaded[1].name, "Second");
+        assert_eq!(loaded[1].filters, CatalogFilters::default());
     }
 }
