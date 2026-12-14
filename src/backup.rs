@@ -137,6 +137,7 @@ fn valid_recents(value: &Value) -> bool {
 fn sanitize_settings(mut value: Value) -> Value {
     if let Value::Object(object) = &mut value {
         object.remove(SECRET_SETTINGS_KEY);
+        object.remove(SECRET_PIN_KEY);
     }
     value
 }
@@ -744,6 +745,36 @@ mod tests {
         let error = import_backup(dst.path(), &backup, false).expect_err("must refuse");
         assert!(matches!(error, Error::BackupInvalid { .. }), "{error:?}");
         assert_eq!(read(dst.path(), HISTORY_FILE), before);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn import_refuses_a_symlinked_profile_state_dir() {
+        // Issue #74: importing into `profiles/<slug>` follows the
+        // same containment rule as `history::save`.
+        let root = tempfile::tempdir().expect("tempdir");
+        let outside = tempfile::tempdir().expect("tempdir");
+        let profiles = root.path().join("profiles");
+        fs::create_dir_all(&profiles).expect("mkdir profiles");
+        std::os::unix::fs::symlink(outside.path(), profiles.join("alice"))
+            .expect("plant profile symlink");
+        let state_dir = profiles.join("alice");
+        let backup = write(
+            root.path(),
+            "backup.json",
+            &json!({
+                "app": "playr", "version": 1,
+                "history": { "version": 1, "entries": [{ "title": "Sintel", "kind": "movie", "played_at": 5 }] },
+            })
+            .to_string(),
+        );
+        let error = import_backup(&state_dir, &backup, true)
+            .expect_err("symlinked profile state dir must be refused");
+        assert!(matches!(error, Error::Io(_)), "unexpected error: {error:?}");
+        assert!(
+            !outside.path().join(HISTORY_FILE).exists(),
+            "nothing may be written through the symlink"
+        );
     }
 
     #[test]

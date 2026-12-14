@@ -41,7 +41,7 @@ impl From<&MediaRef> for WatchlistItem {
 
 /// The watchlist file for this process.
 ///
-/// Profile-aware through [`history::default_history_path`]: a named
+/// Profile-aware through `history::default_history_path`: a named
 /// `$PLAYR_PROFILE` profile keeps its watchlist under
 /// `profiles/<slug>/`; the default profile keeps the exact canonical
 /// sibling path (issue #32).

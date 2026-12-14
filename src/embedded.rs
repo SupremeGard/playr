@@ -2009,6 +2009,7 @@ fn start_embedded(
         _runtime: runtime,
         handle,
         session,
+        torrent,
         shutdown,
         server: Some(server),
     })

@@ -903,7 +903,7 @@ fn weighted_genre_counts<'a>(
             let entry = counts
                 .entry(key)
                 .or_insert_with(|| (genre.trim().to_string(), 0));
-            entry.1 += 1;
+            entry.1 += weight;
         }
     }
     counts

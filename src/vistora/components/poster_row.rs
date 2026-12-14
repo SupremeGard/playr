@@ -8,7 +8,7 @@ use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::{div, App, IntoElement, ParentElement as _, Styled as _};
 use gpui_kit::{InteractiveElement as _, StatefulInteractiveElement as _};
 
-use super::poster_card::{poster_card, OpenHandler, WatchlistHandler};
+use super::poster_card::{poster_card, OpenHandler, PlayHandler, WatchlistHandler};
 use crate::vistora::services::MediaRef;
 
 /// Render a titled, horizontally scrolling row of poster cards.
@@ -64,12 +64,15 @@ pub fn poster_row_with_play(
                 .gap_3()
                 .overflow_x_scrollbar()
                 .children(items.iter().map(|media| {
-                    let card = poster_card(
+                    let mut card = poster_card(
                         media.clone(),
                         watchlisted(&media.id),
                         on_open.clone(),
                         on_toggle_watchlist.clone(),
                     );
+                    if let Some(play) = &on_play {
+                        card = card.with_play(play.clone());
+                    }
                     card.into_any_element()
                 })),
         )

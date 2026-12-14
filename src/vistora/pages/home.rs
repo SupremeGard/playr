@@ -236,6 +236,37 @@ fn render_hero(
                                 .text_color(cx.theme().foreground)
                                 .child(latest.title.clone()),
                         )
+                        .when(
+                            !genres.is_empty() || year.is_some() || rating.is_some(),
+                            |this| {
+                                let mut meta = Vec::new();
+                                if let Some(year) = year {
+                                    meta.push(year.to_string());
+                                }
+                                if !genres.is_empty() {
+                                    meta.push(genres.clone());
+                                }
+                                if let Some(rating) = rating {
+                                    meta.push(format!("{rating:.1}/10"));
+                                }
+                                this.child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(cx.theme().muted_foreground)
+                                        .child(meta.join(" · ")),
+                                )
+                            },
+                        )
+                        .when(!overview.is_empty(), |this| {
+                            this.child(
+                                div()
+                                    .text_sm()
+                                    .line_clamp(3)
+                                    .overflow_hidden()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child(overview.clone()),
+                            )
+                        })
                         .when(latest.position_secs.is_some(), |this| {
                             this.child(
                                 h_flex().child(

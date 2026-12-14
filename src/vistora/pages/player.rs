@@ -45,7 +45,7 @@
 //! commits one final `SeekTo`. Leaving the hit area mid-drag
 //! (`on_hover(false)`) or releasing outside it (`on_mouse_up_out`)
 //! cancels the preview without committing. The press/move/release
-//! decision is the pure [`reduce_seek_drag`] reducer; the one active
+//! decision is the pure `reduce_seek_drag` reducer; the one active
 //! drag lives in a thread-local slot keyed by title (GPUI handlers and
 //! renders run on the UI thread, and the stateless page render has no
 //! entity to retain it in), cleared on release/cancel. Precise seeking
@@ -993,7 +993,7 @@ fn seek_bar_with_id(
         .on_children_prepainted(move |children, _window, _cx| {
             *prepaint_slot.borrow_mut() = children.first().copied();
         })
-        .id("player-seek-bar")
+        .id(bar_id)
         .on_mouse_down(
             MouseButton::Left,
             move |event: &MouseDownEvent, window, cx| {
@@ -1645,7 +1645,7 @@ fn episode_nav_buttons(state: &PlayerUiState, on_command: &PlayerHandler) -> Vec
                 .ghost()
                 .small()
                 .label("Prev")
-                .tooltip("Previous episode")
+                .tooltip("Previous episode (p)")
                 .on_click(move |_, window, cx| {
                     handler(PlayerCommand::PrevEpisode, window, cx);
                 })
@@ -1659,7 +1659,7 @@ fn episode_nav_buttons(state: &PlayerUiState, on_command: &PlayerHandler) -> Vec
                 .ghost()
                 .small()
                 .label("Next")
-                .tooltip("Next episode")
+                .tooltip("Next episode (n)")
                 .on_click(move |_, window, cx| {
                     handler(PlayerCommand::NextEpisode, window, cx);
                 })
@@ -1685,7 +1685,7 @@ fn playback_controls(
         .ghost()
         .small()
         .label(format_speed_label(state.speed))
-        .tooltip("Playback speed")
+        .tooltip("Playback speed (comma/period keys)")
         .disabled(!transport_enabled)
         .on_click(move |_, window, cx| {
             speed_handler(PlayerCommand::CycleSpeed, window, cx);
@@ -1734,7 +1734,7 @@ fn right_controls(
             .ghost()
             .small()
             .icon(IconName::Minus)
-            .tooltip("Volume down")
+            .tooltip("Volume down (Down arrow)")
             .disabled(!transport_enabled || volume <= 0.0)
             .on_click(move |_, window, cx| {
                 volume_down_handler(PlayerCommand::SetVolume(volume_down), window, cx);
@@ -1754,7 +1754,7 @@ fn right_controls(
             .ghost()
             .small()
             .icon(IconName::Plus)
-            .tooltip("Volume up")
+            .tooltip("Volume up (Up arrow)")
             .disabled(!transport_enabled || volume >= 1.0)
             .on_click(move |_, window, cx| {
                 volume_up_handler(PlayerCommand::SetVolume(volume_up), window, cx);
@@ -1898,9 +1898,9 @@ const MINI_VIDEO_WIDTH: f32 = 320.0;
 const MINI_VIDEO_HEIGHT: f32 = 180.0;
 
 /// Render the mini-player strip (issue #34): the live video surface
-/// at mini size beside a compact transport (poster/title,
-/// play-pause, ±10s, episode neighbours when verified, Expand,
-/// Close). Shares the full player's [`PlayerUiState`] and
+/// at mini size beside a compact transport (poster/title, seek bar
+/// (issue #67), play-pause, ±10s, episode neighbours when verified,
+/// Expand, Close). Shares the full player's [`PlayerUiState`] and
 /// [`PlayerCommand`] surface — no second player state.
 ///
 /// Layout rule (gpui-webview 0.13.0): without window composition the
@@ -1942,6 +1942,10 @@ pub fn render_mini(
                 .px_4()
                 .py_3()
                 .child(mini_title_row(state, poster_path, &on_command, cx))
+                // Mini seek bar (issue #67): the full player's
+                // click-to-seek + drag reducer on the same session
+                // (no remount/reload), under its own element id.
+                .child(seek_bar_with_id(state, &on_command, cx, "mini-seek-bar"))
                 .child(mini_transport_row(state, &on_command, cx)),
         )
 }
@@ -2045,7 +2049,10 @@ fn mini_transport_row(
         div()
             .text_sm()
             .text_color(cx.theme().foreground)
-            .child(format_clock(state.position_secs))
+            .child(format_clock(display_position_secs(
+                state,
+                active_seek_drag(&state.title),
+            )))
             .into_any_element(),
         div()
             .text_sm()

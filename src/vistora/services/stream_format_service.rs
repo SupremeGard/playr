@@ -128,6 +128,25 @@ pub const IPC_FULLSCREEN: &str = "vistora-fullscreen";
 /// for the full interaction contract.
 pub const IPC_BACK: &str = "vistora-back";
 
+/// `IPC` message body posted by the embedded page when the user
+/// presses `</>` or `,</>.`: the host should cycle playback speed
+/// (issue #67). Host-owned like fullscreen because the cycle list
+/// and its persistence live in the shell; the page also bumps the
+/// `spd` polling counter so a lost post still fires exactly once.
+pub const IPC_SPEED_CYCLE: &str = "vistora-speed-cycle";
+
+/// `IPC` message body posted by the embedded page when the user
+/// presses `n`: the host should play the verified next episode
+/// (issue #67; the shell gates on its verified-neighbour flags).
+/// The page also bumps the `nxt` polling counter.
+pub const IPC_NEXT_EPISODE: &str = "vistora-next-episode";
+
+/// `IPC` message body posted by the embedded page when the user
+/// presses `p`: the host should play the verified previous episode
+/// (issue #67; same verified-flag gate as [`IPC_NEXT_EPISODE`]).
+/// The page also bumps the `prv` polling counter.
+pub const IPC_PREV_EPISODE: &str = "vistora-prev-episode";
+
 /// Classify a playback target (local path, `http(s)` URL, magnet URI,
 /// web page, or bare title) by whether the embedded player can play it.
 ///
@@ -191,7 +210,7 @@ const REMUX_CANDIDATE_EXTENSIONS: &[&str] = &["m2ts", "mkv", "mts", "ts"];
 /// [`EmbedCapability::Embeddable`] maps to [`EmbedPlan::Direct`],
 /// [`EmbedCapability::Unknown`] to [`EmbedPlan::Unknown`], and
 /// [`EmbedCapability::ExternalOnly`] splits by container: the
-/// Matroska/MPEG-TS family ([`REMUX_CANDIDATE_EXTENSIONS`]) becomes
+/// Matroska/MPEG-TS family (`REMUX_CANDIDATE_EXTENSIONS`) becomes
 /// [`EmbedPlan::RemuxCandidate`], everything else
 /// [`EmbedPlan::ExternalOnly`]. The extension is read from the last
 /// path segment with query/fragment stripped, so both local paths
@@ -566,6 +585,9 @@ const BRIDGE_SCRIPT_PREFIX: &str = r"<script>
   var lastActivity = Date.now();
   var escSeq = 0;
   var fsSeq = 0;
+  var spdSeq = 0;
+  var nxtSeq = 0;
+  var prvSeq = 0;
   var lastKey = '';
   ['mousemove', 'touchstart', 'keydown'].forEach(function (name) {
     window.addEventListener(name, function () { lastActivity = Date.now(); }, true);
@@ -597,6 +619,21 @@ const BRIDGE_SCRIPT_PREFIX: &str = r"<script>
     el.currentTime = n;
     sync();
   }
+  function adjustVolume(delta) {
+    var n = el.volume + delta;
+    if (!isFinite(n)) { return; }
+    el.volume = Math.min(Math.max(n, 0), 1);
+    el.muted = false;
+    sync();
+  }
+  function digitSeek(digit) {
+    if (!isFinite(el.duration) || el.duration <= 0) { return; }
+    var n = el.duration * digit / 10;
+    el.currentTime = Math.min(Math.max(n, 0), el.duration);
+    sync();
+  }
+  var loopA = null;
+  var loopB = null;
   var subEnabled = true;
   var subOffset = 0;
   var subOrigTimes = null;
@@ -726,8 +763,13 @@ const BRIDGE_SCRIPT_PREFIX: &str = r"<script>
         subEnabled: subEnabled,
         subOffset: subOffset,
         idle: Date.now() - lastActivity,
+        loopA: loopA,
+        loopB: loopB,
         esc: escSeq,
         fs: fsSeq,
+        spd: spdSeq,
+        nxt: nxtSeq,
+        prv: prvSeq,
         lastKey: lastKey
       };
     }
@@ -735,6 +777,12 @@ const BRIDGE_SCRIPT_PREFIX: &str = r"<script>
   ['loadedmetadata', 'durationchange', 'timeupdate', 'play', 'pause',
    'ended', 'canplay', 'seeking', 'seeked', 'progress', 'volumechange'
   ].forEach(function (name) { el.addEventListener(name, sync); });
+  el.addEventListener('timeupdate', function () {
+    if (loopA !== null && loopB !== null && el.currentTime >= loopB) {
+      el.currentTime = loopA;
+      sync();
+    }
+  });
   el.addEventListener('error', sync, true);
   var pendingClick = null;
   el.addEventListener('click', function () {
@@ -777,6 +825,21 @@ const BRIDGE_SCRIPT_PREFIX: &str = r"<script>
       seekBy(-10);
     } else if (event.key === 'ArrowRight') {
       seekBy(10);
+    } else if (event.key === 'ArrowUp') {
+      adjustVolume(0.1);
+    } else if (event.key === 'ArrowDown') {
+      adjustVolume(-0.1);
+    } else if ((event.key === '<' || event.key === '>' || event.key === ',' || event.key === '.') && !event.ctrlKey && !event.metaKey && !event.altKey) {
+      spdSeq++;
+      postToHost('vistora-speed-cycle');
+    } else if ((event.key === 'n' || event.key === 'N') && !event.ctrlKey && !event.metaKey && !event.altKey) {
+      nxtSeq++;
+      postToHost('vistora-next-episode');
+    } else if ((event.key === 'p' || event.key === 'P') && !event.ctrlKey && !event.metaKey && !event.altKey) {
+      prvSeq++;
+      postToHost('vistora-prev-episode');
+    } else if (event.key >= '1' && event.key <= '9' && !event.ctrlKey && !event.metaKey && !event.altKey) {
+      digitSeek(Number(event.key));
     } else if (event.key === 'm' || event.key === 'M') {
       el.muted = !el.muted;
       sync();
@@ -992,7 +1055,8 @@ mod tests {
     use super::{
         build_embed_html, classify_embeddable, embed_plan, escape_html_attr, escape_html_text,
         escape_js_string, is_browser_playable_container, known_container_token, mime_for,
-        EmbedCapability, EmbedPlan, IPC_BACK, IPC_FULLSCREEN,
+        EmbedCapability, EmbedPlan, IPC_BACK, IPC_FULLSCREEN, IPC_NEXT_EPISODE, IPC_PREV_EPISODE,
+        IPC_SPEED_CYCLE,
     };
 
     #[test]

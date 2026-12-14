@@ -415,14 +415,16 @@ fn resume_from_entries(
 /// a usable position.
 ///
 /// Loads the shared history file once and delegates to
-/// [`resume_positions_from_entries`]; only positions
-/// [`resume_from_entries`] accepts (carried, most recently played wins,
+/// `resume_positions_from_entries`; only positions
+/// `resume_from_entries` accepts (carried, most recently played wins,
 /// greater than 3 seconds) appear. Synchronous small-file read like
 /// [`resume_position_secs`], but one load serves a whole details page
 /// instead of one load per episode row.
 #[must_use]
 pub fn resume_positions_for_title(title: &str) -> HashMap<String, u64> {
-    let loaded = history::load(&history_path());
+    let Some(loaded) = load_checked() else {
+        return HashMap::new();
+    };
     resume_positions_from_entries(&loaded.entries, title)
 }
 

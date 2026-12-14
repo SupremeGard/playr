@@ -2,15 +2,15 @@
 //!
 //! The API key comes from the persisted Settings value first, else the
 //! environment (`TMDB_API_KEY`, falling back to `PLAYR_TMDB_API_KEY`); the
-//! resolved key is cached in-process (see the cache notes at [`api_key`]).
+//! resolved key is cached in-process (see the cache notes at `api_key`).
 //! When neither is set every network function is a
 //! no-op: [`search`], [`trending`] and [`popular`] return an empty vector
 //! and [`details`] returns `None`. Callers must render that as "no
 //! metadata configured", never substitute placeholder titles.
 //!
 //! Successful TMDB responses are cached in memory (see the TTL-cache
-//! notes at [`LIST_TTL`]): list results for [`LIST_TTL`], details for
-//! [`DETAILS_TTL`], serving the stale entry when a refetch fails.
+//! notes at `LIST_TTL`): list results for `LIST_TTL`, details for
+//! `DETAILS_TTL`, serving the stale entry when a refetch fails.
 //!
 //! All network functions are blocking; run them on a background executor.
 //! Failures (transport, HTTP status, malformed JSON) are logged at
@@ -220,7 +220,7 @@ fn parse_cast(value: &Value) -> Vec<String> {
 ///
 /// Adult blocking is strict: a payload with `adult == true` is rejected
 /// (`None`) here, whatever the caller asked for (see
-/// [`crate::moderation`]); a missing or `false` flag parses normally.
+/// `crate::moderation`); a missing or `false` flag parses normally.
 ///
 /// Field rules: title from `title`/`name` (plus `original_*` fallbacks),
 /// year from the leading digits of `release_date` / `first_air_date`,
@@ -787,6 +787,12 @@ enum CacheKey {
         media_type: &'static str,
         /// The trimmed query, as sent to TMDB.
         query: String,
+        /// The single-year filter, when the search carried one (#64).
+        year: Option<i64>,
+    },
+    PersonSearch {
+        /// The trimmed person name, as sent to TMDB.
+        query: String,
     },
     Trending {
         media_type: &'static str,
@@ -963,11 +969,7 @@ pub fn search_with_year(query: &str, media_type: &str, year: Option<i64>) -> Vec
         debug!("metadata: no TMDB API key configured; search skipped");
         return Vec::new();
     };
-    let url = format!(
-        "{API_BASE}/search/{kind}?query={}&include_adult=false&page=1",
-        percent_encode(query.trim(), false)
-    );
-    let url = with_api_key(&url, &key);
+    let url = search_url(kind, query, year, &key);
     // Cache the parsed (post-adult-filter) list only; a `None` from
     // `get_json` is a fetch failure, so the cache serves any stale entry
     // instead and `unwrap_or_default` keeps the empty-on-failure contract.
@@ -976,6 +978,7 @@ pub fn search_with_year(query: &str, media_type: &str, year: Option<i64>) -> Vec
             CacheKey::Search {
                 media_type: kind,
                 query: query.trim().to_string(),
+                year,
             },
             Instant::now(),
             LIST_TTL,
@@ -1089,7 +1092,7 @@ pub fn trending(media_type: &str) -> Vec<TmdbTitle> {
 /// 0 clamps to 1), with the server-reported `total_pages`.
 ///
 /// Blocking network work — call from a background executor. Cached per
-/// (media type, page) for [`LIST_TTL`]; a failed refetch serves the
+/// (media type, page) for `LIST_TTL`; a failed refetch serves the
 /// stale cached page when one exists. Returns `None` — distinct from a
 /// genuinely empty page — when no API key is configured, the media type
 /// is unusable, or the request fails with nothing cached, so callers
@@ -1141,7 +1144,7 @@ pub fn popular(media_type: &str) -> Vec<TmdbTitle> {
 /// 1), with the server-reported `total_pages`.
 ///
 /// Blocking network work — call from a background executor. Cached per
-/// (media type, page) for [`LIST_TTL`]; a failed refetch serves the
+/// (media type, page) for `LIST_TTL`; a failed refetch serves the
 /// stale cached page when one exists. Returns `None` — distinct from a
 /// genuinely empty page — when no API key is configured, the media type
 /// is unusable, or the request fails with nothing cached, so callers
@@ -1179,7 +1182,7 @@ pub fn popular_page(media_type: &str, page: u32) -> Option<TmdbPage> {
 /// `append_to_response=credits`).
 ///
 /// Blocking network work — call from a background executor. Cached for
-/// [`DETAILS_TTL`]; a failed refetch serves the stale cached details when
+/// `DETAILS_TTL`; a failed refetch serves the stale cached details when
 /// one exists. Returns `None` when no API key is configured, the media
 /// type is unusable, the payload has no usable (non-adult) title, or the
 /// request fails with nothing cached.
@@ -1576,6 +1579,80 @@ mod tests {
     }
 
     #[test]
+    fn search_url_adds_the_year_filter_per_kind() {
+        // Movie: `year=`; TV: `first_air_date_year=`; none: no year param.
+        let movie = search_url("movie", "Dune", Some(2021), "KEY");
+        assert!(movie.contains("year=2021"), "{movie}");
+        assert!(movie.contains("/search/movie?query=Dune"), "{movie}");
+        let tv = search_url("tv", "Dune", Some(2021), "KEY");
+        assert!(tv.contains("first_air_date_year=2021"), "{tv}");
+        assert!(tv.contains("/search/tv?query=Dune"), "{tv}");
+        let plain = search_url("movie", "Dune", None, "KEY");
+        assert!(!plain.contains("year="), "{plain}");
+        assert_eq!(
+            plain,
+            "https://api.themoviedb.org/3/search/movie?query=Dune&include_adult=false&page=1&api_key=KEY"
+        );
+    }
+
+    #[test]
+    fn person_search_url_builds_expected_endpoint() {
+        let url = person_search_url("Timothee Chalamet", "KEY");
+        assert!(
+            url.starts_with("https://api.themoviedb.org/3/search/person?query=Timothee%20Chalamet"),
+            "{url}"
+        );
+        assert!(url.contains("include_adult=false"), "{url}");
+        assert!(url.contains("&api_key=KEY"), "{url}");
+    }
+
+    #[test]
+    fn parse_person_results_flattens_known_for_and_rejects_adult() {
+        // Moderation regression (issue #64): a blocked/adult title in
+        // person results must never surface through this path — the
+        // same parse-time filter as title search.
+        let value = json!({
+            "results": [
+                {
+                    "id": 1_190_668,
+                    "name": "Timothee Chalamet",
+                    "known_for": [
+                        {"id": 693_134, "media_type": "movie", "title": "Dune: Part Two", "release_date": "2024-03-01", "genre_ids": [878, 12]},
+                        {"id": 999, "media_type": "movie", "title": "Hot.Porn.Stars.XXX.2023", "adult": true, "release_date": "2023-01-01"},
+                        {"id": 693_134, "media_type": "movie", "title": "Dune: Part Two", "release_date": "2024-03-01"}
+                    ]
+                },
+                {
+                    "id": 500,
+                    "name": "Timothee Chalamet",
+                    "known_for": [
+                        {"id": 1399, "media_type": "tv", "name": "Call My Agent", "first_air_date": "2015-10-14"}
+                    ]
+                },
+                {"id": 501, "name": "No Known For"}
+            ]
+        });
+        let titles = parse_person_results(&value);
+        let names: Vec<&str> = titles.iter().map(|t| t.title.as_str()).collect();
+        assert_eq!(names, ["Dune: Part Two", "Call My Agent"]);
+        assert!(titles.iter().all(|t| t.title != "Hot.Porn.Stars.XXX.2023"));
+        assert_eq!(titles[0].media_type, "movie");
+        assert_eq!(titles[1].media_type, "tv");
+        assert_eq!(titles[1].year, Some(2015));
+    }
+
+    #[test]
+    fn parse_person_results_tolerates_junk_payloads() {
+        for value in [
+            json!({}),
+            json!({"results": null}),
+            json!({"results": [42, "x"]}),
+        ] {
+            assert!(parse_person_results(&value).is_empty(), "{value}");
+        }
+    }
+
+    #[test]
     fn popular_url_builds_expected_endpoint() {
         assert_eq!(
             popular_url("movie", "KEY", 1),
@@ -1920,6 +1997,7 @@ mod tests {
         let key = CacheKey::Search {
             media_type: "movie",
             query: "inception".to_string(),
+            year: None,
         };
         let t0 = Instant::now();
         let ttl = Duration::from_mins(15);
@@ -2056,14 +2134,17 @@ mod tests {
             CacheKey::Search {
                 media_type: "movie",
                 query: "dune".to_string(),
+                year: None,
             },
             CacheKey::Search {
                 media_type: "tv",
                 query: "dune".to_string(),
+                year: None,
             },
             CacheKey::Search {
                 media_type: "movie",
                 query: "inception".to_string(),
+                year: None,
             },
             CacheKey::Trending {
                 media_type: "movie",

@@ -259,23 +259,46 @@ pub fn render(
                     cx,
                 ));
             } else {
-                // Poster grid sized to the window instead of a
-                // one-result-per-line list that wastes the content width.
-                // items_start: h_flex centers on the cross axis, which
-                // staggered the cards whenever title lengths differed.
-                for chunk in visible.chunks(columns.max(1)) {
-                    page = page.child(h_flex().items_start().gap_3().children(chunk.iter().map(
-                        |media| {
-                            render_result_cell(
-                                media,
+                // Issue #64 grouping: with results from more than one
+                // source, render Local / Stream / Catalog sections as
+                // horizontal poster rows (per-source ranking preserved
+                // inside each). A single group keeps the poster grid
+                // below, exactly as before this slice.
+                let groups = group_search_results(&visible);
+                if groups.len() > 1 {
+                    for group in &groups {
+                        page = page.child(
+                            poster_row_with_play(
+                                group.label,
+                                &group.items,
                                 watchlisted,
-                                &on_open,
-                                &on_toggle_watchlist,
-                                &on_play,
+                                on_open.clone(),
+                                on_toggle_watchlist.clone(),
+                                Some(on_play.clone()),
+                                cx,
                             )
-                            .into_any_element()
-                        },
-                    )));
+                            .into_any_element(),
+                        );
+                    }
+                } else {
+                    // Poster grid sized to the window instead of a
+                    // one-result-per-line list that wastes the content width.
+                    // items_start: h_flex centers on the cross axis, which
+                    // staggered the cards whenever title lengths differed.
+                    for chunk in visible.chunks(columns.max(1)) {
+                        page = page.child(h_flex().items_start().gap_3().children(
+                            chunk.iter().map(|media| {
+                                render_result_cell(
+                                    media,
+                                    watchlisted,
+                                    &on_open,
+                                    &on_toggle_watchlist,
+                                    &on_play,
+                                )
+                                .into_any_element()
+                            }),
+                        ));
+                    }
                 }
             }
         }

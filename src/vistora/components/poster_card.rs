@@ -6,7 +6,7 @@ use std::rc::Rc;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::base::v_flex;
-use gpui_kit::base::StyledExt as _;
+use gpui_kit::base::{h_flex, StyledExt as _};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::Sizable as _;
@@ -19,6 +19,8 @@ use crate::vistora::services::{MediaKind, MediaRef};
 pub type OpenHandler = Rc<dyn Fn(MediaRef, &mut Window, &mut gpui_kit::App)>;
 /// Toggle-watchlist callback.
 pub type WatchlistHandler = Rc<dyn Fn(MediaRef, &mut Window, &mut gpui_kit::App)>;
+/// Quick-play callback (resume without opening Details).
+pub type PlayHandler = Rc<dyn Fn(MediaRef, &mut Window, &mut gpui_kit::App)>;
 
 /// Hover group shared by a card and its artwork: the (stateful) card carries
 /// `InteractiveElement::group`, the artwork refines its border via
@@ -33,6 +35,8 @@ pub struct PosterCard {
     in_watchlist: bool,
     on_open: OpenHandler,
     on_toggle_watchlist: WatchlistHandler,
+    on_play: Option<PlayHandler>,
+    watched: bool,
 }
 
 impl PosterCard {
@@ -49,7 +53,26 @@ impl PosterCard {
             in_watchlist,
             on_open,
             on_toggle_watchlist,
+            on_play: None,
+            watched: false,
         }
+    }
+
+    /// Mark this card's episode watched (issue #63 local series
+    /// grouping): the meta line gains a `Watched` tag. Default cards
+    /// (every other surface) are unchanged.
+    #[must_use]
+    pub const fn with_watched(mut self, watched: bool) -> Self {
+        self.watched = watched;
+        self
+    }
+
+    /// Offer a quick-play (resume) button in addition to the details
+    /// click (#56). Used by rows whose items are resumable.
+    #[must_use]
+    pub fn with_play(mut self, on_play: PlayHandler) -> Self {
+        self.on_play = Some(on_play);
+        self
     }
 }
 
@@ -106,6 +129,30 @@ fn render_artwork(media: &MediaRef, cx: &mut gpui_kit::App) -> impl IntoElement 
         ))
 }
 
+/// Thin resume-progress bar drawn under the artwork when the media
+/// carries a known `progress` fraction (#56). Absent when unknown — the
+/// card never fabricates progress.
+fn render_progress(media: &MediaRef, cx: &mut gpui_kit::App) -> Option<impl IntoElement> {
+    let fraction = media.progress?.clamp(0.0, 1.0);
+    Some(
+        div()
+            .h_1()
+            .w_full()
+            .mt_1()
+            .rounded_full()
+            // Track and fill share the row: a full-width subtle track
+            // with a primary-coloured fill sized by the fraction.
+            .bg(cx.theme().border)
+            .child(
+                div()
+                    .h_1()
+                    .rounded_full()
+                    .bg(cx.theme().primary)
+                    .w(gpui_kit::relative(fraction)),
+            ),
+    )
+}
+
 impl RenderOnce for PosterCard {
     fn render(self, _window: &mut Window, cx: &mut gpui_kit::App) -> impl IntoElement {
         let mut meta = vec![self.media.source_label.clone()];
@@ -140,6 +187,15 @@ impl RenderOnce for PosterCard {
         let open = Rc::clone(&self.on_open);
         let watch_media = self.media.clone();
         let watch = Rc::clone(&self.on_toggle_watchlist);
+        let play = self.on_play.as_ref().map(|handler| {
+            let media = self.media.clone();
+            let handler = Rc::clone(handler);
+            Button::new(format!("poster-play-{}", media.id))
+                .primary()
+                .small()
+                .label("Play")
+                .on_click(move |_, window, cx| handler(media.clone(), window, cx))
+        });
         let watch_label = if self.in_watchlist {
             "Remove from watchlist"
         } else {
@@ -162,6 +218,7 @@ impl RenderOnce for PosterCard {
                 v_flex()
                     .gap_2()
                     .child(render_artwork(&self.media, cx))
+                    .children(render_progress(&self.media, cx))
                     .child(
                         div()
                             .text_sm()

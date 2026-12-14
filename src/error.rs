@@ -428,7 +428,7 @@ mod tests {
         reason = "table-driven Display/exit-code pin covering every structured variant"
     )]
     fn structured_variants_preserve_messages_and_exit_codes() {
-        let cases: [(Error, &str, u8); 20] = [
+        let cases: [(Error, &str, u8); 21] = [
             (Error::EmptyPlayer, "--player is empty", EXIT_USAGE),
             (
                 Error::NothingToPlay,

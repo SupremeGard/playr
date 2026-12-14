@@ -321,68 +321,74 @@ pub fn filter_bar(
     let next_sort_value = next_sort(filters.sort);
     let clear_handler = on_set_filters.clone();
 
-    let mut bar = v_flex().gap_2().child(
-        h_flex()
-            .gap_2()
-            .child(kind_button(
-                button_id(prefix, "all"),
-                "All",
-                KindFilter::All,
-                filters,
-                on_set_filters,
-            ))
-            .child(kind_button(
-                button_id(prefix, "movies"),
-                "Movies",
-                KindFilter::Movies,
-                filters,
-                on_set_filters,
-            ))
-            .child(kind_button(
-                button_id(prefix, "series"),
-                "TV Series",
-                KindFilter::Series,
-                filters,
-                on_set_filters,
-            ))
-            .child(cycle_button(
-                button_id(prefix, "quality"),
-                quality_label,
-                filters.clone(),
-                move |next| next.min_quality = next_quality,
-                on_set_filters,
-            ))
-            .child(cycle_button(
-                button_id(prefix, "year"),
-                year_label,
-                filters.clone(),
-                move |next| next_year.apply_to(next),
-                on_set_filters,
-            ))
-            .child(cycle_button(
-                button_id(prefix, "seeds"),
-                seeds_label,
-                filters.clone(),
-                move |next| next_seeds.apply_to(next),
-                on_set_filters,
-            ))
-            .child(cycle_button(
-                button_id(prefix, "sort"),
-                sort_label(filters.sort).to_string(),
-                filters.clone(),
-                move |next| next.sort = next_sort_value,
-                on_set_filters,
-            ))
-            .child(
-                Button::new(button_id(prefix, "clear"))
-                    .ghost()
-                    .small()
-                    .label("Clear filters")
-                    .on_click(move |_, window, cx| {
-                        clear_handler(CatalogFilters::default(), window, cx);
-                    }),
-            ),
-    );
+    let mut bar = v_flex()
+        .gap_2()
+        .child(
+            h_flex()
+                .gap_2()
+                .child(kind_button(
+                    button_id(prefix, "all"),
+                    "All",
+                    KindFilter::All,
+                    filters,
+                    on_set_filters,
+                ))
+                .child(kind_button(
+                    button_id(prefix, "movies"),
+                    "Movies",
+                    KindFilter::Movies,
+                    filters,
+                    on_set_filters,
+                ))
+                .child(kind_button(
+                    button_id(prefix, "series"),
+                    "TV Series",
+                    KindFilter::Series,
+                    filters,
+                    on_set_filters,
+                ))
+                .child(cycle_button(
+                    button_id(prefix, "quality"),
+                    quality_label,
+                    filters.clone(),
+                    move |next| next.min_quality = next_quality,
+                    on_set_filters,
+                ))
+                .child(cycle_button(
+                    button_id(prefix, "year"),
+                    year_label,
+                    filters.clone(),
+                    move |next| next_year.apply_to(next),
+                    on_set_filters,
+                ))
+                .child(cycle_button(
+                    button_id(prefix, "seeds"),
+                    seeds_label,
+                    filters.clone(),
+                    move |next| next_seeds.apply_to(next),
+                    on_set_filters,
+                ))
+                .child(cycle_button(
+                    button_id(prefix, "sort"),
+                    sort_label(filters.sort).to_string(),
+                    filters.clone(),
+                    move |next| next.sort = next_sort_value,
+                    on_set_filters,
+                ))
+                .child(
+                    Button::new(button_id(prefix, "clear"))
+                        .ghost()
+                        .small()
+                        .label("Clear filters")
+                        .on_click(move |_, window, cx| {
+                            clear_handler(CatalogFilters::default(), window, cx);
+                        }),
+                ),
+        )
+        .child(criteria_row(prefix, filters, on_set_filters, extras));
+    if !extras.presets.is_empty() || extras.preset_name_input.is_some() {
+        bar = bar.child(presets_row(prefix, filters, on_set_filters, extras));
+    }
     if let Some(input) = query_input {
         bar = bar.child(
             div().flex_1().min_w_0().child(

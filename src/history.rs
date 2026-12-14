@@ -1,11 +1,12 @@
-//! Watch history: what was played, and what episode comes next.
+//! Watch history: what was played.
 //!
 //! [`History::record`] dedups by normalized title + kind + season/episode,
-//! [`History::next_episode`] derives the next episode number, and
-//! [`load`]/[`save`] persist the whole history as one JSON file. Catalog
+//! and [`load`]/[`save`] persist the whole history as one JSON file. Catalog
 //! plays record here (see `run`), `--next` continues the latest series
-//! at its next episode, and `--continue` resumes the latest title at
-//! its `position_secs`.
+//! at its next *verified* episode (history supplies the last watched
+//! episode; the successor must come from the TVMaze episode list —
+//! never `episode + 1`, issue #52), and `--continue` resumes the latest
+//! title at its `position_secs`.
 //!
 //! File format (version 1):
 //!
@@ -620,31 +621,6 @@ impl History {
             .max_by_key(|entry| entry.played_at)
     }
 
-    /// The `(season, episode)` after the greatest episode recorded for
-    /// `title`.
-    ///
-    /// Only episode entries with both numbers known count; the greatest
-    /// `(season, episode)` pair (lexicographic) wins and its episode is
-    /// incremented with saturation, so `u32::MAX` stays `u32::MAX` instead
-    /// of overflowing. No recorded episode means `None`.
-    ///
-    /// Season rollover is unknowable here: once the last episode of a
-    /// season is the maximum recorded, this returns the next episode number
-    /// in that same season even if the season is finished. Knowing where a
-    /// season ends needs episode-count metadata (a TVMaze-style later
-    /// phase), which this core deliberately does not fetch.
-    pub(crate) fn next_episode(&self, title: &str) -> Option<(u32, u32)> {
-        let needle = normalize(title);
-        let greatest = self
-            .entries
-            .iter()
-            .filter(|entry| entry.kind == HistoryKind::Episode)
-            .filter(|entry| normalize(&entry.title) == needle)
-            .filter_map(|entry| Some((entry.season?, entry.episode?)))
-            .max();
-        greatest.map(|(season, episode)| (season, episode.saturating_add(1)))
-    }
-
     /// Whether exactly this episode of `title` was recorded.
     pub(crate) fn is_watched(&self, title: &str, season: u32, episode: u32) -> bool {
         let needle = normalize(title);
@@ -1252,37 +1228,6 @@ mod tests {
         assert_eq!(found.played_at, 30);
         assert_eq!(found.kind, HistoryKind::Episode);
         assert!(history.last_played("not recorded").is_none());
-    }
-
-    #[test]
-    fn next_episode_uses_greatest_recorded_pair() {
-        let mut history = History::default();
-        history.record(episode("Dark", 1, 9, 10));
-        history.record(episode("Dark", 2, 1, 20));
-        history.record(episode("Dark", 1, 10, 30));
-        history.record(movie("Dark", 40));
-        history.record(episode("Other Show", 5, 5, 50));
-        // Greatest (season, episode) for Dark is (2, 1), not the largest
-        // episode number overall and not by recency.
-        assert_eq!(history.next_episode("dark"), Some((2, 2)));
-    }
-
-    #[test]
-    fn next_episode_is_none_without_a_recorded_episode() {
-        let mut history = History::default();
-        history.record(movie("Sintel", 10));
-        history.record(HistoryEntry::episode("Partial Show", Some(1), None, 20));
-        history.record(HistoryEntry::episode("Partial Show", None, Some(3), 30));
-        assert_eq!(history.next_episode("Sintel"), None);
-        assert_eq!(history.next_episode("Partial Show"), None);
-        assert_eq!(history.next_episode("Never Played"), None);
-    }
-
-    #[test]
-    fn next_episode_saturates_at_the_u32_ceiling() {
-        let mut history = History::default();
-        history.record(episode("Dark", 1, u32::MAX, 10));
-        assert_eq!(history.next_episode("Dark"), Some((1, u32::MAX)));
     }
 
     #[test]
@@ -2415,10 +2360,6 @@ mod tests {
             let mut history = History::default();
             history.record(HistoryEntry::episode(title.clone(), Some(season), Some(episode), played_at));
             prop_assert!(history.is_watched(&title, season, episode));
-            prop_assert_eq!(
-                history.next_episode(&title),
-                Some((season, episode.saturating_add(1)))
-            );
         }
     }
 }

@@ -24,7 +24,7 @@
 //!
 //! Moderation and SSRF guard (issue #13): before any bytes are
 //! downloaded, a cache-miss URL must pass the SSRF guard
-//! (`moderation_provider::url_is_fetchable`, via [`can_fetch`]) —
+//! (`moderation_provider::url_is_fetchable`, via `can_fetch`) —
 //! loopback / private / link-local / alternate-encoding hosts are
 //! refused with `None` exactly like any other fetch failure. The
 //! guard is the floor and applies whether or not moderation is
@@ -35,7 +35,7 @@
 //! an NSFW or uncertain verdict drops the poster with nothing
 //! written to disk. Unconfigured, the moderation layer is absent —
 //! by design — and the download proceeds under the SSRF guard
-//! alone. Redirects are followed manually (see [`download`]) so
+//! alone. Redirects are followed manually (see `download`) so
 //! every hop is re-checked against the same guard; DNS rebinding
 //! to a private address from a public hostname remains a residual
 //! risk, as documented in `crate::moderation_provider`. Cached
@@ -205,8 +205,8 @@ pub fn cached(url: &str) -> Option<PathBuf> {
 
 /// Download `url` into the cache (or reuse the cached copy) and return
 /// its local path. `None` on any failure: empty URL, a URL refused by
-/// the SSRF guard (see [`can_fetch`]), a blocking image-moderation
-/// verdict (see [`moderation_blocks`]), transport/HTTP error, empty or
+/// the SSRF guard (see `can_fetch`), a blocking image-moderation
+/// verdict (see `moderation_blocks`), transport/HTTP error, empty or
 /// oversized body, or a filesystem error — every failure renders the
 /// UI placeholder, with no error surface change.
 ///

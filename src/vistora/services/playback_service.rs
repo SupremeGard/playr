@@ -181,7 +181,7 @@ pub struct ServeTitleRequest {
     pub allow_no_vpn: bool,
     /// Request to disable the safe (adult) filter for this resolution
     /// (`--allow-adult`); it only takes effect under the admin env
-    /// override (see [`crate::moderation::effective_allow_adult`]),
+    /// override (see `crate::moderation::effective_allow_adult`),
     /// never from a user setting alone.
     pub allow_adult: bool,
     /// Resolve a subtitle for the chosen torrent hit when one is

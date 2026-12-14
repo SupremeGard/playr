@@ -57,8 +57,8 @@ the torrent group is empty or all copies fail.
 Ranking: torrent = title relevance (trailers/previews down) → height → seeds;
 archive = relevance → downloads. Quality cap honoured (ignored if it would
 empty the set). Episode tiering for SxxExx/packs. Dead torrent copies fall
-through to the next hit, finally Archive. Series: `--next` (TVMaze rollover +
-heuristic fallback), `--continue`.
+through to the next hit, finally Archive. Series: `--next` (TVMaze rollover,
+verified-list only — no episode+1 guessing), `--continue`.
 GUI metadata enrichment: TMDB trending/popular/details (15-min list / 6-h details
 in-memory TTL cache, stale-on-error, `include_adult=false` and `adult=true`
 payloads rejected) → TVMaze posters/episode lists (7-day disk cache) →

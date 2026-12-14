@@ -1267,7 +1267,7 @@ pub fn render(
                     .on_click(move |_, window, cx| on_save(window, cx)),
             ),
         )
-        .child(section_header(SECTION_TITLES[5], SECURITY_HELP, cx))
+        .child(section_header(SECTION_TITLES[6], SECURITY_HELP, cx))
         // Locked indicator, not a toggle: normal users cannot disable
         // adult filtering (STRICT mode). Only the machine admin can
         // override, via the moderation env (see the Security help above).
@@ -1296,6 +1296,7 @@ mod tests {
         assert_eq!(
             SECTION_TITLES,
             [
+                "Profiles",
                 "Playback",
                 "Subtitles",
                 "Library",
@@ -1314,6 +1315,7 @@ mod tests {
     #[test]
     fn split_help_preserves_every_caveat() {
         let all = [
+            PROFILES_HELP,
             PLAYBACK_HELP,
             SUBTITLES_HELP,
             LIBRARY_HELP,

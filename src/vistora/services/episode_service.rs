@@ -145,12 +145,10 @@ pub fn show_poster_url(title: &str) -> Option<String> {
 /// than calling `crate::tvmaze::next_for_title`, because `next_for_title`
 /// folds "no such show" and "at/after the final episode" into the same
 /// `Ok(None)` (see its docs in `crate::tvmaze`). Keeping them apart lets a
-/// Continue Watching / next-episode caller fall back to the same-season
-/// `+1` history heuristic when TVMaze does not know the show, while still
-/// treating a confident `Ok(None)` as "series finished". (This is also the
-/// composition the CLI `--next` path uses.) `Ok(None)` here therefore
-/// means only: the show exists, and `(season, episode)` is at or after its
-/// last listed episode.
+/// caller tell "unknown/unreachable" (the `Err` above) from a confident
+/// `Ok(None)` ("series finished"). (This is also the composition the CLI
+/// `--next` path uses.) `Ok(None)` here therefore means only: the show
+/// exists, and `(season, episode)` is at or after its last listed episode.
 ///
 /// # Errors
 ///
@@ -205,9 +203,10 @@ pub fn episode_neighbors(
 /// Returns the smallest listed `(s, e)` strictly greater
 /// (lexicographically) than the input — same-season next, season
 /// rollover, or the next listed episode after a numbering gap — and
-/// `None` at/past the final listed episode. Verified-list only: this
-/// never invents `S/E+1` (unlike the CLI `--next` history heuristic),
-/// so `None` confidently means "no verified next" and the caller stops.
+/// `None` at/past the final listed episode. Verified-list only (the
+/// same rule CLI `--next` follows since issue #52): this never invents
+/// `S/E+1`, so `None` confidently means "no verified next" and the
+/// caller stops.
 /// Season `0` (specials) sorts before season `1`, so a special never
 /// follows a regular episode here (the specials deferral
 /// [`next_unwatched`] also applies), while after a special the next
@@ -798,8 +797,8 @@ mod tests {
         assert_eq!(next_after_episode(&show, 1, 1), Some((1, 3)));
         // Season rollover comes from the list itself.
         assert_eq!(next_after_episode(&show, 1, 3), Some((2, 1)));
-        // At/past the final listed episode: no verified next (the CLI's
-        // unverified +1 heuristic must never be used for autoplay).
+        // At/past the final listed episode: no verified next — an
+        // unverified +1 must never be invented for autoplay.
         assert_eq!(next_after_episode(&show, 2, 1), None);
         assert_eq!(next_after_episode(&show, 9, 9), None);
         assert_eq!(next_after_episode(&series(vec![]), 1, 1), None);

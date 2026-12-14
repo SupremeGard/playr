@@ -56,7 +56,8 @@ pub struct Cli {
     #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..=999), requires = "season", global = true)]
     pub episode: Option<u32>,
 
-    /// Continue the most recently watched series at its next episode
+    /// Continue the most recently watched series at its next verified
+    /// episode (from TVMaze; fails instead of guessing when none is verified)
     #[arg(long, global = true)]
     pub next: bool,
 

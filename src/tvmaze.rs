@@ -1,10 +1,10 @@
 //! TVMaze metadata: show lookup and episode lists for season rollover.
 //!
-//! [`crate::history::History::next_episode`] can only increment the episode
-//! number within the same season: whether that season has run out is
-//! unknowable from history alone. This module supplies the missing episode
-//! -count metadata from the TVMaze API (<https://api.tvmaze.com>), which is
-//! free and needs no API key:
+//! Watch history alone cannot say what comes after the last watched
+//! episode: whether a season has run out is unknowable from history by
+//! itself. This module supplies the missing episode-count metadata from
+//! the TVMaze API (<https://api.tvmaze.com>), which is free and needs no
+//! API key:
 //!
 //! * `GET /search/shows?q=<title>` returns `[{score, show: {id, name, ...}}]`,
 //!   best score first (verified live against `api.tvmaze.com`).
@@ -662,9 +662,9 @@ pub(crate) fn episodes(show_id: u64) -> Result<Vec<EpisodeInfo>> {
 /// search, fetch its episodes, then [`next_after`].
 ///
 /// `Ok(None)` covers both "no such show" and "at/after the final episode";
-/// callers that must tell those apart (fallback heuristic vs. finished)
-/// should use [`search_show`]/[`episodes`] directly. Errors from either
-/// request propagate unchanged.
+/// callers that must tell those apart (unverified vs. finished) should
+/// use [`search_show`]/[`episodes`] directly. Errors from either request
+/// propagate unchanged.
 ///
 /// # Errors
 ///

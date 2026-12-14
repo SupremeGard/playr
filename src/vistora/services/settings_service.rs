@@ -444,7 +444,7 @@ impl UserSettings {
 
 /// The settings file for this process, next to the watch history.
 ///
-/// Profile-aware through [`history::default_history_path`]: with
+/// Profile-aware through `history::default_history_path`: with
 /// `$PLAYR_PROFILE` selecting a named profile this is that profile's
 /// file under `profiles/<slug>/`; otherwise the exact canonical
 /// default-profile sibling path.
@@ -753,6 +753,10 @@ pub fn to_json_value(settings: &UserSettings) -> Value {
 #[allow(
     clippy::cast_possible_truncation,
     reason = "speed/volume prefs are f32 by design; the f64 JSON number is clamped right after"
+)]
+#[allow(
+    clippy::too_many_lines,
+    reason = "one field-migration line per settings key; splitting would scatter the per-field fallbacks"
 )]
 pub fn from_json_value(value: &Value) -> UserSettings {
     let Some(object) = value.as_object() else {
@@ -1931,6 +1935,26 @@ mod tests {
         fs::set_permissions(&temp, fs::Permissions::from_mode(0o644)).expect("loosen temp");
         save_to(&path, &settings).expect("save_to over stale temp");
         assert_eq!(mode_of(&path), 0o600, "stale loose temp tightened");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn save_to_rejects_symlinked_profile_dir_escaping_state_home() {
+        // Issue #51: `profiles/<slug>` pre-planted as a symlink must be
+        // rejected, not followed outside the state home.
+        let dir = tempfile::tempdir().expect("tempdir");
+        let outside = tempfile::tempdir().expect("outside tempdir");
+        let profiles = dir.path().join("profiles");
+        fs::create_dir_all(&profiles).expect("mkdir profiles");
+        std::os::unix::fs::symlink(outside.path(), profiles.join("alice")).expect("plant symlink");
+        let path = profiles.join("alice").join("vistora-settings.json");
+
+        let result = save_to(&path, &populated());
+        assert!(result.is_err(), "symlinked profile dir must be rejected");
+        assert!(
+            !outside.path().join("vistora-settings.json").exists(),
+            "no write may escape through the symlink"
+        );
     }
 
     #[test]

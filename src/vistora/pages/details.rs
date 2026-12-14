@@ -376,9 +376,11 @@ fn render_hero(
     media: &MediaRef,
     meta: &[String],
     in_watchlist: bool,
+    rating: Option<RatingValue>,
     play_label: &str,
     on_play: &PlayHandler,
     on_toggle_watchlist: &WatchlistHandler,
+    on_rate: &RatingHandler,
     on_report: &ReportHandler,
     cx: &mut App,
 ) -> impl IntoElement {
@@ -414,9 +416,11 @@ fn render_hero(
                         media,
                         meta,
                         in_watchlist,
+                        rating,
                         play_label,
                         on_play,
                         on_toggle_watchlist,
+                        on_rate,
                         on_report,
                         true,
                         cx,
@@ -450,9 +454,11 @@ fn render_hero(
         media,
         meta,
         in_watchlist,
+        rating,
         play_label,
         on_play,
         on_toggle_watchlist,
+        on_rate,
         on_report,
         false,
         cx,
@@ -529,9 +535,11 @@ pub fn render(
         media,
         &meta,
         in_watchlist,
+        rating,
         &play_label,
         &on_play,
         &on_toggle_watchlist,
+        &on_rate,
         &on_report,
         cx,
     ));
@@ -552,6 +560,15 @@ pub fn render(
                 .child(format!("Local copy: {path}")),
         );
     }
+    // Issue #59: add/remove this title in the user's collections (the
+    // section always offers create-and-add, never a dead control).
+    page = page.child(collections_section(
+        media,
+        collections,
+        collection_new_name_input,
+        on_collection,
+        cx,
+    ));
     if media.kind_label == "series" {
         page = page.child(render_episodes(
             media,

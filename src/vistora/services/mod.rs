@@ -95,7 +95,7 @@ pub const fn kind_label_for(kind: MediaKind) -> &'static str {
 }
 
 /// One playable-or-discoverable title as the UI sees it.
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct MediaRef {
     /// Stable identity for element ids and watchlist keys (never a row index).
     pub id: String,

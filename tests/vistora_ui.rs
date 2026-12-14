@@ -5,7 +5,7 @@
 //! synchronously through the same classification the CLI uses.
 
 use gpui_kit::test::TestWindowExt as _;
-use gpui_kit::{px, size, AppContext as _, Entity, TestAppContext};
+use gpui_kit::{px, size, AppContext as _, Entity, TestAppContext, WindowHandle};
 use playr::vistora::app::VistoraView;
 use playr::vistora::navigation::{bind_keys, Page};
 use playr::vistora::pages::search::SearchState;

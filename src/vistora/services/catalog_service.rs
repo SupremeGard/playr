@@ -1202,7 +1202,7 @@ impl ExploreSource {
 /// ref carries one, else the stable `MediaRef::id`. TMDB list pages can
 /// overlap as rankings shift between fetches, so "load more" must not
 /// show the same title twice just under a regenerated `id`.
-fn effective_id(media: &MediaRef) -> String {
+pub(crate) fn effective_id(media: &MediaRef) -> String {
     if let Some(tmdb) = media
         .external_ids
         .tmdb

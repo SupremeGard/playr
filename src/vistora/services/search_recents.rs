@@ -18,7 +18,7 @@ pub const MAX_RECENTS: usize = 20;
 
 /// The recents file for this process, next to the watch history.
 ///
-/// Profile-aware through [`crate::history::default_history_path`]: a
+/// Profile-aware through `crate::history::default_history_path`: a
 /// named `$PLAYR_PROFILE` profile keeps its recents under
 /// `profiles/<slug>/`; the default profile keeps the exact canonical
 /// sibling path (issue #32).
