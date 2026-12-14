@@ -2047,8 +2047,8 @@ fn reconcile_player_snapshot_fields(
     }
     if let Some(ended) = snapshot.ended {
         if ended != *completed {
-            eprintln!(
-                "playr/vistora: playback {} (ended={} rate={})",
+            tracing::debug!(
+                "playback {} (ended={} rate={})",
                 if ended { "completed" } else { "resumed" },
                 ended,
                 *rate,
@@ -3919,8 +3919,8 @@ impl VistoraView {
         // `playback_decision::assess`). Local files get their codec
         // pre-flight later, in `open_embedded_player`.
         let assessment = assess(&target, None);
-        eprintln!(
-            "playr/vistora: play target={target:?} mode={mode:?} embedded_player={} kind={:?} compat={:?} container={:?} plan={:?}",
+        tracing::debug!(
+            "play target={target:?} mode={mode:?} embedded_player={} kind={:?} compat={:?} container={:?} plan={:?}",
             self.settings.embedded_player,
             library_service::classify(&target),
             assessment.compat,
@@ -4258,8 +4258,8 @@ impl VistoraView {
                 }
                 match result {
                     Ok(mp4_path) => {
-                        eprintln!(
-                            "playr/vistora: remuxed local file to {} for “{}”",
+                        tracing::debug!(
+                            "remuxed local file to {} for “{}”",
                             mp4_path.display(),
                             media.title
                         );
@@ -4430,10 +4430,7 @@ impl VistoraView {
                         }
                     }
                     Ok(playback_service::ServeOutcome::ExternalOnly { url, .. }) => {
-                        eprintln!(
-                            "playr/vistora: serve external-only {url} for “{}”",
-                            media.title
-                        );
+                        tracing::debug!("serve external-only {url} for “{}”", media.title);
                         // Every workable hit was external-only (the
                         // backend already closed the session, so the
                         // URL is not live): `decide` the served plan
@@ -4452,10 +4449,7 @@ impl VistoraView {
                         }
                     }
                     Ok(playback_service::ServeOutcome::Failed { error, .. }) => {
-                        eprintln!(
-                            "playr/vistora: serve failed for “{}”: {error}",
-                            media.title
-                        );
+                        tracing::warn!("serve failed for “{}”: {error}", media.title);
                         view.status = Some(format!("Couldn’t start “{}”: {error}", media.title));
                         cx.notify();
                     }
@@ -5144,7 +5138,7 @@ impl VistoraView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        eprintln!("playr/vistora: player command {command:?}");
+        tracing::debug!("player command {command:?}");
         // Host-level debounce: collapse duplicate deliveries of one
         // physical Escape/Back/Fullscreen press (IPC + polling
         // fallback, either order). Escape and Back share the
@@ -5154,12 +5148,19 @@ impl VistoraView {
         let debounce_slot = match &command {
             PlayerCommand::Back | PlayerCommand::Escape => Some(&mut self.last_back_at),
             PlayerCommand::Fullscreen => Some(&mut self.last_fullscreen_at),
+            // Issue #67: the same dual-delivery families for the
+            // host-owned shortcut gestures (IPC fast path + polling
+            // fallback, either order). Next/Prev share one slot.
+            PlayerCommand::CycleSpeed => Some(&mut self.last_cycle_speed_at),
+            PlayerCommand::NextEpisode | PlayerCommand::PrevEpisode => {
+                Some(&mut self.last_episode_nav_at)
+            }
             _ => None,
         };
         if let Some(slot) = debounce_slot {
             let now = Instant::now();
             if !debounce_allows(*slot, now) {
-                eprintln!("playr/vistora: debounced duplicate {command:?}");
+                tracing::debug!("debounced duplicate {command:?}");
                 return;
             }
             *slot = Some(now);
@@ -5759,9 +5760,11 @@ impl VistoraView {
         // Diagnostic: a changed page-side lastKey proves keydowns
         // reach the WebView page (vs. swallowed before it).
         if !snapshot.last_key.is_empty() && snapshot.last_key != self.last_page_key {
-            eprintln!(
-                "playr/vistora: page keydown lastKey={:?} esc={} fs={}",
-                snapshot.last_key, snapshot.esc_seq, snapshot.fs_seq
+            tracing::trace!(
+                "page keydown lastKey={:?} esc={} fs={}",
+                snapshot.last_key,
+                snapshot.esc_seq,
+                snapshot.fs_seq
             );
             self.last_page_key.clone_from(&snapshot.last_key);
         }
@@ -5809,13 +5812,7 @@ impl VistoraView {
                         // Genuine unsupported media: latch the failure
                         // page. The external offer (and button) exists
                         // only in IntegratedFallback mode.
-                        let offer = self.settings.playback_mode.allows_fallback_offer();
-                        self.player_state.can_embed = false;
-                        self.player_state.embed_note = Some(note);
-                        self.player_state.external_allowed = offer;
-                        self.player_state.fallback_reason = offer.then_some(reason);
-                        self.player_state.error_note = None;
-                        self.player_state.buffering = false;
+                        self.latch_embed_failure(note, Some(reason));
                     }
                     ErrorSurface::Temporary { note } => {
                         self.player_state.error_note = Some(note);
@@ -5836,18 +5833,11 @@ impl VistoraView {
                 // unsupported-failure page as a decoder error. Audio
                 // files legitimately have no video track and skip this.
                 *empty_polls = 0;
-                let offer = self.settings.playback_mode.allows_fallback_offer();
-                self.player_state.can_embed = false;
-                self.player_state.embed_note = Some(
-                    "The integrated player is playing audio but no video \
-                     track could be decoded."
+                self.latch_embed_failure(
+                    "The integrated player is playing audio but no video                      track could be decoded."
                         .to_string(),
+                    Some(FallbackReason::UnsupportedMedia.to_string()),
                 );
-                self.player_state.external_allowed = offer;
-                self.player_state.fallback_reason =
-                    offer.then_some(FallbackReason::UnsupportedMedia.to_string());
-                self.player_state.error_note = None;
-                self.player_state.buffering = false;
             } else if snapshot_is_empty(
                 snapshot.position,
                 snapshot.duration,

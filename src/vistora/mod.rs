@@ -59,8 +59,24 @@ fn launch_application() -> gpui_kit::Application {
     }
 }
 
+/// Install the global `tracing` subscriber on stderr (issue #72),
+/// mirroring the CLI binary: quiet (`warn`) unless `PLAYR_LOG` sets a
+/// filter. `try_init` makes a second call (tests, embedders) a no-op.
+fn init_logging() {
+    use std::io::IsTerminal as _;
+    let filter = tracing_subscriber::EnvFilter::try_from_env("PLAYR_LOG")
+        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("playr=warn"));
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter(filter)
+        .with_target(false)
+        .with_ansi(std::io::stderr().is_terminal())
+        .with_writer(std::io::stderr)
+        .try_init();
+}
+
 /// Launch the VISTORA window. Blocks until the app quits (the GPUI event loop).
 pub fn run() {
+    init_logging();
     ensure_tls_provider();
     // WebKitGTK on X11/XWayland can render video as black frames with
     // working audio when its DMA-BUF renderer is active (notably on

@@ -553,10 +553,7 @@ fn served_subtitle_outcome(
         Some(path) => match super::subtitle_service::convert_file_to_webvtt(path) {
             Ok(vtt) => (Some(vtt), lang, None),
             Err(error) => {
-                eprintln!(
-                    "playr/vistora: subtitle conversion failed for {}: {error}",
-                    path.display()
-                );
+                tracing::warn!("subtitle conversion failed for {}: {error}", path.display());
                 (
                     None,
                     lang,
@@ -929,10 +926,7 @@ fn try_hit(
     // Chosen-hit source log (which website/engine supplies playback):
     // mirrors the CLI `matched` line so Vistora runs show the same
     // provenance in the terminal log.
-    eprintln!(
-        "playr/vistora: watching from {}",
-        hit.source_log_line(&source)
-    );
+    tracing::info!("watching from {}", hit.source_log_line(&source));
     if crate::media::is_magnet(&source.url) {
         match start_served_magnet(
             &source.url,
