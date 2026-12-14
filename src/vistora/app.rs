@@ -504,6 +504,12 @@ pub struct VistoraView {
     /// fresh element's `1.0` defaults from overwriting the seeded UI
     /// state for one poll before the apply lands.
     player_prefs_apply_stage: u8,
+    /// Pending stored audio-track seed (issue #55): set at session
+    /// start when a preference is stored, applied on the first poll
+    /// whose snapshot reports a positive track count (see
+    /// `seeded_audio_track`), then cleared. Unknown counts keep it
+    /// pending without applying anything; cleared by `close_player`.
+    player_audio_track_seed_pending: bool,
     /// Page Back/OpenExternal returns to after playback (#38):
     /// captured in `play_media` when playback starts from a
     /// non-Player page (autoplay/next-episode supersedes from the
@@ -1060,14 +1066,56 @@ fn autoplay_episode_media_ref(media: &MediaRef, season: u32, episode: u32) -> Me
     next
 }
 
-/// `(volume, muted, speed)` seeding every new integrated player
-/// session (issue #36), sanitized from the persisted settings.
-const fn seeded_player_prefs(settings: &UserSettings) -> (f32, bool, f32) {
+/// `(volume, muted, speed, audio_track, subtitle_size,
+/// subtitle_delay_secs)` seeding every new integrated player
+/// session (issues #36/#55), sanitized from the persisted settings.
+/// The audio index is carried as a preference only; see
+/// [`seeded_audio_track`] for when it actually applies.
+fn seeded_player_prefs(settings: &UserSettings) -> (f32, bool, f32, Option<usize>, u32, f64) {
     (
         settings_service::sanitize_player_volume(settings.player_volume),
         settings.player_muted,
         settings_service::sanitize_playback_speed(settings.playback_speed),
+        settings.audio_track,
+        settings_service::sanitize_subtitle_size(settings.subtitle_size),
+        settings_service::sanitize_subtitle_delay_secs(settings.subtitle_delay_secs),
     )
+}
+
+/// The stored audio-track preference (issue #55) to apply in a
+/// session whose bridge reports `count` tracks: `Some(index)` only
+/// when that index exists in the reported tracks. `None` (auto) and
+/// unknown/zero counts (`-1`/0, e.g. WebKitGTK without
+/// `audioTracks`, where the Audio button hides) never apply and
+/// never invent a track.
+fn seeded_audio_track(preferred: Option<usize>, count: i32) -> Option<usize> {
+    let preferred = preferred?;
+    let count = usize::try_from(count).ok()?;
+    (preferred < count).then_some(preferred)
+}
+
+/// Store an explicit audio-cycle choice into `settings` (issue #55);
+/// the caller persists immediately, mirroring `persist_playback_speed`.
+const fn store_audio_track_pref(settings: &mut UserSettings, index: usize) {
+    settings.audio_track = Some(index);
+}
+
+/// Store an explicit subtitle-size choice, sanitized (issue #55).
+const fn store_subtitle_size_pref(settings: &mut UserSettings, size: u32) {
+    settings.subtitle_size = settings_service::sanitize_subtitle_size(size);
+}
+
+/// Store an explicit subtitle-delay choice, sanitized (issue #55).
+fn store_subtitle_delay_pref(settings: &mut UserSettings, delay: f64) {
+    settings.subtitle_delay_secs = settings_service::sanitize_subtitle_delay_secs(delay);
+}
+
+/// Flip the autoplay-next setting (issue #55 Settings toggle). The
+/// autoplay gate reads this same field (`should_autoplay_next_episode`
+/// via `maybe_autoplay_next_episode`); the settings form's Save
+/// persists it.
+const fn toggle_autoplay_next_episode(settings: &mut UserSettings) {
+    settings.autoplay_next_episode = !settings.autoplay_next_episode;
 }
 
 /// `(has_next, has_prev)` for `(season, episode)` against an
@@ -2407,13 +2455,17 @@ impl VistoraView {
         // bump never invalidates the caller's own verdict.
         self.serve_generation = self.serve_generation.saturating_add(1);
         self.player_webview = None;
+        self.set_duplicate_hash_playback_blocked(false);
         self.cleanup_tracked_remux();
         self.player_polling = false;
         self.player_media = Some(media.clone());
         self.player_completed = false;
+        self.up_next_pending = None;
+        self.player_session_started_at = None;
         // Seed persisted playback prefs + verified episode-nav flags
-        // like every other session start (issue #36).
-        let (volume, muted, speed) = seeded_player_prefs(&self.settings);
+        // like every other session start (issue #36/#55).
+        let (volume, muted, speed, _audio_track, subtitle_size, subtitle_delay) =
+            seeded_player_prefs(&self.settings);
         let (has_next_episode, has_prev_episode) = self.episode_nav_flags_for(media);
         self.player_rate = speed;
         self.player_subtitle_lang = None;
@@ -2425,6 +2477,8 @@ impl VistoraView {
             fallback_reason: offer_external.then_some(note),
             external_allowed: offer_external,
             buffering: false,
+            subtitle_offset_secs: subtitle_delay,
+            subtitle_size_percent: subtitle_size,
             volume,
             muted,
             speed,
@@ -2666,19 +2720,25 @@ impl VistoraView {
                         // exactly as a lexical `Direct` plan did.
                         let assessment = assess(&url, None);
                         let plan = assessment.plan;
-                        eprintln!(
-                            "playr/vistora: serving {url} compat={:?} container={:?} plan={plan:?} for “{}”",
-                            assessment.compat, assessment.container, media.title
+                        tracing::debug!(
+                            "serving {url} compat={:?} container={:?} plan={plan:?} for “{}”",
+                            assessment.compat,
+                            assessment.container,
+                            media.title
                         );
                         match plan {
                             EmbedPlan::Direct => {
                                 view.served_player = Some(close);
+                                view.served_live_stats = live_stats;
                                 let subtitle_track = subtitle_path.as_ref().map(|path| {
                                     stream_format_service::SubtitleTrack {
                                         src: file_url_for_path(&path.to_string_lossy()),
                                         lang: subtitle_lang.clone(),
                                         label: subtitle_lang.clone(),
-                                        size_percent: 100,
+                                        // Seeded subtitle size (issue #55).
+                                        size_percent: settings_service::sanitize_subtitle_size(
+                                            view.settings.subtitle_size,
+                                        ),
                                     }
                                 });
                                 view.open_embedded_player_url(
@@ -2992,6 +3052,8 @@ impl VistoraView {
             buffering: true,
             subtitle_available,
             subtitle_note: subtitle_error.clone(),
+            subtitle_offset_secs: subtitle_delay,
+            subtitle_size_percent: subtitle_size,
             volume,
             muted,
             speed,
@@ -3114,62 +3176,14 @@ impl VistoraView {
         // only speed changer and can save immediately, while volume
         // also changes page-side and is only final here).
         self.persist_player_volume_muted();
-        // Explicit subtitle intent this session (toggle/delay/size
-        // touches only; an auto-chosen track records nothing), derived
-        // before any state reset below.
-        let subtitle_pref = super::services::subtitle_service::explicit_subtitle_pref(
-            self.player_subtitle_explicit,
-            self.player_state.subtitles_enabled,
-            self.player_subtitle_lang.as_deref(),
-        );
-        // Record an embedded watch before resetting player state, for
-        // every integrated session kind (served, local direct/remux,
-        // remote direct) — see `close_player_should_record_history`.
-        // The played `MediaRef` is authoritative for title + episode
-        // label (every path that sets `player_state.title` copies it
-        // from `media.title`), so episode plays record under the clean
-        // series title with their own season/episode coordinates.
-        if close_player_should_record_history(
-            self.served_player.is_some(),
-            self.player_webview.is_some(),
-            self.player_state.position_secs,
-        ) {
-            if let Some(media) = self.player_media.as_ref() {
-                let title = media.title.clone();
-                let episode_label = media.episode_label.clone();
-                let tmdb_id = media.external_ids.tmdb.clone();
-                let genres = media.genres.clone();
-                let position = std::time::Duration::try_from_secs_f64(
-                    self.player_state
-                        .position_secs
-                        .clamp(0.0, std::time::Duration::MAX.as_secs_f64()),
-                )
-                .map_or(0, |duration| duration.as_secs());
-                let task = cx.spawn(async move |this, cx| {
-                    cx.background_spawn(async move {
-                        history_service::record_play_with_subtitle_pref(
-                            &title,
-                            episode_label.as_deref(),
-                            position,
-                            tmdb_id.as_deref(),
-                            &genres,
-                            subtitle_pref,
-                        );
-                    })
-                    .await;
-                    let _ = this.update(cx, |view, cx| {
-                        view.history_state = LoadState::Loading;
-                        view.load_history(cx);
-                    });
-                });
-                self.tasks.push(task);
-            }
-        }
+        self.record_session_facts(cx);
         self.serve_generation = self.serve_generation.saturating_add(1);
         if let Some(handle) = self.served_player.take() {
             handle.close();
         }
+        self.served_live_stats = None;
         self.player_webview = None;
+        self.set_duplicate_hash_playback_blocked(false);
         self.cleanup_tracked_remux();
         self.cleanup_tracked_player_html();
         self.player_subtitle_lang = None;
@@ -3448,12 +3462,16 @@ impl VistoraView {
                 self.player_state.subtitle_offset_secs = next;
                 self.player_subtitle_explicit = true;
                 self.eval_player_js(cx, &format!("window.__vistora?.setSubOffset({next:.3})"));
+                // Persist the delay default immediately (issue #55).
+                self.persist_subtitle_delay(next);
             }
             PlayerCommand::CycleSubtitleSize => {
                 let next = next_subtitle_size(self.player_state.subtitle_size_percent);
                 self.player_state.subtitle_size_percent = next;
                 self.player_subtitle_explicit = true;
                 self.eval_player_js(cx, &format!("window.__vistora?.setSubSize({next})"));
+                // Persist the size default immediately (issue #55).
+                self.persist_subtitle_size(next);
             }
             PlayerCommand::CycleSpeed => {
                 let next = next_speed(self.player_state.speed);
@@ -3755,8 +3773,20 @@ impl VistoraView {
             let volume = self.player_state.volume;
             let muted = self.player_state.muted;
             let speed = self.player_state.speed;
+            let subtitle_size = self.player_state.subtitle_size_percent;
+            let subtitle_delay = self.player_state.subtitle_offset_secs;
             self.eval_player_js(cx, &format!("window.__vistora?.setVolume({volume:.3})"));
             self.eval_player_js(cx, &format!("window.__vistora?.setSpeed({speed:.3})"));
+            // Seeded subtitle defaults (issue #55); bridge calls are
+            // safe no-ops when no subtitle track is present.
+            self.eval_player_js(
+                cx,
+                &format!("window.__vistora?.setSubSize({subtitle_size})"),
+            );
+            self.eval_player_js(
+                cx,
+                &format!("window.__vistora?.setSubOffset({subtitle_delay:.3})"),
+            );
             if muted {
                 // The fresh element starts unmuted; one toggle lands it.
                 self.eval_player_js(cx, "window.__vistora?.toggleMute()");
@@ -3770,6 +3800,23 @@ impl VistoraView {
             self.apply_player_snapshot(snapshot, empty_polls, had_error_note, !prefs_just_applied);
         if self.player_prefs_apply_stage == 2 && !prefs_just_applied {
             self.player_prefs_apply_stage = 0;
+        }
+        // Stored audio-track seed (issue #55): apply on the first
+        // poll reporting a positive track count, then clear the
+        // pending flag whether it applied or the index is out of
+        // range for this session. Unknown counts (-1) keep it
+        // pending and apply nothing — no UI pretends otherwise.
+        if self.player_audio_track_seed_pending {
+            if let Some(count) = snapshot.audio_count.filter(|count| *count > 0) {
+                if let Some(index) = seeded_audio_track(self.settings.audio_track, count) {
+                    self.eval_player_js(
+                        cx,
+                        &format!("window.__vistora?.selectAudioTrack({index})"),
+                    );
+                    self.player_state.audio_active = Some(index);
+                }
+                self.player_audio_track_seed_pending = false;
+            }
         }
         for command in pending {
             self.handle_player_command(command, window, cx);
@@ -4846,9 +4893,17 @@ impl VistoraView {
             &self.settings_tmdb,
             &self.settings_vpn,
             self.diagnostics.as_ref(),
+            &profiles,
+            &storage,
             handlers.save_settings.clone(),
             handlers.cycle_quality.clone(),
             handlers.cycle_playback.clone(),
+            handlers.toggle_autoplay.clone(),
+            handlers.cycle_autoplay_countdown.clone(),
+            handlers.toggle_hash_setting.clone(),
+            handlers.cycle_subtitle_size.clone(),
+            handlers.subtitle_delay_down.clone(),
+            handlers.subtitle_delay_up.clone(),
             cx,
         )
         .into_any_element()
@@ -5298,6 +5353,84 @@ impl VistoraView {
                 });
             })
         };
+        // Issue #55 Settings rows: toggle/cycle/step handlers mutate
+        // the in-memory settings like the quality/playback cycles
+        // above; the form's Save persists them (see `save_settings`).
+        let on_toggle_autoplay: pages::settings::SettingsHandler = {
+            let entity = entity.clone();
+            Rc::new(move |_window, cx| {
+                entity.update(cx, |view, cx| {
+                    toggle_autoplay_next_episode(&mut view.settings);
+                    cx.notify();
+                });
+            })
+        };
+        let on_cycle_autoplay_countdown: pages::settings::SettingsHandler = {
+            let entity = entity.clone();
+            Rc::new(move |_window, cx| {
+                entity.update(cx, |view, cx| {
+                    view.settings.autoplay_countdown_secs =
+                        settings_service::next_autoplay_countdown_secs(
+                            view.settings.autoplay_countdown_secs,
+                        );
+                    cx.notify();
+                });
+            })
+        };
+        let on_cycle_subtitle_size: pages::settings::SettingsHandler = {
+            let entity = entity.clone();
+            Rc::new(move |_window, cx| {
+                entity.update(cx, |view, cx| {
+                    let next = next_subtitle_size(view.settings.subtitle_size);
+                    store_subtitle_size_pref(&mut view.settings, next);
+                    cx.notify();
+                });
+            })
+        };
+        let on_subtitle_delay_down: pages::settings::SettingsHandler = {
+            let entity = entity.clone();
+            Rc::new(move |_window, cx| {
+                entity.update(cx, |view, cx| {
+                    let next = next_subtitle_offset(view.settings.subtitle_delay_secs, -0.5);
+                    store_subtitle_delay_pref(&mut view.settings, next);
+                    cx.notify();
+                });
+            })
+        };
+        let on_subtitle_delay_up: pages::settings::SettingsHandler = {
+            let entity = entity.clone();
+            Rc::new(move |_window, cx| {
+                entity.update(cx, |view, cx| {
+                    let next = next_subtitle_offset(view.settings.subtitle_delay_secs, 0.5);
+                    store_subtitle_delay_pref(&mut view.settings, next);
+                    cx.notify();
+                });
+            })
+        };
+        let on_profile_action: pages::settings::ProfileActionHandler = {
+            let entity = entity.clone();
+            Rc::new(move |action, window, cx| {
+                entity.update(cx, |view, cx| {
+                    view.handle_profile_action(action, window, cx);
+                });
+            })
+        };
+        let on_storage_action: pages::settings::StorageActionHandler = {
+            let entity = entity.clone();
+            Rc::new(move |action, window, cx| {
+                entity.update(cx, |view, cx| {
+                    view.handle_storage_action(action, window, cx);
+                });
+            })
+        };
+        let on_collection_action: pages::collection::CollectionActionHandler = {
+            let entity = entity.clone();
+            Rc::new(move |action, window, cx| {
+                entity.update(cx, |view, cx| {
+                    view.handle_collection_action(action, window, cx);
+                });
+            })
+        };
         (
             on_select,
             on_toggle,
@@ -5372,24 +5505,49 @@ impl VistoraView {
             // Legacy/ignored field (see settings_service): blocking is
             // always on, so saves always write `true`.
             safe_filter: true,
-            // No settings-page toggle this slice: preserve the loaded
-            // value so a form save never silently resets it.
+            // Issue #55: toggled on the settings page above (the
+            // handler flips this same field); the form save writes it.
             autoplay_next_episode: self.settings.autoplay_next_episode,
+            autoplay_countdown_secs: self.settings.autoplay_countdown_secs,
             // No profile switcher UI this slice: preserve the active
             // profile so a form save stays in the profile's own file.
             profile: self.settings.profile.clone(),
-            // No playback-pref fields on the settings form (issue
-            // #36): preserve the loaded/cycled values so a form save
-            // never silently resets speed/volume/muted.
+            // Playback prefs (issues #36/#55): speed/volume/muted are
+            // changed only in the player, audio/subtitle defaults in
+            // the player or the settings rows above — preserve the
+            // in-memory values so a form save never silently resets
+            // any of them (normalized() sanitizes on the way out).
             playback_speed: self.settings.playback_speed,
             player_volume: self.settings.player_volume,
             player_muted: self.settings.player_muted,
+            audio_track: self.settings.audio_track,
+            subtitle_size: self.settings.subtitle_size,
+            subtitle_delay_secs: self.settings.subtitle_delay_secs,
+            // Issue #61: preserve the in-memory filter set/presets so
+            // a form save never silently resets them (normalized()
+            // sanitizes on the way out).
+            catalog_filters: self.settings.catalog_filters.clone(),
+            filter_presets: self.settings.filter_presets.clone(),
+            // Issue #62: preserve the in-memory hashing opt-in (the
+            // Duplicates-view toggle persists it immediately; the
+            // Settings row flips this same field for the next save).
+            hash_duplicates: self.settings.hash_duplicates,
+            // Issue #68: the cap is a form field like the others; an
+            // unparseable entry keeps the current value (sanitized
+            // on the way out) rather than failing the whole save.
+            artwork_cache_cap_mib: cap_parsed.map_or(self.settings.artwork_cache_cap_mib, |mib| {
+                settings_service::sanitize_artwork_cache_cap_mib(mib)
+            }),
         }
         .normalized();
         match settings_service::save(&settings) {
             Ok(()) => {
                 self.settings = settings;
-                self.status = Some("Settings saved".to_string());
+                self.status = Some(if cap_invalid {
+                    "Settings saved (artwork cap kept: not a number)".to_string()
+                } else {
+                    "Settings saved".to_string()
+                });
                 self.library_state = LoadState::Loading;
                 self.load_library(cx);
             }
@@ -6180,10 +6338,19 @@ mod tests {
             Some(SubtitlePref::Lang("en".to_string()))
         );
         // Explicit-off pref, and the no-pref plain path unchanged.
-        let off = play_entry_with_pref("Sintel", None, 42, None, &[], Some(SubtitlePref::None));
+        let off = play_entry_with_facts(
+            "Sintel",
+            None,
+            42,
+            None,
+            &[],
+            Some(SubtitlePref::None),
+            PlayFacts::default(),
+        );
         assert_eq!(off.kind, HistoryKind::Movie);
         assert_eq!(off.subtitle_pref, Some(SubtitlePref::None));
-        let plain = play_entry_with_pref("Sintel", None, 42, None, &[], None);
+        let plain =
+            play_entry_with_facts("Sintel", None, 42, None, &[], None, PlayFacts::default());
         assert_eq!(plain.subtitle_pref, None);
     }
 
@@ -6714,18 +6881,96 @@ mod tests {
             playback_speed: 1.5,
             player_volume: 0.4,
             player_muted: true,
+            audio_track: Some(2),
+            subtitle_size: 150,
+            subtitle_delay_secs: -1.5,
             ..UserSettings::default()
         };
-        assert_eq!(seeded_player_prefs(&settings), (0.4, true, 1.5));
+        assert_eq!(
+            seeded_player_prefs(&settings),
+            (0.4, true, 1.5, Some(2), 150, -1.5)
+        );
         let garbage = UserSettings {
             playback_speed: 99.0,
             player_volume: f32::NAN,
             player_muted: false,
+            audio_track: Some(9999),
+            subtitle_size: 0,
+            subtitle_delay_secs: f64::NAN,
             ..UserSettings::default()
         };
-        assert_eq!(seeded_player_prefs(&garbage), (1.0, false, 4.0));
+        // Huge audio index is retained as a preference (seeded_audio_track
+        // decides applicability); size/delay sanitize.
+        assert_eq!(
+            seeded_player_prefs(&garbage),
+            (1.0, false, 4.0, Some(9999), 50, 0.0)
+        );
         let fresh = UserSettings::default();
-        assert_eq!(seeded_player_prefs(&fresh), (1.0, false, 1.0));
+        assert_eq!(
+            seeded_player_prefs(&fresh),
+            (1.0, false, 1.0, None, 100, 0.0)
+        );
+    }
+
+    #[test]
+    fn seeded_audio_track_applies_only_when_reported_track_exists() {
+        // Issue #55: None = auto/first; never invent a track.
+        assert_eq!(seeded_audio_track(Some(1), 3), Some(1));
+        assert_eq!(seeded_audio_track(Some(0), 1), Some(0));
+        assert_eq!(seeded_audio_track(Some(5), 3), None);
+        assert_eq!(seeded_audio_track(None, 3), None);
+        // Unknown count (-1, WebKitGTK without audioTracks) or zero:
+        // the stored preference simply does not apply (hidden button).
+        assert_eq!(seeded_audio_track(Some(0), -1), None);
+        assert_eq!(seeded_audio_track(Some(0), 0), None);
+        assert_eq!(seeded_audio_track(Some(0), -2), None);
+    }
+
+    #[test]
+    fn player_change_store_helpers_sanitize_into_settings() {
+        use crate::vistora::services::settings_service::UserSettings;
+        let mut settings = UserSettings::default();
+        store_audio_track_pref(&mut settings, 4);
+        assert_eq!(settings.audio_track, Some(4));
+        store_subtitle_size_pref(&mut settings, 0);
+        assert_eq!(settings.subtitle_size, 50);
+        store_subtitle_size_pref(&mut settings, 999);
+        assert_eq!(settings.subtitle_size, 300);
+        store_subtitle_delay_pref(&mut settings, 0.26);
+        assert_eq!(settings.subtitle_delay_secs, 0.5);
+        store_subtitle_delay_pref(&mut settings, f64::INFINITY);
+        assert_eq!(settings.subtitle_delay_secs, 0.0);
+        store_subtitle_delay_pref(&mut settings, -99.0);
+        assert_eq!(settings.subtitle_delay_secs, -10.0);
+    }
+
+    #[test]
+    fn autoplay_toggle_flips_the_field_the_gate_reads() {
+        use crate::vistora::services::settings_service::UserSettings;
+        let mut settings = UserSettings::default();
+        assert!(!settings.autoplay_next_episode);
+        assert!(!should_autoplay_next_episode(
+            settings.autoplay_next_episode,
+            true,
+            true,
+            true
+        ));
+        toggle_autoplay_next_episode(&mut settings);
+        assert!(settings.autoplay_next_episode);
+        assert!(should_autoplay_next_episode(
+            settings.autoplay_next_episode,
+            true,
+            true,
+            true
+        ));
+        toggle_autoplay_next_episode(&mut settings);
+        assert!(!settings.autoplay_next_episode);
+        assert!(!should_autoplay_next_episode(
+            settings.autoplay_next_episode,
+            true,
+            true,
+            true
+        ));
     }
 
     #[test]

@@ -35,6 +35,10 @@
 //! `subtitle_pref` are omitted when `None` and accepted as missing or
 //! `null` when reading, so hand-edited and older files (without a resume
 //! position or a subtitle preference) still load.
+//! The playback facts `duration_secs`/`completed`/`watched_secs`/
+//! `play_count` (issue #53) are additive within version 1 too — see
+//! [`HistoryEntry`] for their semantics — and are omitted when at their
+//! defaults, so pre-existing entries serialize byte-identically.
 //! `position_secs` is the playback position in seconds when the player
 //! reported one (mpv IPC; other players record `None`); it is not part of
 //! the dedup key. `subtitle_pref` is the remembered explicit subtitle
@@ -490,6 +494,15 @@ fn optional_u64_field(object: &Map<String, Value>, key: &str) -> Result<Option<u
     match object.get(key) {
         None | Some(Value::Null) => Ok(None),
         Some(value) => value.as_u64().map(Some).ok_or(()),
+    }
+}
+
+/// An optional `bool` field: missing or `null` is `Ok(None)`, a bool is
+/// `Ok(Some(_))`, anything else is `Err` (the whole entry is malformed).
+fn optional_bool_field(object: &Map<String, Value>, key: &str) -> Result<Option<bool>, ()> {
+    match object.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(value) => value.as_bool().map(Some).ok_or(()),
     }
 }
 
@@ -2018,6 +2031,13 @@ mod tests {
             subtitle_pref_strategy(),
             prop::option::of(".*"),
             prop::collection::vec(".*", 0..4),
+            // Nested so the tuple stays within proptest's arity limit.
+            (
+                prop::option::of(any::<u64>()),
+                prop::option::of(any::<bool>()),
+                any::<u64>(),
+                any::<u32>(),
+            ),
         )
             .prop_map(
                 |(

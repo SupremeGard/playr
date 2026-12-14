@@ -19,16 +19,24 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::Sizable as _;
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{div, App, Entity, IntoElement, ParentElement as _, Styled as _, Window};
 
+use crate::vistora::pages::player::format_subtitle_offset;
 use crate::vistora::services::artwork_service;
 use crate::vistora::services::diagnostics_service::{adult_blocking_status, Diagnostics};
-use crate::vistora::services::settings_service::UserSettings;
+use crate::vistora::services::profile_service::{Avatar, PinStatus, Profile};
+use crate::vistora::services::settings_service::{
+    sanitize_autoplay_countdown_secs, sanitize_subtitle_size, UserSettings,
+};
+use crate::vistora::services::storage_service;
+use crate::vistora::theme::avatar_color;
 
 /// §14 section headings, in render order. No General heading: no
 /// persisted general preference (theme/appearance/startup/language/
 /// notifications) exists in `settings_service` to group under it.
-const SECTION_TITLES: [&str; 8] = [
+const SECTION_TITLES: [&str; 9] = [
+    "Profiles",
     "Playback",
     "Subtitles",
     "Library",
@@ -114,6 +122,86 @@ fn edit_row(label: &str, input: &Entity<InputState>, cx: &mut App) -> impl IntoE
                 .child(label.to_string()),
         )
         .child(div().flex_1().min_w_0().child(Input::new(input)))
+}
+
+/// One cycle/toggle row: label + small button showing the current
+/// value, invoking `on_click` (issue #55 rows reuse the existing
+/// quality/playback cycle-button pattern).
+fn cycle_row(
+    id: &'static str,
+    label: &str,
+    value: String,
+    on_click: SettingsHandler,
+    cx: &mut App,
+) -> impl IntoElement {
+    h_flex()
+        .items_center()
+        .gap_3()
+        .p_3()
+        .rounded_lg()
+        .bg(cx.theme().secondary)
+        .border_1()
+        .border_color(cx.theme().border)
+        .child(
+            div()
+                .w_56()
+                .flex_shrink_0()
+                .text_sm()
+                .font_semibold()
+                .text_color(cx.theme().foreground)
+                .child(label.to_string()),
+        )
+        .child(
+            Button::new(id)
+                .small()
+                .label(value)
+                .on_click(move |_, window, cx| on_click(window, cx)),
+        )
+}
+
+/// Subtitle-delay stepper row (issue #55): "-" / value / "+"
+/// buttons stepping the stored default in 0.5s steps.
+fn subtitle_delay_row(
+    value: String,
+    on_down: SettingsHandler,
+    on_up: SettingsHandler,
+    cx: &mut App,
+) -> impl IntoElement {
+    h_flex()
+        .items_center()
+        .gap_3()
+        .p_3()
+        .rounded_lg()
+        .bg(cx.theme().secondary)
+        .border_1()
+        .border_color(cx.theme().border)
+        .child(
+            div()
+                .w_56()
+                .flex_shrink_0()
+                .text_sm()
+                .font_semibold()
+                .text_color(cx.theme().foreground)
+                .child("Subtitle delay"),
+        )
+        .child(
+            Button::new("settings-subtitle-delay-down")
+                .small()
+                .label("-")
+                .on_click(move |_, window, cx| on_down(window, cx)),
+        )
+        .child(
+            div()
+                .text_sm()
+                .text_color(cx.theme().muted_foreground)
+                .child(value),
+        )
+        .child(
+            Button::new("settings-subtitle-delay-up")
+                .small()
+                .label("+")
+                .on_click(move |_, window, cx| on_up(window, cx)),
+        )
 }
 
 /// One §14 section heading with its short help text.
@@ -254,17 +342,22 @@ pub fn render(
     tmdb_input: &Entity<InputState>,
     vpn_input: &Entity<InputState>,
     diagnostics: Option<&Diagnostics>,
+    profiles: &ProfilesSection<'_>,
+    storage: &StorageSection<'_>,
     on_save: SettingsHandler,
     on_cycle_quality: SettingsHandler,
     on_cycle_playback: SettingsHandler,
+    on_toggle_autoplay: SettingsHandler,
+    on_cycle_autoplay_countdown: SettingsHandler,
+    on_toggle_hash_duplicates: SettingsHandler,
+    on_cycle_subtitle_size: SettingsHandler,
+    on_subtitle_delay_down: SettingsHandler,
+    on_subtitle_delay_up: SettingsHandler,
     cx: &mut App,
 ) -> impl IntoElement {
     let quality_label = settings
         .quality_cap
         .map_or_else(|| "Best available".to_string(), |cap| format!("{cap}p cap"));
-    let cache_dir = artwork_service::cache_dir();
-    let cache_dir_label = cache_dir.display().to_string();
-    let cache_size = cache_size_label(&cache_dir);
     let mut page = v_flex().gap_3().p_6();
     page = page.child(
         div()
@@ -274,67 +367,69 @@ pub fn render(
             .child("Settings"),
     );
 
+    // Profiles (issue #57) are the first section: they decide whose
+    // history/settings the rest of this page edits.
+    page = page.child(render_profiles(profiles, cx));
+
     // Editable preferences, grouped under §14 section headings.
     page = page
-        .child(section_header(SECTION_TITLES[0], PLAYBACK_HELP, cx))
+        .child(section_header(SECTION_TITLES[1], PLAYBACK_HELP, cx))
         .child(edit_row("Default player", player_input, cx))
-        .child(
-            h_flex()
-                .items_center()
-                .gap_3()
-                .p_3()
-                .rounded_lg()
-                .bg(cx.theme().secondary)
-                .border_1()
-                .border_color(cx.theme().border)
-                .child(
-                    div()
-                        .w_56()
-                        .flex_shrink_0()
-                        .text_sm()
-                        .font_semibold()
-                        .text_color(cx.theme().foreground)
-                        .child("Preferred quality"),
-                )
-                .child(
-                    Button::new("settings-quality")
-                        .small()
-                        .label(quality_label)
-                        .on_click(move |_, window, cx| on_cycle_quality(window, cx)),
-                ),
-        )
-        .child(
-            h_flex()
-                .items_center()
-                .gap_3()
-                .p_3()
-                .rounded_lg()
-                .bg(cx.theme().secondary)
-                .border_1()
-                .border_color(cx.theme().border)
-                .child(
-                    div()
-                        .w_56()
-                        .flex_shrink_0()
-                        .text_sm()
-                        .font_semibold()
-                        .text_color(cx.theme().foreground)
-                        .child("Playback"),
-                )
-                .child(
-                    Button::new("settings-playback")
-                        .small()
-                        .label(settings.playback_mode.label())
-                        .on_click(move |_, window, cx| on_cycle_playback(window, cx)),
-                ),
-        )
-        .child(section_header(SECTION_TITLES[1], SUBTITLES_HELP, cx))
+        .child(cycle_row(
+            "settings-quality",
+            "Preferred quality",
+            quality_label,
+            on_cycle_quality,
+            cx,
+        ))
+        .child(cycle_row(
+            "settings-playback",
+            "Playback",
+            settings.playback_mode.label().to_string(),
+            on_cycle_playback,
+            cx,
+        ))
+        .child(cycle_row(
+            "settings-autoplay-next",
+            "Autoplay next episode",
+            autoplay_next_label(settings.autoplay_next_episode).to_string(),
+            on_toggle_autoplay,
+            cx,
+        ))
+        .child(cycle_row(
+            "settings-autoplay-countdown",
+            "Autoplay countdown",
+            autoplay_countdown_label(settings.autoplay_countdown_secs),
+            on_cycle_autoplay_countdown,
+            cx,
+        ))
+        .child(section_header(SECTION_TITLES[2], SUBTITLES_HELP, cx))
         .child(edit_row("Subtitle language", subtitle_input, cx))
-        .child(section_header(SECTION_TITLES[2], LIBRARY_HELP, cx))
+        .child(cycle_row(
+            "settings-subtitle-size",
+            "Subtitle size",
+            subtitle_size_label(settings.subtitle_size),
+            on_cycle_subtitle_size,
+            cx,
+        ))
+        .child(subtitle_delay_row(
+            subtitle_delay_label(settings.subtitle_delay_secs),
+            on_subtitle_delay_down,
+            on_subtitle_delay_up,
+            cx,
+        ))
+        .child(section_header(SECTION_TITLES[3], LIBRARY_HELP, cx))
         .child(edit_row("Library folders", library_input, cx))
-        .child(section_header(SECTION_TITLES[3], DISCOVERY_HELP, cx))
+        .child(cycle_row(
+            "settings-hash-duplicates",
+            "Hash duplicate candidates",
+            on_off_label(settings.hash_duplicates).to_string(),
+            on_toggle_hash_duplicates,
+            cx,
+        ))
+        .child(section_header(SECTION_TITLES[4], DISCOVERY_HELP, cx))
         .child(edit_row("TMDB API key", tmdb_input, cx))
-        .child(section_header(SECTION_TITLES[4], NETWORK_HELP, cx))
+        .child(section_header(SECTION_TITLES[5], NETWORK_HELP, cx))
         .child(edit_row("yt-dlp binary", ytdlp_input, cx))
         .child(edit_row("VPN interface", vpn_input, cx))
         .child(
@@ -440,6 +535,28 @@ mod tests {
         assert!(NETWORK_HELP.contains("managed-copy fallback"));
         assert!(SECURITY_HELP.contains("PLAYR_MODERATION_ADMIN=1"));
         assert!(DIAGNOSTICS_HELP.contains("playr doctor"));
+    }
+
+    #[test]
+    fn pin_status_labels_cover_every_state() {
+        assert_eq!(pin_status_label(PinStatus::Unprotected), "No PIN");
+        assert_eq!(pin_status_label(PinStatus::Protected), "PIN protected");
+        assert_eq!(pin_status_label(PinStatus::Corrupt), "PIN damaged");
+    }
+
+    #[test]
+    fn issue55_playback_row_labels_reflect_stored_values() {
+        assert_eq!(autoplay_next_label(true), "On");
+        assert_eq!(autoplay_next_label(false), "Off");
+        assert_eq!(autoplay_countdown_label(0), "Immediate (0s)");
+        assert_eq!(autoplay_countdown_label(10), "10s");
+        assert_eq!(autoplay_countdown_label(999), "30s");
+        assert_eq!(subtitle_size_label(100), "100%");
+        assert_eq!(subtitle_size_label(0), "50%");
+        assert_eq!(subtitle_size_label(999), "300%");
+        assert_eq!(subtitle_delay_label(0.0), "0.0s");
+        assert_eq!(subtitle_delay_label(-1.5), "-1.5s");
+        assert_eq!(subtitle_delay_label(99.0), "+10.0s");
     }
 
     #[test]

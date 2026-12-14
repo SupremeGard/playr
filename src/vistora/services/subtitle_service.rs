@@ -12,7 +12,7 @@
 //! empty track.
 //!
 //! This module also derives the remembered explicit subtitle
-//! preference ([`explicit_subtitle_pref`]) recorded when an
+//! preference (`explicit_subtitle_pref`) recorded when an
 //! integrated-player session ends: only subtitle choices the user
 //! explicitly made during the session generalise, mirroring
 //! `embedded::derive_subtitle_pref`'s philosophy for CLI plays — an

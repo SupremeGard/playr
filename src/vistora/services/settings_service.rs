@@ -125,6 +125,56 @@ pub struct UserSettings {
     /// Preferred integrated-player muted flag (issue #36), persisted
     /// with `player_volume`. Default `false`.
     pub player_muted: bool,
+    /// Preferred audio-track index (issue #55): `None` = auto/first
+    /// track. The stored index is only a preference — it is applied
+    /// at session start only when the bridge reports that many
+    /// tracks (see `seeded_audio_track` in `app.rs`); when the engine
+    /// reports no `audioTracks` (WebKitGTK may not expose them, count
+    /// unknown/hidden) the preference simply does not apply and no
+    /// track is invented. A huge index is retained harmlessly.
+    /// Persisted immediately on an explicit audio-cycle change.
+    /// Default `None`; a missing/wrong-typed key loads as `None`.
+    pub audio_track: Option<usize>,
+    /// Preferred subtitle size percent (issue #55), seeded at every
+    /// session start and persisted on an explicit size change.
+    /// Default `100`; finite values clamp to `50..=300` (the bridge's
+    /// `::cue` range, see `sanitize_subtitle_size`).
+    pub subtitle_size: u32,
+    /// Preferred subtitle delay in seconds (issue #55), seeded at
+    /// every session start and persisted on an explicit delay
+    /// change. Default `0.0`; clamped to `-10.0..=10.0` and snapped
+    /// to `0.5s` steps like the player UI (see
+    /// `sanitize_subtitle_delay_secs`).
+    pub subtitle_delay_secs: f64,
+    /// The active (Explore/Library) catalog filter set (issue #61),
+    /// persisted on every filter-bar change and restored at boot.
+    /// The Search page's narrowing set stays session-only in the
+    /// shell. A missing/wrong-typed key in an older file loads as the
+    /// unconstrained default (see `CatalogFilters::from_json_value`).
+    pub catalog_filters: CatalogFilters,
+    /// Named filter presets (issue #61), most recently saved first,
+    /// bounded by `catalog_service::MAX_FILTER_PRESETS`. A
+    /// missing/wrong-typed key loads as empty; bad entries are skipped
+    /// individually on load.
+    pub filter_presets: Vec<FilterPreset>,
+    /// Opt-in duplicate content hashing (issue #62): when `true`, the
+    /// Library duplicates view may hash (SHA-256, background,
+    /// cancellable, never during playback) the same-size files inside
+    /// duplicate candidate groups to verify exact content duplicates.
+    /// Default `false`; a missing/wrong-typed key in an older file
+    /// loads as `false`. Hashes themselves are in-memory only for
+    /// this slice and are never persisted here.
+    pub hash_duplicates: bool,
+    /// Artwork-cache size cap in MiB (issue #68): the automatic
+    /// oldest-first sweep evicts down to this total (files younger
+    /// than 24 h are still never evicted). Default
+    /// [`DEFAULT_ARTWORK_CACHE_CAP_MIB`] (512, the former hardcoded
+    /// cap); clamped to `16..=8192` by
+    /// [`sanitize_artwork_cache_cap_mib`]. A missing/wrong-typed key
+    /// in an older file loads as the default. Read at sweep time by
+    /// `artwork_service` from the persisted file, so a changed value
+    /// applies from the next process's first artwork-cache sweep.
+    pub artwork_cache_cap_mib: u32,
 }
 
 /// Preferred playback speed: finite values clamp to `0.25..=4.0`
@@ -163,10 +213,18 @@ impl Default for UserSettings {
             embedded_player: true,
             safe_filter: true,
             autoplay_next_episode: false,
+            autoplay_countdown_secs: DEFAULT_AUTOPLAY_COUNTDOWN_SECS,
             profile: String::new(),
             playback_speed: 1.0,
             player_volume: 1.0,
             player_muted: false,
+            audio_track: None,
+            subtitle_size: 100,
+            subtitle_delay_secs: 0.0,
+            catalog_filters: CatalogFilters::default(),
+            filter_presets: Vec::new(),
+            hash_duplicates: false,
+            artwork_cache_cap_mib: DEFAULT_ARTWORK_CACHE_CAP_MIB,
         }
     }
 }
@@ -229,6 +287,18 @@ impl UserSettings {
             playback_speed: sanitize_playback_speed(self.playback_speed),
             player_volume: sanitize_player_volume(self.player_volume),
             player_muted: self.player_muted,
+            // Audio index retained as-is (issue #55): applicability is
+            // decided against the session's reported tracks, never
+            // invented here.
+            audio_track: self.audio_track,
+            subtitle_size: sanitize_subtitle_size(self.subtitle_size),
+            subtitle_delay_secs: sanitize_subtitle_delay_secs(self.subtitle_delay_secs),
+            // Issue #61: filter set/presets sanitize via the catalog
+            // service (genre bounds, rating clamp, preset bounds).
+            catalog_filters: self.catalog_filters.normalized(),
+            filter_presets: sanitize_filter_presets(&self.filter_presets),
+            hash_duplicates: self.hash_duplicates,
+            artwork_cache_cap_mib: sanitize_artwork_cache_cap_mib(self.artwork_cache_cap_mib),
         }
     }
 
@@ -684,6 +754,44 @@ pub fn from_json_value(value: &Value) -> UserSettings {
             .get("player_muted")
             .and_then(Value::as_bool)
             .unwrap_or(false),
+        // Issue #55: missing/wrong-typed keys -> defaults
+        // (None/100/0.0); out-of-range finite numbers sanitize.
+        audio_track: object
+            .get("audio_track")
+            .and_then(Value::as_u64)
+            .and_then(|index| usize::try_from(index).ok()),
+        subtitle_size: object
+            .get("subtitle_size")
+            .and_then(Value::as_u64)
+            .and_then(|size| u32::try_from(size).ok())
+            .map_or(100, sanitize_subtitle_size),
+        subtitle_delay_secs: object
+            .get("subtitle_delay_secs")
+            .and_then(Value::as_f64)
+            .map_or(0.0, sanitize_subtitle_delay_secs),
+        // Issue #61: missing/wrong-typed keys -> defaults (unconstrained
+        // filter set, no presets); the catalog service sanitizes.
+        catalog_filters: object
+            .get("catalog_filters")
+            .map_or_else(CatalogFilters::default, CatalogFilters::from_json_value),
+        filter_presets: object
+            .get("filter_presets")
+            .map_or_else(Vec::new, filter_presets_from_json_value),
+        // Issue #62: missing/wrong-typed key defaults off (opt-in).
+        hash_duplicates: object
+            .get("hash_duplicates")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        // Issue #68: missing/wrong-typed key -> the former hardcoded
+        // 512 MiB default; finite values clamp to 16..=8192.
+        artwork_cache_cap_mib: object
+            .get("artwork_cache_cap_mib")
+            .and_then(Value::as_u64)
+            .and_then(|mib| u32::try_from(mib).ok())
+            .map_or(
+                DEFAULT_ARTWORK_CACHE_CAP_MIB,
+                sanitize_artwork_cache_cap_mib,
+            ),
     }
 }
 
@@ -927,6 +1035,171 @@ mod tests {
         let normalized = garbage.normalized();
         assert_eq!(normalized.playback_speed, 1.0);
         assert_eq!(normalized.player_volume, 1.0);
+    }
+
+    #[test]
+    fn issue55_new_playback_fields_default_roundtrip_and_sanitize() {
+        // Defaults + legacy files without the keys.
+        let defaults = UserSettings::default();
+        assert_eq!(defaults.audio_track, None);
+        assert_eq!(defaults.subtitle_size, 100);
+        assert_eq!(defaults.subtitle_delay_secs, 0.0);
+        let legacy = from_json_value(&json!({ "player": "mpv" }));
+        assert_eq!(legacy.audio_track, None);
+        assert_eq!(legacy.subtitle_size, 100);
+        assert_eq!(legacy.subtitle_delay_secs, 0.0);
+
+        // Explicit values round-trip; huge audio index retained as a
+        // harmless preference (applied only if that index exists).
+        let custom = UserSettings {
+            audio_track: Some(9999),
+            subtitle_size: 150,
+            subtitle_delay_secs: -1.5,
+            autoplay_next_episode: true,
+            ..UserSettings::default()
+        };
+        assert_eq!(from_json_value(&to_json_value(&custom)), custom);
+        let value = to_json_value(&custom);
+        assert_eq!(value["audio_track"], 9999);
+        assert_eq!(value["subtitle_size"], 150);
+        assert_eq!(value["subtitle_delay_secs"], -1.5);
+        assert_eq!(
+            to_json_value(&UserSettings::default())["audio_track"],
+            Value::Null
+        );
+
+        // Size clamps into 50..=300 (0 -> 50, oversized -> 300);
+        // wrong-typed/negative fall back to the 100 default.
+        for (input, expected) in [
+            (json!(0), 50_u32),
+            (json!(10), 50),
+            (json!(50), 50),
+            (json!(300), 300),
+            (json!(999), 300),
+            (json!(-5), 100),
+            (json!("150"), 100),
+            (json!(150.5), 100),
+        ] {
+            let settings = from_json_value(&json!({ "subtitle_size": input }));
+            assert_eq!(
+                settings.subtitle_size, expected,
+                "subtitle_size {input} -> {expected}"
+            );
+        }
+
+        // Delay clamps to -10..=10 and snaps to 0.5 steps;
+        // wrong-typed -> 0.0.
+        for (input, expected) in [
+            (json!(99.0), 10.0),
+            (json!(-99.0), -10.0),
+            (json!(0.24), 0.0),
+            (json!(0.26), 0.5),
+            (json!(-0.26), -0.5),
+            (json!(1e308), 10.0),
+            (json!("1.0"), 0.0),
+        ] {
+            let settings = from_json_value(&json!({ "subtitle_delay_secs": input }));
+            assert_eq!(
+                settings.subtitle_delay_secs, expected,
+                "subtitle_delay_secs {input} -> {expected}"
+            );
+        }
+
+        // Audio track: wrong-typed/negative/non-integer -> None (auto).
+        for input in [json!(-1), json!("1"), json!(1.5), json!(true)] {
+            let settings = from_json_value(&json!({ "audio_track": input }));
+            assert_eq!(settings.audio_track, None, "audio_track {input}");
+        }
+        assert_eq!(
+            from_json_value(&json!({ "audio_track": 2 })).audio_track,
+            Some(2)
+        );
+        assert_eq!(
+            from_json_value(&json!({ "audio_track": null })).audio_track,
+            None
+        );
+
+        // Normalized form sanitizes in-memory garbage too.
+        let garbage = UserSettings {
+            subtitle_size: 0,
+            subtitle_delay_secs: f64::NAN,
+            ..UserSettings::default()
+        };
+        let normalized = garbage.normalized();
+        assert_eq!(normalized.subtitle_size, 50);
+        assert_eq!(normalized.subtitle_delay_secs, 0.0);
+        let infinite = UserSettings {
+            subtitle_size: 10_000,
+            subtitle_delay_secs: f64::INFINITY,
+            ..UserSettings::default()
+        };
+        let normalized = infinite.normalized();
+        assert_eq!(normalized.subtitle_size, 300);
+        assert_eq!(normalized.subtitle_delay_secs, 0.0);
+        // Sanitizer free functions agree.
+        assert_eq!(sanitize_subtitle_size(0), 50);
+        assert_eq!(sanitize_subtitle_size(999), 300);
+        assert_eq!(sanitize_subtitle_delay_secs(f64::NAN), 0.0);
+        assert_eq!(sanitize_subtitle_delay_secs(0.26), 0.5);
+        assert_eq!(sanitize_subtitle_delay_secs(-99.0), -10.0);
+    }
+
+    #[test]
+    fn issue55_two_profiles_keep_independent_new_values_via_save_to() {
+        // Persist-on-change seam: values assigned as the player
+        // handlers assign them, written via save_to into separate
+        // temp profile homes, load back independently.
+        let dir = tempfile::tempdir().expect("tempdir");
+        let alice_path = dir
+            .path()
+            .join("profiles")
+            .join("alice")
+            .join("vistora-settings.json");
+        let bob_path = dir
+            .path()
+            .join("profiles")
+            .join("bob")
+            .join("vistora-settings.json");
+        let alice = UserSettings {
+            profile: "alice".to_string(),
+            audio_track: Some(1),
+            subtitle_size: 125,
+            subtitle_delay_secs: 2.0,
+            autoplay_next_episode: true,
+            ..UserSettings::default()
+        };
+        let bob = UserSettings {
+            profile: "bob".to_string(),
+            audio_track: Some(3),
+            subtitle_size: 75,
+            subtitle_delay_secs: -3.5,
+            autoplay_next_episode: false,
+            ..UserSettings::default()
+        };
+        save_to(&alice_path, &alice).expect("save alice");
+        save_to(&bob_path, &bob).expect("save bob");
+        let loaded_alice = load_from(&alice_path);
+        let loaded_bob = load_from(&bob_path);
+        assert_eq!(loaded_alice, alice.normalized());
+        assert_eq!(loaded_bob, bob.normalized());
+        assert_ne!(loaded_alice.audio_track, loaded_bob.audio_track);
+        assert_ne!(loaded_alice.subtitle_size, loaded_bob.subtitle_size);
+        assert_ne!(
+            loaded_alice.subtitle_delay_secs,
+            loaded_bob.subtitle_delay_secs
+        );
+        assert!(loaded_alice.autoplay_next_episode);
+        assert!(!loaded_bob.autoplay_next_episode);
+        // Re-saving alice's changed values does not touch bob's file.
+        let alice_changed = UserSettings {
+            audio_track: Some(0),
+            subtitle_size: 200,
+            subtitle_delay_secs: 0.5,
+            ..alice.clone()
+        };
+        save_to(&alice_path, &alice_changed).expect("re-save alice");
+        assert_eq!(load_from(&bob_path), bob.normalized());
+        assert_eq!(load_from(&alice_path), alice_changed.normalized());
     }
 
     #[test]
