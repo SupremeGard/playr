@@ -26,6 +26,20 @@ pub struct HistoryItem {
     pub tmdb_id: Option<String>,
     /// Genres recorded at play time (#29); empty when unknown.
     pub genres: Vec<String>,
+    /// Full duration in seconds, when the playing path knew it (#53);
+    /// `None` when unknown (legacy entries, external players) — never
+    /// guessed.
+    pub duration_secs: Option<u64>,
+    /// Known completion state (#53): `Some(true)` when a session is
+    /// known to have ended; `None` when unknown. See
+    /// `history::HistoryEntry::completed`.
+    pub completed: Option<bool>,
+    /// Accumulated watched seconds across recorded plays (#53); `0`
+    /// when nothing was tracked.
+    pub watched_secs: u64,
+    /// Recorded plays of this dedup key (#53); `0` = not tracked
+    /// (legacy entries predate tracking), never a fabricated count.
+    pub play_count: u32,
 }
 
 impl HistoryItem {
@@ -46,6 +60,10 @@ impl HistoryItem {
             played_at: entry.played_at,
             tmdb_id: entry.tmdb_id.clone(),
             genres: entry.genres.clone(),
+            duration_secs: entry.duration_secs,
+            completed: entry.completed,
+            watched_secs: entry.watched_secs,
+            play_count: entry.play_count,
         }
     }
 }
@@ -138,6 +156,25 @@ pub fn record_play_with_metadata(
     record_play_with_subtitle_pref(title, episode_label, position_secs, tmdb_id, genres, None);
 }
 
+/// Playback facts a session knows about itself at record time (#53).
+///
+/// Every field is honest-or-absent: `duration_secs` is `Some` only when
+/// the player reported a positive duration, `completed` is `Some(true)`
+/// only when the session is known to have ended (`None` otherwise —
+/// external-player sessions and un-ended embedded sessions record no
+/// completion knowledge), and `watched_secs` is the measured session
+/// elapsed (`0` when session timing was unavailable). `play_count` is
+/// deliberately not here: `History::record` assigns it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct PlayFacts {
+    /// Player-reported duration in whole seconds, when known.
+    pub duration_secs: Option<u64>,
+    /// Known completion state; `None` = unknown.
+    pub completed: Option<bool>,
+    /// Measured watched seconds this session; `0` = untracked.
+    pub watched_secs: u64,
+}
+
 /// Like [`record_play_with_metadata`], plus an explicit subtitle
 /// preference (#35): `Some` only when the user explicitly chose a
 /// subtitle state during the play (toggle/delay/size touch), so
@@ -151,15 +188,50 @@ pub(crate) fn record_play_with_subtitle_pref(
     genres: &[String],
     subtitle_pref: Option<history::SubtitlePref>,
 ) {
-    let path = history_path();
-    let mut loaded = history::load(&path);
-    loaded.record(play_entry_with_pref(
+    record_play_with_facts(
         title,
         episode_label,
         position_secs,
         tmdb_id,
         genres,
         subtitle_pref,
+        PlayFacts::default(),
+    );
+}
+
+/// Like [`record_play_with_subtitle_pref`], plus the session's
+/// playback facts (#53, see [`PlayFacts`]).
+#[allow(
+    clippy::too_many_arguments,
+    reason = "mirrors the existing record_play chain's explicit parameters"
+)]
+pub(crate) fn record_play_with_facts(
+    title: &str,
+    episode_label: Option<&str>,
+    position_secs: u64,
+    tmdb_id: Option<&str>,
+    genres: &[String],
+    subtitle_pref: Option<history::SubtitlePref>,
+    facts: PlayFacts,
+) {
+    let Some(path) = checked_history_path() else {
+        return;
+    };
+    // Re-validate containment for the write itself (the dir may have
+    // been swapped since the load check; see the TOCTOU note on
+    // `history::check_profile_dir`).
+    if history::ensure_profile_containment(&path).is_err() {
+        return;
+    }
+    let mut loaded = history::load(&path);
+    loaded.record(play_entry_with_facts(
+        title,
+        episode_label,
+        position_secs,
+        tmdb_id,
+        genres,
+        subtitle_pref,
+        facts,
     ));
     let _ = history::save(&path, &loaded);
 }
@@ -188,32 +260,37 @@ fn play_entry(
     .with_genres(genres.to_vec())
 }
 
-/// [`play_entry`] plus an explicit subtitle preference (#35).
-pub(crate) fn play_entry_with_pref(
+/// [`play_entry`] plus an explicit subtitle preference (#35) and the
+/// session's playback facts (#53).
+#[allow(
+    clippy::too_many_arguments,
+    reason = "mirrors the existing record_play chain's explicit parameters"
+)]
+pub(crate) fn play_entry_with_facts(
     title: &str,
     episode_label: Option<&str>,
     position_secs: u64,
     tmdb_id: Option<&str>,
     genres: &[String],
     subtitle_pref: Option<history::SubtitlePref>,
+    facts: PlayFacts,
 ) -> history::HistoryEntry {
     play_entry(title, episode_label, position_secs, tmdb_id, genres)
         .with_subtitle_pref(subtitle_pref)
+        .with_duration_secs(facts.duration_secs)
+        .with_completed(facts.completed)
+        .with_watched_secs(facts.watched_secs)
 }
 
 /// Load history, most recently played first.
 #[must_use]
 pub fn list_recent() -> Vec<HistoryItem> {
-    let loaded = history::load(&history_path());
+    let Some(loaded) = load_checked() else {
+        return Vec::new();
+    };
     let mut entries: Vec<_> = loaded.entries.iter().collect();
     entries.sort_by_key(|entry| std::cmp::Reverse(entry.played_at));
     entries.into_iter().map(HistoryItem::from_entry).collect()
-}
-
-/// The `(season, episode)` to watch next for `title`, per `history.rs`.
-#[must_use]
-pub fn next_episode(title: &str) -> Option<(u32, u32)> {
-    history::load(&history_path()).next_episode(title)
 }
 
 /// Watched `(season, episode)` pairs for `title`, sorted and deduplicated.
@@ -222,7 +299,9 @@ pub fn next_episode(title: &str) -> Option<(u32, u32)> {
 /// the `SxxExx` display label), for the episode service's watched marking.
 #[must_use]
 pub fn watched_episodes(title: &str) -> Vec<(u32, u32)> {
-    let loaded = history::load(&history_path());
+    let Some(loaded) = load_checked() else {
+        return Vec::new();
+    };
     watched_from_entries(&loaded.entries, title)
 }
 
@@ -553,6 +632,72 @@ mod tests {
         assert_eq!(plain.kind, HistoryKind::Movie);
         assert_eq!(plain.tmdb_id, None);
         assert_eq!(plain.genres, [] as [String; 0]);
+    }
+
+    #[test]
+    fn play_entry_with_facts_carries_duration_completed_and_watched() {
+        let facts = PlayFacts {
+            duration_secs: Some(5400),
+            completed: Some(true),
+            watched_secs: 1234,
+        };
+        let entry = play_entry_with_facts(
+            "Dark",
+            Some("S01E02"),
+            1200,
+            Some("1399"),
+            &["Drama".to_string()],
+            None,
+            facts,
+        );
+        assert_eq!(entry.duration_secs, Some(5400));
+        assert_eq!(entry.completed, Some(true));
+        assert_eq!(entry.watched_secs, 1234);
+        // play_count is assigned by `History::record`, not the builder:
+        // an unrecorded entry is still untracked (0).
+        assert_eq!(entry.play_count, 0);
+
+        // The plain path tracks nothing: facts stay absent/zero and the
+        // entry carries no play_count until recorded.
+        let plain =
+            play_entry_with_facts("Sintel", None, 42, None, &[], None, PlayFacts::default());
+        assert_eq!(plain.duration_secs, None);
+        assert_eq!(plain.completed, None);
+        assert_eq!(plain.watched_secs, 0);
+        assert_eq!(plain.play_count, 0);
+
+        // `record` applies the semantics: first tracked play = 1, a
+        // replay accumulates watched_secs without duplicating.
+        let mut loaded = history::History::default();
+        loaded.record(entry.clone());
+        assert_eq!(loaded.entries[0].play_count, 1);
+        loaded.record(entry);
+        assert_eq!(loaded.entries.len(), 1);
+        assert_eq!(loaded.entries[0].play_count, 2);
+        assert_eq!(loaded.entries[0].watched_secs, 2468);
+    }
+
+    #[test]
+    fn history_item_carries_play_facts_from_the_core_entry() {
+        let entry = history::HistoryEntry::movie("Sintel", 100)
+            .with_position(Some(42))
+            .with_duration_secs(Some(5400))
+            .with_completed(Some(true))
+            .with_watched_secs(1500);
+        let mut entry = entry;
+        entry.play_count = 4;
+        let item = HistoryItem::from_entry(&entry);
+        assert_eq!(item.duration_secs, Some(5400));
+        assert_eq!(item.completed, Some(true));
+        assert_eq!(item.watched_secs, 1500);
+        assert_eq!(item.play_count, 4);
+
+        // Legacy/untracked entry: facts are absent/zero, never guessed.
+        let legacy = HistoryItem::from_entry(&history::HistoryEntry::movie("Old", 10));
+        assert_eq!(legacy.duration_secs, None);
+        assert_eq!(legacy.completed, None);
+        assert_eq!(legacy.watched_secs, 0);
+        assert_eq!(legacy.play_count, 0);
     }
 
     #[test]

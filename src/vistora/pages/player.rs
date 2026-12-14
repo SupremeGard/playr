@@ -635,6 +635,46 @@ fn display_position_secs(state: &PlayerUiState, drag: Option<SeekDragState>) -> 
         .unwrap_or(state.position_secs)
 }
 
+/// Volume after a ±step (issue #67 ↑/↓ keys and the −/+ buttons'
+/// arithmetic): the current volume is clamped first, a non-finite
+/// delta counts as no step, and the result clamps to `0.0..=1.0`.
+/// Pure.
+#[must_use]
+pub fn volume_after_step(current: f32, delta: f32) -> f32 {
+    let step = if delta.is_finite() { delta } else { 0.0 };
+    clamp_volume(clamp_volume(current) + step)
+}
+
+/// Fraction for digit keys `1`-`9` (issue #67): digit 1 → 10% …
+/// digit 9 → 90%. `0` and `10+` are not seeks. Pure.
+#[must_use]
+pub const fn digit_seek_fraction(digit: u32) -> Option<f32> {
+    match digit {
+        1 => Some(0.1),
+        2 => Some(0.2),
+        3 => Some(0.3),
+        4 => Some(0.4),
+        5 => Some(0.5),
+        6 => Some(0.6),
+        7 => Some(0.7),
+        8 => Some(0.8),
+        9 => Some(0.9),
+        _ => None,
+    }
+}
+
+/// Absolute seek target for a digit key (issue #67): that fraction
+/// of a known duration, clamped to the media. `None` when the digit
+/// is not `1`-`9` or the duration is non-finite/non-positive. Pure.
+#[must_use]
+pub fn percent_seek_target(digit: u32, duration_secs: f64) -> Option<f64> {
+    let fraction = f64::from(digit_seek_fraction(digit)?);
+    if !duration_secs.is_finite() || duration_secs <= 0.0 {
+        return None;
+    }
+    Some((fraction * duration_secs).clamp(0.0, duration_secs))
+}
+
 /// Volume clamped to `0.0..=1.0`; non-finite input is silence.
 const fn clamp_volume(volume: f32) -> f32 {
     if volume.is_finite() {
@@ -663,8 +703,19 @@ fn volume_icon(volume: f32, muted: bool) -> IconName {
 /// duration (or when embedding is unavailable, mirroring the ±10s
 /// buttons) every pointer event is a no-op.
 fn seek_bar(state: &PlayerUiState, on_command: &PlayerHandler, cx: &mut App) -> impl IntoElement {
-    let seek_enabled =
-        state.can_embed && state.duration_secs.is_finite() && state.duration_secs > 0.0;
+    seek_bar_with_id(state, on_command, cx, "player-seek-bar")
+}
+
+/// [`seek_bar`] parameterized by element id, so the mini strip's
+/// bar (issue #67) mounts under its own id while driving the same
+/// drag reducer and `SeekTo` commands on the same session.
+fn seek_bar_with_id(
+    state: &PlayerUiState,
+    on_command: &PlayerHandler,
+    cx: &mut App,
+    bar_id: &'static str,
+) -> impl IntoElement {
+    let seek_enabled = seek_controls_enabled(state);
     if !seek_enabled {
         clear_active_seek_drag(&state.title);
     }
@@ -991,8 +1042,7 @@ fn transport_controls(
     cx: &mut App,
 ) -> Vec<AnyElement> {
     let transport_enabled = state.can_embed;
-    let seek_enabled =
-        transport_enabled && state.duration_secs.is_finite() && state.duration_secs > 0.0;
+    let seek_enabled = seek_controls_enabled(state);
     let back_handler = on_command.clone();
     let play_handler = on_command.clone();
     let seek_back_handler = on_command.clone();
@@ -1452,8 +1502,7 @@ fn mini_transport_row(
     cx: &mut App,
 ) -> impl IntoElement {
     let transport_enabled = state.can_embed;
-    let seek_enabled =
-        transport_enabled && state.duration_secs.is_finite() && state.duration_secs > 0.0;
+    let seek_enabled = seek_controls_enabled(state);
     let seek_back = seek_target(state.position_secs, -10.0, state.duration_secs);
     let seek_forward = seek_target(state.position_secs, 10.0, state.duration_secs);
     let play_handler = on_command.clone();

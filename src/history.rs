@@ -189,6 +189,33 @@ pub(crate) struct HistoryEntry {
     /// empty when it did not. Omitted from JSON when empty; not part of
     /// the dedup key.
     pub genres: Vec<String>,
+    /// Full duration in seconds, when the playing path knew it (issue
+    /// #53); `None` when it did not — never guessed from position,
+    /// filename, or metadata. Omitted from JSON when `None`; not part
+    /// of the dedup key.
+    pub duration_secs: Option<u64>,
+    /// Whether a recorded session is known to have reached the end of
+    /// the media (issue #53): `Some(true)` when the player reported
+    /// completion (its `ended` latch), `Some(false)` when a playing
+    /// path positively knows the latest session did not end, and
+    /// `None` when completion is unknown (legacy entries, external
+    /// players, paths with no ended signal). Omitted from JSON when
+    /// `None`; not part of the dedup key. See [`History::record`] for
+    /// the merge rule.
+    pub completed: Option<bool>,
+    /// Accumulated watched seconds across recorded plays of this
+    /// dedup key (issue #53), in whole seconds; `0` when no tracked
+    /// watching exists (legacy entries, plays whose session timing was
+    /// unavailable) — never measured by guessing. Omitted from JSON
+    /// when `0`; not part of the dedup key.
+    pub watched_secs: u64,
+    /// Number of recorded plays of this dedup key (issue #53).
+    /// `0` means "not tracked" (legacy entries predate tracking — it
+    /// does NOT claim zero plays, and must not be displayed as a
+    /// fabricated count); [`History::record`] increments it on every
+    /// accepted record, so the first tracked play of an entry reads
+    /// `1`. Omitted from JSON when `0`; not part of the dedup key.
+    pub play_count: u32,
 }
 
 impl HistoryEntry {
@@ -204,6 +231,10 @@ impl HistoryEntry {
             subtitle_pref: None,
             tmdb_id: None,
             genres: Vec::new(),
+            duration_secs: None,
+            completed: None,
+            watched_secs: 0,
+            play_count: 0,
         }
     }
 
@@ -224,6 +255,10 @@ impl HistoryEntry {
             subtitle_pref: None,
             tmdb_id: None,
             genres: Vec::new(),
+            duration_secs: None,
+            completed: None,
+            watched_secs: 0,
+            play_count: 0,
         }
     }
 
@@ -247,6 +282,10 @@ impl HistoryEntry {
             subtitle_pref: None,
             tmdb_id: None,
             genres: Vec::new(),
+            duration_secs: None,
+            completed: None,
+            watched_secs: 0,
+            play_count: 0,
         }
     }
 
@@ -285,6 +324,33 @@ impl HistoryEntry {
     #[must_use]
     pub(crate) fn with_genres(mut self, genres: Vec<String>) -> Self {
         self.genres = genres;
+        self
+    }
+
+    /// Builder: attach the media duration in seconds (`None` = unknown).
+    ///
+    /// Stored verbatim; callers pass a duration the player reported or
+    /// `None`, never a guess.
+    #[must_use]
+    pub(crate) const fn with_duration_secs(mut self, duration_secs: Option<u64>) -> Self {
+        self.duration_secs = duration_secs;
+        self
+    }
+
+    /// Builder: attach known completion state (`None` = unknown).
+    #[must_use]
+    pub(crate) const fn with_completed(mut self, completed: Option<bool>) -> Self {
+        self.completed = completed;
+        self
+    }
+
+    /// Builder: attach this session's watched seconds (#53).
+    ///
+    /// Stored verbatim; [`History::record`] adds it to any accumulated
+    /// total for the dedup key.
+    #[must_use]
+    pub(crate) const fn with_watched_secs(mut self, watched_secs: u64) -> Self {
+        self.watched_secs = watched_secs;
         self
     }
 
@@ -350,6 +416,18 @@ impl HistoryEntry {
                 ),
             );
         }
+        if let Some(duration_secs) = self.duration_secs {
+            object.insert("duration_secs".to_string(), Value::from(duration_secs));
+        }
+        if let Some(completed) = self.completed {
+            object.insert("completed".to_string(), Value::Bool(completed));
+        }
+        if self.watched_secs != 0 {
+            object.insert("watched_secs".to_string(), Value::from(self.watched_secs));
+        }
+        if self.play_count != 0 {
+            object.insert("play_count".to_string(), Value::from(self.play_count));
+        }
         Value::Object(object)
     }
 
@@ -367,6 +445,12 @@ impl HistoryEntry {
         let subtitle_pref = optional_subtitle_pref_field(object, "subtitle_pref").ok()?;
         let tmdb_id = optional_string_field(object, "tmdb_id").ok()?;
         let genres = optional_string_list_field(object, "genres").ok()?;
+        let duration_secs = optional_u64_field(object, "duration_secs").ok()?;
+        let completed = optional_bool_field(object, "completed").ok()?;
+        let watched_secs = optional_u64_field(object, "watched_secs")
+            .ok()?
+            .unwrap_or(0);
+        let play_count = optional_u32_field(object, "play_count").ok()?.unwrap_or(0);
         Some(Self {
             title,
             kind,
@@ -377,6 +461,10 @@ impl HistoryEntry {
             subtitle_pref,
             tmdb_id,
             genres,
+            duration_secs,
+            completed,
+            watched_secs,
+            play_count,
         })
     }
 }
@@ -463,8 +551,20 @@ impl History {
     /// entry whose key matches a prior entry replaces it — but only the
     /// entry with the latest `played_at` survives: a re-recorded entry with
     /// an older timestamp (clock skew, an imported file) leaves the stored
-    /// entry untouched, while an equal or newer one takes its place and
-    /// supplies the displayed title.
+    /// entry untouched (playback facts included), while an equal or newer
+    /// one takes its place and supplies the displayed title.
+    ///
+    /// Playback facts (issue #53) merge on an accepted record: the
+    /// incoming entry contributes one play (its `play_count` when it
+    /// carries an explicit count, otherwise 1 — constructors leave
+    /// `0` = untracked, so the first tracked play reads `1`) and its
+    /// `watched_secs`, both added (saturating) to the stored totals;
+    /// `duration_secs`/`completed` take the incoming value when known
+    /// (`Some`) and keep the stored one when unknown (`None`), so a
+    /// partial replay lacking ended/duration info never downgrades a
+    /// known `completed = Some(true)` or erases a known duration, while
+    /// an explicit `Some(false)` is the latest known state and wins.
+    /// Position/resume replacement is unchanged.
     pub(crate) fn record(&mut self, entry: HistoryEntry) {
         let key = entry.dedup_key();
         if let Some(existing) = self
@@ -473,9 +573,19 @@ impl History {
             .find(|prior| prior.dedup_key() == key)
         {
             if entry.played_at >= existing.played_at {
+                let play_count = existing.play_count.saturating_add(entry.play_count.max(1));
+                let watched_secs = existing.watched_secs.saturating_add(entry.watched_secs);
+                let duration_secs = entry.duration_secs.or(existing.duration_secs);
+                let completed = entry.completed.or(existing.completed);
                 *existing = entry;
+                existing.play_count = play_count;
+                existing.watched_secs = watched_secs;
+                existing.duration_secs = duration_secs;
+                existing.completed = completed;
             }
         } else {
+            let mut entry = entry;
+            entry.play_count = entry.play_count.max(1);
             self.entries.push(entry);
         }
     }
@@ -1014,7 +1124,7 @@ mod tests {
         // (BTreeMap alphabetical vs preserve_order insertion), which
         // callers do not control; compare parsed shapes instead.
         let expected: Value = serde_json::from_str(
-            "{\n  \"entries\": [\n    {\n      \"kind\": \"movie\",\n      \"played_at\": 1700000000,\n      \"title\": \"Sintel\"\n    },\n    {\n      \"episode\": 2,\n      \"kind\": \"episode\",\n      \"played_at\": 1700000060,\n      \"season\": 1,\n      \"title\": \"Dark\"\n    }\n  ],\n  \"version\": 1\n}",
+            "{\n  \"entries\": [\n    {\n      \"kind\": \"movie\",\n      \"play_count\": 1,\n      \"played_at\": 1700000000,\n      \"title\": \"Sintel\"\n    },\n    {\n      \"episode\": 2,\n      \"kind\": \"episode\",\n      \"play_count\": 1,\n      \"played_at\": 1700000060,\n      \"season\": 1,\n      \"title\": \"Dark\"\n    }\n  ],\n  \"version\": 1\n}",
         )
         .expect("expected shape parses");
         assert_eq!(
@@ -1337,6 +1447,186 @@ mod tests {
         assert_eq!(history.entries.len(), 1);
         assert_eq!(history.entries[0].played_at, 200);
         assert_eq!(history.entries[0].tmdb_id.as_deref(), Some("999"));
+    }
+
+    #[test]
+    fn legacy_fixture_loads_with_unknown_play_facts_and_omits_them_on_save() {
+        // Pre-#53 file (and one carrying explicit nulls): the facts are
+        // unknown, never guessed — duration/completed stay None, watched
+        // stays 0, and play_count stays 0 ("not tracked"), NOT a
+        // fabricated 1 for plays that predate tracking.
+        let old = History::from_json_str(
+            r#"{"version":1,"entries":[
+                {"title":"Sintel","kind":"movie","played_at":10},
+                {"title":"Dark","kind":"episode","season":1,"episode":2,"played_at":20,
+                 "duration_secs":null,"completed":null,"watched_secs":null,"play_count":null}
+            ]}"#,
+        );
+        assert_eq!(old.entries.len(), 2);
+        for entry in &old.entries {
+            assert_eq!(entry.duration_secs, None);
+            assert_eq!(entry.completed, None);
+            assert_eq!(entry.watched_secs, 0);
+            assert_eq!(entry.play_count, 0);
+        }
+        // Re-serializing a legacy entry reproduces the old shape exactly:
+        // every new field is at its default and therefore omitted.
+        let text = old.to_json_str();
+        for key in ["duration_secs", "completed", "watched_secs", "play_count"] {
+            assert!(!text.contains(key), "{key} in {text}");
+        }
+        assert_eq!(History::from_json_str(&text), old);
+    }
+
+    #[test]
+    fn play_facts_roundtrip_and_preserve_known_values() {
+        let mut entry = movie("Sintel", 100)
+            .with_duration_secs(Some(5400))
+            .with_completed(Some(true))
+            .with_watched_secs(5400);
+        entry.play_count = 3;
+        let mut history = History::default();
+        history.entries.push(entry);
+        let text = history.to_json_str();
+        assert!(text.contains("\"duration_secs\":5400"), "{text}");
+        assert!(text.contains("\"completed\":true"), "{text}");
+        assert!(text.contains("\"watched_secs\":5400"), "{text}");
+        assert!(text.contains("\"play_count\":3"), "{text}");
+        assert_eq!(History::from_json_str(&text), history);
+        // Format version is unchanged: additive fields only.
+        assert_eq!(FORMAT_VERSION, 1);
+    }
+
+    #[test]
+    fn replay_increments_play_count_and_accumulates_watched_without_duplicating() {
+        let mut history = History::default();
+        history.record(
+            movie("Sintel", 100)
+                .with_duration_secs(Some(1000))
+                .with_completed(Some(false))
+                .with_watched_secs(100)
+                .with_position(Some(100)),
+        );
+        // First tracked play: count becomes 1 (constructor default 0 =
+        // untracked, one recorded play contributes one).
+        assert_eq!(history.entries.len(), 1);
+        assert_eq!(history.entries[0].play_count, 1);
+        assert_eq!(history.entries[0].watched_secs, 100);
+
+        // Replay (same dedup key, newer): no duplicate entry, count and
+        // watched time accumulate, latest position/duration win.
+        history.record(
+            movie("Sintel", 200)
+                .with_duration_secs(Some(1000))
+                .with_watched_secs(50)
+                .with_position(Some(900)),
+        );
+        assert_eq!(history.entries.len(), 1);
+        let entry = &history.entries[0];
+        assert_eq!(entry.played_at, 200);
+        assert_eq!(entry.position_secs, Some(900));
+        assert_eq!(entry.play_count, 2);
+        assert_eq!(entry.watched_secs, 150);
+        assert_eq!(entry.duration_secs, Some(1000));
+    }
+
+    #[test]
+    fn legacy_entry_first_tracked_replay_counts_from_untracked_zero() {
+        // A legacy entry (play_count 0 = not tracked) replayed once is a
+        // single tracked play, not legacy-guess + replay.
+        let mut history = History::from_json_str(
+            r#"{"version":1,"entries":[{"title":"Sintel","kind":"movie","played_at":10}]}"#,
+        );
+        assert_eq!(history.entries[0].play_count, 0);
+        history.record(movie("Sintel", 20).with_watched_secs(30));
+        assert_eq!(history.entries.len(), 1);
+        assert_eq!(history.entries[0].play_count, 1);
+        assert_eq!(history.entries[0].watched_secs, 30);
+    }
+
+    #[test]
+    fn unknown_duration_and_completion_stay_absent_and_are_never_lost() {
+        let mut history = History::default();
+        // A play with no duration/completion known records neither.
+        history.record(movie("Sintel", 100).with_watched_secs(10));
+        assert_eq!(history.entries[0].duration_secs, None);
+        assert_eq!(history.entries[0].completed, None);
+
+        // Learn both facts on a later play.
+        history.record(
+            movie("Sintel", 200)
+                .with_duration_secs(Some(3600))
+                .with_completed(Some(true)),
+        );
+        assert_eq!(history.entries[0].duration_secs, Some(3600));
+        assert_eq!(history.entries[0].completed, Some(true));
+
+        // A later play lacking both facts does not erase the known ones.
+        history.record(movie("Sintel", 300));
+        assert_eq!(history.entries[0].duration_secs, Some(3600));
+        assert_eq!(history.entries[0].completed, Some(true));
+        assert_eq!(history.entries[0].play_count, 3);
+    }
+
+    #[test]
+    fn completed_true_survives_partial_replay_but_explicit_false_is_latest_known() {
+        // Rule: incoming Some(v) is the latest known state and wins;
+        // incoming None (ended unknown) keeps the stored value, so a
+        // partial replay lacking ended info never downgrades a known
+        // completed=true to unknown.
+        let mut history = History::default();
+        history.record(movie("Sintel", 100).with_completed(Some(true)));
+        history.record(movie("Sintel", 200).with_position(Some(42)));
+        assert_eq!(history.entries[0].completed, Some(true));
+
+        // An explicit known not-ended latest session IS the latest
+        // known state.
+        history.record(movie("Sintel", 300).with_completed(Some(false)));
+        assert_eq!(history.entries[0].completed, Some(false));
+    }
+
+    #[test]
+    fn older_timestamp_replay_leaves_facts_and_entry_untouched() {
+        let mut history = History::default();
+        history.record(
+            movie("Sintel", 200)
+                .with_duration_secs(Some(3600))
+                .with_watched_secs(90),
+        );
+        history.record(
+            movie("Sintel", 50)
+                .with_duration_secs(Some(9999))
+                .with_watched_secs(5000),
+        );
+        assert_eq!(history.entries.len(), 1);
+        assert_eq!(history.entries[0].played_at, 200);
+        assert_eq!(history.entries[0].duration_secs, Some(3600));
+        assert_eq!(history.entries[0].watched_secs, 90);
+        assert_eq!(history.entries[0].play_count, 1);
+    }
+
+    #[test]
+    fn malformed_play_facts_skip_the_entry_but_siblings_survive() {
+        let text = r#"{"version":1,"entries":[
+            {"title":"Good Before","kind":"movie","played_at":10,"duration_secs":5400,"completed":true,"watched_secs":12,"play_count":2},
+            {"title":"String Duration","kind":"movie","played_at":20,"duration_secs":"5400"},
+            {"title":"String Completed","kind":"movie","played_at":30,"completed":"yes"},
+            {"title":"Negative Watched","kind":"movie","played_at":40,"watched_secs":-1},
+            {"title":"Float Watched","kind":"movie","played_at":50,"watched_secs":1.5},
+            {"title":"Negative Count","kind":"movie","played_at":60,"play_count":-1},
+            {"title":"Overflow Count","kind":"movie","played_at":70,"play_count":4294967296},
+            {"title":"Good After","kind":"movie","played_at":80}
+        ]}"#;
+        let history = History::from_json_str(text);
+        assert_eq!(history.entries.len(), 2);
+        let good = &history.entries[0];
+        assert_eq!(good.title, "Good Before");
+        assert_eq!(good.duration_secs, Some(5400));
+        assert_eq!(good.completed, Some(true));
+        assert_eq!(good.watched_secs, 12);
+        assert_eq!(good.play_count, 2);
+        assert_eq!(history.entries[1].title, "Good After");
+        assert_eq!(history.entries[1].play_count, 0);
     }
 
     #[test]
@@ -1740,6 +2030,7 @@ mod tests {
                     subtitle_pref,
                     tmdb_id,
                     genres,
+                    (duration_secs, completed, watched_secs, play_count),
                 )| HistoryEntry {
                     title,
                     kind: if is_episode {
@@ -1754,6 +2045,10 @@ mod tests {
                     subtitle_pref,
                     tmdb_id,
                     genres,
+                    duration_secs,
+                    completed,
+                    watched_secs,
+                    play_count,
                 },
             )
     }
@@ -1784,10 +2079,18 @@ mod tests {
         fn recording_the_same_entry_twice_keeps_one(
             entry in entry_strategy(),
         ) {
+            // One entry survives, but the replay counts (issue #53):
+            // play_count gains the incoming contribution (its explicit
+            // play_count, or 1 when untracked) again, watched_secs
+            // doubles (saturating); every other field is the entry's.
             let mut history = History::default();
             history.record(entry.clone());
             history.record(entry.clone());
-            prop_assert_eq!(history.entries, vec![entry]);
+            let contribution = entry.play_count.max(1);
+            let mut expected = entry.clone();
+            expected.play_count = contribution.saturating_add(contribution);
+            expected.watched_secs = entry.watched_secs.saturating_add(entry.watched_secs);
+            prop_assert_eq!(history.entries, vec![expected]);
         }
 
         #[test]

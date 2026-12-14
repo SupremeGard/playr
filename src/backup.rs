@@ -526,6 +526,40 @@ mod tests {
     }
 
     #[test]
+    fn playback_facts_ride_along_inside_history_entries() {
+        // Issue #53: the additive history fields need no envelope
+        // change — they are part of the history section value and
+        // survive export/import verbatim, secrets still stripped.
+        let src = tempfile::tempdir().expect("tempdir");
+        let dst = tempfile::tempdir().expect("tempdir");
+        write(
+            src.path(),
+            HISTORY_FILE,
+            r#"{"version":1,"entries":[{"title":"Sintel","kind":"movie","played_at":100,"duration_secs":5400,"completed":true,"watched_secs":5300,"play_count":3}]}"#,
+        );
+        write(
+            src.path(),
+            SETTINGS_FILE,
+            &json!({ "theme": "dark", "tmdb_api_key": SECRET }).to_string(),
+        );
+        let backup_path = src.path().join("backup.json");
+        export_backup(src.path(), &backup_path).expect("export");
+        let exported = fs::read_to_string(&backup_path).expect("read backup");
+        assert!(!exported.contains(SECRET), "secret leaked: {exported}");
+        assert!(exported.contains("\"duration_secs\": 5400"), "{exported}");
+        assert!(exported.contains("\"play_count\": 3"), "{exported}");
+
+        import_backup(dst.path(), &backup_path, false).expect("import");
+        assert_eq!(
+            read_json(dst.path(), HISTORY_FILE),
+            read_json(src.path(), HISTORY_FILE)
+        );
+        let entry = &read_json(dst.path(), HISTORY_FILE)["entries"][0];
+        assert_eq!(entry["completed"], json!(true));
+        assert_eq!(entry["watched_secs"], json!(5300));
+    }
+
+    #[test]
     fn exported_bytes_contain_no_tmdb_key_value() {
         let src = tempfile::tempdir().expect("tempdir");
         write(

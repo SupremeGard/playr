@@ -448,6 +448,13 @@ pub struct VistoraView {
     /// Completion itself surfaces via `player_state.playing`/
     /// `buffering` (both false while latched).
     player_completed: bool,
+    /// Instant the current embedded session started (issue #53): set
+    /// in `open_embedded_player_url`'s tail on every session start,
+    /// cleared by `close_player` and by the non-embedded presentations
+    /// that reset `player_completed`. `close_player` derives the
+    /// session's `watched_secs` from it; `None` means session timing
+    /// is unavailable and records `0`, never a guess.
+    player_session_started_at: Option<Instant>,
     /// Serve generation for which autoplay-next was already consumed
     /// (issue #25): set when a completion commits to resolving the
     /// next episode, before the latch is cleared / the next play
@@ -1362,6 +1369,30 @@ fn reconcile_player_snapshot_fields(
     }
 }
 
+/// Whole seconds elapsed since an embedded session started (issue
+/// #53), for the `watched_secs` recorded at `close_player`.
+///
+/// Timing unavailable (`None` start) records `0` — never a guess — and
+/// a start after `now` (clock quirk) also clamps to `0` via
+/// `checked_duration_since`.
+fn watched_secs_since(started_at: Option<Instant>, now: Instant) -> u64 {
+    started_at
+        .and_then(|started| now.checked_duration_since(started))
+        .map_or(0, |elapsed| elapsed.as_secs())
+}
+
+/// The player-reported duration in whole seconds (issue #53), or
+/// `None` when unknown: non-finite, non-positive, sub-second, or
+/// out-of-range durations record no duration rather than a fabricated
+/// one. The state default `0.0` ("unknown") therefore stays absent.
+fn known_duration_secs(duration_secs: f64) -> Option<u64> {
+    if !duration_secs.is_finite() || duration_secs <= 0.0 {
+        return None;
+    }
+    let secs = Duration::try_from_secs_f64(duration_secs).ok()?.as_secs();
+    (secs > 0).then_some(secs)
+}
+
 /// Retained Settings form fields, built by `VistoraView::new_settings_inputs`.
 struct SettingsInputs {
     player: Entity<InputState>,
@@ -1514,11 +1545,16 @@ impl VistoraView {
             settings_ytdlp: settings_inputs.ytdlp,
             settings_tmdb: settings_inputs.tmdb_key,
             settings_vpn: settings_inputs.vpn,
+            settings_artwork_cap: settings_inputs.artwork_cap,
+            settings_backup_path: settings_inputs.backup_path,
             player_state: PlayerUiState::default(),
             player_completed: false,
+            player_session_started_at: None,
             autoplay_consumed_generation: None,
+            up_next_pending: None,
             player_rate: 1.0,
             player_prefs_apply_stage: 0,
+            player_audio_track_seed_pending: false,
             player_return_page: None,
             external_launch_in_progress: false,
             pending_fallback_position: None,
@@ -2956,11 +2992,21 @@ impl VistoraView {
         // against 0 and cannot phantom-fire.
         self.last_esc_seq = 0;
         self.last_fs_seq = 0;
+        self.last_spd_seq = 0;
+        self.last_nxt_seq = 0;
+        self.last_prv_seq = 0;
         self.player_completed = false;
+        self.up_next_pending = None;
+        // Session start for the `watched_secs` recorded at close
+        // (#53): stamped here, in the common tail every embedded
+        // session start funnels through, before polling begins.
+        self.player_session_started_at = Some(Instant::now());
         self.player_rate = speed;
         self.last_ipc_at = None;
         self.last_back_at = None;
         self.last_fullscreen_at = None;
+        self.last_cycle_speed_at = None;
+        self.last_episode_nav_at = None;
         // Apply the seeded volume/muted/speed to the fresh page on
         // the first poll (see `handle_polled_player_snapshot`).
         self.player_prefs_apply_stage = 1;
@@ -5427,6 +5473,37 @@ mod tests {
     }
 
     #[test]
+    fn session_watched_secs_measures_elapsed_and_never_fabricates() {
+        let now = Instant::now();
+        // No session start recorded (timing unavailable): 0, never a guess.
+        assert_eq!(watched_secs_since(None, now), 0);
+        // Real elapsed whole seconds since the session start.
+        assert_eq!(
+            watched_secs_since(
+                Some(now.checked_sub(Duration::from_secs(90)).expect("90s ago")),
+                now,
+            ),
+            90
+        );
+        assert_eq!(watched_secs_since(Some(now), now), 0);
+        // A start "in the future" (clock quirk) clamps to 0, never wraps.
+        assert_eq!(
+            watched_secs_since(Some(now + Duration::from_secs(5)), now),
+            0
+        );
+    }
+
+    #[test]
+    fn known_duration_secs_accepts_only_positive_finite_durations() {
+        assert_eq!(known_duration_secs(3661.9), Some(3661));
+        assert_eq!(known_duration_secs(0.0), None);
+        assert_eq!(known_duration_secs(-5.0), None);
+        assert_eq!(known_duration_secs(0.5), None);
+        assert_eq!(known_duration_secs(f64::NAN), None);
+        assert_eq!(known_duration_secs(f64::INFINITY), None);
+    }
+
+    #[test]
     fn no_video_snapshot_detects_audio_only_playback() {
         // Advancing position, no tracks, no decoded frames: latched.
         assert!(snapshot_has_no_video(&snapshot(Some(3.0), 0, 0.0, 0)));
@@ -5666,16 +5743,17 @@ mod tests {
     #[test]
     fn played_entry_with_pref_carries_pref_and_derived_coords() {
         use crate::history::{HistoryKind, SubtitlePref};
-        use crate::vistora::services::history_service::play_entry_with_pref;
+        use crate::vistora::services::history_service::{play_entry_with_facts, PlayFacts};
         // Explicit language pref on an episode play: pref lands on
         // the episode entry with the played media's metadata.
-        let entry = play_entry_with_pref(
+        let entry = play_entry_with_facts(
             "Dark",
             Some("S01E02"),
             1200,
             Some("1399"),
             &["Drama".to_string()],
             Some(SubtitlePref::Lang("en".to_string())),
+            PlayFacts::default(),
         );
         assert_eq!(entry.kind, HistoryKind::Episode);
         assert_eq!((entry.season, entry.episode), (Some(1), Some(2)));
@@ -5920,6 +5998,10 @@ mod tests {
                 played_at: 100,
                 tmdb_id: None,
                 genres: Vec::new(),
+                duration_secs: None,
+                completed: None,
+                watched_secs: 0,
+                play_count: 0,
             },
             HistoryItem {
                 title: String::new(),
@@ -5929,6 +6011,10 @@ mod tests {
                 played_at: 200,
                 tmdb_id: None,
                 genres: Vec::new(),
+                duration_secs: None,
+                completed: None,
+                watched_secs: 0,
+                play_count: 0,
             },
             HistoryItem {
                 title: "Hot.Porn.Stars.XXX.2023".to_string(),
@@ -5938,6 +6024,10 @@ mod tests {
                 played_at: 300,
                 tmdb_id: None,
                 genres: Vec::new(),
+                duration_secs: None,
+                completed: None,
+                watched_secs: 0,
+                play_count: 0,
             },
         ];
         retain_visible_history_items(&mut items, false);
@@ -5952,6 +6042,10 @@ mod tests {
             played_at: 100,
             tmdb_id: None,
             genres: Vec::new(),
+            duration_secs: None,
+            completed: None,
+            watched_secs: 0,
+            play_count: 0,
         }];
         retain_visible_history_items(&mut items, true);
         assert_eq!(items.len(), 1);

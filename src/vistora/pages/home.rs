@@ -268,7 +268,7 @@ fn recommendation_elements(
 /// Render Home.
 // Page renders take their DTO slices + handlers directly; bundling them
 // into a params struct would not add safety at this call-site count.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 pub fn render(
     history: &[HistoryItem],
     library: &[MediaRef],
@@ -394,6 +394,10 @@ mod tests {
             played_at: 100,
             tmdb_id: None,
             genres: Vec::new(),
+            duration_secs: None,
+            completed: None,
+            watched_secs: 0,
+            play_count: 0,
         }
     }
 
