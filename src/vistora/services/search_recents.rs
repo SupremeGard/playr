@@ -405,6 +405,46 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn save_to_rejects_symlinked_profile_dir_escaping_state_home() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let outside = tempfile::tempdir().expect("outside tempdir");
+        let profiles = dir.path().join("profiles");
+        fs::create_dir_all(&profiles).expect("mkdir profiles");
+        std::os::unix::fs::symlink(outside.path(), profiles.join("alice")).expect("plant symlink");
+        let path = profiles.join("alice").join("vistora-search-recents.json");
+
+        let result = save_to(&path, &["Dune".to_string()]);
+        assert!(result.is_err(), "symlinked profile dir must be rejected");
+        assert!(
+            !outside.path().join("vistora-search-recents.json").exists(),
+            "no write may escape through the symlink"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn save_to_does_not_follow_symlink_at_old_fixed_temp_name() {
+        // Issue #51: old temp name was `<file>.json.tmp` (predictable)
+        // opened with truncate.
+        let dir = tempfile::tempdir().expect("tempdir");
+        let victim = dir.path().join("victim.txt");
+        fs::write(&victim, "victim").expect("write victim");
+        let path = dir.path().join("vistora-search-recents.json");
+        let old_temp = path.with_extension("json.tmp");
+        std::os::unix::fs::symlink(&victim, &old_temp).expect("plant temp symlink");
+
+        save_to(&path, &["Dune".to_string()]).expect("save_to");
+
+        assert_eq!(
+            fs::read_to_string(&victim).expect("read victim"),
+            "victim",
+            "pre-planted temp symlink must not be followed"
+        );
+        assert_eq!(list_from(&path), ["Dune"]);
+    }
+
     #[test]
     fn list_from_valid_array_skips_bad_entries_without_quarantine() {
         let dir = tempfile::tempdir().expect("tempdir");

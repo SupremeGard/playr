@@ -205,24 +205,10 @@ fn write_atomic(path: &Path, text: &str) -> Result<()> {
             })?;
         }
     }
-    let temp_path = sibling_temp_path(path);
-    if let Err(error) = fs::write(&temp_path, text) {
-        let _ = fs::remove_file(&temp_path);
-        return Err(Error::Io(error));
-    }
-    if let Err(error) = fs::rename(&temp_path, path) {
-        let _ = fs::remove_file(&temp_path);
-        return Err(Error::Io(error));
-    }
-    Ok(())
-}
-
-fn sibling_temp_path(path: &Path) -> PathBuf {
-    let file_name = path.file_name().map_or_else(
-        || "backup.json".to_string(),
-        |name| name.to_string_lossy().into_owned(),
-    );
-    path.with_file_name(format!("{file_name}.{}.tmp", std::process::id()))
+    // Unique O_EXCL sibling temp (pid+nanos+seq, issue #71 — the same
+    // helper every other state writer uses), 0600 at creation because a
+    // backup carries private history/settings, renamed over `path`.
+    crate::util::atomic_write_unique(path, text.as_bytes(), true).map_err(Error::Io)
 }
 
 /// Unix seconds now, saturating to `0` before the epoch.
@@ -480,6 +466,30 @@ mod tests {
         write(dir, SETTINGS_FILE, &settings.to_string());
         write(dir, SEARCH_RECENTS_FILE, r#"["sintel","dark"]"#);
         settings
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn export_does_not_follow_symlink_at_the_old_predictable_temp_name() {
+        // Issue #71: the export temp used to be `{file}.{pid}.tmp`,
+        // predictable enough to pre-plant a symlink. The shared
+        // O_EXCL helper must never write through it.
+        let src = tempfile::tempdir().expect("tempdir");
+        let dst = tempfile::tempdir().expect("tempdir");
+        seed_state(src.path());
+        let victim = write(dst.path(), "victim.txt", "untouched");
+        let destination = dst.path().join("backup.json");
+        let old_temp = dst
+            .path()
+            .join(format!("backup.json.{}.tmp", std::process::id()));
+        std::os::unix::fs::symlink(&victim, &old_temp).expect("plant symlink");
+        export_backup(src.path(), &destination).expect("export succeeds");
+        assert_eq!(
+            fs::read_to_string(&victim).expect("read victim"),
+            "untouched",
+            "export must not write through the planted symlink"
+        );
+        assert!(destination.exists(), "backup landed at the destination");
     }
 
     #[test]

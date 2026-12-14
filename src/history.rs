@@ -1989,6 +1989,59 @@ mod tests {
         assert_eq!(load(&path), history);
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn save_does_not_follow_symlink_at_old_predictable_temp_name() {
+        // Issue #51: the old sibling temp name `history.json.<pid>.tmp`
+        // was predictable and opened with truncate, so a pre-planted
+        // symlink there redirected the write outside the state dir.
+        let dir = tempfile::tempdir().expect("tempdir");
+        let victim = dir.path().join("victim.txt");
+        fs::write(&victim, "victim").expect("write victim");
+        let path = dir.path().join("history.json");
+        let old_temp = path.with_file_name(format!("history.json.{}.tmp", std::process::id()));
+        std::os::unix::fs::symlink(&victim, &old_temp).expect("plant temp symlink");
+
+        let mut history = History::default();
+        history.record(movie("Sintel", 10));
+        save(&path, &history).expect("save succeeds");
+
+        assert_eq!(
+            fs::read_to_string(&victim).expect("read victim"),
+            "victim",
+            "pre-planted temp symlink must not be followed"
+        );
+        assert_eq!(load(&path), history);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn save_refuses_a_symlinked_profile_dir() {
+        // Issue #74: the core writer applies the same containment
+        // the Vistora services do (#51) — a symlinked
+        // `profiles/<slug>` must not redirect a CLI history write
+        // outside the state home.
+        let dir = tempfile::tempdir().expect("tempdir");
+        let outside = tempfile::tempdir().expect("tempdir");
+        let profiles = dir.path().join("profiles");
+        fs::create_dir_all(&profiles).expect("mkdir profiles");
+        std::os::unix::fs::symlink(outside.path(), profiles.join("alice"))
+            .expect("plant profile symlink");
+        let path = profiles.join("alice").join("history.json");
+
+        let mut history = History::default();
+        history.record(movie("Sintel", 10));
+        let error = save(&path, &history).expect_err("symlinked profile dir must be refused");
+        assert!(
+            matches!(error, Error::Io(ref e) if e.kind() == std::io::ErrorKind::PermissionDenied),
+            "unexpected error: {error:?}"
+        );
+        assert!(
+            !outside.path().join("history.json").exists(),
+            "nothing may be written through the symlink"
+        );
+    }
+
     #[test]
     fn now_stamps_real_time() {
         let before = HistoryEntry::now_secs_saturating();

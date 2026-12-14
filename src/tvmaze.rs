@@ -532,19 +532,9 @@ fn write_episode_cache(
         }
     }
 
-    let file_name = path.file_name().map_or_else(
-        || "tvmaze-episodes.json".to_string(),
-        |name| name.to_string_lossy().into_owned(),
-    );
-    let temp_path = path.with_file_name(format!("{file_name}.{}.tmp", std::process::id()));
-    fs::write(&temp_path, text)?;
-    if let Err(error) = fs::rename(&temp_path, path) {
-        if let Err(remove_error) = fs::remove_file(&temp_path) {
-            debug!(path = %temp_path.display(), %remove_error, "tvmaze cache: could not remove temporary file");
-        }
-        return Err(error);
-    }
-    Ok(())
+    // Unique O_EXCL sibling temp (pid+nanos+seq, issue #71), renamed
+    // over `path` by the shared helper; the temp is cleaned on failure.
+    crate::util::atomic_write_unique(path, text.as_bytes(), false)
 }
 
 /// TVMaze API base URL: `$PLAYR_TVMAZE_API` when set and non-blank, else the
@@ -711,6 +701,28 @@ mod tests {
         {"id": 2, "name": "The Fire", "season": 1, "number": 2, "type": "regular", "airdate": "2013-07-01"},
         {"id": 3, "name": "Manhunt", "season": 1, "number": 3, "type": "regular", "airdate": "2013-07-08"}
     ]"#;
+
+    #[cfg(unix)]
+    #[test]
+    fn write_episode_cache_does_not_follow_symlink_at_the_old_temp_name() {
+        // Issue #71, same shape as the backup regression test.
+        let dir = tempfile::tempdir().expect("tempdir");
+        let victim = dir.path().join("victim.txt");
+        fs::write(&victim, "untouched").expect("seed victim");
+        let cache_path = dir.path().join("tvmaze-episodes-1.json");
+        let old_temp = dir
+            .path()
+            .join(format!("tvmaze-episodes-1.json.{}.tmp", std::process::id()));
+        std::os::unix::fs::symlink(&victim, &old_temp).expect("plant symlink");
+        write_episode_cache(&cache_path, &[ep(1, 1, Some("Pilot"))], 100)
+            .expect("cache write succeeds");
+        assert_eq!(
+            fs::read_to_string(&victim).expect("read victim"),
+            "untouched",
+            "cache write must not write through the planted symlink"
+        );
+        assert!(cache_path.exists(), "cache landed at the destination");
+    }
 
     fn ep(season: u32, episode: u32, name: Option<&str>) -> EpisodeInfo {
         EpisodeInfo {
