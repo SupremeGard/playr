@@ -194,6 +194,11 @@ fn render_hero(
     if let Some(episode) = &latest.episode_label {
         eyebrow = format!("Continue watching · {episode}");
     }
+    // Enrichment facts come only from the matched ref (never invented).
+    let overview = enriched.map_or_else(String::new, |media| media.overview.clone());
+    let genres = enriched.map_or_else(String::new, |media| media.genres.join(" · "));
+    let rating = enriched.and_then(|media| media.rating);
+    let year = enriched.and_then(|media| media.year);
     div()
         .min_h_72()
         .rounded_lg()

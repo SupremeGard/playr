@@ -323,6 +323,29 @@ pub(crate) fn episodes_cache_path(show_id: u64, cache_dir: Option<PathBuf>) -> P
         .join(format!("tvmaze-episodes-{show_id}.json"))
 }
 
+/// The episode-cache directory for this process (see
+/// [`default_cache_dir`]), exposed for the Vistora storage
+/// diagnostics/clear (issue #68): note the default is the shared
+/// state dir, so clears must stay pattern-scoped to
+/// [`is_episode_cache_file_name`].
+#[must_use]
+pub(crate) fn cache_dir() -> PathBuf {
+    default_cache_dir()
+}
+
+/// Whether `name` is one of this module's episode-cache files:
+/// `tvmaze-episodes-<digits>.json`. Pure.
+#[must_use]
+pub(crate) fn is_episode_cache_file_name(name: &str) -> bool {
+    let Some(inner) = name
+        .strip_prefix("tvmaze-episodes-")
+        .and_then(|rest| rest.strip_suffix(".json"))
+    else {
+        return false;
+    };
+    !inner.is_empty() && inner.bytes().all(|byte| byte.is_ascii_digit())
+}
+
 /// The episode-cache directory for this process, resolving the environment
 /// at the edge: `$PLAYR_TVMAZE_CACHE_DIR` when set and non-empty (after
 /// trimming), otherwise the parent directory of the canonical history

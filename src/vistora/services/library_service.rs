@@ -30,8 +30,16 @@ pub fn directories() -> Vec<PathBuf> {
 /// otherwise the CLI resolution (env/defaults) applies.
 #[must_use]
 pub fn directories_with(settings_dirs: &[String]) -> Vec<PathBuf> {
+    resolved_with(settings_dirs).0
+}
+
+/// [`directories_with`] plus the configured folders the resolver
+/// filtered out because they are not existing directories, in the
+/// order configured. Built-in home-default candidates that do not
+/// exist are *not* configuration and are never reported missing.
+fn resolved_with(settings_dirs: &[String]) -> (Vec<PathBuf>, Vec<PathBuf>) {
     if settings_dirs.is_empty() {
-        return directories();
+        return library::directories_with_missing(&[]);
     }
     let paths: Vec<PathBuf> = settings_dirs
         .iter()
@@ -440,25 +448,1158 @@ pub fn recently_added(items: &[MediaRef]) -> Vec<&MediaRef> {
     ordered
 }
 
+/// Strip release-name noise ("Batman.1989.<quality...>") down to a title
+/// TMDB can match: cut at the first year or quality/codec token.
+///
+/// Moved here from `app.rs` (issue #62, verbatim) so the poster
+/// enrichment lookup and duplicate grouping share ONE title-cleaning
+/// implementation instead of growing a parallel one. The release
+/// parser's `clean_title` is deliberately not used here: it removes
+/// season/episode spans, which would merge distinct episodes of one
+/// series into a single candidate group, while this helper preserves
+/// episode tokens (`Show.S01E01` stays distinct from `Show.S01E02`)
+/// in raw titles. Since issue #63 local titles are already clean, the
+/// duplicate key additionally appends the ref's `episode_label` (see
+/// [`group_duplicates`]) to keep episodes distinct.
+pub(crate) fn clean_title_for_lookup(title: &str) -> String {
+    const STOP_TOKENS: &[&str] = &[
+        "480p", "720p", "1080p", "2160p", "bluray", "brrip", "webrip", "hdrip", "bdrip", "x264",
+        "x265", "hevc", "av1", "hdr", "dts", "aac", "proper", "repack", "amzn", "nf",
+    ];
+    let cleaned: String = title
+        .chars()
+        .map(|c| if c == '.' || c == '_' { ' ' } else { c })
+        .collect();
+    let mut kept: Vec<&str> = Vec::new();
+    for token in cleaned.split_whitespace() {
+        let lower = token.to_ascii_lowercase();
+        let bare = lower.trim_matches(|c: char| !c.is_alphanumeric());
+        let is_year = bare.len() == 4 && bare.bytes().all(|b| b.is_ascii_digit());
+        if is_year || STOP_TOKENS.contains(&lower.as_str()) {
+            break;
+        }
+        kept.push(token);
+    }
+    let joined = kept.join(" ");
+    if joined.is_empty() {
+        title.trim().to_string()
+    } else {
+        joined
+    }
+}
+
+/// Coarse kind bucket for duplicate grouping (issue #62): the group
+/// key uses the family, not the exact [`MediaKind`], following the
+/// legacy `kind_label` families — a `Movie` catalog-shaped ref and a
+/// `LocalVideo` scan ref are the same family, as are `Series`,
+/// `Season` and `Episode` refs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum DuplicateKindFamily {
+    /// Films (`Movie` / `LocalVideo` / `ExternalRef` kinds).
+    Movie,
+    /// Series-shaped refs (`Series` / `Season` / `Episode` kinds).
+    Series,
+    /// Audio refs (`LocalAudio` kind).
+    Audio,
+    /// Anything else (unknown kind with no recognised legacy label).
+    Other,
+}
+
+impl DuplicateKindFamily {
+    /// The family of `media`, from its structured kind (falling back
+    /// to the legacy `kind_label` for unstructured `Generic` refs).
+    #[must_use]
+    pub fn from_media(media: &MediaRef) -> Self {
+        match media.kind {
+            MediaKind::Movie | MediaKind::LocalVideo | MediaKind::ExternalRef => Self::Movie,
+            MediaKind::Series | MediaKind::Season | MediaKind::Episode => Self::Series,
+            MediaKind::LocalAudio => Self::Audio,
+            MediaKind::Generic => match media.kind_label.as_str() {
+                "series" => Self::Series,
+                "audio" => Self::Audio,
+                "movie" => Self::Movie,
+                _ => Self::Other,
+            },
+        }
+    }
+
+    /// Short display label for the family.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Movie => "movie",
+            Self::Series => "series",
+            Self::Audio => "audio",
+            Self::Other => "other",
+        }
+    }
+}
+
+/// How a duplicate group's members relate (issue #62). Grouping only:
+/// nothing here ever deletes, moves, or modifies a file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DuplicateClassification {
+    /// At least two members share a validated content hash: exact
+    /// content duplicates (verified, not guessed).
+    ExactDuplicate,
+    /// At least two members share (clean title, year, size) but no
+    /// hash pair verifies them: likely duplicates.
+    LikelyDuplicate,
+    /// Same clean title/year/family, but no two members share a size:
+    /// different rips/versions of the same title, shown as variants.
+    Variants,
+}
+
+impl DuplicateClassification {
+    /// Short display label for the classification.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::ExactDuplicate => "Exact duplicates",
+            Self::LikelyDuplicate => "Likely duplicates",
+            Self::Variants => "Variants",
+        }
+    }
+}
+
+/// One member's content-hash state within its group (issue #62).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DuplicateHashState {
+    /// No validated hash attached (hashing off, not run yet, the file
+    /// was skipped, or its cached stamp went stale).
+    NotHashed,
+    /// Hash computed and validated against the scan stamp; no other
+    /// member of the group shares it.
+    Hashed(String),
+    /// Hash computed and shared by at least one other member.
+    ExactMatch(String),
+}
+
+impl DuplicateHashState {
+    /// The validated SHA-256 hex digest, when one is attached.
+    #[must_use]
+    pub fn sha256(&self) -> Option<&str> {
+        match self {
+            Self::NotHashed => None,
+            Self::Hashed(hash) | Self::ExactMatch(hash) => Some(hash),
+        }
+    }
+}
+
+/// One file inside a [`DuplicateGroup`] (issue #62).
+#[derive(Debug, Clone, PartialEq)]
+pub struct DuplicateMember {
+    /// The local library ref this member was grouped from (cloned;
+    /// grouping never mutates the caller's refs).
+    pub media: MediaRef,
+    /// File size from the scan/index stamp, when known.
+    pub size: Option<u64>,
+    /// Validated content-hash state within the group.
+    pub hash_state: DuplicateHashState,
+}
+
+impl DuplicateMember {
+    /// The member's file path (play target, falling back to the id —
+    /// for local refs both are the path).
+    #[must_use]
+    pub fn path(&self) -> &str {
+        local_path(&self.media)
+    }
+}
+
+/// A group of same-title local files (issue #62): candidate
+/// duplicates/variants for manual cleanup. The app never deletes,
+/// moves, or modifies grouped files.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DuplicateGroup {
+    /// Normalized clean title (the group key's title component).
+    pub normalized_title: String,
+    /// Human-readable title for the group heading (the cleaned title
+    /// of the lexicographically first member path).
+    pub display_title: String,
+    /// Effective year bucket: the members' known year, `None` when
+    /// no member knows a year (or the known years are ambiguous —
+    /// see [`group_duplicates`]).
+    pub year: Option<i64>,
+    /// Kind family component of the group key.
+    pub kind_family: DuplicateKindFamily,
+    /// How the members relate.
+    pub classification: DuplicateClassification,
+    /// Members sorted by size descending (unknown sizes last), then
+    /// path ascending.
+    pub members: Vec<DuplicateMember>,
+}
+
+/// Counts over a set of duplicate groups (issue #62), for the
+/// Duplicates view headline.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct DuplicateSummary {
+    /// Total groups.
+    pub groups: usize,
+    /// Groups classified [`DuplicateClassification::LikelyDuplicate`].
+    pub likely_duplicates: usize,
+    /// Groups classified [`DuplicateClassification::ExactDuplicate`].
+    pub exact_duplicates: usize,
+    /// Groups classified [`DuplicateClassification::Variants`].
+    pub variants: usize,
+    /// Total member files across all groups.
+    pub files: usize,
+}
+
+impl DuplicateSummary {
+    /// One headline line, e.g. `2 groups · 1 likely duplicate · 1
+    /// variant` (variants are omitted at zero; an exact-by-hash
+    /// count is appended when any group verified).
+    #[must_use]
+    pub fn line(&self) -> String {
+        const fn plural<'a>(count: usize, one: &'a str, many: &'a str) -> &'a str {
+            if count == 1 {
+                one
+            } else {
+                many
+            }
+        }
+        let likely_total = self.likely_duplicates + self.exact_duplicates;
+        let mut parts = vec![
+            format!("{} {}", self.groups, plural(self.groups, "group", "groups")),
+            format!(
+                "{} likely {}",
+                likely_total,
+                plural(likely_total, "duplicate", "duplicates")
+            ),
+        ];
+        if self.variants > 0 {
+            parts.push(format!(
+                "{} {}",
+                self.variants,
+                plural(self.variants, "variant", "variants")
+            ));
+        }
+        if self.exact_duplicates > 0 {
+            parts.push(format!("{} exact by hash", self.exact_duplicates));
+        }
+        parts.join(" \u{b7} ")
+    }
+}
+
+/// Count groups by classification (issue #62). Pure.
+#[must_use]
+pub fn duplicate_summary(groups: &[DuplicateGroup]) -> DuplicateSummary {
+    let mut summary = DuplicateSummary {
+        groups: groups.len(),
+        ..DuplicateSummary::default()
+    };
+    for group in groups {
+        match group.classification {
+            DuplicateClassification::LikelyDuplicate => summary.likely_duplicates += 1,
+            DuplicateClassification::ExactDuplicate => summary.exact_duplicates += 1,
+            DuplicateClassification::Variants => summary.variants += 1,
+        }
+        summary.files += group.members.len();
+    }
+    summary
+}
+
+/// One validated content hash (issue #62): the SHA-256 of a file plus
+/// the `(size, mtime)` scan stamp it was validated against. A hash is
+/// only ever attached to a group member while both stamp fields still
+/// match that member's scan stamp exactly; a touched/resized file
+/// makes the entry stale and it is ignored (and pruned).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileHash {
+    /// File path the hash was computed for (the member's path string).
+    pub path: String,
+    /// Lowercase hex SHA-256 of the full file contents.
+    pub sha256: String,
+    /// File size when the hash was computed.
+    pub size: Option<u64>,
+    /// File modified time when the hash was computed.
+    pub modified: Option<SystemTime>,
+}
+
+/// In-memory hash cache (issue #62): member path → validated hash.
+/// Deliberately NOT persisted in the library index for this slice —
+/// hashes recompute on demand after a restart, and stale entries are
+/// dropped by [`prune_stale_hashes`] whenever a scan completes.
+pub type HashCache = BTreeMap<String, FileHash>;
+
+/// The path identifying a local ref: its play target, else its id
+/// (for scan refs both are the file path). Pure.
+fn local_path(media: &MediaRef) -> &str {
+    media.play_target.as_deref().unwrap_or(&media.id)
+}
+
+/// Normalized grouping key for one title (issue #62):
+/// [`clean_title_for_lookup`] strips the trailing year/quality tail
+/// local refs still carry, then [`crate::util::normalize`] folds
+/// case/punctuation/whitespace. Pure.
+fn duplicate_title_key(title: &str) -> String {
+    let cleaned = clean_title_for_lookup(title);
+    let normalized = crate::util::normalize(&cleaned);
+    if normalized.is_empty() {
+        crate::util::normalize(title)
+    } else {
+        normalized
+    }
+}
+
+/// Whether `media` may enter duplicate grouping (issue #62): it must
+/// look like a local file ref — a `Local Library` ref, or a
+/// path-as-id-and-target ref (a watchlist snapshot of a local file).
+/// Catalog/stream/title-shaped refs never group, whatever the caller
+/// passes in. Pure.
+fn is_duplicate_candidate(media: &MediaRef) -> bool {
+    if local_path(media).is_empty() {
+        return false;
+    }
+    media.source_label == "Local Library"
+        || media
+            .play_target
+            .as_deref()
+            .is_some_and(|target| target == media.id)
+}
+
+/// Size for `media` from the scan-supplied map (issue #62), trying its
+/// path then its id (the scan keys the map by id, which for local
+/// refs is the same string). Pure.
+fn size_for(media: &MediaRef, sizes: &BTreeMap<String, u64>) -> Option<u64> {
+    sizes
+        .get(local_path(media))
+        .or_else(|| sizes.get(&media.id))
+        .copied()
+}
+
+/// The cached hash for `media` when its stamp still matches the
+/// member's scan stamp exactly (size and mtime), else `None`
+/// (issue #62). Pure.
+fn validated_hash(media: &MediaRef, size: Option<u64>, hashes: &HashCache) -> Option<String> {
+    for key in [local_path(media), media.id.as_str()] {
+        if let Some(entry) = hashes.get(key) {
+            if entry.size == size && entry.modified == media.added_at {
+                return Some(entry.sha256.clone());
+            }
+        }
+    }
+    None
+}
+
+/// Working record for one grouping candidate (issue #62).
+struct MemberDraft {
+    media: MediaRef,
+    normalized_title: String,
+    year: Option<i64>,
+    family: DuplicateKindFamily,
+    size: Option<u64>,
+    sha256: Option<String>,
+}
+
+/// Group local library refs into duplicate candidates (issue #62).
+///
+/// Group key: `(normalized clean title, effective year, kind
+/// family)`. The clean title is `duplicate_title_key` over the ref
+/// title plus its `episode_label` when present (issue #63 made local
+/// titles release-clean, which strips episode spans; the label keeps
+/// distinct episodes distinct). The year is the ref's year (or the year parsed
+/// from its title): members with an unknown year join the bucket of
+/// the title/family partition's single known year when there is
+/// exactly one; with zero known years they form the `None` bucket,
+/// and with several (e.g. a remake pair) unknown-year members stay
+/// in their own `None` bucket rather than being guessed into one.
+///
+/// Only partitions with at least two distinct paths are returned, so
+/// distinct titles/years/kinds never merge. Within a group,
+/// [`DuplicateClassification::ExactDuplicate`] requires a shared
+/// validated content hash, [`DuplicateClassification::LikelyDuplicate`]
+/// a shared known size, and everything else is
+/// [`DuplicateClassification::Variants`]. Groups sort by
+/// `(title, year, family)`; members by size descending (unknown
+/// last), then path. Pure: reads only the refs, sizes, and hashes
+/// passed in (no filesystem access), so it is safe on the render
+/// path over the already moderation-filtered library vec. Grouping
+/// only — no file is ever modified.
+#[must_use]
+pub fn group_duplicates(
+    items: &[MediaRef],
+    sizes: &BTreeMap<String, u64>,
+    hashes: &HashCache,
+) -> Vec<DuplicateGroup> {
+    // Drafts, deduplicated by path (the scan already dedups, but a
+    // repeated ref must never manufacture a "duplicate" of itself).
+    let mut seen_paths: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    let mut drafts: Vec<MemberDraft> = Vec::new();
+    for media in items {
+        if !is_duplicate_candidate(media) {
+            continue;
+        }
+        let mut normalized_title = duplicate_title_key(&media.title);
+        // Issue #63: local titles are now release-clean (episode spans
+        // stripped), so keep distinct episodes distinct via the label.
+        if let Some(label) = &media.episode_label {
+            normalized_title.push(' ');
+            normalized_title.push_str(&crate::util::normalize(label));
+        }
+        if normalized_title.is_empty() {
+            continue;
+        }
+        let path = local_path(media).to_string();
+        if !seen_paths.insert(path) {
+            continue;
+        }
+        let size = size_for(media, sizes);
+        drafts.push(MemberDraft {
+            sha256: validated_hash(media, size, hashes),
+            year: media.year.or_else(|| parse_year(&media.title)),
+            family: DuplicateKindFamily::from_media(media),
+            media: media.clone(),
+            normalized_title,
+            size,
+        });
+    }
+
+    // Partition by (title, family), resolve unknown years inside the
+    // partition, then sub-partition by effective year.
+    let mut partitions: BTreeMap<(String, DuplicateKindFamily), Vec<MemberDraft>> = BTreeMap::new();
+    for draft in drafts {
+        partitions
+            .entry((draft.normalized_title.clone(), draft.family))
+            .or_default()
+            .push(draft);
+    }
+    let mut groups: Vec<DuplicateGroup> = Vec::new();
+    for ((normalized_title, family), members) in partitions {
+        let mut known_years: Vec<i64> = members.iter().filter_map(|draft| draft.year).collect();
+        known_years.sort_unstable();
+        known_years.dedup();
+        let only_known_year = (known_years.len() == 1).then(|| known_years[0]);
+        let mut buckets: BTreeMap<Option<i64>, Vec<MemberDraft>> = BTreeMap::new();
+        for draft in members {
+            let effective_year = draft.year.map_or(only_known_year, Some);
+            buckets.entry(effective_year).or_default().push(draft);
+        }
+        for (year, bucket) in buckets {
+            if bucket.len() < 2 {
+                continue;
+            }
+            groups.push(build_duplicate_group(
+                normalized_title.clone(),
+                family,
+                year,
+                bucket,
+            ));
+        }
+    }
+    groups.sort_by(|a, b| {
+        (a.normalized_title.as_str(), a.year, a.kind_family).cmp(&(
+            b.normalized_title.as_str(),
+            b.year,
+            b.kind_family,
+        ))
+    });
+    groups
+}
+
+/// Assemble one [`DuplicateGroup`] from a same-key bucket of drafts:
+/// hash-match states, classification, display title, member order
+/// (issue #62). Pure.
+fn build_duplicate_group(
+    normalized_title: String,
+    family: DuplicateKindFamily,
+    year: Option<i64>,
+    bucket: Vec<MemberDraft>,
+) -> DuplicateGroup {
+    let display_title = bucket
+        .iter()
+        .min_by_key(|draft| local_path(&draft.media))
+        .map_or_else(String::new, |draft| {
+            let cleaned = clean_title_for_lookup(&draft.media.title);
+            if cleaned.trim().is_empty() {
+                draft.media.title.clone()
+            } else {
+                cleaned
+            }
+        });
+
+    let mut hash_counts: BTreeMap<String, usize> = BTreeMap::new();
+    for draft in &bucket {
+        if let Some(hash) = &draft.sha256 {
+            *hash_counts.entry(hash.clone()).or_default() += 1;
+        }
+    }
+    let mut size_counts: BTreeMap<u64, usize> = BTreeMap::new();
+    for draft in &bucket {
+        if let Some(size) = draft.size {
+            *size_counts.entry(size).or_default() += 1;
+        }
+    }
+
+    let mut members: Vec<DuplicateMember> = bucket
+        .into_iter()
+        .map(|draft| {
+            let hash_state = match &draft.sha256 {
+                Some(hash) if hash_counts.get(hash).copied().unwrap_or(0) >= 2 => {
+                    DuplicateHashState::ExactMatch(hash.clone())
+                }
+                Some(hash) => DuplicateHashState::Hashed(hash.clone()),
+                None => DuplicateHashState::NotHashed,
+            };
+            DuplicateMember {
+                media: draft.media,
+                size: draft.size,
+                hash_state,
+            }
+        })
+        .collect();
+    members.sort_by(|a, b| {
+        let by_size = match (a.size, b.size) {
+            (Some(a_size), Some(b_size)) => b_size.cmp(&a_size),
+            (Some(_), None) => Ordering::Less,
+            (None, Some(_)) => Ordering::Greater,
+            (None, None) => Ordering::Equal,
+        };
+        by_size.then_with(|| a.path().cmp(b.path()))
+    });
+
+    let classification = if members
+        .iter()
+        .any(|member| matches!(member.hash_state, DuplicateHashState::ExactMatch(_)))
+    {
+        DuplicateClassification::ExactDuplicate
+    } else if size_counts.values().any(|count| *count >= 2) {
+        DuplicateClassification::LikelyDuplicate
+    } else {
+        DuplicateClassification::Variants
+    };
+
+    DuplicateGroup {
+        normalized_title,
+        display_title,
+        year,
+        kind_family: family,
+        classification,
+        members,
+    }
+}
+
+/// Drop every hash-cache entry whose `(size, mtime)` stamp no longer
+/// matches a current library member, or whose file is gone from the
+/// library (issue #62). Called when a scan completes so the
+/// in-memory cache stays bounded by the live library. Pure.
+pub fn prune_stale_hashes(
+    hashes: &mut HashCache,
+    items: &[MediaRef],
+    sizes: &BTreeMap<String, u64>,
+) {
+    let mut stamps: BTreeMap<String, (Option<u64>, Option<SystemTime>)> = BTreeMap::new();
+    for media in items {
+        let stamp = (size_for(media, sizes), media.added_at);
+        stamps.insert(local_path(media).to_string(), stamp);
+        stamps.insert(media.id.clone(), stamp);
+    }
+    hashes.retain(|path, entry| {
+        stamps
+            .get(path)
+            .is_some_and(|(size, modified)| entry.size == *size && entry.modified == *modified)
+    });
+}
+
+/// One episode inside a [`LocalSeriesGroup`] (issue #63): the local
+/// ref plus its parsed coordinates and watched mark.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LocalEpisodeRef {
+    /// The local library ref for this episode file (cloned; grouping
+    /// never mutates the caller's refs).
+    pub media: MediaRef,
+    /// Season number (0 is specials, sorting first like
+    /// `episode_service::group_episodes`).
+    pub season: u32,
+    /// Episode number within the season.
+    pub episode: u32,
+    /// Whether history marks this exact `(season, episode)` of the
+    /// series completed (see [`group_local_library`]).
+    pub watched: bool,
+}
+
+/// All local episodes of one season, ascending by episode number.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LocalSeasonGroup {
+    /// Season number. Season `0` is specials and sorts first.
+    pub season: u32,
+    /// Episodes of this season, ascending by episode number.
+    pub episodes: Vec<LocalEpisodeRef>,
+}
+
+/// A local series found by grouping (issue #63): one series title's
+/// episode files, seasons ascending, episodes ascending within.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LocalSeriesGroup {
+    /// Display series title (filename clean title, season-folder
+    /// series folder, or the first member's ref title — see
+    /// `series_display_title`).
+    pub title: String,
+    /// Seasons in ascending order (season `0`, specials, first).
+    pub seasons: Vec<LocalSeasonGroup>,
+    /// Total episode files in the group.
+    pub episode_count: usize,
+    /// Episodes marked watched.
+    pub watched_count: usize,
+}
+
+/// One row of the grouped local library (issue #63): either a single
+/// ref rendered flat (movies, season packs, lone episodes) or a whole
+/// local series rendered as seasons of episodes.
+#[derive(Debug, Clone, PartialEq)]
+pub enum LocalLibraryEntry {
+    /// A ref that stays flat, exactly as the ungrouped grid showed it
+    /// (boxed: refs are large, see the Series arm).
+    Single(Box<MediaRef>),
+    /// Two or more episode files of one series, grouped (boxed: the
+    /// group is far larger than a single ref).
+    Series(Box<LocalSeriesGroup>),
+}
+
+/// The series display title for one local ref (issue #63): the
+/// release clean title of the file stem when the stem itself parses
+/// an episode/season (`Show.S01E02.mkv` → `Show` — this is what keeps
+/// files whose NFO `<title>` is an episode name grouping under their
+/// series); else the grandparent folder's clean title when the parent
+/// folder is a season folder (`Show/Season 1/01.mkv` → `Show`); else
+/// the ref's own title. A clean title that merely echoes the stem
+/// (e.g. a file named only `S01E02.mkv`) is not a series name. Pure.
+fn series_display_title(media: &MediaRef) -> String {
+    let path = Path::new(local_path(media));
+    let stem = path
+        .file_stem()
+        .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
+    let meaningful = |cleaned: &str, source: &str| -> Option<String> {
+        let cleaned = cleaned.trim();
+        if cleaned.is_empty() || crate::util::normalize(cleaned) == crate::util::normalize(source) {
+            None
+        } else {
+            Some(cleaned.to_string())
+        }
+    };
+    let parsed = crate::release::parse(&stem);
+    if parsed.episode.is_some() || parsed.season.is_some() {
+        if let Some(title) = meaningful(&parsed.clean_title, &stem) {
+            return title;
+        }
+    }
+    if let Some(parent) = path.parent() {
+        let parent_name = parent
+            .file_name()
+            .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
+        let parent_parsed = crate::release::parse(&parent_name);
+        if parent_parsed.season.is_some() && parent_parsed.episode.is_none() {
+            if let Some(grandparent_name) = parent
+                .parent()
+                .and_then(|dir| dir.file_name())
+                .map(|name| name.to_string_lossy().into_owned())
+            {
+                let cleaned = crate::release::parse(&grandparent_name).clean_title;
+                if let Some(title) = meaningful(&cleaned, &grandparent_name) {
+                    return title;
+                }
+            }
+        }
+    }
+    media.title.clone()
+}
+
+/// Group local episode refs into series → seasons → episodes for the
+/// Library view (issue #63), mirroring `episode_service::group_episodes`
+/// ordering: seasons ascending (season `0` specials first), episodes
+/// ascending within a season, duplicate coordinates keeping their
+/// relative (stable-sort) input order.
+///
+/// Only refs whose `episode_label` parses to both a season and an
+/// episode are candidates, and a candidate set becomes a
+/// [`LocalLibraryEntry::Series`] only with at least two episode
+/// files — lone episodes, season packs (`Sxx` label only) and movies
+/// stay [`LocalLibraryEntry::Single`] in their original position, so
+/// filename-only libraries keep their flat membership/order. The
+/// series key is the normalized `series_display_title`, so
+/// `Show.S01E01.mkv` files group together even when an episode NFO
+/// `<title>` names each episode instead of the series.
+///
+/// `watched_episodes` maps `util::normalize`d series title → completed
+/// `(season, episode)` coordinates (build it from history with
+/// `history_service::completed_episode_coords`); an episode also
+/// counts as watched when its own ref title's normalized form carries
+/// the coordinate (episode-title history rows). Entries emit in
+/// first-appearance order: a series appears where its first member
+/// sat in `items`. Pure: reads only the refs and map passed in.
+#[must_use]
+pub fn group_local_library(
+    items: &[MediaRef],
+    watched_episodes: &BTreeMap<String, BTreeSet<(u32, u32)>>,
+) -> Vec<LocalLibraryEntry> {
+    let mut drafts: Vec<LocalEpisodeDraft> = Vec::new();
+    let mut by_key: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+    for media in items {
+        let Some(info) = media.episode_label.as_deref().map(crate::release::parse) else {
+            continue;
+        };
+        let (Some(season), Some(episode)) = (info.season, info.episode) else {
+            continue;
+        };
+        let display = series_display_title(media);
+        let key = crate::util::normalize(&display);
+        if key.is_empty() {
+            continue;
+        }
+        by_key.entry(key.clone()).or_default().push(drafts.len());
+        drafts.push(LocalEpisodeDraft {
+            season,
+            episode,
+            display,
+            media: media.clone(),
+        });
+    }
+
+    // Only keys with at least two episode files form a series.
+    let mut series_by_key: BTreeMap<String, LocalSeriesGroup> = BTreeMap::new();
+    for (key, indices) in &by_key {
+        if indices.len() >= 2 {
+            series_by_key.insert(
+                key.clone(),
+                build_local_series(key, indices, &drafts, watched_episodes),
+            );
+        }
+    }
+
+    // Emit in first-appearance order: a series takes its first
+    // member's slot; later members are absorbed into it.
+    let mut emitted: BTreeSet<String> = BTreeSet::new();
+    let mut entries = Vec::with_capacity(items.len());
+    for media in items {
+        let key = media
+            .episode_label
+            .as_deref()
+            .map(crate::release::parse)
+            .and_then(|info| match (info.season, info.episode) {
+                (Some(_), Some(_)) => Some(crate::util::normalize(&series_display_title(media))),
+                _ => None,
+            });
+        if let Some(key) = key {
+            if let Some(series) = series_by_key.get(&key) {
+                if emitted.insert(key) {
+                    entries.push(LocalLibraryEntry::Series(Box::new(series.clone())));
+                }
+                continue;
+            }
+        }
+        entries.push(LocalLibraryEntry::Single(Box::new(media.clone())));
+    }
+    entries
+}
+
+/// Working record for one grouping candidate (issue #63).
+struct LocalEpisodeDraft {
+    season: u32,
+    episode: u32,
+    display: String,
+    media: MediaRef,
+}
+
+/// Assemble one [`LocalSeriesGroup`] from a key's candidate drafts
+/// (issue #63): stable coordinate sort (mirroring
+/// `episode_service::group_episodes`), season bucketing, watched
+/// marks from `watched_episodes` by series key or the episode ref's
+/// own normalized title. Pure.
+fn build_local_series(
+    key: &str,
+    indices: &[usize],
+    drafts: &[LocalEpisodeDraft],
+    watched_episodes: &BTreeMap<String, BTreeSet<(u32, u32)>>,
+) -> LocalSeriesGroup {
+    let mut members: Vec<&LocalEpisodeDraft> =
+        indices.iter().map(|index| &drafts[*index]).collect();
+    members.sort_by_key(|draft| (draft.season, draft.episode));
+    let display = members
+        .iter()
+        .map(|draft| draft.display.clone())
+        .find(|title| !title.is_empty())
+        .unwrap_or_default();
+    let mut seasons: Vec<LocalSeasonGroup> = Vec::new();
+    let mut watched_count = 0_usize;
+    for draft in members {
+        let watched = watched_episodes
+            .get(key)
+            .is_some_and(|coords| coords.contains(&(draft.season, draft.episode)))
+            || watched_episodes
+                .get(&crate::util::normalize(&draft.media.title))
+                .is_some_and(|coords| coords.contains(&(draft.season, draft.episode)));
+        if watched {
+            watched_count += 1;
+        }
+        let episode_ref = LocalEpisodeRef {
+            media: draft.media.clone(),
+            season: draft.season,
+            episode: draft.episode,
+            watched,
+        };
+        match seasons.last_mut() {
+            Some(current) if current.season == draft.season => {
+                current.episodes.push(episode_ref);
+            }
+            _ => seasons.push(LocalSeasonGroup {
+                season: draft.season,
+                episodes: vec![episode_ref],
+            }),
+        }
+    }
+    LocalSeriesGroup {
+        title: display,
+        seasons,
+        episode_count: indices.len(),
+        watched_count,
+    }
+}
+
+/// One file an opt-in hashing job should read (issue #62): a group
+/// member plus the scan stamp its hash must validate against.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HashTarget {
+    /// File path to read.
+    pub path: String,
+    /// Expected size from the scan/index stamp, when known.
+    pub size: Option<u64>,
+    /// Expected modified time from the scan stamp, when known.
+    pub modified: Option<SystemTime>,
+}
+
+/// The files worth hashing for `groups` (issue #62): members of a
+/// shared-size subgroup only (identical content implies identical
+/// size, so reading a different-size variant can never prove an
+/// exact duplicate), with a known scan size, and without an already
+/// validated hash. Deterministic path order; pure.
+#[must_use]
+pub fn duplicate_hash_targets(groups: &[DuplicateGroup], hashes: &HashCache) -> Vec<HashTarget> {
+    let mut targets: Vec<HashTarget> = Vec::new();
+    let mut seen: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    for group in groups {
+        let mut size_counts: BTreeMap<u64, usize> = BTreeMap::new();
+        for member in &group.members {
+            if let Some(size) = member.size {
+                *size_counts.entry(size).or_default() += 1;
+            }
+        }
+        for member in &group.members {
+            let Some(size) = member.size else {
+                continue;
+            };
+            if size_counts.get(&size).copied().unwrap_or(0) < 2 {
+                continue;
+            }
+            if member.hash_state.sha256().is_some()
+                || validated_hash(&member.media, member.size, hashes).is_some()
+            {
+                continue;
+            }
+            let path = member.path().to_string();
+            if seen.insert(path.clone()) {
+                targets.push(HashTarget {
+                    path,
+                    size: member.size,
+                    modified: member.media.added_at,
+                });
+            }
+        }
+    }
+    targets.sort_by(|a, b| a.path.cmp(&b.path));
+    targets
+}
+
+/// Running counts from a hashing job (issue #62): files finished (or
+/// failed) so far, and the job's total. Totals are known upfront
+/// here (the candidate list is fixed at job start), unlike a scan
+/// walk.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct HashProgress {
+    /// Targets processed so far (hashed, skipped, or failed).
+    pub completed: usize,
+    /// Targets in this job.
+    pub total: usize,
+}
+
+/// Outcome of [`hash_candidate_files`] (issue #62). Partial hashes
+/// are kept on cancellation/abort: each finished file's digest is
+/// valid for the stamp it was read under, and grouping revalidates
+/// before attaching any of them.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct HashJobOutcome {
+    /// Validated hashes for the files finished before the job ended.
+    pub hashes: Vec<FileHash>,
+    /// Targets processed (hashed or failed) before the job ended.
+    pub completed_files: usize,
+    /// Targets that could not be hashed (unreadable, or their
+    /// on-disk stamp no longer matched the scan stamp).
+    pub failed_files: usize,
+    /// The job stopped early because its cancel token fired.
+    pub cancelled: bool,
+    /// The job stopped early because `should_abort` fired (playback
+    /// started; see [`hash_candidate_files`]).
+    pub aborted_for_playback: bool,
+}
+
+/// Why a single-file hash stopped (issue #62, internal).
+enum HashInterrupt {
+    /// The cancel token fired.
+    Cancelled,
+    /// The abort predicate fired (playback started).
+    AbortedForPlayback,
+}
+
+/// Hash one target file: stream it through SHA-256 in chunks,
+/// polling cancellation/abort before every chunk. Returns `Ok(None)`
+/// for a file that cannot be hashed (unreadable, or its current
+/// `(size, mtime)` no longer matches the expected scan stamp — the
+/// file changed since the scan, so a digest computed now could not
+/// be validated against the member later). Read-only: the file is
+/// opened for reading only and never modified. Filesystem work:
+/// call from a background executor only.
+fn hash_one_file(
+    target: &HashTarget,
+    cancel: &CancelToken,
+    should_abort: &(dyn Fn() -> bool + Send + Sync),
+) -> Result<Option<FileHash>, HashInterrupt> {
+    const CHUNK_BYTES: usize = 64 * 1024;
+
+    if cancel.is_cancelled() {
+        return Err(HashInterrupt::Cancelled);
+    }
+    if should_abort() {
+        return Err(HashInterrupt::AbortedForPlayback);
+    }
+    let Ok(mut file) = std::fs::File::open(&target.path) else {
+        return Ok(None);
+    };
+    let metadata = file.metadata().ok();
+    let actual_size = metadata.as_ref().map(std::fs::Metadata::len);
+    let actual_modified = metadata.and_then(|meta| meta.modified().ok());
+    if target.size.is_some() && actual_size != target.size {
+        return Ok(None);
+    }
+    if target.modified.is_some() && actual_modified != target.modified {
+        return Ok(None);
+    }
+
+    let mut hasher = Sha256::new();
+    let mut buffer = vec![0_u8; CHUNK_BYTES];
+    loop {
+        if cancel.is_cancelled() {
+            return Err(HashInterrupt::Cancelled);
+        }
+        if should_abort() {
+            return Err(HashInterrupt::AbortedForPlayback);
+        }
+        match file.read(&mut buffer) {
+            Ok(0) => break,
+            Ok(read) => hasher.update(&buffer[..read]),
+            Err(_) => return Ok(None),
+        }
+    }
+    Ok(Some(FileHash {
+        path: target.path.clone(),
+        sha256: format!("{:x}", hasher.finalize()),
+        size: actual_size,
+        modified: actual_modified,
+    }))
+}
+
+/// Hash every target's full contents with streaming SHA-256
+/// (issue #62): each file is read in 64 KiB chunks on the caller's
+/// (background) thread, polling `cancel` and `should_abort` before
+/// every file and every chunk, so cancellation is prompt even
+/// mid-file. `should_abort` is the never-during-playback guard: the
+/// shell refuses to START a job while a player session is active and
+/// then flips a shared flag the moment one starts, and this job
+/// aborts (keeping finished hashes) as soon as it observes it.
+/// `on_progress` fires after each processed target. Read-only —
+/// target files are opened for reading only, never modified.
+/// Filesystem work: call from a background executor only.
+#[must_use]
+pub fn hash_candidate_files(
+    targets: &[HashTarget],
+    cancel: &CancelToken,
+    should_abort: &(dyn Fn() -> bool + Send + Sync),
+    on_progress: &(dyn Fn(HashProgress) + Send + Sync),
+) -> HashJobOutcome {
+    let mut outcome = HashJobOutcome::default();
+    for target in targets {
+        if cancel.is_cancelled() {
+            outcome.cancelled = true;
+            break;
+        }
+        if should_abort() {
+            outcome.aborted_for_playback = true;
+            break;
+        }
+        match hash_one_file(target, cancel, should_abort) {
+            Ok(Some(hash)) => outcome.hashes.push(hash),
+            Ok(None) => outcome.failed_files += 1,
+            Err(HashInterrupt::Cancelled) => {
+                outcome.cancelled = true;
+                break;
+            }
+            Err(HashInterrupt::AbortedForPlayback) => {
+                outcome.aborted_for_playback = true;
+                break;
+            }
+        }
+        outcome.completed_files += 1;
+        on_progress(HashProgress {
+            completed: outcome.completed_files,
+            total: targets.len(),
+        });
+    }
+    outcome
+}
+
+/// Parsed release facts for one path: the stem parse plus the parent
+/// folder-name parse (issue #63). Season/episode/quality combine
+/// per-field (stem wins, parent fills) so the usual layouts —
+/// `Show.S01E02.mkv`, `Show Season 1/track.mkv`,
+/// `Show/Season 1/01.mkv` — all yield their numbers; kind detection
+/// keeps the historical stem-first order in [`kind_from_facts`].
+struct FilenameFacts {
+    stem: crate::release::ReleaseInfo,
+    parent: crate::release::ReleaseInfo,
+    parent_name: String,
+}
+
+impl FilenameFacts {
+    fn season(&self) -> Option<u32> {
+        self.stem.season.or(self.parent.season)
+    }
+
+    fn episode(&self) -> Option<u32> {
+        self.stem.episode.or(self.parent.episode)
+    }
+
+    fn quality(&self) -> Option<u32> {
+        self.stem.quality.or(self.parent.quality)
+    }
+}
+
+fn filename_facts(path: &Path, stem_title: &str) -> FilenameFacts {
+    let parent_name = path
+        .parent()
+        .and_then(|dir| dir.file_name())
+        .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
+    let parent = if parent_name.is_empty() {
+        crate::release::ReleaseInfo::default()
+    } else {
+        crate::release::parse(&parent_name)
+    };
+    FilenameFacts {
+        stem: crate::release::parse(stem_title),
+        parent,
+        parent_name,
+    }
+}
+
+/// Kind from effective coordinates (issue #63): an episode number
+/// makes an episode, a season alone makes a season, else a plain
+/// local video. This is the old `kind_for` order with the stem/parent
+/// facts already combined per-field.
+const fn kind_from_coords(season: Option<u32>, episode: Option<u32>) -> MediaKind {
+    if episode.is_some() {
+        MediaKind::Episode
+    } else if season.is_some() {
+        MediaKind::Season
+    } else {
+        MediaKind::LocalVideo
+    }
+}
+
+/// `SxxExx` label in the HistoryItem spelling, `Sxx` for a bare
+/// season, `None` without a season (issue #63; mirrors
+/// `search_service`'s pack/episode labels).
+fn episode_label_for(season: Option<u32>, episode: Option<u32>) -> Option<String> {
+    match (season, episode) {
+        (Some(season), Some(episode)) => Some(format!("S{season:02}E{episode:02}")),
+        (Some(season), None) => Some(format!("S{season:02}")),
+        _ => None,
+    }
+}
+
+/// Same-stem subtitle sidecars for `video` (issue #63, store-only):
+/// files in the same directory whose name is `{stem}` or
+/// `{stem}.<tag>` plus `.srt`/`.vtt`/`.ass`/`.ssa` (the Jellyfin
+/// `movie.en.srt` shape included), case-insensitive on the extension
+/// and stem, sorted by path for determinism. A missing/unreadable
+/// directory yields an empty list. Filesystem probe; call from a
+/// background executor only (as [`media_ref_for`] already is).
+fn subtitle_sidecars_for(video: &Path) -> Vec<PathBuf> {
+    const SUBTITLE_EXTS: &[&str] = &["srt", "vtt", "ass", "ssa"];
+    let Some(dir) = video.parent() else {
+        return Vec::new();
+    };
+    let Some(stem) = video.file_stem() else {
+        return Vec::new();
+    };
+    let stem_lower = stem.to_string_lossy().to_ascii_lowercase();
+    let mut sidecars: Vec<PathBuf> = std::fs::read_dir(dir).map_or_else(
+        |_| Vec::new(),
+        |entries| {
+            entries
+                .flatten()
+                .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_file()))
+                .map(|entry| entry.path())
+                .filter(|candidate| {
+                    let Some(ext) = candidate.extension().and_then(|ext| ext.to_str()) else {
+                        return false;
+                    };
+                    if !SUBTITLE_EXTS
+                        .iter()
+                        .any(|known| ext.eq_ignore_ascii_case(known))
+                    {
+                        return false;
+                    }
+                    let candidate_stem = candidate
+                        .file_stem()
+                        .map_or_else(String::new, |name| name.to_string_lossy().into_owned())
+                        .to_ascii_lowercase();
+                    candidate_stem == stem_lower
+                        || candidate_stem
+                            .strip_prefix(&stem_lower)
+                            .is_some_and(|rest| rest.starts_with('.'))
+                })
+                .collect()
+        },
+    );
+    sidecars.sort();
+    sidecars
+}
+
 /// Build the UI reference for one local video file, Jellyfin-style:
-/// year parsed from the filename (or its folder), and poster artwork
-/// resolved from sidecar images next to the file before any remote
-/// lookup is attempted by the caller's enrichment pass.
+/// parsed release facts (clean title, year, quality, season/episode —
+/// issue #63, via [`crate::release::parse`] on the stem plus the
+/// parent folder) threaded onto the ref instead of discarded, and
+/// poster artwork resolved from sidecar images next to the file
+/// before any remote lookup is attempted by the caller's enrichment
+/// pass.
 ///
 /// Sibling `.nfo` precedence (the `.nfo` is user-owned metadata, MORE
-/// authoritative than anything derived from the filename):
-/// - title: non-blank NFO `<title>` > filename stem.
+/// authoritative than anything derived from the filename), per field:
+/// - title: non-blank NFO `<title>`, else `<originaltitle>`, else the
+///   release clean title, else the raw stem.
 /// - year: NFO `<year>`, else the year of NFO `<premiered>`, >
 ///   filename/folder-parsed year.
-/// - genres / overview (`<plot>`, else `<outline>`) / rating: filled
-///   from the NFO (a fresh local ref starts empty/`None`, so this is
-///   fill-only in practice); absent NFO fields leave them empty.
+/// - season/episode: NFO `<season>`/`<episode>` override the
+///   filename-derived numbers per-field (mirroring title/year); the
+///   filename parse fills whichever the NFO lacks. The effective
+///   pair drives both `kind` and `episode_label`.
+/// - genres / overview (`<plot>`, else `<outline>`) / rating / cast
+///   (`<actor>` names) / director / runtime (`<runtime>` minutes →
+///   `runtime_secs`): filled from the NFO; absent fields stay empty.
+/// - quality: release-parser height from the stem (parent folder as
+///   fallback); the NFO carries no quality signal.
+/// - subtitle sidecars: same-stem subtitle files, stored for the
+///   player slice (issue #63; no player wiring here).
 /// - poster: UNCHANGED — see `local_artwork_for_inner` (stem sidecar >
 ///   single-video folder art > NFO poster/thumb ref > remote).
-/// - runtime / originaltitle: parsed by [`parse_nfo_metadata`] but not
-///   threaded onto the ref — `MediaRef` has no such fields today.
-/// - kind detection stays filename-based; episode `.nfo`s are not
-///   interpreted differently.
 ///
 /// A missing, unreadable, or malformed `.nfo` never fails the scan:
 /// each field degrades independently to the filename-derived value.
@@ -467,31 +1608,56 @@ fn media_ref_for(path: &Path) -> MediaRef {
         || path.display().to_string(),
         |stem| stem.to_string_lossy().into_owned(),
     );
-    let filename_year = parse_year(&filename_title).or_else(|| {
-        path.parent()
-            .and_then(|dir| dir.file_name())
-            .and_then(|name| parse_year(&name.to_string_lossy()))
-    });
-    let kind = kind_for(path, &filename_title);
+    let facts = filename_facts(path, &filename_title);
+    let filename_year = parse_year(&filename_title)
+        .or(facts.stem.year)
+        .or_else(|| parse_year(&facts.parent_name))
+        .or(facts.parent.year);
     let nfo = sibling_nfo_metadata(path);
-    let mut title = filename_title;
+    let clean_title = {
+        let cleaned = facts.stem.clean_title.trim();
+        if cleaned.is_empty() {
+            filename_title.clone()
+        } else {
+            cleaned.to_string()
+        }
+    };
+    let mut title = clean_title;
     let mut year = filename_year;
+    let mut season = facts.season();
+    let mut episode = facts.episode();
     let mut overview = String::new();
     let mut rating = None;
     let mut genres = Vec::new();
+    let mut cast = Vec::new();
+    let mut director = Vec::new();
+    let mut runtime_secs = None;
     if let Some(meta) = &nfo {
-        if let Some(nfo_title) = &meta.title {
+        if let Some(nfo_title) = meta.title.as_ref().or(meta.original_title.as_ref()) {
             title.clone_from(nfo_title);
         }
         if let Some(nfo_year) = meta.year {
             year = Some(nfo_year);
+        }
+        if let Some(nfo_season) = meta.season {
+            season = Some(nfo_season);
+        }
+        if let Some(nfo_episode) = meta.episode {
+            episode = Some(nfo_episode);
         }
         if let Some(nfo_overview) = &meta.overview {
             overview.clone_from(nfo_overview);
         }
         rating = meta.rating;
         genres.clone_from(&meta.genres);
+        cast.clone_from(&meta.cast);
+        director.clone_from(&meta.director);
+        runtime_secs = meta
+            .runtime_minutes
+            .and_then(|minutes| u64::try_from(minutes).ok())
+            .and_then(|minutes| minutes.checked_mul(60));
     }
+    let kind = kind_from_coords(season, episode);
     MediaRef {
         id: path.display().to_string(),
         title,
@@ -500,17 +1666,25 @@ fn media_ref_for(path: &Path) -> MediaRef {
         external_ids: ExternalIds::default(),
         kind_label: super::kind_label_for(kind).to_string(),
         source_label: "Local Library".to_string(),
-        quality: None,
+        quality: facts.quality(),
         seeds: 0,
-        episode_label: None,
+        episode_label: episode_label_for(season, episode),
         play_target: Some(path.display().to_string()),
         poster_path: local_artwork_for_inner(path, nfo.as_ref()),
         backdrop_path: None,
         overview,
         rating,
         genres,
-        cast: Vec::new(),
+        cast,
+        director,
+        runtime_secs,
+        subtitle_sidecars: subtitle_sidecars_for(path),
         added_at: modified_at(path),
+        progress: None,
+        // Built from a path the walk just yielded: present by
+        // construction (issue #60). A later deletion is caught by the
+        // play-time recheck, not here.
+        available: true,
     }
 }
 
@@ -518,33 +1692,18 @@ fn media_ref_for(path: &Path) -> MediaRef {
 /// episode in the file stem, falling back to the parent folder name
 /// (the usual `Show.S01E02.mkv` / `Show Season 1/track.mkv` layouts);
 /// [`MediaKind::Season`] when only a season is parsed there; otherwise
-/// [`MediaKind::LocalVideo`]. This reuses the exact season/episode
-/// detection that previously produced the `series`/`movie` labels (both
-/// Episode and Season shim-label as `series`, LocalVideo as `movie`),
-/// so catalog Movies/Series filters behave over the local library
-/// exactly as before. Pure.
+/// [`MediaKind::LocalVideo`]. Both Episode and Season shim-label as
+/// `series`, LocalVideo as `movie`, so catalog Movies/Series filters
+/// behave over the local library exactly as before. Pure. (Issue #63:
+/// now delegates to the shared [`filename_facts`] parse so the kind,
+/// label, clean title and quality all read the same facts; the
+/// stem/parent combine is per-field, which only differs from the old
+/// whole-parse fallback when stem and parent each carry half a
+/// coordinate — the combination the grouping needs.)
+#[cfg(test)]
 fn kind_for(path: &Path, title: &str) -> MediaKind {
-    let from_stem = crate::release::parse(title);
-    if from_stem.episode.is_some() {
-        return MediaKind::Episode;
-    }
-    if from_stem.season.is_some() {
-        return MediaKind::Season;
-    }
-    let from_parent = path
-        .parent()
-        .and_then(|dir| dir.file_name())
-        .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
-    if !from_parent.is_empty() {
-        let parsed = crate::release::parse(&from_parent);
-        if parsed.episode.is_some() {
-            return MediaKind::Episode;
-        }
-        if parsed.season.is_some() {
-            return MediaKind::Season;
-        }
-    }
-    MediaKind::LocalVideo
+    let facts = filename_facts(path, title);
+    kind_from_coords(facts.season(), facts.episode())
 }
 
 /// Extract a release year from a media filename/folder name:
@@ -574,9 +1733,9 @@ const MAX_NFO_BYTES: usize = 1024 * 1024;
 
 /// Metadata extracted from one Kodi/Jellyfin-style `.nfo`. Every field
 /// is independently optional: malformed or partial XML degrades
-/// per-field instead of failing the whole parse. `runtime_minutes`
-/// and `original_title` are parsed (and tested) but not threaded onto
-/// `MediaRef` — it has no such fields today.
+/// per-field instead of failing the whole parse. Issue #63 threads
+/// `original_title` (title fallback), `runtime_minutes`, cast,
+/// director and episode season/episode onto the ref.
 #[derive(Debug, Clone, Default, PartialEq)]
 struct NfoMetadata {
     /// `<title>` (never blank).
@@ -597,6 +1756,15 @@ struct NfoMetadata {
     runtime_minutes: Option<i64>,
     /// First non-blank `<poster>`, else `<thumb>` payload.
     poster_ref: Option<String>,
+    /// Every `<actor>` person name (issue #63): the nested `<name>`
+    /// when present, else the plain payload text.
+    cast: Vec<String>,
+    /// Every `<director>` person name (issue #63), same rule as cast.
+    director: Vec<String>,
+    /// `<season>` for episode NFOs (0..=99; 0 is specials).
+    season: Option<u32>,
+    /// `<episode>` for episode NFOs (0..=999).
+    episode: Option<u32>,
 }
 
 /// Sidecar poster text from a Kodi/Jellyfin `.nfo`: the first
@@ -634,7 +1802,48 @@ fn parse_nfo_metadata(text: &str) -> NfoMetadata {
             .and_then(|value| value.parse::<i64>().ok())
             .filter(|minutes| *minutes > 0),
         poster_ref: first("poster").or_else(|| first("thumb")),
+        cast: values("actor")
+            .iter()
+            .filter_map(|value| nfo_person_name(value))
+            .collect(),
+        director: values("director")
+            .iter()
+            .filter_map(|value| nfo_person_name(value))
+            .collect(),
+        season: first("season")
+            .and_then(|value| value.parse::<i64>().ok())
+            .and_then(|season| u32::try_from(season).ok())
+            .filter(|season| *season <= 99),
+        episode: first("episode")
+            .and_then(|value| value.parse::<i64>().ok())
+            .and_then(|episode| u32::try_from(episode).ok())
+            .filter(|episode| *episode <= 999),
     }
+}
+
+/// One `<actor>`/`<director>` payload → the person name (issue #63):
+/// the nested `<name>…</name>` when the payload carries one (the
+/// Kodi `<actor><name>…<role>…` shape), else the payload with any
+/// remaining tags stripped. Blank results are `None`. Pure.
+fn nfo_person_name(payload: &str) -> Option<String> {
+    if payload.contains('<') {
+        if let Some(name) = nfo_tag_values(payload, "name").into_iter().next() {
+            return Some(name);
+        }
+        let mut stripped = String::with_capacity(payload.len());
+        let mut rest = payload;
+        while let Some(open) = rest.find('<') {
+            stripped.push_str(&rest[..open]);
+            match rest[open..].find('>') {
+                Some(close) => rest = &rest[open + close + 1..],
+                None => break,
+            }
+        }
+        let cleaned = stripped.trim().to_string();
+        return (!cleaned.is_empty()).then_some(cleaned);
+    }
+    let trimmed = payload.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_string())
 }
 
 /// Leading `YYYY` of a `<premiered>` value (`1999-03-04` → `1999`),
@@ -958,14 +2167,19 @@ pub enum TargetKind {
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
     use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
     use super::{
-        decode_xml_entities, kind_for, local_artwork_for, media_ref_for, parse_nfo_metadata,
-        parse_nfo_poster, parse_year, read_nfo_text, recently_added, MAX_NFO_BYTES,
+        clean_title_for_lookup, decode_xml_entities, duplicate_hash_targets, duplicate_summary,
+        group_duplicates, group_local_library, hash_candidate_files, kind_for,
+        list_local_indexed_at, list_local_with_report, local_artwork_for, local_episode_tier,
+        media_ref_for, missing_local_file_reason, parse_nfo_metadata, parse_nfo_poster, parse_year,
+        prune_stale_hashes, read_nfo_text, recently_added, search_local_structured, CancelToken,
+        DuplicateClassification, DuplicateGroup, DuplicateHashState, DuplicateMember, FileHash,
+        HashCache, HashTarget, IndexedScanOutcome, LocalLibraryEntry, MAX_NFO_BYTES,
     };
-    use crate::vistora::services::{MediaKind, MediaRef};
+    use crate::vistora::services::{kind_label_for, MediaKind, MediaRef};
 
     fn ref_at(path: &str, added_at: Option<SystemTime>) -> MediaRef {
         MediaRef {

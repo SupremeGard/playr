@@ -20,7 +20,7 @@ spawning (yt-dlp/player/ffmpeg) and filesystem walks all block the caller.
 | `engine.rs` | ordered search registry: Knaben → torrent group (YTS/1337x) → archive fallback, ranking/caps re-applied | network |
 | `search.rs` / `torrent.rs` / `knaben.rs` | `Hit`/`HitSource`/`Source`, `best_source` resolution | network |
 | `library.rs` | `directories()` (`--library`/`PLAYR_LIBRARY`/`~/Videos|Movies|Downloads`), filename scoring walk | filesystem |
-| `history.rs` | JSON dedup history, `latest()`, `next_episode()`, resume positions, subtitle prefs | filesystem (tiny) |
+| `history.rs` | JSON dedup history, `latest()`, resume positions, subtitle prefs | filesystem (tiny) |
 | `tvmaze.rs` | show/episode metadata, season rollover for `--next`, 7-day disk cache | network (cached) |
 | `embedded.rs` | librqbit magnet playback over a localhost range server; **VPN fail-closed gate `ensure_vpn`** | network+process, owns a tokio runtime |
 | `player.rs` | `Player::parse/build*/play*` (VLC/mpv), mpv-IPC position capture | process (blocks until exit) |

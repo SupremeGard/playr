@@ -513,21 +513,78 @@ pub fn render(
             cx,
         ));
     }
-    for chunk in items.chunks(columns.max(1)) {
-        page = page.child(
-            h_flex()
-                .items_start()
-                .gap_3()
-                .children(chunk.iter().map(|media| {
-                    poster_card(
-                        media.clone(),
-                        watchlisted(&media.id),
-                        on_open.clone(),
-                        on_toggle_watchlist.clone(),
-                    )
-                    .into_any_element()
-                })),
-        );
+    // Issue #62: the Duplicates view replaces the filter bar + grid
+    // (it groups the whole display-filtered library; the header
+    // toggle returns to the grid where filters apply).
+    if duplicates.showing {
+        return page.child(duplicates_section(duplicates, cx));
+    }
+    // Issue #61: filter controls over the local refs. The genre cycle
+    // offers only genres the local items actually carry (NFO metadata
+    // or filename-derived refs without any render no genre button).
+    let genres = available_genres(items);
+    let bar_extras = FilterBarExtras {
+        available_genres: &genres,
+        presets,
+        preset_name_input: Some(preset_name_input),
+        on_save_preset: Some(on_save_preset),
+        on_delete_preset: Some(on_delete_preset),
+    };
+    page = page.child(filter_bar(
+        filters,
+        on_set_filters,
+        "library",
+        None,
+        &bar_extras,
+    ));
+    let visible = filters.apply_with_watched(items, watched_keys);
+    if visible.is_empty() {
+        return page.child(empty_state(
+            "Nothing matches these filters",
+            "Clear or loosen the filters above to see the rest of your local library.",
+            cx,
+        ));
+    }
+    // Issue #63: series with at least two episode files group into
+    // seasons → episodes sections (watched marks from history via
+    // `watched_episodes`); everything else stays in the flat grid at
+    // its original position. Grouping runs over the filtered refs, so
+    // filters can shrink a series back to flat singles.
+    let entries = group_local_library(&visible, watched_episodes);
+    let mut singles: Vec<&MediaRef> = Vec::new();
+    for entry in &entries {
+        match entry {
+            LocalLibraryEntry::Single(media) => singles.push(media),
+            LocalLibraryEntry::Series(series) => {
+                for row in single_rows(
+                    &singles,
+                    columns,
+                    watchlisted,
+                    &on_open,
+                    &on_toggle_watchlist,
+                ) {
+                    page = page.child(row);
+                }
+                singles.clear();
+                page = page.child(local_series_section(
+                    series,
+                    columns,
+                    watchlisted,
+                    &on_open,
+                    &on_toggle_watchlist,
+                    cx,
+                ));
+            }
+        }
+    }
+    for row in single_rows(
+        &singles,
+        columns,
+        watchlisted,
+        &on_open,
+        &on_toggle_watchlist,
+    ) {
+        page = page.child(row);
     }
     page
 }

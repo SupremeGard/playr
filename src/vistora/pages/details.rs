@@ -294,16 +294,18 @@ fn action_row(
         )
 }
 
-/// Title + meta + overview + cast + actions block, used both overlaid on the
+/// Title + meta + overview + cast/director + actions block, used both overlaid on the
 /// backdrop and inside the no-backdrop panel.
 #[allow(clippy::too_many_arguments)]
 fn info_block(
     media: &MediaRef,
     meta: &[String],
     in_watchlist: bool,
+    rating: Option<RatingValue>,
     play_label: &str,
     on_play: &PlayHandler,
     on_toggle_watchlist: &WatchlistHandler,
+    on_rate: &RatingHandler,
     on_report: &ReportHandler,
     big_title: bool,
     cx: &mut App,
@@ -329,36 +331,42 @@ fn info_block(
                 .child(media.overview.clone()),
         );
     }
-    if !media.cast.is_empty() {
-        block = block.child(
-            h_flex()
-                .gap_1()
-                .flex_wrap()
-                .child(
-                    div()
-                        .text_sm()
-                        .font_semibold()
-                        .text_color(cx.theme().foreground)
-                        .child("Cast:"),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .text_sm()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(media.cast.join(", ")),
-                ),
-        );
+    // Cast, then director (issue #63: NFO directors on local refs;
+    // empty elsewhere, so catalog pages show no director line).
+    for (label, people) in [("Cast:", &media.cast), ("Director:", &media.director)] {
+        if !people.is_empty() {
+            block = block.child(
+                h_flex()
+                    .gap_1()
+                    .flex_wrap()
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_semibold()
+                            .text_color(cx.theme().foreground)
+                            .child(label),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_sm()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(people.join(", ")),
+                    ),
+            );
+        }
     }
-    block.child(action_row(
-        media,
-        in_watchlist,
-        play_label,
-        on_play,
-        on_toggle_watchlist,
-        on_report,
-    ))
+    block
+        .child(action_row(
+            media,
+            in_watchlist,
+            play_label,
+            on_play,
+            on_toggle_watchlist,
+            on_report,
+        ))
+        .child(rating_row(media, rating, on_rate))
 }
 
 /// Backdrop hero (Netflix-style: artwork fills the frame, text/actions sit in
@@ -824,7 +832,12 @@ mod tests {
             rating: None,
             genres: Vec::new(),
             cast: Vec::new(),
+            director: Vec::new(),
+            runtime_secs: None,
+            subtitle_sidecars: Vec::new(),
             added_at: None,
+            progress: None,
+            available: true,
             kind: MediaKind::Series,
             external_ids: ExternalIds {
                 tmdb: Some("1".to_string()),

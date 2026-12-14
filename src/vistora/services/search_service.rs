@@ -88,7 +88,13 @@ fn to_media_ref(hit: &Hit) -> MediaRef {
         rating: None,
         genres: Vec::new(),
         cast: Vec::new(),
+        director: Vec::new(),
+        runtime_secs: None,
+        subtitle_sidecars: Vec::new(),
         added_at: None,
+        progress: None,
+        // Catalog/stream hits have no local file to lose (issue #60).
+        available: true,
     }
 }
 
@@ -237,6 +243,84 @@ mod tests {
         assert_eq!(infohash_from_magnet("magnet:?dn=Sintel"), None);
         assert_eq!(infohash_from_magnet("magnet:?xt=urn:btih:&dn=x"), None);
         assert_eq!(infohash_from_magnet("Sintel"), None);
+    }
+
+    fn tier_hit(
+        title: &str,
+        season: Option<u32>,
+        episode: Option<u32>,
+        end: Option<u32>,
+        is_pack: bool,
+    ) -> Hit {
+        Hit {
+            title: title.to_string(),
+            year: None,
+            downloads: 0,
+            seeds: 0,
+            quality: None,
+            season,
+            episode,
+            episode_end: end,
+            is_pack,
+            source: HitSource::Archive {
+                identifier: "x".to_string(),
+            },
+            source_name: None,
+        }
+    }
+
+    #[test]
+    fn episode_tiers_mirror_the_cli_ranking() {
+        use super::prefer_episode_hits;
+
+        // Same fixture as run.rs::episode_preference_surfaces_*.
+        let fixture = || {
+            vec![
+                tier_hit("S05 pack", Some(5), None, None, true),
+                tier_hit("S01 pack", Some(1), None, None, true),
+                tier_hit("S01E02 exact", Some(1), Some(2), None, false),
+                tier_hit("S01E02-E03 range", Some(1), Some(2), Some(3), false),
+                tier_hit("S01-S05 pack", Some(1), None, Some(5), true),
+                tier_hit("movie", None, None, None, false),
+            ]
+        };
+        let titles = |hits: &[Hit]| hits.iter().map(|hit| hit.title.clone()).collect::<Vec<_>>();
+
+        let mut hits = fixture();
+        prefer_episode_hits(&mut hits, Some(1), Some(2));
+        assert_eq!(
+            titles(&hits),
+            [
+                "S01E02 exact",
+                "S01E02-E03 range",
+                "S01 pack",
+                "S01-S05 pack",
+                "S05 pack",
+                "movie",
+            ]
+        );
+
+        let mut hits = fixture();
+        prefer_episode_hits(&mut hits, Some(1), None);
+        assert_eq!(
+            titles(&hits),
+            [
+                "S01 pack",
+                "S01E02 exact",
+                "S01E02-E03 range",
+                "S01-S05 pack",
+                "S05 pack",
+                "movie",
+            ]
+        );
+
+        // No season requested: untouched (movie path).
+        let mut hits = vec![
+            tier_hit("movie", None, None, None, false),
+            tier_hit("S02E01", Some(2), Some(1), None, false),
+        ];
+        prefer_episode_hits(&mut hits, None, None);
+        assert_eq!(titles(&hits), ["movie", "S02E01"]);
     }
 
     #[test]

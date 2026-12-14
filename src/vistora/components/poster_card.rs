@@ -115,11 +115,23 @@ impl RenderOnce for PosterCard {
         if let Some(quality) = self.media.quality {
             meta.push(format!("{quality}p"));
         }
+        if let Some(runtime_secs) = self.media.runtime_secs {
+            meta.push(format_runtime_secs(runtime_secs));
+        }
         if self.media.seeds > 0 {
             meta.push(format!("{} seeds", self.media.seeds));
         }
+        if !self.media.available {
+            // Issue #60: set only by a scan that proved absence or a
+            // failed play-time recheck; the card stops presenting the
+            // title as playable-looking.
+            meta.push("Unavailable".to_string());
+        }
         if let Some(episode) = &self.media.episode_label {
             meta.push(episode.clone());
+        }
+        if self.watched {
+            meta.push("Watched".to_string());
         }
         if let Some(rating) = self.media.rating {
             meta.push(format!("{rating:.1}/10"));
@@ -170,14 +182,29 @@ impl RenderOnce for PosterCard {
                             .child(meta.join(" · ")),
                     )
                     .child(
-                        Button::new(format!("poster-watchlist-{}", watch_media.id))
-                            .ghost()
-                            .small()
-                            .icon(watch_icon)
-                            .label(watch_label)
-                            .on_click(move |_, window, cx| watch(watch_media.clone(), window, cx)),
+                        h_flex().gap_2().children(play).child(
+                            Button::new(format!("poster-watchlist-{}", watch_media.id))
+                                .ghost()
+                                .small()
+                                .icon(watch_icon)
+                                .label(watch_label)
+                                .on_click(move |_, window, cx| {
+                                    watch(watch_media.clone(), window, cx);
+                                }),
+                        ),
                     ),
             )
+    }
+}
+
+/// Short runtime for the card meta line (issue #63): `45 min` under
+/// an hour, `2h 1m` at/over it. Pure.
+fn format_runtime_secs(runtime_secs: u64) -> String {
+    let minutes = runtime_secs / 60;
+    if minutes >= 60 {
+        format!("{}h {}m", minutes / 60, minutes % 60)
+    } else {
+        format!("{minutes} min")
     }
 }
 
@@ -213,5 +240,19 @@ pub fn media_from_title(title: &str, source_label: &str) -> MediaRef {
         cast: Vec::new(),
         kind: MediaKind::Movie,
         ..Default::default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::format_runtime_secs;
+
+    #[test]
+    fn issue63_format_runtime_secs_under_and_over_an_hour() {
+        assert_eq!(format_runtime_secs(45 * 60), "45 min");
+        assert_eq!(format_runtime_secs(59 * 60 + 59), "59 min");
+        assert_eq!(format_runtime_secs(60 * 60), "1h 0m");
+        assert_eq!(format_runtime_secs(121 * 60), "2h 1m");
+        assert_eq!(format_runtime_secs(0), "0 min");
     }
 }

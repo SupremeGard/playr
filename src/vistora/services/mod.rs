@@ -149,6 +149,19 @@ pub struct MediaRef {
     pub genres: Vec<String>,
     /// Top-billed cast names from metadata services, when known.
     pub cast: Vec<String>,
+    /// Director names, when known (issue #63). Only local NFO metadata
+    /// supplies these today: TMDB titles carry cast only, so catalog
+    /// refs honestly carry an empty list.
+    pub director: Vec<String>,
+    /// Runtime in seconds, when known (issue #63: local NFO
+    /// `<runtime>` minutes × 60). `None` means unknown; display code
+    /// never fabricates a duration from it.
+    pub runtime_secs: Option<u64>,
+    /// Sidecar subtitle files next to a local video (issue #63):
+    /// same-stem `.srt`/`.vtt`/`.ass`/`.ssa` files found at scan time,
+    /// sorted by path. Stored only — the player slice is a later
+    /// consumer; non-local refs carry an empty list.
+    pub subtitle_sidecars: Vec<PathBuf>,
     /// When this item's source was last modified, when known. For local
     /// library files this is the file's modified time captured at scan
     /// time (a background read — see `library_service`), *not* when the
@@ -156,6 +169,51 @@ pub struct MediaRef {
     /// mtimes keeps its original date. `None` for non-local refs and
     /// for files whose metadata could not be read.
     pub added_at: Option<SystemTime>,
+    /// Resume fraction in `0.0..=1.0` for card progress overlays, when
+    /// both the resume position and the duration are known (#56).
+    /// `None` means unknown — the card must not draw a bar rather than
+    /// fabricate progress.
+    pub progress: Option<f32>,
+    /// Whether the local file behind this ref was present when last
+    /// checked (issue #60). `true` for every non-local ref
+    /// (catalog/stream/history rows have no local file to lose) and
+    /// for local refs a scan just saw on disk; only a scan or a failed
+    /// play-time existence recheck (see
+    /// `library_service::missing_local_file_reason`) marks a ref
+    /// `false`, which cards render as "Unavailable". The manual
+    /// `Default` impl below sets it `true` so older constructors and
+    /// `..Default::default()` spreads keep their previous meaning.
+    pub available: bool,
+}
+
+impl Default for MediaRef {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            title: String::new(),
+            year: None,
+            kind: MediaKind::default(),
+            external_ids: ExternalIds::default(),
+            kind_label: String::new(),
+            source_label: String::new(),
+            quality: None,
+            seeds: 0,
+            episode_label: None,
+            play_target: None,
+            poster_path: None,
+            backdrop_path: None,
+            overview: String::new(),
+            rating: None,
+            genres: Vec::new(),
+            cast: Vec::new(),
+            director: Vec::new(),
+            runtime_secs: None,
+            subtitle_sidecars: Vec::new(),
+            added_at: None,
+            progress: None,
+            available: true,
+        }
+    }
 }
 
 impl MediaRef {
@@ -204,7 +262,12 @@ impl MediaRef {
                 .map(ToString::to_string)
                 .collect(),
             cast: title.cast.clone(),
+            director: Vec::new(),
+            runtime_secs: None,
+            subtitle_sidecars: Vec::new(),
             added_at: None,
+            progress: None,
+            available: true,
         }
     }
 }
@@ -291,6 +354,11 @@ mod tests {
             poster_path: Some(PathBuf::from("p.jpg")),
             ..MediaRef::default()
         };
+        // Issue #63 additive fields default empty (TMDB stays
+        // cast-only: no director/runtime/sidecars invented).
+        assert_eq!(media.director, Vec::<String>::new());
+        assert_eq!(media.runtime_secs, None);
+        assert_eq!(media.subtitle_sidecars, Vec::<PathBuf>::new());
         assert_eq!(media.kind, MediaKind::Generic);
         assert_eq!(media.external_ids, ExternalIds::default());
     }

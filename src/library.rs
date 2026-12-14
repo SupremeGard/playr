@@ -25,25 +25,40 @@ const VIDEO_EXTENSIONS: &[&str] = &[
 /// paths); otherwise `~/Videos`, `~/Movies` and `~/Downloads` when they exist.
 #[must_use]
 pub(crate) fn directories(explicit: &[PathBuf]) -> Vec<PathBuf> {
+    directories_with_missing(explicit).0
+}
+
+/// [`directories`] plus the configured-but-missing paths it filtered out.
+///
+/// Explicit and `PLAYR_LIBRARY` entries that are not existing directories
+/// are reported as missing, so a caller can tell the user *which*
+/// configured folder vanished instead of presenting an empty library.
+/// The built-in home defaults are candidates, not configuration: ones
+/// that do not exist are simply absent, exactly as before.
+#[must_use]
+pub(crate) fn directories_with_missing(explicit: &[PathBuf]) -> (Vec<PathBuf>, Vec<PathBuf>) {
     if !explicit.is_empty() {
-        return only_directories(explicit.iter().cloned());
+        return partition_directories(explicit.iter().cloned());
     }
 
     if let Some(list) = env::var_os("PLAYR_LIBRARY") {
         let dirs: Vec<PathBuf> = env::split_paths(&list).collect();
         if !dirs.is_empty() {
-            return only_directories(dirs.into_iter());
+            return partition_directories(dirs.into_iter());
         }
     }
 
     let Some(home) = env::var_os("HOME") else {
-        return Vec::new();
+        return (Vec::new(), Vec::new());
     };
     let home = PathBuf::from(home);
-    only_directories(
-        ["Videos", "Movies", "Downloads"]
-            .iter()
-            .map(|name| home.join(name)),
+    (
+        only_directories(
+            ["Videos", "Movies", "Downloads"]
+                .iter()
+                .map(|name| home.join(name)),
+        ),
+        Vec::new(),
     )
 }
 

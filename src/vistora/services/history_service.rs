@@ -118,7 +118,7 @@ fn kind_season_episode(episode_label: Option<&str>) -> (HistoryKind, Option<u32>
 /// Record an embedded-player watch for `title`.
 ///
 /// `episode_label` is the played media's own `SxxExx` label when known
-/// (see [`kind_season_episode`]); `title` is stored verbatim — for
+/// (see `kind_season_episode`); `title` is stored verbatim — for
 /// episodes callers pass the clean series title, matching the CLI's
 /// episode entries, so the core dedup key `(normalized title, kind,
 /// season, episode)` keeps movies and episodes of the same title apart
@@ -328,7 +328,7 @@ pub fn greatest_watched(title: &str) -> Option<(u32, u32)> {
 /// Saved resume position for `title` (and `episode_label` like "S01E02"
 /// when present), in seconds.
 ///
-/// Loads the shared history file and delegates to [`resume_from_entries`].
+/// Loads the shared history file and delegates to `resume_from_entries`.
 /// This is a small synchronous file read + JSON parse (the history file is
 /// a few KB of entries), so it is acceptable on the UI thread at playback
 /// start, like the settings load; callers needing it off-thread can still
@@ -339,7 +339,7 @@ pub fn greatest_watched(title: &str) -> Option<(u32, u32)> {
 /// media once the duration is known.
 #[must_use]
 pub fn resume_position_secs(title: &str, episode_label: Option<&str>) -> Option<u64> {
-    let loaded = history::load(&history_path());
+    let loaded = load_checked()?;
     resume_from_entries(&loaded.entries, title, episode_label)
 }
 

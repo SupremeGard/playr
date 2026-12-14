@@ -492,7 +492,7 @@ fn sibling_temp_path(path: &Path) -> PathBuf {
 /// whitelisted image extension. The cache directory is ours alone, but
 /// the sweep must never count or delete a foreign file that happens to
 /// land there — nor a sibling `<final>.<pid>.<seq>.tmp` write in flight.
-fn is_artwork_cache_file_name(name: &str) -> bool {
+pub(crate) fn is_artwork_cache_file_name(name: &str) -> bool {
     let Some((stem, extension)) = name.rsplit_once('.') else {
         return false;
     };
