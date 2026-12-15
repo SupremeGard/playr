@@ -38,7 +38,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::{json, Value};
 
-use super::{kind_label_for, ExternalIds, MediaKind, MediaRef};
+use super::error::{Result, ServiceError};
+use super::{kind_label_for, profile_scoped_path, save_json_to, ExternalIds, MediaKind, MediaRef};
 use crate::history;
 
 /// On-disk format version written as `"version"` in the JSON. A file
@@ -263,28 +264,20 @@ fn kind_from_name(name: &str) -> Option<MediaKind> {
 }
 
 /// The index file for this process (see the module docs for the
-/// profile resolution, mirroring `watchlist_service::watchlist_path`).
+/// profile resolution, mirroring `watchlist_service::watchlist_path`;
+/// resolved through the shared `profile_scoped_path` helper with this
+/// process's env profile, so a valid named profile keeps its nested
+/// path).
 #[must_use]
 pub fn index_path() -> PathBuf {
-    history::default_history_path().parent().map_or_else(
-        || PathBuf::from(INDEX_FILE_NAME),
-        |dir| dir.join(INDEX_FILE_NAME),
-    )
+    profile_scoped_path(INDEX_FILE_NAME, history::env_profile().as_deref())
 }
 
 /// The index file for `profile`: the canonical sibling for the
 /// default profile and `profiles/<slug>/…` for a valid named one.
 #[must_use]
 pub fn index_path_for_profile(profile: Option<&str>) -> PathBuf {
-    history::parse_profile_value(profile).map_or_else(
-        || {
-            history::canonical_history_path().parent().map_or_else(
-                || PathBuf::from(INDEX_FILE_NAME),
-                |dir| dir.join(INDEX_FILE_NAME),
-            )
-        },
-        |slug| history::state_dir_for_profile(Some(&slug)).join(INDEX_FILE_NAME),
-    )
+    profile_scoped_path(INDEX_FILE_NAME, profile)
 }
 
 /// Load this process's index with the profile guards applied; a
@@ -453,23 +446,27 @@ fn entry_to_json(path: &str, entry: &IndexEntry) -> Value {
 /// Save this process's index behind the profile guards.
 ///
 /// # Errors
-/// `Err(message)` when the profile is explicitly invalid or the file
-/// cannot be written. Callers serving a scan must log and continue
-/// with uncached results rather than fail the scan.
-pub fn save(entries: &BTreeMap<String, IndexEntry>) -> Result<(), String> {
+/// `ServiceError::InvalidProfile` when `$PLAYR_PROFILE` is explicitly
+/// invalid, `ServiceError::Containment` when profile containment
+/// refuses the path, or `ServiceError::Io` / `ServiceError::Json`
+/// when the file cannot be written. Callers serving a scan must log
+/// and continue with uncached results rather than fail the scan.
+pub fn save(entries: &BTreeMap<String, IndexEntry>) -> Result<()> {
     save_guarded_to(&index_path(), entries)
 }
 
 /// [`save_to`] behind the env-profile guard (see [`load_guarded_from`]).
-pub(crate) fn save_guarded_to(
-    path: &Path,
-    entries: &BTreeMap<String, IndexEntry>,
-) -> Result<(), String> {
+///
+/// # Errors
+/// `ServiceError::InvalidProfile` when `$PLAYR_PROFILE` is explicitly
+/// invalid, `ServiceError::Containment` when profile containment
+/// refuses the path, or `ServiceError::Io` / `ServiceError::Json`
+/// when the file cannot be written.
+pub(crate) fn save_guarded_to(path: &Path, entries: &BTreeMap<String, IndexEntry>) -> Result<()> {
     if history::env_profile_is_explicitly_invalid() {
-        return Err(format!(
-            "invalid profile in ${} (expected a valid slug); refusing to save to the default profile",
-            history::PROFILE_ENV
-        ));
+        return Err(ServiceError::InvalidProfile {
+            env: history::PROFILE_ENV,
+        });
     }
     save_to(path, entries)
 }
@@ -477,20 +474,21 @@ pub(crate) fn save_guarded_to(
 /// Write `entries` to `path` atomically (unique O_EXCL temp + rename,
 /// issue #51); the seam the guarded save delegates to. A symlinked
 /// `profiles/<slug>` ancestor is rejected before any write.
-pub(crate) fn save_to(path: &Path, entries: &BTreeMap<String, IndexEntry>) -> Result<(), String> {
-    history::ensure_profile_containment(path)?;
-    if let Some(parent) = path.parent() {
-        if !parent.as_os_str().is_empty() {
-            fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-        }
-    }
+///
+/// # Errors
+/// Those of `save_json_to`: `ServiceError::Containment` when profile
+/// containment refuses the path, or `ServiceError::Io` /
+/// `ServiceError::Json` when the file cannot be written.
+pub(crate) fn save_to(path: &Path, entries: &BTreeMap<String, IndexEntry>) -> Result<()> {
+    // Building the value is pure, so building it before the shared
+    // containment check in `save_json_to` (issue #51: reject a
+    // symlinked `profiles/<slug>` ancestor before creating or
+    // writing anything under it) changes nothing observable.
     let value = json!({
         "version": INDEX_FORMAT_VERSION,
         "entries": entries.iter().map(|(path, entry)| entry_to_json(path, entry)).collect::<Vec<_>>(),
     });
-    let text = serde_json::to_string_pretty(&value).map_err(|e| e.to_string())?;
-    crate::util::atomic_write_unique(path, format!("{text}\n").as_bytes(), false)
-        .map_err(|e| e.to_string())
+    save_json_to(path, &value, false)
 }
 
 #[cfg(test)]
@@ -500,7 +498,7 @@ mod tests {
     use std::time::{Duration, UNIX_EPOCH};
 
     use super::{
-        load_from, save_to, stamp_of, time_of, CachedMedia, IndexEntry, LibraryIndex,
+        load_from, save_to, stamp_of, time_of, CachedMedia, IndexEntry, LibraryIndex, ServiceError,
         INDEX_FORMAT_VERSION,
     };
     use crate::history;
@@ -761,6 +759,10 @@ mod tests {
 
         let result = save_to(&path, &BTreeMap::new());
         assert!(result.is_err(), "symlinked profile dir must be rejected");
+        assert!(
+            matches!(result, Err(ServiceError::Containment(_))),
+            "symlinked profile dir must fail with Containment: {result:?}"
+        );
         assert!(
             !outside.path().join("vistora-library-index.json").exists(),
             "no write may escape through the symlink"
