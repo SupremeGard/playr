@@ -27,6 +27,7 @@ use super::collections_state::{
 };
 use super::components;
 use super::explore_state::{ExploreState, FetchApplied};
+use super::history_state::HistoryState;
 use super::library_state::{duplicate_hash_generation_is_current, LibraryState, ScanApplied};
 use super::navigation::{
     FocusPalette, FocusSearch, Page, PlayerBack, PlayerCycleSpeed, PlayerFullscreen, PlayerMute,
@@ -43,6 +44,7 @@ use super::pages::player::{
 };
 use super::pages::search::SearchState;
 use super::player_shell_state::{AudioSeed, ChromePhase, PlayerShellState, UpNextArm};
+use super::profiles_state::{PinGateState, ProfilesState};
 use super::search_state::{SearchApplied, ShellSearchState};
 use super::services::catalog_service::{
     remove_filter_preset, CatalogFilters, ExploreSource, PagedCatalog,
@@ -66,7 +68,6 @@ use super::services::remux_service;
 use super::services::report_service;
 use super::services::search_recents;
 use super::services::settings_service::{self, UserSettings};
-use super::services::stats_service;
 use super::services::storage_service;
 use super::services::stream_format_service::{self, EmbedPlan};
 use super::services::watchlist_service::WatchlistItem;
@@ -77,6 +78,7 @@ use super::services::{
 use super::settings_form_state::{
     store_subtitle_delay_pref, store_subtitle_size_pref, SettingsFormState,
 };
+use super::trending_state::TrendingState;
 use super::watchlist_state::WatchlistState;
 
 /// Process-wide sequence for embedded-player HTML files: every play
@@ -578,77 +580,6 @@ pub struct VistoraView {
     /// verbatim from this view; GPUI-spawning profile/PIN
     /// methods stay on the shell for now).
     profiles_ctl: ProfilesState,
-}
-
-/// Boot PIN-gate state (issue #58): which profile is locked, the in-memory
-/// attempt throttle, and the generic surface message. Holds no credential
-/// material — verification re-reads the stored Argon2id PHC via
-/// `profile_service::verify_pin`.
-struct PinGateState {
-    slug: String,
-    label: String,
-    corrupt: bool,
-    throttle: PinThrottle,
-    message: Option<String>,
-    /// A background verification is in flight (issue #58 follow-up):
-    /// repeat submits are ignored until it completes, so the Argon2id
-    /// hash never runs on the UI thread.
-    verifying: bool,
-}
-
-impl PinGateState {
-    /// State the throttle refusal at `now` (issue #58): when the
-    /// backoff is still running, set the generic wait message and
-    /// return the whole seconds remaining (rounded up); otherwise
-    /// return `None` and leave the message untouched.
-    fn throttled_message(&mut self, now: std::time::Instant) -> Option<u64> {
-        let retry_after = self.throttle.retry_after(now);
-        if retry_after.is_zero() {
-            return None;
-        }
-        let secs = retry_after.as_secs() + u64::from(retry_after.subsec_millis() > 0);
-        self.message = Some(format!(
-            "Too many incorrect attempts. Try again in {secs}s."
-        ));
-        Some(secs)
-    }
-
-    /// Mark a background verification in flight and clear any stale
-    /// gate message (issue #58).
-    fn begin_verifying(&mut self) {
-        self.verifying = true;
-        self.message = None;
-    }
-
-    /// Apply a finished verification outcome to the gate (issue #58).
-    ///
-    /// The shell handles the unlock arms (`Correct`/`Unprotected`)
-    /// before delegating here, so those arms change nothing. An
-    /// incorrect PIN records a throttle failure; a corrupt credential
-    /// block locks the gate permanently. Errors (containment/IO
-    /// trouble verifying) stay behind the same generic message with no
-    /// throttle escalation, so service detail — which could carry
-    /// credential material — never reaches the surface.
-    fn apply_failure_outcome(&mut self, result: &super::services::error::Result<PinVerify>) {
-        match result {
-            Ok(PinVerify::Incorrect) => {
-                self.verifying = false;
-                self.throttle.record_failure(Instant::now());
-                self.message = Some(profile_service::PIN_INCORRECT_MESSAGE.to_string());
-            }
-            Ok(PinVerify::Corrupt) => {
-                self.verifying = false;
-                self.corrupt = true;
-                self.message =
-                    Some("This profile's PIN data is damaged and it stays locked.".to_string());
-            }
-            Err(_) => {
-                self.verifying = false;
-                self.message = Some(profile_service::PIN_INCORRECT_MESSAGE.to_string());
-            }
-            Ok(PinVerify::Correct | PinVerify::Unprotected) => {}
-        }
-    }
 }
 
 /// Consecutive empty player polls (at ~700ms each) after which a
@@ -1655,208 +1586,6 @@ fn apply_seek_drag(ui: &mut PlayerUiState, event: SeekDragEvent) -> Option<f64> 
     }
 }
 
-/// Profiles/PIN-cluster state (issue #84 slice 10: extracted
-/// verbatim from VistoraView; GPUI-spawning profile/PIN
-/// methods stay on the shell for now).
-struct ProfilesState {
-    /// Active profile metadata (issue #57) for the topbar chip: display
-    /// name/avatar loaded from the profile selected at boot.
-    current_profile: Profile,
-    /// Listed profiles (default first) and the count of non-conforming
-    /// entries in `profiles/`, refreshed after every profile operation.
-    profiles: Vec<Profile>,
-    profiles_ignored: usize,
-    /// Avatar choice applied to the next created profile.
-    profile_new_avatar: Avatar,
-    /// Retained profile form fields.
-    profile_new_slug: Entity<InputState>,
-    profile_new_name: Entity<InputState>,
-    profile_rename_input: Entity<InputState>,
-    profile_delete_input: Entity<InputState>,
-    /// Pending rename/delete-confirmation targets (slug).
-    profile_rename_target: Option<String>,
-    profile_delete_target: Option<String>,
-    /// Last profile-operation outcome (validation errors included).
-    profile_message: Option<String>,
-    /// Issue #51 fail-closed boot: `Some(message)` when the explicit
-    /// profile (env or canonical settings) was invalid or its dir
-    /// failed symlink containment. While set, no profile state is
-    /// loaded or written this boot (history/watchlist/recents/settings
-    /// saves are refused); the message is shown via `status`.
-    profile_boot_error: Option<String>,
-    /// Issue #58 PIN gate: `Some` while the boot-selected profile is
-    /// PIN-protected (or its credential block is corrupt) and unverified.
-    /// While set, the gate surface replaces the shell and no profile
-    /// history/settings/recents/watchlist load and no save runs — the
-    /// same fail-closed shape as `profile_boot_error`, with an unlock
-    /// path. Cleared only by a correct PIN (see `submit_pin_gate`).
-    pin_gate: Option<PinGateState>,
-    /// Retained masked PIN field for the boot gate.
-    pin_gate_input: Entity<InputState>,
-    /// Retained masked PIN-panel fields (Settings → Profiles, #58).
-    profile_pin_current: Entity<InputState>,
-    profile_pin_new: Entity<InputState>,
-    profile_pin_confirm: Entity<InputState>,
-    /// Pending PIN-panel target slug.
-    profile_pin_target: Option<String>,
-}
-
-impl ProfilesState {
-    /// Apply a freshly listed profile set (issue #84): replace the
-    /// listed profiles and the ignored-entry count.
-    fn apply_profile_list(&mut self, list: profile_service::ProfileList) {
-        self.profiles = list.profiles;
-        self.profiles_ignored = list.ignored_entries;
-    }
-
-    /// Advance the avatar choice for the next created profile (issue #84).
-    const fn cycle_new_avatar(&mut self) {
-        self.profile_new_avatar = self.profile_new_avatar.next();
-    }
-
-    /// Begin renaming `slug`, clearing any stale outcome message.
-    fn begin_rename(&mut self, slug: String) {
-        self.profile_rename_target = Some(slug);
-        self.profile_message = None;
-    }
-
-    /// Begin deleting `slug`, clearing any stale outcome message.
-    fn begin_delete(&mut self, slug: String) {
-        self.profile_delete_target = Some(slug);
-        self.profile_message = None;
-    }
-
-    /// Begin the PIN panel for `slug`, clearing any stale outcome message.
-    fn begin_pin(&mut self, slug: String) {
-        self.profile_pin_target = Some(slug);
-        self.profile_message = None;
-    }
-
-    /// Cancel a pending rename, leaving the outcome message untouched.
-    fn cancel_rename(&mut self) {
-        self.profile_rename_target = None;
-    }
-
-    /// Cancel a pending delete, leaving the outcome message untouched.
-    fn cancel_delete(&mut self) {
-        self.profile_delete_target = None;
-    }
-
-    /// Cancel the pending PIN panel, leaving the outcome message untouched.
-    fn cancel_pin_target(&mut self) {
-        self.profile_pin_target = None;
-    }
-
-    /// Complete a rename of `slug`: close the panel and report it.
-    fn complete_rename(&mut self, slug: &str) {
-        self.profile_rename_target = None;
-        self.profile_message = Some(format!("Renamed {slug}"));
-    }
-
-    /// Refuse a delete whose typed slug does not match the target.
-    fn refuse_delete_mismatch(&mut self, slug: &str) {
-        self.profile_message = Some(format!("Type {slug} exactly to delete it"));
-    }
-
-    /// Complete a delete of `slug`: close the panel and report it.
-    fn complete_delete(&mut self, slug: &str) {
-        self.profile_delete_target = None;
-        self.profile_message = Some(format!("Deleted profile {slug}"));
-    }
-
-    /// Apply a successful PIN-panel operation: refresh the current
-    /// profile when the panel targeted it, close the panel, and
-    /// report `success` with the profile label.
-    fn apply_pin_success(&mut self, profile: &Profile, success: &str) {
-        if profile.slug == self.current_profile.slug {
-            self.current_profile = profile.clone();
-        }
-        self.profile_pin_target = None;
-        self.profile_message = Some(format!("{success} {}", profile.label()));
-    }
-
-    /// Take the pending PIN gate (issue #84): a correct PIN clears it
-    /// for the unlock reload; a second take yields `None`.
-    const fn take_pin_gate(&mut self) -> Option<PinGateState> {
-        self.pin_gate.take()
-    }
-
-    /// Fail the boot closed (issue #84): record `message` as the boot
-    /// error and return it for the status surface.
-    fn fail_boot(&mut self, message: String) -> String {
-        self.profile_boot_error = Some(message.clone());
-        message
-    }
-}
-
-/// History-cluster state (issue #84 slice 11: extracted verbatim
-/// from VistoraView; GPUI-spawning history load / stats methods stay
-/// on the shell for now).
-#[allow(
-    clippy::struct_field_names,
-    reason = "field names extracted verbatim from VistoraView (issue #84 slice 11)"
-)]
-struct HistoryState {
-    history: Vec<HistoryItem>,
-    /// Bumped at every `history` assignment (the `load_history`
-    /// completion); the stats-cache key — see `stats_cache`.
-    history_rev: u64,
-    /// Memoizes `stats_now` per `(history_rev, month)`: render calls
-    /// it several times per frame (issue #82), but the snapshot only
-    /// changes when history reloads or the UTC month rolls over.
-    stats_cache: std::cell::RefCell<Option<StatsCache>>,
-    history_state: LoadState,
-}
-
-impl HistoryState {
-    /// Apply a loaded history (issue #84): replace the rows, bump
-    /// `history_rev` (the stats-cache key), and mark the load ready.
-    /// The shell recomputes the selected title's resume positions
-    /// from the new rows after applying, before notifying.
-    fn apply_loaded_history(&mut self, items: Vec<HistoryItem>) {
-        self.history = items;
-        self.history_rev = self.history_rev.wrapping_add(1);
-        self.history_state = LoadState::Ready;
-    }
-
-    /// Stats snapshot computed on render (issue #66, B7d reuse): the
-    /// Statistics page's pattern shared by Explore's popular panel
-    /// and the History/Library stat cards. Profile invariant: see
-    /// `stats_service::compute` — `self.history` only ever holds the
-    /// active profile's rows.
-    ///
-    /// Cached by `(history_rev, month)` (issue #82): recomputed only
-    /// when history reloads or the UTC month rolls over. A cache hit
-    /// returns the snapshot as of its compute-time `now_secs` — in
-    /// particular `compute`'s future-dated gating (`played_at <=
-    /// now_secs`) is frozen at compute time, so a future-dated row
-    /// that becomes past within the same month stays excluded until
-    /// the next history reload or month rollover. Month (not day) is
-    /// the key because every bucket label derives from the month;
-    /// the only intra-month `now`-dependence is that gating.
-    fn stats_now(&self) -> stats_service::StatsSnapshot {
-        let now_secs = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |duration| duration.as_secs());
-        let month_key = stats_service::month_key(now_secs);
-        if let Some(hit) = self
-            .stats_cache
-            .borrow()
-            .as_ref()
-            .filter(|cache| cache.is_current(self.history_rev, month_key))
-        {
-            return hit.snapshot.clone();
-        }
-        let snapshot = stats_service::compute(&self.history, now_secs);
-        *self.stats_cache.borrow_mut() = Some(StatsCache {
-            history_rev: self.history_rev,
-            month_key,
-            snapshot: snapshot.clone(),
-        });
-        snapshot
-    }
-}
-
 /// Palette-shell state (issue #84 slice 11: extracted verbatim
 /// from VistoraView; GPUI-spawning palette focus/open/close and
 /// command-execution methods stay on the shell for now).
@@ -2078,61 +1807,6 @@ impl DetailsState {
         } else {
             false
         }
-    }
-}
-
-/// Trending-catalog state (issue #84 slice 11: extracted verbatim
-/// from VistoraView; GPUI-spawning trending load methods stay on
-/// the shell for now).
-#[derive(Debug)]
-#[allow(
-    clippy::struct_field_names,
-    reason = "field names extracted verbatim from VistoraView (issue #84 slice 11)"
-)]
-struct TrendingState {
-    trending_movies: Vec<MediaRef>,
-    trending_tv: Vec<MediaRef>,
-    popular_movies: Vec<MediaRef>,
-    popular_tv: Vec<MediaRef>,
-    /// Catalog-row load lifecycle (#56): `Loading` from view creation
-    /// until the TMDB fetch (or its API-key early return) completes, so
-    /// Home can show honest skeleton rows instead of silently empty
-    /// sections.
-    trending_state: LoadState,
-}
-
-impl TrendingState {
-    /// Apply a finished trending load (issue #84): assign the four
-    /// catalog rows in load order and mark the load ready. The shell
-    /// bumps the pool revision after applying (issue #82), so the
-    /// summaries/enriched caches recompute.
-    fn apply_trending(
-        &mut self,
-        movies: Vec<MediaRef>,
-        tv: Vec<MediaRef>,
-        popular_movies: Vec<MediaRef>,
-        popular_tv: Vec<MediaRef>,
-    ) {
-        self.trending_movies = movies;
-        self.trending_tv = tv;
-        self.popular_movies = popular_movies;
-        self.popular_tv = popular_tv;
-        self.trending_state = LoadState::Ready;
-    }
-}
-
-/// Memoized [`stats_service::StatsSnapshot`] for `stats_now`
-/// (issue #82): current only for the `history_rev` and UTC month it
-/// was computed in.
-struct StatsCache {
-    history_rev: u64,
-    month_key: (i64, u32),
-    snapshot: stats_service::StatsSnapshot,
-}
-
-impl StatsCache {
-    fn is_current(&self, history_rev: u64, month_key: (i64, u32)) -> bool {
-        self.history_rev == history_rev && self.month_key == month_key
     }
 }
 
@@ -8339,6 +8013,7 @@ mod tests {
     use super::super::collections_state::{
         collection_summaries, resolve_collection_members, CollectionSummariesCache,
     };
+    use super::super::history_state::StatsCache;
     use super::super::library_state::library_generation_is_current;
     use super::super::player_shell_state::{
         chrome_anim_progress, known_duration_secs, seeded_audio_track, watched_secs_since,
@@ -8361,10 +8036,10 @@ mod tests {
         serve_generation_is_current, should_autoplay_next_episode, should_record_outgoing_facts,
         snapshot_has_no_video, snapshot_is_empty, stall_should_flag, store_subtitle_delay_pref,
         store_subtitle_size_pref, toggle_autoplay_next_episode, ErrorSurface, LoadedNeighbour,
-        PlayerCommand, PlayerSnapshot, PlayerUiState, StatsCache, CHROME_IDLE_HIDE,
-        COMMAND_DEBOUNCE, IPC_DEDUP_WINDOW, IPC_KIND_BACK, IPC_KIND_FULLSCREEN,
-        IPC_KIND_NEXT_EPISODE, IPC_KIND_PREV_EPISODE, IPC_KIND_SPEED_CYCLE, SEARCH_DEBOUNCE,
-        SIDEBAR_COLLAPSED_WIDTH_PX, SIDEBAR_EXPANDED_WIDTH_PX, STALL_POLL_THRESHOLD,
+        PlayerCommand, PlayerSnapshot, PlayerUiState, CHROME_IDLE_HIDE, COMMAND_DEBOUNCE,
+        IPC_DEDUP_WINDOW, IPC_KIND_BACK, IPC_KIND_FULLSCREEN, IPC_KIND_NEXT_EPISODE,
+        IPC_KIND_PREV_EPISODE, IPC_KIND_SPEED_CYCLE, SEARCH_DEBOUNCE, SIDEBAR_COLLAPSED_WIDTH_PX,
+        SIDEBAR_EXPANDED_WIDTH_PX, STALL_POLL_THRESHOLD,
     };
     use super::{
         history_service::HistoryItem, metadata_service, FallbackReason, MediaRef, WatchlistItem,
@@ -10897,7 +10572,7 @@ mod tests {
         let cache = StatsCache {
             history_rev: 3,
             month_key: (2026, 1),
-            snapshot: super::stats_service::StatsSnapshot::default(),
+            snapshot: super::super::services::stats_service::StatsSnapshot::default(),
         };
         assert!(cache.is_current(3, (2026, 1)), "same rev + month hits");
         assert!(!cache.is_current(4, (2026, 1)), "history reload must miss");
