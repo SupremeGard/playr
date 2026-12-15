@@ -142,7 +142,7 @@ fn portrait_artwork(media: &MediaRef, cx: &mut App) -> AnyElement {
 /// `continue_watching_items` rule): pool facts flow through, history
 /// identity (title, source, episode, play target, progress, resume
 /// position) always wins.
-fn enriched_media(item: &HistoryItem, pool: &[MediaRef]) -> MediaRef {
+fn enriched_media(item: &HistoryItem, pool: &[&MediaRef]) -> MediaRef {
     let mut media = hero_match(item, pool)
         .cloned()
         .unwrap_or_else(|| media_from_title(&item.title, "History"));
@@ -432,7 +432,7 @@ pub fn render(
     items: &[HistoryItem],
     state: &LoadState,
     continue_only: bool,
-    pool: &[MediaRef],
+    pool: &[&MediaRef],
     snapshot: &StatsSnapshot,
     watchlisted: &dyn Fn(&str) -> bool,
     on_open: OpenHandler,

@@ -15,6 +15,8 @@ use gpui_kit::{
     StatefulInteractiveElement as _, Styled as _, StyledImage as _,
 };
 
+use std::borrow::Borrow;
+
 use crate::vistora::theme::{
     HERO_SCRIM, HERO_SCRIM_BOTTOM_END_ALPHA, HERO_SCRIM_LEFT_END_ALPHA, HERO_SCRIM_LEFT_START_ALPHA,
 };
@@ -56,7 +58,10 @@ fn hero_item(history: &[HistoryItem]) -> Option<&HistoryItem> {
 /// kind compatibility. History rows carry no year, so no year check is
 /// possible here; a non-unique title simply keeps its monogram rather
 /// than borrowing a possibly-wrong poster. No network call happens here.
-pub(crate) fn hero_match<'a>(latest: &HistoryItem, pool: &'a [MediaRef]) -> Option<&'a MediaRef> {
+pub(crate) fn hero_match<'a, B: Borrow<MediaRef>>(
+    latest: &HistoryItem,
+    pool: &'a [B],
+) -> Option<&'a MediaRef> {
     let wanted = crate::util::normalize(&latest.title);
     if wanted.is_empty() {
         return None;
@@ -66,8 +71,10 @@ pub(crate) fn hero_match<'a>(latest: &HistoryItem, pool: &'a [MediaRef]) -> Opti
     } else {
         "movie"
     };
-    pool.iter().find(|media| {
-        crate::util::normalize(&media.title) == wanted && media.kind_label == wanted_kind
+    pool.iter().find_map(|media| {
+        let media: &MediaRef = media.borrow();
+        (crate::util::normalize(&media.title) == wanted && media.kind_label == wanted_kind)
+            .then_some(media)
     })
 }
 

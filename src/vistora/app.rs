@@ -7384,23 +7384,10 @@ impl VistoraView {
         items
     }
 
-    /// Enrichment pool for the B7d joins (Continue featured/rows):
-    /// the same display-filtered library + catalog vecs Home's hero
-    /// matches against. Watchlist cards now use [`Self::enrichment_refs`]
-    /// (borrowed refs, issue #82) instead of cloning this pool.
-    fn enrichment_pool(&self) -> Vec<MediaRef> {
-        self.library
-            .iter()
-            .chain(&self.trending_movies)
-            .chain(&self.trending_tv)
-            .chain(&self.popular_movies)
-            .chain(&self.popular_tv)
-            .cloned()
-            .collect()
-    }
-
-    /// Borrowed enrichment refs (issue #82): same pools/order as
-    /// `enrichment_pool` without cloning the refs.
+    /// Borrowed enrichment refs for the B7d joins (issue #82): the
+    /// display-filtered library + catalog vecs Home's hero matches
+    /// against, without cloning the refs. Used by the Watchlist and
+    /// Continue Watching arms.
     fn enrichment_refs(&self) -> Vec<&MediaRef> {
         self.library
             .iter()
@@ -7634,7 +7621,7 @@ impl VistoraView {
                 .into_any_element()
             }
             Page::ContinueWatching => {
-                let pool = self.enrichment_pool();
+                let pool = self.enrichment_refs();
                 let stats = self.stats_now();
                 pages::history::render(
                     &self.history,
