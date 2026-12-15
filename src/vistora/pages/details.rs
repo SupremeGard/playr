@@ -30,7 +30,7 @@ use crate::vistora::services::episode_service::{
 };
 use crate::vistora::services::history_service::format_position;
 use crate::vistora::services::ratings_service::RatingValue;
-use crate::vistora::services::MediaRef;
+use crate::vistora::services::{kind_label_for, MediaKind, MediaRef};
 use crate::vistora::theme::{
     HERO_SCRIM, HERO_SCRIM_BOTTOM_END_ALPHA, HERO_SCRIM_LEFT_END_ALPHA, HERO_SCRIM_LEFT_START_ALPHA,
 };
@@ -623,7 +623,7 @@ pub fn render(
     if let Some(year) = media.year {
         meta.push(MetaEntry::Text(year.to_string()));
     }
-    meta.push(MetaEntry::Text(media.kind_label.clone()));
+    meta.push(MetaEntry::Text(kind_label_for(media.kind).to_string()));
     if let Some(episode) = &media.episode_label {
         meta.push(MetaEntry::Text(episode.clone()));
     }
@@ -689,7 +689,10 @@ pub fn render(
         on_collection,
         cx,
     ));
-    if media.kind_label == "series" {
+    if matches!(
+        media.kind,
+        MediaKind::Series | MediaKind::Season | MediaKind::Episode
+    ) {
         body = body.child(render_episodes(
             media,
             episodes,

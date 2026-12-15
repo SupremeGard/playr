@@ -32,6 +32,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use super::history_service::{history_item_is_completed, HistoryItem};
+use super::MediaKind;
 
 /// Monthly/yearly activity counts cap for the "top" lists.
 const TOP_CAP: usize = 8;
@@ -117,8 +118,8 @@ pub struct StatsSnapshot {
 ///   `total_plays_tracked` sums `play_count` over tracked entries.
 /// - completions: [`history_item_is_completed`] (recorded
 ///   `completed == Some(true)`, or position at/past a known positive
-///   duration), split by `kind_label == "episode"` vs movie. Unknown
-///   facts never count as completed.
+///   duration), split by structured kind (`MediaKind::Episode`)
+///   vs movie. Unknown facts never count as completed.
 /// - `series_in_progress`: episode rows grouped by normalized title
 ///   (`util::normalize`). A series qualifies when at least one of its
 ///   episode rows is in progress, where in-progress means *both*
@@ -214,7 +215,7 @@ pub fn compute(history: &[HistoryItem], now_secs: u64) -> StatsSnapshot {
 
         let completed = history_item_is_completed(item);
         if completed {
-            if item.kind_label == "episode" {
+            if item.kind == MediaKind::Episode {
                 snapshot.episodes_completed += 1;
             } else {
                 snapshot.movies_completed += 1;
@@ -268,7 +269,7 @@ pub fn compute(history: &[HistoryItem], now_secs: u64) -> StatsSnapshot {
             continue;
         }
 
-        if item.kind_label == "episode" {
+        if item.kind == MediaKind::Episode {
             let agg = series.entry(normalized_title.clone()).or_default();
             if item.played_at > agg.display_played_at
                 || (item.played_at == agg.display_played_at && item.title < agg.display_title)
@@ -373,7 +374,7 @@ struct MostWatchedAgg {
 /// depend on pages; the two must stay in step.
 fn episode_row_is_in_progress(item: &HistoryItem) -> bool {
     !history_item_is_completed(item)
-        && (item.position_secs.is_some() || item.kind_label == "episode")
+        && (item.position_secs.is_some() || item.kind == MediaKind::Episode)
 }
 
 /// `(year, month)` shifted by `delta` months (either sign).
@@ -480,6 +481,7 @@ mod tests {
         HistoryItem {
             title: title.to_string(),
             kind_label: kind.to_string(),
+            kind: MediaKind::from_legacy_label(kind).unwrap_or(MediaKind::Generic),
             episode_label: None,
             position_secs: None,
             played_at,

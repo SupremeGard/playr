@@ -1378,6 +1378,7 @@ mod tests {
         let item = HistoryItem {
             title: "Sintel".to_string(),
             kind_label: "movie".to_string(),
+            kind: MediaKind::Movie,
             episode_label: None,
             position_secs: Some(12),
             played_at: 100,
@@ -1848,6 +1849,7 @@ mod tests {
         let item = HistoryItem {
             title: "Dark".to_string(),
             kind_label: "episode".to_string(),
+            kind: MediaKind::Episode,
             episode_label: Some("S01E02".to_string()),
             position_secs: Some(12),
             played_at: 777,

@@ -8,8 +8,8 @@ use std::borrow::Borrow;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
-use super::MediaRef;
 use super::ProfileContext;
+use super::{kind_label_for, MediaKind, MediaRef};
 use crate::history::{self, HistoryKind};
 use crate::vistora::services::catalog_service::{watched_key_title, watched_key_tmdb};
 
@@ -20,6 +20,13 @@ pub struct HistoryItem {
     pub title: String,
     /// `movie` or `episode`.
     pub kind_label: String,
+    /// Structured kind (issue #90 slice 2): `Movie`/`Episode` from the
+    /// backend `HistoryKind`; `kind_label` remains the display string,
+    /// stored verbatim by `from_entry` as today (`"movie"`/`"episode"` —
+    /// note `kind_label_for(MediaKind::Episode)` is `"series"`, which has
+    /// no HistoryItem equivalent spelling), and `kind` mirrors it
+    /// structurally for gates.
+    pub kind: MediaKind,
     /// `S01E02` for episodes with numbers, else `None`.
     pub episode_label: Option<String>,
     /// Resume position in seconds, when the player reported one.
@@ -53,12 +60,14 @@ impl HistoryItem {
             (Some(season), None) => Some(format!("S{season:02}")),
             _ => None,
         };
+        let (kind_label, kind) = match entry.kind {
+            HistoryKind::Movie => ("movie", MediaKind::Movie),
+            HistoryKind::Episode => ("episode", MediaKind::Episode),
+        };
         Self {
             title: entry.title.clone(),
-            kind_label: match entry.kind {
-                HistoryKind::Movie => "movie".to_string(),
-                HistoryKind::Episode => "episode".to_string(),
-            },
+            kind_label: kind_label.to_string(),
+            kind,
             episode_label,
             position_secs: entry.position_secs,
             played_at: entry.played_at,
@@ -533,7 +542,7 @@ pub fn completed_watched_keys(items: &[HistoryItem]) -> HashSet<String> {
             .map(str::trim)
             .filter(|id| !id.is_empty())
         {
-            let bucket = if item.kind_label == "episode" {
+            let bucket = if item.kind == MediaKind::Episode {
                 "series"
             } else {
                 "movie"
@@ -600,6 +609,9 @@ pub fn format_position(position_secs: Option<u64>) -> String {
 /// kind compatibility. History rows carry no year, so no year check is
 /// possible here; a non-unique title simply keeps its monogram rather
 /// than borrowing a possibly-wrong poster. No network call happens here.
+/// Kinds compare through [`kind_label_for`] on both structured kinds
+/// (issue #90 slice 2), so an `Episode` history row matches a
+/// `Series`/`Season`/`Episode` pool ref and a `Movie` row a `Movie` one.
 pub fn hero_match<'a, B: Borrow<MediaRef>>(
     latest: &HistoryItem,
     pool: &'a [B],
@@ -608,14 +620,11 @@ pub fn hero_match<'a, B: Borrow<MediaRef>>(
     if wanted.is_empty() {
         return None;
     }
-    let wanted_kind = if latest.kind_label == "episode" {
-        "series"
-    } else {
-        "movie"
-    };
+    let wanted_kind = kind_label_for(latest.kind);
     pool.iter().find_map(|media| {
         let media: &MediaRef = media.borrow();
-        (crate::util::normalize(&media.title) == wanted && media.kind_label == wanted_kind)
+        (crate::util::normalize(&media.title) == wanted
+            && kind_label_for(media.kind) == wanted_kind)
             .then_some(media)
     })
 }
@@ -651,7 +660,7 @@ pub fn is_in_progress(item: &HistoryItem) -> bool {
     if item.completed == Some(true) {
         return false;
     }
-    item.position_secs.is_some() || item.kind_label == "episode"
+    item.position_secs.is_some() || item.kind == MediaKind::Episode
 }
 
 #[cfg(test)]
@@ -913,6 +922,18 @@ mod tests {
     }
 
     #[test]
+    fn from_entry_sets_structured_kind_mirroring_the_label() {
+        // Issue #90 slice 2: the structured kind mirrors the backend
+        // HistoryKind, and the legacy label stays verbatim.
+        let movie_item = HistoryItem::from_entry(&movie("Sintel", 100, Some(42)));
+        assert_eq!(movie_item.kind, MediaKind::Movie);
+        assert_eq!(movie_item.kind_label, "movie");
+        let episode_item = HistoryItem::from_entry(&episode("Dark", 1, 2, 200, Some(1200)));
+        assert_eq!(episode_item.kind, MediaKind::Episode);
+        assert_eq!(episode_item.kind_label, "episode");
+    }
+
+    #[test]
     fn resume_without_a_full_episode_label_falls_back_to_movie_entries() {
         let entries = vec![
             movie("Dark", 100, Some(42)),
@@ -1060,6 +1081,7 @@ mod tests {
         HistoryItem {
             title: title.to_string(),
             kind_label: kind_label.to_string(),
+            kind: MediaKind::from_legacy_label(kind_label).unwrap_or(MediaKind::Generic),
             episode_label: None,
             position_secs,
             played_at: 0,
@@ -1186,11 +1208,13 @@ mod tests {
             MediaRef {
                 title: "Wrong Year".to_string(),
                 kind_label: "movie".to_string(),
+                kind: MediaKind::Movie,
                 ..MediaRef::default()
             },
             MediaRef {
                 title: "Anchor Film (2021)".to_string(),
                 kind_label: "movie".to_string(),
+                kind: MediaKind::Movie,
                 ..MediaRef::default()
             },
         ];
@@ -1205,6 +1229,7 @@ mod tests {
         // A series history row never borrows a movie's artwork.
         let mut series_row = history_item("Anchor Film (2021)", "movie", None, None, None, None);
         series_row.kind_label = "episode".to_string();
+        series_row.kind = MediaKind::Episode;
         assert!(hero_match(&series_row, &pool).is_none());
         // No pool match -> monogram fallback (no borrowed artwork).
         assert!(hero_match(

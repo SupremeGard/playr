@@ -81,7 +81,7 @@ use super::services::stream_format_service::{self, EmbedPlan};
 use super::services::watchlist_service::WatchlistItem;
 use super::services::{
     artwork_service, metadata_service, playback_service, visibility_service, watchlist_service,
-    MediaRef, ProfileContext,
+    MediaKind, MediaRef, ProfileContext,
 };
 use super::settings_form_state::{
     store_subtitle_delay_pref, store_subtitle_size_pref, SettingsFormState,
@@ -811,6 +811,7 @@ pub(crate) fn media_ref_from_snapshot(item: &WatchlistItem, source_label: &str) 
         title: item.title.clone(),
         year: item.year,
         kind_label: item.kind_label.clone(),
+        kind: item.kind,
         source_label: source_label.to_string(),
         play_target: item.play_target.clone(),
         ..MediaRef::default()
@@ -2225,7 +2226,10 @@ impl VistoraView {
         self.details_ctl.open(media, resume_positions);
         self.page = Page::Details;
         cx.notify();
-        if media.kind_label == "series" {
+        if matches!(
+            media.kind,
+            MediaKind::Series | MediaKind::Season | MediaKind::Episode
+        ) {
             // `ctx` is `None` only while boot-blocked, where this
             // surface is unreachable; skip the spawn defensively.
             if let Some(ctx) = self.profile_ctx().cloned() {
@@ -5299,6 +5303,7 @@ impl VistoraView {
                 let mut media = components::poster_card::media_from_title(&title, "History");
                 if episode_label.is_some() {
                     media.kind_label = "series".to_string();
+                    media.kind = MediaKind::Episode;
                     media.episode_label.clone_from(&episode_label);
                 }
                 self.play_media(&media, window, cx);
@@ -13921,6 +13926,7 @@ mod tests {
         HistoryItem {
             title: title.to_string(),
             kind_label: "movie".to_string(),
+            kind: MediaKind::Movie,
             episode_label: None,
             position_secs,
             played_at: 100,

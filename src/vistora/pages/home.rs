@@ -38,7 +38,7 @@ use crate::vistora::services::recommender::{self, RatingSignal, WatchedSignal, W
 use crate::vistora::services::stats_service::{format_tracked_duration, StatsSnapshot};
 use crate::vistora::services::visibility_service::VisibilityPolicy;
 use crate::vistora::services::watchlist_service::WatchlistItem;
-use crate::vistora::services::MediaRef;
+use crate::vistora::services::{MediaKind, MediaRef};
 
 /// The hero title: the most recent history row that is not known to be
 /// completed (#56), falling back to the newest row when every entry is
@@ -85,8 +85,9 @@ fn continue_watching_items(history: &[HistoryItem], pool: &[MediaRef]) -> Vec<Me
             media.title.clone_from(&item.title);
             media.source_label = "History".to_string();
             media.episode_label.clone_from(&item.episode_label);
-            if item.kind_label == "episode" {
+            if item.kind == MediaKind::Episode {
                 media.kind_label = "series".to_string();
+                media.kind = MediaKind::Episode;
             }
             media.play_target = Some(item.title.clone());
             media.progress = progress_fraction(item.position_secs, item.duration_secs);
@@ -266,8 +267,9 @@ fn render_hero(
     let mut hero_media = enriched.cloned().unwrap_or_else(|| {
         let mut media = media_from_title(&latest.title, "History");
         media.episode_label.clone_from(&latest.episode_label);
-        if latest.kind_label == "episode" {
+        if latest.kind == MediaKind::Episode {
             media.kind_label = "series".to_string();
+            media.kind = MediaKind::Episode;
         }
         media
     });
@@ -276,8 +278,9 @@ fn render_hero(
     hero_media.title.clone_from(&latest.title);
     hero_media.source_label = "History".to_string();
     hero_media.episode_label.clone_from(&latest.episode_label);
-    if latest.kind_label == "episode" {
+    if latest.kind == MediaKind::Episode {
         hero_media.kind_label = "series".to_string();
+        hero_media.kind = MediaKind::Episode;
     }
     hero_media.play_target = Some(latest.title.clone());
     hero_media.progress = progress_fraction(latest.position_secs, latest.duration_secs);
@@ -1006,6 +1009,7 @@ mod tests {
         HistoryItem {
             title: title.to_string(),
             kind_label: "movie".to_string(),
+            kind: MediaKind::Movie,
             episode_label: None,
             position_secs: None,
             played_at: 100,
@@ -1023,6 +1027,7 @@ mod tests {
             id: format!("cand-{title}"),
             title: title.to_string(),
             kind_label: "movie".to_string(),
+            kind: MediaKind::Movie,
             genres: genres.iter().map(ToString::to_string).collect(),
             ..MediaRef::default()
         }
@@ -1287,6 +1292,7 @@ mod tests {
             in_progress_item("Untouched", None, Some(600)),
             HistoryItem {
                 kind_label: "episode".to_string(),
+                kind: MediaKind::Episode,
                 ..history_item("Started Episode")
             },
         ];

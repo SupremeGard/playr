@@ -29,7 +29,7 @@ use crate::vistora::services::history_service::{
     format_position, hero_match, is_in_progress, progress_fraction, HistoryItem,
 };
 use crate::vistora::services::stats_service::{format_tracked_duration, StatsSnapshot};
-use crate::vistora::services::MediaRef;
+use crate::vistora::services::{MediaKind, MediaRef};
 
 /// Page heading block (B7d frame): amber eyebrow, 30px title, muted
 /// subtitle — frame strings passed verbatim by the caller.
@@ -127,8 +127,9 @@ fn enriched_media(item: &HistoryItem, pool: &[&MediaRef]) -> MediaRef {
     media.title.clone_from(&item.title);
     media.source_label = "History".to_string();
     media.episode_label.clone_from(&item.episode_label);
-    if item.kind_label == "episode" {
+    if item.kind == MediaKind::Episode {
         media.kind_label = "series".to_string();
+        media.kind = MediaKind::Episode;
     }
     media.play_target = Some(item.title.clone());
     media.progress = progress_fraction(item.position_secs, item.duration_secs);
@@ -352,8 +353,9 @@ fn history_row(
     cx: &mut App,
 ) -> impl IntoElement {
     let mut media = media_from_title(&item.title, "History");
-    if item.kind_label == "episode" {
+    if item.kind == MediaKind::Episode {
         media.kind_label = "series".to_string();
+        media.kind = MediaKind::Episode;
     }
     let play_media = media.clone();
     let play = on_play.clone();
@@ -628,6 +630,7 @@ mod tests {
         HistoryItem {
             title: "Title".to_string(),
             kind_label: kind.to_string(),
+            kind: MediaKind::from_legacy_label(kind).unwrap_or(MediaKind::Generic),
             episode_label: None,
             position_secs: position,
             played_at: 0,

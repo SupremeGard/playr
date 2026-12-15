@@ -634,6 +634,7 @@ mod tests {
     use super::*;
     use crate::vistora::navigation::Page;
     use crate::vistora::services::history_service::HistoryItem;
+    use crate::vistora::services::MediaKind;
 
     fn history_item(title: &str, episode_label: Option<&str>) -> HistoryItem {
         HistoryItem {
@@ -642,6 +643,11 @@ mod tests {
                 "episode".to_string()
             } else {
                 "movie".to_string()
+            },
+            kind: if episode_label.is_some() {
+                MediaKind::Episode
+            } else {
+                MediaKind::Movie
             },
             episode_label: episode_label.map(ToString::to_string),
             position_secs: None,

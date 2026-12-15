@@ -903,7 +903,7 @@ pub fn render(
 mod tests {
     use super::library_highlights;
     use crate::vistora::services::history_service::HistoryItem;
-    use crate::vistora::services::MediaRef;
+    use crate::vistora::services::{MediaKind, MediaRef};
 
     fn media(title: &str) -> MediaRef {
         MediaRef {
@@ -917,6 +917,7 @@ mod tests {
         HistoryItem {
             title: title.to_string(),
             kind_label: "movie".to_string(),
+            kind: MediaKind::Movie,
             episode_label: None,
             position_secs: duration.map(|d| d / 2),
             played_at,
