@@ -897,19 +897,6 @@ pub(crate) fn ensure_profile_containment(path: &Path) -> Result<(), String> {
     }
 }
 
-/// Whether `$PLAYR_PROFILE` is set to a non-blank but invalid slug
-/// (issue #51): the Vistora front doors check this so an invalid
-/// explicit env selection can never read/write the default profile's
-/// files through the tolerant core path helpers. The CLI keeps its
-/// tolerant behaviour (see [`env_profile`]); this is only the strict
-/// test the GUI layer layers on top.
-#[cfg_attr(not(feature = "vistora"), allow(dead_code))]
-#[must_use]
-pub(crate) fn env_profile_is_explicitly_invalid() -> bool {
-    env::var_os(PROFILE_ENV)
-        .is_some_and(|value| resolve_profile_strict(Some(&value.to_string_lossy())).is_err())
-}
-
 /// The profile selected by `$PLAYR_PROFILE` for this process, or `None`
 /// for the default profile when the variable is unset, blank, or not a
 /// valid slug (an invalid value is ignored, never used as a path part).

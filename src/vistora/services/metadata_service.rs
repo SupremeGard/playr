@@ -23,6 +23,7 @@ use std::time::{Duration, Instant};
 use serde_json::Value;
 use tracing::debug;
 
+use super::ProfileContext;
 use crate::search::{get_text, percent_encode, shared_agent};
 
 /// TMDB API base for v3 endpoints.
@@ -415,8 +416,8 @@ const fn combined_genre_name(id: i64) -> Option<&'static str> {
 /// Lets the UI distinguish "TMDB not configured" (hide TMDB sections,
 /// show a hint) from "configured but no results".
 #[must_use]
-pub fn has_api_key() -> bool {
-    api_key().is_some()
+pub fn has_api_key(ctx: &ProfileContext) -> bool {
+    api_key(ctx).is_some()
 }
 
 /// Resolve the effective TMDB key: the Settings value wins over the
@@ -450,22 +451,33 @@ fn resolve_api_key_from(
     resolve_api_key(configured, env_tmdb.or(env_playr))
 }
 
-/// In-process cache of the *resolved* TMDB key.
+/// In-process cache of the *resolved* TMDB key, keyed by profile slug.
 ///
-/// `Unresolved` means unpopulated; `Resolved(None)` is a cached "no key"
-/// so repeated calls never re-read the settings file or environment.
-/// The lock is held across the single-flight load on a miss only: that
-/// makes a concurrent invalidation either happen before the load (the
-/// load then re-reads fresh state) or after the store (clearing it), so
-/// a stale store can never overwrite an invalidation. The lock is held
+/// `Unresolved` means unpopulated; `Resolved { key: None, .. }` is a
+/// cached "no key" so repeated calls for the same slug never re-read
+/// the settings file or environment. A request for a different slug
+/// than the cached one reloads (each profile's settings file carries
+/// its own key; the boot ctx is process-stable, so in the app the
+/// slug never flips mid-session — the slug keying keeps the cache
+/// correct if it ever does, e.g. across tests). The lock is held
+/// across the single-flight load on a miss only: that makes a
+/// concurrent invalidation either happen before the load (the load
+/// then re-reads fresh state) or after the store (clearing it), so a
+/// stale store can never overwrite an invalidation. The lock is held
 /// only for that load itself on a miss — a cache hit drops it without
 /// any IO, and no network work happens under it. A poisoned lock is
-/// recovered rather than panicking — callers here never panic on failure.
+/// recovered rather than panicking — callers here never panic on
+/// failure.
 #[derive(Debug, Default)]
 enum CachedKey {
     #[default]
     Unresolved,
-    Resolved(Option<String>),
+    Resolved {
+        /// Slug the key was resolved for (`None` = default profile).
+        slug: Option<String>,
+        /// The resolved key (`None` = no key configured).
+        key: Option<String>,
+    },
 }
 
 #[derive(Debug, Default)]
@@ -474,16 +486,29 @@ struct ApiKeyCache {
 }
 
 impl ApiKeyCache {
-    fn get_or_load(&self, load: impl FnOnce() -> Option<String>) -> Option<String> {
+    fn get_or_load_for(
+        &self,
+        slug: Option<&str>,
+        load: impl FnOnce() -> Option<String>,
+    ) -> Option<String> {
         let mut slot = self
             .resolved
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let CachedKey::Resolved(cached) = &*slot {
-            return cached.clone();
+        if let CachedKey::Resolved {
+            slug: cached_slug,
+            key,
+        } = &*slot
+        {
+            if cached_slug.as_deref() == slug {
+                return key.clone();
+            }
         }
         let resolved = load();
-        *slot = CachedKey::Resolved(resolved.clone());
+        *slot = CachedKey::Resolved {
+            slug: slug.map(ToOwned::to_owned),
+            key: resolved.clone(),
+        };
         resolved
     }
 
@@ -525,17 +550,18 @@ pub(crate) fn invalidate_api_key_cache() {
 /// Resolve the key from disk + environment (the cache-miss path only):
 /// the persisted Settings value first, else `TMDB_API_KEY` / falling
 /// back to `PLAYR_TMDB_API_KEY`.
-fn load_resolved_api_key() -> Option<String> {
-    let configured = crate::vistora::services::settings_service::load().tmdb_api_key;
+fn load_resolved_api_key(ctx: &ProfileContext) -> Option<String> {
+    let configured = crate::vistora::services::settings_service::load(ctx).tmdb_api_key;
     let env_tmdb = std::env::var("TMDB_API_KEY").ok();
     let env_playr = std::env::var("PLAYR_TMDB_API_KEY").ok();
     resolve_api_key_from(configured.as_ref(), env_tmdb, env_playr)
 }
 
-/// TMDB API key: the cached resolved key (see [`ApiKeyCache`]); repeated
-/// calls are pure memory reads and never re-read the settings file.
-fn api_key() -> Option<String> {
-    api_key_cache().get_or_load(load_resolved_api_key)
+/// TMDB API key for `ctx`'s profile: the cached resolved key (see
+/// [`ApiKeyCache`], slug-keyed); repeated calls for the same slug are
+/// pure memory reads and never re-read the settings file.
+fn api_key(ctx: &ProfileContext) -> Option<String> {
+    api_key_cache().get_or_load_for(ctx.slug(), || load_resolved_api_key(ctx))
 }
 
 /// Append the (percent-encoded) API key to `url`, choosing `?` or `&`
@@ -945,8 +971,8 @@ fn details_cache() -> &'static TtlCache<TmdbTitle> {
 /// configured, the media type or query is unusable, or the request fails
 /// with nothing cached.
 #[must_use]
-pub fn search(query: &str, media_type: &str) -> Vec<TmdbTitle> {
-    search_with_year(query, media_type, None)
+pub fn search(ctx: &ProfileContext, query: &str, media_type: &str) -> Vec<TmdbTitle> {
+    search_with_year(ctx, query, media_type, None)
 }
 
 /// [`search`] with an optional single-year filter (issue #64): `year`
@@ -954,7 +980,12 @@ pub fn search(query: &str, media_type: &str) -> Vec<TmdbTitle> {
 /// the cache key, so a year-filtered search never serves an unfiltered
 /// cache entry. `None` is exactly [`search`].
 #[must_use]
-pub fn search_with_year(query: &str, media_type: &str, year: Option<i64>) -> Vec<TmdbTitle> {
+pub fn search_with_year(
+    ctx: &ProfileContext,
+    query: &str,
+    media_type: &str,
+    year: Option<i64>,
+) -> Vec<TmdbTitle> {
     let Some(kind) = normalize_media_type(media_type) else {
         debug!(
             media_type,
@@ -965,7 +996,7 @@ pub fn search_with_year(query: &str, media_type: &str, year: Option<i64>) -> Vec
     if query.trim().is_empty() {
         return Vec::new();
     }
-    let Some(key) = api_key() else {
+    let Some(key) = api_key(ctx) else {
         debug!("metadata: no TMDB API key configured; search skipped");
         return Vec::new();
     };
@@ -1041,11 +1072,11 @@ fn person_search_url(name: &str, key: &str) -> String {
 /// degradation when TMDB is unavailable (callers surface local hits
 /// and title search only).
 #[must_use]
-pub fn search_person(name: &str) -> Vec<TmdbTitle> {
+pub fn search_person(ctx: &ProfileContext, name: &str) -> Vec<TmdbTitle> {
     if name.trim().is_empty() {
         return Vec::new();
     }
-    let Some(key) = api_key() else {
+    let Some(key) = api_key(ctx) else {
         debug!("metadata: no TMDB API key configured; person search skipped");
         return Vec::new();
     };
@@ -1083,8 +1114,8 @@ fn trending_url(kind: &str, key: &str, page: u32) -> String {
 /// Today's trending titles, page 1 (the historical Home behaviour).
 /// See [`trending_page`].
 #[must_use]
-pub fn trending(media_type: &str) -> Vec<TmdbTitle> {
-    trending_page(media_type, 1).map_or_else(Vec::new, |page| page.titles)
+pub fn trending(ctx: &ProfileContext, media_type: &str) -> Vec<TmdbTitle> {
+    trending_page(ctx, media_type, 1).map_or_else(Vec::new, |page| page.titles)
 }
 
 /// One 1-based page of today's trending titles for `media_type`
@@ -1098,7 +1129,7 @@ pub fn trending(media_type: &str) -> Vec<TmdbTitle> {
 /// is unusable, or the request fails with nothing cached, so callers
 /// doing "load more" can keep their existing items and offer a retry.
 #[must_use]
-pub fn trending_page(media_type: &str, page: u32) -> Option<TmdbPage> {
+pub fn trending_page(ctx: &ProfileContext, media_type: &str, page: u32) -> Option<TmdbPage> {
     let Some(kind) = normalize_media_type(media_type) else {
         debug!(
             media_type,
@@ -1106,7 +1137,7 @@ pub fn trending_page(media_type: &str, page: u32) -> Option<TmdbPage> {
         );
         return None;
     };
-    let Some(key) = api_key() else {
+    let Some(key) = api_key(ctx) else {
         debug!("metadata: no TMDB API key configured; trending skipped");
         return None;
     };
@@ -1135,8 +1166,8 @@ fn popular_url(kind: &str, key: &str, page: u32) -> String {
 /// Popular titles, page 1 (the historical Home behaviour).
 /// See [`popular_page`].
 #[must_use]
-pub fn popular(media_type: &str) -> Vec<TmdbTitle> {
-    popular_page(media_type, 1).map_or_else(Vec::new, |page| page.titles)
+pub fn popular(ctx: &ProfileContext, media_type: &str) -> Vec<TmdbTitle> {
+    popular_page(ctx, media_type, 1).map_or_else(Vec::new, |page| page.titles)
 }
 
 /// One 1-based page of popular titles for `media_type` (`movie` or
@@ -1150,7 +1181,7 @@ pub fn popular(media_type: &str) -> Vec<TmdbTitle> {
 /// is unusable, or the request fails with nothing cached, so callers
 /// doing "load more" can keep their existing items and offer a retry.
 #[must_use]
-pub fn popular_page(media_type: &str, page: u32) -> Option<TmdbPage> {
+pub fn popular_page(ctx: &ProfileContext, media_type: &str, page: u32) -> Option<TmdbPage> {
     let Some(kind) = normalize_media_type(media_type) else {
         debug!(
             media_type,
@@ -1158,7 +1189,7 @@ pub fn popular_page(media_type: &str, page: u32) -> Option<TmdbPage> {
         );
         return None;
     };
-    let Some(key) = api_key() else {
+    let Some(key) = api_key(ctx) else {
         debug!("metadata: no TMDB API key configured; popular skipped");
         return None;
     };
@@ -1187,9 +1218,9 @@ pub fn popular_page(media_type: &str, page: u32) -> Option<TmdbPage> {
 /// type is unusable, the payload has no usable (non-adult) title, or the
 /// request fails with nothing cached.
 #[must_use]
-pub fn details(media_type: &str, id: i64) -> Option<TmdbTitle> {
+pub fn details(ctx: &ProfileContext, media_type: &str, id: i64) -> Option<TmdbTitle> {
     let kind = normalize_media_type(media_type)?;
-    let key = api_key()?;
+    let key = api_key(ctx)?;
     // The `?` here means `with_api_key` appends with `&`, keeping exactly
     // one `?` separator in the final URL.
     let base = format!("{API_BASE}/{kind}/{id}?append_to_response=credits");
@@ -1923,13 +1954,13 @@ mod tests {
 
         let cache = ApiKeyCache::default();
         let calls = Cell::new(0_usize);
-        let first = cache.get_or_load(|| {
+        let first = cache.get_or_load_for(None, || {
             calls.set(calls.get() + 1);
             Some(format!("key-{}", calls.get()))
         });
         assert_eq!(first.as_deref(), Some("key-1"));
         // Cache hit: the loader must not run again (no second disk read).
-        let second = cache.get_or_load(|| {
+        let second = cache.get_or_load_for(None, || {
             calls.set(calls.get() + 1);
             Some(format!("key-{}", calls.get()))
         });
@@ -1937,7 +1968,7 @@ mod tests {
         assert_eq!(calls.get(), 1);
 
         cache.invalidate();
-        let third = cache.get_or_load(|| {
+        let third = cache.get_or_load_for(None, || {
             calls.set(calls.get() + 1);
             Some(format!("key-{}", calls.get()))
         });
@@ -1953,7 +1984,7 @@ mod tests {
         let calls = Cell::new(0_usize);
         for _ in 0..3 {
             assert_eq!(
-                cache.get_or_load(|| {
+                cache.get_or_load_for(None, || {
                     calls.set(calls.get() + 1);
                     None
                 }),
@@ -1964,13 +1995,74 @@ mod tests {
         assert_eq!(calls.get(), 1);
         cache.invalidate();
         assert_eq!(
-            cache.get_or_load(|| {
+            cache.get_or_load_for(None, || {
                 calls.set(calls.get() + 1);
                 None
             }),
             None
         );
         assert_eq!(calls.get(), 2);
+    }
+
+    #[test]
+    fn api_key_cache_reloads_when_slug_changes() {
+        // Issue #85 S6: the cache is slug-keyed — a different slug
+        // reloads (each profile's settings carry their own key),
+        // the same slug hits, and flipping back reloads again
+        // (single-slot cache).
+        use std::cell::Cell;
+
+        let cache = ApiKeyCache::default();
+        let calls = Cell::new(0_usize);
+        let load = |calls: &Cell<usize>, label: &str| {
+            calls.set(calls.get() + 1);
+            Some(format!("{label}-{}", calls.get()))
+        };
+
+        assert_eq!(
+            cache
+                .get_or_load_for(Some("alice"), || load(&calls, "alice"))
+                .as_deref(),
+            Some("alice-1")
+        );
+        // Same slug: hit, loader does not run.
+        assert_eq!(
+            cache
+                .get_or_load_for(Some("alice"), || load(&calls, "alice"))
+                .as_deref(),
+            Some("alice-1")
+        );
+        assert_eq!(calls.get(), 1);
+        // Different slug: reloads and serves that profile's key.
+        assert_eq!(
+            cache
+                .get_or_load_for(Some("bob"), || load(&calls, "bob"))
+                .as_deref(),
+            Some("bob-2")
+        );
+        // Default profile (`None`) is its own slug key.
+        assert_eq!(
+            cache
+                .get_or_load_for(None, || load(&calls, "default"))
+                .as_deref(),
+            Some("default-3")
+        );
+        assert_eq!(
+            cache
+                .get_or_load_for(None, || load(&calls, "default"))
+                .as_deref(),
+            Some("default-3")
+        );
+        assert_eq!(calls.get(), 3);
+        // Flipping back to alice reloads (the single slot held bob,
+        // then default, meanwhile).
+        assert_eq!(
+            cache
+                .get_or_load_for(Some("alice"), || load(&calls, "alice"))
+                .as_deref(),
+            Some("alice-4")
+        );
+        assert_eq!(calls.get(), 4);
     }
 
     fn sample_title(id: i64) -> TmdbTitle {

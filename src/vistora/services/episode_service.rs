@@ -12,6 +12,7 @@
 //! does not read the history file itself.
 
 use super::error::{Result, ServiceError};
+use super::ProfileContext;
 use crate::tvmaze::{episodes, next_after, search_show, EpisodeInfo};
 use crate::vistora::services::artwork_service;
 
@@ -90,12 +91,16 @@ pub struct NextEpisode {
 ///   apart from "could not reach TVMaze".
 /// * The propagated TVMaze error text (as `ServiceError::Message`) when
 ///   the search request or the episode fetch fails.
-pub fn load_episodes(title: &str, watched: &[(u32, u32)]) -> Result<SeriesEpisodes> {
+pub fn load_episodes(
+    ctx: &ProfileContext,
+    title: &str,
+    watched: &[(u32, u32)],
+) -> Result<SeriesEpisodes> {
     let show = search_show(title)
         .map_err(|error| ServiceError::Message(error.to_string()))?
         .ok_or_else(|| ServiceError::Message(format!("No TVMaze match for \"{title}\"")))?;
     let infos = episodes(show.id).map_err(|error| ServiceError::Message(error.to_string()))?;
-    warm_episode_artwork(&infos);
+    warm_episode_artwork(ctx, &infos);
     Ok(SeriesEpisodes {
         show_name: show.name,
         show_id: show.id,
@@ -119,10 +124,10 @@ pub fn load_episodes(title: &str, watched: &[(u32, u32)]) -> Result<SeriesEpisod
 /// series cost no network. Results are discarded on purpose:
 /// [`EpisodeView::image`] keeps the remote URL and the render seam
 /// re-resolves it to the cached local path.
-fn warm_episode_artwork(infos: &[EpisodeInfo]) {
+fn warm_episode_artwork(ctx: &ProfileContext, infos: &[EpisodeInfo]) {
     for info in infos {
         if let Some(image) = &info.image {
-            let _ = artwork_service::fetch(image);
+            let _ = artwork_service::fetch(ctx, image);
         }
     }
 }
@@ -152,6 +157,11 @@ pub fn show_poster_url(title: &str) -> Option<String> {
 /// `--next` path uses.) `Ok(None)` here therefore means only: the show
 /// exists, and `(season, episode)` is at or after its last listed episode.
 ///
+/// `ctx` is threaded for signature consistency with [`load_episodes`]
+/// (issue #85 S6); this lookup itself reads no profile state — it is
+/// keyless TVMaze only and warms no artwork, so the context is
+/// currently unused here.
+///
 /// # Errors
 ///
 /// * `ServiceError::Message("No TVMaze match for ...")` when TVMaze has
@@ -159,7 +169,12 @@ pub fn show_poster_url(title: &str) -> Option<String> {
 ///   as in [`load_episodes`].
 /// * The propagated TVMaze error text (as `ServiceError::Message`) when
 ///   the search request or the episode fetch fails.
-pub fn next_episode(title: &str, season: u32, episode: u32) -> Result<Option<(u32, u32)>> {
+pub fn next_episode(
+    _ctx: &ProfileContext,
+    title: &str,
+    season: u32,
+    episode: u32,
+) -> Result<Option<(u32, u32)>> {
     let show = search_show(title)
         .map_err(|error| ServiceError::Message(error.to_string()))?
         .ok_or_else(|| ServiceError::Message(format!("No TVMaze match for \"{title}\"")))?;
@@ -176,6 +191,11 @@ pub type NeighborEpisodes = (Option<(u32, u32)>, Option<(u32, u32)>);
 /// (blocking — background executor only). `(next, prev)`: each is
 /// `None` when no listed episode exists on that side.
 ///
+/// `ctx` is threaded for signature consistency with [`load_episodes`]
+/// (issue #85 S6); this lookup itself reads no profile state — it is
+/// keyless TVMaze only and warms no artwork, so the context is
+/// currently unused here.
+///
 /// # Errors
 ///
 /// * `ServiceError::Message("No TVMaze match for ...")` when TVMaze has
@@ -183,7 +203,12 @@ pub type NeighborEpisodes = (Option<(u32, u32)>, Option<(u32, u32)>);
 ///   [`next_episode`].
 /// * The propagated TVMaze error text (as `ServiceError::Message`) when
 ///   the search request or the episode fetch fails.
-pub fn episode_neighbors(title: &str, season: u32, episode: u32) -> Result<NeighborEpisodes> {
+pub fn episode_neighbors(
+    _ctx: &ProfileContext,
+    title: &str,
+    season: u32,
+    episode: u32,
+) -> Result<NeighborEpisodes> {
     let show = search_show(title)
         .map_err(|error| ServiceError::Message(error.to_string()))?
         .ok_or_else(|| ServiceError::Message(format!("No TVMaze match for \"{title}\"")))?;

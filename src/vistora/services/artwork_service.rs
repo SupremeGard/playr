@@ -53,6 +53,8 @@ use std::time::{Duration, SystemTime};
 
 use tracing::debug;
 
+use super::ProfileContext;
+
 use crate::moderation_provider::{default_moderator, is_http_url, url_is_fetchable, ImageVerdict};
 use crate::search::shared_agent;
 use crate::tools::sha256_hex;
@@ -222,7 +224,7 @@ pub fn cached(url: &str) -> Option<PathBuf> {
 /// moderation layer). A cache hit was guard- and verdict-checked when
 /// it was written and is returned as-is, without re-judging the URL
 /// or re-downloading.
-pub fn fetch(url: &str) -> Option<PathBuf> {
+pub fn fetch(ctx: &ProfileContext, url: &str) -> Option<PathBuf> {
     if url.trim().is_empty() {
         debug!("artwork: refusing to fetch an empty URL");
         return None;
@@ -246,7 +248,7 @@ pub fn fetch(url: &str) -> Option<PathBuf> {
     // docs). A miss is the only path that grows the cache, and
     // `fetch` already runs on a background executor for every
     // caller, so this one-time synchronous scan stays off the UI.
-    sweep_cache_once_per_process();
+    sweep_cache_once_per_process(ctx);
     let bytes = download(url)?;
     if bytes.is_empty() {
         debug!(url, "artwork: download was empty");
@@ -309,8 +311,8 @@ fn moderation_blocks(url: &str) -> bool {
 /// Convenience alias for [`fetch`] for poster/backdrop URLs: the cached
 /// path if present, otherwise a fresh download. Same blocking contract
 /// as [`fetch`] — call from a background executor.
-pub fn poster_path(url: &str) -> Option<PathBuf> {
-    fetch(url)
+pub fn poster_path(ctx: &ProfileContext, url: &str) -> Option<PathBuf> {
+    fetch(ctx, url)
 }
 
 /// GET `url` as bytes with ureq (30 s global timeout via the shared
@@ -659,9 +661,14 @@ static CACHE_SWEEP_DONE: OnceLock<()> = OnceLock::new();
 /// explicit data flow (no mutable global; the `OnceLock` only
 /// bounds how often the file is read). A changed cap applies from
 /// the next process's first sweep.
-fn sweep_cache_once_per_process() {
+///
+/// Issue #85 S6: the settings are read through `ctx` (the first
+/// fetch's ctx wins for the process — the boot ctx is
+/// process-stable and a profile switch restarts the app, so the
+/// once-per-process cap read stays correct).
+fn sweep_cache_once_per_process(ctx: &ProfileContext) {
     CACHE_SWEEP_DONE.get_or_init(|| {
-        let cap_mib = super::settings_service::load().artwork_cache_cap_mib;
+        let cap_mib = super::settings_service::load(ctx).artwork_cache_cap_mib;
         sweep_cache_at(&cache_dir(), cap_bytes_for_mib(cap_mib), SystemTime::now());
     });
 }
@@ -1073,8 +1080,9 @@ mod tests {
             "https://localhost/issue13-ssrf-test.jpg",
             "http://printer.local/issue13-ssrf-test.jpg",
         ];
+        let ctx = ProfileContext::from_validated_slug(None);
         for url in blocked {
-            assert_eq!(fetch(url), None, "fetch must refuse: {url}");
+            assert_eq!(fetch(&ctx, url), None, "fetch must refuse: {url}");
             assert_eq!(cached(url), None, "no cache file may be written: {url}");
             assert!(
                 !local_path_for(url).exists(),

@@ -12,7 +12,7 @@ use super::services::search_recents;
 use super::services::MediaRef;
 use super::services::{
     artwork_service, episode_service, library_service, metadata_service, search_service,
-    visibility_service,
+    visibility_service, ProfileContext,
 };
 
 /// Search submit + recents state (issue #84 slice 4: extracted
@@ -161,6 +161,7 @@ impl ShellSearchState {
 /// `query_translation` docs); catalog hits carry no genre/cast fields,
 /// so genre/person constraints never filter them.
 pub(crate) fn run_title_search(
+    ctx: &ProfileContext,
     query: &str,
     quality_cap: Option<u32>,
     safe_filter: bool,
@@ -171,7 +172,7 @@ pub(crate) fn run_title_search(
     let catalog =
         search_service::search_catalog_structured(&structured, query, quality_cap, !safe_filter)?;
     let mut tmdb_refs: Vec<MediaRef> = Vec::new();
-    if metadata_service::has_api_key() {
+    if metadata_service::has_api_key(ctx) {
         let kinds: &[QueryKind] = match structured.kind {
             Some(kind) => match kind {
                 QueryKind::Movie => &[QueryKind::Movie],
@@ -183,15 +184,21 @@ pub(crate) fn run_title_search(
         let year = structured.single_year();
         for kind in kinds {
             for title in
-                metadata_service::search_with_year(text.as_str(), kind.tmdb_media_type(), year)
+                metadata_service::search_with_year(ctx, text.as_str(), kind.tmdb_media_type(), year)
             {
-                let poster = title.poster_url.as_deref().and_then(artwork_service::fetch);
+                let poster = title
+                    .poster_url
+                    .as_deref()
+                    .and_then(|url| artwork_service::fetch(ctx, url));
                 tmdb_refs.push(MediaRef::from_tmdb(&title, poster, None));
             }
         }
         for person in &structured.person_terms {
-            for title in metadata_service::search_person(person) {
-                let poster = title.poster_url.as_deref().and_then(artwork_service::fetch);
+            for title in metadata_service::search_person(ctx, person) {
+                let poster = title
+                    .poster_url
+                    .as_deref()
+                    .and_then(|url| artwork_service::fetch(ctx, url));
                 tmdb_refs.push(MediaRef::from_tmdb(&title, poster, None));
             }
         }
@@ -207,7 +214,7 @@ pub(crate) fn run_title_search(
     // hits it pre-filtered cover the catalog, this covers the local
     // copies and TMDB rows (blank/denylisted/tainted rows included).
     visibility_service::retain_visible_media_refs(&mut hits, !safe_filter);
-    enrich_posters(&mut hits, 24);
+    enrich_posters(ctx, &mut hits, 24);
     Ok(hits)
 }
 
@@ -220,7 +227,7 @@ pub(crate) fn run_title_search(
 /// (dozens of "Spider-Man: No Way Home" releases) share one lookup and
 /// one artwork download via the cache keyed by (kind, year, clean
 /// title). Blocking network — background executor only.
-pub(crate) fn enrich_posters(hits: &mut [MediaRef], budget: usize) {
+pub(crate) fn enrich_posters(ctx: &ProfileContext, hits: &mut [MediaRef], budget: usize) {
     let mut remaining = budget;
     let mut cache: std::collections::HashMap<String, Option<(String, f64)>> =
         std::collections::HashMap::new();
@@ -245,12 +252,12 @@ pub(crate) fn enrich_posters(hits: &mut [MediaRef], budget: usize) {
                 continue;
             }
             remaining -= 1;
-            let found = lookup_remote_poster(&query, hit.year, kind);
+            let found = lookup_remote_poster(ctx, &query, hit.year, kind);
             cache.insert(key, found.clone());
             found
         };
         if let Some((url, rating)) = resolved {
-            hit.poster_path = artwork_service::fetch(&url);
+            hit.poster_path = artwork_service::fetch(ctx, &url);
             if hit.rating.is_none() && rating > 0.0 {
                 hit.rating = Some(rating);
             }
@@ -297,12 +304,13 @@ pub(crate) fn exact_tmdb_poster<'a>(
 /// One remote poster lookup: TMDB -> TVMaze (series) -> Wikipedia.
 /// Returns `(poster_url, rating)` (rating 0.0 when the source has none).
 pub(crate) fn lookup_remote_poster(
+    ctx: &ProfileContext,
     query: &str,
     year: Option<i64>,
     kind: &str,
 ) -> Option<(String, f64)> {
-    if metadata_service::has_api_key() {
-        let results = metadata_service::search(query, kind);
+    if metadata_service::has_api_key(ctx) {
+        let results = metadata_service::search(ctx, query, kind);
         if let Some(title) = exact_tmdb_poster(&results, query, year, kind) {
             if let Some(url) = &title.poster_url {
                 return Some((url.clone(), title.rating));
@@ -324,13 +332,14 @@ pub(crate) fn lookup_remote_poster(
 /// files. Runs on the background executor (poster enrichment does
 /// network/filesystem work); a cancelled scan passes through.
 pub(crate) fn visible_indexed_outcome(
+    ctx: &ProfileContext,
     outcome: library_service::IndexedScanOutcome,
     allow_override: bool,
 ) -> library_service::IndexedScanOutcome {
     match outcome {
         library_service::IndexedScanOutcome::Complete(mut items, scan_report, mut sizes) => {
             visibility_service::retain_visible_media_refs(&mut items, allow_override);
-            enrich_posters(&mut items, 16);
+            enrich_posters(ctx, &mut items, 16);
             let visible_ids: std::collections::HashSet<&str> =
                 items.iter().map(|item| item.id.as_str()).collect();
             sizes.retain(|id, _size| visible_ids.contains(id.as_str()));

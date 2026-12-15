@@ -1462,10 +1462,17 @@ impl VistoraView {
             return; // issue #58: locked profiles load nothing
         }
         let allow_override = crate::moderation::admin_override();
+        // Boot-blocked (no ctx) mirrors `load_library`: fall back to
+        // the default-profile ctx so the tolerant core resolution
+        // still drives the TMDB key read.
+        let ctx = self
+            .profile_ctx()
+            .cloned()
+            .unwrap_or_else(|| ProfileContext::from_validated_slug(None));
         let task = cx.spawn(async move |this, cx| {
             let (movies, tv, popular_movies, popular_tv) = cx
                 .background_spawn(async move {
-                    if !metadata_service::has_api_key() {
+                    if !metadata_service::has_api_key(&ctx) {
                         return (Vec::new(), Vec::new(), Vec::new(), Vec::new());
                     }
                     let convert = |titles: Vec<metadata_service::TmdbTitle>| {
@@ -1476,17 +1483,19 @@ impl VistoraView {
                             })
                             .take(12)
                             .map(|title| {
-                                let poster =
-                                    title.poster_url.as_deref().and_then(artwork_service::fetch);
+                                let poster = title
+                                    .poster_url
+                                    .as_deref()
+                                    .and_then(|url| artwork_service::fetch(&ctx, url));
                                 MediaRef::from_tmdb(&title, poster, None)
                             })
                             .collect::<Vec<_>>()
                     };
                     (
-                        convert(metadata_service::trending("movie")),
-                        convert(metadata_service::trending("tv")),
-                        convert(metadata_service::popular("movie")),
-                        convert(metadata_service::popular("tv")),
+                        convert(metadata_service::trending(&ctx, "movie")),
+                        convert(metadata_service::trending(&ctx, "tv")),
+                        convert(metadata_service::popular(&ctx, "movie")),
+                        convert(metadata_service::popular(&ctx, "tv")),
                     )
                 })
                 .await;
@@ -1517,7 +1526,13 @@ impl VistoraView {
     /// loaded yet). No-op while a fetch runs, off-remote, without a
     /// TMDB key, or at the last page without a prior error to retry.
     fn load_more_explore(&mut self, cx: &mut Context<Self>) {
-        if !self.explore_ctl.can_load_more() || !metadata_service::has_api_key() {
+        // No ctx (boot-blocked) reads as "no key": TMDB sections stay
+        // hidden on the boot-blocked surface (explore is unreachable
+        // there in practice).
+        let has_key = self
+            .profile_ctx()
+            .is_some_and(metadata_service::has_api_key);
+        if !self.explore_ctl.can_load_more() || !has_key {
             return;
         }
         if self.explore_ctl.explore_catalog.is_empty() {
@@ -1546,7 +1561,14 @@ impl VistoraView {
         if !self.explore_ctl.explore_source.is_remote() {
             return;
         }
-        if !metadata_service::has_api_key() {
+        // No ctx (boot-blocked) reads as "no key" (see
+        // `load_more_explore`): the no-key branch hides TMDB sections.
+        let Some(ctx) = self.profile_ctx().cloned() else {
+            self.explore_ctl.note_no_api_key();
+            cx.notify();
+            return;
+        };
+        if !metadata_service::has_api_key(&ctx) {
             self.explore_ctl.note_no_api_key();
             cx.notify();
             return;
@@ -1567,10 +1589,10 @@ impl VistoraView {
                     for media_type in media_types {
                         let fetched = match source {
                             ExploreSource::Trending => {
-                                metadata_service::trending_page(media_type, page)
+                                metadata_service::trending_page(&ctx, media_type, page)
                             }
                             ExploreSource::Popular => {
-                                metadata_service::popular_page(media_type, page)
+                                metadata_service::popular_page(&ctx, media_type, page)
                             }
                             ExploreSource::Library => None,
                         };
@@ -1584,8 +1606,10 @@ impl VistoraView {
                                 ) {
                                     continue;
                                 }
-                                let poster =
-                                    title.poster_url.as_deref().and_then(artwork_service::fetch);
+                                let poster = title
+                                    .poster_url
+                                    .as_deref()
+                                    .and_then(|url| artwork_service::fetch(&ctx, url));
                                 items.push(MediaRef::from_tmdb(&title, poster, None));
                             }
                         }
@@ -1785,7 +1809,7 @@ impl VistoraView {
                         },
                     );
                     // Adult file names stay out of the library page.
-                    let outcome = visible_indexed_outcome(outcome, allow_override);
+                    let outcome = visible_indexed_outcome(&ctx, outcome, allow_override);
                     (dirs, outcome)
                 })
                 .await;
@@ -2091,6 +2115,12 @@ impl VistoraView {
             return;
         }
 
+        // `ctx` is `None` only while boot-blocked, where the search
+        // surface is unreachable; refuse before entering `Loading`
+        // so no search is left hanging.
+        let Some(ctx) = self.profile_ctx().cloned() else {
+            return;
+        };
         self.search_ctl.begin_loading(query.clone());
         self.bump_pool_rev();
         if navigation_away_should_close_player(
@@ -2109,7 +2139,13 @@ impl VistoraView {
             let query_for_search = query.clone();
             let result = cx
                 .background_spawn(async move {
-                    run_title_search(&query_for_search, quality_cap, safe_filter, &settings_dirs)
+                    run_title_search(
+                        &ctx,
+                        &query_for_search,
+                        quality_cap,
+                        safe_filter,
+                        &settings_dirs,
+                    )
                 })
                 .await;
             let kind = "Title search · Local Library first, then catalog".to_string();
@@ -2134,16 +2170,24 @@ impl VistoraView {
         let Some((kind, tmdb_id)) = parse_tmdb_id(&media.id) else {
             return;
         };
+        // `ctx` is `None` only while boot-blocked, where the details
+        // surface is unreachable; skip the spawn defensively.
+        let Some(ctx) = self.profile_ctx().cloned() else {
+            return;
+        };
         let selected_id = media.id.clone();
         let task = cx.spawn(async move |this, cx| {
             let enriched = cx
                 .background_spawn(async move {
-                    let title = metadata_service::details(&kind, tmdb_id)?;
-                    let poster = title.poster_url.as_deref().and_then(artwork_service::fetch);
+                    let title = metadata_service::details(&ctx, &kind, tmdb_id)?;
+                    let poster = title
+                        .poster_url
+                        .as_deref()
+                        .and_then(|url| artwork_service::fetch(&ctx, url));
                     let backdrop = title
                         .backdrop_url
                         .as_deref()
-                        .and_then(artwork_service::fetch);
+                        .and_then(|url| artwork_service::fetch(&ctx, url));
                     Some(MediaRef::from_tmdb(&title, poster, backdrop))
                 })
                 .await;
@@ -2174,12 +2218,12 @@ impl VistoraView {
                     let (result, poster) = cx
                         .background_spawn(async move {
                             let watched = history_service::watched_episodes(&ctx, &bg_title);
-                            match episode_service::load_episodes(&bg_title, &watched) {
+                            match episode_service::load_episodes(&ctx, &bg_title, &watched) {
                                 Ok(series) => {
                                     let poster = series
                                         .poster_url
                                         .as_deref()
-                                        .and_then(artwork_service::fetch);
+                                        .and_then(|url| artwork_service::fetch(&ctx, url));
                                     (Ok(series), poster)
                                 }
                                 Err(error) => (Err(error), None),
@@ -3685,7 +3729,10 @@ impl VistoraView {
         if self.profiles_ctl.profile_boot_error.is_some() {
             return; // issue #51: blocked boot writes no settings
         }
-        if let Err(error) = settings_service::save(&self.settings_ctl.settings) {
+        let Some(ctx) = self.profile_ctx().cloned() else {
+            return;
+        };
+        if let Err(error) = settings_service::save(&ctx, &self.settings_ctl.settings) {
             tracing::warn!("could not persist playback prefs: {error}");
         }
     }
@@ -3816,11 +3863,16 @@ impl VistoraView {
         let generation = self.player_ctl.serve_generation;
         let title = media.title.clone();
         let (season, episode) = coords;
+        // `ctx` is `None` only while boot-blocked, where playback is
+        // unreachable; skip the resolve defensively (flags stay hidden).
+        let Some(ctx) = self.profile_ctx().cloned() else {
+            return;
+        };
         let task = cx.spawn(async move |this, cx| {
             let bg_title = title.clone();
             let resolved = cx
                 .background_spawn(async move {
-                    episode_service::episode_neighbors(&bg_title, season, episode)
+                    episode_service::episode_neighbors(&ctx, &bg_title, season, episode)
                 })
                 .await;
             let _ = this.update(cx, move |view, cx| {
@@ -3887,11 +3939,16 @@ impl VistoraView {
         let generation = self.player_ctl.serve_generation;
         let title = media.title.clone();
         let (season, episode) = coords;
+        // `ctx` is `None` only while boot-blocked, where playback is
+        // unreachable; skip the navigation defensively.
+        let Some(ctx) = self.profile_ctx().cloned() else {
+            return;
+        };
         let task = cx.spawn(async move |this, cx| {
             let bg_title = title.clone();
             let resolved = cx
                 .background_spawn(async move {
-                    episode_service::episode_neighbors(&bg_title, season, episode)
+                    episode_service::episode_neighbors(&ctx, &bg_title, season, episode)
                 })
                 .await;
             let _ = this.update_in(cx, move |view, window, cx| {
@@ -4569,13 +4626,19 @@ impl VistoraView {
         // Slow path: resolve the verified next episode in the
         // background over the TVMaze list (cached on disk by
         // `tvmaze::episodes`). Never guess S/E+1 from history.
+        // `ctx` is `None` only while boot-blocked, where playback is
+        // unreachable; skip the resolve defensively (the attempt is
+        // already consumed, so autoplay simply stops).
+        let Some(ctx) = self.profile_ctx().cloned() else {
+            return;
+        };
         let title = media.title.clone();
         let (season, episode) = coords;
         let task = cx.spawn(async move |this, cx| {
             let bg_title = title.clone();
             let resolved = cx
                 .background_spawn(async move {
-                    episode_service::next_episode(&bg_title, season, episode)
+                    episode_service::next_episode(&ctx, &bg_title, season, episode)
                 })
                 .await;
             let _ = this.update_in(cx, move |view, window, cx| {
@@ -5557,7 +5620,9 @@ impl VistoraView {
                 state: &self.explore_ctl.explore_remote_state,
                 loading_more: self.explore_ctl.explore_loading_more,
                 load_error: self.explore_ctl.explore_load_error.as_deref(),
-                has_key: metadata_service::has_api_key(),
+                has_key: self
+                    .profile_ctx()
+                    .is_some_and(metadata_service::has_api_key),
             },
             handlers.set_explore_source.clone(),
             handlers.load_more_explore.clone(),
@@ -6761,7 +6826,11 @@ impl VistoraView {
                     // file names another profile (backups are
                     // active-profile state; see storage docs).
                     let active_slug = view.settings_ctl.settings.profile.clone();
-                    let mut loaded = settings_service::load();
+                    // No ctx (boot-blocked) loads defaults, matching
+                    // the recents/watchlist reload below staying empty.
+                    let mut loaded = view
+                        .profile_ctx()
+                        .map_or_else(UserSettings::default, settings_service::load);
                     loaded.profile = active_slug;
                     view.settings_ctl.settings = loaded;
                     view.seed_settings_inputs(window, cx);
@@ -6874,6 +6943,11 @@ impl VistoraView {
             cx.notify();
             return; // issue #58: a locked profile writes nothing
         }
+        // `ctx` is `None` only while boot-blocked, already returned
+        // on above; this is defensive.
+        let Some(ctx) = self.profile_ctx().cloned() else {
+            return;
+        };
         let read = |input: &Entity<InputState>, cx: &mut Context<Self>| {
             input.read(cx).value().trim().to_string()
         };
@@ -6893,7 +6967,7 @@ impl VistoraView {
             &vpn,
             &artwork_cap_raw,
         );
-        match settings_service::save(&settings) {
+        match settings_service::save(&ctx, &settings) {
             Ok(()) => {
                 self.settings_ctl.settings = settings;
                 self.set_status(if cap_invalid {

@@ -76,8 +76,9 @@ pub type LoadMoreHandler = Rc<dyn Fn(&mut Window, &mut App)>;
 pub type ToggleFiltersHandler = Rc<dyn Fn(&mut Window, &mut App)>;
 
 /// Remote-source render inputs: the accumulated pages plus the fetch
-/// lifecycle. `has_key` is the shell's `metadata_service::has_api_key()`
-/// snapshot — when false the page names the missing TMDB key instead of
+/// lifecycle. `has_key` is the shell's
+/// `metadata_service::has_api_key(ctx)` snapshot for the boot-resolved
+/// profile — when false the page names the missing TMDB key instead of
 /// inventing rows.
 pub struct RemoteExplore<'a> {
     /// Accumulated, deduplicated titles loaded so far.

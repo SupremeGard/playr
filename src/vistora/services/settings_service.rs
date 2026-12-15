@@ -43,7 +43,7 @@ use super::catalog_service::{
 };
 use super::error::{Result, ServiceError};
 use super::playback_decision::PlaybackMode;
-use super::{profile_scoped_path, save_json_to};
+use super::{profile_scoped_path, save_json_to, ProfileContext};
 use crate::history;
 use crate::media::Height;
 
@@ -584,7 +584,14 @@ fn load_for_boot_from(
     }
 }
 
-/// Load the settings; a missing/corrupt file loads as the default.
+/// Load the settings for `ctx`'s profile; a missing/corrupt file
+/// loads as the default.
+///
+/// The file is `ctx.path(SETTINGS_FILE)` — the boot-resolved profile
+/// (see [`load_for_boot`], the boot resolution point) selects it, so
+/// no process-env profile is re-read mid-session. Containment is
+/// still validated: a symlinked `profiles/<slug>` (or an escaping
+/// path) yields the default rather than following the link.
 ///
 /// Per-field fallbacks apply (see [`from_json_value`]), so the result
 /// always passes [`UserSettings::validate`]. A file that exists but is
@@ -593,14 +600,8 @@ fn load_for_boot_from(
 /// default is returned, so the next [`save`] cannot destroy the only
 /// copy; a missing or otherwise unreadable file quarantines nothing.
 #[must_use]
-pub fn load() -> UserSettings {
-    // Issue #51 front-door guard: an explicitly invalid
-    // `$PLAYR_PROFILE` (or a symlinked profile dir) must not read the
-    // default profile's file through the tolerant path helpers.
-    if history::env_profile_is_explicitly_invalid() {
-        return UserSettings::default();
-    }
-    let path = settings_path();
+pub fn load(ctx: &ProfileContext) -> UserSettings {
+    let path = ctx.path(SETTINGS_FILE);
     if history::validate_profile_containment(&path).is_err() {
         return UserSettings::default();
     }
@@ -625,7 +626,8 @@ fn load_from(path: &Path) -> UserSettings {
     }
 }
 
-/// Persist `settings` atomically (sibling temp file + rename).
+/// Persist `settings` for `ctx`'s profile atomically (sibling temp
+/// file + rename).
 ///
 /// The normalized form is validated before anything touches disk and is
 /// what gets written. On a successful persist the metadata service's
@@ -642,17 +644,19 @@ fn load_from(path: &Path) -> UserSettings {
 /// a no-op.
 ///
 /// # Errors
-/// `ServiceError::InvalidProfile` when `$PLAYR_PROFILE` is explicitly
-/// invalid, `ServiceError::Message` when validation fails, or
+/// `ServiceError::InvalidProfile` when `settings.profile` does not
+/// match `ctx`'s slug (a mismatched save would write one profile's
+/// settings into another profile's file, or the default profile's
+/// file), `ServiceError::Message` when validation fails, or
 /// `ServiceError::Containment` / `ServiceError::Io` /
 /// `ServiceError::Json` when the file cannot be written.
-pub fn save(settings: &UserSettings) -> Result<()> {
-    if history::env_profile_is_explicitly_invalid() {
+pub fn save(ctx: &ProfileContext, settings: &UserSettings) -> Result<()> {
+    if crate::history::parse_profile_value(Some(&settings.profile)).as_deref() != ctx.slug() {
         return Err(ServiceError::InvalidProfile {
             env: history::PROFILE_ENV,
         });
     }
-    save_to(&settings_path(), settings)?;
+    save_to(&ctx.path(SETTINGS_FILE), settings)?;
     // The file changed: drop the metadata service's cached resolved
     // TMDB key so its next call re-reads settings (and the env vars).
     // Invalidation happens only here, after `save_to`'s rename has
@@ -662,9 +666,9 @@ pub fn save(settings: &UserSettings) -> Result<()> {
 }
 
 /// Write `settings` to `path` atomically (sibling temp file + rename);
-/// the seam [`save`] delegates to with [`settings_path`], split out so
-/// the write — in particular its unix `0600` permissions — is testable
-/// against a tempdir without touching the process-global path.
+/// the seam [`save`] delegates to with `ctx.path(SETTINGS_FILE)`, split
+/// out so the write — in particular its unix `0600` permissions — is
+/// testable against a tempdir without touching the process-global path.
 ///
 /// The mode is set on the temp file *before* the rename, so it carries
 /// onto `path`; tightening an existing loose destination is a side
@@ -883,7 +887,7 @@ mod tests {
 
     use serde_json::json;
 
-    use super::super::corrupt_backups;
+    use super::super::{corrupt_backups, StateHomeGuard};
     use super::*;
 
     fn populated() -> UserSettings {
@@ -1436,6 +1440,56 @@ mod tests {
     }
 
     #[test]
+    fn save_refuses_slug_mismatch_and_roundtrips_matching_ctx() {
+        // Issue #85 S6: `save(ctx, settings)` writes only when the
+        // settings' profile matches the ctx slug; a mismatch is
+        // `InvalidProfile` and writes nothing (never another
+        // profile's file, never the default profile's file).
+        let dir = tempfile::tempdir().expect("tempdir");
+        let _state_home = StateHomeGuard::set(dir.path());
+        let alice_ctx = ProfileContext::from_validated_slug(Some("alice".to_string()));
+        let alice = UserSettings {
+            profile: "alice".to_string(),
+            player: "mpv".to_string(),
+            ..UserSettings::default()
+        };
+
+        // Named settings under the default ctx, and another slug
+        // under alice's ctx, both refuse before touching disk.
+        let default_ctx = ProfileContext::from_validated_slug(None);
+        let refused = save(&default_ctx, &alice).expect_err("named settings under default ctx");
+        assert!(
+            matches!(refused, ServiceError::InvalidProfile { .. }),
+            "expected InvalidProfile, got {refused:?}"
+        );
+        let bob = UserSettings {
+            profile: "bob".to_string(),
+            ..alice.clone()
+        };
+        let refused = save(&alice_ctx, &bob).expect_err("bob settings under alice ctx");
+        assert!(
+            matches!(refused, ServiceError::InvalidProfile { .. }),
+            "expected InvalidProfile, got {refused:?}"
+        );
+        assert!(
+            !alice_ctx.path(SETTINGS_FILE).exists(),
+            "refused saves write nothing"
+        );
+        assert!(
+            !default_ctx.path(SETTINGS_FILE).exists(),
+            "refused saves write no default-profile file either"
+        );
+
+        // Matching named ctx saves and loads back through the same ctx.
+        save(&alice_ctx, &alice).expect("matching named save");
+        assert_eq!(load(&alice_ctx), alice.normalized());
+
+        // Matching default ctx (empty profile) saves and loads back.
+        save(&default_ctx, &UserSettings::default()).expect("matching default save");
+        assert_eq!(load(&default_ctx), UserSettings::default());
+    }
+
+    #[test]
     fn settings_path_for_profile_keeps_default_canonical_and_nests_named() {
         let canonical_dir = history::canonical_history_path()
             .parent()
@@ -1879,9 +1933,10 @@ mod tests {
     /// the destination, tightening a pre-existing loose file as well
     /// as a stale loose temp file.
     ///
-    /// `save` itself resolves the process-global [`settings_path`], so
-    /// this exercises the extracted write helper (`save_to`, the seam
-    /// `save` delegates to) against a tempdir instead of mutating any
+    /// `save` itself resolves its path from the profile context
+    /// against the process-global state home, so this exercises the
+    /// extracted write helper (`save_to`, the seam `save` delegates
+    /// to) against a tempdir instead of mutating any
     /// environment/global path.
     #[cfg(unix)]
     #[test]
