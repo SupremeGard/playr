@@ -17,8 +17,6 @@
 
 use std::thread;
 
-use clap::Parser as _;
-
 use crate::cli::Cli;
 
 use super::playback_decision::{assess, CompatStatus};
@@ -36,8 +34,8 @@ pub struct PlayRequest {
     pub player: Option<String>,
     /// Optional subtitle language (`--sub-lang`, torrent plays).
     pub subtitle_lang: Option<String>,
-    /// Optional yt-dlp binary (`--ytdlp-bin`, always emitted explicitly so
-    /// `PLAYR_YTDLP` cannot override the UI choice; `None` emits the bare
+    /// Optional yt-dlp binary (`--ytdlp-bin`, always set explicitly so
+    /// `PLAYR_YTDLP` cannot override the UI choice; `None` sets the bare
     /// `"yt-dlp"`, keeping the managed-copy fallback in
     /// `tools::resolve_ytdlp_bin`).
     pub ytdlp_bin: Option<String>,
@@ -311,52 +309,56 @@ pub enum ServeOutcome {
     },
 }
 
-/// Serializes the environment-scrubbed parse window in [`play`]: only one
-/// playback thread may be inside `Cli::try_parse_from` at a time, so
-/// concurrent plays cannot interleave their save/remove/restore of the
-/// `PLAYR_*` variables.
-static PARSE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
-/// Temporarily removes named environment variables, restoring their saved
-/// values on drop.
+/// Build the [`Cli`] for a GUI play directly from `request`, field by
+/// field (clap defaults for every field the request does not carry).
 ///
-/// This is a parse-window guard only: it lives solely around
-/// `Cli::try_parse_from` and is dropped (restoring the environment) before
-/// `crate::run` executes, so playback itself runs with the ambient
-/// environment untouched. Concurrent GUI plays are serialized at parse
-/// time by [`PARSE_LOCK`]; a residual race remains if some other thread
-/// reads these variables during the parse window — accepted and
-/// documented here, as the window is brief and the variables only feed
-/// this parse.
-struct EnvGuard {
-    /// Saved `(name, previous value)` pairs, in removal order.
-    saved: Vec<(&'static str, Option<std::ffi::OsString>)>,
-}
-
-impl EnvGuard {
-    /// Save and remove each named variable; [`Drop`] restores them.
-    #[must_use]
-    fn removing(names: impl IntoIterator<Item = &'static str>) -> Self {
-        let saved = names
-            .into_iter()
-            .map(|name| {
-                let value = std::env::var_os(name);
-                std::env::remove_var(name);
-                (name, value)
-            })
-            .collect();
-        Self { saved }
-    }
-}
-
-impl Drop for EnvGuard {
-    fn drop(&mut self) {
-        for (name, value) in &self.saved {
-            match value {
-                Some(value) => std::env::set_var(name, value),
-                None => std::env::remove_var(name),
-            }
-        }
+/// UI settings are authoritative by construction: with no parsing,
+/// ambient `PLAYR_*` variables cannot leak into GUI plays — `sub_pick`
+/// is always `None` (the UI has no sub-pick setting) and `vpn_iface` /
+/// `sub_lang` come from the request only. The resume position rides as
+/// trailing `player_args` via [`start_args`] (empty when no resume
+/// applies), which `crate::run` forwards verbatim to the player.
+#[must_use]
+fn cli_for_request(request: &PlayRequest) -> Cli {
+    Cli {
+        command: None,
+        target: Some(request.target.clone()),
+        player: request.player.clone().unwrap_or_else(|| "vlc".to_string()),
+        quality: request.quality_cap.and_then(crate::media::Height::new),
+        season: None,
+        episode: None,
+        next: false,
+        continue_playback: false,
+        audio: false,
+        download: false,
+        to: None,
+        print_url: false,
+        serve: false,
+        list_formats: false,
+        pipe: false,
+        no_ytdlp: false,
+        no_search: false,
+        no_library: false,
+        no_torrent: false,
+        allow_adult: false,
+        library: Vec::new(),
+        keep: false,
+        dry_run: false,
+        verbose: 0,
+        ytdlp_args: Vec::new(),
+        cookies: None,
+        ytdlp_bin: request
+            .ytdlp_bin
+            .clone()
+            .unwrap_or_else(|| "yt-dlp".to_string()),
+        vpn_iface: request.vpn_iface.clone(),
+        allow_no_vpn: false,
+        torrent_file: None,
+        sub_lang: request.subtitle_lang.clone(),
+        sub_pick: None,
+        player_args: request.start_position_secs.map_or_else(Vec::new, |secs| {
+            start_args(request.player.as_deref().unwrap_or("vlc"), secs)
+        }),
     }
 }
 
@@ -364,81 +366,18 @@ impl Drop for EnvGuard {
 /// reported through `on_done` (called on that thread — marshal back to GPUI
 /// via the caller's channel/weak entity).
 ///
-/// UI settings are authoritative over `PLAYR_SUB_LANG`, `PLAYR_SUB_PICK`
-/// and `PLAYR_YTDLP` for GUI plays (CLI plays are unchanged): `--ytdlp-bin`
-/// is always emitted explicitly, and the parse runs under a process-wide
-/// parse lock with an environment guard that hides `PLAYR_SUB_PICK` (the
-/// UI has no sub-pick setting) and — only when the request carries no
-/// subtitle language — `PLAYR_SUB_LANG`, restoring both before
-/// `crate::run` runs.
+/// UI settings are authoritative by construction: [`cli_for_request`]
+/// builds the [`Cli`] directly with every field explicit (`sub_pick`
+/// always `None`, `vpn_iface`/`sub_lang` from the request only), so no
+/// parsing happens and ambient `PLAYR_*` environment variables cannot
+/// leak into GUI plays through parsing. CLI plays are unchanged and
+/// still go through real parsing in `main`.
 pub fn play(request: PlayRequest, on_done: impl FnOnce(PlaybackEvent) + Send + 'static) {
     thread::spawn(move || {
         let title = request.title.clone();
-        let mut argv: Vec<String> = vec!["playr".to_string()];
-        if let Some(player) = &request.player {
-            argv.push("--player".to_string());
-            argv.push(player.clone());
-        }
-        if let Some(cap) = request.quality_cap {
-            argv.push("--quality".to_string());
-            argv.push(cap.to_string());
-        }
-        if let Some(lang) = &request.subtitle_lang {
-            argv.push("--sub-lang".to_string());
-            argv.push(lang.clone());
-        }
-        // Always explicit, so `PLAYR_YTDLP` cannot override the UI choice
-        // (explicit argv beats env in clap); the bare `"yt-dlp"` keeps the
-        // managed-copy fallback in `tools::resolve_ytdlp_bin`.
-        argv.push("--ytdlp-bin".to_string());
-        argv.push(
-            request
-                .ytdlp_bin
-                .clone()
-                .unwrap_or_else(|| "yt-dlp".to_string()),
-        );
-        if let Some(iface) = &request.vpn_iface {
-            argv.push("--vpn-iface".to_string());
-            argv.push(iface.clone());
-        }
-        argv.push(request.target.clone());
-        // Resume position as trailing player args. Plumbing: everything
-        // after `--` is captured by `Cli::player_args`
-        // (`#[arg(last = true)]` in cli.rs) and `crate::run` forwards
-        // it verbatim as the player command's `extra` args
-        // (`Player::play_from`, before the target) on the direct,
-        // merged and embedded-magnet paths. With no `--player` the
-        // CLI default is `vlc`, hence the `unwrap_or("vlc")` sniff.
-        if let Some(secs) = request.start_position_secs {
-            let player_cmd = request.player.as_deref().unwrap_or("vlc");
-            let resume = start_args(player_cmd, secs);
-            if !resume.is_empty() {
-                argv.push("--".to_string());
-                argv.extend(resume);
-            }
-        }
-        // Parse under the lock with the leaking `PLAYR_*` variables hidden;
-        // the guard (and lock) drop at the end of this block, restoring
-        // the environment before `crate::run` executes.
-        let parse_result = {
-            let _lock = PARSE_LOCK
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let mut scrubbed: Vec<&'static str> = vec!["PLAYR_SUB_PICK"];
-            if request.subtitle_lang.is_none() {
-                scrubbed.push("PLAYR_SUB_LANG");
-            }
-            if request.vpn_iface.is_none() {
-                scrubbed.push("PLAYR_VPN_IFACE");
-            }
-            let _guard = EnvGuard::removing(scrubbed);
-            Cli::try_parse_from(&argv)
-        };
-        let outcome = match parse_result {
-            Ok(cli) => match crate::run(&cli) {
-                Ok(()) => "Finished".to_string(),
-                Err(error) => error.to_string(),
-            },
+        let cli = cli_for_request(&request);
+        let outcome = match crate::run(&cli) {
+            Ok(()) => "Finished".to_string(),
             Err(error) => error.to_string(),
         };
         on_done(PlaybackEvent::Finished { title, outcome });
@@ -951,8 +890,8 @@ mod tests {
     use clap::Parser as _;
 
     use super::{
-        final_serve_outcome, remember_fallback, served_disposition, start_args, ServeOutcome,
-        ServedDisposition,
+        cli_for_request, final_serve_outcome, remember_fallback, served_disposition, start_args,
+        PlayRequest, ServeOutcome, ServedDisposition,
     };
     use crate::cli::Cli;
 
@@ -1109,5 +1048,53 @@ mod tests {
         let cli = Cli::try_parse_from(["playr", "--player", "totem", "https://example.com/a.mp4"])
             .expect("argv parses");
         assert_eq!(cli.player_args.len(), 0);
+    }
+
+    #[test]
+    fn cli_for_request_defaults_unset_request_fields() {
+        let request = PlayRequest::new("https://example.com/a.mp4", "Example");
+        let cli = cli_for_request(&request);
+        assert!(cli.command.is_none());
+        assert_eq!(cli.target.as_deref(), Some("https://example.com/a.mp4"));
+        assert_eq!(cli.player, "vlc");
+        assert_eq!(cli.quality, None);
+        assert_eq!(cli.ytdlp_bin, "yt-dlp");
+        assert_eq!(cli.sub_lang, None);
+        assert_eq!(cli.sub_pick, None);
+        assert_eq!(cli.vpn_iface, None);
+        assert_eq!(cli.player_args.len(), 0);
+    }
+
+    #[test]
+    fn cli_for_request_passes_explicit_fields_through() {
+        let mut request = PlayRequest::new("magnet:?xt=urn:btih:abc", "Sintel");
+        request.player = Some("mpv".to_string());
+        request.quality_cap = Some(720);
+        request.subtitle_lang = Some("en".to_string());
+        request.vpn_iface = Some("wg0".to_string());
+        request.ytdlp_bin = Some("/x/yt-dlp".to_string());
+        let cli = cli_for_request(&request);
+        assert_eq!(cli.target.as_deref(), Some("magnet:?xt=urn:btih:abc"));
+        assert_eq!(cli.player, "mpv");
+        assert_eq!(cli.quality, crate::media::Height::new(720));
+        assert_eq!(cli.sub_lang.as_deref(), Some("en"));
+        assert_eq!(cli.vpn_iface.as_deref(), Some("wg0"));
+        assert_eq!(cli.ytdlp_bin, "/x/yt-dlp");
+        assert_eq!(cli.sub_pick, None);
+    }
+
+    #[test]
+    fn cli_for_request_resumes_via_start_args() {
+        let mut request = PlayRequest::new("https://example.com/a.mp4", "Example");
+        request.start_position_secs = Some(3723.0);
+        assert_eq!(
+            cli_for_request(&request).player_args,
+            start_args("vlc", 3723.0)
+        );
+        request.player = Some("mpv".to_string());
+        assert_eq!(
+            cli_for_request(&request).player_args,
+            start_args("mpv", 3723.0)
+        );
     }
 }
