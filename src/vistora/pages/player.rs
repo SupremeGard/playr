@@ -351,6 +351,19 @@ impl PlayerUiState {
             seek_drag: None,
         }
     }
+
+    /// Latch the unsupported-media failure page: embedding is dead
+    /// for this session (#84: moved from the shell; the shell
+    /// computes `offer` from `playback_mode`, and the external
+    /// offer/reason are present only when it is true).
+    pub fn latch_embed_failure(&mut self, offer: bool, note: String, reason: Option<String>) {
+        self.can_embed = false;
+        self.embed_note = Some(note);
+        self.external_allowed = offer;
+        self.fallback_reason = if offer { reason } else { None };
+        self.error_note = None;
+        self.buffering = false;
+    }
 }
 
 /// Subtitle delay step and limit, in seconds (issue #35).
@@ -2151,6 +2164,42 @@ mod tests {
         let default = PlayerUiState::default();
         assert_eq!(default.fallback_reason, None);
         assert_eq!(default.error_note, None);
+    }
+
+    #[test]
+    fn latch_embed_failure_with_offer_keeps_reason_and_external_player() {
+        let mut state = PlayerUiState {
+            error_note: Some("temporary".to_string()),
+            buffering: true,
+            ..PlayerUiState::default()
+        };
+
+        state.latch_embed_failure(true, "note".to_string(), Some("reason".to_string()));
+
+        assert!(!state.can_embed);
+        assert_eq!(state.embed_note.as_deref(), Some("note"));
+        assert!(state.external_allowed);
+        assert_eq!(state.fallback_reason.as_deref(), Some("reason"));
+        assert_eq!(state.error_note, None);
+        assert!(!state.buffering);
+    }
+
+    #[test]
+    fn latch_embed_failure_without_offer_drops_reason_and_external_player() {
+        let mut state = PlayerUiState {
+            error_note: Some("temporary".to_string()),
+            buffering: true,
+            ..PlayerUiState::default()
+        };
+
+        state.latch_embed_failure(false, "note".to_string(), Some("reason".to_string()));
+
+        assert!(!state.can_embed);
+        assert_eq!(state.embed_note.as_deref(), Some("note"));
+        assert!(!state.external_allowed);
+        assert_eq!(state.fallback_reason, None);
+        assert_eq!(state.error_note, None);
+        assert!(!state.buffering);
     }
 
     #[test]

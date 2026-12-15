@@ -1745,7 +1745,7 @@ fn parse_player_snapshot(state: &serde_json::Value) -> PlayerSnapshot {
 /// Reconcile the page-authoritative snapshot fields (`vol`,
 /// `muted`, `ended`, `rate`) into the UI state, mirroring how
 /// position/duration/paused are reconciled in
-/// [`VistoraView::apply_player_snapshot`]: when a field is present
+/// [`PlayerShellState::apply_player_snapshot`]: when a field is present
 /// the page wins (overwriting optimistic Rust writes from transport
 /// buttons); when it is missing (`None` — older cached page or the
 /// `{}` not-ready poll) the current UI value is left untouched.
@@ -2606,6 +2606,17 @@ struct PlayerShellState {
     serve_generation: u64,
 }
 
+/// Outcome of consuming a pending stored audio-track seed on a
+/// polled snapshot (#84): `Pending` keeps the seed armed,
+/// `Applied(index)` selected that track, `Cleared` consumed the
+/// seed without a usable index.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AudioSeed {
+    Pending,
+    Applied(usize),
+    Cleared,
+}
+
 impl PlayerShellState {
     /// Reset the playback-session fields for a closed player
     /// (#84 slice 16: the shell records the session's facts first,
@@ -2653,6 +2664,267 @@ impl PlayerShellState {
                 let _ = std::fs::remove_file(path);
             }
         }
+    }
+
+    /// Decode `esc`/`fs` counter increases into fallback commands
+    /// (the page may have eaten the keydown or the IPC post may
+    /// have no-opped, so an increased counter is the reliable
+    /// signal). A counter whose IPC execution is still recent
+    /// ([`ipc_recent`]) is suppressed; the recorded counters
+    /// always advance to the snapshot values, so a suppressed
+    /// fire is not retried and a reload-reset decrease simply
+    /// re-baselines without firing.
+    ///
+    /// Moved verbatim from `VistoraView` (issue #84); fields are
+    /// unqualified here.
+    fn gesture_fallback_commands(
+        &mut self,
+        snapshot: &PlayerSnapshot,
+        now: Instant,
+    ) -> Vec<PlayerCommand> {
+        let mut pending: Vec<PlayerCommand> = Vec::new();
+        if command_should_fire(self.last_esc_seq, snapshot.esc_seq)
+            && !ipc_recent(self.last_ipc_at, IPC_KIND_BACK, now)
+        {
+            pending.push(PlayerCommand::Escape);
+        }
+        self.last_esc_seq = snapshot.esc_seq;
+        if command_should_fire(self.last_fs_seq, snapshot.fs_seq)
+            && !ipc_recent(self.last_ipc_at, IPC_KIND_FULLSCREEN, now)
+        {
+            pending.push(PlayerCommand::Fullscreen);
+        }
+        self.last_fs_seq = snapshot.fs_seq;
+        // Issue #67 host-owned shortcut gestures, identical
+        // discipline: increase fires once unless the IPC fast path
+        // already executed this kind within the dedup window; the
+        // baselines always advance (suppressed fires never retry,
+        // reload resets re-baseline silently). Volume ↑/↓ and digit
+        // seeks are page-local in the bridge and have no counters —
+        // they reconcile via the `vol`/`t` snapshot fields instead.
+        if command_should_fire(self.last_spd_seq, snapshot.spd_seq)
+            && !ipc_recent(self.last_ipc_at, IPC_KIND_SPEED_CYCLE, now)
+        {
+            pending.push(PlayerCommand::CycleSpeed);
+        }
+        self.last_spd_seq = snapshot.spd_seq;
+        if command_should_fire(self.last_nxt_seq, snapshot.nxt_seq)
+            && !ipc_recent(self.last_ipc_at, IPC_KIND_NEXT_EPISODE, now)
+        {
+            pending.push(PlayerCommand::NextEpisode);
+        }
+        self.last_nxt_seq = snapshot.nxt_seq;
+        if command_should_fire(self.last_prv_seq, snapshot.prv_seq)
+            && !ipc_recent(self.last_ipc_at, IPC_KIND_PREV_EPISODE, now)
+        {
+            pending.push(PlayerCommand::PrevEpisode);
+        }
+        self.last_prv_seq = snapshot.prv_seq;
+        pending
+    }
+
+    /// Apply one polling snapshot to `ui` (see the error state
+    /// machine documented on `VistoraView::start_player_polling`).
+    /// `empty_polls`/`had_error_note` are the polling closure's stall
+    /// tracking, passed in because Retry clears `error_note` from
+    /// `handle_player_command` where the counter is unreachable.
+    /// `fallback_offer` is the shell-computed
+    /// `playback_mode.allows_fallback_offer()` latch input (#84).
+    ///
+    /// Returns gesture-fallback commands decoded from the `esc`/`fs`
+    /// counters (see [`PlayerSnapshot::esc_seq`]) for the caller to
+    /// execute via `VistoraView::handle_player_command`: this fn has no
+    /// `&mut Window`, which the Fullscreen/Back arms need. A counter
+    /// increase fires its command unless the IPC path already
+    /// executed the same gesture within [`IPC_DEDUP_WINDOW`]
+    /// ([`ipc_recent`]); the recorded counters always advance to
+    /// the snapshot values, so a suppressed fire is not retried and
+    /// a reload-reset decrease simply re-baselines without firing.
+    ///
+    /// Moved verbatim from `VistoraView` (issue #84); playback-session
+    /// fields are unqualified here and the UI fields go through `ui`.
+    fn apply_player_snapshot(
+        &mut self,
+        ui: &mut PlayerUiState,
+        snapshot: &PlayerSnapshot,
+        empty_polls: &mut u32,
+        had_error_note: &mut bool,
+        sync_prefs: bool,
+        fallback_offer: bool,
+    ) -> Vec<PlayerCommand> {
+        fold_page_activity(&mut self.last_pointer_activity, snapshot.idle_ms);
+        // Diagnostic: a changed page-side lastKey proves keydowns
+        // reach the WebView page (vs. swallowed before it).
+        if !snapshot.last_key.is_empty() && snapshot.last_key != self.last_page_key {
+            tracing::trace!(
+                "page keydown lastKey={:?} esc={} fs={}",
+                snapshot.last_key,
+                snapshot.esc_seq,
+                snapshot.fs_seq
+            );
+            self.last_page_key.clone_from(&snapshot.last_key);
+        }
+        // Gesture counters before every other section — including
+        // the latched-unsupported skip below: Esc must still leave
+        // (or exit fullscreen on) a latched failure page.
+        let pending = self.gesture_fallback_commands(snapshot, Instant::now());
+        // Retry clears `error_note`; detect the transition and
+        // restart the stall count so the retry gets a full threshold
+        // before re-flagging.
+        if *had_error_note && ui.error_note.is_none() && ui.can_embed {
+            *empty_polls = 0;
+        }
+        if let Some(t) = snapshot.position {
+            ui.position_secs = t;
+        }
+        if let Some(d) = snapshot.duration {
+            if d > 0.0 {
+                ui.duration_secs = d;
+            }
+        }
+        // Page-authoritative volume/muted/ended/rate (like position/
+        // duration above): page `m` mute + natural end reach the UI
+        // within one poll; `ended` latches `player_completed`.
+        reconcile_player_snapshot_fields(
+            ui,
+            snapshot,
+            &mut self.player_completed,
+            &mut self.player_rate,
+            sync_prefs,
+        );
+        // Latched unsupported failure: position/duration above are the
+        // only fields still applied. Skip everything else so the
+        // latched notes are not overwritten every tick.
+        let latched_unsupported = !ui.can_embed;
+        if !latched_unsupported {
+            if let Some(paused) = snapshot.paused {
+                ui.playing = !paused;
+            }
+            if snapshot.error_code != 0 {
+                *empty_polls = 0;
+                match error_surface_for(snapshot.error_code, &snapshot.error_message) {
+                    ErrorSurface::Unsupported { note, reason } => {
+                        // Genuine unsupported media: latch the failure
+                        // page. The external offer (and button) exists
+                        // only in IntegratedFallback mode.
+                        ui.latch_embed_failure(fallback_offer, note, Some(reason));
+                    }
+                    ErrorSurface::Temporary { note } => {
+                        ui.error_note = Some(note);
+                        ui.buffering = false;
+                    }
+                    ErrorSurface::None => {}
+                }
+            } else if snapshot_has_no_video(snapshot)
+                && !self
+                    .player_media
+                    .as_ref()
+                    .and_then(|media| media.play_target.as_deref())
+                    .is_some_and(is_audio_only_target)
+            {
+                // Audio is playing but no video track was decoded
+                // (the engine dropped an undecodable video track
+                // without firing a media error): latch the same
+                // unsupported-failure page as a decoder error. Audio
+                // files legitimately have no video track and skip this.
+                *empty_polls = 0;
+                ui.latch_embed_failure(
+                    fallback_offer,
+                    "The integrated player is playing audio but no video                      track could be decoded."
+                        .to_string(),
+                    Some(FallbackReason::UnsupportedMedia.to_string()),
+                );
+            } else if snapshot_is_empty(
+                snapshot.position,
+                snapshot.duration,
+                snapshot.paused,
+                snapshot.buffered,
+            ) {
+                *empty_polls = empty_polls.saturating_add(1);
+                if stall_should_flag(*empty_polls) {
+                    ui.error_note = Some(
+                        "Still loading — the integrated player hasn't \
+                         received any media yet."
+                            .to_string(),
+                    );
+                    ui.buffering = false;
+                } else if ui.error_note.is_none() {
+                    if let (Some(t), Some(buffered)) = (snapshot.position, snapshot.buffered) {
+                        ui.buffering = buffered < t + 2.0;
+                    }
+                }
+            } else {
+                // Media has arrived: reset the stall count and clear
+                // any temporary-failure note.
+                *empty_polls = 0;
+                ui.error_note = None;
+                if let (Some(t), Some(buffered)) = (snapshot.position, snapshot.buffered) {
+                    ui.buffering = buffered < t + 2.0;
+                }
+            }
+        }
+        *had_error_note = ui.error_note.is_some();
+        pending
+    }
+
+    /// Whether seeded prefs still await their one apply to a fresh
+    /// player page (issue #84: moved from the shell's stage read).
+    const fn prefs_apply_pending(&self) -> bool {
+        self.player_prefs_apply_stage == 1
+    }
+
+    /// Mark the seeded prefs as sent (stage `1` → `2`); the first
+    /// post-apply snapshot reconciles normally and clears the stage
+    /// (issue #84: moved from the shell's stage write).
+    const fn mark_prefs_applied(&mut self) {
+        self.player_prefs_apply_stage = 2;
+    }
+
+    /// Clear the prefs-apply stage after a post-apply snapshot,
+    /// unless that snapshot is the one the apply just preceded
+    /// (issue #84: moved from the shell's stage clear).
+    const fn clear_prefs_stage_after_snapshot(&mut self, prefs_just_applied: bool) {
+        if self.player_prefs_apply_stage == 2 && !prefs_just_applied {
+            self.player_prefs_apply_stage = 0;
+        }
+    }
+
+    /// Consume the pending stored audio-track seed against the
+    /// track count a snapshot reports (issue #84: moved from the
+    /// shell's seed block). Unknown/non-positive counts keep the
+    /// seed pending; a positive count clears it whether the
+    /// configured index applies or is out of range.
+    fn consume_audio_seed(&mut self, count: Option<i32>, configured: Option<usize>) -> AudioSeed {
+        if !self.player_audio_track_seed_pending {
+            return AudioSeed::Pending;
+        }
+        let Some(count) = count.filter(|c| *c > 0) else {
+            return AudioSeed::Pending;
+        };
+        self.player_audio_track_seed_pending = false;
+        seeded_audio_track(configured, count).map_or(AudioSeed::Cleared, AudioSeed::Applied)
+    }
+
+    /// Clear the autoplay consumed-generation marker whenever the
+    /// completion latch is false (replay / fresh session), re-arming
+    /// a later completion (issue #84: moved from the shell).
+    const fn clear_autoplay_marker_if_not_completed(&mut self) {
+        if !self.player_completed {
+            self.autoplay_consumed_generation = None;
+        }
+    }
+
+    /// Take the pending history resume position once the bridge
+    /// reports a positive duration: seekable (comfortably before
+    /// the end) returns it, near-end drops it, and an unknown
+    /// duration keeps it pending (issue #84: moved from the shell;
+    /// the duration check precedes the clear, the near-end check
+    /// follows it, matching the original order).
+    fn take_resume_seek(&mut self, duration: Option<f64>) -> Option<f64> {
+        let pos = self.pending_resume_secs?;
+        let duration = duration.filter(|d| *d > 0.0)?;
+        self.pending_resume_secs = None;
+        (pos < duration - 5.0).then_some(pos)
     }
 }
 
@@ -6814,7 +7086,7 @@ impl VistoraView {
         // volume/muted/rate/audio must not reconcile this tick; the
         // next snapshot (stage 2) reflects the applied values and
         // reconciles normally, clearing the stage.
-        let prefs_just_applied = self.player_ctl.player_prefs_apply_stage == 1;
+        let prefs_just_applied = self.player_ctl.prefs_apply_pending();
         if prefs_just_applied {
             let volume = self.player_state.volume;
             let muted = self.player_state.muted;
@@ -6837,34 +7109,35 @@ impl VistoraView {
                 // The fresh element starts unmuted; one toggle lands it.
                 self.eval_player_js(cx, "window.__vistora?.toggleMute()");
             }
-            self.player_ctl.player_prefs_apply_stage = 2;
+            self.player_ctl.mark_prefs_applied();
         }
         // `apply_player_snapshot` has no `Window`, so it
         // returns counter-fallback commands for the
         // caller (which has one) to execute.
-        let pending =
-            self.apply_player_snapshot(snapshot, empty_polls, had_error_note, !prefs_just_applied);
-        if self.player_ctl.player_prefs_apply_stage == 2 && !prefs_just_applied {
-            self.player_ctl.player_prefs_apply_stage = 0;
-        }
+        let pending = self.player_ctl.apply_player_snapshot(
+            &mut self.player_state,
+            snapshot,
+            empty_polls,
+            had_error_note,
+            !prefs_just_applied,
+            self.settings_ctl
+                .settings
+                .playback_mode
+                .allows_fallback_offer(),
+        );
+        self.player_ctl
+            .clear_prefs_stage_after_snapshot(prefs_just_applied);
         // Stored audio-track seed (issue #55): apply on the first
         // poll reporting a positive track count, then clear the
         // pending flag whether it applied or the index is out of
         // range for this session. Unknown counts (-1) keep it
         // pending and apply nothing — no UI pretends otherwise.
-        if self.player_ctl.player_audio_track_seed_pending {
-            if let Some(count) = snapshot.audio_count.filter(|count| *count > 0) {
-                if let Some(index) =
-                    seeded_audio_track(self.settings_ctl.settings.audio_track, count)
-                {
-                    self.eval_player_js(
-                        cx,
-                        &format!("window.__vistora?.selectAudioTrack({index})"),
-                    );
-                    self.player_state.audio_active = Some(index);
-                }
-                self.player_ctl.player_audio_track_seed_pending = false;
-            }
+        if let AudioSeed::Applied(index) = self
+            .player_ctl
+            .consume_audio_seed(snapshot.audio_count, self.settings_ctl.settings.audio_track)
+        {
+            self.eval_player_js(cx, &format!("window.__vistora?.selectAudioTrack({index})"));
+            self.player_state.audio_active = Some(index);
         }
         for command in pending {
             self.handle_player_command(command, window, cx);
@@ -6878,9 +7151,7 @@ impl VistoraView {
         // closed the player wins. The marker clears
         // whenever the latch is false (replay / fresh
         // session), re-arming a later completion.
-        if !self.player_ctl.player_completed {
-            self.player_ctl.autoplay_consumed_generation = None;
-        }
+        self.player_ctl.clear_autoplay_marker_if_not_completed();
         self.maybe_autoplay_next_episode(
             !was_completed && self.player_ctl.player_completed,
             window,
@@ -6913,227 +7184,12 @@ impl VistoraView {
             && !self.player_ctl.player_completed
             && serve_generation_is_current(generation_before, self.player_ctl.serve_generation)
         {
-            if let Some(pos) = self.player_ctl.pending_resume_secs {
-                if let Some(duration) = snapshot.duration.filter(|duration| *duration > 0.0) {
-                    self.player_ctl.pending_resume_secs = None;
-                    if pos < duration - 5.0 {
-                        self.eval_player_js(cx, &format!("window.__vistora?.seek({pos:.3})"));
-                        self.eval_player_js(cx, "window.__vistora?.play()");
-                    }
-                }
+            if let Some(pos) = self.player_ctl.take_resume_seek(snapshot.duration) {
+                self.eval_player_js(cx, &format!("window.__vistora?.seek({pos:.3})"));
+                self.eval_player_js(cx, "window.__vistora?.play()");
             }
         }
         cx.notify();
-    }
-
-    /// Decode `esc`/`fs` counter increases into fallback commands
-    /// (the page may have eaten the keydown or the IPC post may
-    /// have no-opped, so an increased counter is the reliable
-    /// signal). A counter whose IPC execution is still recent
-    /// ([`ipc_recent`]) is suppressed; the recorded counters
-    /// always advance to the snapshot values, so a suppressed
-    /// fire is not retried and a reload-reset decrease simply
-    /// re-baselines without firing.
-    fn gesture_fallback_commands(
-        &mut self,
-        snapshot: &PlayerSnapshot,
-        now: Instant,
-    ) -> Vec<PlayerCommand> {
-        let mut pending: Vec<PlayerCommand> = Vec::new();
-        if command_should_fire(self.player_ctl.last_esc_seq, snapshot.esc_seq)
-            && !ipc_recent(self.player_ctl.last_ipc_at, IPC_KIND_BACK, now)
-        {
-            pending.push(PlayerCommand::Escape);
-        }
-        self.player_ctl.last_esc_seq = snapshot.esc_seq;
-        if command_should_fire(self.player_ctl.last_fs_seq, snapshot.fs_seq)
-            && !ipc_recent(self.player_ctl.last_ipc_at, IPC_KIND_FULLSCREEN, now)
-        {
-            pending.push(PlayerCommand::Fullscreen);
-        }
-        self.player_ctl.last_fs_seq = snapshot.fs_seq;
-        // Issue #67 host-owned shortcut gestures, identical
-        // discipline: increase fires once unless the IPC fast path
-        // already executed this kind within the dedup window; the
-        // baselines always advance (suppressed fires never retry,
-        // reload resets re-baseline silently). Volume ↑/↓ and digit
-        // seeks are page-local in the bridge and have no counters —
-        // they reconcile via the `vol`/`t` snapshot fields instead.
-        if command_should_fire(self.player_ctl.last_spd_seq, snapshot.spd_seq)
-            && !ipc_recent(self.player_ctl.last_ipc_at, IPC_KIND_SPEED_CYCLE, now)
-        {
-            pending.push(PlayerCommand::CycleSpeed);
-        }
-        self.player_ctl.last_spd_seq = snapshot.spd_seq;
-        if command_should_fire(self.player_ctl.last_nxt_seq, snapshot.nxt_seq)
-            && !ipc_recent(self.player_ctl.last_ipc_at, IPC_KIND_NEXT_EPISODE, now)
-        {
-            pending.push(PlayerCommand::NextEpisode);
-        }
-        self.player_ctl.last_nxt_seq = snapshot.nxt_seq;
-        if command_should_fire(self.player_ctl.last_prv_seq, snapshot.prv_seq)
-            && !ipc_recent(self.player_ctl.last_ipc_at, IPC_KIND_PREV_EPISODE, now)
-        {
-            pending.push(PlayerCommand::PrevEpisode);
-        }
-        self.player_ctl.last_prv_seq = snapshot.prv_seq;
-        pending
-    }
-
-    /// Apply one polling snapshot to `player_state` (see the error
-    /// state machine documented on [`Self::start_player_polling`]).
-    /// `empty_polls`/`had_error_note` are the polling closure's stall
-    /// tracking, passed in because Retry clears `error_note` from
-    /// `handle_player_command` where the counter is unreachable.
-    ///
-    /// Returns gesture-fallback commands decoded from the `esc`/`fs`
-    /// counters (see [`PlayerSnapshot::esc_seq`]) for the caller to
-    /// execute via [`Self::handle_player_command`]: this fn has no
-    /// `&mut Window`, which the Fullscreen/Back arms need. A counter
-    /// increase fires its command unless the IPC path already
-    /// executed the same gesture within [`IPC_DEDUP_WINDOW`]
-    /// ([`ipc_recent`]); the recorded counters always advance to
-    /// the snapshot values, so a suppressed fire is not retried and
-    /// a reload-reset decrease simply re-baselines without firing.
-    fn apply_player_snapshot(
-        &mut self,
-        snapshot: &PlayerSnapshot,
-        empty_polls: &mut u32,
-        had_error_note: &mut bool,
-        sync_prefs: bool,
-    ) -> Vec<PlayerCommand> {
-        fold_page_activity(&mut self.player_ctl.last_pointer_activity, snapshot.idle_ms);
-        // Diagnostic: a changed page-side lastKey proves keydowns
-        // reach the WebView page (vs. swallowed before it).
-        if !snapshot.last_key.is_empty() && snapshot.last_key != self.player_ctl.last_page_key {
-            tracing::trace!(
-                "page keydown lastKey={:?} esc={} fs={}",
-                snapshot.last_key,
-                snapshot.esc_seq,
-                snapshot.fs_seq
-            );
-            self.player_ctl.last_page_key.clone_from(&snapshot.last_key);
-        }
-        // Gesture counters before every other section — including
-        // the latched-unsupported skip below: Esc must still leave
-        // (or exit fullscreen on) a latched failure page.
-        let pending = self.gesture_fallback_commands(snapshot, Instant::now());
-        // Retry clears `error_note`; detect the transition and
-        // restart the stall count so the retry gets a full threshold
-        // before re-flagging.
-        if *had_error_note && self.player_state.error_note.is_none() && self.player_state.can_embed
-        {
-            *empty_polls = 0;
-        }
-        if let Some(t) = snapshot.position {
-            self.player_state.position_secs = t;
-        }
-        if let Some(d) = snapshot.duration {
-            if d > 0.0 {
-                self.player_state.duration_secs = d;
-            }
-        }
-        // Page-authoritative volume/muted/ended/rate (like position/
-        // duration above): page `m` mute + natural end reach the UI
-        // within one poll; `ended` latches `player_completed`.
-        reconcile_player_snapshot_fields(
-            &mut self.player_state,
-            snapshot,
-            &mut self.player_ctl.player_completed,
-            &mut self.player_ctl.player_rate,
-            sync_prefs,
-        );
-        // Latched unsupported failure: position/duration above are the
-        // only fields still applied. Skip everything else so the
-        // latched notes are not overwritten every tick.
-        let latched_unsupported = !self.player_state.can_embed;
-        if !latched_unsupported {
-            if let Some(paused) = snapshot.paused {
-                self.player_state.playing = !paused;
-            }
-            if snapshot.error_code != 0 {
-                *empty_polls = 0;
-                match error_surface_for(snapshot.error_code, &snapshot.error_message) {
-                    ErrorSurface::Unsupported { note, reason } => {
-                        // Genuine unsupported media: latch the failure
-                        // page. The external offer (and button) exists
-                        // only in IntegratedFallback mode.
-                        self.latch_embed_failure(note, Some(reason));
-                    }
-                    ErrorSurface::Temporary { note } => {
-                        self.player_state.error_note = Some(note);
-                        self.player_state.buffering = false;
-                    }
-                    ErrorSurface::None => {}
-                }
-            } else if snapshot_has_no_video(snapshot)
-                && !self
-                    .player_ctl
-                    .player_media
-                    .as_ref()
-                    .and_then(|media| media.play_target.as_deref())
-                    .is_some_and(is_audio_only_target)
-            {
-                // Audio is playing but no video track was decoded
-                // (the engine dropped an undecodable video track
-                // without firing a media error): latch the same
-                // unsupported-failure page as a decoder error. Audio
-                // files legitimately have no video track and skip this.
-                *empty_polls = 0;
-                self.latch_embed_failure(
-                    "The integrated player is playing audio but no video                      track could be decoded."
-                        .to_string(),
-                    Some(FallbackReason::UnsupportedMedia.to_string()),
-                );
-            } else if snapshot_is_empty(
-                snapshot.position,
-                snapshot.duration,
-                snapshot.paused,
-                snapshot.buffered,
-            ) {
-                *empty_polls = empty_polls.saturating_add(1);
-                if stall_should_flag(*empty_polls) {
-                    self.player_state.error_note = Some(
-                        "Still loading — the integrated player hasn't \
-                         received any media yet."
-                            .to_string(),
-                    );
-                    self.player_state.buffering = false;
-                } else if self.player_state.error_note.is_none() {
-                    if let (Some(t), Some(buffered)) = (snapshot.position, snapshot.buffered) {
-                        self.player_state.buffering = buffered < t + 2.0;
-                    }
-                }
-            } else {
-                // Media has arrived: reset the stall count and clear
-                // any temporary-failure note.
-                *empty_polls = 0;
-                self.player_state.error_note = None;
-                if let (Some(t), Some(buffered)) = (snapshot.position, snapshot.buffered) {
-                    self.player_state.buffering = buffered < t + 2.0;
-                }
-            }
-        }
-        *had_error_note = self.player_state.error_note.is_some();
-        pending
-    }
-
-    /// Latch the unsupported-media failure page: embedding is dead for
-    /// this session, with the external offer present only in
-    /// IntegratedFallback mode (#72 dedup of the two latch sites in
-    /// [`Self::apply_player_snapshot`]).
-    fn latch_embed_failure(&mut self, note: String, reason: Option<String>) {
-        let offer = self
-            .settings_ctl
-            .settings
-            .playback_mode
-            .allows_fallback_offer();
-        self.player_state.can_embed = false;
-        self.player_state.embed_note = Some(note);
-        self.player_state.external_allowed = offer;
-        self.player_state.fallback_reason = if offer { reason } else { None };
-        self.player_state.error_note = None;
-        self.player_state.buffering = false;
     }
 
     /// Drop any armed Up-Next countdown and its card (issue #67).
@@ -12927,6 +12983,286 @@ mod tests {
         );
         state.cleanup_tracked_player_html();
         assert!(state.tracked_player_html_path.is_none());
+    }
+
+    #[test]
+    fn player_shell_state_gesture_fallback_fires_on_esc_increase_and_advances_baseline() {
+        let mut state = player_shell_state_fixture();
+        let snap = PlayerSnapshot {
+            esc_seq: 1,
+            ..snapshot(None, 0, 0.0, -1)
+        };
+
+        let commands = state.gesture_fallback_commands(&snap, Instant::now());
+
+        assert_eq!(commands, vec![PlayerCommand::Escape]);
+        assert_eq!(state.last_esc_seq, 1, "baseline advanced to the snapshot");
+    }
+
+    #[test]
+    fn player_shell_state_gesture_fallback_suppresses_recent_ipc_but_advances_baseline() {
+        let mut state = player_shell_state_fixture();
+        state.last_ipc_at = Some((IPC_KIND_BACK, Instant::now()));
+        let snap = PlayerSnapshot {
+            esc_seq: 2,
+            ..snapshot(None, 0, 0.0, -1)
+        };
+
+        let commands = state.gesture_fallback_commands(&snap, Instant::now());
+
+        assert!(
+            commands.is_empty(),
+            "the IPC fast path already executed this gesture"
+        );
+        assert_eq!(state.last_esc_seq, 2, "suppressed fires never retry");
+    }
+
+    #[test]
+    fn player_shell_state_gesture_fallback_no_increase_fires_nothing() {
+        let mut state = player_shell_state_fixture();
+        let snap = snapshot(None, 0, 0.0, -1);
+
+        let commands = state.gesture_fallback_commands(&snap, Instant::now());
+
+        assert!(commands.is_empty(), "no gesture counter increased");
+        assert_eq!(state.last_esc_seq, 0);
+    }
+
+    #[test]
+    fn player_shell_state_apply_snapshot_applies_position_and_duration_to_ui() {
+        let mut state = player_shell_state_fixture();
+        let mut ui = PlayerUiState::default();
+        let mut empty_polls = 0;
+        let mut had_error_note = false;
+        let snap = PlayerSnapshot {
+            position: Some(12.0),
+            duration: Some(100.0),
+            paused: Some(false),
+            buffered: Some(120.0),
+            ..snapshot(None, 0, 0.0, -1)
+        };
+
+        let commands = state.apply_player_snapshot(
+            &mut ui,
+            &snap,
+            &mut empty_polls,
+            &mut had_error_note,
+            true,
+            true,
+        );
+
+        assert!(commands.is_empty(), "no gesture counters increased");
+        assert_eq!(ui.position_secs, 12.0);
+        assert_eq!(ui.duration_secs, 100.0);
+        assert!(ui.playing);
+        assert_eq!(empty_polls, 0);
+        assert!(!had_error_note);
+    }
+
+    #[test]
+    fn player_shell_state_apply_snapshot_ended_latches_completed() {
+        let mut state = player_shell_state_fixture();
+        let mut ui = PlayerUiState {
+            playing: true,
+            buffering: true,
+            ..PlayerUiState::default()
+        };
+        let mut empty_polls = 0;
+        let mut had_error_note = false;
+        // `paused`/`buffered` stay missing so the later branches do
+        // not recompute `playing`/`buffering`: only the reconcile
+        // `ended` handling can clear them here.
+        let snap = PlayerSnapshot {
+            duration: Some(100.0),
+            ended: Some(true),
+            ..snapshot(None, 0, 0.0, -1)
+        };
+
+        state.apply_player_snapshot(
+            &mut ui,
+            &snap,
+            &mut empty_polls,
+            &mut had_error_note,
+            true,
+            true,
+        );
+
+        assert!(state.player_completed, "ended latches completion");
+        assert!(!ui.playing);
+        assert!(!ui.buffering);
+        assert!(ui.can_embed, "ended is completion, not a failure latch");
+    }
+
+    #[test]
+    fn player_shell_state_apply_snapshot_empty_increments_empty_polls() {
+        let mut state = player_shell_state_fixture();
+        let mut ui = PlayerUiState::default();
+        let mut empty_polls = 0;
+        let mut had_error_note = false;
+        let snap = snapshot(None, 0, 0.0, -1);
+
+        state.apply_player_snapshot(
+            &mut ui,
+            &snap,
+            &mut empty_polls,
+            &mut had_error_note,
+            true,
+            true,
+        );
+
+        assert_eq!(empty_polls, 1);
+        assert!(!had_error_note);
+    }
+
+    #[test]
+    fn player_shell_state_apply_snapshot_unsupported_error_latches_embed_failure() {
+        let mut state = player_shell_state_fixture();
+        let mut ui = PlayerUiState::default();
+        let mut empty_polls = 3;
+        let mut had_error_note = false;
+        // HTMLMediaElement code 4 (src-not-supported): unsupported.
+        let snap = snapshot(None, 4, 0.0, -1);
+
+        state.apply_player_snapshot(
+            &mut ui,
+            &snap,
+            &mut empty_polls,
+            &mut had_error_note,
+            true,
+            true,
+        );
+
+        assert!(!ui.can_embed);
+        assert_eq!(
+            ui.embed_note.as_deref(),
+            Some("The integrated player can't play this file.")
+        );
+        assert!(ui.external_allowed, "fallback offer was passed in");
+        assert!(ui.fallback_reason.is_some());
+        assert_eq!(ui.error_note, None);
+        assert_eq!(empty_polls, 0);
+    }
+
+    #[test]
+    fn player_shell_state_prefs_stage_helpers_follow_stage_transitions() {
+        let mut state = player_shell_state_fixture();
+        assert!(!state.prefs_apply_pending(), "stage 0: nothing pending");
+        assert_eq!(state.player_prefs_apply_stage, 0);
+
+        state.player_prefs_apply_stage = 1;
+        assert!(state.prefs_apply_pending());
+
+        state.mark_prefs_applied();
+        assert_eq!(state.player_prefs_apply_stage, 2);
+        assert!(!state.prefs_apply_pending());
+
+        state.clear_prefs_stage_after_snapshot(true);
+        assert_eq!(
+            state.player_prefs_apply_stage, 2,
+            "just-applied keeps stage"
+        );
+
+        state.clear_prefs_stage_after_snapshot(false);
+        assert_eq!(
+            state.player_prefs_apply_stage, 0,
+            "next snapshot clears stage"
+        );
+    }
+
+    #[test]
+    fn player_shell_state_consume_audio_seed_pending_applied_and_cleared() {
+        // Not pending: nothing to consume, even with a usable count.
+        let mut state = player_shell_state_fixture();
+        assert_eq!(
+            state.consume_audio_seed(Some(3), Some(1)),
+            super::AudioSeed::Pending
+        );
+
+        // Unknown/non-positive counts keep the seed pending.
+        let mut state = player_shell_state_fixture();
+        state.player_audio_track_seed_pending = true;
+        assert_eq!(
+            state.consume_audio_seed(None, Some(1)),
+            super::AudioSeed::Pending
+        );
+        assert!(state.player_audio_track_seed_pending);
+        assert_eq!(
+            state.consume_audio_seed(Some(-1), Some(1)),
+            super::AudioSeed::Pending
+        );
+        assert!(
+            state.player_audio_track_seed_pending,
+            "unknown count keeps the seed pending"
+        );
+
+        // Positive count with an in-range configured index applies.
+        let mut state = player_shell_state_fixture();
+        state.player_audio_track_seed_pending = true;
+        assert_eq!(
+            state.consume_audio_seed(Some(3), Some(1)),
+            super::AudioSeed::Applied(1)
+        );
+        assert!(!state.player_audio_track_seed_pending);
+
+        // Positive count with an out-of-range (or unset) index clears.
+        let mut state = player_shell_state_fixture();
+        state.player_audio_track_seed_pending = true;
+        assert_eq!(
+            state.consume_audio_seed(Some(3), Some(5)),
+            super::AudioSeed::Cleared
+        );
+        assert!(!state.player_audio_track_seed_pending);
+
+        let mut state = player_shell_state_fixture();
+        state.player_audio_track_seed_pending = true;
+        assert_eq!(
+            state.consume_audio_seed(Some(3), None),
+            super::AudioSeed::Cleared
+        );
+        assert!(!state.player_audio_track_seed_pending);
+    }
+
+    #[test]
+    fn player_shell_state_take_resume_seek_waits_for_duration_and_drops_near_end() {
+        // No pending resume: nothing to take.
+        let mut state = player_shell_state_fixture();
+        assert_eq!(state.take_resume_seek(Some(100.0)), None);
+
+        // Duration unknown/non-positive: keep the pending position.
+        let mut state = player_shell_state_fixture();
+        state.pending_resume_secs = Some(30.0);
+        assert_eq!(state.take_resume_seek(None), None);
+        assert_eq!(state.pending_resume_secs, Some(30.0));
+        assert_eq!(state.take_resume_seek(Some(0.0)), None);
+        assert_eq!(state.pending_resume_secs, Some(30.0));
+
+        // Seekable: returns the position and clears it.
+        assert_eq!(state.take_resume_seek(Some(100.0)), Some(30.0));
+        assert_eq!(state.pending_resume_secs, None);
+
+        // Near the end: clears without seeking.
+        let mut state = player_shell_state_fixture();
+        state.pending_resume_secs = Some(96.0);
+        assert_eq!(state.take_resume_seek(Some(100.0)), None);
+        assert_eq!(state.pending_resume_secs, None);
+    }
+
+    #[test]
+    fn player_shell_state_clear_autoplay_marker_only_when_not_completed() {
+        let mut state = player_shell_state_fixture();
+        state.autoplay_consumed_generation = Some(7);
+        state.clear_autoplay_marker_if_not_completed();
+        assert_eq!(state.autoplay_consumed_generation, None);
+
+        let mut state = player_shell_state_fixture();
+        state.player_completed = true;
+        state.autoplay_consumed_generation = Some(7);
+        state.clear_autoplay_marker_if_not_completed();
+        assert_eq!(
+            state.autoplay_consumed_generation,
+            Some(7),
+            "completed latch keeps the consumed marker"
+        );
     }
 
     #[test]
