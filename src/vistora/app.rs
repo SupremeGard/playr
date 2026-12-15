@@ -2551,6 +2551,56 @@ struct PlayerShellState {
     serve_generation: u64,
 }
 
+impl PlayerShellState {
+    /// Reset the playback-session fields for a closed player
+    /// (#84 slice 16: the shell records the session's facts first,
+    /// then resets; the returned handle is closed by the shell).
+    /// Fields not reset here are exactly those `close_player` never
+    /// reset — see the shell's `close_player`.
+    fn reset_session(&mut self, rate: f32) -> Option<playback_service::ServeCloseHandle> {
+        self.serve_generation = self.serve_generation.saturating_add(1);
+        let served = self.served_player.take();
+        self.served_live_stats = None;
+        self.player_webview = None;
+        self.player_subtitle_lang = None;
+        self.player_subtitle_explicit = false;
+        self.pending_resume_secs = None;
+        self.player_ipc_rx = None;
+        self.player_media = None;
+        self.player_polling = false;
+        self.player_completed = false;
+        self.up_next_pending = None;
+        self.player_session_started_at = None;
+        self.player_prefs_apply_stage = 0;
+        self.player_audio_track_seed_pending = false;
+        self.player_rate = rate;
+        served
+    }
+
+    /// Delete the tracked remux output of the current session, if
+    /// any (best-effort; only paths under `temp_dir()/playr-remux/`
+    /// are ever removed — see `remux_service::cleanup_remux_output`).
+    /// Idempotent: the tracked path is taken, so repeat calls no-op.
+    fn cleanup_tracked_remux(&mut self) {
+        if let Some(path) = self.remuxed_player_path.take() {
+            remux_service::cleanup_remux_output(&path);
+        }
+    }
+
+    /// Delete the tracked per-play player HTML, if any (best-effort).
+    /// Only paths this view itself created via [`player_html_path`]
+    /// are ever tracked, and `take` makes repeat calls no-ops. Called
+    /// from `close_player`/`on_quit`; a superseding play deletes the
+    /// previous file in `open_embedded_player_url`.
+    fn cleanup_tracked_player_html(&mut self) {
+        if let Some(path) = self.tracked_player_html_path.take() {
+            if path.parent() == Some(std::env::temp_dir().as_path()) {
+                let _ = std::fs::remove_file(path);
+            }
+        }
+    }
+}
+
 /// Settings-form state (issue #84 slice 7: extracted
 /// verbatim from VistoraView; GPUI-spawning settings
 /// save/storage methods stay on the shell for now).
@@ -4961,7 +5011,7 @@ impl VistoraView {
         self.player_ctl.serve_generation = self.player_ctl.serve_generation.saturating_add(1);
         self.player_ctl.player_webview = None;
         self.library_ctl.set_duplicate_hash_playback_blocked(false);
-        self.cleanup_tracked_remux();
+        self.player_ctl.cleanup_tracked_remux();
         self.player_ctl.player_polling = false;
         self.player_ctl.player_media = Some(media.clone());
         self.player_ctl.player_completed = false;
@@ -5069,7 +5119,7 @@ impl VistoraView {
         }
         self.player_ctl.served_live_stats = None;
         // Superseding the previous session: its remux output is done.
-        self.cleanup_tracked_remux();
+        self.player_ctl.cleanup_tracked_remux();
         self.player_ctl.serve_generation = self.player_ctl.serve_generation.saturating_add(1);
         let generation = self.player_ctl.serve_generation;
         self.record_outgoing_session_facts(cx);
@@ -5139,7 +5189,7 @@ impl VistoraView {
                         // Track the output so `close_player` (and
                         // superseding plays) delete it when this
                         // session ends instead of leaking it.
-                        view.cleanup_tracked_remux();
+                        view.player_ctl.cleanup_tracked_remux();
                         view.player_ctl.remuxed_player_path = Some(mp4_path.clone());
                         let source_url = file_url_for_path(&mp4_path.to_string_lossy());
                         view.open_embedded_player_url(
@@ -5216,7 +5266,7 @@ impl VistoraView {
         }
         self.player_ctl.served_live_stats = None;
         // Superseding the previous session: its remux output is done.
-        self.cleanup_tracked_remux();
+        self.player_ctl.cleanup_tracked_remux();
         self.player_ctl.serve_generation = self.player_ctl.serve_generation.saturating_add(1);
         let generation = self.player_ctl.serve_generation;
         self.set_status(status);
@@ -5360,7 +5410,7 @@ impl VistoraView {
         // Superseding the previous session: its remux output is done
         // (the remux-success path calls `open_embedded_player_url`
         // directly and tracks its own output instead).
-        self.cleanup_tracked_remux();
+        self.player_ctl.cleanup_tracked_remux();
         // This entry funnel covers every direct integrated play
         // (local and remote alike), so bump the shared serve
         // generation here: any background completion still in flight
@@ -5687,29 +5737,6 @@ impl VistoraView {
         }
     }
 
-    /// Delete the tracked remux output of the current session, if
-    /// any (best-effort; only paths under `temp_dir()/playr-remux/`
-    /// are ever removed — see `remux_service::cleanup_remux_output`).
-    /// Idempotent: the tracked path is taken, so repeat calls no-op.
-    fn cleanup_tracked_remux(&mut self) {
-        if let Some(path) = self.player_ctl.remuxed_player_path.take() {
-            remux_service::cleanup_remux_output(&path);
-        }
-    }
-
-    /// Delete the tracked per-play player HTML, if any (best-effort).
-    /// Only paths this view itself created via [`player_html_path`]
-    /// are ever tracked, and `take` makes repeat calls no-ops. Called
-    /// from `close_player`/`on_quit`; a superseding play deletes the
-    /// previous file in `open_embedded_player_url`.
-    fn cleanup_tracked_player_html(&mut self) {
-        if let Some(path) = self.player_ctl.tracked_player_html_path.take() {
-            if path.parent() == Some(std::env::temp_dir().as_path()) {
-                let _ = std::fs::remove_file(path);
-            }
-        }
-    }
-
     /// Drop the embedded player entirely, ending the session (history
     /// recorded per [`close_player_should_record_history`]).
     ///
@@ -5731,27 +5758,15 @@ impl VistoraView {
         // also changes page-side and is only final here).
         self.persist_player_volume_muted();
         self.record_session_facts(cx);
-        self.player_ctl.serve_generation = self.player_ctl.serve_generation.saturating_add(1);
-        if let Some(handle) = self.player_ctl.served_player.take() {
+        let served = self
+            .player_ctl
+            .reset_session(self.settings_ctl.settings.playback_speed);
+        if let Some(handle) = served {
             handle.close();
         }
-        self.player_ctl.served_live_stats = None;
-        self.player_ctl.player_webview = None;
         self.library_ctl.set_duplicate_hash_playback_blocked(false);
-        self.cleanup_tracked_remux();
-        self.cleanup_tracked_player_html();
-        self.player_ctl.player_subtitle_lang = None;
-        self.player_ctl.player_subtitle_explicit = false;
-        self.player_ctl.pending_resume_secs = None;
-        self.player_ctl.player_ipc_rx = None;
-        self.player_ctl.player_media = None;
-        self.player_ctl.player_polling = false;
-        self.player_ctl.player_completed = false;
-        self.player_ctl.up_next_pending = None;
-        self.player_ctl.player_session_started_at = None;
-        self.player_ctl.player_prefs_apply_stage = 0;
-        self.player_ctl.player_audio_track_seed_pending = false;
-        self.player_ctl.player_rate = self.settings_ctl.settings.playback_speed;
+        self.player_ctl.cleanup_tracked_remux();
+        self.player_ctl.cleanup_tracked_player_html();
         self.player_state = PlayerUiState::default();
     }
 
@@ -7276,8 +7291,8 @@ impl VistoraView {
             handle.close();
         }
         self.player_ctl.served_live_stats = None;
-        self.cleanup_tracked_remux();
-        self.cleanup_tracked_player_html();
+        self.player_ctl.cleanup_tracked_remux();
+        self.player_ctl.cleanup_tracked_player_html();
         cx.quit();
     }
 
@@ -12080,6 +12095,269 @@ mod tests {
         // backend `run()` path instead, never here.
         assert!(!close_player_should_record_history(false, false, 120.0));
         assert!(!close_player_should_record_history(false, false, 0.0));
+    }
+
+    fn player_shell_state_fixture() -> super::PlayerShellState {
+        super::PlayerShellState {
+            player_completed: false,
+            player_session_started_at: None,
+            autoplay_consumed_generation: None,
+            up_next_pending: None,
+            player_rate: 1.0,
+            player_prefs_apply_stage: 0,
+            player_audio_track_seed_pending: false,
+            player_return_page: None,
+            external_launch_in_progress: false,
+            pending_fallback_position: None,
+            pending_resume_secs: None,
+            player_media: None,
+            player_webview: None,
+            player_polling: false,
+            player_ipc_rx: None,
+            last_esc_seq: 0,
+            last_fs_seq: 0,
+            last_spd_seq: 0,
+            last_nxt_seq: 0,
+            last_prv_seq: 0,
+            last_ipc_at: None,
+            last_back_at: None,
+            last_fullscreen_at: None,
+            last_cycle_speed_at: None,
+            last_episode_nav_at: None,
+            player_fullscreen: false,
+            fullscreen_set_at: None,
+            chrome_phase: super::ChromePhase::Visible,
+            last_pointer_activity: Instant::now(),
+            last_page_key: String::new(),
+            last_mouse_pos: None,
+            served_player: None,
+            served_live_stats: None,
+            webview_build_outcome: super::diagnostics_service::WebViewBuildOutcome::NotAttempted,
+            remuxed_player_path: None,
+            tracked_player_html_path: None,
+            player_subtitle_lang: None,
+            player_subtitle_explicit: false,
+            serve_generation: 0,
+        }
+    }
+
+    #[test]
+    #[allow(
+        clippy::too_many_lines,
+        reason = "reset inventory test enumerates every owned and excluded field verbatim"
+    )]
+    fn player_shell_state_reset_session_clears_owned_fields_and_preserves_excluded() {
+        use crate::vistora::navigation::Page;
+        let now = Instant::now();
+        let mut state = player_shell_state_fixture();
+        state.serve_generation = 5;
+        state.served_live_stats = Some(std::sync::Arc::new(std::sync::Mutex::new(None)));
+        state.player_subtitle_lang = Some("en".to_string());
+        state.player_subtitle_explicit = true;
+        state.pending_resume_secs = Some(42.0);
+        let (_tx, rx) = std::sync::mpsc::channel::<String>();
+        state.player_ipc_rx = Some(std::sync::Arc::new(std::sync::Mutex::new(rx)));
+        state.player_media = Some(MediaRef::default());
+        state.player_polling = true;
+        state.player_completed = true;
+        state.up_next_pending = Some(super::UpNextPending::new(MediaRef::default(), 5, now, 10));
+        state.player_session_started_at = Some(now);
+        state.player_prefs_apply_stage = 2;
+        state.player_audio_track_seed_pending = true;
+        state.player_rate = 3.0;
+        // Excluded fields: reset_session must NOT touch these (they are
+        // reset elsewhere, or owned by the cleanup fns / shell).
+        state.last_esc_seq = 3;
+        state.last_fs_seq = 4;
+        state.last_spd_seq = 5;
+        state.last_nxt_seq = 6;
+        state.last_prv_seq = 7;
+        state.last_ipc_at = Some((1, now));
+        state.last_back_at = Some(now);
+        state.last_fullscreen_at = Some(now);
+        state.last_cycle_speed_at = Some(now);
+        state.last_episode_nav_at = Some(now);
+        state.player_fullscreen = true;
+        state.fullscreen_set_at = Some(now);
+        state.chrome_phase = super::ChromePhase::Hidden;
+        state.last_pointer_activity = now;
+        state.last_page_key = "k".to_string();
+        state.pending_fallback_position = Some(9.0);
+        state.player_return_page = Some(Page::Home);
+        state.external_launch_in_progress = true;
+        state.remuxed_player_path = Some(std::path::PathBuf::from("/tmp/playr-remux/x.mp4"));
+        state.tracked_player_html_path = Some(std::path::PathBuf::from("/tmp/player.html"));
+        state.webview_build_outcome = super::diagnostics_service::WebViewBuildOutcome::BuiltOk;
+        state.autoplay_consumed_generation = Some(5);
+
+        let served = state.reset_session(1.5);
+
+        assert!(served.is_none(), "no served player to return");
+        assert_eq!(state.serve_generation, 6, "generation bumps once");
+        assert!(state.served_player.is_none(), "served player taken");
+        assert!(state.served_live_stats.is_none(), "live stats cleared");
+        assert!(state.player_webview.is_none(), "webview cleared");
+        assert!(
+            state.player_subtitle_lang.is_none(),
+            "subtitle lang cleared"
+        );
+        assert!(!state.player_subtitle_explicit, "subtitle explicit cleared");
+        assert!(
+            state.pending_resume_secs.is_none(),
+            "pending resume cleared"
+        );
+        assert!(state.player_ipc_rx.is_none(), "ipc receiver cleared");
+        assert!(state.player_media.is_none(), "media cleared");
+        assert!(!state.player_polling, "polling cleared");
+        assert!(!state.player_completed, "completed cleared");
+        assert!(state.up_next_pending.is_none(), "up-next pending cleared");
+        assert!(
+            state.player_session_started_at.is_none(),
+            "session start cleared"
+        );
+        assert_eq!(state.player_prefs_apply_stage, 0, "prefs stage cleared");
+        assert!(
+            !state.player_audio_track_seed_pending,
+            "audio seed pending cleared"
+        );
+        assert_eq!(state.player_rate, 1.5, "rate param applied");
+        // Excluded: preserved verbatim.
+        assert_eq!(state.last_esc_seq, 3, "last_esc_seq preserved");
+        assert_eq!(state.last_fs_seq, 4, "last_fs_seq preserved");
+        assert_eq!(state.last_spd_seq, 5, "last_spd_seq preserved");
+        assert_eq!(state.last_nxt_seq, 6, "last_nxt_seq preserved");
+        assert_eq!(state.last_prv_seq, 7, "last_prv_seq preserved");
+        assert_eq!(state.last_ipc_at, Some((1, now)), "last_ipc_at preserved");
+        assert_eq!(state.last_back_at, Some(now), "last_back_at preserved");
+        assert_eq!(
+            state.last_fullscreen_at,
+            Some(now),
+            "last_fullscreen_at preserved"
+        );
+        assert_eq!(
+            state.last_cycle_speed_at,
+            Some(now),
+            "last_cycle_speed_at preserved"
+        );
+        assert_eq!(
+            state.last_episode_nav_at,
+            Some(now),
+            "last_episode_nav_at preserved"
+        );
+        assert!(state.player_fullscreen, "fullscreen preserved");
+        assert_eq!(
+            state.fullscreen_set_at,
+            Some(now),
+            "fullscreen_set_at preserved"
+        );
+        assert_eq!(
+            state.chrome_phase,
+            super::ChromePhase::Hidden,
+            "chrome phase preserved"
+        );
+        assert_eq!(
+            state.last_pointer_activity, now,
+            "last pointer activity preserved"
+        );
+        assert_eq!(state.last_page_key, "k", "last page key preserved");
+        assert_eq!(
+            state.pending_fallback_position,
+            Some(9.0),
+            "pending fallback position preserved"
+        );
+        assert_eq!(
+            state.player_return_page,
+            Some(Page::Home),
+            "return page preserved"
+        );
+        assert!(
+            state.external_launch_in_progress,
+            "external launch preserved"
+        );
+        assert_eq!(
+            state.remuxed_player_path,
+            Some(std::path::PathBuf::from("/tmp/playr-remux/x.mp4")),
+            "remuxed path preserved (cleanup fn owns it)"
+        );
+        assert_eq!(
+            state.tracked_player_html_path,
+            Some(std::path::PathBuf::from("/tmp/player.html")),
+            "tracked html path preserved (cleanup fn owns it)"
+        );
+        assert_eq!(
+            state.webview_build_outcome,
+            super::diagnostics_service::WebViewBuildOutcome::BuiltOk,
+            "webview build outcome preserved"
+        );
+        assert_eq!(
+            state.autoplay_consumed_generation,
+            Some(5),
+            "autoplay consumed generation preserved"
+        );
+    }
+
+    #[test]
+    fn player_shell_state_reset_session_returns_served_handle() {
+        let mut state = player_shell_state_fixture();
+        state.serve_generation = 5;
+        state.served_player = Some(super::playback_service::ServeCloseHandle::none());
+
+        let served = state.reset_session(2.0);
+
+        let handle = served.expect("served handle returned to the shell");
+        handle.close();
+        assert!(state.served_player.is_none(), "served player taken");
+        assert_eq!(state.serve_generation, 6, "generation bumps once");
+        assert_eq!(state.player_rate, 2.0, "rate param applied");
+    }
+
+    #[test]
+    fn player_shell_state_cleanup_tracked_remux_deletes_file_and_clears_path() {
+        let dir = super::remux_service::remux_temp_dir();
+        std::fs::create_dir_all(&dir).expect("create remux temp dir");
+        let path = super::remux_service::remux_output_path(std::path::Path::new(
+            "/films/cleanup-test.mkv",
+        ));
+        std::fs::write(&path, b"remuxed").expect("write tracked remux output");
+        assert!(path.exists(), "tracked remux output exists before cleanup");
+
+        let mut state = player_shell_state_fixture();
+        state.remuxed_player_path = Some(path.clone());
+        state.cleanup_tracked_remux();
+
+        assert!(!path.exists(), "tracked remux output deleted");
+        assert!(
+            state.remuxed_player_path.is_none(),
+            "tracked remux path cleared"
+        );
+        // Idempotent: a repeat call no-ops.
+        state.cleanup_tracked_remux();
+        assert!(state.remuxed_player_path.is_none());
+    }
+
+    #[test]
+    fn player_shell_state_cleanup_tracked_player_html_deletes_file_and_clears_path() {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |duration| duration.as_nanos());
+        let path = std::env::temp_dir().join(format!(
+            "playr-player-html-cleanup-test-{}-{stamp}.html",
+            std::process::id()
+        ));
+        std::fs::write(&path, b"<html></html>").expect("write tracked player html");
+        assert!(path.exists(), "tracked player html exists before cleanup");
+
+        let mut state = player_shell_state_fixture();
+        state.tracked_player_html_path = Some(path.clone());
+        state.cleanup_tracked_player_html();
+
+        assert!(!path.exists(), "tracked player html deleted");
+        assert!(
+            state.tracked_player_html_path.is_none(),
+            "tracked player html path cleared"
+        );
+        state.cleanup_tracked_player_html();
+        assert!(state.tracked_player_html_path.is_none());
     }
 
     #[test]
