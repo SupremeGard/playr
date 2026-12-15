@@ -598,24 +598,10 @@ pub struct VistoraView {
     /// playback/polling/IPC methods stay on the shell for
     /// now).
     player_ctl: PlayerShellState,
-    watchlist: Vec<WatchlistItem>,
-    /// Bumped at every `watchlist` assignment; the visible-items
-    /// cache key — see `visible_watchlist_cache`.
-    watchlist_rev: u64,
-    /// Watchlist tab filter (issue #80 B7d, B6 A20): session-only
-    /// view state like the sidebar collapse; the tab enum lives with
-    /// the page (`pages::watchlist::WatchlistTab`).
-    watchlist_tab: pages::watchlist::WatchlistTab,
-    /// Memoizes `visible_watchlist` per `(watchlist_rev, tab)`
-    /// (issue #82): render calls it every Watchlist frame, but the
-    /// filtered/sorted vec only changes when the watchlist reloads
-    /// or the tab changes.
-    visible_watchlist_cache: std::cell::RefCell<Option<VisibleWatchlistCache>>,
-    /// Memoizes `enriched_watchlist` per `(watchlist_rev, history_rev,
-    /// pool_rev, tab)` (issue #82): render calls it every Watchlist
-    /// frame, but the enriched refs only change when one of those
-    /// inputs changes.
-    enriched_cache: std::cell::RefCell<Option<EnrichedWatchlistCache>>,
+    /// Watchlist-cluster state (issue #84 slice 8: extracted
+    /// verbatim from this view; GPUI-spawning watchlist
+    /// toggle/reload methods stay on the shell for now).
+    watchlist_ctl: WatchlistState,
     /// Manual collections (issue #59) for the active profile, loaded
     /// like the watchlist (name-visible only) and refreshed after
     /// every mutation; empty while PIN-locked or boot-blocked.
@@ -2469,6 +2455,30 @@ struct SettingsFormState {
     storage_message: Option<String>,
 }
 
+/// Watchlist-cluster state (issue #84 slice 8: extracted
+/// verbatim from VistoraView; GPUI-spawning watchlist
+/// toggle/reload methods stay on the shell for now).
+struct WatchlistState {
+    watchlist: Vec<WatchlistItem>,
+    /// Bumped at every `watchlist` assignment; the visible-items
+    /// cache key — see `visible_watchlist_cache`.
+    watchlist_rev: u64,
+    /// Watchlist tab filter (issue #80 B7d, B6 A20): session-only
+    /// view state like the sidebar collapse; the tab enum lives with
+    /// the page (`pages::watchlist::WatchlistTab`).
+    watchlist_tab: pages::watchlist::WatchlistTab,
+    /// Memoizes `visible_watchlist` per `(watchlist_rev, tab)`
+    /// (issue #82): render calls it every Watchlist frame, but the
+    /// filtered/sorted vec only changes when the watchlist reloads
+    /// or the tab changes.
+    visible_watchlist_cache: std::cell::RefCell<Option<VisibleWatchlistCache>>,
+    /// Memoizes `enriched_watchlist` per `(watchlist_rev, history_rev,
+    /// pool_rev, tab)` (issue #82): render calls it every Watchlist
+    /// frame, but the enriched refs only change when one of those
+    /// inputs changes.
+    enriched_cache: std::cell::RefCell<Option<EnrichedWatchlistCache>>,
+}
+
 /// Memoized [`stats_service::StatsSnapshot`] for `stats_now`
 /// (issue #82): current only for the `history_rev` and UTC month it
 /// was computed in.
@@ -3008,11 +3018,13 @@ impl VistoraView {
                 player_subtitle_explicit: false,
                 serve_generation: 0,
             },
-            watchlist: initial_watchlist,
-            watchlist_rev: 0,
-            watchlist_tab: pages::watchlist::WatchlistTab::All,
-            visible_watchlist_cache: std::cell::RefCell::new(None),
-            enriched_cache: std::cell::RefCell::new(None),
+            watchlist_ctl: WatchlistState {
+                watchlist: initial_watchlist,
+                watchlist_rev: 0,
+                watchlist_tab: pages::watchlist::WatchlistTab::All,
+                visible_watchlist_cache: std::cell::RefCell::new(None),
+                enriched_cache: std::cell::RefCell::new(None),
+            },
             collections: initial_collections,
             collections_rev: 0,
             summaries_cache: std::cell::RefCell::new(None),
@@ -3951,23 +3963,35 @@ impl VistoraView {
             cx.notify();
             return;
         }
-        let result = if self.watchlist.iter().any(|item| item.id == media.id) {
+        let result = if self
+            .watchlist_ctl
+            .watchlist
+            .iter()
+            .any(|item| item.id == media.id)
+        {
             watchlist_service::remove(&media.id)
         } else {
             watchlist_service::add(media)
         };
         match result {
             Ok(()) => {
-                self.watchlist = visibility_service::visible_watchlist_items(
+                self.watchlist_ctl.watchlist = visibility_service::visible_watchlist_items(
                     watchlist_service::list(),
                     crate::moderation::admin_override(),
                 );
-                self.watchlist_rev = self.watchlist_rev.wrapping_add(1);
-                self.set_status(if self.watchlist.iter().any(|i| i.id == media.id) {
-                    format!("Saved “{}” to your watchlist", media.title)
-                } else {
-                    format!("Removed “{}” from your watchlist", media.title)
-                });
+                self.watchlist_ctl.watchlist_rev = self.watchlist_ctl.watchlist_rev.wrapping_add(1);
+                self.set_status(
+                    if self
+                        .watchlist_ctl
+                        .watchlist
+                        .iter()
+                        .any(|i| i.id == media.id)
+                    {
+                        format!("Saved “{}” to your watchlist", media.title)
+                    } else {
+                        format!("Removed “{}” from your watchlist", media.title)
+                    },
+                );
             }
             Err(error) => {
                 self.set_status_error(format!("Couldn’t update watchlist: {error}"));
@@ -4062,7 +4086,7 @@ impl VistoraView {
         if let Some(hit) = self.summaries_cache.borrow().as_ref().filter(|cache| {
             cache.is_current(
                 self.collections_rev,
-                self.watchlist_rev,
+                self.watchlist_ctl.watchlist_rev,
                 self.pool_rev,
                 allow_override,
             )
@@ -4072,12 +4096,12 @@ impl VistoraView {
         let summaries = collection_summaries(
             &self.collections,
             &self.collection_pool_index(),
-            &self.watchlist,
+            &self.watchlist_ctl.watchlist,
             allow_override,
         );
         *self.summaries_cache.borrow_mut() = Some(CollectionSummariesCache {
             collections_rev: self.collections_rev,
-            watchlist_rev: self.watchlist_rev,
+            watchlist_rev: self.watchlist_ctl.watchlist_rev,
             pool_rev: self.pool_rev,
             allow_override,
             summaries: summaries.clone(),
@@ -7731,17 +7755,26 @@ impl VistoraView {
     /// itself stays the pure `pages::watchlist::visible_items`.
     fn visible_watchlist(&self) -> Vec<WatchlistItem> {
         if let Some(hit) = self
+            .watchlist_ctl
             .visible_watchlist_cache
             .borrow()
             .as_ref()
-            .filter(|c| c.is_current(self.watchlist_rev, self.watchlist_tab))
+            .filter(|c| {
+                c.is_current(
+                    self.watchlist_ctl.watchlist_rev,
+                    self.watchlist_ctl.watchlist_tab,
+                )
+            })
         {
             return hit.items.clone();
         }
-        let items = pages::watchlist::visible_items(&self.watchlist, self.watchlist_tab);
-        *self.visible_watchlist_cache.borrow_mut() = Some(VisibleWatchlistCache {
-            watchlist_rev: self.watchlist_rev,
-            tab: self.watchlist_tab,
+        let items = pages::watchlist::visible_items(
+            &self.watchlist_ctl.watchlist,
+            self.watchlist_ctl.watchlist_tab,
+        );
+        *self.watchlist_ctl.visible_watchlist_cache.borrow_mut() = Some(VisibleWatchlistCache {
+            watchlist_rev: self.watchlist_ctl.watchlist_rev,
+            tab: self.watchlist_ctl.watchlist_tab,
             items: items.clone(),
         });
         items
@@ -7753,24 +7786,30 @@ impl VistoraView {
     /// every render. The computation itself stays the pure
     /// `watchlist_enriched_items`.
     fn enriched_watchlist(&self) -> Vec<MediaRef> {
-        if let Some(hit) = self.enriched_cache.borrow().as_ref().filter(|cache| {
-            cache.is_current(
-                self.watchlist_rev,
-                self.history_rev,
-                self.pool_rev,
-                self.watchlist_tab,
-            )
-        }) {
+        if let Some(hit) = self
+            .watchlist_ctl
+            .enriched_cache
+            .borrow()
+            .as_ref()
+            .filter(|cache| {
+                cache.is_current(
+                    self.watchlist_ctl.watchlist_rev,
+                    self.history_rev,
+                    self.pool_rev,
+                    self.watchlist_ctl.watchlist_tab,
+                )
+            })
+        {
             return hit.items.clone();
         }
         let visible = self.visible_watchlist();
         let pool = self.enrichment_refs();
         let items = watchlist_enriched_items(&visible, &pool, &self.history);
-        *self.enriched_cache.borrow_mut() = Some(EnrichedWatchlistCache {
-            watchlist_rev: self.watchlist_rev,
+        *self.watchlist_ctl.enriched_cache.borrow_mut() = Some(EnrichedWatchlistCache {
+            watchlist_rev: self.watchlist_ctl.watchlist_rev,
             history_rev: self.history_rev,
             pool_rev: self.pool_rev,
-            tab: self.watchlist_tab,
+            tab: self.watchlist_ctl.watchlist_tab,
             items: items.clone(),
         });
         items
@@ -7882,7 +7921,7 @@ impl VistoraView {
             resolve_collection_members(
                 collection,
                 &self.collection_pool_index(),
-                &self.watchlist,
+                &self.watchlist_ctl.watchlist,
                 crate::moderation::admin_override(),
             )
         });
@@ -7924,7 +7963,12 @@ impl VistoraView {
             gpui_kit::px(SIDEBAR_EXPANDED_WIDTH_PX)
         };
         let columns = grid_columns(window.viewport_size().width, sidebar_width);
-        let watchlisted = |id: &str| self.watchlist.iter().any(|item| item.id == id);
+        let watchlisted = |id: &str| {
+            self.watchlist_ctl
+                .watchlist
+                .iter()
+                .any(|item| item.id == id)
+        };
         // Issue #65: the recommender's self-moderation guard gets
         // the same display policy every other row uses.
         let allow_override = crate::moderation::admin_override();
@@ -7950,7 +7994,7 @@ impl VistoraView {
                     &self.popular_tv,
                     self.trending_state == LoadState::Loading,
                     &watchlisted,
-                    &self.watchlist,
+                    &self.watchlist_ctl.watchlist,
                     &self.ratings,
                     &visibility_policy,
                     &collection_summaries,
@@ -8000,7 +8044,7 @@ impl VistoraView {
                 let enriched = self.enriched_watchlist();
                 pages::watchlist::render(
                     &enriched,
-                    self.watchlist_tab,
+                    self.watchlist_ctl.watchlist_tab,
                     &handlers.set_watchlist_tab,
                     columns,
                     &watchlisted,
@@ -8538,7 +8582,7 @@ impl VistoraView {
             let entity = entity.clone();
             Rc::new(move |tab, _window, cx| {
                 entity.update(cx, |view, cx| {
-                    view.watchlist_tab = tab;
+                    view.watchlist_ctl.watchlist_tab = tab;
                     cx.notify();
                 });
             })
@@ -8745,11 +8789,11 @@ impl VistoraView {
         }
         self.search_ctl.recent = search_recents::list();
         self.recent_commands = palette_service::list();
-        self.watchlist = visibility_service::visible_watchlist_items(
+        self.watchlist_ctl.watchlist = visibility_service::visible_watchlist_items(
             watchlist_service::list(),
             crate::moderation::admin_override(),
         );
-        self.watchlist_rev = self.watchlist_rev.wrapping_add(1);
+        self.watchlist_ctl.watchlist_rev = self.watchlist_ctl.watchlist_rev.wrapping_add(1);
         // Issue #59: collections load only now that the PIN gate is
         // cleared (the gate was taken above), like the watchlist.
         self.collections = visibility_service::visible_collections(
@@ -9094,11 +9138,12 @@ impl VistoraView {
                     view.explore_ctl.catalog_filters =
                         view.settings_ctl.settings.catalog_filters.clone();
                     view.search_ctl.recent = search_recents::list();
-                    view.watchlist = visibility_service::visible_watchlist_items(
+                    view.watchlist_ctl.watchlist = visibility_service::visible_watchlist_items(
                         watchlist_service::list(),
                         crate::moderation::admin_override(),
                     );
-                    view.watchlist_rev = view.watchlist_rev.wrapping_add(1);
+                    view.watchlist_ctl.watchlist_rev =
+                        view.watchlist_ctl.watchlist_rev.wrapping_add(1);
                     view.load_history(cx);
                 }
                 view.load_diagnostics(cx);
@@ -9330,7 +9375,10 @@ impl VistoraView {
     }
 
     fn watchlisted(&self, id: &str) -> bool {
-        self.watchlist.iter().any(|item| item.id == id)
+        self.watchlist_ctl
+            .watchlist
+            .iter()
+            .any(|item| item.id == id)
     }
 }
 
