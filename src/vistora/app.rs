@@ -2600,6 +2600,55 @@ struct HistoryState {
     history_state: LoadState,
 }
 
+impl HistoryState {
+    /// Apply a loaded history (issue #84): replace the rows, bump
+    /// `history_rev` (the stats-cache key), and mark the load ready.
+    /// The shell recomputes the selected title's resume positions
+    /// from the new rows after applying, before notifying.
+    fn apply_loaded_history(&mut self, items: Vec<HistoryItem>) {
+        self.history = items;
+        self.history_rev = self.history_rev.wrapping_add(1);
+        self.history_state = LoadState::Ready;
+    }
+
+    /// Stats snapshot computed on render (issue #66, B7d reuse): the
+    /// Statistics page's pattern shared by Explore's popular panel
+    /// and the History/Library stat cards. Profile invariant: see
+    /// `stats_service::compute` — `self.history` only ever holds the
+    /// active profile's rows.
+    ///
+    /// Cached by `(history_rev, month)` (issue #82): recomputed only
+    /// when history reloads or the UTC month rolls over. A cache hit
+    /// returns the snapshot as of its compute-time `now_secs` — in
+    /// particular `compute`'s future-dated gating (`played_at <=
+    /// now_secs`) is frozen at compute time, so a future-dated row
+    /// that becomes past within the same month stays excluded until
+    /// the next history reload or month rollover. Month (not day) is
+    /// the key because every bucket label derives from the month;
+    /// the only intra-month `now`-dependence is that gating.
+    fn stats_now(&self) -> stats_service::StatsSnapshot {
+        let now_secs = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |duration| duration.as_secs());
+        let month_key = stats_service::month_key(now_secs);
+        if let Some(hit) = self
+            .stats_cache
+            .borrow()
+            .as_ref()
+            .filter(|cache| cache.is_current(self.history_rev, month_key))
+        {
+            return hit.snapshot.clone();
+        }
+        let snapshot = stats_service::compute(&self.history, now_secs);
+        *self.stats_cache.borrow_mut() = Some(StatsCache {
+            history_rev: self.history_rev,
+            month_key,
+            snapshot: snapshot.clone(),
+        });
+        snapshot
+    }
+}
+
 /// Palette-shell state (issue #84 slice 11: extracted verbatim
 /// from VistoraView; GPUI-spawning palette focus/open/close and
 /// command-execution methods stay on the shell for now).
@@ -2656,6 +2705,26 @@ struct TrendingState {
     /// Home can show honest skeleton rows instead of silently empty
     /// sections.
     trending_state: LoadState,
+}
+
+impl TrendingState {
+    /// Apply a finished trending load (issue #84): assign the four
+    /// catalog rows in load order and mark the load ready. The shell
+    /// bumps the pool revision after applying (issue #82), so the
+    /// summaries/enriched caches recompute.
+    fn apply_trending(
+        &mut self,
+        movies: Vec<MediaRef>,
+        tv: Vec<MediaRef>,
+        popular_movies: Vec<MediaRef>,
+        popular_tv: Vec<MediaRef>,
+    ) {
+        self.trending_movies = movies;
+        self.trending_tv = tv;
+        self.popular_movies = popular_movies;
+        self.popular_tv = popular_tv;
+        self.trending_state = LoadState::Ready;
+    }
 }
 
 /// Memoized [`stats_service::StatsSnapshot`] for `stats_now`
@@ -3325,12 +3394,9 @@ impl VistoraView {
                 })
                 .await;
             let _ = this.update(cx, |view, cx| {
-                view.trending_ctl.trending_movies = movies;
-                view.trending_ctl.trending_tv = tv;
-                view.trending_ctl.popular_movies = popular_movies;
-                view.trending_ctl.popular_tv = popular_tv;
+                view.trending_ctl
+                    .apply_trending(movies, tv, popular_movies, popular_tv);
                 view.bump_pool_rev();
-                view.trending_ctl.trending_state = LoadState::Ready;
                 cx.notify();
             });
         });
@@ -3517,8 +3583,7 @@ impl VistoraView {
                 })
                 .await;
             let _ = this.update(cx, |view, cx| {
-                view.history_ctl.history = items;
-                view.history_ctl.history_rev = view.history_ctl.history_rev.wrapping_add(1);
+                view.history_ctl.apply_loaded_history(items);
                 let selected_title = view.details_ctl.selected.as_ref().map(|s| s.title.clone());
                 let resume_positions = match selected_title {
                     Some(title) => history_service::resume_positions_from_items(
@@ -3528,7 +3593,6 @@ impl VistoraView {
                     None => std::collections::HashMap::new(),
                 };
                 view.details_ctl.selected_resume_positions = resume_positions;
-                view.history_ctl.history_state = LoadState::Ready;
                 cx.notify();
             });
         });
@@ -7929,44 +7993,6 @@ impl VistoraView {
         .into_any_element()
     }
 
-    /// Stats snapshot computed on render (issue #66, B7d reuse): the
-    /// Statistics page's pattern shared by Explore's popular panel
-    /// and the History/Library stat cards. Profile invariant: see
-    /// `stats_service::compute` — `self.history_ctl.history` only ever holds the
-    /// active profile's rows.
-    ///
-    /// Cached by `(history_rev, month)` (issue #82): recomputed only
-    /// when history reloads or the UTC month rolls over. A cache hit
-    /// returns the snapshot as of its compute-time `now_secs` — in
-    /// particular `compute`'s future-dated gating (`played_at <=
-    /// now_secs`) is frozen at compute time, so a future-dated row
-    /// that becomes past within the same month stays excluded until
-    /// the next history reload or month rollover. Month (not day) is
-    /// the key because every bucket label derives from the month;
-    /// the only intra-month `now`-dependence is that gating.
-    fn stats_now(&self) -> stats_service::StatsSnapshot {
-        let now_secs = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |duration| duration.as_secs());
-        let month_key = stats_service::month_key(now_secs);
-        if let Some(hit) = self
-            .history_ctl
-            .stats_cache
-            .borrow()
-            .as_ref()
-            .filter(|cache| cache.is_current(self.history_ctl.history_rev, month_key))
-        {
-            return hit.snapshot.clone();
-        }
-        let snapshot = stats_service::compute(&self.history_ctl.history, now_secs);
-        *self.history_ctl.stats_cache.borrow_mut() = Some(StatsCache {
-            history_rev: self.history_ctl.history_rev,
-            month_key,
-            snapshot: snapshot.clone(),
-        });
-        snapshot
-    }
-
     /// Visible watchlist items for the current tab (issue #82):
     /// cached by `(watchlist_rev, tab)` so the Watchlist frame does
     /// not re-clone/filter/sort on every render. The computation
@@ -8058,7 +8084,7 @@ impl VistoraView {
         cx: &mut App,
     ) -> gpui_kit::AnyElement {
         let watched_keys = history_service::completed_watched_keys(&self.history_ctl.history);
-        let stats = self.stats_now();
+        let stats = self.history_ctl.stats_now();
         pages::explore::render(
             &self.library_ctl.library,
             &self.library_ctl.library_state,
@@ -8197,7 +8223,7 @@ impl VistoraView {
                 // invariant on `stats_service::compute`), and its
                 // SEE ALL button navigates through the sidebar's
                 // select handler.
-                let stats = self.stats_now();
+                let stats = self.history_ctl.stats_now();
                 // Issue #59: Home/Library collection cards, resolved through
                 // the filtered pools; empty (and pool-free) with no collections.
                 // Issue #82: computed lazily here, not on every page.
@@ -8275,7 +8301,7 @@ impl VistoraView {
             }
             Page::ContinueWatching => {
                 let pool = self.enrichment_refs();
-                let stats = self.stats_now();
+                let stats = self.history_ctl.stats_now();
                 pages::history::render(
                     &self.history_ctl.history,
                     &self.history_ctl.history_state,
@@ -8291,7 +8317,7 @@ impl VistoraView {
                 .into_any_element()
             }
             Page::History => {
-                let stats = self.stats_now();
+                let stats = self.history_ctl.stats_now();
                 pages::history::render(
                     &self.history_ctl.history,
                     &self.history_ctl.history_state,
@@ -8314,12 +8340,12 @@ impl VistoraView {
             // gated content is not rendered while locked), so the
             // snapshot can never mix profiles.
             Page::Statistics => {
-                let stats = self.stats_now();
+                let stats = self.history_ctl.stats_now();
                 pages::statistics::render(&stats, &self.history_ctl.history_state, cx)
                     .into_any_element()
             }
             Page::Library => {
-                let stats = self.stats_now();
+                let stats = self.history_ctl.stats_now();
                 // Issue #82: collection cards are computed lazily on
                 // this arm only (see Page::Home for the #59 note).
                 let collection_summaries = self.collection_summaries_now();
@@ -10632,6 +10658,141 @@ mod tests {
         assert!(!cache.is_current(4, (2026, 1)), "history reload must miss");
         assert!(!cache.is_current(3, (2026, 2)), "month rollover must miss");
         assert!(!cache.is_current(2, (2025, 12)), "any other key must miss");
+    }
+
+    #[test]
+    fn history_apply_loaded_history_replaces_rows_bumps_rev_and_marks_ready() {
+        let mut state = super::HistoryState {
+            history: vec![watchlist_enrichment_history("Old Title", None, None)],
+            history_rev: 7,
+            stats_cache: std::cell::RefCell::new(None),
+            history_state: super::LoadState::Loading,
+        };
+
+        state.apply_loaded_history(vec![watchlist_enrichment_history(
+            "New Title",
+            Some(10),
+            Some(100),
+        )]);
+
+        assert_eq!(state.history.len(), 1, "apply replaces the previous rows");
+        assert_eq!(
+            state.history[0].title, "New Title",
+            "apply installs the loaded rows"
+        );
+        assert_eq!(state.history_rev, 8, "apply bumps history_rev 7 -> 8");
+        assert_eq!(
+            state.history_state,
+            super::LoadState::Ready,
+            "apply marks the history load ready"
+        );
+    }
+
+    #[test]
+    fn history_stats_now_caches_by_rev_and_recomputes_after_rev_bump() {
+        let mut state = super::HistoryState {
+            history: Vec::new(),
+            history_rev: 7,
+            stats_cache: std::cell::RefCell::new(None),
+            history_state: super::LoadState::Ready,
+        };
+
+        let first = state.stats_now();
+        {
+            let cache = state.stats_cache.borrow();
+            let stored = cache
+                .as_ref()
+                .expect("the first stats_now call populates the cache");
+            assert_eq!(
+                stored.history_rev, 7,
+                "the cache is keyed by the rev it was computed in"
+            );
+            assert_eq!(
+                stored.snapshot, first,
+                "the cache stores the returned snapshot"
+            );
+        }
+
+        let second = state.stats_now();
+        assert_eq!(
+            second, first,
+            "a second call at the same rev returns the cached snapshot"
+        );
+
+        state.history_rev = 8;
+        let third = state.stats_now();
+        assert_eq!(
+            third, first,
+            "empty history recomputes to the same snapshot after a rev bump"
+        );
+        let cache = state.stats_cache.borrow();
+        let stored = cache
+            .as_ref()
+            .expect("the rev-bumped call repopulates the cache");
+        assert_eq!(
+            stored.history_rev, 8,
+            "the rev bump misses the old cache and stores the new rev"
+        );
+        assert_eq!(
+            stored.snapshot, third,
+            "the cache stores the recomputed snapshot"
+        );
+    }
+
+    #[test]
+    fn trending_apply_trending_assigns_rows_and_marks_ready() {
+        let mut state = super::TrendingState {
+            trending_movies: Vec::new(),
+            trending_tv: Vec::new(),
+            popular_movies: Vec::new(),
+            popular_tv: Vec::new(),
+            trending_state: super::LoadState::Loading,
+        };
+        let row = |id: &str| MediaRef {
+            id: id.to_string(),
+            ..MediaRef::default()
+        };
+
+        state.apply_trending(
+            vec![row("movie-1")],
+            vec![row("tv-1"), row("tv-2")],
+            vec![row("popular-movie-1")],
+            vec![row("popular-tv-1"), row("popular-tv-2")],
+        );
+
+        assert_eq!(
+            state.trending_movies.len(),
+            1,
+            "apply assigns the trending movies"
+        );
+        assert_eq!(
+            state.trending_movies[0].id, "movie-1",
+            "apply installs the trending movie rows"
+        );
+        assert_eq!(state.trending_tv.len(), 2, "apply assigns the trending TV");
+        assert_eq!(
+            state.trending_tv[1].id, "tv-2",
+            "apply installs the trending TV rows"
+        );
+        assert_eq!(
+            state.popular_movies.len(),
+            1,
+            "apply assigns the popular movies"
+        );
+        assert_eq!(
+            state.popular_movies[0].id, "popular-movie-1",
+            "apply installs the popular movie rows"
+        );
+        assert_eq!(state.popular_tv.len(), 2, "apply assigns the popular TV");
+        assert_eq!(
+            state.popular_tv[1].id, "popular-tv-2",
+            "apply installs the popular TV rows"
+        );
+        assert_eq!(
+            state.trending_state,
+            super::LoadState::Ready,
+            "apply marks the trending load ready"
+        );
     }
 
     #[test]
