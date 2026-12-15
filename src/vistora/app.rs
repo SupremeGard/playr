@@ -2416,7 +2416,7 @@ impl VistoraView {
                 }
                 (settings, None)
             }
-            Err(message) => (UserSettings::default(), Some(message)),
+            Err(error) => (UserSettings::default(), Some(error.to_string())),
         };
         // Issue #58 PIN gate, layered on the #51 fail-closed boot above:
         // when the boot-selected profile requires a PIN (protected, or a
@@ -8342,7 +8342,8 @@ impl VistoraView {
                     state.set_value(query, window, cx);
                 });
             }
-            Err(message) => {
+            Err(error) => {
+                let message = error.to_string();
                 self.settings = UserSettings {
                     profile: gate.slug.clone(),
                     ..UserSettings::default()

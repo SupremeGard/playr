@@ -41,9 +41,14 @@ use super::catalog_service::{
     filter_presets_from_json_value, filter_presets_to_json_value, sanitize_filter_presets,
     CatalogFilters, FilterPreset,
 };
+use super::error::{Result, ServiceError};
 use super::playback_decision::PlaybackMode;
+use super::{profile_scoped_path, save_json_to};
 use crate::history;
 use crate::media::Height;
+
+/// Settings file name, beside the history file.
+const SETTINGS_FILE: &str = "vistora-settings.json";
 
 /// User settings persisted by VISTORA.
 // `PartialEq` only (no `Eq`): the issue #36 playback prefs are `f32`.
@@ -417,26 +422,28 @@ impl UserSettings {
     /// absent; call `normalized` (or `save`, which does) to drop them.
     ///
     /// # Errors
-    /// `Err(message)` describing the first offending field.
-    pub fn validate(&self) -> Result<(), String> {
+    /// `ServiceError::Message` describing the first offending field.
+    pub fn validate(&self) -> Result<()> {
         if self.player.trim().is_empty() {
-            return Err("player must not be empty".to_string());
+            return Err(ServiceError::Message(
+                "player must not be empty".to_string(),
+            ));
         }
         if let Some(pixels) = self.quality_cap {
             if valid_quality_cap(pixels).is_none() {
-                return Err(format!(
+                return Err(ServiceError::Message(format!(
                     "quality_cap must be within {}..={} vertical pixels (got {pixels})",
                     Height::MIN,
                     Height::MAX
-                ));
+                )));
             }
         }
         let profile = self.profile.trim();
         if !profile.is_empty() && !history::valid_profile_slug(profile) {
-            return Err(format!(
+            return Err(ServiceError::Message(format!(
                 "profile must be empty or a valid slug (lowercase letters, digits, dashes; got {:?})",
                 self.profile
-            ));
+            )));
         }
         Ok(())
     }
@@ -450,10 +457,7 @@ impl UserSettings {
 /// default-profile sibling path.
 #[must_use]
 pub fn settings_path() -> PathBuf {
-    history::default_history_path().parent().map_or_else(
-        || PathBuf::from("vistora-settings.json"),
-        |dir| dir.join("vistora-settings.json"),
-    )
+    profile_scoped_path(SETTINGS_FILE, history::env_profile().as_deref())
 }
 
 /// The canonical (default-profile) settings file, next to the canonical
@@ -462,10 +466,7 @@ pub fn settings_path() -> PathBuf {
 /// selector ([`load_for_boot`] reads its `profile` field first).
 #[must_use]
 pub fn canonical_settings_path() -> PathBuf {
-    history::canonical_history_path().parent().map_or_else(
-        || PathBuf::from("vistora-settings.json"),
-        |dir| dir.join("vistora-settings.json"),
-    )
+    profile_scoped_path(SETTINGS_FILE, None)
 }
 
 /// The settings file for `profile`: the canonical path for the default
@@ -474,9 +475,7 @@ pub fn canonical_settings_path() -> PathBuf {
 /// settings file for a valid named profile.
 #[must_use]
 pub fn settings_path_for_profile(profile: Option<&str>) -> PathBuf {
-    history::parse_profile_value(profile).map_or_else(canonical_settings_path, |slug| {
-        history::state_dir_for_profile(Some(&slug)).join("vistora-settings.json")
-    })
+    profile_scoped_path(SETTINGS_FILE, profile)
 }
 
 /// The active profile's settings, in boot order (issue #32), failing
@@ -487,7 +486,8 @@ pub fn settings_path_for_profile(profile: Option<&str>) -> PathBuf {
 /// themselves are the legitimate default profile.
 ///
 /// # Errors
-/// `Err(message)` — and no settings are loaded at all — when an
+/// `ServiceError::Message` or `ServiceError::Containment` — and no
+/// settings are loaded at all — when an
 /// explicitly-set profile is invalid (non-blank `$PLAYR_PROFILE`, or a
 /// non-blank/invalid/wrong-typed `profile` field in the canonical
 /// file), or when the selected named profile's directory fails the
@@ -505,7 +505,7 @@ pub fn settings_path_for_profile(profile: Option<&str>) -> PathBuf {
 /// The GUI calls this once at construction and mirrors a
 /// settings-selected slug into `$PLAYR_PROFILE` there, so sibling
 /// services (history/watchlist/recents) resolve the same profile.
-pub fn load_for_boot() -> Result<UserSettings, String> {
+pub fn load_for_boot() -> Result<UserSettings> {
     let canonical = canonical_settings_path();
     let profiles_root = canonical
         .parent()
@@ -521,9 +521,10 @@ pub fn load_for_boot() -> Result<UserSettings, String> {
 /// `Ok(None)` when the file is missing/corrupt/non-object (no explicit
 /// selection discernible — the corrupt-file quarantine/default rules
 /// in [`load_from`] still apply to the default load), missing, `null`,
-/// or blank; `Ok(Some(slug))` for a valid slug; `Err(..)` for any other
+/// or blank; `Ok(Some(slug))` for a valid slug;
+/// `Err(ServiceError::Message(..))` for any other
 /// present value (invalid slug string or wrong-typed field).
-fn raw_canonical_profile(canonical: &Path) -> Result<Option<String>, String> {
+fn raw_canonical_profile(canonical: &Path) -> Result<Option<String>> {
     let Ok(text) = fs::read_to_string(canonical) else {
         return Ok(None);
     };
@@ -536,15 +537,15 @@ fn raw_canonical_profile(canonical: &Path) -> Result<Option<String>, String> {
     match object.get("profile") {
         None | Some(Value::Null) => Ok(None),
         Some(Value::String(raw)) => history::resolve_profile_strict(Some(raw)).map_err(|bad| {
-            format!(
+            ServiceError::Message(format!(
                 "invalid profile {bad:?} in {} (expected a lowercase slug or \"\")",
                 canonical.display()
-            )
+            ))
         }),
-        Some(other) => Err(format!(
+        Some(other) => Err(ServiceError::Message(format!(
             "invalid profile value {other} in {} (expected a lowercase slug or \"\")",
             canonical.display()
-        )),
+        ))),
     }
 }
 
@@ -560,21 +561,21 @@ fn load_for_boot_from(
     env_raw: Option<&str>,
     profiles_root: &Path,
     profile_path: &dyn Fn(&str) -> PathBuf,
-) -> Result<UserSettings, String> {
+) -> Result<UserSettings> {
     if let Some(slug) = history::resolve_profile_strict(env_raw).map_err(|bad| {
-        format!(
+        ServiceError::Message(format!(
             "invalid profile {bad:?} in ${} (expected a valid slug); refusing to load the default profile",
             history::PROFILE_ENV
-        )
+        ))
     })? {
-        history::check_profile_dir(profiles_root, &slug)?;
+        history::check_profile_dir(profiles_root, &slug).map_err(ServiceError::Containment)?;
         let mut settings = load_from(&profile_path(&slug));
         settings.profile = slug;
         return Ok(settings);
     }
     match raw_canonical_profile(canonical)? {
         Some(slug) => {
-            history::check_profile_dir(profiles_root, &slug)?;
+            history::check_profile_dir(profiles_root, &slug).map_err(ServiceError::Containment)?;
             let mut settings = load_from(&profile_path(&slug));
             settings.profile = slug;
             Ok(settings)
@@ -641,13 +642,15 @@ fn load_from(path: &Path) -> UserSettings {
 /// a no-op.
 ///
 /// # Errors
-/// `Err(message)` when validation fails or the file cannot be written.
-pub fn save(settings: &UserSettings) -> Result<(), String> {
+/// `ServiceError::InvalidProfile` when `$PLAYR_PROFILE` is explicitly
+/// invalid, `ServiceError::Message` when validation fails, or
+/// `ServiceError::Containment` / `ServiceError::Io` /
+/// `ServiceError::Json` when the file cannot be written.
+pub fn save(settings: &UserSettings) -> Result<()> {
     if history::env_profile_is_explicitly_invalid() {
-        return Err(format!(
-            "invalid profile in ${} (expected a valid slug); refusing to save to the default profile",
-            history::PROFILE_ENV
-        ));
+        return Err(ServiceError::InvalidProfile {
+            env: history::PROFILE_ENV,
+        });
     }
     save_to(&settings_path(), settings)?;
     // The file changed: drop the metadata service's cached resolved
@@ -668,25 +671,15 @@ pub fn save(settings: &UserSettings) -> Result<(), String> {
 /// effect of the rename replacing it. See [`save`] for the rationale.
 ///
 /// # Errors
-/// `Err(message)` when validation fails or the file cannot be written.
-fn save_to(path: &Path, settings: &UserSettings) -> Result<(), String> {
+/// `ServiceError::Message` when validation fails,
+/// `ServiceError::Containment` when profile containment refuses the
+/// path, or `ServiceError::Io` / `ServiceError::Json` when the file
+/// cannot be written.
+fn save_to(path: &Path, settings: &UserSettings) -> Result<()> {
     let normalized = settings.normalized();
+    // Validate before containment (unlike other stores); preserve.
     normalized.validate()?;
-    // Issue #51: a symlinked `profiles/<slug>` (or `profiles/` root)
-    // must be rejected before any directory is created or file
-    // written under it; for the default profile this is a no-op.
-    history::ensure_profile_containment(path)?;
-    if let Some(parent) = path.parent() {
-        if !parent.as_os_str().is_empty() {
-            fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-        }
-    }
-    let text =
-        serde_json::to_string_pretty(&to_json_value(&normalized)).map_err(|e| e.to_string())?;
-    // Unique O_EXCL temp (pid+nanos+seq), 0600 at creation on unix,
-    // renamed over `path`; temp cleaned on failure.
-    crate::util::atomic_write_unique(path, format!("{text}\n").as_bytes(), true)
-        .map_err(|e| e.to_string())
+    save_json_to(path, &to_json_value(&normalized), true)
 }
 
 /// `settings` as a JSON object (the normalized form), for persistence/tests.
@@ -890,6 +883,7 @@ mod tests {
 
     use serde_json::json;
 
+    use super::super::corrupt_backups;
     use super::*;
 
     fn populated() -> UserSettings {
@@ -1520,7 +1514,10 @@ mod tests {
         // it must NOT silently load the canonical/default profile.
         let error = load_for_boot_from(&canonical, Some("../x"), &profiles_root, &profile_path)
             .expect_err("invalid explicit env slug must fail closed");
-        assert!(error.contains("../x"), "error names the bad slug: {error}");
+        assert!(
+            matches!(&error, ServiceError::Message(text) if text.contains("../x")),
+            "error names the bad slug: {error}"
+        );
 
         // Canonical default profile: no env -> canonical settings verbatim.
         write(&canonical, "canonical-player", "");
@@ -1559,7 +1556,10 @@ mod tests {
             };
             let error = load_for_boot_from(&canonical, None, &profiles_root, &profile_path)
                 .expect_err("invalid canonical profile must fail closed");
-            assert!(error.contains("invalid profile"), "{raw}: {error}");
+            assert!(
+                matches!(&error, ServiceError::Message(text) if text.contains("invalid profile")),
+                "{raw}: {error}"
+            );
         }
     }
 
@@ -1584,7 +1584,10 @@ mod tests {
         };
         let error = load_for_boot_from(&canonical, None, &profiles_root, &profile_path)
             .expect_err("symlinked profile dir must fail closed");
-        assert!(error.contains("symlink"), "error: {error}");
+        assert!(
+            matches!(&error, ServiceError::Containment(text) if text.contains("symlink")),
+            "error: {error}"
+        );
     }
 
     #[test]
@@ -1811,28 +1814,6 @@ mod tests {
         };
         assert!(settings.validate().is_ok());
         assert!(settings.normalized().validate().is_ok());
-    }
-
-    /// Sibling `.corrupt-*.bak` files for `file_name` inside `dir`, sorted.
-    fn corrupt_backups(dir: &Path, file_name: &str) -> Vec<PathBuf> {
-        let prefix = format!("{file_name}.corrupt-");
-        let mut backups: Vec<PathBuf> = fs::read_dir(dir)
-            .expect("read dir")
-            .filter_map(Result::ok)
-            .map(|entry| entry.path())
-            .filter(|path| {
-                path.file_name()
-                    .and_then(|name| name.to_str())
-                    .is_some_and(|name| {
-                        name.starts_with(&prefix)
-                            && std::path::Path::new(name)
-                                .extension()
-                                .is_some_and(|ext| ext == "bak")
-                    })
-            })
-            .collect();
-        backups.sort();
-        backups
     }
 
     #[test]
