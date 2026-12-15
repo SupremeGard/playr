@@ -530,6 +530,13 @@ pub struct VistoraView {
     tasks: Vec<Task<()>>,
 
     history: Vec<HistoryItem>,
+    /// Bumped at every `history` assignment (the `load_history`
+    /// completion); the stats-cache key — see `stats_cache`.
+    history_rev: u64,
+    /// Memoizes `stats_now` per `(history_rev, month)`: render calls
+    /// it several times per frame (issue #82), but the snapshot only
+    /// changes when history reloads or the UTC month rolls over.
+    stats_cache: std::cell::RefCell<Option<StatsCache>>,
     history_state: LoadState,
     library: Vec<MediaRef>,
     library_dirs: Vec<String>,
@@ -2136,6 +2143,21 @@ struct ProfileInputs {
     pin_confirm: Entity<InputState>,
 }
 
+/// Memoized [`stats_service::StatsSnapshot`] for `stats_now`
+/// (issue #82): current only for the `history_rev` and UTC month it
+/// was computed in.
+struct StatsCache {
+    history_rev: u64,
+    month_key: (i64, u32),
+    snapshot: stats_service::StatsSnapshot,
+}
+
+impl StatsCache {
+    fn is_current(&self, history_rev: u64, month_key: (i64, u32)) -> bool {
+        self.history_rev == history_rev && self.month_key == month_key
+    }
+}
+
 impl VistoraView {
     /// Set an informational status-line message (theme primary).
     fn set_status(&mut self, text: impl Into<String>) {
@@ -2461,6 +2483,8 @@ impl VistoraView {
             ],
             tasks: Vec::new(),
             history: Vec::new(),
+            history_rev: 0,
+            stats_cache: std::cell::RefCell::new(None),
             history_state: if profile_boot_error.is_some() || pin_locked {
                 LoadState::Ready
             } else {
@@ -2902,6 +2926,7 @@ impl VistoraView {
                 .await;
             let _ = this.update(cx, |view, cx| {
                 view.history = items;
+                view.history_rev = view.history_rev.wrapping_add(1);
                 let selected_title = view.selected.as_ref().map(|s| s.title.clone());
                 let resume_positions = match selected_title {
                     Some(title) => {
@@ -7255,11 +7280,36 @@ impl VistoraView {
     /// and the History/Library stat cards. Profile invariant: see
     /// `stats_service::compute` — `self.history` only ever holds the
     /// active profile's rows.
+    ///
+    /// Cached by `(history_rev, month)` (issue #82): recomputed only
+    /// when history reloads or the UTC month rolls over. A cache hit
+    /// returns the snapshot as of its compute-time `now_secs` — in
+    /// particular `compute`'s future-dated gating (`played_at <=
+    /// now_secs`) is frozen at compute time, so a future-dated row
+    /// that becomes past within the same month stays excluded until
+    /// the next history reload or month rollover. Month (not day) is
+    /// the key because every bucket label derives from the month;
+    /// the only intra-month `now`-dependence is that gating.
     fn stats_now(&self) -> stats_service::StatsSnapshot {
         let now_secs = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0, |duration| duration.as_secs());
-        stats_service::compute(&self.history, now_secs)
+        let month_key = stats_service::month_key(now_secs);
+        if let Some(hit) = self
+            .stats_cache
+            .borrow()
+            .as_ref()
+            .filter(|cache| cache.is_current(self.history_rev, month_key))
+        {
+            return hit.snapshot.clone();
+        }
+        let snapshot = stats_service::compute(&self.history, now_secs);
+        *self.stats_cache.borrow_mut() = Some(StatsCache {
+            history_rev: self.history_rev,
+            month_key,
+            snapshot: snapshot.clone(),
+        });
+        snapshot
     }
 
     /// Enrichment pool for the B7d joins (Watchlist cards, Continue
@@ -9006,12 +9056,25 @@ mod tests {
         should_autoplay_next_episode, should_record_outgoing_facts, snapshot_has_no_video,
         snapshot_is_empty, stall_should_flag, store_audio_track_pref, store_subtitle_delay_pref,
         store_subtitle_size_pref, toggle_autoplay_next_episode, watched_secs_since, ErrorSurface,
-        PlayerCommand, PlayerSnapshot, PlayerUiState, CHROME_ANIM, CHROME_IDLE_HIDE,
+        PlayerCommand, PlayerSnapshot, PlayerUiState, StatsCache, CHROME_ANIM, CHROME_IDLE_HIDE,
         COMMAND_DEBOUNCE, IPC_DEDUP_WINDOW, IPC_KIND_BACK, IPC_KIND_FULLSCREEN, SEARCH_DEBOUNCE,
         SIDEBAR_COLLAPSED_WIDTH_PX, SIDEBAR_EXPANDED_WIDTH_PX, STALL_POLL_THRESHOLD,
     };
     use super::{metadata_service, FallbackReason, MediaRef, WatchlistItem};
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn stats_cache_is_current_only_for_the_same_rev_and_month() {
+        let cache = StatsCache {
+            history_rev: 3,
+            month_key: (2026, 1),
+            snapshot: super::stats_service::StatsSnapshot::default(),
+        };
+        assert!(cache.is_current(3, (2026, 1)), "same rev + month hits");
+        assert!(!cache.is_current(4, (2026, 1)), "history reload must miss");
+        assert!(!cache.is_current(3, (2026, 2)), "month rollover must miss");
+        assert!(!cache.is_current(2, (2025, 12)), "any other key must miss");
+    }
 
     #[test]
     fn player_html_path_is_unique_per_play() {

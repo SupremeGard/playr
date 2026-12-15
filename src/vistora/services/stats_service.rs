@@ -181,7 +181,7 @@ pub fn compute(history: &[HistoryItem], now_secs: u64) -> StatsSnapshot {
     };
 
     // Monthly skeleton: the 12 calendar months ending at now's month.
-    let (now_year, now_month, _) = civil_from_unix_secs(now_secs);
+    let (now_year, now_month) = month_key(now_secs);
     let window_start = month_add(now_year, now_month, -(MONTHLY_WINDOW - 1));
     let monthly_keys: Vec<(i64, u32)> = (0..MONTHLY_WINDOW)
         .map(|offset| month_add(window_start.0, window_start.1, offset))
@@ -409,6 +409,16 @@ pub fn format_tracked_duration(secs: u64) -> String {
     } else {
         format!("{} s", secs % 60)
     }
+}
+
+/// UTC `(year, month)` for a Unix timestamp. The shell keys its
+/// stats-snapshot cache on this (issue #82): the monthly window (and
+/// every other bucket label) can only change when the month rolls
+/// over.
+#[must_use]
+pub(crate) const fn month_key(now_secs: u64) -> (i64, u32) {
+    let (year, month, _) = civil_from_unix_secs(now_secs);
+    (year, month)
 }
 
 /// Civil UTC date `(year, month, day)` for a Unix timestamp, via
@@ -700,6 +710,18 @@ mod tests {
                 },
             ]
         );
+    }
+
+    #[test]
+    fn month_key_extracts_utc_year_and_month() {
+        assert_eq!(month_key(0), (1970, 1));
+        // 2026-01-01T00:00:00Z, and mid-month 2026-01-15T00:00:00Z
+        // share a key; 2026-03-10 (`NOW`) keys to March instead.
+        assert_eq!(month_key(1_767_225_600), (2026, 1));
+        assert_eq!(month_key(1_768_435_200), (2026, 1));
+        assert_eq!(month_key(NOW), (2026, 3));
+        // One second before the 2026 boundary is still December 2025.
+        assert_eq!(month_key(1_767_225_599), (2025, 12));
     }
 
     #[test]
