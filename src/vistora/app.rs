@@ -32,10 +32,10 @@ use super::pages;
 use super::pages::collection::CollectionSummary;
 use super::pages::history::LoadState;
 use super::pages::player::{
-    ab_loop_js, ab_marker_after_set, clamp_speed, next_audio_track, next_speed,
-    next_subtitle_offset, next_subtitle_size, percent_seek_target, reduce_seek_drag,
-    seek_controls_enabled, volume_after_step, ChapterUi, PlayerCommand, PlayerUiState,
-    SeekDragOutcome, UpNextCard,
+    ab_loop_js, clamp_speed, next_audio_track, next_speed, next_subtitle_offset,
+    next_subtitle_size, percent_seek_target, reduce_seek_drag, seek_controls_enabled,
+    volume_after_step, ChapterUi, PlayerCommand, PlayerUiState, SeekDragEvent, SeekDragOutcome,
+    UpNextCard,
 };
 use super::pages::search::SearchState;
 use super::services::catalog_service::{
@@ -3204,6 +3204,73 @@ impl PlayerShellState {
         // the first poll (see `handle_polled_player_snapshot`).
         self.player_prefs_apply_stage = 1;
         self.pending_resume_secs = pending_resume;
+    }
+
+    /// Toggle subtitles (#84 slice 28): flip the enabled flag, mark
+    /// the subtitle pref explicit, and return the new state.
+    const fn toggle_subtitles(&mut self, ui: &mut PlayerUiState) -> bool {
+        let enabled = !ui.subtitles_enabled;
+        ui.subtitles_enabled = enabled;
+        self.player_subtitle_explicit = true;
+        enabled
+    }
+
+    /// Shift the subtitle offset by `delta` (#84 slice 28): clamp via
+    /// [`next_subtitle_offset`], mark the pref explicit, and return
+    /// the new offset.
+    fn adjust_subtitle_offset(&mut self, ui: &mut PlayerUiState, delta: f64) -> f64 {
+        let next = next_subtitle_offset(ui.subtitle_offset_secs, delta);
+        ui.subtitle_offset_secs = next;
+        self.player_subtitle_explicit = true;
+        next
+    }
+
+    /// Cycle the subtitle size (#84 slice 28): advance via
+    /// [`next_subtitle_size`], mark the pref explicit, and return
+    /// the new size percent.
+    const fn cycle_subtitle_size(&mut self, ui: &mut PlayerUiState) -> u32 {
+        let next = next_subtitle_size(ui.subtitle_size_percent);
+        ui.subtitle_size_percent = next;
+        self.player_subtitle_explicit = true;
+        next
+    }
+
+    /// Cycle playback speed (#84 slice 28): advance via
+    /// [`next_speed`], mirror it into [`Self::player_rate`], and
+    /// return the new speed.
+    fn cycle_speed(&mut self, ui: &mut PlayerUiState) -> f32 {
+        let next = next_speed(ui.speed);
+        ui.speed = next;
+        self.player_rate = next;
+        next
+    }
+
+    /// Cycle to the next audio track (#84 slice 28): `None` when
+    /// there is nothing to cycle; otherwise record the new active
+    /// track, supersede any pending seed, and return its index.
+    fn cycle_audio_track(&mut self, ui: &mut PlayerUiState) -> Option<usize> {
+        let index = next_audio_track(ui.audio_track_count, ui.audio_active)?;
+        ui.audio_active = Some(index);
+        self.player_audio_track_seed_pending = false;
+        Some(index)
+    }
+}
+
+/// Reduce one seek-bar drag event (#84 slice 28): when seek
+/// controls are disabled the drag is dropped; otherwise a
+/// `Seek` outcome records the new position and returns it.
+fn apply_seek_drag(ui: &mut PlayerUiState, event: SeekDragEvent) -> Option<f64> {
+    if seek_controls_enabled(ui) {
+        match reduce_seek_drag(&mut ui.seek_drag, event, ui.duration_secs) {
+            SeekDragOutcome::Seek(secs) => {
+                ui.position_secs = secs;
+                Some(secs)
+            }
+            _ => None,
+        }
+    } else {
+        ui.seek_drag = None;
+        None
     }
 }
 
@@ -7076,7 +7143,7 @@ impl VistoraView {
         }
         match command {
             PlayerCommand::TogglePlay => {
-                let to_play = !self.player_state.playing;
+                let to_play = self.player_state.toggle_play();
                 self.eval_player_js(
                     cx,
                     if to_play {
@@ -7085,83 +7152,57 @@ impl VistoraView {
                         "window.__vistora?.pause()"
                     },
                 );
-                self.player_state.playing = to_play;
-                self.player_state.buffering = false;
             }
             PlayerCommand::SeekTo(secs) => {
                 self.eval_player_js(cx, &format!("window.__vistora?.seek({secs:.3})"));
-                self.player_state.position_secs = secs;
+                self.player_state.seek_to(secs);
             }
             PlayerCommand::SeekDrag(event) => {
-                if seek_controls_enabled(&self.player_state) {
-                    match reduce_seek_drag(
-                        &mut self.player_state.seek_drag,
-                        event,
-                        self.player_state.duration_secs,
-                    ) {
-                        SeekDragOutcome::Seek(secs) => {
-                            self.eval_player_js(cx, &format!("window.__vistora?.seek({secs:.3})"));
-                            self.player_state.position_secs = secs;
-                        }
-                        SeekDragOutcome::Preview(_) | SeekDragOutcome::None => {}
-                    }
-                } else {
-                    self.player_state.seek_drag = None;
+                if let Some(secs) = apply_seek_drag(&mut self.player_state, event) {
+                    self.eval_player_js(cx, &format!("window.__vistora?.seek({secs:.3})"));
                 }
             }
             PlayerCommand::SetVolume(volume) => {
                 self.eval_player_js(cx, &format!("window.__vistora?.setVolume({volume:.3})"));
-                self.player_state.volume = volume;
-                self.player_state.muted = false;
+                self.player_state.apply_volume(volume);
             }
             PlayerCommand::ToggleMute => {
                 self.eval_player_js(cx, "window.__vistora?.toggleMute()");
-                self.player_state.muted = !self.player_state.muted;
+                self.player_state.toggle_mute();
             }
             PlayerCommand::ToggleSubtitles => {
-                let enabled = !self.player_state.subtitles_enabled;
-                self.player_state.subtitles_enabled = enabled;
-                self.player_ctl.player_subtitle_explicit = true;
+                let enabled = self.player_ctl.toggle_subtitles(&mut self.player_state);
                 self.eval_player_js(cx, &format!("window.__vistora?.setSubtitles({enabled})"));
             }
             PlayerCommand::AdjustSubtitleOffset(delta) => {
-                let next = next_subtitle_offset(self.player_state.subtitle_offset_secs, delta);
-                self.player_state.subtitle_offset_secs = next;
-                self.player_ctl.player_subtitle_explicit = true;
+                let next = self
+                    .player_ctl
+                    .adjust_subtitle_offset(&mut self.player_state, delta);
                 self.eval_player_js(cx, &format!("window.__vistora?.setSubOffset({next:.3})"));
                 // Persist the delay default immediately (issue #55).
                 self.persist_subtitle_delay(next);
             }
             PlayerCommand::CycleSubtitleSize => {
-                let next = next_subtitle_size(self.player_state.subtitle_size_percent);
-                self.player_state.subtitle_size_percent = next;
-                self.player_ctl.player_subtitle_explicit = true;
+                let next = self.player_ctl.cycle_subtitle_size(&mut self.player_state);
                 self.eval_player_js(cx, &format!("window.__vistora?.setSubSize({next})"));
                 // Persist the size default immediately (issue #55).
                 self.persist_subtitle_size(next);
             }
             PlayerCommand::CycleSpeed => {
-                let next = next_speed(self.player_state.speed);
-                self.player_state.speed = next;
-                self.player_ctl.player_rate = next;
+                let next = self.player_ctl.cycle_speed(&mut self.player_state);
                 self.eval_player_js(cx, &format!("window.__vistora?.setSpeed({next:.3})"));
                 // Speed persists immediately on cycle (issue #36).
                 self.persist_playback_speed(next);
             }
             PlayerCommand::CycleAudioTrack => {
-                if let Some(index) = next_audio_track(
-                    self.player_state.audio_track_count,
-                    self.player_state.audio_active,
-                ) {
+                if let Some(index) = self.player_ctl.cycle_audio_track(&mut self.player_state) {
                     self.eval_player_js(
                         cx,
                         &format!("window.__vistora?.selectAudioTrack({index})"),
                     );
-                    self.player_state.audio_active = Some(index);
                     // Persist the audio preference immediately
                     // (issue #55); a manual cycle also supersedes
                     // any pending seed for this session.
-                    self.player_ctl.player_audio_track_seed_pending = false;
                     self.persist_audio_track(index);
                 }
             }
@@ -7169,9 +7210,7 @@ impl VistoraView {
                 // Issue #67: flips only when probed chapters exist;
                 // the button itself renders only then, so this is
                 // belt-and-braces for stale command deliveries.
-                if !self.player_state.chapters.is_empty() {
-                    self.player_state.show_chapters = !self.player_state.show_chapters;
-                }
+                self.player_state.toggle_chapter_list();
             }
             PlayerCommand::SetLoopA | PlayerCommand::SetLoopB => {
                 // Issue #67: markers validate against the current
@@ -7181,21 +7220,12 @@ impl VistoraView {
                 // A rejected set re-evals the unchanged markers —
                 // harmless and keeps bridge/host from drifting.
                 let is_b = matches!(command, PlayerCommand::SetLoopB);
-                let (a, b) = ab_marker_after_set(
-                    self.player_state.loop_a,
-                    self.player_state.loop_b,
-                    self.player_state.position_secs,
-                    self.player_state.duration_secs,
-                    is_b,
-                );
-                self.player_state.loop_a = a;
-                self.player_state.loop_b = b;
+                let (a, b) = self.player_state.set_loop_marker(is_b);
                 let js = ab_loop_js(a, b);
                 self.eval_player_js(cx, &js);
             }
             PlayerCommand::ClearLoop => {
-                self.player_state.loop_a = None;
-                self.player_state.loop_b = None;
+                self.player_state.clear_loop();
                 let js = ab_loop_js(None, None);
                 self.eval_player_js(cx, &js);
             }
@@ -7278,8 +7308,7 @@ impl VistoraView {
                 // cleared note and resets itself — resetting it here
                 // is not possible (and not needed once media flows,
                 // since any non-empty snapshot resets it too).
-                self.player_state.error_note = None;
-                self.player_state.buffering = true;
+                self.player_state.clear_error_for_retry();
                 self.eval_player_js(cx, "window.__vistora?.play()");
             }
             PlayerCommand::OpenExternal => {
@@ -13999,6 +14028,121 @@ mod tests {
             player_subtitle_explicit: false,
             serve_generation: 0,
         }
+    }
+
+    #[test]
+    fn player_ctl_toggle_subtitles_flips_and_marks_explicit() {
+        let mut ctl = player_shell_state_fixture();
+        let mut ui = PlayerUiState {
+            subtitles_enabled: true,
+            ..PlayerUiState::default()
+        };
+        assert!(!ctl.toggle_subtitles(&mut ui));
+        assert!(!ui.subtitles_enabled);
+        assert!(ctl.player_subtitle_explicit);
+        assert!(ctl.toggle_subtitles(&mut ui));
+        assert!(ui.subtitles_enabled);
+        assert!(ctl.player_subtitle_explicit);
+    }
+
+    #[test]
+    fn player_ctl_adjust_subtitle_offset_clamps_via_oracle_and_marks_explicit() {
+        let mut ctl = player_shell_state_fixture();
+        let mut ui = PlayerUiState {
+            subtitle_offset_secs: 9.5,
+            ..PlayerUiState::default()
+        };
+        let expected = super::next_subtitle_offset(9.5, 5.0);
+        assert_eq!(ctl.adjust_subtitle_offset(&mut ui, 5.0), expected);
+        assert_eq!(ui.subtitle_offset_secs, expected);
+        assert_eq!(ui.subtitle_offset_secs, 10.0);
+        assert!(ctl.player_subtitle_explicit);
+    }
+
+    #[test]
+    fn player_ctl_cycle_subtitle_size_advances_and_marks_explicit() {
+        let mut ctl = player_shell_state_fixture();
+        let mut ui = PlayerUiState {
+            subtitle_size_percent: 100,
+            ..PlayerUiState::default()
+        };
+        assert_eq!(ctl.cycle_subtitle_size(&mut ui), 125);
+        assert_eq!(ui.subtitle_size_percent, 125);
+        assert!(ctl.player_subtitle_explicit);
+    }
+
+    #[test]
+    fn player_ctl_cycle_speed_sets_ui_and_ctl_rate_equal() {
+        let mut ctl = player_shell_state_fixture();
+        let mut ui = PlayerUiState {
+            speed: 1.0,
+            ..PlayerUiState::default()
+        };
+        let next = ctl.cycle_speed(&mut ui);
+        assert_eq!(next, 1.25);
+        assert_eq!(ui.speed, next);
+        assert_eq!(ctl.player_rate, next);
+    }
+
+    #[test]
+    fn player_ctl_cycle_audio_track_noop_without_tracks_and_advances_with_them() {
+        let mut ctl = player_shell_state_fixture();
+        ctl.player_audio_track_seed_pending = true;
+        let mut ui = PlayerUiState {
+            audio_track_count: -1,
+            audio_active: None,
+            ..PlayerUiState::default()
+        };
+        assert_eq!(ctl.cycle_audio_track(&mut ui), None);
+        assert_eq!(ui.audio_active, None);
+        assert!(ctl.player_audio_track_seed_pending);
+        ui.audio_track_count = 0;
+        assert_eq!(ctl.cycle_audio_track(&mut ui), None);
+        assert_eq!(ui.audio_active, None);
+        assert!(ctl.player_audio_track_seed_pending);
+        ui.audio_track_count = 3;
+        ui.audio_active = Some(0);
+        assert_eq!(ctl.cycle_audio_track(&mut ui), Some(1));
+        assert_eq!(ui.audio_active, Some(1));
+        assert!(!ctl.player_audio_track_seed_pending);
+    }
+
+    #[test]
+    fn player_ctl_apply_seek_drag_disabled_clears_drag_and_enabled_seeks() {
+        use super::{apply_seek_drag, SeekDragEvent};
+        // Disabled (unknown duration): any drag is dropped.
+        let mut ui = PlayerUiState {
+            seek_drag: Some(crate::vistora::pages::player::SeekDragState {
+                down_fraction: 0.25,
+                preview_fraction: Some(0.5),
+            }),
+            ..PlayerUiState::default()
+        };
+        assert_eq!(ui.duration_secs, 0.0);
+        assert_eq!(
+            apply_seek_drag(&mut ui, SeekDragEvent::Move(Some(0.75))),
+            None
+        );
+        assert_eq!(ui.seek_drag, None);
+        // Enabled: Down seeks immediately and records the position.
+        ui.duration_secs = 120.0;
+        ui.position_secs = 0.0;
+        assert_eq!(
+            apply_seek_drag(&mut ui, SeekDragEvent::Down(Some(0.5))),
+            Some(60.0)
+        );
+        assert_eq!(ui.position_secs, 60.0);
+        assert!(ui.seek_drag.is_some());
+        // Enabled: Move only previews, returns None, position unchanged.
+        assert_eq!(
+            apply_seek_drag(&mut ui, SeekDragEvent::Move(Some(0.75))),
+            None
+        );
+        assert_eq!(ui.position_secs, 60.0);
+        assert_eq!(
+            ui.seek_drag.map(|drag| drag.preview_fraction),
+            Some(Some(0.75))
+        );
     }
 
     #[test]

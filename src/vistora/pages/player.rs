@@ -364,6 +364,67 @@ impl PlayerUiState {
         self.error_note = None;
         self.buffering = false;
     }
+
+    /// Toggle play/pause (#84 slice 28): flip `playing`, clear
+    /// `buffering`, and return the new playing state.
+    pub const fn toggle_play(&mut self) -> bool {
+        let to_play = !self.playing;
+        self.playing = to_play;
+        self.buffering = false;
+        to_play
+    }
+
+    /// Record a seek to `secs` as the current position (#84 slice 28).
+    pub const fn seek_to(&mut self, secs: f64) {
+        self.position_secs = secs;
+    }
+
+    /// Set the volume and unmute (#84 slice 28).
+    pub const fn apply_volume(&mut self, volume: f32) {
+        self.volume = volume;
+        self.muted = false;
+    }
+
+    /// Flip the muted flag (#84 slice 28).
+    pub const fn toggle_mute(&mut self) {
+        self.muted = !self.muted;
+    }
+
+    /// Toggle the chapter list, only when chapters exist (#84 slice 28).
+    pub const fn toggle_chapter_list(&mut self) {
+        if !self.chapters.is_empty() {
+            self.show_chapters = !self.show_chapters;
+        }
+    }
+
+    /// Set loop marker A (`is_b == false`) or B at the current
+    /// position (#84 slice 28), validated by
+    /// [`ab_marker_after_set`]; returns the resulting markers.
+    pub fn set_loop_marker(&mut self, is_b: bool) -> (Option<f64>, Option<f64>) {
+        let (a, b) = ab_marker_after_set(
+            self.loop_a,
+            self.loop_b,
+            self.position_secs,
+            self.duration_secs,
+            is_b,
+        );
+        self.loop_a = a;
+        self.loop_b = b;
+        (a, b)
+    }
+
+    /// Clear both A–B loop markers (#84 slice 28).
+    pub const fn clear_loop(&mut self) {
+        self.loop_a = None;
+        self.loop_b = None;
+    }
+
+    /// Clear the temporary error note for a retry and show buffering
+    /// again (#84 slice 28).
+    pub fn clear_error_for_retry(&mut self) {
+        self.error_note = None;
+        self.buffering = true;
+    }
 }
 
 /// Subtitle delay step and limit, in seconds (issue #35).
@@ -2200,6 +2261,117 @@ mod tests {
         assert_eq!(state.fallback_reason, None);
         assert_eq!(state.error_note, None);
         assert!(!state.buffering);
+    }
+
+    #[test]
+    fn toggle_play_flips_playing_clears_buffering_and_returns_new_state() {
+        let mut state = PlayerUiState {
+            playing: false,
+            buffering: true,
+            ..PlayerUiState::default()
+        };
+        assert!(state.toggle_play());
+        assert!(state.playing);
+        assert!(!state.buffering);
+        state.buffering = true;
+        assert!(!state.toggle_play());
+        assert!(!state.playing);
+        assert!(!state.buffering);
+    }
+
+    #[test]
+    fn seek_to_sets_position() {
+        let mut state = PlayerUiState::default();
+        state.seek_to(42.5);
+        assert_eq!(state.position_secs, 42.5);
+    }
+
+    #[test]
+    fn apply_volume_sets_volume_and_unmutes() {
+        let mut state = PlayerUiState {
+            volume: 1.0,
+            muted: true,
+            ..PlayerUiState::default()
+        };
+        state.apply_volume(0.4);
+        assert_eq!(state.volume, 0.4);
+        assert!(!state.muted);
+    }
+
+    #[test]
+    fn toggle_mute_flips_muted() {
+        let mut state = PlayerUiState::default();
+        assert!(!state.muted);
+        state.toggle_mute();
+        assert!(state.muted);
+        state.toggle_mute();
+        assert!(!state.muted);
+    }
+
+    #[test]
+    fn toggle_chapter_list_is_noop_without_chapters_and_flips_with_them() {
+        use super::ChapterUi;
+        let mut state = PlayerUiState::default();
+        state.toggle_chapter_list();
+        assert!(!state.show_chapters);
+        state.chapters = vec![ChapterUi {
+            start_secs: 0.0,
+            title: "Opening".to_string(),
+        }];
+        state.toggle_chapter_list();
+        assert!(state.show_chapters);
+        state.toggle_chapter_list();
+        assert!(!state.show_chapters);
+    }
+
+    #[test]
+    fn set_loop_marker_accepts_valid_and_rejects_invalid_ranges() {
+        let mut state = PlayerUiState {
+            position_secs: 15.0,
+            duration_secs: 120.0,
+            ..PlayerUiState::default()
+        };
+        assert_eq!(state.set_loop_marker(false), (Some(15.0), None));
+        assert_eq!(state.loop_a, Some(15.0));
+        assert_eq!(state.loop_b, None);
+        state.position_secs = 20.0;
+        assert_eq!(state.set_loop_marker(true), (Some(15.0), Some(20.0)));
+        assert_eq!(state.loop_a, Some(15.0));
+        assert_eq!(state.loop_b, Some(20.0));
+        // Rejected: B at/before the existing A leaves markers unchanged.
+        state.position_secs = 10.0;
+        assert_eq!(state.set_loop_marker(true), (Some(15.0), Some(20.0)));
+        assert_eq!(state.loop_a, Some(15.0));
+        assert_eq!(state.loop_b, Some(20.0));
+        // Rejected: A at/after the existing B leaves markers unchanged.
+        state.position_secs = 25.0;
+        assert_eq!(state.set_loop_marker(false), (Some(15.0), Some(20.0)));
+        assert_eq!(state.loop_a, Some(15.0));
+        assert_eq!(state.loop_b, Some(20.0));
+    }
+
+    #[test]
+    fn clear_loop_clears_both_markers() {
+        let mut state = PlayerUiState {
+            loop_a: Some(10.0),
+            loop_b: Some(20.0),
+            ..PlayerUiState::default()
+        };
+        state.clear_loop();
+        assert_eq!(state.loop_a, None);
+        assert_eq!(state.loop_b, None);
+    }
+
+    #[test]
+    fn clear_error_for_retry_clears_note_and_sets_buffering() {
+        let mut state = PlayerUiState {
+            error_note: Some("temporary".to_string()),
+            buffering: false,
+            ..PlayerUiState::default()
+        };
+        state.clear_error_for_retry();
+        assert_eq!(state.error_note, None);
+        assert!(state.buffering);
     }
 
     #[test]
