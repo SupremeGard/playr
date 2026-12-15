@@ -2191,6 +2191,12 @@ impl ShellSearchState {
         search_recents::clear(&mut self.recent)
     }
 
+    /// Replace the recorded recents (issue #84): the shell installs
+    /// the persisted list on PIN unlock and after a storage import.
+    fn set_recents(&mut self, recents: Vec<String>) {
+        self.recent = recents;
+    }
+
     /// Apply a direct-target result (issue #76): one synthetic hit for
     /// the classified target plus the `Ready` state. The shell bumps
     /// the pool revision, runs the close-player check, switches to the
@@ -3745,6 +3751,13 @@ struct WatchlistState {
 }
 
 impl WatchlistState {
+    /// Replace the watchlist and bump `watchlist_rev` (issue #84): the
+    /// visible-items cache key, so every reload invalidates it.
+    fn replace_watchlist(&mut self, items: Vec<WatchlistItem>) {
+        self.watchlist = items;
+        self.watchlist_rev = self.watchlist_rev.wrapping_add(1);
+    }
+
     /// Visible watchlist items for the current tab (issue #82):
     /// cached by `(watchlist_rev, tab)` so the Watchlist frame does
     /// not re-clone/filter/sort on every render. The computation
@@ -3844,6 +3857,20 @@ struct CollectionsState {
     collection_rename_target: Option<String>,
     /// Pending delete-confirmation target (collection id).
     collection_delete_target: Option<String>,
+}
+
+impl CollectionsState {
+    /// Replace the collections and bump `collections_rev` (issue
+    /// #84): the summaries-cache key, so every reload invalidates it.
+    fn replace_collections(&mut self, collections: Vec<Collection>) {
+        self.collections = collections;
+        self.collections_rev = self.collections_rev.wrapping_add(1);
+    }
+
+    /// Replace the ratings (issue #84); no revision is keyed on them.
+    fn apply_ratings(&mut self, ratings: Vec<RatingItem>) {
+        self.ratings = ratings;
+    }
 }
 
 /// Profiles/PIN-cluster state (issue #84 slice 10: extracted
@@ -3965,6 +3992,19 @@ impl ProfilesState {
         self.profile_pin_target = None;
         self.profile_message = Some(format!("{success} {}", profile.label()));
     }
+
+    /// Take the pending PIN gate (issue #84): a correct PIN clears it
+    /// for the unlock reload; a second take yields `None`.
+    const fn take_pin_gate(&mut self) -> Option<PinGateState> {
+        self.pin_gate.take()
+    }
+
+    /// Fail the boot closed (issue #84): record `message` as the boot
+    /// error and return it for the status surface.
+    fn fail_boot(&mut self, message: String) -> String {
+        self.profile_boot_error = Some(message.clone());
+        message
+    }
 }
 
 /// History-cluster state (issue #84 slice 11: extracted verbatim
@@ -4076,6 +4116,12 @@ impl PaletteShellState {
     /// the list changed (an id already at the front changes nothing).
     fn record_recent(&mut self, id: &str) -> bool {
         palette_service::record_recent(&mut self.recent_commands, id)
+    }
+
+    /// Replace the recent command ids (issue #84): the shell installs
+    /// the persisted list on PIN unlock.
+    fn set_recent_commands(&mut self, commands: Vec<String>) {
+        self.recent_commands = commands;
     }
 
     /// Take the command `id` for running: when the palette is open and
@@ -5680,11 +5726,11 @@ impl VistoraView {
         };
         match result {
             Ok(()) => {
-                self.watchlist_ctl.watchlist = visibility_service::visible_watchlist_items(
-                    watchlist_service::list(),
-                    crate::moderation::admin_override(),
-                );
-                self.watchlist_ctl.watchlist_rev = self.watchlist_ctl.watchlist_rev.wrapping_add(1);
+                self.watchlist_ctl
+                    .replace_watchlist(visibility_service::visible_watchlist_items(
+                        watchlist_service::list(),
+                        crate::moderation::admin_override(),
+                    ));
                 self.set_status(
                     if self
                         .watchlist_ctl
@@ -5708,10 +5754,11 @@ impl VistoraView {
     /// Refresh the shell's ratings from disk (issue #65),
     /// display-filtered exactly like the boot load.
     fn reload_ratings(&mut self) {
-        self.collections_ctl.ratings = visibility_service::visible_rating_items(
-            ratings_service::list(),
-            crate::moderation::admin_override(),
-        );
+        self.collections_ctl
+            .apply_ratings(visibility_service::visible_rating_items(
+                ratings_service::list(),
+                crate::moderation::admin_override(),
+            ));
     }
 
     /// Like/dislike `media` (issue #65): rating the active value
@@ -5823,11 +5870,11 @@ impl VistoraView {
     /// Refresh the shell's collections from disk (issue #59),
     /// display-filtered exactly like the boot load.
     fn reload_collections(&mut self) {
-        self.collections_ctl.collections = visibility_service::visible_collections(
+        let collections = visibility_service::visible_collections(
             collections_service::list(),
             crate::moderation::admin_override(),
         );
-        self.collections_ctl.collections_rev = self.collections_ctl.collections_rev.wrapping_add(1);
+        self.collections_ctl.replace_collections(collections);
     }
 
     /// Handle a collections action (issue #59) from Home/Library
@@ -9874,7 +9921,7 @@ impl VistoraView {
     /// under us), degrade to the #51 boot-error surface instead of
     /// loading anything.
     fn finish_pin_unlock(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(gate) = self.profiles_ctl.pin_gate.take() else {
+        let Some(gate) = self.profiles_ctl.take_pin_gate() else {
             return;
         };
         match settings_service::load_for_boot() {
@@ -9893,37 +9940,38 @@ impl VistoraView {
                 });
             }
             Err(error) => {
-                let message = error.to_string();
+                let message = self.profiles_ctl.fail_boot(error.to_string());
                 self.settings_ctl.settings = UserSettings {
                     profile: gate.slug.clone(),
                     ..UserSettings::default()
                 };
-                self.profiles_ctl.profile_boot_error = Some(message.clone());
                 self.set_status_error(message);
                 cx.notify();
                 return;
             }
         }
-        self.search_ctl.recent = search_recents::list();
-        self.palette_ctl.recent_commands = palette_service::list();
-        self.watchlist_ctl.watchlist = visibility_service::visible_watchlist_items(
-            watchlist_service::list(),
-            crate::moderation::admin_override(),
-        );
-        self.watchlist_ctl.watchlist_rev = self.watchlist_ctl.watchlist_rev.wrapping_add(1);
+        self.search_ctl.set_recents(search_recents::list());
+        self.palette_ctl
+            .set_recent_commands(palette_service::list());
+        self.watchlist_ctl
+            .replace_watchlist(visibility_service::visible_watchlist_items(
+                watchlist_service::list(),
+                crate::moderation::admin_override(),
+            ));
         // Issue #59: collections load only now that the PIN gate is
         // cleared (the gate was taken above), like the watchlist.
-        self.collections_ctl.collections = visibility_service::visible_collections(
-            collections_service::list(),
-            crate::moderation::admin_override(),
-        );
-        self.collections_ctl.collections_rev = self.collections_ctl.collections_rev.wrapping_add(1);
+        self.collections_ctl
+            .replace_collections(visibility_service::visible_collections(
+                collections_service::list(),
+                crate::moderation::admin_override(),
+            ));
         // Issue #65: ratings load only now that the PIN gate is
         // cleared (the gate was taken above), like the watchlist.
-        self.collections_ctl.ratings = visibility_service::visible_rating_items(
-            ratings_service::list(),
-            crate::moderation::admin_override(),
-        );
+        self.collections_ctl
+            .apply_ratings(visibility_service::visible_rating_items(
+                ratings_service::list(),
+                crate::moderation::admin_override(),
+            ));
         self.load_history(cx);
         self.load_library(cx);
         self.load_diagnostics(cx);
@@ -10188,13 +10236,13 @@ impl VistoraView {
                     view.seed_settings_inputs(window, cx);
                     view.explore_ctl.catalog_filters =
                         view.settings_ctl.settings.catalog_filters.clone();
-                    view.search_ctl.recent = search_recents::list();
-                    view.watchlist_ctl.watchlist = visibility_service::visible_watchlist_items(
-                        watchlist_service::list(),
-                        crate::moderation::admin_override(),
+                    view.search_ctl.set_recents(search_recents::list());
+                    view.watchlist_ctl.replace_watchlist(
+                        visibility_service::visible_watchlist_items(
+                            watchlist_service::list(),
+                            crate::moderation::admin_override(),
+                        ),
                     );
-                    view.watchlist_ctl.watchlist_rev =
-                        view.watchlist_ctl.watchlist_rev.wrapping_add(1);
                     view.load_history(cx);
                 }
                 view.load_diagnostics(cx);
@@ -11279,6 +11327,21 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "vistora-tests")]
+    #[gpui_kit::test]
+    fn search_set_recents_replaces_preset(cx: &mut gpui_kit::TestAppContext) {
+        let mut state = search_state_fixture(cx);
+        state.recent = vec!["stale".to_string()];
+
+        state.set_recents(vec!["dune".to_string(), "arrival".to_string()]);
+
+        assert_eq!(
+            state.recent,
+            vec!["dune".to_string(), "arrival".to_string()],
+            "set_recents replaces the preset recents"
+        );
+    }
+
     /// Build a `PaletteShellState` with a dummy input entity in a
     /// headless GPUI window (the `Entity<InputState>` field cannot be
     /// constructed without a context; same harness shape as
@@ -11476,6 +11539,21 @@ mod tests {
 
     #[cfg(feature = "vistora-tests")]
     #[gpui_kit::test]
+    fn palette_set_recent_commands_replaces_preset(cx: &mut gpui_kit::TestAppContext) {
+        let (mut state, _focus) = palette_state_fixture(cx);
+        state.recent_commands = vec!["stale-cmd".to_string()];
+
+        state.set_recent_commands(vec!["go-home".to_string(), "toggle-sidebar".to_string()]);
+
+        assert_eq!(
+            state.recent_commands,
+            vec!["go-home".to_string(), "toggle-sidebar".to_string()],
+            "set_recent_commands replaces the preset recent commands"
+        );
+    }
+
+    #[cfg(feature = "vistora-tests")]
+    #[gpui_kit::test]
     fn palette_take_command_for_run_guards_unknown_and_closes(cx: &mut gpui_kit::TestAppContext) {
         use super::palette_service::PaletteCategory;
 
@@ -11555,6 +11633,120 @@ mod tests {
         assert!(
             state.take_command_for_run("a-cmd").is_none(),
             "a second take after close returns None"
+        );
+    }
+
+    /// Build a `CollectionsState` with dummy input entities in a
+    /// headless GPUI window (the two `Entity<InputState>` fields
+    /// cannot be constructed without a context; same harness shape as
+    /// `search_state_fixture`). Presets one stale collection and one
+    /// stale rating at rev 3 so replacement is observable. Gated on
+    /// `vistora-tests`, which enables gpui-kit's `test-support`.
+    #[cfg(feature = "vistora-tests")]
+    fn collections_state_fixture(cx: &mut gpui_kit::TestAppContext) -> super::CollectionsState {
+        use gpui_kit::AppContext as _;
+
+        struct FixtureView;
+        impl gpui_kit::Render for FixtureView {
+            fn render(
+                &mut self,
+                _window: &mut gpui_kit::Window,
+                _cx: &mut gpui_kit::Context<Self>,
+            ) -> impl gpui_kit::IntoElement {
+                gpui_kit::div()
+            }
+        }
+
+        let mut created = None;
+        let _handle = cx.open_window(
+            gpui_kit::size(gpui_kit::px(320.), gpui_kit::px(240.)),
+            |window, cx| {
+                let view = cx.new(|_| FixtureView);
+                created = Some((
+                    cx.new(|cx| super::InputState::new(window, cx)),
+                    cx.new(|cx| super::InputState::new(window, cx)),
+                ));
+                gpui_kit::base::Root::new(view, window, cx)
+            },
+        );
+        let (collection_new_name_input, collection_rename_input) =
+            created.expect("window builder ran");
+        super::CollectionsState {
+            collections: vec![super::collections_service::Collection {
+                id: "stale".to_string(),
+                name: "Stale".to_string(),
+                members: Vec::new(),
+                created_at: None,
+            }],
+            collections_rev: 3,
+            summaries_cache: std::cell::RefCell::new(None),
+            ratings: vec![super::ratings_service::RatingItem {
+                id: "stale-1".to_string(),
+                title: "Stale One".to_string(),
+                kind_label: "movie".to_string(),
+                year: Some(2001),
+                play_target: Some("Stale One".to_string()),
+                tmdb_id: None,
+                genres: Vec::new(),
+                episode_label: None,
+                value: super::ratings_service::RatingValue::Like,
+            }],
+            selected_collection: None,
+            collection_new_name_input,
+            collection_rename_input,
+            collection_rename_target: None,
+            collection_delete_target: None,
+        }
+    }
+
+    #[cfg(feature = "vistora-tests")]
+    #[gpui_kit::test]
+    fn collections_replace_collections_swaps_and_bumps_rev(cx: &mut gpui_kit::TestAppContext) {
+        let mut state = collections_state_fixture(cx);
+        let replacement = vec![super::collections_service::Collection {
+            id: "c1".to_string(),
+            name: "Favorites".to_string(),
+            members: Vec::new(),
+            created_at: None,
+        }];
+
+        state.replace_collections(replacement.clone());
+
+        assert_eq!(
+            state.collections, replacement,
+            "replace_collections swaps in the replacement collections"
+        );
+        assert_eq!(
+            state.collections_rev, 4,
+            "replace_collections bumps the rev 3 -> 4"
+        );
+    }
+
+    #[cfg(feature = "vistora-tests")]
+    #[gpui_kit::test]
+    fn collections_apply_ratings_swaps_and_leaves_rev(cx: &mut gpui_kit::TestAppContext) {
+        let mut state = collections_state_fixture(cx);
+        let replacement = vec![super::ratings_service::RatingItem {
+            id: "movie-1".to_string(),
+            title: "Movie One".to_string(),
+            kind_label: "movie".to_string(),
+            year: Some(2001),
+            play_target: Some("Movie One".to_string()),
+            tmdb_id: None,
+            genres: Vec::new(),
+            episode_label: None,
+            value: super::ratings_service::RatingValue::Dislike,
+        }];
+
+        state.apply_ratings(replacement.clone());
+
+        assert_eq!(
+            state.ratings, replacement,
+            "apply_ratings swaps in the replacement ratings"
+        );
+        assert_eq!(
+            state.collections_rev, 3,
+            "apply_ratings leaves the collections rev untouched"
         );
     }
 
@@ -12563,6 +12755,49 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "vistora-tests")]
+    #[gpui_kit::test]
+    fn profiles_take_pin_gate_takes_once_then_none(cx: &mut gpui_kit::TestAppContext) {
+        let mut state = profiles_state_fixture(cx);
+        assert!(
+            state.take_pin_gate().is_none(),
+            "take_pin_gate on an absent gate returns None"
+        );
+
+        state.pin_gate = Some(pin_gate_fixture());
+        let gate = state
+            .take_pin_gate()
+            .expect("take_pin_gate hands back the pending gate");
+        assert_eq!(gate.slug, "alice", "the taken gate is the pending gate");
+        assert!(
+            state.pin_gate.is_none(),
+            "take_pin_gate clears the pending gate"
+        );
+        assert!(
+            state.take_pin_gate().is_none(),
+            "a second take_pin_gate returns None"
+        );
+    }
+
+    #[cfg(feature = "vistora-tests")]
+    #[gpui_kit::test]
+    fn profiles_fail_boot_sets_and_returns_message(cx: &mut gpui_kit::TestAppContext) {
+        let mut state = profiles_state_fixture(cx);
+        state.profile_boot_error = Some("stale".to_string());
+
+        let returned = state.fail_boot("boom".to_string());
+
+        assert_eq!(
+            returned, "boom",
+            "fail_boot returns the message it recorded"
+        );
+        assert_eq!(
+            state.profile_boot_error.as_deref(),
+            Some("boom"),
+            "fail_boot records the message as the boot error"
+        );
+    }
+
     fn library_state_fixture() -> super::LibraryState {
         super::LibraryState {
             library: Vec::new(),
@@ -13524,6 +13759,43 @@ mod tests {
             state.loaded_neighbour(&movie, true),
             LoadedNeighbour::NotLoaded,
             "movie media yields no neighbour"
+        );
+    }
+
+    #[test]
+    fn watchlist_replace_watchlist_swaps_and_bumps_rev() {
+        let mut state = super::WatchlistState {
+            watchlist: vec![WatchlistItem {
+                id: "stale-1".to_string(),
+                title: "Stale One".to_string(),
+                kind_label: "movie".to_string(),
+                year: Some(2001),
+                play_target: Some("Stale One".to_string()),
+                added_at: 10,
+            }],
+            watchlist_rev: 3,
+            watchlist_tab: super::pages::watchlist::WatchlistTab::All,
+            visible_watchlist_cache: std::cell::RefCell::new(None),
+            enriched_cache: std::cell::RefCell::new(None),
+        };
+        let replacement = vec![WatchlistItem {
+            id: "movie-1".to_string(),
+            title: "Movie One".to_string(),
+            kind_label: "movie".to_string(),
+            year: Some(2001),
+            play_target: Some("Movie One".to_string()),
+            added_at: 10,
+        }];
+
+        state.replace_watchlist(replacement.clone());
+
+        assert_eq!(
+            state.watchlist, replacement,
+            "replace_watchlist swaps in the replacement items"
+        );
+        assert_eq!(
+            state.watchlist_rev, 4,
+            "replace_watchlist bumps the rev 3 -> 4"
         );
     }
 
