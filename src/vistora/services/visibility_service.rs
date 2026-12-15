@@ -2,21 +2,27 @@
 //! predicates deciding whether a row may be shown live in the service
 //! layer, one per DTO.
 //!
-//! Slice 1 (issue #83) moves only the [`MediaRef`] predicate here; the
-//! predicates for the other DTOs (`TmdbTitle`, history, watchlist,
-//! ratings, collections) still live in `app.rs` pending later slices.
+//! All DTO predicates now live here: [`MediaRef`], TMDB titles,
+//! history, watchlist, ratings, and collections. The recommender
+//! still receives its predicate as a closure from `app.rs` — that
+//! interface moves in a later slice.
 //!
 //! Filtering is display-only: persisted rows are never deleted. The
 //! predicates are fail-closed, and the admin override — derived from
 //! the environment at the call sites and passed in as a `bool` —
 //! lifts the denylisted/blank directions when it allows.
 
+use super::collections_service::Collection;
+use super::history_service::HistoryItem;
+use super::metadata_service::TmdbTitle;
+use super::ratings_service::RatingItem;
+use super::watchlist_service::WatchlistItem;
 use super::MediaRef;
 
 /// Whether a [`MediaRef`] row may be shown: title + source label,
 /// with overview/genres/cast, the play target and the poster path as
 /// extra texts (all already on the row). `allow_override` must be the
-/// captured [`crate::moderation::admin_override`] flag.
+/// captured `crate::moderation::admin_override` flag.
 pub fn media_ref_is_visible(media: &MediaRef, allow_override: bool) -> bool {
     let genres = media.genres.join(" ");
     let poster = media
@@ -45,6 +51,95 @@ pub fn media_ref_is_visible(media: &MediaRef, allow_override: bool) -> bool {
 /// Drop every [`MediaRef`] row failing [`media_ref_is_visible`].
 pub fn retain_visible_media_refs(items: &mut Vec<MediaRef>, allow_override: bool) {
     items.retain(|item| media_ref_is_visible(item, allow_override));
+}
+
+/// Whether a TMDB trending/search row may be shown: title, with the
+/// overview and cast as extra texts. `allow_override` must be the
+/// captured `crate::moderation::admin_override` flag.
+pub fn tmdb_title_is_visible(title: &TmdbTitle, allow_override: bool) -> bool {
+    let mut extras: Vec<&str> = vec![title.overview.as_str()];
+    extras.extend(title.cast.iter().map(String::as_str));
+    if let Some(poster) = title.poster_url.as_deref() {
+        extras.push(poster);
+    }
+    crate::moderation::is_visible_with_override(&title.title, &extras, Some("TMDB"), allow_override)
+}
+
+/// Whether a history row may be shown: title only (history stores no
+/// source), with the episode label as an extra text when present.
+pub fn history_item_is_visible(item: &HistoryItem, allow_override: bool) -> bool {
+    let extras: &[&str] = match item.episode_label.as_deref() {
+        Some(label) => &[label],
+        None => &[],
+    };
+    crate::moderation::is_visible_with_override(&item.title, extras, None, allow_override)
+}
+
+/// Drop every history row failing [`history_item_is_visible`]
+/// (display-only: the history file keeps its rows).
+pub fn retain_visible_history_items(items: &mut Vec<HistoryItem>, allow_override: bool) {
+    items.retain(|item| history_item_is_visible(item, allow_override));
+}
+
+/// Whether a watchlist row may be shown: title, with the stored play
+/// target as an extra text when present (no source label is stored).
+pub fn watchlist_item_is_visible(item: &WatchlistItem, allow_override: bool) -> bool {
+    let extras: Vec<&str> = item.play_target.iter().map(String::as_str).collect();
+    crate::moderation::is_visible_with_override(&item.title, &extras, None, allow_override)
+}
+
+/// Drop every watchlist row failing [`watchlist_item_is_visible`]
+/// (display-only: the watchlist file keeps its entries).
+pub fn retain_visible_watchlist_items(items: &mut Vec<WatchlistItem>, allow_override: bool) {
+    items.retain(|item| watchlist_item_is_visible(item, allow_override));
+}
+
+/// The watchlist rows to display from a freshly loaded vec; entries
+/// filtered out here stay on disk untouched.
+pub fn visible_watchlist_items(
+    mut items: Vec<WatchlistItem>,
+    allow_override: bool,
+) -> Vec<WatchlistItem> {
+    retain_visible_watchlist_items(&mut items, allow_override);
+    items
+}
+
+/// Whether a rating row may be shown (and its title used as a
+/// recommendation anchor, issue #65): title, with the stored play
+/// target as an extra text when present — the watchlist predicate.
+pub fn rating_item_is_visible(item: &RatingItem, allow_override: bool) -> bool {
+    let extras: Vec<&str> = item.play_target.iter().map(String::as_str).collect();
+    crate::moderation::is_visible_with_override(&item.title, &extras, None, allow_override)
+}
+
+/// Drop every rating row failing [`rating_item_is_visible`]
+/// (display-only: the ratings file keeps its entries).
+pub fn retain_visible_rating_items(items: &mut Vec<RatingItem>, allow_override: bool) {
+    items.retain(|item| rating_item_is_visible(item, allow_override));
+}
+
+/// The rating rows to display from a freshly loaded vec; entries
+/// filtered out here stay on disk untouched.
+pub fn visible_rating_items(mut items: Vec<RatingItem>, allow_override: bool) -> Vec<RatingItem> {
+    retain_visible_rating_items(&mut items, allow_override);
+    items
+}
+
+/// Whether a collection's own name may be shown (issue #59): user
+/// labels get the same display filtering as every other title text,
+/// on the name alone (members are filtered individually at resolve).
+pub fn collection_is_visible(collection: &Collection, allow_override: bool) -> bool {
+    crate::moderation::is_visible_with_override(&collection.name, &[], None, allow_override)
+}
+
+/// Drop every collection whose name fails [`collection_is_visible`]
+/// (display-only: the collections file keeps its entries).
+pub fn visible_collections(
+    mut collections: Vec<Collection>,
+    allow_override: bool,
+) -> Vec<Collection> {
+    collections.retain(|collection| collection_is_visible(collection, allow_override));
+    collections
 }
 
 #[cfg(test)]
@@ -108,5 +203,158 @@ mod tests {
         retain_visible_media_refs(&mut items, false);
         let titles: Vec<&str> = items.iter().map(|item| item.title.as_str()).collect();
         assert_eq!(titles, ["Dune: Part Two"]);
+    }
+
+    #[test]
+    fn retain_visible_history_items_hides_blank_and_adult_without_override() {
+        let mut items = vec![
+            HistoryItem {
+                title: "Sintel".to_string(),
+                kind_label: "movie".to_string(),
+                episode_label: None,
+                position_secs: None,
+                played_at: 100,
+                tmdb_id: None,
+                genres: Vec::new(),
+                duration_secs: None,
+                completed: None,
+                watched_secs: 0,
+                play_count: 0,
+            },
+            HistoryItem {
+                title: String::new(),
+                kind_label: "movie".to_string(),
+                episode_label: None,
+                position_secs: None,
+                played_at: 200,
+                tmdb_id: None,
+                genres: Vec::new(),
+                duration_secs: None,
+                completed: None,
+                watched_secs: 0,
+                play_count: 0,
+            },
+            HistoryItem {
+                title: "Hot.Porn.Stars.XXX.2023".to_string(),
+                kind_label: "movie".to_string(),
+                episode_label: None,
+                position_secs: None,
+                played_at: 300,
+                tmdb_id: None,
+                genres: Vec::new(),
+                duration_secs: None,
+                completed: None,
+                watched_secs: 0,
+                play_count: 0,
+            },
+        ];
+        retain_visible_history_items(&mut items, false);
+        let titles: Vec<&str> = items.iter().map(|item| item.title.as_str()).collect();
+        assert_eq!(titles, ["Sintel"]);
+
+        let mut items = vec![HistoryItem {
+            title: String::new(),
+            kind_label: "movie".to_string(),
+            episode_label: None,
+            position_secs: None,
+            played_at: 100,
+            tmdb_id: None,
+            genres: Vec::new(),
+            duration_secs: None,
+            completed: None,
+            watched_secs: 0,
+            play_count: 0,
+        }];
+        retain_visible_history_items(&mut items, true);
+        assert_eq!(items.len(), 1);
+    }
+
+    #[test]
+    fn retain_visible_watchlist_items_hides_blank_adult_and_tainted_target() {
+        let item = |id: &str, title: &str, play_target: Option<&str>| WatchlistItem {
+            id: id.to_string(),
+            title: title.to_string(),
+            kind_label: "movie".to_string(),
+            year: None,
+            play_target: play_target.map(ToString::to_string),
+            added_at: 0,
+        };
+        let mut items = vec![
+            item("clean", "Sintel", None),
+            item("blank", "", None),
+            item("adult", "Hot.Porn.Stars.XXX.2023", None),
+            item(
+                "tainted-target",
+                "Clean Title 2024",
+                Some("https://pornhub.example/watch"),
+            ),
+        ];
+        retain_visible_watchlist_items(&mut items, false);
+        let ids: Vec<&str> = items.iter().map(|item| item.id.as_str()).collect();
+        assert_eq!(ids, ["clean"]);
+
+        let mut items = vec![item("blank", "", None)];
+        retain_visible_watchlist_items(&mut items, true);
+        assert_eq!(items.len(), 1);
+    }
+
+    #[test]
+    fn visible_collections_hides_blocked_names_without_override() {
+        use crate::vistora::services::collections_service::Collection;
+        let collection = |id: &str, name: &str| Collection {
+            id: id.to_string(),
+            name: name.to_string(),
+            members: Vec::new(),
+            created_at: None,
+        };
+        let visible = visible_collections(
+            vec![
+                collection("a", "Sintel Picks"),
+                collection("b", "Hot.Porn.Stars.XXX.2023"),
+            ],
+            false,
+        );
+        let ids: Vec<&str> = visible.iter().map(|c| c.id.as_str()).collect();
+        assert_eq!(ids, ["a"]);
+
+        // The admin override lifts the hide, exactly like watchlist rows.
+        let visible = visible_collections(
+            vec![
+                collection("a", "Sintel Picks"),
+                collection("b", "Hot.Porn.Stars.XXX.2023"),
+            ],
+            true,
+        );
+        assert_eq!(visible.len(), 2);
+    }
+
+    #[test]
+    fn tmdb_title_visibility_hides_blank_and_tainted_extras_without_override() {
+        let title = |title: &str, overview: &str, cast: &[&str]| TmdbTitle {
+            id: 1,
+            media_type: "movie".to_string(),
+            title: title.to_string(),
+            year: None,
+            overview: overview.to_string(),
+            poster_url: None,
+            backdrop_url: None,
+            rating: 0.0,
+            genre_ids: Vec::new(),
+            cast: cast.iter().copied().map(ToString::to_string).collect(),
+        };
+        assert!(tmdb_title_is_visible(
+            &title("Sintel", "A wholesome short film.", &["Cast Member"]),
+            false
+        ));
+        assert!(!tmdb_title_is_visible(&title("", "", &[]), false));
+        assert!(!tmdb_title_is_visible(
+            &title("Clean Title 2024", "a pornographic description", &[]),
+            false
+        ));
+        assert!(!tmdb_title_is_visible(
+            &title("Clean Title 2024", "wholesome", &["PornHub Star"]),
+            false
+        ));
+        assert!(tmdb_title_is_visible(&title("", "pornographic", &[]), true));
     }
 }
