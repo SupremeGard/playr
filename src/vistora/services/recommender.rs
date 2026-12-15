@@ -6,17 +6,20 @@
 //!
 //! # Input contract (moderation guard lives here too, issue #65)
 //!
-//! `recommend` takes a mandatory `allow` predicate
-//! (`&dyn Fn(&MediaRef) -> bool`) applied to **every** candidate
-//! before any scoring — including Continue-Your-Series episodes —
-//! so a judgement-blocked title in a raw pool can never be
-//! recommended even with perfect genre overlap. Home passes the same
-//! display predicate the shell uses for every other row
-//! (`media_ref_is_visible`); the pools Home hands over are already
-//! display-filtered upstream, making this defense in depth rather
-//! than the only line. Watched/watchlisted/liked titles are excluded
-//! by the recommender itself (by id, TMDB id, or normalized title),
-//! and disliked titles are always excluded the same way.
+//! `recommend` takes a mandatory `policy`
+//! ([`VisibilityPolicy`](super::visibility_service::VisibilityPolicy),
+//! the typed display-moderation policy whose env-derived override
+//! the shell captures) applied to **every** candidate before any
+//! scoring — including Continue-Your-Series episodes — so a
+//! judgement-blocked title in a raw pool can never be recommended
+//! even with perfect genre overlap. The policy is fail-closed:
+//! candidates failing it are dropped. Home passes the same policy
+//! the shell uses for every other row; the pools Home hands over
+//! are already display-filtered upstream, making this defense in
+//! depth rather than the only line. Watched/watchlisted/liked
+//! titles are excluded by the recommender itself (by id, TMDB id,
+//! or normalized title), and disliked titles are always excluded
+//! the same way.
 //!
 //! # Scoring (deterministic, documented)
 //!
@@ -50,7 +53,7 @@
 //! candidate also matching a liked/watched genre survives on that
 //! evidence alone. Continue-Your-Series picks are exempt from the
 //! genre rule (series affinity is their evidence, not genre
-//! overlap) but never from `allow`, dislike-title, watched-episode,
+//! overlap) but never from `policy`, dislike-title, watched-episode,
 //! or watchlist exclusion.
 //!
 //! Candidates with zero (effective) genre overlap are dropped — no
@@ -97,6 +100,7 @@ use std::collections::{HashMap, HashSet};
 
 use super::history_service::HistoryItem;
 use super::ratings_service::{RatingItem, RatingValue};
+use super::visibility_service::VisibilityPolicy;
 use super::watchlist_service::WatchlistItem;
 use super::{MediaKind, MediaRef};
 
@@ -320,7 +324,7 @@ pub struct Recommendation {
 
 /// Recommend from watched, watchlist, and rating signals over
 /// candidate pools. Pure and deterministic: same inputs, same
-/// output, always. `allow` is mandatory (see module docs): every
+/// output, always. `policy` is mandatory (see module docs): every
 /// candidate failing it is dropped before scoring, however strong
 /// its genre overlap. `popular` flags the subset of candidates from
 /// the popular pool (for `PopularInYourGenres`); it need not be
@@ -336,7 +340,7 @@ pub fn recommend(
     ratings: &[RatingSignal],
     candidates: &[MediaRef],
     popular: &[MediaRef],
-    allow: &dyn Fn(&MediaRef) -> bool,
+    policy: &VisibilityPolicy,
 ) -> Vec<Recommendation> {
     let liked: Vec<&RatingSignal> = ratings
         .iter()
@@ -375,7 +379,7 @@ pub fn recommend(
     for media in candidates {
         // Issue #65 self-moderation guard: before dedup, exclusion,
         // or scoring, however perfect the genre overlap.
-        if !allow(media) {
+        if !policy.media_ref_is_visible(media) {
             continue;
         }
         let keys = candidate_keys(media);
@@ -1077,6 +1081,7 @@ fn is_excluded(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::vistora::services::visibility_service::VisibilityPolicy;
     use crate::vistora::services::ExternalIds;
 
     fn genre_vec(names: &[&str]) -> Vec<String> {
@@ -1125,7 +1130,7 @@ mod tests {
             candidate("No Match", MediaKind::Movie, &["Comedy"]),
             candidate("Strong Match", MediaKind::Movie, &["Drama", "Sci-Fi"]),
         ];
-        let recs = recommend(&history, &[], &[], &pool, &[], &|_| true);
+        let recs = recommend(&history, &[], &[], &pool, &[], &VisibilityPolicy::new(true));
         assert_eq!(titles(&recs), ["Strong Match", "Weak Match"]);
         let strong = recs
             .iter()
@@ -1145,7 +1150,14 @@ mod tests {
             ..ExternalIds::default()
         };
         let other = candidate("Other Drama", MediaKind::Movie, &["Drama"]);
-        let recs = recommend(&[signal], &[], &[], &[dup, other], &[], &|_| true);
+        let recs = recommend(
+            &[signal],
+            &[],
+            &[],
+            &[dup, other],
+            &[],
+            &VisibilityPolicy::new(true),
+        );
         assert_eq!(titles(&recs), ["Other Drama"]);
     }
 
@@ -1154,7 +1166,14 @@ mod tests {
         let history = vec![watched("Sintel", "movie", &["Drama"])];
         let dup = candidate("sintel!", MediaKind::Movie, &["Drama"]);
         let other = candidate("Other Drama", MediaKind::Movie, &["Drama"]);
-        let recs = recommend(&history, &[], &[], &[dup, other], &[], &|_| true);
+        let recs = recommend(
+            &history,
+            &[],
+            &[],
+            &[dup, other],
+            &[],
+            &VisibilityPolicy::new(true),
+        );
         assert_eq!(titles(&recs), ["Other Drama"]);
     }
 
@@ -1186,7 +1205,7 @@ mod tests {
             &[],
             &[saved_by_id, saved_by_title, keeper],
             &[],
-            &|_| true,
+            &VisibilityPolicy::new(true),
         );
         assert_eq!(titles(&recs), ["Keeper"]);
     }
@@ -1195,7 +1214,14 @@ mod tests {
     fn duplicates_within_the_pool_appear_once() {
         let history = vec![watched("Anchor", "movie", &["Drama"])];
         let first = candidate("Same Film", MediaKind::Movie, &["Drama"]);
-        let recs = recommend(&history, &[], &[], &[first.clone(), first], &[], &|_| true);
+        let recs = recommend(
+            &history,
+            &[],
+            &[],
+            &[first.clone(), first],
+            &[],
+            &VisibilityPolicy::new(true),
+        );
         assert_eq!(titles(&recs), ["Same Film"]);
     }
 
@@ -1207,7 +1233,7 @@ mod tests {
             MediaKind::Movie,
             &["Drama", "Thriller"],
         )];
-        let recs = recommend(&history, &[], &[], &pool, &[], &|_| true);
+        let recs = recommend(&history, &[], &[], &pool, &[], &VisibilityPolicy::new(true));
         assert_eq!(recs.len(), 1);
         assert_eq!(recs[0].category, RecommendationCategory::BecauseYouWatched);
         assert_eq!(recs[0].reason, "Because you watched The Anchor Film");
@@ -1224,7 +1250,7 @@ mod tests {
             MediaKind::Movie,
             &["Drama", "Comedy"],
         )];
-        let recs = recommend(&history, &[], &[], &pool, &[], &|_| true);
+        let recs = recommend(&history, &[], &[], &pool, &[], &VisibilityPolicy::new(true));
         assert_eq!(recs.len(), 1);
         assert_eq!(recs[0].category, RecommendationCategory::RecommendedForYou);
         // Both genres explain it once; tie broken ascending -> Comedy.
@@ -1239,9 +1265,14 @@ mod tests {
         ];
         let popular_pick = candidate("Popular Drama", MediaKind::Movie, &["Drama"]);
         let popular_pool = [popular_pick.clone()];
-        let recs = recommend(&history, &[], &[], &popular_pool, &[popular_pick], &|_| {
-            true
-        });
+        let recs = recommend(
+            &history,
+            &[],
+            &[],
+            &popular_pool,
+            &[popular_pick],
+            &VisibilityPolicy::new(true),
+        );
         assert_eq!(recs.len(), 1);
         assert_eq!(
             recs[0].category,
@@ -1253,10 +1284,16 @@ mod tests {
     #[test]
     fn empty_history_and_watchlist_yields_no_recommendations() {
         let pool = vec![candidate("Anything", MediaKind::Movie, &["Drama"])];
-        assert_eq!(recommend(&[], &[], &[], &pool, &[], &|_| true).len(), 0);
+        assert_eq!(
+            recommend(&[], &[], &[], &pool, &[], &VisibilityPolicy::new(true)).len(),
+            0
+        );
         // History without any genre evidence is equally honest: empty.
         let bare = vec![watched("Bare Anchor", "movie", &[])];
-        assert_eq!(recommend(&bare, &[], &[], &pool, &[], &|_| true).len(), 0);
+        assert_eq!(
+            recommend(&bare, &[], &[], &pool, &[], &VisibilityPolicy::new(true)).len(),
+            0
+        );
     }
 
     #[test]
@@ -1269,7 +1306,14 @@ mod tests {
             episode_label: None,
         }];
         let pool = vec![candidate("Drama Pick", MediaKind::Movie, &["Drama"])];
-        let recs = recommend(&[], &watchlist, &[], &pool, &[], &|_| true);
+        let recs = recommend(
+            &[],
+            &watchlist,
+            &[],
+            &pool,
+            &[],
+            &VisibilityPolicy::new(true),
+        );
         assert_eq!(titles(&recs), ["Drama Pick"]);
         assert_eq!(recs[0].category, RecommendationCategory::RecommendedForYou);
     }
@@ -1281,8 +1325,8 @@ mod tests {
             candidate("Zulu Drama", MediaKind::Movie, &["Drama"]),
             candidate("Alpha Drama", MediaKind::Movie, &["Drama"]),
         ];
-        let first = recommend(&history, &[], &[], &pool, &[], &|_| true);
-        let second = recommend(&history, &[], &[], &pool, &[], &|_| true);
+        let first = recommend(&history, &[], &[], &pool, &[], &VisibilityPolicy::new(true));
+        let second = recommend(&history, &[], &[], &pool, &[], &VisibilityPolicy::new(true));
         assert_eq!(first, second);
         assert_eq!(titles(&first), ["Alpha Drama", "Zulu Drama"]);
         assert_eq!(first[0].score, first[1].score);
@@ -1293,7 +1337,14 @@ mod tests {
         let history = vec![watched("Anchor", "movie", &["Drama"])];
         let movie = candidate("Movie Drama", MediaKind::Movie, &["Drama"]);
         let series = candidate("Series Drama", MediaKind::Series, &["Drama"]);
-        let recs = recommend(&history, &[], &[], &[series, movie], &[], &|_| true);
+        let recs = recommend(
+            &history,
+            &[],
+            &[],
+            &[series, movie],
+            &[],
+            &VisibilityPolicy::new(true),
+        );
         let movie_score = recs
             .iter()
             .find(|r| r.item.title == "Movie Drama")
@@ -1403,8 +1454,17 @@ mod tests {
 
     #[test]
     fn allow_predicate_blocks_candidate_with_perfect_overlap() {
+        // #83 adaptation: the guard is now a typed `VisibilityPolicy`
+        // rather than an arbitrary closure, so the blocked candidate
+        // carries a proven denylisted title instead of a custom
+        // title predicate. The guard still drops it despite perfect
+        // genre overlap, before any scoring (fail-closed).
         let history = vec![watched("Anchor", "movie", &["Drama", "Thriller"])];
-        let blocked = candidate("Blocked Drama", MediaKind::Movie, &["Drama", "Thriller"]);
+        let blocked = candidate(
+            "Hot.Porn.Stars.XXX.2023",
+            MediaKind::Movie,
+            &["Drama", "Thriller"],
+        );
         let allowed = candidate("Allowed Drama", MediaKind::Movie, &["Drama", "Thriller"]);
         let recs = recommend(
             &history,
@@ -1412,17 +1472,22 @@ mod tests {
             &[],
             &[blocked, allowed],
             &[],
-            &|media: &MediaRef| media.title != "Blocked Drama",
+            &VisibilityPolicy::new(false),
         );
         assert_eq!(titles(&recs), ["Allowed Drama"]);
-        // An allow-nothing predicate yields the honest empty result.
+        // A pool whose only candidate is denylisted yields the
+        // honest empty result under a no-override policy.
         let recs = recommend(
             &history,
             &[],
             &[],
-            &[candidate("Any Drama", MediaKind::Movie, &["Drama"])],
+            &[candidate(
+                "Hot.Porn.Stars.XXX.2023",
+                MediaKind::Movie,
+                &["Drama"],
+            )],
             &[],
-            &|_| false,
+            &VisibilityPolicy::new(false),
         );
         assert_eq!(recs, [] as [Recommendation; 0]);
     }
@@ -1439,7 +1504,7 @@ mod tests {
             candidate("DramaPick", MediaKind::Movie, &["Drama"]),
             candidate("ComedyPick", MediaKind::Movie, &["Comedy"]),
         ];
-        let recs = recommend(&legacy, &[], &[], &pool, &[], &|_| true);
+        let recs = recommend(&legacy, &[], &[], &pool, &[], &VisibilityPolicy::new(true));
         assert_eq!(titles(&recs), ["ComedyPick", "DramaPick"]);
         assert_eq!(recs[0].score, recs[1].score);
 
@@ -1449,7 +1514,14 @@ mod tests {
             watched65("Drama Anchor", "movie", &["Drama"], 9, 0, None),
             watched65("Comedy Anchor", "movie", &["Comedy"], 1, 0, None),
         ];
-        let recs = recommend(&rewatched, &[], &[], &pool, &[], &|_| true);
+        let recs = recommend(
+            &rewatched,
+            &[],
+            &[],
+            &pool,
+            &[],
+            &VisibilityPolicy::new(true),
+        );
         assert_eq!(titles(&recs), ["DramaPick", "ComedyPick"]);
         assert!(recs[0].score > recs[1].score);
     }
@@ -1466,7 +1538,7 @@ mod tests {
             candidate("Zebra Comedy", MediaKind::Movie, &["Comedy"]),
             candidate("Aardvark Drama", MediaKind::Movie, &["Drama"]),
         ];
-        let recs = recommend(&history, &[], &[], &pool, &[], &|_| true);
+        let recs = recommend(&history, &[], &[], &pool, &[], &VisibilityPolicy::new(true));
         assert_eq!(recs[0].score, recs[1].score);
         assert_eq!(titles(&recs), ["Zebra Comedy", "Aardvark Drama"]);
     }
@@ -1487,7 +1559,7 @@ mod tests {
                 &["Comedy", "Thriller"],
             ),
         ];
-        let recs = recommend(&history, &[], &[], &pool, &[], &|_| true);
+        let recs = recommend(&history, &[], &[], &pool, &[], &VisibilityPolicy::new(true));
         // Counting episodes once, the two-genre Solo pick outranks the
         // single-genre Drama pick; counting thrice would flip this.
         assert_eq!(titles(&recs), ["ComedyThrillerPick", "DramaPick"]);
@@ -1509,7 +1581,7 @@ mod tests {
             &[],
             &[watched_ep, whole_series, other, next_ep],
             &[],
-            &|_| true,
+            &VisibilityPolicy::new(true),
         );
         let continue_recs: Vec<&Recommendation> = recs
             .iter()
@@ -1538,7 +1610,7 @@ mod tests {
             .all(|r| r.item.episode_label.as_deref() != Some("S01E02")));
         // With no pool-resident unwatched episode, the row is absent.
         let pool = vec![candidate("Dark", MediaKind::Series, &["Drama"])];
-        let recs = recommend(&history, &[], &[], &pool, &[], &|_| true);
+        let recs = recommend(&history, &[], &[], &pool, &[], &VisibilityPolicy::new(true));
         assert!(recs
             .iter()
             .all(|r| r.category != RecommendationCategory::ContinueYourSeries));
@@ -1556,7 +1628,7 @@ mod tests {
             &ratings,
             &[fav_itself, pick, comedy],
             &[],
-            &|_| true,
+            &VisibilityPolicy::new(true),
         );
         assert_eq!(titles(&recs), ["Drama Pick"]);
         assert_eq!(
@@ -1586,7 +1658,14 @@ mod tests {
             candidate("Keeper Drama", MediaKind::Movie, &["Drama"]),
         ];
         let ratings = vec![disliked_title, by_tmdb];
-        let recs = recommend(&history, &[], &ratings, &pool, &[], &|_| true);
+        let recs = recommend(
+            &history,
+            &[],
+            &ratings,
+            &pool,
+            &[],
+            &VisibilityPolicy::new(true),
+        );
         assert_eq!(titles(&recs), ["Keeper Drama"]);
     }
 
@@ -1608,7 +1687,14 @@ mod tests {
             candidate("DramaComedy", MediaKind::Movie, &["Drama", "Comedy"]),
             candidate("DramaOnly", MediaKind::Movie, &["Drama"]),
         ];
-        let recs = recommend(&history, &[], &ratings, &pool, &[], &|_| true);
+        let recs = recommend(
+            &history,
+            &[],
+            &ratings,
+            &pool,
+            &[],
+            &VisibilityPolicy::new(true),
+        );
         let names = titles(&recs);
         assert!(!names.contains(&"ComedyOnly"), "{names:?}");
         assert!(names.contains(&"DramaComedy"), "{names:?}");
@@ -1633,7 +1719,14 @@ mod tests {
             ..ExternalIds::default()
         };
         let keeper = candidate("Keeper", MediaKind::Movie, &["Drama"]);
-        let recs = recommend(&history, &[saved], &[], &[dup, keeper], &[], &|_| true);
+        let recs = recommend(
+            &history,
+            &[saved],
+            &[],
+            &[dup, keeper],
+            &[],
+            &VisibilityPolicy::new(true),
+        );
         assert_eq!(titles(&recs), ["Keeper"]);
     }
 
@@ -1647,7 +1740,14 @@ mod tests {
             episode_label: None,
         }];
         let pool = vec![candidate("Drama Pick", MediaKind::Movie, &["Drama"])];
-        let recs = recommend(&[], &watchlist, &[], &pool, &[], &|_| true);
+        let recs = recommend(
+            &[],
+            &watchlist,
+            &[],
+            &pool,
+            &[],
+            &VisibilityPolicy::new(true),
+        );
         assert_eq!(titles(&recs), ["Drama Pick"]);
         assert_eq!(recs[0].category, RecommendationCategory::RecommendedForYou);
         assert_eq!(recs[0].reason, "Because you saved Saved Drama");
@@ -1692,8 +1792,22 @@ mod tests {
             candidate("Comedy Pick", MediaKind::Movie, &["Comedy"]),
             candidate("Horror Pick", MediaKind::Movie, &["Horror"]),
         ];
-        let first = recommend(&history, &watchlist, &ratings, &pool, &[], &|_| true);
-        let second = recommend(&history, &watchlist, &ratings, &pool, &[], &|_| true);
+        let first = recommend(
+            &history,
+            &watchlist,
+            &ratings,
+            &pool,
+            &[],
+            &VisibilityPolicy::new(true),
+        );
+        let second = recommend(
+            &history,
+            &watchlist,
+            &ratings,
+            &pool,
+            &[],
+            &VisibilityPolicy::new(true),
+        );
         assert_eq!(first, second);
         assert!(!titles(&first).contains(&"Horror Pick"));
         // Row order: Continue first, then the established categories.

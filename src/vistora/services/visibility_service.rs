@@ -4,8 +4,8 @@
 //!
 //! All DTO predicates now live here: [`MediaRef`], TMDB titles,
 //! history, watchlist, ratings, and collections. The recommender
-//! still receives its predicate as a closure from `app.rs` — that
-//! interface moves in a later slice.
+//! receives a mandatory [`VisibilityPolicy`] captured from the
+//! environment at the shell.
 //!
 //! Filtering is display-only: persisted rows are never deleted. The
 //! predicates are fail-closed, and the admin override — derived from
@@ -18,6 +18,43 @@ use super::metadata_service::TmdbTitle;
 use super::ratings_service::RatingItem;
 use super::watchlist_service::WatchlistItem;
 use super::MediaRef;
+
+/// Display-moderation policy: the captured admin-override flag plus
+/// the predicates it governs (issue #83). Constructed from the
+/// environment at call sites ([`VisibilityPolicy::from_env`]) or
+/// explicitly in tests; the flag is never persisted and user
+/// settings cannot set it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct VisibilityPolicy {
+    /// Whether the env-derived admin override lifts filtering.
+    allow_override: bool,
+}
+
+impl VisibilityPolicy {
+    /// Wrap a captured `crate::moderation::admin_override` flag.
+    pub const fn new(allow_override: bool) -> Self {
+        Self { allow_override }
+    }
+
+    /// Capture the flag from the environment at the call site.
+    pub fn from_env() -> Self {
+        Self::new(crate::moderation::admin_override())
+    }
+
+    /// Whether a [`MediaRef`] row may be shown under this policy.
+    pub fn media_ref_is_visible(&self, media: &MediaRef) -> bool {
+        media_ref_is_visible(media, self.allow_override)
+    }
+
+    /// Play-path gate (#83): override lifts; otherwise only an
+    /// `Allow` verdict passes (blocked and uncertain both refuse).
+    /// `target` is an extra text alongside title/source.
+    pub fn play_path_allowed(&self, title: &str, target: &str, source: Option<&str>) -> bool {
+        self.allow_override
+            || crate::moderation::check(title, &[target], source)
+                == crate::moderation::Verdict::Allow
+    }
+}
 
 /// Whether a [`MediaRef`] row may be shown: title + source label,
 /// with overview/genres/cast, the play target and the poster path as
@@ -356,5 +393,40 @@ mod tests {
             false
         ));
         assert!(tmdb_title_is_visible(&title("", "pornographic", &[]), true));
+    }
+
+    #[test]
+    fn visibility_policy_media_ref_honours_the_captured_override() {
+        let blank = media_ref("  ", "Catalog", "");
+        assert!(VisibilityPolicy::new(true).media_ref_is_visible(&blank));
+        assert!(!VisibilityPolicy::new(false).media_ref_is_visible(&blank));
+    }
+
+    #[test]
+    fn visibility_policy_play_path_allowed_requires_an_allow_verdict_without_override() {
+        // The admin override lifts the gate even for a denylisted title.
+        assert!(VisibilityPolicy::new(true).play_path_allowed(
+            "Hot.Porn.Stars.XXX.2023",
+            "Sintel",
+            Some("Catalog"),
+        ));
+        // Clean title + clean target passes without the override.
+        assert!(VisibilityPolicy::new(false).play_path_allowed(
+            "Sintel",
+            "Sintel",
+            Some("Catalog")
+        ));
+        // A denylisted title refuses ...
+        assert!(!VisibilityPolicy::new(false).play_path_allowed(
+            "Hot.Porn.Stars.XXX.2023",
+            "Sintel",
+            Some("Catalog"),
+        ));
+        // ... and so does a clean title with a denylisted play target.
+        assert!(!VisibilityPolicy::new(false).play_path_allowed(
+            "Sintel",
+            "Hot.Porn.Stars.XXX.2023",
+            Some("Catalog"),
+        ));
     }
 }

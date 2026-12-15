@@ -3917,15 +3917,18 @@ impl VistoraView {
             cx.notify();
             return;
         };
-        // Defense-in-depth playback gate, before any routing at all:
+        // Defense-in-depth playback gate, before any routing at all
+        // (issue #83: the gate now lives in
+        // `visibility_service::VisibilityPolicy::play_path_allowed`):
         // only an :Allow verdict passes (blocked and uncertain both
         // refuse), and the safe filter can only be lifted by the admin
         // env override — never by a user setting. For Title targets
         // the target text is the title itself.
-        if !crate::moderation::admin_override()
-            && crate::moderation::check(&media.title, &[target.as_str()], Some(&media.source_label))
-                != crate::moderation::Verdict::Allow
-        {
+        if !visibility_service::VisibilityPolicy::from_env().play_path_allowed(
+            &media.title,
+            &target,
+            Some(&media.source_label),
+        ) {
             self.set_status_error(format!("Blocked by adult-content filter: {}", media.title));
             cx.notify();
             return;
@@ -7411,10 +7414,9 @@ impl VistoraView {
         // the filtered pools; empty (and pool-free) with no collections.
         let collection_summaries = self.collection_summaries_now();
         // Issue #65: the recommender's self-moderation guard gets
-        // the same display predicate every other row uses.
+        // the same display policy every other row uses.
         let allow_override = crate::moderation::admin_override();
-        let media_visible =
-            |media: &MediaRef| visibility_service::media_ref_is_visible(media, allow_override);
+        let visibility_policy = visibility_service::VisibilityPolicy::new(allow_override);
         match self.page {
             Page::Home => {
                 // Issue #80 B7g: Home's metrics strip reads the same
@@ -7434,7 +7436,7 @@ impl VistoraView {
                     &watchlisted,
                     &self.watchlist,
                     &self.ratings,
-                    &media_visible,
+                    &visibility_policy,
                     &collection_summaries,
                     &handlers.collection_action,
                     handlers.open.clone(),

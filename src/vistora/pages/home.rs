@@ -36,6 +36,7 @@ use crate::vistora::services::library_service;
 use crate::vistora::services::ratings_service::RatingItem;
 use crate::vistora::services::recommender::{self, RatingSignal, WatchedSignal, WatchlistSignal};
 use crate::vistora::services::stats_service::{format_tracked_duration, StatsSnapshot};
+use crate::vistora::services::visibility_service::VisibilityPolicy;
 use crate::vistora::services::watchlist_service::WatchlistItem;
 use crate::vistora::services::MediaRef;
 
@@ -773,7 +774,7 @@ fn recommendation_rows(
 /// `watchlisted` predicate, and the real watchlist + rating signals
 /// are now passed through (enriched from the unfiltered pool, which
 /// also serves history enrichment). `allow` is the shell's display
-/// predicate, handed to the recommender's self-moderation guard so
+/// policy, handed to the recommender's self-moderation guard so
 /// no raw-pool candidate can slip a blocked title into a row. No
 /// rows at all when the signals carry no genre evidence (honest
 /// empty).
@@ -787,7 +788,7 @@ fn recommendation_elements(
     popular_tv: &[MediaRef],
     watchlist: &[WatchlistItem],
     ratings: &[RatingItem],
-    allow: &dyn Fn(&MediaRef) -> bool,
+    allow: VisibilityPolicy,
     watchlisted: &dyn Fn(&str) -> bool,
     on_open: &OpenHandler,
     on_toggle_watchlist: &WatchlistHandler,
@@ -816,7 +817,7 @@ fn recommendation_elements(
         &rating_signals,
         &pool,
         &popular_pool,
-        allow,
+        &allow,
     );
     recommendation_rows(&recommendations)
         .into_iter()
@@ -849,7 +850,7 @@ pub fn render(
     watchlisted: &dyn Fn(&str) -> bool,
     watchlist: &[WatchlistItem],
     ratings: &[RatingItem],
-    allow: &dyn Fn(&MediaRef) -> bool,
+    allow: &VisibilityPolicy,
     collection_summaries: &[CollectionSummary],
     on_collection: &CollectionActionHandler,
     on_open: OpenHandler,
@@ -944,7 +945,7 @@ pub fn render(
         popular_tv,
         watchlist,
         ratings,
-        allow,
+        *allow,
         watchlisted,
         &on_open,
         &on_toggle_watchlist,
@@ -1156,7 +1157,8 @@ mod tests {
         assert_eq!(signals[0].genres, ["Drama", "Sci-Fi"]);
         assert_eq!(signals[0].tmdb_id.as_deref(), Some("1399"));
         // End to end: no history at all, saved title excluded, pick kept.
-        let recs = recommender::recommend(&[], &signals, &[], &pool, &[], &|_| true);
+        let recs =
+            recommender::recommend(&[], &signals, &[], &pool, &[], &VisibilityPolicy::new(true));
         assert_eq!(
             recs.iter()
                 .map(|r| r.item.title.as_str())
@@ -1211,7 +1213,8 @@ mod tests {
         }];
         let signals = rating_signals(&ratings, &pool);
         assert_eq!(signals[0].genres, ["Drama"]);
-        let recs = recommender::recommend(&[], &[], &signals, &pool, &[], &|_| true);
+        let recs =
+            recommender::recommend(&[], &[], &signals, &pool, &[], &VisibilityPolicy::new(true));
         assert_eq!(
             recs.iter()
                 .map(|r| r.item.title.as_str())
@@ -1263,7 +1266,8 @@ mod tests {
             media("Similar Pick", &["Drama", "Thriller"]),
         ];
         let signals = history_signals(&[history_item("Anchor Film")], &pool);
-        let recs = recommender::recommend(&signals, &[], &[], &pool, &[], &|_| true);
+        let recs =
+            recommender::recommend(&signals, &[], &[], &pool, &[], &VisibilityPolicy::new(true));
         let titles: Vec<&str> = recs.iter().map(|r| r.item.title.as_str()).collect();
         assert_eq!(titles, ["Similar Pick"]);
         assert_eq!(recs[0].reason, "Because you watched Anchor Film");
