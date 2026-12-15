@@ -1171,11 +1171,13 @@ impl VistoraView {
         };
         let initial_watchlist = if profile_boot_error.is_some() || pin_locked {
             Vec::new()
-        } else {
+        } else if let Some(ctx) = profile_ctx.as_ref() {
             visibility_service::visible_watchlist_items(
-                watchlist_service::list(),
+                watchlist_service::list(ctx),
                 crate::moderation::admin_override(),
             )
+        } else {
+            Vec::new()
         };
         // Issue #59: collections follow the watchlist's boot rules —
         // nothing loads while boot-blocked or PIN-locked; the real
@@ -1194,11 +1196,13 @@ impl VistoraView {
         // `finish_pin_unlock` (issue #58).
         let initial_ratings = if profile_boot_error.is_some() || pin_locked {
             Vec::new()
-        } else {
+        } else if let Some(ctx) = profile_ctx.as_ref() {
             visibility_service::visible_rating_items(
-                ratings_service::list(),
+                ratings_service::list(ctx),
                 crate::moderation::admin_override(),
             )
+        } else {
+            Vec::new()
         };
         let collection_new_name =
             cx.new(|cx| InputState::new(window, cx).placeholder("New collection name"));
@@ -2198,21 +2202,24 @@ impl VistoraView {
             cx.notify();
             return;
         }
+        let Some(ctx) = self.profile_ctx().cloned() else {
+            return;
+        };
         let result = if self
             .watchlist_ctl
             .watchlist
             .iter()
             .any(|item| item.id == media.id)
         {
-            watchlist_service::remove(&media.id)
+            watchlist_service::remove(&ctx, &media.id)
         } else {
-            watchlist_service::add(media)
+            watchlist_service::add(&ctx, media)
         };
         match result {
             Ok(()) => {
                 self.watchlist_ctl
                     .replace_watchlist(visibility_service::visible_watchlist_items(
-                        watchlist_service::list(),
+                        watchlist_service::list(&ctx),
                         crate::moderation::admin_override(),
                     ));
                 self.set_status(
@@ -2237,10 +2244,10 @@ impl VistoraView {
 
     /// Refresh the shell's ratings from disk (issue #65),
     /// display-filtered exactly like the boot load.
-    fn reload_ratings(&mut self) {
+    fn reload_ratings(&mut self, ctx: &ProfileContext) {
         self.collections_ctl
             .apply_ratings(visibility_service::visible_rating_items(
-                ratings_service::list(),
+                ratings_service::list(ctx),
                 crate::moderation::admin_override(),
             ));
     }
@@ -2260,15 +2267,18 @@ impl VistoraView {
             cx.notify();
             return;
         }
+        let Some(ctx) = self.profile_ctx().cloned() else {
+            return;
+        };
         let current = ratings_service::rating_for(&self.collections_ctl.ratings, media);
         let result: super::services::error::Result<()> = if current == Some(value) {
-            ratings_service::clear(media)
+            ratings_service::clear(&ctx, media)
         } else {
-            ratings_service::set(media, value).map(|_| ())
+            ratings_service::set(&ctx, media, value).map(|_| ())
         };
         match result {
             Ok(()) => {
-                self.reload_ratings();
+                self.reload_ratings(&ctx);
                 self.set_status(if current == Some(value) {
                     format!("Removed your rating for “{}”", media.title)
                 } else if value == RatingValue::Like {
@@ -6402,24 +6412,24 @@ impl VistoraView {
             self.search_ctl.set_recents(search_recents::list(&ctx));
             self.palette_ctl
                 .set_recent_commands(palette_service::list(&ctx));
+            self.watchlist_ctl
+                .replace_watchlist(visibility_service::visible_watchlist_items(
+                    watchlist_service::list(&ctx),
+                    crate::moderation::admin_override(),
+                ));
+            // Issue #65: ratings load only now that the PIN gate is
+            // cleared (the gate was taken above), like the watchlist.
+            self.collections_ctl
+                .apply_ratings(visibility_service::visible_rating_items(
+                    ratings_service::list(&ctx),
+                    crate::moderation::admin_override(),
+                ));
         }
-        self.watchlist_ctl
-            .replace_watchlist(visibility_service::visible_watchlist_items(
-                watchlist_service::list(),
-                crate::moderation::admin_override(),
-            ));
         // Issue #59: collections load only now that the PIN gate is
         // cleared (the gate was taken above), like the watchlist.
         self.collections_ctl
             .replace_collections(visibility_service::visible_collections(
                 collections_service::list(),
-                crate::moderation::admin_override(),
-            ));
-        // Issue #65: ratings load only now that the PIN gate is
-        // cleared (the gate was taken above), like the watchlist.
-        self.collections_ctl
-            .apply_ratings(visibility_service::visible_rating_items(
-                ratings_service::list(),
                 crate::moderation::admin_override(),
             ));
         self.load_history(cx);
@@ -6688,13 +6698,13 @@ impl VistoraView {
                         view.settings_ctl.settings.catalog_filters.clone();
                     if let Some(ctx) = view.profile_ctx().cloned() {
                         view.search_ctl.set_recents(search_recents::list(&ctx));
+                        view.watchlist_ctl.replace_watchlist(
+                            visibility_service::visible_watchlist_items(
+                                watchlist_service::list(&ctx),
+                                crate::moderation::admin_override(),
+                            ),
+                        );
                     }
-                    view.watchlist_ctl.replace_watchlist(
-                        visibility_service::visible_watchlist_items(
-                            watchlist_service::list(),
-                            crate::moderation::admin_override(),
-                        ),
-                    );
                     view.load_history(cx);
                 }
                 view.load_diagnostics(cx);

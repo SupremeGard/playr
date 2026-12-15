@@ -14,8 +14,7 @@
 //! Persistence mirrors `watchlist_service` (issue #51): atomic writes
 //! via `util::atomic_write_unique`, corrupt-file quarantine via
 //! `history::quarantine_corrupt`, profile-symlink containment on
-//! every save, fail-closed refusal to save under an invalid
-//! `$PLAYR_PROFILE`, and the bounds below (at most [`MAX_RATINGS`]
+//! every save, and the bounds below (at most [`MAX_RATINGS`]
 //! ratings, ids capped at [`MAX_RATING_ID_CHARS`] chars, genres
 //! deduped/capped at [`MAX_RATING_GENRES`]).
 
@@ -23,6 +22,7 @@ use std::path::{Path, PathBuf};
 
 use super::error::{Result, ServiceError};
 use super::MediaRef;
+use super::ProfileContext;
 use super::{profile_scoped_path, save_json_to};
 use crate::history;
 
@@ -191,8 +191,7 @@ pub fn rating_for(items: &[RatingItem], media: &MediaRef) -> Option<RatingValue>
 pub fn ratings_path() -> PathBuf {
     // `default_history_path` resolves its profile through
     // `env_profile`; mirror that here so a valid named profile keeps
-    // its nested path. `list`/`with_mutation_path` still fail closed
-    // on an explicitly invalid env value before reaching this.
+    // its nested path.
     profile_scoped_path(RATINGS_FILE, history::env_profile().as_deref())
 }
 
@@ -204,14 +203,11 @@ pub fn ratings_path_for_profile(profile: Option<&str>) -> PathBuf {
     profile_scoped_path(RATINGS_FILE, profile)
 }
 
-/// Load this profile's ratings; a missing/corrupt file loads as empty
-/// (issue #51 front-door guards, mirroring `watchlist_service::list`).
+/// Load `ctx`'s ratings; a missing/corrupt file loads as empty
+/// (issue #51 front-door guard, mirroring `watchlist_service::list`).
 #[must_use]
-pub fn list() -> Vec<RatingItem> {
-    if crate::history::env_profile_is_explicitly_invalid() {
-        return Vec::new();
-    }
-    let path = ratings_path();
+pub fn list(ctx: &ProfileContext) -> Vec<RatingItem> {
+    let path = ctx.path(RATINGS_FILE);
     if crate::history::validate_profile_containment(&path).is_err() {
         return Vec::new();
     }
@@ -363,15 +359,10 @@ fn save_to(path: &Path, items: &[RatingItem]) -> Result<()> {
 }
 
 /// The fail-closed mutation gate (issue #51, mirroring the collections
-/// save refusal): an explicitly invalid `$PLAYR_PROFILE` or a failed
-/// containment check refuses before any load-modify-write.
-fn with_mutation_path<T>(f: impl FnOnce(&Path) -> Result<T>) -> Result<T> {
-    if history::env_profile_is_explicitly_invalid() {
-        return Err(ServiceError::InvalidProfile {
-            env: history::PROFILE_ENV,
-        });
-    }
-    let path = ratings_path();
+/// save refusal): a failed containment check refuses before any
+/// load-modify-write.
+fn with_mutation_path<T>(ctx: &ProfileContext, f: impl FnOnce(&Path) -> Result<T>) -> Result<T> {
+    let path = ctx.path(RATINGS_FILE);
     history::validate_profile_containment(&path).map_err(ServiceError::Containment)?;
     f(&path)
 }
@@ -411,31 +402,29 @@ fn clear_in(path: &Path, media: &MediaRef) -> Result<()> {
 ///
 /// # Errors
 /// `ServiceError::Message` for a blank/overlong id or the
-/// [`MAX_RATINGS`] limit, `ServiceError::InvalidProfile` when
-/// `$PLAYR_PROFILE` is explicitly invalid, `ServiceError::Containment`
-/// when profile containment refuses the path, or `ServiceError::Io` /
+/// [`MAX_RATINGS`] limit, `ServiceError::Containment` when profile
+/// containment refuses the path, or `ServiceError::Io` /
 /// `ServiceError::Json` when the file cannot be written.
-pub fn set(media: &MediaRef, value: RatingValue) -> Result<RatingItem> {
-    with_mutation_path(|path| set_in(path, media, value))
+pub fn set(ctx: &ProfileContext, media: &MediaRef, value: RatingValue) -> Result<RatingItem> {
+    with_mutation_path(ctx, |path| set_in(path, media, value))
 }
 
 /// Remove any rating matching `media` (by id, TMDB id, or normalized
 /// title) and persist. Clearing an unrated title is a persisted no-op.
 ///
 /// # Errors
-/// `ServiceError::InvalidProfile` when `$PLAYR_PROFILE` is explicitly
-/// invalid, `ServiceError::Containment` when profile containment
-/// refuses the path, or `ServiceError::Io` / `ServiceError::Json`
-/// when the file cannot be written.
-pub fn clear(media: &MediaRef) -> Result<()> {
-    with_mutation_path(|path| clear_in(path, media))
+/// `ServiceError::Containment` when profile containment refuses the
+/// path, or `ServiceError::Io` / `ServiceError::Json` when the file
+/// cannot be written.
+pub fn clear(ctx: &ProfileContext, media: &MediaRef) -> Result<()> {
+    with_mutation_path(ctx, |path| clear_in(path, media))
 }
 
 #[cfg(test)]
 mod tests {
     use std::fs;
 
-    use super::super::corrupt_backups;
+    use super::super::{corrupt_backups, StateHomeGuard, STATE_HOME_ENV_LOCK};
     use super::*;
     use crate::vistora::services::ExternalIds;
 
@@ -626,6 +615,11 @@ mod tests {
 
     #[test]
     fn ratings_path_for_profile_keeps_default_canonical_and_nests_named() {
+        // Hold the state-home lock so a concurrent temp-state test
+        // cannot flip `$XDG_STATE_HOME` between the calls below.
+        let _state_lock = STATE_HOME_ENV_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         assert_eq!(
             ratings_path_for_profile(None),
             crate::history::canonical_history_path()
@@ -646,6 +640,30 @@ mod tests {
                 .join("alice")
                 .join(RATINGS_FILE)
         );
+    }
+
+    #[test]
+    fn ctx_set_list_clear_round_trips_named_profile_under_temp_state_home() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let _state_home = StateHomeGuard::set(dir.path());
+        let ctx = ProfileContext::from_validated_slug(Some("alice".to_string()));
+        assert_eq!(
+            ctx.path(RATINGS_FILE),
+            dir.path()
+                .join("playr")
+                .join("profiles")
+                .join("alice")
+                .join(RATINGS_FILE)
+        );
+        let fav = media("cand-fav", "Fav Film", Some("42"), &["Drama"]);
+
+        let saved = set(&ctx, &fav, RatingValue::Like).expect("set ctx");
+        assert_eq!(list(&ctx), vec![saved]);
+        assert_eq!(rating_for(&list(&ctx), &fav), Some(RatingValue::Like));
+
+        clear(&ctx, &fav).expect("clear ctx");
+        assert_eq!(list(&ctx), [] as [RatingItem; 0]);
+        assert_eq!(rating_for(&list(&ctx), &fav), None);
     }
 
     #[cfg(unix)]

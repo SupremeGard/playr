@@ -10,8 +10,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{json, Value};
 
-use super::error::{Result, ServiceError};
+use super::error::Result;
 use super::MediaRef;
+use super::ProfileContext;
 use super::{profile_scoped_path, save_json_to};
 use crate::history;
 
@@ -68,8 +69,7 @@ impl From<&MediaRef> for WatchlistItem {
 pub fn watchlist_path() -> PathBuf {
     // `default_history_path` resolves its profile through
     // `env_profile`; mirror that here so a valid named profile keeps
-    // its nested path. `list`/`save` still fail closed on an
-    // explicitly invalid env value before reaching this.
+    // its nested path.
     profile_scoped_path(FILE_NAME, history::env_profile().as_deref())
 }
 
@@ -81,7 +81,8 @@ pub fn watchlist_path_for_profile(profile: Option<&str>) -> PathBuf {
     profile_scoped_path(FILE_NAME, profile)
 }
 
-/// Load the watchlist; a missing/corrupt file loads as empty.
+/// Load the watchlist for `ctx`'s profile; a missing/corrupt file
+/// loads as empty.
 ///
 /// A file that exists but is unparseable (invalid UTF-8/JSON or a
 /// non-array top level) is quarantined once via
@@ -89,15 +90,11 @@ pub fn watchlist_path_for_profile(profile: Option<&str>) -> PathBuf {
 /// the next save cannot destroy the only copy; a missing or otherwise
 /// unreadable file quarantines nothing.
 #[must_use]
-pub fn list() -> Vec<WatchlistItem> {
-    // Issue #51 front-door guards: an explicitly invalid
-    // `$PLAYR_PROFILE` or a symlinked profile dir loads nothing
-    // (never the default profile's watchlist through the tolerant
-    // path helpers); `save` surfaces the matching error.
-    if history::env_profile_is_explicitly_invalid() {
-        return Vec::new();
-    }
-    let path = watchlist_path();
+pub fn list(ctx: &ProfileContext) -> Vec<WatchlistItem> {
+    // Issue #51 front-door guard: a symlinked profile dir loads
+    // nothing (never the default profile's watchlist through the
+    // tolerant path helpers); `save` surfaces the matching error.
+    let path = ctx.path(FILE_NAME);
     if history::validate_profile_containment(&path).is_err() {
         return Vec::new();
     }
@@ -154,48 +151,41 @@ fn to_json(item: &WatchlistItem) -> Value {
     })
 }
 
-/// Whether `id` is watchlisted.
+/// Whether `id` is watchlisted in `ctx`'s profile.
 #[must_use]
-pub fn contains(id: &str) -> bool {
-    list().iter().any(|item| item.id == id)
+pub fn contains(ctx: &ProfileContext, id: &str) -> bool {
+    list(ctx).iter().any(|item| item.id == id)
 }
 
 /// Add `media` (no-op when already saved). Committed to disk immediately.
 ///
 /// # Errors
-/// `ServiceError::InvalidProfile` when `$PLAYR_PROFILE` is explicitly
-/// invalid, `ServiceError::Containment` when profile containment
-/// refuses the path, or `ServiceError::Io` / `ServiceError::Json`
-/// when the file cannot be written.
-pub fn add(media: &MediaRef) -> Result<()> {
-    let mut items = list();
+/// `ServiceError::Containment` when profile containment refuses the
+/// path, or `ServiceError::Io` / `ServiceError::Json` when the file
+/// cannot be written.
+pub fn add(ctx: &ProfileContext, media: &MediaRef) -> Result<()> {
+    let mut items = list(ctx);
     if items.iter().any(|item| item.id == media.id) {
         return Ok(());
     }
     items.push(WatchlistItem::from(media));
-    save(&items)
+    save(ctx, &items)
 }
 
 /// Remove the entry with `id`.
 ///
 /// # Errors
-/// `ServiceError::InvalidProfile` when `$PLAYR_PROFILE` is explicitly
-/// invalid, `ServiceError::Containment` when profile containment
-/// refuses the path, or `ServiceError::Io` / `ServiceError::Json`
-/// when the file cannot be written.
-pub fn remove(id: &str) -> Result<()> {
-    let mut items = list();
+/// `ServiceError::Containment` when profile containment refuses the
+/// path, or `ServiceError::Io` / `ServiceError::Json` when the file
+/// cannot be written.
+pub fn remove(ctx: &ProfileContext, id: &str) -> Result<()> {
+    let mut items = list(ctx);
     items.retain(|item| item.id != id);
-    save(&items)
+    save(ctx, &items)
 }
 
-fn save(items: &[WatchlistItem]) -> Result<()> {
-    if history::env_profile_is_explicitly_invalid() {
-        return Err(ServiceError::InvalidProfile {
-            env: history::PROFILE_ENV,
-        });
-    }
-    save_to(&watchlist_path(), items)
+fn save(ctx: &ProfileContext, items: &[WatchlistItem]) -> Result<()> {
+    save_to(&ctx.path(FILE_NAME), items)
 }
 
 /// Write `items` to `path` atomically (unique O_EXCL temp + rename,
@@ -218,7 +208,8 @@ fn save_to(path: &Path, items: &[WatchlistItem]) -> Result<()> {
 mod tests {
     use std::fs;
 
-    use super::super::corrupt_backups;
+    use super::super::error::ServiceError;
+    use super::super::{corrupt_backups, StateHomeGuard, STATE_HOME_ENV_LOCK};
     use super::*;
 
     #[test]
@@ -280,6 +271,11 @@ mod tests {
 
     #[test]
     fn watchlist_path_for_profile_keeps_default_canonical_and_nests_named() {
+        // Hold the state-home lock so a concurrent temp-state test
+        // cannot flip `$XDG_STATE_HOME` between the calls below.
+        let _state_lock = STATE_HOME_ENV_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         // Default profile: exact sibling of the canonical history path.
         assert_eq!(
             watchlist_path_for_profile(None),
@@ -307,6 +303,39 @@ mod tests {
                 .join("alice")
                 .join("vistora-watchlist.json")
         );
+    }
+
+    #[test]
+    fn ctx_add_list_contains_remove_round_trips_named_profile_under_temp_state_home() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let _state_home = StateHomeGuard::set(dir.path());
+        let ctx = ProfileContext::from_validated_slug(Some("alice".to_string()));
+        assert_eq!(
+            ctx.path(FILE_NAME),
+            dir.path()
+                .join("playr")
+                .join("profiles")
+                .join("alice")
+                .join(FILE_NAME)
+        );
+        let media = MediaRef {
+            id: "sintel".to_string(),
+            title: "Sintel".to_string(),
+            kind_label: "movie".to_string(),
+            year: Some(2010),
+            ..MediaRef::default()
+        };
+
+        add(&ctx, &media).expect("add ctx");
+        assert!(contains(&ctx, "sintel"));
+        let loaded = list(&ctx);
+        assert_eq!(loaded.len(), 1, "one watchlist entry: {loaded:?}");
+        assert_eq!(loaded[0].id, "sintel");
+        assert_eq!(loaded[0].title, "Sintel");
+
+        remove(&ctx, "sintel").expect("remove ctx");
+        assert!(!contains(&ctx, "sintel"));
+        assert_eq!(list(&ctx), [] as [WatchlistItem; 0]);
     }
 
     #[cfg(unix)]
