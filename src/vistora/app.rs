@@ -925,10 +925,15 @@ impl VistoraView {
     }
 
     /// Retained Settings form fields, seeded from the loaded settings.
+    /// `backup_profile` is the profile the backup-path prefill resolves
+    /// against (issue #85 S7): the boot-resolved `ProfileContext` slug,
+    /// or — only on boot error, when there is no ctx — the tolerant
+    /// env selection, preserving the pre-boot-error prefill exactly.
     fn new_settings_inputs(
         window: &mut Window,
         cx: &mut Context<Self>,
         settings: &UserSettings,
+        backup_profile: Option<&str>,
     ) -> SettingsInputs {
         let player =
             cx.new(|cx| InputState::new(window, cx).default_value(settings.player.clone()));
@@ -956,9 +961,11 @@ impl VistoraView {
         });
         let backup_path = cx.new(|cx| {
             InputState::new(window, cx).default_value(
-                storage_service::default_backup_path(&crate::backup::default_state_dir())
-                    .display()
-                    .to_string(),
+                storage_service::default_backup_path(
+                    &crate::backup::default_state_dir_for_profile(backup_profile),
+                )
+                .display()
+                .to_string(),
             )
         });
         SettingsInputs {
@@ -1210,7 +1217,22 @@ impl VistoraView {
             cx.new(|cx| InputState::new(window, cx).placeholder("New collection name"));
         let collection_rename =
             cx.new(|cx| InputState::new(window, cx).placeholder("Collection name"));
-        let settings_inputs = Self::new_settings_inputs(window, cx, &settings);
+        // Issue #85 S7: the backup-path prefill resolves through the
+        // boot-resolved profile threaded above (still a local here,
+        // before it moves into `ProfilesState`), not the env mirror.
+        // Boot error (`profile_ctx` is `None`) falls back to the
+        // tolerant env selection, preserving today's prefill exactly:
+        // an invalid env folds to the default profile, and a valid
+        // env slug whose boot failed for containment/canonical-file
+        // reasons still prefills that profile's dir — the storage
+        // actions themselves stay refused by the boot-error guard.
+        let backup_profile = profile_ctx
+            .as_ref()
+            .map_or_else(crate::history::env_profile, |ctx| {
+                ctx.slug().map(str::to_owned)
+            });
+        let settings_inputs =
+            Self::new_settings_inputs(window, cx, &settings, backup_profile.as_deref());
         // Profiles (issue #57): the active profile's metadata feeds the
         // topbar chip; the list feeds Settings → Profiles. A boot error
         // still lists profiles so a bad selection can be deleted/switched
@@ -6736,6 +6758,14 @@ impl VistoraView {
             cx.notify();
             return;
         }
+        // Issue #85 S7: resolve the backup state dir through the
+        // boot-resolved ctx, never the env mirror. Unreachable-defensive
+        // (like the S3 pattern): the boot-error guard above returns
+        // whenever there is no ctx (`fail_boot` clears both together),
+        // and the PIN gate is Some only with a ctx present.
+        let Some(ctx) = self.profile_ctx().cloned() else {
+            return;
+        };
         match action {
             StorageAction::BeginClearArtwork => {
                 self.settings_ctl
@@ -6779,15 +6809,15 @@ impl VistoraView {
                 });
             }
             StorageAction::ExportBackup => {
-                let state_dir = crate::backup::default_state_dir();
-                let destination = self.backup_path_from_input(cx);
+                let state_dir = crate::backup::default_state_dir_for_profile(ctx.slug());
+                let destination = self.backup_path_from_input(&ctx, cx);
                 self.spawn_storage_op(cx, false, move || {
                     storage_service::export_to(&state_dir, &destination)
                 });
             }
             StorageAction::ConfirmImport => {
-                let state_dir = crate::backup::default_state_dir();
-                let source = self.backup_path_from_input(cx);
+                let state_dir = crate::backup::default_state_dir_for_profile(ctx.slug());
+                let source = self.backup_path_from_input(&ctx, cx);
                 self.spawn_storage_op(cx, true, move || {
                     storage_service::import_from(&state_dir, &source, true)
                 });
@@ -6796,11 +6826,18 @@ impl VistoraView {
         cx.notify();
     }
 
-    /// The backup path field resolved against the active state dir
+    /// The backup path field resolved against `ctx`'s state dir
     /// (blank means the default beside the state files).
-    fn backup_path_from_input(&self, cx: &mut Context<Self>) -> std::path::PathBuf {
+    fn backup_path_from_input(
+        &self,
+        ctx: &ProfileContext,
+        cx: &mut Context<Self>,
+    ) -> std::path::PathBuf {
         let input = Self::input_value(&self.settings_ctl.settings_backup_path.clone(), cx);
-        storage_service::resolve_backup_path(&input, &crate::backup::default_state_dir())
+        storage_service::resolve_backup_path(
+            &input,
+            &crate::backup::default_state_dir_for_profile(ctx.slug()),
+        )
     }
 
     /// Run one confirmed storage operation on the background

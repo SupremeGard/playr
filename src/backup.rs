@@ -86,13 +86,28 @@ const SECRET_PIN_KEY: &str = "pin_phc";
 /// The state directory holding all four state files: the parent of the
 /// default history path (the VISTORA services resolve their files the
 /// same way, as siblings of `history.json`), falling back to the
-/// relative `playr` directory when there is no parent.
+/// relative `playr` directory when there is no parent. GUI callers
+/// holding a boot-resolved profile use [`default_state_dir_for_profile`]
+/// instead (issue #85 S7); this env-based form is the CLI path.
 #[must_use]
 pub(crate) fn default_state_dir() -> PathBuf {
     crate::history::default_history_path()
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
         .map_or_else(|| PathBuf::from("playr"), Path::to_path_buf)
+}
+
+/// State directory for an explicit profile selection (issue #85 S7):
+/// [`default_state_dir`] with the profile given instead of read from
+/// `$PLAYR_PROFILE`; `None` (or an invalid slug) = default profile.
+/// GUI callers pass the boot-resolved `ProfileContext` slug; the CLI
+/// keeps using [`default_state_dir`]. Delegates to
+/// `history::state_dir_for_profile`, whose contract already includes
+/// the empty-parent → `"playr"` fallback above.
+#[must_use]
+#[cfg_attr(not(feature = "vistora"), allow(dead_code))]
+pub(crate) fn default_state_dir_for_profile(profile: Option<&str>) -> PathBuf {
+    crate::history::state_dir_for_profile(profile)
 }
 
 /// Build the typed validation/refusal error (exit code 2, see
@@ -479,6 +494,41 @@ mod tests {
         write(dir, SETTINGS_FILE, &settings.to_string());
         write(dir, SEARCH_RECENTS_FILE, r#"["sintel","dark"]"#);
         settings
+    }
+
+    #[test]
+    fn default_state_dir_for_profile_matches_env_default_and_named_suffix() {
+        // Issue #85 S7: the explicit-profile twin must reproduce the
+        // env-based default exactly for the env-selected profile (in
+        // the usual test env, where `$PLAYR_PROFILE` is unset, that is
+        // `default_state_dir_for_profile(None) == default_state_dir()`)
+        // and nest a named profile under `profiles/<slug>`. The
+        // suffix/file-name asserts keep this independent of the
+        // ambient `$XDG_STATE_HOME`/`$HOME`, and parameterizing by the
+        // env profile keeps it independent of an exported
+        // `$PLAYR_PROFILE` in the test process.
+        let env_profile = crate::history::env_profile();
+        assert_eq!(
+            default_state_dir_for_profile(env_profile.as_deref()),
+            default_state_dir(),
+            "explicit twin for env profile {env_profile:?} must equal default_state_dir()"
+        );
+        let default_profile = default_state_dir_for_profile(None);
+        assert_eq!(
+            default_profile.file_name().and_then(|name| name.to_str()),
+            Some("playr"),
+            "default profile state dir must end in playr: {default_profile:?}"
+        );
+        let named = default_state_dir_for_profile(Some("alice"));
+        assert!(
+            named.ends_with(Path::new("profiles").join("alice")),
+            "named profile state dir must end in profiles/alice: {named:?}"
+        );
+        assert_eq!(
+            named.file_name().and_then(|name| name.to_str()),
+            Some("alice"),
+            "named profile state dir file name: {named:?}"
+        );
     }
 
     #[cfg(unix)]
