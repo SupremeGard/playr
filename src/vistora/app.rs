@@ -1157,13 +1157,17 @@ impl VistoraView {
         };
         let initial_recents = if profile_boot_error.is_some() || pin_locked {
             Vec::new()
+        } else if let Some(ctx) = profile_ctx.as_ref() {
+            search_recents::list(ctx)
         } else {
-            search_recents::list()
+            Vec::new()
         };
         let initial_recent_commands = if profile_boot_error.is_some() || pin_locked {
             Vec::new()
+        } else if let Some(ctx) = profile_ctx.as_ref() {
+            palette_service::list(ctx)
         } else {
-            palette_service::list()
+            Vec::new()
         };
         let initial_watchlist = if profile_boot_error.is_some() || pin_locked {
             Vec::new()
@@ -1964,7 +1968,10 @@ impl VistoraView {
         if !self.search_ctl.record_explicit(query, explicit) {
             return;
         }
-        if let Err(message) = search_recents::save(&self.search_ctl.recent) {
+        let Some(ctx) = self.profile_ctx().cloned() else {
+            return;
+        };
+        if let Err(message) = search_recents::save(&ctx, &self.search_ctl.recent) {
             tracing::warn!("could not save search recents: {message}");
         }
     }
@@ -1980,8 +1987,10 @@ impl VistoraView {
         if !self.search_ctl.clear_recents() {
             return;
         }
-        if let Err(message) = search_recents::save(&self.search_ctl.recent) {
-            tracing::warn!("could not save search recents: {message}");
+        if let Some(ctx) = self.profile_ctx().cloned() {
+            if let Err(message) = search_recents::save(&ctx, &self.search_ctl.recent) {
+                tracing::warn!("could not save search recents: {message}");
+            }
         }
         cx.notify();
     }
@@ -5079,7 +5088,10 @@ impl VistoraView {
         if !self.palette_ctl.record_recent(id) {
             return;
         }
-        if let Err(message) = palette_service::save(&self.palette_ctl.recent_commands) {
+        let Some(ctx) = self.profile_ctx().cloned() else {
+            return;
+        };
+        if let Err(message) = palette_service::save(&ctx, &self.palette_ctl.recent_commands) {
             tracing::warn!("could not save command recents: {message}");
         }
     }
@@ -6386,9 +6398,11 @@ impl VistoraView {
                 return;
             }
         }
-        self.search_ctl.set_recents(search_recents::list());
-        self.palette_ctl
-            .set_recent_commands(palette_service::list());
+        if let Some(ctx) = self.profile_ctx().cloned() {
+            self.search_ctl.set_recents(search_recents::list(&ctx));
+            self.palette_ctl
+                .set_recent_commands(palette_service::list(&ctx));
+        }
         self.watchlist_ctl
             .replace_watchlist(visibility_service::visible_watchlist_items(
                 watchlist_service::list(),
@@ -6672,7 +6686,9 @@ impl VistoraView {
                     view.seed_settings_inputs(window, cx);
                     view.explore_ctl.catalog_filters =
                         view.settings_ctl.settings.catalog_filters.clone();
-                    view.search_ctl.set_recents(search_recents::list());
+                    if let Some(ctx) = view.profile_ctx().cloned() {
+                        view.search_ctl.set_recents(search_recents::list(&ctx));
+                    }
                     view.watchlist_ctl.replace_watchlist(
                         visibility_service::visible_watchlist_items(
                             watchlist_service::list(),

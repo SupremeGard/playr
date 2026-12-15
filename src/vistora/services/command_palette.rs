@@ -24,7 +24,8 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
-use super::error::{Result, ServiceError};
+use super::error::Result;
+use super::ProfileContext;
 use super::{profile_scoped_path, save_json_to};
 use crate::history;
 use crate::vistora::navigation::Page;
@@ -368,8 +369,7 @@ pub fn filter_commands<'a>(
 pub fn recents_path() -> PathBuf {
     // `default_history_path` resolves its profile through
     // `env_profile`; mirror that here so a valid named profile keeps
-    // its nested path. `list`/`save` still fail closed on an
-    // explicitly invalid env value before reaching this.
+    // its nested path.
     profile_scoped_path(FILE_NAME, history::env_profile().as_deref())
 }
 
@@ -381,14 +381,11 @@ pub fn recents_path_for_profile(profile: Option<&str>) -> PathBuf {
     profile_scoped_path(FILE_NAME, profile)
 }
 
-/// Load recent command ids, most recent first; a missing/corrupt file
-/// loads as empty (see `search_recents::list` for the #51 front doors).
+/// Load recent command ids for `ctx`'s profile, most recent first; a
+/// missing/corrupt file loads as empty (see `search_recents::list`).
 #[must_use]
-pub fn list() -> Vec<String> {
-    if history::env_profile_is_explicitly_invalid() {
-        return Vec::new();
-    }
-    let path = recents_path();
+pub fn list(ctx: &ProfileContext) -> Vec<String> {
+    let path = ctx.path(FILE_NAME);
     if history::validate_profile_containment(&path).is_err() {
         return Vec::new();
     }
@@ -452,20 +449,15 @@ fn sanitize(raw: &[String]) -> Vec<String> {
     out
 }
 
-/// Persist `recents` atomically (unique sibling temp + rename).
+/// Persist `recents` for `ctx`'s profile atomically (unique sibling
+/// temp + rename).
 ///
 /// # Errors
-/// `ServiceError::InvalidProfile` when `$PLAYR_PROFILE` is explicitly
-/// invalid, `ServiceError::Containment` when profile containment
-/// refuses the path, or `ServiceError::Io` / `ServiceError::Json`
-/// when the file cannot be written.
-pub fn save(recents: &[String]) -> Result<()> {
-    if history::env_profile_is_explicitly_invalid() {
-        return Err(ServiceError::InvalidProfile {
-            env: history::PROFILE_ENV,
-        });
-    }
-    save_to(&recents_path(), recents)
+/// `ServiceError::Containment` when profile containment refuses the
+/// path, or `ServiceError::Io` / `ServiceError::Json` when the file
+/// cannot be written (via `save_json_to`).
+pub fn save(ctx: &ProfileContext, recents: &[String]) -> Result<()> {
+    save_to(&ctx.path(FILE_NAME), recents)
 }
 
 /// Write `recents` to `path` atomically; the seam [`save`] delegates to.
@@ -638,7 +630,7 @@ impl PaletteState {
 mod tests {
     use std::fs;
 
-    use super::super::corrupt_backups;
+    use super::super::{corrupt_backups, StateHomeGuard, STATE_HOME_ENV_LOCK};
     use super::*;
     use crate::vistora::navigation::Page;
     use crate::vistora::services::history_service::HistoryItem;
@@ -884,7 +876,29 @@ mod tests {
     }
 
     #[test]
+    fn ctx_save_then_list_round_trips_named_profile_under_temp_state_home() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let _state_home = StateHomeGuard::set(dir.path());
+        let ctx = ProfileContext::from_validated_slug(Some("alice".to_string()));
+        save(&ctx, &["go-home".to_string(), "scan-library".to_string()]).expect("save ctx");
+        assert_eq!(
+            ctx.path(FILE_NAME),
+            dir.path()
+                .join("playr")
+                .join("profiles")
+                .join("alice")
+                .join(FILE_NAME)
+        );
+        assert_eq!(list(&ctx), ["go-home", "scan-library"]);
+    }
+
+    #[test]
     fn recents_path_for_profile_keeps_default_canonical_and_nests_named() {
+        // Hold the state-home lock so a concurrent temp-state test
+        // cannot flip `$XDG_STATE_HOME` between the calls below.
+        let _state_lock = STATE_HOME_ENV_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         assert_eq!(
             recents_path_for_profile(None),
             crate::history::canonical_history_path()
