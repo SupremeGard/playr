@@ -15,6 +15,8 @@ use std::time::{Duration, SystemTime};
 
 use tracing::debug;
 
+use super::error::{Result, ServiceError};
+
 /// Our known temp subdirectories directly under `std::env::temp_dir()`
 /// (issue #68): the remux outputs, librqbit session dirs, and the
 /// moderation frame grabs. The sweep only ever removes *contents* of
@@ -176,18 +178,20 @@ pub fn matching_files_stats(dir: &Path, keep: fn(&str) -> bool) -> Option<(u64, 
 /// non-directory root is refused with `Err` and nothing is touched.
 ///
 /// # Errors
-/// `Err(message)` when the root exists but is a symlink or not a
-/// directory (fail-closed containment).
-pub fn clear_matching(dir: &Path, keep: fn(&str) -> bool) -> Result<ClearReport, String> {
+/// `ServiceError::Message` when the root exists but is a symlink or
+/// not a directory (fail-closed containment), or when the directory
+/// cannot be listed (with its context preserved).
+pub fn clear_matching(dir: &Path, keep: fn(&str) -> bool) -> Result<ClearReport> {
     match check_root(dir) {
         RootCheck::RealDir => {}
         RootCheck::Missing => return Ok(ClearReport::default()),
         RootCheck::Refused(reason) => {
-            return Err(format!("refusing to clear {reason}"));
+            return Err(ServiceError::Message(format!("refusing to clear {reason}")));
         }
     }
-    let entries =
-        fs::read_dir(dir).map_err(|error| format!("cannot list {}: {error}", dir.display()))?;
+    let entries = fs::read_dir(dir).map_err(|error| {
+        ServiceError::Message(format!("cannot list {}: {error}", dir.display()))
+    })?;
     let mut report = ClearReport::default();
     for entry in entries.flatten() {
         let Some(name) = entry.file_name().to_str().map(ToString::to_string) else {
@@ -230,16 +234,18 @@ pub fn clear_matching(dir: &Path, keep: fn(&str) -> bool) -> Result<ClearReport,
 /// sweep's containment rule.
 ///
 /// # Errors
-/// `Err(message)` when the cache root is a symlink/not a directory.
-pub fn clear_artwork_cache() -> Result<ClearReport, String> {
+/// `ServiceError::Message` when the cache root is a
+/// symlink/not a directory (see [`clear_matching`]).
+pub fn clear_artwork_cache() -> Result<ClearReport> {
     clear_artwork_cache_in(&super::artwork_service::cache_dir())
 }
 
 /// [`clear_artwork_cache`] over an explicit dir (the test seam).
 ///
 /// # Errors
-/// `Err(message)` when the root is a symlink/not a directory.
-pub fn clear_artwork_cache_in(dir: &Path) -> Result<ClearReport, String> {
+/// `ServiceError::Message` when the root is a symlink/not a
+/// directory (see [`clear_matching`]).
+pub fn clear_artwork_cache_in(dir: &Path) -> Result<ClearReport> {
     clear_matching(dir, super::artwork_service::is_artwork_cache_file_name)
 }
 
@@ -249,16 +255,18 @@ pub fn clear_artwork_cache_in(dir: &Path) -> Result<ClearReport, String> {
 /// keeps history/settings/watchlist (recoverable state) untouchable.
 ///
 /// # Errors
-/// `Err(message)` when the cache root is a symlink/not a directory.
-pub fn clear_tvmaze_cache() -> Result<ClearReport, String> {
+/// `ServiceError::Message` when the cache root is a
+/// symlink/not a directory (see [`clear_matching`]).
+pub fn clear_tvmaze_cache() -> Result<ClearReport> {
     clear_tvmaze_cache_in(&crate::tvmaze::cache_dir())
 }
 
 /// [`clear_tvmaze_cache`] over an explicit dir (the test seam).
 ///
 /// # Errors
-/// `Err(message)` when the root is a symlink/not a directory.
-pub fn clear_tvmaze_cache_in(dir: &Path) -> Result<ClearReport, String> {
+/// `ServiceError::Message` when the root is a symlink/not a
+/// directory (see [`clear_matching`]).
+pub fn clear_tvmaze_cache_in(dir: &Path) -> Result<ClearReport> {
     clear_matching(dir, crate::tvmaze::is_episode_cache_file_name)
 }
 
@@ -444,10 +452,10 @@ fn count_phrase(count: Option<usize>, one: &str, many: &str) -> String {
 /// Returns the user-facing result line.
 ///
 /// # Errors
-/// `Err(message)` on any core export failure.
-pub fn export_to(state_dir: &Path, destination: &Path) -> Result<String, String> {
-    let summary =
-        crate::backup::export_backup(state_dir, destination).map_err(|error| error.to_string())?;
+/// `ServiceError::Message` holding the core export failure's text.
+pub fn export_to(state_dir: &Path, destination: &Path) -> Result<String> {
+    let summary = crate::backup::export_backup(state_dir, destination)
+        .map_err(|error| ServiceError::Message(error.to_string()))?;
     Ok(format!(
         "Backup written to {} (history: {}, watchlist: {}, settings: {} fields, search recents: {})",
         destination.display(),
@@ -467,11 +475,11 @@ pub fn export_to(state_dir: &Path, destination: &Path) -> Result<String, String>
 /// user-facing result line.
 ///
 /// # Errors
-/// `Err(message)` on any core import failure (corrupt envelope,
-/// unreadable source, containment refusal).
-pub fn import_from(state_dir: &Path, source: &Path, force: bool) -> Result<String, String> {
+/// `ServiceError::Message` holding the core import failure's text
+/// (corrupt envelope, unreadable source, containment refusal).
+pub fn import_from(state_dir: &Path, source: &Path, force: bool) -> Result<String> {
     let summary = crate::backup::import_backup(state_dir, source, force)
-        .map_err(|error| error.to_string())?;
+        .map_err(|error| ServiceError::Message(error.to_string()))?;
     Ok(format!(
         "Restored backup (history: {}, watchlist: {}, settings: {} fields, search recents: {})",
         count_phrase(summary.history_entries, "entry", "entries"),
@@ -617,7 +625,10 @@ mod tests {
             let link = dir.path().join("linked-cache");
             std::os::unix::fs::symlink(dir.path(), &link).expect("link root");
             let error = clear_matching(&link, keep_jpg).expect_err("symlinked root refused");
-            assert!(error.contains("symlink"), "{error}");
+            assert!(
+                matches!(&error, ServiceError::Message(text) if text.contains("symlink")),
+                "{error}"
+            );
         }
     }
 

@@ -162,7 +162,7 @@ fn run_title_search(
     quality_cap: Option<u32>,
     safe_filter: bool,
     settings_dirs: &[String],
-) -> Result<Vec<MediaRef>, String> {
+) -> super::services::error::Result<Vec<MediaRef>> {
     let structured = query_translation::translate(query, &query_translation::genre_vocab());
     let local = library_service::search_local_structured(settings_dirs, &structured, query);
     let catalog =
@@ -3501,8 +3501,11 @@ impl VistoraView {
                         view.search_results = hits;
                         view.search_state = SearchState::Ready { query, kind };
                     }
-                    Err(message) => {
-                        view.search_state = SearchState::Failed { query, message };
+                    Err(error) => {
+                        view.search_state = SearchState::Failed {
+                            query,
+                            message: error.to_string(),
+                        };
                     }
                 }
                 cx.notify();
@@ -3587,7 +3590,7 @@ impl VistoraView {
                                     .and_then(artwork_service::fetch);
                                 (Ok(series), poster)
                             }
-                            Err(message) => (Err(message), None),
+                            Err(error) => (Err(error), None),
                         }
                     })
                     .await;
@@ -3606,7 +3609,7 @@ impl VistoraView {
                         }
                         view.episodes_state = match result {
                             Ok(series) => EpisodesState::Ready(series),
-                            Err(message) => EpisodesState::Failed(message),
+                            Err(error) => EpisodesState::Failed(error.to_string()),
                         };
                         cx.notify();
                     }
@@ -4447,7 +4450,8 @@ impl VistoraView {
                             )
                         });
                         if !handled {
-                            let note = not_embeddable_note(&target, Some(&error));
+                            let detail = error.to_string();
+                            let note = not_embeddable_note(&target, Some(&detail));
                             let offer = mode.allows_fallback_offer();
                             view.show_not_embeddable(&media, note, offer, cx);
                         }
@@ -8656,7 +8660,7 @@ impl VistoraView {
         &mut self,
         cx: &mut Context<Self>,
         reload_state: bool,
-        work: impl FnOnce() -> Result<String, String> + Send + 'static,
+        work: impl FnOnce() -> super::services::error::Result<String> + Send + 'static,
     ) {
         self.storage_confirm = None;
         self.storage_message = Some("Working…".to_string());

@@ -16,6 +16,7 @@ use std::fs::OpenOptions;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
+use super::error::{Result, ServiceError};
 use crate::history;
 
 /// The reports file for this process, next to the canonical watch
@@ -52,32 +53,32 @@ fn report_line(title: &str, source: &str) -> String {
 /// directories and the file when needed.
 ///
 /// # Errors
-/// `Err(message)` when the title is blank after trimming, or when
-/// the directory/file cannot be created or written.
-pub fn append_report(path: &Path, title: &str, source: &str) -> Result<(), String> {
+/// `ServiceError::Message` when the title is blank after trimming,
+/// or `ServiceError::Io` when the directory/file cannot be created
+/// or written.
+pub fn append_report(path: &Path, title: &str, source: &str) -> Result<()> {
     if title.trim().is_empty() {
-        return Err("cannot report an untitled entry".to_string());
+        return Err(ServiceError::Message(
+            "cannot report an untitled entry".to_string(),
+        ));
     }
     if let Some(parent) = path.parent() {
         if !parent.as_os_str().is_empty() {
-            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+            std::fs::create_dir_all(parent)?;
         }
     }
-    let mut file = OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(path)
-        .map_err(|e| e.to_string())?;
-    writeln!(file, "{}", report_line(title, source)).map_err(|e| e.to_string())
+    let mut file = OpenOptions::new().create(true).append(true).open(path)?;
+    writeln!(file, "{}", report_line(title, source))?;
+    Ok(())
 }
 
 /// Record `title` (from `source`) as an adult-content report for
 /// admin review, appended to [`reports_path`].
 ///
 /// # Errors
-/// `Err(message)` when the title is blank or the reports file
-/// cannot be written.
-pub fn report_title(title: &str, source: &str) -> Result<(), String> {
+/// `ServiceError::Message` when the title is blank, or
+/// `ServiceError::Io` when the reports file cannot be written.
+pub fn report_title(title: &str, source: &str) -> Result<()> {
     append_report(&reports_path(), title, source)
 }
 

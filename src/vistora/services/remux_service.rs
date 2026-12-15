@@ -12,13 +12,15 @@
 //! `std::env::temp_dir()/playr-remux/`.
 //!
 //! Background-thread-safe pure/`std` work only: no `GPUI` types, and
-//! errors are [`String`]s (never panics). Scope is deliberately
+//! errors are `ServiceError`s (never panics). Scope is deliberately
 //! local files only — magnet-served files are not remuxed here (see
 //! the app shell's next-hit preference / not-embeddable page).
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
+
+use super::error::{Result, ServiceError};
 
 /// Codecs probed from one media file: the first video stream's codec
 /// and every audio stream's codec, lowercased (`h264`, `aac`, …).
@@ -293,9 +295,9 @@ pub fn probe_chapters(path: &Path) -> Vec<Chapter> {
 ///
 /// # Errors
 ///
-/// Returns a human-readable message when `ffmpeg` cannot be run at
+/// Returns `ServiceError::Message` when `ffmpeg` cannot be run at
 /// all, or when no video codec could be determined for `path`.
-pub fn probe_codecs(path: &Path) -> Result<CodecProbe, String> {
+pub fn probe_codecs(path: &Path) -> Result<CodecProbe> {
     let ffprobe = Command::new("ffprobe")
         .args([
             "-v",
@@ -318,25 +320,25 @@ pub fn probe_codecs(path: &Path) -> Result<CodecProbe, String> {
 }
 
 /// Probe `path` by parsing `ffmpeg -i` stderr (see [`probe_codecs`]).
-fn probe_with_ffmpeg(path: &Path) -> Result<CodecProbe, String> {
+fn probe_with_ffmpeg(path: &Path) -> Result<CodecProbe> {
     let output = Command::new("ffmpeg")
         .args(["-hide_banner", "-i"])
         .arg(path)
         .output()
         .map_err(|error| {
-            format!(
+            ServiceError::Message(format!(
                 "could not run ffmpeg/ffprobe to inspect “{}”: {error}",
                 path.display()
-            )
+            ))
         })?;
     let mut text = String::from_utf8_lossy(&output.stderr).into_owned();
     text.push_str(&String::from_utf8_lossy(&output.stdout));
     let probe = parse_ffmpeg_stderr(&text);
     if probe.video.is_none() {
-        return Err(format!(
+        return Err(ServiceError::Message(format!(
             "could not determine video codec of “{}”",
             path.display()
-        ));
+        )));
     }
     Ok(probe)
 }
@@ -436,11 +438,11 @@ pub fn cleanup_remux_output(path: &Path) {
 ///
 /// # Errors
 ///
-/// Returns a human-readable message when probing fails, the file is
+/// Returns `ServiceError::Message` when probing fails, the file is
 /// not copy-remux eligible, the remux directory cannot be created,
 /// `ffmpeg` cannot be run or exits non-zero, or no output is
 /// produced.
-pub fn remux_local_file(input: &Path) -> Result<PathBuf, String> {
+pub fn remux_local_file(input: &Path) -> Result<PathBuf> {
     let probe = probe_codecs(input)?;
     if !is_copy_remux_eligible(&probe) {
         let video = probe.video.as_deref().unwrap_or("unknown");
@@ -449,25 +451,26 @@ pub fn remux_local_file(input: &Path) -> Result<PathBuf, String> {
         } else {
             probe.audio.join(", ")
         };
-        return Err(format!(
+        return Err(ServiceError::Message(format!(
             "“{}” uses {video} video / {audio} audio, which can't be copy-remuxed into the built-in player",
             input.display()
-        ));
+        )));
     }
     let output = remux_output_path(input);
     if let Some(parent) = output.parent() {
-        std::fs::create_dir_all(parent)
-            .map_err(|error| format!("could not create remux directory: {error}"))?;
+        std::fs::create_dir_all(parent).map_err(|error| {
+            ServiceError::Message(format!("could not create remux directory: {error}"))
+        })?;
     }
     let args = build_remux_command(input, &output);
     let result = Command::new("ffmpeg")
         .args(&args)
         .output()
         .map_err(|error| {
-            format!(
+            ServiceError::Message(format!(
                 "could not run ffmpeg to remux “{}”: {error}",
                 input.display()
-            )
+            ))
         });
     let output_process = match result {
         Ok(output) => output,
@@ -488,20 +491,20 @@ pub fn remux_local_file(input: &Path) -> Result<PathBuf, String> {
             .rev()
             .collect();
         let tail = tail.trim();
-        return Err(if tail.is_empty() {
+        return Err(ServiceError::Message(if tail.is_empty() {
             format!("ffmpeg remux of “{}” failed", input.display())
         } else {
             format!("ffmpeg remux of “{}” failed: {tail}", input.display())
-        });
+        }));
     }
     match std::fs::metadata(&output) {
         Ok(metadata) if metadata.len() > 0 => Ok(output),
         _ => {
             let _ = std::fs::remove_file(&output);
-            Err(format!(
+            Err(ServiceError::Message(format!(
                 "ffmpeg remux of “{}” produced no output",
                 input.display()
-            ))
+            )))
         }
     }
 }

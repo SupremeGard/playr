@@ -20,6 +20,7 @@
 
 use std::path::{Path, PathBuf};
 
+use super::error::{Result, ServiceError};
 use crate::history::SubtitlePref;
 
 /// Convert subtitle `content` (named `source_name`, whose extension
@@ -41,11 +42,11 @@ use crate::history::SubtitlePref;
 ///
 /// # Errors
 ///
-/// Returns `Err` with a human-readable reason when the format is
-/// unsupported/invalid or no usable cue survives parsing. Callers
-/// surface the reason and play without subtitles; a subtitle failure
-/// must never fail playback.
-pub fn convert_to_webvtt(content: &str, source_name: &str) -> Result<String, String> {
+/// Returns `ServiceError::Message` with a human-readable reason when
+/// the format is unsupported/invalid or no usable cue survives
+/// parsing. Callers surface the reason and play without subtitles; a
+/// subtitle failure must never fail playback.
+pub fn convert_to_webvtt(content: &str, source_name: &str) -> Result<String> {
     let normalized = normalize_lines(content);
     match extension_of(source_name).as_str() {
         "vtt" => webvtt_passthrough(&normalized),
@@ -62,10 +63,15 @@ pub fn convert_to_webvtt(content: &str, source_name: &str) -> Result<String, Str
 ///
 /// # Errors
 ///
-/// Propagates read/parse/write failures as human-readable strings.
-pub fn convert_file_to_webvtt(path: &Path) -> Result<PathBuf, String> {
-    let bytes = std::fs::read(path)
-        .map_err(|error| format!("could not read subtitle {}: {error}", path.display()))?;
+/// Propagates read/parse/write failures as `ServiceError::Message`
+/// (read/write, with their context preserved) or the conversion error.
+pub fn convert_file_to_webvtt(path: &Path) -> Result<PathBuf> {
+    let bytes = std::fs::read(path).map_err(|error| {
+        ServiceError::Message(format!(
+            "could not read subtitle {}: {error}",
+            path.display()
+        ))
+    })?;
     let content = String::from_utf8_lossy(&bytes);
     let source_name = path
         .file_name()
@@ -75,8 +81,12 @@ pub fn convert_file_to_webvtt(path: &Path) -> Result<PathBuf, String> {
         return Ok(path.to_path_buf());
     }
     let out_path = path.with_extension("vtt");
-    std::fs::write(&out_path, &vtt)
-        .map_err(|error| format!("could not write subtitle {}: {error}", out_path.display()))?;
+    std::fs::write(&out_path, &vtt).map_err(|error| {
+        ServiceError::Message(format!(
+            "could not write subtitle {}: {error}",
+            out_path.display()
+        ))
+    })?;
     Ok(out_path)
 }
 
@@ -149,7 +159,7 @@ fn normalize_lines(content: &str) -> String {
 
 /// Fallback dispatch by content when the extension names no known
 /// format (a renamed download, an extensionless temp file, …).
-fn sniff_and_convert(normalized: &str) -> Result<String, String> {
+fn sniff_and_convert(normalized: &str) -> Result<String> {
     let first = normalized.lines().find(|line| !line.trim().is_empty());
     if first.is_some_and(|line| line.starts_with("WEBVTT")) {
         webvtt_passthrough(normalized)
@@ -160,15 +170,17 @@ fn sniff_and_convert(normalized: &str) -> Result<String, String> {
     } else if first.is_some_and(|line| line.trim_start().starts_with('{')) {
         cues_to_webvtt(parse_microdvd(normalized))
     } else {
-        Err("unsupported subtitle format".to_string())
+        Err(ServiceError::Message(
+            "unsupported subtitle format".to_string(),
+        ))
     }
 }
 
 /// Validated-light WebVTT passthrough: the header is checked, line
 /// endings/BOM already normalised, cue content trusted as authored.
-fn webvtt_passthrough(normalized: &str) -> Result<String, String> {
+fn webvtt_passthrough(normalized: &str) -> Result<String> {
     if !normalized.starts_with("WEBVTT") {
-        return Err("not a WebVTT file".to_string());
+        return Err(ServiceError::Message("not a WebVTT file".to_string()));
     }
     let mut out = normalized.to_string();
     if !out.ends_with('\n') {
@@ -177,11 +189,13 @@ fn webvtt_passthrough(normalized: &str) -> Result<String, String> {
     Ok(out)
 }
 
-fn cues_to_webvtt(cues: Vec<Cue>) -> Result<String, String> {
+fn cues_to_webvtt(cues: Vec<Cue>) -> Result<String> {
     use std::fmt::Write as _;
 
     if cues.is_empty() {
-        return Err("no usable subtitle cues found".to_string());
+        return Err(ServiceError::Message(
+            "no usable subtitle cues found".to_string(),
+        ));
     }
     let mut out = String::from("WEBVTT\n\n");
     for cue in cues {

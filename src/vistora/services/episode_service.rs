@@ -11,6 +11,7 @@
 //! (derived from watch history); this layer only matches coordinates, it
 //! does not read the history file itself.
 
+use super::error::{Result, ServiceError};
 use crate::tvmaze::{episodes, next_after, search_show, EpisodeInfo};
 use crate::vistora::services::artwork_service;
 
@@ -82,17 +83,18 @@ pub struct NextEpisode {
 ///
 /// # Errors
 ///
-/// * `Err("No TVMaze match for ...")` when TVMaze has no valid show for
-///   `title` (a blank title included) — kept distinct from transport/JSON
-///   failures, which propagate as their `to_string()` so the details page
-///   can tell "unknown show" apart from "could not reach TVMaze".
-/// * The propagated TVMaze error text when the search request or the
-///   episode fetch fails.
-pub fn load_episodes(title: &str, watched: &[(u32, u32)]) -> Result<SeriesEpisodes, String> {
+/// * `ServiceError::Message("No TVMaze match for ...")` when TVMaze has
+///   no valid show for `title` (a blank title included) — kept distinct
+///   from transport/JSON failures, which propagate as `ServiceError::Message`
+///   holding their text so the details page can tell "unknown show"
+///   apart from "could not reach TVMaze".
+/// * The propagated TVMaze error text (as `ServiceError::Message`) when
+///   the search request or the episode fetch fails.
+pub fn load_episodes(title: &str, watched: &[(u32, u32)]) -> Result<SeriesEpisodes> {
     let show = search_show(title)
-        .map_err(|error| error.to_string())?
-        .ok_or_else(|| format!("No TVMaze match for \"{title}\""))?;
-    let infos = episodes(show.id).map_err(|error| error.to_string())?;
+        .map_err(|error| ServiceError::Message(error.to_string()))?
+        .ok_or_else(|| ServiceError::Message(format!("No TVMaze match for \"{title}\"")))?;
+    let infos = episodes(show.id).map_err(|error| ServiceError::Message(error.to_string()))?;
     warm_episode_artwork(&infos);
     Ok(SeriesEpisodes {
         show_name: show.name,
@@ -152,15 +154,16 @@ pub fn show_poster_url(title: &str) -> Option<String> {
 ///
 /// # Errors
 ///
-/// * `Err("No TVMaze match for ...")` when TVMaze has no valid show for
-///   `title`, distinguished from transport failures as in [`load_episodes`].
-/// * The propagated TVMaze error text when the search request or the
-///   episode fetch fails.
-pub fn next_episode(title: &str, season: u32, episode: u32) -> Result<Option<(u32, u32)>, String> {
+/// * `ServiceError::Message("No TVMaze match for ...")` when TVMaze has
+///   no valid show for `title`, distinguished from transport failures
+///   as in [`load_episodes`].
+/// * The propagated TVMaze error text (as `ServiceError::Message`) when
+///   the search request or the episode fetch fails.
+pub fn next_episode(title: &str, season: u32, episode: u32) -> Result<Option<(u32, u32)>> {
     let show = search_show(title)
-        .map_err(|error| error.to_string())?
-        .ok_or_else(|| format!("No TVMaze match for \"{title}\""))?;
-    let infos = episodes(show.id).map_err(|error| error.to_string())?;
+        .map_err(|error| ServiceError::Message(error.to_string()))?
+        .ok_or_else(|| ServiceError::Message(format!("No TVMaze match for \"{title}\"")))?;
+    let infos = episodes(show.id).map_err(|error| ServiceError::Message(error.to_string()))?;
     Ok(next_after(&infos, season, episode))
 }
 
@@ -175,19 +178,16 @@ pub type NeighborEpisodes = (Option<(u32, u32)>, Option<(u32, u32)>);
 ///
 /// # Errors
 ///
-/// * `Err("No TVMaze match for ...")` when TVMaze has no valid show for
-///   `title` (a blank title included), as in [`next_episode`].
-/// * The propagated TVMaze error text when the search request or the
-///   episode fetch fails.
-pub fn episode_neighbors(
-    title: &str,
-    season: u32,
-    episode: u32,
-) -> Result<NeighborEpisodes, String> {
+/// * `ServiceError::Message("No TVMaze match for ...")` when TVMaze has
+///   no valid show for `title` (a blank title included), as in
+///   [`next_episode`].
+/// * The propagated TVMaze error text (as `ServiceError::Message`) when
+///   the search request or the episode fetch fails.
+pub fn episode_neighbors(title: &str, season: u32, episode: u32) -> Result<NeighborEpisodes> {
     let show = search_show(title)
-        .map_err(|error| error.to_string())?
-        .ok_or_else(|| format!("No TVMaze match for \"{title}\""))?;
-    let infos = episodes(show.id).map_err(|error| error.to_string())?;
+        .map_err(|error| ServiceError::Message(error.to_string()))?
+        .ok_or_else(|| ServiceError::Message(format!("No TVMaze match for \"{title}\"")))?;
+    let infos = episodes(show.id).map_err(|error| ServiceError::Message(error.to_string()))?;
     let next = next_after(&infos, season, episode);
     let prev = infos
         .iter()

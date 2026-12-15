@@ -14,6 +14,7 @@ use crate::engine::{search_archive, search_torrent_group, SearchContext};
 use crate::media::Height;
 use crate::search::{Hit, HitSource};
 
+use super::error::{Result, ServiceError};
 use super::query_translation::StructuredQuery;
 use super::{ExternalIds, MediaKind, MediaRef};
 
@@ -23,13 +24,14 @@ const LIMIT: usize = 24;
 /// Search the catalog engines for `query`, best matches first.
 ///
 /// # Errors
-/// Propagates the archive engine's error when it was the only engine that
-/// could run (torrent engines instead log-and-skip, exactly as on the CLI).
+/// Propagates the archive engine's error (as `ServiceError::Message`)
+/// when it was the only engine that could run (torrent engines instead
+/// log-and-skip, exactly as on the CLI).
 pub fn search_catalog(
     query: &str,
     quality_cap: Option<u32>,
     allow_adult: bool,
-) -> Result<Vec<MediaRef>, String> {
+) -> Result<Vec<MediaRef>> {
     search_catalog_with(query, None, None, quality_cap, allow_adult)
 }
 
@@ -41,7 +43,7 @@ fn search_catalog_with(
     episode: Option<u32>,
     quality_cap: Option<u32>,
     allow_adult: bool,
-) -> Result<Vec<MediaRef>, String> {
+) -> Result<Vec<MediaRef>> {
     let context = SearchContext {
         quality: quality_cap.and_then(Height::new),
         limit: LIMIT,
@@ -51,7 +53,8 @@ fn search_catalog_with(
     };
     let mut hits = search_torrent_group(&context, query);
     if hits.is_empty() {
-        hits = search_archive(&context, query).map_err(|error| error.to_string())?;
+        hits = search_archive(&context, query)
+            .map_err(|error| ServiceError::Message(error.to_string()))?;
     }
     prefer_episode_hits(&mut hits, season, episode);
     Ok(hits.iter().map(to_media_ref).collect())
@@ -67,14 +70,15 @@ fn search_catalog_with(
 /// those constraints compose afterwards via the Search page filters.
 ///
 /// # Errors
-/// Propagates the archive engine's error when it was the only engine
-/// that could run (same contract as [`search_catalog`]).
+/// Propagates the archive engine's error (as `ServiceError::Message`)
+/// when it was the only engine that could run (same contract as
+/// [`search_catalog`]).
 pub fn search_catalog_structured(
     query: &StructuredQuery,
     raw: &str,
     quality_cap: Option<u32>,
     allow_adult: bool,
-) -> Result<Vec<MediaRef>, String> {
+) -> Result<Vec<MediaRef>> {
     let text = query.search_text(raw);
     search_catalog_with(&text, query.season, query.episode, quality_cap, allow_adult)
 }
