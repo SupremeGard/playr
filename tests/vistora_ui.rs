@@ -4,7 +4,7 @@
 //! search is deliberately excluded (real network) — direct targets resolve
 //! synchronously through the same classification the CLI uses.
 
-use gpui_kit::test::TestWindowExt as _;
+use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{px, size, AppContext as _, Entity, TestAppContext, WindowHandle};
 use playr::vistora::app::VistoraView;
 use playr::vistora::navigation::{bind_keys, Page};
@@ -126,6 +126,12 @@ fn vistora_shell_navigation_and_direct_search(cx: &mut TestAppContext) {
     // `InputState` at once on the Idle Search page; typing in the
     // page field reaches the shared entity and submits.
     search_idle_duplicate_input(cx);
+
+    // Watchlist toggle + settings save (issue #92): bookmark a direct
+    // result, verify it on the Watchlist page, toggle it back off; then
+    // edit + save the player setting and verify it in a fresh window.
+    watchlist_toggle_flow(cx);
+    settings_save_flow(cx);
 }
 
 /// Sidebar toggle + notifications popover (issue #80 B7b): the header
@@ -473,4 +479,368 @@ fn palette_escape_and_click(
         );
     })
     .expect("update_window failed");
+}
+
+/// Composite sidebar item id for `name` (see the settings-id comment in
+/// the main test): the flat menu registers each item under scope "0".
+fn sidebar_id(name: &'static str) -> gpui_kit::ElementId {
+    gpui_kit::ElementId::NamedChild(
+        std::sync::Arc::new(gpui_kit::ElementId::from(name)),
+        "0".into(),
+    )
+}
+
+/// Open a fresh shell window (the `search_idle_duplicate_input`
+/// pattern) and drain its first frames.
+fn open_shell_window(
+    cx: &mut TestAppContext,
+) -> (WindowHandle<gpui_kit::base::Root>, Entity<VistoraView>) {
+    let mut content: Option<Entity<VistoraView>> = None;
+    let handle = cx.open_window(size(px(1280.), px(800.)), |window, cx| {
+        let view = cx.new(|cx| VistoraView::new(window, cx));
+        content = Some(view.clone());
+        gpui_kit::base::Root::new(view, window, cx)
+    });
+    let view = content.expect("window builder ran");
+    cx.run_until_parked();
+    (handle, view)
+}
+
+/// Watchlist-toggle flow (issue #92): a direct-URL result's poster-card
+/// bookmark (`poster-watchlist-{id}` in `poster_card.rs`, id == the query
+/// for direct results) saves the title; the Watchlist page then shows
+/// the bookmark inside its card, and toggling it off again (from
+/// Search) leaves the page empty.
+fn watchlist_toggle_flow(cx: &mut TestAppContext) {
+    const QUERY: &str = "https://example.com/movie.mp4";
+
+    let (handle, view) = open_shell_window(cx);
+
+    let search_id = sidebar_id("search");
+    let watchlist_id = sidebar_id("watchlist");
+    let bookmark_id = gpui_kit::ElementId::from(format!("poster-watchlist-{QUERY}"));
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click(search_id.clone(), cx);
+        assert_eq!(view.read(cx).page(), Page::Search);
+        window.render_frame(cx);
+        window.click("search-input", cx);
+        assert_eq!(
+            window.find("search-input").focused(),
+            Some(true),
+            "clicking the header field should focus it"
+        );
+        window.input(QUERY, cx);
+        assert_eq!(
+            view.read(cx).search_input().read(cx).value(),
+            QUERY,
+            "typed text should reach the search input"
+        );
+        window.press("enter", cx);
+    })
+    .expect("update_window failed");
+    cx.run_until_parked();
+    cx.update(|cx| {
+        assert!(matches!(
+            view.read(cx).search_state(),
+            SearchState::Ready { query, .. } if query == QUERY
+        ));
+    });
+
+    // Toggle ON from the result card. Phases are drained separately
+    // (pin_gate_flow pattern): the toggle persists synchronously, but
+    // the Watchlist page's enrichment lands on later frames.
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert_id_visible(window, &bookmark_id, "result bookmark should be visible");
+        window.click(bookmark_id.clone(), cx);
+    })
+    .expect("update_window failed");
+    cx.run_until_parked();
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click(watchlist_id.clone(), cx);
+        assert_eq!(view.read(cx).page(), Page::Watchlist);
+    })
+    .expect("update_window failed");
+    cx.run_until_parked();
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        // The card root's `poster-card-{id}` div id does not reliably
+        // appear in snapshots; its bookmark button (inside the card,
+        // same media id) does, so it stands in for the card here.
+        assert_id_visible(
+            window,
+            &bookmark_id,
+            "saved title's bookmark should be visible inside its Watchlist card",
+        );
+    })
+    .expect("update_window failed");
+    cx.run_until_parked();
+
+    // Toggle OFF from Search again; the Watchlist page must be empty:
+    // no card remains (the empty-state branch renders instead of cards).
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click(search_id, cx);
+        assert_eq!(view.read(cx).page(), Page::Search);
+        window.render_frame(cx);
+        assert_id_visible(
+            window,
+            &bookmark_id,
+            "result bookmark should still be visible after navigating away and back",
+        );
+        window.click(bookmark_id.clone(), cx);
+        window.render_frame(cx);
+        window.click(watchlist_id, cx);
+        assert_eq!(view.read(cx).page(), Page::Watchlist);
+    })
+    .expect("update_window failed");
+    cx.run_until_parked();
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            !window
+                .find_all(bookmark_id.clone())
+                .iter()
+                .any(gpui_kit::test::ElementSnapshot::visible),
+            "toggled-off title's bookmark should be gone from the Watchlist page"
+        );
+        assert_id_visible(
+            window,
+            &gpui_kit::ElementId::from("watchlist-tab-all"),
+            "watchlist tabs should render on the empty page",
+        );
+        // No card/bookmark on the Watchlist page means its empty
+        // branch rendered (cards render otherwise); the empty-state
+        // copy itself is plain-div text with no snapshot identity.
+    })
+    .expect("update_window failed");
+    cx.run_until_parked();
+}
+
+/// Assert `id` has a visible snapshot in the last frame.
+fn assert_id_visible(window: &gpui_kit::Window, id: &gpui_kit::ElementId, message: &str) {
+    assert!(
+        window
+            .find_all(id.clone())
+            .iter()
+            .any(gpui_kit::test::ElementSnapshot::visible),
+        "{message}; id: {id:?}"
+    );
+}
+
+/// Current value of the input whose frame segment is `frame_id`: read
+/// from its inner editor snapshot (the frame snapshot's merged value
+/// is not reliable; see `text_input_with_value`).
+fn input_value(window: &gpui_kit::Window, frame_id: &gpui_kit::ElementId) -> Option<String> {
+    let inner_id = gpui_kit::ElementId::from("input-state");
+    window
+        .elements()
+        .iter()
+        .find_map(|element| {
+            let path = element.path();
+            if path.last() == Some(&inner_id) && path.iter().rev().nth(2) == Some(frame_id) {
+                element.value().map(str::to_owned)
+            } else {
+                None
+            }
+        })
+        .or_else(|| {
+            window
+                .find_all(frame_id.clone())
+                .into_iter()
+                .find_map(|snapshot| snapshot.value().map(str::to_owned))
+        })
+}
+
+/// Settings inputs carry no explicit element id (`edit_row` renders a
+/// bare `Input::new(input)`), so the frame id is the input default
+/// `("input", entity_id)`. The snapshot value is exposed under
+/// test-support, and the default player value `vlc` (then the saved
+/// `mpv`) is unique among the settings fields, so value identifies it.
+fn text_input_with_value(window: &gpui_kit::Window, want: &str) -> gpui_kit::ElementId {
+    let inputs: Vec<_> = window
+        .elements()
+        .into_iter()
+        .filter(|element| element.role() == Some(gpui_kit::Role::TextInput))
+        .collect();
+    // Both the input frame and its inner `input-state` editor carry
+    // the value/role (frame semantics come from the inner owner);
+    // only the frame id is unique, so prefer non-`input-state` hits.
+    let inner_id = gpui_kit::ElementId::from("input-state");
+    let found = inputs
+        .iter()
+        .filter(|element| element.value() == Some(want))
+        .min_by_key(|element| element.path().last() == Some(&inner_id));
+    let snapshot = found.unwrap_or_else(|| {
+        panic!(
+            "no text input with value {want:?}; inputs (last id segment, value, label, placeholder): {:?}",
+            inputs
+                .iter()
+                .map(|element| (
+                    element.path().last().cloned(),
+                    element.value().map(str::to_owned),
+                    element.label().map(str::to_owned),
+                    element.placeholder().map(str::to_owned),
+                ))
+                .collect::<Vec<_>>()
+        )
+    });
+    // Normalize to the frame segment: an inner editor's path ends
+    // `[..., frame, View, "input-state"]`, and only the frame id is
+    // unique (the frame snapshot's merged value is not reliable).
+    let last = snapshot
+        .path()
+        .last()
+        .expect("observed element paths are nonempty");
+    let frame = if last == &inner_id {
+        snapshot
+            .path()
+            .iter()
+            .rev()
+            .nth(2)
+            .expect("inner editor sits below its input frame segment")
+    } else {
+        last
+    };
+    frame.clone()
+}
+
+/// A visible element inside the page-scroll container to scroll at:
+/// the container div itself (`page-scroll`) is a plain div and does
+/// not reliably appear in snapshots, but its observed descendants do.
+/// Prefer buttons (wheel over a button still reaches the container).
+fn scroll_anchor_id(window: &gpui_kit::Window) -> gpui_kit::ElementId {
+    let page_scroll = gpui_kit::ElementId::from("page-scroll");
+    let inside = |element: &gpui_kit::test::ElementSnapshot| {
+        element.visible() && element.path().contains(&page_scroll)
+    };
+    let unique_last = |element: &gpui_kit::test::ElementSnapshot| {
+        let last = element
+            .path()
+            .last()
+            .expect("observed element paths are nonempty");
+        (window.find_all(last.clone()).len() == 1).then(|| last.clone())
+    };
+    window
+        .elements()
+        .iter()
+        .filter(|element| inside(element) && element.role() == Some(gpui_kit::Role::Button))
+        .find_map(&unique_last)
+        .or_else(|| {
+            window
+                .elements()
+                .iter()
+                .filter(|element| inside(element))
+                .find_map(&unique_last)
+        })
+        .expect("a visible element inside the page scroll container")
+}
+
+/// Scroll the page content down in steps until `id` has a visible
+/// snapshot (settings rows below the fold are registered but clipped,
+/// and the test click requires a visible target).
+fn scroll_until_visible(
+    window: &mut gpui_kit::Window,
+    cx: &mut gpui_kit::App,
+    id: &gpui_kit::ElementId,
+) {
+    for _ in 0..6 {
+        window.render_frame(cx);
+        let snapshots = window.find_all(id.clone());
+        if snapshots
+            .iter()
+            .any(gpui_kit::test::ElementSnapshot::visible)
+        {
+            return;
+        }
+        // One computed dispatch per pass, sized from the target's
+        // current position to land it near the top of the window
+        // (repeated small dispatches do not reliably accumulate).
+        let target_y = snapshots
+            .first()
+            .map_or(px(0.), |snapshot| snapshot.bounds().origin.y);
+        let anchor = scroll_anchor_id(window);
+        window.scroll(
+            anchor,
+            gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(200.) - target_y)),
+            cx,
+        );
+    }
+    window.render_frame(cx);
+    assert!(
+        window
+            .find_all(id.clone())
+            .iter()
+            .any(gpui_kit::test::ElementSnapshot::visible),
+        "element {id:?} never became visible after scrolling the settings page; snapshots: {:?}",
+        window
+            .find_all(id.clone())
+            .iter()
+            .map(|s| format!("{:?} visible={}", s.bounds(), s.visible()))
+            .collect::<Vec<_>>()
+    );
+}
+
+/// Settings-save flow (issue #92): replace the player field's default
+/// value, click SAVE (`settings-save`), then prove persistence by
+/// reading the player field's value back in a second fresh window.
+fn settings_save_flow(cx: &mut TestAppContext) {
+    let (handle, view) = open_shell_window(cx);
+
+    let settings_id = sidebar_id("settings");
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click(settings_id.clone(), cx);
+        assert_eq!(view.read(cx).page(), Page::Settings);
+        window.render_frame(cx);
+        let player_id = text_input_with_value(window, "vlc");
+        scroll_until_visible(window, cx, &player_id);
+        window.click(player_id.clone(), cx);
+        assert_eq!(
+            window.find(player_id.clone()).focused(),
+            Some(true),
+            "clicking the player field should focus it"
+        );
+        window.press("ctrl-a", cx);
+        window.input("mpv", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            input_value(window, &player_id).as_deref(),
+            Some("mpv"),
+            "typing should replace the default player value"
+        );
+        let save_id = gpui_kit::ElementId::from("settings-save");
+        scroll_until_visible(window, cx, &save_id);
+        window.click("settings-save", cx);
+    })
+    .expect("update_window failed");
+    cx.run_until_parked();
+
+    // Second fresh window: the saved value must be reloaded from disk.
+    // (The "Settings saved" status strip is plain-div text whose
+    // painted-text record depends on which frame last repainted;
+    // persistence read back below is the stronger proof.)
+    let (handle, view) = open_shell_window(cx);
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click(settings_id, cx);
+        assert_eq!(view.read(cx).page(), Page::Settings);
+        window.render_frame(cx);
+        let player_id = text_input_with_value(window, "mpv");
+        scroll_until_visible(window, cx, &player_id);
+        window.render_frame(cx);
+        assert!(
+            window.find(player_id.clone()).visible(),
+            "reloaded player field should be visible after scrolling to it"
+        );
+        assert_eq!(
+            input_value(window, &player_id).as_deref(),
+            Some("mpv"),
+            "saved player value should persist into a fresh window"
+        );
+    })
+    .expect("update_window failed");
+    cx.run_until_parked();
 }
