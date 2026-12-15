@@ -498,10 +498,9 @@ pub(crate) fn clean_title_for_lookup(title: &str) -> String {
 }
 
 /// Coarse kind bucket for duplicate grouping (issue #62): the group
-/// key uses the family, not the exact [`MediaKind`], following the
-/// legacy `kind_label` families — a `Movie` catalog-shaped ref and a
-/// `LocalVideo` scan ref are the same family, as are `Series`,
-/// `Season` and `Episode` refs.
+/// key uses the family, not the exact [`MediaKind`] — a `Movie`
+/// catalog-shaped ref and a `LocalVideo` scan ref are the same
+/// family, as are `Series`, `Season` and `Episode` refs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum DuplicateKindFamily {
     /// Films (`Movie` / `LocalVideo` / `ExternalRef` kinds).
@@ -510,25 +509,21 @@ pub enum DuplicateKindFamily {
     Series,
     /// Audio refs (`LocalAudio` kind).
     Audio,
-    /// Anything else (unknown kind with no recognised legacy label).
+    /// `Generic` refs (no structured family).
     Other,
 }
 
 impl DuplicateKindFamily {
-    /// The family of `media`, from its structured kind (falling back
-    /// to the legacy `kind_label` for unstructured `Generic` refs).
+    /// The family of `media`, from its structured kind only. `Generic`
+    /// refs are [`Other`](Self::Other) regardless of any legacy
+    /// `kind_label` they carry.
     #[must_use]
-    pub fn from_media(media: &MediaRef) -> Self {
+    pub const fn from_media(media: &MediaRef) -> Self {
         match media.kind {
             MediaKind::Movie | MediaKind::LocalVideo | MediaKind::ExternalRef => Self::Movie,
             MediaKind::Series | MediaKind::Season | MediaKind::Episode => Self::Series,
             MediaKind::LocalAudio => Self::Audio,
-            MediaKind::Generic => match media.kind_label.as_str() {
-                "series" => Self::Series,
-                "audio" => Self::Audio,
-                "movie" => Self::Movie,
-                _ => Self::Other,
-            },
+            MediaKind::Generic => Self::Other,
         }
     }
 
@@ -3421,6 +3416,60 @@ mod tests {
             clean_title_for_lookup("Sintel.2010.1080p.WEBRip.x264-GROUP"),
             "Sintel"
         );
+    }
+
+    #[test]
+    fn issue62_duplicate_kind_family_from_media_uses_structured_kind_only() {
+        use super::DuplicateKindFamily;
+
+        fn with_label(kind: MediaKind, label: &str) -> MediaRef {
+            let mut item = dup_ref("/lib/x", "X", None, kind, None);
+            item.kind_label = label.to_string();
+            item
+        }
+
+        // Every structured variant maps by kind alone (labels here are
+        // the canonical `kind_label_for` spellings `dup_ref` sets).
+        for (kind, expected) in [
+            (MediaKind::Movie, DuplicateKindFamily::Movie),
+            (MediaKind::LocalVideo, DuplicateKindFamily::Movie),
+            (MediaKind::ExternalRef, DuplicateKindFamily::Movie),
+            (MediaKind::Series, DuplicateKindFamily::Series),
+            (MediaKind::Season, DuplicateKindFamily::Series),
+            (MediaKind::Episode, DuplicateKindFamily::Series),
+            (MediaKind::LocalAudio, DuplicateKindFamily::Audio),
+            (MediaKind::Generic, DuplicateKindFamily::Other),
+        ] {
+            let item = dup_ref("/lib/x", "X", None, kind, None);
+            assert_eq!(DuplicateKindFamily::from_media(&item), expected, "{kind:?}");
+        }
+
+        // Generic is Other regardless of the legacy label — including
+        // labels that used to partition it into a family.
+        for label in ["movie", "series", "audio", "episode", "", "podcast"] {
+            let item = with_label(MediaKind::Generic, label);
+            assert_eq!(
+                DuplicateKindFamily::from_media(&item),
+                DuplicateKindFamily::Other,
+                "Generic + {label:?}"
+            );
+        }
+
+        // Contradictory structured kind + label: the kind wins.
+        for (kind, label, expected) in [
+            (MediaKind::Movie, "series", DuplicateKindFamily::Movie),
+            (MediaKind::Series, "movie", DuplicateKindFamily::Series),
+            (MediaKind::LocalAudio, "movie", DuplicateKindFamily::Audio),
+            (MediaKind::Episode, "movie", DuplicateKindFamily::Series),
+            (MediaKind::LocalVideo, "series", DuplicateKindFamily::Movie),
+        ] {
+            let item = with_label(kind, label);
+            assert_eq!(
+                DuplicateKindFamily::from_media(&item),
+                expected,
+                "{kind:?} + {label:?}"
+            );
+        }
     }
 
     #[test]

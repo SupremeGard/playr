@@ -7,14 +7,13 @@
 //!
 //! Semantics worth knowing before wiring controls to it:
 //!
-//! - Kind comes primarily from [`MediaRef::kind`] ([`MediaKind`]),
-//!   falling back to the legacy [`MediaRef::kind_label`] shim for refs
-//!   built by older producers that only set the label. Semantics are
-//!   preserved exactly: Movies accepts movie/local-video/external refs
-//!   and the `movie` label; Series accepts series/season/episode refs
-//!   and the `series` label; anything else is "unknown" and passes only
-//!   [`KindFilter::All`]. Label matching trims whitespace and ignores
-//!   ASCII case.
+//! - Kind comes from the structured [`MediaRef::kind`] ([`MediaKind`])
+//!   only; the legacy [`MediaRef::kind_label`] is not consulted, even
+//!   when it contradicts the structured kind. Movies accepts
+//!   movie/local-video/external refs; Series accepts
+//!   series/season/episode refs; anything else (including `Generic`
+//!   and `LocalAudio`) is "unknown" for kind filtering and passes only
+//!   [`KindFilter::All`].
 //! - A year bound excludes items whose year is unknown (`None`): once the
 //!   user asks for e.g. "2000+", an item with no year cannot be shown to
 //!   satisfy it. With no bounds set, unknown years pass.
@@ -67,50 +66,46 @@ use serde_json::{json, Value};
 
 use super::{kind_label_for, MediaKind, MediaRef};
 
-/// Which kinds a page shows (matched on [`MediaRef::kind`], with the
-/// legacy [`MediaRef::kind_label`] as fallback; see [`KindFilter::allows`]).
+/// Which kinds a page shows (matched on the structured
+/// [`MediaRef::kind`] only; see [`KindFilter::allows`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum KindFilter {
-    /// Every kind, including labels this build does not recognise.
+    /// Every structured kind, including `Generic` and `LocalAudio`.
     #[default]
     All,
-    /// Only `movie` labels.
+    /// Only movie-family structured kinds.
     Movies,
-    /// Only `series` labels.
+    /// Only series-family structured kinds.
     Series,
 }
 
 impl KindFilter {
     /// Whether `media` passes this filter.
     ///
-    /// Matched on the structured [`MediaRef::kind`] first, with the
-    /// legacy [`MediaRef::kind_label`] as an equivalent fallback (trimmed,
-    /// ASCII-case-insensitive `movie`/`series`) for refs older producers
-    /// built with only the label. Outcome-preserved vs. the label-only
-    /// implementation: Movies = [`MediaKind::Movie`] /
-    /// [`MediaKind::LocalVideo`] / [`MediaKind::ExternalRef`] or a
-    /// `movie` label; Series = [`MediaKind::Series`] /
-    /// [`MediaKind::Season`] / [`MediaKind::Episode`] or a `series`
-    /// label (episode/season refs were labelled `series` before the
-    /// enum). Unknown kinds/labels (empty, `podcast`, …) pass only
-    /// [`KindFilter::All`].
+    /// Matched on the structured [`MediaRef::kind`] only; the legacy
+    /// [`MediaRef::kind_label`] is never consulted, so a contradictory
+    /// label cannot widen or narrow the result. Movies =
+    /// [`MediaKind::Movie`] / [`MediaKind::LocalVideo`] /
+    /// [`MediaKind::ExternalRef`]; Series = [`MediaKind::Series`] /
+    /// [`MediaKind::Season`] / [`MediaKind::Episode`] (episode/season
+    /// refs were labelled `series` before the enum). Other kinds
+    /// (`Generic`, `LocalAudio`) pass only [`KindFilter::All`].
     #[must_use]
+    #[allow(
+        clippy::missing_const_for_fn,
+        reason = "non-const predicate: const would cascade to delegating callers in other modules"
+    )]
     pub fn allows(&self, media: &MediaRef) -> bool {
-        let label = media.kind_label.trim();
         match self {
             KindFilter::All => true,
-            KindFilter::Movies => {
-                matches!(
-                    media.kind,
-                    MediaKind::Movie | MediaKind::LocalVideo | MediaKind::ExternalRef
-                ) || label.eq_ignore_ascii_case("movie")
-            }
-            KindFilter::Series => {
-                matches!(
-                    media.kind,
-                    MediaKind::Series | MediaKind::Season | MediaKind::Episode
-                ) || label.eq_ignore_ascii_case("series")
-            }
+            KindFilter::Movies => matches!(
+                media.kind,
+                MediaKind::Movie | MediaKind::LocalVideo | MediaKind::ExternalRef
+            ),
+            KindFilter::Series => matches!(
+                media.kind,
+                MediaKind::Series | MediaKind::Season | MediaKind::Episode
+            ),
         }
     }
 }
@@ -569,22 +564,16 @@ pub fn watched_key_tmdb(bucket: &str, tmdb_id: &str) -> String {
     )
 }
 
-/// TMDB bucket for a ref's watched key: the structured kind's legacy
-/// label, falling back to the legacy `kind_label` for Generic refs
-/// (mirroring `effective_id`). `None` when neither names a bucket.
-fn tmdb_bucket(media: &MediaRef) -> Option<&'static str> {
+/// TMDB bucket for a ref's watched key, from the structured kind
+/// only: the movie family buckets as `movie`, the series family as
+/// `series`, and `LocalAudio` as `audio`. `Generic` has no bucket
+/// (`None`), whatever legacy label it carries.
+const fn tmdb_bucket(media: &MediaRef) -> Option<&'static str> {
     match media.kind {
         MediaKind::Movie | MediaKind::LocalVideo | MediaKind::ExternalRef => Some("movie"),
         MediaKind::Series | MediaKind::Season | MediaKind::Episode => Some("series"),
         MediaKind::LocalAudio => Some("audio"),
-        MediaKind::Generic => {
-            let label = media.kind_label.trim().to_ascii_lowercase();
-            match label.as_str() {
-                "movie" => Some("movie"),
-                "series" => Some("series"),
-                _ => None,
-            }
-        }
+        MediaKind::Generic => None,
     }
 }
 
@@ -1209,14 +1198,10 @@ pub(crate) fn effective_id(media: &MediaRef) -> String {
         .as_deref()
         .filter(|id| !id.is_empty())
     {
-        // `kind_label_for` on the structured kind ("movie"/"series"),
-        // falling back to the legacy label for Generic refs.
-        let kind_label = if media.kind == MediaKind::Generic {
-            media.kind_label.as_str()
-        } else {
-            kind_label_for(media.kind)
-        };
-        return format!("tmdb:{kind_label}:{tmdb}");
+        // `kind_label_for` on the structured kind unconditionally
+        // ("movie"/"series"/"audio", and "" for Generic — so a Generic
+        // TMDB 42 keys as `tmdb::42`, distinct from `tmdb:movie:42`).
+        return format!("tmdb:{}:{tmdb}", kind_label_for(media.kind));
     }
     if !media.id.is_empty() {
         return format!("id:{}", media.id);
@@ -1342,10 +1327,18 @@ mod tests {
         quality: Option<u32>,
         seeds: i64,
     ) -> MediaRef {
+        use crate::vistora::services::MediaKind;
+
         MediaRef {
             id: id.to_string(),
             title: title.to_string(),
             year,
+            // Derive the structured kind from the legacy label (mirroring
+            // producers that migrated in slice 1) and keep setting
+            // `kind_label`, so fixtures stay meaningful under the
+            // structured-only `allows` — a label alone no longer passes
+            // any kind filter.
+            kind: MediaKind::from_legacy_label(kind).unwrap_or(MediaKind::Generic),
             kind_label: kind.to_string(),
             source_label: "Catalog".to_string(),
             quality,
@@ -1358,8 +1351,7 @@ mod tests {
             rating: None,
             genres: Vec::new(),
             cast: Vec::new(),
-            // `kind` = Generic and `external_ids` = default, so these
-            // fixtures exercise the legacy-label fallback in `allows`.
+            // `external_ids` = default via the spread.
             ..MediaRef::default()
         }
     }
@@ -1406,18 +1398,43 @@ mod tests {
     }
 
     #[test]
-    fn kind_all_allows_every_label_including_unknown_and_empty() {
-        for label in ["movie", "series", "podcast", ""] {
-            let item = media("x", "X", None, label, None, 0);
-            assert!(KindFilter::All.allows(&item), "All must allow {label:?}");
+    fn kind_all_allows_every_structured_kind_including_unknown() {
+        use crate::vistora::services::MediaKind;
+
+        for kind in [
+            MediaKind::Movie,
+            MediaKind::Series,
+            MediaKind::Season,
+            MediaKind::Episode,
+            MediaKind::LocalVideo,
+            MediaKind::LocalAudio,
+            MediaKind::Generic,
+            MediaKind::ExternalRef,
+        ] {
+            let item = MediaRef {
+                kind,
+                ..media("x", "X", None, "", None, 0)
+            };
+            assert!(KindFilter::All.allows(&item), "All must allow {kind:?}");
         }
     }
 
     #[test]
     fn kind_movies_allows_only_movies() {
-        let movie = media("m", "M", None, "movie", None, 0);
-        let series = media("s", "S", None, "series", None, 0);
-        let unknown = media("u", "U", None, "podcast", None, 0);
+        use crate::vistora::services::MediaKind;
+
+        let movie = MediaRef {
+            kind: MediaKind::Movie,
+            ..media("m", "M", None, "", None, 0)
+        };
+        let series = MediaRef {
+            kind: MediaKind::Series,
+            ..media("s", "S", None, "", None, 0)
+        };
+        let unknown = MediaRef {
+            kind: MediaKind::Generic,
+            ..media("u", "U", None, "", None, 0)
+        };
         assert!(KindFilter::Movies.allows(&movie));
         assert!(!KindFilter::Movies.allows(&series));
         assert!(!KindFilter::Movies.allows(&unknown));
@@ -1425,20 +1442,54 @@ mod tests {
 
     #[test]
     fn kind_series_allows_only_series() {
-        let movie = media("m", "M", None, "movie", None, 0);
-        let series = media("s", "S", None, "series", None, 0);
-        let unknown = media("u", "U", None, "", None, 0);
+        use crate::vistora::services::MediaKind;
+
+        let movie = MediaRef {
+            kind: MediaKind::Movie,
+            ..media("m", "M", None, "", None, 0)
+        };
+        let series = MediaRef {
+            kind: MediaKind::Series,
+            ..media("s", "S", None, "", None, 0)
+        };
+        let unknown = MediaRef {
+            kind: MediaKind::Generic,
+            ..media("u", "U", None, "", None, 0)
+        };
         assert!(KindFilter::Series.allows(&series));
         assert!(!KindFilter::Series.allows(&movie));
         assert!(!KindFilter::Series.allows(&unknown));
     }
 
     #[test]
-    fn kind_matching_trims_and_ignores_ascii_case() {
-        let loud_movie = media("m", "M", None, " MOVIE ", None, 0);
-        let mixed_series = media("s", "S", None, "Series", None, 0);
-        assert!(KindFilter::Movies.allows(&loud_movie));
-        assert!(KindFilter::Series.allows(&mixed_series));
+    fn kind_filter_decides_by_structured_kind_not_contradictory_label() {
+        use crate::vistora::services::MediaKind;
+
+        fn with_kind_label(kind: MediaKind, label: &str) -> MediaRef {
+            MediaRef {
+                kind,
+                kind_label: label.to_string(),
+                ..media("x", "X", None, "", None, 0)
+            }
+        }
+
+        // The legacy label is not consulted: a contradictory label
+        // never widens (or narrows) the structured-kind decision.
+        let movie_labelled_series = with_kind_label(MediaKind::Movie, "series");
+        assert!(KindFilter::Movies.allows(&movie_labelled_series));
+        assert!(!KindFilter::Series.allows(&movie_labelled_series));
+
+        let series_labelled_movie = with_kind_label(MediaKind::Series, "movie");
+        assert!(KindFilter::Series.allows(&series_labelled_movie));
+        assert!(!KindFilter::Movies.allows(&series_labelled_movie));
+
+        let generic_labelled_movie = with_kind_label(MediaKind::Generic, "movie");
+        assert!(!KindFilter::Movies.allows(&generic_labelled_movie));
+        assert!(!KindFilter::Series.allows(&generic_labelled_movie));
+
+        let audio_labelled_movie = with_kind_label(MediaKind::LocalAudio, "movie");
+        assert!(!KindFilter::Movies.allows(&audio_labelled_movie));
+        assert!(!KindFilter::Series.allows(&audio_labelled_movie));
     }
 
     #[test]
@@ -1476,26 +1527,28 @@ mod tests {
     }
 
     #[test]
-    fn kind_filter_still_accepts_legacy_labels_when_kind_is_generic() {
+    fn kind_filter_generic_passes_neither_regardless_of_label() {
         use crate::vistora::services::MediaKind;
 
-        // Refs built by older/other producers carry only the label
-        // (kind = Generic via the Default spread): filter outcomes for
-        // the legacy values must be exactly what they were.
-        for (label, movies, series) in [
-            ("movie", true, false),
-            (" MOVIE ", true, false),
-            ("series", false, true),
-            ("Series", false, true),
-            ("podcast", false, false),
-            ("", false, false),
+        // Structured-only filtering: a Generic ref passes neither
+        // Movies nor Series, whatever legacy label it happens to
+        // carry (including trimmed/upper-case spellings and labels
+        // that named a bucket before this change).
+        for label in [
+            "movie", " MOVIE ", "series", "Series", "episode", "audio", "podcast", "",
         ] {
             let item = MediaRef {
                 kind: MediaKind::Generic,
                 ..media("x", "X", None, label, None, 0)
             };
-            assert_eq!(KindFilter::Movies.allows(&item), movies, "{label:?}");
-            assert_eq!(KindFilter::Series.allows(&item), series, "{label:?}");
+            assert!(
+                !KindFilter::Movies.allows(&item),
+                "Generic + {label:?} must not pass Movies"
+            );
+            assert!(
+                !KindFilter::Series.allows(&item),
+                "Generic + {label:?} must not pass Series"
+            );
             assert!(KindFilter::All.allows(&item), "{label:?}");
         }
     }
@@ -2007,6 +2060,31 @@ mod tests {
     }
 
     #[test]
+    fn paged_catalog_generic_tmdb_dedups_across_labels_and_differs_from_movie() {
+        // Generic refs key on the structured kind alone: `kind_label_for`
+        // yields "" for Generic, so the legacy label never enters the
+        // effective id.
+        let mut generic_movie_label = tmdb_media(MediaKind::Generic, "42", "Film");
+        generic_movie_label.kind_label = "movie".to_string();
+        let mut generic_series_label = tmdb_media(MediaKind::Generic, "42", "Film (dup)");
+        generic_series_label.kind_label = "series".to_string();
+        let movie = tmdb_media(MediaKind::Movie, "42", "Film");
+
+        assert_eq!(super::effective_id(&generic_movie_label), "tmdb::42");
+        assert_eq!(super::effective_id(&generic_series_label), "tmdb::42");
+        assert_eq!(super::effective_id(&movie), "tmdb:movie:42");
+
+        let mut catalog = PagedCatalog::new();
+        assert_eq!(catalog.append_page(1, 2, vec![generic_movie_label]), 1);
+        // Same Generic TMDB id under a different label is a dup...
+        assert_eq!(catalog.append_page(2, 2, vec![generic_series_label]), 0);
+        // ...but Movie TMDB 42 is a distinct effective id.
+        let added = catalog.append_page(2, 2, vec![tmdb_media(MediaKind::Movie, "42", "Film")]);
+        assert_eq!(added, 1);
+        assert_eq!(catalog.items().len(), 2);
+    }
+
+    #[test]
     fn paged_catalog_dedups_by_id_without_tmdb() {
         let mut catalog = PagedCatalog::new();
         catalog.append_page(1, 1, vec![media("a", "A", None, "movie", None, 0)]);
@@ -2264,6 +2342,31 @@ mod tests {
         assert!(media_watched_keys(&blank)
             .iter()
             .all(|key| key != &super::watched_key_title("!!!")));
+    }
+
+    #[test]
+    fn issue61_generic_kind_with_series_label_has_no_tmdb_watched_key() {
+        use crate::vistora::services::{ExternalIds, MediaKind};
+
+        // Structured-only bucketing: Generic has no TMDB bucket, even
+        // when its legacy label names one (here `series`).
+        let mut generic = rich("g", "Some Title");
+        generic.kind = MediaKind::Generic;
+        generic.kind_label = "series".to_string();
+        generic.external_ids = ExternalIds {
+            tmdb: Some("1399".to_string()),
+            ..ExternalIds::default()
+        };
+        let keys = media_watched_keys(&generic);
+        assert_eq!(
+            keys,
+            [super::watched_key_title("Some Title")],
+            "Generic refs key on title only, never on a TMDB bucket"
+        );
+        let series_bucket: HashSet<String> = [super::watched_key_tmdb("series", "1399")]
+            .into_iter()
+            .collect();
+        assert!(!media_is_watched(&generic, &series_bucket));
     }
 
     #[test]
