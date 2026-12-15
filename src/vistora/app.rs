@@ -587,19 +587,10 @@ pub struct VistoraView {
     /// verbatim from this view; GPUI-spawning fetch/filter methods
     /// stay on the shell for now).
     explore_ctl: ExploreState,
-    settings: UserSettings,
-    settings_player: Entity<InputState>,
-    settings_subtitle: Entity<InputState>,
-    settings_library: Entity<InputState>,
-    settings_ytdlp: Entity<InputState>,
-    settings_tmdb: Entity<InputState>,
-    settings_vpn: Entity<InputState>,
-    /// Artwork-cache cap (MiB) field (issue #68), saved with the
-    /// settings form.
-    settings_artwork_cap: Entity<InputState>,
-    /// Backup destination/source path field (issue #68), prefilled
-    /// beside the state files; blank resolves to the default.
-    settings_backup_path: Entity<InputState>,
+    /// Settings-form state (issue #84 slice 7: extracted
+    /// verbatim from this view; GPUI-spawning settings
+    /// save/storage methods stay on the shell for now).
+    settings_ctl: SettingsFormState,
     player_state: PlayerUiState,
     /// Playback-session state (issue #84 slice 6: extracted
     /// from this view; only the state lives in
@@ -607,10 +598,6 @@ pub struct VistoraView {
     /// playback/polling/IPC methods stay on the shell for
     /// now).
     player_ctl: PlayerShellState,
-    /// Pending Storage confirmation (issue #68).
-    storage_confirm: Option<pages::settings::StorageConfirm>,
-    /// Last storage-operation result line (issue #68).
-    storage_message: Option<String>,
     watchlist: Vec<WatchlistItem>,
     /// Bumped at every `watchlist` assignment; the visible-items
     /// cache key — see `visible_watchlist_cache`.
@@ -2454,6 +2441,34 @@ struct PlayerShellState {
     serve_generation: u64,
 }
 
+/// Settings-form state (issue #84 slice 7: extracted
+/// verbatim from VistoraView; GPUI-spawning settings
+/// save/storage methods stay on the shell for now).
+#[derive(Debug)]
+#[allow(
+    clippy::struct_field_names,
+    reason = "field names extracted verbatim from VistoraView (issue #84 slice 7)"
+)]
+struct SettingsFormState {
+    settings: UserSettings,
+    settings_player: Entity<InputState>,
+    settings_subtitle: Entity<InputState>,
+    settings_library: Entity<InputState>,
+    settings_ytdlp: Entity<InputState>,
+    settings_tmdb: Entity<InputState>,
+    settings_vpn: Entity<InputState>,
+    /// Artwork-cache cap (MiB) field (issue #68), saved with the
+    /// settings form.
+    settings_artwork_cap: Entity<InputState>,
+    /// Backup destination/source path field (issue #68), prefilled
+    /// beside the state files; blank resolves to the default.
+    settings_backup_path: Entity<InputState>,
+    /// Pending Storage confirmation (issue #68).
+    storage_confirm: Option<pages::settings::StorageConfirm>,
+    /// Last storage-operation result line (issue #68).
+    storage_message: Option<String>,
+}
+
 /// Memoized [`stats_service::StatsSnapshot`] for `stats_now`
 /// (issue #82): current only for the `history_rev` and UTC month it
 /// was computed in.
@@ -2938,15 +2953,19 @@ impl VistoraView {
                 explore_generation: 0,
                 search_filters: CatalogFilters::default(),
             },
-            settings,
-            settings_player: settings_inputs.player,
-            settings_subtitle: settings_inputs.subtitle,
-            settings_library: settings_inputs.library,
-            settings_ytdlp: settings_inputs.ytdlp,
-            settings_tmdb: settings_inputs.tmdb_key,
-            settings_vpn: settings_inputs.vpn,
-            settings_artwork_cap: settings_inputs.artwork_cap,
-            settings_backup_path: settings_inputs.backup_path,
+            settings_ctl: SettingsFormState {
+                settings,
+                settings_player: settings_inputs.player,
+                settings_subtitle: settings_inputs.subtitle,
+                settings_library: settings_inputs.library,
+                settings_ytdlp: settings_inputs.ytdlp,
+                settings_tmdb: settings_inputs.tmdb_key,
+                settings_vpn: settings_inputs.vpn,
+                settings_artwork_cap: settings_inputs.artwork_cap,
+                settings_backup_path: settings_inputs.backup_path,
+                storage_confirm: None,
+                storage_message: None,
+            },
             player_state: PlayerUiState::default(),
             player_ctl: PlayerShellState {
                 player_completed: false,
@@ -2989,8 +3008,6 @@ impl VistoraView {
                 player_subtitle_explicit: false,
                 serve_generation: 0,
             },
-            storage_confirm: None,
-            storage_message: None,
             watchlist: initial_watchlist,
             watchlist_rev: 0,
             watchlist_tab: pages::watchlist::WatchlistTab::All,
@@ -3270,10 +3287,15 @@ impl VistoraView {
         if self.pin_gate.is_some() {
             return; // issue #58: locked profiles load nothing
         }
-        let player = self.settings.player.clone();
-        let ytdlp_bin = self.settings.ytdlp_bin.clone().unwrap_or_default();
-        let library_dirs = self.settings.library_dirs.clone();
-        let vpn_iface = self.settings.vpn_iface.clone();
+        let player = self.settings_ctl.settings.player.clone();
+        let ytdlp_bin = self
+            .settings_ctl
+            .settings
+            .ytdlp_bin
+            .clone()
+            .unwrap_or_default();
+        let library_dirs = self.settings_ctl.settings.library_dirs.clone();
+        let vpn_iface = self.settings_ctl.settings.vpn_iface.clone();
         // Issue #68: the tracked WebView build outcome (no probe
         // build) and the live served-session summary from the real
         // engine stats cell when a torrent session is active.
@@ -3362,7 +3384,7 @@ impl VistoraView {
         // rescan, palette, PIN unlock — drives the progress polling
         // task and the page's scanning state identically.
         let (generation, cancel) = self.library_ctl.begin_scan();
-        let settings_dirs = self.settings.library_dirs.clone();
+        let settings_dirs = self.settings_ctl.settings.library_dirs.clone();
         let allow_override = crate::moderation::admin_override();
         // Issue #60: the walk writes counts into this progress cell
         // from the background executor; a bounded polling task (below)
@@ -3475,9 +3497,9 @@ impl VistoraView {
         if self.pin_gate.is_some() || self.profile_boot_error.is_some() {
             return;
         }
-        self.settings.hash_duplicates = !self.settings.hash_duplicates;
+        self.settings_ctl.settings.hash_duplicates = !self.settings_ctl.settings.hash_duplicates;
         self.persist_hash_duplicates_setting();
-        if self.settings.hash_duplicates {
+        if self.settings_ctl.settings.hash_duplicates {
             self.start_duplicate_hashing(cx);
         } else {
             self.library_ctl.stop_hashing();
@@ -3518,7 +3540,7 @@ impl VistoraView {
         if self.pin_gate.is_some() || self.profile_boot_error.is_some() {
             return;
         }
-        if !self.settings.hash_duplicates || self.library_ctl.duplicate_hash_running {
+        if !self.settings_ctl.settings.hash_duplicates || self.library_ctl.duplicate_hash_running {
             return;
         }
         if self.player_ctl.player_webview.is_some() {
@@ -3754,8 +3776,8 @@ impl VistoraView {
         self.page = Page::Search;
         cx.notify();
 
-        let quality_cap = self.settings.quality_cap;
-        let settings_dirs = self.settings.library_dirs.clone();
+        let quality_cap = self.settings_ctl.settings.quality_cap;
+        let settings_dirs = self.settings_ctl.settings.library_dirs.clone();
         let safe_filter = !crate::moderation::admin_override();
         let task = cx.spawn(async move |this, cx| {
             let query_for_search = query.clone();
@@ -3894,7 +3916,7 @@ impl VistoraView {
         self.enrich_from_tmdb(media, cx);
         if media.source_label != "Local Library" {
             let title = media.title.clone();
-            let settings_dirs = self.settings.library_dirs.clone();
+            let settings_dirs = self.settings_ctl.settings.library_dirs.clone();
             let task = cx.spawn(async move |this, cx| {
                 let bg_title = title.clone();
                 let bg_dirs = settings_dirs.clone();
@@ -4346,7 +4368,7 @@ impl VistoraView {
         if self.page != Page::Player {
             self.player_ctl.player_return_page = Some(self.page);
         }
-        let mode = self.settings.playback_mode;
+        let mode = self.settings_ctl.settings.playback_mode;
         // Unprobed at dispatch: an embeddable container reads
         // `Unchecked` here, never verified-`Embeddable` (see
         // `playback_decision::assess`). Local files get their codec
@@ -4354,7 +4376,7 @@ impl VistoraView {
         let assessment = assess(&target, None);
         tracing::debug!(
             "play target={target:?} mode={mode:?} embedded_player={} kind={:?} compat={:?} container={:?} plan={:?}",
-            self.settings.embedded_player,
+            self.settings_ctl.settings.embedded_player,
             library_service::classify(&target),
             assessment.compat,
             assessment.container,
@@ -4442,8 +4464,8 @@ impl VistoraView {
             return;
         };
         let title = media.title.clone();
-        let vpn_iface = self.settings.vpn_iface.clone();
-        let subtitle_lang = self.settings.subtitle_lang.clone();
+        let vpn_iface = self.settings_ctl.settings.vpn_iface.clone();
+        let subtitle_lang = self.settings_ctl.settings.subtitle_lang.clone();
         self.begin_serve(
             media,
             cx,
@@ -4474,9 +4496,9 @@ impl VistoraView {
             return;
         };
         let title = media.title.clone();
-        let quality_cap = self.settings.quality_cap;
-        let vpn_iface = self.settings.vpn_iface.clone();
-        let subtitle_lang = self.settings.subtitle_lang.clone();
+        let quality_cap = self.settings_ctl.settings.quality_cap;
+        let vpn_iface = self.settings_ctl.settings.vpn_iface.clone();
+        let subtitle_lang = self.settings_ctl.settings.subtitle_lang.clone();
         // The safe filter is no longer user-disableable: only the
         // admin env override lifts it (settings are ignored here).
         let allow_adult = crate::moderation::admin_override();
@@ -4536,7 +4558,7 @@ impl VistoraView {
         // Seed persisted playback prefs + verified episode-nav flags
         // like every other session start (issue #36/#55).
         let (volume, muted, speed, _audio_track, subtitle_size, subtitle_delay) =
-            seeded_player_prefs(&self.settings);
+            seeded_player_prefs(&self.settings_ctl.settings);
         let (has_next_episode, has_prev_episode) = self.episode_nav_flags_for(media);
         self.player_ctl.player_rate = speed;
         self.player_ctl.player_subtitle_lang = None;
@@ -4643,7 +4665,7 @@ impl VistoraView {
         self.player_ctl.player_completed = false;
         self.player_ctl.player_session_started_at = None;
         let (volume, muted, speed, _audio_track, subtitle_size, subtitle_delay) =
-            seeded_player_prefs(&self.settings);
+            seeded_player_prefs(&self.settings_ctl.settings);
         let (has_next_episode, has_prev_episode) = self.episode_nav_flags_for(media);
         self.player_ctl.player_rate = speed;
         self.player_state = PlayerUiState {
@@ -4667,7 +4689,7 @@ impl VistoraView {
         let media = media.clone();
         let target = target.to_string();
         let path = std::path::PathBuf::from(&target);
-        let mode = self.settings.playback_mode;
+        let mode = self.settings_ctl.settings.playback_mode;
         let task = cx.spawn(async move |this, cx| {
             // Probe alongside the remux attempt (the remux re-probes
             // internally before running `ffmpeg`) so a failure can be
@@ -4790,7 +4812,7 @@ impl VistoraView {
         let (tx, rx) = mpsc::channel::<playback_service::ServeOutcome>();
         start(tx);
         let media = media.clone();
-        let mode = self.settings.playback_mode;
+        let mode = self.settings_ctl.settings.playback_mode;
         let task = cx.spawn(async move |this, cx| {
             let outcome = cx.background_spawn(async move { rx.recv() }).await;
             let _ = this.update_in(cx, move |view, window, cx| {
@@ -4830,7 +4852,7 @@ impl VistoraView {
                                         label: subtitle_lang.clone(),
                                         // Seeded subtitle size (issue #55).
                                         size_percent: settings_service::sanitize_subtitle_size(
-                                            view.settings.subtitle_size,
+                                            view.settings_ctl.settings.subtitle_size,
                                         ),
                                     }
                                 });
@@ -4947,7 +4969,7 @@ impl VistoraView {
                     return;
                 }
                 EmbedPlan::ExternalOnly | EmbedPlan::Unknown => {
-                    let mode = self.settings.playback_mode;
+                    let mode = self.settings_ctl.settings.playback_mode;
                     let decision = decide(mode, assessment.plan, None, None);
                     if !self.apply_decision(media, decision, cx) {
                         self.show_reason(
@@ -5011,7 +5033,7 @@ impl VistoraView {
         let media = media.clone();
         let target = target.to_string();
         let path = std::path::PathBuf::from(&target);
-        let mode = self.settings.playback_mode;
+        let mode = self.settings_ctl.settings.playback_mode;
         let task = cx.spawn(async move |this, cx| {
             // Codecs (existing reconciliation) plus chapters
             // (issue #67) in the same background pass: one extra
@@ -5138,7 +5160,7 @@ impl VistoraView {
                     // IntegratedOnly mode — never a silent external
                     // launch. AlwaysExternal never reaches the
                     // embedded path; keep its explicit meaning.
-                    let mode = self.settings.playback_mode;
+                    let mode = self.settings_ctl.settings.playback_mode;
                     if mode == PlaybackMode::AlwaysExternal {
                         self.play_external(media, cx);
                     } else {
@@ -5161,12 +5183,13 @@ impl VistoraView {
         self.player_ctl.player_media = Some(media.clone());
         let subtitle_available = subtitle_track.is_some();
         let (volume, muted, speed, audio_track, subtitle_size, subtitle_delay) =
-            seeded_player_prefs(&self.settings);
+            seeded_player_prefs(&self.settings_ctl.settings);
         let (has_next_episode, has_prev_episode) = self.episode_nav_flags_for(media);
         self.player_state = PlayerUiState {
             title: media.title.clone(),
             can_embed: true,
-            external_allowed: self.settings.playback_mode != PlaybackMode::IntegratedOnly,
+            external_allowed: self.settings_ctl.settings.playback_mode
+                != PlaybackMode::IntegratedOnly,
             buffering: true,
             subtitle_available,
             subtitle_note: subtitle_error.clone(),
@@ -5316,7 +5339,7 @@ impl VistoraView {
         self.player_ctl.player_session_started_at = None;
         self.player_ctl.player_prefs_apply_stage = 0;
         self.player_ctl.player_audio_track_seed_pending = false;
-        self.player_ctl.player_rate = self.settings.playback_speed;
+        self.player_ctl.player_rate = self.settings_ctl.settings.playback_speed;
         self.player_state = PlayerUiState::default();
     }
 
@@ -5439,7 +5462,7 @@ impl VistoraView {
         if self.profile_boot_error.is_some() {
             return; // issue #51: blocked boot writes no settings
         }
-        if let Err(error) = settings_service::save(&self.settings) {
+        if let Err(error) = settings_service::save(&self.settings_ctl.settings) {
             tracing::warn!("could not persist playback prefs: {error}");
         }
     }
@@ -5460,9 +5483,9 @@ impl VistoraView {
         if self.player_ctl.player_media.is_none() {
             return;
         }
-        self.settings.player_volume =
+        self.settings_ctl.settings.player_volume =
             settings_service::sanitize_player_volume(self.player_state.volume);
-        self.settings.player_muted = self.player_state.muted;
+        self.settings_ctl.settings.player_muted = self.player_state.muted;
         self.save_player_settings_quiet();
     }
 
@@ -5470,7 +5493,8 @@ impl VistoraView {
     /// on the CycleSpeed press (see [`Self::persist_player_volume_muted`]
     /// for why speed differs from volume/muted).
     fn persist_playback_speed(&mut self, speed: f32) {
-        self.settings.playback_speed = settings_service::sanitize_playback_speed(speed);
+        self.settings_ctl.settings.playback_speed =
+            settings_service::sanitize_playback_speed(speed);
         self.save_player_settings_quiet();
     }
 
@@ -5480,17 +5504,17 @@ impl VistoraView {
     /// speculatively on session open. The per-title subtitle-pref
     /// intent flag is set by the command handlers, unchanged.
     fn persist_subtitle_size(&mut self, size: u32) {
-        store_subtitle_size_pref(&mut self.settings, size);
+        store_subtitle_size_pref(&mut self.settings_ctl.settings, size);
         self.save_player_settings_quiet();
     }
 
     fn persist_subtitle_delay(&mut self, delay: f64) {
-        store_subtitle_delay_pref(&mut self.settings, delay);
+        store_subtitle_delay_pref(&mut self.settings_ctl.settings, delay);
         self.save_player_settings_quiet();
     }
 
     fn persist_audio_track(&mut self, index: usize) {
-        store_audio_track_pref(&mut self.settings, index);
+        store_audio_track_pref(&mut self.settings_ctl.settings, index);
         self.save_player_settings_quiet();
     }
 
@@ -5504,7 +5528,7 @@ impl VistoraView {
         if self.pin_gate.is_some() || self.profile_boot_error.is_some() {
             return;
         }
-        self.settings.catalog_filters = self.explore_ctl.catalog_filters.normalized();
+        self.settings_ctl.settings.catalog_filters = self.explore_ctl.catalog_filters.normalized();
         self.save_player_settings_quiet();
     }
 
@@ -5514,7 +5538,11 @@ impl VistoraView {
         if self.pin_gate.is_some() || self.profile_boot_error.is_some() {
             return;
         }
-        if upsert_filter_preset(&mut self.settings.filter_presets, name, filters) {
+        if upsert_filter_preset(
+            &mut self.settings_ctl.settings.filter_presets,
+            name,
+            filters,
+        ) {
             self.save_player_settings_quiet();
         }
     }
@@ -5525,7 +5553,7 @@ impl VistoraView {
         if self.pin_gate.is_some() || self.profile_boot_error.is_some() {
             return;
         }
-        if remove_filter_preset(&mut self.settings.filter_presets, name) {
+        if remove_filter_preset(&mut self.settings_ctl.settings.filter_presets, name) {
             self.save_player_settings_quiet();
         }
     }
@@ -6184,7 +6212,9 @@ impl VistoraView {
         // pending and apply nothing — no UI pretends otherwise.
         if self.player_ctl.player_audio_track_seed_pending {
             if let Some(count) = snapshot.audio_count.filter(|count| *count > 0) {
-                if let Some(index) = seeded_audio_track(self.settings.audio_track, count) {
+                if let Some(index) =
+                    seeded_audio_track(self.settings_ctl.settings.audio_track, count)
+                {
                     self.eval_player_js(
                         cx,
                         &format!("window.__vistora?.selectAudioTrack({index})"),
@@ -6451,7 +6481,11 @@ impl VistoraView {
     /// IntegratedFallback mode (#72 dedup of the two latch sites in
     /// [`Self::apply_player_snapshot`]).
     fn latch_embed_failure(&mut self, note: String, reason: Option<String>) {
-        let offer = self.settings.playback_mode.allows_fallback_offer();
+        let offer = self
+            .settings_ctl
+            .settings
+            .playback_mode
+            .allows_fallback_offer();
         self.player_state.can_embed = false;
         self.player_state.embed_note = Some(note);
         self.player_state.external_allowed = offer;
@@ -6486,11 +6520,11 @@ impl VistoraView {
         cx: &mut Context<Self>,
     ) {
         let countdown_secs = settings_service::sanitize_autoplay_countdown_secs(
-            self.settings.autoplay_countdown_secs,
+            self.settings_ctl.settings.autoplay_countdown_secs,
         );
         match up_next_arm_action(
             should_autoplay_next_episode(
-                self.settings.autoplay_next_episode,
+                self.settings_ctl.settings.autoplay_next_episode,
                 true,
                 true,
                 next_media.play_target.is_some(),
@@ -6600,7 +6634,7 @@ impl VistoraView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.settings.autoplay_next_episode || !completed_transition {
+        if !self.settings_ctl.settings.autoplay_next_episode || !completed_transition {
             return;
         }
         if self.page != Page::Player
@@ -6644,7 +6678,7 @@ impl VistoraView {
                 if let Some(next) = episode_service::next_after_episode(series, coords.0, coords.1)
                 {
                     if should_autoplay_next_episode(
-                        self.settings.autoplay_next_episode,
+                        self.settings_ctl.settings.autoplay_next_episode,
                         completed_transition,
                         true,
                         media.play_target.is_some(),
@@ -6701,7 +6735,7 @@ impl VistoraView {
                 // completed state stays, no error is shown.
                 if let Some(next) = resolved.ok().flatten() {
                     if should_autoplay_next_episode(
-                        view.settings.autoplay_next_episode,
+                        view.settings_ctl.settings.autoplay_next_episode,
                         true,
                         true,
                         current.play_target.is_some(),
@@ -6766,13 +6800,17 @@ impl VistoraView {
         let (tx, rx) = mpsc::channel::<PlaybackEvent>();
         let title = media.title.clone();
         let mut request = PlayRequest::new(target, title);
-        request.quality_cap = self.settings.quality_cap;
-        request.player = Some(self.settings.player.clone());
+        request.quality_cap = self.settings_ctl.settings.quality_cap;
+        request.player = Some(self.settings_ctl.settings.player.clone());
         request
             .subtitle_lang
-            .clone_from(&self.settings.subtitle_lang);
-        request.ytdlp_bin.clone_from(&self.settings.ytdlp_bin);
-        request.vpn_iface.clone_from(&self.settings.vpn_iface);
+            .clone_from(&self.settings_ctl.settings.subtitle_lang);
+        request
+            .ytdlp_bin
+            .clone_from(&self.settings_ctl.settings.ytdlp_bin);
+        request
+            .vpn_iface
+            .clone_from(&self.settings_ctl.settings.vpn_iface);
         // `start_position` above already encodes the precedence
         // (pending fallback > history resume > beginning);
         // `start_args` re-checks finiteness/`> 1.0` downstream.
@@ -7581,20 +7619,20 @@ impl VistoraView {
             on_action: handlers.profile_action.clone(),
         };
         let storage = pages::settings::StorageSection {
-            cap_input: &self.settings_artwork_cap,
-            backup_input: &self.settings_backup_path,
-            confirm: self.storage_confirm,
-            message: self.storage_message.as_deref(),
+            cap_input: &self.settings_ctl.settings_artwork_cap,
+            backup_input: &self.settings_ctl.settings_backup_path,
+            confirm: self.settings_ctl.storage_confirm,
+            message: self.settings_ctl.storage_message.as_deref(),
             on_action: handlers.storage_action.clone(),
         };
         pages::settings::render(
-            &self.settings,
-            &self.settings_player,
-            &self.settings_subtitle,
-            &self.settings_library,
-            &self.settings_ytdlp,
-            &self.settings_tmdb,
-            &self.settings_vpn,
+            &self.settings_ctl.settings,
+            &self.settings_ctl.settings_player,
+            &self.settings_ctl.settings_subtitle,
+            &self.settings_ctl.settings_library,
+            &self.settings_ctl.settings_ytdlp,
+            &self.settings_ctl.settings_tmdb,
+            &self.settings_ctl.settings_vpn,
             self.diagnostics.as_ref(),
             &profiles,
             &storage,
@@ -7769,7 +7807,7 @@ impl VistoraView {
             &self.library_ctl.library_state,
             self.explore_ctl.catalog_filters.clone(),
             &watched_keys,
-            &self.settings.filter_presets,
+            &self.settings_ctl.settings.filter_presets,
             &self.explore_ctl.filter_preset_name,
             &handlers.save_filter_preset,
             &handlers.delete_filter_preset,
@@ -8044,7 +8082,7 @@ impl VistoraView {
                     &self.explore_ctl.catalog_filters,
                     &history_service::completed_watched_keys(&self.history),
                     &history_service::completed_episode_coords(&self.history),
-                    &self.settings.filter_presets,
+                    &self.settings_ctl.settings.filter_presets,
                     &self.explore_ctl.filter_preset_name,
                     &handlers.set_filters,
                     &handlers.save_filter_preset,
@@ -8061,7 +8099,7 @@ impl VistoraView {
                     &pages::library::DuplicatesView {
                         showing: self.library_ctl.duplicate_view,
                         groups: &duplicate_groups,
-                        hash_enabled: self.settings.hash_duplicates,
+                        hash_enabled: self.settings_ctl.settings.hash_duplicates,
                         hash_running: self.library_ctl.duplicate_hash_running,
                         hash_progress: self.library_ctl.duplicate_hash_progress,
                         hash_message: self.library_ctl.duplicate_hash_message.as_deref(),
@@ -8100,9 +8138,10 @@ impl VistoraView {
             let entity = entity.clone();
             Rc::new(move |_window, cx| {
                 entity.update(cx, |view, cx| {
-                    view.settings.playback_mode = view.settings.playback_mode.next();
-                    view.settings.embedded_player =
-                        view.settings.playback_mode != PlaybackMode::AlwaysExternal;
+                    view.settings_ctl.settings.playback_mode =
+                        view.settings_ctl.settings.playback_mode.next();
+                    view.settings_ctl.settings.embedded_player =
+                        view.settings_ctl.settings.playback_mode != PlaybackMode::AlwaysExternal;
                     cx.notify();
                 });
             })
@@ -8392,7 +8431,8 @@ impl VistoraView {
             let entity = entity.clone();
             Rc::new(move |_window, cx| {
                 entity.update(cx, |view, cx| {
-                    view.settings.hash_duplicates = !view.settings.hash_duplicates;
+                    view.settings_ctl.settings.hash_duplicates =
+                        !view.settings_ctl.settings.hash_duplicates;
                     cx.notify();
                 });
             })
@@ -8401,12 +8441,13 @@ impl VistoraView {
             let entity = entity.clone();
             Rc::new(move |_window, cx| {
                 entity.update(cx, |view, cx| {
-                    view.settings.quality_cap = match view.settings.quality_cap {
-                        None => Some(720),
-                        Some(720) => Some(1080),
-                        Some(1080) => Some(2160),
-                        _ => None,
-                    };
+                    view.settings_ctl.settings.quality_cap =
+                        match view.settings_ctl.settings.quality_cap {
+                            None => Some(720),
+                            Some(720) => Some(1080),
+                            Some(1080) => Some(2160),
+                            _ => None,
+                        };
                     cx.notify();
                 });
             })
@@ -8418,7 +8459,7 @@ impl VistoraView {
             let entity = entity.clone();
             Rc::new(move |_window, cx| {
                 entity.update(cx, |view, cx| {
-                    toggle_autoplay_next_episode(&mut view.settings);
+                    toggle_autoplay_next_episode(&mut view.settings_ctl.settings);
                     cx.notify();
                 });
             })
@@ -8427,9 +8468,9 @@ impl VistoraView {
             let entity = entity.clone();
             Rc::new(move |_window, cx| {
                 entity.update(cx, |view, cx| {
-                    view.settings.autoplay_countdown_secs =
+                    view.settings_ctl.settings.autoplay_countdown_secs =
                         settings_service::next_autoplay_countdown_secs(
-                            view.settings.autoplay_countdown_secs,
+                            view.settings_ctl.settings.autoplay_countdown_secs,
                         );
                     cx.notify();
                 });
@@ -8439,8 +8480,8 @@ impl VistoraView {
             let entity = entity.clone();
             Rc::new(move |_window, cx| {
                 entity.update(cx, |view, cx| {
-                    let next = next_subtitle_size(view.settings.subtitle_size);
-                    store_subtitle_size_pref(&mut view.settings, next);
+                    let next = next_subtitle_size(view.settings_ctl.settings.subtitle_size);
+                    store_subtitle_size_pref(&mut view.settings_ctl.settings, next);
                     cx.notify();
                 });
             })
@@ -8449,8 +8490,9 @@ impl VistoraView {
             let entity = entity.clone();
             Rc::new(move |_window, cx| {
                 entity.update(cx, |view, cx| {
-                    let next = next_subtitle_offset(view.settings.subtitle_delay_secs, -0.5);
-                    store_subtitle_delay_pref(&mut view.settings, next);
+                    let next =
+                        next_subtitle_offset(view.settings_ctl.settings.subtitle_delay_secs, -0.5);
+                    store_subtitle_delay_pref(&mut view.settings_ctl.settings, next);
                     cx.notify();
                 });
             })
@@ -8459,8 +8501,9 @@ impl VistoraView {
             let entity = entity.clone();
             Rc::new(move |_window, cx| {
                 entity.update(cx, |view, cx| {
-                    let next = next_subtitle_offset(view.settings.subtitle_delay_secs, 0.5);
-                    store_subtitle_delay_pref(&mut view.settings, next);
+                    let next =
+                        next_subtitle_offset(view.settings_ctl.settings.subtitle_delay_secs, 0.5);
+                    store_subtitle_delay_pref(&mut view.settings_ctl.settings, next);
                     cx.notify();
                 });
             })
@@ -8675,12 +8718,13 @@ impl VistoraView {
         };
         match settings_service::load_for_boot() {
             Ok(loaded) => {
-                self.settings = loaded;
+                self.settings_ctl.settings = loaded;
                 self.seed_settings_inputs(window, cx);
                 // Issue #61: only now (gate cleared) does the persisted
                 // filter set load into the view; re-seed the
                 // search-within field from its restored query.
-                self.explore_ctl.catalog_filters = self.settings.catalog_filters.clone();
+                self.explore_ctl.catalog_filters =
+                    self.settings_ctl.settings.catalog_filters.clone();
                 let query = self.explore_ctl.catalog_filters.query.clone();
                 let explore_query = self.explore_ctl.explore_query.clone();
                 explore_query.update(cx, |state, cx| {
@@ -8689,7 +8733,7 @@ impl VistoraView {
             }
             Err(error) => {
                 let message = error.to_string();
-                self.settings = UserSettings {
+                self.settings_ctl.settings = UserSettings {
                     profile: gate.slug.clone(),
                     ..UserSettings::default()
                 };
@@ -8725,36 +8769,55 @@ impl VistoraView {
         self.load_trending(cx);
     }
 
-    /// Re-seed the retained settings form fields from `self.settings`
+    /// Re-seed the retained settings form fields from `self.settings_ctl.settings`
     /// (used when the PIN gate unlocks: the form was built from the
     /// blank locked placeholder). `set_value` emits no `Change` event,
     /// so no debounce/search side effects fire.
     fn seed_settings_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let seed = [
-            (self.settings_player.clone(), self.settings.player.clone()),
             (
-                self.settings_subtitle.clone(),
-                self.settings.subtitle_lang.clone().unwrap_or_default(),
+                self.settings_ctl.settings_player.clone(),
+                self.settings_ctl.settings.player.clone(),
             ),
             (
-                self.settings_library.clone(),
-                self.settings.library_dirs.join("; "),
+                self.settings_ctl.settings_subtitle.clone(),
+                self.settings_ctl
+                    .settings
+                    .subtitle_lang
+                    .clone()
+                    .unwrap_or_default(),
             ),
             (
-                self.settings_ytdlp.clone(),
-                self.settings.ytdlp_bin.clone().unwrap_or_default(),
+                self.settings_ctl.settings_library.clone(),
+                self.settings_ctl.settings.library_dirs.join("; "),
             ),
             (
-                self.settings_tmdb.clone(),
-                self.settings.tmdb_api_key.clone().unwrap_or_default(),
+                self.settings_ctl.settings_ytdlp.clone(),
+                self.settings_ctl
+                    .settings
+                    .ytdlp_bin
+                    .clone()
+                    .unwrap_or_default(),
             ),
             (
-                self.settings_vpn.clone(),
-                self.settings.vpn_iface.clone().unwrap_or_default(),
+                self.settings_ctl.settings_tmdb.clone(),
+                self.settings_ctl
+                    .settings
+                    .tmdb_api_key
+                    .clone()
+                    .unwrap_or_default(),
             ),
             (
-                self.settings_artwork_cap.clone(),
-                self.settings.artwork_cache_cap_mib.to_string(),
+                self.settings_ctl.settings_vpn.clone(),
+                self.settings_ctl
+                    .settings
+                    .vpn_iface
+                    .clone()
+                    .unwrap_or_default(),
+            ),
+            (
+                self.settings_ctl.settings_artwork_cap.clone(),
+                self.settings_ctl.settings.artwork_cache_cap_mib.to_string(),
             ),
         ];
         for (input, value) in seed {
@@ -8918,33 +8981,33 @@ impl VistoraView {
     ) {
         use pages::settings::{StorageAction, StorageConfirm};
         if let Some(error) = self.profile_boot_error.clone() {
-            self.storage_message = Some(error);
+            self.settings_ctl.storage_message = Some(error);
             cx.notify();
             return;
         }
         if self.pin_gate.is_some() {
-            self.storage_message = Some("Unlock the profile PIN first".to_string());
+            self.settings_ctl.storage_message = Some("Unlock the profile PIN first".to_string());
             cx.notify();
             return;
         }
         match action {
             StorageAction::BeginClearArtwork => {
-                self.storage_confirm = Some(StorageConfirm::ClearArtwork);
-                self.storage_message = None;
+                self.settings_ctl.storage_confirm = Some(StorageConfirm::ClearArtwork);
+                self.settings_ctl.storage_message = None;
             }
             StorageAction::BeginClearTvmaze => {
-                self.storage_confirm = Some(StorageConfirm::ClearTvmaze);
-                self.storage_message = None;
+                self.settings_ctl.storage_confirm = Some(StorageConfirm::ClearTvmaze);
+                self.settings_ctl.storage_message = None;
             }
             StorageAction::BeginCleanTemps => {
-                self.storage_confirm = Some(StorageConfirm::CleanTemps);
-                self.storage_message = None;
+                self.settings_ctl.storage_confirm = Some(StorageConfirm::CleanTemps);
+                self.settings_ctl.storage_message = None;
             }
             StorageAction::BeginImport => {
-                self.storage_confirm = Some(StorageConfirm::ImportBackup);
-                self.storage_message = None;
+                self.settings_ctl.storage_confirm = Some(StorageConfirm::ImportBackup);
+                self.settings_ctl.storage_message = None;
             }
-            StorageAction::CancelConfirm => self.storage_confirm = None,
+            StorageAction::CancelConfirm => self.settings_ctl.storage_confirm = None,
             StorageAction::ConfirmClearArtwork => {
                 self.spawn_storage_op(cx, false, move || {
                     storage_service::clear_artwork_cache()
@@ -8992,7 +9055,7 @@ impl VistoraView {
     /// The backup path field resolved against the active state dir
     /// (blank means the default beside the state files).
     fn backup_path_from_input(&self, cx: &mut Context<Self>) -> std::path::PathBuf {
-        let input = Self::input_value(&self.settings_backup_path.clone(), cx);
+        let input = Self::input_value(&self.settings_ctl.settings_backup_path.clone(), cx);
         storage_service::resolve_backup_path(&input, &crate::backup::default_state_dir())
     }
 
@@ -9008,13 +9071,13 @@ impl VistoraView {
         reload_state: bool,
         work: impl FnOnce() -> super::services::error::Result<String> + Send + 'static,
     ) {
-        self.storage_confirm = None;
-        self.storage_message = Some("Working…".to_string());
+        self.settings_ctl.storage_confirm = None;
+        self.settings_ctl.storage_message = Some("Working…".to_string());
         let task = cx.spawn(async move |this, cx| {
             let result = cx.background_spawn(async move { work() }).await;
             let _ = this.update_in(cx, move |view, window, cx| {
                 let succeeded = result.is_ok();
-                view.storage_message = Some(match &result {
+                view.settings_ctl.storage_message = Some(match &result {
                     Ok(message) => message.clone(),
                     Err(error) => format!("Storage operation failed: {error}"),
                 });
@@ -9023,12 +9086,13 @@ impl VistoraView {
                     // this process even if the imported settings
                     // file names another profile (backups are
                     // active-profile state; see storage docs).
-                    let active_slug = view.settings.profile.clone();
+                    let active_slug = view.settings_ctl.settings.profile.clone();
                     let mut loaded = settings_service::load();
                     loaded.profile = active_slug;
-                    view.settings = loaded;
+                    view.settings_ctl.settings = loaded;
                     view.seed_settings_inputs(window, cx);
-                    view.explore_ctl.catalog_filters = view.settings.catalog_filters.clone();
+                    view.explore_ctl.catalog_filters =
+                        view.settings_ctl.settings.catalog_filters.clone();
                     view.search_ctl.recent = search_recents::list();
                     view.watchlist = visibility_service::visible_watchlist_items(
                         watchlist_service::list(),
@@ -9136,16 +9200,16 @@ impl VistoraView {
         let read = |input: &Entity<InputState>, cx: &mut Context<Self>| {
             input.read(cx).value().trim().to_string()
         };
-        let library_raw = read(&self.settings_library.clone(), cx);
+        let library_raw = read(&self.settings_ctl.settings_library.clone(), cx);
         // Issue #68: an unparseable cap keeps the current value and
         // is reported in the saved-status line below (never silent).
-        let cap_parsed = read(&self.settings_artwork_cap.clone(), cx).parse::<u32>();
+        let cap_parsed = read(&self.settings_ctl.settings_artwork_cap.clone(), cx).parse::<u32>();
         let cap_invalid = cap_parsed.is_err();
         let settings = UserSettings {
-            player: read(&self.settings_player.clone(), cx),
-            quality_cap: self.settings.quality_cap,
+            player: read(&self.settings_ctl.settings_player.clone(), cx),
+            quality_cap: self.settings_ctl.settings.quality_cap,
             subtitle_lang: {
-                let value = read(&self.settings_subtitle.clone(), cx);
+                let value = read(&self.settings_ctl.settings_subtitle.clone(), cx);
                 if value.is_empty() {
                     None
                 } else {
@@ -9158,7 +9222,7 @@ impl VistoraView {
                 .filter(|dir| !dir.is_empty())
                 .collect(),
             ytdlp_bin: {
-                let value = read(&self.settings_ytdlp.clone(), cx);
+                let value = read(&self.settings_ctl.settings_ytdlp.clone(), cx);
                 if value.is_empty() {
                     None
                 } else {
@@ -9166,7 +9230,7 @@ impl VistoraView {
                 }
             },
             tmdb_api_key: {
-                let value = read(&self.settings_tmdb.clone(), cx);
+                let value = read(&self.settings_ctl.settings_tmdb.clone(), cx);
                 if value.is_empty() {
                     None
                 } else {
@@ -9174,56 +9238,58 @@ impl VistoraView {
                 }
             },
             vpn_iface: {
-                let value = read(&self.settings_vpn.clone(), cx);
+                let value = read(&self.settings_ctl.settings_vpn.clone(), cx);
                 if value.is_empty() {
                     None
                 } else {
                     Some(value)
                 }
             },
-            playback_mode: self.settings.playback_mode,
-            embedded_player: self.settings.playback_mode != PlaybackMode::AlwaysExternal,
+            playback_mode: self.settings_ctl.settings.playback_mode,
+            embedded_player: self.settings_ctl.settings.playback_mode
+                != PlaybackMode::AlwaysExternal,
             // Legacy/ignored field (see settings_service): blocking is
             // always on, so saves always write `true`.
             safe_filter: true,
             // Issue #55: toggled on the settings page above (the
             // handler flips this same field); the form save writes it.
-            autoplay_next_episode: self.settings.autoplay_next_episode,
-            autoplay_countdown_secs: self.settings.autoplay_countdown_secs,
+            autoplay_next_episode: self.settings_ctl.settings.autoplay_next_episode,
+            autoplay_countdown_secs: self.settings_ctl.settings.autoplay_countdown_secs,
             // No profile switcher UI this slice: preserve the active
             // profile so a form save stays in the profile's own file.
-            profile: self.settings.profile.clone(),
+            profile: self.settings_ctl.settings.profile.clone(),
             // Playback prefs (issues #36/#55): speed/volume/muted are
             // changed only in the player, audio/subtitle defaults in
             // the player or the settings rows above — preserve the
             // in-memory values so a form save never silently resets
             // any of them (normalized() sanitizes on the way out).
-            playback_speed: self.settings.playback_speed,
-            player_volume: self.settings.player_volume,
-            player_muted: self.settings.player_muted,
-            audio_track: self.settings.audio_track,
-            subtitle_size: self.settings.subtitle_size,
-            subtitle_delay_secs: self.settings.subtitle_delay_secs,
+            playback_speed: self.settings_ctl.settings.playback_speed,
+            player_volume: self.settings_ctl.settings.player_volume,
+            player_muted: self.settings_ctl.settings.player_muted,
+            audio_track: self.settings_ctl.settings.audio_track,
+            subtitle_size: self.settings_ctl.settings.subtitle_size,
+            subtitle_delay_secs: self.settings_ctl.settings.subtitle_delay_secs,
             // Issue #61: preserve the in-memory filter set/presets so
             // a form save never silently resets them (normalized()
             // sanitizes on the way out).
-            catalog_filters: self.settings.catalog_filters.clone(),
-            filter_presets: self.settings.filter_presets.clone(),
+            catalog_filters: self.settings_ctl.settings.catalog_filters.clone(),
+            filter_presets: self.settings_ctl.settings.filter_presets.clone(),
             // Issue #62: preserve the in-memory hashing opt-in (the
             // Duplicates-view toggle persists it immediately; the
             // Settings row flips this same field for the next save).
-            hash_duplicates: self.settings.hash_duplicates,
+            hash_duplicates: self.settings_ctl.settings.hash_duplicates,
             // Issue #68: the cap is a form field like the others; an
             // unparseable entry keeps the current value (sanitized
             // on the way out) rather than failing the whole save.
-            artwork_cache_cap_mib: cap_parsed.map_or(self.settings.artwork_cache_cap_mib, |mib| {
-                settings_service::sanitize_artwork_cache_cap_mib(mib)
-            }),
+            artwork_cache_cap_mib: cap_parsed
+                .map_or(self.settings_ctl.settings.artwork_cache_cap_mib, |mib| {
+                    settings_service::sanitize_artwork_cache_cap_mib(mib)
+                }),
         }
         .normalized();
         match settings_service::save(&settings) {
             Ok(()) => {
-                self.settings = settings;
+                self.settings_ctl.settings = settings;
                 self.set_status(if cap_invalid {
                     "Settings saved (artwork cap kept: not a number)"
                 } else {
