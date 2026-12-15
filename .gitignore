@@ -3,3 +3,6 @@
 # Runtime state dir (history/settings/TVMaze cache) created next to the
 # binary when no HOME/XDG state home resolves (e.g. PowerShell on Windows).
 /playr/
+
+# Figma exports/design sources (owner-managed, not versioned)
+/figma/
