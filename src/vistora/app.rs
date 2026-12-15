@@ -2629,6 +2629,145 @@ struct SettingsFormState {
     storage_message: Option<String>,
 }
 
+impl SettingsFormState {
+    /// Build the settings to persist from the form field strings
+    /// (issue #84 slice 17).
+    ///
+    /// Moved verbatim from `VistoraView::save_settings`: the string
+    /// parameters replace the entity reads (the shell reads and trims
+    /// each input, then passes the trimmed text here), every
+    /// in-memory field the form does not edit is preserved from
+    /// `self.settings`, and the result is `normalized()`. The cap
+    /// parameter arrives already trimmed by the shell and is parsed
+    /// as-is. Returns the normalized settings together with whether
+    /// the cap failed to parse (an unparseable cap keeps the current
+    /// value and is reported in the saved-status line, never silent).
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "one parameter per retained settings-form field, mirroring the shell's entity reads (issue #84 slice 17)"
+    )]
+    fn collect_form(
+        &self,
+        player: &str,
+        subtitle: &str,
+        library_raw: &str,
+        ytdlp: &str,
+        tmdb: &str,
+        vpn: &str,
+        artwork_cap_raw: &str,
+    ) -> (UserSettings, bool) {
+        // Issue #68: an unparseable cap keeps the current value and
+        // is reported in the saved-status line below (never silent).
+        let cap_parsed = artwork_cap_raw.parse::<u32>();
+        let cap_invalid = cap_parsed.is_err();
+        let settings = UserSettings {
+            player: player.to_string(),
+            quality_cap: self.settings.quality_cap,
+            subtitle_lang: if subtitle.is_empty() {
+                None
+            } else {
+                Some(subtitle.to_string())
+            },
+            library_dirs: library_raw
+                .split(';')
+                .map(|dir| dir.trim().to_string())
+                .filter(|dir| !dir.is_empty())
+                .collect(),
+            ytdlp_bin: if ytdlp.is_empty() {
+                None
+            } else {
+                Some(ytdlp.to_string())
+            },
+            tmdb_api_key: if tmdb.is_empty() {
+                None
+            } else {
+                Some(tmdb.to_string())
+            },
+            vpn_iface: if vpn.is_empty() {
+                None
+            } else {
+                Some(vpn.to_string())
+            },
+            playback_mode: self.settings.playback_mode,
+            embedded_player: self.settings.embedded_player,
+            // Legacy/ignored field (see settings_service): blocking is
+            // always on, so saves always write `true`.
+            safe_filter: true,
+            // Issue #55: toggled on the settings page above (the
+            // handler flips this same field); the form save writes it.
+            autoplay_next_episode: self.settings.autoplay_next_episode,
+            autoplay_countdown_secs: self.settings.autoplay_countdown_secs,
+            // No profile switcher UI this slice: preserve the active
+            // profile so a form save stays in the profile's own file.
+            profile: self.settings.profile.clone(),
+            // Playback prefs (issues #36/#55): speed/volume/muted are
+            // changed only in the player, audio/subtitle defaults in
+            // the player or the settings rows above — preserve the
+            // in-memory values so a form save never silently resets
+            // any of them (normalized() sanitizes on the way out).
+            playback_speed: self.settings.playback_speed,
+            player_volume: self.settings.player_volume,
+            player_muted: self.settings.player_muted,
+            audio_track: self.settings.audio_track,
+            subtitle_size: self.settings.subtitle_size,
+            subtitle_delay_secs: self.settings.subtitle_delay_secs,
+            // Issue #61: preserve the in-memory filter set/presets so
+            // a form save never silently resets them (normalized()
+            // sanitizes on the way out).
+            catalog_filters: self.settings.catalog_filters.clone(),
+            filter_presets: self.settings.filter_presets.clone(),
+            // Issue #62: preserve the in-memory hashing opt-in (the
+            // Duplicates-view toggle persists it immediately; the
+            // Settings row flips this same field for the next save).
+            hash_duplicates: self.settings.hash_duplicates,
+            // Issue #68: the cap is a form field like the others; an
+            // unparseable entry keeps the current value (sanitized
+            // on the way out) rather than failing the whole save.
+            artwork_cache_cap_mib: cap_parsed.map_or(
+                self.settings.artwork_cache_cap_mib,
+                settings_service::sanitize_artwork_cache_cap_mib,
+            ),
+        }
+        .normalized();
+        (settings, cap_invalid)
+    }
+
+    /// The `(input, value)` pairs that seed the retained settings
+    /// form fields from `self.settings` (issue #84 slice 17).
+    ///
+    /// Moved verbatim from `VistoraView::seed_settings_inputs`: the
+    /// shell applies each pair with `set_value`, in this order.
+    fn seed_pairs(&self) -> Vec<(Entity<InputState>, String)> {
+        vec![
+            (self.settings_player.clone(), self.settings.player.clone()),
+            (
+                self.settings_subtitle.clone(),
+                self.settings.subtitle_lang.clone().unwrap_or_default(),
+            ),
+            (
+                self.settings_library.clone(),
+                self.settings.library_dirs.join("; "),
+            ),
+            (
+                self.settings_ytdlp.clone(),
+                self.settings.ytdlp_bin.clone().unwrap_or_default(),
+            ),
+            (
+                self.settings_tmdb.clone(),
+                self.settings.tmdb_api_key.clone().unwrap_or_default(),
+            ),
+            (
+                self.settings_vpn.clone(),
+                self.settings.vpn_iface.clone().unwrap_or_default(),
+            ),
+            (
+                self.settings_artwork_cap.clone(),
+                self.settings.artwork_cache_cap_mib.to_string(),
+            ),
+        ]
+    }
+}
+
 /// Watchlist-cluster state (issue #84 slice 8: extracted
 /// verbatim from VistoraView; GPUI-spawning watchlist
 /// toggle/reload methods stay on the shell for now).
@@ -9153,53 +9292,7 @@ impl VistoraView {
     /// blank locked placeholder). `set_value` emits no `Change` event,
     /// so no debounce/search side effects fire.
     fn seed_settings_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let seed = [
-            (
-                self.settings_ctl.settings_player.clone(),
-                self.settings_ctl.settings.player.clone(),
-            ),
-            (
-                self.settings_ctl.settings_subtitle.clone(),
-                self.settings_ctl
-                    .settings
-                    .subtitle_lang
-                    .clone()
-                    .unwrap_or_default(),
-            ),
-            (
-                self.settings_ctl.settings_library.clone(),
-                self.settings_ctl.settings.library_dirs.join("; "),
-            ),
-            (
-                self.settings_ctl.settings_ytdlp.clone(),
-                self.settings_ctl
-                    .settings
-                    .ytdlp_bin
-                    .clone()
-                    .unwrap_or_default(),
-            ),
-            (
-                self.settings_ctl.settings_tmdb.clone(),
-                self.settings_ctl
-                    .settings
-                    .tmdb_api_key
-                    .clone()
-                    .unwrap_or_default(),
-            ),
-            (
-                self.settings_ctl.settings_vpn.clone(),
-                self.settings_ctl
-                    .settings
-                    .vpn_iface
-                    .clone()
-                    .unwrap_or_default(),
-            ),
-            (
-                self.settings_ctl.settings_artwork_cap.clone(),
-                self.settings_ctl.settings.artwork_cache_cap_mib.to_string(),
-            ),
-        ];
-        for (input, value) in seed {
+        for (input, value) in self.settings_ctl.seed_pairs() {
             input.update(cx, |state, cx| {
                 state.set_value(value, window, cx);
             });
@@ -9584,93 +9677,22 @@ impl VistoraView {
         let read = |input: &Entity<InputState>, cx: &mut Context<Self>| {
             input.read(cx).value().trim().to_string()
         };
+        let player = read(&self.settings_ctl.settings_player.clone(), cx);
+        let subtitle = read(&self.settings_ctl.settings_subtitle.clone(), cx);
         let library_raw = read(&self.settings_ctl.settings_library.clone(), cx);
-        // Issue #68: an unparseable cap keeps the current value and
-        // is reported in the saved-status line below (never silent).
-        let cap_parsed = read(&self.settings_ctl.settings_artwork_cap.clone(), cx).parse::<u32>();
-        let cap_invalid = cap_parsed.is_err();
-        let settings = UserSettings {
-            player: read(&self.settings_ctl.settings_player.clone(), cx),
-            quality_cap: self.settings_ctl.settings.quality_cap,
-            subtitle_lang: {
-                let value = read(&self.settings_ctl.settings_subtitle.clone(), cx);
-                if value.is_empty() {
-                    None
-                } else {
-                    Some(value)
-                }
-            },
-            library_dirs: library_raw
-                .split(';')
-                .map(|dir| dir.trim().to_string())
-                .filter(|dir| !dir.is_empty())
-                .collect(),
-            ytdlp_bin: {
-                let value = read(&self.settings_ctl.settings_ytdlp.clone(), cx);
-                if value.is_empty() {
-                    None
-                } else {
-                    Some(value)
-                }
-            },
-            tmdb_api_key: {
-                let value = read(&self.settings_ctl.settings_tmdb.clone(), cx);
-                if value.is_empty() {
-                    None
-                } else {
-                    Some(value)
-                }
-            },
-            vpn_iface: {
-                let value = read(&self.settings_ctl.settings_vpn.clone(), cx);
-                if value.is_empty() {
-                    None
-                } else {
-                    Some(value)
-                }
-            },
-            playback_mode: self.settings_ctl.settings.playback_mode,
-            embedded_player: self.settings_ctl.settings.playback_mode
-                != PlaybackMode::AlwaysExternal,
-            // Legacy/ignored field (see settings_service): blocking is
-            // always on, so saves always write `true`.
-            safe_filter: true,
-            // Issue #55: toggled on the settings page above (the
-            // handler flips this same field); the form save writes it.
-            autoplay_next_episode: self.settings_ctl.settings.autoplay_next_episode,
-            autoplay_countdown_secs: self.settings_ctl.settings.autoplay_countdown_secs,
-            // No profile switcher UI this slice: preserve the active
-            // profile so a form save stays in the profile's own file.
-            profile: self.settings_ctl.settings.profile.clone(),
-            // Playback prefs (issues #36/#55): speed/volume/muted are
-            // changed only in the player, audio/subtitle defaults in
-            // the player or the settings rows above — preserve the
-            // in-memory values so a form save never silently resets
-            // any of them (normalized() sanitizes on the way out).
-            playback_speed: self.settings_ctl.settings.playback_speed,
-            player_volume: self.settings_ctl.settings.player_volume,
-            player_muted: self.settings_ctl.settings.player_muted,
-            audio_track: self.settings_ctl.settings.audio_track,
-            subtitle_size: self.settings_ctl.settings.subtitle_size,
-            subtitle_delay_secs: self.settings_ctl.settings.subtitle_delay_secs,
-            // Issue #61: preserve the in-memory filter set/presets so
-            // a form save never silently resets them (normalized()
-            // sanitizes on the way out).
-            catalog_filters: self.settings_ctl.settings.catalog_filters.clone(),
-            filter_presets: self.settings_ctl.settings.filter_presets.clone(),
-            // Issue #62: preserve the in-memory hashing opt-in (the
-            // Duplicates-view toggle persists it immediately; the
-            // Settings row flips this same field for the next save).
-            hash_duplicates: self.settings_ctl.settings.hash_duplicates,
-            // Issue #68: the cap is a form field like the others; an
-            // unparseable entry keeps the current value (sanitized
-            // on the way out) rather than failing the whole save.
-            artwork_cache_cap_mib: cap_parsed
-                .map_or(self.settings_ctl.settings.artwork_cache_cap_mib, |mib| {
-                    settings_service::sanitize_artwork_cache_cap_mib(mib)
-                }),
-        }
-        .normalized();
+        let ytdlp = read(&self.settings_ctl.settings_ytdlp.clone(), cx);
+        let tmdb = read(&self.settings_ctl.settings_tmdb.clone(), cx);
+        let vpn = read(&self.settings_ctl.settings_vpn.clone(), cx);
+        let artwork_cap_raw = read(&self.settings_ctl.settings_artwork_cap.clone(), cx);
+        let (settings, cap_invalid) = self.settings_ctl.collect_form(
+            &player,
+            &subtitle,
+            &library_raw,
+            &ytdlp,
+            &tmdb,
+            &vpn,
+            &artwork_cap_raw,
+        );
         match settings_service::save(&settings) {
             Ok(()) => {
                 self.settings_ctl.settings = settings;
@@ -10634,6 +10656,277 @@ mod tests {
         assert!(
             !state.clear_recents(),
             "clearing an empty list reports no change"
+        );
+    }
+
+    /// Build a `SettingsFormState` with dummy input entities in a
+    /// headless GPUI window (the eight `Entity<InputState>` fields
+    /// cannot be constructed without a context; same harness shape
+    /// as `explore_state_fixture`). The eight entities are distinct
+    /// so `seed_pairs` entity identity is observable by index.
+    /// Gated on `vistora-tests`, which enables gpui-kit's
+    /// `test-support`.
+    #[cfg(feature = "vistora-tests")]
+    fn settings_form_state_fixture(cx: &mut gpui_kit::TestAppContext) -> super::SettingsFormState {
+        use gpui_kit::AppContext as _;
+
+        struct FixtureView;
+        impl gpui_kit::Render for FixtureView {
+            fn render(
+                &mut self,
+                _window: &mut gpui_kit::Window,
+                _cx: &mut gpui_kit::Context<Self>,
+            ) -> impl gpui_kit::IntoElement {
+                gpui_kit::div()
+            }
+        }
+
+        let mut created = None;
+        let _handle = cx.open_window(
+            gpui_kit::size(gpui_kit::px(320.), gpui_kit::px(240.)),
+            |window, cx| {
+                let view = cx.new(|_| FixtureView);
+                created = Some((
+                    cx.new(|cx| super::InputState::new(window, cx)),
+                    cx.new(|cx| super::InputState::new(window, cx)),
+                    cx.new(|cx| super::InputState::new(window, cx)),
+                    cx.new(|cx| super::InputState::new(window, cx)),
+                    cx.new(|cx| super::InputState::new(window, cx)),
+                    cx.new(|cx| super::InputState::new(window, cx)),
+                    cx.new(|cx| super::InputState::new(window, cx)),
+                    cx.new(|cx| super::InputState::new(window, cx)),
+                ));
+                gpui_kit::base::Root::new(view, window, cx)
+            },
+        );
+        let (
+            settings_player,
+            settings_subtitle,
+            settings_library,
+            settings_ytdlp,
+            settings_tmdb,
+            settings_vpn,
+            settings_artwork_cap,
+            settings_backup_path,
+        ) = created.expect("window builder ran");
+        super::SettingsFormState {
+            settings: super::UserSettings {
+                player: "mpv".to_string(),
+                subtitle_lang: None,
+                library_dirs: vec!["/a".to_string(), "/b".to_string()],
+                ytdlp_bin: Some("yt-dlp".to_string()),
+                tmdb_api_key: None,
+                vpn_iface: Some("wg0".to_string()),
+                artwork_cache_cap_mib: 256,
+                ..super::UserSettings::default()
+            },
+            settings_player,
+            settings_subtitle,
+            settings_library,
+            settings_ytdlp,
+            settings_tmdb,
+            settings_vpn,
+            settings_artwork_cap,
+            settings_backup_path,
+            storage_confirm: None,
+            storage_message: None,
+        }
+    }
+
+    #[cfg(feature = "vistora-tests")]
+    #[gpui_kit::test]
+    fn settings_collect_form_maps_field_strings(cx: &mut gpui_kit::TestAppContext) {
+        let state = settings_form_state_fixture(cx);
+
+        let (settings, cap_invalid) =
+            state.collect_form("mpv --fs", "en", "a; ;b ;", "yt-dlp", "", "wg0", "1024");
+
+        assert!(!cap_invalid, "a numeric cap parses cleanly");
+        assert_eq!(settings.player, "mpv --fs", "player comes from the field");
+        assert_eq!(
+            settings.subtitle_lang.as_deref(),
+            Some("en"),
+            "a present subtitle language maps to Some"
+        );
+        assert_eq!(
+            settings.library_dirs,
+            vec!["a".to_string(), "b".to_string()],
+            "blank library entries are dropped, order kept"
+        );
+        assert_eq!(
+            settings.ytdlp_bin.as_deref(),
+            Some("yt-dlp"),
+            "a present yt-dlp override maps to Some"
+        );
+        assert_eq!(
+            settings.tmdb_api_key, None,
+            "an empty TMDB key maps to None"
+        );
+        assert_eq!(
+            settings.vpn_iface.as_deref(),
+            Some("wg0"),
+            "a present VPN iface maps to Some"
+        );
+        assert_eq!(
+            settings.artwork_cache_cap_mib, 1024,
+            "a valid cap is taken from the field"
+        );
+    }
+
+    #[cfg(feature = "vistora-tests")]
+    #[gpui_kit::test]
+    fn settings_collect_form_preserves_in_memory_fields(cx: &mut gpui_kit::TestAppContext) {
+        let mut state = settings_form_state_fixture(cx);
+        state.settings.quality_cap = Some(720);
+        state.settings.playback_mode = super::PlaybackMode::AlwaysExternal;
+        state.settings.profile = "kids".to_string();
+        state.settings.playback_speed = 2.0;
+        state.settings.player_volume = 0.5;
+        state.settings.player_muted = true;
+        state.settings.autoplay_next_episode = true;
+        state.settings.autoplay_countdown_secs = 5;
+        state.settings.audio_track = Some(2);
+        state.settings.subtitle_size = 150;
+        state.settings.subtitle_delay_secs = 1.5;
+        state.settings.catalog_filters = super::CatalogFilters {
+            genres: vec!["Drama".to_string()],
+            min_rating: Some(7.0),
+            ..super::CatalogFilters::default()
+        };
+        state.settings.hash_duplicates = true;
+        let filters_before = state.settings.catalog_filters.clone();
+
+        let (settings, cap_invalid) = state.collect_form("mpv", "", "", "", "", "", "256");
+
+        assert!(!cap_invalid, "a numeric cap parses cleanly");
+        assert_eq!(
+            settings.quality_cap,
+            Some(720),
+            "the cycled quality cap is preserved"
+        );
+        assert_eq!(
+            settings.playback_mode,
+            super::PlaybackMode::AlwaysExternal,
+            "the playback mode is preserved"
+        );
+        assert!(
+            !settings.embedded_player,
+            "normalized derives embedded_player from the mode"
+        );
+        assert!(settings.safe_filter, "safe_filter always saves true");
+        assert_eq!(settings.profile, "kids", "the active profile is preserved");
+        assert_eq!(
+            settings.playback_speed, 2.0,
+            "the in-memory speed is preserved"
+        );
+        assert_eq!(
+            settings.player_volume, 0.5,
+            "the in-memory volume is preserved"
+        );
+        assert!(
+            settings.player_muted,
+            "the in-memory muted flag is preserved"
+        );
+        assert!(
+            settings.autoplay_next_episode,
+            "the autoplay-next toggle is preserved"
+        );
+        assert_eq!(
+            settings.autoplay_countdown_secs, 5,
+            "the autoplay countdown is preserved"
+        );
+        assert_eq!(
+            settings.audio_track,
+            Some(2),
+            "the preferred audio track is preserved"
+        );
+        assert_eq!(
+            settings.subtitle_size, 150,
+            "the preferred subtitle size is preserved"
+        );
+        assert_eq!(
+            settings.subtitle_delay_secs, 1.5,
+            "the preferred subtitle delay is preserved"
+        );
+        assert_eq!(
+            settings.catalog_filters, filters_before,
+            "the in-memory filter set is preserved"
+        );
+        assert_eq!(
+            settings.filter_presets, state.settings.filter_presets,
+            "the in-memory filter presets are preserved"
+        );
+        assert!(settings.hash_duplicates, "the hashing opt-in is preserved");
+    }
+
+    #[cfg(feature = "vistora-tests")]
+    #[gpui_kit::test]
+    fn settings_collect_form_empty_optionals_invalid_cap_and_normalized(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        let mut state = settings_form_state_fixture(cx);
+        state.settings.playback_speed = 99.0;
+        state.settings.subtitle_size = 10;
+
+        let (settings, cap_invalid) = state.collect_form("mpv", "", "", "", "", "", "abc");
+
+        assert!(cap_invalid, "a non-numeric cap is reported invalid");
+        assert_eq!(
+            settings.artwork_cache_cap_mib, 256,
+            "an unparseable cap keeps the current value"
+        );
+        assert_eq!(settings.subtitle_lang, None, "empty subtitle maps to None");
+        assert_eq!(settings.ytdlp_bin, None, "empty yt-dlp maps to None");
+        assert_eq!(settings.tmdb_api_key, None, "empty TMDB key maps to None");
+        assert_eq!(settings.vpn_iface, None, "empty VPN iface maps to None");
+        assert!(
+            settings.library_dirs.is_empty(),
+            "an empty library field yields no dirs"
+        );
+        assert_eq!(
+            settings.playback_speed, 4.0,
+            "normalized clamps the preserved speed to the bridge range"
+        );
+        assert_eq!(
+            settings.subtitle_size, 50,
+            "normalized clamps the preserved subtitle size to the bridge range"
+        );
+
+        let (settings, cap_invalid) = state.collect_form("mpv", "", "", "", "", "", "1");
+        assert!(!cap_invalid, "a numeric cap parses cleanly");
+        assert_eq!(
+            settings.artwork_cache_cap_mib, 16,
+            "a valid cap is sanitized up to the minimum"
+        );
+    }
+
+    #[cfg(feature = "vistora-tests")]
+    #[gpui_kit::test]
+    fn settings_seed_pairs_values_and_entities_in_order(cx: &mut gpui_kit::TestAppContext) {
+        let state = settings_form_state_fixture(cx);
+
+        let pairs = state.seed_pairs();
+
+        assert_eq!(pairs.len(), 7, "seven form fields are seeded");
+        assert_eq!(pairs[0].1, "mpv", "player seeds first");
+        assert_eq!(pairs[1].1, "", "a missing subtitle language seeds empty");
+        assert_eq!(pairs[2].1, "/a; /b", "library dirs join with '; '");
+        assert_eq!(pairs[3].1, "yt-dlp", "the yt-dlp override seeds");
+        assert_eq!(pairs[4].1, "", "a missing TMDB key seeds empty");
+        assert_eq!(pairs[5].1, "wg0", "the VPN iface seeds");
+        assert_eq!(pairs[6].1, "256", "the artwork cap seeds as its decimal");
+        assert_eq!(pairs[0].0, state.settings_player, "pair 0 targets player");
+        assert_eq!(
+            pairs[1].0, state.settings_subtitle,
+            "pair 1 targets subtitle"
+        );
+        assert_eq!(pairs[2].0, state.settings_library, "pair 2 targets library");
+        assert_eq!(pairs[3].0, state.settings_ytdlp, "pair 3 targets yt-dlp");
+        assert_eq!(pairs[4].0, state.settings_tmdb, "pair 4 targets TMDB");
+        assert_eq!(pairs[5].0, state.settings_vpn, "pair 5 targets VPN");
+        assert_eq!(
+            pairs[6].0, state.settings_artwork_cap,
+            "pair 6 targets the artwork cap"
         );
     }
 
