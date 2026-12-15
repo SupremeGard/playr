@@ -3692,8 +3692,8 @@ impl VistoraView {
                     format!("Removed “{}” from your watchlist", media.title)
                 });
             }
-            Err(message) => {
-                self.set_status_error(format!("Couldn’t update watchlist: {message}"));
+            Err(error) => {
+                self.set_status_error(format!("Couldn’t update watchlist: {error}"));
             }
         }
         cx.notify();

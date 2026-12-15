@@ -11,6 +11,7 @@ pub mod collections_service;
 pub mod command_palette;
 pub mod diagnostics_service;
 pub mod episode_service;
+pub mod error;
 pub mod history_service;
 pub mod library_index;
 pub mod library_service;

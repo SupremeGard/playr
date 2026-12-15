@@ -10,6 +10,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{json, Value};
 
+use super::error::{Result, ServiceError};
 use super::MediaRef;
 use crate::history;
 
@@ -165,8 +166,11 @@ pub fn contains(id: &str) -> bool {
 /// Add `media` (no-op when already saved). Committed to disk immediately.
 ///
 /// # Errors
-/// `Err(message)` when the file cannot be written.
-pub fn add(media: &MediaRef) -> Result<(), String> {
+/// `ServiceError::InvalidProfile` when `$PLAYR_PROFILE` is explicitly
+/// invalid, `ServiceError::Containment` when profile containment
+/// refuses the path, or `ServiceError::Io` / `ServiceError::Json`
+/// when the file cannot be written.
+pub fn add(media: &MediaRef) -> Result<()> {
     let mut items = list();
     if items.iter().any(|item| item.id == media.id) {
         return Ok(());
@@ -178,19 +182,21 @@ pub fn add(media: &MediaRef) -> Result<(), String> {
 /// Remove the entry with `id`.
 ///
 /// # Errors
-/// `Err(message)` when the file cannot be written.
-pub fn remove(id: &str) -> Result<(), String> {
+/// `ServiceError::InvalidProfile` when `$PLAYR_PROFILE` is explicitly
+/// invalid, `ServiceError::Containment` when profile containment
+/// refuses the path, or `ServiceError::Io` / `ServiceError::Json`
+/// when the file cannot be written.
+pub fn remove(id: &str) -> Result<()> {
     let mut items = list();
     items.retain(|item| item.id != id);
     save(&items)
 }
 
-fn save(items: &[WatchlistItem]) -> Result<(), String> {
+fn save(items: &[WatchlistItem]) -> Result<()> {
     if history::env_profile_is_explicitly_invalid() {
-        return Err(format!(
-            "invalid profile in ${} (expected a valid slug); refusing to save to the default profile",
-            history::PROFILE_ENV
-        ));
+        return Err(ServiceError::InvalidProfile {
+            env: history::PROFILE_ENV,
+        });
     }
     save_to(&watchlist_path(), items)
 }
@@ -199,17 +205,17 @@ fn save(items: &[WatchlistItem]) -> Result<(), String> {
 /// issue #51); the seam [`save`] delegates to. A symlinked
 /// `profiles/<slug>` ancestor of `path` is rejected before any
 /// directory creation or write.
-fn save_to(path: &Path, items: &[WatchlistItem]) -> Result<(), String> {
-    history::ensure_profile_containment(path)?;
+fn save_to(path: &Path, items: &[WatchlistItem]) -> Result<()> {
+    history::ensure_profile_containment(path).map_err(ServiceError::Containment)?;
     if let Some(parent) = path.parent() {
         if !parent.as_os_str().is_empty() {
-            fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+            fs::create_dir_all(parent)?;
         }
     }
     let value = Value::Array(items.iter().map(to_json).collect());
-    let text = serde_json::to_string_pretty(&value).map_err(|e| e.to_string())?;
-    crate::util::atomic_write_unique(path, format!("{text}\n").as_bytes(), false)
-        .map_err(|e| e.to_string())
+    let text = serde_json::to_string_pretty(&value)?;
+    crate::util::atomic_write_unique(path, format!("{text}\n").as_bytes(), false)?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -223,7 +229,7 @@ mod tests {
         let prefix = format!("{file_name}.corrupt-");
         let mut backups: Vec<PathBuf> = fs::read_dir(dir)
             .expect("read dir")
-            .filter_map(Result::ok)
+            .filter_map(std::result::Result::ok)
             .map(|entry| entry.path())
             .filter(|path| {
                 path.file_name()
@@ -340,6 +346,10 @@ mod tests {
 
         let result = save_to(&path, &[]);
         assert!(result.is_err(), "symlinked profile dir must be rejected");
+        assert!(
+            matches!(result, Err(ServiceError::Containment(_))),
+            "symlinked profile dir must fail with Containment: {result:?}"
+        );
         assert!(
             !outside.path().join("vistora-watchlist.json").exists(),
             "no write may escape through the symlink"
