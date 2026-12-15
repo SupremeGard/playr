@@ -46,9 +46,9 @@
 //! (`on_hover(false)`) or releasing outside it (`on_mouse_up_out`)
 //! cancels the preview without committing. The press/move/release
 //! decision is the pure `reduce_seek_drag` reducer; the one active
-//! drag lives in a thread-local slot keyed by title (GPUI handlers and
-//! renders run on the UI thread, and the stateless page render has no
-//! entity to retain it in), cleared on release/cancel. Precise seeking
+//! drag lives in the shell-owned [`PlayerUiState::seek_drag`] slot
+//! (#87), cleared on release/cancel when the shell reduces the
+//! forwarded [`PlayerCommand::SeekDrag`] event. Precise seeking
 //! is still offered through keyboard-focusable
 //! −10s/+10s `Button`s emitting `PlayerCommand::SeekTo`. Volume follows the
 //! button-only pattern (mute toggle plus −/+ `Button`s emitting
@@ -104,6 +104,10 @@ pub enum PlayerCommand {
     TogglePlay,
     /// Seek to this absolute position, in seconds.
     SeekTo(f64),
+    /// Seek-bar drag gesture (#87): shell reduces against
+    /// `PlayerUiState::seek_drag` at current duration; `Seek` outcome
+    /// seeks, `Preview`/`None` only repaint.
+    SeekDrag(SeekDragEvent),
     /// Set volume, normalized to `0.0..=1.0`.
     SetVolume(f32),
     /// Mute or unmute.
@@ -306,6 +310,10 @@ pub struct PlayerUiState {
     /// A valid loop always has `loop_a < loop_b` (see
     /// [`ab_marker_after_set`]).
     pub loop_b: Option<f64>,
+    /// In-flight seek-bar drag (#87): `Some` between press and
+    /// release/cancel; shell-owned single slot, page forwards pointer
+    /// events as [`PlayerCommand::SeekDrag`].
+    pub seek_drag: Option<SeekDragState>,
 }
 
 impl PlayerUiState {
@@ -340,6 +348,7 @@ impl PlayerUiState {
             show_chapters: false,
             loop_a: None,
             loop_b: None,
+            seek_drag: None,
         }
     }
 }
@@ -487,7 +496,7 @@ pub fn format_clock(secs: f64) -> String {
 /// are live: the format must be embeddable and the duration known
 /// and positive. Shared by the full player and the mini strip
 /// (issue #67) so both enable/disable identically.
-fn seek_controls_enabled(state: &PlayerUiState) -> bool {
+pub fn seek_controls_enabled(state: &PlayerUiState) -> bool {
     state.can_embed && state.duration_secs.is_finite() && state.duration_secs > 0.0
 }
 
@@ -673,18 +682,18 @@ fn seek_target_for_fraction(frac: f32, duration_secs: f64) -> Option<f64> {
 /// One in-flight seek-bar drag: the fraction sought on press and, once
 /// the pointer moves, the fraction currently being previewed.
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct SeekDragState {
+pub struct SeekDragState {
     /// Fraction (clamped to `0.0..=1.0`) already sought on mouse-down.
-    down_fraction: f32,
+    pub down_fraction: f32,
     /// Fraction being previewed, or `None` until the first move.
-    preview_fraction: Option<f32>,
+    pub preview_fraction: Option<f32>,
 }
 
 /// Pointer events fed to [`reduce_seek_drag`]. Fractions are `None` when
 /// the track geometry was unavailable (e.g. bounds not yet painted);
 /// the caller sends `Move` only while the left button is held.
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum SeekDragEvent {
+pub enum SeekDragEvent {
     /// Left press on the track (seek immediately, then preview moves).
     Down(Option<f32>),
     /// Left-button move over the track (preview only, never seeks).
@@ -698,7 +707,7 @@ enum SeekDragEvent {
 
 /// What a [`SeekDragEvent`] should do next.
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum SeekDragOutcome {
+pub enum SeekDragOutcome {
     /// Nothing: no command, no visible change.
     None,
     /// Issue one `SeekTo` at these seconds (press, or release-commit).
@@ -728,7 +737,7 @@ const fn clamped_fraction(frac: f32) -> Option<f32> {
 ///
 /// Unusable fractions/durations are no-ops that leave any active drag
 /// untouched (except `Up`/`Cancel`, which always end it).
-fn reduce_seek_drag(
+pub fn reduce_seek_drag(
     active: &mut Option<SeekDragState>,
     event: SeekDragEvent,
     duration_secs: f64,
@@ -780,71 +789,6 @@ fn reduce_seek_drag(
             *active = None;
             SeekDragOutcome::None
         }
-    }
-}
-
-/// The one active seek drag (see module docs): keyed by player title so a
-/// stale preview from another title is never shown. GPUI dispatches
-/// pointer events and renders on the UI thread, so a thread-local slot
-/// is the retention the stateless page render can read back — always
-/// cleared on release/cancel by [`reduce_active_seek_drag`].
-struct ActiveSeekDrag {
-    title: String,
-    state: SeekDragState,
-}
-
-thread_local! {
-    static ACTIVE_SEEK_DRAG: RefCell<Option<ActiveSeekDrag>> = const { RefCell::new(None) };
-}
-
-/// Snapshot of the active drag for `title`, if any.
-fn active_seek_drag(title: &str) -> Option<SeekDragState> {
-    ACTIVE_SEEK_DRAG.with(|slot| {
-        let slot = slot.borrow();
-        match slot.as_ref() {
-            Some(active) if active.title == title => Some(active.state),
-            _ => None,
-        }
-    })
-}
-
-/// Drop the active drag for `title`, if any.
-fn clear_active_seek_drag(title: &str) {
-    ACTIVE_SEEK_DRAG.with(|slot| {
-        let mut slot = slot.borrow_mut();
-        if matches!(slot.as_ref(), Some(active) if active.title == title) {
-            *slot = None;
-        }
-    });
-}
-
-/// Run one pointer event through [`reduce_seek_drag`] against the slot.
-fn reduce_active_seek_drag(
-    title: &str,
-    event: SeekDragEvent,
-    duration_secs: f64,
-) -> SeekDragOutcome {
-    ACTIVE_SEEK_DRAG.with(|slot| {
-        let mut slot = slot.borrow_mut();
-        let mut active = match slot.as_ref() {
-            Some(active) if active.title == title => Some(active.state),
-            _ => None,
-        };
-        let outcome = reduce_seek_drag(&mut active, event, duration_secs);
-        *slot = active.map(|state| ActiveSeekDrag {
-            title: title.to_string(),
-            state,
-        });
-        outcome
-    })
-}
-
-/// Cancel the active drag for `title` (leave/release-outside), refreshing
-/// the window so the preview reverts. No-op when no drag is active.
-fn cancel_active_seek_drag(title: &str, duration_secs: f64, window: &mut Window) {
-    if active_seek_drag(title).is_some() {
-        reduce_active_seek_drag(title, SeekDragEvent::Cancel, duration_secs);
-        window.refresh();
     }
 }
 
@@ -962,16 +906,11 @@ fn seek_bar_with_id(
     bar_id: &'static str,
 ) -> impl IntoElement {
     let seek_enabled = seek_controls_enabled(state);
-    if !seek_enabled {
-        clear_active_seek_drag(&state.title);
-    }
     let fraction = if seek_enabled {
-        display_fraction(state, active_seek_drag(&state.title))
+        display_fraction(state, state.seek_drag)
     } else {
         display_fraction(state, None)
     };
-    let duration_secs = state.duration_secs;
-    let title = state.title.clone();
     // Track bounds captured at prepaint (children[0] below) and read by
     // the mouse handlers from the same render's element tree.
     let bounds_slot: Rc<RefCell<Option<Bounds<Pixels>>>> = Rc::new(RefCell::new(None));
@@ -980,12 +919,10 @@ fn seek_bar_with_id(
     let move_slot = Rc::clone(&bounds_slot);
     let up_slot = Rc::clone(&bounds_slot);
     let down_handler = on_command.clone();
-    let down_title = title.clone();
-    let move_title = title.clone();
+    let move_handler = on_command.clone();
     let up_handler = on_command.clone();
-    let up_title = title.clone();
-    let up_out_title = title.clone();
-    let hover_title = title;
+    let up_out_handler = on_command.clone();
+    let hover_handler = on_command.clone();
     let mut hit_div = div().w_full().py_2();
     if seek_enabled {
         hit_div = hit_div.cursor_pointer();
@@ -1004,60 +941,48 @@ fn seek_bar_with_id(
                     return;
                 }
                 let frac = track_fraction(&down_slot, event.position.x);
-                if let SeekDragOutcome::Seek(target) =
-                    reduce_active_seek_drag(&down_title, SeekDragEvent::Down(frac), duration_secs)
-                {
-                    down_handler(PlayerCommand::SeekTo(target), window, cx);
-                }
+                down_handler(
+                    PlayerCommand::SeekDrag(SeekDragEvent::Down(frac)),
+                    window,
+                    cx,
+                );
             },
         )
-        .on_mouse_move(move |event: &MouseMoveEvent, window, _cx| {
+        .on_mouse_move(move |event: &MouseMoveEvent, window, cx| {
             // `on_mouse_move` fires bubble-phase over the hit area only;
             // leaving the area mid-drag stops these and cancels via
             // `on_hover` below instead.
             if !event.dragging() {
                 // Clear a stale drag whose release was never delivered
                 // (e.g. released outside the window); no-op normally.
-                cancel_active_seek_drag(&move_title, duration_secs, window);
+                move_handler(PlayerCommand::SeekDrag(SeekDragEvent::Cancel), window, cx);
                 return;
             }
             let frac = track_fraction(&move_slot, event.position.x);
-            if let SeekDragOutcome::Preview(_) =
-                reduce_active_seek_drag(&move_title, SeekDragEvent::Move(frac), duration_secs)
-            {
-                window.refresh();
-            }
+            move_handler(
+                PlayerCommand::SeekDrag(SeekDragEvent::Move(frac)),
+                window,
+                cx,
+            );
         })
         .on_mouse_up(
             MouseButton::Left,
             move |event: &MouseUpEvent, window, cx| {
-                let was_previewing = active_seek_drag(&up_title)
-                    .and_then(|drag| drag.preview_fraction)
-                    .is_some();
                 let frac = track_fraction(&up_slot, event.position.x);
-                if let SeekDragOutcome::Seek(target) =
-                    reduce_active_seek_drag(&up_title, SeekDragEvent::Up(frac), duration_secs)
-                {
-                    up_handler(PlayerCommand::SeekTo(target), window, cx);
-                }
-                if was_previewing {
-                    // Revert the fill/label from preview to the (possibly
-                    // just-committed) position on the next frame.
-                    window.refresh();
-                }
+                up_handler(PlayerCommand::SeekDrag(SeekDragEvent::Up(frac)), window, cx);
             },
         )
         .on_mouse_up_out(
             MouseButton::Left,
             // Released outside the hit area: cancel, never commit.
-            move |_event: &MouseUpEvent, window, _cx| {
-                cancel_active_seek_drag(&up_out_title, duration_secs, window);
+            move |_event: &MouseUpEvent, window, cx| {
+                up_out_handler(PlayerCommand::SeekDrag(SeekDragEvent::Cancel), window, cx);
             },
         )
-        .on_hover(move |hovered: &bool, window, _cx| {
+        .on_hover(move |hovered: &bool, window, cx| {
             // Left the hit area mid-drag: revert the preview.
             if !*hovered {
-                cancel_active_seek_drag(&hover_title, duration_secs, window);
+                hover_handler(PlayerCommand::SeekDrag(SeekDragEvent::Cancel), window, cx);
             }
         })
         .child(seek_track(state, fraction, cx))
@@ -1633,10 +1558,7 @@ fn transport_controls(
         div()
             .text_sm()
             .text_color(cx.theme().foreground)
-            .child(format_clock(display_position_secs(
-                state,
-                active_seek_drag(&state.title),
-            )))
+            .child(format_clock(display_position_secs(state, state.seek_drag)))
             .into_any_element(),
         div()
             .text_sm()
@@ -2107,10 +2029,7 @@ fn mini_transport_row(
         div()
             .text_sm()
             .text_color(cx.theme().foreground)
-            .child(format_clock(display_position_secs(
-                state,
-                active_seek_drag(&state.title),
-            )))
+            .child(format_clock(display_position_secs(state, state.seek_drag)))
             .into_any_element(),
         div()
             .text_sm()
@@ -2294,6 +2213,19 @@ mod tests {
         assert_eq!(state.chrome_progress, 1.0);
         // Unknown duration: a seek-bar click computes no target.
         assert_eq!(seek_target_for_fraction(0.5, state.duration_secs), None);
+    }
+
+    #[test]
+    fn fresh_player_state_has_no_seek_drag_and_reset_clears_it() {
+        assert_eq!(PlayerUiState::new("Sintel").seek_drag, None);
+        let mut state = PlayerUiState::default();
+        assert_eq!(state.seek_drag, None);
+        state.seek_drag = Some(SeekDragState {
+            down_fraction: 0.5,
+            preview_fraction: Some(0.75),
+        });
+        state = PlayerUiState::default();
+        assert_eq!(state.seek_drag, None);
     }
 
     #[test]

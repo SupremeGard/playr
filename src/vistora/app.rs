@@ -33,8 +33,9 @@ use super::pages::collection::CollectionSummary;
 use super::pages::history::LoadState;
 use super::pages::player::{
     ab_loop_js, ab_marker_after_set, clamp_speed, next_audio_track, next_speed,
-    next_subtitle_offset, next_subtitle_size, percent_seek_target, volume_after_step, ChapterUi,
-    PlayerCommand, PlayerUiState, UpNextCard,
+    next_subtitle_offset, next_subtitle_size, percent_seek_target, reduce_seek_drag,
+    seek_controls_enabled, volume_after_step, ChapterUi, PlayerCommand, PlayerUiState,
+    SeekDragOutcome, UpNextCard,
 };
 use super::pages::search::SearchState;
 use super::services::catalog_service::{
@@ -5420,6 +5421,23 @@ impl VistoraView {
             PlayerCommand::SeekTo(secs) => {
                 self.eval_player_js(cx, &format!("window.__vistora?.seek({secs:.3})"));
                 self.player_state.position_secs = secs;
+            }
+            PlayerCommand::SeekDrag(event) => {
+                if seek_controls_enabled(&self.player_state) {
+                    match reduce_seek_drag(
+                        &mut self.player_state.seek_drag,
+                        event,
+                        self.player_state.duration_secs,
+                    ) {
+                        SeekDragOutcome::Seek(secs) => {
+                            self.eval_player_js(cx, &format!("window.__vistora?.seek({secs:.3})"));
+                            self.player_state.position_secs = secs;
+                        }
+                        SeekDragOutcome::Preview(_) | SeekDragOutcome::None => {}
+                    }
+                } else {
+                    self.player_state.seek_drag = None;
+                }
             }
             PlayerCommand::SetVolume(volume) => {
                 self.eval_player_js(cx, &format!("window.__vistora?.setVolume({volume:.3})"));
