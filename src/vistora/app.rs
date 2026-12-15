@@ -2742,6 +2742,115 @@ impl PlayerShellState {
         self.served_live_stats = live_stats;
     }
 
+    /// Stash the `OpenExternal` fallback position (#84 slice 29):
+    /// only when there is media to launch, so the one-shot value
+    /// cannot leak into a later fresh play; positions `<= 1.0`
+    /// capture nothing.
+    fn stash_fallback_position(&mut self, has_media: bool, pos: f64) {
+        if has_media {
+            self.pending_fallback_position = (pos > 1.0).then_some(pos);
+        }
+    }
+
+    /// Claim an external launch (#84 slice 29): `false` when one is
+    /// already in flight (e.g. an `OpenExternal` double-click), so
+    /// no duplicate player processes spawn.
+    const fn begin_external_launch(&mut self) -> bool {
+        if self.external_launch_in_progress {
+            return false;
+        }
+        self.external_launch_in_progress = true;
+        true
+    }
+
+    /// Release the external-launch claim (#84 slice 29), called on
+    /// every completion path so the guard can never stick.
+    const fn finish_external_launch(&mut self) {
+        self.external_launch_in_progress = false;
+    }
+
+    /// Record our own fullscreen toggle (#84 slice 29): the flag
+    /// plus its instant, which gates trusting the window's report.
+    const fn apply_fullscreen_toggle(&mut self, value: bool, now: Instant) {
+        self.player_fullscreen = value;
+        self.fullscreen_set_at = Some(now);
+    }
+
+    /// Whether fullscreen must exit because the shell left the
+    /// player page (#84 slice 29).
+    const fn should_exit_fullscreen_off_page(&self, on_player_page: bool) -> bool {
+        self.player_fullscreen && !on_player_page
+    }
+
+    /// Trust a window-manager fullscreen exit (#84 slice 29): when
+    /// our flag says fullscreen, the window says it is not, and the
+    /// toggle settled longer ago than [`FULLSCREEN_GRACE`], clear
+    /// the flag and report the trust. Until the grace elapses,
+    /// `is_fullscreen` may merely report the pre-toggle state.
+    fn trust_window_exit(&mut self, window_fullscreen: bool, now: Instant) -> bool {
+        if self.player_fullscreen
+            && !window_fullscreen
+            && self
+                .fullscreen_set_at
+                .is_some_and(|at| now.duration_since(at) > FULLSCREEN_GRACE)
+        {
+            self.player_fullscreen = false;
+            self.fullscreen_set_at = None;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Advance the chrome animation toward `desired` visibility and
+    /// return the current progress (1 = fully shown, 0 = hidden).
+    /// Reversals start from the in-flight progress, never snap.
+    ///
+    /// Moved verbatim from `VistoraView::sync_chrome` (#84 slice 29);
+    /// fields are unqualified here, and `now` is caller-supplied.
+    fn sync_chrome(&mut self, desired: bool, now: Instant) -> f32 {
+        let target = if desired { 1.0 } else { 0.0 };
+        let (current, settled) = match self.chrome_phase {
+            ChromePhase::Visible => (1.0, true),
+            ChromePhase::Hidden => (0.0, true),
+            ChromePhase::Animating { from, to, started } => {
+                let progress = chrome_anim_progress(from, to, started, now);
+                let done = now.duration_since(started) >= CHROME_ANIM;
+                (progress, done)
+            }
+        };
+        if settled {
+            let done = (desired && current >= 1.0) || (!desired && current <= 0.0);
+            if done {
+                self.chrome_phase = if desired {
+                    ChromePhase::Visible
+                } else {
+                    ChromePhase::Hidden
+                };
+            } else {
+                self.chrome_phase = ChromePhase::Animating {
+                    from: current,
+                    to: target,
+                    started: now,
+                };
+            }
+            return current;
+        }
+        // Mid-animation: keep heading to `target`; reverse if flipped.
+        let heading_to_target = match self.chrome_phase {
+            ChromePhase::Animating { to, .. } => (to - target).abs() < f32::EPSILON,
+            ChromePhase::Visible | ChromePhase::Hidden => false,
+        };
+        if !heading_to_target {
+            self.chrome_phase = ChromePhase::Animating {
+                from: current,
+                to: target,
+                started: now,
+            };
+        }
+        current
+    }
+
     /// Decode `esc`/`fs` counter increases into fallback commands
     /// (the page may have eaten the keydown or the IPC post may
     /// have no-opped, so an increased counter is the reliable
@@ -3878,6 +3987,17 @@ struct DetailsState {
     diagnostics: Option<Diagnostics>,
 }
 
+/// Outcome of [`DetailsState::loaded_neighbour`] (issue #84).
+#[derive(Debug, PartialEq)]
+enum LoadedNeighbour {
+    /// No loaded list matches this media (resolve in background).
+    NotLoaded,
+    /// A matching list is loaded but has no episode on that side.
+    NoNeighbour,
+    /// The verified neighbouring episode ref.
+    Neighbour(Box<MediaRef>),
+}
+
 impl DetailsState {
     /// Open `media` on the details page (issue #84): install it as
     /// the selection with its precomputed resume positions, clear any
@@ -3957,6 +4077,36 @@ impl DetailsState {
             true
         } else {
             false
+        }
+    }
+
+    /// The verified neighbour of `media` in the already-loaded
+    /// episode list (#84 slice 29): the next (`next == true`) or
+    /// previous listed episode via `episode_service`, wrapped in
+    /// [`autoplay_episode_media_ref`]. `NotLoaded` when `media`
+    /// has no verifiable coordinates or no loaded list matches this
+    /// series (the caller falls back to resolving in the
+    /// background); `NoNeighbour` when a matching list is loaded but
+    /// has no episode on that side (the caller states it directly
+    /// instead of resolving again).
+    fn loaded_neighbour(&self, media: &MediaRef, next: bool) -> LoadedNeighbour {
+        let Some(coords) = autoplay_episode_coords(media) else {
+            return LoadedNeighbour::NotLoaded;
+        };
+        let Some(series) = loaded_series_for(&self.episodes_state, self.selected.as_ref(), media)
+        else {
+            return LoadedNeighbour::NotLoaded;
+        };
+        let target = if next {
+            episode_service::next_after_episode(series, coords.0, coords.1)
+        } else {
+            episode_service::prev_before_episode(series, coords.0, coords.1)
+        };
+        match target {
+            Some((season, episode)) => LoadedNeighbour::Neighbour(Box::new(
+                autoplay_episode_media_ref(media, season, episode),
+            )),
+            None => LoadedNeighbour::NoNeighbour,
         }
     }
 
@@ -7058,27 +7208,20 @@ impl VistoraView {
             return;
         }
         let direction = if next { "next" } else { "previous" };
-        if let Some(series) = loaded_series_for(
-            &self.details_ctl.episodes_state,
-            self.details_ctl.selected.as_ref(),
-            &media,
-        ) {
-            let target = if next {
-                episode_service::next_after_episode(series, coords.0, coords.1)
-            } else {
-                episode_service::prev_before_episode(series, coords.0, coords.1)
-            };
-            if let Some((season, episode)) = target {
-                let neighbour = autoplay_episode_media_ref(&media, season, episode);
+        match self.details_ctl.loaded_neighbour(&media, next) {
+            LoadedNeighbour::Neighbour(neighbour) => {
                 self.play_media(&neighbour, window, cx);
-            } else {
+                return;
+            }
+            LoadedNeighbour::NoNeighbour => {
                 self.set_status(format!(
                     "No {direction} episode listed for “{}”",
                     media.title
                 ));
                 cx.notify();
+                return;
             }
-            return;
+            LoadedNeighbour::NotLoaded => {}
         }
         let generation = self.player_ctl.serve_generation;
         let title = media.title.clone();
@@ -7318,10 +7461,8 @@ impl VistoraView {
                 // media to launch, so the one-shot value cannot leak
                 // into a later fresh play).
                 let media = self.player_ctl.player_media.clone();
-                if media.is_some() {
-                    let pos = self.player_state.position_secs;
-                    self.player_ctl.pending_fallback_position = (pos > 1.0).then_some(pos);
-                }
+                self.player_ctl
+                    .stash_fallback_position(media.is_some(), self.player_state.position_secs);
                 // Tear the integrated session down for *every*
                 // session kind (served, local/direct, remuxed, and a
                 // latched runtime failure over a live WebView), not
@@ -7872,10 +8013,11 @@ impl VistoraView {
         });
         // Duplicate-launch guard: a launch is already in flight (e.g.
         // an `OpenExternal` double-click). Status stays untouched.
-        if self.player_ctl.external_launch_in_progress {
+        if !self.player_ctl.begin_external_launch() {
             return;
         }
         let Some(target) = media.play_target.clone() else {
+            self.player_ctl.finish_external_launch();
             self.set_status_error(format!(
                 "No playable source confirmed for “{}” yet",
                 media.title
@@ -7883,7 +8025,6 @@ impl VistoraView {
             cx.notify();
             return;
         };
-        self.player_ctl.external_launch_in_progress = true;
         self.set_status(format!("Playing “{}” in your player…", media.title));
         cx.notify();
         let (tx, rx) = mpsc::channel::<PlaybackEvent>();
@@ -7913,7 +8054,7 @@ impl VistoraView {
                 // Cleared on every completion path — success, playback
                 // error, and even a dead channel — so the guard can
                 // never stick.
-                view.player_ctl.external_launch_in_progress = false;
+                view.player_ctl.finish_external_launch();
                 if let Ok(PlaybackEvent::Finished { title, outcome }) = event {
                     if outcome == "Finished" {
                         view.set_status(format!("Finished “{title}”"));
@@ -8108,55 +8249,8 @@ impl VistoraView {
             return;
         }
         window.toggle_fullscreen();
-        self.player_ctl.player_fullscreen = value;
-        self.player_ctl.fullscreen_set_at = Some(Instant::now());
-    }
-
-    /// Advance the chrome animation toward `desired` visibility and
-    /// return the current progress (1 = fully shown, 0 = hidden).
-    /// Reversals start from the in-flight progress, never snap.
-    fn sync_chrome(&mut self, desired: bool) -> f32 {
-        let now = Instant::now();
-        let target = if desired { 1.0 } else { 0.0 };
-        let (current, settled) = match self.player_ctl.chrome_phase {
-            ChromePhase::Visible => (1.0, true),
-            ChromePhase::Hidden => (0.0, true),
-            ChromePhase::Animating { from, to, started } => {
-                let progress = chrome_anim_progress(from, to, started, now);
-                let done = now.duration_since(started) >= CHROME_ANIM;
-                (progress, done)
-            }
-        };
-        if settled {
-            let done = (desired && current >= 1.0) || (!desired && current <= 0.0);
-            if done {
-                self.player_ctl.chrome_phase = if desired {
-                    ChromePhase::Visible
-                } else {
-                    ChromePhase::Hidden
-                };
-            } else {
-                self.player_ctl.chrome_phase = ChromePhase::Animating {
-                    from: current,
-                    to: target,
-                    started: now,
-                };
-            }
-            return current;
-        }
-        // Mid-animation: keep heading to `target`; reverse if flipped.
-        let heading_to_target = match self.player_ctl.chrome_phase {
-            ChromePhase::Animating { to, .. } => (to - target).abs() < f32::EPSILON,
-            ChromePhase::Visible | ChromePhase::Hidden => false,
-        };
-        if !heading_to_target {
-            self.player_ctl.chrome_phase = ChromePhase::Animating {
-                from: current,
-                to: target,
-                started: now,
-            };
-        }
-        current
+        self.player_ctl
+            .apply_fullscreen_toggle(value, Instant::now());
     }
 
     /// Pointer press anywhere in the shell (GPUI receives these
@@ -8215,25 +8309,22 @@ impl VistoraView {
     /// timeout lands without timer plumbing) and returns on the
     /// next pointer move.
     fn sync_fullscreen_layout(&mut self, window: &Window) -> bool {
-        if self.player_ctl.player_fullscreen && self.page != Page::Player {
+        if self
+            .player_ctl
+            .should_exit_fullscreen_off_page(matches!(self.page, Page::Player))
+        {
             // Leaving the player always exits fullscreen. Toggle
             // unconditionally on our flag: a still-pending enter
             // request is cancelled by the paired toggle, and a
             // settled window simply toggles off.
             self.set_player_fullscreen(window, false);
-        } else if self.player_ctl.player_fullscreen
-            && !window.is_fullscreen()
-            && self
-                .player_ctl
-                .fullscreen_set_at
-                .is_some_and(|at| at.elapsed() > FULLSCREEN_GRACE)
-        {
+        } else {
             // Our toggle settled long ago but the window is not
             // fullscreen: the WM exited it behind our back. Trust
             // the window now (until the grace elapses, is_fullscreen
             // may merely be reporting the pre-toggle state).
-            self.player_ctl.player_fullscreen = false;
-            self.player_ctl.fullscreen_set_at = None;
+            self.player_ctl
+                .trust_window_exit(window.is_fullscreen(), Instant::now());
         }
         let fullscreen_player = self.page == Page::Player && self.player_ctl.player_fullscreen;
         let desired = chrome_visible(
@@ -8242,7 +8333,7 @@ impl VistoraView {
             self.player_state.can_embed,
             self.player_ctl.last_pointer_activity.elapsed(),
         );
-        self.player_state.chrome_progress = self.sync_chrome(desired);
+        self.player_state.chrome_progress = self.player_ctl.sync_chrome(desired, Instant::now());
         fullscreen_player
     }
 
@@ -10417,11 +10508,11 @@ mod tests {
         snapshot_is_empty, stall_should_flag, store_audio_track_pref, store_subtitle_delay_pref,
         store_subtitle_size_pref, toggle_autoplay_next_episode, watched_secs_since,
         watchlist_enriched_items, CollectionSummariesCache, EnrichedWatchlistCache, ErrorSurface,
-        PlayerCommand, PlayerSnapshot, PlayerUiState, StatsCache, VisibleWatchlistCache,
-        CHROME_ANIM, CHROME_IDLE_HIDE, COMMAND_DEBOUNCE, IPC_DEDUP_WINDOW, IPC_KIND_BACK,
-        IPC_KIND_FULLSCREEN, IPC_KIND_NEXT_EPISODE, IPC_KIND_PREV_EPISODE, IPC_KIND_SPEED_CYCLE,
-        SEARCH_DEBOUNCE, SIDEBAR_COLLAPSED_WIDTH_PX, SIDEBAR_EXPANDED_WIDTH_PX,
-        STALL_POLL_THRESHOLD,
+        LoadedNeighbour, PlayerCommand, PlayerSnapshot, PlayerUiState, StatsCache,
+        VisibleWatchlistCache, CHROME_ANIM, CHROME_IDLE_HIDE, COMMAND_DEBOUNCE, IPC_DEDUP_WINDOW,
+        IPC_KIND_BACK, IPC_KIND_FULLSCREEN, IPC_KIND_NEXT_EPISODE, IPC_KIND_PREV_EPISODE,
+        IPC_KIND_SPEED_CYCLE, SEARCH_DEBOUNCE, SIDEBAR_COLLAPSED_WIDTH_PX,
+        SIDEBAR_EXPANDED_WIDTH_PX, STALL_POLL_THRESHOLD,
     };
     use super::{
         history_service::HistoryItem, metadata_service, FallbackReason, MediaRef, WatchlistItem,
@@ -13046,6 +13137,128 @@ mod tests {
     }
 
     #[test]
+    fn details_loaded_neighbour_next_and_prev_from_loaded_list() {
+        use crate::vistora::services::episode_service::{
+            EpisodeView, SeasonEpisodes, SeriesEpisodes,
+        };
+        let view = |season: u32, episode: u32| EpisodeView {
+            season,
+            episode,
+            title: None,
+            watched: false,
+            image: None,
+            runtime: None,
+        };
+        let series = SeriesEpisodes {
+            show_name: "Dark".to_string(),
+            show_id: 1,
+            poster_url: None,
+            seasons: vec![SeasonEpisodes {
+                season: 1,
+                episodes: vec![view(1, 1), view(1, 2)],
+            }],
+        };
+        let mut state = details_state_fixture(Some(autoplay_series_ref(Some("S01E01"))));
+        state.episodes_state = super::EpisodesState::Ready(series);
+
+        let first = autoplay_series_ref(Some("S01E01"));
+        let LoadedNeighbour::Neighbour(next) = state.loaded_neighbour(&first, true) else {
+            panic!("next neighbour is listed");
+        };
+        assert_eq!(next.title, "Dark", "neighbour keeps the clean series title");
+        assert_eq!(
+            next.episode_label.as_deref(),
+            Some("S01E02"),
+            "next neighbour carries the following episode label"
+        );
+        assert_eq!(
+            next.play_target.as_deref(),
+            Some("Dark s01e02"),
+            "next neighbour carries the sxxexx play target"
+        );
+        assert_eq!(
+            state.loaded_neighbour(&first, false),
+            LoadedNeighbour::NoNeighbour,
+            "no listed episode before the first"
+        );
+
+        let second = autoplay_series_ref(Some("S01E02"));
+        let LoadedNeighbour::Neighbour(prev) = state.loaded_neighbour(&second, false) else {
+            panic!("prev neighbour is listed");
+        };
+        assert_eq!(
+            prev.episode_label.as_deref(),
+            Some("S01E01"),
+            "prev neighbour carries the preceding episode label"
+        );
+        assert_eq!(
+            prev.play_target.as_deref(),
+            Some("Dark s01e01"),
+            "prev neighbour carries the sxxexx play target"
+        );
+        assert_eq!(
+            state.loaded_neighbour(&second, true),
+            LoadedNeighbour::NoNeighbour,
+            "no listed episode after the last"
+        );
+    }
+
+    #[test]
+    fn details_loaded_neighbour_none_without_loaded_matching_series() {
+        use crate::vistora::services::episode_service::{
+            EpisodeView, SeasonEpisodes, SeriesEpisodes,
+        };
+        let media = autoplay_series_ref(Some("S01E01"));
+        // No loaded list at all (the fixture stays Idle).
+        let state = details_state_fixture(Some(media.clone()));
+        assert_eq!(
+            state.loaded_neighbour(&media, true),
+            LoadedNeighbour::NotLoaded,
+            "no loaded series yields no next neighbour"
+        );
+        assert_eq!(
+            state.loaded_neighbour(&media, false),
+            LoadedNeighbour::NotLoaded,
+            "no loaded series yields no prev neighbour"
+        );
+        // Loaded list for a different series, and the selection does
+        // not match the media title either.
+        let series = SeriesEpisodes {
+            show_name: "Dark".to_string(),
+            show_id: 1,
+            poster_url: None,
+            seasons: vec![SeasonEpisodes {
+                season: 1,
+                episodes: vec![EpisodeView {
+                    season: 1,
+                    episode: 2,
+                    title: None,
+                    watched: false,
+                    image: None,
+                    runtime: None,
+                }],
+            }],
+        };
+        let mut state = details_state_fixture(Some(media.clone()));
+        state.episodes_state = super::EpisodesState::Ready(series);
+        let mut other = autoplay_series_ref(Some("S01E01"));
+        other.title = "Other".to_string();
+        assert_eq!(
+            state.loaded_neighbour(&other, true),
+            LoadedNeighbour::NotLoaded,
+            "loaded list for another series yields no neighbour"
+        );
+        // A movie has no verifiable episode coordinates.
+        let mut movie = autoplay_series_ref(Some("S01E01"));
+        movie.kind_label = "movie".to_string();
+        assert_eq!(
+            state.loaded_neighbour(&movie, true),
+            LoadedNeighbour::NotLoaded,
+            "movie media yields no neighbour"
+        );
+    }
+
+    #[test]
     fn watchlist_visible_watchlist_filters_by_tab_and_caches_by_rev_and_tab() {
         let mut state = super::WatchlistState {
             watchlist: vec![
@@ -14028,6 +14241,235 @@ mod tests {
             player_subtitle_explicit: false,
             serve_generation: 0,
         }
+    }
+
+    #[test]
+    fn player_ctl_stash_fallback_position_only_with_media_and_past_one_second() {
+        let mut state = player_shell_state_fixture();
+        state.pending_fallback_position = Some(5.0);
+        state.stash_fallback_position(false, 42.0);
+        assert_eq!(
+            state.pending_fallback_position,
+            Some(5.0),
+            "no media preserves the preset fallback position"
+        );
+        state.stash_fallback_position(true, 1.0);
+        assert_eq!(
+            state.pending_fallback_position, None,
+            "position at 1.0s captures nothing"
+        );
+        state.pending_fallback_position = Some(5.0);
+        state.stash_fallback_position(true, 0.5);
+        assert_eq!(
+            state.pending_fallback_position, None,
+            "position below 1.0s captures nothing"
+        );
+        state.stash_fallback_position(true, 42.0);
+        assert_eq!(
+            state.pending_fallback_position,
+            Some(42.0),
+            "position past 1.0s is stashed verbatim"
+        );
+    }
+
+    #[test]
+    fn player_ctl_external_launch_begin_finish_cycle() {
+        let mut state = player_shell_state_fixture();
+        assert!(
+            state.begin_external_launch(),
+            "first begin claims the launch"
+        );
+        assert!(state.external_launch_in_progress, "begin sets the flag");
+        assert!(
+            !state.begin_external_launch(),
+            "second begin while in flight is refused"
+        );
+        assert!(
+            state.external_launch_in_progress,
+            "refused begin leaves the flag set"
+        );
+        state.finish_external_launch();
+        assert!(!state.external_launch_in_progress, "finish clears the flag");
+        assert!(
+            state.begin_external_launch(),
+            "begin claims again after finish"
+        );
+        assert!(state.external_launch_in_progress, "re-begin sets the flag");
+    }
+
+    #[test]
+    fn player_ctl_apply_fullscreen_toggle_sets_flag_and_instant() {
+        let mut state = player_shell_state_fixture();
+        let now = Instant::now();
+        state.apply_fullscreen_toggle(true, now);
+        assert!(state.player_fullscreen, "toggle to true sets the flag");
+        assert_eq!(
+            state.fullscreen_set_at,
+            Some(now),
+            "toggle stamps the supplied instant"
+        );
+        let later = now + Duration::from_secs(1);
+        state.apply_fullscreen_toggle(false, later);
+        assert!(!state.player_fullscreen, "toggle to false clears the flag");
+        assert_eq!(
+            state.fullscreen_set_at,
+            Some(later),
+            "toggle restamps with the supplied instant"
+        );
+    }
+
+    #[test]
+    fn player_ctl_should_exit_fullscreen_off_page_matrix() {
+        let mut state = player_shell_state_fixture();
+        assert!(
+            !state.should_exit_fullscreen_off_page(false),
+            "not fullscreen: no exit off-page"
+        );
+        assert!(
+            !state.should_exit_fullscreen_off_page(true),
+            "not fullscreen: no exit on-page"
+        );
+        state.player_fullscreen = true;
+        assert!(
+            state.should_exit_fullscreen_off_page(false),
+            "fullscreen off-page must exit"
+        );
+        assert!(
+            !state.should_exit_fullscreen_off_page(true),
+            "fullscreen on-page stays"
+        );
+    }
+
+    #[test]
+    fn player_ctl_trust_window_exit_respects_grace_and_window_state() {
+        let now = Instant::now();
+        // Within grace (FULLSCREEN_GRACE is 750ms): the window may
+        // still report the pre-toggle state, so never trust it.
+        let mut state = player_shell_state_fixture();
+        state.player_fullscreen = true;
+        state.fullscreen_set_at = Some(now);
+        assert!(
+            !state.trust_window_exit(false, now),
+            "within grace the window exit is not trusted"
+        );
+        assert!(state.player_fullscreen, "within grace flag unchanged");
+        assert_eq!(
+            state.fullscreen_set_at,
+            Some(now),
+            "within grace instant unchanged"
+        );
+        // Past grace and the window is not fullscreen: trust it.
+        let settled_at = now
+            .checked_sub(super::FULLSCREEN_GRACE + Duration::from_secs(1))
+            .expect("grace plus one second before now is representable");
+        state.fullscreen_set_at = Some(settled_at);
+        assert!(
+            state.trust_window_exit(false, now),
+            "past grace the window exit is trusted"
+        );
+        assert!(
+            !state.player_fullscreen,
+            "trusted exit clears the fullscreen flag"
+        );
+        assert_eq!(
+            state.fullscreen_set_at, None,
+            "trusted exit clears the toggle instant"
+        );
+        // Past grace but the window still reports fullscreen: no trust.
+        let mut state = player_shell_state_fixture();
+        state.player_fullscreen = true;
+        state.fullscreen_set_at = Some(settled_at);
+        assert!(
+            !state.trust_window_exit(true, now),
+            "window fullscreen is never overridden"
+        );
+        assert!(state.player_fullscreen, "window-fullscreen flag unchanged");
+        assert_eq!(
+            state.fullscreen_set_at,
+            Some(settled_at),
+            "window-fullscreen instant unchanged"
+        );
+        // No toggle instant recorded: nothing to trust against.
+        let mut state = player_shell_state_fixture();
+        state.player_fullscreen = true;
+        assert!(
+            !state.trust_window_exit(false, now),
+            "missing toggle instant never trusts the window"
+        );
+        assert!(state.player_fullscreen, "missing-instant flag unchanged");
+        // Not fullscreen at all: no trust, whatever the window says.
+        let mut state = player_shell_state_fixture();
+        state.fullscreen_set_at = Some(settled_at);
+        assert!(
+            !state.trust_window_exit(false, now),
+            "not fullscreen: window exit is not trusted"
+        );
+        assert_eq!(
+            state.fullscreen_set_at,
+            Some(settled_at),
+            "not-fullscreen instant unchanged"
+        );
+    }
+
+    #[test]
+    fn player_ctl_sync_chrome_settled_and_animating_starts() {
+        let now = Instant::now();
+        let mut state = player_shell_state_fixture();
+        state.chrome_phase = super::ChromePhase::Visible;
+        assert_eq!(
+            state.sync_chrome(true, now),
+            1.0,
+            "Visible + desired stays fully shown"
+        );
+        assert_eq!(
+            state.chrome_phase,
+            super::ChromePhase::Visible,
+            "Visible + desired stays settled Visible"
+        );
+        let mut state = player_shell_state_fixture();
+        state.chrome_phase = super::ChromePhase::Visible;
+        assert_eq!(
+            state.sync_chrome(false, now),
+            1.0,
+            "Visible + undesired starts from fully shown"
+        );
+        assert_eq!(
+            state.chrome_phase,
+            super::ChromePhase::Animating {
+                from: 1.0,
+                to: 0.0,
+                started: now,
+            },
+            "Visible + undesired animates 1 -> 0 from now"
+        );
+        let mut state = player_shell_state_fixture();
+        state.chrome_phase = super::ChromePhase::Hidden;
+        assert_eq!(
+            state.sync_chrome(true, now),
+            0.0,
+            "Hidden + desired starts from fully hidden"
+        );
+        assert_eq!(
+            state.chrome_phase,
+            super::ChromePhase::Animating {
+                from: 0.0,
+                to: 1.0,
+                started: now,
+            },
+            "Hidden + desired animates 0 -> 1 from now"
+        );
+        let mut state = player_shell_state_fixture();
+        state.chrome_phase = super::ChromePhase::Hidden;
+        assert_eq!(
+            state.sync_chrome(false, now),
+            0.0,
+            "Hidden + undesired stays fully hidden"
+        );
+        assert_eq!(
+            state.chrome_phase,
+            super::ChromePhase::Hidden,
+            "Hidden + undesired stays settled Hidden"
+        );
     }
 
     #[test]
