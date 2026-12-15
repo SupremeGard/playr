@@ -2,7 +2,9 @@
 //! from `VistoraView`; GPUI-spawning details/episodes fetch
 //! methods stay in app.rs).
 
-use super::app::{autoplay_episode_coords, autoplay_episode_media_ref, loaded_series_for};
+use super::player_shell_state::{
+    autoplay_episode_coords, autoplay_episode_media_ref, loaded_series_for,
+};
 use super::services::diagnostics_service::Diagnostics;
 use super::services::episode_service::{self, SeriesEpisodes};
 use super::services::MediaRef;

@@ -45,7 +45,11 @@ use super::pages::player::{
 };
 use super::pages::search::SearchState;
 use super::palette_state::PaletteShellState;
-use super::player_shell_state::{AudioSeed, ChromePhase, PlayerShellState, UpNextArm};
+use super::player_shell_state::{
+    autoplay_episode_coords, autoplay_episode_media_ref, autoplay_generation_consumed,
+    episode_nav_flags_from_list, loaded_series_for, serve_generation_is_current,
+    should_autoplay_next_episode, AudioSeed, ChromePhase, PlayerShellState, UpNextArm,
+};
 use super::player_snapshot::{parse_player_snapshot, PlayerSnapshot};
 use super::profiles_state::{PinGateState, ProfilesState};
 use super::search_state::{SearchApplied, ShellSearchState};
@@ -57,7 +61,7 @@ use super::services::command_palette::{
     self as palette_service, PaletteAction, PaletteEffect, PaletteKey, PaletteState,
 };
 use super::services::diagnostics_service;
-use super::services::episode_service::{self, SeriesEpisodes};
+use super::services::episode_service;
 use super::services::history_service;
 use super::services::library_service::{self, clean_title_for_lookup, TargetKind};
 use super::services::playback_decision::{
@@ -375,12 +379,6 @@ fn not_embeddable_note(target: &str, detail: Option<&str>) -> String {
         )
 }
 
-/// Whether background work captured at serve generation `captured`
-/// still owns the current player session. This is the one shared
-/// guard for every background completion that can change the player
-/// page (serve results, local remux, local Direct codec probe): any
-/// newer play, player close, not-embeddable presentation, or quit
-/// bumps `serve_generation`, making older captured work stale.
 /// Search display labels for a direct (non-title) target kind, or
 /// `None` for a plain title search (issue #76: exhaustive match, no
 /// unreachable arm).
@@ -392,10 +390,6 @@ const fn direct_search_label(kind: TargetKind) -> Option<(&'static str, &'static
         TargetKind::WebPage => Some(("Stream", "web page")),
         TargetKind::Title => None,
     }
-}
-
-pub(crate) const fn serve_generation_is_current(captured: u64, current: u64) -> bool {
-    captured == current
 }
 
 /// Mark every ref with `id` in `items` unavailable (issue #60): used
@@ -818,42 +812,6 @@ pub(crate) fn close_player_should_record_history(
     served_player_active || (player_webview_open && position_secs > 0.0)
 }
 
-/// Whether integrated playback completion may autoplay the next
-/// episode (issue #25): only when the user opted in
-/// (`autoplay_next_episode`, default off), this snapshot is the
-/// false→true completion transition (not a re-polled latched
-/// `ended`), a verified next episode exists in the TVMaze list, and
-/// the series has a playable source (the same `play_target` gate as
-/// the details Next-up row).
-#[must_use]
-#[allow(
-    clippy::fn_params_excessive_bools,
-    reason = "the four independent autoplay gates as a decision table"
-)]
-pub(crate) const fn should_autoplay_next_episode(
-    autoplay_enabled: bool,
-    completed_transition: bool,
-    has_verified_next: bool,
-    has_playable_source: bool,
-) -> bool {
-    autoplay_enabled && completed_transition && has_verified_next && has_playable_source
-}
-
-/// Whether autoplay was already consumed for player session
-/// `generation`: the one-shot guard against `ended` re-fire loops
-/// (re-polled `ended=true` snapshots, or a stale snapshot landing
-/// after the latch was consumed). A new session bumps
-/// `serve_generation`, so its completion may autoplay again; a
-/// replay (`ended=false`) clears the consumed marker in the polling
-/// caller, so re-ending after a replay may autoplay again too.
-#[must_use]
-pub(crate) const fn autoplay_generation_consumed(consumed: Option<u64>, generation: u64) -> bool {
-    match consumed {
-        Some(consumed_generation) => consumed_generation == generation,
-        None => false,
-    }
-}
-
 /// What a verified autoplay-next resolution should do (issue #67):
 /// nothing (a legacy gate failed), play immediately (countdown `0`,
 /// legacy behaviour), or arm the cancelable Up-Next countdown.
@@ -982,20 +940,6 @@ fn chapter_uis(chapters: Vec<remux_service::Chapter>) -> Vec<ChapterUi> {
         .collect()
 }
 
-/// Current-episode `(season, episode)` for autoplay, from the played
-/// series ref's `episode_label` (`S01E02`, as details episode refs
-/// carry). `None` for movies, label-less plays (e.g. local files,
-/// whose refs carry no clean series label) and season-only labels —
-/// no verifiable current episode, so no autoplay guess is made.
-#[must_use]
-pub(crate) fn autoplay_episode_coords(media: &MediaRef) -> Option<(u32, u32)> {
-    if media.kind_label != "series" {
-        return None;
-    }
-    let info = crate::release::parse(media.episode_label.as_deref()?);
-    Some((info.season?, info.episode?))
-}
-
 /// Result line for a cache clear (issue #68): removed count, bytes
 /// freed, and honest failure count when some entries could not go.
 fn storage_clear_message(label: &str, report: &storage_service::ClearReport) -> String {
@@ -1009,19 +953,6 @@ fn storage_clear_message(label: &str, report: &storage_service::ClearReport) -> 
         report.removed_files,
         storage_service::format_bytes(report.removed_bytes)
     )
-}
-
-/// The playable ref for the autoplay-next episode. Mirrors
-/// `episode_media_ref` in `pages/details.rs` (read-only there): the
-/// clean series title stays (history/resume key on it), the episode's
-/// own `SxxExx` label replaces any stale one, and only `play_target`
-/// carries the `sxxexx` token the backend uses to pick the file.
-#[must_use]
-pub(crate) fn autoplay_episode_media_ref(media: &MediaRef, season: u32, episode: u32) -> MediaRef {
-    let mut next = media.clone();
-    next.episode_label = Some(format!("S{season:02}E{episode:02}"));
-    next.play_target = Some(format!("{} s{season:02}e{episode:02}", media.title));
-    next
 }
 
 /// `(volume, muted, speed, audio_track, subtitle_size,
@@ -1047,36 +978,6 @@ fn seeded_player_prefs(settings: &UserSettings) -> (f32, bool, f32, Option<usize
 /// persists it.
 const fn toggle_autoplay_next_episode(settings: &mut UserSettings) {
     settings.autoplay_next_episode = !settings.autoplay_next_episode;
-}
-
-/// `(has_next, has_prev)` for `(season, episode)` against an
-/// already-loaded verified episode list (issue #36). Pure:
-/// verified-list only, never a guessed `±1`.
-fn episode_nav_flags_from_list(series: &SeriesEpisodes, season: u32, episode: u32) -> (bool, bool) {
-    (
-        episode_service::next_after_episode(series, season, episode).is_some(),
-        episode_service::prev_before_episode(series, season, episode).is_some(),
-    )
-}
-
-/// The already-loaded verified episode list for `media`, when the
-/// details-page list (`episodes_state`) is for this series (issue
-/// #25/#36 fast path). Mirrors the matching rule in
-/// [`VistoraView::maybe_autoplay_next_episode`].
-pub(crate) fn loaded_series_for<'a>(
-    episodes_state: &'a EpisodesState,
-    selected: Option<&MediaRef>,
-    media: &MediaRef,
-) -> Option<&'a SeriesEpisodes> {
-    let EpisodesState::Ready(series) = episodes_state else {
-        return None;
-    };
-    let loaded_for_series = series
-        .show_name
-        .trim()
-        .eq_ignore_ascii_case(media.title.trim())
-        || selected.is_some_and(|selected| selected.title == media.title);
-    loaded_for_series.then_some(series)
 }
 
 /// Whether `candidate` is the exact play already showing on the
@@ -4775,40 +4676,19 @@ impl VistoraView {
         // `ended=true` snapshots nor a stale background completion
         // can start a second one.
         let generation = self.player_ctl.serve_generation;
-        self.player_ctl.autoplay_consumed_generation = Some(generation);
+        if !self.player_ctl.consume_autoplay_attempt(generation) {
+            return;
+        }
 
         // Fast path: the verified list for this series is already
         // loaded (details page state) — resolve purely, no network.
-        if let EpisodesState::Ready(series) = &self.details_ctl.episodes_state {
-            let loaded_for_series = series
-                .show_name
-                .trim()
-                .eq_ignore_ascii_case(media.title.trim())
-                || self
-                    .details_ctl
-                    .selected
-                    .as_ref()
-                    .is_some_and(|selected| selected.title == media.title);
-            if loaded_for_series {
-                if let Some(next) = episode_service::next_after_episode(series, coords.0, coords.1)
-                {
-                    if should_autoplay_next_episode(
-                        self.settings_ctl.settings.autoplay_next_episode,
-                        completed_transition,
-                        true,
-                        media.play_target.is_some(),
-                    ) {
-                        // Consume the latch before playing/arm­ing:
-                        // the next session's start resets it again,
-                        // and a stale `ended=true` poll in between
-                        // must not re-fire (issue #67: with a
-                        // countdown the latch stays set while armed).
-                        let next_media = autoplay_episode_media_ref(&media, next.0, next.1);
-                        self.start_up_next(next_media, generation, window, cx);
-                    }
-                }
+        match self.details_ctl.loaded_neighbour(&media, true) {
+            LoadedNeighbour::Neighbour(next_media) => {
+                self.start_up_next(*next_media, generation, window, cx);
                 return;
             }
+            LoadedNeighbour::NoNeighbour => return,
+            LoadedNeighbour::NotLoaded => {}
         }
 
         // Slow path: resolve the verified next episode in the
@@ -7384,8 +7264,10 @@ mod tests {
     use super::super::history_state::StatsCache;
     use super::super::library_state::library_generation_is_current;
     use super::super::player_shell_state::{
-        chrome_anim_progress, known_duration_secs, seeded_audio_track, watched_secs_since,
-        CHROME_ANIM, FULLSCREEN_GRACE,
+        autoplay_episode_coords, autoplay_episode_media_ref, autoplay_generation_consumed,
+        chrome_anim_progress, episode_nav_flags_from_list, known_duration_secs, seeded_audio_track,
+        serve_generation_is_current, should_autoplay_next_episode, watched_secs_since, CHROME_ANIM,
+        FULLSCREEN_GRACE,
     };
     use super::super::player_snapshot::{
         activity_instant_from_idle, command_should_fire, debounce_allows, error_surface_for,
@@ -7400,16 +7282,15 @@ mod tests {
     };
     use super::remux_service::CodecProbe;
     use super::{
-        autoplay_episode_coords, autoplay_episode_media_ref, autoplay_generation_consumed,
         chrome_visible, clean_title_for_lookup, close_player_should_record_history,
-        episode_nav_flags_from_list, exact_tmdb_poster, external_handoff_should_close_player,
-        grid_columns, is_audio_only_target, is_same_play_request, mark_unavailable_by_id,
-        player_command_for_ipc, player_html_name, player_html_path, probed_direct_external_reason,
-        search_debounce_should_fire, seeded_player_prefs, serve_generation_is_current,
-        should_autoplay_next_episode, should_record_outgoing_facts, stall_should_flag,
-        store_subtitle_delay_pref, store_subtitle_size_pref, toggle_autoplay_next_episode,
-        LoadedNeighbour, PlayerCommand, PlayerUiState, CHROME_IDLE_HIDE, SEARCH_DEBOUNCE,
-        SIDEBAR_COLLAPSED_WIDTH_PX, SIDEBAR_EXPANDED_WIDTH_PX, STALL_POLL_THRESHOLD,
+        exact_tmdb_poster, external_handoff_should_close_player, grid_columns,
+        is_audio_only_target, is_same_play_request, mark_unavailable_by_id, player_command_for_ipc,
+        player_html_name, player_html_path, probed_direct_external_reason,
+        search_debounce_should_fire, seeded_player_prefs, should_record_outgoing_facts,
+        stall_should_flag, store_subtitle_delay_pref, store_subtitle_size_pref,
+        toggle_autoplay_next_episode, LoadedNeighbour, PlayerCommand, PlayerUiState,
+        CHROME_IDLE_HIDE, SEARCH_DEBOUNCE, SIDEBAR_COLLAPSED_WIDTH_PX, SIDEBAR_EXPANDED_WIDTH_PX,
+        STALL_POLL_THRESHOLD,
     };
     use super::{
         history_service::HistoryItem, metadata_service, FallbackReason, MediaRef, WatchlistItem,
@@ -13197,6 +13078,26 @@ mod tests {
         assert!(!autoplay_generation_consumed(None, 3));
         assert!(autoplay_generation_consumed(Some(3), 3));
         assert!(!autoplay_generation_consumed(Some(3), 4));
+    }
+
+    #[test]
+    fn consume_autoplay_attempt_is_one_shot_per_generation() {
+        let mut state = player_shell_state_fixture();
+        assert!(
+            state.consume_autoplay_attempt(3),
+            "first attempt consumes generation 3"
+        );
+        assert_eq!(state.autoplay_consumed_generation, Some(3));
+        assert!(
+            !state.consume_autoplay_attempt(3),
+            "same generation cannot consume twice"
+        );
+        assert_eq!(state.autoplay_consumed_generation, Some(3));
+        assert!(
+            state.consume_autoplay_attempt(4),
+            "a new generation may consume again"
+        );
+        assert_eq!(state.autoplay_consumed_generation, Some(4));
     }
 
     #[test]
