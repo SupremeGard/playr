@@ -51,7 +51,7 @@ use super::player_shell_state::{
     ChromePhase, PlayerShellState, UpNextArm,
 };
 use super::player_snapshot::{parse_player_snapshot, PlayerSnapshot};
-use super::profiles_state::{PinGateState, ProfilesState};
+use super::profiles_state::{BootPlan, ProfilesState};
 use super::search_state::{
     run_title_search, visible_indexed_outcome, SearchApplied, ShellSearchState,
 };
@@ -70,7 +70,7 @@ use super::services::playback_decision::{
     assess, decide, CompatStatus, Decision, FallbackReason, PlaybackMode,
 };
 use super::services::playback_service::{PlayRequest, PlaybackEvent};
-use super::services::profile_service::{self, Avatar, PinStatus, PinThrottle, PinVerify, Profile};
+use super::services::profile_service::{self, Avatar, PinStatus, PinVerify, Profile};
 use super::services::ratings_service::{self, RatingValue};
 use super::services::remux_service;
 use super::services::report_service;
@@ -1019,7 +1019,7 @@ impl VistoraView {
     /// Build the shell and kick off the initial background loads.
     #[allow(
         clippy::too_many_lines,
-        reason = "one linear shell construction: retained search/palette/preset/PIN inputs and subscriptions, fail-closed profile/PIN boot, and initial loads deferred behind the PIN gate; splitting would scatter the entity wiring"
+        reason = "one linear shell construction: retained search/palette/preset/PIN inputs and subscriptions, boot via ProfilesState::boot_plan, and initial loads deferred behind the PIN gate; splitting would scatter the entity wiring"
     )]
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let search = cx.new(|cx| {
@@ -1094,119 +1094,28 @@ impl VistoraView {
             },
         );
 
-        // Profile boot (issue #32 core slice; issue #51 fail-closed):
-        // `$PLAYR_PROFILE` wins, else the canonical settings file's
-        // `profile` field selects a named profile (see
-        // `settings_service::load_for_boot`). The shell derives its
-        // `ProfileContext` from the returned `settings.profile`
-        // exactly once here (issue #85 S9: no env write); every
-        // service below threads that ctx, so all resolutions agree
-        // on the active profile's `profiles/<slug>/` directory
-        // without reading the process env mid-session. An explicitly
-        // invalid profile (env or canonical settings) or a symlinked
-        // `profiles/<slug>` fails closed: `profile_boot_error` carries
-        // the message (surfaced via `status`), no profile state is
-        // loaded, and every profile save path in this shell refuses
-        // for the rest of the boot — history is never silently
-        // recorded into the default profile. The legitimate
-        // profile-less default (nothing explicit set) boots normally.
-        let (settings, profile_boot_error, profile_ctx) = match settings_service::load_for_boot() {
-            Ok(settings) => {
-                let ctx = ProfileContext::from_validated_slug(crate::history::parse_profile_value(
-                    Some(&settings.profile),
-                ));
-                (settings, None, Some(ctx))
-            }
-            Err(error) => (UserSettings::default(), Some(error.to_string()), None),
-        };
-        // Issue #58 PIN gate, layered on the #51 fail-closed boot above:
-        // when the boot-selected profile requires a PIN (protected, or a
-        // corrupt credential block — both fail closed), the gate replaces
-        // the shell and *nothing* of that profile loads into the view:
-        // the settings just loaded are discarded for a blank default
-        // carrying only the slug (the real settings reload on unlock in
-        // `finish_pin_unlock`), recents/watchlist stay empty, and the
-        // history/library/diagnostics/trending loads below are deferred
-        // until a correct PIN. A boot error (#51) takes precedence and
-        // never shows a gate. Switching to a protected profile persists
-        // the selection and restarts, so it lands here too.
-        let boot_profile = profile_service::load(&settings.profile)
-            .unwrap_or_else(|_| Profile::new(&settings.profile));
-        let pin_gate = if profile_boot_error.is_none() && boot_profile.pin_status.requires_unlock()
-        {
-            let corrupt = boot_profile.pin_status == PinStatus::Corrupt;
-            Some(PinGateState {
-                slug: settings.profile.clone(),
-                label: boot_profile.label().to_string(),
-                corrupt,
-                throttle: PinThrottle::new(),
-                verifying: false,
-                message: corrupt
-                    .then(|| "This profile's PIN data is damaged and it stays locked.".to_string()),
-            })
-        } else {
-            None
-        };
+        // Fail-closed profile/PIN boot (issues #32/#51/#58/#84):
+        // resolved window-free by `ProfilesState::boot_plan` (see
+        // `profiles_state` for the sequencing) and destructured
+        // into the same locals the entity wiring below expects.
+        // `current_profile`/`profile_list` also come from the plan:
+        // a boot error still lists profiles so a bad selection can
+        // be deleted/switched away from, but the chip falls back to
+        // the default entry.
+        let BootPlan {
+            settings,
+            profile_boot_error,
+            profile_ctx,
+            pin_gate,
+            current_profile,
+            profile_list,
+            initial_recents,
+            initial_recent_commands,
+            initial_watchlist,
+            initial_collections,
+            initial_ratings,
+        } = ProfilesState::boot_plan();
         let pin_locked = pin_gate.is_some();
-        let settings = if pin_locked {
-            UserSettings {
-                profile: settings.profile.clone(),
-                ..UserSettings::default()
-            }
-        } else {
-            settings
-        };
-        let initial_recents = if profile_boot_error.is_some() || pin_locked {
-            Vec::new()
-        } else if let Some(ctx) = profile_ctx.as_ref() {
-            search_recents::list(ctx)
-        } else {
-            Vec::new()
-        };
-        let initial_recent_commands = if profile_boot_error.is_some() || pin_locked {
-            Vec::new()
-        } else if let Some(ctx) = profile_ctx.as_ref() {
-            palette_service::list(ctx)
-        } else {
-            Vec::new()
-        };
-        let initial_watchlist = if profile_boot_error.is_some() || pin_locked {
-            Vec::new()
-        } else if let Some(ctx) = profile_ctx.as_ref() {
-            visibility_service::visible_watchlist_items(
-                watchlist_service::list(ctx),
-                crate::moderation::admin_override(),
-            )
-        } else {
-            Vec::new()
-        };
-        // Issue #59: collections follow the watchlist's boot rules —
-        // nothing loads while boot-blocked or PIN-locked; the real
-        // load happens in `finish_pin_unlock` (issue #58).
-        let initial_collections = if profile_boot_error.is_some() || pin_locked {
-            Vec::new()
-        } else if let Some(ctx) = profile_ctx.as_ref() {
-            visibility_service::visible_collections(
-                collections_service::list(ctx),
-                crate::moderation::admin_override(),
-            )
-        } else {
-            Vec::new()
-        };
-        // Issue #65: ratings follow the watchlist's boot rules —
-        // nothing loads while boot-blocked or PIN-locked (never while
-        // pin_gate.is_some()); the real load happens in
-        // `finish_pin_unlock` (issue #58).
-        let initial_ratings = if profile_boot_error.is_some() || pin_locked {
-            Vec::new()
-        } else if let Some(ctx) = profile_ctx.as_ref() {
-            visibility_service::visible_rating_items(
-                ratings_service::list(ctx),
-                crate::moderation::admin_override(),
-            )
-        } else {
-            Vec::new()
-        };
         let collection_new_name =
             cx.new(|cx| InputState::new(window, cx).placeholder("New collection name"));
         let collection_rename =
@@ -1227,13 +1136,6 @@ impl VistoraView {
             });
         let settings_inputs =
             Self::new_settings_inputs(window, cx, &settings, backup_profile.as_deref());
-        // Profiles (issue #57): the active profile's metadata feeds the
-        // topbar chip; the list feeds Settings → Profiles. A boot error
-        // still lists profiles so a bad selection can be deleted/switched
-        // away from, but the chip falls back to the default entry.
-        let current_profile = profile_service::load(&settings.profile)
-            .unwrap_or_else(|_| Profile::new(&settings.profile));
-        let profile_list = profile_service::list();
         let profile_inputs = Self::new_profile_inputs(window, cx);
 
         let mut view = Self {
@@ -8595,12 +8497,12 @@ mod tests {
         );
     }
 
-    fn pin_gate_fixture() -> super::PinGateState {
-        super::PinGateState {
+    fn pin_gate_fixture() -> super::super::profiles_state::PinGateState {
+        super::super::profiles_state::PinGateState {
             slug: "alice".to_string(),
             label: "Alice".to_string(),
             corrupt: false,
-            throttle: super::PinThrottle::new(),
+            throttle: super::super::services::profile_service::PinThrottle::new(),
             message: None,
             verifying: false,
         }
