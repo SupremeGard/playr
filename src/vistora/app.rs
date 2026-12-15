@@ -1725,6 +1725,14 @@ impl VistoraView {
         let (generation, cancel) = self.library_ctl.begin_scan();
         let settings_dirs = self.settings_ctl.settings.library_dirs.clone();
         let allow_override = crate::moderation::admin_override();
+        // Boot-blocked runs the library load with the tolerant
+        // default profile as today; `ctx` is `None` only there
+        // (valid named/boot-resolved profiles carry their slug
+        // through), so fall back to the default-profile ctx.
+        let ctx = self
+            .profile_ctx()
+            .cloned()
+            .unwrap_or_else(|| ProfileContext::from_validated_slug(None));
         // Issue #60: the walk writes counts into this progress cell
         // from the background executor; a bounded polling task (below)
         // mirrors them into view state, exiting as soon as the scan
@@ -1767,6 +1775,7 @@ impl VistoraView {
                         .map(|path| path.display().to_string())
                         .collect();
                     let outcome = library_service::list_local_indexed_with_report(
+                        &ctx,
                         &settings_dirs,
                         &cancel,
                         &move |progress| {

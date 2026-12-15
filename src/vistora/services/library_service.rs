@@ -16,7 +16,7 @@ use sha2::{Digest, Sha256};
 use crate::{library, media};
 
 use super::library_index::{self, CachedMedia, IndexEntry};
-use super::{ExternalIds, MediaKind, MediaRef};
+use super::{ExternalIds, MediaKind, MediaRef, ProfileContext};
 
 /// Default library folders (explicit flags > `PLAYR_LIBRARY` > defaults),
 /// resolved exactly as the CLI resolves them.
@@ -240,27 +240,36 @@ pub enum IndexedScanOutcome {
 /// a background executor, never from `render`. The caller must
 /// respect the profile PIN gate before calling (the shell's
 /// `load_library` does): this function reads/writes the index file.
+/// The profile is threaded explicitly via `ctx` (valid by
+/// construction at boot/unlock); the index path is derived from it
+/// (`library_index::index_path_for_profile(ctx.slug())`, exactly
+/// the `ctx.path(..)` spelling for the index file name, which is
+/// private to `library_index`), so no process-env profile
+/// resolution happens here.
 ///
 /// The CLI never calls this: `list`/`search` semantics are unchanged
 /// and do not depend on the index file.
 #[must_use]
 pub fn list_local_indexed_with_report(
+    ctx: &ProfileContext,
     settings_dirs: &[String],
     cancel: &CancelToken,
     on_progress: &(dyn Fn(ScanProgress) + Send + Sync),
 ) -> IndexedScanOutcome {
     list_local_indexed_at(
         settings_dirs,
-        &library_index::index_path(),
+        &library_index::index_path_for_profile(ctx.slug()),
         cancel,
         on_progress,
     )
 }
 
 /// [`list_local_indexed_with_report`] against an explicit index path;
-/// the seam tests drive over temp dirs. The env-profile and
-/// containment guards still apply to `index_path` exactly as in
-/// production (see `library_index::load_guarded_from`).
+/// the seam tests drive over temp dirs. The containment guard still
+/// applies to `index_path` exactly as in production (see
+/// `library_index::load_guarded_from`); production paths are
+/// `ctx`-derived and valid by construction, so no env-profile
+/// guard applies here.
 fn list_local_indexed_at(
     settings_dirs: &[String],
     index_path: &Path,

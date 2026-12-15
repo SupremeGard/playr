@@ -25,11 +25,12 @@
 //! rebuilds empty — never a panic, and user media is never touched
 //! (this file's only writes are itself and its `.corrupt-*.bak`
 //! sibling). Individually malformed entries are skipped without
-//! quarantining the whole file. The front doors apply the same
-//! profile guards as the watchlist: an explicitly invalid
-//! `$PLAYR_PROFILE` or a symlinked `profiles/<slug>` loads/saves
-//! nothing. Callers treat a save error as "serve uncached results",
-//! never as a failed scan.
+//! quarantining the whole file. The front doors take a validated
+//! [`ProfileContext`] (valid by construction) and apply the
+//! containment guard: a symlinked `profiles/<slug>` loads/saves
+//! nothing. The env mirror remains on the `index_path` helpers
+//! until its deletion slice. Callers treat a save error as "serve
+//! uncached results", never as a failed scan.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -38,7 +39,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::{json, Value};
 
-use super::error::{Result, ServiceError};
+use super::error::Result;
+use super::ProfileContext;
 use super::{kind_label_for, profile_scoped_path, save_json_to, ExternalIds, MediaKind, MediaRef};
 use crate::history;
 
@@ -280,23 +282,22 @@ pub fn index_path_for_profile(profile: Option<&str>) -> PathBuf {
     profile_scoped_path(INDEX_FILE_NAME, profile)
 }
 
-/// Load this process's index with the profile guards applied; a
+/// Load `ctx`'s profile index with the profile guards applied; a
 /// missing file, a refused profile path, or a corrupt file (after
-/// quarantine) all load as an empty index.
+/// quarantine) all load as an empty index. The `ctx` is valid by
+/// construction (boot-validated), so no env-profile check is
+/// needed; the containment guard still applies.
 #[must_use]
-pub fn load() -> LibraryIndex {
-    load_guarded_from(&index_path())
+pub fn load(ctx: &ProfileContext) -> LibraryIndex {
+    load_guarded_from(&ctx.path(INDEX_FILE_NAME))
 }
 
-/// [`load_from`] behind the front-door guards (issue #51 shape,
-/// mirroring `watchlist_service::list`): an explicitly invalid
-/// `$PLAYR_PROFILE` or a failed containment check loads nothing —
-/// never the default profile's index through the tolerant helpers.
+/// [`load_from`] behind the front-door guard (issue #51 shape): a
+/// failed containment check loads nothing. Production callers pass
+/// `ctx`-derived paths (see [`load`]), whose profile is valid by
+/// construction; seam tests pass explicit temp paths.
 #[must_use]
 pub(crate) fn load_guarded_from(path: &Path) -> LibraryIndex {
-    if history::env_profile_is_explicitly_invalid() {
-        return LibraryIndex::default();
-    }
     if history::validate_profile_containment(path).is_err() {
         return LibraryIndex::default();
     }
@@ -443,31 +444,26 @@ fn entry_to_json(path: &str, entry: &IndexEntry) -> Value {
     })
 }
 
-/// Save this process's index behind the profile guards.
+/// Save `ctx`'s profile index behind the profile guards.
 ///
 /// # Errors
-/// `ServiceError::InvalidProfile` when `$PLAYR_PROFILE` is explicitly
-/// invalid, `ServiceError::Containment` when profile containment
-/// refuses the path, or `ServiceError::Io` / `ServiceError::Json`
-/// when the file cannot be written. Callers serving a scan must log
-/// and continue with uncached results rather than fail the scan.
-pub fn save(entries: &BTreeMap<String, IndexEntry>) -> Result<()> {
-    save_guarded_to(&index_path(), entries)
+/// `ServiceError::Containment` when profile containment refuses
+/// the path, or `ServiceError::Io` / `ServiceError::Json` when the
+/// file cannot be written. Callers serving a scan must log and
+/// continue with uncached results rather than fail the scan.
+pub fn save(ctx: &ProfileContext, entries: &BTreeMap<String, IndexEntry>) -> Result<()> {
+    save_guarded_to(&ctx.path(INDEX_FILE_NAME), entries)
 }
 
-/// [`save_to`] behind the env-profile guard (see [`load_guarded_from`]).
+/// [`save_to`] behind the containment guard (see
+/// [`load_guarded_from`]): `ctx`-derived production paths are
+/// valid by construction; seam tests pass explicit temp paths.
 ///
 /// # Errors
-/// `ServiceError::InvalidProfile` when `$PLAYR_PROFILE` is explicitly
-/// invalid, `ServiceError::Containment` when profile containment
-/// refuses the path, or `ServiceError::Io` / `ServiceError::Json`
-/// when the file cannot be written.
+/// `ServiceError::Containment` when profile containment refuses
+/// the path, or `ServiceError::Io` / `ServiceError::Json` when the
+/// file cannot be written.
 pub(crate) fn save_guarded_to(path: &Path, entries: &BTreeMap<String, IndexEntry>) -> Result<()> {
-    if history::env_profile_is_explicitly_invalid() {
-        return Err(ServiceError::InvalidProfile {
-            env: history::PROFILE_ENV,
-        });
-    }
     save_to(path, entries)
 }
 
@@ -497,9 +493,10 @@ mod tests {
     use std::path::{Path, PathBuf};
     use std::time::{Duration, UNIX_EPOCH};
 
+    use super::super::error::ServiceError;
     use super::{
-        load_from, save_to, stamp_of, time_of, CachedMedia, IndexEntry, LibraryIndex, ServiceError,
-        INDEX_FORMAT_VERSION,
+        load, load_from, save, save_to, stamp_of, time_of, CachedMedia, IndexEntry, LibraryIndex,
+        ProfileContext, INDEX_FILE_NAME, INDEX_FORMAT_VERSION,
     };
     use crate::history;
     use crate::vistora::services::MediaKind;
@@ -775,5 +772,30 @@ mod tests {
         let path = dir.path().join("nested/vistora-library-index.json");
         save_to(&path, &BTreeMap::new()).expect("save empty index");
         assert_eq!(load_from(&path), LibraryIndex::default());
+    }
+
+    #[test]
+    fn ctx_save_then_load_round_trips_named_profile_under_temp_state_home() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let _state_home = super::super::StateHomeGuard::set(dir.path());
+        let ctx = ProfileContext::from_validated_slug(Some("alice".to_string()));
+        let mut entries = BTreeMap::new();
+        entries.insert("/lib/Bravo (2002).mkv".to_string(), sample_entry("Bravo"));
+
+        save(&ctx, &entries).expect("save ctx index");
+        assert_eq!(
+            ctx.path(INDEX_FILE_NAME),
+            dir.path()
+                .join("playr")
+                .join("profiles")
+                .join("alice")
+                .join(INDEX_FILE_NAME)
+        );
+        assert_eq!(load(&ctx).entries, entries);
+        let default_ctx = ProfileContext::from_validated_slug(None);
+        assert!(
+            load(&default_ctx).entries.is_empty(),
+            "default profile sees no named-profile index"
+        );
     }
 }
