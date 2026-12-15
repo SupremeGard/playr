@@ -518,13 +518,6 @@ pub struct VistoraView {
     page: Page,
     collapsed: bool,
     focus: FocusHandle,
-    /// Explore search-within field; its text mirrors
-    /// `catalog_filters.query` (subscription writes in, the filter
-    /// handler writes back on Clear so the field empties with it).
-    explore_query: Entity<InputState>,
-    /// Preset-name field for the filter-bar preset row (issue #61);
-    /// retained like `explore_query`, shared by Explore and Library.
-    filter_preset_name: Entity<InputState>,
     _subscriptions: Vec<Subscription>,
     tasks: Vec<Task<()>>,
 
@@ -596,26 +589,10 @@ pub struct VistoraView {
     /// Home can show honest skeleton rows instead of silently empty
     /// sections.
     trending_state: LoadState,
-    catalog_filters: CatalogFilters,
-    /// Explore source tab (issue #37): Library by default.
-    explore_source: ExploreSource,
-    /// Whether the Explore filter bar is shown (issue #80 B7d, B6
-    /// A21: the frame's Filters button toggles it). Session-only
-    /// view state, shown by default like the pre-B7d always-inline bar.
-    explore_filters_visible: bool,
-    /// Accumulated TMDB pages for the remote Explore sources.
-    explore_catalog: PagedCatalog,
-    /// Initial remote-page load state for Explore.
-    explore_remote_state: LoadState,
-    /// A "load more" fetch is in flight.
-    explore_loading_more: bool,
-    /// Last remote Explore fetch failure note (items are kept).
-    explore_load_error: Option<String>,
-    /// Stale-completion guard for remote Explore fetches: bumped on
-    /// every fetch start and source switch; completions capturing an
-    /// old value are no-ops.
-    explore_generation: u64,
-    search_filters: CatalogFilters,
+    /// Explore/filter-cluster state (issue #84 slice 5: extracted
+    /// verbatim from this view; GPUI-spawning fetch/filter methods
+    /// stay on the shell for now).
+    explore_ctl: ExploreState,
     settings: UserSettings,
     settings_player: Entity<InputState>,
     settings_subtitle: Entity<InputState>,
@@ -2424,6 +2401,44 @@ struct ShellSearchState {
     recent: Vec<String>,
 }
 
+/// Explore/filter-cluster state (issue #84 slice 5: extracted
+/// verbatim from VistoraView; GPUI-spawning fetch/filter methods stay
+/// on the shell for now).
+#[derive(Debug)]
+#[allow(
+    clippy::struct_field_names,
+    reason = "field names extracted verbatim from VistoraView (issue #84 slice 5)"
+)]
+struct ExploreState {
+    /// Explore search-within field; its text mirrors
+    /// `catalog_filters.query` (subscription writes in, the filter
+    /// handler writes back on Clear so the field empties with it).
+    explore_query: Entity<InputState>,
+    /// Preset-name field for the filter-bar preset row (issue #61);
+    /// retained like `explore_query`, shared by Explore and Library.
+    filter_preset_name: Entity<InputState>,
+    catalog_filters: CatalogFilters,
+    /// Explore source tab (issue #37): Library by default.
+    explore_source: ExploreSource,
+    /// Whether the Explore filter bar is shown (issue #80 B7d, B6
+    /// A21: the frame's Filters button toggles it). Session-only
+    /// view state, shown by default like the pre-B7d always-inline bar.
+    explore_filters_visible: bool,
+    /// Accumulated TMDB pages for the remote Explore sources.
+    explore_catalog: PagedCatalog,
+    /// Initial remote-page load state for Explore.
+    explore_remote_state: LoadState,
+    /// A "load more" fetch is in flight.
+    explore_loading_more: bool,
+    /// Last remote Explore fetch failure note (items are kept).
+    explore_load_error: Option<String>,
+    /// Stale-completion guard for remote Explore fetches: bumped on
+    /// every fetch start and source switch; completions capturing an
+    /// old value are no-ops.
+    explore_generation: u64,
+    search_filters: CatalogFilters,
+}
+
 /// Memoized [`stats_service::StatsSnapshot`] for `stats_now`
 /// (issue #82): current only for the `history_rev` and UTC month it
 /// was computed in.
@@ -2534,7 +2549,7 @@ impl VistoraView {
             cx.new(|cx| InputState::new(window, cx).placeholder("Search within your library…"));
         let subscription = cx.subscribe_in(&input, window, |this, state, event, _window, cx| {
             if matches!(event, InputEvent::Change | InputEvent::PressEnter { .. }) {
-                this.catalog_filters.query = state.read(cx).value().to_string();
+                this.explore_ctl.catalog_filters.query = state.read(cx).value().to_string();
                 cx.notify();
             }
         });
@@ -2825,8 +2840,6 @@ impl VistoraView {
             page: Page::Home,
             collapsed: false,
             focus,
-            explore_query,
-            filter_preset_name,
             _subscriptions: vec![
                 subscription,
                 explore_query_subscription,
@@ -2897,15 +2910,19 @@ impl VistoraView {
             // Issue #61: restored from the loaded settings (already
             // blanked to defaults while PIN-locked or boot-blocked
             // above, so no filter state loads behind the gate).
-            catalog_filters: settings.catalog_filters.clone(),
-            explore_source: ExploreSource::Library,
-            explore_filters_visible: true,
-            explore_catalog: PagedCatalog::new(),
-            explore_remote_state: LoadState::Ready,
-            explore_loading_more: false,
-            explore_load_error: None,
-            explore_generation: 0,
-            search_filters: CatalogFilters::default(),
+            explore_ctl: ExploreState {
+                explore_query,
+                filter_preset_name,
+                catalog_filters: settings.catalog_filters.clone(),
+                explore_source: ExploreSource::Library,
+                explore_filters_visible: true,
+                explore_catalog: PagedCatalog::new(),
+                explore_remote_state: LoadState::Ready,
+                explore_loading_more: false,
+                explore_load_error: None,
+                explore_generation: 0,
+                search_filters: CatalogFilters::default(),
+            },
             settings,
             settings_player: settings_inputs.player,
             settings_subtitle: settings_inputs.subtitle,
@@ -2994,9 +3011,9 @@ impl VistoraView {
         // Issue #61: seed the search-within field from the restored
         // filter set's query (`set_value` emits no `Change`, so the
         // subscription does not echo it back).
-        let boot_query = view.catalog_filters.query.clone();
+        let boot_query = view.explore_ctl.catalog_filters.query.clone();
         if !boot_query.is_empty() {
-            let explore_query = view.explore_query.clone();
+            let explore_query = view.explore_ctl.explore_query.clone();
             explore_query.update(cx, |state, cx| {
                 state.set_value(boot_query, window, cx);
             });
@@ -3087,14 +3104,14 @@ impl VistoraView {
     /// renders the local vec again (accumulated remote pages are kept
     /// only until the next remote fetch resets them).
     fn select_explore_source(&mut self, source: ExploreSource, cx: &mut Context<Self>) {
-        self.explore_source = source;
+        self.explore_ctl.explore_source = source;
         if source.is_remote() {
             self.start_explore_fetch(1, false, cx);
         } else {
-            self.explore_generation += 1;
-            self.explore_loading_more = false;
-            self.explore_remote_state = LoadState::Ready;
-            self.explore_load_error = None;
+            self.explore_ctl.explore_generation += 1;
+            self.explore_ctl.explore_loading_more = false;
+            self.explore_ctl.explore_remote_state = LoadState::Ready;
+            self.explore_ctl.explore_load_error = None;
         }
         cx.notify();
     }
@@ -3104,24 +3121,27 @@ impl VistoraView {
     /// loaded yet). No-op while a fetch runs, off-remote, without a
     /// TMDB key, or at the last page without a prior error to retry.
     fn load_more_explore(&mut self, cx: &mut Context<Self>) {
-        if !self.explore_source.is_remote()
-            || self.explore_loading_more
-            || self.explore_remote_state == LoadState::Loading
+        if !self.explore_ctl.explore_source.is_remote()
+            || self.explore_ctl.explore_loading_more
+            || self.explore_ctl.explore_remote_state == LoadState::Loading
             || !metadata_service::has_api_key()
         {
             return;
         }
-        if self.explore_catalog.is_empty() {
+        if self.explore_ctl.explore_catalog.is_empty() {
             self.start_explore_fetch(1, false, cx);
             return;
         }
-        if !self.explore_catalog.has_next() && self.explore_load_error.is_none() {
+        if !self.explore_ctl.explore_catalog.has_next()
+            && self.explore_ctl.explore_load_error.is_none()
+        {
             return;
         }
         let page = self
+            .explore_ctl
             .explore_catalog
             .next_page()
-            .unwrap_or_else(|| self.explore_catalog.page() + 1);
+            .unwrap_or_else(|| self.explore_ctl.explore_catalog.page() + 1);
         self.start_explore_fetch(page, true, cx);
     }
 
@@ -3135,28 +3155,28 @@ impl VistoraView {
     /// rejected at TMDB parse time and re-checked here via
     /// `visibility_service::tmdb_title_is_visible` before accumulation (same as Home).
     fn start_explore_fetch(&mut self, page: u32, load_more: bool, cx: &mut Context<Self>) {
-        if !self.explore_source.is_remote() {
+        if !self.explore_ctl.explore_source.is_remote() {
             return;
         }
         if !metadata_service::has_api_key() {
-            self.explore_remote_state = LoadState::Ready;
-            self.explore_loading_more = false;
-            self.explore_load_error = None;
+            self.explore_ctl.explore_remote_state = LoadState::Ready;
+            self.explore_ctl.explore_loading_more = false;
+            self.explore_ctl.explore_load_error = None;
             cx.notify();
             return;
         }
-        self.explore_generation += 1;
-        let generation = self.explore_generation;
-        let source = self.explore_source;
-        let media_types = source.tmdb_media_types(self.catalog_filters.kind);
+        self.explore_ctl.explore_generation += 1;
+        let generation = self.explore_ctl.explore_generation;
+        let source = self.explore_ctl.explore_source;
+        let media_types = source.tmdb_media_types(self.explore_ctl.catalog_filters.kind);
         if load_more {
-            self.explore_loading_more = true;
+            self.explore_ctl.explore_loading_more = true;
         } else {
-            self.explore_loading_more = false;
-            self.explore_remote_state = LoadState::Loading;
-            self.explore_catalog.reset();
+            self.explore_ctl.explore_loading_more = false;
+            self.explore_ctl.explore_remote_state = LoadState::Loading;
+            self.explore_ctl.explore_catalog.reset();
             self.bump_pool_rev();
-            self.explore_load_error = None;
+            self.explore_ctl.explore_load_error = None;
         }
         let allow_override = crate::moderation::admin_override();
         let task = cx.spawn(async move |this, cx| {
@@ -3199,22 +3219,25 @@ impl VistoraView {
                 })
                 .await;
             let _ = this.update(cx, |view, cx| {
-                if view.explore_generation != generation {
+                if view.explore_ctl.explore_generation != generation {
                     return;
                 }
-                view.explore_loading_more = false;
-                view.explore_remote_state = LoadState::Ready;
+                view.explore_ctl.explore_loading_more = false;
+                view.explore_ctl.explore_remote_state = LoadState::Ready;
                 match result {
                     Ok((items, total_pages, fetched_page)) => {
-                        view.explore_load_error = None;
-                        view.explore_catalog
-                            .append_page(fetched_page, total_pages, items);
+                        view.explore_ctl.explore_load_error = None;
+                        view.explore_ctl.explore_catalog.append_page(
+                            fetched_page,
+                            total_pages,
+                            items,
+                        );
                         view.bump_pool_rev();
                     }
                     Err(()) => {
                         // Keep any accumulated items; the page re-offers
                         // the same button as Retry.
-                        view.explore_load_error = Some(
+                        view.explore_ctl.explore_load_error = Some(
                             "TMDB could not be reached. Check your connection and try again."
                                 .to_string(),
                         );
@@ -3977,7 +4000,7 @@ impl VistoraView {
                 index.entry(media.id.as_str()).or_insert(media);
             }
         }
-        for media in self.explore_catalog.items() {
+        for media in self.explore_ctl.explore_catalog.items() {
             index.entry(media.id.as_str()).or_insert(media);
         }
         index
@@ -5444,7 +5467,7 @@ impl VistoraView {
         if self.pin_gate.is_some() || self.profile_boot_error.is_some() {
             return;
         }
-        self.settings.catalog_filters = self.catalog_filters.normalized();
+        self.settings.catalog_filters = self.explore_ctl.catalog_filters.normalized();
         self.save_player_settings_quiet();
     }
 
@@ -5475,10 +5498,10 @@ impl VistoraView {
     /// clear the field. Blank names change nothing (the pure upsert
     /// rejects them); the field is cleared either way.
     fn submit_filter_preset_name(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let name = Self::raw_input_value(&self.filter_preset_name.clone(), cx);
-        let filters = self.catalog_filters.clone();
+        let name = Self::raw_input_value(&self.explore_ctl.filter_preset_name.clone(), cx);
+        let filters = self.explore_ctl.catalog_filters.clone();
         self.persist_filter_preset(&name, filters);
-        Self::clear_input(&self.filter_preset_name.clone(), window, cx);
+        Self::clear_input(&self.explore_ctl.filter_preset_name.clone(), window, cx);
         cx.notify();
     }
 
@@ -7691,31 +7714,31 @@ impl VistoraView {
         pages::explore::render(
             &self.library_ctl.library,
             &self.library_ctl.library_state,
-            self.catalog_filters.clone(),
+            self.explore_ctl.catalog_filters.clone(),
             &watched_keys,
             &self.settings.filter_presets,
-            &self.filter_preset_name,
+            &self.explore_ctl.filter_preset_name,
             &handlers.save_filter_preset,
             &handlers.delete_filter_preset,
             columns,
             watchlisted,
             handlers.open.clone(),
             handlers.watch.clone(),
-            &self.explore_query,
+            &self.explore_ctl.explore_query,
             handlers.set_filters.clone(),
-            self.explore_source,
+            self.explore_ctl.explore_source,
             &pages::explore::RemoteExplore {
-                catalog: &self.explore_catalog,
-                state: &self.explore_remote_state,
-                loading_more: self.explore_loading_more,
-                load_error: self.explore_load_error.as_deref(),
+                catalog: &self.explore_ctl.explore_catalog,
+                state: &self.explore_ctl.explore_remote_state,
+                loading_more: self.explore_ctl.explore_loading_more,
+                load_error: self.explore_ctl.explore_load_error.as_deref(),
                 has_key: metadata_service::has_api_key(),
             },
             handlers.set_explore_source.clone(),
             handlers.load_more_explore.clone(),
             &self.history,
             &stats.most_watched,
-            self.explore_filters_visible,
+            self.explore_ctl.explore_filters_visible,
             &handlers.toggle_explore_filters,
             handlers.play.clone(),
             cx,
@@ -7736,7 +7759,7 @@ impl VistoraView {
             &self.search_ctl.state,
             &self.search_ctl.results,
             &self.search_ctl.recent,
-            self.search_filters.clone(),
+            self.explore_ctl.search_filters.clone(),
             &watched_keys,
             columns,
             watchlisted,
@@ -7965,11 +7988,11 @@ impl VistoraView {
                     &self.library_ctl.library_state,
                     &self.library_ctl.library_scan_report,
                     &self.library_ctl.library_scan_progress,
-                    &self.catalog_filters,
+                    &self.explore_ctl.catalog_filters,
                     &history_service::completed_watched_keys(&self.history),
                     &history_service::completed_episode_coords(&self.history),
                     &self.settings.filter_presets,
-                    &self.filter_preset_name,
+                    &self.explore_ctl.filter_preset_name,
                     &handlers.set_filters,
                     &handlers.save_filter_preset,
                     &handlers.delete_filter_preset,
@@ -8061,12 +8084,12 @@ impl VistoraView {
                     // to the fetched TMDB media_type, so changing it
                     // restarts paging at page 1 (other filters/sort/query
                     // stay client-side over the accumulated pages).
-                    let kind_changed = filters.kind != view.catalog_filters.kind;
-                    view.catalog_filters = filters;
+                    let kind_changed = filters.kind != view.explore_ctl.catalog_filters.kind;
+                    view.explore_ctl.catalog_filters = filters;
                     // Issue #61: the Explore/Library set persists on
                     // every bar change (PIN/boot guarded inside).
                     view.persist_catalog_filters();
-                    if kind_changed && view.explore_source.is_remote() {
+                    if kind_changed && view.explore_ctl.explore_source.is_remote() {
                         view.start_explore_fetch(1, false, cx);
                     }
                     cx.notify();
@@ -8082,7 +8105,7 @@ impl VistoraView {
             let entity = entity.clone();
             Rc::new(move |filters, _window, cx| {
                 entity.update(cx, |view, cx| {
-                    view.search_filters = filters;
+                    view.explore_ctl.search_filters = filters;
                     cx.notify();
                 });
             })
@@ -8428,7 +8451,8 @@ impl VistoraView {
             let entity = entity.clone();
             Rc::new(move |_window, cx| {
                 entity.update(cx, |view, cx| {
-                    view.explore_filters_visible = !view.explore_filters_visible;
+                    view.explore_ctl.explore_filters_visible =
+                        !view.explore_ctl.explore_filters_visible;
                     cx.notify();
                 });
             })
@@ -8603,9 +8627,9 @@ impl VistoraView {
                 // Issue #61: only now (gate cleared) does the persisted
                 // filter set load into the view; re-seed the
                 // search-within field from its restored query.
-                self.catalog_filters = self.settings.catalog_filters.clone();
-                let query = self.catalog_filters.query.clone();
-                let explore_query = self.explore_query.clone();
+                self.explore_ctl.catalog_filters = self.settings.catalog_filters.clone();
+                let query = self.explore_ctl.catalog_filters.query.clone();
+                let explore_query = self.explore_ctl.explore_query.clone();
                 explore_query.update(cx, |state, cx| {
                     state.set_value(query, window, cx);
                 });
@@ -8951,7 +8975,7 @@ impl VistoraView {
                     loaded.profile = active_slug;
                     view.settings = loaded;
                     view.seed_settings_inputs(window, cx);
-                    view.catalog_filters = view.settings.catalog_filters.clone();
+                    view.explore_ctl.catalog_filters = view.settings.catalog_filters.clone();
                     view.search_ctl.recent = search_recents::list();
                     view.watchlist = visibility_service::visible_watchlist_items(
                         watchlist_service::list(),
@@ -9243,8 +9267,8 @@ impl Render for VistoraView {
 
         let (on_select, on_notifications, handlers) = Self::build_handlers(
             &entity,
-            &self.explore_query,
-            &self.filter_preset_name,
+            &self.explore_ctl.explore_query,
+            &self.explore_ctl.filter_preset_name,
             &self.search_ctl.input,
         );
 
