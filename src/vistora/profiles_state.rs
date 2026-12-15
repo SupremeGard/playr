@@ -111,6 +111,10 @@ pub(crate) struct ProfilesState {
     /// loaded or written this boot (history/watchlist/recents/settings
     /// saves are refused); the message is shown via `status`.
     pub(crate) profile_boot_error: Option<String>,
+    /// Boot-resolved explicit profile (issue #85): `None` while
+    /// boot-blocked; threaded into service calls from slice S1 on;
+    /// `None` slug inside = default profile.
+    pub(crate) profile_ctx: Option<crate::vistora::services::ProfileContext>,
     /// Issue #58 PIN gate: `Some` while the boot-selected profile is
     /// PIN-protected (or its credential block is corrupt) and unverified.
     /// While set, the gate surface replaces the shell and no profile
@@ -209,8 +213,10 @@ impl ProfilesState {
     }
 
     /// Fail the boot closed (issue #84): record `message` as the boot
-    /// error and return it for the status surface.
+    /// error, clear the boot-resolved profile context (issue #85), and
+    /// return it for the status surface.
     pub(crate) fn fail_boot(&mut self, message: String) -> String {
+        self.profile_ctx = None;
         self.profile_boot_error = Some(message.clone());
         message
     }

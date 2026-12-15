@@ -114,6 +114,46 @@ pub(crate) fn profile_scoped_path(file_name: &str, profile: Option<&str>) -> Pat
     )
 }
 
+/// Explicit profile context for Vistora services (issue #85): the
+/// boot-resolved slug (`None` = default profile), validated once at
+/// boot/unlock. Threaded explicitly into service calls so profile
+/// resolution never reads the process env mid-session; the CLI core
+/// keeps its env-based resolution untouched.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProfileContext {
+    slug: Option<String>,
+}
+
+impl ProfileContext {
+    /// Wrap an already-validated slug (from strict boot resolution:
+    /// valid env slug, canonical settings `profile`, or `None` for
+    /// the default profile). The only constructor — invalid slugs
+    /// are refused at boot (`load_for_boot`), never folded here.
+    #[must_use]
+    pub const fn from_validated_slug(slug: Option<String>) -> Self {
+        Self { slug }
+    }
+
+    /// The selected profile slug (`None` = default profile).
+    #[must_use]
+    pub fn slug(&self) -> Option<&str> {
+        self.slug.as_deref()
+    }
+
+    /// Profile-scoped path for a sibling state file (see
+    /// [`profile_scoped_path`]).
+    #[must_use]
+    pub fn path(&self, file_name: &str) -> PathBuf {
+        profile_scoped_path(file_name, self.slug())
+    }
+
+    /// This profile's history file.
+    #[must_use]
+    pub fn history_path(&self) -> PathBuf {
+        crate::history::state_dir_for_profile(self.slug()).join("history.json")
+    }
+}
+
 /// Write `value` to `path` atomically as pretty JSON plus a trailing
 /// newline: profile containment first, then parent creation, then a
 /// unique sibling temp file renamed over `path`. `owner_only` creates
@@ -338,7 +378,7 @@ impl MediaRef {
 mod tests {
     use std::path::PathBuf;
 
-    use super::{kind_label_for, ExternalIds, MediaKind, MediaRef};
+    use super::{kind_label_for, ExternalIds, MediaKind, MediaRef, ProfileContext};
     use crate::vistora::services::metadata_service::TmdbTitle;
 
     fn tmdb(media_type: &str, id: i64) -> TmdbTitle {
@@ -388,6 +428,84 @@ mod tests {
         assert_eq!(kind_label_for(MediaKind::ExternalRef), "movie");
         assert_eq!(kind_label_for(MediaKind::Generic), "");
         assert_eq!(kind_label_for(MediaKind::LocalAudio), "audio");
+    }
+
+    #[test]
+    fn profile_context_slug_roundtrips_some_and_none() {
+        let named = ProfileContext::from_validated_slug(Some("alice".to_string()));
+        assert_eq!(named.slug(), Some("alice"));
+        let default = ProfileContext::from_validated_slug(None);
+        assert_eq!(default.slug(), None);
+    }
+
+    #[test]
+    fn profile_context_path_suffixes_by_profile() {
+        // Suffix/segment asserts only: the state dir depends on the
+        // ambient state home, which tests must not mutate.
+        let named = ProfileContext::from_validated_slug(Some("alice".to_string()));
+        let named_path = named.path("settings.json");
+        assert!(
+            named_path.ends_with(
+                std::path::Path::new("profiles")
+                    .join("alice")
+                    .join("settings.json")
+            ),
+            "named path {named_path:?} ends with profiles/alice/settings.json"
+        );
+
+        let default = ProfileContext::from_validated_slug(None);
+        let default_path = default.path("settings.json");
+        assert!(
+            default_path.ends_with("settings.json"),
+            "default path {default_path:?} ends with settings.json"
+        );
+        // The default profile's sibling dir is the `playr` state dir
+        // itself, never a `profiles/<slug>` suffix.
+        assert_eq!(
+            default_path.parent().and_then(|dir| dir.file_name()),
+            Some(std::ffi::OsStr::new("playr")),
+            "default path {default_path:?} sits directly in the playr dir"
+        );
+        assert!(
+            !default_path.ends_with(
+                std::path::Path::new("profiles")
+                    .join("alice")
+                    .join("settings.json")
+            ),
+            "default path {default_path:?} has no profiles/<slug> suffix"
+        );
+    }
+
+    #[test]
+    fn profile_context_history_path_suffixes_by_profile() {
+        let named = ProfileContext::from_validated_slug(Some("alice".to_string()));
+        let named_path = named.history_path();
+        assert_eq!(
+            named_path.file_name().and_then(|name| name.to_str()),
+            Some("history.json"),
+            "named history path {named_path:?} ends with history.json"
+        );
+        assert!(
+            named_path.ends_with(
+                std::path::Path::new("profiles")
+                    .join("alice")
+                    .join("history.json")
+            ),
+            "named history path {named_path:?} carries the alice segment"
+        );
+
+        let default = ProfileContext::from_validated_slug(None);
+        let default_path = default.history_path();
+        assert_eq!(
+            default_path.file_name().and_then(|name| name.to_str()),
+            Some("history.json"),
+            "default history path {default_path:?} ends with history.json"
+        );
+        assert_eq!(
+            default_path.parent().and_then(|dir| dir.file_name()),
+            Some(std::ffi::OsStr::new("playr")),
+            "default history path {default_path:?} sits directly in the playr dir"
+        );
     }
 
     #[test]

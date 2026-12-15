@@ -81,7 +81,7 @@ use super::services::stream_format_service::{self, EmbedPlan};
 use super::services::watchlist_service::WatchlistItem;
 use super::services::{
     artwork_service, metadata_service, playback_service, visibility_service, watchlist_service,
-    MediaRef,
+    MediaRef, ProfileContext,
 };
 use super::settings_form_state::{
     store_subtitle_delay_pref, store_subtitle_size_pref, SettingsFormState,
@@ -1104,16 +1104,19 @@ impl VistoraView {
         // for the rest of the boot — history is never silently
         // recorded into the default profile. The legitimate
         // profile-less default (nothing explicit set) boots normally.
-        let (settings, profile_boot_error) = match settings_service::load_for_boot() {
+        let (settings, profile_boot_error, profile_ctx) = match settings_service::load_for_boot() {
             Ok(settings) => {
                 let env_blank = std::env::var_os(crate::history::PROFILE_ENV)
                     .is_none_or(|value| value.to_string_lossy().trim().is_empty());
                 if env_blank && !settings.profile.is_empty() {
                     std::env::set_var(crate::history::PROFILE_ENV, &settings.profile);
                 }
-                (settings, None)
+                let ctx = ProfileContext::from_validated_slug(crate::history::parse_profile_value(
+                    Some(&settings.profile),
+                ));
+                (settings, None, Some(ctx))
             }
-            Err(error) => (UserSettings::default(), Some(error.to_string())),
+            Err(error) => (UserSettings::default(), Some(error.to_string()), None),
         };
         // Issue #58 PIN gate, layered on the #51 fail-closed boot above:
         // when the boot-selected profile requires a PIN (protected, or a
@@ -1389,6 +1392,7 @@ impl VistoraView {
                 profile_delete_target: None,
                 profile_message: None,
                 profile_boot_error,
+                profile_ctx,
                 pin_gate,
                 pin_gate_input,
                 profile_pin_current: profile_inputs.pin_current,
@@ -6356,6 +6360,9 @@ impl VistoraView {
         match settings_service::load_for_boot() {
             Ok(loaded) => {
                 self.settings_ctl.settings = loaded;
+                self.profiles_ctl.profile_ctx = Some(ProfileContext::from_validated_slug(
+                    crate::history::parse_profile_value(Some(&self.settings_ctl.settings.profile)),
+                ));
                 self.seed_settings_inputs(window, cx);
                 // Issue #61: only now (gate cleared) does the persisted
                 // filter set load into the view; re-seed the
@@ -6817,6 +6824,13 @@ impl VistoraView {
     #[must_use]
     pub const fn collapsed(&self) -> bool {
         self.collapsed
+    }
+
+    /// The boot-resolved explicit profile context (issue #85), or
+    /// `None` while boot-blocked (no profile state may load/write).
+    #[must_use]
+    pub const fn profile_ctx(&self) -> Option<&ProfileContext> {
+        self.profiles_ctl.profile_ctx.as_ref()
     }
 
     /// The retained search input state (top bar owns rendering).
@@ -8941,6 +8955,7 @@ mod tests {
             profile_delete_target: None,
             profile_message: None,
             profile_boot_error: None,
+            profile_ctx: None,
             pin_gate: None,
             pin_gate_input,
             profile_pin_current,
