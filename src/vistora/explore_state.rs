@@ -153,3 +153,333 @@ impl ExploreState {
         changed
     }
 }
+
+#[cfg(test)]
+mod tests {
+    #[cfg(feature = "vistora-tests")]
+    use super::*;
+
+    #[cfg(feature = "vistora-tests")]
+    fn explore_test_media(id: &str, title: &str) -> MediaRef {
+        MediaRef {
+            id: id.to_string(),
+            title: title.to_string(),
+            ..MediaRef::default()
+        }
+    }
+
+    /// Build an `ExploreState` with dummy input entities in a
+    /// headless GPUI window (the two `Entity<InputState>` fields
+    /// cannot be constructed without a context; same harness shape
+    /// as `tests/vistora_ui.rs`). Gated on `vistora-tests`, which
+    /// enables gpui-kit's `test-support`.
+    #[cfg(feature = "vistora-tests")]
+    fn explore_state_fixture(cx: &mut gpui_kit::TestAppContext) -> super::ExploreState {
+        use gpui_kit::AppContext as _;
+
+        struct FixtureView;
+        impl gpui_kit::Render for FixtureView {
+            fn render(
+                &mut self,
+                _window: &mut gpui_kit::Window,
+                _cx: &mut gpui_kit::Context<Self>,
+            ) -> impl gpui_kit::IntoElement {
+                gpui_kit::div()
+            }
+        }
+
+        let mut created = None;
+        let _handle = cx.open_window(
+            gpui_kit::size(gpui_kit::px(320.), gpui_kit::px(240.)),
+            |window, cx| {
+                let view = cx.new(|_| FixtureView);
+                created = Some((
+                    cx.new(|cx| super::InputState::new(window, cx)),
+                    cx.new(|cx| super::InputState::new(window, cx)),
+                ));
+                gpui_kit::base::Root::new(view, window, cx)
+            },
+        );
+        let (explore_query, filter_preset_name) = created.expect("window builder ran");
+        super::ExploreState {
+            explore_query,
+            filter_preset_name,
+            catalog_filters: super::CatalogFilters::default(),
+            explore_source: super::ExploreSource::Library,
+            explore_filters_visible: true,
+            explore_catalog: super::PagedCatalog::new(),
+            explore_remote_state: super::LoadState::Ready,
+            explore_loading_more: false,
+            explore_load_error: None,
+            explore_generation: 0,
+            search_filters: super::CatalogFilters::default(),
+        }
+    }
+
+    #[cfg(feature = "vistora-tests")]
+    #[gpui_kit::test]
+    fn explore_fetch_begin_first_page_and_stale(cx: &mut gpui_kit::TestAppContext) {
+        let mut state = explore_state_fixture(cx);
+        state.explore_source = super::ExploreSource::Trending;
+        state
+            .explore_catalog
+            .append_page(1, 3, vec![explore_test_media("a", "A")]);
+        state.explore_load_error = Some("stale".to_string());
+
+        let (generation, reset) = state.begin_fetch(false);
+        assert_eq!(
+            (generation, reset),
+            (1, true),
+            "a first-page begin bumps generation 0 -> 1 and resets"
+        );
+        assert_eq!(
+            state.explore_generation, 1,
+            "state generation matches the returned generation"
+        );
+        assert!(
+            !state.explore_loading_more,
+            "a first-page begin is not a load-more"
+        );
+        assert_eq!(
+            state.explore_remote_state,
+            super::LoadState::Loading,
+            "a first-page begin marks the remote page loading"
+        );
+        assert!(
+            state.explore_catalog.is_empty() && state.explore_catalog.page() == 0,
+            "a first-page begin resets the accumulated catalog"
+        );
+        assert!(
+            state.explore_load_error.is_none(),
+            "a first-page begin clears the stale load error"
+        );
+
+        let applied = state.apply_fetch_outcome(0, Ok((vec![explore_test_media("b", "B")], 3, 1)));
+        assert_eq!(
+            applied,
+            super::FetchApplied::Stale,
+            "a superseded generation applies as Stale"
+        );
+        assert_eq!(
+            state.explore_generation, 1,
+            "a stale outcome leaves the generation alone"
+        );
+        assert_eq!(
+            state.explore_remote_state,
+            super::LoadState::Loading,
+            "a stale outcome leaves the loading state alone"
+        );
+        assert!(
+            state.explore_catalog.is_empty(),
+            "a stale outcome appends nothing"
+        );
+        assert!(
+            state.explore_load_error.is_none(),
+            "a stale outcome leaves the load error alone"
+        );
+    }
+
+    #[cfg(feature = "vistora-tests")]
+    #[gpui_kit::test]
+    fn explore_fetch_apply_complete_and_failed(cx: &mut gpui_kit::TestAppContext) {
+        let mut state = explore_state_fixture(cx);
+        state.explore_source = super::ExploreSource::Trending;
+        state.begin_fetch(false);
+
+        let (generation, reset) = state.begin_fetch(true);
+        assert_eq!(
+            (generation, reset),
+            (2, false),
+            "a load-more begin bumps generation 1 -> 2 without resetting"
+        );
+        assert!(
+            state.explore_loading_more,
+            "a load-more begin marks the load-more in flight"
+        );
+
+        let failed = state.apply_fetch_outcome(generation, Err(()));
+        assert_eq!(
+            failed,
+            super::FetchApplied::Failed,
+            "a current failure applies as Failed"
+        );
+        assert!(
+            !state.explore_loading_more,
+            "a failed outcome clears the load-more flag"
+        );
+        assert_eq!(
+            state.explore_remote_state,
+            super::LoadState::Ready,
+            "a failed outcome marks the remote page ready"
+        );
+        assert_eq!(
+            state.explore_load_error.as_deref(),
+            Some("TMDB could not be reached. Check your connection and try again."),
+            "a failed outcome states the TMDB-unreachable error"
+        );
+
+        let (generation, _) = state.begin_fetch(true);
+        let complete =
+            state.apply_fetch_outcome(generation, Ok((vec![explore_test_media("b", "B")], 3, 1)));
+        assert_eq!(
+            complete,
+            super::FetchApplied::Complete,
+            "a current success applies as Complete"
+        );
+        assert!(!state.explore_loading_more, "completion clears load-more");
+        assert_eq!(
+            state.explore_remote_state,
+            super::LoadState::Ready,
+            "completion marks the remote page ready"
+        );
+        assert!(
+            state.explore_load_error.is_none(),
+            "completion clears the load error"
+        );
+        assert_eq!(
+            state.explore_catalog.page(),
+            1,
+            "completion appends the fetched page"
+        );
+        assert_eq!(
+            state.explore_catalog.items().len(),
+            1,
+            "completion keeps the fetched item"
+        );
+        assert_eq!(
+            state.explore_catalog.items()[0].id,
+            "b",
+            "completion appends the fetched item"
+        );
+    }
+
+    #[cfg(feature = "vistora-tests")]
+    #[gpui_kit::test]
+    fn explore_fetch_no_api_key_can_load_more_and_next_page(cx: &mut gpui_kit::TestAppContext) {
+        let mut state = explore_state_fixture(cx);
+        assert!(
+            !state.can_load_more(),
+            "the Library source never loads more"
+        );
+
+        state.explore_source = super::ExploreSource::Popular;
+        assert!(
+            state.can_load_more(),
+            "a remote, ready, idle state can load more"
+        );
+        state.explore_remote_state = super::LoadState::Loading;
+        assert!(
+            !state.can_load_more(),
+            "a loading first page blocks load-more"
+        );
+        state.explore_remote_state = super::LoadState::Ready;
+        state.explore_loading_more = true;
+        assert!(
+            !state.can_load_more(),
+            "an in-flight load-more blocks another load-more"
+        );
+
+        state.explore_load_error = Some("stale".to_string());
+        state.note_no_api_key();
+        assert_eq!(
+            state.explore_remote_state,
+            super::LoadState::Ready,
+            "the no-key note marks the remote page ready"
+        );
+        assert!(
+            !state.explore_loading_more,
+            "the no-key note clears the load-more flag"
+        );
+        assert!(
+            state.explore_load_error.is_none(),
+            "the no-key note clears the load error"
+        );
+
+        assert_eq!(state.next_page(), 1, "an empty catalog retries from page 1");
+        state
+            .explore_catalog
+            .append_page(1, 3, vec![explore_test_media("a", "A")]);
+        assert_eq!(state.next_page(), 2, "page 1 of 3 continues at page 2");
+        state
+            .explore_catalog
+            .append_page(3, 3, vec![explore_test_media("c", "C")]);
+        assert_eq!(
+            state.next_page(),
+            4,
+            "at the last page the fallback is one past the loaded page"
+        );
+    }
+
+    #[cfg(feature = "vistora-tests")]
+    #[gpui_kit::test]
+    fn explore_switch_source_transitions(cx: &mut gpui_kit::TestAppContext) {
+        let mut state = explore_state_fixture(cx);
+        state.explore_generation = 5;
+        state.explore_loading_more = true;
+        state.explore_remote_state = super::LoadState::Loading;
+        state.explore_load_error = Some("stale".to_string());
+
+        let changed = state.switch_source(super::ExploreSource::Library);
+        assert!(!changed, "re-selecting Library reports no change");
+        assert_eq!(
+            state.explore_source,
+            super::ExploreSource::Library,
+            "switching to Library assigns the source"
+        );
+        assert_eq!(
+            state.explore_generation, 6,
+            "switching to Library still bumps the generation (current semantics)"
+        );
+        assert!(
+            !state.explore_loading_more,
+            "switching to Library clears the load-more flag"
+        );
+        assert_eq!(
+            state.explore_remote_state,
+            super::LoadState::Ready,
+            "switching to Library marks the remote page ready"
+        );
+        assert!(
+            state.explore_load_error.is_none(),
+            "switching to Library clears the load error"
+        );
+
+        let changed = state.switch_source(super::ExploreSource::Trending);
+        assert!(changed, "Library -> Trending reports a change");
+        assert_eq!(
+            state.explore_source,
+            super::ExploreSource::Trending,
+            "switching to Trending assigns the source"
+        );
+        assert_eq!(
+            state.explore_generation, 6,
+            "switching to a remote source leaves the generation to begin_fetch"
+        );
+
+        state.explore_loading_more = true;
+        state.explore_remote_state = super::LoadState::Loading;
+        state.explore_load_error = Some("stale".to_string());
+        let changed = state.switch_source(super::ExploreSource::Trending);
+        assert!(!changed, "re-selecting Trending reports no change");
+        assert_eq!(
+            state.explore_generation, 6,
+            "re-selecting a remote source does not bump the generation here"
+        );
+        assert!(
+            state.explore_loading_more,
+            "re-selecting a remote source leaves the fetch flags to begin_fetch"
+        );
+        assert_eq!(
+            state.explore_remote_state,
+            super::LoadState::Loading,
+            "re-selecting a remote source leaves the remote state alone"
+        );
+
+        let changed = state.switch_source(super::ExploreSource::Popular);
+        assert!(changed, "Trending -> Popular reports a change");
+        assert_eq!(
+            state.explore_generation, 6,
+            "a remote-to-remote switch still leaves the generation alone"
+        );
+    }
+}

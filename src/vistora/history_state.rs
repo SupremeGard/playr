@@ -89,3 +89,122 @@ impl StatsCache {
         self.history_rev == history_rev && self.month_key == month_key
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::vistora::services::MediaKind;
+
+    fn watchlist_enrichment_history(
+        title: &str,
+        position_secs: Option<u64>,
+        duration_secs: Option<u64>,
+    ) -> HistoryItem {
+        HistoryItem {
+            title: title.to_string(),
+            kind_label: "movie".to_string(),
+            kind: MediaKind::Movie,
+            episode_label: None,
+            position_secs,
+            played_at: 100,
+            tmdb_id: None,
+            genres: Vec::new(),
+            duration_secs,
+            completed: None,
+            watched_secs: 0,
+            play_count: 0,
+        }
+    }
+
+    #[test]
+    fn stats_cache_is_current_only_for_the_same_rev_and_month() {
+        let cache = StatsCache {
+            history_rev: 3,
+            month_key: (2026, 1),
+            snapshot: super::stats_service::StatsSnapshot::default(),
+        };
+        assert!(cache.is_current(3, (2026, 1)), "same rev + month hits");
+        assert!(!cache.is_current(4, (2026, 1)), "history reload must miss");
+        assert!(!cache.is_current(3, (2026, 2)), "month rollover must miss");
+        assert!(!cache.is_current(2, (2025, 12)), "any other key must miss");
+    }
+
+    #[test]
+    fn history_apply_loaded_history_replaces_rows_bumps_rev_and_marks_ready() {
+        let mut state = super::HistoryState {
+            history: vec![watchlist_enrichment_history("Old Title", None, None)],
+            history_rev: 7,
+            stats_cache: std::cell::RefCell::new(None),
+            history_state: super::LoadState::Loading,
+        };
+
+        state.apply_loaded_history(vec![watchlist_enrichment_history(
+            "New Title",
+            Some(10),
+            Some(100),
+        )]);
+
+        assert_eq!(state.history.len(), 1, "apply replaces the previous rows");
+        assert_eq!(
+            state.history[0].title, "New Title",
+            "apply installs the loaded rows"
+        );
+        assert_eq!(state.history_rev, 8, "apply bumps history_rev 7 -> 8");
+        assert_eq!(
+            state.history_state,
+            super::LoadState::Ready,
+            "apply marks the history load ready"
+        );
+    }
+
+    #[test]
+    fn history_stats_now_caches_by_rev_and_recomputes_after_rev_bump() {
+        let mut state = super::HistoryState {
+            history: Vec::new(),
+            history_rev: 7,
+            stats_cache: std::cell::RefCell::new(None),
+            history_state: super::LoadState::Ready,
+        };
+
+        let first = state.stats_now();
+        {
+            let cache = state.stats_cache.borrow();
+            let stored = cache
+                .as_ref()
+                .expect("the first stats_now call populates the cache");
+            assert_eq!(
+                stored.history_rev, 7,
+                "the cache is keyed by the rev it was computed in"
+            );
+            assert_eq!(
+                stored.snapshot, first,
+                "the cache stores the returned snapshot"
+            );
+        }
+
+        let second = state.stats_now();
+        assert_eq!(
+            second, first,
+            "a second call at the same rev returns the cached snapshot"
+        );
+
+        state.history_rev = 8;
+        let third = state.stats_now();
+        assert_eq!(
+            third, first,
+            "empty history recomputes to the same snapshot after a rev bump"
+        );
+        let cache = state.stats_cache.borrow();
+        let stored = cache
+            .as_ref()
+            .expect("the rev-bumped call repopulates the cache");
+        assert_eq!(
+            stored.history_rev, 8,
+            "the rev bump misses the old cache and stores the new rev"
+        );
+        assert_eq!(
+            stored.snapshot, third,
+            "the cache stores the recomputed snapshot"
+        );
+    }
+}
