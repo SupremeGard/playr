@@ -7279,6 +7279,8 @@ impl VistoraView {
             handlers.cycle_subtitle_size.clone(),
             handlers.subtitle_delay_down.clone(),
             handlers.subtitle_delay_up.clone(),
+            self.page_scroll.clone(),
+            handlers.select_page.clone(),
             cx,
         )
         .into_any_element()

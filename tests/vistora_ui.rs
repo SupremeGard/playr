@@ -58,6 +58,23 @@ fn vistora_shell_navigation_and_direct_search(cx: &mut TestAppContext) {
         window.click(settings_id.clone(), cx);
         assert_eq!(view.read(cx).page(), Page::Settings);
 
+        // Settings frame REVIEW pill (issue #80 B7f): navigates to
+        // History through the shell's select handler.
+        window.render_frame(cx);
+        window.click("settings-frame-history", cx);
+        assert_eq!(
+            view.read(cx).page(),
+            Page::History,
+            "frame REVIEW pill should navigate to History"
+        );
+        window.render_frame(cx);
+        window.click(settings_id.clone(), cx);
+        assert_eq!(
+            view.read(cx).page(),
+            Page::Settings,
+            "sidebar should return to Settings"
+        );
+
         // Empty submit is a no-op (stays on Settings).
         window.click("search-input", cx);
         assert_eq!(
@@ -351,6 +368,13 @@ fn palette_open_filter_enter(
         window.render_frame(cx);
         assert!(
             window
+                .find_all("command-palette")
+                .iter()
+                .any(gpui_kit::test::ElementSnapshot::visible),
+            "palette panel should render below the header while open"
+        );
+        assert!(
+            window
                 .find_all("palette-item-go-home")
                 .iter()
                 .any(gpui_kit::test::ElementSnapshot::visible),
@@ -390,6 +414,11 @@ fn palette_escape_and_click(
             window.find_all("palette-input").is_empty(),
             "palette input should be gone after running a command"
         );
+        assert!(
+            window.find_all("command-palette").is_empty(),
+            "palette panel should be gone after running a command"
+        );
+
         // Reopen and filter so only the Settings row remains. (The
         // input's Change event lands on a later frame, so the filtered
         // assertions run after `run_until_parked` below.)

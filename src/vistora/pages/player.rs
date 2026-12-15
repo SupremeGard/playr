@@ -59,7 +59,8 @@
 //! The video area uses the theme `background` token (the closest theme-side
 //! surface to black; the theme color set has no black token), so the Back
 //! overlay and buffering label keep theme contrast in both light and dark
-//! themes, and the control bar sits on the `secondary` token.
+//! themes, and the control bar sits on the solid `PLAYER_BAR_SCRIM` band
+//! (issue #80 B7f) with the usual `border_t` separator.
 //!
 //! Keyboard (issue #67): the extra shortcuts (↑/↓ volume, `</>`
 //! speed, `n`/`p` episodes, digits 1–9 seek) are wired in both
@@ -81,15 +82,17 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::Disableable as _;
+use gpui_kit::component::Selectable as _;
 use gpui_kit::component::Sizable as _;
 use gpui_kit::StyledImage as _;
 use gpui_kit::{
-    div, px, relative, AnyElement, App, Bounds, InteractiveElement as _, IntoElement, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels,
+    div, px, relative, rgb, AnyElement, App, Bounds, InteractiveElement as _, IntoElement,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels,
     StatefulInteractiveElement as _, Styled as _, Window,
 };
 
-use crate::vistora::components::states::empty_state;
+use crate::vistora::components::states::{empty_state, empty_state_with_icon};
+use crate::vistora::theme::PLAYER_BAR_SCRIM;
 
 /// Key context the shell binds player actions under (see module docs).
 pub const PLAYER_CONTEXT: &str = "VistoraPlayer";
@@ -938,7 +941,7 @@ fn volume_icon(volume: f32, muted: bool) -> IconName {
     }
 }
 
-/// Clickable-and-draggable-to-seek track: muted bar with a primary fill
+/// Clickable-and-draggable-to-seek track: border-token bar with a primary fill
 /// sized to the elapsed (or previewed) fraction, inside a taller
 /// (`py_2`) hit area (see module docs for why this is not a `Slider`).
 /// Press seeks immediately; dragging previews without seeking; release
@@ -1060,7 +1063,7 @@ fn seek_bar_with_id(
         .child(seek_track(state, fraction, cx))
 }
 
-/// The visible track inside the seek hit area: muted bar with a primary
+/// The visible track inside the seek hit area: border-token bar with a primary
 /// fill sized to `fraction` (elapsed, or the drag preview while scrubbing),
 /// plus chapter ticks (issue #67) — thin foreground marks at each
 /// probed chapter start strictly inside the track. No chapters
@@ -1076,7 +1079,10 @@ fn seek_track(state: &PlayerUiState, fraction: f32, cx: &mut App) -> impl IntoEl
         .w_full()
         .h_1p5()
         .rounded_full()
-        .bg(cx.theme().muted)
+        // Remainder uses the border token, not muted: in this theme
+        // muted equals the secondary bar background (#17191F, theme.rs),
+        // which would make the unfilled track invisible against the bar.
+        .bg(cx.theme().border)
         .child(
             div()
                 .absolute()
@@ -1124,7 +1130,13 @@ fn not_embeddable(
         .justify_center()
         .gap_3()
         .p_6()
-        .child(empty_state("This title can't be embedded", &body, cx));
+        .child(empty_state_with_icon(
+            "This title can't be embedded",
+            &body,
+            IconName::MonitorX,
+            None,
+            cx,
+        ));
     // The external offer exists only where the mode allows fallback
     // (`external_allowed`) and a genuine failure was latched
     // (`fallback_reason` set by the shell) — Integrated-only mode
@@ -1134,7 +1146,7 @@ fn not_embeddable(
             Button::new("player-open-external-embed")
                 .primary()
                 .icon(IconName::ExternalLink)
-                .label("Open in external player")
+                .label("OPEN IN EXTERNAL PLAYER")
                 .on_click(move |_, window, cx| {
                     handler(PlayerCommand::OpenExternal, window, cx);
                 }),
@@ -1161,7 +1173,7 @@ fn temporary_error_panel(note: &str, on_command: &PlayerHandler, cx: &mut App) -
                 Button::new("player-retry")
                     .primary()
                     .icon(IconName::RotateCw)
-                    .label("Try again")
+                    .label("TRY AGAIN")
                     .on_click(move |_, window, cx| {
                         handler(PlayerCommand::Retry, window, cx);
                     }),
@@ -1216,7 +1228,7 @@ fn up_next_card(card: &UpNextCard, on_command: &PlayerHandler, cx: &mut App) -> 
             Button::new("player-up-next-cancel")
                 .ghost()
                 .small()
-                .label("Cancel")
+                .label("CANCEL")
                 .tooltip("Don't play the next episode")
                 .on_click(move |_, window, cx| {
                     cancel_handler(PlayerCommand::CancelUpNext, window, cx);
@@ -1226,7 +1238,7 @@ fn up_next_card(card: &UpNextCard, on_command: &PlayerHandler, cx: &mut App) -> 
             Button::new("player-up-next-play-now")
                 .primary()
                 .small()
-                .label("Play now")
+                .label("PLAY NOW")
                 .tooltip("Play the next episode now")
                 .on_click(move |_, window, cx| {
                     play_handler(PlayerCommand::PlayUpNextNow, window, cx);
@@ -1254,21 +1266,42 @@ fn subtitle_controls(
     let earlier_handler = on_command.clone();
     let later_handler = on_command.clone();
     let size_handler = on_command.clone();
+    // CC on-state (issue #80 B7f, B6 A12): `.selected(true)` is the
+    // crate's pressed-style API (rail precedent in
+    // `components/sidebar.rs`); the instance `text_color(primary)`
+    // refinement replays inside the selected style (pinned
+    // gpui-component `button.rs` render), so the on-state reads amber
+    // text on the selected fill. `.toggled(enabled)` carries the
+    // pressed state to assistive tech (`aria_toggled`), and the
+    // accessibility name states on/off dynamically; the tooltip
+    // keeps its longer action wording.
+    let cc_enabled = enabled;
+    let primary = cx.theme().primary;
+    let mut cc_button = Button::new("player-toggle-subtitles")
+        .ghost()
+        .small()
+        .label("CC")
+        .selected(cc_enabled)
+        .toggled(cc_enabled)
+        .tooltip(if enabled {
+            "Subtitles on — hide them"
+        } else {
+            "Subtitles off — show them"
+        })
+        .accessibility_label(if enabled {
+            "Subtitles on"
+        } else {
+            "Subtitles off"
+        })
+        .disabled(!transport_enabled)
+        .on_click(move |_, window, cx| {
+            toggle_handler(PlayerCommand::ToggleSubtitles, window, cx);
+        });
+    if cc_enabled {
+        cc_button = cc_button.text_color(primary);
+    }
     vec![
-        Button::new("player-toggle-subtitles")
-            .ghost()
-            .small()
-            .label("CC")
-            .tooltip(if enabled {
-                "Subtitles on — hide them"
-            } else {
-                "Subtitles off — show them"
-            })
-            .disabled(!transport_enabled)
-            .on_click(move |_, window, cx| {
-                toggle_handler(PlayerCommand::ToggleSubtitles, window, cx);
-            })
-            .into_any_element(),
+        cc_button.into_any_element(),
         Button::new("player-sub-offset-earlier")
             .ghost()
             .small()
@@ -1337,7 +1370,7 @@ fn chapter_controls(
         Button::new("player-prev-chapter")
             .ghost()
             .small()
-            .label("Prev chapter")
+            .label("PREV CHAPTER")
             .tooltip("Previous chapter")
             .disabled(!transport_enabled || prev_target.is_none())
             .on_click(move |_, window, cx| {
@@ -1349,7 +1382,7 @@ fn chapter_controls(
         Button::new("player-next-chapter")
             .ghost()
             .small()
-            .label("Next chapter")
+            .label("NEXT CHAPTER")
             .tooltip("Next chapter")
             .disabled(!transport_enabled || next_target.is_none())
             .on_click(move |_, window, cx| {
@@ -1362,9 +1395,9 @@ fn chapter_controls(
             .ghost()
             .small()
             .label(if state.show_chapters {
-                "Hide chapters"
+                "HIDE CHAPTERS"
             } else {
-                "Chapters"
+                "CHAPTERS"
             })
             .tooltip("Chapter list")
             .disabled(!transport_enabled)
@@ -1441,7 +1474,7 @@ fn loop_controls(
         Button::new("player-loop-set-a")
             .ghost()
             .small()
-            .label("Set A")
+            .label("SET A")
             .tooltip("Set loop start at the current position")
             .disabled(!transport_enabled)
             .on_click(move |_, window, cx| {
@@ -1451,7 +1484,7 @@ fn loop_controls(
         Button::new("player-loop-set-b")
             .ghost()
             .small()
-            .label("Set B")
+            .label("SET B")
             .tooltip("Set loop end at the current position")
             .disabled(!transport_enabled)
             .on_click(move |_, window, cx| {
@@ -1478,7 +1511,7 @@ fn loop_controls(
         Button::new("player-loop-clear")
             .ghost()
             .small()
-            .label("Clear loop")
+            .label("CLEAR LOOP")
             .tooltip("Clear the A–B loop points")
             .disabled(!transport_enabled || (state.loop_a.is_none() && state.loop_b.is_none()))
             .on_click(move |_, window, cx| {
@@ -1490,16 +1523,24 @@ fn loop_controls(
 }
 
 /// Always-visible transport bar: seek track, times, title, and controls.
+/// The buttons row wraps (`flex_wrap`) instead of overflowing when
+/// every cluster is present (approved V3 auto-height wrap): the seek
+/// row and any chapter-list row stay where they are, and the bar
+/// grows to its natural wrapped height (see [`CONTROL_BAR_HEIGHT`]).
 fn control_bar(
     state: &PlayerUiState,
     on_command: &PlayerHandler,
     cx: &mut App,
 ) -> impl IntoElement {
+    // Solid near-black band (issue #80 B7f, B6 A11): layout bar, not
+    // an overlay — the native WebView occludes GPUI overlays. Token
+    // `PLAYER_BAR_SCRIM` from B7a; seek row, chapter list and the
+    // `flex_wrap` button row keep their positions unchanged.
     let mut bar = v_flex()
         .gap_2()
         .px_4()
         .py_3()
-        .bg(cx.theme().secondary)
+        .bg(rgb(PLAYER_BAR_SCRIM))
         .border_t_1()
         .border_color(cx.theme().border)
         .child(seek_bar(state, on_command, cx));
@@ -1518,6 +1559,7 @@ fn control_bar(
         h_flex()
             .items_center()
             .gap_2()
+            .flex_wrap()
             .children(transport_controls(state, on_command, cx))
             .children(subtitle_controls(state, on_command, cx))
             .children(playback_controls(state, on_command, cx))
@@ -1549,7 +1591,7 @@ fn transport_controls(
             .ghost()
             .small()
             .icon(IconName::ArrowLeft)
-            .label("Back")
+            .label("BACK")
             .on_click(move |_, window, cx| {
                 back_handler(PlayerCommand::Back, window, cx);
             })
@@ -1562,7 +1604,7 @@ fn transport_controls(
             } else {
                 IconName::Play
             })
-            .label(if state.playing { "Pause" } else { "Play" })
+            .label(if state.playing { "PAUSE" } else { "PLAY" })
             .disabled(!transport_enabled)
             .on_click(move |_, window, cx| {
                 play_handler(PlayerCommand::TogglePlay, window, cx);
@@ -1644,7 +1686,7 @@ fn episode_nav_buttons(state: &PlayerUiState, on_command: &PlayerHandler) -> Vec
             Button::new("player-prev-episode")
                 .ghost()
                 .small()
-                .label("Prev")
+                .label("PREV")
                 .tooltip("Previous episode (p)")
                 .on_click(move |_, window, cx| {
                     handler(PlayerCommand::PrevEpisode, window, cx);
@@ -1658,7 +1700,7 @@ fn episode_nav_buttons(state: &PlayerUiState, on_command: &PlayerHandler) -> Vec
             Button::new("player-next-episode")
                 .ghost()
                 .small()
-                .label("Next")
+                .label("NEXT")
                 .tooltip("Next episode (n)")
                 .on_click(move |_, window, cx| {
                     handler(PlayerCommand::NextEpisode, window, cx);
@@ -1696,7 +1738,7 @@ fn playback_controls(
             Button::new("player-cycle-audio-track")
                 .ghost()
                 .small()
-                .label(label)
+                .label(label.to_uppercase())
                 .tooltip("Audio track")
                 .disabled(!transport_enabled)
                 .on_click(move |_, window, cx| {
@@ -1788,7 +1830,7 @@ fn right_controls(
                 .ghost()
                 .small()
                 .icon(IconName::ExternalLink)
-                .label("Open in external player")
+                .label("OPEN IN EXTERNAL PLAYER")
                 .on_click(move |_, window, cx| {
                     external_handler(PlayerCommand::OpenExternal, window, cx);
                 })
@@ -1846,15 +1888,26 @@ pub fn render(
     }
     let chrome = state.chrome_progress.clamp(0.0, 1.0);
     if chrome > 0.0 {
+        // Scrim behind the ghost Back button (T9f): a translucent
+        // background fill so the button stays legible over bright video
+        // frames. `Hsla::alpha` is gpui-pre 0.3.16 `color.rs:667`;
+        // the theme background token is an Hsla, so this sets its
+        // alpha absolutely (crate code uses the sibling
+        // `.opacity(..)` multiplier idiom on theme tokens).
         video = video.child(
             div().absolute().top_4().left_4().opacity(chrome).child(
-                Button::new("player-back")
-                    .ghost()
-                    .icon(IconName::ArrowLeft)
-                    .label("Back")
-                    .on_click(move |_, window, cx| {
-                        back_handler(PlayerCommand::Back, window, cx);
-                    }),
+                div()
+                    .rounded_lg()
+                    .bg(cx.theme().background.alpha(0.7))
+                    .child(
+                        Button::new("player-back")
+                            .ghost()
+                            .icon(IconName::ArrowLeft)
+                            .label("BACK")
+                            .on_click(move |_, window, cx| {
+                                back_handler(PlayerCommand::Back, window, cx);
+                            }),
+                    ),
             ),
         );
     }
@@ -1885,11 +1938,16 @@ pub fn render(
     page
 }
 
-/// Natural height of the transport control bar in pixels, used to
-/// animate its collapse (height × progress, overflow hidden). A
-/// little above the measured content height (seek track + button
-/// row + padding) so nothing clips at progress 1.
-const CONTROL_BAR_HEIGHT: f32 = 92.0;
+/// Reference height of the transport control bar in pixels, measured
+/// from the approved `figma/redesign/player.svg` frame at 1280px wide
+/// (bar rect y790 h110: `py_3` 24 + seek hit 22 + gap 8 + two 24px
+/// button rows with an 8px gap). Used only to scale the mid-fade
+/// collapse in [`render`] (height = chrome × this reference, overflow
+/// hidden): at chrome >= 1 the bar renders at its natural wrapped
+/// height, unclipped. No measured-height animation is attempted (no
+/// GPUI measure API is assumed), so a wrapped bar taller than this
+/// reference clips during the fade until fully shown.
+const CONTROL_BAR_HEIGHT: f32 = 110.0;
 
 /// Mini-player video box size (issue #34): 16:9 at 320×180. The
 /// embed page's video fills its viewport, so the wry surface simply
@@ -2020,7 +2078,7 @@ fn mini_transport_row(
             } else {
                 IconName::Play
             })
-            .label(if state.playing { "Pause" } else { "Play" })
+            .label(if state.playing { "PAUSE" } else { "PLAY" })
             .disabled(!transport_enabled)
             .on_click(move |_, window, cx| {
                 play_handler(PlayerCommand::TogglePlay, window, cx);
@@ -2081,7 +2139,7 @@ fn mini_transport_row(
             .ghost()
             .small()
             .icon(IconName::Maximize)
-            .label("Expand")
+            .label("EXPAND")
             .tooltip("Open the full player")
             .on_click(move |_, window, cx| {
                 expand_handler(PlayerCommand::Expand, window, cx);

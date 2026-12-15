@@ -1,7 +1,11 @@
 //! Settings page: editable playback preferences (persisted via
 //! `settings_service`) plus the live environment diagnostics snapshot,
 //! grouped under section headings (§14): Profiles, Playback, Subtitles,
-//! Library, Discovery, Network, Security, Storage, Diagnostics. The
+//! Library, Discovery, Network, Security, Storage, Diagnostics. Since
+//! issue #80 B7f the frame summary panels (PLAYBACK/LIBRARY) and the
+//! heading block lead the page, with every retained code section
+//! below them in panels — presentation order only; handlers, inputs
+//! and state are unchanged. The
 //! Profiles section (issue #57) lists local profiles, creates/renames/
 //! deletes their metadata and switches profiles (choice persisted, then
 //! the shell restarts). Nothing here
@@ -25,8 +29,13 @@ use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::Sizable as _;
 use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::{div, App, Entity, IntoElement, ParentElement as _, Styled as _, Window};
+use gpui_kit::{
+    div, rems, App, Entity, InteractiveElement as _, IntoElement, ParentElement as _, ScrollAnchor,
+    ScrollHandle, StatefulInteractiveElement as _, Styled as _, Window,
+};
 
+use crate::vistora::components::sidebar::SelectHandler;
+use crate::vistora::navigation::Page;
 use crate::vistora::pages::player::format_subtitle_offset;
 use crate::vistora::services::artwork_service;
 use crate::vistora::services::diagnostics_service::{adult_blocking_status, Diagnostics};
@@ -262,7 +271,7 @@ fn profile_row_actions(
         actions.push(
             Button::new(format!("profile-switch-{}", profile.slug))
                 .small()
-                .label("Switch & restart")
+                .label("SWITCH & RESTART")
                 .on_click(move |_, window, cx| {
                     handler(ProfileAction::Switch(target.clone()), window, cx);
                 })
@@ -276,7 +285,7 @@ fn profile_row_actions(
             Button::new(format!("profile-rename-{}", profile.slug))
                 .ghost()
                 .small()
-                .label("Rename")
+                .label("RENAME")
                 .on_click(move |_, window, cx| {
                     handler(ProfileAction::BeginRename(target.clone()), window, cx);
                 })
@@ -290,7 +299,7 @@ fn profile_row_actions(
             Button::new(format!("profile-avatar-{}", profile.slug))
                 .ghost()
                 .small()
-                .label(format!("Avatar: {}", profile.avatar.label()))
+                .label(format!("Avatar: {}", profile.avatar.label()).to_uppercase())
                 .tooltip("Cycle this profile's bundled avatar colour")
                 .on_click(move |_, window, cx| {
                     handler(ProfileAction::CycleAvatar(target.clone()), window, cx);
@@ -320,7 +329,7 @@ fn profile_row_actions(
             Button::new(format!("profile-delete-{}", profile.slug))
                 .ghost()
                 .small()
-                .label("Delete")
+                .label("DELETE")
                 .on_click(move |_, window, cx| {
                     handler(ProfileAction::BeginDelete(target.clone()), window, cx);
                 })
@@ -376,16 +385,22 @@ fn profile_row(
                 ),
         )
         .when(is_current, |row| {
+            // Neutral CURRENT badge (issue #80 B7f, B6 A24): bordered
+            // pill on the background token, not amber — the amber
+            // solid read as the row's primary action and competed
+            // with SWITCH & RESTART.
             row.child(
                 div()
                     .px_2()
                     .py_1()
                     .rounded_md()
-                    .bg(cx.theme().primary)
-                    .text_color(cx.theme().primary_foreground)
+                    .bg(cx.theme().background)
+                    .border_1()
+                    .border_color(cx.theme().border)
+                    .text_color(cx.theme().muted_foreground)
                     .text_xs()
                     .font_semibold()
-                    .child("Current"),
+                    .child("CURRENT"),
             )
         })
         .child(profile_row_actions(profile, is_current, on_action))
@@ -440,24 +455,37 @@ fn render_profiles(section: &ProfilesSection<'_>, cx: &mut App) -> impl IntoElem
     body
 }
 
+/// Variant for [`action_button`]: the commit action of a panel is
+/// primary, ordinary dismissals are ghost, and an irreversible
+/// destructive commit is danger.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ActionButtonKind {
+    Primary,
+    Ghost,
+    Danger,
+}
+
 /// One action button wired to the shell's profile-action handler.
 fn action_button(
     id: &str,
     label: &str,
-    primary: bool,
+    kind: ActionButtonKind,
     action: ProfileAction,
     on_action: &ProfileActionHandler,
 ) -> gpui_kit::AnyElement {
     let handler = Rc::clone(on_action);
+    // Visible button labels render caps (issue #80 B6 A16); callers
+    // keep passing sentence-case strings.
     let button = Button::new(id.to_string())
         .small()
-        .label(label.to_string())
+        .label(label.to_uppercase())
         .on_click(move |_, window, cx| handler(action.clone(), window, cx));
-    if primary {
-        button.primary().into_any_element()
-    } else {
-        button.ghost().into_any_element()
+    match kind {
+        ActionButtonKind::Primary => button.primary(),
+        ActionButtonKind::Ghost => button.ghost(),
+        ActionButtonKind::Danger => button.danger(),
     }
+    .into_any_element()
 }
 
 /// Shared flat panel shell for the Profiles sub-panels.
@@ -487,7 +515,7 @@ fn profile_create_panel(section: &ProfilesSection<'_>, cx: &mut App) -> impl Int
         let handler = Rc::clone(&section.on_action);
         Button::new("profile-new-avatar")
             .small()
-            .label(format!("Avatar: {}", section.new_avatar.label()))
+            .label(format!("Avatar: {}", section.new_avatar.label()).to_uppercase())
             .on_click(move |_, window, cx| handler(ProfileAction::NextAvatar, window, cx))
     };
     profile_panel_shell("Create profile".to_string(), cx)
@@ -507,7 +535,7 @@ fn profile_create_panel(section: &ProfilesSection<'_>, cx: &mut App) -> impl Int
                 .child(action_button(
                     "profile-create",
                     "Create profile",
-                    true,
+                    ActionButtonKind::Primary,
                     ProfileAction::Create,
                     &section.on_action,
                 )),
@@ -533,14 +561,14 @@ fn profile_rename_panel(
                 .child(action_button(
                     "profile-rename-save",
                     "Save name",
-                    true,
+                    ActionButtonKind::Primary,
                     ProfileAction::ApplyRename,
                     &section.on_action,
                 ))
                 .child(action_button(
                     "profile-rename-cancel",
                     "Cancel",
-                    false,
+                    ActionButtonKind::Ghost,
                     ProfileAction::CancelRename,
                     &section.on_action,
                 )),
@@ -569,14 +597,14 @@ fn profile_delete_panel(
                 .child(action_button(
                     "profile-delete-confirm-button",
                     "Delete permanently",
-                    false,
+                    ActionButtonKind::Danger,
                     ProfileAction::ConfirmDelete,
                     &section.on_action,
                 ))
                 .child(action_button(
                     "profile-delete-cancel",
                     "Cancel",
-                    false,
+                    ActionButtonKind::Ghost,
                     ProfileAction::CancelDelete,
                     &section.on_action,
                 )),
@@ -625,7 +653,7 @@ fn profile_pin_panel(
     let mut buttons = h_flex().gap_2().child(action_button(
         "profile-pin-apply",
         apply_label,
-        true,
+        ActionButtonKind::Primary,
         ProfileAction::ApplyPin,
         &section.on_action,
     ));
@@ -633,7 +661,7 @@ fn profile_pin_panel(
         buttons = buttons.child(action_button(
             "profile-pin-remove",
             "Remove PIN",
-            false,
+            ActionButtonKind::Ghost,
             ProfileAction::RemovePin,
             &section.on_action,
         ));
@@ -641,7 +669,7 @@ fn profile_pin_panel(
     buttons = buttons.child(action_button(
         "profile-pin-cancel",
         "Cancel",
-        false,
+        ActionButtonKind::Ghost,
         ProfileAction::CancelPin,
         &section.on_action,
     ));
@@ -698,7 +726,7 @@ pub fn render_pin_gate(
             div().child(
                 Button::new("pin-gate-unlock")
                     .primary()
-                    .label(if verifying { "Checking…" } else { "Unlock" })
+                    .label(if verifying { "CHECKING…" } else { "UNLOCK" })
                     .on_click(move |_, window, cx| on_unlock(window, cx)),
             ),
         );
@@ -799,9 +827,11 @@ fn cycle_row(
                 .child(label.to_string()),
         )
         .child(
+            // Cycle values are visible button labels: caps at render
+            // (the label fns keep their sentence-case strings).
             Button::new(id)
                 .small()
-                .label(value)
+                .label(value.to_uppercase())
                 .on_click(move |_, window, cx| on_click(window, cx)),
         )
 }
@@ -835,6 +865,8 @@ fn subtitle_delay_row(
             Button::new("settings-subtitle-delay-down")
                 .small()
                 .label("-")
+                .tooltip("Subtitles earlier (0.5s)")
+                .accessibility_label("Subtitles earlier (0.5s)")
                 .on_click(move |_, window, cx| on_down(window, cx)),
         )
         .child(
@@ -847,8 +879,132 @@ fn subtitle_delay_row(
             Button::new("settings-subtitle-delay-up")
                 .small()
                 .label("+")
+                .tooltip("Subtitles later (0.5s)")
+                .accessibility_label("Subtitles later (0.5s)")
                 .on_click(move |_, window, cx| on_up(window, cx)),
         )
+}
+
+/// Frame panel chrome (issue #80 B7f, from `settings.svg`): secondary
+/// fill, border, rounded-lg, `p_5` (SVG panel padding measures 18px;
+/// `p_5` is the nearest scale step). Callers append rows.
+fn frame_panel(title: &str, cx: &mut App) -> gpui_kit::Div {
+    div()
+        .flex()
+        .flex_col()
+        .flex_1()
+        .min_w_0()
+        .gap_3()
+        .p_5()
+        .rounded_lg()
+        .bg(cx.theme().secondary)
+        .border_1()
+        .border_color(cx.theme().border)
+        .child(
+            div()
+                .text_size(rems(0.9375))
+                .font_semibold()
+                .text_color(cx.theme().foreground)
+                .child(title.to_string()),
+        )
+}
+
+/// Retained-section panel wrap (issue #80 B7f): the existing bordered
+/// row cards grouped inside one secondary/border/rounded panel, so
+/// the code sections keep their rows verbatim under frame chrome.
+fn retained_panel(cx: &mut App) -> gpui_kit::Div {
+    div()
+        .flex()
+        .flex_col()
+        .gap_3()
+        .p_3()
+        .rounded_lg()
+        .bg(cx.theme().secondary)
+        .border_1()
+        .border_color(cx.theme().border)
+}
+
+/// One frame summary row: label + sublabel left (flex_1), pill right.
+fn frame_row(
+    label: &str,
+    sublabel: &str,
+    pill: gpui_kit::AnyElement,
+    cx: &mut App,
+) -> impl IntoElement {
+    h_flex()
+        .items_center()
+        .gap_3()
+        .child(
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .gap_0p5()
+                .child(
+                    div()
+                        .text_sm()
+                        .font_medium()
+                        .text_color(cx.theme().foreground)
+                        .child(label.to_string()),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(sublabel.to_string()),
+                ),
+        )
+        .child(pill)
+}
+
+/// Frame value pill (issue #80 B7f, `settings.svg` pills: dark fill,
+/// border, amber text): a bordered secondary wrapper div carrying a
+/// ghost small button with primary text, so the pill colours are
+/// exact at rest (wrapper pattern precedent: the player Back scrim).
+fn frame_pill(
+    id: &'static str,
+    label: String,
+    on_click: impl Fn(&gpui_kit::ClickEvent, &mut Window, &mut App) + 'static,
+    cx: &mut App,
+) -> gpui_kit::AnyElement {
+    div()
+        .rounded_md()
+        .bg(cx.theme().secondary)
+        .border_1()
+        .border_color(cx.theme().border)
+        .child(
+            Button::new(id)
+                .ghost()
+                .small()
+                .label(label)
+                .text_color(cx.theme().primary)
+                .on_click(on_click),
+        )
+        .into_any_element()
+}
+
+/// Scroll-to + focus handler for a frame pill targeting a retained
+/// edit row (issue #80 B7f): the row carries a [`ScrollAnchor`] bound
+/// to the page scroll handle; clicking scrolls it to the viewport
+/// top on the next frame and focuses its input.
+fn scroll_and_focus(
+    anchor: ScrollAnchor,
+    input: Entity<InputState>,
+) -> impl Fn(&gpui_kit::ClickEvent, &mut Window, &mut App) + 'static {
+    move |_, window: &mut Window, cx: &mut App| {
+        anchor.scroll_to(window, cx);
+        // `Focusable::focus_handle` + `FocusHandle::focus` is the
+        // shell's input-focus idiom (app.rs pin-gate/search focus).
+        let handle = gpui_kit::Focusable::focus_handle(input.read(cx), cx);
+        handle.focus(window, cx);
+    }
+}
+
+/// Wrap a retained row as a scroll target: element id plus the
+/// [`ScrollAnchor`] the frame pills scroll to. `anchor_scroll` is a
+/// `StatefulInteractiveElement` method (pinned gpui-pre
+/// `elements/div.rs`), so it attaches after `.id()`.
+fn anchored_row(id: &'static str, anchor: ScrollAnchor, row: impl IntoElement) -> impl IntoElement {
+    div().id(id).anchor_scroll(Some(anchor)).child(row)
 }
 
 /// One §14 section heading with its short help text.
@@ -968,7 +1124,7 @@ fn storage_button(
     Button::new(id.to_string())
         .ghost()
         .small()
-        .label(label.to_string())
+        .label(label.to_uppercase())
         .on_click(move |_, window, cx| handler(action, window, cx))
         .into_any_element()
 }
@@ -1158,57 +1314,163 @@ pub fn subtitle_delay_label(secs: f64) -> String {
     format_subtitle_offset(secs)
 }
 
-/// Render Settings with editable preferences and diagnostics.
-#[allow(clippy::too_many_arguments)]
-pub fn render(
+/// Frame heading block (`settings.svg` 12:798–801): eyebrow, H1,
+/// subtitle — byte-exact frame copy.
+fn frame_heading_block(cx: &mut App) -> impl IntoElement {
+    v_flex()
+        .gap_1()
+        .child(
+            div()
+                .text_xs()
+                .font_semibold()
+                .text_color(cx.theme().primary)
+                .child("PREFERENCES"),
+        )
+        .child(
+            div()
+                .text_size(rems(1.875))
+                .font_semibold()
+                .text_color(cx.theme().foreground)
+                .child("Settings"),
+        )
+        .child(
+            div()
+                .text_sm()
+                .text_color(cx.theme().muted_foreground)
+                .child("Tune playback, library, and appearance for your setup."),
+        )
+}
+
+/// Frame heading block + PLAYBACK/LIBRARY summary panels (issue #80
+/// B7f, `settings.svg`): the heading leads the page; the panels are
+/// summaries whose pills map 1:1 onto retained code rows (quality
+/// cycle), scroll-and-focus retained edit rows (subtitles/library/
+/// TMDB), or navigate (history). No Resume row (B6 A1) and no
+/// APPEARANCE panel (A2/A3) — no such settings exist.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "one pill per retained row; the wiring is the point of this helper"
+)]
+fn frame_heading_and_panels(
+    quality_label: String,
+    on_cycle_quality: SettingsHandler,
+    subtitle_pill_label: String,
+    subtitle_anchor: ScrollAnchor,
+    subtitle_input: Entity<InputState>,
+    library_anchor: ScrollAnchor,
+    library_input: Entity<InputState>,
+    tmdb_anchor: ScrollAnchor,
+    tmdb_input: Entity<InputState>,
+    on_select_page: SelectHandler,
+    cx: &mut App,
+) -> impl IntoElement {
+    let quality_on_click = on_cycle_quality.clone();
+    let on_cycle_quality_pill =
+        move |_event: &gpui_kit::ClickEvent, window: &mut Window, cx: &mut App| {
+            quality_on_click(window, cx);
+        };
+    let review_select = on_select_page.clone();
+    let on_review = move |_event: &gpui_kit::ClickEvent, window: &mut Window, cx: &mut App| {
+        review_select(Page::History, window, cx);
+    };
+    v_flex()
+        .gap_4()
+        .child(frame_heading_block(cx))
+        // (b) Frame summary panels: PLAYBACK + LIBRARY side by side.
+        // No Resume row (B6 A1) and no APPEARANCE panel (A2/A3). The
+        // quality pill is the 1:1 mapping (same `settings-quality`
+        // id and cycle handler; the retained duplicate is removed).
+        .child(
+            h_flex()
+                .items_stretch()
+                .gap_3()
+                .child(
+                    frame_panel("PLAYBACK", cx)
+                        .child(frame_row(
+                            "Video quality",
+                            "Choose an automatic quality",
+                            frame_pill(
+                                "settings-quality",
+                                quality_label,
+                                on_cycle_quality_pill,
+                                cx,
+                            ),
+                            cx,
+                        ))
+                        .child(frame_row(
+                            "Subtitles",
+                            "Default subtitle preference",
+                            frame_pill(
+                                "settings-frame-subtitles",
+                                subtitle_pill_label,
+                                scroll_and_focus(subtitle_anchor, subtitle_input),
+                                cx,
+                            ),
+                            cx,
+                        )),
+                )
+                .child(
+                    frame_panel("LIBRARY", cx)
+                        .child(frame_row(
+                            "Local folders",
+                            "Manage media sources",
+                            frame_pill(
+                                "settings-frame-library",
+                                "MANAGE".to_string(),
+                                scroll_and_focus(library_anchor, library_input),
+                                cx,
+                            ),
+                            cx,
+                        ))
+                        .child(frame_row(
+                            "Search providers",
+                            "Catalog and link sources",
+                            frame_pill(
+                                "settings-frame-discovery",
+                                "CONFIGURE".to_string(),
+                                scroll_and_focus(tmdb_anchor, tmdb_input),
+                                cx,
+                            ),
+                            cx,
+                        ))
+                        .child(frame_row(
+                            "Playback history",
+                            "Tracking preferences",
+                            frame_pill(
+                                "settings-frame-history",
+                                "REVIEW".to_string(),
+                                on_review,
+                                cx,
+                            ),
+                            cx,
+                        )),
+                ),
+        )
+}
+
+/// Retained Playback + Subtitles panel (issue #80 B7f): every code
+/// row in code order with handlers unchanged; the quality row lives
+/// in the frame panel instead (no duplicate here).
+#[allow(
+    clippy::too_many_arguments,
+    reason = "one row per settings handler; grouping would hide the wiring"
+)]
+fn retained_playback_panel(
     settings: &UserSettings,
     player_input: &Entity<InputState>,
     subtitle_input: &Entity<InputState>,
-    library_input: &Entity<InputState>,
-    ytdlp_input: &Entity<InputState>,
-    tmdb_input: &Entity<InputState>,
-    vpn_input: &Entity<InputState>,
-    diagnostics: Option<&Diagnostics>,
-    profiles: &ProfilesSection<'_>,
-    storage: &StorageSection<'_>,
-    on_save: SettingsHandler,
-    on_cycle_quality: SettingsHandler,
+    subtitle_anchor: ScrollAnchor,
     on_cycle_playback: SettingsHandler,
     on_toggle_autoplay: SettingsHandler,
     on_cycle_autoplay_countdown: SettingsHandler,
-    on_toggle_hash_duplicates: SettingsHandler,
     on_cycle_subtitle_size: SettingsHandler,
     on_subtitle_delay_down: SettingsHandler,
     on_subtitle_delay_up: SettingsHandler,
     cx: &mut App,
 ) -> impl IntoElement {
-    let quality_label = settings
-        .quality_cap
-        .map_or_else(|| "Best available".to_string(), |cap| format!("{cap}p cap"));
-    let mut page = v_flex().gap_3().p_6();
-    page = page.child(
-        div()
-            .text_xl()
-            .font_semibold()
-            .text_color(cx.theme().foreground)
-            .child("Settings"),
-    );
-
-    // Profiles (issue #57) are the first section: they decide whose
-    // history/settings the rest of this page edits.
-    page = page.child(render_profiles(profiles, cx));
-
-    // Editable preferences, grouped under §14 section headings.
-    page = page
+    retained_panel(cx)
         .child(section_header(SECTION_TITLES[1], PLAYBACK_HELP, cx))
         .child(edit_row("Default player", player_input, cx))
-        .child(cycle_row(
-            "settings-quality",
-            "Preferred quality",
-            quality_label,
-            on_cycle_quality,
-            cx,
-        ))
         .child(cycle_row(
             "settings-playback",
             "Playback",
@@ -1231,7 +1493,11 @@ pub fn render(
             cx,
         ))
         .child(section_header(SECTION_TITLES[2], SUBTITLES_HELP, cx))
-        .child(edit_row("Subtitle language", subtitle_input, cx))
+        .child(anchored_row(
+            "settings-row-subtitle-language",
+            subtitle_anchor,
+            edit_row("Subtitle language", subtitle_input, cx),
+        ))
         .child(cycle_row(
             "settings-subtitle-size",
             "Subtitle size",
@@ -1245,25 +1511,137 @@ pub fn render(
             on_subtitle_delay_up,
             cx,
         ))
-        .child(section_header(SECTION_TITLES[3], LIBRARY_HELP, cx))
-        .child(edit_row("Library folders", library_input, cx))
-        .child(cycle_row(
-            "settings-hash-duplicates",
-            "Hash duplicate candidates",
-            on_off_label(settings.hash_duplicates).to_string(),
-            on_toggle_hash_duplicates,
-            cx,
-        ))
-        .child(section_header(SECTION_TITLES[4], DISCOVERY_HELP, cx))
-        .child(edit_row("TMDB API key", tmdb_input, cx))
-        .child(section_header(SECTION_TITLES[5], NETWORK_HELP, cx))
-        .child(edit_row("yt-dlp binary", ytdlp_input, cx))
-        .child(edit_row("VPN interface", vpn_input, cx))
+}
+
+/// Render Settings with editable preferences and diagnostics.
+#[allow(clippy::too_many_arguments)]
+pub fn render(
+    settings: &UserSettings,
+    player_input: &Entity<InputState>,
+    subtitle_input: &Entity<InputState>,
+    library_input: &Entity<InputState>,
+    ytdlp_input: &Entity<InputState>,
+    tmdb_input: &Entity<InputState>,
+    vpn_input: &Entity<InputState>,
+    diagnostics: Option<&Diagnostics>,
+    profiles: &ProfilesSection<'_>,
+    storage: &StorageSection<'_>,
+    on_save: SettingsHandler,
+    on_cycle_quality: SettingsHandler,
+    on_cycle_playback: SettingsHandler,
+    on_toggle_autoplay: SettingsHandler,
+    on_cycle_autoplay_countdown: SettingsHandler,
+    on_toggle_hash_duplicates: SettingsHandler,
+    on_cycle_subtitle_size: SettingsHandler,
+    on_subtitle_delay_down: SettingsHandler,
+    on_subtitle_delay_up: SettingsHandler,
+    page_scroll: ScrollHandle,
+    on_select_page: SelectHandler,
+    cx: &mut App,
+) -> impl IntoElement {
+    // Frame quality display (issue #80 B7f): `AUTO` iff the stored
+    // cap is the best-available variant (`quality_cap: None`, the
+    // old "Best available" label); a cap renders caps-transformed.
+    let quality_label = settings.quality_cap.map_or_else(
+        || "AUTO".to_string(),
+        |cap| format!("{cap}p cap").to_uppercase(),
+    );
+    // Derived Subtitles pill (B6 A4): the retained subtitle-language
+    // field's current value, caps-transformed; blank reads `OFF`.
+    let subtitle_value = subtitle_input.read(cx).value().trim().to_string();
+    let subtitle_pill_label = if subtitle_value.is_empty() {
+        "OFF".to_string()
+    } else {
+        subtitle_value.to_uppercase()
+    };
+    // Scroll targets for the frame pills: one anchor per retained
+    // edit row, all bound to the page scroll handle (crate
+    // `ScrollAnchor::for_handle` in pinned gpui-pre
+    // `elements/div.rs`; the anchor form reaches rows nested inside
+    // the page, unlike child indexes).
+    let subtitle_anchor = ScrollAnchor::for_handle(page_scroll.clone());
+    let library_anchor = ScrollAnchor::for_handle(page_scroll.clone());
+    let tmdb_anchor = ScrollAnchor::for_handle(page_scroll.clone());
+
+    let mut page = v_flex().gap_4().p_6();
+    page = page.child(frame_heading_and_panels(
+        quality_label,
+        on_cycle_quality,
+        subtitle_pill_label,
+        subtitle_anchor.clone(),
+        subtitle_input.clone(),
+        library_anchor.clone(),
+        library_input.clone(),
+        tmdb_anchor.clone(),
+        tmdb_input.clone(),
+        on_select_page,
+        cx,
+    ));
+
+    // Profiles (issue #57): they decide whose history/settings the
+    // rest of this page edits.
+    page = page.child(render_profiles(profiles, cx));
+
+    // Retained editable preferences (issue #80 B7f): every code row
+    // survives below the frame panels, in code order, with handlers
+    // and inputs unchanged — only the quality row moved up into the
+    // frame PLAYBACK panel (no duplicate). Playback + Subtitles
+    // share one retained panel; the frame pills' scroll targets
+    // (subtitle language, library folders, TMDB key) carry anchors.
+    page = page.child(retained_playback_panel(
+        settings,
+        player_input,
+        subtitle_input,
+        subtitle_anchor,
+        on_cycle_playback,
+        on_toggle_autoplay,
+        on_cycle_autoplay_countdown,
+        on_cycle_subtitle_size,
+        on_subtitle_delay_down,
+        on_subtitle_delay_up,
+        cx,
+    ));
+
+    page = page.child(
+        retained_panel(cx)
+            .child(section_header(SECTION_TITLES[3], LIBRARY_HELP, cx))
+            .child(anchored_row(
+                "settings-row-library-folders",
+                library_anchor,
+                edit_row("Library folders", library_input, cx),
+            ))
+            .child(cycle_row(
+                "settings-hash-duplicates",
+                "Hash duplicate candidates",
+                on_off_label(settings.hash_duplicates).to_string(),
+                on_toggle_hash_duplicates,
+                cx,
+            )),
+    );
+
+    page = page.child(
+        retained_panel(cx)
+            .child(section_header(SECTION_TITLES[4], DISCOVERY_HELP, cx))
+            .child(anchored_row(
+                "settings-row-tmdb-key",
+                tmdb_anchor,
+                edit_row("TMDB API key", tmdb_input, cx),
+            )),
+    );
+
+    // Network, then Save immediately after it (code position kept).
+    page = page
+        .child(
+            retained_panel(cx)
+                .child(section_header(SECTION_TITLES[5], NETWORK_HELP, cx))
+                .child(edit_row("yt-dlp binary", ytdlp_input, cx))
+                .child(edit_row("VPN interface", vpn_input, cx)),
+        )
         .child(
             div().child(
                 Button::new("settings-save")
                     .primary()
-                    .label("Save settings")
+                    .label("SAVE SETTINGS")
                     .on_click(move |_, window, cx| on_save(window, cx)),
             ),
         )
@@ -1280,10 +1658,14 @@ pub fn render(
     }
 
     page = page
-        .child(render_storage_section(storage, diagnostics, cx))
-        .child(section_header(SECTION_TITLES[8], DIAGNOSTICS_HELP, cx));
+        .child(retained_panel(cx).child(render_storage_section(storage, diagnostics, cx)))
+        .child(
+            retained_panel(cx)
+                .child(section_header(SECTION_TITLES[8], DIAGNOSTICS_HELP, cx))
+                .child(render_diagnostics(diagnostics, cx)),
+        );
 
-    page.child(render_diagnostics(diagnostics, cx))
+    page
 }
 
 #[cfg(test)]
