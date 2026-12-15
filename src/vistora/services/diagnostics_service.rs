@@ -9,8 +9,8 @@
 
 use std::path::Path;
 
+use super::ProfileContext;
 use crate::embedded;
-use crate::history;
 use crate::player::Player;
 use crate::tools;
 use crate::util;
@@ -56,9 +56,10 @@ pub struct Diagnostics {
     pub vpn_connected: bool,
     /// The exact VPN interface name that was evaluated, when configured.
     pub vpn_interface: Option<String>,
-    /// Display path of the shared history file
-    /// (`history::default_history_path`); may be the relative
-    /// `playr/history.json` when no state home resolves.
+    /// Display path of the threaded profile's history file
+    /// (`ProfileContext::history_path` for the `ctx` passed to
+    /// [`collect_with`]); may be the relative `playr/history.json`
+    /// when no state home resolves.
     pub history_file: String,
     /// Library folders in priority order, as display paths
     /// (`library_service::directories_with` over the configured dirs
@@ -104,9 +105,10 @@ pub struct Diagnostics {
     /// #68): a diagnostics count only; the cache dies with the
     /// process and there is nothing to clear.
     pub verdict_cache_entries: usize,
-    /// Display path of the active profile's watchlist file
-    /// (`watchlist_service::watchlist_path`); sibling of
-    /// `history_file` in the usual layout.
+    /// Display path of the threaded profile's watchlist file
+    /// (`watchlist_service::watchlist_path_for_profile` for the `ctx`
+    /// passed to [`collect_with`]); sibling of `history_file` in the
+    /// usual layout.
     pub watchlist_file: String,
 }
 
@@ -292,11 +294,12 @@ fn effective_ytdlp_bin(ytdlp_bin: &str) -> &str {
 /// using the CLI defaults: player `"vlc"`, `yt-dlp` bin `"yt-dlp"`,
 /// no configured library dirs, no WebView build attempted, and no
 /// live torrent session. Equivalent to
-/// `collect_with("vlc", "yt-dlp", &[], None, &WebViewBuildOutcome::NotAttempted, None)`;
+/// `collect_with(ctx, "vlc", "yt-dlp", &[], None, &WebViewBuildOutcome::NotAttempted, None)`;
 /// see [`collect_with`] for the blocking and platform caveats.
 #[must_use]
-pub fn collect() -> Diagnostics {
+pub fn collect(ctx: &ProfileContext) -> Diagnostics {
     collect_with(
+        ctx,
         "vlc",
         "yt-dlp",
         &[],
@@ -347,6 +350,7 @@ pub fn collect() -> Diagnostics {
 ///   empty unless `PLAYR_LIBRARY` is set.
 #[must_use]
 pub fn collect_with(
+    ctx: &ProfileContext,
     player: &str,
     ytdlp_bin: &str,
     library_dirs: &[String],
@@ -381,7 +385,7 @@ pub fn collect_with(
         vpn_interfaces,
         vpn_connected,
         vpn_interface: vpn_iface.map(ToString::to_string),
-        history_file: history::default_history_path().display().to_string(),
+        history_file: ctx.history_path().display().to_string(),
         library_dirs: super::library_service::directories_with(library_dirs)
             .iter()
             .map(|path| path.display().to_string())
@@ -395,7 +399,7 @@ pub fn collect_with(
         tvmaze_cache_files: tvmaze_stats.map(|(_bytes, files)| files),
         tools_cache_bytes: dir_total_bytes(&crate::tools::default_tools_dir()),
         verdict_cache_entries: crate::moderation::verdict_cache_len(),
-        watchlist_file: super::watchlist_service::watchlist_path()
+        watchlist_file: super::watchlist_service::watchlist_path_for_profile(ctx.slug())
             .display()
             .to_string(),
     }

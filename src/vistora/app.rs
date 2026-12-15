@@ -1640,10 +1640,19 @@ impl VistoraView {
                 )
             })
         });
+        // Display-only fallback: diagnostics also loads while
+        // boot-blocked (only the PIN gate blocks it above), where no
+        // ctx exists yet; the default-profile ctx mirrors the
+        // tolerant core resolution for the paths shown.
+        let ctx = self
+            .profile_ctx()
+            .cloned()
+            .unwrap_or_else(|| ProfileContext::from_validated_slug(None));
         let task = cx.spawn(async move |this, cx| {
             let diag = cx
                 .background_spawn(async move {
                     diagnostics_service::collect_with(
+                        &ctx,
                         &player,
                         &ytdlp_bin,
                         &library_dirs,
@@ -1668,11 +1677,16 @@ impl VistoraView {
             self.history_ctl.history_state = LoadState::Ready;
             return;
         }
+        // `ctx` is `None` only while boot-blocked, which the guard
+        // above already returned on; this is defensive.
+        let Some(ctx) = self.profile_ctx().cloned() else {
+            return;
+        };
         let allow_override = crate::moderation::admin_override();
         let task = cx.spawn(async move |this, cx| {
             let items = cx
                 .background_spawn(async move {
-                    let mut items = history_service::list_recent();
+                    let mut items = history_service::list_recent(&ctx);
                     // Hide (do not delete) adult titles already in
                     // history so they don't resurface on Home.
                     visibility_service::retain_visible_history_items(&mut items, allow_override);
@@ -2142,34 +2156,38 @@ impl VistoraView {
         self.page = Page::Details;
         cx.notify();
         if media.kind_label == "series" {
-            let title = media.title.clone();
-            let task = cx.spawn(async move |this, cx| {
-                let bg_title = title.clone();
-                let (result, poster) = cx
-                    .background_spawn(async move {
-                        let watched = history_service::watched_episodes(&bg_title);
-                        match episode_service::load_episodes(&bg_title, &watched) {
-                            Ok(series) => {
-                                let poster = series
-                                    .poster_url
-                                    .as_deref()
-                                    .and_then(artwork_service::fetch);
-                                (Ok(series), poster)
+            // `ctx` is `None` only while boot-blocked, where this
+            // surface is unreachable; skip the spawn defensively.
+            if let Some(ctx) = self.profile_ctx().cloned() {
+                let title = media.title.clone();
+                let task = cx.spawn(async move |this, cx| {
+                    let bg_title = title.clone();
+                    let (result, poster) = cx
+                        .background_spawn(async move {
+                            let watched = history_service::watched_episodes(&ctx, &bg_title);
+                            match episode_service::load_episodes(&bg_title, &watched) {
+                                Ok(series) => {
+                                    let poster = series
+                                        .poster_url
+                                        .as_deref()
+                                        .and_then(artwork_service::fetch);
+                                    (Ok(series), poster)
+                                }
+                                Err(error) => (Err(error), None),
                             }
-                            Err(error) => (Err(error), None),
+                        })
+                        .await;
+                    let _ = this.update(cx, |view, cx| {
+                        if view
+                            .details_ctl
+                            .apply_episodes_result(&title, result, poster)
+                        {
+                            cx.notify();
                         }
-                    })
-                    .await;
-                let _ = this.update(cx, |view, cx| {
-                    if view
-                        .details_ctl
-                        .apply_episodes_result(&title, result, poster)
-                    {
-                        cx.notify();
-                    }
+                    });
                 });
-            });
-            self.tasks.push(task);
+                self.tasks.push(task);
+            }
         }
         self.enrich_from_tmdb(media, cx);
         if media.source_label != "Local Library" {
@@ -3511,10 +3529,19 @@ impl VistoraView {
         // or less already come back as `None`, and the filter repeats
         // the guard in case that ever changes. Positions beyond
         // `u32::MAX` seconds are ignored rather than wrapping.
-        let pending_resume =
-            history_service::resume_position_secs(&media.title, media.episode_label.as_deref())
-                .filter(|secs| *secs > 3)
-                .and_then(|secs| u32::try_from(secs).ok().map(f64::from));
+        // A missing ctx (boot-blocked) yields no resume; plays are
+        // gated on boot, so that is unreachable in practice.
+        let pending_resume = self
+            .profile_ctx()
+            .and_then(|ctx| {
+                history_service::resume_position_secs(
+                    ctx,
+                    &media.title,
+                    media.episode_label.as_deref(),
+                )
+            })
+            .filter(|secs| *secs > 3)
+            .and_then(|secs| u32::try_from(secs).ok().map(f64::from));
         self.player_ctl.finish_embedded_start(
             audio_track.is_some(),
             subtitle_lang,
@@ -3616,9 +3643,15 @@ impl VistoraView {
         else {
             return;
         };
+        // `ctx` is `None` only while boot-blocked, already returned
+        // on above; this is defensive.
+        let Some(ctx) = self.profile_ctx().cloned() else {
+            return;
+        };
         let task = cx.spawn(async move |this, cx| {
             cx.background_spawn(async move {
                 history_service::record_play_with_facts(
+                    &ctx,
                     &facts.title,
                     facts.episode_label.as_deref(),
                     facts.position,
@@ -4605,7 +4638,16 @@ impl VistoraView {
         // here (no duration is known), so a near-end resume simply
         // plays the tail in VLC/mpv.
         let start_position = pending_fallback_position.or_else(|| {
-            history_service::resume_position_secs(&media.title, media.episode_label.as_deref())
+            // A missing ctx (boot-blocked) yields no resume; plays
+            // are gated on boot, so that is unreachable in practice.
+            self.profile_ctx()
+                .and_then(|ctx| {
+                    history_service::resume_position_secs(
+                        ctx,
+                        &media.title,
+                        media.episode_label.as_deref(),
+                    )
+                })
                 .and_then(|secs| u32::try_from(secs).ok())
                 .map(f64::from)
         });

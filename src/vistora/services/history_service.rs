@@ -9,6 +9,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
 use super::MediaRef;
+use super::ProfileContext;
 use crate::history::{self, HistoryKind};
 use crate::vistora::services::catalog_service::{watched_key_title, watched_key_tmdb};
 
@@ -72,30 +73,33 @@ impl HistoryItem {
 }
 
 /// The history file the CLI also uses (`history::default_history_path`).
+///
+/// Env-based and CLI-adjacent: Vistora's GUI load/record paths do not
+/// use this — they take a [`ProfileContext`] and resolve
+/// [`ProfileContext::history_path`] through [`checked_history_path`].
+/// Kept unchanged for CLI-adjacent callers/tests.
 #[must_use]
 pub fn history_path() -> PathBuf {
     history::default_history_path()
 }
 
-/// [`history_path`] gated by the issue #51 fail-closed checks: `None`
-/// when `$PLAYR_PROFILE` is explicitly invalid or the profile dir
-/// fails symlink containment, so Vistora load/record paths never read
-/// or write the default profile's history for a bad explicit profile
-/// (the CLI's tolerant core helpers are unchanged). Loaders map
-/// `None` to their empty/`None` result; recording becomes a no-op
-/// (matching the existing save-failures-are-ignored rule).
-fn checked_history_path() -> Option<PathBuf> {
-    if history::env_profile_is_explicitly_invalid() {
-        return None;
-    }
-    let path = history_path();
+/// [`ProfileContext::history_path`] gated by the issue #51 fail-closed
+/// symlink-containment check: `None` when the profile dir fails
+/// containment, so Vistora load/record paths never read or write
+/// through a symlinked profile dir. The `ctx` slug is valid by
+/// construction (validated once at boot/unlock), so no env-profile
+/// validity check remains here; containment is still gated. Loaders
+/// map `None` to their empty/`None` result; recording becomes a
+/// no-op (matching the existing save-failures-are-ignored rule).
+fn checked_history_path(ctx: &ProfileContext) -> Option<PathBuf> {
+    let path = ctx.history_path();
     history::validate_profile_containment(&path).ok()?;
     Some(path)
 }
 
 /// Load history through [`checked_history_path`]; `None` when blocked.
-fn load_checked() -> Option<history::History> {
-    checked_history_path().map(|path| history::load(&path))
+fn load_checked(ctx: &ProfileContext) -> Option<history::History> {
+    checked_history_path(ctx).map(|path| history::load(&path))
 }
 
 /// Episode coordinates for a played title, derived from its
@@ -137,8 +141,13 @@ fn kind_season_episode(episode_label: Option<&str>) -> (HistoryKind, Option<u32>
 /// `genres`. Callers that played a media carrying them (a `MediaRef`'s
 /// `external_ids.tmdb` / `genres`) should use
 /// [`record_play_with_metadata`] instead.
-pub fn record_play(title: &str, episode_label: Option<&str>, position_secs: u64) {
-    record_play_with_metadata(title, episode_label, position_secs, None, &[]);
+pub fn record_play(
+    ctx: &ProfileContext,
+    title: &str,
+    episode_label: Option<&str>,
+    position_secs: u64,
+) {
+    record_play_with_metadata(ctx, title, episode_label, position_secs, None, &[]);
 }
 
 /// Like [`record_play`], plus the played media's TMDB id and genres.
@@ -150,13 +159,22 @@ pub fn record_play(title: &str, episode_label: Option<&str>, position_secs: u64)
 /// later metadata-aware play enriches the entry a plain play would have
 /// recorded without changing which entry it dedups against.
 pub fn record_play_with_metadata(
+    ctx: &ProfileContext,
     title: &str,
     episode_label: Option<&str>,
     position_secs: u64,
     tmdb_id: Option<&str>,
     genres: &[String],
 ) {
-    record_play_with_subtitle_pref(title, episode_label, position_secs, tmdb_id, genres, None);
+    record_play_with_subtitle_pref(
+        ctx,
+        title,
+        episode_label,
+        position_secs,
+        tmdb_id,
+        genres,
+        None,
+    );
 }
 
 /// Playback facts a session knows about itself at record time (#53).
@@ -184,6 +202,7 @@ pub(crate) struct PlayFacts {
 /// automatic choices record nothing — mirroring
 /// `derive_subtitle_pref`'s explicit-intent rule.
 pub(crate) fn record_play_with_subtitle_pref(
+    ctx: &ProfileContext,
     title: &str,
     episode_label: Option<&str>,
     position_secs: u64,
@@ -192,6 +211,7 @@ pub(crate) fn record_play_with_subtitle_pref(
     subtitle_pref: Option<history::SubtitlePref>,
 ) {
     record_play_with_facts(
+        ctx,
         title,
         episode_label,
         position_secs,
@@ -206,9 +226,10 @@ pub(crate) fn record_play_with_subtitle_pref(
 /// playback facts (#53, see [`PlayFacts`]).
 #[allow(
     clippy::too_many_arguments,
-    reason = "mirrors the existing record_play chain's explicit parameters"
+    reason = "mirrors the existing record_play chain's explicit parameters, now plus the threaded ProfileContext"
 )]
 pub(crate) fn record_play_with_facts(
+    ctx: &ProfileContext,
     title: &str,
     episode_label: Option<&str>,
     position_secs: u64,
@@ -217,7 +238,7 @@ pub(crate) fn record_play_with_facts(
     subtitle_pref: Option<history::SubtitlePref>,
     facts: PlayFacts,
 ) {
-    let Some(path) = checked_history_path() else {
+    let Some(path) = checked_history_path(ctx) else {
         return;
     };
     // Re-validate containment for the write itself (the dir may have
@@ -287,8 +308,8 @@ pub(crate) fn play_entry_with_facts(
 
 /// Load history, most recently played first.
 #[must_use]
-pub fn list_recent() -> Vec<HistoryItem> {
-    let Some(loaded) = load_checked() else {
+pub fn list_recent(ctx: &ProfileContext) -> Vec<HistoryItem> {
+    let Some(loaded) = load_checked(ctx) else {
         return Vec::new();
     };
     let mut entries: Vec<_> = loaded.entries.iter().collect();
@@ -301,8 +322,8 @@ pub fn list_recent() -> Vec<HistoryItem> {
 /// Reads numeric coordinates straight from the history core (never parses
 /// the `SxxExx` display label), for the episode service's watched marking.
 #[must_use]
-pub fn watched_episodes(title: &str) -> Vec<(u32, u32)> {
-    let Some(loaded) = load_checked() else {
+pub fn watched_episodes(ctx: &ProfileContext, title: &str) -> Vec<(u32, u32)> {
+    let Some(loaded) = load_checked(ctx) else {
         return Vec::new();
     };
     watched_from_entries(&loaded.entries, title)
@@ -324,8 +345,8 @@ fn watched_from_entries(entries: &[history::HistoryEntry], title: &str) -> Vec<(
 
 /// The greatest watched `(season, episode)` for `title`, when any.
 #[must_use]
-pub fn greatest_watched(title: &str) -> Option<(u32, u32)> {
-    watched_episodes(title).into_iter().max()
+pub fn greatest_watched(ctx: &ProfileContext, title: &str) -> Option<(u32, u32)> {
+    watched_episodes(ctx, title).into_iter().max()
 }
 
 /// Saved resume position for `title` (and `episode_label` like "S01E02"
@@ -341,8 +362,12 @@ pub fn greatest_watched(title: &str) -> Option<(u32, u32)> {
 /// the caller additionally guards against a position near the end of the
 /// media once the duration is known.
 #[must_use]
-pub fn resume_position_secs(title: &str, episode_label: Option<&str>) -> Option<u64> {
-    let loaded = load_checked()?;
+pub fn resume_position_secs(
+    ctx: &ProfileContext,
+    title: &str,
+    episode_label: Option<&str>,
+) -> Option<u64> {
+    let loaded = load_checked(ctx)?;
     resume_from_entries(&loaded.entries, title, episode_label)
 }
 
@@ -1249,5 +1274,51 @@ mod tests {
         assert!(!is_in_progress(&history_item(
             "Title", "movie", None, None, None, None
         )));
+    }
+
+    #[test]
+    fn ctx_record_and_list_round_trip_named_profile_under_temp_state_home() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let _state_home = super::super::StateHomeGuard::set(dir.path());
+        let alice = ProfileContext::from_validated_slug(Some("alice".to_string()));
+        let default_ctx = ProfileContext::from_validated_slug(None);
+
+        record_play_with_facts(
+            &alice,
+            "Sintel",
+            None,
+            436,
+            None,
+            &[],
+            None,
+            PlayFacts::default(),
+        );
+        assert!(
+            dir.path()
+                .join("playr")
+                .join("profiles")
+                .join("alice")
+                .join("history.json")
+                .exists(),
+            "named-profile history file written under the temp state home"
+        );
+
+        let alice_items = list_recent(&alice);
+        assert_eq!(alice_items.len(), 1, "one history row: {alice_items:?}");
+        assert_eq!(alice_items[0].title, "Sintel");
+        assert_eq!(
+            resume_position_secs(&alice, "Sintel", None),
+            Some(436),
+            "named ctx resumes its own row"
+        );
+        assert!(
+            list_recent(&default_ctx).is_empty(),
+            "default ctx must not see the named profile's row"
+        );
+        assert_eq!(
+            resume_position_secs(&default_ctx, "Sintel", None),
+            None,
+            "default ctx must not resume the named profile's row"
+        );
     }
 }
