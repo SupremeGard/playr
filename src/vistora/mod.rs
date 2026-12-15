@@ -6,9 +6,11 @@
 
 pub mod app;
 pub mod components;
+pub mod explore_state;
 pub mod library_state;
 pub mod navigation;
 pub mod pages;
+pub mod search_state;
 pub mod services;
 pub mod theme;
 
