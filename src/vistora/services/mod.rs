@@ -161,6 +161,12 @@ pub struct MediaRef {
     /// `None` means unknown — the card must not draw a bar rather than
     /// fabricate progress.
     pub progress: Option<f32>,
+    /// Resume position in seconds for the caption meta line
+    /// (`Resume at 09:06`, issue #80 B7d), when a history row for this
+    /// title carries one. Distinct from `progress`: the caption needs
+    /// the position itself, which a fraction cannot reconstruct.
+    /// `None` means no known resume point — the segment is omitted.
+    pub resume_position_secs: Option<u64>,
     /// Whether the local file behind this ref was present when last
     /// checked (issue #60). `true` for every non-local ref
     /// (catalog/stream/history rows have no local file to lose) and
@@ -198,6 +204,7 @@ impl Default for MediaRef {
             subtitle_sidecars: Vec::new(),
             added_at: None,
             progress: None,
+            resume_position_secs: None,
             available: true,
         }
     }
@@ -254,6 +261,7 @@ impl MediaRef {
             subtitle_sidecars: Vec::new(),
             added_at: None,
             progress: None,
+            resume_position_secs: None,
             available: true,
         }
     }

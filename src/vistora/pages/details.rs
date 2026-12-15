@@ -854,6 +854,7 @@ mod tests {
             subtitle_sidecars: Vec::new(),
             added_at: None,
             progress: None,
+            resume_position_secs: None,
             available: true,
             kind: MediaKind::Series,
             external_ids: ExternalIds {

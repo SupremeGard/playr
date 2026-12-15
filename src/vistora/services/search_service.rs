@@ -186,6 +186,7 @@ fn to_media_ref(hit: &Hit) -> MediaRef {
         subtitle_sidecars: Vec::new(),
         added_at: None,
         progress: None,
+        resume_position_secs: None,
         // Catalog/stream hits have no local file to lose (issue #60).
         available: true,
     }

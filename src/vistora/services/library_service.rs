@@ -1681,6 +1681,7 @@ fn media_ref_for(path: &Path) -> MediaRef {
         subtitle_sidecars: subtitle_sidecars_for(path),
         added_at: modified_at(path),
         progress: None,
+        resume_position_secs: None,
         // Built from a path the walk just yielded: present by
         // construction (issue #60). A later deletion is caught by the
         // play-time recheck, not here.

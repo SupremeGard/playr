@@ -146,6 +146,7 @@ impl CachedMedia {
             subtitle_sidecars: self.subtitle_sidecars.clone(),
             added_at,
             progress: None,
+            resume_position_secs: None,
             available: true,
         }
     }
