@@ -12,7 +12,11 @@ use serde_json::{json, Value};
 
 use super::error::{Result, ServiceError};
 use super::MediaRef;
+use super::{profile_scoped_path, save_json_to};
 use crate::history;
+
+/// Watchlist file name, beside the history/ratings files.
+const FILE_NAME: &str = "vistora-watchlist.json";
 
 /// One saved title.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -62,10 +66,11 @@ impl From<&MediaRef> for WatchlistItem {
 /// sibling path (issue #32).
 #[must_use]
 pub fn watchlist_path() -> PathBuf {
-    history::default_history_path().parent().map_or_else(
-        || PathBuf::from("vistora-watchlist.json"),
-        |dir| dir.join("vistora-watchlist.json"),
-    )
+    // `default_history_path` resolves its profile through
+    // `env_profile`; mirror that here so a valid named profile keeps
+    // its nested path. `list`/`save` still fail closed on an
+    // explicitly invalid env value before reaching this.
+    profile_scoped_path(FILE_NAME, history::env_profile().as_deref())
 }
 
 /// The watchlist file for `profile`: the canonical sibling path for the
@@ -73,15 +78,7 @@ pub fn watchlist_path() -> PathBuf {
 /// `profiles/<slug>/vistora-watchlist.json` for a valid named profile.
 #[must_use]
 pub fn watchlist_path_for_profile(profile: Option<&str>) -> PathBuf {
-    history::parse_profile_value(profile).map_or_else(
-        || {
-            history::canonical_history_path().parent().map_or_else(
-                || PathBuf::from("vistora-watchlist.json"),
-                |dir| dir.join("vistora-watchlist.json"),
-            )
-        },
-        |slug| history::state_dir_for_profile(Some(&slug)).join("vistora-watchlist.json"),
-    )
+    profile_scoped_path(FILE_NAME, profile)
 }
 
 /// Load the watchlist; a missing/corrupt file loads as empty.
@@ -206,45 +203,23 @@ fn save(items: &[WatchlistItem]) -> Result<()> {
 /// `profiles/<slug>` ancestor of `path` is rejected before any
 /// directory creation or write.
 fn save_to(path: &Path, items: &[WatchlistItem]) -> Result<()> {
-    history::ensure_profile_containment(path).map_err(ServiceError::Containment)?;
-    if let Some(parent) = path.parent() {
-        if !parent.as_os_str().is_empty() {
-            fs::create_dir_all(parent)?;
-        }
-    }
-    let value = Value::Array(items.iter().map(to_json).collect());
-    let text = serde_json::to_string_pretty(&value)?;
-    crate::util::atomic_write_unique(path, format!("{text}\n").as_bytes(), false)?;
-    Ok(())
+    // Building the value is pure, so building it before the shared
+    // containment check in `save_json_to` (issue #51: reject a
+    // symlinked `profiles/<slug>` ancestor before creating or
+    // writing anything under it) changes nothing observable.
+    save_json_to(
+        path,
+        &Value::Array(items.iter().map(to_json).collect()),
+        false,
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use std::fs;
 
+    use super::super::corrupt_backups;
     use super::*;
-
-    /// Sibling `.corrupt-*.bak` files for `file_name` inside `dir`, sorted.
-    fn corrupt_backups(dir: &Path, file_name: &str) -> Vec<PathBuf> {
-        let prefix = format!("{file_name}.corrupt-");
-        let mut backups: Vec<PathBuf> = fs::read_dir(dir)
-            .expect("read dir")
-            .filter_map(std::result::Result::ok)
-            .map(|entry| entry.path())
-            .filter(|path| {
-                path.file_name()
-                    .and_then(|name| name.to_str())
-                    .is_some_and(|name| {
-                        name.starts_with(&prefix)
-                            && std::path::Path::new(name)
-                                .extension()
-                                .is_some_and(|ext| ext == "bak")
-                    })
-            })
-            .collect();
-        backups.sort();
-        backups
-    }
 
     #[test]
     fn list_from_quarantines_garbage_file_once_and_returns_empty() {
