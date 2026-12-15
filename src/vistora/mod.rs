@@ -7,11 +7,13 @@
 pub mod app;
 pub mod collections_state;
 pub mod components;
+pub mod details_state;
 pub mod explore_state;
 pub mod history_state;
 pub mod library_state;
 pub mod navigation;
 pub mod pages;
+pub mod palette_state;
 pub mod player_shell_state;
 pub mod profiles_state;
 pub mod search_state;

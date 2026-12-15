@@ -26,6 +26,7 @@ use super::collections_state::{
     collection_summaries, resolve_collection_members, CollectionSummariesCache, CollectionsState,
 };
 use super::components;
+use super::details_state::{DetailsState, EpisodesState, LoadedNeighbour};
 use super::explore_state::{ExploreState, FetchApplied};
 use super::history_state::HistoryState;
 use super::library_state::{duplicate_hash_generation_is_current, LibraryState, ScanApplied};
@@ -43,6 +44,7 @@ use super::pages::player::{
     PlayerUiState, SeekDragEvent, SeekDragOutcome,
 };
 use super::pages::search::SearchState;
+use super::palette_state::PaletteShellState;
 use super::player_shell_state::{AudioSeed, ChromePhase, PlayerShellState, UpNextArm};
 use super::profiles_state::{PinGateState, ProfilesState};
 use super::search_state::{SearchApplied, ShellSearchState};
@@ -51,11 +53,11 @@ use super::services::catalog_service::{
 };
 use super::services::collections_service::{self, Collection};
 use super::services::command_palette::{
-    self as palette_service, PaletteAction, PaletteCommand, PaletteEffect, PaletteKey, PaletteState,
+    self as palette_service, PaletteAction, PaletteEffect, PaletteKey, PaletteState,
 };
-use super::services::diagnostics_service::{self, Diagnostics};
+use super::services::diagnostics_service;
 use super::services::episode_service::{self, SeriesEpisodes};
-use super::services::history_service::{self, HistoryItem};
+use super::services::history_service;
 use super::services::library_service::{self, clean_title_for_lookup, TargetKind};
 use super::services::playback_decision::{
     self, assess, decide, CompatStatus, Decision, FallbackReason, MediaErrorKind, PlaybackMode,
@@ -459,15 +461,6 @@ fn parse_tmdb_id(id: &str) -> Option<(String, i64)> {
         return None;
     }
     Some((kind.to_string(), num.parse().ok()?))
-}
-
-/// Episode-list lifecycle for the currently selected series.
-#[derive(Clone)]
-enum EpisodesState {
-    Idle,
-    Loading,
-    Ready(SeriesEpisodes),
-    Failed(String),
 }
 
 /// Severity of a shell status-line message: `Info` renders in the theme
@@ -1170,7 +1163,7 @@ fn chapter_uis(chapters: Vec<remux_service::Chapter>) -> Vec<ChapterUi> {
 /// whose refs carry no clean series label) and season-only labels —
 /// no verifiable current episode, so no autoplay guess is made.
 #[must_use]
-fn autoplay_episode_coords(media: &MediaRef) -> Option<(u32, u32)> {
+pub(crate) fn autoplay_episode_coords(media: &MediaRef) -> Option<(u32, u32)> {
     if media.kind_label != "series" {
         return None;
     }
@@ -1199,7 +1192,7 @@ fn storage_clear_message(label: &str, report: &storage_service::ClearReport) -> 
 /// own `SxxExx` label replaces any stale one, and only `play_target`
 /// carries the `sxxexx` token the backend uses to pick the file.
 #[must_use]
-fn autoplay_episode_media_ref(media: &MediaRef, season: u32, episode: u32) -> MediaRef {
+pub(crate) fn autoplay_episode_media_ref(media: &MediaRef, season: u32, episode: u32) -> MediaRef {
     let mut next = media.clone();
     next.episode_label = Some(format!("S{season:02}E{episode:02}"));
     next.play_target = Some(format!("{} s{season:02}e{episode:02}", media.title));
@@ -1245,7 +1238,7 @@ fn episode_nav_flags_from_list(series: &SeriesEpisodes, season: u32, episode: u3
 /// details-page list (`episodes_state`) is for this series (issue
 /// #25/#36 fast path). Mirrors the matching rule in
 /// [`VistoraView::maybe_autoplay_next_episode`].
-fn loaded_series_for<'a>(
+pub(crate) fn loaded_series_for<'a>(
     episodes_state: &'a EpisodesState,
     selected: Option<&MediaRef>,
     media: &MediaRef,
@@ -1583,230 +1576,6 @@ fn apply_seek_drag(ui: &mut PlayerUiState, event: SeekDragEvent) -> Option<f64> 
     } else {
         ui.seek_drag = None;
         None
-    }
-}
-
-/// Palette-shell state (issue #84 slice 11: extracted verbatim
-/// from VistoraView; GPUI-spawning palette focus/open/close and
-/// command-execution methods stay on the shell for now).
-#[derive(Debug)]
-struct PaletteShellState {
-    /// Command-palette filter field (issue #54); retained like
-    /// `search_ctl.input`, focused only while the palette is open.
-    palette_input: Entity<InputState>,
-    /// Palette open/close/query/selection reducer (pure state in
-    /// `services::command_palette`); the shell owns focus around it.
-    palette: PaletteState,
-    /// Command list built from current shell state at palette open
-    /// (recent plays snapshot the history loaded by then).
-    palette_commands: Vec<PaletteCommand>,
-    /// Recently run command ids, most recent first (bounded in
-    /// `palette_service`); loaded once at construction like recents.
-    recent_commands: Vec<String>,
-    /// Focus handle captured when the palette opened, restored on close
-    /// (Esc) or on commands that stay on the current page.
-    palette_prior_focus: Option<FocusHandle>,
-}
-
-impl PaletteShellState {
-    /// Visible palette command ids for `query` against the built list and
-    /// the recent-commands order (pure scoring lives in the service).
-    fn visible_ids(&self, query: &str) -> Vec<String> {
-        palette_service::filter_commands(&self.palette_commands, query, &self.recent_commands)
-            .iter()
-            .map(|command| command.id.clone())
-            .collect()
-    }
-
-    /// Rebuild the command list from the shell's current history.
-    fn rebuild_commands(&mut self, history: &[HistoryItem]) {
-        self.palette_commands = palette_service::build_commands(history);
-    }
-
-    /// Record a run command id in the bounded recents; returns whether
-    /// the list changed (an id already at the front changes nothing).
-    fn record_recent(&mut self, id: &str) -> bool {
-        palette_service::record_recent(&mut self.recent_commands, id)
-    }
-
-    /// Replace the recent command ids (issue #84): the shell installs
-    /// the persisted list on PIN unlock.
-    fn set_recent_commands(&mut self, commands: Vec<String>) {
-        self.recent_commands = commands;
-    }
-
-    /// Take the command `id` for running: when the palette is open and
-    /// the id is known, close the palette and hand back the command
-    /// with the captured prior focus. An unknown id (or a closed
-    /// palette) returns `None` and leaves both the palette and the
-    /// prior focus untouched (issue #84).
-    fn take_command_for_run(&mut self, id: &str) -> Option<(PaletteCommand, Option<FocusHandle>)> {
-        if !self.palette.is_open() {
-            return None;
-        }
-        let command = self
-            .palette_commands
-            .iter()
-            .find(|candidate| candidate.id == id)?
-            .clone();
-        let prior = self.palette_prior_focus.take();
-        self.palette.close();
-        Some((command, prior))
-    }
-}
-
-/// Details-cluster state (issue #84 slice 11: extracted verbatim
-/// from VistoraView; GPUI-spawning details/episodes fetch methods
-/// stay on the shell for now).
-struct DetailsState {
-    selected: Option<MediaRef>,
-    /// Resume positions for the selected title, keyed as in
-    /// `history_service::resume_positions_from_items`: precomputed in
-    /// `open_details`, refreshed when a history load completes, and
-    /// read-only during rendering (issue #82) — rendering must not
-    /// load history from disk.
-    selected_resume_positions: std::collections::HashMap<String, u64>,
-    local_copy: Option<String>,
-    episodes_state: EpisodesState,
-    diagnostics: Option<Diagnostics>,
-}
-
-/// Outcome of [`DetailsState::loaded_neighbour`] (issue #84).
-#[derive(Debug, PartialEq)]
-enum LoadedNeighbour {
-    /// No loaded list matches this media (resolve in background).
-    NotLoaded,
-    /// A matching list is loaded but has no episode on that side.
-    NoNeighbour,
-    /// The verified neighbouring episode ref.
-    Neighbour(Box<MediaRef>),
-}
-
-impl DetailsState {
-    /// Open `media` on the details page (issue #84): install it as
-    /// the selection with its precomputed resume positions, clear any
-    /// stale local copy, and start the episodes load only for a
-    /// series. Page navigation and notification stay on the shell.
-    fn open(&mut self, media: &MediaRef, resume_positions: std::collections::HashMap<String, u64>) {
-        self.selected = Some(media.clone());
-        self.selected_resume_positions = resume_positions;
-        self.local_copy = None;
-        self.episodes_state = if media.kind_label == "series" {
-            EpisodesState::Loading
-        } else {
-            EpisodesState::Idle
-        };
-    }
-
-    /// Merge TMDB enrichment into the selection when it still has
-    /// id `selected_id` (issue #84): only non-empty overview/cast/
-    /// genres and present rating/poster/backdrop replace the stored
-    /// fields. Returns whether the merge applied; the caller
-    /// notifies on `true`.
-    fn apply_enrichment(&mut self, selected_id: &str, enriched: MediaRef) -> bool {
-        let Some(selected) = self.selected.as_mut() else {
-            return false;
-        };
-        if selected.id != selected_id {
-            return false;
-        }
-        if !enriched.overview.is_empty() {
-            selected.overview = enriched.overview;
-        }
-        if !enriched.cast.is_empty() {
-            selected.cast = enriched.cast;
-        }
-        if !enriched.genres.is_empty() {
-            selected.genres = enriched.genres;
-        }
-        if enriched.rating.is_some() {
-            selected.rating = enriched.rating;
-        }
-        if enriched.poster_path.is_some() {
-            selected.poster_path = enriched.poster_path;
-        }
-        if enriched.backdrop_path.is_some() {
-            selected.backdrop_path = enriched.backdrop_path;
-        }
-        true
-    }
-
-    /// Apply a finished episodes load for the selected title
-    /// (issue #84): fill a missing poster from `poster`, then store
-    /// the loaded list or the failure message. Returns whether the
-    /// title still matches the selection; a mismatch leaves the
-    /// state untouched.
-    fn apply_episodes_result(
-        &mut self,
-        title: &str,
-        result: Result<SeriesEpisodes, super::services::error::ServiceError>,
-        poster: Option<std::path::PathBuf>,
-    ) -> bool {
-        if self
-            .selected
-            .as_ref()
-            .is_some_and(|selected| selected.title == title)
-        {
-            if poster.is_some() {
-                if let Some(selected) = self.selected.as_mut() {
-                    if selected.poster_path.is_none() {
-                        selected.poster_path = poster;
-                    }
-                }
-            }
-            self.episodes_state = match result {
-                Ok(series) => EpisodesState::Ready(series),
-                Err(error) => EpisodesState::Failed(error.to_string()),
-            };
-            true
-        } else {
-            false
-        }
-    }
-
-    /// The verified neighbour of `media` in the already-loaded
-    /// episode list (#84 slice 29): the next (`next == true`) or
-    /// previous listed episode via `episode_service`, wrapped in
-    /// [`autoplay_episode_media_ref`]. `NotLoaded` when `media`
-    /// has no verifiable coordinates or no loaded list matches this
-    /// series (the caller falls back to resolving in the
-    /// background); `NoNeighbour` when a matching list is loaded but
-    /// has no episode on that side (the caller states it directly
-    /// instead of resolving again).
-    fn loaded_neighbour(&self, media: &MediaRef, next: bool) -> LoadedNeighbour {
-        let Some(coords) = autoplay_episode_coords(media) else {
-            return LoadedNeighbour::NotLoaded;
-        };
-        let Some(series) = loaded_series_for(&self.episodes_state, self.selected.as_ref(), media)
-        else {
-            return LoadedNeighbour::NotLoaded;
-        };
-        let target = if next {
-            episode_service::next_after_episode(series, coords.0, coords.1)
-        } else {
-            episode_service::prev_before_episode(series, coords.0, coords.1)
-        };
-        match target {
-            Some((season, episode)) => LoadedNeighbour::Neighbour(Box::new(
-                autoplay_episode_media_ref(media, season, episode),
-            )),
-            None => LoadedNeighbour::NoNeighbour,
-        }
-    }
-
-    /// Store the local-library lookup result when it still belongs
-    /// to the selected title (issue #84). Returns whether it applied.
-    fn apply_local_copy(&mut self, title: &str, found: Option<String>) -> bool {
-        if self
-            .selected
-            .as_ref()
-            .is_some_and(|selected| selected.title == title)
-        {
-            self.local_copy = found;
-            true
-        } else {
-            false
-        }
     }
 }
 
@@ -8795,8 +8564,8 @@ mod tests {
         category: super::palette_service::PaletteCategory,
         keywords: &str,
         action: super::PaletteAction,
-    ) -> super::PaletteCommand {
-        super::PaletteCommand {
+    ) -> super::palette_service::PaletteCommand {
+        super::palette_service::PaletteCommand {
             id: id.to_string(),
             title: title.to_string(),
             category,
