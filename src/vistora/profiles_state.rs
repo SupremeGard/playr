@@ -686,4 +686,493 @@ mod tests {
         assert_eq!(loaded, vec!["loaded".to_string()]);
         assert_eq!(calls.get(), 1, "unblocked with ctx calls the loader once");
     }
+
+    fn pin_gate_fixture() -> PinGateState {
+        PinGateState {
+            slug: "alice".to_string(),
+            label: "Alice".to_string(),
+            corrupt: false,
+            throttle: PinThrottle::new(),
+            message: None,
+            verifying: false,
+        }
+    }
+
+    #[test]
+    fn pin_gate_throttled_message_none_when_fresh_and_sets_message_when_throttled() {
+        let mut gate = pin_gate_fixture();
+        gate.message = Some("keep".to_string());
+        let now = Instant::now();
+        assert_eq!(
+            gate.throttled_message(now),
+            None,
+            "a fresh gate is not throttled"
+        );
+        assert_eq!(
+            gate.message.as_deref(),
+            Some("keep"),
+            "an unthrottled check leaves the message untouched"
+        );
+
+        gate.throttle.record_failure(now);
+        let retry_after = gate.throttle.retry_after(now);
+        let expected_secs = retry_after.as_secs() + u64::from(retry_after.subsec_millis() > 0);
+        assert_eq!(
+            gate.throttled_message(now),
+            Some(expected_secs),
+            "a throttled gate returns the seconds remaining"
+        );
+        assert!(
+            expected_secs >= 1,
+            "the throttled wait is at least one second: {expected_secs}"
+        );
+        let expected_message =
+            format!("Too many incorrect attempts. Try again in {expected_secs}s.");
+        assert_eq!(
+            gate.message.as_deref(),
+            Some(expected_message.as_str()),
+            "a throttled gate states the generic wait"
+        );
+    }
+
+    #[test]
+    fn pin_gate_begin_verifying_sets_flag_and_clears_message() {
+        let mut gate = pin_gate_fixture();
+        gate.message = Some("stale".to_string());
+
+        gate.begin_verifying();
+
+        assert!(
+            gate.verifying,
+            "begin_verifying marks verification in flight"
+        );
+        assert!(
+            gate.message.is_none(),
+            "begin_verifying clears the stale message"
+        );
+    }
+
+    #[test]
+    fn pin_gate_apply_failure_incorrect_records_throttle_and_generic_message() {
+        let mut gate = pin_gate_fixture();
+        gate.verifying = true;
+
+        gate.apply_failure_outcome(&Ok(super::PinVerify::Incorrect));
+
+        assert!(!gate.verifying, "an incorrect PIN ends verification");
+        assert_eq!(
+            gate.throttle.failures(),
+            1,
+            "an incorrect PIN escalates the throttle once"
+        );
+        assert_eq!(
+            gate.message.as_deref(),
+            Some(super::profile_service::PIN_INCORRECT_MESSAGE),
+            "an incorrect PIN shows the generic message"
+        );
+    }
+
+    #[test]
+    fn pin_gate_apply_failure_corrupt_marks_corrupt_without_throttle() {
+        let mut gate = pin_gate_fixture();
+        gate.verifying = true;
+
+        gate.apply_failure_outcome(&Ok(super::PinVerify::Corrupt));
+
+        assert!(!gate.verifying, "a corrupt credential ends verification");
+        assert!(gate.corrupt, "a corrupt credential locks the gate");
+        assert_eq!(
+            gate.message.as_deref(),
+            Some("This profile's PIN data is damaged and it stays locked."),
+            "a corrupt credential states the damaged message"
+        );
+        assert_eq!(
+            gate.throttle.failures(),
+            0,
+            "a corrupt credential does not escalate the throttle"
+        );
+    }
+
+    #[test]
+    fn pin_gate_apply_failure_err_stays_generic_without_throttle() {
+        let mut gate = pin_gate_fixture();
+        gate.verifying = true;
+
+        gate.apply_failure_outcome(&Err(
+            crate::vistora::services::error::ServiceError::Message("boom".to_string()),
+        ));
+
+        assert!(!gate.verifying, "an error ends verification");
+        assert_eq!(
+            gate.message.as_deref(),
+            Some(super::profile_service::PIN_INCORRECT_MESSAGE),
+            "an error stays behind the generic message"
+        );
+        assert_eq!(
+            gate.throttle.failures(),
+            0,
+            "an error does not escalate the throttle"
+        );
+    }
+
+    /// Build a `ProfilesState` with dummy input entities in a
+    /// headless GPUI window (the eight `Entity<InputState>` fields
+    /// cannot be constructed without a context; same harness shape
+    /// as `explore_state_fixture`). Gated on `vistora-tests`, which
+    /// enables gpui-kit's `test-support`.
+    #[cfg(feature = "vistora-tests")]
+    fn profiles_state_fixture(cx: &mut gpui_kit::TestAppContext) -> super::ProfilesState {
+        use gpui_kit::AppContext as _;
+
+        struct FixtureView;
+        impl gpui_kit::Render for FixtureView {
+            fn render(
+                &mut self,
+                _window: &mut gpui_kit::Window,
+                _cx: &mut gpui_kit::Context<Self>,
+            ) -> impl gpui_kit::IntoElement {
+                gpui_kit::div()
+            }
+        }
+
+        let mut created = None;
+        let _handle = cx.open_window(
+            gpui_kit::size(gpui_kit::px(320.), gpui_kit::px(240.)),
+            |window, cx| {
+                let view = cx.new(|_| FixtureView);
+                created = Some((
+                    cx.new(|cx| super::InputState::new(window, cx)),
+                    cx.new(|cx| super::InputState::new(window, cx)),
+                    cx.new(|cx| super::InputState::new(window, cx)),
+                    cx.new(|cx| super::InputState::new(window, cx)),
+                    cx.new(|cx| super::InputState::new(window, cx)),
+                    cx.new(|cx| super::InputState::new(window, cx)),
+                    cx.new(|cx| super::InputState::new(window, cx)),
+                    cx.new(|cx| super::InputState::new(window, cx)),
+                ));
+                gpui_kit::base::Root::new(view, window, cx)
+            },
+        );
+        let (
+            profile_new_slug,
+            profile_new_name,
+            profile_rename_input,
+            profile_delete_input,
+            pin_gate_input,
+            profile_pin_current,
+            profile_pin_new,
+            profile_pin_confirm,
+        ) = created.expect("window builder ran");
+        super::ProfilesState {
+            current_profile: super::Profile::new("alice"),
+            profiles: vec![super::Profile::new("stale")],
+            profiles_ignored: 99,
+            profile_new_avatar: super::Avatar::default(),
+            profile_new_slug,
+            profile_new_name,
+            profile_rename_input,
+            profile_delete_input,
+            profile_rename_target: None,
+            profile_delete_target: None,
+            profile_message: None,
+            profile_boot_error: None,
+            profile_ctx: None,
+            pin_gate: None,
+            pin_gate_input,
+            profile_pin_current,
+            profile_pin_new,
+            profile_pin_confirm,
+            profile_pin_target: None,
+        }
+    }
+
+    #[cfg(feature = "vistora-tests")]
+    #[gpui_kit::test]
+    fn profiles_apply_profile_list_replaces_profiles_and_ignored(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        let mut state = profiles_state_fixture(cx);
+
+        state.apply_profile_list(super::profile_service::ProfileList {
+            profiles: vec![super::Profile::new("alice"), super::Profile::new("")],
+            ignored_entries: 2,
+        });
+
+        let slugs: Vec<&str> = state
+            .profiles
+            .iter()
+            .map(|profile| profile.slug.as_str())
+            .collect();
+        assert_eq!(
+            slugs,
+            vec!["alice", ""],
+            "apply_profile_list replaces the listed profiles"
+        );
+        assert_eq!(
+            state.profiles_ignored, 2,
+            "apply_profile_list replaces the ignored-entry count"
+        );
+    }
+
+    #[cfg(feature = "vistora-tests")]
+    #[gpui_kit::test]
+    fn profiles_begin_and_cancel_rename_transitions(cx: &mut gpui_kit::TestAppContext) {
+        let mut state = profiles_state_fixture(cx);
+        state.profile_message = Some("stale".to_string());
+
+        state.begin_rename("alice".to_string());
+
+        assert_eq!(
+            state.profile_rename_target.as_deref(),
+            Some("alice"),
+            "begin_rename sets the rename target"
+        );
+        assert_eq!(
+            state.profile_message, None,
+            "begin_rename clears the message"
+        );
+
+        state.profile_message = Some("keep".to_string());
+        state.cancel_rename();
+
+        assert_eq!(
+            state.profile_rename_target, None,
+            "cancel_rename clears the target"
+        );
+        assert_eq!(
+            state.profile_message.as_deref(),
+            Some("keep"),
+            "cancel_rename preserves the message"
+        );
+    }
+
+    #[cfg(feature = "vistora-tests")]
+    #[gpui_kit::test]
+    fn profiles_begin_and_cancel_delete_transitions(cx: &mut gpui_kit::TestAppContext) {
+        let mut state = profiles_state_fixture(cx);
+        state.profile_message = Some("stale".to_string());
+
+        state.begin_delete("alice".to_string());
+
+        assert_eq!(
+            state.profile_delete_target.as_deref(),
+            Some("alice"),
+            "begin_delete sets the delete target"
+        );
+        assert_eq!(
+            state.profile_message, None,
+            "begin_delete clears the message"
+        );
+
+        state.profile_message = Some("keep".to_string());
+        state.cancel_delete();
+
+        assert_eq!(
+            state.profile_delete_target, None,
+            "cancel_delete clears the target"
+        );
+        assert_eq!(
+            state.profile_message.as_deref(),
+            Some("keep"),
+            "cancel_delete preserves the message"
+        );
+    }
+
+    #[cfg(feature = "vistora-tests")]
+    #[gpui_kit::test]
+    fn profiles_begin_and_cancel_pin_transitions(cx: &mut gpui_kit::TestAppContext) {
+        let mut state = profiles_state_fixture(cx);
+        state.profile_message = Some("stale".to_string());
+
+        state.begin_pin("alice".to_string());
+
+        assert_eq!(
+            state.profile_pin_target.as_deref(),
+            Some("alice"),
+            "begin_pin sets the PIN target"
+        );
+        assert_eq!(state.profile_message, None, "begin_pin clears the message");
+
+        state.profile_message = Some("keep".to_string());
+        state.cancel_pin_target();
+
+        assert_eq!(
+            state.profile_pin_target, None,
+            "cancel_pin_target clears the target"
+        );
+        assert_eq!(
+            state.profile_message.as_deref(),
+            Some("keep"),
+            "cancel_pin_target preserves the message"
+        );
+    }
+
+    #[cfg(feature = "vistora-tests")]
+    #[gpui_kit::test]
+    fn profiles_cycle_new_avatar_advances(cx: &mut gpui_kit::TestAppContext) {
+        let mut state = profiles_state_fixture(cx);
+        let before = state.profile_new_avatar;
+
+        state.cycle_new_avatar();
+
+        assert_ne!(
+            state.profile_new_avatar, before,
+            "cycle_new_avatar advances the avatar"
+        );
+        assert_eq!(
+            state.profile_new_avatar,
+            before.next(),
+            "cycle_new_avatar moves to the next avatar"
+        );
+    }
+
+    #[cfg(feature = "vistora-tests")]
+    #[gpui_kit::test]
+    fn profiles_complete_rename_clears_target_and_reports(cx: &mut gpui_kit::TestAppContext) {
+        let mut state = profiles_state_fixture(cx);
+        state.profile_rename_target = Some("alice".to_string());
+
+        state.complete_rename("alice");
+
+        assert_eq!(
+            state.profile_rename_target, None,
+            "complete_rename clears the target"
+        );
+        assert_eq!(
+            state.profile_message.as_deref(),
+            Some("Renamed alice"),
+            "complete_rename reports the rename"
+        );
+    }
+
+    #[cfg(feature = "vistora-tests")]
+    #[gpui_kit::test]
+    fn profiles_complete_and_refuse_delete_transitions(cx: &mut gpui_kit::TestAppContext) {
+        let mut state = profiles_state_fixture(cx);
+        state.profile_delete_target = Some("alice".to_string());
+
+        state.refuse_delete_mismatch("alice");
+
+        assert_eq!(
+            state.profile_message.as_deref(),
+            Some("Type alice exactly to delete it"),
+            "refuse_delete_mismatch reports the exact typed slug required"
+        );
+        assert_eq!(
+            state.profile_delete_target.as_deref(),
+            Some("alice"),
+            "refuse_delete_mismatch leaves the delete target pending"
+        );
+
+        state.complete_delete("alice");
+
+        assert_eq!(
+            state.profile_delete_target, None,
+            "complete_delete clears the target"
+        );
+        assert_eq!(
+            state.profile_message.as_deref(),
+            Some("Deleted profile alice"),
+            "complete_delete reports the deletion"
+        );
+    }
+
+    #[cfg(feature = "vistora-tests")]
+    #[gpui_kit::test]
+    fn profiles_apply_pin_success_matching_slug_replaces_current(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        let mut state = profiles_state_fixture(cx);
+        state.profile_pin_target = Some("alice".to_string());
+        let mut updated = super::Profile::new("alice");
+        updated.display_name = "Alice A.".to_string();
+        updated.avatar = super::profile_service::Avatar::Ember;
+
+        state.apply_pin_success(&updated, "PIN updated for");
+
+        assert_eq!(
+            state.current_profile, updated,
+            "apply_pin_success replaces the current profile on a matching slug"
+        );
+        assert_eq!(
+            state.profile_pin_target, None,
+            "apply_pin_success clears the PIN target"
+        );
+        assert_eq!(
+            state.profile_message.as_deref(),
+            Some("PIN updated for Alice A."),
+            "apply_pin_success reports success with the profile label"
+        );
+    }
+
+    #[cfg(feature = "vistora-tests")]
+    #[gpui_kit::test]
+    fn profiles_apply_pin_success_non_matching_slug_keeps_current(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        let mut state = profiles_state_fixture(cx);
+        let before = state.current_profile.clone();
+        state.profile_pin_target = Some("bob".to_string());
+        let mut other = super::Profile::new("bob");
+        other.display_name = "Bob".to_string();
+
+        state.apply_pin_success(&other, "PIN updated for");
+
+        assert_eq!(
+            state.current_profile, before,
+            "apply_pin_success keeps the current profile on a non-matching slug"
+        );
+        assert_eq!(
+            state.profile_pin_target, None,
+            "apply_pin_success clears the PIN target"
+        );
+        assert_eq!(
+            state.profile_message.as_deref(),
+            Some("PIN updated for Bob"),
+            "apply_pin_success reports success with the profile label"
+        );
+    }
+
+    #[cfg(feature = "vistora-tests")]
+    #[gpui_kit::test]
+    fn profiles_take_pin_gate_takes_once_then_none(cx: &mut gpui_kit::TestAppContext) {
+        let mut state = profiles_state_fixture(cx);
+        assert!(
+            state.take_pin_gate().is_none(),
+            "take_pin_gate on an absent gate returns None"
+        );
+
+        state.pin_gate = Some(pin_gate_fixture());
+        let gate = state
+            .take_pin_gate()
+            .expect("take_pin_gate hands back the pending gate");
+        assert_eq!(gate.slug, "alice", "the taken gate is the pending gate");
+        assert!(
+            state.pin_gate.is_none(),
+            "take_pin_gate clears the pending gate"
+        );
+        assert!(
+            state.take_pin_gate().is_none(),
+            "a second take_pin_gate returns None"
+        );
+    }
+
+    #[cfg(feature = "vistora-tests")]
+    #[gpui_kit::test]
+    fn profiles_fail_boot_sets_and_returns_message(cx: &mut gpui_kit::TestAppContext) {
+        let mut state = profiles_state_fixture(cx);
+        state.profile_boot_error = Some("stale".to_string());
+
+        let returned = state.fail_boot("boom".to_string());
+
+        assert_eq!(
+            returned, "boom",
+            "fail_boot returns the message it recorded"
+        );
+        assert_eq!(
+            state.profile_boot_error.as_deref(),
+            Some("boom"),
+            "fail_boot records the message as the boot error"
+        );
+    }
 }
