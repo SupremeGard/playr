@@ -9,7 +9,7 @@ use std::rc::Rc;
 use gpui_kit::assets::IconName;
 use gpui_kit::base::v_flex;
 use gpui_kit::base::{h_flex, StyledExt as _};
-use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::{ActiveTheme as _, Icon};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -18,6 +18,7 @@ use gpui_kit::{InteractiveElement as _, StatefulInteractiveElement as _, StyledI
 
 use crate::vistora::services::history_service::format_position;
 use crate::vistora::services::{MediaKind, MediaRef};
+use crate::vistora::theme::{CREAM_BUTTON, CREAM_BUTTON_FOREGROUND};
 
 /// Open-details callback.
 pub type OpenHandler = Rc<dyn Fn(MediaRef, &mut Window, &mut gpui_kit::App)>;
@@ -25,6 +26,27 @@ pub type OpenHandler = Rc<dyn Fn(MediaRef, &mut Window, &mut gpui_kit::App)>;
 pub type WatchlistHandler = Rc<dyn Fn(MediaRef, &mut Window, &mut gpui_kit::App)>;
 /// Quick-play callback (resume without opening Details).
 pub type PlayHandler = Rc<dyn Fn(MediaRef, &mut Window, &mut gpui_kit::App)>;
+
+/// Cream play/resume button (issue #80 B7a verified pattern, shared by
+/// the Home hero, Continue featured panel, and Details play actions):
+/// the custom variant supplies solid cream hover/active, and the
+/// instance `.bg`/`.text_color` refinements make the rest state solid
+/// cream. Callers chain `.icon(..).label(..).on_click(..)` as usual.
+pub(crate) fn cream_button(id: impl Into<gpui_kit::ElementId>, cx: &mut gpui_kit::App) -> Button {
+    let cream = gpui_kit::rgb(CREAM_BUTTON);
+    let cream_foreground = gpui_kit::rgb(CREAM_BUTTON_FOREGROUND);
+    Button::new(id)
+        .custom(
+            ButtonCustomVariant::new(cx)
+                .color(cream.into())
+                .foreground(cream_foreground.into())
+                .hover(cream.into())
+                .hover_foreground(cream_foreground.into())
+                .active(cream.into()),
+        )
+        .bg(cream)
+        .text_color(cream_foreground)
+}
 
 /// Hover group shared by a card and its artwork: the (stateful) card carries
 /// `InteractiveElement::group`, the artwork refines its border via

@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::rc::Rc;
 
+use gpui_kit::assets::IconName;
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::button::Button;
@@ -10,18 +11,25 @@ use gpui_kit::component::input::InputState;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::Sizable as _;
 use gpui_kit::{
-    div, AnyElement, App, Entity, IntoElement, ParentElement as _, Styled as _, Window,
+    div, rems, AnyElement, App, Entity, IntoElement, ParentElement as _, Styled as _,
+    StyledImage as _, Window,
 };
+use gpui_kit::{InteractiveElement as _, StatefulInteractiveElement as _};
 
 use super::collection::{collections_library_section, CollectionActionHandler, CollectionSummary};
+use super::home::progress_fraction;
 use super::settings::format_bytes;
 use crate::vistora::components::filter_bar::{
     filter_bar, DeletePresetHandler, FilterBarExtras, SavePresetHandler, SetFiltersHandler,
 };
 use crate::vistora::components::poster_card::{poster_card, OpenHandler, WatchlistHandler};
-use crate::vistora::components::states::{empty_state, loading_state};
+use crate::vistora::components::sidebar::SelectHandler;
+use crate::vistora::components::states::{empty_state, empty_state_with_icon, loading_state};
+use crate::vistora::navigation::Page;
 use crate::vistora::pages::history::LoadState;
 use crate::vistora::services::catalog_service::{available_genres, CatalogFilters, FilterPreset};
+use crate::vistora::services::history_service::HistoryItem;
+use crate::vistora::services::stats_service::StatsSnapshot;
 use crate::vistora::services::{
     episode_service::season_label,
     library_service::{
@@ -369,6 +377,260 @@ fn local_series_section(
     section
 }
 
+/// Page heading block (B7d frame): amber eyebrow, 30px title, muted
+/// subtitle — frame strings passed verbatim by the caller.
+fn heading_block(eyebrow: &str, title: &str, subtitle: &str, cx: &mut App) -> impl IntoElement {
+    v_flex()
+        .gap_2()
+        .child(
+            div()
+                .text_xs()
+                .font_semibold()
+                .text_color(cx.theme().primary)
+                .child(eyebrow.to_string()),
+        )
+        .child(
+            div()
+                .text_size(rems(1.875))
+                .font_semibold()
+                .text_color(cx.theme().foreground)
+                .child(title.to_string()),
+        )
+        .child(
+            div()
+                .text_sm()
+                .text_color(cx.theme().muted_foreground)
+                .child(subtitle.to_string()),
+        )
+}
+
+/// One frame stat card (B7d): caps label, large value, muted sub.
+fn stat_card(label: &str, value: String, sub: String, cx: &mut App) -> impl IntoElement {
+    v_flex()
+        .gap_1()
+        .flex_1()
+        .min_w_0()
+        .p_4()
+        .rounded_lg()
+        .bg(cx.theme().secondary)
+        .border_1()
+        .border_color(cx.theme().border)
+        .child(
+            div()
+                .text_xs()
+                .font_semibold()
+                .text_color(cx.theme().muted_foreground)
+                .child(label.to_string()),
+        )
+        .child(
+            div()
+                .text_size(rems(1.75))
+                .font_semibold()
+                .text_color(cx.theme().foreground)
+                .child(value),
+        )
+        .child(
+            div()
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .child(sub),
+        )
+}
+
+/// "Across N tracked entry/entries" sublabel (1-entry singular).
+fn tracked_entries_sub(tracked: usize) -> String {
+    format!(
+        "Across {tracked} tracked entr{}",
+        if tracked == 1 { "y" } else { "ies" }
+    )
+}
+
+/// Library highlights (B7d, B6 A23): local items present in history
+/// (normalized-title match), ordered by tracked play count
+/// descending with most-recent play as the tiebreak, capped at 2.
+/// Each carries its best play count and its honest resume fraction
+/// (most recent positioned matching row). Pure.
+fn library_highlights(
+    items: &[MediaRef],
+    history: &[HistoryItem],
+) -> Vec<(MediaRef, u32, Option<f32>)> {
+    let mut scored: Vec<(MediaRef, u32, u64, Option<f32>)> = Vec::new();
+    for media in items {
+        let needle = crate::util::normalize(&media.title);
+        if needle.is_empty() {
+            continue;
+        }
+        let matching: Vec<&HistoryItem> = history
+            .iter()
+            .filter(|row| crate::util::normalize(&row.title) == needle)
+            .collect();
+        if matching.is_empty() {
+            continue;
+        }
+        let play_count = matching.iter().map(|row| row.play_count).max().unwrap_or(0);
+        let played_at = matching.iter().map(|row| row.played_at).max().unwrap_or(0);
+        let progress = matching
+            .iter()
+            .filter(|row| row.position_secs.is_some())
+            .max_by_key(|row| row.played_at)
+            .and_then(|row| progress_fraction(row.position_secs, row.duration_secs));
+        scored.push((media.clone(), play_count, played_at, progress));
+    }
+    scored.sort_by(|left, right| right.1.cmp(&left.1).then_with(|| right.2.cmp(&left.2)));
+    scored.truncate(2);
+    scored
+        .into_iter()
+        .map(|(media, play_count, _, progress)| (media, play_count, progress))
+        .collect()
+}
+
+/// One highlight card (B7d frame): artwork area (`rems(11.25)` high,
+/// poster/backdrop covering or the typographic fallback), title,
+/// and the honest meta (year/genres, then watched percent when a
+/// resume fraction is known, else tracked plays). Click opens it.
+fn highlight_card(
+    media: MediaRef,
+    play_count: u32,
+    progress: Option<f32>,
+    on_open: &OpenHandler,
+    cx: &mut App,
+) -> impl IntoElement {
+    let mut meta = Vec::new();
+    if let Some(year) = media.year {
+        meta.push(year.to_string());
+    }
+    meta.extend(media.genres.iter().cloned());
+    if let Some(fraction) = progress {
+        meta.push(format!("{:.0}% watched", fraction.clamp(0.0, 1.0) * 100.0));
+    } else if play_count > 0 {
+        meta.push(format!(
+            "{play_count} tracked play{}",
+            if play_count == 1 { "" } else { "s" }
+        ));
+    }
+    let artwork = media
+        .poster_path
+        .as_ref()
+        .or(media.backdrop_path.as_ref())
+        .map_or_else(
+            || {
+                div()
+                    .absolute()
+                    .inset_0()
+                    .bg(gpui_kit::linear_gradient(
+                        180.,
+                        gpui_kit::linear_color_stop(cx.theme().sidebar, 0.),
+                        gpui_kit::linear_color_stop(cx.theme().secondary, 1.),
+                    ))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .px_3()
+                    .child(
+                        div()
+                            .text_base()
+                            .font_semibold()
+                            .text_center()
+                            .line_clamp(2)
+                            .overflow_hidden()
+                            .text_color(cx.theme().foreground)
+                            .child(media.title.clone()),
+                    )
+                    .into_any_element()
+            },
+            |path| {
+                gpui_kit::img(path.clone())
+                    .absolute()
+                    .inset_0()
+                    .w_full()
+                    .h_full()
+                    .object_fit(gpui_kit::ObjectFit::Cover)
+                    .into_any_element()
+            },
+        );
+    let open = on_open.clone();
+    let open_media = media.clone();
+    v_flex()
+        .id(format!("library-highlight-{}", media.id))
+        .gap_2()
+        .flex_1()
+        .min_w_0()
+        .p_3()
+        .rounded_lg()
+        .bg(cx.theme().secondary)
+        .border_1()
+        .border_color(cx.theme().border)
+        .cursor_pointer()
+        .on_click(move |_, window, cx| open(open_media.clone(), window, cx))
+        .child(
+            div()
+                .relative()
+                .w_full()
+                .h(rems(11.25))
+                .rounded_lg()
+                .overflow_hidden()
+                .bg(cx.theme().secondary)
+                .child(artwork),
+        )
+        .child(
+            div()
+                .text_sm()
+                .font_semibold()
+                .text_color(cx.theme().foreground)
+                .child(media.title.clone()),
+        )
+        .child(
+            div()
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .child(meta.join(" · ")),
+        )
+}
+
+/// "Local media" sources panel (B7d frame, B6 A23): MANAGE SOURCES
+/// navigates to Settings (its Library-folders section).
+fn sources_panel(on_select: &SelectHandler, cx: &mut App) -> impl IntoElement {
+    let select = on_select.clone();
+    v_flex()
+        .gap_2()
+        .flex_1()
+        .min_w_0()
+        .p_4()
+        .rounded_lg()
+        .bg(cx.theme().secondary)
+        .border_1()
+        .border_color(cx.theme().border)
+        .child(
+            div()
+                .text_xs()
+                .font_semibold()
+                .text_color(cx.theme().primary)
+                .child("LIBRARY SOURCES"),
+        )
+        .child(
+            div()
+                .text_base()
+                .font_semibold()
+                .text_color(cx.theme().foreground)
+                .child("Local media"),
+        )
+        .child(
+            div()
+                .text_sm()
+                .text_color(cx.theme().muted_foreground)
+                .child("Manage your folders and refresh the titles available to Vistora."),
+        )
+        .child(
+            h_flex().pt_2().child(
+                Button::new("library-manage-sources")
+                    .outline()
+                    .small()
+                    .label("MANAGE SOURCES")
+                    .on_click(move |_, window, cx| select(Page::Settings, window, cx)),
+            ),
+        )
+}
+
 /// Render the library page. Issue #61: the shared filter bar (the
 /// shell's persisted Explore/Library filter set) narrows the local
 /// grid — watched/missing/available/local criteria included — via
@@ -406,11 +668,23 @@ pub fn render(
     on_rescan: RescanHandler,
     on_cancel_scan: CancelScanHandler,
     duplicates: &DuplicatesView<'_>,
+    snapshot: &StatsSnapshot,
+    history: &[HistoryItem],
+    on_select: &SelectHandler,
     cx: &mut App,
 ) -> impl IntoElement {
     let loading = *state == LoadState::Loading;
     let on_toggle_duplicate_view = duplicates.on_toggle_view.clone();
     let mut page = v_flex().gap_4().p_6();
+    page = page.child(heading_block(
+        "YOUR MEDIA",
+        "Local library",
+        "Browse the titles you have played and the files you keep close.",
+        cx,
+    ));
+    // Actions row (B7d): folders line left (flex), Duplicates toggle
+    // + Rescan/Cancel right — the frame draws no header buttons, so
+    // the code features ride this row under the heading block.
     page = page.child(
         h_flex()
             .items_center()
@@ -419,10 +693,13 @@ pub fn render(
                 div()
                     .flex_1()
                     .min_w_0()
-                    .text_xl()
-                    .font_semibold()
-                    .text_color(cx.theme().foreground)
-                    .child("Local Library"),
+                    .text_sm()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(if directories.is_empty() {
+                        "No library folders resolved. Set PLAYR_LIBRARY or place films in ~/Videos, ~/Movies or ~/Downloads.".to_string()
+                    } else {
+                        format!("Folders: {}", directories.join(", "))
+                    }),
             )
             .child(
                 Button::new("library-duplicates-toggle")
@@ -451,16 +728,6 @@ pub fn render(
                     }),
             ),
     );
-    page = page.child(
-        div()
-            .text_sm()
-            .text_color(cx.theme().muted_foreground)
-            .child(if directories.is_empty() {
-                "No library folders resolved. Set PLAYR_LIBRARY or place films in ~/Videos, ~/Movies or ~/Downloads.".to_string()
-            } else {
-                format!("Folders: {}", directories.join(", "))
-            }),
-    );
     // Scan gaps (missing/unreadable configured folders, depth-cap
     // hits) are stated on their own line, above the grid or the empty
     // state, so a folder problem never reads as an empty library.
@@ -482,6 +749,42 @@ pub fn render(
         cx,
     );
     page = page.child(collections_section);
+    // B7d summary row: playback stat cards (shell snapshot) under
+    // the collections section, above the scan-dependent states —
+    // the same placement the collections section already takes, so
+    // the loading return below keeps its semantics.
+    page = page.child(
+        h_flex()
+            .items_stretch()
+            .gap_4()
+            .child(stat_card(
+                "UNIQUE TITLES PLAYED",
+                snapshot.unique_titles_played.to_string(),
+                "From playback history".to_string(),
+                cx,
+            ))
+            .child(stat_card(
+                "TRACKED PLAYS",
+                snapshot.total_plays_tracked.to_string(),
+                tracked_entries_sub(snapshot.tracked_entries),
+                cx,
+            ))
+            .child(stat_card(
+                "OLDER ENTRIES",
+                snapshot.untracked_entries.to_string(),
+                "External or untracked".to_string(),
+                cx,
+            )),
+    );
+    // Highlights + sources row (B7d frame): up to two played-local
+    // highlight cards beside the static sources panel.
+    let mut highlights_row = h_flex().items_stretch().gap_4();
+    for (media, play_count, progress) in library_highlights(items, history) {
+        highlights_row =
+            highlights_row.child(highlight_card(media, play_count, progress, &on_open, cx));
+    }
+    highlights_row = highlights_row.child(sources_panel(on_select, cx));
+    page = page.child(highlights_row);
     // Scanning progress (issue #60): the walk reports running counts
     // (files seen / folders entered) which the shell mirrors into
     // `scan_progress`; the page states them verbatim and never
@@ -507,9 +810,11 @@ pub fn render(
         );
     }
     if items.is_empty() {
-        return page.child(empty_state(
+        return page.child(empty_state_with_icon(
             "No local movies found",
             "The folders above are scanned for video files by filename. Add films there, then choose Rescan.",
+            IconName::FolderOpen,
+            None,
             cx,
         ));
     }
@@ -587,4 +892,63 @@ pub fn render(
         page = page.child(row);
     }
     page
+}
+
+#[cfg(test)]
+mod tests {
+    use super::library_highlights;
+    use crate::vistora::services::history_service::HistoryItem;
+    use crate::vistora::services::MediaRef;
+
+    fn media(title: &str) -> MediaRef {
+        MediaRef {
+            id: title.to_string(),
+            title: title.to_string(),
+            ..MediaRef::default()
+        }
+    }
+
+    fn row(title: &str, play_count: u32, played_at: u64, duration: Option<u64>) -> HistoryItem {
+        HistoryItem {
+            title: title.to_string(),
+            kind_label: "movie".to_string(),
+            episode_label: None,
+            position_secs: duration.map(|d| d / 2),
+            played_at,
+            tmdb_id: None,
+            genres: Vec::new(),
+            duration_secs: duration,
+            completed: None,
+            watched_secs: 0,
+            play_count,
+        }
+    }
+
+    #[test]
+    fn highlights_order_by_play_count_then_recency_and_cap_at_two() {
+        let items = vec![
+            media("Alpha"),
+            media("Beta"),
+            media("Gamma"),
+            media("Unplayed"),
+        ];
+        let history = vec![
+            row("Alpha", 1, 300, Some(600)),
+            row("beta!", 5, 100, None),
+            row("Gamma", 5, 200, Some(600)),
+        ];
+        let highlights = library_highlights(&items, &history);
+        let titles: Vec<&str> = highlights
+            .iter()
+            .map(|(media, _, _)| media.title.as_str())
+            .collect();
+        // Beta/Gamma tie at 5 plays: Gamma is more recent. Cap 2
+        // drops Alpha; the unplayed local title never qualifies.
+        assert_eq!(titles, ["Gamma", "Beta"]);
+        // Gamma's row carries position+duration: honest 50% fraction.
+        assert_eq!(highlights[0].2, Some(0.5));
+        assert_eq!(highlights[0].1, 5);
+        // Beta's row knows no duration: no fraction, plays fallback.
+        assert_eq!(highlights[1].2, None);
+    }
 }

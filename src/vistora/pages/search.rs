@@ -9,14 +9,18 @@
 use std::collections::HashSet;
 use std::rc::Rc;
 
+use gpui_kit::assets::IconName;
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::Disableable as _;
 use gpui_kit::component::Sizable as _;
+use gpui_kit::component::{ActiveTheme as _, Icon};
 use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::{div, App, IntoElement, ParentElement as _, Styled as _, Window};
+use gpui_kit::{
+    div, rems, AnyElement, App, Entity, IntoElement, ParentElement as _, Styled as _, Window,
+};
 
 use super::PlayHandler;
 use crate::vistora::components::filter_bar::{filter_bar, FilterBarExtras};
@@ -63,39 +67,170 @@ pub type RecentHandler = Rc<dyn Fn(&str, &mut Window, &mut App)>;
 pub type ClearRecentsHandler = Rc<dyn Fn(&mut Window, &mut App)>;
 
 /// Recently submitted queries, most recent first, shown only before any
-/// search has run. Clicking one fills the search field and submits it.
-/// The clear button drops the whole list (issue #64).
+/// search has run (issue #80 B7d, B6 A21): a panel whose heading row
+/// carries the ghost primary-text clear button, then whole-row ghost
+/// buttons (query left, arrow-up-right right). Clicking a row fills
+/// the search field and submits it; clear drops the whole list
+/// (issue #64). Element ids are unchanged from the chip layout.
 fn render_recents(
     recents: &[String],
     on_recent: &RecentHandler,
     on_clear_recents: &ClearRecentsHandler,
     cx: &mut App,
 ) -> impl IntoElement {
-    let mut section = v_flex().gap_2().child(
+    let mut panel = v_flex()
+        .gap_3()
+        .flex_1()
+        .min_w_0()
+        .p_4()
+        .rounded_lg()
+        .bg(cx.theme().secondary)
+        .border_1()
+        .border_color(cx.theme().border);
+    let mut header = h_flex().items_center().justify_between().gap_2().child(
         div()
             .text_sm()
             .font_semibold()
             .text_color(cx.theme().foreground)
             .child("Recent searches"),
     );
-    for (index, query) in recents.iter().enumerate() {
-        let handler = on_recent.clone();
-        let query = query.clone();
-        section = section.child(
-            Button::new(format!("search-recent-{index}"))
+    if !recents.is_empty() {
+        let clear = on_clear_recents.clone();
+        header = header.child(
+            Button::new("search-clear-recents")
+                .ghost()
                 .small()
-                .label(query.clone())
-                .on_click(move |_, window, cx| handler(&query, window, cx)),
+                .label("CLEAR RECENT SEARCHES")
+                .text_color(cx.theme().primary)
+                .on_click(move |_, window, cx| clear(window, cx)),
         );
     }
-    let clear = on_clear_recents.clone();
-    section = section.child(
-        Button::new("search-clear-recents")
-            .small()
-            .label("Clear recent searches")
-            .on_click(move |_, window, cx| clear(window, cx)),
-    );
-    section
+    panel = panel.child(header);
+    if recents.is_empty() {
+        panel = panel.child(
+            div()
+                .text_sm()
+                .text_color(cx.theme().muted_foreground)
+                .child("No recent searches yet."),
+        );
+    } else {
+        for (index, query) in recents.iter().enumerate() {
+            let handler = on_recent.clone();
+            let query = query.clone();
+            panel = panel.child(
+                Button::new(format!("search-recent-{index}"))
+                    .ghost()
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .items_center()
+                            .justify_between()
+                            .gap_3()
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .text_color(cx.theme().foreground)
+                                    .child(query.clone()),
+                            )
+                            .child(
+                                Icon::new(IconName::ArrowUpRight)
+                                    .size_3()
+                                    .text_color(cx.theme().muted_foreground),
+                            ),
+                    )
+                    .on_click(move |_, window, cx| handler(&query, window, cx)),
+            );
+        }
+    }
+    panel
+}
+
+/// One static source row (B7d, B6 A21 recommendation): icon + title +
+/// sublabel describing where the search looks. Static info, not a
+/// button — the rows set no state, and their text labels carry the
+/// meaning (the folder/link icon colour difference is never the
+/// only signal).
+fn source_row(
+    icon: IconName,
+    icon_color: gpui_kit::Hsla,
+    title: &str,
+    sub: &str,
+    cx: &mut App,
+) -> AnyElement {
+    h_flex()
+        .items_center()
+        .gap_3()
+        .p_3()
+        .rounded_lg()
+        .bg(cx.theme().background)
+        .border_1()
+        .border_color(cx.theme().border)
+        .child(Icon::new(icon).size_4().text_color(icon_color))
+        .child(
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .child(
+                    div()
+                        .text_sm()
+                        .font_medium()
+                        .text_color(cx.theme().foreground)
+                        .child(title.to_string()),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(sub.to_string()),
+                ),
+        )
+        .into_any_element()
+}
+
+/// "Search sources" panel (B7d frame/A21): where Vistora looks,
+/// stated statically beside the recents.
+fn render_sources(cx: &mut App) -> impl IntoElement {
+    v_flex()
+        .gap_3()
+        .flex_1()
+        .min_w_0()
+        .p_4()
+        .rounded_lg()
+        .bg(cx.theme().secondary)
+        .border_1()
+        .border_color(cx.theme().border)
+        .child(
+            h_flex()
+                .items_baseline()
+                .gap_2()
+                .child(
+                    div()
+                        .text_sm()
+                        .font_semibold()
+                        .text_color(cx.theme().foreground)
+                        .child("Search sources"),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child("Where Vistora looks"),
+                ),
+        )
+        .child(source_row(
+            IconName::FolderOpen,
+            cx.theme().primary,
+            "Local library",
+            "Titles and files on this device",
+            cx,
+        ))
+        .child(source_row(
+            IconName::Link,
+            cx.theme().muted_foreground,
+            "Streams & links",
+            "Paste a URL or magnet link",
+            cx,
+        ))
 }
 
 /// Render the Search page body (the input lives in the top bar).
@@ -164,31 +299,79 @@ pub fn render(
     on_set_filters: SetFiltersHandler,
     on_recent_search: RecentHandler,
     on_clear_recents: ClearRecentsHandler,
+    search_input: &Entity<InputState>,
     cx: &mut App,
 ) -> impl IntoElement {
     let mut page = v_flex().gap_4().p_6();
-    page = page.child(
-        div()
-            .text_xl()
-            .font_semibold()
-            .text_color(cx.theme().foreground)
-            .child("Search"),
-    );
+    // B7d heading block on every state; the subtitle is Idle-only
+    // (the Ready header line carries the result counts instead).
+    let mut heading = v_flex()
+        .gap_2()
+        .child(
+            div()
+                .text_xs()
+                .font_semibold()
+                .text_color(cx.theme().primary)
+                .child("FIND SOMETHING"),
+        )
+        .child(
+            div()
+                .text_size(rems(1.875))
+                .font_semibold()
+                .text_color(cx.theme().foreground)
+                .child("Search"),
+        );
+    if matches!(state, SearchState::Idle) {
+        heading = heading.child(
+            div()
+                .text_sm()
+                .text_color(cx.theme().muted_foreground)
+                .child("Titles, streams, links, and local files — all in one place."),
+        );
+    }
+    page = page.child(heading);
     match state {
         SearchState::Idle => {
-            if !recents.is_empty() {
-                page = page.child(render_recents(
-                    recents,
-                    &on_recent_search,
-                    &on_clear_recents,
-                    cx,
-                ));
-            }
-            page = page.child(empty_state(
-                "Search movies, series, files and URLs",
-                "Type a title, paste a link, or give a file path in the search bar — search runs as you type, and Enter runs it immediately. Titles check your local library first, then the catalog engines.",
-                cx,
-            ));
+            // B7d page panel (B6 A21 spike (a)): the SAME shell-owned
+            // `InputState` as the header field, rendered a second
+            // time with its own element id. Both views share text,
+            // focus and the debounced-submit subscription; the
+            // placeholder is the entity's (per-view placeholders do
+            // not exist in gpui-kit), so this field shows the header
+            // wording rather than the frame's page-specific line.
+            page = page.child(
+                v_flex()
+                    .gap_3()
+                    .p_5()
+                    .rounded_lg()
+                    .bg(cx.theme().secondary)
+                    .border_1()
+                    .border_color(cx.theme().border)
+                    .child(
+                        Input::new(search_input)
+                            .id("search-page-input")
+                            .prefix(Icon::new(IconName::Search).small())
+                            .cleanable(true),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .child("Type a title, paste a link, or give a file path. Search your local library first, then the catalog engines."),
+                    ),
+            );
+            page = page.child(
+                h_flex()
+                    .items_stretch()
+                    .gap_4()
+                    .child(render_recents(
+                        recents,
+                        &on_recent_search,
+                        &on_clear_recents,
+                        cx,
+                    ))
+                    .child(render_sources(cx)),
+            );
         }
         SearchState::Loading { query } => {
             page = page.child(loading_state(&format!("results for “{query}”"), cx));

@@ -635,6 +635,10 @@ pub struct VistoraView {
     catalog_filters: CatalogFilters,
     /// Explore source tab (issue #37): Library by default.
     explore_source: ExploreSource,
+    /// Whether the Explore filter bar is shown (issue #80 B7d, B6
+    /// A21: the frame's Filters button toggles it). Session-only
+    /// view state, shown by default like the pre-B7d always-inline bar.
+    explore_filters_visible: bool,
     /// Accumulated TMDB pages for the remote Explore sources.
     explore_catalog: PagedCatalog,
     /// Initial remote-page load state for Explore.
@@ -852,6 +856,10 @@ pub struct VistoraView {
     /// value are stale no-ops.
     serve_generation: u64,
     watchlist: Vec<WatchlistItem>,
+    /// Watchlist tab filter (issue #80 B7d, B6 A20): session-only
+    /// view state like the sidebar collapse; the tab enum lives with
+    /// the page (`pages::watchlist::WatchlistTab`).
+    watchlist_tab: pages::watchlist::WatchlistTab,
     /// Manual collections (issue #59) for the active profile, loaded
     /// like the watchlist (name-visible only) and refreshed after
     /// every mutation; empty while PIN-locked or boot-blocked.
@@ -1820,6 +1828,53 @@ fn media_ref_from_snapshot(item: &WatchlistItem, source_label: &str) -> MediaRef
     }
 }
 
+/// Watchlist display refs (issue #80 B7d, B6 A20): each saved item
+/// matched against the shell pools by id first, then normalized
+/// title; the pool clone lends artwork/rating/genres, then the
+/// watchlist identity overwrites (id/title/kind/year/play target,
+/// empty source so the caption leads with the year). Resume facts
+/// come from the first matching history row carrying a position —
+/// history always wins over any pool progress, and no row means no
+/// resume segment (never fabricated).
+fn watchlist_enriched_items(
+    watchlist: &[WatchlistItem],
+    pool: &[MediaRef],
+    history: &[HistoryItem],
+) -> Vec<MediaRef> {
+    watchlist
+        .iter()
+        .map(|item| {
+            let matched = pool.iter().find(|media| media.id == item.id).or_else(|| {
+                let needle = crate::util::normalize(&item.title);
+                if needle.is_empty() {
+                    None
+                } else {
+                    pool.iter()
+                        .find(|media| crate::util::normalize(&media.title) == needle)
+                }
+            });
+            let mut media = matched
+                .cloned()
+                .unwrap_or_else(|| components::poster_card::media_from_title(&item.title, ""));
+            media.id.clone_from(&item.id);
+            media.title.clone_from(&item.title);
+            media.kind_label.clone_from(&item.kind_label);
+            media.year = item.year;
+            media.play_target.clone_from(&item.play_target);
+            media.source_label = String::new();
+            let needle = crate::util::normalize(&item.title);
+            let resume = history.iter().find(|row| {
+                row.position_secs.is_some() && crate::util::normalize(&row.title) == needle
+            });
+            media.resume_position_secs = resume.and_then(|row| row.position_secs);
+            media.progress = resume.and_then(|row| {
+                pages::home::progress_fraction(row.position_secs, row.duration_secs)
+            });
+            media
+        })
+        .collect()
+}
+
 /// Resolve a collection's curated members to display refs (issue
 /// #59), in stored order. Resolution runs only through already
 /// display-filtered pools (the shell's loaded library/catalog/search
@@ -2570,6 +2625,7 @@ impl VistoraView {
             // above, so no filter state loads behind the gate).
             catalog_filters: settings.catalog_filters.clone(),
             explore_source: ExploreSource::Library,
+            explore_filters_visible: true,
             explore_catalog: PagedCatalog::new(),
             explore_remote_state: LoadState::Ready,
             explore_loading_more: false,
@@ -2628,6 +2684,7 @@ impl VistoraView {
             player_subtitle_explicit: false,
             serve_generation: 0,
             watchlist: initial_watchlist,
+            watchlist_tab: pages::watchlist::WatchlistTab::All,
             collections: initial_collections,
             ratings: initial_ratings,
             selected_collection: None,
@@ -7274,6 +7331,20 @@ impl VistoraView {
         stats_service::compute(&self.history, now_secs)
     }
 
+    /// Enrichment pool for the B7d joins (Watchlist cards, Continue
+    /// featured/rows): the same display-filtered library + catalog
+    /// vecs Home's hero matches against.
+    fn enrichment_pool(&self) -> Vec<MediaRef> {
+        self.library
+            .iter()
+            .chain(&self.trending_movies)
+            .chain(&self.trending_tv)
+            .chain(&self.popular_movies)
+            .chain(&self.popular_tv)
+            .cloned()
+            .collect()
+    }
+
     /// Explore page: library scan state + search-within field wired in,
     /// plus the issue #37 source tab and accumulated remote pages.
     fn render_explore_page(
@@ -7284,6 +7355,7 @@ impl VistoraView {
         cx: &mut App,
     ) -> gpui_kit::AnyElement {
         let watched_keys = history_service::completed_watched_keys(&self.history);
+        let stats = self.stats_now();
         pages::explore::render(
             &self.library,
             &self.library_state,
@@ -7309,6 +7381,11 @@ impl VistoraView {
             },
             handlers.set_explore_source.clone(),
             handlers.load_more_explore.clone(),
+            &self.history,
+            &stats.most_watched,
+            self.explore_filters_visible,
+            &handlers.toggle_explore_filters,
+            handlers.play.clone(),
             cx,
         )
         .into_any_element()
@@ -7337,6 +7414,7 @@ impl VistoraView {
             handlers.set_search_filters.clone(),
             handlers.recent_search.clone(),
             handlers.clear_search_recents.clone(),
+            &self.search,
             cx,
         )
         .into_any_element()
@@ -7409,26 +7487,36 @@ impl VistoraView {
         let allow_override = crate::moderation::admin_override();
         let media_visible = |media: &MediaRef| media_ref_is_visible(media, allow_override);
         match self.page {
-            Page::Home => pages::home::render(
-                &self.history,
-                &self.library,
-                &self.trending_movies,
-                &self.trending_tv,
-                &self.popular_movies,
-                &self.popular_tv,
-                self.trending_state == LoadState::Loading,
-                &watchlisted,
-                &self.watchlist,
-                &self.ratings,
-                &media_visible,
-                &collection_summaries,
-                &handlers.collection_action,
-                handlers.open.clone(),
-                handlers.watch.clone(),
-                handlers.play.clone(),
-                cx,
-            )
-            .into_any_element(),
+            Page::Home => {
+                // Issue #80 B7g: Home's metrics strip reads the same
+                // render-time snapshot as Statistics (profile
+                // invariant on `stats_service::compute`), and its
+                // SEE ALL button navigates through the sidebar's
+                // select handler.
+                let stats = self.stats_now();
+                pages::home::render(
+                    &self.history,
+                    &self.library,
+                    &self.trending_movies,
+                    &self.trending_tv,
+                    &self.popular_movies,
+                    &self.popular_tv,
+                    self.trending_state == LoadState::Loading,
+                    &watchlisted,
+                    &self.watchlist,
+                    &self.ratings,
+                    &media_visible,
+                    &collection_summaries,
+                    &handlers.collection_action,
+                    handlers.open.clone(),
+                    handlers.watch.clone(),
+                    handlers.play.clone(),
+                    &stats,
+                    handlers.select_page.clone(),
+                    cx,
+                )
+                .into_any_element()
+            }
             Page::Explore => self.render_explore_page(handlers, columns, &watchlisted, cx),
             Page::Search => self.render_search_page(handlers, columns, &watchlisted, cx),
             Page::Details => {
@@ -7469,29 +7557,56 @@ impl VistoraView {
                 .into_any_element()
             }
             Page::Collection => self.render_collection_page(handlers, &watchlisted, cx),
-            Page::Watchlist => pages::watchlist::render(
-                &self.watchlist,
-                &handlers.remove,
-                handlers.play.clone(),
-                cx,
-            )
-            .into_any_element(),
-            Page::ContinueWatching => pages::history::render(
-                &self.history,
-                &self.history_state,
-                true,
-                handlers.play.clone(),
-                cx,
-            )
-            .into_any_element(),
-            Page::History => pages::history::render(
-                &self.history,
-                &self.history_state,
-                false,
-                handlers.play.clone(),
-                cx,
-            )
-            .into_any_element(),
+            Page::Watchlist => {
+                let pool = self.enrichment_pool();
+                let visible = pages::watchlist::visible_items(&self.watchlist, self.watchlist_tab);
+                let enriched = watchlist_enriched_items(&visible, &pool, &self.history);
+                pages::watchlist::render(
+                    &enriched,
+                    self.watchlist_tab,
+                    &handlers.set_watchlist_tab,
+                    columns,
+                    &watchlisted,
+                    handlers.open.clone(),
+                    handlers.watch.clone(),
+                    handlers.play.clone(),
+                    cx,
+                )
+                .into_any_element()
+            }
+            Page::ContinueWatching => {
+                let pool = self.enrichment_pool();
+                let stats = self.stats_now();
+                pages::history::render(
+                    &self.history,
+                    &self.history_state,
+                    true,
+                    &pool,
+                    &stats,
+                    &watchlisted,
+                    handlers.open.clone(),
+                    handlers.watch.clone(),
+                    handlers.play.clone(),
+                    cx,
+                )
+                .into_any_element()
+            }
+            Page::History => {
+                let stats = self.stats_now();
+                pages::history::render(
+                    &self.history,
+                    &self.history_state,
+                    false,
+                    &[],
+                    &stats,
+                    &watchlisted,
+                    handlers.open.clone(),
+                    handlers.watch.clone(),
+                    handlers.play.clone(),
+                    cx,
+                )
+                .into_any_element()
+            }
             // Issue #66: statistics are computed on render from the
             // shell's history vec — nothing derived is persisted.
             // Profile invariant (see `stats_service::compute`): this
@@ -7504,6 +7619,7 @@ impl VistoraView {
                 pages::statistics::render(&stats, &self.history_state, cx).into_any_element()
             }
             Page::Library => {
+                let stats = self.stats_now();
                 // Issue #62: groups derive from the current
                 // (moderation-filtered, PIN-gated) library vec plus
                 // scan sizes and in-memory hashes — pure, no IO, and
@@ -7551,6 +7667,9 @@ impl VistoraView {
                         on_toggle_hashing: handlers.toggle_hash_duplicates.clone(),
                         on_hash_action: handlers.hash_duplicate_action.clone(),
                     },
+                    &stats,
+                    &self.history,
+                    &handlers.select_page,
                     cx,
                 )
                 .into_any_element()
@@ -7771,33 +7890,9 @@ impl VistoraView {
                 entity.update(cx, |view, cx| view.rate_media(&media, value, cx));
             })
         };
-        let on_remove: pages::watchlist::RemoveHandler = {
-            let entity = entity.clone();
-            Rc::new(move |id, _window, cx| {
-                entity.update(cx, |view, cx| {
-                    if let Some(error) = view.profile_boot_error.clone() {
-                        view.set_status_error(error);
-                        cx.notify();
-                        return;
-                    }
-                    if view.pin_gate.is_some() {
-                        view.set_status("Unlock the profile PIN first");
-                        cx.notify();
-                        return; // issue #58
-                    }
-                    match watchlist_service::remove(&id) {
-                        Ok(()) => {
-                            view.watchlist = visible_watchlist_items(
-                                watchlist_service::list(),
-                                crate::moderation::admin_override(),
-                            );
-                        }
-                        Err(message) => view.set_status_error(message),
-                    }
-                    cx.notify();
-                });
-            })
-        };
+        // B7d: no remove handler — the Watchlist page removes through
+        // the card bookmark toggle (`toggle_watchlist`), which keeps
+        // the PIN/boot guards and status feedback above.
         let (
             on_set_filters,
             on_set_search_filters,
@@ -7992,6 +8087,26 @@ impl VistoraView {
                 });
             })
         };
+        // B7d session view state: Watchlist tab + Explore filters
+        // visibility, same entity-update shape as the toggles above.
+        let on_set_watchlist_tab: pages::watchlist::SetTabHandler = {
+            let entity = entity.clone();
+            Rc::new(move |tab, _window, cx| {
+                entity.update(cx, |view, cx| {
+                    view.watchlist_tab = tab;
+                    cx.notify();
+                });
+            })
+        };
+        let on_toggle_explore_filters: pages::explore::ToggleFiltersHandler = {
+            let entity = entity.clone();
+            Rc::new(move |_window, cx| {
+                entity.update(cx, |view, cx| {
+                    view.explore_filters_visible = !view.explore_filters_visible;
+                    cx.notify();
+                });
+            })
+        };
         (
             on_select.clone(),
             on_notifications,
@@ -7999,7 +8114,7 @@ impl VistoraView {
                 open: on_open,
                 watch: on_watch,
                 play: on_play,
-                remove: on_remove,
+
                 set_filters: on_set_filters,
                 set_search_filters: on_set_search_filters,
                 set_explore_source: on_set_explore_source,
@@ -8028,6 +8143,9 @@ impl VistoraView {
                 toggle_hash_duplicates: on_toggle_hash_duplicates,
                 hash_duplicate_action: on_hash_duplicate_action,
                 toggle_hash_setting: on_toggle_hash_setting,
+                set_watchlist_tab: on_set_watchlist_tab,
+                toggle_explore_filters: on_toggle_explore_filters,
+                select_page: on_select.clone(),
             },
         )
     }
@@ -8743,7 +8861,6 @@ struct PageHandlers {
     open: components::poster_card::OpenHandler,
     watch: components::poster_card::WatchlistHandler,
     play: pages::PlayHandler,
-    remove: pages::watchlist::RemoveHandler,
     set_filters: pages::explore::SetFiltersHandler,
     set_search_filters: pages::explore::SetFiltersHandler,
     set_explore_source: pages::explore::SetSourceHandler,
@@ -8772,6 +8889,12 @@ struct PageHandlers {
     toggle_hash_duplicates: pages::library::RescanHandler,
     hash_duplicate_action: pages::library::RescanHandler,
     toggle_hash_setting: pages::settings::SettingsHandler,
+    /// Watchlist tab setter + Explore filters toggle (B7d session
+    /// view state) and the shell's page-select handler (Library's
+    /// MANAGE SOURCES navigates to Settings through it).
+    set_watchlist_tab: pages::watchlist::SetTabHandler,
+    toggle_explore_filters: pages::explore::ToggleFiltersHandler,
+    select_page: components::sidebar::SelectHandler,
 }
 
 impl Render for VistoraView {

@@ -11,13 +11,14 @@
 //! dependency, and every non-computable metric is labelled rather
 //! than faked (see the coverage note under the title).
 
+use gpui_kit::assets::IconName;
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::{div, App, IntoElement, ParentElement as _, Styled as _};
 
 use super::history::LoadState;
-use crate::vistora::components::states::{empty_state, loading_state};
+use crate::vistora::components::states::{empty_state_with_icon, loading_state};
 use crate::vistora::services::stats_service::{
     format_tracked_duration, ActivityBucket, StatsSnapshot,
 };
@@ -35,10 +36,10 @@ fn coverage_note(stats: &StatsSnapshot) -> String {
             stats.untracked_entries
         )
     } else if stats.untracked_entries > 0 {
+        // B7d (B6 A23): the frame's mixed-branch wording verbatim,
+        // bound to the same counts.
         format!(
-            "Based on {} tracked entries ({} tracked plays); {} older or \
-             external-player entries aren't tracked, so watch time and play \
-             counts cover tracked viewing only.",
+            "Based on {} tracked entries and {} tracked plays; {} older or external-player entries are not tracked.",
             stats.tracked_entries, stats.total_plays_tracked, stats.untracked_entries
         )
     } else {
@@ -104,6 +105,116 @@ fn bar_row(label: String, fraction: f32, value: String, cx: &mut App) -> impl In
         )
 }
 
+/// Page heading block (B7d frame): amber eyebrow, 30px title, muted
+/// subtitle — frame strings passed verbatim by the caller.
+fn heading_block(eyebrow: &str, title: &str, subtitle: &str, cx: &mut App) -> impl IntoElement {
+    v_flex()
+        .gap_2()
+        .child(
+            div()
+                .text_xs()
+                .font_semibold()
+                .text_color(cx.theme().primary)
+                .child(eyebrow.to_string()),
+        )
+        .child(
+            div()
+                .text_size(gpui_kit::rems(1.875))
+                .font_semibold()
+                .text_color(cx.theme().foreground)
+                .child(title.to_string()),
+        )
+        .child(
+            div()
+                .text_sm()
+                .text_color(cx.theme().muted_foreground)
+                .child(subtitle.to_string()),
+        )
+}
+
+/// One frame metric card (B7d): caps label, large value, muted sub.
+fn stat_card(label: &str, value: String, sub: String, cx: &mut App) -> impl IntoElement {
+    v_flex()
+        .gap_1()
+        .flex_1()
+        .min_w_0()
+        .p_4()
+        .rounded_lg()
+        .bg(cx.theme().secondary)
+        .border_1()
+        .border_color(cx.theme().border)
+        .child(
+            div()
+                .text_xs()
+                .font_semibold()
+                .text_color(cx.theme().muted_foreground)
+                .child(label.to_string()),
+        )
+        .child(
+            div()
+                .text_size(gpui_kit::rems(1.75))
+                .font_semibold()
+                .text_color(cx.theme().foreground)
+                .child(value),
+        )
+        .child(
+            div()
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .child(sub),
+        )
+}
+
+/// "Across N tracked entry/entries" sublabel (1-entry singular).
+fn tracked_entries_sub(tracked: usize) -> String {
+    format!(
+        "Across {tracked} tracked entr{}",
+        if tracked == 1 { "y" } else { "ies" }
+    )
+}
+
+/// Panel heading row: semibold title + muted inline note (B7d frame
+/// breakdown panels).
+fn panel_heading(title: &str, note: &str, cx: &mut App) -> impl IntoElement {
+    h_flex()
+        .items_baseline()
+        .gap_2()
+        .child(
+            div()
+                .text_base()
+                .font_semibold()
+                .text_color(cx.theme().foreground)
+                .child(title.to_string()),
+        )
+        .child(
+            div()
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .child(note.to_string()),
+        )
+}
+
+/// One plain breakdown row (B7d/A23): label left, muted value right,
+/// no index and no bars — the numbers already state the weight.
+fn plain_row(label: String, value: String, cx: &mut App) -> impl IntoElement {
+    h_flex()
+        .items_center()
+        .justify_between()
+        .gap_3()
+        .child(
+            div()
+                .text_sm()
+                .text_color(cx.theme().foreground)
+                .child(label),
+        )
+        .child(
+            div()
+                .text_sm()
+                .text_color(cx.theme().muted_foreground)
+                .child(value),
+        )
+}
+
 /// Section heading in the page's type scale.
 fn section_heading(title: &str, cx: &mut App) -> impl IntoElement {
     div()
@@ -151,26 +262,34 @@ fn activity_rows(buckets: &[ActivityBucket], cx: &mut App) -> impl IntoElement {
 )]
 pub fn render(stats: &StatsSnapshot, load_state: &LoadState, cx: &mut App) -> impl IntoElement {
     let mut page = v_flex().gap_4().p_6();
-    page = page.child(
-        div()
-            .text_xl()
-            .font_semibold()
-            .text_color(cx.theme().foreground)
-            .child("Statistics"),
-    );
+    page = page.child(heading_block(
+        "YOUR ACTIVITY",
+        "Statistics",
+        "A clear view of what you have watched and how you watch it.",
+        cx,
+    ));
     if *load_state == LoadState::Loading && stats.total_entries == 0 {
         return page.child(loading_state("statistics", cx));
     }
     if stats.total_entries == 0 {
-        return page.child(empty_state(
+        return page.child(empty_state_with_icon(
             "No statistics yet",
             "Play something through playr and your tracked watch time, completions and favourite genres will appear here.",
+            IconName::ChartColumn,
+            None,
             cx,
         ));
     }
 
+    // Coverage panel (B7d/A23): the coverage note in the frame's
+    // bordered panel; wording per branch from `coverage_note`.
     page = page.child(
         div()
+            .p_4()
+            .rounded_lg()
+            .bg(cx.theme().secondary)
+            .border_1()
+            .border_color(cx.theme().border)
             .text_sm()
             .text_color(cx.theme().muted_foreground)
             .child(coverage_note(stats)),
@@ -206,164 +325,205 @@ pub fn render(stats: &StatsSnapshot, load_state: &LoadState, cx: &mut App) -> im
         );
     }
 
-    // Overview numbers.
-    let average_completion = stats.avg_completion_pct.map_or_else(
-        || "Not available (no known durations)".to_string(),
-        |pct| format!("{pct:.1}%"),
-    );
-    let overview: [(&str, String); 7] = [
-        (
-            "Tracked watch time",
-            format_tracked_duration(stats.total_watched_secs),
-        ),
-        ("Tracked plays", stats.total_plays_tracked.to_string()),
-        (
-            "History entries",
+    // Metric cards (B7d frame, replacing the old Overview rows).
+    // Average completion keeps its honest unavailable state: when no
+    // entry reported a duration the value reads "Not available" at
+    // text_base (a 28px number would fabricate one) — B6 A23.
+    let completion_card = match stats.avg_completion_pct {
+        Some(pct) => stat_card(
+            "AVERAGE COMPLETION",
+            format!("{pct:.1}%"),
             format!(
-                "{} ({} tracked · {} untracked)",
-                stats.total_entries, stats.tracked_entries, stats.untracked_entries
+                "{} movie{} · {} episode{} completed",
+                stats.movies_completed,
+                if stats.movies_completed == 1 { "" } else { "s" },
+                stats.episodes_completed,
+                if stats.episodes_completed == 1 {
+                    ""
+                } else {
+                    "s"
+                },
             ),
-        ),
-        (
-            "Unique titles played",
-            stats.unique_titles_played.to_string(),
-        ),
-        ("Movies completed", stats.movies_completed.to_string()),
-        ("Episodes completed", stats.episodes_completed.to_string()),
-        ("Average completion", average_completion),
-    ];
-    let mut overview_section = v_flex().gap_2().child(section_heading("Overview", cx));
-    for (label, value) in overview {
-        overview_section = overview_section.child(
-            h_flex()
-                .items_center()
-                .gap_3()
-                .child(
-                    div()
-                        .w_48()
-                        .flex_shrink_0()
-                        .text_sm()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(label.to_string()),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .text_sm()
-                        .font_semibold()
-                        .text_color(cx.theme().foreground)
-                        .child(value),
-                ),
-        );
-    }
-    if stats.avg_completion_pct.is_none() {
-        overview_section = overview_section.child(section_note(
-            "Average completion is measured only over entries whose player reported a duration; none of yours did.",
             cx,
-        ));
-    }
-    page = page.child(overview_section);
-
-    // Series in progress.
-    let mut series_section = v_flex()
-        .gap_2()
-        .child(section_heading("Series in progress", cx));
-    series_section = series_section.child(section_note(
-        "Series with at least one started episode you haven't finished. History can't show episodes that haven't aired or been played yet.",
-        cx,
-    ));
-    if stats.series_in_progress.is_empty() {
-        series_section = series_section.child(empty_line(
-            "No series with an unfinished episode in your history.",
-            cx,
-        ));
-    } else {
-        series_section = series_section.child(
-            div()
-                .text_sm()
-                .text_color(cx.theme().foreground)
-                .child(stats.series_in_progress.join(", ")),
-        );
-    }
-    page = page.child(series_section);
-
-    // Top genres.
-    let mut genres_section = v_flex().gap_2().child(section_heading("Top genres", cx));
-    genres_section = genres_section.child(section_note(
-        "Weighted by tracked plays; older entries count once each.",
-        cx,
-    ));
-    if stats.top_genres.is_empty() {
-        genres_section =
-            genres_section.child(empty_line("No genres recorded in your history yet.", cx));
-    } else {
-        let max = stats
-            .top_genres
-            .iter()
-            .map(|(_, count)| *count)
-            .max()
-            .unwrap_or(0);
-        for (genre, count) in &stats.top_genres {
-            genres_section = genres_section.child(bar_row(
-                genre.clone(),
-                bar_fraction(*count, max),
-                count.to_string(),
+        )
+        .into_any_element(),
+        None => v_flex()
+            .gap_1()
+            .flex_1()
+            .min_w_0()
+            .p_4()
+            .rounded_lg()
+            .bg(cx.theme().secondary)
+            .border_1()
+            .border_color(cx.theme().border)
+            .child(
+                div()
+                    .text_xs()
+                    .font_semibold()
+                    .text_color(cx.theme().muted_foreground)
+                    .child("AVERAGE COMPLETION"),
+            )
+            .child(
+                div()
+                    .text_base()
+                    .font_semibold()
+                    .text_color(cx.theme().foreground)
+                    .child("Not available"),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child("No entries with a known duration"),
+            )
+            .into_any_element(),
+    };
+    page = page.child(
+        h_flex()
+            .items_stretch()
+            .gap_4()
+            .child(stat_card(
+                "TRACKED WATCH TIME",
+                format_tracked_duration(stats.total_watched_secs),
+                "Tracked viewing only".to_string(),
                 cx,
-            ));
-        }
-    }
-    page = page.child(genres_section);
+            ))
+            .child(stat_card(
+                "TRACKED PLAYS",
+                stats.total_plays_tracked.to_string(),
+                tracked_entries_sub(stats.tracked_entries),
+                cx,
+            ))
+            .child(stat_card(
+                "UNIQUE TITLES PLAYED",
+                stats.unique_titles_played.to_string(),
+                format!(
+                    "From {} history entr{}",
+                    stats.total_entries,
+                    if stats.total_entries == 1 { "y" } else { "ies" }
+                ),
+                cx,
+            ))
+            .child(completion_card),
+    );
 
-    // Most watched.
-    let mut watched_section = v_flex().gap_2().child(section_heading("Most watched", cx));
+    // Breakdown pair (B7d/A23): plain rows, no indexes, no bars.
+    let mut watched_panel = v_flex()
+        .gap_3()
+        .flex_1()
+        .min_w_0()
+        .p_4()
+        .rounded_lg()
+        .bg(cx.theme().secondary)
+        .border_1()
+        .border_color(cx.theme().border)
+        .child(panel_heading(
+            "Most watched",
+            "Plays recorded in your library",
+            cx,
+        ));
     if stats.most_watched.is_empty() {
-        watched_section = watched_section.child(empty_line(
+        watched_panel = watched_panel.child(empty_line(
             "No tracked plays yet — titles you replay through the player will rank here. Older plays have no recorded play count to rank by.",
             cx,
         ));
     } else {
-        for (index, entry) in stats.most_watched.iter().enumerate() {
+        for entry in &stats.most_watched {
             let plays = if entry.play_count == 1 {
                 "1 play".to_string()
             } else {
                 format!("{} plays", entry.play_count)
             };
-            watched_section = watched_section.child(
-                h_flex()
-                    .items_center()
-                    .gap_3()
-                    .child(
-                        div()
-                            .w_8()
-                            .flex_shrink_0()
-                            .text_sm()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(format!("{}.", index + 1)),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .text_sm()
-                            .font_semibold()
-                            .text_color(cx.theme().foreground)
-                            .child(entry.title.clone()),
-                    )
-                    .child(
-                        div()
-                            .text_sm()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(plays),
-                    ),
-            );
+            watched_panel = watched_panel.child(plain_row(entry.title.clone(), plays, cx));
         }
     }
-    page = page.child(watched_section);
+    let mut genres_panel = v_flex()
+        .gap_3()
+        .flex_1()
+        .min_w_0()
+        .p_4()
+        .rounded_lg()
+        .bg(cx.theme().secondary)
+        .border_1()
+        .border_color(cx.theme().border)
+        .child(panel_heading("Top genres", "Weighted by tracked plays", cx));
+    if stats.top_genres.is_empty() {
+        genres_panel =
+            genres_panel.child(empty_line("No genres recorded in your history yet.", cx));
+    } else {
+        for (genre, count) in &stats.top_genres {
+            genres_panel = genres_panel.child(plain_row(genre.clone(), count.to_string(), cx));
+        }
+        genres_panel = genres_panel.child(
+            div()
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .child("Older entries count once each."),
+        );
+    }
+    page = page.child(
+        h_flex()
+            .items_stretch()
+            .gap_4()
+            .child(watched_panel)
+            .child(genres_panel),
+    );
 
-    // Activity windows.
+    // Series in progress (B7d frame): amber accent bar inside the
+    // panel's left edge, heading + joined titles (or the honest
+    // empty line). The old explanatory note is not drawn (frame).
+    let series_body = if stats.series_in_progress.is_empty() {
+        empty_line("No series with an unfinished episode in your history.", cx).into_any_element()
+    } else {
+        div()
+            .text_sm()
+            .text_color(cx.theme().foreground)
+            .child(stats.series_in_progress.join(", "))
+            .into_any_element()
+    };
+    page = page.child(
+        div()
+            .relative()
+            .p_4()
+            .rounded_lg()
+            .bg(cx.theme().secondary)
+            .border_1()
+            .border_color(cx.theme().border)
+            .child(
+                div()
+                    .absolute()
+                    .left_3()
+                    .top_3()
+                    .bottom_3()
+                    .w(gpui_kit::px(3.))
+                    .rounded_full()
+                    .bg(cx.theme().primary),
+            )
+            .child(
+                div().pl_5().child(
+                    v_flex()
+                        .gap_1()
+                        .child(
+                            div()
+                                .text_base()
+                                .font_semibold()
+                                .text_color(cx.theme().foreground)
+                                .child("Series in progress"),
+                        )
+                        .child(series_body),
+                ),
+            ),
+    );
+
+    // Activity windows (retained below the fold, B6 A23): same bar
+    // rows, each section now in the shared panel chrome.
     let monthly_section = v_flex()
         .gap_2()
+        .p_4()
+        .rounded_lg()
+        .bg(cx.theme().secondary)
+        .border_1()
+        .border_color(cx.theme().border)
         .child(section_heading("Activity by month", cx))
         .child(section_note(
             "Entries played per month over the last 12 months.",
@@ -374,6 +534,11 @@ pub fn render(stats: &StatsSnapshot, load_state: &LoadState, cx: &mut App) -> im
 
     let mut yearly_section = v_flex()
         .gap_2()
+        .p_4()
+        .rounded_lg()
+        .bg(cx.theme().secondary)
+        .border_1()
+        .border_color(cx.theme().border)
         .child(section_heading("Activity by year", cx))
         .child(section_note(
             "Entries played per year in your recorded history.",
@@ -416,12 +581,13 @@ mod tests {
     #[test]
     fn coverage_note_labels_tracked_and_untracked_coverage() {
         let mixed = coverage_note(&snapshot(3, 2, 7));
+        // B7d/A23: frame mixed-branch wording bound to the same counts.
         assert!(
-            mixed.contains("3 tracked entries (7 tracked plays)"),
+            mixed.contains("3 tracked entries and 7 tracked plays"),
             "{mixed}"
         );
         assert!(mixed.contains("2 older"), "{mixed}");
-        assert!(mixed.contains("tracked viewing only"), "{mixed}");
+        assert!(mixed.contains("are not tracked"), "{mixed}");
 
         let legacy = coverage_note(&snapshot(0, 4, 0));
         assert!(legacy.contains("4 older entries"), "{legacy}");

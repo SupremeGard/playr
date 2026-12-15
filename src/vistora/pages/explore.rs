@@ -32,24 +32,37 @@
 use std::collections::HashSet;
 use std::rc::Rc;
 
+use gpui_kit::assets::IconName;
 use gpui_kit::base::h_flex;
 use gpui_kit::base::v_flex;
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::InputState;
-use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::Sizable as _;
-use gpui_kit::{div, App, Entity, IntoElement, ParentElement as _, Styled as _, Window};
+use gpui_kit::component::{ActiveTheme as _, Selectable as _};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::{
+    div, rems, AnyElement, App, Entity, IntoElement, ParentElement as _, Styled as _,
+    StyledImage as _, Window,
+};
 
+use super::home::hero_match;
+use super::PlayHandler;
 use crate::vistora::components::filter_bar::{
     filter_bar, DeletePresetHandler, FilterBarExtras, SavePresetHandler,
 };
-use crate::vistora::components::poster_card::{poster_card, OpenHandler, WatchlistHandler};
-use crate::vistora::components::states::{empty_state, error_state, loading_state};
+use crate::vistora::components::poster_card::{
+    media_from_title, poster_card, OpenHandler, WatchlistHandler,
+};
+use crate::vistora::components::states::{
+    empty_state, empty_state_with_icon, error_state, loading_state,
+};
 use crate::vistora::pages::history::LoadState;
 use crate::vistora::services::catalog_service::{
-    available_genres, CatalogFilters, ExploreSource, FilterPreset, PagedCatalog,
+    available_genres, sanitize_genres, CatalogFilters, ExploreSource, FilterPreset, PagedCatalog,
 };
+use crate::vistora::services::history_service::{format_position, HistoryItem};
+use crate::vistora::services::stats_service::MostWatchedTitle;
 use crate::vistora::services::MediaRef;
 
 /// Filter-change callback (shell owns the `CatalogFilters` state).
@@ -63,6 +76,10 @@ pub type SetSourceHandler = Rc<dyn Fn(ExploreSource, &mut Window, &mut App)>;
 /// "Load more" callback (shell fetches the next TMDB page; on failure
 /// the accumulated items stay and this remains as the retry).
 pub type LoadMoreHandler = Rc<dyn Fn(&mut Window, &mut App)>;
+
+/// Filters-button callback (B7d, B6 A21): toggles the inline filter
+/// bar's visibility; the shell owns the bool.
+pub type ToggleFiltersHandler = Rc<dyn Fn(&mut Window, &mut App)>;
 
 /// Remote-source render inputs: the accumulated pages plus the fetch
 /// lifecycle. `has_key` is the shell's `metadata_service::has_api_key()`
@@ -110,6 +127,341 @@ fn source_tabs(source: ExploreSource, on_set_source: &SetSourceHandler) -> impl 
         row = row.child(button.on_click(move |_, window, cx| handler(tab, window, cx)));
     }
     row
+}
+
+/// Page heading block (B7d frame): amber eyebrow, 30px title, muted
+/// subtitle. `eyebrow`/`subtitle` are the frame strings verbatim.
+fn heading_block(eyebrow: &str, title: &str, subtitle: &str, cx: &mut App) -> impl IntoElement {
+    v_flex()
+        .gap_2()
+        .child(
+            div()
+                .text_xs()
+                .font_semibold()
+                .text_color(cx.theme().primary)
+                .child(eyebrow.to_string()),
+        )
+        .child(
+            div()
+                .text_size(rems(1.875))
+                .font_semibold()
+                .text_color(cx.theme().foreground)
+                .child(title.to_string()),
+        )
+        .child(
+            div()
+                .text_sm()
+                .text_color(cx.theme().muted_foreground)
+                .child(subtitle.to_string()),
+        )
+}
+
+/// Portrait artwork for the featured panel (frame 160×240 at
+/// `rems(10)` × `rems(15)`): cached poster (backdrop as fallback)
+/// covering the box, else the A22 typographic fallback — gradient
+/// with the centred title.
+fn portrait_artwork(media: &MediaRef, cx: &mut App) -> AnyElement {
+    let layer = media
+        .poster_path
+        .as_ref()
+        .or(media.backdrop_path.as_ref())
+        .map_or_else(
+            || {
+                div()
+                    .absolute()
+                    .inset_0()
+                    .bg(gpui_kit::linear_gradient(
+                        180.,
+                        gpui_kit::linear_color_stop(cx.theme().sidebar, 0.),
+                        gpui_kit::linear_color_stop(cx.theme().secondary, 1.),
+                    ))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .px_3()
+                    .child(
+                        div()
+                            .text_base()
+                            .font_semibold()
+                            .text_center()
+                            .line_clamp(3)
+                            .overflow_hidden()
+                            .text_color(cx.theme().foreground)
+                            .child(media.title.clone()),
+                    )
+                    .into_any_element()
+            },
+            |path| {
+                gpui_kit::img(path.clone())
+                    .absolute()
+                    .inset_0()
+                    .w_full()
+                    .h_full()
+                    .object_fit(gpui_kit::ObjectFit::Cover)
+                    .into_any_element()
+            },
+        );
+    div()
+        .relative()
+        .w(rems(10.))
+        .h(rems(15.))
+        .flex_shrink_0()
+        .rounded_lg()
+        .overflow_hidden()
+        .border_1()
+        .border_color(cx.theme().border)
+        .bg(cx.theme().secondary)
+        .child(layer)
+        .into_any_element()
+}
+
+/// Featured library panel (B7d, B6 A21): only when a history row with
+/// both a resume position and a duration matches a library item
+/// ([`hero_match`] against the library pool, most recent first).
+/// `None` omits the panel entirely — no fabricated resume.
+#[allow(clippy::cast_precision_loss, reason = "percents are display-grade")]
+fn featured_panel(
+    history: &[HistoryItem],
+    library: &[MediaRef],
+    on_play: &PlayHandler,
+    on_open: &OpenHandler,
+    cx: &mut App,
+) -> Option<AnyElement> {
+    for item in history {
+        let (Some(position), Some(duration)) = (item.position_secs, item.duration_secs) else {
+            continue;
+        };
+        if duration == 0 {
+            continue;
+        }
+        let Some(media) = hero_match(item, library) else {
+            continue;
+        };
+        let media = media.clone();
+        let play_media = media.clone();
+        let play = on_play.clone();
+        let open_media = media.clone();
+        let open = on_open.clone();
+        let mut meta = Vec::new();
+        if let Some(year) = media.year {
+            meta.push(year.to_string());
+        }
+        meta.extend(media.genres.iter().cloned());
+        let pct = position as f64 / duration as f64 * 100.0;
+        let mut text = v_flex().gap_2().flex_1().min_w_0();
+        text = text.child(
+            div()
+                .text_xs()
+                .font_semibold()
+                .text_color(cx.theme().primary)
+                .child("FROM YOUR LOCAL LIBRARY"),
+        );
+        text = text.child(
+            div()
+                .text_size(rems(1.5))
+                .font_semibold()
+                .text_color(cx.theme().foreground)
+                .child(media.title.clone()),
+        );
+        if !meta.is_empty() {
+            text = text.child(
+                div()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(meta.join(" · ")),
+            );
+        }
+        text = text.child(
+            div()
+                .text_sm()
+                .text_color(cx.theme().muted_foreground)
+                .child(format!(
+                    "Last played at {} · {pct:.0}% watched.",
+                    format_position(Some(position))
+                )),
+        );
+        text = text.child(
+            h_flex()
+                .gap_3()
+                .pt_2()
+                .child(
+                    Button::new("explore-featured-play")
+                        .primary()
+                        .label(
+                            format!("Resume at {}", format_position(Some(position))).to_uppercase(),
+                        )
+                        .on_click(move |_, window, cx| play(play_media.clone(), window, cx)),
+                )
+                .child(
+                    Button::new("explore-featured-details")
+                        .outline()
+                        .label("DETAILS")
+                        .on_click(move |_, window, cx| open(open_media.clone(), window, cx)),
+                ),
+        );
+        return Some(
+            h_flex()
+                .gap_6()
+                .p_6()
+                .rounded_lg()
+                .bg(cx.theme().secondary)
+                .border_1()
+                .border_color(cx.theme().border)
+                .child(portrait_artwork(&media, cx))
+                .child(text)
+                .into_any_element(),
+        );
+    }
+    None
+}
+
+/// "Browse by genre" panel (B7d): one chip per genre present in the
+/// library; a chip is the sole-genre toggle (clicking the selected
+/// genre clears it). Selected = primary-tinted fill (spec choice —
+/// the frame draws no selected chip).
+fn genre_panel(
+    filters: &CatalogFilters,
+    library: &[MediaRef],
+    on_set_filters: &SetFiltersHandler,
+    cx: &mut App,
+) -> impl IntoElement {
+    let selected = sanitize_genres(&filters.genres);
+    let mut chips = h_flex().gap_2().flex_wrap();
+    for genre in available_genres(library) {
+        let is_selected = selected.len() == 1 && selected[0] == genre;
+        let mut next = filters.clone();
+        next.genres = if is_selected {
+            Vec::new()
+        } else {
+            vec![genre.clone()]
+        };
+        let handler = on_set_filters.clone();
+        let mut button = Button::new(format!("explore-genre-chip-{genre}"))
+            .small()
+            .label(genre.clone());
+        if is_selected {
+            button = button
+                .bg(cx.theme().primary.alpha(0.18))
+                .text_color(cx.theme().primary)
+                .border_color(cx.theme().primary);
+        }
+        chips =
+            chips.child(button.on_click(move |_, window, cx| handler(next.clone(), window, cx)));
+    }
+    v_flex()
+        .gap_3()
+        .flex_1()
+        .min_w_0()
+        .p_4()
+        .rounded_lg()
+        .bg(cx.theme().secondary)
+        .border_1()
+        .border_color(cx.theme().border)
+        .child(
+            h_flex()
+                .items_baseline()
+                .gap_2()
+                .child(
+                    div()
+                        .text_base()
+                        .font_semibold()
+                        .text_color(cx.theme().foreground)
+                        .child("Browse by genre"),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child("A small, useful starting point"),
+                ),
+        )
+        .child(chips)
+        .child(
+            div()
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .child("Filter by genre, or keep exploring your full library."),
+        )
+}
+
+/// "Popular in your history" panel (B7d): ranked tracked plays from
+/// the shell-computed stats snapshot; clicking a title opens it via
+/// the shared title reference.
+fn popular_panel(
+    popular: &[MostWatchedTitle],
+    on_open: &OpenHandler,
+    cx: &mut App,
+) -> impl IntoElement {
+    let mut panel = v_flex()
+        .gap_2()
+        .flex_1()
+        .min_w_0()
+        .p_4()
+        .rounded_lg()
+        .bg(cx.theme().secondary)
+        .border_1()
+        .border_color(cx.theme().border)
+        .child(
+            h_flex()
+                .items_baseline()
+                .gap_2()
+                .child(
+                    div()
+                        .text_base()
+                        .font_semibold()
+                        .text_color(cx.theme().foreground)
+                        .child("Popular in your history"),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child("Tracked plays"),
+                ),
+        );
+    if popular.is_empty() {
+        panel = panel.child(
+            div()
+                .text_sm()
+                .text_color(cx.theme().muted_foreground)
+                .child("No tracked plays yet."),
+        );
+    } else {
+        for entry in popular {
+            let media = media_from_title(&entry.title, "Catalog");
+            let open = on_open.clone();
+            let plays = if entry.play_count == 1 {
+                "1 play".to_string()
+            } else {
+                format!("{} plays", entry.play_count)
+            };
+            panel = panel.child(
+                Button::new(format!("explore-popular-{}", entry.title))
+                    .ghost()
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .items_center()
+                            .justify_between()
+                            .gap_3()
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .text_color(cx.theme().foreground)
+                                    .child(entry.title.clone()),
+                            )
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child(plays),
+                            ),
+                    )
+                    .on_click(move |_, window, cx| open(media.clone(), window, cx)),
+            );
+        }
+    }
+    panel
 }
 
 /// Poster-grid rows for `items` (shared by the Library and remote
@@ -165,9 +517,11 @@ fn remote_body(
         "popular titles"
     };
     if !remote.has_key {
-        page = page.child(empty_state(
+        page = page.child(empty_state_with_icon(
             "TMDB is not configured",
             "Add a TMDB API key in Settings to browse trending and popular titles. Your local library is still available in the Library tab.",
+            IconName::Compass,
+            None,
             cx,
         ));
         return page;
@@ -262,6 +616,10 @@ fn remote_body(
     clippy::implicit_hasher,
     reason = "the shell passes the standard HashSet from completed_watched_keys"
 )]
+#[allow(
+    clippy::too_many_lines,
+    reason = "one render fn (heading, tabs, filter bar, Library panels, grid); splitting would bury the source branch"
+)]
 pub fn render(
     library: &[MediaRef],
     library_state: &LoadState,
@@ -281,26 +639,49 @@ pub fn render(
     remote: &RemoteExplore<'_>,
     on_set_source: SetSourceHandler,
     on_load_more: LoadMoreHandler,
+    history: &[HistoryItem],
+    popular: &[MostWatchedTitle],
+    filters_visible: bool,
+    on_toggle_filters: &ToggleFiltersHandler,
+    on_play: PlayHandler,
     cx: &mut App,
 ) -> impl IntoElement {
-    let active = filters.active_filter_count();
     let mut page = v_flex().gap_4().p_6();
-    page = page.child(
-        div()
-            .text_xl()
-            .font_semibold()
-            .text_color(cx.theme().foreground)
-            .child(if active > 0 {
-                format!(
-                    "Explore · {active} filter{}",
-                    if active == 1 { "" } else { "s" }
-                )
-            } else {
-                "Explore".to_string()
-            }),
-    );
+    page = page.child(heading_block(
+        "DISCOVER",
+        "Explore your collection",
+        "Browse your local library with a little more room to breathe.",
+        cx,
+    ));
 
-    page = page.child(source_tabs(source, &on_set_source));
+    // Source tabs + the B7d Filters toggle (B6 A21: toggles the
+    // inline filter bar below; the button keeps a visible selected
+    // state while the bar is shown).
+    let toggle = on_toggle_filters.clone();
+    page = page.child(
+        h_flex()
+            .items_center()
+            .gap_2()
+            .child(source_tabs(source, &on_set_source))
+            .child(div().flex_1())
+            .child(
+                Button::new("explore-filters-toggle")
+                    .small()
+                    .selected(filters_visible)
+                    .label("FILTERS")
+                    .tooltip(if filters_visible {
+                        "Hide filters"
+                    } else {
+                        "Show filters"
+                    })
+                    .accessibility_label(if filters_visible {
+                        "Hide filters"
+                    } else {
+                        "Show filters"
+                    })
+                    .on_click(move |_, window, cx| toggle(window, cx)),
+            ),
+    );
     // Issue #61: the genre cycle offers only genres present in the
     // items this source currently shows (loaded pages when remote).
     let genre_items: &[MediaRef] = if source.is_remote() {
@@ -316,13 +697,15 @@ pub fn render(
         on_save_preset: Some(on_save_preset),
         on_delete_preset: Some(on_delete_preset),
     };
-    page = page.child(filter_bar(
-        &filters,
-        &on_set_filters,
-        "explore",
-        Some(query_input),
-        &bar_extras,
-    ));
+    if filters_visible {
+        page = page.child(filter_bar(
+            &filters,
+            &on_set_filters,
+            "explore",
+            Some(query_input),
+            &bar_extras,
+        ));
+    }
 
     if source.is_remote() {
         page = page.child(
@@ -349,6 +732,19 @@ pub fn render(
                 .text_xs()
                 .text_color(cx.theme().muted_foreground)
                 .child("Filtering your local library. Local files carry filename metadata only, so year/quality filters match titles the catalog has described, and seed floors exclude local files (0 seeds)."),
+        );
+        // B7d Library-only panels: featured resume (omitted when no
+        // positioned library match exists) + genre/popular pair.
+        page = page.when_some(
+            featured_panel(history, library, &on_play, &on_open, cx),
+            gpui_kit::ParentElement::child,
+        );
+        page = page.child(
+            h_flex()
+                .items_stretch()
+                .gap_4()
+                .child(genre_panel(&filters, library, &on_set_filters, cx))
+                .child(popular_panel(popular, &on_open, cx)),
         );
         let visible = filters.apply_with_watched(library, watched_keys);
         if *library_state == LoadState::Loading && library.is_empty() {

@@ -3,25 +3,39 @@
 //! Trending/popular rows arrive only with a real catalog API (Phase 3);
 //! until then they are omitted rather than faked.
 
+use gpui_kit::assets::IconName;
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::component::scroll::ScrollableElement as _;
+use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, rems, AnyElement, App, IntoElement, ParentElement as _, Styled as _, StyledImage as _,
+    div, px, rems, rgb, AnyElement, App, InteractiveElement as _, IntoElement, ParentElement as _,
+    StatefulInteractiveElement as _, Styled as _, StyledImage as _,
 };
 
-use super::collection::{collections_row, CollectionActionHandler, CollectionSummary};
+use crate::vistora::theme::{
+    HERO_SCRIM, HERO_SCRIM_BOTTOM_END_ALPHA, HERO_SCRIM_LEFT_END_ALPHA, HERO_SCRIM_LEFT_START_ALPHA,
+};
+
+use super::collection::{
+    collections_row, CollectionAction, CollectionActionHandler, CollectionSummary,
+};
 use super::history::is_in_progress;
 use super::PlayHandler;
-use crate::vistora::components::poster_card::{media_from_title, OpenHandler, WatchlistHandler};
-use crate::vistora::components::poster_row::{poster_row, poster_row_with_play};
-use crate::vistora::components::states::{empty_state, skeleton_row};
+use crate::vistora::components::poster_card::{
+    cream_button, media_from_title, poster_card, OpenHandler, WatchlistHandler,
+};
+use crate::vistora::components::poster_row::poster_row;
+use crate::vistora::components::sidebar::SelectHandler;
+use crate::vistora::components::states::{empty_state, empty_state_with_icon, skeleton_row};
+use crate::vistora::navigation::Page;
 use crate::vistora::services::history_service::{format_position, HistoryItem};
 use crate::vistora::services::library_service;
 use crate::vistora::services::ratings_service::RatingItem;
 use crate::vistora::services::recommender::{self, RatingSignal, WatchedSignal, WatchlistSignal};
+use crate::vistora::services::stats_service::{format_tracked_duration, StatsSnapshot};
 use crate::vistora::services::watchlist_service::WatchlistItem;
 use crate::vistora::services::MediaRef;
 
@@ -41,7 +55,7 @@ fn hero_item(history: &[HistoryItem]) -> Option<&HistoryItem> {
 /// kind compatibility. History rows carry no year, so no year check is
 /// possible here; a non-unique title simply keeps its monogram rather
 /// than borrowing a possibly-wrong poster. No network call happens here.
-fn hero_match<'a>(latest: &HistoryItem, pool: &'a [MediaRef]) -> Option<&'a MediaRef> {
+pub(crate) fn hero_match<'a>(latest: &HistoryItem, pool: &'a [MediaRef]) -> Option<&'a MediaRef> {
     let wanted = crate::util::normalize(&latest.title);
     if wanted.is_empty() {
         return None;
@@ -58,7 +72,10 @@ fn hero_match<'a>(latest: &HistoryItem, pool: &'a [MediaRef]) -> Option<&'a Medi
 
 /// Resume fraction for a card overlay, only when both numbers are
 /// known (#56). Position beyond a known duration clamps to 1.0.
-fn progress_fraction(position_secs: Option<u64>, duration_secs: Option<u64>) -> Option<f32> {
+pub(crate) fn progress_fraction(
+    position_secs: Option<u64>,
+    duration_secs: Option<u64>,
+) -> Option<f32> {
     let position = position_secs?;
     let duration = duration_secs?;
     if duration == 0 {
@@ -70,94 +87,206 @@ fn progress_fraction(position_secs: Option<u64>, duration_secs: Option<u64>) -> 
     Some(fraction.clamp(0.0, 1.0) as f32)
 }
 
+/// Caption for the hero progress bar (e.g. `9% watched` for a 0.09
+/// fraction): the fraction clamped to `0.0..=1.0`, rounded to the
+/// nearest whole percent. Pure, mirroring `format_position`'s role
+/// for the resume chip beside it.
+fn hero_progress_caption(fraction: f32) -> String {
+    format!("{:.0}% watched", fraction.clamp(0.0, 1.0) * 100.0)
+}
+
 /// Home's Continue Watching cards: only in-progress rows (the same
 /// predicate the dedicated page uses), each carrying its honest resume
 /// fraction when both position and duration are known (#56).
-fn continue_watching_items(history: &[HistoryItem]) -> Vec<MediaRef> {
+///
+/// Enrichment (T9b, verdict V5): each row is first matched against
+/// `pool` with the same [`hero_match`] the hero uses (normalized-title
+/// exact match plus kind compatibility); a matched row clones the pool
+/// ref so year/rating/genres/poster/backdrop/quality/runtime/seeds
+/// flow through when known, then the history identity overwrites
+/// exactly as `render_hero` does — title, `History` source label,
+/// episode label, series kind for episode rows, play target, and the
+/// history-derived progress. Unmatched rows stay bare
+/// `media_from_title` refs (honest: nothing is invented).
+fn continue_watching_items(history: &[HistoryItem], pool: &[MediaRef]) -> Vec<MediaRef> {
     history
         .iter()
         .filter(|item| is_in_progress(item))
         .map(|item| {
-            let mut media = media_from_title(&item.title, "History");
+            let mut media = hero_match(item, pool)
+                .cloned()
+                .unwrap_or_else(|| media_from_title(&item.title, "History"));
+            // History identity always wins, exactly as in render_hero:
+            // play the recorded title/episode, not the pool row's own
+            // target, and never a pool row's progress over history's.
+            media.title.clone_from(&item.title);
+            media.source_label = "History".to_string();
             media.episode_label.clone_from(&item.episode_label);
             if item.kind_label == "episode" {
                 media.kind_label = "series".to_string();
             }
-            if item.position_secs.is_some() {
-                media.quality = None;
-            }
+            media.play_target = Some(item.title.clone());
             media.progress = progress_fraction(item.position_secs, item.duration_secs);
             media
         })
         .collect()
 }
 
-/// Monogram poster tile anchoring the hero (fallback when neither the
-/// history row nor a matched pool ref carries artwork).
-fn render_hero_tile_initial(latest: &HistoryItem, cx: &mut App) -> impl IntoElement {
-    let initial = latest
-        .title
-        .chars()
-        .find(|c| c.is_alphanumeric())
-        .unwrap_or('•')
-        .to_uppercase()
-        .to_string();
-    div()
-        .w_40()
-        .h_56()
-        .flex_shrink_0()
-        .rounded_lg()
-        .bg(cx.theme().background)
-        .border_1()
-        .border_color(cx.theme().border)
-        .flex()
-        .items_center()
-        .justify_center()
-        .overflow_hidden()
+/// Home's Continue Watching section (issue #80 B7g): the heading row
+/// carries the frame's "SEE ALL →" ghost button at its right end
+/// (B1 Q5 verdict: an in-app command is a Button, not a link), wired
+/// through the sidebar's [`SelectHandler`] to the Continue Watching
+/// page. The trailing arrow rides as a custom Button child: the
+/// crate's `icon()` is leading-only, but its content row appends
+/// `children` after the label (gpui-component `button.rs` render),
+/// so `.label("SEE ALL").child(arrow)` puts the arrow last while the
+/// accessible name still comes from the label. The scroll row below
+/// mirrors `poster_row_with_play`'s internals exactly (same
+/// `poster-row` id, axis-locked wheel routing, quick-play cards);
+/// `poster_row_with_play` itself is untouched for every other row.
+fn continue_watching_section(
+    items: &[MediaRef],
+    watchlisted: &dyn Fn(&str) -> bool,
+    on_open: OpenHandler,
+    on_toggle_watchlist: WatchlistHandler,
+    on_play: &PlayHandler,
+    on_navigate: &SelectHandler,
+    cx: &mut App,
+) -> impl IntoElement {
+    let navigate = on_navigate.clone();
+    v_flex()
+        .gap_3()
         .child(
-            div()
-                .text_size(rems(3.))
-                .font_bold()
-                .text_color(cx.theme().primary)
-                .child(initial),
+            h_flex()
+                .items_center()
+                .justify_between()
+                .child(
+                    div()
+                        .text_lg()
+                        .font_semibold()
+                        .text_color(cx.theme().foreground)
+                        .child("Continue watching"),
+                )
+                .child(
+                    Button::new("home-continue-see-all")
+                        .ghost()
+                        .small()
+                        .text_color(cx.theme().muted_foreground)
+                        .label("SEE ALL")
+                        .tooltip("See all Continue Watching")
+                        .child(Icon::new(IconName::ArrowRight).size_3())
+                        .on_click(move |_, window, cx| {
+                            navigate(Page::ContinueWatching, window, cx);
+                        }),
+                ),
+        )
+        .child(
+            h_flex()
+                .id("poster-row")
+                // Axis-lock wheel routing, as in poster_row_with_play:
+                // a plain vertical wheel keeps scrolling the PAGE;
+                // Shift+wheel scrolls the row sideways.
+                .restrict_scroll_to_axis()
+                .gap_3()
+                .overflow_x_scrollbar()
+                .children(items.iter().map(|media| {
+                    poster_card(
+                        media.clone(),
+                        watchlisted(&media.id),
+                        on_open.clone(),
+                        on_toggle_watchlist.clone(),
+                    )
+                    .with_play(on_play.clone())
+                    .into_any_element()
+                })),
         )
 }
 
-/// Hero poster tile: real artwork from an exact-matched pool ref when
-/// available (#56), otherwise the honest monogram fallback.
-fn render_hero_tile(latest: &HistoryItem, enriched: Option<&MediaRef>, cx: &mut App) -> AnyElement {
-    let artwork = enriched.and_then(|media| {
-        media
-            .poster_path
-            .as_ref()
-            .or(media.backdrop_path.as_ref())
-            .cloned()
-    });
-    let Some(path) = artwork else {
-        return render_hero_tile_initial(latest, cx).into_any_element();
-    };
-    let border = cx.theme().border;
+/// The four SESSION METRICS strip texts (issue #80 B7g, frame
+/// `home-cinematic.svg` strip row): the caps section label, tracked
+/// watch time via [`format_tracked_duration`] uppercased, tracked
+/// plays, and the tracked/untracked coverage split — all bound to
+/// the snapshot fields, never invented.
+fn metrics_strip_texts(stats: &StatsSnapshot) -> [String; 4] {
+    [
+        "SESSION METRICS".to_string(),
+        format!(
+            "{} TRACKED WATCH TIME",
+            format_tracked_duration(stats.total_watched_secs).to_uppercase()
+        ),
+        format!("{} TRACKED PLAYS", stats.total_plays_tracked),
+        format!(
+            "{} TRACKED · {} UNTRACKED",
+            stats.tracked_entries, stats.untracked_entries
+        ),
+    ]
+}
+
+/// Signal-bar heights (px) from the frame strip rects
+/// (`home-cinematic.svg`: five 2px-wide primary bars at x171…191,
+/// heights 8/14/10/18/12, tops aligned).
+const METRICS_BAR_HEIGHTS_PX: [f32; 5] = [8., 14., 10., 18., 12.];
+
+/// The SESSION METRICS strip (issue #80 B7g, Q7 verdict): a static,
+/// non-interactive summary bound to [`StatsSnapshot`] — signal bars
+/// at left, then the four [`metrics_strip_texts`] spread across the
+/// row. Frame geometry: strip fill `#090A0B` rx6 with a `#2B2C2E`
+/// stroke, amber (`#E8A347`) bars and first label, muted labels
+/// after (token approximations: `secondary` fill, `border` stroke,
+/// `rounded_lg`, `px_5 py_3`). Caller gates on
+/// `stats.total_entries > 0`.
+fn metrics_strip(stats: &StatsSnapshot, cx: &mut App) -> impl IntoElement {
+    let texts = metrics_strip_texts(stats);
+    let primary = cx.theme().primary;
+    let muted = cx.theme().muted_foreground;
+    let bars = h_flex().items_start().gap_1().children(
+        METRICS_BAR_HEIGHTS_PX
+            .into_iter()
+            .map(|height| div().w(px(2.)).h(px(height)).bg(primary).into_any_element()),
+    );
     div()
-        .w_40()
-        .h_56()
-        .flex_shrink_0()
+        .w_full()
         .rounded_lg()
         .border_1()
-        .border_color(border)
-        .overflow_hidden()
-        .child(
-            gpui_kit::img(path)
-                .w_full()
-                .h_full()
-                .object_fit(gpui_kit::ObjectFit::Cover),
-        )
+        .border_color(cx.theme().border)
+        .bg(cx.theme().secondary)
+        .px_5()
+        .py_3()
+        .child(h_flex().items_center().gap_4().child(bars).child(
+            h_flex().flex_1().items_center().justify_between().children(
+                texts.into_iter().enumerate().map(|(index, text)| {
+                    let mut label = div().text_xs().whitespace_nowrap();
+                    label = if index == 0 {
+                        label.font_semibold().text_color(primary)
+                    } else {
+                        label.font_medium().text_color(muted)
+                    };
+                    label.child(text).into_any_element()
+                }),
+            ),
+        ))
+}
+
+/// Translucent dark pill for one hero metadata fact (B7c): sits on the
+/// artwork scrims, so fill and border carry alpha over the theme tokens.
+fn hero_chip(content: AnyElement, cx: &mut App) -> AnyElement {
+    div()
+        .rounded_full()
+        .bg(cx.theme().background.alpha(0.55))
+        .border_1()
+        .border_color(cx.theme().border.alpha(0.35))
+        .px_2()
+        .py_0p5()
+        .child(content)
         .into_any_element()
 }
 
-/// Cinematic hero for the most recently played (unfinished) title: a tall
-/// panel with poster artwork when an exact pool match provides it, beside
-/// the title block, enrichment metadata, resume chip, and Play / Details
-/// actions.
+/// Cinematic hero for the most recently played (unfinished) title
+/// (issue #80 B1 frame / B7c): a full-bleed layered backdrop — artwork
+/// (poster preferred over backdrop, as before) or the designed
+/// gradient+watermark no-art fallback — under left/bottom gradient
+/// scrims, with the eyebrow/title/meta/overview/resume/progress/actions
+/// block anchored bottom-left.
 // Page hero composition is one linear block; splitting it would scatter
 // the same theme lookups without adding clarity.
 #[allow(clippy::too_many_lines)]
@@ -199,117 +328,272 @@ fn render_hero(
     let genres = enriched.map_or_else(String::new, |media| media.genres.join(" · "));
     let rating = enriched.and_then(|media| media.rating);
     let year = enriched.and_then(|media| media.year);
-    div()
-        .min_h_72()
-        .rounded_lg()
-        .bg(cx.theme().secondary)
-        .border_1()
-        .border_color(cx.theme().border)
-        .overflow_hidden()
-        .p_8()
-        .child(
-            h_flex()
-                .gap_8()
-                .items_center()
-                .child(render_hero_tile(latest, enriched, cx))
+    // Background artwork selection, as before: poster preferred over
+    // backdrop from the exact-matched pool ref (#56).
+    let artwork = enriched.and_then(|media| {
+        media
+            .poster_path
+            .as_ref()
+            .or(media.backdrop_path.as_ref())
+            .cloned()
+    });
+    let foreground = cx.theme().foreground;
+    let background = cx.theme().background;
+    let background_layer = artwork.map_or_else(
+        || {
+            // No-artwork fallback (home-noart.svg): diagonal
+            // sidebar→secondary gradient — 135deg runs top-left to
+            // bottom-right (angle 0 = top, clockwise, gpui-pre
+            // color.rs) — plus a giant watermark initial at the
+            // frame's spot (x1020/y496 of the 1132-wide hero, 330px
+            // bold at 9% white), clipped by the hero's overflow.
+            let initial = latest
+                .title
+                .chars()
+                .find(|c| c.is_alphanumeric())
+                .unwrap_or('•')
+                .to_uppercase()
+                .to_string();
+            div()
+                .absolute()
+                .inset_0()
+                .overflow_hidden()
+                .bg(gpui_kit::linear_gradient(
+                    135.,
+                    gpui_kit::linear_color_stop(cx.theme().sidebar, 0.),
+                    gpui_kit::linear_color_stop(cx.theme().secondary, 1.),
+                ))
                 .child(
-                    v_flex()
-                        .flex_1()
-                        .min_w_0()
-                        .gap_3()
-                        .justify_center()
+                    div()
+                        .absolute()
+                        .right_12()
+                        .bottom_6()
+                        .text_size(rems(20.625))
+                        .font_bold()
+                        .text_color(foreground.alpha(0.09))
+                        .child(initial),
+                )
+                .into_any_element()
+        },
+        |path| {
+            gpui_kit::img(path)
+                .absolute()
+                .inset_0()
+                .w_full()
+                .h_full()
+                .object_fit(gpui_kit::ObjectFit::Cover)
+                .into_any_element()
+        },
+    );
+    div()
+        // Frame hero height: image rect y70 h450 in the 1280 canvas
+        // (home-cinematic.svg) = rems(28.125) at the 16px base.
+        // Minimum height, not fixed (issue #80 B7f, same construction
+        // as the Details hero): the in-flow content wrapper grows
+        // the hero when its natural height exceeds 450px; the flex
+        // container's `justify_end` bottom-anchors the wrapper
+        // whenever the `min_h` wins. Absolute `inset_0` layers size
+        // against the final container box.
+        .relative()
+        .flex()
+        .flex_col()
+        .justify_end()
+        .min_h(rems(28.125))
+        .overflow_hidden()
+        .child(background_layer)
+        // Left scrim (90deg = left→right): HERO_SCRIM .88→.10. The
+        // pinned two-stop gradient omits the frame's .58 mid stop.
+        .child(
+            div()
+                .absolute()
+                .inset_0()
+                .bg(gpui_kit::linear_gradient(
+                    90.,
+                    gpui_kit::linear_color_stop(
+                        rgb(HERO_SCRIM).alpha(HERO_SCRIM_LEFT_START_ALPHA),
+                        0.,
+                    ),
+                    gpui_kit::linear_color_stop(
+                        rgb(HERO_SCRIM).alpha(HERO_SCRIM_LEFT_END_ALPHA),
+                        1.,
+                    ),
+                )),
+        )
+        // Bottom scrim (180deg = top→bottom): transparent→.52
+        // (details.rs precedent shape).
+        .child(
+            div()
+                .absolute()
+                .inset_0()
+                .bg(gpui_kit::linear_gradient(
+                    180.,
+                    gpui_kit::linear_color_stop(rgb(HERO_SCRIM).alpha(0.), 0.),
+                    gpui_kit::linear_color_stop(
+                        rgb(HERO_SCRIM).alpha(HERO_SCRIM_BOTTOM_END_ALPHA),
+                        1.,
+                    ),
+                )),
+        )
+        .child(
+            v_flex()
+                .relative()
+                .gap_3()
+                .p_8()
+                .child(
+                    div()
+                        .text_xs()
+                        .font_semibold()
+                        .text_color(cx.theme().primary)
+                        .child(eyebrow),
+                )
+                .child(
+                    div()
+                        // Frame title size: 48px (home-cinematic.svg
+                        // title font-size="48") = rems(3).
+                        .text_size(rems(3.))
+                        .font_bold()
+                        .line_clamp(2)
+                        .overflow_hidden()
+                        .text_color(foreground)
+                        .child(latest.title.clone()),
+                )
+                .when(
+                    !genres.is_empty() || year.is_some() || rating.is_some(),
+                    |this| {
+                        let mut row = h_flex().gap_2().flex_wrap();
+                        if let Some(year) = year {
+                            row = row.child(hero_chip(
+                                div()
+                                    .text_xs()
+                                    .text_color(foreground)
+                                    .child(year.to_string())
+                                    .into_any_element(),
+                                cx,
+                            ));
+                        }
+                        if !genres.is_empty() {
+                            row = row.child(hero_chip(
+                                div()
+                                    .text_xs()
+                                    .text_color(foreground)
+                                    .child(genres.clone())
+                                    .into_any_element(),
+                                cx,
+                            ));
+                        }
+                        if let Some(rating) = rating {
+                            row = row.child(hero_chip(
+                                h_flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .child(
+                                        Icon::new(IconName::Star)
+                                            .size_3()
+                                            .text_color(cx.theme().primary),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(foreground)
+                                            .child(format!("{rating:.1}/10")),
+                                    )
+                                    .into_any_element(),
+                                cx,
+                            ));
+                        }
+                        this.child(row)
+                    },
+                )
+                .when(!overview.is_empty(), |this| {
+                    this.child(
+                        div()
+                            .text_sm()
+                            .line_clamp(3)
+                            .overflow_hidden()
+                            .max_w(rems(40.))
+                            .text_color(foreground.alpha(0.85))
+                            .child(overview.clone()),
+                    )
+                })
+                .when(latest.position_secs.is_some(), |this| {
+                    this.child(
+                        h_flex().child(
+                            div()
+                                .rounded_full()
+                                .bg(background.alpha(0.65))
+                                .border_1()
+                                .border_color(foreground.alpha(0.25))
+                                .px_3()
+                                .py_1()
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(foreground)
+                                        .child(format!(
+                                            "Resume at {}",
+                                            format_position(latest.position_secs)
+                                        )),
+                                ),
+                        ),
+                    )
+                })
+                // Hero progress bar (T9b shape, B7c scrim restyle): only
+                // when the fraction is known, never fabricated. Track is
+                // w_56 (224px) at h_1; on the scrims the track is
+                // translucent foreground and the caption foreground at
+                // 85% (A10 strength), fill stays primary.
+                .when_some(hero_media.progress, |this, fraction| {
+                    let fraction = fraction.clamp(0.0, 1.0);
+                    this.child(
+                        h_flex().items_center().gap_2().child(
+                            div()
+                                .w_56()
+                                .h_1()
+                                .rounded_full()
+                                .bg(foreground.alpha(0.25))
+                                .child(
+                                    div()
+                                        .h_1()
+                                        .rounded_full()
+                                        .bg(cx.theme().primary)
+                                        .w(gpui_kit::relative(fraction)),
+                                ),
+                        )
                         .child(
                             div()
                                 .text_xs()
-                                .font_semibold()
-                                .text_color(cx.theme().primary)
-                                .child(eyebrow),
-                        )
-                        .child(
-                            div()
-                                // Display size: this GPUI build stops at
-                                // text_3xl, so 4xl (2.25rem) via text_size.
-                                .text_size(rems(2.25))
-                                .font_bold()
-                                .line_clamp(2)
-                                .overflow_hidden()
-                                .text_color(cx.theme().foreground)
-                                .child(latest.title.clone()),
-                        )
-                        .when(
-                            !genres.is_empty() || year.is_some() || rating.is_some(),
-                            |this| {
-                                let mut meta = Vec::new();
-                                if let Some(year) = year {
-                                    meta.push(year.to_string());
-                                }
-                                if !genres.is_empty() {
-                                    meta.push(genres.clone());
-                                }
-                                if let Some(rating) = rating {
-                                    meta.push(format!("{rating:.1}/10"));
-                                }
-                                this.child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(cx.theme().muted_foreground)
-                                        .child(meta.join(" · ")),
-                                )
-                            },
-                        )
-                        .when(!overview.is_empty(), |this| {
-                            this.child(
-                                div()
-                                    .text_sm()
-                                    .line_clamp(3)
-                                    .overflow_hidden()
-                                    .text_color(cx.theme().muted_foreground)
-                                    .child(overview.clone()),
-                            )
-                        })
-                        .when(latest.position_secs.is_some(), |this| {
-                            this.child(
-                                h_flex().child(
-                                    div()
-                                        .rounded_full()
-                                        .bg(cx.theme().background)
-                                        .border_1()
-                                        .border_color(cx.theme().border)
-                                        .px_3()
-                                        .py_1()
-                                        .child(
-                                            div()
-                                                .text_xs()
-                                                .text_color(cx.theme().muted_foreground)
-                                                .child(format!(
-                                                    "Resume at {}",
-                                                    format_position(latest.position_secs)
-                                                )),
-                                        ),
-                                ),
-                            )
-                        })
-                        .child(
-                            div().pt_2().child(
-                                h_flex()
-                                    .gap_3()
-                                    .child(
-                                        Button::new("hero-play").primary().label("Play").on_click(
-                                            move |_, window, cx| {
-                                                play(play_media.clone(), window, cx);
-                                            },
-                                        ),
-                                    )
-                                    .child(
-                                        Button::new("hero-details")
-                                            .outline()
-                                            .label("Details")
-                                            .on_click(move |_, window, cx| {
-                                                open(open_media.clone(), window, cx);
-                                            }),
-                                    ),
-                            ),
+                                .text_color(foreground.alpha(0.85))
+                                .child(hero_progress_caption(fraction)),
                         ),
+                    )
+                })
+                .child(
+                    div().pt_2().child(
+                        h_flex()
+                            .gap_3()
+                            .child(
+                                cream_button("hero-play", cx)
+                                    .icon(IconName::Play)
+                                    .label("PLAY")
+                                    .on_click(move |_, window, cx| {
+                                        play(play_media.clone(), window, cx);
+                                    }),
+                            )
+                            .child(
+                                // Outline on scrim (B7a verdict): instance
+                                // bg/text/border refinements win at rest
+                                // over the outline variant.
+                                Button::new("hero-details")
+                                    .outline()
+                                    .bg(background.alpha(0.45))
+                                    .text_color(foreground)
+                                    .border_color(foreground.alpha(0.35))
+                                    .label("DETAILS")
+                                    .on_click(move |_, window, cx| {
+                                        open(open_media.clone(), window, cx);
+                                    }),
+                            ),
+                    ),
                 ),
         )
 }
@@ -571,9 +855,21 @@ pub fn render(
     on_open: OpenHandler,
     on_toggle_watchlist: WatchlistHandler,
     on_play: PlayHandler,
+    stats: &StatsSnapshot,
+    on_navigate: SelectHandler,
     cx: &mut App,
 ) -> impl IntoElement {
-    let mut page = v_flex().gap_6().p_6();
+    // Flush cinematic hero (B7c): the outer column carries no page
+    // padding so the hero spans the full content width; every other
+    // section sits in one padded inner column below it. With no
+    // history there is no hero, so the inner column takes the top
+    // padding itself (the outer gap_6 covers the hero-present case).
+    let latest = hero_item(history);
+    let mut page = v_flex().gap_6();
+    let mut body = v_flex().gap_6().px_6().pb_6();
+    if latest.is_none() {
+        body = body.pt_6();
+    }
 
     // Pools Home already holds, all display-filtered upstream. The hero
     // matches against these only — no extra network calls (#56).
@@ -586,7 +882,7 @@ pub fn render(
         .cloned()
         .collect();
 
-    if let Some(latest) = hero_item(history) {
+    if let Some(latest) = latest {
         let enriched = hero_match(latest, &hero_pool);
         page = page.child(render_hero(latest, enriched, &on_play, &on_open, cx));
     }
@@ -596,37 +892,47 @@ pub fn render(
         // recommendation rows below, so the nothing-played empty
         // state shows only when there is truly no taste evidence.
         if watchlist.is_empty() && ratings.is_empty() {
-            page = page.child(empty_state(
+            body = body.child(empty_state_with_icon(
                 "Nothing played yet",
                 "Play a title from search or the terminal (`playr \"…\"`) and it will show up here with its resume position.",
+                IconName::Clapperboard,
+                None,
                 cx,
             ));
         }
     } else {
-        let continue_items = continue_watching_items(history);
+        let continue_items = continue_watching_items(history, &hero_pool);
         if continue_items.is_empty() {
-            page = page.child(empty_state(
+            body = body.child(empty_state(
                 "Nothing to continue",
                 "Finished titles move out of this row. Start something new from search or your library.",
                 cx,
             ));
         } else {
-            page = page.child(poster_row_with_play(
-                "Continue watching",
+            body = body.child(continue_watching_section(
                 &continue_items,
                 watchlisted,
                 on_open.clone(),
                 on_toggle_watchlist.clone(),
-                Some(on_play.clone()),
+                &on_play,
+                &on_navigate,
                 cx,
             ));
         }
     }
 
+    // Session metrics strip (issue #80 B7g): between Continue
+    // Watching and Collections, matching the frame's first-screen
+    // order. Bound to the shell's stats snapshot; hidden until the
+    // user has at least one history entry.
+    if stats.total_entries > 0 {
+        body = body.child(metrics_strip(stats, cx));
+    }
+
     // Issue #59: the Collections row exists only when the user has at
     // least one collection — never an empty placeholder section.
     if !collection_summaries.is_empty() {
-        page = page.child(collections_row(collection_summaries, on_collection, cx));
+        body = body.child(collections_row(collection_summaries, on_collection, cx));
     }
 
     for row in recommendation_elements(
@@ -644,7 +950,7 @@ pub fn render(
         &on_toggle_watchlist,
         cx,
     ) {
-        page = page.child(row);
+        body = body.child(row);
     }
 
     for (title, items) in [
@@ -654,7 +960,7 @@ pub fn render(
         ("Popular TV series", popular_tv),
     ] {
         if !items.is_empty() {
-            page = page.child(poster_row(
+            body = body.child(poster_row(
                 title,
                 items,
                 watchlisted,
@@ -671,11 +977,11 @@ pub fn render(
     if remote_rows_empty && trending_loading {
         // Genuine loading state (#56): neutral placeholders, replaced by
         // the real rows when the catalog fetch lands.
-        page = page
+        body = body
             .child(skeleton_row("Trending movies", 4, cx))
             .child(skeleton_row("Popular movies", 4, cx));
     } else if trending_movies.is_empty() && trending_tv.is_empty() {
-        page = page.child(
+        body = body.child(
             div()
                 .text_xs()
                 .text_color(cx.theme().muted_foreground)
@@ -684,14 +990,29 @@ pub fn render(
     }
 
     if library.is_empty() {
-        page = page.child(empty_state(
+        // The Local Library button reuses the collection handler Home
+        // already receives: its BackToLibrary action is the shell's
+        // navigate-to-Library-page dispatch, so no new plumbing is
+        // needed through app.rs (T9b).
+        let back_to_library = on_collection.clone();
+        body = body.child(empty_state_with_icon(
             "No local movies found",
             "Add folders under Local Library (or set PLAYR_LIBRARY) and your films will appear here.",
+            IconName::FolderOpen,
+            Some(
+                Button::new("home-local-library")
+                    .outline()
+                    .label("Local Library")
+                    .on_click(move |_, window, cx| {
+                        back_to_library(CollectionAction::BackToLibrary, window, cx);
+                    })
+                    .into_any_element(),
+            ),
             cx,
         ));
     } else {
         let recent = recently_added_take(library);
-        page = page.child(poster_row(
+        body = body.child(poster_row(
             "Recently added",
             &recent,
             watchlisted,
@@ -701,7 +1022,7 @@ pub fn render(
         ));
     }
 
-    page
+    page.child(body)
 }
 
 #[cfg(test)]
@@ -1025,11 +1346,101 @@ mod tests {
                 ..history_item("Started Episode")
             },
         ];
-        let items = continue_watching_items(&history);
+        let items = continue_watching_items(&history, &[]);
         let titles: Vec<&str> = items.iter().map(|m| m.title.as_str()).collect();
         assert_eq!(titles, ["Resumable", "Started Episode"]);
         // Progress rides on the card only when duration is known.
         assert_eq!(items[0].progress, Some(0.1));
         assert_eq!(items[1].progress, None);
+    }
+
+    #[test]
+    fn hero_progress_caption_rounds_and_clamps_the_fraction() {
+        assert_eq!(hero_progress_caption(0.09), "9% watched");
+        assert_eq!(hero_progress_caption(0.0), "0% watched");
+        assert_eq!(hero_progress_caption(0.5), "50% watched");
+        assert_eq!(hero_progress_caption(1.0), "100% watched");
+        // Out-of-range fractions clamp instead of printing nonsense.
+        assert_eq!(hero_progress_caption(1.2), "100% watched");
+        assert_eq!(hero_progress_caption(-0.1), "0% watched");
+    }
+
+    #[test]
+    fn continue_watching_enriches_a_matched_item_from_the_pool() {
+        // Pool ref carries the facts history cannot know; history
+        // carries the identity/progress that must win (V5/T9b).
+        let pool = vec![MediaRef {
+            id: "tmdb-movie-1".to_string(),
+            title: "Pool Title".to_string(),
+            year: Some(2014),
+            rating: Some(4.5),
+            poster_path: Some(std::path::PathBuf::from("/posters/pool.jpg")),
+            play_target: Some("pool target".to_string()),
+            progress: Some(0.99),
+            quality: Some(1080),
+            ..media("pool title", &["Comedy"])
+        }];
+        let mut history_row = in_progress_item("Pool Title", Some(54), Some(600));
+        history_row.episode_label = None;
+        let items = continue_watching_items(&[history_row], &pool);
+        assert_eq!(items.len(), 1);
+        let matched = &items[0];
+        // Facts flow from the pool…
+        assert_eq!(matched.year, Some(2014));
+        assert_eq!(matched.rating, Some(4.5));
+        assert_eq!(matched.genres, ["Comedy"]);
+        assert_eq!(
+            matched.poster_path,
+            Some(std::path::PathBuf::from("/posters/pool.jpg"))
+        );
+        assert_eq!(matched.quality, Some(1080));
+        // …but history identity wins over the pool row's own.
+        assert_eq!(matched.title, "Pool Title");
+        assert_eq!(matched.source_label, "History");
+        assert_eq!(matched.play_target.as_deref(), Some("Pool Title"));
+        assert_eq!(matched.progress, Some(0.09));
+    }
+
+    #[test]
+    fn continue_watching_unmatched_items_stay_bare() {
+        let pool = vec![media("Some Other Film", &[])];
+        let items = continue_watching_items(
+            &[in_progress_item("Lonely Film", Some(60), Some(600))],
+            &pool,
+        );
+        assert_eq!(items.len(), 1);
+        let bare = &items[0];
+        assert_eq!(bare.year, None);
+        assert_eq!(bare.rating, None);
+        assert_eq!(bare.poster_path, None);
+        assert_eq!(bare.source_label, "History");
+        assert_eq!(bare.play_target.as_deref(), Some("Lonely Film"));
+        // History-only progress still rides on the card.
+        assert_eq!(bare.progress, Some(0.1));
+    }
+
+    #[test]
+    fn metrics_strip_texts_are_caps_and_bound_to_the_snapshot() {
+        // Issue #80 B7g: every strip text derives from the snapshot —
+        // the duration goes through format_tracked_duration (3723s →
+        // "1 h 2 m") and is uppercased into the frame's caps label.
+        let stats = StatsSnapshot {
+            total_watched_secs: 3723,
+            total_plays_tracked: 299,
+            tracked_entries: 3,
+            untracked_entries: 3,
+            ..StatsSnapshot::default()
+        };
+        let texts = metrics_strip_texts(&stats);
+        assert_eq!(texts[0], "SESSION METRICS");
+        assert_eq!(texts[1], "1 H 2 M TRACKED WATCH TIME");
+        assert_eq!(texts[2], "299 TRACKED PLAYS");
+        assert_eq!(texts[3], "3 TRACKED · 3 UNTRACKED");
+        // Sub-hour durations uppercase the same way ("2 m" → "2 M").
+        let stats = StatsSnapshot {
+            total_watched_secs: 125,
+            ..StatsSnapshot::default()
+        };
+        assert_eq!(metrics_strip_texts(&stats)[1], "2 M TRACKED WATCH TIME");
     }
 }

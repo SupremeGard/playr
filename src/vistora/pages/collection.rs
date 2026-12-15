@@ -75,7 +75,7 @@ pub struct CollectionSummary {
     /// Display name.
     pub name: String,
     /// First visible member's poster/backdrop path, when known. Never
-    /// fabricated: `None` renders the monogram tile.
+    /// fabricated: `None` renders the typographic fallback tile (B7c).
     pub poster_path: Option<PathBuf>,
     /// Number of members that pass display filtering.
     pub member_count: usize,
@@ -90,54 +90,61 @@ fn member_count_label(count: usize) -> String {
     }
 }
 
-/// Artwork tile for a collection card: the first member's cached
-/// artwork when known, else the collection-name monogram (the
-/// poster-card fallback, on the same surfaces).
+/// Artwork area for a collection card (issue #80 B7c, matching the
+/// landscape poster cards): the first member's cached artwork covering
+/// `rems(15.375)` × `rems(8.25)` when known, else the typographic
+/// fallback — sidebar→secondary gradient with the centred collection
+/// name (the poster-card fallback, on the same surfaces).
 fn render_artwork(summary: &CollectionSummary, cx: &mut App) -> impl IntoElement {
-    let artwork_bg = if summary.poster_path.is_some() {
-        cx.theme().secondary
-    } else {
-        cx.theme().border
-    };
+    let layer = summary.poster_path.as_ref().map_or_else(
+        || {
+            div()
+                .absolute()
+                .inset_0()
+                .bg(gpui_kit::linear_gradient(
+                    180.,
+                    gpui_kit::linear_color_stop(cx.theme().sidebar, 0.),
+                    gpui_kit::linear_color_stop(cx.theme().secondary, 1.),
+                ))
+                .flex()
+                .items_center()
+                .justify_center()
+                .px_2()
+                .child(
+                    div()
+                        .text_sm()
+                        .font_semibold()
+                        .text_center()
+                        .line_clamp(2)
+                        .overflow_hidden()
+                        .text_color(cx.theme().foreground)
+                        .child(summary.name.clone()),
+                )
+                .into_any_element()
+        },
+        |path| {
+            gpui_kit::img(path.clone())
+                .absolute()
+                .inset_0()
+                .w_full()
+                .h_full()
+                .object_fit(gpui_kit::ObjectFit::Cover)
+                .into_any_element()
+        },
+    );
     div()
-        .h_56()
-        .rounded_lg()
-        .bg(artwork_bg)
-        .border_1()
-        .border_color(cx.theme().border)
-        .flex()
-        .items_center()
-        .justify_center()
+        .relative()
+        .w_full()
+        .h(gpui_kit::rems(8.25))
         .overflow_hidden()
-        .child(summary.poster_path.as_ref().map_or_else(
-            || {
-                let initial = summary
-                    .name
-                    .chars()
-                    .find(|c| c.is_alphanumeric())
-                    .unwrap_or('•')
-                    .to_uppercase()
-                    .to_string();
-                div()
-                    .text_size(gpui_kit::rems(2.25))
-                    .font_bold()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(initial)
-                    .into_any_element()
-            },
-            |path| {
-                gpui_kit::img(path.clone())
-                    .w_full()
-                    .h_56()
-                    .object_fit(gpui_kit::ObjectFit::Cover)
-                    .into_any_element()
-            },
-        ))
+        .bg(cx.theme().secondary)
+        .child(layer)
 }
 
 /// One collection card: whole-card click opens the detail view. (A
 /// poster card's watchlist button would be wrong here — a collection
-/// is not a title — so the card is its own small component.)
+/// is not a title — so the card is its own small component.) Shared by
+/// the Home row and the Library section (B7c landscape geometry).
 fn collection_card(
     summary: &CollectionSummary,
     on_action: &CollectionActionHandler,
@@ -147,7 +154,7 @@ fn collection_card(
     let open_id = summary.id.clone();
     div()
         .id(format!("collection-card-{}", summary.id))
-        .w_48()
+        .w(gpui_kit::rems(15.375))
         .flex_shrink_0()
         .cursor_pointer()
         .on_click(move |_, window, cx| {
@@ -155,24 +162,34 @@ fn collection_card(
         })
         .child(
             v_flex()
-                .gap_2()
+                .rounded_lg()
+                .bg(cx.theme().background)
+                .border_1()
+                .border_color(cx.theme().border)
+                .overflow_hidden()
                 .child(render_artwork(summary, cx))
                 .child(
-                    div()
-                        .text_sm()
-                        .font_semibold()
-                        .line_clamp(2)
-                        .h_10()
-                        .overflow_hidden()
-                        .text_color(cx.theme().foreground)
-                        .child(summary.name.clone()),
-                )
-                .child(
-                    div()
-                        .text_xs()
-                        .overflow_hidden()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(member_count_label(summary.member_count)),
+                    v_flex()
+                        .gap_1()
+                        .px_3()
+                        .py_2()
+                        .child(
+                            div()
+                                .text_sm()
+                                .font_semibold()
+                                .line_clamp(2)
+                                .h_10()
+                                .overflow_hidden()
+                                .text_color(cx.theme().foreground)
+                                .child(summary.name.clone()),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .overflow_hidden()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(member_count_label(summary.member_count)),
+                        ),
                 ),
         )
 }
@@ -281,7 +298,10 @@ pub fn collections_library_section(
 
 /// Delete-confirmation panel (simple two-step confirm, mirroring the
 /// profile panel's Begin/Confirm/Cancel shape without typed input:
-/// deleting a collection only rewrites the collections file).
+/// deleting a collection only rewrites the collections file). The
+/// confirm button is the destructive commit and carries the danger
+/// variant; the begin button that opens this panel commits nothing and
+/// stays the default variant.
 fn delete_panel(
     collection: &Collection,
     on_action: &CollectionActionHandler,
@@ -310,6 +330,7 @@ fn delete_panel(
                 .gap_2()
                 .child(
                     Button::new("collection-delete-confirm")
+                        .danger()
                         .small()
                         .label("Delete collection")
                         .on_click(move |_, window, cx| {
@@ -373,7 +394,7 @@ fn member_tile(
                     Button::new(format!("collection-move-up-{}", member.id))
                         .ghost()
                         .small()
-                        .label("Up")
+                        .label("UP")
                         .disabled(at_top || stored_index.is_none())
                         .on_click(move |_, window, cx| {
                             up_action(
@@ -391,7 +412,7 @@ fn member_tile(
                     Button::new(format!("collection-move-down-{}", member.id))
                         .ghost()
                         .small()
-                        .label("Down")
+                        .label("DOWN")
                         .disabled(at_bottom || stored_index.is_none())
                         .on_click(move |_, window, cx| {
                             down_action(
@@ -409,7 +430,7 @@ fn member_tile(
                     Button::new(format!("collection-remove-{}", member.id))
                         .ghost()
                         .small()
-                        .label("Remove")
+                        .label("REMOVE")
                         .on_click(move |_, window, cx| {
                             remove_action(
                                 CollectionAction::RemoveMember(
@@ -425,7 +446,7 @@ fn member_tile(
 }
 
 /// Rename row for the viewed collection: the input panel while it is
-/// the pending rename target, the "Rename" button otherwise.
+/// the pending rename target, the "RENAME" button otherwise.
 fn rename_section(
     collection: &Collection,
     rename_target: Option<&str>,
@@ -478,7 +499,7 @@ fn rename_section(
             Button::new("collection-rename-begin")
                 .ghost()
                 .small()
-                .label("Rename")
+                .label("RENAME")
                 .on_click(move |_, window, cx| {
                     begin(CollectionAction::BeginRename(begin_id.clone()), window, cx);
                 }),
@@ -487,7 +508,8 @@ fn rename_section(
 }
 
 /// Delete row for the viewed collection: the two-step confirmation
-/// panel while pending, the "Delete collection" button otherwise.
+/// panel while pending, the ghost "DELETE COLLECTION" begin button
+/// otherwise (danger lives only on the panel's confirm, T9d).
 fn delete_section(
     collection: &Collection,
     delete_target: Option<&str>,
@@ -505,7 +527,7 @@ fn delete_section(
             Button::new("collection-delete-begin")
                 .ghost()
                 .small()
-                .label("Delete collection")
+                .label("DELETE COLLECTION")
                 .on_click(move |_, window, cx| {
                     begin(CollectionAction::BeginDelete(begin_id.clone()), window, cx);
                 }),
@@ -531,32 +553,49 @@ pub fn render(
 ) -> impl IntoElement {
     let back = on_action.clone();
     let mut page = v_flex().gap_4().p_6();
+    // B4 header stack (B7e): Back on its own row, then the amber
+    // eyebrow + title + count stack. The not-found branch keeps the
+    // same stack with the "Collection" fallback title and no count.
     page = page.child(
-        h_flex()
-            .items_center()
-            .gap_3()
-            .child(
-                Button::new("collection-back")
-                    .ghost()
-                    .small()
-                    .label("Back to library")
-                    .on_click(move |_, window, cx| {
-                        back(CollectionAction::BackToLibrary, window, cx);
-                    }),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .text_xl()
-                    .font_semibold()
-                    .text_color(cx.theme().foreground)
-                    .child(collection.map_or_else(
-                        || "Collection".to_string(),
-                        |collection| collection.name.clone(),
-                    )),
-            ),
+        h_flex().child(
+            Button::new("collection-back")
+                .ghost()
+                .small()
+                .label("BACK TO LIBRARY")
+                .on_click(move |_, window, cx| {
+                    back(CollectionAction::BackToLibrary, window, cx);
+                }),
+        ),
     );
+    let mut header = v_flex()
+        .gap_1()
+        .child(
+            div()
+                .text_xs()
+                .font_semibold()
+                .text_color(cx.theme().primary)
+                .child("COLLECTION"),
+        )
+        .child(
+            div()
+                // B4 title measure: 28px semibold = rems(1.75).
+                .text_size(gpui_kit::rems(1.75))
+                .font_semibold()
+                .text_color(cx.theme().foreground)
+                .child(collection.map_or_else(
+                    || "Collection".to_string(),
+                    |collection| collection.name.clone(),
+                )),
+        );
+    if collection.is_some() {
+        header = header.child(
+            div()
+                .text_sm()
+                .text_color(cx.theme().muted_foreground)
+                .child(member_count_label(members.len())),
+        );
+    }
+    page = page.child(header);
     let Some(collection) = collection else {
         return page.child(empty_state(
             "Collection not found",
@@ -565,21 +604,35 @@ pub fn render(
         ));
     };
 
-    page = page.child(
-        div()
-            .text_sm()
-            .text_color(cx.theme().muted_foreground)
-            .child(member_count_label(members.len())),
-    );
-
-    page = page.child(rename_section(
-        collection,
-        rename_target,
-        rename_input,
-        on_action,
-        cx,
-    ));
-    page = page.child(delete_section(collection, delete_target, on_action, cx));
+    // Rename + Delete side-by-side in their rest states (B4 C2);
+    // while either panel is open they keep their stacked code order
+    // so the pending panels keep their full width.
+    let panels_open = rename_target == Some(collection.id.as_str())
+        || delete_target == Some(collection.id.as_str());
+    if panels_open {
+        page = page.child(rename_section(
+            collection,
+            rename_target,
+            rename_input,
+            on_action,
+            cx,
+        ));
+        page = page.child(delete_section(collection, delete_target, on_action, cx));
+    } else {
+        page = page.child(
+            h_flex()
+                .gap_2()
+                .items_start()
+                .child(rename_section(
+                    collection,
+                    rename_target,
+                    rename_input,
+                    on_action,
+                    cx,
+                ))
+                .child(delete_section(collection, delete_target, on_action, cx)),
+        );
+    }
 
     if members.is_empty() {
         return page.child(empty_state(

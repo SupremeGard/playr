@@ -103,6 +103,12 @@ fn vistora_shell_navigation_and_direct_search(cx: &mut TestAppContext) {
     // PIN gate (issue #58): a protected profile boots locked, wrong PINs
     // are generically refused and throttled, the correct PIN unlocks.
     pin_gate_flow(cx);
+
+    // Search Idle duplicate input (issue #80 B7d, B6 A21 spike (a)):
+    // the page field and the header field render the SAME shell
+    // `InputState` at once on the Idle Search page; typing in the
+    // page field reaches the shared entity and submits.
+    search_idle_duplicate_input(cx);
 }
 
 /// Sidebar toggle + notifications popover (issue #80 B7b): the header
@@ -140,6 +146,69 @@ fn sidebar_and_notifications_flow(
         );
     })
     .expect("update_window failed");
+}
+
+/// Duplicate-input spike flow (issue #80 B7d): open a fresh shell,
+/// navigate to Search (Idle), assert both the header field and the
+/// page field are mounted, click the page field, type a direct URL,
+/// and submit — the shared entity must carry the text and land a
+/// synchronous Ready state, exactly like the header-field flow.
+fn search_idle_duplicate_input(cx: &mut TestAppContext) {
+    let mut content: Option<Entity<VistoraView>> = None;
+    let handle = cx.open_window(size(px(1280.), px(800.)), |window, cx| {
+        let view = cx.new(|cx| VistoraView::new(window, cx));
+        content = Some(view.clone());
+        gpui_kit::base::Root::new(view, window, cx)
+    });
+    let view = content.expect("window builder ran");
+    cx.run_until_parked();
+
+    let search_id = gpui_kit::ElementId::NamedChild(
+        std::sync::Arc::new(gpui_kit::ElementId::from("search")),
+        "0".into(),
+    );
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click(search_id, cx);
+        assert_eq!(view.read(cx).page(), Page::Search);
+        window.render_frame(cx);
+        assert!(
+            window
+                .find_all("search-page-input")
+                .iter()
+                .any(gpui_kit::test::ElementSnapshot::visible),
+            "page search field should be visible on Idle Search"
+        );
+        assert!(
+            window
+                .find_all("search-input")
+                .iter()
+                .any(gpui_kit::test::ElementSnapshot::visible),
+            "header search field should stay mounted beside the page field"
+        );
+        window.click("search-page-input", cx);
+        assert_eq!(
+            window.find("search-page-input").focused(),
+            Some(true),
+            "clicking the page field should focus it"
+        );
+        window.input("https://example.com/page-input.mp4", cx);
+        let input = view.read(cx).search_input();
+        assert_eq!(
+            input.read(cx).value(),
+            "https://example.com/page-input.mp4",
+            "typed text should reach the shared search input"
+        );
+        window.press("enter", cx);
+    })
+    .expect("update_window failed");
+    cx.run_until_parked();
+    cx.update(|cx| {
+        assert!(matches!(
+            view.read(cx).search_state(),
+            SearchState::Ready { query, .. } if query == "https://example.com/page-input.mp4"
+        ));
+    });
 }
 
 /// PIN-gate flow (issue #58), run inside the single sequential UI test
@@ -321,7 +390,6 @@ fn palette_escape_and_click(
             window.find_all("palette-input").is_empty(),
             "palette input should be gone after running a command"
         );
-
         // Reopen and filter so only the Settings row remains. (The
         // input's Change event lands on a later frame, so the filtered
         // assertions run after `run_until_parked` below.)

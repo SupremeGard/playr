@@ -13,16 +13,17 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::Disableable as _;
+use gpui_kit::component::Icon;
 use gpui_kit::component::Sizable as _;
 use gpui_kit::{
-    div, App, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Styled as _,
-    StyledImage as _,
+    div, rgb, AnyElement, App, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
+    Styled as _, StyledImage as _,
 };
 
 use super::collection::{CollectionAction, CollectionActionHandler};
 use super::PlayHandler;
-use crate::vistora::components::poster_card::WatchlistHandler;
-use crate::vistora::components::states::{empty_state, loading_state};
+use crate::vistora::components::poster_card::{cream_button, WatchlistHandler};
+use crate::vistora::components::states::{empty_state_with_icon, loading_state};
 use crate::vistora::services::artwork_service;
 use crate::vistora::services::collections_service::Collection;
 use crate::vistora::services::episode_service::{
@@ -31,6 +32,9 @@ use crate::vistora::services::episode_service::{
 use crate::vistora::services::history_service::format_position;
 use crate::vistora::services::ratings_service::RatingValue;
 use crate::vistora::services::MediaRef;
+use crate::vistora::theme::{
+    HERO_SCRIM, HERO_SCRIM_BOTTOM_END_ALPHA, HERO_SCRIM_LEFT_END_ALPHA, HERO_SCRIM_LEFT_START_ALPHA,
+};
 
 /// "Report adult content" callback (shell records title+source for
 /// admin review and surfaces the outcome via its status line).
@@ -65,7 +69,7 @@ fn episode_resume_label(position: Option<u64>) -> String {
 
 /// Primary play-button label: resume text when the selected item/episode
 /// has a usable resume position, else plain `"Play"`.
-fn play_button_label(position: Option<u64>) -> String {
+pub(crate) fn play_button_label(position: Option<u64>) -> String {
     let label = episode_resume_label(position);
     if label.is_empty() {
         "Play".to_string()
@@ -99,25 +103,33 @@ fn rating_row(
     media: &MediaRef,
     rating: Option<RatingValue>,
     on_rate: &RatingHandler,
+    cx: &mut App,
 ) -> impl IntoElement {
     let like_media = media.clone();
     let like = on_rate.clone();
     let dislike_media = media.clone();
     let dislike = on_rate.clone();
+    // Ghost on-scrim (B7e): labels caps-transformed at the call site;
+    // the sentence-case label fns above stay unchanged for their tests.
+    let on_scrim = cx.theme().foreground.alpha(0.85);
     h_flex()
         .gap_2()
         .child(
             Button::new("details-like")
+                .ghost()
                 .small()
-                .label(like_button_label(rating))
+                .text_color(on_scrim)
+                .label(like_button_label(rating).to_uppercase())
                 .on_click(move |_, window, cx| {
                     like(like_media.clone(), RatingValue::Like, window, cx);
                 }),
         )
         .child(
             Button::new("details-dislike")
+                .ghost()
                 .small()
-                .label(dislike_button_label(rating))
+                .text_color(on_scrim)
+                .label(dislike_button_label(rating).to_uppercase())
                 .on_click(move |_, window, cx| {
                     dislike(dislike_media.clone(), RatingValue::Dislike, window, cx);
                 }),
@@ -178,7 +190,7 @@ fn collections_section(
                 .child(
                     Button::new(format!("details-collection-{}", collection.id))
                         .small()
-                        .label(collection_toggle_label(is_member))
+                        .label(collection_toggle_label(is_member).to_uppercase())
                         .on_click(move |_, window, cx| {
                             toggle(
                                 CollectionAction::ToggleMember(
@@ -207,7 +219,7 @@ fn collections_section(
             .child(
                 Button::new("details-collection-create")
                     .small()
-                    .label("New collection")
+                    .label("NEW COLLECTION")
                     .on_click(move |_, window, cx| {
                         create(
                             CollectionAction::CreateAndAdd(create_media.clone()),
@@ -230,28 +242,64 @@ fn season_header_text(progress: &SeasonProgress) -> String {
     )
 }
 
-/// Meta entries as small muted-looking chips (year · rating · kind · genres …).
-fn meta_row(meta: &[String], cx: &mut App) -> impl IntoElement {
+/// One hero meta fact, in [`render`]'s build order (source · year ·
+/// kind · … · rating · genres). The rating rides as its own variant
+/// so its chip can carry the amber star icon (Q9) instead of a plain
+/// string that happens to look like a rating.
+enum MetaEntry {
+    Text(String),
+    Rating(f64),
+}
+
+/// Meta entries as translucent dark pills on the hero scrims, mirroring
+/// the Home hero chips (B7c): `background` at 0.55 alpha fill, border
+/// token at 0.35 alpha. The rating chip carries `IconName::Star` in
+/// primary beside `"{rating:.1}/10"`.
+fn meta_row(meta: &[MetaEntry], cx: &mut App) -> impl IntoElement {
+    let foreground = cx.theme().foreground;
     let mut row = h_flex().gap_2().flex_wrap();
-    for item in meta {
+    for entry in meta {
+        let content: AnyElement = match entry {
+            MetaEntry::Text(text) => div()
+                .text_xs()
+                .text_color(foreground)
+                .child(text.clone())
+                .into_any_element(),
+            MetaEntry::Rating(rating) => h_flex()
+                .items_center()
+                .gap_1()
+                .child(
+                    Icon::new(IconName::Star)
+                        .size_3()
+                        .text_color(cx.theme().primary),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(foreground)
+                        .child(format!("{rating:.1}/10")),
+                )
+                .into_any_element(),
+        };
         row = row.child(
             div()
                 .rounded_full()
+                .bg(cx.theme().background.alpha(0.55))
                 .border_1()
-                .border_color(cx.theme().border)
-                .bg(cx.theme().secondary.opacity(0.85))
+                .border_color(cx.theme().border.alpha(0.35))
                 .px_2()
                 .py_0p5()
-                .text_xs()
-                .text_color(cx.theme().foreground)
-                .child(item.clone()),
+                .child(content),
         );
     }
     row
 }
 
-/// Play / watchlist actions shared by the backdrop overlay and the
-/// no-backdrop panel.
+/// Play / watchlist / report actions on the hero scrims (B7e): cream
+/// Play (B6 A15 hero scope), watchlist as the on-scrim dark outline
+/// below (B7c hero-DETAILS pattern), report as a ghost. Labels are
+/// caps-transformed at this call site; `play_button_label` stays
+/// sentence-case for its own tests.
 fn action_row(
     media: &MediaRef,
     in_watchlist: bool,
@@ -259,6 +307,7 @@ fn action_row(
     on_play: &PlayHandler,
     on_toggle_watchlist: &WatchlistHandler,
     on_report: &ReportHandler,
+    cx: &mut App,
 ) -> impl IntoElement {
     let can_play = media.play_target.is_some();
     let play_media = media.clone();
@@ -267,39 +316,49 @@ fn action_row(
     let watch = on_toggle_watchlist.clone();
     let report_media = media.clone();
     let report = on_report.clone();
+    let foreground = cx.theme().foreground;
+    let background = cx.theme().background;
     h_flex()
         .gap_2()
         .child(
-            Button::new("details-play")
-                .primary()
+            cream_button("details-play", cx)
                 .icon(IconName::Play)
-                .label(play_label.to_string())
+                .label(play_label.to_uppercase())
                 .disabled(!can_play)
                 .on_click(move |_, window, cx| play(play_media.clone(), window, cx)),
         )
         .child(
+            // On-scrim outline (B7c hero-DETAILS pattern): instance
+            // bg/text/border refinements win at rest over the variant.
             Button::new("details-watchlist")
+                .outline()
+                .bg(background.alpha(0.45))
+                .text_color(foreground)
+                .border_color(foreground.alpha(0.35))
                 .label(if in_watchlist {
-                    "Remove from watchlist"
+                    "REMOVE FROM WATCHLIST"
                 } else {
-                    "Add to watchlist"
+                    "ADD TO WATCHLIST"
                 })
                 .on_click(move |_, window, cx| watch(watch_media.clone(), window, cx)),
         )
         .child(
             Button::new("details-report")
+                .ghost()
                 .icon(IconName::Flag)
-                .label("Report adult content")
+                .text_color(foreground.alpha(0.85))
+                .label("REPORT ADULT CONTENT")
                 .on_click(move |_, window, cx| report(report_media.clone(), window, cx)),
         )
 }
 
-/// Title + meta + overview + cast/director + actions block, used both overlaid on the
-/// backdrop and inside the no-backdrop panel.
+/// Title + meta + overview + cast/director + actions block, anchored
+/// bottom-left over the hero artwork/scrims (B7e flush hero, both the
+/// artwork and no-art branches).
 #[allow(clippy::too_many_arguments)]
 fn info_block(
     media: &MediaRef,
-    meta: &[String],
+    meta: &[MetaEntry],
     in_watchlist: bool,
     rating: Option<RatingValue>,
     play_label: &str,
@@ -307,27 +366,27 @@ fn info_block(
     on_toggle_watchlist: &WatchlistHandler,
     on_rate: &RatingHandler,
     on_report: &ReportHandler,
-    big_title: bool,
     cx: &mut App,
 ) -> impl IntoElement {
-    // No text_4xl in this GPUI build (sizes stop at text_3xl), so the hero
-    // title uses an explicit rem size instead.
+    let foreground = cx.theme().foreground;
+    // B4 title measure: 44px bold (details.svg title font-size="44")
+    // = rems(2.75) at the 16px base.
     let title = div()
+        .text_size(gpui_kit::rems(2.75))
         .font_bold()
-        .text_color(cx.theme().foreground)
+        .line_clamp(2)
+        .overflow_hidden()
+        .text_color(foreground)
         .child(media.title.clone());
-    let title = if big_title {
-        title.text_size(gpui_kit::rems(2.5))
-    } else {
-        title.text_3xl()
-    };
     let mut block = v_flex().gap_3().child(title).child(meta_row(meta, cx));
     if !media.overview.is_empty() {
         block = block.child(
             div()
                 .text_sm()
                 .line_clamp(3)
-                .text_color(cx.theme().muted_foreground)
+                .overflow_hidden()
+                .max_w(gpui_kit::rems(40.))
+                .text_color(foreground.alpha(0.85))
                 .child(media.overview.clone()),
         );
     }
@@ -351,7 +410,9 @@ fn info_block(
                             .flex_1()
                             .min_w_0()
                             .text_sm()
-                            .text_color(cx.theme().muted_foreground)
+                            // Was muted_foreground; on the scrims the
+                            // people line takes overview-strength fg.
+                            .text_color(foreground.alpha(0.85))
                             .child(people.join(", ")),
                     ),
             );
@@ -365,16 +426,21 @@ fn info_block(
             on_play,
             on_toggle_watchlist,
             on_report,
+            cx,
         ))
-        .child(rating_row(media, rating, on_rate))
+        .child(rating_row(media, rating, on_rate, cx))
 }
 
-/// Backdrop hero (Netflix-style: artwork fills the frame, text/actions sit in
-/// a bottom scrim) with a poster-panel fallback when there is no backdrop.
+/// Flush full-bleed hero (B4 verdict, B7e): artwork (backdrop
+/// preferred over poster, as before — the poster now fills the hero
+/// instead of sitting in a side panel) or the designed
+/// gradient+watermark no-art fallback, under left/bottom scrims,
+/// with the info block anchored bottom-left. Layout and content are
+/// identical in both branches; only the background layer swaps.
 #[allow(clippy::too_many_arguments)]
 fn render_hero(
     media: &MediaRef,
-    meta: &[String],
+    meta: &[MetaEntry],
     in_watchlist: bool,
     rating: Option<RatingValue>,
     play_label: &str,
@@ -384,93 +450,129 @@ fn render_hero(
     on_report: &ReportHandler,
     cx: &mut App,
 ) -> impl IntoElement {
-    if let Some(path) = &media.backdrop_path {
-        let scrim = cx.theme().background;
-        return div()
-            .relative()
-            .h_96()
-            .rounded_lg()
-            .border_1()
-            .border_color(cx.theme().border)
-            .overflow_hidden()
-            .child(
-                gpui_kit::img(path.clone())
-                    .absolute()
-                    .inset_0()
-                    .w_full()
-                    .h_full()
-                    .object_fit(gpui_kit::ObjectFit::Cover),
-            )
-            .child(
-                div()
-                    .absolute()
-                    .left_0()
-                    .right_0()
-                    .bottom_0()
-                    .bg(gpui_kit::linear_gradient(
-                        180.,
-                        gpui_kit::linear_color_stop(scrim.opacity(0.), 0.),
-                        gpui_kit::linear_color_stop(scrim.opacity(0.92), 1.),
-                    ))
-                    .child(div().p_6().max_w(gpui_kit::rems(44.)).child(info_block(
-                        media,
-                        meta,
-                        in_watchlist,
-                        rating,
-                        play_label,
-                        on_play,
-                        on_toggle_watchlist,
-                        on_rate,
-                        on_report,
-                        true,
-                        cx,
-                    ))),
-            )
-            .into_any_element();
-    }
-
-    // No backdrop: poster thumbnail (when we have one) left of the title
-    // block inside the secondary panel.
-    let mut panel = h_flex().gap_4().items_start();
-    if let Some(poster) = &media.poster_path {
-        panel = panel.child(
+    let foreground = cx.theme().foreground;
+    let artwork = media
+        .backdrop_path
+        .as_ref()
+        .or(media.poster_path.as_ref())
+        .cloned();
+    let background_layer = artwork.map_or_else(
+        || {
+            // No-artwork fallback (home-noart pattern): diagonal
+            // sidebar→secondary gradient (135deg, as the Home hero
+            // fallback) plus a giant watermark initial at 310px
+            // (details-series.svg measure) = rems(19.375), clipped
+            // by the hero's overflow.
+            let initial = media
+                .title
+                .chars()
+                .find(|c| c.is_alphanumeric())
+                .unwrap_or('•')
+                .to_uppercase()
+                .to_string();
             div()
-                .w_40()
-                .h_64()
-                .flex_shrink_0()
-                .rounded_lg()
-                .border_1()
-                .border_color(cx.theme().border)
+                .absolute()
+                .inset_0()
                 .overflow_hidden()
+                .bg(gpui_kit::linear_gradient(
+                    135.,
+                    gpui_kit::linear_color_stop(cx.theme().sidebar, 0.),
+                    gpui_kit::linear_color_stop(cx.theme().secondary, 1.),
+                ))
                 .child(
-                    gpui_kit::img(poster.clone())
-                        .w_full()
-                        .h_full()
-                        .object_fit(gpui_kit::ObjectFit::Cover),
-                ),
-        );
-    }
-    panel = panel.child(div().flex_1().min_w_0().child(info_block(
-        media,
-        meta,
-        in_watchlist,
-        rating,
-        play_label,
-        on_play,
-        on_toggle_watchlist,
-        on_rate,
-        on_report,
-        false,
-        cx,
-    )));
+                    div()
+                        .absolute()
+                        .right_12()
+                        .bottom_6()
+                        .text_size(gpui_kit::rems(19.375))
+                        .font_bold()
+                        .text_color(foreground.alpha(0.08))
+                        .child(initial),
+                )
+                .into_any_element()
+        },
+        |path| {
+            gpui_kit::img(path)
+                .absolute()
+                .inset_0()
+                .w_full()
+                .h_full()
+                .object_fit(gpui_kit::ObjectFit::Cover)
+                .into_any_element()
+        },
+    );
     div()
-        .rounded_lg()
-        .bg(cx.theme().secondary)
-        .border_1()
-        .border_color(cx.theme().border)
-        .p_6()
-        .child(panel)
-        .into_any_element()
+        // B4 hero measure: the details.svg hero rect is 340px tall
+        // = rems(21.25) at the 16px base (drawn inset there; the
+        // owner verdict flushes it full-bleed like the Home hero).
+        // Minimum height, not fixed (issue #80 B7f): the in-flow
+        // content wrapper below grows the hero past 340px when the
+        // full info stack (title + overview + cast/director + two
+        // action rows) needs more, instead of clipping at the top
+        // under `justify_end`. `justify_end` sits on this flex
+        // container (not on an `h_full` wrapper): a percentage
+        // `min_h_full` wrapper would resolve against this
+        // content-sized parent's indefinite height, while the flex
+        // owner heights the container at `max(min_h, content)` and
+        // bottom-anchors the wrapper whenever the `min_h` wins.
+        // Absolute layers (`inset_0`) size against the final,
+        // possibly grown, container box.
+        .relative()
+        .flex()
+        .flex_col()
+        .justify_end()
+        .min_h(gpui_kit::rems(21.25))
+        .overflow_hidden()
+        .child(background_layer)
+        // Left scrim (90deg): HERO_SCRIM .88→.10 (two-stop API; the
+        // frame's .58 mid stop has no GPUI equivalent).
+        .child(
+            div()
+                .absolute()
+                .inset_0()
+                .bg(gpui_kit::linear_gradient(
+                    90.,
+                    gpui_kit::linear_color_stop(
+                        rgb(HERO_SCRIM).alpha(HERO_SCRIM_LEFT_START_ALPHA),
+                        0.,
+                    ),
+                    gpui_kit::linear_color_stop(
+                        rgb(HERO_SCRIM).alpha(HERO_SCRIM_LEFT_END_ALPHA),
+                        1.,
+                    ),
+                )),
+        )
+        // Bottom scrim (180deg): transparent→.52.
+        .child(
+            div()
+                .absolute()
+                .inset_0()
+                .bg(gpui_kit::linear_gradient(
+                    180.,
+                    gpui_kit::linear_color_stop(rgb(HERO_SCRIM).alpha(0.), 0.),
+                    gpui_kit::linear_color_stop(
+                        rgb(HERO_SCRIM).alpha(HERO_SCRIM_BOTTOM_END_ALPHA),
+                        1.,
+                    ),
+                )),
+        )
+        .child(
+            v_flex()
+                .relative()
+                .p_8()
+                .child(info_block(
+                    media,
+                    meta,
+                    in_watchlist,
+                    rating,
+                    play_label,
+                    on_play,
+                    on_toggle_watchlist,
+                    on_rate,
+                    on_report,
+                    cx,
+                )),
+        )
 }
 
 /// Render details for `media` (`None` → empty state).
@@ -496,40 +598,49 @@ pub fn render(
     on_report: ReportHandler,
     cx: &mut App,
 ) -> impl IntoElement {
-    let mut page = v_flex().gap_4().p_6();
     let Some(media) = media else {
-        return page.child(empty_state(
+        // No hero without a title: the empty state keeps the plain
+        // padded page (B7e flush restructure applies only to `Some`).
+        return v_flex().gap_4().p_6().child(empty_state_with_icon(
             "No title selected",
             "Open a movie or series from Home, Explore or Search to see its details here.",
+            IconName::Clapperboard,
+            None,
             cx,
         ));
     };
 
-    let mut meta = vec![media.source_label.clone()];
+    let mut meta = vec![MetaEntry::Text(media.source_label.clone())];
     if let Some(year) = media.year {
-        meta.push(year.to_string());
+        meta.push(MetaEntry::Text(year.to_string()));
     }
-    meta.push(media.kind_label.clone());
+    meta.push(MetaEntry::Text(media.kind_label.clone()));
     if let Some(episode) = &media.episode_label {
-        meta.push(episode.clone());
+        meta.push(MetaEntry::Text(episode.clone()));
     }
     if let Some(quality) = media.quality {
-        meta.push(format!("{quality}p"));
+        meta.push(MetaEntry::Text(format!("{quality}p")));
     }
     if media.seeds > 0 {
-        meta.push(format!("{} seeds", media.seeds));
+        meta.push(MetaEntry::Text(format!("{} seeds", media.seeds)));
     }
     if let Some(rating) = media.rating {
-        meta.push(format!("{rating:.1}/10"));
+        meta.push(MetaEntry::Rating(rating));
     }
     if !media.genres.is_empty() {
-        meta.push(media.genres.join(", "));
+        meta.push(MetaEntry::Text(media.genres.join(", ")));
     }
 
     let play_label = play_button_label(resume_position(
         resume_positions,
         media.episode_label.as_deref(),
     ));
+
+    // Flush hero (B7e, B7c home pattern): the outer column carries
+    // no page padding so the hero spans the full content width;
+    // everything below it sits in one padded inner column.
+    let mut page = v_flex().gap_4();
+    let mut body = v_flex().gap_4().px_6().pb_6();
 
     page = page.child(render_hero(
         media,
@@ -545,7 +656,7 @@ pub fn render(
     ));
 
     if media.play_target.is_none() {
-        page = page.child(
+        body = body.child(
             div()
                 .text_xs()
                 .text_color(cx.theme().muted_foreground)
@@ -553,7 +664,7 @@ pub fn render(
         );
     }
     if let Some(path) = local_copy {
-        page = page.child(
+        body = body.child(
             div()
                 .text_sm()
                 .text_color(cx.theme().muted_foreground)
@@ -562,7 +673,7 @@ pub fn render(
     }
     // Issue #59: add/remove this title in the user's collections (the
     // section always offers create-and-add, never a dead control).
-    page = page.child(collections_section(
+    body = body.child(collections_section(
         media,
         collections,
         collection_new_name_input,
@@ -570,7 +681,7 @@ pub fn render(
         cx,
     ));
     if media.kind_label == "series" {
-        page = page.child(render_episodes(
+        body = body.child(render_episodes(
             media,
             episodes,
             episodes_loading,
@@ -580,13 +691,13 @@ pub fn render(
             cx,
         ));
     }
-    page = page.child(
+    body = body.child(
         div()
             .text_sm()
             .text_color(cx.theme().muted_foreground)
             .child("Episode lists, watched status and next episode come from your play history and TVMaze."),
     );
-    page
+    page.child(body)
 }
 
 /// The playable ref for one episode of `media`'s series.
@@ -614,16 +725,78 @@ fn episode_media_ref(media: &MediaRef, season: u32, episode: u32) -> MediaRef {
 /// are cached) — so a blocked or never-fetched still yields `None`
 /// here. The remote URL is never handed to an image element, and
 /// `cached` is a filesystem stat, safe to call during render (unlike
-/// the blocking `fetch`). `None` (no URL, or no cache hit) renders the
-/// row exactly as before, with no placeholder art.
+/// the blocking `fetch`). `None` (no URL, or no cache hit) renders
+/// the designed gradient+initial tile (B7e/B4) in the same slot.
 fn episode_thumbnail_path(episode: &EpisodeView) -> Option<PathBuf> {
     episode.image.as_deref().and_then(artwork_service::cached)
 }
 
-/// One episode row: thumbnail (when cached artwork exists), number,
-/// title, watched marker, and per-episode Play (same SxxExx target
-/// token as "Play next episode") when the series has a confirmed
-/// playable source.
+/// Episode tile, always rendered (B7e/B4 choice 5): B4 measure
+/// 80×45px = rems(5)×rems(2.8125). A cached moderated still
+/// (issue #24, see `episode_thumbnail_path`) covers the tile;
+/// otherwise the designed fallback — a 180deg sidebar→secondary
+/// gradient with the centred series initial at 35% foreground
+/// (details-series.svg tiles: 20px bold "D" at opacity 0.35).
+/// Never a remote URL, never a bare empty slot.
+fn episode_tile(media: &MediaRef, episode: &EpisodeView, cx: &mut App) -> AnyElement {
+    episode_thumbnail_path(episode).map_or_else(
+        || {
+            let initial = media
+                .title
+                .chars()
+                .find(|c| c.is_alphanumeric())
+                .unwrap_or('•')
+                .to_uppercase()
+                .to_string();
+            div()
+                .w(gpui_kit::rems(5.))
+                .h(gpui_kit::rems(2.8125))
+                .flex_shrink_0()
+                .rounded_lg()
+                .border_1()
+                .border_color(cx.theme().border)
+                .overflow_hidden()
+                .bg(gpui_kit::linear_gradient(
+                    180.,
+                    gpui_kit::linear_color_stop(cx.theme().sidebar, 0.),
+                    gpui_kit::linear_color_stop(cx.theme().secondary, 1.),
+                ))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(
+                    div()
+                        .text_size(gpui_kit::rems(1.25))
+                        .font_bold()
+                        .text_color(cx.theme().foreground.alpha(0.35))
+                        .child(initial),
+                )
+                .into_any_element()
+        },
+        |thumb_path| {
+            div()
+                .w(gpui_kit::rems(5.))
+                .h(gpui_kit::rems(2.8125))
+                .flex_shrink_0()
+                .rounded_lg()
+                .border_1()
+                .border_color(cx.theme().border)
+                .overflow_hidden()
+                .child(
+                    gpui_kit::img(thumb_path)
+                        .w_full()
+                        .h_full()
+                        .object_fit(gpui_kit::ObjectFit::Cover),
+                )
+                .into_any_element()
+        },
+    )
+}
+
+/// One episode row: thumbnail tile (cached still when present, else
+/// the B4 gradient+series-initial tile), number, title, watched
+/// marker, and per-episode Play (same SxxExx target token as "Play
+/// next episode") when the series has a confirmed playable source.
 fn render_episode_row(
     media: &MediaRef,
     episode: &EpisodeView,
@@ -643,28 +816,7 @@ fn render_episode_row(
         .px_3()
         .py_2()
         .hover(|this| this.bg(cx.theme().secondary));
-    // Episode still (issue #24): a small fixed-size thumbnail left of
-    // the episode number, only when the moderated artwork cache holds
-    // the file (see episode_thumbnail_path). No image -> no element at
-    // all, so the row keeps its honest no-thumbnail layout.
-    if let Some(thumb_path) = episode_thumbnail_path(episode) {
-        row = row.child(
-            div()
-                .w_20()
-                .h_12()
-                .flex_shrink_0()
-                .rounded_lg()
-                .border_1()
-                .border_color(cx.theme().border)
-                .overflow_hidden()
-                .child(
-                    gpui_kit::img(thumb_path)
-                        .w_full()
-                        .h_full()
-                        .object_fit(gpui_kit::ObjectFit::Cover),
-                ),
-        );
-    }
+    row = row.child(episode_tile(media, episode, cx));
     row = row
         .child(
             div()
@@ -700,11 +852,13 @@ fn render_episode_row(
         );
     }
     if watched {
+        // B4 choice 8: amber semibold marker (was muted plain xs).
         row = row.child(
             div()
                 .flex_shrink_0()
                 .text_xs()
-                .text_color(cx.theme().muted_foreground)
+                .font_semibold()
+                .text_color(cx.theme().primary)
                 .child("Watched"),
         );
     }
@@ -719,11 +873,20 @@ fn render_episode_row(
             .ghost()
             .small()
             .icon(IconName::Play)
-            .label("Play")
+            .label("PLAY")
             .on_click(move |_, window, cx| play(ep_media.clone(), window, cx)),
         );
     }
     row
+}
+
+/// `"Next up: S{season:02}E{episode:02}"`, plus ` — {title}` only when
+/// a title is present (mirrors player.rs's `up_next_label` shape).
+fn next_up_label(season: u32, episode: u32, title: Option<&str>) -> String {
+    title.filter(|title| !title.trim().is_empty()).map_or_else(
+        || format!("Next up: S{season:02}E{episode:02}"),
+        |title| format!("Next up: S{season:02}E{episode:02} — {title}"),
+    )
 }
 
 /// Seasons/episodes section for series details.
@@ -772,10 +935,6 @@ fn render_episodes(
         );
     }
     if let Some(next) = next_unwatched(series) {
-        let next_title = next
-            .title
-            .clone()
-            .unwrap_or_else(|| format!("S{:02}E{:02}", next.season, next.episode));
         let mut next_row = h_flex().gap_3().child(
             div()
                 .flex_1()
@@ -783,9 +942,10 @@ fn render_episodes(
                 .text_sm()
                 .font_semibold()
                 .text_color(cx.theme().primary)
-                .child(format!(
-                    "Next up: S{:02}E{:02} — {next_title}",
-                    next.season, next.episode
+                .child(next_up_label(
+                    next.season,
+                    next.episode,
+                    next.title.as_deref(),
                 )),
         );
         // Playable only when the series itself has a confirmed source;
@@ -794,11 +954,12 @@ fn render_episodes(
             let next_media = episode_media_ref(media, next.season, next.episode);
             let play = on_play.clone();
             next_row = next_row.child(
-                Button::new("details-next-episode")
-                    .primary()
+                // Cream extended to Play-next (B4 choice 1 / B6 A15):
+                // shared cream_button pattern, caps label, id kept.
+                cream_button("details-next-episode", cx)
                     .small()
                     .icon(IconName::Play)
-                    .label("Play next episode")
+                    .label("PLAY NEXT EPISODE")
                     .on_click(move |_, window, cx| play(next_media.clone(), window, cx)),
             );
         }
@@ -1005,5 +1166,20 @@ mod tests {
             }),
             "Season 1 — 0/0 watched"
         );
+    }
+
+    #[test]
+    fn next_up_label_includes_title_when_present() {
+        assert_eq!(
+            next_up_label(1, 3, Some("The Night Shift")),
+            "Next up: S01E03 — The Night Shift"
+        );
+    }
+
+    #[test]
+    fn next_up_label_omits_title_when_absent_or_empty() {
+        assert_eq!(next_up_label(1, 3, None), "Next up: S01E03");
+        assert_eq!(next_up_label(1, 3, Some("")), "Next up: S01E03");
+        assert_eq!(next_up_label(2, 11, None), "Next up: S02E11");
     }
 }
