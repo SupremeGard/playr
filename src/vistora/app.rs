@@ -3066,6 +3066,77 @@ impl PlayerShellState {
         self.player_subtitle_lang = None;
         self.player_subtitle_explicit = false;
     }
+
+    /// Supersede the previous served session (#84 slice 22):
+    /// take its close handle for the shell to close, drop its
+    /// live-stats cell, and bump the serve generation
+    /// (saturating), returning the handle and the new generation.
+    ///
+    /// The shell closes the returned handle, cleans the tracked
+    /// remux, and records the outgoing session's facts — which
+    /// read the still-old `player_media` — before seeding the new
+    /// session, so the generation bump stays before that
+    /// recording and the captured generation is read after the
+    /// bump, exactly as the inline remux head did.
+    fn supersede_previous(&mut self) -> (Option<playback_service::ServeCloseHandle>, u64) {
+        let served = self.served_player.take();
+        self.served_live_stats = None;
+        self.serve_generation = self.serve_generation.saturating_add(1);
+        (served, self.serve_generation)
+    }
+
+    /// Finish starting an embedded session (#84 slice 22: the
+    /// tail of `open_embedded_player_url` after the `player_state`
+    /// assignment, moved verbatim).
+    ///
+    /// Arms the audio-track seed and the fresh subtitle-session
+    /// state, re-baselines every gesture counter and IPC/debounce
+    /// record for the fresh page, clears the completion latch and
+    /// any armed Up-Next, stamps the session start, applies the
+    /// seeded rate, arms the prefs apply (stage `1`), and stores
+    /// the pending resume position the shell looked up.
+    fn finish_embedded_start(
+        &mut self,
+        audio_seed_pending: bool,
+        subtitle_lang: Option<String>,
+        rate: f32,
+        pending_resume: Option<f64>,
+    ) {
+        // Audio seed (issue #55): applied lazily on the first poll
+        // reporting a positive track count (see the polling handler);
+        // unknown counts never apply it.
+        self.player_audio_track_seed_pending = audio_seed_pending;
+        // Fresh subtitle session state (see the view fields): the
+        // auto-chosen track alone must not record a pref at close.
+        self.player_subtitle_lang = subtitle_lang;
+        self.player_subtitle_explicit = false;
+        // Fresh page (fresh-build or `load_url` reuse alike: both
+        // funnel through this tail): its gesture counters restart
+        // at 0, so re-baseline here and drop any IPC dedup record
+        // from the previous page. The first poll then compares
+        // against 0 and cannot phantom-fire.
+        self.last_esc_seq = 0;
+        self.last_fs_seq = 0;
+        self.last_spd_seq = 0;
+        self.last_nxt_seq = 0;
+        self.last_prv_seq = 0;
+        self.player_completed = false;
+        self.up_next_pending = None;
+        // Session start for the `watched_secs` recorded at close
+        // (#53): stamped here, in the common tail every embedded
+        // session start funnels through, before polling begins.
+        self.player_session_started_at = Some(Instant::now());
+        self.player_rate = rate;
+        self.last_ipc_at = None;
+        self.last_back_at = None;
+        self.last_fullscreen_at = None;
+        self.last_cycle_speed_at = None;
+        self.last_episode_nav_at = None;
+        // Apply the seeded volume/muted/speed to the fresh page on
+        // the first poll (see `handle_polled_player_snapshot`).
+        self.player_prefs_apply_stage = 1;
+        self.pending_resume_secs = pending_resume;
+    }
 }
 
 /// Settings-form state (issue #84 slice 7: extracted
@@ -5714,14 +5785,12 @@ impl VistoraView {
     /// completion (player closed / another play started meanwhile) a
     /// no-op.
     fn start_local_remux(&mut self, media: &MediaRef, target: &str, cx: &mut Context<Self>) {
-        if let Some(handle) = self.player_ctl.served_player.take() {
+        let (served, generation) = self.player_ctl.supersede_previous();
+        if let Some(handle) = served {
             handle.close();
         }
-        self.player_ctl.served_live_stats = None;
         // Superseding the previous session: its remux output is done.
         self.player_ctl.cleanup_tracked_remux();
-        self.player_ctl.serve_generation = self.player_ctl.serve_generation.saturating_add(1);
-        let generation = self.player_ctl.serve_generation;
         self.record_outgoing_session_facts(cx);
         self.player_ctl.player_media = Some(media.clone());
         self.player_ctl.player_completed = false;
@@ -6264,14 +6333,24 @@ impl VistoraView {
             has_prev_episode,
             ..PlayerUiState::default()
         };
-        // Audio seed (issue #55): applied lazily on the first poll
-        // reporting a positive track count (see the polling handler);
-        // unknown counts never apply it.
-        self.player_ctl.player_audio_track_seed_pending = audio_track.is_some();
-        // Fresh subtitle session state (see the view fields): the
-        // auto-chosen track alone must not record a pref at close.
-        self.player_ctl.player_subtitle_lang = subtitle_lang;
-        self.player_ctl.player_subtitle_explicit = false;
+        // Saved resume position for this title/episode, applied by the
+        // polling loop once a positive duration arrives (see
+        // `pending_resume_secs`). The lookup is a synchronous read +
+        // parse of the small history JSON (a few KB), acceptable on
+        // the UI thread here like the settings load; positions of 3s
+        // or less already come back as `None`, and the filter repeats
+        // the guard in case that ever changes. Positions beyond
+        // `u32::MAX` seconds are ignored rather than wrapping.
+        let pending_resume =
+            history_service::resume_position_secs(&media.title, media.episode_label.as_deref())
+                .filter(|secs| *secs > 3)
+                .and_then(|secs| u32::try_from(secs).ok().map(f64::from));
+        self.player_ctl.finish_embedded_start(
+            audio_track.is_some(),
+            subtitle_lang,
+            speed,
+            pending_resume,
+        );
         if let Some(note) = &subtitle_error {
             tracing::warn!("subtitles unavailable for “{}”: {note}", media.title);
             self.set_status_error(format!("Subtitles unavailable: {note}"));
@@ -6281,47 +6360,10 @@ impl VistoraView {
         // PLAYER_CONTEXT keys (space/arrows/f/m/escape) to dispatch;
         // otherwise they only work after chrome takes focus.
         self.focus.focus(window, cx);
-        // Fresh page (fresh-build or `load_url` reuse alike: both
-        // funnel through this tail): its gesture counters restart
-        // at 0, so re-baseline here and drop any IPC dedup record
-        // from the previous page. The first poll then compares
-        // against 0 and cannot phantom-fire.
-        self.player_ctl.last_esc_seq = 0;
-        self.player_ctl.last_fs_seq = 0;
-        self.player_ctl.last_spd_seq = 0;
-        self.player_ctl.last_nxt_seq = 0;
-        self.player_ctl.last_prv_seq = 0;
-        self.player_ctl.player_completed = false;
-        self.player_ctl.up_next_pending = None;
-        // Session start for the `watched_secs` recorded at close
-        // (#53): stamped here, in the common tail every embedded
-        // session start funnels through, before polling begins.
-        self.player_ctl.player_session_started_at = Some(Instant::now());
-        self.player_ctl.player_rate = speed;
-        self.player_ctl.last_ipc_at = None;
-        self.player_ctl.last_back_at = None;
-        self.player_ctl.last_fullscreen_at = None;
-        self.player_ctl.last_cycle_speed_at = None;
-        self.player_ctl.last_episode_nav_at = None;
-        // Apply the seeded volume/muted/speed to the fresh page on
-        // the first poll (see `handle_polled_player_snapshot`).
-        self.player_ctl.player_prefs_apply_stage = 1;
         // Verified-list flags are seeded above from the loaded list
         // when available; otherwise resolve them in the background
         // (issue #36) — unknown stays hidden until verified.
         self.maybe_spawn_episode_nav_flag_resolve(cx);
-        // Saved resume position for this title/episode, applied by the
-        // polling loop once a positive duration arrives (see
-        // `pending_resume_secs`). The lookup is a synchronous read +
-        // parse of the small history JSON (a few KB), acceptable on
-        // the UI thread here like the settings load; positions of 3s
-        // or less already come back as `None`, and the filter repeats
-        // the guard in case that ever changes. Positions beyond
-        // `u32::MAX` seconds are ignored rather than wrapping.
-        self.player_ctl.pending_resume_secs =
-            history_service::resume_position_secs(&media.title, media.episode_label.as_deref())
-                .filter(|secs| *secs > 3)
-                .and_then(|secs| u32::try_from(secs).ok().map(f64::from));
         self.start_player_polling(cx);
         self.start_player_ipc_task(cx);
         cx.notify();
@@ -13021,6 +13063,192 @@ mod tests {
         assert!(state.served_player.is_none(), "served player taken");
         assert_eq!(state.serve_generation, 6, "generation bumps once");
         assert_eq!(state.player_rate, 2.0, "rate param applied");
+    }
+
+    #[test]
+    fn player_shell_state_supersede_previous_returns_handle_and_bumps_generation() {
+        let mut state = player_shell_state_fixture();
+        state.serve_generation = 5;
+        state.served_player = Some(super::playback_service::ServeCloseHandle::none());
+        state.served_live_stats = Some(std::sync::Arc::new(std::sync::Mutex::new(None)));
+        state.player_media = Some(MediaRef::default());
+
+        let (served, generation) = state.supersede_previous();
+
+        let handle = served.expect("served handle returned to the shell");
+        handle.close();
+        assert_eq!(generation, 6, "returned generation is the bumped one");
+        assert_eq!(state.serve_generation, 6, "generation bumps once");
+        assert!(state.served_player.is_none(), "served player taken");
+        assert!(state.served_live_stats.is_none(), "live stats cleared");
+        assert!(
+            state.player_media.is_some(),
+            "still-old media preserved for the outgoing-facts recording"
+        );
+    }
+
+    #[test]
+    fn player_shell_state_supersede_previous_without_handle_returns_none_and_bumps() {
+        let mut state = player_shell_state_fixture();
+        state.serve_generation = 5;
+
+        let (served, generation) = state.supersede_previous();
+
+        assert!(served.is_none(), "no served player to return");
+        assert_eq!(generation, 6, "returned generation is the bumped one");
+        assert_eq!(state.serve_generation, 6, "generation bumps once");
+        assert!(state.served_player.is_none(), "served player stays taken");
+        assert!(state.served_live_stats.is_none(), "live stats stay None");
+    }
+
+    #[test]
+    fn player_shell_state_finish_embedded_start_applies_some_params_and_resets_marks() {
+        let now = Instant::now();
+        let mut state = player_shell_state_fixture();
+        state.last_esc_seq = 3;
+        state.last_fs_seq = 4;
+        state.last_spd_seq = 5;
+        state.last_nxt_seq = 6;
+        state.last_prv_seq = 7;
+        state.last_ipc_at = Some((1, now));
+        state.last_back_at = Some(now);
+        state.last_fullscreen_at = Some(now);
+        state.last_cycle_speed_at = Some(now);
+        state.last_episode_nav_at = Some(now);
+        state.player_completed = true;
+        state.up_next_pending = Some(super::UpNextPending::new(MediaRef::default(), 5, now, 10));
+        state.player_prefs_apply_stage = 2;
+        state.player_rate = 9.9;
+        state.player_subtitle_lang = Some("en".to_string());
+        state.player_subtitle_explicit = true;
+        state.player_audio_track_seed_pending = false;
+        state.pending_resume_secs = None;
+        state.player_session_started_at = None;
+
+        state.finish_embedded_start(true, Some("fr".to_string()), 1.25, Some(42.0));
+
+        assert!(
+            state.player_audio_track_seed_pending,
+            "audio seed pending param applied"
+        );
+        assert_eq!(
+            state.player_subtitle_lang,
+            Some("fr".to_string()),
+            "subtitle lang param applied"
+        );
+        assert!(
+            !state.player_subtitle_explicit,
+            "subtitle explicit cleared for the fresh session"
+        );
+        assert_eq!(state.last_esc_seq, 0, "last_esc_seq re-baselined");
+        assert_eq!(state.last_fs_seq, 0, "last_fs_seq re-baselined");
+        assert_eq!(state.last_spd_seq, 0, "last_spd_seq re-baselined");
+        assert_eq!(state.last_nxt_seq, 0, "last_nxt_seq re-baselined");
+        assert_eq!(state.last_prv_seq, 0, "last_prv_seq re-baselined");
+        assert!(!state.player_completed, "completion latch cleared");
+        assert!(state.up_next_pending.is_none(), "up-next pending cleared");
+        assert!(
+            state.player_session_started_at.is_some(),
+            "session start stamped"
+        );
+        assert_eq!(state.player_rate, 1.25, "rate param applied");
+        assert!(state.last_ipc_at.is_none(), "ipc dedup record cleared");
+        assert!(state.last_back_at.is_none(), "back debounce cleared");
+        assert!(
+            state.last_fullscreen_at.is_none(),
+            "fullscreen debounce cleared"
+        );
+        assert!(
+            state.last_cycle_speed_at.is_none(),
+            "cycle-speed debounce cleared"
+        );
+        assert!(
+            state.last_episode_nav_at.is_none(),
+            "episode-nav debounce cleared"
+        );
+        assert_eq!(state.player_prefs_apply_stage, 1, "prefs stage armed");
+        assert_eq!(
+            state.pending_resume_secs,
+            Some(42.0),
+            "pending resume param applied"
+        );
+    }
+
+    #[test]
+    fn player_shell_state_finish_embedded_start_applies_none_params_and_clears_old_values() {
+        let now = Instant::now();
+        let mut state = player_shell_state_fixture();
+        state.last_esc_seq = 3;
+        state.last_fs_seq = 4;
+        state.last_spd_seq = 5;
+        state.last_nxt_seq = 6;
+        state.last_prv_seq = 7;
+        state.last_ipc_at = Some((1, now));
+        state.last_back_at = Some(now);
+        state.last_fullscreen_at = Some(now);
+        state.last_cycle_speed_at = Some(now);
+        state.last_episode_nav_at = Some(now);
+        state.player_completed = true;
+        state.up_next_pending = Some(super::UpNextPending::new(MediaRef::default(), 5, now, 10));
+        state.player_prefs_apply_stage = 2;
+        state.player_rate = 9.9;
+        state.player_subtitle_lang = Some("en".to_string());
+        state.player_subtitle_explicit = true;
+        state.player_audio_track_seed_pending = true;
+        state.pending_resume_secs = Some(99.0);
+        state.player_session_started_at = None;
+
+        state.finish_embedded_start(false, None, 2.5, None);
+
+        assert!(
+            !state.player_audio_track_seed_pending,
+            "audio seed pending param applied"
+        );
+        assert!(
+            state.player_subtitle_lang.is_none(),
+            "subtitle lang param applied"
+        );
+        assert!(
+            !state.player_subtitle_explicit,
+            "subtitle explicit cleared for the fresh session"
+        );
+        assert_eq!(
+            (
+                state.last_esc_seq,
+                state.last_fs_seq,
+                state.last_spd_seq,
+                state.last_nxt_seq,
+                state.last_prv_seq
+            ),
+            (0, 0, 0, 0, 0),
+            "gesture counters re-baselined"
+        );
+        assert!(!state.player_completed, "completion latch cleared");
+        assert!(state.up_next_pending.is_none(), "up-next pending cleared");
+        assert!(
+            state.player_session_started_at.is_some(),
+            "session start stamped"
+        );
+        assert_eq!(state.player_rate, 2.5, "rate param applied");
+        assert!(state.last_ipc_at.is_none(), "ipc dedup record cleared");
+        assert!(state.last_back_at.is_none(), "back debounce cleared");
+        assert!(
+            state.last_fullscreen_at.is_none(),
+            "fullscreen debounce cleared"
+        );
+        assert!(
+            state.last_cycle_speed_at.is_none(),
+            "cycle-speed debounce cleared"
+        );
+        assert!(
+            state.last_episode_nav_at.is_none(),
+            "episode-nav debounce cleared"
+        );
+        assert_eq!(state.player_prefs_apply_stage, 1, "prefs stage armed");
+        assert!(
+            state.pending_resume_secs.is_none(),
+            "pending resume param applied"
+        );
     }
 
     #[test]
