@@ -51,7 +51,7 @@ fn resume_position(map: &HashMap<String, u64>, episode_label: Option<&str>) -> O
         .filter(|secs| *secs > 3)
 }
 
-/// `"Resume at {m:ss}"` for a resume position over 3 seconds, else empty.
+/// `"Resume at {mm:ss}"` for a resume position over 3 seconds, else empty.
 /// Mirrors home.rs's hero chip text (and its `format_position` shape);
 /// the near-end case is settled at apply time in the player, so any
 /// position the history layer accepted is labelled here.
@@ -925,8 +925,8 @@ mod tests {
         assert_eq!(play_button_label(None), "Play");
         assert_eq!(play_button_label(Some(0)), "Play");
         assert_eq!(play_button_label(Some(3)), "Play");
-        assert_eq!(play_button_label(Some(4)), "Resume at 0:04");
-        assert_eq!(play_button_label(Some(65)), "Resume at 1:05");
+        assert_eq!(play_button_label(Some(4)), "Resume at 00:04");
+        assert_eq!(play_button_label(Some(65)), "Resume at 01:05");
         assert_eq!(play_button_label(Some(3661)), "Resume at 1:01:01");
     }
 
@@ -934,7 +934,7 @@ mod tests {
     fn episode_resume_label_is_empty_at_or_below_three_seconds() {
         assert_eq!(episode_resume_label(None), "");
         assert_eq!(episode_resume_label(Some(3)), "");
-        assert_eq!(episode_resume_label(Some(83)), "Resume at 1:23");
+        assert_eq!(episode_resume_label(Some(83)), "Resume at 01:23");
     }
 
     #[test]

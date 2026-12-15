@@ -550,7 +550,9 @@ pub fn completed_episode_coords(
     coords
 }
 
-/// Format a resume position as `1:23:04` (or empty when unknown).
+/// Format a resume position as `09:06` under an hour (minutes
+/// zero-padded, issue #80 B7a) or `1:23:04` at/above an hour
+/// (hours unpadded, minutes/seconds zero-padded); empty when unknown.
 #[must_use]
 pub fn format_position(position_secs: Option<u64>) -> String {
     let Some(mut secs) = position_secs else {
@@ -563,7 +565,7 @@ pub fn format_position(position_secs: Option<u64>) -> String {
     if hours > 0 {
         format!("{hours}:{minutes:02}:{seconds:02}")
     } else {
-        format!("{minutes}:{seconds:02}")
+        format!("{minutes:02}:{seconds:02}")
     }
 }
 
@@ -663,6 +665,18 @@ mod tests {
         // positioned one: candidates are only entries carrying a position.
         let entries = vec![movie("Sintel", 100, Some(100)), movie("Sintel", 999, None)];
         assert_eq!(resume_from_entries(&entries, "Sintel", None), Some(100));
+    }
+
+    #[test]
+    fn format_position_zero_pads_minutes_under_an_hour() {
+        assert_eq!(format_position(None), "");
+        assert_eq!(format_position(Some(0)), "00:00");
+        assert_eq!(format_position(Some(4)), "00:04");
+        assert_eq!(format_position(Some(65)), "01:05");
+        assert_eq!(format_position(Some(546)), "09:06");
+        assert_eq!(format_position(Some(3599)), "59:59");
+        assert_eq!(format_position(Some(3600)), "1:00:00");
+        assert_eq!(format_position(Some(3661)), "1:01:01");
     }
 
     #[test]
