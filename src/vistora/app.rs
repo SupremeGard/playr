@@ -3702,7 +3702,7 @@ impl VistoraView {
             return;
         }
         let current = ratings_service::rating_for(&self.ratings, media);
-        let result: Result<(), String> = if current == Some(value) {
+        let result: super::services::error::Result<()> = if current == Some(value) {
             ratings_service::clear(media)
         } else {
             ratings_service::set(media, value).map(|_| ())
@@ -3721,8 +3721,8 @@ impl VistoraView {
                     format!("Marked “{}” as not recommended", media.title)
                 });
             }
-            Err(message) => {
-                self.set_status_error(format!("Couldn’t update your rating: {message}"));
+            Err(error) => {
+                self.set_status_error(format!("Couldn’t update your rating: {error}"));
             }
         }
         cx.notify();

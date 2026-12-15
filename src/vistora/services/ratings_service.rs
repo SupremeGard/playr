@@ -21,7 +21,10 @@
 
 use std::path::{Path, PathBuf};
 
+use super::error::{Result, ServiceError};
 use super::MediaRef;
+use super::{profile_scoped_path, save_json_to};
+use crate::history;
 
 /// Ratings file name, beside the history/watchlist files.
 pub const RATINGS_FILE: &str = "vistora-ratings.json";
@@ -186,9 +189,11 @@ pub fn rating_for(items: &[RatingItem], media: &MediaRef) -> Option<RatingValue>
 /// `history::default_history_path`, like the watchlist path).
 #[must_use]
 pub fn ratings_path() -> PathBuf {
-    crate::history::default_history_path()
-        .parent()
-        .map_or_else(|| PathBuf::from(RATINGS_FILE), |dir| dir.join(RATINGS_FILE))
+    // `default_history_path` resolves its profile through
+    // `env_profile`; mirror that here so a valid named profile keeps
+    // its nested path. `list`/`with_mutation_path` still fail closed
+    // on an explicitly invalid env value before reaching this.
+    profile_scoped_path(RATINGS_FILE, history::env_profile().as_deref())
 }
 
 /// The ratings file for `profile`: canonical sibling for the default
@@ -196,14 +201,7 @@ pub fn ratings_path() -> PathBuf {
 /// `profiles/<slug>/vistora-ratings.json` for a valid named profile.
 #[must_use]
 pub fn ratings_path_for_profile(profile: Option<&str>) -> PathBuf {
-    crate::history::parse_profile_value(profile).map_or_else(
-        || {
-            crate::history::canonical_history_path()
-                .parent()
-                .map_or_else(|| PathBuf::from(RATINGS_FILE), |dir| dir.join(RATINGS_FILE))
-        },
-        |slug| crate::history::state_dir_for_profile(Some(&slug)).join(RATINGS_FILE),
-    )
+    profile_scoped_path(RATINGS_FILE, profile)
 }
 
 /// Load this profile's ratings; a missing/corrupt file loads as empty
@@ -335,17 +333,20 @@ fn sanitize_loaded(items: Vec<RatingItem>) -> Vec<RatingItem> {
 /// Validate a rating id for storage: trimmed, non-empty, bounded.
 ///
 /// # Errors
-/// Blank or overlong ids (a title with no stable identity can never be
-/// rated — it would collide with every other such row).
-fn validate_rating_id(raw: &str) -> Result<String, String> {
+/// `ServiceError::Message` for blank or overlong ids (a title with no
+/// stable identity can never be rated — it would collide with every
+/// other such row).
+fn validate_rating_id(raw: &str) -> Result<String> {
     let id = raw.trim();
     if id.is_empty() {
-        return Err("This title has no stable id to rate".to_string());
+        return Err(ServiceError::Message(
+            "This title has no stable id to rate".to_string(),
+        ));
     }
     if id.chars().count() > MAX_RATING_ID_CHARS {
-        return Err(format!(
+        return Err(ServiceError::Message(format!(
             "This title's id is too long to rate (max {MAX_RATING_ID_CHARS} characters)"
-        ));
+        )));
     }
     Ok(id.to_string())
 }
@@ -353,36 +354,29 @@ fn validate_rating_id(raw: &str) -> Result<String, String> {
 /// Write `items` to `path` atomically (unique O_EXCL temp + rename,
 /// issue #51); a symlinked `profiles/<slug>` ancestor of `path` is
 /// rejected before any directory creation or write.
-fn save_to(path: &Path, items: &[RatingItem]) -> Result<(), String> {
-    use std::fs;
-    crate::history::ensure_profile_containment(path)?;
-    if let Some(parent) = path.parent() {
-        if !parent.as_os_str().is_empty() {
-            fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-        }
-    }
-    let value = serde_json::Value::Array(items.iter().map(to_json).collect());
-    let text = serde_json::to_string_pretty(&value).map_err(|e| e.to_string())?;
-    crate::util::atomic_write_unique(path, format!("{text}\n").as_bytes(), false)
-        .map_err(|e| e.to_string())
+fn save_to(path: &Path, items: &[RatingItem]) -> Result<()> {
+    save_json_to(
+        path,
+        &serde_json::Value::Array(items.iter().map(to_json).collect()),
+        false,
+    )
 }
 
 /// The fail-closed mutation gate (issue #51, mirroring the collections
 /// save refusal): an explicitly invalid `$PLAYR_PROFILE` or a failed
 /// containment check refuses before any load-modify-write.
-fn with_mutation_path<T>(f: impl FnOnce(&Path) -> Result<T, String>) -> Result<T, String> {
-    if crate::history::env_profile_is_explicitly_invalid() {
-        return Err(format!(
-            "invalid profile in ${} (expected a valid slug); refusing to save to the default profile",
-            crate::history::PROFILE_ENV
-        ));
+fn with_mutation_path<T>(f: impl FnOnce(&Path) -> Result<T>) -> Result<T> {
+    if history::env_profile_is_explicitly_invalid() {
+        return Err(ServiceError::InvalidProfile {
+            env: history::PROFILE_ENV,
+        });
     }
     let path = ratings_path();
-    crate::history::validate_profile_containment(&path)?;
+    history::validate_profile_containment(&path).map_err(ServiceError::Containment)?;
     f(&path)
 }
 
-fn set_in(path: &Path, media: &MediaRef, value: RatingValue) -> Result<RatingItem, String> {
+fn set_in(path: &Path, media: &MediaRef, value: RatingValue) -> Result<RatingItem> {
     let mut item = RatingItem::new(media, value);
     item.id = validate_rating_id(&item.id)?;
     let mut items = list_from(path);
@@ -393,14 +387,16 @@ fn set_in(path: &Path, media: &MediaRef, value: RatingValue) -> Result<RatingIte
         !rating_matches(existing, &item.id, item.tmdb_id.as_deref(), &item.title)
     });
     if items.len() >= MAX_RATINGS {
-        return Err(format!("You can rate at most {MAX_RATINGS} titles"));
+        return Err(ServiceError::Message(format!(
+            "You can rate at most {MAX_RATINGS} titles"
+        )));
     }
     items.push(item.clone());
     save_to(path, &items)?;
     Ok(item)
 }
 
-fn clear_in(path: &Path, media: &MediaRef) -> Result<(), String> {
+fn clear_in(path: &Path, media: &MediaRef) -> Result<()> {
     let tmdb = tmdb_id_for(media);
     let id = media.id.trim();
     let mut items = list_from(path);
@@ -414,9 +410,12 @@ fn clear_in(path: &Path, media: &MediaRef) -> Result<(), String> {
 /// normalized title, so there is always at most one rating per title.
 ///
 /// # Errors
-/// Invalid profile/containment, a blank/overlong id, the
-/// [`MAX_RATINGS`] limit, or a write failure.
-pub fn set(media: &MediaRef, value: RatingValue) -> Result<RatingItem, String> {
+/// `ServiceError::Message` for a blank/overlong id or the
+/// [`MAX_RATINGS`] limit, `ServiceError::InvalidProfile` when
+/// `$PLAYR_PROFILE` is explicitly invalid, `ServiceError::Containment`
+/// when profile containment refuses the path, or `ServiceError::Io` /
+/// `ServiceError::Json` when the file cannot be written.
+pub fn set(media: &MediaRef, value: RatingValue) -> Result<RatingItem> {
     with_mutation_path(|path| set_in(path, media, value))
 }
 
@@ -424,8 +423,11 @@ pub fn set(media: &MediaRef, value: RatingValue) -> Result<RatingItem, String> {
 /// title) and persist. Clearing an unrated title is a persisted no-op.
 ///
 /// # Errors
-/// Invalid profile/containment or a write failure.
-pub fn clear(media: &MediaRef) -> Result<(), String> {
+/// `ServiceError::InvalidProfile` when `$PLAYR_PROFILE` is explicitly
+/// invalid, `ServiceError::Containment` when profile containment
+/// refuses the path, or `ServiceError::Io` / `ServiceError::Json`
+/// when the file cannot be written.
+pub fn clear(media: &MediaRef) -> Result<()> {
     with_mutation_path(|path| clear_in(path, media))
 }
 
@@ -433,6 +435,7 @@ pub fn clear(media: &MediaRef) -> Result<(), String> {
 mod tests {
     use std::fs;
 
+    use super::super::corrupt_backups;
     use super::*;
     use crate::vistora::services::ExternalIds;
 
@@ -449,25 +452,6 @@ mod tests {
             play_target: Some(format!("{title} target")),
             ..MediaRef::default()
         }
-    }
-
-    fn corrupt_backups(dir: &Path, file_name: &str) -> Vec<PathBuf> {
-        let prefix = format!("{file_name}.corrupt-");
-        let mut backups: Vec<PathBuf> = fs::read_dir(dir)
-            .expect("read dir")
-            .filter_map(Result::ok)
-            .map(|entry| entry.path())
-            .filter(|path| {
-                path.file_name()
-                    .and_then(|name| name.to_str())
-                    .is_some_and(|name| {
-                        name.starts_with(&prefix)
-                            && Path::new(name).extension().is_some_and(|ext| ext == "bak")
-                    })
-            })
-            .collect();
-        backups.sort();
-        backups
     }
 
     #[test]
@@ -603,7 +587,10 @@ mod tests {
             RatingValue::Like,
         )
         .expect_err("over limit");
-        assert!(error.contains("at most"), "{error}");
+        assert!(
+            matches!(&error, ServiceError::Message(text) if text.contains("at most")),
+            "{error:?}"
+        );
         assert_eq!(list_from(&path).len(), MAX_RATINGS);
 
         // Replacing an existing title at the limit still works.
@@ -670,7 +657,12 @@ mod tests {
         fs::create_dir_all(&profiles).expect("mkdir");
         std::os::unix::fs::symlink(outside.path(), profiles.join("alice")).expect("symlink");
         let path = profiles.join("alice").join(RATINGS_FILE);
-        assert!(save_to(&path, &[]).is_err());
+        let result = save_to(&path, &[]);
+        assert!(result.is_err(), "symlinked profile dir must be rejected");
+        assert!(
+            matches!(result, Err(ServiceError::Containment(_))),
+            "symlinked profile dir must fail with Containment: {result:?}"
+        );
         assert!(!outside.path().join(RATINGS_FILE).exists());
     }
 }
