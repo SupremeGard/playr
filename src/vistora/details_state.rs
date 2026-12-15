@@ -3,7 +3,8 @@
 //! methods stay in app.rs).
 
 use super::player_shell_state::{
-    autoplay_episode_coords, autoplay_episode_media_ref, loaded_series_for,
+    autoplay_episode_coords, autoplay_episode_media_ref, episode_nav_flags_from_list,
+    loaded_series_for,
 };
 use super::services::diagnostics_service::Diagnostics;
 use super::services::episode_service::{self, SeriesEpisodes};
@@ -159,6 +160,25 @@ impl DetailsState {
             )),
             None => LoadedNeighbour::NoNeighbour,
         }
+    }
+
+    /// `(has_next, has_prev)` for `media` from the already-loaded
+    /// verified episode list (issue #36); `(false, false)` for movies,
+    /// label-less plays, target-less series, or when no verified list
+    /// for the series is loaded (the background resolve may fill the
+    /// flags in after session start — see
+    /// [`super::app::VistoraView::maybe_spawn_episode_nav_flag_resolve`]).
+    pub(crate) fn episode_nav_flags(&self, media: &MediaRef) -> (bool, bool) {
+        if media.play_target.is_none() {
+            return (false, false);
+        }
+        let Some(coords) = autoplay_episode_coords(media) else {
+            return (false, false);
+        };
+        loaded_series_for(&self.episodes_state, self.selected.as_ref(), media)
+            .map_or((false, false), |series| {
+                episode_nav_flags_from_list(series, coords.0, coords.1)
+            })
     }
 
     /// Store the local-library lookup result when it still belongs

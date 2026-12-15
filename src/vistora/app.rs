@@ -47,12 +47,14 @@ use super::pages::search::SearchState;
 use super::palette_state::PaletteShellState;
 use super::player_shell_state::{
     autoplay_episode_coords, autoplay_episode_media_ref, autoplay_generation_consumed,
-    episode_nav_flags_from_list, loaded_series_for, serve_generation_is_current,
-    should_autoplay_next_episode, AudioSeed, ChromePhase, PlayerShellState, UpNextArm,
+    loaded_series_for, serve_generation_is_current, should_autoplay_next_episode, AudioSeed,
+    ChromePhase, PlayerShellState, UpNextArm,
 };
 use super::player_snapshot::{parse_player_snapshot, PlayerSnapshot};
 use super::profiles_state::{PinGateState, ProfilesState};
-use super::search_state::{SearchApplied, ShellSearchState};
+use super::search_state::{
+    run_title_search, visible_indexed_outcome, SearchApplied, ShellSearchState,
+};
 use super::services::catalog_service::{
     remove_filter_preset, CatalogFilters, ExploreSource, PagedCatalog,
 };
@@ -63,13 +65,12 @@ use super::services::command_palette::{
 use super::services::diagnostics_service;
 use super::services::episode_service;
 use super::services::history_service;
-use super::services::library_service::{self, clean_title_for_lookup, TargetKind};
+use super::services::library_service::{self, TargetKind};
 use super::services::playback_decision::{
     assess, decide, CompatStatus, Decision, FallbackReason, PlaybackMode,
 };
 use super::services::playback_service::{PlayRequest, PlaybackEvent};
 use super::services::profile_service::{self, Avatar, PinStatus, PinThrottle, PinVerify, Profile};
-use super::services::query_translation::{self, QueryKind};
 use super::services::ratings_service::{self, RatingValue};
 use super::services::remux_service;
 use super::services::report_service;
@@ -79,8 +80,8 @@ use super::services::storage_service;
 use super::services::stream_format_service::{self, EmbedPlan};
 use super::services::watchlist_service::WatchlistItem;
 use super::services::{
-    artwork_service, metadata_service, playback_service, search_service, visibility_service,
-    watchlist_service, MediaRef,
+    artwork_service, metadata_service, playback_service, visibility_service, watchlist_service,
+    MediaRef,
 };
 use super::settings_form_state::{
     store_subtitle_delay_pref, store_subtitle_size_pref, SettingsFormState,
@@ -161,174 +162,6 @@ fn grid_columns(viewport_width: gpui_kit::Pixels, sidebar_width: gpui_kit::Pixel
     columns.clamp(2, 8)
 }
 
-/// Title-search workhorse (background executor only): structured
-/// query (issue #64) drives local matches, the catalog engines (with
-/// episode context) and TMDB (title search with the single-year
-/// filter, person search for `with`/`starring`/`directed by` terms),
-/// per-source rankings preserved, then cross-source merge/dedup
-/// (local card survives a same-film collapse), safe-filtered when
-/// asked (engine hits arrive pre-filtered; this covers local copies
-/// and TMDB rows — person-search rows included, having already passed
-/// TMDB parse-time adult filtering), posters enriched last.
-///
-/// Degradations, honestly: without a TMDB key there are no TMDB rows
-/// at all (title or person); genre constraints apply post-hoc to TMDB
-/// title rows (no discover client in this slice — see
-/// `query_translation` docs); catalog hits carry no genre/cast fields,
-/// so genre/person constraints never filter them.
-fn run_title_search(
-    query: &str,
-    quality_cap: Option<u32>,
-    safe_filter: bool,
-    settings_dirs: &[String],
-) -> super::services::error::Result<Vec<MediaRef>> {
-    let structured = query_translation::translate(query, &query_translation::genre_vocab());
-    let local = library_service::search_local_structured(settings_dirs, &structured, query);
-    let catalog =
-        search_service::search_catalog_structured(&structured, query, quality_cap, !safe_filter)?;
-    let mut tmdb_refs: Vec<MediaRef> = Vec::new();
-    if metadata_service::has_api_key() {
-        let kinds: &[QueryKind] = match structured.kind {
-            Some(kind) => match kind {
-                QueryKind::Movie => &[QueryKind::Movie],
-                QueryKind::Series => &[QueryKind::Series],
-            },
-            None => &[QueryKind::Movie, QueryKind::Series],
-        };
-        let text = structured.search_text(query);
-        let year = structured.single_year();
-        for kind in kinds {
-            for title in
-                metadata_service::search_with_year(text.as_str(), kind.tmdb_media_type(), year)
-            {
-                let poster = title.poster_url.as_deref().and_then(artwork_service::fetch);
-                tmdb_refs.push(MediaRef::from_tmdb(&title, poster, None));
-            }
-        }
-        for person in &structured.person_terms {
-            for title in metadata_service::search_person(person) {
-                let poster = title.poster_url.as_deref().and_then(artwork_service::fetch);
-                tmdb_refs.push(MediaRef::from_tmdb(&title, poster, None));
-            }
-        }
-        // Post-hoc structured constraints for TMDB rows: year (ranges
-        // TMDB's single-year param cannot express), kind (person rows
-        // come from both catalogues), genre (title rows carry genre
-        // ids; there is no discover endpoint in this client yet).
-        tmdb_refs.retain(|media| structured.tmdb_passes(media));
-    }
-    let mut hits = query_translation::merge_search_results(local, catalog, tmdb_refs);
-    // Display moderation (fail-closed): `safe_filter` is the caller's
-    // `!admin_override()`, so `!safe_filter` is the admin lift; engine
-    // hits it pre-filtered cover the catalog, this covers the local
-    // copies and TMDB rows (blank/denylisted/tainted rows included).
-    visibility_service::retain_visible_media_refs(&mut hits, !safe_filter);
-    enrich_posters(&mut hits, 24);
-    Ok(hits)
-}
-
-/// Best-effort remote poster enrichment for hits without artwork.
-/// Chain: TMDB (exact title/kind/year match, when a key is configured) -> TVMaze
-/// (series, keyless) -> Wikipedia lead image (keyless). Local sidecars
-/// (already resolved by the library service) always win over all three.
-///
-/// `budget` counts *unique* lookups: torrent variants of the same film
-/// (dozens of "Spider-Man: No Way Home" releases) share one lookup and
-/// one artwork download via the cache keyed by (kind, year, clean
-/// title). Blocking network — background executor only.
-fn enrich_posters(hits: &mut [MediaRef], budget: usize) {
-    let mut remaining = budget;
-    let mut cache: std::collections::HashMap<String, Option<(String, f64)>> =
-        std::collections::HashMap::new();
-    for hit in hits.iter_mut() {
-        if hit.poster_path.is_some() {
-            continue;
-        }
-        let kind = if hit.kind_label == "series" {
-            "tv"
-        } else {
-            "movie"
-        };
-        let query = clean_title_for_lookup(&hit.title);
-        if query.is_empty() {
-            continue;
-        }
-        let key = format!("{kind}|{:?}|{}", hit.year, query.to_lowercase());
-        let resolved = if let Some(cached) = cache.get(&key) {
-            cached.clone()
-        } else {
-            if remaining == 0 {
-                continue;
-            }
-            remaining -= 1;
-            let found = lookup_remote_poster(&query, hit.year, kind);
-            cache.insert(key, found.clone());
-            found
-        };
-        if let Some((url, rating)) = resolved {
-            hit.poster_path = artwork_service::fetch(&url);
-            if hit.rating.is_none() && rating > 0.0 {
-                hit.rating = Some(rating);
-            }
-        }
-    }
-}
-
-/// The poster-bearing TMDB result that is exactly the queried title:
-/// normalized-title equality (via [`crate::util::normalize`], the same
-/// helper the recommender keys on), kind equality (`series` counts as
-/// `tv`), and year equality when both sides know a year. Anything else
-/// — a poster-bearing result for a different title, year, or kind — is
-/// not a fallback (issue #50); the caller stays monogram instead of
-/// showing the wrong poster. Pure: no network.
-fn exact_tmdb_poster<'a>(
-    results: &'a [metadata_service::TmdbTitle],
-    query: &str,
-    year: Option<i64>,
-    kind: &str,
-) -> Option<&'a metadata_service::TmdbTitle> {
-    fn normalized_kind(value: &str) -> Option<&'static str> {
-        match value.trim().to_ascii_lowercase().as_str() {
-            "movie" => Some("movie"),
-            "tv" | "series" => Some("tv"),
-            _ => None,
-        }
-    }
-    let wanted_kind = normalized_kind(kind)?;
-    let wanted_title = crate::util::normalize(query);
-    if wanted_title.is_empty() {
-        return None;
-    }
-    results.iter().find(|title| {
-        title.poster_url.is_some()
-            && normalized_kind(&title.media_type) == Some(wanted_kind)
-            && crate::util::normalize(&title.title) == wanted_title
-            && match (year, title.year) {
-                (Some(want), Some(got)) => want == got,
-                _ => true,
-            }
-    })
-}
-
-/// One remote poster lookup: TMDB -> TVMaze (series) -> Wikipedia.
-/// Returns `(poster_url, rating)` (rating 0.0 when the source has none).
-fn lookup_remote_poster(query: &str, year: Option<i64>, kind: &str) -> Option<(String, f64)> {
-    if metadata_service::has_api_key() {
-        let results = metadata_service::search(query, kind);
-        if let Some(title) = exact_tmdb_poster(&results, query, year, kind) {
-            if let Some(url) = &title.poster_url {
-                return Some((url.clone(), title.rating));
-            }
-        }
-    }
-    if kind == "tv" {
-        if let Some(url) = episode_service::show_poster_url(query) {
-            return Some((url, 0.0));
-        }
-    }
-    metadata_service::wikipedia_poster_url(query, year, kind).map(|url| (url, 0.0))
-}
-
 /// Percent-encoded `file:///` URL for a local path (Windows-safe:
 /// backslashes become slashes, spaces/non-ASCII are encoded).
 fn file_url_for_path(path: &str) -> String {
@@ -401,29 +234,6 @@ fn mark_unavailable_by_id(items: &mut [MediaRef], id: &str) {
         if item.id == id {
             item.available = false;
         }
-    }
-}
-
-/// Moderation-filter a finished indexed scan for display
-/// (issues #58/#62): adult file names stay out of the library page,
-/// posters enrich, and the scan sizes are pruned to the visible
-/// rows' ids so duplicate grouping only ever sees display-filtered
-/// files. Runs on the background executor (poster enrichment does
-/// network/filesystem work); a cancelled scan passes through.
-fn visible_indexed_outcome(
-    outcome: library_service::IndexedScanOutcome,
-    allow_override: bool,
-) -> library_service::IndexedScanOutcome {
-    match outcome {
-        library_service::IndexedScanOutcome::Complete(mut items, scan_report, mut sizes) => {
-            visibility_service::retain_visible_media_refs(&mut items, allow_override);
-            enrich_posters(&mut items, 16);
-            let visible_ids: std::collections::HashSet<&str> =
-                items.iter().map(|item| item.id.as_str()).collect();
-            sizes.retain(|id, _size| visible_ids.contains(id.as_str()));
-            library_service::IndexedScanOutcome::Complete(items, scan_report, sizes)
-        }
-        cancelled @ library_service::IndexedScanOutcome::Cancelled => cancelled,
     }
 }
 
@@ -3009,7 +2819,7 @@ impl VistoraView {
         // state sequence below changes nothing observable.
         let (volume, muted, speed, _audio_track, subtitle_size, subtitle_delay) =
             seeded_player_prefs(&self.settings_ctl.settings);
-        let (has_next_episode, has_prev_episode) = self.episode_nav_flags_for(media);
+        let (has_next_episode, has_prev_episode) = self.details_ctl.episode_nav_flags(media);
         self.player_ctl.present_not_embeddable(media, speed);
         self.library_ctl.set_duplicate_hash_playback_blocked(false);
         self.player_ctl.cleanup_tracked_remux();
@@ -3114,7 +2924,7 @@ impl VistoraView {
         self.player_ctl.player_session_started_at = None;
         let (volume, muted, speed, _audio_track, subtitle_size, subtitle_delay) =
             seeded_player_prefs(&self.settings_ctl.settings);
-        let (has_next_episode, has_prev_episode) = self.episode_nav_flags_for(media);
+        let (has_next_episode, has_prev_episode) = self.details_ctl.episode_nav_flags(media);
         self.player_ctl.player_rate = speed;
         self.player_state = PlayerUiState {
             title: media.title.clone(),
@@ -3629,7 +3439,7 @@ impl VistoraView {
         let subtitle_available = subtitle_track.is_some();
         let (volume, muted, speed, audio_track, subtitle_size, subtitle_delay) =
             seeded_player_prefs(&self.settings_ctl.settings);
-        let (has_next_episode, has_prev_episode) = self.episode_nav_flags_for(media);
+        let (has_next_episode, has_prev_episode) = self.details_ctl.episode_nav_flags(media);
         self.player_state = PlayerUiState {
             title: media.title.clone(),
             can_embed: true,
@@ -3779,29 +3589,6 @@ impl VistoraView {
             });
         });
         self.tasks.push(task);
-    }
-
-    /// `(has_next, has_prev)` for `media` from the already-loaded
-    /// verified episode list (issue #36); `(false, false)` for movies,
-    /// label-less plays, target-less series, or when no verified list
-    /// for the series is loaded (the background resolve may fill the
-    /// flags in after session start — see
-    /// [`Self::maybe_spawn_episode_nav_flag_resolve`]).
-    fn episode_nav_flags_for(&self, media: &MediaRef) -> (bool, bool) {
-        if media.play_target.is_none() {
-            return (false, false);
-        }
-        let Some(coords) = autoplay_episode_coords(media) else {
-            return (false, false);
-        };
-        loaded_series_for(
-            &self.details_ctl.episodes_state,
-            self.details_ctl.selected.as_ref(),
-            media,
-        )
-        .map_or((false, false), |series| {
-            episode_nav_flags_from_list(series, coords.0, coords.1)
-        })
     }
 
     /// Save the in-memory settings, logging (never surfacing) a
@@ -7276,16 +7063,17 @@ mod tests {
         IPC_DEDUP_WINDOW, IPC_KIND_BACK, IPC_KIND_FULLSCREEN, IPC_KIND_NEXT_EPISODE,
         IPC_KIND_PREV_EPISODE, IPC_KIND_SPEED_CYCLE,
     };
+    use super::super::search_state::exact_tmdb_poster;
+    use super::super::services::library_service::clean_title_for_lookup;
     use super::super::settings_form_state::store_audio_track_pref;
     use super::super::watchlist_state::{
         watchlist_enriched_items, EnrichedWatchlistCache, VisibleWatchlistCache,
     };
     use super::remux_service::CodecProbe;
     use super::{
-        chrome_visible, clean_title_for_lookup, close_player_should_record_history,
-        exact_tmdb_poster, external_handoff_should_close_player, grid_columns,
-        is_audio_only_target, is_same_play_request, mark_unavailable_by_id, player_command_for_ipc,
-        player_html_name, player_html_path, probed_direct_external_reason,
+        chrome_visible, close_player_should_record_history, external_handoff_should_close_player,
+        grid_columns, is_audio_only_target, is_same_play_request, mark_unavailable_by_id,
+        player_command_for_ipc, player_html_name, player_html_path, probed_direct_external_reason,
         search_debounce_should_fire, seeded_player_prefs, should_record_outgoing_facts,
         stall_should_flag, store_subtitle_delay_pref, store_subtitle_size_pref,
         toggle_autoplay_next_episode, LoadedNeighbour, PlayerCommand, PlayerUiState,
@@ -10408,6 +10196,62 @@ mod tests {
             state.loaded_neighbour(&movie, true),
             LoadedNeighbour::NotLoaded,
             "movie media yields no neighbour"
+        );
+    }
+
+    #[test]
+    fn details_episode_nav_flags_movie_and_targetless_yield_none() {
+        let state = details_state_fixture(None);
+        let mut movie = autoplay_series_ref(Some("S01E01"));
+        movie.kind_label = "movie".to_string();
+        assert_eq!(
+            state.episode_nav_flags(&movie),
+            (false, false),
+            "a movie has no episode nav flags"
+        );
+        let mut no_target = autoplay_series_ref(Some("S01E01"));
+        no_target.play_target = None;
+        assert_eq!(
+            state.episode_nav_flags(&no_target),
+            (false, false),
+            "a target-less series has no episode nav flags"
+        );
+    }
+
+    #[test]
+    fn details_episode_nav_flags_from_loaded_list() {
+        use crate::vistora::services::episode_service::{
+            EpisodeView, SeasonEpisodes, SeriesEpisodes,
+        };
+        let view = |season: u32, episode: u32| EpisodeView {
+            season,
+            episode,
+            title: None,
+            watched: false,
+            image: None,
+            runtime: None,
+        };
+        let series = SeriesEpisodes {
+            show_name: "Dark".to_string(),
+            show_id: 1,
+            poster_url: None,
+            seasons: vec![SeasonEpisodes {
+                season: 1,
+                episodes: vec![view(1, 1), view(1, 2)],
+            }],
+        };
+        let mut state = details_state_fixture(Some(autoplay_series_ref(Some("S01E01"))));
+        state.episodes_state = super::EpisodesState::Ready(series);
+
+        assert_eq!(
+            state.episode_nav_flags(&autoplay_series_ref(Some("S01E01"))),
+            (true, false),
+            "the first listed episode has only a next flag"
+        );
+        assert_eq!(
+            state.episode_nav_flags(&autoplay_series_ref(Some("S01E02"))),
+            (false, true),
+            "the last listed episode has only a previous flag"
         );
     }
 
