@@ -1730,26 +1730,48 @@ fn media_ref_from_snapshot(item: &WatchlistItem, source_label: &str) -> MediaRef
 /// come from the first matching history row carrying a position —
 /// history always wins over any pool progress, and no row means no
 /// resume segment (never fabricated).
+///
+/// Indexes by id, by normalized title, and by normalized history
+/// title are built once per call (issue #82); first-pool-wins on
+/// duplicate id/title and id precedence over title are unchanged.
 fn watchlist_enriched_items(
     watchlist: &[WatchlistItem],
-    pool: &[MediaRef],
+    pool: &[&MediaRef],
     history: &[HistoryItem],
 ) -> Vec<MediaRef> {
+    let mut by_id: std::collections::HashMap<&str, &MediaRef> = std::collections::HashMap::new();
+    let mut by_title: std::collections::HashMap<String, &MediaRef> =
+        std::collections::HashMap::new();
+    for media in pool {
+        by_id.entry(media.id.as_str()).or_insert(media);
+        by_title
+            .entry(crate::util::normalize(&media.title))
+            .or_insert(media);
+    }
+    let mut history_by_title: std::collections::HashMap<String, &HistoryItem> =
+        std::collections::HashMap::new();
+    for row in history {
+        if row.position_secs.is_some() {
+            history_by_title
+                .entry(crate::util::normalize(&row.title))
+                .or_insert(row);
+        }
+    }
     watchlist
         .iter()
         .map(|item| {
-            let matched = pool.iter().find(|media| media.id == item.id).or_else(|| {
-                let needle = crate::util::normalize(&item.title);
+            let needle = crate::util::normalize(&item.title);
+            let matched = by_id.get(item.id.as_str()).or_else(|| {
                 if needle.is_empty() {
                     None
                 } else {
-                    pool.iter()
-                        .find(|media| crate::util::normalize(&media.title) == needle)
+                    by_title.get(&needle)
                 }
             });
-            let mut media = matched
-                .cloned()
-                .unwrap_or_else(|| components::poster_card::media_from_title(&item.title, ""));
+            let mut media = matched.map_or_else(
+                || components::poster_card::media_from_title(&item.title, ""),
+                |m| (*m).clone(),
+            );
             media.id.clone_from(&item.id);
             media.title.clone_from(&item.title);
             media.kind_label.clone_from(&item.kind_label);
@@ -1757,9 +1779,7 @@ fn watchlist_enriched_items(
             media.play_target.clone_from(&item.play_target);
             media.source_label = String::new();
             let needle = crate::util::normalize(&item.title);
-            let resume = history.iter().find(|row| {
-                row.position_secs.is_some() && crate::util::normalize(&row.title) == needle
-            });
+            let resume = history_by_title.get(&needle);
             media.resume_position_secs = resume.and_then(|row| row.position_secs);
             media.progress = resume.and_then(|row| {
                 pages::home::progress_fraction(row.position_secs, row.duration_secs)
@@ -7312,9 +7332,10 @@ impl VistoraView {
         snapshot
     }
 
-    /// Enrichment pool for the B7d joins (Watchlist cards, Continue
-    /// featured/rows): the same display-filtered library + catalog
-    /// vecs Home's hero matches against.
+    /// Enrichment pool for the B7d joins (Continue featured/rows):
+    /// the same display-filtered library + catalog vecs Home's hero
+    /// matches against. Watchlist cards now use [`Self::enrichment_refs`]
+    /// (borrowed refs, issue #82) instead of cloning this pool.
     fn enrichment_pool(&self) -> Vec<MediaRef> {
         self.library
             .iter()
@@ -7323,6 +7344,18 @@ impl VistoraView {
             .chain(&self.popular_movies)
             .chain(&self.popular_tv)
             .cloned()
+            .collect()
+    }
+
+    /// Borrowed enrichment refs (issue #82): same pools/order as
+    /// `enrichment_pool` without cloning the refs.
+    fn enrichment_refs(&self) -> Vec<&MediaRef> {
+        self.library
+            .iter()
+            .chain(&self.trending_movies)
+            .chain(&self.trending_tv)
+            .chain(&self.popular_movies)
+            .chain(&self.popular_tv)
             .collect()
     }
 
@@ -7532,7 +7565,7 @@ impl VistoraView {
             .into_any_element(),
             Page::Collection => self.render_collection_page(handlers, &watchlisted, cx),
             Page::Watchlist => {
-                let pool = self.enrichment_pool();
+                let pool = self.enrichment_refs();
                 let visible = pages::watchlist::visible_items(&self.watchlist, self.watchlist_tab);
                 let enriched = watchlist_enriched_items(&visible, &pool, &self.history);
                 pages::watchlist::render(
@@ -9059,12 +9092,15 @@ mod tests {
         seeded_audio_track, seeded_player_prefs, serve_generation_is_current,
         should_autoplay_next_episode, should_record_outgoing_facts, snapshot_has_no_video,
         snapshot_is_empty, stall_should_flag, store_audio_track_pref, store_subtitle_delay_pref,
-        store_subtitle_size_pref, toggle_autoplay_next_episode, watched_secs_since, ErrorSurface,
-        PlayerCommand, PlayerSnapshot, PlayerUiState, StatsCache, CHROME_ANIM, CHROME_IDLE_HIDE,
-        COMMAND_DEBOUNCE, IPC_DEDUP_WINDOW, IPC_KIND_BACK, IPC_KIND_FULLSCREEN, SEARCH_DEBOUNCE,
-        SIDEBAR_COLLAPSED_WIDTH_PX, SIDEBAR_EXPANDED_WIDTH_PX, STALL_POLL_THRESHOLD,
+        store_subtitle_size_pref, toggle_autoplay_next_episode, watched_secs_since,
+        watchlist_enriched_items, ErrorSurface, PlayerCommand, PlayerSnapshot, PlayerUiState,
+        StatsCache, CHROME_ANIM, CHROME_IDLE_HIDE, COMMAND_DEBOUNCE, IPC_DEDUP_WINDOW,
+        IPC_KIND_BACK, IPC_KIND_FULLSCREEN, SEARCH_DEBOUNCE, SIDEBAR_COLLAPSED_WIDTH_PX,
+        SIDEBAR_EXPANDED_WIDTH_PX, STALL_POLL_THRESHOLD,
     };
-    use super::{metadata_service, FallbackReason, MediaRef, WatchlistItem};
+    use super::{
+        history_service::HistoryItem, metadata_service, FallbackReason, MediaRef, WatchlistItem,
+    };
     use std::time::{Duration, Instant};
 
     #[test]
@@ -10603,5 +10639,181 @@ mod tests {
         assert!(!serve_generation_is_current(7, 8));
         assert!(!serve_generation_is_current(8, 7));
         assert!(!serve_generation_is_current(0, u64::MAX));
+    }
+
+    fn watchlist_enrichment_item(id: &str, title: &str) -> WatchlistItem {
+        WatchlistItem {
+            id: id.to_string(),
+            title: title.to_string(),
+            kind_label: "movie".to_string(),
+            year: Some(2000),
+            play_target: Some(format!("play:{id}")),
+            added_at: 7,
+        }
+    }
+
+    fn watchlist_enrichment_history(
+        title: &str,
+        position_secs: Option<u64>,
+        duration_secs: Option<u64>,
+    ) -> HistoryItem {
+        HistoryItem {
+            title: title.to_string(),
+            kind_label: "movie".to_string(),
+            episode_label: None,
+            position_secs,
+            played_at: 100,
+            tmdb_id: None,
+            genres: Vec::new(),
+            duration_secs,
+            completed: None,
+            watched_secs: 0,
+            play_count: 0,
+        }
+    }
+
+    #[test]
+    fn watchlist_enriched_items_prefers_id_then_normalized_title_first_pool_wins() {
+        // Id match beats title match: the item's id hits the second
+        // pool ref, its title hits the first; the id ref's markers win.
+        let title_match = MediaRef {
+            id: "title-match".to_string(),
+            title: "Shared Title".to_string(),
+            overview: "title overview".to_string(),
+            rating: Some(1.0),
+            poster_path: Some(std::path::PathBuf::from("/posters/title.jpg")),
+            ..MediaRef::default()
+        };
+        let id_match = MediaRef {
+            id: "id-match".to_string(),
+            title: "Other Title".to_string(),
+            overview: "id overview".to_string(),
+            rating: Some(9.0),
+            poster_path: Some(std::path::PathBuf::from("/posters/id.jpg")),
+            ..MediaRef::default()
+        };
+        let pool = [title_match, id_match];
+        let pool_refs: Vec<&MediaRef> = pool.iter().collect();
+        let enriched = watchlist_enriched_items(
+            &[watchlist_enrichment_item("id-match", "Shared Title")],
+            &pool_refs,
+            &[],
+        );
+        assert_eq!(enriched[0].overview, "id overview", "id match wins");
+        assert_eq!(enriched[0].rating, Some(9.0), "id match wins");
+        assert_eq!(
+            enriched[0].poster_path,
+            Some(std::path::PathBuf::from("/posters/id.jpg")),
+            "id match wins"
+        );
+        // Identity still comes from the watchlist item.
+        assert_eq!(enriched[0].id, "id-match");
+        assert_eq!(enriched[0].title, "Shared Title");
+        assert_eq!(enriched[0].play_target, Some("play:id-match".to_string()));
+        assert_eq!(enriched[0].source_label, "");
+
+        // First pool ref wins on duplicate id and on duplicate title.
+        let first = MediaRef {
+            id: "dup".to_string(),
+            title: "Dup Title".to_string(),
+            overview: "first overview".to_string(),
+            ..MediaRef::default()
+        };
+        let second = MediaRef {
+            id: "dup".to_string(),
+            title: "dup title".to_string(),
+            overview: "second overview".to_string(),
+            ..MediaRef::default()
+        };
+        let pool = [first, second];
+        let pool_refs: Vec<&MediaRef> = pool.iter().collect();
+        let enriched = watchlist_enriched_items(
+            &[watchlist_enrichment_item("dup", "Unrelated")],
+            &pool_refs,
+            &[],
+        );
+        assert_eq!(enriched[0].overview, "first overview", "first id wins");
+        let enriched = watchlist_enriched_items(
+            &[watchlist_enrichment_item("unmatched", "Dup Title")],
+            &pool_refs,
+            &[],
+        );
+        assert_eq!(enriched[0].overview, "first overview", "first title wins");
+
+        // Title fallback is normalized: "Dark 2024" == "dark (2024)".
+        let dark = MediaRef {
+            id: "dark".to_string(),
+            title: "dark (2024)".to_string(),
+            overview: "dark overview".to_string(),
+            rating: Some(8.5),
+            ..MediaRef::default()
+        };
+        let pool = [dark];
+        let pool_refs: Vec<&MediaRef> = pool.iter().collect();
+        let enriched = watchlist_enriched_items(
+            &[watchlist_enrichment_item("unmatched", "Dark 2024")],
+            &pool_refs,
+            &[],
+        );
+        assert_eq!(
+            enriched[0].overview, "dark overview",
+            "normalized title matches"
+        );
+        assert_eq!(enriched[0].rating, Some(8.5));
+        assert_eq!(enriched[0].title, "Dark 2024", "watchlist title overwrites");
+        assert_eq!(enriched[0].id, "unmatched", "watchlist id overwrites");
+    }
+
+    #[test]
+    fn watchlist_enriched_items_fallback_and_first_positioned_history_wins() {
+        // No pool match: title fallback carries the watchlist identity.
+        let pool = [MediaRef {
+            id: "other".to_string(),
+            title: "Other".to_string(),
+            overview: "other overview".to_string(),
+            ..MediaRef::default()
+        }];
+        let pool_refs: Vec<&MediaRef> = pool.iter().collect();
+        let enriched = watchlist_enriched_items(
+            &[watchlist_enrichment_item("orphan", "Orphan Title")],
+            &pool_refs,
+            &[],
+        );
+        assert_eq!(enriched[0].id, "orphan");
+        assert_eq!(enriched[0].title, "Orphan Title");
+        assert_eq!(enriched[0].kind_label, "movie");
+        assert_eq!(enriched[0].year, Some(2000));
+        assert_eq!(enriched[0].play_target, Some("play:orphan".to_string()));
+        assert_eq!(enriched[0].source_label, "");
+        assert_eq!(enriched[0].overview, "");
+        assert_eq!(enriched[0].rating, None);
+        assert_eq!(enriched[0].poster_path, None);
+        assert_eq!(enriched[0].resume_position_secs, None);
+        assert_eq!(enriched[0].progress, None);
+
+        // A position-less row does not shadow the first positioned row,
+        // and a later positioned row does not replace it.
+        let history = vec![
+            watchlist_enrichment_history("Dark 2024", None, Some(100)),
+            watchlist_enrichment_history("dark (2024)", Some(25), Some(100)),
+            watchlist_enrichment_history("Dark 2024", Some(99), Some(100)),
+        ];
+        let enriched = watchlist_enriched_items(
+            &[watchlist_enrichment_item("unmatched", "Dark 2024")],
+            &[],
+            &history,
+        );
+        assert_eq!(enriched[0].resume_position_secs, Some(25));
+        assert_eq!(enriched[0].progress, Some(0.25));
+
+        // No positioned row: no resume segment is fabricated.
+        let history = vec![watchlist_enrichment_history("Dark 2024", None, Some(100))];
+        let enriched = watchlist_enriched_items(
+            &[watchlist_enrichment_item("unmatched", "Dark 2024")],
+            &[],
+            &history,
+        );
+        assert_eq!(enriched[0].resume_position_secs, None);
+        assert_eq!(enriched[0].progress, None);
     }
 }
