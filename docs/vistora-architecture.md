@@ -87,6 +87,99 @@ Rules enforced by construction:
   sources render honest empty states. TMDB trending (Phase 3+) needs an API
   key + attribution and is deliberately not stubbed with invented titles.
 
+### Redesign implementation (issue #79, T9)
+
+The approved Figma redesign (T8 gate) is implemented in the shell and
+pages as follows. Element ids and handler paths are unchanged throughout;
+this was a presentation pass over the existing state machines.
+
+- **Split shell (T9a).** Root render is TitleBar full-width on top, then
+  a row: sidebar beside a right column holding the topbar, the command
+  palette panel (a layout row, never an overlay over a WebView rect),
+  the status strip, and the scrolling page. In OS fullscreen the
+  sidebar/topbar are omitted and the column spans the full width, so the
+  palette still mounts as a row. Status messages carry a kind
+  (`Info` = primary text, `Error` = danger text) set at the error sites;
+  info call sites keep the default. `grid_columns` budgets the content
+  width (viewport − sidebar lane − page padding) at a 204px pitch, so
+  1280px expanded yields 4 columns and the collapsed rail 5.
+- **Home & browse states (T9b/T9c).** `empty_state` gained the approved
+  panel chrome (secondary/border/radius-lg) via `empty_state_with_icon`
+  at the drawn icon sites; the Home hero shows a progress bar under the
+  resume chip, poster cards reserve an empty progress slot so spines
+  never move, and Continue items are enriched from the hero pool. Card
+  bookmark toggles are icon-only with the watch label as tooltip and
+  accessibility name; search recents are a wrapped chip row; preset
+  delete is named for its preset (`Delete preset {name}`).
+- **Danger & details (T9d).** `theme.rs` pins the danger tokens
+  (text family at the crate Dark defaults; solid button family red-400
+  with background-colour text, AA in every state). Only irreversible
+  commit buttons are `.danger()`: collection delete confirm and profile
+  delete permanently (via the settings `ActionButtonKind` enum).
+- **Player (T9e/T9f).** The transport button row wraps (`flex_wrap`)
+  instead of overflowing; `CONTROL_BAR_HEIGHT` (110px, measured from
+  the design frame) is only the mid-fade reference — at full chrome the
+  bar renders at its natural wrapped height. The seek track's unfilled
+  remainder uses the border token (muted equalled the bar background,
+  so it was invisible); fill and chapter ticks are unchanged. The
+  floating Back button sits on a translucent background scrim so it
+  stays legible over bright video.
+- **Accepted deltas (no code change).** NavItem rows keep the crate
+  28px menu-item geometry (no size variant exists in gpui-component
+  0.13.0; the design drew 32px); the topbar keeps its `py_3` paddings
+  (≈68px vs the drawn 64px); sidebar section headings keep the crate's
+  0.7-opacity label treatment; the TitleBar is the crate component
+  as-is, gradient included (the solid fill in the drawings was an
+  approximation). Below-fold content (Search Catalog row, Statistics
+  activity, Settings tail) remains scrollable in `page-scroll` rather
+  than squeezed into the 900px design frame.
+
+### Bold redesign implementation (issue #80, B7)
+
+The nine `figma/bold/` frames (B1–B6, owner-verdicted) replaced the
+T9 split shell. `app.rs` restacks the root: the crate `TitleBar`
+itself is the 70px global header (`window_controls(false)`, app-drawn
+caption buttons), the flat 148px all-caps sidebar sits below it with
+a designed 48px collapsed rail, and palette/status are full-width
+layout rows. Visible labels are caps at construction (`label()` in
+`navigation.rs` is caps/short; `canonical_label()` keeps sentence
+case for tooltips, accessible names, and the palette) — buttons
+only; headings, tabs, placeholders, tooltips and label fns keep
+their case. `format_position` zero-pads minutes (`09:06`).
+
+- **Home/browse (B7c/B7d).** Flush hero (cream PLAY scoped to
+  hero/featured actions via `poster_card::cream_button`, scrims from
+  `theme.rs` tokens), 246px landscape cards with on-artwork
+  progress/badge overlays, typographic no-artwork tile fallback,
+  session metrics strip bound to `stats_service`, SEE ALL → Continue
+  Watching, duplicate-`InputState` search fields, watchlist tabs
+  over persisted `added_at`, history grouped by day with resume
+  enrichment, Statistics frame layout over the same counts.
+- **Details/Collection (B7e).** Flush hero, cream Play/Play-next,
+  80×45 episode tiles (initial fallback), collection header stack.
+  Both heroes use `min_h` (not fixed `h`): a flex-column container
+  with `justify_end` grows past the design height when the info
+  stack needs it; absolute layers fill the grown box.
+- **Player (B7f).** Layout transport bar (never an overlay — the
+  native WebView occludes GPUI) restyled to the solid
+  `PLAYER_BAR_SCRIM` band; CC shows an amber on-state
+  (`.selected()` + `.toggled()` + primary instance text) with a
+  dynamic "Subtitles on/off" accessible name.
+- **Settings (B7f).** Frame heading + PLAYBACK/LIBRARY summary
+  panels lead; Profiles, then every retained code section in
+  panels, Save after Network. Frame pills map onto code: quality
+  = the existing cycle row (`AUTO` iff best-available), Subtitles
+  = derived from the subtitle-language field (`OFF` when blank),
+  MANAGE/CONFIGURE scroll-and-focus the retained edit rows
+  (`ScrollHandle` + `ScrollAnchor`), REVIEW navigates to History.
+  Omitted with rationale: Resume (unconditional — no persisted
+  toggle), Theme/Accent (no such settings exist).
+- **Accepted deltas.** Crate 28px menu rows and topbar-in-header
+  geometry stand as drawn-off; window controls are app-drawn
+  caption buttons (A′); wide transport bars clip only during the
+  mid-fade collapse at narrow widths; hero scrims are two-stop
+  (the frames' mid-stops have no GPUI equivalent).
+
 ## Required dependencies
 
 - `gpui-kit = "=0.13.0"` (optional, feature `vistora`) — the single GUI
