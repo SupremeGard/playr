@@ -31,6 +31,7 @@ pub mod stats_service;
 pub mod storage_service;
 pub mod stream_format_service;
 pub mod subtitle_service;
+pub mod visibility_service;
 pub mod watchlist_service;
 
 use std::path::PathBuf;

@@ -64,8 +64,8 @@ use super::services::storage_service;
 use super::services::stream_format_service::{self, EmbedPlan};
 use super::services::watchlist_service::WatchlistItem;
 use super::services::{
-    artwork_service, metadata_service, playback_service, search_service, watchlist_service,
-    MediaRef,
+    artwork_service, metadata_service, playback_service, search_service, visibility_service,
+    watchlist_service, MediaRef,
 };
 
 /// Process-wide sequence for embedded-player HTML files: every play
@@ -202,7 +202,7 @@ fn run_title_search(
     // `!admin_override()`, so `!safe_filter` is the admin lift; engine
     // hits it pre-filtered cover the catalog, this covers the local
     // copies and TMDB rows (blank/denylisted/tainted rows included).
-    retain_visible_media_refs(&mut hits, !safe_filter);
+    visibility_service::retain_visible_media_refs(&mut hits, !safe_filter);
     enrich_posters(&mut hits, 24);
     Ok(hits)
 }
@@ -423,7 +423,7 @@ fn visible_indexed_outcome(
 ) -> library_service::IndexedScanOutcome {
     match outcome {
         library_service::IndexedScanOutcome::Complete(mut items, scan_report, mut sizes) => {
-            retain_visible_media_refs(&mut items, allow_override);
+            visibility_service::retain_visible_media_refs(&mut items, allow_override);
             enrich_posters(&mut items, 16);
             let visible_ids: std::collections::HashSet<&str> =
                 items.iter().map(|item| item.id.as_str()).collect();
@@ -1693,40 +1693,6 @@ fn is_same_play_request(current: &MediaRef, candidate: &MediaRef) -> bool {
         && current.play_target == candidate.play_target
 }
 
-/// Whether a [`MediaRef`] row may be shown: title + source label,
-/// with overview/genres/cast, the play target and the poster path as
-/// extra texts (all already on the row). `allow_override` must be the
-/// captured [`crate::moderation::admin_override`] flag.
-fn media_ref_is_visible(media: &MediaRef, allow_override: bool) -> bool {
-    let genres = media.genres.join(" ");
-    let poster = media
-        .poster_path
-        .as_ref()
-        .map(|path| path.to_string_lossy().into_owned());
-    let mut extras: Vec<&str> = vec![media.overview.as_str()];
-    if !genres.is_empty() {
-        extras.push(genres.as_str());
-    }
-    if let Some(play_target) = media.play_target.as_deref() {
-        extras.push(play_target);
-    }
-    if let Some(poster) = poster.as_deref() {
-        extras.push(poster);
-    }
-    extras.extend(media.cast.iter().map(String::as_str));
-    crate::moderation::is_visible_with_override(
-        &media.title,
-        &extras,
-        Some(&media.source_label),
-        allow_override,
-    )
-}
-
-/// Drop every [`MediaRef`] row failing [`media_ref_is_visible`].
-fn retain_visible_media_refs(items: &mut Vec<MediaRef>, allow_override: bool) {
-    items.retain(|item| media_ref_is_visible(item, allow_override));
-}
-
 /// Whether a TMDB trending/search row may be shown: title, with the
 /// overview and cast as extra texts. `allow_override` must be the
 /// captured [`crate::moderation::admin_override`] flag.
@@ -1895,7 +1861,7 @@ fn resolve_collection_members(
     let mut resolved = Vec::new();
     for member in &collection.members {
         if let Some(pool_media) = pool_index.get(member.id.as_str()) {
-            if media_ref_is_visible(pool_media, allow_override) {
+            if visibility_service::media_ref_is_visible(pool_media, allow_override) {
                 resolved.push((*pool_media).clone());
             }
             continue;
@@ -7487,7 +7453,8 @@ impl VistoraView {
         // Issue #65: the recommender's self-moderation guard gets
         // the same display predicate every other row uses.
         let allow_override = crate::moderation::admin_override();
-        let media_visible = |media: &MediaRef| media_ref_is_visible(media, allow_override);
+        let media_visible =
+            |media: &MediaRef| visibility_service::media_ref_is_visible(media, allow_override);
         match self.page {
             Page::Home => {
                 // Issue #80 B7g: Home's metrics strip reads the same
@@ -9079,14 +9046,14 @@ mod tests {
         library_generation_is_current, mark_unavailable_by_id, parse_player_snapshot,
         player_command_for_ipc, player_html_name, player_html_path, probed_direct_external_reason,
         reconcile_player_snapshot_fields, resolve_collection_members, retain_visible_history_items,
-        retain_visible_media_refs, retain_visible_watchlist_items, search_debounce_should_fire,
-        seeded_audio_track, seeded_player_prefs, serve_generation_is_current,
-        should_autoplay_next_episode, should_record_outgoing_facts, snapshot_has_no_video,
-        snapshot_is_empty, stall_should_flag, store_audio_track_pref, store_subtitle_delay_pref,
-        store_subtitle_size_pref, tmdb_title_is_visible, toggle_autoplay_next_episode,
-        visible_collections, watched_secs_since, ErrorSurface, PlayerCommand, PlayerSnapshot,
-        PlayerUiState, CHROME_ANIM, CHROME_IDLE_HIDE, COMMAND_DEBOUNCE, IPC_DEDUP_WINDOW,
-        IPC_KIND_BACK, IPC_KIND_FULLSCREEN, SEARCH_DEBOUNCE, SIDEBAR_COLLAPSED_WIDTH_PX,
+        retain_visible_watchlist_items, search_debounce_should_fire, seeded_audio_track,
+        seeded_player_prefs, serve_generation_is_current, should_autoplay_next_episode,
+        should_record_outgoing_facts, snapshot_has_no_video, snapshot_is_empty, stall_should_flag,
+        store_audio_track_pref, store_subtitle_delay_pref, store_subtitle_size_pref,
+        tmdb_title_is_visible, toggle_autoplay_next_episode, visible_collections,
+        watched_secs_since, ErrorSurface, PlayerCommand, PlayerSnapshot, PlayerUiState,
+        CHROME_ANIM, CHROME_IDLE_HIDE, COMMAND_DEBOUNCE, IPC_DEDUP_WINDOW, IPC_KIND_BACK,
+        IPC_KIND_FULLSCREEN, SEARCH_DEBOUNCE, SIDEBAR_COLLAPSED_WIDTH_PX,
         SIDEBAR_EXPANDED_WIDTH_PX, STALL_POLL_THRESHOLD,
     };
     use super::{metadata_service, FallbackReason, HistoryItem, MediaRef, WatchlistItem};
@@ -10097,65 +10064,6 @@ mod tests {
         // episode's label/target: a new play, not a re-click.
         let next = autoplay_episode_media_ref(&current, 1, 3);
         assert!(!is_same_play_request(&current, &next));
-    }
-
-    fn media_ref(title: &str, source_label: &str, overview: &str) -> MediaRef {
-        MediaRef {
-            id: format!("id-{title}"),
-            title: title.to_string(),
-            year: None,
-            kind_label: "movie".to_string(),
-            source_label: source_label.to_string(),
-            quality: None,
-            seeds: 0,
-            episode_label: None,
-            play_target: None,
-            poster_path: None,
-            backdrop_path: None,
-            overview: overview.to_string(),
-            rating: None,
-            genres: Vec::new(),
-            cast: Vec::new(),
-            ..MediaRef::default()
-        }
-    }
-
-    #[test]
-    fn retain_visible_media_refs_hides_blank_denylisted_and_tainted_without_override() {
-        let mut items = vec![
-            media_ref("Sintel", "Catalog", "A wholesome short film."),
-            media_ref("  ", "Catalog", ""),
-            media_ref("Clean Title 2024", "PornHub mirror", ""),
-            media_ref("Clean Title 2024", "Catalog", "a pornographic description"),
-            media_ref("Hot.Porn.Stars.XXX.2023", "Catalog", ""),
-        ];
-        retain_visible_media_refs(&mut items, false);
-        let titles: Vec<&str> = items.iter().map(|item| item.title.as_str()).collect();
-        assert_eq!(titles, ["Sintel"]);
-
-        // Admin override lifts every direction.
-        let mut items = vec![
-            media_ref("  ", "Catalog", ""),
-            media_ref("Hot.Porn.Stars.XXX.2023", "PornHub mirror", "pornographic"),
-        ];
-        retain_visible_media_refs(&mut items, true);
-        assert_eq!(items.len(), 2);
-    }
-
-    #[test]
-    fn person_search_blocked_title_never_surfaces_through_display_filter() {
-        // Issue #64 moderation regression: rows arriving via the TMDB
-        // person-search path are labelled Catalog exactly like title
-        // search rows (MediaRef::from_tmdb), and the same display
-        // filter that gates every other result path drops blocked
-        // ones — a blocked person-search hit must never surface.
-        let mut items = vec![
-            media_ref("Dune: Part Two", "Catalog", "A wholesome epic."),
-            media_ref("Hot.Porn.Stars.XXX.2023", "Catalog", ""),
-        ];
-        retain_visible_media_refs(&mut items, false);
-        let titles: Vec<&str> = items.iter().map(|item| item.title.as_str()).collect();
-        assert_eq!(titles, ["Dune: Part Two"]);
     }
 
     #[test]
