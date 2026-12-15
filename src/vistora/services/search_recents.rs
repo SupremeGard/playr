@@ -11,10 +11,15 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
+use super::error::{Result, ServiceError};
+use super::{profile_scoped_path, save_json_to};
 use crate::history;
 
 /// Maximum number of recorded queries kept (most recent survive).
 pub const MAX_RECENTS: usize = 20;
+
+/// The recents state file name, next to the watch history.
+const FILE_NAME: &str = "vistora-search-recents.json";
 
 /// The recents file for this process, next to the watch history.
 ///
@@ -24,10 +29,11 @@ pub const MAX_RECENTS: usize = 20;
 /// sibling path (issue #32).
 #[must_use]
 pub fn recents_path() -> PathBuf {
-    crate::history::default_history_path().parent().map_or_else(
-        || PathBuf::from("vistora-search-recents.json"),
-        |dir| dir.join("vistora-search-recents.json"),
-    )
+    // `default_history_path` resolves its profile through
+    // `env_profile`; mirror that here so a valid named profile keeps
+    // its nested path. `list`/`save` still fail closed on an
+    // explicitly invalid env value before reaching this.
+    profile_scoped_path(FILE_NAME, history::env_profile().as_deref())
 }
 
 /// The recents file for `profile`: the canonical sibling path for the
@@ -36,19 +42,7 @@ pub fn recents_path() -> PathBuf {
 /// profile.
 #[must_use]
 pub fn recents_path_for_profile(profile: Option<&str>) -> PathBuf {
-    crate::history::parse_profile_value(profile).map_or_else(
-        || {
-            crate::history::canonical_history_path()
-                .parent()
-                .map_or_else(
-                    || PathBuf::from("vistora-search-recents.json"),
-                    |dir| dir.join("vistora-search-recents.json"),
-                )
-        },
-        |slug| {
-            crate::history::state_dir_for_profile(Some(&slug)).join("vistora-search-recents.json")
-        },
-    )
+    profile_scoped_path(FILE_NAME, profile)
 }
 
 /// Load the recorded queries, most recent first; a missing/corrupt file
@@ -164,43 +158,39 @@ fn same_query(left: &str, right: &str) -> bool {
 /// The sanitized form (see `sanitize`) is what gets written.
 ///
 /// # Errors
-/// `Err(message)` when the file cannot be written.
-pub fn save(recents: &[String]) -> Result<(), String> {
-    if crate::history::env_profile_is_explicitly_invalid() {
-        return Err(format!(
-            "invalid profile in ${} (expected a valid slug); refusing to save to the default profile",
-            crate::history::PROFILE_ENV
-        ));
+/// `ServiceError::InvalidProfile` when `$PLAYR_PROFILE` is explicitly
+/// invalid, `ServiceError::Containment` when profile containment
+/// refuses the path, or `ServiceError::Io` / `ServiceError::Json`
+/// when the file cannot be written.
+pub fn save(recents: &[String]) -> Result<()> {
+    if history::env_profile_is_explicitly_invalid() {
+        return Err(ServiceError::InvalidProfile {
+            env: history::PROFILE_ENV,
+        });
     }
     save_to(&recents_path(), recents)
 }
 
 /// Write `recents` to `path` atomically; the seam [`save`] delegates to.
-fn save_to(path: &Path, recents: &[String]) -> Result<(), String> {
-    // Issue #51: reject a symlinked `profiles/<slug>` ancestor before
-    // creating or writing anything under it (no-op for the default
-    // profile); unique O_EXCL temp instead of the fixed `.json.tmp`.
-    history::ensure_profile_containment(path)?;
-    if let Some(parent) = path.parent() {
-        if !parent.as_os_str().is_empty() {
-            fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-        }
-    }
+fn save_to(path: &Path, recents: &[String]) -> Result<()> {
+    // Sanitizing is pure, so building the value before the shared
+    // containment check in `save_json_to` (issue #51: reject a
+    // symlinked `profiles/<slug>` ancestor before creating or
+    // writing anything under it) changes nothing observable.
     let value = Value::Array(
         sanitize(recents)
             .into_iter()
             .map(Value::String)
             .collect::<Vec<_>>(),
     );
-    let text = serde_json::to_string_pretty(&value).map_err(|e| e.to_string())?;
-    crate::util::atomic_write_unique(path, format!("{text}\n").as_bytes(), false)
-        .map_err(|e| e.to_string())
+    save_json_to(path, &value, false)
 }
 
 #[cfg(test)]
 mod tests {
     use std::fs;
 
+    use super::super::corrupt_backups;
     use super::*;
 
     #[test]
@@ -323,26 +313,6 @@ mod tests {
             0,
             "missing-file load must not create files"
         );
-    }
-
-    /// Sibling `.corrupt-*.bak` files for `file_name` inside `dir`, sorted.
-    fn corrupt_backups(dir: &Path, file_name: &str) -> Vec<PathBuf> {
-        let prefix = format!("{file_name}.corrupt-");
-        let mut backups: Vec<PathBuf> = fs::read_dir(dir)
-            .expect("read dir")
-            .filter_map(Result::ok)
-            .map(|entry| entry.path())
-            .filter(|path| {
-                path.file_name()
-                    .and_then(|name| name.to_str())
-                    .is_some_and(|name| {
-                        name.starts_with(&prefix)
-                            && Path::new(name).extension().is_some_and(|ext| ext == "bak")
-                    })
-            })
-            .collect();
-        backups.sort();
-        backups
     }
 
     #[test]

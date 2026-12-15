@@ -16,11 +16,16 @@ pub const MAX_RECENT_COMMANDS: usize = 10;
 /// Maximum number of recent plays offered as commands.
 pub const MAX_RECENT_PLAYS: usize = 5;
 
+/// The recent-commands state file name, next to the watch history.
+const FILE_NAME: &str = "vistora-command-recents.json";
+
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
+use super::error::{Result, ServiceError};
+use super::{profile_scoped_path, save_json_to};
 use crate::history;
 use crate::vistora::navigation::Page;
 use crate::vistora::services::history_service::HistoryItem;
@@ -355,10 +360,11 @@ pub fn filter_commands<'a>(
 /// (profile-aware through `history::default_history_path`).
 #[must_use]
 pub fn recents_path() -> PathBuf {
-    history::default_history_path().parent().map_or_else(
-        || PathBuf::from("vistora-command-recents.json"),
-        |dir| dir.join("vistora-command-recents.json"),
-    )
+    // `default_history_path` resolves its profile through
+    // `env_profile`; mirror that here so a valid named profile keeps
+    // its nested path. `list`/`save` still fail closed on an
+    // explicitly invalid env value before reaching this.
+    profile_scoped_path(FILE_NAME, history::env_profile().as_deref())
 }
 
 /// The recents file for `profile`: canonical sibling path for the default
@@ -366,15 +372,7 @@ pub fn recents_path() -> PathBuf {
 /// named profile. Mirrors `search_recents::recents_path_for_profile`.
 #[must_use]
 pub fn recents_path_for_profile(profile: Option<&str>) -> PathBuf {
-    history::parse_profile_value(profile).map_or_else(
-        || {
-            history::canonical_history_path().parent().map_or_else(
-                || PathBuf::from("vistora-command-recents.json"),
-                |dir| dir.join("vistora-command-recents.json"),
-            )
-        },
-        |slug| history::state_dir_for_profile(Some(&slug)).join("vistora-command-recents.json"),
-    )
+    profile_scoped_path(FILE_NAME, profile)
 }
 
 /// Load recent command ids, most recent first; a missing/corrupt file
@@ -451,35 +449,30 @@ fn sanitize(raw: &[String]) -> Vec<String> {
 /// Persist `recents` atomically (unique sibling temp + rename).
 ///
 /// # Errors
-/// `Err(message)` when the profile is explicitly invalid or the file
-/// cannot be written.
-pub fn save(recents: &[String]) -> Result<(), String> {
+/// `ServiceError::InvalidProfile` when `$PLAYR_PROFILE` is explicitly
+/// invalid, `ServiceError::Containment` when profile containment
+/// refuses the path, or `ServiceError::Io` / `ServiceError::Json`
+/// when the file cannot be written.
+pub fn save(recents: &[String]) -> Result<()> {
     if history::env_profile_is_explicitly_invalid() {
-        return Err(format!(
-            "invalid profile in ${} (expected a valid slug); refusing to save to the default profile",
-            history::PROFILE_ENV
-        ));
+        return Err(ServiceError::InvalidProfile {
+            env: history::PROFILE_ENV,
+        });
     }
     save_to(&recents_path(), recents)
 }
 
 /// Write `recents` to `path` atomically; the seam [`save`] delegates to.
-fn save_to(path: &Path, recents: &[String]) -> Result<(), String> {
-    history::ensure_profile_containment(path)?;
-    if let Some(parent) = path.parent() {
-        if !parent.as_os_str().is_empty() {
-            fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-        }
-    }
+fn save_to(path: &Path, recents: &[String]) -> Result<()> {
+    // Sanitizing is pure, so building the value before the shared
+    // containment check in `save_json_to` changes nothing observable.
     let value = Value::Array(
         sanitize(recents)
             .into_iter()
             .map(Value::String)
             .collect::<Vec<_>>(),
     );
-    let text = serde_json::to_string_pretty(&value).map_err(|e| e.to_string())?;
-    crate::util::atomic_write_unique(path, format!("{text}\n").as_bytes(), false)
-        .map_err(|e| e.to_string())
+    save_json_to(path, &value, false)
 }
 
 /// A palette-relevant key press, abstracted from GPUI key events so the
@@ -638,8 +631,8 @@ impl PaletteState {
 #[cfg(test)]
 mod tests {
     use std::fs;
-    use std::path::{Path, PathBuf};
 
+    use super::super::corrupt_backups;
     use super::*;
     use crate::vistora::navigation::Page;
     use crate::vistora::services::history_service::HistoryItem;
@@ -864,26 +857,6 @@ mod tests {
         let text = fs::read_to_string(&path).expect("read back");
         let value: serde_json::Value = serde_json::from_str(&text).expect("valid json");
         assert_eq!(value, serde_json::json!(["go-home", "scan-library"]));
-    }
-
-    /// Sibling `.corrupt-*.bak` files for `file_name` inside `dir`, sorted.
-    fn corrupt_backups(dir: &Path, file_name: &str) -> Vec<PathBuf> {
-        let prefix = format!("{file_name}.corrupt-");
-        let mut backups: Vec<PathBuf> = fs::read_dir(dir)
-            .expect("read dir")
-            .filter_map(Result::ok)
-            .map(|entry| entry.path())
-            .filter(|path| {
-                path.file_name()
-                    .and_then(|name| name.to_str())
-                    .is_some_and(|name| {
-                        name.starts_with(&prefix)
-                            && Path::new(name).extension().is_some_and(|ext| ext == "bak")
-                    })
-            })
-            .collect();
-        backups.sort();
-        backups
     }
 
     #[test]

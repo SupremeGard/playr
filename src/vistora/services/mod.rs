@@ -34,7 +34,7 @@ pub mod subtitle_service;
 pub mod visibility_service;
 pub mod watchlist_service;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 /// Structured kind of a [`MediaRef`], replacing the stringly-typed
@@ -94,6 +94,71 @@ pub const fn kind_label_for(kind: MediaKind) -> &'static str {
         MediaKind::LocalAudio => "audio",
         MediaKind::Generic => "",
     }
+}
+
+/// The profile-scoped path for a sibling state file `file_name`.
+///
+/// The canonical sibling of the default history path for the default
+/// profile (`None`, empty, or invalid), and
+/// `profiles/<slug>/<file_name>` under the state directory for a valid
+/// named profile. Invalid slugs never reach a path join.
+#[must_use]
+pub(crate) fn profile_scoped_path(file_name: &str, profile: Option<&str>) -> PathBuf {
+    crate::history::parse_profile_value(profile).map_or_else(
+        || {
+            crate::history::canonical_history_path()
+                .parent()
+                .map_or_else(|| PathBuf::from(file_name), |dir| dir.join(file_name))
+        },
+        |slug| crate::history::state_dir_for_profile(Some(&slug)).join(file_name),
+    )
+}
+
+/// Write `value` to `path` atomically as pretty JSON plus a trailing
+/// newline: profile containment first, then parent creation, then a
+/// unique sibling temp file renamed over `path`. `owner_only` creates
+/// the file `0600` on unix (settings); profile stores pass `false`.
+///
+/// # Errors
+/// `ServiceError::Containment` when profile containment refuses the
+/// path, `ServiceError::Io` when the directory or file cannot be
+/// written, or `ServiceError::Json` when serialization fails.
+pub(crate) fn save_json_to(
+    path: &Path,
+    value: &serde_json::Value,
+    owner_only: bool,
+) -> error::Result<()> {
+    crate::history::ensure_profile_containment(path).map_err(error::ServiceError::Containment)?;
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent)?;
+        }
+    }
+    let text = serde_json::to_string_pretty(value)?;
+    crate::util::atomic_write_unique(path, format!("{text}\n").as_bytes(), owner_only)?;
+    Ok(())
+}
+
+/// Sibling `.corrupt-*.bak` files for `file_name` inside `dir`, sorted
+/// (shared quarantine-test helper).
+#[cfg(test)]
+pub(crate) fn corrupt_backups(dir: &Path, file_name: &str) -> Vec<PathBuf> {
+    let prefix = format!("{file_name}.corrupt-");
+    let mut backups: Vec<PathBuf> = std::fs::read_dir(dir)
+        .expect("read dir")
+        .filter_map(std::result::Result::ok)
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| {
+                    name.starts_with(&prefix)
+                        && Path::new(name).extension().is_some_and(|ext| ext == "bak")
+                })
+        })
+        .collect();
+    backups.sort();
+    backups
 }
 
 /// One playable-or-discoverable title as the UI sees it.
