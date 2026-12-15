@@ -716,10 +716,12 @@ impl History {
 /// Environment variable selecting a local profile (issue #32): a valid
 /// slug (see [`valid_profile_slug`]) selects that profile's state
 /// directory; unset/empty/invalid means the default profile. This is the
-/// CLI/GUI-shared rule: the CLI reads it in [`default_history_path`], and
-/// the GUI boot mirrors a settings-selected profile into it (see
-/// `vistora::services::settings_service::load_for_boot`) so every
-/// history-path consumer agrees within a process.
+/// CLI/GUI-shared rule: the CLI reads it in [`default_history_path`];
+/// the GUI reads it once at boot in
+/// `vistora::services::settings_service::load_for_boot` and threads
+/// the resulting profile through an explicit `ProfileContext` for
+/// the session (issue #85), so history-path consumers agree without
+/// the GUI writing this variable.
 pub(crate) const PROFILE_ENV: &str = "PLAYR_PROFILE";
 
 /// Whether `slug` is a usable local-profile name: 1–32 characters of

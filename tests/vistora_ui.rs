@@ -331,9 +331,9 @@ fn pin_gate_flow(cx: &mut TestAppContext) {
     })
     .expect("update_window failed");
 
-    // Leave no process-global profile selection behind for other tests.
+    // Reset the canonical profile field for test isolation (no env
+    // write: `set_default` persists only the canonical field, issue #85 S9).
     profile_service::set_default("").expect("back to default profile");
-    std::env::remove_var("PLAYR_PROFILE");
 }
 
 /// Palette flow 1 (issue #54): Ctrl+K opens over the current page

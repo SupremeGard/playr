@@ -1166,9 +1166,12 @@ pub fn remove_pin(slug: &str, current_pin: &str) -> Result<Profile> {
     )
 }
 
-/// Persist `slug` as the boot-time profile and mirror the selection into
-/// `$PLAYR_PROFILE`, so a restart (and this process) agree. Called on an
-/// explicit switch only; existing settings values are preserved.
+/// Persist `slug` as the canonical settings `profile` field (the
+/// boot-time selection). Called on an explicit switch only; existing
+/// settings values are preserved. No env write: boot re-resolves via
+/// `load_for_boot` (env > canonical), and this process's
+/// `ProfileContext` is boot-resolved — a switch restarts anyway
+/// (issue #85 S9).
 ///
 /// # Errors
 /// Invalid slug, missing named profile, or a write failure.
@@ -1177,39 +1180,7 @@ pub fn set_default(slug: &str) -> Result<()> {
         &settings_service::canonical_settings_path(),
         &profiles_root(),
         slug,
-    )?;
-    mirror_selection(slug)
-}
-
-/// Mirror a validated selection into `$PLAYR_PROFILE` (`""` removes it).
-///
-/// # Errors
-/// `Err(..)` for an explicit invalid slug (never silently the default).
-pub fn mirror_selection(slug: &str) -> Result<()> {
-    match resolve_slug(slug)? {
-        slug if slug.is_empty() => std::env::remove_var(history::PROFILE_ENV),
-        slug => std::env::set_var(history::PROFILE_ENV, slug),
-    }
-    Ok(())
-}
-
-/// The active profile's metadata, resolved from `$PLAYR_PROFILE` (the boot
-/// path mirrors a settings-selected slug there).
-///
-/// # Errors
-/// An explicitly invalid `$PLAYR_PROFILE` or a containment failure.
-pub fn active_profile() -> Result<Profile> {
-    let raw =
-        std::env::var_os(history::PROFILE_ENV).map(|value| value.to_string_lossy().into_owned());
-    let slug = history::resolve_profile_strict(raw.as_deref())
-        .map_err(|bad| {
-            ServiceError::Message(format!(
-                "invalid profile {bad:?} in ${}",
-                history::PROFILE_ENV
-            ))
-        })?
-        .unwrap_or_default();
-    load(&slug)
+    )
 }
 
 #[cfg(test)]

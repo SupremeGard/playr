@@ -1098,12 +1098,12 @@ impl VistoraView {
         // Profile boot (issue #32 core slice; issue #51 fail-closed):
         // `$PLAYR_PROFILE` wins, else the canonical settings file's
         // `profile` field selects a named profile (see
-        // `settings_service::load_for_boot`). Mirror a
-        // settings-selected slug into the env var *before* any other
-        // state loads below (recents/watchlist here, history/settings
-        // on background threads), so every `*_path()` resolution —
-        // including services this slice does not own — agrees on the
-        // active profile's `profiles/<slug>/` directory. An explicitly
+        // `settings_service::load_for_boot`). The shell derives its
+        // `ProfileContext` from the returned `settings.profile`
+        // exactly once here (issue #85 S9: no env write); every
+        // service below threads that ctx, so all resolutions agree
+        // on the active profile's `profiles/<slug>/` directory
+        // without reading the process env mid-session. An explicitly
         // invalid profile (env or canonical settings) or a symlinked
         // `profiles/<slug>` fails closed: `profile_boot_error` carries
         // the message (surfaced via `status`), no profile state is
@@ -1113,11 +1113,6 @@ impl VistoraView {
         // profile-less default (nothing explicit set) boots normally.
         let (settings, profile_boot_error, profile_ctx) = match settings_service::load_for_boot() {
             Ok(settings) => {
-                let env_blank = std::env::var_os(crate::history::PROFILE_ENV)
-                    .is_none_or(|value| value.to_string_lossy().trim().is_empty());
-                if env_blank && !settings.profile.is_empty() {
-                    std::env::set_var(crate::history::PROFILE_ENV, &settings.profile);
-                }
                 let ctx = ProfileContext::from_validated_slug(crate::history::parse_profile_value(
                     Some(&settings.profile),
                 ));
@@ -6692,7 +6687,8 @@ impl VistoraView {
     /// Handle a Profiles-section action (#57). CRUD goes through
     /// `profile_service`; switching persists the boot selection and
     /// restarts the process (a live swap of the load-once view state is
-    /// unsafe — selection is a process-global env mirrored at boot).
+    /// unsafe — the boot-resolved `ProfileContext` is fixed for the
+    /// session and re-resolved via `load_for_boot` on restart).
     fn handle_profile_action(
         &mut self,
         action: pages::settings::ProfileAction,

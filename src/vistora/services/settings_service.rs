@@ -502,9 +502,10 @@ pub fn settings_path_for_profile(profile: Option<&str>) -> PathBuf {
 /// When a named profile is selected, the returned settings carry that
 /// slug in `profile` even if the profile's file was missing (fresh
 /// defaults) or stale, so in-process saves stay in the profile's file.
-/// The GUI calls this once at construction and mirrors a
-/// settings-selected slug into `$PLAYR_PROFILE` there, so sibling
-/// services (history/watchlist/recents) resolve the same profile.
+/// The GUI calls this once at construction and derives its
+/// `ProfileContext` from the returned `profile` (no env write,
+/// issue #85 S9); sibling services (history/watchlist/recents)
+/// resolve the same profile by threading that ctx.
 pub fn load_for_boot() -> Result<UserSettings> {
     let canonical = canonical_settings_path();
     let profiles_root = canonical
