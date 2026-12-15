@@ -602,36 +602,10 @@ pub struct VistoraView {
     /// verbatim from this view; GPUI-spawning watchlist
     /// toggle/reload methods stay on the shell for now).
     watchlist_ctl: WatchlistState,
-    /// Manual collections (issue #59) for the active profile, loaded
-    /// like the watchlist (name-visible only) and refreshed after
-    /// every mutation; empty while PIN-locked or boot-blocked.
-    collections: Vec<Collection>,
-    /// Bumped at every `collections` assignment after boot
-    /// (`reload_collections`, PIN unlock); the summaries-cache key —
-    /// see `summaries_cache`.
-    collections_rev: u64,
-    /// Memoizes `collection_summaries_now` per `(collections_rev,
-    /// watchlist_rev, pool_rev, allow_override)` (issue #82): render
-    /// calls it several times per frame, but the cards only change
-    /// when collections, the watchlist, or a pool changes.
-    summaries_cache: std::cell::RefCell<Option<CollectionSummariesCache>>,
-    /// Like/dislike ratings (issue #65) for the active profile,
-    /// loaded like the watchlist (visible titles only) and refreshed
-    /// after every mutation; empty while PIN-locked or boot-blocked,
-    /// and never loaded while `pin_gate.is_some()`.
-    ratings: Vec<RatingItem>,
-    /// Collection id open on the Collection page, when any.
-    selected_collection: Option<String>,
-    /// Retained new-collection name field (Library create row +
-    /// Details create-and-add share this one entity — the pages are
-    /// never mounted together).
-    collection_new_name_input: Entity<InputState>,
-    /// Retained rename field for the Collection page panel.
-    collection_rename_input: Entity<InputState>,
-    /// Pending rename target (collection id), mirroring Profiles.
-    collection_rename_target: Option<String>,
-    /// Pending delete-confirmation target (collection id).
-    collection_delete_target: Option<String>,
+    /// Collections/ratings-cluster state (issue #84 slice 9: extracted
+    /// verbatim from this view; GPUI-spawning collection/rating
+    /// methods stay on the shell for now).
+    collections_ctl: CollectionsState,
     status: Option<StatusMessage>,
     /// Active profile metadata (issue #57) for the topbar chip: display
     /// name/avatar loaded from the profile selected at boot.
@@ -2479,6 +2453,42 @@ struct WatchlistState {
     enriched_cache: std::cell::RefCell<Option<EnrichedWatchlistCache>>,
 }
 
+/// Collections/ratings-cluster state (issue #84 slice 9: extracted
+/// verbatim from VistoraView; GPUI-spawning collection/rating
+/// methods stay on the shell for now).
+struct CollectionsState {
+    /// Manual collections (issue #59) for the active profile, loaded
+    /// like the watchlist (name-visible only) and refreshed after
+    /// every mutation; empty while PIN-locked or boot-blocked.
+    collections: Vec<Collection>,
+    /// Bumped at every `collections` assignment after boot
+    /// (`reload_collections`, PIN unlock); the summaries-cache key —
+    /// see `summaries_cache`.
+    collections_rev: u64,
+    /// Memoizes `collection_summaries_now` per `(collections_rev,
+    /// watchlist_rev, pool_rev, allow_override)` (issue #82): render
+    /// calls it several times per frame, but the cards only change
+    /// when collections, the watchlist, or a pool changes.
+    summaries_cache: std::cell::RefCell<Option<CollectionSummariesCache>>,
+    /// Like/dislike ratings (issue #65) for the active profile,
+    /// loaded like the watchlist (visible titles only) and refreshed
+    /// after every mutation; empty while PIN-locked or boot-blocked,
+    /// and never loaded while `pin_gate.is_some()`.
+    ratings: Vec<RatingItem>,
+    /// Collection id open on the Collection page, when any.
+    selected_collection: Option<String>,
+    /// Retained new-collection name field (Library create row +
+    /// Details create-and-add share this one entity — the pages are
+    /// never mounted together).
+    collection_new_name_input: Entity<InputState>,
+    /// Retained rename field for the Collection page panel.
+    collection_rename_input: Entity<InputState>,
+    /// Pending rename target (collection id), mirroring Profiles.
+    collection_rename_target: Option<String>,
+    /// Pending delete-confirmation target (collection id).
+    collection_delete_target: Option<String>,
+}
+
 /// Memoized [`stats_service::StatsSnapshot`] for `stats_now`
 /// (issue #82): current only for the `history_rev` and UTC month it
 /// was computed in.
@@ -3025,15 +3035,17 @@ impl VistoraView {
                 visible_watchlist_cache: std::cell::RefCell::new(None),
                 enriched_cache: std::cell::RefCell::new(None),
             },
-            collections: initial_collections,
-            collections_rev: 0,
-            summaries_cache: std::cell::RefCell::new(None),
-            ratings: initial_ratings,
-            selected_collection: None,
-            collection_new_name_input: collection_new_name,
-            collection_rename_input: collection_rename,
-            collection_rename_target: None,
-            collection_delete_target: None,
+            collections_ctl: CollectionsState {
+                collections: initial_collections,
+                collections_rev: 0,
+                summaries_cache: std::cell::RefCell::new(None),
+                ratings: initial_ratings,
+                selected_collection: None,
+                collection_new_name_input: collection_new_name,
+                collection_rename_input: collection_rename,
+                collection_rename_target: None,
+                collection_delete_target: None,
+            },
             status: profile_boot_error.clone().map(StatusMessage::error),
             current_profile,
             profiles: profile_list.profiles,
@@ -4003,7 +4015,7 @@ impl VistoraView {
     /// Refresh the shell's ratings from disk (issue #65),
     /// display-filtered exactly like the boot load.
     fn reload_ratings(&mut self) {
-        self.ratings = visibility_service::visible_rating_items(
+        self.collections_ctl.ratings = visibility_service::visible_rating_items(
             ratings_service::list(),
             crate::moderation::admin_override(),
         );
@@ -4024,7 +4036,7 @@ impl VistoraView {
             cx.notify();
             return;
         }
-        let current = ratings_service::rating_for(&self.ratings, media);
+        let current = ratings_service::rating_for(&self.collections_ctl.ratings, media);
         let result: super::services::error::Result<()> = if current == Some(value) {
             ratings_service::clear(media)
         } else {
@@ -4080,27 +4092,33 @@ impl VistoraView {
     /// collections. Callers invoke it lazily only on Home/Library arms (#82).
     fn collection_summaries_now(&self) -> Vec<CollectionSummary> {
         let allow_override = crate::moderation::admin_override();
-        if self.collections.is_empty() {
+        if self.collections_ctl.collections.is_empty() {
             return Vec::new();
         }
-        if let Some(hit) = self.summaries_cache.borrow().as_ref().filter(|cache| {
-            cache.is_current(
-                self.collections_rev,
-                self.watchlist_ctl.watchlist_rev,
-                self.pool_rev,
-                allow_override,
-            )
-        }) {
+        if let Some(hit) = self
+            .collections_ctl
+            .summaries_cache
+            .borrow()
+            .as_ref()
+            .filter(|cache| {
+                cache.is_current(
+                    self.collections_ctl.collections_rev,
+                    self.watchlist_ctl.watchlist_rev,
+                    self.pool_rev,
+                    allow_override,
+                )
+            })
+        {
             return hit.summaries.clone();
         }
         let summaries = collection_summaries(
-            &self.collections,
+            &self.collections_ctl.collections,
             &self.collection_pool_index(),
             &self.watchlist_ctl.watchlist,
             allow_override,
         );
-        *self.summaries_cache.borrow_mut() = Some(CollectionSummariesCache {
-            collections_rev: self.collections_rev,
+        *self.collections_ctl.summaries_cache.borrow_mut() = Some(CollectionSummariesCache {
+            collections_rev: self.collections_ctl.collections_rev,
             watchlist_rev: self.watchlist_ctl.watchlist_rev,
             pool_rev: self.pool_rev,
             allow_override,
@@ -4112,17 +4130,21 @@ impl VistoraView {
     /// Refresh the shell's collections from disk (issue #59),
     /// display-filtered exactly like the boot load.
     fn reload_collections(&mut self) {
-        self.collections = visibility_service::visible_collections(
+        self.collections_ctl.collections = visibility_service::visible_collections(
             collections_service::list(),
             crate::moderation::admin_override(),
         );
-        self.collections_rev = self.collections_rev.wrapping_add(1);
+        self.collections_ctl.collections_rev = self.collections_ctl.collections_rev.wrapping_add(1);
     }
 
     /// Handle a collections action (issue #59) from Home/Library
     /// cards, the Details add/remove rows, or the Collection page.
     /// PIN- and boot-guards mirror `toggle_watchlist`: while locked
     /// or boot-blocked, nothing loads or persists.
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one match arm per CollectionAction; collections_ctl prefix (issue #84 slice 9) pushed it over the limit"
+    )]
     fn handle_collection_action(
         &mut self,
         action: pages::collection::CollectionAction,
@@ -4164,13 +4186,14 @@ impl VistoraView {
             }
             CollectionAction::Open(collection_id) => {
                 if self
+                    .collections_ctl
                     .collections
                     .iter()
                     .any(|collection| collection.id == collection_id)
                 {
-                    self.selected_collection = Some(collection_id);
-                    self.collection_rename_target = None;
-                    self.collection_delete_target = None;
+                    self.collections_ctl.selected_collection = Some(collection_id);
+                    self.collections_ctl.collection_rename_target = None;
+                    self.collections_ctl.collection_delete_target = None;
                     self.navigate_to_page(Page::Collection, cx);
                     return;
                 }
@@ -4181,31 +4204,37 @@ impl VistoraView {
                 return;
             }
             CollectionAction::BeginRename(collection_id) => {
-                self.collection_rename_target = Some(collection_id.clone());
-                self.collection_delete_target = None;
+                self.collections_ctl.collection_rename_target = Some(collection_id.clone());
+                self.collections_ctl.collection_delete_target = None;
                 // Seed the panel with the current name (the profile
                 // rename panel starts blank; here the name being
                 // replaced is one click away, so prefill it).
-                if let Some(name) = collection_name_lookup(&self.collections, &collection_id) {
-                    let input = self.collection_rename_input.clone();
+                if let Some(name) =
+                    collection_name_lookup(&self.collections_ctl.collections, &collection_id)
+                {
+                    let input = self.collections_ctl.collection_rename_input.clone();
                     input.update(cx, |state, cx| state.set_value(name, window, cx));
                 }
             }
             CollectionAction::ApplyRename => {
                 self.apply_collection_rename(window, cx);
             }
-            CollectionAction::CancelRename => self.collection_rename_target = None,
+            CollectionAction::CancelRename => self.collections_ctl.collection_rename_target = None,
             CollectionAction::BeginDelete(collection_id) => {
-                self.collection_delete_target = Some(collection_id);
-                self.collection_rename_target = None;
+                self.collections_ctl.collection_delete_target = Some(collection_id);
+                self.collections_ctl.collection_rename_target = None;
             }
             CollectionAction::ConfirmDelete(collection_id) => {
                 self.confirm_collection_delete(&collection_id, cx);
             }
-            CollectionAction::CancelDelete => self.collection_delete_target = None,
+            CollectionAction::CancelDelete => self.collections_ctl.collection_delete_target = None,
             CollectionAction::RemoveMember(collection_id, member_id) => {
-                let title = collection_member_title(&self.collections, &collection_id, &member_id)
-                    .unwrap_or_else(|| member_id.clone());
+                let title = collection_member_title(
+                    &self.collections_ctl.collections,
+                    &collection_id,
+                    &member_id,
+                )
+                .unwrap_or_else(|| member_id.clone());
                 match collections_service::remove_member(&collection_id, &member_id) {
                     Ok(collection) => {
                         self.reload_collections();
@@ -4215,8 +4244,12 @@ impl VistoraView {
                 }
             }
             CollectionAction::MoveMember(collection_id, member_id, direction) => {
-                let title = collection_member_title(&self.collections, &collection_id, &member_id)
-                    .unwrap_or_else(|| member_id.clone());
+                let title = collection_member_title(
+                    &self.collections_ctl.collections,
+                    &collection_id,
+                    &member_id,
+                )
+                .unwrap_or_else(|| member_id.clone());
                 match collections_service::move_member(&collection_id, &member_id, direction) {
                     Ok(collection) => {
                         self.reload_collections();
@@ -4241,14 +4274,18 @@ impl VistoraView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let name = Self::input_value(&self.collection_new_name_input.clone(), cx);
+        let name = Self::input_value(&self.collections_ctl.collection_new_name_input.clone(), cx);
         let result = seed.map_or_else(
             || collections_service::create(&name),
             |media| collections_service::create_with_member(&name, media),
         );
         match result {
             Ok(created) => {
-                Self::clear_input(&self.collection_new_name_input.clone(), window, cx);
+                Self::clear_input(
+                    &self.collections_ctl.collection_new_name_input.clone(),
+                    window,
+                    cx,
+                );
                 self.reload_collections();
                 self.set_status(match seed {
                     Some(media) => format!(
@@ -4264,14 +4301,18 @@ impl VistoraView {
 
     /// Apply the Collection-page rename panel (issue #59).
     fn apply_collection_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(collection_id) = self.collection_rename_target.clone() else {
+        let Some(collection_id) = self.collections_ctl.collection_rename_target.clone() else {
             return;
         };
-        let name = Self::input_value(&self.collection_rename_input.clone(), cx);
+        let name = Self::input_value(&self.collections_ctl.collection_rename_input.clone(), cx);
         match collections_service::rename(&collection_id, &name) {
             Ok(renamed) => {
-                self.collection_rename_target = None;
-                Self::clear_input(&self.collection_rename_input.clone(), window, cx);
+                self.collections_ctl.collection_rename_target = None;
+                Self::clear_input(
+                    &self.collections_ctl.collection_rename_input.clone(),
+                    window,
+                    cx,
+                );
                 self.reload_collections();
                 self.set_status(format!("Renamed collection to “{}”", renamed.name));
             }
@@ -4283,21 +4324,25 @@ impl VistoraView {
     /// BeginDelete target may be confirmed; deleting the open
     /// collection returns the shell to the Library page.
     fn confirm_collection_delete(&mut self, collection_id: &str, cx: &mut Context<Self>) {
-        if self.collection_delete_target.as_deref() == Some(collection_id) {
-            let name = collection_name_lookup(&self.collections, collection_id).unwrap_or_default();
+        if self.collections_ctl.collection_delete_target.as_deref() == Some(collection_id) {
+            let name = collection_name_lookup(&self.collections_ctl.collections, collection_id)
+                .unwrap_or_default();
             match collections_service::delete(collection_id) {
                 Ok(()) => {
-                    self.collection_delete_target = None;
-                    if self.collection_rename_target.as_deref() == Some(collection_id) {
-                        self.collection_rename_target = None;
+                    self.collections_ctl.collection_delete_target = None;
+                    if self.collections_ctl.collection_rename_target.as_deref()
+                        == Some(collection_id)
+                    {
+                        self.collections_ctl.collection_rename_target = None;
                     }
-                    let was_selected = self.selected_collection.as_deref() == Some(collection_id);
+                    let was_selected =
+                        self.collections_ctl.selected_collection.as_deref() == Some(collection_id);
                     self.reload_collections();
                     self.set_status(format!(
                         "Deleted collection “{name}” — its titles were not deleted"
                     ));
                     if was_selected {
-                        self.selected_collection = None;
+                        self.collections_ctl.selected_collection = None;
                         self.navigate_to_page(Page::Library, cx);
                     }
                 }
@@ -7913,10 +7958,9 @@ impl VistoraView {
         watchlisted: &dyn Fn(&str) -> bool,
         cx: &mut App,
     ) -> gpui_kit::AnyElement {
-        let collection = self
-            .collections
-            .iter()
-            .find(|collection| self.selected_collection.as_deref() == Some(collection.id.as_str()));
+        let collection = self.collections_ctl.collections.iter().find(|collection| {
+            self.collections_ctl.selected_collection.as_deref() == Some(collection.id.as_str())
+        });
         let members = collection.map_or_else(Vec::new, |collection| {
             resolve_collection_members(
                 collection,
@@ -7928,9 +7972,9 @@ impl VistoraView {
         pages::collection::render(
             collection,
             &members,
-            self.collection_rename_target.as_deref(),
-            self.collection_delete_target.as_deref(),
-            &self.collection_rename_input,
+            self.collections_ctl.collection_rename_target.as_deref(),
+            self.collections_ctl.collection_delete_target.as_deref(),
+            &self.collections_ctl.collection_rename_input,
             watchlisted,
             handlers.open.clone(),
             handlers.watch.clone(),
@@ -7995,7 +8039,7 @@ impl VistoraView {
                     self.trending_state == LoadState::Loading,
                     &watchlisted,
                     &self.watchlist_ctl.watchlist,
-                    &self.ratings,
+                    &self.collections_ctl.ratings,
                     &visibility_policy,
                     &collection_summaries,
                     &handlers.collection_action,
@@ -8015,9 +8059,9 @@ impl VistoraView {
                 self.selected
                     .as_ref()
                     .is_some_and(|media| self.watchlisted(&media.id)),
-                self.selected
-                    .as_ref()
-                    .and_then(|media| ratings_service::rating_for(&self.ratings, media)),
+                self.selected.as_ref().and_then(|media| {
+                    ratings_service::rating_for(&self.collections_ctl.ratings, media)
+                }),
                 self.local_copy.as_deref(),
                 match &self.episodes_state {
                     EpisodesState::Ready(series) => Some(series),
@@ -8029,8 +8073,8 @@ impl VistoraView {
                     _ => None,
                 },
                 &self.selected_resume_positions,
-                &self.collections,
-                &self.collection_new_name_input,
+                &self.collections_ctl.collections,
+                &self.collections_ctl.collection_new_name_input,
                 &handlers.collection_action,
                 handlers.play.clone(),
                 handlers.watch.clone(),
@@ -8134,7 +8178,7 @@ impl VistoraView {
                     columns,
                     &watchlisted,
                     &collection_summaries,
-                    &self.collection_new_name_input,
+                    &self.collections_ctl.collection_new_name_input,
                     &handlers.collection_action,
                     handlers.open.clone(),
                     handlers.watch.clone(),
@@ -8796,14 +8840,14 @@ impl VistoraView {
         self.watchlist_ctl.watchlist_rev = self.watchlist_ctl.watchlist_rev.wrapping_add(1);
         // Issue #59: collections load only now that the PIN gate is
         // cleared (the gate was taken above), like the watchlist.
-        self.collections = visibility_service::visible_collections(
+        self.collections_ctl.collections = visibility_service::visible_collections(
             collections_service::list(),
             crate::moderation::admin_override(),
         );
-        self.collections_rev = self.collections_rev.wrapping_add(1);
+        self.collections_ctl.collections_rev = self.collections_ctl.collections_rev.wrapping_add(1);
         // Issue #65: ratings load only now that the PIN gate is
         // cleared (the gate was taken above), like the watchlist.
-        self.ratings = visibility_service::visible_rating_items(
+        self.collections_ctl.ratings = visibility_service::visible_rating_items(
             ratings_service::list(),
             crate::moderation::admin_override(),
         );
