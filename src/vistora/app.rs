@@ -22,6 +22,9 @@ use gpui_kit::{
 };
 use gpui_kit::{InteractiveElement as _, StatefulInteractiveElement as _};
 
+use super::collections_state::{
+    collection_summaries, resolve_collection_members, CollectionSummariesCache, CollectionsState,
+};
 use super::components;
 use super::explore_state::{ExploreState, FetchApplied};
 use super::library_state::{duplicate_hash_generation_is_current, LibraryState, ScanApplied};
@@ -58,7 +61,7 @@ use super::services::playback_decision::{
 use super::services::playback_service::{PlayRequest, PlaybackEvent};
 use super::services::profile_service::{self, Avatar, PinStatus, PinThrottle, PinVerify, Profile};
 use super::services::query_translation::{self, QueryKind};
-use super::services::ratings_service::{self, RatingItem, RatingValue};
+use super::services::ratings_service::{self, RatingValue};
 use super::services::remux_service;
 use super::services::report_service;
 use super::services::search_recents;
@@ -74,6 +77,7 @@ use super::services::{
 use super::settings_form_state::{
     store_subtitle_delay_pref, store_subtitle_size_pref, SettingsFormState,
 };
+use super::watchlist_state::WatchlistState;
 
 /// Process-wide sequence for embedded-player HTML files: every play
 /// claims the next value (mirrors `artwork_service::TEMP_COUNTER`), so
@@ -1341,7 +1345,7 @@ fn is_same_play_request(current: &MediaRef, candidate: &MediaRef) -> bool {
 /// A display ref from a stored watchlist-shaped row (watchlist item or
 /// collection-member snapshot), mirroring the watchlist page's
 /// construction exactly: no artwork is ever invented here.
-fn media_ref_from_snapshot(item: &WatchlistItem, source_label: &str) -> MediaRef {
+pub(crate) fn media_ref_from_snapshot(item: &WatchlistItem, source_label: &str) -> MediaRef {
     MediaRef {
         id: item.id.clone(),
         title: item.title.clone(),
@@ -1351,143 +1355,6 @@ fn media_ref_from_snapshot(item: &WatchlistItem, source_label: &str) -> MediaRef
         play_target: item.play_target.clone(),
         ..MediaRef::default()
     }
-}
-
-/// Watchlist display refs (issue #80 B7d, B6 A20): each saved item
-/// matched against the shell pools by id first, then normalized
-/// title; the pool clone lends artwork/rating/genres, then the
-/// watchlist identity overwrites (id/title/kind/year/play target,
-/// empty source so the caption leads with the year). Resume facts
-/// come from the first matching history row carrying a position —
-/// history always wins over any pool progress, and no row means no
-/// resume segment (never fabricated).
-///
-/// Indexes by id, by normalized title, and by normalized history
-/// title are built once per call (issue #82); first-pool-wins on
-/// duplicate id/title and id precedence over title are unchanged.
-fn watchlist_enriched_items(
-    watchlist: &[WatchlistItem],
-    pool: &[&MediaRef],
-    history: &[HistoryItem],
-) -> Vec<MediaRef> {
-    let mut by_id: std::collections::HashMap<&str, &MediaRef> = std::collections::HashMap::new();
-    let mut by_title: std::collections::HashMap<String, &MediaRef> =
-        std::collections::HashMap::new();
-    for media in pool {
-        by_id.entry(media.id.as_str()).or_insert(media);
-        by_title
-            .entry(crate::util::normalize(&media.title))
-            .or_insert(media);
-    }
-    let mut history_by_title: std::collections::HashMap<String, &HistoryItem> =
-        std::collections::HashMap::new();
-    for row in history {
-        if row.position_secs.is_some() {
-            history_by_title
-                .entry(crate::util::normalize(&row.title))
-                .or_insert(row);
-        }
-    }
-    watchlist
-        .iter()
-        .map(|item| {
-            let needle = crate::util::normalize(&item.title);
-            let matched = by_id.get(item.id.as_str()).or_else(|| {
-                if needle.is_empty() {
-                    None
-                } else {
-                    by_title.get(&needle)
-                }
-            });
-            let mut media = matched.map_or_else(
-                || components::poster_card::media_from_title(&item.title, ""),
-                |m| (*m).clone(),
-            );
-            media.id.clone_from(&item.id);
-            media.title.clone_from(&item.title);
-            media.kind_label.clone_from(&item.kind_label);
-            media.year = item.year;
-            media.play_target.clone_from(&item.play_target);
-            media.source_label = String::new();
-            let needle = crate::util::normalize(&item.title);
-            let resume = history_by_title.get(&needle);
-            media.resume_position_secs = resume.and_then(|row| row.position_secs);
-            media.progress = resume.and_then(|row| {
-                pages::home::progress_fraction(row.position_secs, row.duration_secs)
-            });
-            media
-        })
-        .collect()
-}
-
-/// Resolve a collection's curated members to display refs (issue
-/// #59), in stored order. Resolution runs only through already
-/// display-filtered pools (the shell's loaded library/catalog/search
-/// vecs, indexed by id — re-checked here against moderation), then
-/// the shell's equally filtered watchlist, then the member's own
-/// stored snapshot (filtered by the watchlist predicate). A member
-/// resolving nowhere visible is omitted from display (never deleted,
-/// never shown raw): a pool hit that fails the re-check does NOT fall
-/// back to its snapshot, so blocked art/text can never leak through
-/// the fallback path.
-#[allow(clippy::implicit_hasher)]
-fn resolve_collection_members(
-    collection: &Collection,
-    pool_index: &std::collections::HashMap<&str, &MediaRef>,
-    watchlist: &[WatchlistItem],
-    allow_override: bool,
-) -> Vec<MediaRef> {
-    let mut resolved = Vec::new();
-    for member in &collection.members {
-        if let Some(pool_media) = pool_index.get(member.id.as_str()) {
-            if visibility_service::media_ref_is_visible(pool_media, allow_override) {
-                resolved.push((*pool_media).clone());
-            }
-            continue;
-        }
-        if let Some(item) = watchlist.iter().find(|item| item.id == member.id) {
-            if visibility_service::watchlist_item_is_visible(item, allow_override) {
-                resolved.push(media_ref_from_snapshot(item, "Watchlist"));
-            }
-            continue;
-        }
-        let snapshot = WatchlistItem::from(member);
-        if visibility_service::watchlist_item_is_visible(&snapshot, allow_override) {
-            resolved.push(media_ref_from_snapshot(&snapshot, "Collection"));
-        }
-    }
-    resolved
-}
-
-/// Home/Library collection cards (issue #59): the collection name,
-/// its first *visible* member's cached artwork (poster, else
-/// backdrop — `None` when the first member has none, never borrowed
-/// from a later member), and the visible member count.
-#[allow(clippy::implicit_hasher)]
-fn collection_summaries(
-    collections: &[Collection],
-    pool_index: &std::collections::HashMap<&str, &MediaRef>,
-    watchlist: &[WatchlistItem],
-    allow_override: bool,
-) -> Vec<CollectionSummary> {
-    collections
-        .iter()
-        .map(|collection| {
-            let members =
-                resolve_collection_members(collection, pool_index, watchlist, allow_override);
-            CollectionSummary {
-                id: collection.id.clone(),
-                name: collection.name.clone(),
-                poster_path: members.first().and_then(|member| {
-                    member
-                        .poster_path
-                        .clone()
-                        .or_else(|| member.backdrop_path.clone())
-                }),
-                member_count: members.len(),
-            }
-        })
-        .collect()
 }
 
 /// Display name of the collection `id`, if the shell holds it.
@@ -1785,153 +1652,6 @@ fn apply_seek_drag(ui: &mut PlayerUiState, event: SeekDragEvent) -> Option<f64> 
     } else {
         ui.seek_drag = None;
         None
-    }
-}
-
-/// Watchlist-cluster state (issue #84 slice 8: extracted
-/// verbatim from VistoraView; GPUI-spawning watchlist
-/// toggle/reload methods stay on the shell for now).
-struct WatchlistState {
-    watchlist: Vec<WatchlistItem>,
-    /// Bumped at every `watchlist` assignment; the visible-items
-    /// cache key — see `visible_watchlist_cache`.
-    watchlist_rev: u64,
-    /// Watchlist tab filter (issue #80 B7d, B6 A20): session-only
-    /// view state like the sidebar collapse; the tab enum lives with
-    /// the page (`pages::watchlist::WatchlistTab`).
-    watchlist_tab: pages::watchlist::WatchlistTab,
-    /// Memoizes `visible_watchlist` per `(watchlist_rev, tab)`
-    /// (issue #82): render calls it every Watchlist frame, but the
-    /// filtered/sorted vec only changes when the watchlist reloads
-    /// or the tab changes.
-    visible_watchlist_cache: std::cell::RefCell<Option<VisibleWatchlistCache>>,
-    /// Memoizes `enriched_watchlist` per `(watchlist_rev, history_rev,
-    /// pool_rev, tab)` (issue #82): render calls it every Watchlist
-    /// frame, but the enriched refs only change when one of those
-    /// inputs changes.
-    enriched_cache: std::cell::RefCell<Option<EnrichedWatchlistCache>>,
-}
-
-impl WatchlistState {
-    /// Replace the watchlist and bump `watchlist_rev` (issue #84): the
-    /// visible-items cache key, so every reload invalidates it.
-    fn replace_watchlist(&mut self, items: Vec<WatchlistItem>) {
-        self.watchlist = items;
-        self.watchlist_rev = self.watchlist_rev.wrapping_add(1);
-    }
-
-    /// Visible watchlist items for the current tab (issue #82):
-    /// cached by `(watchlist_rev, tab)` so the Watchlist frame does
-    /// not re-clone/filter/sort on every render. The computation
-    /// itself stays the pure `pages::watchlist::visible_items`.
-    ///
-    /// Moved verbatim onto `WatchlistState` (issue #84 slice 14);
-    /// fields are unqualified here.
-    fn visible_watchlist(&self) -> Vec<WatchlistItem> {
-        if let Some(hit) = self
-            .visible_watchlist_cache
-            .borrow()
-            .as_ref()
-            .filter(|c| c.is_current(self.watchlist_rev, self.watchlist_tab))
-        {
-            return hit.items.clone();
-        }
-        let items = pages::watchlist::visible_items(&self.watchlist, self.watchlist_tab);
-        *self.visible_watchlist_cache.borrow_mut() = Some(VisibleWatchlistCache {
-            watchlist_rev: self.watchlist_rev,
-            tab: self.watchlist_tab,
-            items: items.clone(),
-        });
-        items
-    }
-
-    /// Enriched watchlist display refs for the current tab (issue
-    /// #82): cached by `(watchlist_rev, history_rev, pool_rev, tab)`
-    /// so the Watchlist frame does not re-join against the pools on
-    /// every render. The computation itself stays the pure
-    /// `watchlist_enriched_items`.
-    ///
-    /// Moved onto `WatchlistState` (issue #84 slice 14): the
-    /// history rows/rev and the enrichment pool are passed in by
-    /// the shell, which still owns their sources (history load,
-    /// `pool_rev` bumps, and `enrichment_refs` pool assembly).
-    fn enriched_watchlist(
-        &self,
-        history: &[HistoryItem],
-        history_rev: u64,
-        pool_rev: u64,
-        pool: &[&MediaRef],
-    ) -> Vec<MediaRef> {
-        if let Some(hit) = self.enriched_cache.borrow().as_ref().filter(|cache| {
-            cache.is_current(
-                self.watchlist_rev,
-                history_rev,
-                pool_rev,
-                self.watchlist_tab,
-            )
-        }) {
-            return hit.items.clone();
-        }
-        let visible = self.visible_watchlist();
-        let items = watchlist_enriched_items(&visible, pool, history);
-        *self.enriched_cache.borrow_mut() = Some(EnrichedWatchlistCache {
-            watchlist_rev: self.watchlist_rev,
-            history_rev,
-            pool_rev,
-            tab: self.watchlist_tab,
-            items: items.clone(),
-        });
-        items
-    }
-}
-
-/// Collections/ratings-cluster state (issue #84 slice 9: extracted
-/// verbatim from VistoraView; GPUI-spawning collection/rating
-/// methods stay on the shell for now).
-struct CollectionsState {
-    /// Manual collections (issue #59) for the active profile, loaded
-    /// like the watchlist (name-visible only) and refreshed after
-    /// every mutation; empty while PIN-locked or boot-blocked.
-    collections: Vec<Collection>,
-    /// Bumped at every `collections` assignment after boot
-    /// (`reload_collections`, PIN unlock); the summaries-cache key —
-    /// see `summaries_cache`.
-    collections_rev: u64,
-    /// Memoizes `collection_summaries_now` per `(collections_rev,
-    /// watchlist_rev, pool_rev, allow_override)` (issue #82): render
-    /// calls it several times per frame, but the cards only change
-    /// when collections, the watchlist, or a pool changes.
-    summaries_cache: std::cell::RefCell<Option<CollectionSummariesCache>>,
-    /// Like/dislike ratings (issue #65) for the active profile,
-    /// loaded like the watchlist (visible titles only) and refreshed
-    /// after every mutation; empty while PIN-locked or boot-blocked,
-    /// and never loaded while `pin_gate.is_some()`.
-    ratings: Vec<RatingItem>,
-    /// Collection id open on the Collection page, when any.
-    selected_collection: Option<String>,
-    /// Retained new-collection name field (Library create row +
-    /// Details create-and-add share this one entity — the pages are
-    /// never mounted together).
-    collection_new_name_input: Entity<InputState>,
-    /// Retained rename field for the Collection page panel.
-    collection_rename_input: Entity<InputState>,
-    /// Pending rename target (collection id), mirroring Profiles.
-    collection_rename_target: Option<String>,
-    /// Pending delete-confirmation target (collection id).
-    collection_delete_target: Option<String>,
-}
-
-impl CollectionsState {
-    /// Replace the collections and bump `collections_rev` (issue
-    /// #84): the summaries-cache key, so every reload invalidates it.
-    fn replace_collections(&mut self, collections: Vec<Collection>) {
-        self.collections = collections;
-        self.collections_rev = self.collections_rev.wrapping_add(1);
-    }
-
-    /// Replace the ratings (issue #84); no revision is keyed on them.
-    fn apply_ratings(&mut self, ratings: Vec<RatingItem>) {
-        self.ratings = ratings;
     }
 }
 
@@ -2413,73 +2133,6 @@ struct StatsCache {
 impl StatsCache {
     fn is_current(&self, history_rev: u64, month_key: (i64, u32)) -> bool {
         self.history_rev == history_rev && self.month_key == month_key
-    }
-}
-
-/// Memoized visible watchlist items for `visible_watchlist`
-/// (issue #82): current only for the `watchlist_rev` and tab it was
-/// computed in.
-struct VisibleWatchlistCache {
-    watchlist_rev: u64,
-    tab: pages::watchlist::WatchlistTab,
-    items: Vec<WatchlistItem>,
-}
-
-impl VisibleWatchlistCache {
-    fn is_current(&self, watchlist_rev: u64, tab: pages::watchlist::WatchlistTab) -> bool {
-        self.watchlist_rev == watchlist_rev && self.tab == tab
-    }
-}
-
-/// Memoized collection summaries for `collection_summaries_now`
-/// (issue #82): current only for the `collections_rev`,
-/// `watchlist_rev`, `pool_rev`, and admin override it was computed in.
-struct CollectionSummariesCache {
-    collections_rev: u64,
-    watchlist_rev: u64,
-    pool_rev: u64,
-    allow_override: bool,
-    summaries: Vec<CollectionSummary>,
-}
-
-impl CollectionSummariesCache {
-    const fn is_current(
-        &self,
-        collections_rev: u64,
-        watchlist_rev: u64,
-        pool_rev: u64,
-        allow_override: bool,
-    ) -> bool {
-        self.collections_rev == collections_rev
-            && self.watchlist_rev == watchlist_rev
-            && self.pool_rev == pool_rev
-            && self.allow_override == allow_override
-    }
-}
-
-/// Memoized enriched watchlist items for `enriched_watchlist`
-/// (issue #82): current only for the `watchlist_rev`, `history_rev`,
-/// `pool_rev`, and tab it was computed in.
-struct EnrichedWatchlistCache {
-    watchlist_rev: u64,
-    history_rev: u64,
-    pool_rev: u64,
-    tab: pages::watchlist::WatchlistTab,
-    items: Vec<MediaRef>,
-}
-
-impl EnrichedWatchlistCache {
-    fn is_current(
-        &self,
-        watchlist_rev: u64,
-        history_rev: u64,
-        pool_rev: u64,
-        tab: pages::watchlist::WatchlistTab,
-    ) -> bool {
-        self.watchlist_rev == watchlist_rev
-            && self.history_rev == history_rev
-            && self.pool_rev == pool_rev
-            && self.tab == tab
     }
 }
 
@@ -8683,31 +8336,35 @@ impl Render for VistoraView {
 
 #[cfg(test)]
 mod tests {
+    use super::super::collections_state::{
+        collection_summaries, resolve_collection_members, CollectionSummariesCache,
+    };
     use super::super::library_state::library_generation_is_current;
     use super::super::player_shell_state::{
         chrome_anim_progress, known_duration_secs, seeded_audio_track, watched_secs_since,
         CHROME_ANIM, FULLSCREEN_GRACE,
     };
     use super::super::settings_form_state::store_audio_track_pref;
+    use super::super::watchlist_state::{
+        watchlist_enriched_items, EnrichedWatchlistCache, VisibleWatchlistCache,
+    };
     use super::remux_service::CodecProbe;
     use super::{
         activity_instant_from_idle, autoplay_episode_coords, autoplay_episode_media_ref,
         autoplay_generation_consumed, chrome_visible, clean_title_for_lookup,
-        close_player_should_record_history, collection_summaries, command_should_fire,
-        debounce_allows, episode_nav_flags_from_list, error_surface_for, exact_tmdb_poster,
+        close_player_should_record_history, command_should_fire, debounce_allows,
+        episode_nav_flags_from_list, error_surface_for, exact_tmdb_poster,
         external_handoff_should_close_player, fold_page_activity, grid_columns, ipc_recent,
         is_audio_only_target, is_same_play_request, mark_unavailable_by_id, parse_player_snapshot,
         player_command_for_ipc, player_html_name, player_html_path, probed_direct_external_reason,
-        reconcile_player_snapshot_fields, resolve_collection_members, search_debounce_should_fire,
-        seeded_player_prefs, serve_generation_is_current, should_autoplay_next_episode,
-        should_record_outgoing_facts, snapshot_has_no_video, snapshot_is_empty, stall_should_flag,
-        store_subtitle_delay_pref, store_subtitle_size_pref, toggle_autoplay_next_episode,
-        watchlist_enriched_items, CollectionSummariesCache, EnrichedWatchlistCache, ErrorSurface,
-        LoadedNeighbour, PlayerCommand, PlayerSnapshot, PlayerUiState, StatsCache,
-        VisibleWatchlistCache, CHROME_IDLE_HIDE, COMMAND_DEBOUNCE, IPC_DEDUP_WINDOW, IPC_KIND_BACK,
-        IPC_KIND_FULLSCREEN, IPC_KIND_NEXT_EPISODE, IPC_KIND_PREV_EPISODE, IPC_KIND_SPEED_CYCLE,
-        SEARCH_DEBOUNCE, SIDEBAR_COLLAPSED_WIDTH_PX, SIDEBAR_EXPANDED_WIDTH_PX,
-        STALL_POLL_THRESHOLD,
+        reconcile_player_snapshot_fields, search_debounce_should_fire, seeded_player_prefs,
+        serve_generation_is_current, should_autoplay_next_episode, should_record_outgoing_facts,
+        snapshot_has_no_video, snapshot_is_empty, stall_should_flag, store_subtitle_delay_pref,
+        store_subtitle_size_pref, toggle_autoplay_next_episode, ErrorSurface, LoadedNeighbour,
+        PlayerCommand, PlayerSnapshot, PlayerUiState, StatsCache, CHROME_IDLE_HIDE,
+        COMMAND_DEBOUNCE, IPC_DEDUP_WINDOW, IPC_KIND_BACK, IPC_KIND_FULLSCREEN,
+        IPC_KIND_NEXT_EPISODE, IPC_KIND_PREV_EPISODE, IPC_KIND_SPEED_CYCLE, SEARCH_DEBOUNCE,
+        SIDEBAR_COLLAPSED_WIDTH_PX, SIDEBAR_EXPANDED_WIDTH_PX, STALL_POLL_THRESHOLD,
     };
     use super::{
         history_service::HistoryItem, metadata_service, FallbackReason, MediaRef, WatchlistItem,

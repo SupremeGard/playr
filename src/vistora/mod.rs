@@ -5,6 +5,7 @@
 //! VISTORA theme, then keybindings (before any menu reads the keymap).
 
 pub mod app;
+pub mod collections_state;
 pub mod components;
 pub mod explore_state;
 pub mod library_state;
@@ -15,6 +16,7 @@ pub mod search_state;
 pub mod services;
 pub mod settings_form_state;
 pub mod theme;
+pub mod watchlist_state;
 
 use gpui_kit::component::TitleBar;
 use gpui_kit::{init, open_window, AppContext as _, TaskExt as _, WindowOptions};
