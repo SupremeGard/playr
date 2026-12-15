@@ -37,10 +37,9 @@ pub mod watchlist_service;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-/// Structured kind of a [`MediaRef`], replacing the stringly-typed
-/// [`MediaRef::kind_label`] as the primary signal. Additive (strangler):
-/// `kind_label` stays populated as a legacy shim via [`kind_label_for`]
-/// so existing consumers and on-disk records keep working untouched.
+/// Structured kind of a [`MediaRef`]: the primary kind signal.
+/// Sibling persisted DTOs keep their own `kind_label` strings,
+/// derived from this enum via [`kind_label_for`] by their converters.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum MediaKind {
     /// A feature film from a structured catalogue (e.g. TMDB `movie`).
@@ -103,11 +102,12 @@ pub struct ExternalIds {
     pub infohash: Option<String>,
 }
 
-/// Legacy `kind_label` string for a [`MediaKind`], exactly as producers
-/// labelled the equivalent refs before the enum existed: season/episode
-/// refs were `series`, plain and local-video refs `movie`, unstructured
-/// external (magnet) refs fell in the `movie` bucket, and unknown kinds
-/// carried no recognised label (`""`).
+/// Persisted/display `kind_label` string for a [`MediaKind`] on sibling
+/// DTOs, exactly as producers labelled the equivalent refs before the
+/// enum existed: season/episode refs were `series`, plain and
+/// local-video refs `movie`, unstructured external (magnet) refs fell
+/// in the `movie` bucket, and unknown kinds carried no recognised
+/// label (`""`). This is the canonical kind→bucket/display mapping.
 #[must_use]
 pub const fn kind_label_for(kind: MediaKind) -> &'static str {
     match kind {
@@ -275,11 +275,6 @@ pub struct MediaRef {
     pub kind: MediaKind,
     /// Structured external identifiers, when the source knows them.
     pub external_ids: ExternalIds,
-    /// Legacy shim: `movie`/`series` as historically labelled, derived
-    /// from [`MediaRef::kind`] via [`kind_label_for`] by current
-    /// producers. Kept populated exactly as before this enum existed so
-    /// string-based consumers (e.g. app.rs) keep working untouched.
-    pub kind_label: String,
     /// Where this came from: `Local Library`, `Stream` or `Catalog`.
     pub source_label: String,
     /// Advertised height in pixels (`1080p` → `1080`), when known.
@@ -355,7 +350,6 @@ impl Default for MediaRef {
             year: None,
             kind: MediaKind::default(),
             external_ids: ExternalIds::default(),
-            kind_label: String::new(),
             source_label: String::new(),
             quality: None,
             seeds: 0,
@@ -403,7 +397,6 @@ impl MediaRef {
                 tmdb: Some(title.id.to_string()),
                 ..ExternalIds::default()
             },
-            kind_label: kind_label_for(kind).to_string(),
             source_label: "Catalog".to_string(),
             quality: None,
             seeds: 0,
@@ -465,8 +458,6 @@ mod tests {
         assert_eq!(media.external_ids.archive, None);
         assert_eq!(media.external_ids.tvmaze, None);
         assert_eq!(media.external_ids.infohash, None);
-        // Legacy shim + stable id unchanged for app.rs consumers.
-        assert_eq!(media.kind_label, "series");
         assert_eq!(media.id, "tmdb-tv-1399");
     }
 
@@ -475,12 +466,11 @@ mod tests {
         let media = MediaRef::from_tmdb(&tmdb("movie", 42), None, None);
         assert_eq!(media.kind, MediaKind::Movie);
         assert_eq!(media.external_ids.tmdb.as_deref(), Some("42"));
-        assert_eq!(media.kind_label, "movie");
         assert_eq!(media.id, "tmdb-movie-42");
     }
 
     #[test]
-    fn kind_label_shim_matches_legacy_labels_per_kind() {
+    fn kind_label_for_matches_legacy_labels_per_kind() {
         assert_eq!(kind_label_for(MediaKind::Movie), "movie");
         assert_eq!(kind_label_for(MediaKind::Series), "series");
         assert_eq!(kind_label_for(MediaKind::Season), "series");

@@ -189,7 +189,6 @@ mod tests {
             id: format!("id-{title}"),
             title: title.to_string(),
             year: None,
-            kind_label: "movie".to_string(),
             source_label: source_label.to_string(),
             quality: None,
             seeds: 0,

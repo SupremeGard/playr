@@ -8,7 +8,7 @@ use super::player_shell_state::{
 };
 use super::services::diagnostics_service::Diagnostics;
 use super::services::episode_service::{self, SeriesEpisodes};
-use super::services::MediaRef;
+use super::services::{MediaKind, MediaRef};
 
 /// Episode-list lifecycle for the currently selected series.
 #[derive(Clone)]
@@ -59,7 +59,10 @@ impl DetailsState {
         self.selected = Some(media.clone());
         self.selected_resume_positions = resume_positions;
         self.local_copy = None;
-        self.episodes_state = if media.kind_label == "series" {
+        self.episodes_state = if matches!(
+            media.kind,
+            MediaKind::Series | MediaKind::Season | MediaKind::Episode
+        ) {
             EpisodesState::Loading
         } else {
             EpisodesState::Idle

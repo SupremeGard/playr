@@ -36,8 +36,8 @@ use serde_json::{Map, Value};
 use super::error::{Result, ServiceError};
 use super::watchlist_service::WatchlistItem;
 use super::ProfileContext;
+use super::{kind_label_for, MediaKind, MediaRef};
 use super::{profile_scoped_path, save_json_to};
-use super::{MediaKind, MediaRef};
 use crate::history;
 
 /// Collections file name, beside the history/watchlist files.
@@ -98,7 +98,7 @@ impl From<&MediaRef> for CollectionMember {
         Self {
             id: media.id.trim().to_string(),
             title,
-            kind_label: media.kind_label.clone(),
+            kind_label: kind_label_for(media.kind).to_string(),
             kind: media.kind,
             year: media.year,
             play_target: media
@@ -805,7 +805,6 @@ mod tests {
         MediaRef {
             id: id.to_string(),
             title: title.to_string(),
-            kind_label: "movie".to_string(),
             kind: MediaKind::Movie,
             play_target: Some(title.to_string()),
             ..MediaRef::default()
@@ -1120,7 +1119,6 @@ mod tests {
         let episode = MediaRef {
             id: "ep1".to_string(),
             title: "Episode One".to_string(),
-            kind_label: "series".to_string(),
             kind: MediaKind::Episode,
             ..MediaRef::default()
         };

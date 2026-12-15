@@ -825,7 +825,7 @@ mod tests {
         StructuredQuery,
     };
     use crate::vistora::services::catalog_service::{CatalogFilters, KindFilter};
-    use crate::vistora::services::{kind_label_for, MediaKind, MediaRef};
+    use crate::vistora::services::{MediaKind, MediaRef};
 
     fn vocab() -> Vec<String> {
         vec![
@@ -842,7 +842,6 @@ mod tests {
             title: title.to_string(),
             year,
             kind,
-            kind_label: kind_label_for(kind).to_string(),
             source_label: source.to_string(),
             play_target: Some(id.to_string()),
             ..MediaRef::default()

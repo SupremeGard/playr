@@ -102,7 +102,7 @@ use super::history_service::HistoryItem;
 use super::ratings_service::{RatingItem, RatingValue};
 use super::visibility_service::VisibilityPolicy;
 use super::watchlist_service::WatchlistItem;
-use super::{MediaKind, MediaRef};
+use super::{kind_label_for, MediaKind, MediaRef};
 
 /// Maximum recommendations kept per category.
 pub const MAX_PER_CATEGORY: usize = 10;
@@ -160,7 +160,7 @@ impl WatchedSignal {
             tmdb_id: media_tmdb_id(media),
             genres: media.genres.clone(),
             kind: media.kind,
-            kind_label: media.kind_label.clone(),
+            kind_label: kind_label_for(media.kind).to_string(),
             play_count: 0,
             played_at: 0,
             episode_label: media.episode_label.clone(),
@@ -260,7 +260,7 @@ impl RatingSignal {
             title: media.title.clone(),
             tmdb_id: media_tmdb_id(media),
             genres: media.genres.clone(),
-            kind_label: media.kind_label.clone(),
+            kind_label: kind_label_for(media.kind).to_string(),
             episode_label: media.episode_label.clone(),
             value,
         }
@@ -420,7 +420,7 @@ pub fn recommend(
                 );
                 let anchor_overlap = best_anchor(&effective_history, &candidate_genres)
                     .map_or(0, |(overlap, _)| overlap);
-                let candidate_family = kind_family(media.kind, &media.kind_label);
+                let candidate_family = kind_family(media.kind, "");
                 let same_kind = candidate_family.is_some()
                     && effective_history
                         .iter()
@@ -479,7 +479,7 @@ pub fn recommend(
             &watchlist_keys,
             &candidate_genres,
         );
-        let candidate_family = kind_family(media.kind, &media.kind_label);
+        let candidate_family = kind_family(media.kind, "");
         let same_kind = candidate_family.is_some()
             && effective_history
                 .iter()
@@ -1001,6 +1001,9 @@ pub fn tmdb_id_from_id(id: &str) -> Option<String> {
 
 /// Kind family for the same-kind bonus: `Some(true)` movie-ish,
 /// `Some(false)` series-ish, `None` unknown (no bonus either way).
+/// Candidate-side callers pass `""` (the structured arms ignore the
+/// label, so a `Generic`/`LocalAudio` candidate now yields `None`);
+/// the label fallback serves `Generic` [`WatchedSignal`]s only.
 fn kind_family(kind: MediaKind, kind_label: &str) -> Option<bool> {
     match kind {
         MediaKind::Movie | MediaKind::LocalVideo | MediaKind::ExternalRef => Some(true),
@@ -1041,7 +1044,7 @@ fn candidate_keys(media: &MediaRef) -> Vec<String> {
         keys.push(format!(
             "title:{}:{:?}{episode_suffix}",
             crate::util::normalize(&media.title),
-            kind_family(media.kind, &media.kind_label)
+            kind_family(media.kind, "")
         ));
     }
     keys
@@ -1131,11 +1134,6 @@ mod tests {
             id: format!("cand-{title}"),
             title: title.to_string(),
             kind,
-            kind_label: if kind == MediaKind::Series {
-                "series".to_string()
-            } else {
-                "movie".to_string()
-            },
             genres: genre_vec(genres),
             ..MediaRef::default()
         }
@@ -1457,14 +1455,14 @@ mod tests {
     }
 
     #[test]
-    fn generic_candidate_with_movie_label_earns_same_kind_bonus() {
+    fn generic_candidate_earns_no_same_kind_bonus() {
         let history = vec![watched("Anchor", MediaKind::Movie, &["Drama"])];
-        // `candidate` labels every non-Series kind "movie", so this
-        // Generic candidate exercises the candidate-side label
-        // fallback in `kind_family` — the same fallback
-        // `candidate_keys` uses for its title key.
+        // Candidate-side `kind_family` is structured-only: a Generic
+        // candidate has no family, so it earns no same-kind bonus
+        // even at equal genre overlap (the label fallback serves
+        // Generic watched signals only).
         let generic = candidate("Generic Drama", MediaKind::Generic, &["Drama"]);
-        assert_eq!(generic.kind_label, "movie");
+        assert_eq!(generic.kind, MediaKind::Generic);
         let series = candidate("Series Drama", MediaKind::Series, &["Drama"]);
         let recs = recommend(
             &history,
@@ -1484,7 +1482,7 @@ mod tests {
             .find(|r| r.item.title == "Series Drama")
             .unwrap()
             .score;
-        assert_eq!(generic_score - series_score, SAME_KIND_BONUS);
+        assert_eq!(generic_score - series_score, 0);
     }
 
     #[test]
@@ -1590,7 +1588,6 @@ mod tests {
     ) -> MediaRef {
         let mut media = candidate(series, MediaKind::Episode, genres);
         media.id = format!("ep-{id_suffix}");
-        media.kind_label = "series".to_string();
         media.episode_label = Some(episode_label.to_string());
         media
     }

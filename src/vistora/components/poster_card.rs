@@ -416,7 +416,6 @@ pub fn media_from_title(title: &str, source_label: &str) -> MediaRef {
         id: title.to_string(),
         title: title.to_string(),
         year: None,
-        kind_label: "movie".to_string(),
         source_label: source_label.to_string(),
         quality: None,
         seeds: 0,

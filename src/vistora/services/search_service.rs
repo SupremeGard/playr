@@ -173,7 +173,6 @@ fn to_media_ref(hit: &Hit) -> MediaRef {
         year: hit.year,
         kind,
         external_ids,
-        kind_label: super::kind_label_for(kind).to_string(),
         source_label: source_label.to_string(),
         quality: hit.quality,
         seeds: hit.seeds,
@@ -205,7 +204,7 @@ const fn kind_for_hit(hit: &Hit) -> MediaKind {
         MediaKind::Episode
     } else if hit.season.is_some() {
         // Includes whole-season packs (`is_pack`): season known, no
-        // episode — shim-labelled `series` either way.
+        // episode — in the `series` bucket either way.
         MediaKind::Season
     } else if matches!(hit.source, HitSource::Magnet { .. }) {
         MediaKind::ExternalRef
@@ -278,7 +277,6 @@ mod tests {
         assert_eq!(archive.external_ids.infohash, None);
         assert_eq!(archive.external_ids.tmdb, None);
         assert_eq!(archive.kind, MediaKind::Movie);
-        assert_eq!(archive.kind_label, "movie");
     }
 
     #[test]
@@ -292,7 +290,6 @@ mod tests {
         }));
         assert_eq!(magnet.kind, MediaKind::ExternalRef);
         assert_eq!(magnet.external_ids.infohash.as_deref(), Some(hash));
-        assert_eq!(magnet.kind_label, "movie");
     }
 
     #[test]
@@ -307,7 +304,6 @@ mod tests {
         pack.is_pack = true;
         let pack = to_media_ref(&pack);
         assert_eq!(pack.kind, MediaKind::Season);
-        assert_eq!(pack.kind_label, "series");
         assert_eq!(pack.episode_label.as_deref(), Some("S01"));
 
         let mut episode = hit(HitSource::Magnet {
@@ -318,7 +314,6 @@ mod tests {
         episode.episode = Some(3);
         let episode = to_media_ref(&episode);
         assert_eq!(episode.kind, MediaKind::Episode);
-        assert_eq!(episode.kind_label, "series");
         assert_eq!(episode.episode_label.as_deref(), Some("S02E03"));
     }
 

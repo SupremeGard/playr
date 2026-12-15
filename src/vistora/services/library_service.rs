@@ -515,8 +515,7 @@ pub enum DuplicateKindFamily {
 
 impl DuplicateKindFamily {
     /// The family of `media`, from its structured kind only. `Generic`
-    /// refs are [`Other`](Self::Other) regardless of any legacy
-    /// `kind_label` they carry.
+    /// refs are [`Other`](Self::Other).
     #[must_use]
     pub const fn from_media(media: &MediaRef) -> Self {
         match media.kind {
@@ -1668,7 +1667,6 @@ fn media_ref_for(path: &Path) -> MediaRef {
         year,
         kind,
         external_ids: ExternalIds::default(),
-        kind_label: super::kind_label_for(kind).to_string(),
         source_label: "Local Library".to_string(),
         quality: facts.quality(),
         seeds: 0,
@@ -1697,8 +1695,8 @@ fn media_ref_for(path: &Path) -> MediaRef {
 /// episode in the file stem, falling back to the parent folder name
 /// (the usual `Show.S01E02.mkv` / `Show Season 1/track.mkv` layouts);
 /// [`MediaKind::Season`] when only a season is parsed there; otherwise
-/// [`MediaKind::LocalVideo`]. Both Episode and Season shim-label as
-/// `series`, LocalVideo as `movie`, so catalog Movies/Series filters
+/// [`MediaKind::LocalVideo`]. Both Episode and Season map to the
+/// `series` bucket, LocalVideo to `movie`, so catalog Movies/Series filters
 /// behave over the local library exactly as before. Pure. (Issue #63:
 /// now delegates to the shared [`filename_facts`] parse so the kind,
 /// label, clean title and quality all read the same facts; the
@@ -2268,7 +2266,7 @@ mod tests {
         DuplicateClassification, DuplicateGroup, DuplicateHashState, DuplicateMember, FileHash,
         HashCache, HashTarget, IndexedScanOutcome, LocalLibraryEntry, MAX_NFO_BYTES,
     };
-    use crate::vistora::services::{kind_label_for, MediaKind, MediaRef};
+    use crate::vistora::services::{MediaKind, MediaRef};
 
     fn ref_at(path: &str, added_at: Option<SystemTime>) -> MediaRef {
         MediaRef {
@@ -2495,33 +2493,30 @@ mod tests {
     }
 
     #[test]
-    fn media_ref_for_labels_episode_files_as_series() {
+    fn media_ref_for_episode_files_are_episode_kind() {
         let media = media_ref_for(Path::new("Show.S01E01.mkv"));
-        assert_eq!(media.kind_label, "series");
+        assert_eq!(media.kind, MediaKind::Episode);
         let film = media_ref_for(Path::new("Sintel (2010).mkv"));
-        assert_eq!(film.kind_label, "movie");
+        assert_eq!(film.kind, MediaKind::LocalVideo);
         assert_eq!(film.year, Some(2010));
     }
 
     #[test]
-    fn media_ref_for_populates_kind_and_keeps_legacy_label() {
+    fn media_ref_for_populates_kind() {
         use crate::vistora::services::{ExternalIds, MediaKind};
 
         let episode = media_ref_for(Path::new("Show.S01E01.mkv"));
         assert_eq!(episode.kind, MediaKind::Episode);
-        assert_eq!(episode.kind_label, "series");
         assert_eq!(episode.external_ids, ExternalIds::default());
 
         let film = media_ref_for(Path::new("Sintel (2010).mkv"));
         assert_eq!(film.kind, MediaKind::LocalVideo);
-        assert_eq!(film.kind_label, "movie");
         assert_eq!(film.external_ids, ExternalIds::default());
 
         // Season is parsed (from the parent folder) but no episode
-        // number is: Season, still shim-labelled `series` as before.
+        // number is: Season kind.
         let in_season_folder = media_ref_for(Path::new("Breaking Bad S01/video.mkv"));
         assert_eq!(in_season_folder.kind, MediaKind::Season);
-        assert_eq!(in_season_folder.kind_label, "series");
     }
 
     #[test]
@@ -2894,7 +2889,6 @@ mod tests {
             id: path.to_string(),
             title: title.to_string(),
             kind: MediaKind::Episode,
-            kind_label: "series".to_string(),
             source_label: "Local Library".to_string(),
             episode_label: Some(label.to_string()),
             play_target: Some(path.to_string()),
@@ -3385,7 +3379,6 @@ mod tests {
             title: title.to_string(),
             year,
             kind,
-            kind_label: kind_label_for(kind).to_string(),
             source_label: "Local Library".to_string(),
             play_target: Some(path.to_string()),
             added_at,
@@ -3422,14 +3415,7 @@ mod tests {
     fn issue62_duplicate_kind_family_from_media_uses_structured_kind_only() {
         use super::DuplicateKindFamily;
 
-        fn with_label(kind: MediaKind, label: &str) -> MediaRef {
-            let mut item = dup_ref("/lib/x", "X", None, kind, None);
-            item.kind_label = label.to_string();
-            item
-        }
-
-        // Every structured variant maps by kind alone (labels here are
-        // the canonical `kind_label_for` spellings `dup_ref` sets).
+        // Every structured variant maps by kind alone.
         for (kind, expected) in [
             (MediaKind::Movie, DuplicateKindFamily::Movie),
             (MediaKind::LocalVideo, DuplicateKindFamily::Movie),
@@ -3442,33 +3428,6 @@ mod tests {
         ] {
             let item = dup_ref("/lib/x", "X", None, kind, None);
             assert_eq!(DuplicateKindFamily::from_media(&item), expected, "{kind:?}");
-        }
-
-        // Generic is Other regardless of the legacy label — including
-        // labels that used to partition it into a family.
-        for label in ["movie", "series", "audio", "episode", "", "podcast"] {
-            let item = with_label(MediaKind::Generic, label);
-            assert_eq!(
-                DuplicateKindFamily::from_media(&item),
-                DuplicateKindFamily::Other,
-                "Generic + {label:?}"
-            );
-        }
-
-        // Contradictory structured kind + label: the kind wins.
-        for (kind, label, expected) in [
-            (MediaKind::Movie, "series", DuplicateKindFamily::Movie),
-            (MediaKind::Series, "movie", DuplicateKindFamily::Series),
-            (MediaKind::LocalAudio, "movie", DuplicateKindFamily::Audio),
-            (MediaKind::Episode, "movie", DuplicateKindFamily::Series),
-            (MediaKind::LocalVideo, "series", DuplicateKindFamily::Movie),
-        ] {
-            let item = with_label(kind, label);
-            assert_eq!(
-                DuplicateKindFamily::from_media(&item),
-                expected,
-                "{kind:?} + {label:?}"
-            );
         }
     }
 

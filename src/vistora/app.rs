@@ -215,12 +215,11 @@ fn not_embeddable_note(target: &str, detail: Option<&str>) -> String {
 /// Search display labels for a direct (non-title) target kind, or
 /// `None` for a plain title search (issue #76: exhaustive match, no
 /// unreachable arm).
-const fn direct_search_label(kind: TargetKind) -> Option<(&'static str, &'static str)> {
+const fn direct_search_label(kind: TargetKind) -> Option<(&'static str, MediaKind)> {
     match kind {
-        TargetKind::Magnet => Some(("Stream", "magnet")),
-        TargetKind::LocalFile => Some(("Local Library", "file")),
-        TargetKind::DirectMedia => Some(("Stream", "direct media")),
-        TargetKind::WebPage => Some(("Stream", "web page")),
+        TargetKind::Magnet | TargetKind::DirectMedia => Some(("Stream", MediaKind::ExternalRef)),
+        TargetKind::LocalFile => Some(("Local Library", MediaKind::LocalVideo)),
+        TargetKind::WebPage => Some(("Stream", MediaKind::Generic)),
         TargetKind::Title => None,
     }
 }
@@ -810,7 +809,6 @@ pub(crate) fn media_ref_from_snapshot(item: &WatchlistItem, source_label: &str) 
         id: item.id.clone(),
         title: item.title.clone(),
         year: item.year,
-        kind_label: item.kind_label.clone(),
         kind: item.kind,
         source_label: source_label.to_string(),
         play_target: item.play_target.clone(),
@@ -2117,8 +2115,9 @@ impl VistoraView {
 
         // Direct targets never touch the catalog engines (mirrors run.rs).
         let kind = library_service::classify(&query);
-        if let Some((label, item_kind)) = direct_search_label(kind) {
-            self.search_ctl.apply_direct_result(query, label, item_kind);
+        if let Some((label, media_kind)) = direct_search_label(kind) {
+            self.search_ctl
+                .apply_direct_result(query, label, media_kind);
             self.bump_pool_rev();
             // Issue #34: a live session keeps playing in the
             // mini-player while browsing the results.
@@ -5302,7 +5301,6 @@ impl VistoraView {
                 // plus the episode label the history row carries.
                 let mut media = components::poster_card::media_from_title(&title, "History");
                 if episode_label.is_some() {
-                    media.kind_label = "series".to_string();
                     media.kind = MediaKind::Episode;
                     media.episode_label.clone_from(&episode_label);
                 }
@@ -7819,12 +7817,43 @@ mod tests {
         assert!(state.results.is_empty(), "begin_loading clears results");
     }
 
+    #[test]
+    fn direct_search_label_maps_each_target_kind_to_its_structured_kind() {
+        use super::super::services::library_service::TargetKind;
+
+        assert_eq!(
+            super::direct_search_label(TargetKind::Magnet),
+            Some(("Stream", MediaKind::ExternalRef)),
+            "magnet direct hits are unstructured external refs"
+        );
+        assert_eq!(
+            super::direct_search_label(TargetKind::LocalFile),
+            Some(("Local Library", MediaKind::LocalVideo)),
+            "local-file direct hits are local videos"
+        );
+        assert_eq!(
+            super::direct_search_label(TargetKind::DirectMedia),
+            Some(("Stream", MediaKind::ExternalRef)),
+            "direct-media hits are unstructured external refs"
+        );
+        assert_eq!(
+            super::direct_search_label(TargetKind::WebPage),
+            Some(("Stream", MediaKind::Generic)),
+            "web-page direct hits carry no structured kind"
+        );
+        assert_eq!(
+            super::direct_search_label(TargetKind::Title),
+            None,
+            "plain title searches are not direct targets"
+        );
+    }
+
     #[cfg(feature = "vistora-tests")]
     #[gpui_kit::test]
     fn search_apply_direct_result_sets_hit_and_ready(cx: &mut gpui_kit::TestAppContext) {
         let mut state = search_state_fixture(cx);
         let query = "magnet:?xt=urn:btih:abc";
-        state.apply_direct_result(query.to_string(), "Stream", "magnet");
+        state.apply_direct_result(query.to_string(), "Stream", MediaKind::ExternalRef);
 
         assert_eq!(state.results.len(), 1, "a direct result is a single hit");
         let hit = &state.results[0];
@@ -7840,8 +7869,9 @@ mod tests {
             "direct hit source_label is the label"
         );
         assert_eq!(
-            hit.kind_label, "magnet",
-            "direct hit kind_label is the item kind"
+            hit.kind,
+            MediaKind::ExternalRef,
+            "direct hit kind is the structured item kind"
         );
         assert_eq!(
             state.state,
@@ -9999,7 +10029,7 @@ mod tests {
         let media = MediaRef {
             id: "tmdb-tv-1".to_string(),
             title: "Dark".to_string(),
-            kind_label: "series".to_string(),
+            kind: MediaKind::Series,
             ..MediaRef::default()
         };
 
@@ -10031,7 +10061,7 @@ mod tests {
         let media = MediaRef {
             id: "tmdb-movie-1".to_string(),
             title: "Film".to_string(),
-            kind_label: "movie".to_string(),
+            kind: MediaKind::Movie,
             ..MediaRef::default()
         };
 
@@ -10177,7 +10207,7 @@ mod tests {
         let mut state = details_state_fixture(Some(MediaRef {
             id: "tmdb-tv-1".to_string(),
             title: "Dark".to_string(),
-            kind_label: "series".to_string(),
+            kind: MediaKind::Series,
             ..MediaRef::default()
         }));
         state.episodes_state = super::EpisodesState::Loading;
@@ -10218,7 +10248,7 @@ mod tests {
         let mut state = details_state_fixture(Some(MediaRef {
             id: "tmdb-tv-1".to_string(),
             title: "Dark".to_string(),
-            kind_label: "series".to_string(),
+            kind: MediaKind::Series,
             ..MediaRef::default()
         }));
         state.episodes_state = super::EpisodesState::Loading;
@@ -10244,7 +10274,7 @@ mod tests {
         let mut state = details_state_fixture(Some(MediaRef {
             id: "tmdb-tv-1".to_string(),
             title: "Dark".to_string(),
-            kind_label: "series".to_string(),
+            kind: MediaKind::Series,
             ..MediaRef::default()
         }));
         state.episodes_state = super::EpisodesState::Loading;
@@ -10420,7 +10450,7 @@ mod tests {
         );
         // A movie has no verifiable episode coordinates.
         let mut movie = autoplay_series_ref(Some("S01E01"));
-        movie.kind_label = "movie".to_string();
+        movie.kind = MediaKind::Movie;
         assert_eq!(
             state.loaded_neighbour(&movie, true),
             LoadedNeighbour::NotLoaded,
@@ -10432,7 +10462,7 @@ mod tests {
     fn details_episode_nav_flags_movie_and_targetless_yield_none() {
         let state = details_state_fixture(None);
         let mut movie = autoplay_series_ref(Some("S01E01"));
-        movie.kind_label = "movie".to_string();
+        movie.kind = MediaKind::Movie;
         assert_eq!(
             state.episode_nav_flags(&movie),
             (false, false),
@@ -13125,7 +13155,7 @@ mod tests {
         MediaRef {
             id: "tmdb-tv-1".to_string(),
             title: "Dark".to_string(),
-            kind_label: "series".to_string(),
+            kind: MediaKind::Series,
             episode_label: episode_label.map(str::to_string),
             play_target: Some("Dark".to_string()),
             ..MediaRef::default()
@@ -13364,7 +13394,7 @@ mod tests {
         );
         // Movies never autoplay into a next episode.
         let mut movie = autoplay_series_ref(Some("S01E02"));
-        movie.kind_label = "movie".to_string();
+        movie.kind = MediaKind::Movie;
         assert_eq!(autoplay_episode_coords(&movie), None);
     }
 
@@ -13417,7 +13447,6 @@ mod tests {
         let pool_media = MediaRef {
             id: "pool".to_string(),
             title: "Pool Title".to_string(),
-            kind_label: "movie".to_string(),
             play_target: Some("Pool Title".to_string()),
             poster_path: Some(std::path::PathBuf::from("/posters/pool.jpg")),
             ..MediaRef::default()
@@ -13427,7 +13456,6 @@ mod tests {
         let pool_bad = MediaRef {
             id: "pool-bad".to_string(),
             title: "Hot.Porn.Stars.XXX.2023".to_string(),
-            kind_label: "movie".to_string(),
             play_target: Some("Hot.Porn.Stars.XXX.2023".to_string()),
             ..MediaRef::default()
         };
@@ -13489,7 +13517,6 @@ mod tests {
         let pool_media = MediaRef {
             id: "pool".to_string(),
             title: "Pool Title".to_string(),
-            kind_label: "movie".to_string(),
             play_target: Some("Pool Title".to_string()),
             poster_path: Some(std::path::PathBuf::from("/posters/pool.jpg")),
             ..MediaRef::default()
@@ -14052,7 +14079,7 @@ mod tests {
         );
         assert_eq!(enriched[0].id, "orphan");
         assert_eq!(enriched[0].title, "Orphan Title");
-        assert_eq!(enriched[0].kind_label, "movie");
+        assert_eq!(enriched[0].kind, MediaKind::Movie);
         assert_eq!(enriched[0].year, Some(2000));
         assert_eq!(enriched[0].play_target, Some("play:orphan".to_string()));
         assert_eq!(enriched[0].source_label, "");

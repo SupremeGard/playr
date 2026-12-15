@@ -11,9 +11,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde_json::{json, Value};
 
 use super::error::Result;
-use super::MediaKind;
 use super::MediaRef;
 use super::ProfileContext;
+use super::{kind_label_for, MediaKind};
 use super::{profile_scoped_path, save_json_to};
 use crate::history;
 
@@ -60,7 +60,7 @@ impl From<&MediaRef> for WatchlistItem {
         Self {
             id: media.id.clone(),
             title: media.title.clone(),
-            kind_label: media.kind_label.clone(),
+            kind_label: kind_label_for(media.kind).to_string(),
             kind: media.kind,
             year: media.year,
             play_target: media.play_target.clone(),
@@ -333,7 +333,6 @@ mod tests {
         let media = MediaRef {
             id: "sintel".to_string(),
             title: "Sintel".to_string(),
-            kind_label: "movie".to_string(),
             kind: MediaKind::Movie,
             year: Some(2010),
             ..MediaRef::default()

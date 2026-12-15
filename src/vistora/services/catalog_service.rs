@@ -8,8 +8,7 @@
 //! Semantics worth knowing before wiring controls to it:
 //!
 //! - Kind comes from the structured [`MediaRef::kind`] ([`MediaKind`])
-//!   only; the legacy [`MediaRef::kind_label`] is not consulted, even
-//!   when it contradicts the structured kind. Movies accepts
+//!   only. Movies accepts
 //!   movie/local-video/external refs; Series accepts
 //!   series/season/episode refs; anything else (including `Generic`
 //!   and `LocalAudio`) is "unknown" for kind filtering and passes only
@@ -82,9 +81,7 @@ pub enum KindFilter {
 impl KindFilter {
     /// Whether `media` passes this filter.
     ///
-    /// Matched on the structured [`MediaRef::kind`] only; the legacy
-    /// [`MediaRef::kind_label`] is never consulted, so a contradictory
-    /// label cannot widen or narrow the result. Movies =
+    /// Matched on the structured [`MediaRef::kind`] only. Movies =
     /// [`MediaKind::Movie`] / [`MediaKind::LocalVideo`] /
     /// [`MediaKind::ExternalRef`]; Series = [`MediaKind::Series`] /
     /// [`MediaKind::Season`] / [`MediaKind::Episode`] (episode/season
@@ -1333,13 +1330,10 @@ mod tests {
             id: id.to_string(),
             title: title.to_string(),
             year,
-            // Derive the structured kind from the legacy label (mirroring
-            // producers that migrated in slice 1) and keep setting
-            // `kind_label`, so fixtures stay meaningful under the
-            // structured-only `allows` — a label alone no longer passes
-            // any kind filter.
+            // Fixtures pass the legacy label spellings; derive the
+            // structured kind from them so fixtures stay meaningful
+            // under the structured-only `allows`.
             kind: MediaKind::from_legacy_label(kind).unwrap_or(MediaKind::Generic),
-            kind_label: kind.to_string(),
             source_label: "Catalog".to_string(),
             quality,
             seeds,
@@ -1462,37 +1456,6 @@ mod tests {
     }
 
     #[test]
-    fn kind_filter_decides_by_structured_kind_not_contradictory_label() {
-        use crate::vistora::services::MediaKind;
-
-        fn with_kind_label(kind: MediaKind, label: &str) -> MediaRef {
-            MediaRef {
-                kind,
-                kind_label: label.to_string(),
-                ..media("x", "X", None, "", None, 0)
-            }
-        }
-
-        // The legacy label is not consulted: a contradictory label
-        // never widens (or narrows) the structured-kind decision.
-        let movie_labelled_series = with_kind_label(MediaKind::Movie, "series");
-        assert!(KindFilter::Movies.allows(&movie_labelled_series));
-        assert!(!KindFilter::Series.allows(&movie_labelled_series));
-
-        let series_labelled_movie = with_kind_label(MediaKind::Series, "movie");
-        assert!(KindFilter::Series.allows(&series_labelled_movie));
-        assert!(!KindFilter::Movies.allows(&series_labelled_movie));
-
-        let generic_labelled_movie = with_kind_label(MediaKind::Generic, "movie");
-        assert!(!KindFilter::Movies.allows(&generic_labelled_movie));
-        assert!(!KindFilter::Series.allows(&generic_labelled_movie));
-
-        let audio_labelled_movie = with_kind_label(MediaKind::LocalAudio, "movie");
-        assert!(!KindFilter::Movies.allows(&audio_labelled_movie));
-        assert!(!KindFilter::Series.allows(&audio_labelled_movie));
-    }
-
-    #[test]
     fn kind_filter_matches_on_media_kind_preserving_current_semantics() {
         use crate::vistora::services::MediaKind;
 
@@ -1503,7 +1466,7 @@ mod tests {
             }
         }
 
-        // Empty legacy label: the decision is purely the enum's.
+        // The decision is purely the enum's.
         assert!(KindFilter::Movies.allows(&with_kind(MediaKind::Movie)));
         assert!(KindFilter::Movies.allows(&with_kind(MediaKind::LocalVideo)));
         assert!(KindFilter::Movies.allows(&with_kind(MediaKind::ExternalRef)));
@@ -1527,30 +1490,24 @@ mod tests {
     }
 
     #[test]
-    fn kind_filter_generic_passes_neither_regardless_of_label() {
+    fn kind_filter_generic_passes_neither() {
         use crate::vistora::services::MediaKind;
 
         // Structured-only filtering: a Generic ref passes neither
-        // Movies nor Series, whatever legacy label it happens to
-        // carry (including trimmed/upper-case spellings and labels
-        // that named a bucket before this change).
-        for label in [
-            "movie", " MOVIE ", "series", "Series", "episode", "audio", "podcast", "",
-        ] {
-            let item = MediaRef {
-                kind: MediaKind::Generic,
-                ..media("x", "X", None, label, None, 0)
-            };
-            assert!(
-                !KindFilter::Movies.allows(&item),
-                "Generic + {label:?} must not pass Movies"
-            );
-            assert!(
-                !KindFilter::Series.allows(&item),
-                "Generic + {label:?} must not pass Series"
-            );
-            assert!(KindFilter::All.allows(&item), "{label:?}");
-        }
+        // Movies nor Series, only All.
+        let item = MediaRef {
+            kind: MediaKind::Generic,
+            ..media("x", "X", None, "", None, 0)
+        };
+        assert!(
+            !KindFilter::Movies.allows(&item),
+            "Generic must not pass Movies"
+        );
+        assert!(
+            !KindFilter::Series.allows(&item),
+            "Generic must not pass Series"
+        );
+        assert!(KindFilter::All.allows(&item), "Generic passes All");
     }
 
     #[test]
@@ -2060,24 +2017,21 @@ mod tests {
     }
 
     #[test]
-    fn paged_catalog_generic_tmdb_dedups_across_labels_and_differs_from_movie() {
+    fn paged_catalog_generic_tmdb_dedups_and_differs_from_movie() {
         // Generic refs key on the structured kind alone: `kind_label_for`
-        // yields "" for Generic, so the legacy label never enters the
-        // effective id.
-        let mut generic_movie_label = tmdb_media(MediaKind::Generic, "42", "Film");
-        generic_movie_label.kind_label = "movie".to_string();
-        let mut generic_series_label = tmdb_media(MediaKind::Generic, "42", "Film (dup)");
-        generic_series_label.kind_label = "series".to_string();
+        // yields "" for Generic, so the effective id is `tmdb::42`.
+        let generic = tmdb_media(MediaKind::Generic, "42", "Film");
+        let generic_dup = tmdb_media(MediaKind::Generic, "42", "Film (dup)");
         let movie = tmdb_media(MediaKind::Movie, "42", "Film");
 
-        assert_eq!(super::effective_id(&generic_movie_label), "tmdb::42");
-        assert_eq!(super::effective_id(&generic_series_label), "tmdb::42");
+        assert_eq!(super::effective_id(&generic), "tmdb::42");
+        assert_eq!(super::effective_id(&generic_dup), "tmdb::42");
         assert_eq!(super::effective_id(&movie), "tmdb:movie:42");
 
         let mut catalog = PagedCatalog::new();
-        assert_eq!(catalog.append_page(1, 2, vec![generic_movie_label]), 1);
-        // Same Generic TMDB id under a different label is a dup...
-        assert_eq!(catalog.append_page(2, 2, vec![generic_series_label]), 0);
+        assert_eq!(catalog.append_page(1, 2, vec![generic]), 1);
+        // Same Generic TMDB id is a dup...
+        assert_eq!(catalog.append_page(2, 2, vec![generic_dup]), 0);
         // ...but Movie TMDB 42 is a distinct effective id.
         let added = catalog.append_page(2, 2, vec![tmdb_media(MediaKind::Movie, "42", "Film")]);
         assert_eq!(added, 1);
@@ -2345,14 +2299,12 @@ mod tests {
     }
 
     #[test]
-    fn issue61_generic_kind_with_series_label_has_no_tmdb_watched_key() {
+    fn issue61_generic_kind_has_no_tmdb_watched_key() {
         use crate::vistora::services::{ExternalIds, MediaKind};
 
-        // Structured-only bucketing: Generic has no TMDB bucket, even
-        // when its legacy label names one (here `series`).
+        // Structured-only bucketing: Generic has no TMDB bucket.
         let mut generic = rich("g", "Some Title");
         generic.kind = MediaKind::Generic;
-        generic.kind_label = "series".to_string();
         generic.external_ids = ExternalIds {
             tmdb: Some("1399".to_string()),
             ..ExternalIds::default()

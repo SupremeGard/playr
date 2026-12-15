@@ -21,9 +21,9 @@
 use std::path::{Path, PathBuf};
 
 use super::error::{Result, ServiceError};
-use super::MediaKind;
 use super::MediaRef;
 use super::ProfileContext;
+use super::{kind_label_for, MediaKind};
 use super::{profile_scoped_path, save_json_to};
 use crate::history;
 
@@ -114,7 +114,7 @@ impl RatingItem {
         Self {
             id,
             title,
-            kind_label: media.kind_label.clone(),
+            kind_label: kind_label_for(media.kind).to_string(),
             kind: media.kind,
             year: media.year,
             play_target: media
@@ -444,7 +444,6 @@ mod tests {
         MediaRef {
             id: id.to_string(),
             title: title.to_string(),
-            kind_label: "movie".to_string(),
             kind: MediaKind::Movie,
             external_ids: ExternalIds {
                 tmdb: tmdb.map(ToString::to_string),
@@ -604,7 +603,6 @@ mod tests {
         let episode_media = MediaRef {
             id: "episode-1".to_string(),
             title: "Episode One".to_string(),
-            kind_label: "series".to_string(),
             kind: MediaKind::Episode,
             episode_label: Some("S01E02".to_string()),
             ..MediaRef::default()
@@ -617,7 +615,6 @@ mod tests {
         let movie_media = MediaRef {
             id: "movie-1".to_string(),
             title: "Movie One".to_string(),
-            kind_label: "movie".to_string(),
             kind: MediaKind::Movie,
             ..MediaRef::default()
         };

@@ -201,7 +201,6 @@ pub(crate) fn watchlist_enriched_items(
             );
             media.id.clone_from(&item.id);
             media.title.clone_from(&item.title);
-            media.kind_label.clone_from(&item.kind_label);
             media.kind = item.kind;
             media.year = item.year;
             media.play_target.clone_from(&item.play_target);

@@ -31,7 +31,7 @@ use super::services::playback_decision::FallbackReason;
 use super::services::playback_service;
 use super::services::remux_service;
 use super::services::settings_service;
-use super::services::MediaRef;
+use super::services::{MediaKind, MediaRef};
 
 /// Duration of the transport-chrome show/hide animation.
 pub(crate) const CHROME_ANIM: Duration = Duration::from_millis(220);
@@ -1290,7 +1290,10 @@ pub(crate) const fn autoplay_generation_consumed(consumed: Option<u64>, generati
 /// no verifiable current episode, so no autoplay guess is made.
 #[must_use]
 pub(crate) fn autoplay_episode_coords(media: &MediaRef) -> Option<(u32, u32)> {
-    if media.kind_label != "series" {
+    if !matches!(
+        media.kind,
+        MediaKind::Series | MediaKind::Season | MediaKind::Episode
+    ) {
         return None;
     }
     let info = crate::release::parse(media.episode_label.as_deref()?);

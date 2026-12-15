@@ -86,7 +86,6 @@ fn continue_watching_items(history: &[HistoryItem], pool: &[MediaRef]) -> Vec<Me
             media.source_label = "History".to_string();
             media.episode_label.clone_from(&item.episode_label);
             if item.kind == MediaKind::Episode {
-                media.kind_label = "series".to_string();
                 media.kind = MediaKind::Episode;
             }
             media.play_target = Some(item.title.clone());
@@ -268,7 +267,6 @@ fn render_hero(
         let mut media = media_from_title(&latest.title, "History");
         media.episode_label.clone_from(&latest.episode_label);
         if latest.kind == MediaKind::Episode {
-            media.kind_label = "series".to_string();
             media.kind = MediaKind::Episode;
         }
         media
@@ -279,7 +277,6 @@ fn render_hero(
     hero_media.source_label = "History".to_string();
     hero_media.episode_label.clone_from(&latest.episode_label);
     if latest.kind == MediaKind::Episode {
-        hero_media.kind_label = "series".to_string();
         hero_media.kind = MediaKind::Episode;
     }
     hero_media.play_target = Some(latest.title.clone());
@@ -1029,7 +1026,6 @@ mod tests {
         MediaRef {
             id: format!("cand-{title}"),
             title: title.to_string(),
-            kind_label: "movie".to_string(),
             kind: MediaKind::Movie,
             genres: genres.iter().map(ToString::to_string).collect(),
             ..MediaRef::default()
@@ -1059,7 +1055,6 @@ mod tests {
         let pool = vec![MediaRef {
             id: "cand-Series Anchor".to_string(),
             title: "Series Anchor".to_string(),
-            kind_label: "series".to_string(),
             kind: MediaKind::Series,
             genres: vec!["Drama".to_string()],
             ..MediaRef::default()
@@ -1142,7 +1137,7 @@ mod tests {
             MediaRef {
                 id: "tmdb-tv-1399".to_string(),
                 title: "Dark".to_string(),
-                kind_label: "series".to_string(),
+                kind: MediaKind::Series,
                 genres: vec!["Drama".to_string(), "Sci-Fi".to_string()],
                 ..MediaRef::default()
             },
@@ -1195,7 +1190,7 @@ mod tests {
             MediaRef {
                 id: "local-42".to_string(),
                 title: "Fav Drama".to_string(),
-                kind_label: "movie".to_string(),
+                kind: MediaKind::Movie,
                 external_ids: ExternalIds {
                     tmdb: Some("42".to_string()),
                     ..ExternalIds::default()

@@ -1009,7 +1009,6 @@ mod tests {
             id: "tmdb-tv-1".to_string(),
             title: "Dark".to_string(),
             year: Some(2017),
-            kind_label: "series".to_string(),
             source_label: "Catalog".to_string(),
             quality: None,
             seeds: 0,

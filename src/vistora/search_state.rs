@@ -9,11 +9,11 @@ use super::pages::search::SearchState;
 use super::services::library_service::clean_title_for_lookup;
 use super::services::query_translation::{self, QueryKind};
 use super::services::search_recents;
-use super::services::MediaRef;
 use super::services::{
     artwork_service, episode_service, library_service, metadata_service, search_service,
     visibility_service, ProfileContext,
 };
+use super::services::{MediaKind, MediaRef};
 
 /// Search submit + recents state (issue #84 slice 4: extracted
 /// verbatim from VistoraView; submit/debounce GPUI methods stay
@@ -80,12 +80,12 @@ impl ShellSearchState {
     /// the classified target plus the `Ready` state. The shell bumps
     /// the pool revision, runs the close-player check, switches to the
     /// Search page, and notifies.
-    pub(crate) fn apply_direct_result(&mut self, query: String, label: &str, item_kind: &str) {
+    pub(crate) fn apply_direct_result(&mut self, query: String, label: &str, kind: MediaKind) {
         self.results = vec![MediaRef {
             id: query.clone(),
             title: query.clone(),
             year: None,
-            kind_label: item_kind.to_string(),
+            kind,
             source_label: label.to_string(),
             quality: None,
             seeds: 0,
@@ -235,7 +235,10 @@ pub(crate) fn enrich_posters(ctx: &ProfileContext, hits: &mut [MediaRef], budget
         if hit.poster_path.is_some() {
             continue;
         }
-        let kind = if hit.kind_label == "series" {
+        let kind = if matches!(
+            hit.kind,
+            MediaKind::Series | MediaKind::Season | MediaKind::Episode
+        ) {
             "tv"
         } else {
             "movie"

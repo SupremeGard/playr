@@ -1207,13 +1207,11 @@ mod tests {
         let pool = vec![
             MediaRef {
                 title: "Wrong Year".to_string(),
-                kind_label: "movie".to_string(),
                 kind: MediaKind::Movie,
                 ..MediaRef::default()
             },
             MediaRef {
                 title: "Anchor Film (2021)".to_string(),
-                kind_label: "movie".to_string(),
                 kind: MediaKind::Movie,
                 ..MediaRef::default()
             },

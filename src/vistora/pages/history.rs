@@ -128,7 +128,6 @@ fn enriched_media(item: &HistoryItem, pool: &[&MediaRef]) -> MediaRef {
     media.source_label = "History".to_string();
     media.episode_label.clone_from(&item.episode_label);
     if item.kind == MediaKind::Episode {
-        media.kind_label = "series".to_string();
         media.kind = MediaKind::Episode;
     }
     media.play_target = Some(item.title.clone());
@@ -354,7 +353,6 @@ fn history_row(
 ) -> impl IntoElement {
     let mut media = media_from_title(&item.title, "History");
     if item.kind == MediaKind::Episode {
-        media.kind_label = "series".to_string();
         media.kind = MediaKind::Episode;
     }
     let play_media = media.clone();

@@ -41,7 +41,7 @@ use serde_json::{json, Value};
 
 use super::error::Result;
 use super::ProfileContext;
-use super::{kind_label_for, profile_scoped_path, save_json_to, ExternalIds, MediaKind, MediaRef};
+use super::{profile_scoped_path, save_json_to, ExternalIds, MediaKind, MediaRef};
 use crate::history;
 
 /// On-disk format version written as `"version"` in the JSON. A file
@@ -73,7 +73,7 @@ pub struct CachedMedia {
     pub title: String,
     /// Release year, when known.
     pub year: Option<i64>,
-    /// Structured kind; `kind_label` is re-derived from it on rebuild.
+    /// Structured kind.
     pub kind: MediaKind,
     /// Synopsis from the `.nfo`, empty when unknown.
     pub overview: String,
@@ -132,7 +132,6 @@ impl CachedMedia {
             year: self.year,
             kind: self.kind,
             external_ids: ExternalIds::default(),
-            kind_label: kind_label_for(self.kind).to_string(),
             source_label: "Local Library".to_string(),
             quality: self.quality,
             seeds: 0,
@@ -571,7 +570,6 @@ mod tests {
             .to_media_ref(Path::new("/lib/Bravo (2002).mkv"), None);
         assert_eq!(media.title, "Bravo");
         assert_eq!(media.kind, MediaKind::Episode);
-        assert_eq!(media.kind_label, "series", "label re-derived from kind");
         assert_eq!(media.genres, ["Drama", "Thriller"]);
         assert_eq!(media.rating, Some(7.25));
         assert_eq!(media.quality, Some(1080));
