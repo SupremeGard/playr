@@ -2205,6 +2205,134 @@ struct LibraryState {
     duplicate_hash_playback_blocked: std::sync::Arc<AtomicBool>,
 }
 
+impl LibraryState {
+    /// Cancel the in-flight library scan (issue #60), if any. The
+    /// walk polls the token per entry and its completion applies the
+    /// `Cancelled` arm (previous contents kept); this only flips the
+    /// flag — it never blocks the UI thread.
+    fn cancel_scan(&mut self) {
+        if let Some(token) = &self.library_scan_cancel {
+            token.cancel();
+        }
+    }
+
+    /// Mirror embedded-playback activity into the shared hashing
+    /// block (issue #62). Called at every `player_webview`
+    /// assignment site (`Some` on fresh WebView build, `None` in
+    /// `close_player`/`show_not_embeddable`; the reuse branch keeps
+    /// an existing `Some`, so the flag stays set). The background
+    /// hasher polls this flag and aborts mid-job if playback starts.
+    fn set_duplicate_hash_playback_blocked(&self, blocked: bool) {
+        self.duplicate_hash_playback_blocked
+            .store(blocked, Ordering::Relaxed);
+    }
+
+    /// Toggle the Library page between the poster grid and the
+    /// Duplicates view (issue #62). Session-only view state.
+    const fn toggle_duplicate_view(&mut self) {
+        self.duplicate_view = !self.duplicate_view;
+    }
+
+    /// Stop the running hashing job (issue #62): bump the job
+    /// generation (stale completions become no-ops), cancel and
+    /// drop any running job's token, and state the cancellation
+    /// when a job was actually running.
+    fn stop_hashing(&mut self) {
+        let was_running = self.duplicate_hash_running;
+        self.duplicate_hash_generation = self.duplicate_hash_generation.saturating_add(1);
+        if let Some(token) = self.duplicate_hash_cancel.take() {
+            token.cancel();
+        }
+        self.duplicate_hash_running = false;
+        self.duplicate_hash_message = was_running.then(|| "Hashing cancelled.".to_string());
+    }
+
+    /// Cancel the running hashing job (issue #62), if any. The job
+    /// polls the token per file/chunk and its completion (kept
+    /// generation-current) applies the partial hashes plus the
+    /// cancelled line.
+    fn cancel_hashing(&mut self) {
+        if let Some(token) = &self.duplicate_hash_cancel {
+            token.cancel();
+        }
+    }
+
+    /// The files worth hashing (issue #62):
+    /// [`library_service::duplicate_hash_targets`] over the current
+    /// duplicate groups (same-size group members without a
+    /// validated hash).
+    fn hash_targets(&self) -> Vec<library_service::HashTarget> {
+        let groups = library_service::group_duplicates(
+            &self.library,
+            &self.library_sizes,
+            &self.duplicate_hashes,
+        );
+        library_service::duplicate_hash_targets(&groups, &self.duplicate_hashes)
+    }
+
+    /// Begin a hashing job over `total` targets (issue #62): bump
+    /// the job generation, install a fresh cancellation token, and
+    /// reset the running/message/progress state. Returns the new
+    /// generation and the token for the background job.
+    fn begin_hashing(&mut self, total: usize) -> (u64, library_service::CancelToken) {
+        self.duplicate_hash_generation = self.duplicate_hash_generation.saturating_add(1);
+        let generation = self.duplicate_hash_generation;
+        let cancel = library_service::CancelToken::new();
+        self.duplicate_hash_cancel = Some(cancel.clone());
+        self.duplicate_hash_running = true;
+        self.duplicate_hash_message = None;
+        self.duplicate_hash_progress = library_service::HashProgress {
+            completed: 0,
+            total,
+        };
+        (generation, cancel)
+    }
+
+    /// Apply a finished hashing job (issue #62): stale generations
+    /// (toggle-off/newer job) are no-ops; otherwise merge the hashes,
+    /// prune any whose stamp no longer matches the current library
+    /// (a rescan may have landed mid-job), and state the outcome.
+    fn apply_duplicate_hash_outcome(
+        &mut self,
+        generation: u64,
+        outcome: library_service::HashJobOutcome,
+        total: usize,
+    ) {
+        if !duplicate_hash_generation_is_current(generation, self.duplicate_hash_generation) {
+            return;
+        }
+        self.duplicate_hash_running = false;
+        self.duplicate_hash_cancel = None;
+        self.duplicate_hash_progress = library_service::HashProgress {
+            completed: outcome.completed_files,
+            total,
+        };
+        let hashed = outcome.hashes.len();
+        for hash in outcome.hashes {
+            self.duplicate_hashes.insert(hash.path.clone(), hash);
+        }
+        library_service::prune_stale_hashes(
+            &mut self.duplicate_hashes,
+            &self.library,
+            &self.library_sizes,
+        );
+        self.duplicate_hash_message = Some(if outcome.cancelled {
+            format!("Hashing cancelled \u{2014} {hashed} of {total} files hashed.")
+        } else if outcome.aborted_for_playback {
+            format!(
+                "Hashing stopped because playback started \u{2014} {hashed} of {total} files hashed."
+            )
+        } else if outcome.failed_files > 0 {
+            format!(
+                "Hashing complete \u{2014} {hashed} files hashed, {} skipped.",
+                outcome.failed_files
+            )
+        } else {
+            format!("Hashing complete \u{2014} {hashed} files hashed.")
+        });
+    }
+}
+
 /// Memoized [`stats_service::StatsSnapshot`] for `stats_now`
 /// (issue #82): current only for the `history_rev` and UTC month it
 /// was computed in.
@@ -3208,22 +3336,8 @@ impl VistoraView {
     /// `Cancelled` arm above (previous contents kept); this only
     /// flips the flag — it never blocks the UI thread.
     fn cancel_library_scan(&mut self, cx: &mut Context<Self>) {
-        if let Some(token) = &self.library_ctl.library_scan_cancel {
-            token.cancel();
-        }
+        self.library_ctl.cancel_scan();
         cx.notify();
-    }
-
-    /// Mirror embedded-playback activity into the shared hashing
-    /// block (issue #62). Called at every `player_webview`
-    /// assignment site (`Some` on fresh WebView build, `None` in
-    /// `close_player`/`show_not_embeddable`; the reuse branch keeps
-    /// an existing `Some`, so the flag stays set). The background
-    /// hasher polls this flag and aborts mid-job if playback starts.
-    fn set_duplicate_hash_playback_blocked(&self, blocked: bool) {
-        self.library_ctl
-            .duplicate_hash_playback_blocked
-            .store(blocked, Ordering::Relaxed);
     }
 
     /// Persist the hashing opt-in immediately and quietly
@@ -3242,7 +3356,7 @@ impl VistoraView {
         if self.pin_gate.is_some() {
             return;
         }
-        self.library_ctl.duplicate_view = !self.library_ctl.duplicate_view;
+        self.library_ctl.toggle_duplicate_view();
         cx.notify();
     }
 
@@ -3261,15 +3375,7 @@ impl VistoraView {
         if self.settings.hash_duplicates {
             self.start_duplicate_hashing(cx);
         } else {
-            let was_running = self.library_ctl.duplicate_hash_running;
-            self.library_ctl.duplicate_hash_generation =
-                self.library_ctl.duplicate_hash_generation.saturating_add(1);
-            if let Some(token) = self.library_ctl.duplicate_hash_cancel.take() {
-                token.cancel();
-            }
-            self.library_ctl.duplicate_hash_running = false;
-            self.library_ctl.duplicate_hash_message =
-                was_running.then(|| "Hashing cancelled.".to_string());
+            self.library_ctl.stop_hashing();
         }
         cx.notify();
     }
@@ -3290,9 +3396,7 @@ impl VistoraView {
     /// generation-current) applies the partial hashes plus the
     /// cancelled line.
     fn cancel_duplicate_hashing(&mut self, cx: &mut Context<Self>) {
-        if let Some(token) = &self.library_ctl.duplicate_hash_cancel {
-            token.cancel();
-        }
+        self.library_ctl.cancel_hashing();
         cx.notify();
     }
 
@@ -3326,13 +3430,7 @@ impl VistoraView {
             cx.notify();
             return;
         }
-        let groups = library_service::group_duplicates(
-            &self.library_ctl.library,
-            &self.library_ctl.library_sizes,
-            &self.library_ctl.duplicate_hashes,
-        );
-        let targets =
-            library_service::duplicate_hash_targets(&groups, &self.library_ctl.duplicate_hashes);
+        let targets = self.library_ctl.hash_targets();
         if targets.is_empty() {
             self.library_ctl.duplicate_hash_message =
                 Some("No same-size duplicate candidates to hash.".to_string());
@@ -3340,17 +3438,7 @@ impl VistoraView {
             return;
         }
         let total = targets.len();
-        self.library_ctl.duplicate_hash_generation =
-            self.library_ctl.duplicate_hash_generation.saturating_add(1);
-        let generation = self.library_ctl.duplicate_hash_generation;
-        let cancel = library_service::CancelToken::new();
-        self.library_ctl.duplicate_hash_cancel = Some(cancel.clone());
-        self.library_ctl.duplicate_hash_running = true;
-        self.library_ctl.duplicate_hash_message = None;
-        self.library_ctl.duplicate_hash_progress = library_service::HashProgress {
-            completed: 0,
-            total,
-        };
+        let (generation, cancel) = self.library_ctl.begin_hashing(total);
         let shared_progress = std::sync::Arc::new(std::sync::Mutex::new(
             self.library_ctl.duplicate_hash_progress,
         ));
@@ -3373,7 +3461,8 @@ impl VistoraView {
                 })
                 .await;
             let _ = this.update(cx, |view, cx| {
-                view.apply_duplicate_hash_outcome(generation, outcome, total);
+                view.library_ctl
+                    .apply_duplicate_hash_outcome(generation, outcome, total);
                 cx.notify();
             });
         });
@@ -3417,55 +3506,6 @@ impl VistoraView {
             }
         });
         self.tasks.push(poll_task);
-    }
-
-    /// Apply a finished hashing job (issue #62): stale generations
-    /// (toggle-off/newer job) are no-ops; otherwise merge the hashes,
-    /// prune any whose stamp no longer matches the current library
-    /// (a rescan may have landed mid-job), and state the outcome.
-    fn apply_duplicate_hash_outcome(
-        &mut self,
-        generation: u64,
-        outcome: library_service::HashJobOutcome,
-        total: usize,
-    ) {
-        if !duplicate_hash_generation_is_current(
-            generation,
-            self.library_ctl.duplicate_hash_generation,
-        ) {
-            return;
-        }
-        self.library_ctl.duplicate_hash_running = false;
-        self.library_ctl.duplicate_hash_cancel = None;
-        self.library_ctl.duplicate_hash_progress = library_service::HashProgress {
-            completed: outcome.completed_files,
-            total,
-        };
-        let hashed = outcome.hashes.len();
-        for hash in outcome.hashes {
-            self.library_ctl
-                .duplicate_hashes
-                .insert(hash.path.clone(), hash);
-        }
-        library_service::prune_stale_hashes(
-            &mut self.library_ctl.duplicate_hashes,
-            &self.library_ctl.library,
-            &self.library_ctl.library_sizes,
-        );
-        self.library_ctl.duplicate_hash_message = Some(if outcome.cancelled {
-            format!("Hashing cancelled \u{2014} {hashed} of {total} files hashed.")
-        } else if outcome.aborted_for_playback {
-            format!(
-                "Hashing stopped because playback started \u{2014} {hashed} of {total} files hashed."
-            )
-        } else if outcome.failed_files > 0 {
-            format!(
-                "Hashing complete \u{2014} {hashed} files hashed, {} skipped.",
-                outcome.failed_files
-            )
-        } else {
-            format!("Hashing complete \u{2014} {hashed} files hashed.")
-        });
     }
 
     /// Record a submitted query in the recents list and persist it.
@@ -4366,7 +4406,7 @@ impl VistoraView {
         // bump never invalidates the caller's own verdict.
         self.serve_generation = self.serve_generation.saturating_add(1);
         self.player_webview = None;
-        self.set_duplicate_hash_playback_blocked(false);
+        self.library_ctl.set_duplicate_hash_playback_blocked(false);
         self.cleanup_tracked_remux();
         self.player_polling = false;
         self.player_media = Some(media.clone());
@@ -4954,7 +4994,7 @@ impl VistoraView {
                     self.webview_build_outcome = diagnostics_service::WebViewBuildOutcome::BuiltOk;
                     self.player_ipc_rx = Some(std::sync::Arc::new(std::sync::Mutex::new(ipc_rx)));
                     self.player_webview = Some(cx.new(|_| webview));
-                    self.set_duplicate_hash_playback_blocked(true);
+                    self.library_ctl.set_duplicate_hash_playback_blocked(true);
                 }
                 Err(error) => {
                     tracing::error!("embedded WebView build failed: {error}");
@@ -5136,7 +5176,7 @@ impl VistoraView {
         }
         self.served_live_stats = None;
         self.player_webview = None;
-        self.set_duplicate_hash_playback_blocked(false);
+        self.library_ctl.set_duplicate_hash_playback_blocked(false);
         self.cleanup_tracked_remux();
         self.cleanup_tracked_player_html();
         self.player_subtitle_lang = None;
@@ -9318,6 +9358,90 @@ mod tests {
         history_service::HistoryItem, metadata_service, FallbackReason, MediaRef, WatchlistItem,
     };
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn duplicate_hashing_begin_and_stop_transitions_on_library_state() {
+        let mut state = super::LibraryState {
+            library: Vec::new(),
+            library_dirs: Vec::new(),
+            library_state: super::LoadState::Ready,
+            library_generation: 0,
+            library_scan_report: super::library_service::ScanReport::default(),
+            library_scan_progress: super::library_service::ScanProgress::default(),
+            library_scan_cancel: None,
+            library_sizes: std::collections::BTreeMap::new(),
+            duplicate_view: false,
+            duplicate_hashes: super::library_service::HashCache::new(),
+            duplicate_hash_running: false,
+            duplicate_hash_progress: super::library_service::HashProgress::default(),
+            duplicate_hash_generation: 0,
+            duplicate_hash_cancel: None,
+            duplicate_hash_message: Some("stale".to_string()),
+            duplicate_hash_playback_blocked: std::sync::Arc::new(
+                std::sync::atomic::AtomicBool::new(false),
+            ),
+        };
+
+        let (generation, cancel) = state.begin_hashing(3);
+        assert_eq!(generation, 1, "begin_hashing bumps the generation once");
+        assert_eq!(
+            state.duplicate_hash_generation, 1,
+            "state generation matches the returned generation"
+        );
+        assert!(
+            state.duplicate_hash_running,
+            "begin_hashing marks the job running"
+        );
+        assert_eq!(
+            state.duplicate_hash_progress,
+            super::library_service::HashProgress {
+                completed: 0,
+                total: 3,
+            },
+            "begin_hashing resets progress to 0 of total"
+        );
+        assert!(
+            state.duplicate_hash_message.is_none(),
+            "begin_hashing clears the stale message"
+        );
+        assert!(
+            !cancel.is_cancelled(),
+            "a fresh begin_hashing token is not cancelled"
+        );
+
+        state.stop_hashing();
+        assert_eq!(
+            state.duplicate_hash_generation, 2,
+            "stop_hashing bumps the generation again"
+        );
+        assert!(
+            !state.duplicate_hash_running,
+            "stop_hashing marks the job not running"
+        );
+        assert!(
+            cancel.is_cancelled(),
+            "stop_hashing cancels the running job's token"
+        );
+        assert!(
+            state.duplicate_hash_cancel.is_none(),
+            "stop_hashing drops the job's token"
+        );
+        assert_eq!(
+            state.duplicate_hash_message.as_deref(),
+            Some("Hashing cancelled."),
+            "stop_hashing states the cancellation when a job was running"
+        );
+
+        state.stop_hashing();
+        assert_eq!(
+            state.duplicate_hash_generation, 3,
+            "a second stop_hashing still bumps the generation"
+        );
+        assert!(
+            state.duplicate_hash_message.is_none(),
+            "stop_hashing with no job running clears the message"
+        );
+    }
 
     #[test]
     fn stats_cache_is_current_only_for_the_same_rev_and_month() {
