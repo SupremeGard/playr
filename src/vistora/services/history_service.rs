@@ -1344,4 +1344,45 @@ mod tests {
             "default ctx must not resume the named profile's row"
         );
     }
+
+    #[test]
+    fn played_entry_with_pref_carries_pref_and_derived_coords() {
+        use crate::history::{HistoryKind, SubtitlePref};
+        use crate::vistora::services::history_service::{play_entry_with_facts, PlayFacts};
+        // Explicit language pref on an episode play: pref lands on
+        // the episode entry with the played media's metadata.
+        let entry = play_entry_with_facts(
+            "Dark",
+            Some("S01E02"),
+            1200,
+            Some("1399"),
+            &["Drama".to_string()],
+            Some(SubtitlePref::Lang("en".to_string())),
+            PlayFacts::default(),
+        );
+        assert_eq!(entry.kind, HistoryKind::Episode);
+        assert_eq!((entry.season, entry.episode), (Some(1), Some(2)));
+        assert_eq!(entry.position_secs, Some(1200));
+        assert_eq!(entry.tmdb_id.as_deref(), Some("1399"));
+        assert_eq!(entry.genres, ["Drama"]);
+        assert_eq!(
+            entry.subtitle_pref,
+            Some(SubtitlePref::Lang("en".to_string()))
+        );
+        // Explicit-off pref, and the no-pref plain path unchanged.
+        let off = play_entry_with_facts(
+            "Sintel",
+            None,
+            42,
+            None,
+            &[],
+            Some(SubtitlePref::None),
+            PlayFacts::default(),
+        );
+        assert_eq!(off.kind, HistoryKind::Movie);
+        assert_eq!(off.subtitle_pref, Some(SubtitlePref::None));
+        let plain =
+            play_entry_with_facts("Sintel", None, 42, None, &[], None, PlayFacts::default());
+        assert_eq!(plain.subtitle_pref, None);
+    }
 }

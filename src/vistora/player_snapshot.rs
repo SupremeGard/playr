@@ -409,3 +409,412 @@ pub(crate) fn reconcile_player_snapshot_fields(
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn snapshot(
+        position: Option<f64>,
+        error_code: i64,
+        video_width: f64,
+        video_tracks: i64,
+    ) -> PlayerSnapshot {
+        PlayerSnapshot {
+            position,
+            duration: None,
+            paused: None,
+            buffered: None,
+            error_code,
+            error_message: String::new(),
+            video_width,
+            video_tracks,
+            idle_ms: None,
+            esc_seq: 0,
+            fs_seq: 0,
+            spd_seq: 0,
+            nxt_seq: 0,
+            prv_seq: 0,
+            last_key: String::new(),
+            volume: None,
+            muted: None,
+            ended: None,
+            rate: None,
+            audio_count: None,
+            audio_active: None,
+        }
+    }
+    #[test]
+    fn parse_player_snapshot_reads_volume_muted_ended_rate() {
+        let snap = parse_player_snapshot(&serde_json::json!({
+            "t": 12.0, "d": 100.0, "paused": false,
+            "vol": 0.4, "muted": true, "ended": false, "rate": 1.5,
+        }));
+        assert_eq!(snap.volume, Some(0.4));
+        assert_eq!(snap.muted, Some(true));
+        assert_eq!(snap.ended, Some(false));
+        assert_eq!(snap.rate, Some(1.5));
+
+        let ended = parse_player_snapshot(&serde_json::json!({ "ended": true }));
+        assert_eq!(ended.ended, Some(true));
+    }
+    #[test]
+    fn parse_player_snapshot_missing_new_fields_fall_back_to_none() {
+        // Older/cached bridge pages (and the `{}` not-ready poll) omit
+        // the new fields: parse must not break, and `None` preserves
+        // whatever UI state the host already has.
+        let snap = parse_player_snapshot(&serde_json::json!({}));
+        assert_eq!(snap.volume, None);
+        assert_eq!(snap.muted, None);
+        assert_eq!(snap.ended, None);
+        assert_eq!(snap.rate, None);
+        let nulls = parse_player_snapshot(&serde_json::Value::Null);
+        assert_eq!(nulls.volume, None);
+        assert_eq!(nulls.muted, None);
+        assert_eq!(nulls.ended, None);
+        assert_eq!(nulls.rate, None);
+    }
+    #[test]
+    fn snapshot_reconciles_page_mute_volume_and_rate_into_ui() {
+        // Default UI state: full volume, unmuted.
+        let mut ui = PlayerUiState::default();
+        let mut completed = false;
+        let mut rate = 1.0_f32;
+        let snap = PlayerSnapshot {
+            volume: Some(0.4),
+            muted: Some(true),
+            ended: Some(false),
+            rate: Some(1.5),
+            ..snapshot(None, 0, 0.0, -1)
+        };
+        reconcile_player_snapshot_fields(&mut ui, &snap, &mut completed, &mut rate, true);
+        // Page is authority: its `m`-key mute reaches the Rust UI.
+        assert!((ui.volume - 0.4).abs() < f32::EPSILON);
+        assert!(ui.muted);
+        assert!((rate - 1.5).abs() < f32::EPSILON);
+        assert!(!completed);
+
+        // Out-of-range/garbage page values are clamped or ignored.
+        let snap = PlayerSnapshot {
+            volume: Some(9.0),
+            muted: Some(false),
+            ended: None,
+            rate: Some(f32::NAN),
+            ..snapshot(None, 0, 0.0, -1)
+        };
+        reconcile_player_snapshot_fields(&mut ui, &snap, &mut completed, &mut rate, true);
+        assert_eq!(ui.volume, 1.0);
+        assert!(!ui.muted);
+        assert!((rate - 1.5).abs() < f32::EPSILON, "NaN rate ignored");
+    }
+    #[test]
+    fn snapshot_ended_latches_completion_and_clears_on_replay() {
+        let mut ui = PlayerUiState {
+            playing: true,
+            buffering: true,
+            ..PlayerUiState::default()
+        };
+        let mut completed = false;
+        let mut rate = 1.0_f32;
+        let ended = PlayerSnapshot {
+            ended: Some(true),
+            ..snapshot(None, 0, 0.0, -1)
+        };
+        reconcile_player_snapshot_fields(&mut ui, &ended, &mut completed, &mut rate, true);
+        assert!(completed, "ended latches the session-completed flag");
+        assert!(!ui.playing, "completed presentation: not playing");
+        assert!(!ui.buffering, "completed presentation: not buffering");
+        assert!(ui.can_embed, "ended is completion, not a failure latch");
+
+        // Replaying/seeking back reports ended=false: latch clears.
+        let replay = PlayerSnapshot {
+            ended: Some(false),
+            ..snapshot(None, 0, 0.0, -1)
+        };
+        reconcile_player_snapshot_fields(&mut ui, &replay, &mut completed, &mut rate, true);
+        assert!(!completed);
+    }
+    #[test]
+    fn snapshot_missing_new_fields_leave_ui_state_untouched() {
+        let mut ui = PlayerUiState {
+            volume: 0.3,
+            muted: true,
+            playing: true,
+            ..PlayerUiState::default()
+        };
+        let mut completed = true;
+        let mut rate = 1.5_f32;
+        let snap = snapshot(None, 0, 0.0, -1);
+        reconcile_player_snapshot_fields(&mut ui, &snap, &mut completed, &mut rate, true);
+        assert!((ui.volume - 0.3).abs() < f32::EPSILON);
+        assert!(ui.muted);
+        assert!(ui.playing);
+        assert!(completed, "missing ended must not clear the latch");
+        assert!((rate - 1.5).abs() < f32::EPSILON);
+    }
+    #[test]
+    fn no_video_snapshot_detects_audio_only_playback() {
+        // Advancing position, no tracks, no decoded frames: latched.
+        assert!(snapshot_has_no_video(&snapshot(Some(3.0), 0, 0.0, 0)));
+        // Warm-up, real video, unreported tracks, and media errors
+        // must never latch from this signal.
+        assert!(!snapshot_has_no_video(&snapshot(Some(1.0), 0, 0.0, 0)));
+        assert!(!snapshot_has_no_video(&snapshot(Some(3.0), 0, 1920.0, 1)));
+        assert!(!snapshot_has_no_video(&snapshot(Some(3.0), 0, 0.0, -1)));
+        assert!(!snapshot_has_no_video(&snapshot(Some(3.0), 4, 0.0, 0)));
+        assert!(!snapshot_has_no_video(&snapshot(None, 0, 0.0, 0)));
+    }
+    #[test]
+    fn command_debounce_collapses_duplicate_deliveries() {
+        let t0 = Instant::now();
+        // Never ran: allowed. Duplicate inside the window: dropped.
+        assert!(debounce_allows(None, t0));
+        assert!(!debounce_allows(Some(t0), t0));
+        assert!(!debounce_allows(Some(t0), t0 + Duration::from_millis(599)));
+        // After the window, a deliberate repeat press goes through.
+        assert!(debounce_allows(Some(t0), t0 + COMMAND_DEBOUNCE));
+        assert!(debounce_allows(
+            Some(t0),
+            t0 + COMMAND_DEBOUNCE + Duration::from_secs(5)
+        ));
+        // A future-dated record counts as recent (blocked).
+        assert!(!debounce_allows(Some(t0 + Duration::from_secs(1)), t0));
+    }
+    #[test]
+    fn activity_instant_from_idle_rejects_garbage() {
+        let now = Instant::now();
+        let at = activity_instant_from_idle(now, 1500.0).expect("valid idle");
+        assert!(at < now);
+        assert!(now.duration_since(at) >= Duration::from_millis(1500));
+        assert_eq!(activity_instant_from_idle(now, -1.0), None);
+        assert_eq!(activity_instant_from_idle(now, f64::NAN), None);
+        assert_eq!(activity_instant_from_idle(now, f64::INFINITY), None);
+    }
+    #[test]
+    fn fold_page_activity_keeps_freshest_instant() {
+        let old = Instant::now()
+            .checked_sub(Duration::from_secs(10))
+            .expect("10s ago is representable");
+        let mut last = old;
+        // Missing/garbage idle reports leave the instant untouched.
+        fold_page_activity(&mut last, None);
+        assert_eq!(last, old);
+        fold_page_activity(&mut last, Some(-1.0));
+        assert_eq!(last, old);
+        // A fresh page-activity report (small idle) advances it.
+        fold_page_activity(&mut last, Some(100.0));
+        assert!(last > old);
+        assert!(last <= Instant::now());
+        // A stale report (large idle) never moves it backwards.
+        let fresh = last;
+        fold_page_activity(&mut last, Some(3_600_000.0));
+        assert_eq!(last, fresh);
+    }
+    #[test]
+    fn gesture_seq_fires_only_on_increase() {
+        // Baseline and steady state: no gesture, no fire.
+        assert!(!command_should_fire(0, 0));
+        assert!(!command_should_fire(3, 3));
+        // Each new gesture increments the counter exactly once.
+        assert!(command_should_fire(0, 1));
+        assert!(command_should_fire(3, 4));
+        // A jump (gestures between polls) still fires once.
+        assert!(command_should_fire(3, 7));
+        // Counter reset (page reload) decreases: re-baseline, no fire.
+        assert!(!command_should_fire(5, 0));
+        assert!(!command_should_fire(5, 3));
+    }
+    #[test]
+    fn ipc_recent_matches_same_kind_within_dedup_window() {
+        let t0 = Instant::now();
+        // No IPC execution recorded yet.
+        assert!(!ipc_recent(None, IPC_KIND_BACK, t0));
+        // Same kind, now and just inside the window edge.
+        assert!(ipc_recent(Some((IPC_KIND_BACK, t0)), IPC_KIND_BACK, t0));
+        assert!(ipc_recent(
+            Some((IPC_KIND_BACK, t0)),
+            IPC_KIND_BACK,
+            t0 + IPC_DEDUP_WINDOW,
+        ));
+        assert!(ipc_recent(
+            Some((IPC_KIND_FULLSCREEN, t0)),
+            IPC_KIND_FULLSCREEN,
+            t0 + Duration::from_millis(700),
+        ));
+        // Past the window the record is stale: fire again.
+        assert!(!ipc_recent(
+            Some((IPC_KIND_BACK, t0)),
+            IPC_KIND_BACK,
+            t0 + IPC_DEDUP_WINDOW + Duration::from_millis(1),
+        ));
+        assert!(!ipc_recent(
+            Some((IPC_KIND_BACK, t0)),
+            IPC_KIND_BACK,
+            t0 + Duration::from_secs(60),
+        ));
+        // A different kind never suppresses, however fresh.
+        assert!(!ipc_recent(
+            Some((IPC_KIND_FULLSCREEN, t0)),
+            IPC_KIND_BACK,
+            t0 + Duration::from_millis(10),
+        ));
+        assert!(!ipc_recent(
+            Some((IPC_KIND_BACK, t0)),
+            IPC_KIND_FULLSCREEN,
+            t0 + Duration::from_millis(10),
+        ));
+        // A timestamp ahead of `now` is not "recent".
+        assert!(!ipc_recent(
+            Some((IPC_KIND_BACK, t0 + Duration::from_secs(1))),
+            IPC_KIND_BACK,
+            t0,
+        ));
+    }
+    #[test]
+    fn extra_shortcut_ipc_kinds_dedup_like_back_and_fullscreen() {
+        use super::{IPC_KIND_NEXT_EPISODE, IPC_KIND_PREV_EPISODE, IPC_KIND_SPEED_CYCLE};
+        let t0 = Instant::now();
+        let soon = t0 + Duration::from_millis(700);
+        for kind in [
+            IPC_KIND_SPEED_CYCLE,
+            IPC_KIND_NEXT_EPISODE,
+            IPC_KIND_PREV_EPISODE,
+        ] {
+            assert!(
+                ipc_recent(Some((kind, t0)), kind, soon),
+                "kind {kind} recent"
+            );
+            assert!(
+                !ipc_recent(
+                    Some((kind, t0)),
+                    kind,
+                    t0 + IPC_DEDUP_WINDOW + Duration::from_millis(1)
+                ),
+                "kind {kind} stale"
+            );
+            assert!(
+                !ipc_recent(Some((IPC_KIND_BACK, t0)), kind, soon),
+                "other kind must not suppress {kind}"
+            );
+        }
+    }
+    #[test]
+    fn snapshot_emptiness() {
+        // Nothing received yet (and bridge-not-ready missing fields).
+        assert!(snapshot_is_empty(None, None, None, None));
+        assert!(snapshot_is_empty(
+            Some(0.0),
+            Some(0.0),
+            Some(true),
+            Some(0.0)
+        ));
+        // Any sign of media makes it non-empty.
+        assert!(!snapshot_is_empty(
+            Some(0.0),
+            Some(42.0),
+            Some(true),
+            Some(0.0)
+        ));
+        assert!(!snapshot_is_empty(
+            Some(0.0),
+            Some(0.0),
+            Some(true),
+            Some(3.0)
+        ));
+        assert!(!snapshot_is_empty(
+            Some(0.0),
+            Some(0.0),
+            Some(false),
+            Some(0.0)
+        ));
+        assert!(!snapshot_is_empty(
+            Some(1.5),
+            Some(0.0),
+            Some(true),
+            Some(0.0)
+        ));
+    }
+    #[test]
+    fn media_error_codes_surface() {
+        // HTMLMediaElement codes: 1 aborted, 2 network, 3 decode,
+        // 4 src-not-supported.
+        assert_eq!(error_surface_for(0, ""), ErrorSurface::None);
+        for code in [3, 4] {
+            assert!(
+                matches!(
+                    error_surface_for(code, ""),
+                    ErrorSurface::Unsupported { .. }
+                ),
+                "code {code} should latch unsupported"
+            );
+        }
+        for code in [1, 2, 99] {
+            assert!(
+                matches!(error_surface_for(code, ""), ErrorSurface::Temporary { .. }),
+                "code {code} should be temporary, never unsupported"
+            );
+        }
+        // Unsupported note names the browser's message when present.
+        match error_surface_for(4, "MEDIA_ERR_SRC_NOT_SUPPORTED") {
+            ErrorSurface::Unsupported { note, reason } => {
+                assert!(note.contains("MEDIA_ERR_SRC_NOT_SUPPORTED"), "{note}");
+                assert!(note.contains("can't play this file"), "{note}");
+                assert!(
+                    reason.contains("can't be played by the integrated player"),
+                    "{reason}"
+                );
+            }
+            other => panic!("expected Unsupported, got {other:?}"),
+        }
+        match error_surface_for(4, "  ") {
+            ErrorSurface::Unsupported { note, .. } => {
+                assert_eq!(note, "The integrated player can't play this file.");
+            }
+            other => panic!("expected Unsupported, got {other:?}"),
+        }
+    }
+    #[test]
+    fn snapshot_parses_audio_fields_defensively() {
+        let snap = parse_player_snapshot(&serde_json::json!({
+            "ac": 2, "aa": 1, "rate": 1.5,
+        }));
+        assert_eq!(snap.audio_count, Some(2));
+        assert_eq!(snap.audio_active, Some(1));
+        // -1 sentinels: unknown count, no active track.
+        let unknown = parse_player_snapshot(&serde_json::json!({ "ac": -1, "aa": -1 }));
+        assert_eq!(unknown.audio_count, Some(-1));
+        assert_eq!(unknown.audio_active, None);
+        // Missing fields -> None (preserve UI), never a reset.
+        let missing = parse_player_snapshot(&serde_json::json!({}));
+        assert_eq!(missing.audio_count, None);
+        assert_eq!(missing.audio_active, None);
+        // Wrong-typed / absurd values -> None.
+        let garbage = parse_player_snapshot(&serde_json::json!({
+            "ac": "many", "aa": -7,
+        }));
+        assert_eq!(garbage.audio_count, None);
+        assert_eq!(garbage.audio_active, None);
+    }
+    #[test]
+    fn reconcile_applies_audio_and_rate_to_ui_state() {
+        let mut state = PlayerUiState::new("Dark");
+        let mut completed = false;
+        let mut rate = 1.0f32;
+        let snap = parse_player_snapshot(&serde_json::json!({
+            "ac": 3, "aa": 2, "rate": 1.25,
+        }));
+        reconcile_player_snapshot_fields(&mut state, &snap, &mut completed, &mut rate, true);
+        assert_eq!(state.audio_track_count, 3);
+        assert_eq!(state.audio_active, Some(2));
+        assert_eq!(state.speed, 1.25);
+        assert_eq!(rate, 1.25);
+        // Missing audio fields preserve the current UI values.
+        let missing = parse_player_snapshot(&serde_json::json!({}));
+        reconcile_player_snapshot_fields(&mut state, &missing, &mut completed, &mut rate, true);
+        assert_eq!(state.audio_track_count, 3);
+        assert_eq!(state.audio_active, Some(2));
+        // Unknown count (-1) hides the audio button via count.
+        let unknown = parse_player_snapshot(&serde_json::json!({ "ac": -1, "aa": -1 }));
+        reconcile_player_snapshot_fields(&mut state, &unknown, &mut completed, &mut rate, true);
+        assert_eq!(state.audio_track_count, -1);
+    }
+}

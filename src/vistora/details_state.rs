@@ -199,3 +199,505 @@ impl DetailsState {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn details_state_fixture(selected: Option<MediaRef>) -> super::DetailsState {
+        super::DetailsState {
+            selected,
+            selected_resume_positions: std::collections::HashMap::new(),
+            local_copy: Some("stale".to_string()),
+            episodes_state: super::EpisodesState::Idle,
+            diagnostics: None,
+        }
+    }
+    fn autoplay_series_ref(episode_label: Option<&str>) -> MediaRef {
+        MediaRef {
+            id: "tmdb-tv-1".to_string(),
+            title: "Dark".to_string(),
+            kind: MediaKind::Series,
+            episode_label: episode_label.map(str::to_string),
+            play_target: Some("Dark".to_string()),
+            ..MediaRef::default()
+        }
+    }
+    #[test]
+    fn details_open_series_installs_selection_resume_and_loading() {
+        let mut state = details_state_fixture(None);
+        let media = MediaRef {
+            id: "tmdb-tv-1".to_string(),
+            title: "Dark".to_string(),
+            kind: MediaKind::Series,
+            ..MediaRef::default()
+        };
+
+        state.open(
+            &media,
+            std::collections::HashMap::from([(String::new(), 42)]),
+        );
+
+        assert_eq!(
+            state.selected.as_ref(),
+            Some(&media),
+            "open installs the opened media as the selection"
+        );
+        assert_eq!(
+            state.selected_resume_positions.get(""),
+            Some(&42),
+            "open stores the precomputed resume positions"
+        );
+        assert_eq!(state.local_copy, None, "open clears any stale local copy");
+        assert!(
+            matches!(state.episodes_state, super::EpisodesState::Loading),
+            "open starts the episodes load for a series"
+        );
+    }
+    #[test]
+    fn details_open_movie_installs_selection_and_idle() {
+        let mut state = details_state_fixture(None);
+        let media = MediaRef {
+            id: "tmdb-movie-1".to_string(),
+            title: "Film".to_string(),
+            kind: MediaKind::Movie,
+            ..MediaRef::default()
+        };
+
+        state.open(
+            &media,
+            std::collections::HashMap::from([(String::new(), 42)]),
+        );
+
+        assert_eq!(
+            state.selected.as_ref(),
+            Some(&media),
+            "open installs the opened movie as the selection"
+        );
+        assert_eq!(
+            state.selected_resume_positions.get(""),
+            Some(&42),
+            "open stores the precomputed resume positions"
+        );
+        assert_eq!(state.local_copy, None, "open clears any stale local copy");
+        assert!(
+            matches!(state.episodes_state, super::EpisodesState::Idle),
+            "open leaves episodes idle for a movie"
+        );
+    }
+    #[test]
+    fn details_apply_enrichment_merges_only_non_empty_and_present_fields() {
+        let mut state = details_state_fixture(Some(MediaRef {
+            id: "tmdb-movie-1".to_string(),
+            title: "Film".to_string(),
+            overview: "old overview".to_string(),
+            cast: vec!["Old Cast".to_string()],
+            genres: vec!["Old Genre".to_string()],
+            rating: Some(1.0),
+            poster_path: Some(std::path::PathBuf::from("/old-poster.jpg")),
+            backdrop_path: Some(std::path::PathBuf::from("/old-backdrop.jpg")),
+            ..MediaRef::default()
+        }));
+        let enriched = MediaRef {
+            id: "tmdb-movie-1".to_string(),
+            title: "Film".to_string(),
+            overview: String::new(),
+            cast: vec!["New Cast".to_string()],
+            genres: Vec::new(),
+            rating: Some(8.5),
+            poster_path: None,
+            backdrop_path: Some(std::path::PathBuf::from("/new-backdrop.jpg")),
+            ..MediaRef::default()
+        };
+
+        assert!(
+            state.apply_enrichment("tmdb-movie-1", enriched),
+            "matching enrichment applies"
+        );
+
+        let selected = state
+            .selected
+            .as_ref()
+            .expect("the selection stays installed");
+        assert_eq!(
+            selected.overview, "old overview",
+            "empty enriched overview keeps the stored overview"
+        );
+        assert_eq!(
+            selected.cast,
+            vec!["New Cast".to_string()],
+            "non-empty enriched cast replaces the stored cast"
+        );
+        assert_eq!(
+            selected.genres,
+            vec!["Old Genre".to_string()],
+            "empty enriched genres keep the stored genres"
+        );
+        assert_eq!(
+            selected.rating,
+            Some(8.5),
+            "present enriched rating replaces the stored rating"
+        );
+        assert_eq!(
+            selected.poster_path,
+            Some(std::path::PathBuf::from("/old-poster.jpg")),
+            "missing enriched poster keeps the stored poster"
+        );
+        assert_eq!(
+            selected.backdrop_path,
+            Some(std::path::PathBuf::from("/new-backdrop.jpg")),
+            "present enriched backdrop replaces the stored backdrop"
+        );
+    }
+    #[test]
+    fn details_apply_enrichment_mismatched_id_leaves_selection_unchanged() {
+        let mut state = details_state_fixture(Some(MediaRef {
+            id: "tmdb-movie-1".to_string(),
+            title: "Film".to_string(),
+            overview: "old overview".to_string(),
+            rating: Some(1.0),
+            ..MediaRef::default()
+        }));
+        let before = state.selected.clone();
+        let enriched = MediaRef {
+            id: "tmdb-movie-2".to_string(),
+            title: "Other".to_string(),
+            overview: "new overview".to_string(),
+            cast: vec!["New Cast".to_string()],
+            rating: Some(8.5),
+            ..MediaRef::default()
+        };
+
+        assert!(
+            !state.apply_enrichment("tmdb-movie-2", enriched),
+            "enrichment for another id does not apply"
+        );
+        assert_eq!(
+            state.selected, before,
+            "mismatched enrichment leaves the selection unchanged"
+        );
+    }
+    #[test]
+    fn details_apply_enrichment_without_selection_returns_false() {
+        let mut state = details_state_fixture(None);
+
+        assert!(
+            !state.apply_enrichment(
+                "tmdb-movie-1",
+                MediaRef {
+                    id: "tmdb-movie-1".to_string(),
+                    overview: "new overview".to_string(),
+                    ..MediaRef::default()
+                }
+            ),
+            "enrichment without a selection does not apply"
+        );
+        assert_eq!(
+            state.selected, None,
+            "enrichment without a selection installs nothing"
+        );
+    }
+    #[test]
+    fn details_apply_episodes_result_ok_sets_poster_and_ready() {
+        let mut state = details_state_fixture(Some(MediaRef {
+            id: "tmdb-tv-1".to_string(),
+            title: "Dark".to_string(),
+            kind: MediaKind::Series,
+            ..MediaRef::default()
+        }));
+        state.episodes_state = super::EpisodesState::Loading;
+        let series = crate::vistora::services::episode_service::SeriesEpisodes {
+            show_name: "Dark".to_string(),
+            show_id: 1,
+            poster_url: None,
+            seasons: Vec::new(),
+        };
+        let expected = series.clone();
+
+        assert!(
+            state.apply_episodes_result(
+                "Dark",
+                Ok(series),
+                Some(std::path::PathBuf::from("/tmp/poster.jpg")),
+            ),
+            "episodes result for the selected title applies"
+        );
+
+        let selected = state
+            .selected
+            .as_ref()
+            .expect("the selection stays installed");
+        assert_eq!(
+            selected.poster_path,
+            Some(std::path::PathBuf::from("/tmp/poster.jpg")),
+            "a missing poster is filled from the episodes result"
+        );
+        assert!(
+            matches!(&state.episodes_state, super::EpisodesState::Ready(ready) if ready == &expected),
+            "episodes result stores the loaded series"
+        );
+    }
+    #[test]
+    fn details_apply_episodes_result_err_sets_failed() {
+        let mut state = details_state_fixture(Some(MediaRef {
+            id: "tmdb-tv-1".to_string(),
+            title: "Dark".to_string(),
+            kind: MediaKind::Series,
+            ..MediaRef::default()
+        }));
+        state.episodes_state = super::EpisodesState::Loading;
+
+        assert!(
+            state.apply_episodes_result(
+                "Dark",
+                Err(crate::vistora::services::error::ServiceError::Message(
+                    "boom".to_string(),
+                )),
+                None,
+            ),
+            "episodes failure for the selected title applies"
+        );
+        assert!(
+            matches!(&state.episodes_state, super::EpisodesState::Failed(message) if message == "boom"),
+            "episodes failure stores the error message"
+        );
+    }
+    #[test]
+    fn details_apply_episodes_result_title_mismatch_leaves_state_unchanged() {
+        let mut state = details_state_fixture(Some(MediaRef {
+            id: "tmdb-tv-1".to_string(),
+            title: "Dark".to_string(),
+            kind: MediaKind::Series,
+            ..MediaRef::default()
+        }));
+        state.episodes_state = super::EpisodesState::Loading;
+        let series = crate::vistora::services::episode_service::SeriesEpisodes {
+            show_name: "Other".to_string(),
+            show_id: 2,
+            poster_url: None,
+            seasons: Vec::new(),
+        };
+
+        assert!(
+            !state.apply_episodes_result(
+                "Other",
+                Ok(series),
+                Some(std::path::PathBuf::from("/tmp/poster.jpg")),
+            ),
+            "episodes result for another title does not apply"
+        );
+        assert!(
+            matches!(state.episodes_state, super::EpisodesState::Loading),
+            "mismatched episodes result leaves the episodes state unchanged"
+        );
+        let selected = state
+            .selected
+            .as_ref()
+            .expect("the selection stays installed");
+        assert_eq!(
+            selected.poster_path, None,
+            "mismatched episodes result does not set a poster"
+        );
+    }
+    #[test]
+    fn details_apply_local_copy_match_sets_and_mismatch_keeps() {
+        let mut state = details_state_fixture(Some(MediaRef {
+            id: "tmdb-movie-1".to_string(),
+            title: "Film".to_string(),
+            ..MediaRef::default()
+        }));
+
+        assert!(
+            !state.apply_local_copy("Other", Some("/other.mkv".to_string())),
+            "local copy for another title does not apply"
+        );
+        assert_eq!(
+            state.local_copy,
+            Some("stale".to_string()),
+            "mismatched local copy leaves the stored copy unchanged"
+        );
+
+        assert!(
+            state.apply_local_copy("Film", Some("/film.mkv".to_string())),
+            "local copy for the selected title applies"
+        );
+        assert_eq!(
+            state.local_copy,
+            Some("/film.mkv".to_string()),
+            "matching local copy replaces the stored copy"
+        );
+    }
+    #[test]
+    fn details_loaded_neighbour_next_and_prev_from_loaded_list() {
+        use crate::vistora::services::episode_service::{
+            EpisodeView, SeasonEpisodes, SeriesEpisodes,
+        };
+        let view = |season: u32, episode: u32| EpisodeView {
+            season,
+            episode,
+            title: None,
+            watched: false,
+            image: None,
+            runtime: None,
+        };
+        let series = SeriesEpisodes {
+            show_name: "Dark".to_string(),
+            show_id: 1,
+            poster_url: None,
+            seasons: vec![SeasonEpisodes {
+                season: 1,
+                episodes: vec![view(1, 1), view(1, 2)],
+            }],
+        };
+        let mut state = details_state_fixture(Some(autoplay_series_ref(Some("S01E01"))));
+        state.episodes_state = super::EpisodesState::Ready(series);
+
+        let first = autoplay_series_ref(Some("S01E01"));
+        let LoadedNeighbour::Neighbour(next) = state.loaded_neighbour(&first, true) else {
+            panic!("next neighbour is listed");
+        };
+        assert_eq!(next.title, "Dark", "neighbour keeps the clean series title");
+        assert_eq!(
+            next.episode_label.as_deref(),
+            Some("S01E02"),
+            "next neighbour carries the following episode label"
+        );
+        assert_eq!(
+            next.play_target.as_deref(),
+            Some("Dark s01e02"),
+            "next neighbour carries the sxxexx play target"
+        );
+        assert_eq!(
+            state.loaded_neighbour(&first, false),
+            LoadedNeighbour::NoNeighbour,
+            "no listed episode before the first"
+        );
+
+        let second = autoplay_series_ref(Some("S01E02"));
+        let LoadedNeighbour::Neighbour(prev) = state.loaded_neighbour(&second, false) else {
+            panic!("prev neighbour is listed");
+        };
+        assert_eq!(
+            prev.episode_label.as_deref(),
+            Some("S01E01"),
+            "prev neighbour carries the preceding episode label"
+        );
+        assert_eq!(
+            prev.play_target.as_deref(),
+            Some("Dark s01e01"),
+            "prev neighbour carries the sxxexx play target"
+        );
+        assert_eq!(
+            state.loaded_neighbour(&second, true),
+            LoadedNeighbour::NoNeighbour,
+            "no listed episode after the last"
+        );
+    }
+    #[test]
+    fn details_loaded_neighbour_none_without_loaded_matching_series() {
+        use crate::vistora::services::episode_service::{
+            EpisodeView, SeasonEpisodes, SeriesEpisodes,
+        };
+        let media = autoplay_series_ref(Some("S01E01"));
+        // No loaded list at all (the fixture stays Idle).
+        let state = details_state_fixture(Some(media.clone()));
+        assert_eq!(
+            state.loaded_neighbour(&media, true),
+            LoadedNeighbour::NotLoaded,
+            "no loaded series yields no next neighbour"
+        );
+        assert_eq!(
+            state.loaded_neighbour(&media, false),
+            LoadedNeighbour::NotLoaded,
+            "no loaded series yields no prev neighbour"
+        );
+        // Loaded list for a different series, and the selection does
+        // not match the media title either.
+        let series = SeriesEpisodes {
+            show_name: "Dark".to_string(),
+            show_id: 1,
+            poster_url: None,
+            seasons: vec![SeasonEpisodes {
+                season: 1,
+                episodes: vec![EpisodeView {
+                    season: 1,
+                    episode: 2,
+                    title: None,
+                    watched: false,
+                    image: None,
+                    runtime: None,
+                }],
+            }],
+        };
+        let mut state = details_state_fixture(Some(media.clone()));
+        state.episodes_state = super::EpisodesState::Ready(series);
+        let mut other = autoplay_series_ref(Some("S01E01"));
+        other.title = "Other".to_string();
+        assert_eq!(
+            state.loaded_neighbour(&other, true),
+            LoadedNeighbour::NotLoaded,
+            "loaded list for another series yields no neighbour"
+        );
+        // A movie has no verifiable episode coordinates.
+        let mut movie = autoplay_series_ref(Some("S01E01"));
+        movie.kind = MediaKind::Movie;
+        assert_eq!(
+            state.loaded_neighbour(&movie, true),
+            LoadedNeighbour::NotLoaded,
+            "movie media yields no neighbour"
+        );
+    }
+    #[test]
+    fn details_episode_nav_flags_movie_and_targetless_yield_none() {
+        let state = details_state_fixture(None);
+        let mut movie = autoplay_series_ref(Some("S01E01"));
+        movie.kind = MediaKind::Movie;
+        assert_eq!(
+            state.episode_nav_flags(&movie),
+            (false, false),
+            "a movie has no episode nav flags"
+        );
+        let mut no_target = autoplay_series_ref(Some("S01E01"));
+        no_target.play_target = None;
+        assert_eq!(
+            state.episode_nav_flags(&no_target),
+            (false, false),
+            "a target-less series has no episode nav flags"
+        );
+    }
+    #[test]
+    fn details_episode_nav_flags_from_loaded_list() {
+        use crate::vistora::services::episode_service::{
+            EpisodeView, SeasonEpisodes, SeriesEpisodes,
+        };
+        let view = |season: u32, episode: u32| EpisodeView {
+            season,
+            episode,
+            title: None,
+            watched: false,
+            image: None,
+            runtime: None,
+        };
+        let series = SeriesEpisodes {
+            show_name: "Dark".to_string(),
+            show_id: 1,
+            poster_url: None,
+            seasons: vec![SeasonEpisodes {
+                season: 1,
+                episodes: vec![view(1, 1), view(1, 2)],
+            }],
+        };
+        let mut state = details_state_fixture(Some(autoplay_series_ref(Some("S01E01"))));
+        state.episodes_state = super::EpisodesState::Ready(series);
+
+        assert_eq!(
+            state.episode_nav_flags(&autoplay_series_ref(Some("S01E01"))),
+            (true, false),
+            "the first listed episode has only a next flag"
+        );
+        assert_eq!(
+            state.episode_nav_flags(&autoplay_series_ref(Some("S01E02"))),
+            (false, true),
+            "the last listed episode has only a previous flag"
+        );
+    }
+}

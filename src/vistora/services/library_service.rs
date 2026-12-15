@@ -4090,4 +4090,22 @@ mod tests {
             .iter()
             .all(|member| member.size == Some(10)));
     }
+
+    #[test]
+    fn clean_title_cuts_at_year_and_quality_tokens() {
+        assert_eq!(
+            clean_title_for_lookup("Batman.1989.AIUP.2160p.BluRay.60FPS"),
+            "Batman"
+        );
+        assert_eq!(
+            clean_title_for_lookup("Batman Begins 2005 Bluray IMAX 2160p"),
+            "Batman Begins"
+        );
+        assert_eq!(clean_title_for_lookup("Sintel"), "Sintel");
+        assert_eq!(
+            clean_title_for_lookup("Spiderman No Way Home (2021)"),
+            "Spiderman No Way Home"
+        );
+        assert_eq!(clean_title_for_lookup("  "), "  ".trim());
+    }
 }
