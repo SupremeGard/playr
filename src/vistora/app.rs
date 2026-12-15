@@ -34,15 +34,15 @@ use super::pages;
 use super::pages::collection::CollectionSummary;
 use super::pages::history::LoadState;
 use super::pages::player::{
-    ab_loop_js, clamp_speed, next_audio_track, next_speed, next_subtitle_offset,
-    next_subtitle_size, percent_seek_target, reduce_seek_drag, seek_controls_enabled,
-    volume_after_step, ChapterUi, PlayerCommand, PlayerUiState, SeekDragEvent, SeekDragOutcome,
-    UpNextCard,
+    ab_loop_js, clamp_speed, next_subtitle_offset, next_subtitle_size, percent_seek_target,
+    reduce_seek_drag, seek_controls_enabled, volume_after_step, ChapterUi, PlayerCommand,
+    PlayerUiState, SeekDragEvent, SeekDragOutcome,
 };
 use super::pages::search::SearchState;
+use super::player_shell_state::{AudioSeed, ChromePhase, PlayerShellState, UpNextArm};
 use super::search_state::{SearchApplied, ShellSearchState};
 use super::services::catalog_service::{
-    remove_filter_preset, upsert_filter_preset, CatalogFilters, ExploreSource, PagedCatalog,
+    remove_filter_preset, CatalogFilters, ExploreSource, PagedCatalog,
 };
 use super::services::collections_service::{self, Collection};
 use super::services::command_palette::{
@@ -71,6 +71,9 @@ use super::services::{
     artwork_service, metadata_service, playback_service, search_service, visibility_service,
     watchlist_service, MediaRef,
 };
+use super::settings_form_state::{
+    store_subtitle_delay_pref, store_subtitle_size_pref, SettingsFormState,
+};
 
 /// Process-wide sequence for embedded-player HTML files: every play
 /// claims the next value (mirrors `artwork_service::TEMP_COUNTER`), so
@@ -90,7 +93,7 @@ fn player_html_name(pid: u32, nanos: u128, seq: usize) -> String {
 /// its target); a unique-per-play path plus `create_new` in
 /// [`write_player_html`] removes symlink-following by construction.
 /// Mirrors the remux output naming (`remux_service::remux_output_path`).
-fn player_html_path() -> std::path::PathBuf {
+pub(crate) fn player_html_path() -> std::path::PathBuf {
     let seq = PLAYER_HTML_COUNTER.fetch_add(1, Ordering::Relaxed);
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -382,7 +385,7 @@ const fn direct_search_label(kind: TargetKind) -> Option<(&'static str, &'static
     }
 }
 
-const fn serve_generation_is_current(captured: u64, current: u64) -> bool {
+pub(crate) const fn serve_generation_is_current(captured: u64, current: u64) -> bool {
     captured == current
 }
 
@@ -662,47 +665,6 @@ const fn chrome_visible(fullscreen: bool, playing: bool, can_embed: bool, idle: 
     !fullscreen || !playing || !can_embed || idle.as_secs_f64() < CHROME_IDLE_HIDE.as_secs_f64()
 }
 
-/// Duration of the transport-chrome show/hide animation.
-const CHROME_ANIM: Duration = Duration::from_millis(220);
-
-/// Grace period after our own fullscreen toggle during which
-/// `Window::is_fullscreen` may still report the pre-toggle state
-/// (the X11/Wayland toggle is a request to the window manager,
-/// applied asynchronously) and must not be trusted over our flag.
-const FULLSCREEN_GRACE: Duration = Duration::from_millis(750);
-
-/// Transport-chrome animation phase. `Animating` carries the eased
-/// endpoints so reversing mid-flight starts from the current
-/// progress instead of snapping.
-#[derive(Debug, Clone, Copy, PartialEq)]
-enum ChromePhase {
-    /// Fully shown (progress 1).
-    Visible,
-    /// Fully hidden (progress 0).
-    Hidden,
-    /// Animating between `from` and `to` (0.0/1.0) since `started`.
-    Animating {
-        /// Progress at animation start.
-        from: f32,
-        /// Target progress (0.0 or 1.0).
-        to: f32,
-        /// When the animation started.
-        started: Instant,
-    },
-}
-
-/// Eased chrome progress `elapsed` after an animation from `from`
-/// to `to` started at `started` (easeOutQuad, clamped).
-#[allow(
-    clippy::cast_precision_loss,
-    reason = "millisecond counts are small; precision loss is irrelevant for animation progress"
-)]
-fn chrome_anim_progress(from: f32, to: f32, started: Instant, now: Instant) -> f32 {
-    let t = (now.duration_since(started).as_secs_f32() / CHROME_ANIM.as_secs_f32()).clamp(0.0, 1.0);
-    let eased = 1.0 - (1.0 - t) * (1.0 - t);
-    from + (to - from) * eased
-}
-
 /// The activity instant implied by a JS-reported idle duration:
 /// `now - idle`. `None` for non-finite or negative reports.
 #[allow(
@@ -721,7 +683,7 @@ fn activity_instant_from_idle(now: Instant, idle_ms: f64) -> Option<Instant> {
 /// (pointer activity inside the WebView never reaches GPUI
 /// mouse-move, so the bridge reports its own idle time; taking the
 /// max keeps whichever source is fresher).
-fn fold_page_activity(last_activity: &mut Instant, idle_ms: Option<f64>) {
+pub(crate) fn fold_page_activity(last_activity: &mut Instant, idle_ms: Option<f64>) {
     if let Some(activity) =
         idle_ms.and_then(|idle| activity_instant_from_idle(Instant::now(), idle))
     {
@@ -733,7 +695,7 @@ fn fold_page_activity(last_activity: &mut Instant, idle_ms: Option<f64>) {
 
 /// How a WebView media error should surface in the player UI.
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum ErrorSurface {
+pub(crate) enum ErrorSurface {
     /// No media error (`code == 0`).
     None,
     /// Genuinely unplayable media: latch the fallback offer
@@ -755,7 +717,7 @@ enum ErrorSurface {
 
 /// Whether `consecutive_empty_polls` empty snapshots (no duration,
 /// position, buffered data, or playback) should flag a stall.
-const fn stall_should_flag(consecutive_empty_polls: u32) -> bool {
+pub(crate) const fn stall_should_flag(consecutive_empty_polls: u32) -> bool {
     consecutive_empty_polls >= STALL_POLL_THRESHOLD
 }
 
@@ -765,7 +727,7 @@ const fn stall_should_flag(consecutive_empty_polls: u32) -> bool {
 /// play only the audio — no media error fires, the picture stays
 /// black — so the host must detect it from the snapshot instead.
 /// Engines that don't report tracks (`video_tracks < 0`) never match.
-fn snapshot_has_no_video(snapshot: &PlayerSnapshot) -> bool {
+pub(crate) fn snapshot_has_no_video(snapshot: &PlayerSnapshot) -> bool {
     snapshot.error_code == 0
         && snapshot.video_tracks == 0
         && snapshot.video_width <= 0.0
@@ -776,7 +738,7 @@ fn snapshot_has_no_video(snapshot: &PlayerSnapshot) -> bool {
 /// stripped). Such targets legitimately have no video track, so
 /// [`snapshot_has_no_video`] must not latch an unsupported failure
 /// for them.
-fn is_audio_only_target(target: &str) -> bool {
+pub(crate) fn is_audio_only_target(target: &str) -> bool {
     let path = target
         .split(['?', '#'])
         .next()
@@ -792,7 +754,7 @@ fn is_audio_only_target(target: &str) -> bool {
 /// Whether a `state()` snapshot has received no media at all:
 /// duration unknown/zero, position `0`, nothing buffered, and not
 /// playing. Missing fields (bridge not ready yet) count as empty.
-fn snapshot_is_empty(
+pub(crate) fn snapshot_is_empty(
     position: Option<f64>,
     duration: Option<f64>,
     paused: Option<bool>,
@@ -810,7 +772,7 @@ fn snapshot_is_empty(
 /// `playback_decision::classify_webview_error`: unsupported/decoder
 /// failures latch the fallback offer, everything else (temporary
 /// network, aborted, unknown codes) is a temporary failure.
-fn error_surface_for(code: i64, message: &str) -> ErrorSurface {
+pub(crate) fn error_surface_for(code: i64, message: &str) -> ErrorSurface {
     if code == 0 {
         return ErrorSurface::None;
     }
@@ -913,15 +875,15 @@ fn player_key_action(key: &str) -> Option<PlayerKeyAction> {
 
 /// `last_ipc_at` kind for an Escape command — the Escape/Back
 /// gesture family (IPC dedup, see [`ipc_recent`]).
-const IPC_KIND_BACK: u8 = 0;
+pub(crate) const IPC_KIND_BACK: u8 = 0;
 /// `last_ipc_at` kind for a Fullscreen command (IPC dedup).
-const IPC_KIND_FULLSCREEN: u8 = 1;
+pub(crate) const IPC_KIND_FULLSCREEN: u8 = 1;
 /// `last_ipc_at` kind for a speed-cycle gesture (issue #67 IPC dedup).
-const IPC_KIND_SPEED_CYCLE: u8 = 2;
+pub(crate) const IPC_KIND_SPEED_CYCLE: u8 = 2;
 /// `last_ipc_at` kind for a next-episode gesture (issue #67 IPC dedup).
-const IPC_KIND_NEXT_EPISODE: u8 = 3;
+pub(crate) const IPC_KIND_NEXT_EPISODE: u8 = 3;
 /// `last_ipc_at` kind for a previous-episode gesture (issue #67 IPC dedup).
-const IPC_KIND_PREV_EPISODE: u8 = 4;
+pub(crate) const IPC_KIND_PREV_EPISODE: u8 = 4;
 
 /// Window during which a polling-counter gesture is suppressed
 /// when the IPC path already executed the same command. Polling
@@ -929,7 +891,7 @@ const IPC_KIND_PREV_EPISODE: u8 = 4;
 /// and next poll both land for the same press (poll up to one tick
 /// late, plus dispatch latency) without suppressing a deliberate
 /// repeat press moments later for long.
-const IPC_DEDUP_WINDOW: Duration = Duration::from_millis(1500);
+pub(crate) const IPC_DEDUP_WINDOW: Duration = Duration::from_millis(1500);
 
 /// Host-level debounce for Escape/Back/Fullscreen commands in
 /// `handle_player_command`. One physical Esc/F press can arrive
@@ -940,13 +902,13 @@ const IPC_DEDUP_WINDOW: Duration = Duration::from_millis(1500);
 /// duplicate delivery across that family is also collapsed. A
 /// repeat within this window is dropped; a deliberate second press
 /// after a beat still works.
-const COMMAND_DEBOUNCE: Duration = Duration::from_millis(600);
+pub(crate) const COMMAND_DEBOUNCE: Duration = Duration::from_millis(600);
 
 /// Whether a debounced command may execute: always when it never
 /// ran, or when the last execution is at least
 /// [`COMMAND_DEBOUNCE`] ago. A future-dated record (clock games)
 /// counts as recent.
-fn debounce_allows(last: Option<Instant>, now: Instant) -> bool {
+pub(crate) fn debounce_allows(last: Option<Instant>, now: Instant) -> bool {
     last.is_none_or(|at| {
         now.checked_duration_since(at)
             .is_some_and(|elapsed| elapsed >= COMMAND_DEBOUNCE)
@@ -975,7 +937,7 @@ const fn search_debounce_should_fire(
 /// (page reload reset the counters without our reset landing
 /// first) never fire.
 #[must_use]
-const fn command_should_fire(last_seq: u64, now_seq: u64) -> bool {
+pub(crate) const fn command_should_fire(last_seq: u64, now_seq: u64) -> bool {
     now_seq > last_seq
 }
 
@@ -985,7 +947,7 @@ const fn command_should_fire(last_seq: u64, now_seq: u64) -> bool {
 /// posted over IPC. Different kinds, stale timestamps, and
 /// timestamps in the future relative to `now` never match.
 #[must_use]
-fn ipc_recent(last: Option<(u8, Instant)>, kind: u8, now: Instant) -> bool {
+pub(crate) fn ipc_recent(last: Option<(u8, Instant)>, kind: u8, now: Instant) -> bool {
     last.is_some_and(|(last_kind, at)| {
         last_kind == kind
             && now
@@ -1070,7 +1032,7 @@ const fn navigation_away_should_close_player(session_live: bool, target: Page) -
 /// session) it is `None`, so a close-then-play sequence cannot
 /// double-record.
 #[must_use]
-fn should_record_outgoing_facts(
+pub(crate) fn should_record_outgoing_facts(
     session_started: bool,
     served_player_active: bool,
     player_webview_open: bool,
@@ -1095,7 +1057,7 @@ fn should_record_outgoing_facts(
 /// record here: external plays are recorded by the `run()` backend
 /// path, so this guard is what keeps the two from double-recording.
 #[must_use]
-fn close_player_should_record_history(
+pub(crate) fn close_player_should_record_history(
     served_player_active: bool,
     player_webview_open: bool,
     position_secs: f64,
@@ -1115,7 +1077,7 @@ fn close_player_should_record_history(
     clippy::fn_params_excessive_bools,
     reason = "the four independent autoplay gates as a decision table"
 )]
-const fn should_autoplay_next_episode(
+pub(crate) const fn should_autoplay_next_episode(
     autoplay_enabled: bool,
     completed_transition: bool,
     has_verified_next: bool,
@@ -1132,7 +1094,7 @@ const fn should_autoplay_next_episode(
 /// replay (`ended=false`) clears the consumed marker in the polling
 /// caller, so re-ending after a replay may autoplay again too.
 #[must_use]
-const fn autoplay_generation_consumed(consumed: Option<u64>, generation: u64) -> bool {
+pub(crate) const fn autoplay_generation_consumed(consumed: Option<u64>, generation: u64) -> bool {
     match consumed {
         Some(consumed_generation) => consumed_generation == generation,
         None => false,
@@ -1143,7 +1105,7 @@ const fn autoplay_generation_consumed(consumed: Option<u64>, generation: u64) ->
 /// nothing (a legacy gate failed), play immediately (countdown `0`,
 /// legacy behaviour), or arm the cancelable Up-Next countdown.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum UpNextDecision {
+pub(crate) enum UpNextDecision {
     None,
     PlayNow,
     Countdown,
@@ -1156,7 +1118,10 @@ enum UpNextDecision {
 /// The decision only splits the would-fire row on
 /// `countdown_secs == 0` (sanitized). Pure.
 #[must_use]
-const fn up_next_arm_action(would_autoplay: bool, countdown_secs: u32) -> UpNextDecision {
+pub(crate) const fn up_next_arm_action(
+    would_autoplay: bool,
+    countdown_secs: u32,
+) -> UpNextDecision {
     if !would_autoplay {
         return UpNextDecision::None;
     }
@@ -1173,14 +1138,14 @@ const fn up_next_arm_action(would_autoplay: bool, countdown_secs: u32) -> UpNext
 /// any new play or close bumps `serve_generation` (and clears this),
 /// so a stale pending can never fire into a newer session.
 #[derive(Clone, Debug)]
-struct UpNextPending {
-    media: MediaRef,
+pub(crate) struct UpNextPending {
+    pub(crate) media: MediaRef,
     generation: u64,
     deadline: Instant,
 }
 
 impl UpNextPending {
-    fn new(media: MediaRef, generation: u64, now: Instant, countdown_secs: u32) -> Self {
+    pub(crate) fn new(media: MediaRef, generation: u64, now: Instant, countdown_secs: u32) -> Self {
         Self {
             media,
             generation,
@@ -1205,7 +1170,7 @@ impl UpNextPending {
 
 /// One countdown tick's verdict (issue #67; see [`up_next_tick`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum UpNextTick {
+pub(crate) enum UpNextTick {
     /// Nothing armed.
     None,
     /// Drop the pending play and its card (stale generation, or the
@@ -1222,7 +1187,7 @@ enum UpNextTick {
 /// then a cleared completion latch cancels (replay), then expiry
 /// fires, else the card's remaining seconds update.
 #[must_use]
-fn up_next_tick(
+pub(crate) fn up_next_tick(
     pending: Option<&UpNextPending>,
     current_generation: u64,
     completed: bool,
@@ -1243,7 +1208,10 @@ fn up_next_tick(
 /// Whether Play-now may fire `pending`: only for the session
 /// generation it was armed in. Pure.
 #[must_use]
-const fn up_next_should_play_now(pending: &UpNextPending, current_generation: u64) -> bool {
+pub(crate) const fn up_next_should_play_now(
+    pending: &UpNextPending,
+    current_generation: u64,
+) -> bool {
     serve_generation_is_current(pending.generation, current_generation)
 }
 
@@ -1307,7 +1275,8 @@ fn autoplay_episode_media_ref(media: &MediaRef, season: u32, episode: u32) -> Me
 /// subtitle_delay_secs)` seeding every new integrated player
 /// session (issues #36/#55), sanitized from the persisted settings.
 /// The audio index is carried as a preference only; see
-/// [`seeded_audio_track`] for when it actually applies.
+/// [`super::player_shell_state::seeded_audio_track`] for when it
+/// actually applies.
 fn seeded_player_prefs(settings: &UserSettings) -> (f32, bool, f32, Option<usize>, u32, f64) {
     (
         settings_service::sanitize_player_volume(settings.player_volume),
@@ -1317,34 +1286,6 @@ fn seeded_player_prefs(settings: &UserSettings) -> (f32, bool, f32, Option<usize
         settings_service::sanitize_subtitle_size(settings.subtitle_size),
         settings_service::sanitize_subtitle_delay_secs(settings.subtitle_delay_secs),
     )
-}
-
-/// The stored audio-track preference (issue #55) to apply in a
-/// session whose bridge reports `count` tracks: `Some(index)` only
-/// when that index exists in the reported tracks. `None` (auto) and
-/// unknown/zero counts (`-1`/0, e.g. WebKitGTK without
-/// `audioTracks`, where the Audio button hides) never apply and
-/// never invent a track.
-fn seeded_audio_track(preferred: Option<usize>, count: i32) -> Option<usize> {
-    let preferred = preferred?;
-    let count = usize::try_from(count).ok()?;
-    (preferred < count).then_some(preferred)
-}
-
-/// Store an explicit audio-cycle choice into `settings` (issue #55);
-/// the caller persists immediately, mirroring `persist_playback_speed`.
-const fn store_audio_track_pref(settings: &mut UserSettings, index: usize) {
-    settings.audio_track = Some(index);
-}
-
-/// Store an explicit subtitle-size choice, sanitized (issue #55).
-const fn store_subtitle_size_pref(settings: &mut UserSettings, size: u32) {
-    settings.subtitle_size = settings_service::sanitize_subtitle_size(size);
-}
-
-/// Store an explicit subtitle-delay choice, sanitized (issue #55).
-fn store_subtitle_delay_pref(settings: &mut UserSettings, delay: f64) {
-    settings.subtitle_delay_secs = settings_service::sanitize_subtitle_delay_secs(delay);
 }
 
 /// Flip the autoplay-next setting (issue #55 Settings toggle). The
@@ -1577,74 +1518,74 @@ fn collection_member_title(
 }
 
 /// One parsed `window.__vistora.state()` snapshot from the bridge.
-struct PlayerSnapshot {
+pub(crate) struct PlayerSnapshot {
     /// `t` — current time in seconds, if reported.
-    position: Option<f64>,
+    pub(crate) position: Option<f64>,
     /// `d` — duration in seconds, if reported.
-    duration: Option<f64>,
+    pub(crate) duration: Option<f64>,
     /// `paused` — whether the element reports paused, if reported.
-    paused: Option<bool>,
+    pub(crate) paused: Option<bool>,
     /// `buffered` — buffered-ahead end in seconds, if reported.
-    buffered: Option<f64>,
+    pub(crate) buffered: Option<f64>,
     /// `error` — media error code (`0` when there is none).
-    error_code: i64,
+    pub(crate) error_code: i64,
     /// `errorMessage` — media error message (empty when there is none).
-    error_message: String,
+    pub(crate) error_message: String,
     /// `vw` — decoded video width in pixels (`0` when no video frame
     /// has been decoded / no video track).
-    video_width: f64,
+    pub(crate) video_width: f64,
     /// `vt` — video track count (`-1` when the engine does not
     /// report it).
-    video_tracks: i64,
+    pub(crate) video_tracks: i64,
     /// `idle` — milliseconds since the last in-page pointer/key
     /// activity, when reported.
-    idle_ms: Option<f64>,
+    pub(crate) idle_ms: Option<f64>,
     /// `esc` — count of Esc gestures in the page since load
     /// (`0` when unreported). Polling fallback for `IPC_BACK`
     /// posts that never reach the host.
-    esc_seq: u64,
+    pub(crate) esc_seq: u64,
     /// `fs` — count of fullscreen gestures in the page since load
     /// (double-click or `F` key; `0` when unreported). Polling
     /// fallback for `IPC_FULLSCREEN` posts that never reach the
     /// host.
-    fs_seq: u64,
+    pub(crate) fs_seq: u64,
     /// `spd` — count of speed-cycle gestures in the page since load
     /// (issue #67; `0` when unreported). Polling fallback for
     /// `IPC_SPEED_CYCLE` posts that never reach the host.
-    spd_seq: u64,
+    pub(crate) spd_seq: u64,
     /// `nxt` — count of next-episode (`n`) gestures in the page
     /// since load (issue #67; `0` when unreported). Polling
     /// fallback for `IPC_NEXT_EPISODE`.
-    nxt_seq: u64,
+    pub(crate) nxt_seq: u64,
     /// `prv` — count of previous-episode (`p`) gestures in the page
     /// since load (issue #67; `0` when unreported). Polling
     /// fallback for `IPC_PREV_EPISODE`.
-    prv_seq: u64,
+    pub(crate) prv_seq: u64,
     /// `lastKey` — the most recent keydown the page received (empty
     /// until the first). Diagnostic for whether page-side keyboard
     /// handling runs at all when focus is in the WebView.
-    last_key: String,
+    pub(crate) last_key: String,
     /// `vol` — element volume (`0..=1`), if reported. `Option` like
     /// `position`/`paused`: a missing field (older cached page, or
     /// the `{}` not-ready poll) leaves the UI volume untouched
     /// instead of resetting it to a default every poll.
-    volume: Option<f32>,
+    pub(crate) volume: Option<f32>,
     /// `muted` — element muted flag, if reported (page-side `m` key
     /// flips this JS-only; without it the UI volume icon desyncs).
-    muted: Option<bool>,
+    pub(crate) muted: Option<bool>,
     /// `ended` — element ended flag, if reported. `Some(true)`
     /// latches session completion (see
     /// [`reconcile_player_snapshot_fields`]); `Some(false)` (replay /
     /// seek back) clears it; missing leaves it unchanged.
-    ended: Option<bool>,
+    pub(crate) ended: Option<bool>,
     /// `rate` — element `playbackRate`, if reported.
-    rate: Option<f32>,
+    pub(crate) rate: Option<f32>,
     /// `ac` — audio-track count (`-1` when the engine does not
     /// expose `audioTracks`), if reported; `None` when missing.
-    audio_count: Option<i32>,
+    pub(crate) audio_count: Option<i32>,
     /// `aa` — active audio-track index (`-1` when none/unknown,
     /// parsed to `None`), if reported; `None` when missing.
-    audio_active: Option<usize>,
+    pub(crate) audio_active: Option<usize>,
 }
 
 /// Parse one decoded `window.__vistora.state()` JSON object into a
@@ -1752,7 +1693,7 @@ fn parse_player_snapshot(state: &serde_json::Value) -> PlayerSnapshot {
 ///   shows while paused). It is *not* a failure: `can_embed` and the
 ///   error/fallback notes are untouched. `Some(false)` (replay or
 ///   seek back from the end) clears the latch.
-fn reconcile_player_snapshot_fields(
+pub(crate) fn reconcile_player_snapshot_fields(
     state: &mut PlayerUiState,
     snapshot: &PlayerSnapshot,
     completed: &mut bool,
@@ -1802,30 +1743,6 @@ fn reconcile_player_snapshot_fields(
     }
 }
 
-/// Whole seconds elapsed since an embedded session started (issue
-/// #53), for the `watched_secs` recorded at `close_player`.
-///
-/// Timing unavailable (`None` start) records `0` — never a guess — and
-/// a start after `now` (clock quirk) also clamps to `0` via
-/// `checked_duration_since`.
-fn watched_secs_since(started_at: Option<Instant>, now: Instant) -> u64 {
-    started_at
-        .and_then(|started| now.checked_duration_since(started))
-        .map_or(0, |elapsed| elapsed.as_secs())
-}
-
-/// The player-reported duration in whole seconds (issue #53), or
-/// `None` when unknown: non-finite, non-positive, sub-second, or
-/// out-of-range durations record no duration rather than a fabricated
-/// one. The state default `0.0` ("unknown") therefore stays absent.
-fn known_duration_secs(duration_secs: f64) -> Option<u64> {
-    if !duration_secs.is_finite() || duration_secs <= 0.0 {
-        return None;
-    }
-    let secs = Duration::try_from_secs_f64(duration_secs).ok()?.as_secs();
-    (secs > 0).then_some(secs)
-}
-
 /// Retained Settings form fields, built by `VistoraView::new_settings_inputs`.
 struct SettingsInputs {
     player: Entity<InputState>,
@@ -1853,1046 +1770,6 @@ struct ProfileInputs {
     pin_confirm: Entity<InputState>,
 }
 
-/// Playback-session state (issue #84 slice 6: extracted
-/// verbatim from VistoraView; GPUI-spawning
-/// playback/polling/IPC methods stay on the shell for now).
-#[derive(Debug)]
-#[allow(
-    clippy::struct_field_names,
-    reason = "field names extracted verbatim from VistoraView (issue #84 slice 6)"
-)]
-#[allow(
-    clippy::struct_excessive_bools,
-    reason = "independent playback-session flags, not interrelated states"
-)]
-struct PlayerShellState {
-    /// Session-ended latch: set by an `ended` bridge snapshot (see
-    /// [`reconcile_player_snapshot_fields`]), cleared by an
-    /// `ended=false` snapshot (replay/seek-back) and on every
-    /// session start/`close_player`. View-side because
-    /// `PlayerUiState` has no completed field; the autoplay-next
-    /// consumer (`maybe_autoplay_next_episode`, issue #25) reads the
-    /// false→true transition of this latch.
-    /// Completion itself surfaces via `player_state.playing`/
-    /// `buffering` (both false while latched).
-    player_completed: bool,
-    /// Instant the current embedded session started (issue #53): set
-    /// in `open_embedded_player_url`'s tail on every session start,
-    /// cleared by `close_player` and by the non-embedded presentations
-    /// that reset `player_completed`. `close_player` derives the
-    /// session's `watched_secs` from it; `None` means session timing
-    /// is unavailable and records `0`, never a guess.
-    player_session_started_at: Option<Instant>,
-    /// Serve generation for which autoplay-next was already consumed
-    /// (issue #25): set when a completion commits to resolving the
-    /// next episode, before the latch is cleared / the next play
-    /// starts, so re-polled `ended=true` snapshots cannot loop.
-    /// Compared against `serve_generation` (see
-    /// [`autoplay_generation_consumed`]); cleared by the polling
-    /// caller whenever the completion latch is false (replay).
-    autoplay_consumed_generation: Option<u64>,
-    /// Verified next episode counting down on the Up-Next card
-    /// (issue #67): armed by `maybe_autoplay_next_episode` instead
-    /// of playing instantly when `autoplay_countdown_secs > 0`,
-    /// fired by the poll tick at its deadline or by Play-now, and
-    /// cleared by Cancel/Esc, any new play (`play_media`), and
-    /// `close_player`. Its `player_state.up_next` twin is display
-    /// only; this field is authoritative.
-    up_next_pending: Option<UpNextPending>,
-    /// Last page-reported `playbackRate` (issue #36: also mirrors
-    /// `player_state.speed`, seeded from settings at session start
-    /// and driven by the CycleSpeed button via bridge `setSpeed`).
-    player_rate: f32,
-    /// Initial-prefs apply stage for a fresh player page (issue #36):
-    /// `0` = nothing pending, `1` = seeded prefs not yet sent to the
-    /// new page, `2` = sent, awaiting the first post-apply snapshot
-    /// (whose volume/rate must reconcile normally). Prevents the
-    /// fresh element's `1.0` defaults from overwriting the seeded UI
-    /// state for one poll before the apply lands.
-    player_prefs_apply_stage: u8,
-    /// Pending stored audio-track seed (issue #55): set at session
-    /// start when a preference is stored, applied on the first poll
-    /// whose snapshot reports a positive track count (see
-    /// `seeded_audio_track`), then cleared. Unknown counts keep it
-    /// pending without applying anything; cleared by `close_player`.
-    player_audio_track_seed_pending: bool,
-    /// Page Back/OpenExternal returns to after playback (#38):
-    /// captured in `play_media` when playback starts from a
-    /// non-Player page (autoplay/next-episode supersedes from the
-    /// Player page keep the original origin); `None` resolves to
-    /// Home. Taken (one-shot) by the Back/OpenExternal handlers.
-    player_return_page: Option<Page>,
-    /// True while an external-player launch is in flight (set by
-    /// `play_external` before spawning, cleared by its `Finished`
-    /// handler on success and error alike): re-entry — e.g. an
-    /// `OpenExternal` double-click — is a no-op, so no duplicate
-    /// player processes spawn.
-    external_launch_in_progress: bool,
-    /// One-shot resume handshake for the `OpenExternal` fallback: the
-    /// arm captures `player_state.position_secs` here *before*
-    /// `close_player` resets it, and `play_external` `take()`s it into
-    /// `PlayRequest::start_position_secs`. When it is `None` (fresh
-    /// plays), `play_external` falls back to the saved history resume
-    /// position for the title instead.
-    pending_fallback_position: Option<f64>,
-    /// Resume position (seconds) for the current embedded-player
-    /// session, looked up from history in `open_embedded_player_url`'s
-    /// common tail. Applied (and cleared) by `start_player_polling` on
-    /// the first poll that reports a positive duration: seeked to when
-    /// comfortably before the end, dropped when near the end. Cleared
-    /// also by `close_player`.
-    pending_resume_secs: Option<f64>,
-    player_media: Option<MediaRef>,
-    player_webview: Option<Entity<gpui_webview::WebView>>,
-    player_polling: bool,
-    /// Receiver for page-side IPC commands from the embedded
-    /// player's `wry` handler (see `open_embedded_player_url`).
-    /// `Some` only between a fresh WebView build and
-    /// [`Self::start_player_ipc_task`], which `take()`s it into the
-    /// drain task — so a second starter call (WebView reuse) is a
-    /// no-op. `None` again after `close_player`.
-    player_ipc_rx: Option<std::sync::Arc<std::sync::Mutex<mpsc::Receiver<String>>>>,
-    /// Last `esc` / `fs` gesture counters seen via polling
-    /// snapshots (see [`PlayerSnapshot::esc_seq`]). Reset to `0` on
-    /// every (re)load in `open_embedded_player_url`, matching the
-    /// fresh page-side counters, so the first poll is a baseline and
-    /// never fires spuriously.
-    last_esc_seq: u64,
-    last_fs_seq: u64,
-    /// Issue #67 counterparts for the `spd` / `nxt` / `prv` bridge
-    /// counters, same baseline/reset discipline as `esc`/`fs`.
-    last_spd_seq: u64,
-    last_nxt_seq: u64,
-    last_prv_seq: u64,
-    /// Last IPC-executed player command as `(kind, instant)` —
-    /// kind `0` = Escape/Back gesture family, `1` = Fullscreen,
-    /// `2` = speed cycle, `3` = next episode, `4` = previous
-    /// episode (issue #67; see the `IPC_KIND_*` consts). Lets the
-    /// polling fallback suppress re-firing a gesture the IPC path
-    /// already executed ([`ipc_recent`]).
-    last_ipc_at: Option<(u8, Instant)>,
-    /// Last executed Escape/Back / Fullscreen command instants, for
-    /// the host-level debounce in `handle_player_command`: one
-    /// physical Esc/F press can be delivered twice (IPC fast path +
-    /// polling counter fallback, in either arrival order), and
-    /// executing both turned a single Esc into "exit fullscreen AND
-    /// close player". Escape and Back share the `last_back_at`
-    /// slot, so a duplicate delivery across that family is likewise
-    /// collapsed. Any repeat within [`COMMAND_DEBOUNCE`] is dropped.
-    last_back_at: Option<Instant>,
-    last_fullscreen_at: Option<Instant>,
-    /// Issue #67 host debounce slots, same dual-delivery rationale
-    /// as Esc/Fullscreen above: speed-cycle presses share one slot,
-    /// next/previous episode share another (the episode-nav family,
-    /// like Escape/Back). A deliberate repeat within
-    /// [`COMMAND_DEBOUNCE`] is dropped — the documented tradeoff
-    /// for exactly-once delivery across the IPC + polling paths.
-    last_cycle_speed_at: Option<Instant>,
-    last_episode_nav_at: Option<Instant>,
-    /// Whether the player page is in OS fullscreen (video-only
-    /// layout: no title bar, topbar, status strip, or sidebar).
-    /// Synced against `window.is_fullscreen()` in `render` so a
-    /// window-manager exit can't leave it stale.
-    player_fullscreen: bool,
-    /// When `player_fullscreen` last changed by our own toggle.
-    /// `Window::is_fullscreen` only updates once the window manager
-    /// answers the toggle request, so the sync in
-    /// `sync_fullscreen_layout` trusts our flag until this is older
-    /// than the grace period (and only then reconciles a
-    /// WM-initiated exit).
-    fullscreen_set_at: Option<Instant>,
-    /// Transport-chrome show/hide animation phase (fullscreen idle
-    /// auto-hide animates height+opacity instead of jumping).
-    chrome_phase: ChromePhase,
-    /// Last pointer activity (GPUI mouse-move over chrome, or the
-    /// WebView bridge's JS idle report via polling). Drives the
-    /// fullscreen transport-bar auto-hide.
-    last_pointer_activity: Instant,
-    /// Last page-reported keydown (`lastKey` in the bridge state),
-    /// for change logging in polling diagnostics.
-    last_page_key: String,
-    /// Last GPUI mouse position seen, to ignore no-op move events.
-    last_mouse_pos: Option<gpui_kit::Point<gpui_kit::Pixels>>,
-    served_player: Option<playback_service::ServeCloseHandle>,
-    /// Live torrent stats cell of the current served session
-    /// (issue #68): set/cleared everywhere `served_player` is, and
-    /// read (snapshot only) at diagnostics-collect time.
-    served_live_stats: Option<playback_service::LiveStatsCell>,
-    /// Last fresh WebView build outcome this session (issue #68):
-    /// `NotAttempted` until the first integrated play builds one.
-    webview_build_outcome: diagnostics_service::WebViewBuildOutcome,
-    /// Successful local-remux output currently being played by the
-    /// embedded player, if any. Created under
-    /// `temp_dir()/playr-remux/` by `remux_service::remux_local_file`;
-    /// deleted (best-effort) when the session ends — `close_player`,
-    /// a superseding play, or quit — via
-    /// `remux_service::cleanup_remux_output`, so a remuxed copy
-    /// does not consume disk for the rest of the machine's uptime.
-    remuxed_player_path: Option<std::path::PathBuf>,
-    /// Embedded-player HTML written for the current play, if any.
-    /// Unique per play (`player_html_path`, issue #17); tracked like
-    /// `remuxed_player_path` so the previous play's file is deleted
-    /// when a new play supersedes it and the current one on
-    /// close/quit — unique names would otherwise leak one file per
-    /// play in `/tmp` for the machine's uptime.
-    tracked_player_html_path: Option<std::path::PathBuf>,
-    /// Language tag of the current session's subtitle track, when
-    /// tagged (solely for the remembered-pref derivation at close).
-    player_subtitle_lang: Option<String>,
-    /// Whether the user explicitly touched any subtitle control
-    /// (toggle/delay/size) this session. Only then does close
-    /// record a subtitle pref — an auto-chosen track alone records
-    /// nothing (see `subtitle_service::explicit_subtitle_pref`).
-    player_subtitle_explicit: bool,
-    /// Shared async-completion guard (see
-    /// [`serve_generation_is_current`]): bumped when a new player
-    /// session starts (serve/remux starters, the integrated-play
-    /// entry funnel, a not-embeddable presentation), when the player
-    /// closes, and on quit. Background completions capturing an old
-    /// value are stale no-ops.
-    serve_generation: u64,
-}
-
-/// Snapshot of one embedded session's recordable facts (#84 slice 30), extracted before the background record spawn.
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct SessionFacts {
-    title: String,
-    episode_label: Option<String>,
-    tmdb_id: Option<String>,
-    genres: Vec<String>,
-    subtitle_pref: Option<crate::history::SubtitlePref>,
-    position: u64,
-    facts: history_service::PlayFacts,
-}
-
-/// Outcome of consuming a pending stored audio-track seed on a
-/// polled snapshot (#84): `Pending` keeps the seed armed,
-/// `Applied(index)` selected that track, `Cleared` consumed the
-/// seed without a usable index.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum AudioSeed {
-    Pending,
-    Applied(usize),
-    Cleared,
-}
-
-/// Outcome of [`PlayerShellState::arm_up_next`] (issue #84).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum UpNextArm {
-    None,
-    PlayNow,
-    Countdown,
-}
-
-impl PlayerShellState {
-    /// Reset the playback-session fields for a closed player
-    /// (#84 slice 16: the shell records the session's facts first,
-    /// then resets; the returned handle is closed by the shell).
-    /// Fields not reset here are exactly those `close_player` never
-    /// reset — see the shell's `close_player`.
-    fn reset_session(&mut self, rate: f32) -> Option<playback_service::ServeCloseHandle> {
-        self.serve_generation = self.serve_generation.saturating_add(1);
-        let served = self.served_player.take();
-        self.served_live_stats = None;
-        self.player_webview = None;
-        self.player_subtitle_lang = None;
-        self.player_subtitle_explicit = false;
-        self.pending_resume_secs = None;
-        self.player_ipc_rx = None;
-        self.player_media = None;
-        self.player_polling = false;
-        self.player_completed = false;
-        self.up_next_pending = None;
-        self.player_session_started_at = None;
-        self.player_prefs_apply_stage = 0;
-        self.player_audio_track_seed_pending = false;
-        self.player_rate = rate;
-        served
-    }
-
-    /// Delete the tracked remux output of the current session, if
-    /// any (best-effort; only paths under `temp_dir()/playr-remux/`
-    /// are ever removed — see `remux_service::cleanup_remux_output`).
-    /// Idempotent: the tracked path is taken, so repeat calls no-op.
-    fn cleanup_tracked_remux(&mut self) {
-        if let Some(path) = self.remuxed_player_path.take() {
-            remux_service::cleanup_remux_output(&path);
-        }
-    }
-
-    /// Delete the tracked per-play player HTML, if any (best-effort).
-    /// Only paths this view itself created via [`player_html_path`]
-    /// are ever tracked, and `take` makes repeat calls no-ops. Called
-    /// from `close_player`/`on_quit`; a superseding play deletes the
-    /// previous file in `open_embedded_player_url`.
-    fn cleanup_tracked_player_html(&mut self) {
-        if let Some(path) = self.tracked_player_html_path.take() {
-            if path.parent() == Some(std::env::temp_dir().as_path()) {
-                let _ = std::fs::remove_file(path);
-            }
-        }
-    }
-
-    /// Host debounce slot for `command` (#84 slice 23): one
-    /// physical press can arrive twice (IPC fast path + polling
-    /// fallback, either order), so related commands share a slot —
-    /// Escape/Back and Next/PrevEpisode are families — and a repeat
-    /// within [`COMMAND_DEBOUNCE`] is dropped.
-    const fn debounce_slot(&mut self, command: &PlayerCommand) -> Option<&mut Option<Instant>> {
-        match command {
-            PlayerCommand::Back | PlayerCommand::Escape => Some(&mut self.last_back_at),
-            PlayerCommand::Fullscreen => Some(&mut self.last_fullscreen_at),
-            PlayerCommand::CycleSpeed => Some(&mut self.last_cycle_speed_at),
-            PlayerCommand::NextEpisode | PlayerCommand::PrevEpisode => {
-                Some(&mut self.last_episode_nav_at)
-            }
-            _ => None,
-        }
-    }
-
-    /// Whether `command` may execute at `now` (#84 slice 23):
-    /// commands without a debounce slot are always admitted;
-    /// slotted commands are admitted only when [`debounce_allows`]
-    /// and stamp their slot with `now`.
-    fn admit_command(&mut self, command: &PlayerCommand, now: Instant) -> bool {
-        let Some(slot) = self.debounce_slot(command) else {
-            return true;
-        };
-        if !debounce_allows(*slot, now) {
-            return false;
-        }
-        *slot = Some(now);
-        true
-    }
-
-    /// Record an IPC-executed `command` at `now` (#84 slice 23),
-    /// stamping `last_ipc_at` with its dedup kind. The shell calls
-    /// this *before* handling the command so the polling fallback
-    /// suppresses its duplicate delivery of the same gesture.
-    const fn note_ipc_command(&mut self, command: &PlayerCommand, now: Instant) {
-        let kind = match command {
-            PlayerCommand::Escape => Some(IPC_KIND_BACK),
-            PlayerCommand::Fullscreen => Some(IPC_KIND_FULLSCREEN),
-            PlayerCommand::CycleSpeed => Some(IPC_KIND_SPEED_CYCLE),
-            PlayerCommand::NextEpisode => Some(IPC_KIND_NEXT_EPISODE),
-            PlayerCommand::PrevEpisode => Some(IPC_KIND_PREV_EPISODE),
-            _ => None,
-        };
-        if let Some(kind) = kind {
-            self.last_ipc_at = Some((kind, now));
-        }
-    }
-
-    /// Whether an IPC execution of `kind` is still within
-    /// [`IPC_DEDUP_WINDOW`] of `now` (#84 slice 23); see the free
-    /// `ipc_recent` fn.
-    fn ipc_recent(&self, kind: u8, now: Instant) -> bool {
-        ipc_recent(self.last_ipc_at, kind, now)
-    }
-
-    /// Install a freshly serving session's close handle and live
-    /// stats cell (#84 slice 23), replacing whatever supersede left.
-    fn install_served_session(
-        &mut self,
-        close: playback_service::ServeCloseHandle,
-        live_stats: Option<playback_service::LiveStatsCell>,
-    ) {
-        self.served_player = Some(close);
-        self.served_live_stats = live_stats;
-    }
-
-    /// Stash the `OpenExternal` fallback position (#84 slice 29):
-    /// only when there is media to launch, so the one-shot value
-    /// cannot leak into a later fresh play; positions `<= 1.0`
-    /// capture nothing.
-    fn stash_fallback_position(&mut self, has_media: bool, pos: f64) {
-        if has_media {
-            self.pending_fallback_position = (pos > 1.0).then_some(pos);
-        }
-    }
-
-    /// Claim an external launch (#84 slice 29): `false` when one is
-    /// already in flight (e.g. an `OpenExternal` double-click), so
-    /// no duplicate player processes spawn.
-    const fn begin_external_launch(&mut self) -> bool {
-        if self.external_launch_in_progress {
-            return false;
-        }
-        self.external_launch_in_progress = true;
-        true
-    }
-
-    /// Release the external-launch claim (#84 slice 29), called on
-    /// every completion path so the guard can never stick.
-    const fn finish_external_launch(&mut self) {
-        self.external_launch_in_progress = false;
-    }
-
-    /// Record our own fullscreen toggle (#84 slice 29): the flag
-    /// plus its instant, which gates trusting the window's report.
-    const fn apply_fullscreen_toggle(&mut self, value: bool, now: Instant) {
-        self.player_fullscreen = value;
-        self.fullscreen_set_at = Some(now);
-    }
-
-    /// Whether fullscreen must exit because the shell left the
-    /// player page (#84 slice 29).
-    const fn should_exit_fullscreen_off_page(&self, on_player_page: bool) -> bool {
-        self.player_fullscreen && !on_player_page
-    }
-
-    /// Trust a window-manager fullscreen exit (#84 slice 29): when
-    /// our flag says fullscreen, the window says it is not, and the
-    /// toggle settled longer ago than [`FULLSCREEN_GRACE`], clear
-    /// the flag and report the trust. Until the grace elapses,
-    /// `is_fullscreen` may merely report the pre-toggle state.
-    fn trust_window_exit(&mut self, window_fullscreen: bool, now: Instant) -> bool {
-        if self.player_fullscreen
-            && !window_fullscreen
-            && self
-                .fullscreen_set_at
-                .is_some_and(|at| now.duration_since(at) > FULLSCREEN_GRACE)
-        {
-            self.player_fullscreen = false;
-            self.fullscreen_set_at = None;
-            true
-        } else {
-            false
-        }
-    }
-
-    /// Advance the chrome animation toward `desired` visibility and
-    /// return the current progress (1 = fully shown, 0 = hidden).
-    /// Reversals start from the in-flight progress, never snap.
-    ///
-    /// Moved verbatim from `VistoraView::sync_chrome` (#84 slice 29);
-    /// fields are unqualified here, and `now` is caller-supplied.
-    fn sync_chrome(&mut self, desired: bool, now: Instant) -> f32 {
-        let target = if desired { 1.0 } else { 0.0 };
-        let (current, settled) = match self.chrome_phase {
-            ChromePhase::Visible => (1.0, true),
-            ChromePhase::Hidden => (0.0, true),
-            ChromePhase::Animating { from, to, started } => {
-                let progress = chrome_anim_progress(from, to, started, now);
-                let done = now.duration_since(started) >= CHROME_ANIM;
-                (progress, done)
-            }
-        };
-        if settled {
-            let done = (desired && current >= 1.0) || (!desired && current <= 0.0);
-            if done {
-                self.chrome_phase = if desired {
-                    ChromePhase::Visible
-                } else {
-                    ChromePhase::Hidden
-                };
-            } else {
-                self.chrome_phase = ChromePhase::Animating {
-                    from: current,
-                    to: target,
-                    started: now,
-                };
-            }
-            return current;
-        }
-        // Mid-animation: keep heading to `target`; reverse if flipped.
-        let heading_to_target = match self.chrome_phase {
-            ChromePhase::Animating { to, .. } => (to - target).abs() < f32::EPSILON,
-            ChromePhase::Visible | ChromePhase::Hidden => false,
-        };
-        if !heading_to_target {
-            self.chrome_phase = ChromePhase::Animating {
-                from: current,
-                to: target,
-                started: now,
-            };
-        }
-        current
-    }
-
-    /// Decode `esc`/`fs` counter increases into fallback commands
-    /// (the page may have eaten the keydown or the IPC post may
-    /// have no-opped, so an increased counter is the reliable
-    /// signal). A counter whose IPC execution is still recent
-    /// ([`ipc_recent`]) is suppressed; the recorded counters
-    /// always advance to the snapshot values, so a suppressed
-    /// fire is not retried and a reload-reset decrease simply
-    /// re-baselines without firing.
-    ///
-    /// Moved verbatim from `VistoraView` (issue #84); fields are
-    /// unqualified here.
-    fn gesture_fallback_commands(
-        &mut self,
-        snapshot: &PlayerSnapshot,
-        now: Instant,
-    ) -> Vec<PlayerCommand> {
-        let mut pending: Vec<PlayerCommand> = Vec::new();
-        if command_should_fire(self.last_esc_seq, snapshot.esc_seq)
-            && !self.ipc_recent(IPC_KIND_BACK, now)
-        {
-            pending.push(PlayerCommand::Escape);
-        }
-        self.last_esc_seq = snapshot.esc_seq;
-        if command_should_fire(self.last_fs_seq, snapshot.fs_seq)
-            && !self.ipc_recent(IPC_KIND_FULLSCREEN, now)
-        {
-            pending.push(PlayerCommand::Fullscreen);
-        }
-        self.last_fs_seq = snapshot.fs_seq;
-        // Issue #67 host-owned shortcut gestures, identical
-        // discipline: increase fires once unless the IPC fast path
-        // already executed this kind within the dedup window; the
-        // baselines always advance (suppressed fires never retry,
-        // reload resets re-baseline silently). Volume ↑/↓ and digit
-        // seeks are page-local in the bridge and have no counters —
-        // they reconcile via the `vol`/`t` snapshot fields instead.
-        if command_should_fire(self.last_spd_seq, snapshot.spd_seq)
-            && !self.ipc_recent(IPC_KIND_SPEED_CYCLE, now)
-        {
-            pending.push(PlayerCommand::CycleSpeed);
-        }
-        self.last_spd_seq = snapshot.spd_seq;
-        if command_should_fire(self.last_nxt_seq, snapshot.nxt_seq)
-            && !self.ipc_recent(IPC_KIND_NEXT_EPISODE, now)
-        {
-            pending.push(PlayerCommand::NextEpisode);
-        }
-        self.last_nxt_seq = snapshot.nxt_seq;
-        if command_should_fire(self.last_prv_seq, snapshot.prv_seq)
-            && !self.ipc_recent(IPC_KIND_PREV_EPISODE, now)
-        {
-            pending.push(PlayerCommand::PrevEpisode);
-        }
-        self.last_prv_seq = snapshot.prv_seq;
-        pending
-    }
-
-    /// Apply one polling snapshot to `ui` (see the error state
-    /// machine documented on `VistoraView::start_player_polling`).
-    /// `empty_polls`/`had_error_note` are the polling closure's stall
-    /// tracking, passed in because Retry clears `error_note` from
-    /// `handle_player_command` where the counter is unreachable.
-    /// `fallback_offer` is the shell-computed
-    /// `playback_mode.allows_fallback_offer()` latch input (#84).
-    ///
-    /// Returns gesture-fallback commands decoded from the `esc`/`fs`
-    /// counters (see [`PlayerSnapshot::esc_seq`]) for the caller to
-    /// execute via `VistoraView::handle_player_command`: this fn has no
-    /// `&mut Window`, which the Fullscreen/Back arms need. A counter
-    /// increase fires its command unless the IPC path already
-    /// executed the same gesture within [`IPC_DEDUP_WINDOW`]
-    /// ([`ipc_recent`]); the recorded counters always advance to
-    /// the snapshot values, so a suppressed fire is not retried and
-    /// a reload-reset decrease simply re-baselines without firing.
-    ///
-    /// Moved verbatim from `VistoraView` (issue #84); playback-session
-    /// fields are unqualified here and the UI fields go through `ui`.
-    fn apply_player_snapshot(
-        &mut self,
-        ui: &mut PlayerUiState,
-        snapshot: &PlayerSnapshot,
-        empty_polls: &mut u32,
-        had_error_note: &mut bool,
-        sync_prefs: bool,
-        fallback_offer: bool,
-    ) -> Vec<PlayerCommand> {
-        fold_page_activity(&mut self.last_pointer_activity, snapshot.idle_ms);
-        // Diagnostic: a changed page-side lastKey proves keydowns
-        // reach the WebView page (vs. swallowed before it).
-        if !snapshot.last_key.is_empty() && snapshot.last_key != self.last_page_key {
-            tracing::trace!(
-                "page keydown lastKey={:?} esc={} fs={}",
-                snapshot.last_key,
-                snapshot.esc_seq,
-                snapshot.fs_seq
-            );
-            self.last_page_key.clone_from(&snapshot.last_key);
-        }
-        // Gesture counters before every other section — including
-        // the latched-unsupported skip below: Esc must still leave
-        // (or exit fullscreen on) a latched failure page.
-        let pending = self.gesture_fallback_commands(snapshot, Instant::now());
-        // Retry clears `error_note`; detect the transition and
-        // restart the stall count so the retry gets a full threshold
-        // before re-flagging.
-        if *had_error_note && ui.error_note.is_none() && ui.can_embed {
-            *empty_polls = 0;
-        }
-        if let Some(t) = snapshot.position {
-            ui.position_secs = t;
-        }
-        if let Some(d) = snapshot.duration {
-            if d > 0.0 {
-                ui.duration_secs = d;
-            }
-        }
-        // Page-authoritative volume/muted/ended/rate (like position/
-        // duration above): page `m` mute + natural end reach the UI
-        // within one poll; `ended` latches `player_completed`.
-        reconcile_player_snapshot_fields(
-            ui,
-            snapshot,
-            &mut self.player_completed,
-            &mut self.player_rate,
-            sync_prefs,
-        );
-        // Latched unsupported failure: position/duration above are the
-        // only fields still applied. Skip everything else so the
-        // latched notes are not overwritten every tick.
-        let latched_unsupported = !ui.can_embed;
-        if !latched_unsupported {
-            if let Some(paused) = snapshot.paused {
-                ui.playing = !paused;
-            }
-            if snapshot.error_code != 0 {
-                *empty_polls = 0;
-                match error_surface_for(snapshot.error_code, &snapshot.error_message) {
-                    ErrorSurface::Unsupported { note, reason } => {
-                        // Genuine unsupported media: latch the failure
-                        // page. The external offer (and button) exists
-                        // only in IntegratedFallback mode.
-                        ui.latch_embed_failure(fallback_offer, note, Some(reason));
-                    }
-                    ErrorSurface::Temporary { note } => {
-                        ui.error_note = Some(note);
-                        ui.buffering = false;
-                    }
-                    ErrorSurface::None => {}
-                }
-            } else if snapshot_has_no_video(snapshot)
-                && !self
-                    .player_media
-                    .as_ref()
-                    .and_then(|media| media.play_target.as_deref())
-                    .is_some_and(is_audio_only_target)
-            {
-                // Audio is playing but no video track was decoded
-                // (the engine dropped an undecodable video track
-                // without firing a media error): latch the same
-                // unsupported-failure page as a decoder error. Audio
-                // files legitimately have no video track and skip this.
-                *empty_polls = 0;
-                ui.latch_embed_failure(
-                    fallback_offer,
-                    "The integrated player is playing audio but no video                      track could be decoded."
-                        .to_string(),
-                    Some(FallbackReason::UnsupportedMedia.to_string()),
-                );
-            } else if snapshot_is_empty(
-                snapshot.position,
-                snapshot.duration,
-                snapshot.paused,
-                snapshot.buffered,
-            ) {
-                *empty_polls = empty_polls.saturating_add(1);
-                if stall_should_flag(*empty_polls) {
-                    ui.error_note = Some(
-                        "Still loading — the integrated player hasn't \
-                         received any media yet."
-                            .to_string(),
-                    );
-                    ui.buffering = false;
-                } else if ui.error_note.is_none() {
-                    if let (Some(t), Some(buffered)) = (snapshot.position, snapshot.buffered) {
-                        ui.buffering = buffered < t + 2.0;
-                    }
-                }
-            } else {
-                // Media has arrived: reset the stall count and clear
-                // any temporary-failure note.
-                *empty_polls = 0;
-                ui.error_note = None;
-                if let (Some(t), Some(buffered)) = (snapshot.position, snapshot.buffered) {
-                    ui.buffering = buffered < t + 2.0;
-                }
-            }
-        }
-        *had_error_note = ui.error_note.is_some();
-        pending
-    }
-
-    /// Whether seeded prefs still await their one apply to a fresh
-    /// player page (issue #84: moved from the shell's stage read).
-    const fn prefs_apply_pending(&self) -> bool {
-        self.player_prefs_apply_stage == 1
-    }
-
-    /// Mark the seeded prefs as sent (stage `1` → `2`); the first
-    /// post-apply snapshot reconciles normally and clears the stage
-    /// (issue #84: moved from the shell's stage write).
-    const fn mark_prefs_applied(&mut self) {
-        self.player_prefs_apply_stage = 2;
-    }
-
-    /// Clear the prefs-apply stage after a post-apply snapshot,
-    /// unless that snapshot is the one the apply just preceded
-    /// (issue #84: moved from the shell's stage clear).
-    const fn clear_prefs_stage_after_snapshot(&mut self, prefs_just_applied: bool) {
-        if self.player_prefs_apply_stage == 2 && !prefs_just_applied {
-            self.player_prefs_apply_stage = 0;
-        }
-    }
-
-    /// Consume the pending stored audio-track seed against the
-    /// track count a snapshot reports (issue #84: moved from the
-    /// shell's seed block). Unknown/non-positive counts keep the
-    /// seed pending; a positive count clears it whether the
-    /// configured index applies or is out of range.
-    fn consume_audio_seed(&mut self, count: Option<i32>, configured: Option<usize>) -> AudioSeed {
-        if !self.player_audio_track_seed_pending {
-            return AudioSeed::Pending;
-        }
-        let Some(count) = count.filter(|c| *c > 0) else {
-            return AudioSeed::Pending;
-        };
-        self.player_audio_track_seed_pending = false;
-        seeded_audio_track(configured, count).map_or(AudioSeed::Cleared, AudioSeed::Applied)
-    }
-
-    /// Clear the autoplay consumed-generation marker whenever the
-    /// completion latch is false (replay / fresh session), re-arming
-    /// a later completion (issue #84: moved from the shell).
-    const fn clear_autoplay_marker_if_not_completed(&mut self) {
-        if !self.player_completed {
-            self.autoplay_consumed_generation = None;
-        }
-    }
-
-    /// Take the pending history resume position once the bridge
-    /// reports a positive duration: seekable (comfortably before
-    /// the end) returns it, near-end drops it, and an unknown
-    /// duration keeps it pending (issue #84: moved from the shell;
-    /// the duration check precedes the clear, the near-end check
-    /// follows it, matching the original order).
-    fn take_resume_seek(&mut self, duration: Option<f64>) -> Option<f64> {
-        let pos = self.pending_resume_secs?;
-        let duration = duration.filter(|d| *d > 0.0)?;
-        self.pending_resume_secs = None;
-        (pos < duration - 5.0).then_some(pos)
-    }
-
-    /// Drop any armed Up-Next countdown and its card (issue #67).
-    /// Idempotent; called on cancel/Esc, every new play, and close.
-    fn clear_up_next(&mut self, ui: &mut PlayerUiState) {
-        self.up_next_pending = None;
-        ui.up_next = None;
-    }
-
-    /// Start (or count down to) a verified next episode (issue #84:
-    /// moved from the shell, which passes the autoplay setting and
-    /// raw countdown in and acts on the returned [`UpNextArm`] —
-    /// playing now via `play_media`, or notifying for the card).
-    ///
-    /// Callers have already passed the legacy autoplay gates via
-    /// [`should_autoplay_next_episode`] and consumed this
-    /// generation's one attempt. With a `0s` countdown setting this
-    /// is the exact legacy behaviour (consume the latch, play now);
-    /// otherwise the play is armed generation-guarded and the poll
-    /// tick ([`Self::tick_up_next`]) fires it at the deadline. The
-    /// completion latch stays set while counting, so re-polled
-    /// `ended=true` snapshots cannot re-arm, and a replay
-    /// (`ended=false`) cancels via the tick.
-    fn arm_up_next(
-        &mut self,
-        ui: &mut PlayerUiState,
-        next_media: &MediaRef,
-        generation: u64,
-        autoplay_enabled: bool,
-        countdown_raw: u32,
-    ) -> UpNextArm {
-        let countdown_secs = settings_service::sanitize_autoplay_countdown_secs(countdown_raw);
-        match up_next_arm_action(
-            should_autoplay_next_episode(
-                autoplay_enabled,
-                true,
-                true,
-                next_media.play_target.is_some(),
-            ),
-            countdown_secs,
-        ) {
-            UpNextDecision::None => UpNextArm::None,
-            UpNextDecision::PlayNow => {
-                self.player_completed = false;
-                self.clear_up_next(ui);
-                UpNextArm::PlayNow
-            }
-            UpNextDecision::Countdown => {
-                self.up_next_pending = Some(UpNextPending::new(
-                    next_media.clone(),
-                    generation,
-                    Instant::now(),
-                    countdown_secs,
-                ));
-                ui.up_next = Some(UpNextCard {
-                    title: next_media.title.clone(),
-                    episode_label: next_media.episode_label.clone(),
-                    remaining_secs: countdown_secs,
-                });
-                UpNextArm::Countdown
-            }
-        }
-    }
-
-    /// Fire the armed Up-Next play now (expiry or Play-now): takes
-    /// the pending play, clears its card, and returns it for the
-    /// shell to route through the normal `play_media` path
-    /// (moderation/PIN gates included). Stale-generation pendings
-    /// are dropped, never played. Moved from the shell (issue #84);
-    /// shared by the tick's Fire path and the Play-now command.
-    fn fire_up_next(&mut self, ui: &mut PlayerUiState) -> Option<MediaRef> {
-        let pending = self.up_next_pending.take()?;
-        ui.up_next = None;
-        if !up_next_should_play_now(&pending, self.serve_generation) {
-            return None;
-        }
-        self.player_completed = false;
-        Some(pending.media)
-    }
-
-    /// Poll-tick the Up-Next countdown (issue #84: moved from the
-    /// shell): update the card's remaining seconds, cancel
-    /// stale/replayed pendings, or fire at the deadline. The shell
-    /// routes a `Some(media)` return through `play_media`; stale
-    /// pendings are dropped silently, as the shell's `fire_up_next`
-    /// did.
-    fn tick_up_next(&mut self, ui: &mut PlayerUiState, now: Instant) -> Option<MediaRef> {
-        match up_next_tick(
-            self.up_next_pending.as_ref(),
-            self.serve_generation,
-            self.player_completed,
-            now,
-        ) {
-            UpNextTick::None => None,
-            UpNextTick::Cancel => {
-                self.clear_up_next(ui);
-                None
-            }
-            UpNextTick::Remaining(secs) => {
-                if let Some(card) = &mut ui.up_next {
-                    card.remaining_secs = secs;
-                }
-                None
-            }
-            UpNextTick::Fire => self.fire_up_next(ui),
-        }
-    }
-
-    /// Present the not-embeddable player-page session state (#84
-    /// slice 21: moved verbatim from
-    /// `VistoraView::show_not_embeddable`).
-    ///
-    /// Presenting this page is a new player-page session: bump the
-    /// shared generation so a still-pending background completion
-    /// for the previous session (serve, remux, or the local Direct
-    /// probe) cannot later overwrite it. Callers that captured the
-    /// generation have already checked it before calling (the
-    /// serve/remux failure paths), and the probe reconciliation
-    /// calls this only after its own check, so the bump never
-    /// invalidates the caller's own verdict. `rate` is the seeded
-    /// playback speed the shell derived from settings.
-    fn present_not_embeddable(&mut self, media: &MediaRef, rate: f32) {
-        self.serve_generation = self.serve_generation.saturating_add(1);
-        self.player_webview = None;
-        self.player_polling = false;
-        self.player_media = Some(media.clone());
-        self.player_completed = false;
-        self.up_next_pending = None;
-        self.player_session_started_at = None;
-        self.player_rate = rate;
-        self.player_subtitle_lang = None;
-        self.player_subtitle_explicit = false;
-    }
-
-    /// Supersede the previous served session (#84 slice 22):
-    /// take its close handle for the shell to close, drop its
-    /// live-stats cell, and bump the serve generation
-    /// (saturating), returning the handle and the new generation.
-    ///
-    /// The shell closes the returned handle, cleans the tracked
-    /// remux, and records the outgoing session's facts — which
-    /// read the still-old `player_media` — before seeding the new
-    /// session, so the generation bump stays before that
-    /// recording and the captured generation is read after the
-    /// bump, exactly as the inline remux head did.
-    fn supersede_previous(&mut self) -> (Option<playback_service::ServeCloseHandle>, u64) {
-        let served = self.served_player.take();
-        self.served_live_stats = None;
-        self.serve_generation = self.serve_generation.saturating_add(1);
-        (served, self.serve_generation)
-    }
-
-    /// Finish starting an embedded session (#84 slice 22: the
-    /// tail of `open_embedded_player_url` after the `player_state`
-    /// assignment, moved verbatim).
-    ///
-    /// Arms the audio-track seed and the fresh subtitle-session
-    /// state, re-baselines every gesture counter and IPC/debounce
-    /// record for the fresh page, clears the completion latch and
-    /// any armed Up-Next, stamps the session start, applies the
-    /// seeded rate, arms the prefs apply (stage `1`), and stores
-    /// the pending resume position the shell looked up.
-    fn finish_embedded_start(
-        &mut self,
-        audio_seed_pending: bool,
-        subtitle_lang: Option<String>,
-        rate: f32,
-        pending_resume: Option<f64>,
-    ) {
-        // Audio seed (issue #55): applied lazily on the first poll
-        // reporting a positive track count (see the polling handler);
-        // unknown counts never apply it.
-        self.player_audio_track_seed_pending = audio_seed_pending;
-        // Fresh subtitle session state (see the view fields): the
-        // auto-chosen track alone must not record a pref at close.
-        self.player_subtitle_lang = subtitle_lang;
-        self.player_subtitle_explicit = false;
-        // Fresh page (fresh-build or `load_url` reuse alike: both
-        // funnel through this tail): its gesture counters restart
-        // at 0, so re-baseline here and drop any IPC dedup record
-        // from the previous page. The first poll then compares
-        // against 0 and cannot phantom-fire.
-        self.last_esc_seq = 0;
-        self.last_fs_seq = 0;
-        self.last_spd_seq = 0;
-        self.last_nxt_seq = 0;
-        self.last_prv_seq = 0;
-        self.player_completed = false;
-        self.up_next_pending = None;
-        // Session start for the `watched_secs` recorded at close
-        // (#53): stamped here, in the common tail every embedded
-        // session start funnels through, before polling begins.
-        self.player_session_started_at = Some(Instant::now());
-        self.player_rate = rate;
-        self.last_ipc_at = None;
-        self.last_back_at = None;
-        self.last_fullscreen_at = None;
-        self.last_cycle_speed_at = None;
-        self.last_episode_nav_at = None;
-        // Apply the seeded volume/muted/speed to the fresh page on
-        // the first poll (see `handle_polled_player_snapshot`).
-        self.player_prefs_apply_stage = 1;
-        self.pending_resume_secs = pending_resume;
-    }
-
-    /// Toggle subtitles (#84 slice 28): flip the enabled flag, mark
-    /// the subtitle pref explicit, and return the new state.
-    const fn toggle_subtitles(&mut self, ui: &mut PlayerUiState) -> bool {
-        let enabled = !ui.subtitles_enabled;
-        ui.subtitles_enabled = enabled;
-        self.player_subtitle_explicit = true;
-        enabled
-    }
-
-    /// Shift the subtitle offset by `delta` (#84 slice 28): clamp via
-    /// [`next_subtitle_offset`], mark the pref explicit, and return
-    /// the new offset.
-    fn adjust_subtitle_offset(&mut self, ui: &mut PlayerUiState, delta: f64) -> f64 {
-        let next = next_subtitle_offset(ui.subtitle_offset_secs, delta);
-        ui.subtitle_offset_secs = next;
-        self.player_subtitle_explicit = true;
-        next
-    }
-
-    /// Cycle the subtitle size (#84 slice 28): advance via
-    /// [`next_subtitle_size`], mark the pref explicit, and return
-    /// the new size percent.
-    const fn cycle_subtitle_size(&mut self, ui: &mut PlayerUiState) -> u32 {
-        let next = next_subtitle_size(ui.subtitle_size_percent);
-        ui.subtitle_size_percent = next;
-        self.player_subtitle_explicit = true;
-        next
-    }
-
-    /// Cycle playback speed (#84 slice 28): advance via
-    /// [`next_speed`], mirror it into [`Self::player_rate`], and
-    /// return the new speed.
-    fn cycle_speed(&mut self, ui: &mut PlayerUiState) -> f32 {
-        let next = next_speed(ui.speed);
-        ui.speed = next;
-        self.player_rate = next;
-        next
-    }
-
-    /// Cycle to the next audio track (#84 slice 28): `None` when
-    /// there is nothing to cycle; otherwise record the new active
-    /// track, supersede any pending seed, and return its index.
-    fn cycle_audio_track(&mut self, ui: &mut PlayerUiState) -> Option<usize> {
-        let index = next_audio_track(ui.audio_track_count, ui.audio_active)?;
-        ui.audio_active = Some(index);
-        self.player_audio_track_seed_pending = false;
-        Some(index)
-    }
-
-    /// Snapshot this session's recordable facts (#84 slice 30):
-    /// `None` without media. Verbatim from `record_facts_inner`:
-    /// duration only when the player reported a positive one,
-    /// completion only when the ended latch fired (external
-    /// sessions never reach the recording hook, so no completion is
-    /// ever inferred from process exit), and watched time from the
-    /// session start instant (`0` when unavailable).
-    fn session_facts(&self, ui: &PlayerUiState, now: Instant) -> Option<SessionFacts> {
-        let media = self.player_media.as_ref()?;
-        // Explicit subtitle intent this session (toggle/delay/size
-        // touches only; an auto-chosen track records nothing).
-        let subtitle_pref = super::services::subtitle_service::explicit_subtitle_pref(
-            self.player_subtitle_explicit,
-            ui.subtitles_enabled,
-            self.player_subtitle_lang.as_deref(),
-        );
-        let position =
-            Duration::try_from_secs_f64(ui.position_secs.clamp(0.0, Duration::MAX.as_secs_f64()))
-                .map_or(0, |duration| duration.as_secs());
-        Some(SessionFacts {
-            title: media.title.clone(),
-            episode_label: media.episode_label.clone(),
-            tmdb_id: media.external_ids.tmdb.clone(),
-            genres: media.genres.clone(),
-            subtitle_pref,
-            position,
-            facts: history_service::PlayFacts {
-                duration_secs: known_duration_secs(ui.duration_secs),
-                completed: self.player_completed.then_some(true),
-                watched_secs: watched_secs_since(self.player_session_started_at, now),
-            },
-        })
-    }
-
-    /// Whether this session's facts should be recorded (#84 slice 30):
-    /// superseding plays additionally require a session start, via
-    /// [`should_record_outgoing_facts`]; closes use
-    /// [`close_player_should_record_history`].
-    fn is_recordable(&self, ui: &PlayerUiState, superseding: bool) -> bool {
-        if superseding {
-            should_record_outgoing_facts(
-                self.player_session_started_at.is_some(),
-                self.served_player.is_some(),
-                self.player_webview.is_some(),
-                ui.position_secs,
-            )
-        } else {
-            close_player_should_record_history(
-                self.served_player.is_some(),
-                self.player_webview.is_some(),
-                ui.position_secs,
-            )
-        }
-    }
-
-    /// Capture the page Back should return to (#84 slice 30): a
-    /// Player page never overwrites the original origin, so
-    /// superseding plays keep where playback first started.
-    const fn capture_return_page(&mut self, current: Page) {
-        if !matches!(current, Page::Player) {
-            self.player_return_page = Some(current);
-        }
-    }
-
-    /// Take the captured return page (#84 slice 30), one-shot.
-    const fn take_return_page(&mut self) -> Option<Page> {
-        self.player_return_page.take()
-    }
-}
-
 /// Reduce one seek-bar drag event (#84 slice 28): when seek
 /// controls are disabled the drag is dropped; otherwise a
 /// `Seek` outcome records the new position and returns it.
@@ -2908,262 +1785,6 @@ fn apply_seek_drag(ui: &mut PlayerUiState, event: SeekDragEvent) -> Option<f64> 
     } else {
         ui.seek_drag = None;
         None
-    }
-}
-
-/// Settings-form state (issue #84 slice 7: extracted
-/// verbatim from VistoraView; GPUI-spawning settings
-/// save/storage methods stay on the shell for now).
-#[derive(Debug)]
-#[allow(
-    clippy::struct_field_names,
-    reason = "field names extracted verbatim from VistoraView (issue #84 slice 7)"
-)]
-struct SettingsFormState {
-    settings: UserSettings,
-    settings_player: Entity<InputState>,
-    settings_subtitle: Entity<InputState>,
-    settings_library: Entity<InputState>,
-    settings_ytdlp: Entity<InputState>,
-    settings_tmdb: Entity<InputState>,
-    settings_vpn: Entity<InputState>,
-    /// Artwork-cache cap (MiB) field (issue #68), saved with the
-    /// settings form.
-    settings_artwork_cap: Entity<InputState>,
-    /// Backup destination/source path field (issue #68), prefilled
-    /// beside the state files; blank resolves to the default.
-    settings_backup_path: Entity<InputState>,
-    /// Pending Storage confirmation (issue #68).
-    storage_confirm: Option<pages::settings::StorageConfirm>,
-    /// Last storage-operation result line (issue #68).
-    storage_message: Option<String>,
-}
-
-impl SettingsFormState {
-    /// Build the settings to persist from the form field strings
-    /// (issue #84 slice 17).
-    ///
-    /// Moved verbatim from `VistoraView::save_settings`: the string
-    /// parameters replace the entity reads (the shell reads and trims
-    /// each input, then passes the trimmed text here), every
-    /// in-memory field the form does not edit is preserved from
-    /// `self.settings`, and the result is `normalized()`. The cap
-    /// parameter arrives already trimmed by the shell and is parsed
-    /// as-is. Returns the normalized settings together with whether
-    /// the cap failed to parse (an unparseable cap keeps the current
-    /// value and is reported in the saved-status line, never silent).
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "one parameter per retained settings-form field, mirroring the shell's entity reads (issue #84 slice 17)"
-    )]
-    fn collect_form(
-        &self,
-        player: &str,
-        subtitle: &str,
-        library_raw: &str,
-        ytdlp: &str,
-        tmdb: &str,
-        vpn: &str,
-        artwork_cap_raw: &str,
-    ) -> (UserSettings, bool) {
-        // Issue #68: an unparseable cap keeps the current value and
-        // is reported in the saved-status line below (never silent).
-        let cap_parsed = artwork_cap_raw.parse::<u32>();
-        let cap_invalid = cap_parsed.is_err();
-        let settings = UserSettings {
-            player: player.to_string(),
-            quality_cap: self.settings.quality_cap,
-            subtitle_lang: if subtitle.is_empty() {
-                None
-            } else {
-                Some(subtitle.to_string())
-            },
-            library_dirs: library_raw
-                .split(';')
-                .map(|dir| dir.trim().to_string())
-                .filter(|dir| !dir.is_empty())
-                .collect(),
-            ytdlp_bin: if ytdlp.is_empty() {
-                None
-            } else {
-                Some(ytdlp.to_string())
-            },
-            tmdb_api_key: if tmdb.is_empty() {
-                None
-            } else {
-                Some(tmdb.to_string())
-            },
-            vpn_iface: if vpn.is_empty() {
-                None
-            } else {
-                Some(vpn.to_string())
-            },
-            playback_mode: self.settings.playback_mode,
-            embedded_player: self.settings.embedded_player,
-            // Legacy/ignored field (see settings_service): blocking is
-            // always on, so saves always write `true`.
-            safe_filter: true,
-            // Issue #55: toggled on the settings page above (the
-            // handler flips this same field); the form save writes it.
-            autoplay_next_episode: self.settings.autoplay_next_episode,
-            autoplay_countdown_secs: self.settings.autoplay_countdown_secs,
-            // No profile switcher UI this slice: preserve the active
-            // profile so a form save stays in the profile's own file.
-            profile: self.settings.profile.clone(),
-            // Playback prefs (issues #36/#55): speed/volume/muted are
-            // changed only in the player, audio/subtitle defaults in
-            // the player or the settings rows above — preserve the
-            // in-memory values so a form save never silently resets
-            // any of them (normalized() sanitizes on the way out).
-            playback_speed: self.settings.playback_speed,
-            player_volume: self.settings.player_volume,
-            player_muted: self.settings.player_muted,
-            audio_track: self.settings.audio_track,
-            subtitle_size: self.settings.subtitle_size,
-            subtitle_delay_secs: self.settings.subtitle_delay_secs,
-            // Issue #61: preserve the in-memory filter set/presets so
-            // a form save never silently resets them (normalized()
-            // sanitizes on the way out).
-            catalog_filters: self.settings.catalog_filters.clone(),
-            filter_presets: self.settings.filter_presets.clone(),
-            // Issue #62: preserve the in-memory hashing opt-in (the
-            // Duplicates-view toggle persists it immediately; the
-            // Settings row flips this same field for the next save).
-            hash_duplicates: self.settings.hash_duplicates,
-            // Issue #68: the cap is a form field like the others; an
-            // unparseable entry keeps the current value (sanitized
-            // on the way out) rather than failing the whole save.
-            artwork_cache_cap_mib: cap_parsed.map_or(
-                self.settings.artwork_cache_cap_mib,
-                settings_service::sanitize_artwork_cache_cap_mib,
-            ),
-        }
-        .normalized();
-        (settings, cap_invalid)
-    }
-
-    /// The `(input, value)` pairs that seed the retained settings
-    /// form fields from `self.settings` (issue #84 slice 17).
-    ///
-    /// Moved verbatim from `VistoraView::seed_settings_inputs`: the
-    /// shell applies each pair with `set_value`, in this order.
-    fn seed_pairs(&self) -> Vec<(Entity<InputState>, String)> {
-        vec![
-            (self.settings_player.clone(), self.settings.player.clone()),
-            (
-                self.settings_subtitle.clone(),
-                self.settings.subtitle_lang.clone().unwrap_or_default(),
-            ),
-            (
-                self.settings_library.clone(),
-                self.settings.library_dirs.join("; "),
-            ),
-            (
-                self.settings_ytdlp.clone(),
-                self.settings.ytdlp_bin.clone().unwrap_or_default(),
-            ),
-            (
-                self.settings_tmdb.clone(),
-                self.settings.tmdb_api_key.clone().unwrap_or_default(),
-            ),
-            (
-                self.settings_vpn.clone(),
-                self.settings.vpn_iface.clone().unwrap_or_default(),
-            ),
-            (
-                self.settings_artwork_cap.clone(),
-                self.settings.artwork_cache_cap_mib.to_string(),
-            ),
-        ]
-    }
-
-    /// Begin a pending storage confirmation and clear any stale
-    /// result message (issue #84 slice 25).
-    ///
-    /// Moved verbatim from the `Begin*` arms of
-    /// `VistoraView::handle_storage_action`.
-    fn begin_confirm(&mut self, confirm: pages::settings::StorageConfirm) {
-        self.storage_confirm = Some(confirm);
-        self.storage_message = None;
-    }
-
-    /// Cancel any pending storage confirmation, leaving the last
-    /// result message untouched (issue #84 slice 25).
-    ///
-    /// Moved verbatim from the `CancelConfirm` arm of
-    /// `VistoraView::handle_storage_action`.
-    const fn cancel_confirm(&mut self) {
-        self.storage_confirm = None;
-    }
-
-    /// Mark a storage operation as running: clear the pending
-    /// confirmation and post the working message (issue #84 slice 25).
-    ///
-    /// Moved verbatim from the head of
-    /// `VistoraView::spawn_storage_op`.
-    fn begin_storage_op(&mut self) {
-        self.storage_confirm = None;
-        self.storage_message = Some("Working…".to_string());
-    }
-
-    /// Apply a finished storage operation's result to the message
-    /// and return whether it succeeded (issue #84 slice 25).
-    ///
-    /// Moved verbatim from the completion closure of
-    /// `VistoraView::spawn_storage_op`: an `Ok` posts its message,
-    /// an `Err` posts the failure line.
-    fn apply_storage_result(&mut self, result: &super::services::error::Result<String>) -> bool {
-        self.storage_message = Some(match result {
-            Ok(message) => message.clone(),
-            Err(error) => format!("Storage operation failed: {error}"),
-        });
-        result.is_ok()
-    }
-
-    /// Apply a session's volume/muted to settings (#84 slice 30),
-    /// sanitizing the volume exactly as the shell's
-    /// `persist_player_volume_muted` did.
-    const fn apply_volume_muted(&mut self, volume: f32, muted: bool) {
-        self.settings.player_volume = settings_service::sanitize_player_volume(volume);
-        self.settings.player_muted = muted;
-    }
-
-    /// Apply a newly cycled playback speed to settings (#84 slice 30),
-    /// sanitizing it exactly as `persist_playback_speed` did.
-    const fn apply_playback_speed(&mut self, speed: f32) {
-        self.settings.playback_speed = settings_service::sanitize_playback_speed(speed);
-    }
-
-    /// Store an explicit subtitle-size choice (#84 slice 30) via
-    /// [`store_subtitle_size_pref`].
-    const fn apply_subtitle_size_pref(&mut self, size: u32) {
-        store_subtitle_size_pref(&mut self.settings, size);
-    }
-
-    /// Store an explicit subtitle-delay choice (#84 slice 30) via
-    /// [`store_subtitle_delay_pref`].
-    fn apply_subtitle_delay_pref(&mut self, delay: f64) {
-        store_subtitle_delay_pref(&mut self.settings, delay);
-    }
-
-    /// Store an explicit audio-track choice (#84 slice 30) via
-    /// [`store_audio_track_pref`].
-    const fn apply_audio_track_pref(&mut self, index: usize) {
-        store_audio_track_pref(&mut self.settings, index);
-    }
-
-    /// Store the active catalog filters (#84 slice 30), normalized
-    /// exactly as `persist_catalog_filters` did.
-    fn apply_catalog_filters(&mut self, filters: &CatalogFilters) {
-        self.settings.catalog_filters = filters.normalized();
-    }
-
-    /// Save `filters` as a named preset (#84 slice 30), returning
-    /// whether the preset list changed — exactly the
-    /// [`upsert_filter_preset`] result the shell's
-    /// `persist_filter_preset` gated its quiet save on.
-    fn apply_filter_preset(&mut self, name: &str, filters: CatalogFilters) -> bool {
-        upsert_filter_preset(&mut self.settings.filter_presets, name, filters)
     }
 }
 
@@ -10063,24 +8684,27 @@ impl Render for VistoraView {
 #[cfg(test)]
 mod tests {
     use super::super::library_state::library_generation_is_current;
+    use super::super::player_shell_state::{
+        chrome_anim_progress, known_duration_secs, seeded_audio_track, watched_secs_since,
+        CHROME_ANIM, FULLSCREEN_GRACE,
+    };
+    use super::super::settings_form_state::store_audio_track_pref;
     use super::remux_service::CodecProbe;
     use super::{
         activity_instant_from_idle, autoplay_episode_coords, autoplay_episode_media_ref,
-        autoplay_generation_consumed, chrome_anim_progress, chrome_visible, clean_title_for_lookup,
+        autoplay_generation_consumed, chrome_visible, clean_title_for_lookup,
         close_player_should_record_history, collection_summaries, command_should_fire,
         debounce_allows, episode_nav_flags_from_list, error_surface_for, exact_tmdb_poster,
         external_handoff_should_close_player, fold_page_activity, grid_columns, ipc_recent,
-        is_audio_only_target, is_same_play_request, known_duration_secs, mark_unavailable_by_id,
-        parse_player_snapshot, player_command_for_ipc, player_html_name, player_html_path,
-        probed_direct_external_reason, reconcile_player_snapshot_fields,
-        resolve_collection_members, search_debounce_should_fire, seeded_audio_track,
+        is_audio_only_target, is_same_play_request, mark_unavailable_by_id, parse_player_snapshot,
+        player_command_for_ipc, player_html_name, player_html_path, probed_direct_external_reason,
+        reconcile_player_snapshot_fields, resolve_collection_members, search_debounce_should_fire,
         seeded_player_prefs, serve_generation_is_current, should_autoplay_next_episode,
         should_record_outgoing_facts, snapshot_has_no_video, snapshot_is_empty, stall_should_flag,
-        store_audio_track_pref, store_subtitle_delay_pref, store_subtitle_size_pref,
-        toggle_autoplay_next_episode, watched_secs_since, watchlist_enriched_items,
-        CollectionSummariesCache, EnrichedWatchlistCache, ErrorSurface, LoadedNeighbour,
-        PlayerCommand, PlayerSnapshot, PlayerUiState, StatsCache, VisibleWatchlistCache,
-        CHROME_ANIM, CHROME_IDLE_HIDE, COMMAND_DEBOUNCE, IPC_DEDUP_WINDOW, IPC_KIND_BACK,
+        store_subtitle_delay_pref, store_subtitle_size_pref, toggle_autoplay_next_episode,
+        watchlist_enriched_items, CollectionSummariesCache, EnrichedWatchlistCache, ErrorSurface,
+        LoadedNeighbour, PlayerCommand, PlayerSnapshot, PlayerUiState, StatsCache,
+        VisibleWatchlistCache, CHROME_IDLE_HIDE, COMMAND_DEBOUNCE, IPC_DEDUP_WINDOW, IPC_KIND_BACK,
         IPC_KIND_FULLSCREEN, IPC_KIND_NEXT_EPISODE, IPC_KIND_PREV_EPISODE, IPC_KIND_SPEED_CYCLE,
         SEARCH_DEBOUNCE, SIDEBAR_COLLAPSED_WIDTH_PX, SIDEBAR_EXPANDED_WIDTH_PX,
         STALL_POLL_THRESHOLD,
@@ -14501,7 +13125,7 @@ mod tests {
         );
         // Past grace and the window is not fullscreen: trust it.
         let settled_at = now
-            .checked_sub(super::FULLSCREEN_GRACE + Duration::from_secs(1))
+            .checked_sub(FULLSCREEN_GRACE + Duration::from_secs(1))
             .expect("grace plus one second before now is representable");
         state.fullscreen_set_at = Some(settled_at);
         assert!(
@@ -15521,7 +14145,7 @@ mod tests {
 
     fn player_ui_with_up_next_card(episode_label: &str) -> PlayerUiState {
         PlayerUiState {
-            up_next: Some(super::UpNextCard {
+            up_next: Some(super::pages::player::UpNextCard {
                 title: "Dark".to_string(),
                 episode_label: Some(episode_label.to_string()),
                 remaining_secs: 5,
