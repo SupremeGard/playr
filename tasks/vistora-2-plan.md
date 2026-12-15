@@ -81,7 +81,7 @@ integration; extensive embedded unit tests per service.
 | stats | #66 (P2) | Statistics page (P2) | playback-facts |
 | player-2 | #67 (P3) | countdown, chapters, A-B, mini seek, picker UIs (P3) | player-prefs |
 | diag-storage | #68 (P3) | WebView/torrent/cache rows, clear w/ confirm, orphan sweep, GUI backup (P3) | — |
-| sync-design | #69 (P4, docs only) | ADR: opt-in versioned protocol (P4, docs only) | — |
+| sync-design | #69 (P4, docs only) | ADR: opt-in versioned protocol — `docs/sync-design.md` (P4, docs only) | — |
 
 ## Security implications (non-negotiable, restated)
 Moderation stays canonical-global & fail-closed; new surfaces pass through
