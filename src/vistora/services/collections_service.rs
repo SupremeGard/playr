@@ -18,9 +18,9 @@
 //!
 //! Persistence mirrors `watchlist_service` (issue #51): atomic writes via
 //! `util::atomic_write_unique`, corrupt-file quarantine via
-//! `history::quarantine_corrupt`, profile-symlink containment on every
-//! save, and fail-closed refusal to save under an invalid
-//! `$PLAYR_PROFILE`. Bounds mirror the other small stores: at most
+//! `history::quarantine_corrupt`, and profile-symlink containment on
+//! every save (the threaded [`ProfileContext`] is valid by
+//! construction). Bounds mirror the other small stores: at most
 //! [`MAX_COLLECTIONS`] collections per profile, [`MAX_MEMBERS_PER_COLLECTION`]
 //! members each, names trimmed to [`MAX_COLLECTION_NAME_CHARS`] chars.
 //! Deleting a collection only rewrites this file — media files and other
@@ -36,6 +36,7 @@ use serde_json::{Map, Value};
 use super::error::{Result, ServiceError};
 use super::watchlist_service::WatchlistItem;
 use super::MediaRef;
+use super::ProfileContext;
 use super::{profile_scoped_path, save_json_to};
 use crate::history;
 
@@ -331,8 +332,7 @@ fn now_unix_secs() -> Option<u64> {
 pub fn collections_path() -> PathBuf {
     // `default_history_path` resolves its profile through
     // `env_profile`; mirror that here so a valid named profile keeps
-    // its nested path. `list`/`with_mutation_path` still fail closed
-    // on an explicitly invalid env value before reaching this.
+    // its nested path.
     profile_scoped_path(COLLECTIONS_FILE, history::env_profile().as_deref())
 }
 
@@ -344,14 +344,12 @@ pub fn collections_path_for_profile(profile: Option<&str>) -> PathBuf {
     profile_scoped_path(COLLECTIONS_FILE, profile)
 }
 
-/// Load the collections for this process; a missing/corrupt file loads
-/// as empty (issue #51 front-door guards, mirroring `watchlist_service::list`).
+/// Load the collections for `ctx`'s profile; a missing/corrupt file
+/// loads as empty (issue #51 front-door guards, mirroring
+/// `watchlist_service::list`).
 #[must_use]
-pub fn list() -> Vec<Collection> {
-    if history::env_profile_is_explicitly_invalid() {
-        return Vec::new();
-    }
-    let path = collections_path();
+pub fn list(ctx: &ProfileContext) -> Vec<Collection> {
+    let path = ctx.path(COLLECTIONS_FILE);
     if history::validate_profile_containment(&path).is_err() {
         return Vec::new();
     }
@@ -548,16 +546,11 @@ fn save_to(path: &Path, collections: &[Collection]) -> Result<()> {
     )
 }
 
-/// The fail-closed mutation gate (issue #51, mirroring the watchlist
-/// save refusal): an explicitly invalid `$PLAYR_PROFILE` or a failed
-/// containment check refuses before any load-modify-write.
-fn with_mutation_path<T>(f: impl FnOnce(&Path) -> Result<T>) -> Result<T> {
-    if history::env_profile_is_explicitly_invalid() {
-        return Err(ServiceError::InvalidProfile {
-            env: history::PROFILE_ENV,
-        });
-    }
-    let path = collections_path();
+/// The fail-closed mutation gate (issue #51): the threaded `ctx` is
+/// valid by construction, and a failed containment check still
+/// refuses before any load-modify-write.
+fn with_mutation_path<T>(ctx: &ProfileContext, f: impl FnOnce(&Path) -> Result<T>) -> Result<T> {
+    let path = ctx.path(COLLECTIONS_FILE);
     history::validate_profile_containment(&path).map_err(ServiceError::Containment)?;
     f(&path)
 }
@@ -685,16 +678,15 @@ fn toggle_member_in(path: &Path, id: &str, media: &MediaRef) -> Result<Collectio
     Ok(updated)
 }
 
-/// Create an empty collection for this process and persist it.
+/// Create an empty collection for `ctx`'s profile and persist it.
 ///
 /// # Errors
 /// `ServiceError::Message` for a blank/overlong name or the
-/// [`MAX_COLLECTIONS`] limit, `ServiceError::InvalidProfile` when
-/// `$PLAYR_PROFILE` is explicitly invalid, `ServiceError::Containment`
-/// when profile containment refuses the path, or `ServiceError::Io` /
+/// [`MAX_COLLECTIONS`] limit, `ServiceError::Containment` when
+/// profile containment refuses the path, or `ServiceError::Io` /
 /// `ServiceError::Json` when the file cannot be written.
-pub fn create(name: &str) -> Result<Collection> {
-    with_mutation_path(|path| create_in(path, name))
+pub fn create(ctx: &ProfileContext, name: &str) -> Result<Collection> {
+    with_mutation_path(ctx, |path| create_in(path, name))
 }
 
 /// Create a collection seeded with `media` (the Details-page
@@ -703,20 +695,23 @@ pub fn create(name: &str) -> Result<Collection> {
 /// # Errors
 /// As [`create`], plus the `ServiceError::Message` member-validation
 /// errors of [`Collection::add_member`].
-pub fn create_with_member(name: &str, media: &MediaRef) -> Result<Collection> {
-    with_mutation_path(|path| create_with_member_in(path, name, media))
+pub fn create_with_member(
+    ctx: &ProfileContext,
+    name: &str,
+    media: &MediaRef,
+) -> Result<Collection> {
+    with_mutation_path(ctx, |path| create_with_member_in(path, name, media))
 }
 
 /// Rename the collection `id` and persist it.
 ///
 /// # Errors
 /// `ServiceError::Message` for an unknown id or a blank/overlong name,
-/// `ServiceError::InvalidProfile` when `$PLAYR_PROFILE` is explicitly
-/// invalid, `ServiceError::Containment` when profile containment
-/// refuses the path, or `ServiceError::Io` / `ServiceError::Json` when
-/// the file cannot be written.
-pub fn rename(id: &str, name: &str) -> Result<Collection> {
-    with_mutation_path(|path| rename_in(path, id, name))
+/// `ServiceError::Containment` when profile containment refuses the
+/// path, or `ServiceError::Io` / `ServiceError::Json` when the file
+/// cannot be written.
+pub fn rename(ctx: &ProfileContext, id: &str, name: &str) -> Result<Collection> {
+    with_mutation_path(ctx, |path| rename_in(path, id, name))
 }
 
 /// Delete exactly the collection `id` from this profile's file. Media
@@ -724,12 +719,11 @@ pub fn rename(id: &str, name: &str) -> Result<Collection> {
 ///
 /// # Errors
 /// `ServiceError::Message` for an unknown id,
-/// `ServiceError::InvalidProfile` when `$PLAYR_PROFILE` is explicitly
-/// invalid, `ServiceError::Containment` when profile containment
-/// refuses the path, or `ServiceError::Io` / `ServiceError::Json` when
-/// the file cannot be written.
-pub fn delete(id: &str) -> Result<()> {
-    with_mutation_path(|path| delete_in(path, id))
+/// `ServiceError::Containment` when profile containment refuses the
+/// path, or `ServiceError::Io` / `ServiceError::Json` when the file
+/// cannot be written.
+pub fn delete(ctx: &ProfileContext, id: &str) -> Result<()> {
+    with_mutation_path(ctx, |path| delete_in(path, id))
 }
 
 /// Append `media` to the collection `id` and persist.
@@ -737,24 +731,22 @@ pub fn delete(id: &str) -> Result<()> {
 /// # Errors
 /// `ServiceError::Message` for an unknown collection, duplicate
 /// membership, or member-limit/validation errors,
-/// `ServiceError::InvalidProfile` when `$PLAYR_PROFILE` is explicitly
-/// invalid, `ServiceError::Containment` when profile containment
-/// refuses the path, or `ServiceError::Io` / `ServiceError::Json` when
-/// the file cannot be written.
-pub fn add_member(id: &str, media: &MediaRef) -> Result<Collection> {
-    with_mutation_path(|path| add_member_in(path, id, media))
+/// `ServiceError::Containment` when profile containment refuses the
+/// path, or `ServiceError::Io` / `ServiceError::Json` when the file
+/// cannot be written.
+pub fn add_member(ctx: &ProfileContext, id: &str, media: &MediaRef) -> Result<Collection> {
+    with_mutation_path(ctx, |path| add_member_in(path, id, media))
 }
 
 /// Remove `member_id` from the collection `id` and persist.
 ///
 /// # Errors
 /// `ServiceError::Message` for an unknown collection or member,
-/// `ServiceError::InvalidProfile` when `$PLAYR_PROFILE` is explicitly
-/// invalid, `ServiceError::Containment` when profile containment
-/// refuses the path, or `ServiceError::Io` / `ServiceError::Json` when
-/// the file cannot be written.
-pub fn remove_member(id: &str, member_id: &str) -> Result<Collection> {
-    with_mutation_path(|path| remove_member_in(path, id, member_id))
+/// `ServiceError::Containment` when profile containment refuses the
+/// path, or `ServiceError::Io` / `ServiceError::Json` when the file
+/// cannot be written.
+pub fn remove_member(ctx: &ProfileContext, id: &str, member_id: &str) -> Result<Collection> {
+    with_mutation_path(ctx, |path| remove_member_in(path, id, member_id))
 }
 
 /// Move `member_id` one step in `direction` within the collection
@@ -763,12 +755,16 @@ pub fn remove_member(id: &str, member_id: &str) -> Result<Collection> {
 ///
 /// # Errors
 /// `ServiceError::Message` for an unknown collection or member,
-/// `ServiceError::InvalidProfile` when `$PLAYR_PROFILE` is explicitly
-/// invalid, `ServiceError::Containment` when profile containment
-/// refuses the path, or `ServiceError::Io` / `ServiceError::Json` when
-/// the file cannot be written.
-pub fn move_member(id: &str, member_id: &str, direction: MoveDirection) -> Result<Collection> {
-    with_mutation_path(|path| move_member_in(path, id, member_id, direction))
+/// `ServiceError::Containment` when profile containment refuses the
+/// path, or `ServiceError::Io` / `ServiceError::Json` when the file
+/// cannot be written.
+pub fn move_member(
+    ctx: &ProfileContext,
+    id: &str,
+    member_id: &str,
+    direction: MoveDirection,
+) -> Result<Collection> {
+    with_mutation_path(ctx, |path| move_member_in(path, id, member_id, direction))
 }
 
 /// Toggle `media` in the collection `id` (Details-page add/remove)
@@ -776,20 +772,19 @@ pub fn move_member(id: &str, member_id: &str, direction: MoveDirection) -> Resul
 ///
 /// # Errors
 /// `ServiceError::Message` for an unknown collection or member-limit/
-/// validation errors on the add path, `ServiceError::InvalidProfile`
-/// when `$PLAYR_PROFILE` is explicitly invalid,
+/// validation errors on the add path,
 /// `ServiceError::Containment` when profile containment refuses the
 /// path, or `ServiceError::Io` / `ServiceError::Json` when the file
 /// cannot be written.
-pub fn toggle_member(id: &str, media: &MediaRef) -> Result<Collection> {
-    with_mutation_path(|path| toggle_member_in(path, id, media))
+pub fn toggle_member(ctx: &ProfileContext, id: &str, media: &MediaRef) -> Result<Collection> {
+    with_mutation_path(ctx, |path| toggle_member_in(path, id, media))
 }
 
 #[cfg(test)]
 mod tests {
     use std::fs;
 
-    use super::super::corrupt_backups;
+    use super::super::{corrupt_backups, StateHomeGuard, STATE_HOME_ENV_LOCK};
     use super::*;
 
     fn media(id: &str, title: &str) -> MediaRef {
@@ -1102,6 +1097,11 @@ mod tests {
 
     #[test]
     fn collections_path_for_profile_keeps_default_canonical_and_nests_named() {
+        // Hold the state-home lock so a concurrent temp-state test
+        // cannot flip `$XDG_STATE_HOME` between the calls below.
+        let _state_lock = STATE_HOME_ENV_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         assert_eq!(
             collections_path_for_profile(None),
             crate::history::canonical_history_path()
@@ -1126,6 +1126,29 @@ mod tests {
                 .join("alice")
                 .join("vistora-collections.json")
         );
+    }
+
+    #[test]
+    fn ctx_create_list_delete_round_trips_named_profile_under_temp_state_home() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let _state_home = StateHomeGuard::set(dir.path());
+        let ctx = ProfileContext::from_validated_slug(Some("alice".to_string()));
+        assert_eq!(
+            ctx.path(COLLECTIONS_FILE),
+            dir.path()
+                .join("playr")
+                .join("profiles")
+                .join("alice")
+                .join(COLLECTIONS_FILE)
+        );
+
+        let created = create(&ctx, "Trip").expect("create ctx");
+        let loaded = list(&ctx);
+        assert_eq!(loaded, vec![created.clone()], "one collection: {loaded:?}");
+        assert_eq!(loaded[0].name, "Trip");
+
+        delete(&ctx, &created.id).expect("delete ctx");
+        assert_eq!(list(&ctx), [] as [Collection; 0]);
     }
 
     #[cfg(unix)]

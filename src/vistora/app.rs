@@ -1184,11 +1184,13 @@ impl VistoraView {
         // load happens in `finish_pin_unlock` (issue #58).
         let initial_collections = if profile_boot_error.is_some() || pin_locked {
             Vec::new()
-        } else {
+        } else if let Some(ctx) = profile_ctx.as_ref() {
             visibility_service::visible_collections(
-                collections_service::list(),
+                collections_service::list(ctx),
                 crate::moderation::admin_override(),
             )
+        } else {
+            Vec::new()
         };
         // Issue #65: ratings follow the watchlist's boot rules —
         // nothing loads while boot-blocked or PIN-locked (never while
@@ -2363,9 +2365,9 @@ impl VistoraView {
 
     /// Refresh the shell's collections from disk (issue #59),
     /// display-filtered exactly like the boot load.
-    fn reload_collections(&mut self) {
+    fn reload_collections(&mut self, ctx: &ProfileContext) {
         let collections = visibility_service::visible_collections(
-            collections_service::list(),
+            collections_service::list(ctx),
             crate::moderation::admin_override(),
         );
         self.collections_ctl.replace_collections(collections);
@@ -2397,18 +2399,24 @@ impl VistoraView {
             cx.notify();
             return;
         }
+        // Unreachable-defensive: the guards above imply `ctx` is
+        // `Some` (boot Ok sets it even when PIN-locked, and the PIN
+        // guard already returned).
+        let Some(ctx) = self.profile_ctx().cloned() else {
+            return;
+        };
         match action {
             CollectionAction::Create => {
-                self.create_collection_from_input(None, window, cx);
+                self.create_collection_from_input(&ctx, None, window, cx);
             }
             CollectionAction::CreateAndAdd(media) => {
-                self.create_collection_from_input(Some(&media), window, cx);
+                self.create_collection_from_input(&ctx, Some(&media), window, cx);
             }
             CollectionAction::ToggleMember(media, collection_id) => {
-                match collections_service::toggle_member(&collection_id, &media) {
+                match collections_service::toggle_member(&ctx, &collection_id, &media) {
                     Ok(collection) => {
                         let added = collection.contains_member(&media.id);
-                        self.reload_collections();
+                        self.reload_collections(&ctx);
                         self.set_status(if added {
                             format!("Added “{}” to “{}”", media.title, collection.name)
                         } else {
@@ -2451,7 +2459,7 @@ impl VistoraView {
                 }
             }
             CollectionAction::ApplyRename => {
-                self.apply_collection_rename(window, cx);
+                self.apply_collection_rename(&ctx, window, cx);
             }
             CollectionAction::CancelRename => self.collections_ctl.collection_rename_target = None,
             CollectionAction::BeginDelete(collection_id) => {
@@ -2459,7 +2467,7 @@ impl VistoraView {
                 self.collections_ctl.collection_rename_target = None;
             }
             CollectionAction::ConfirmDelete(collection_id) => {
-                self.confirm_collection_delete(&collection_id, cx);
+                self.confirm_collection_delete(&ctx, &collection_id, cx);
             }
             CollectionAction::CancelDelete => self.collections_ctl.collection_delete_target = None,
             CollectionAction::RemoveMember(collection_id, member_id) => {
@@ -2469,9 +2477,9 @@ impl VistoraView {
                     &member_id,
                 )
                 .unwrap_or_else(|| member_id.clone());
-                match collections_service::remove_member(&collection_id, &member_id) {
+                match collections_service::remove_member(&ctx, &collection_id, &member_id) {
                     Ok(collection) => {
-                        self.reload_collections();
+                        self.reload_collections(&ctx);
                         self.set_status(format!("Removed “{title}” from “{}”", collection.name));
                     }
                     Err(message) => self.set_status_error(message.to_string()),
@@ -2484,9 +2492,10 @@ impl VistoraView {
                     &member_id,
                 )
                 .unwrap_or_else(|| member_id.clone());
-                match collections_service::move_member(&collection_id, &member_id, direction) {
+                match collections_service::move_member(&ctx, &collection_id, &member_id, direction)
+                {
                     Ok(collection) => {
-                        self.reload_collections();
+                        self.reload_collections(&ctx);
                         let verb = match direction {
                             MoveDirection::Up => "up",
                             MoveDirection::Down => "down",
@@ -2504,14 +2513,15 @@ impl VistoraView {
     /// #59), optionally seeded with one title (Details page).
     fn create_collection_from_input(
         &mut self,
+        ctx: &ProfileContext,
         seed: Option<&MediaRef>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let name = Self::input_value(&self.collections_ctl.collection_new_name_input.clone(), cx);
         let result = seed.map_or_else(
-            || collections_service::create(&name),
-            |media| collections_service::create_with_member(&name, media),
+            || collections_service::create(ctx, &name),
+            |media| collections_service::create_with_member(ctx, &name, media),
         );
         match result {
             Ok(created) => {
@@ -2520,7 +2530,7 @@ impl VistoraView {
                     window,
                     cx,
                 );
-                self.reload_collections();
+                self.reload_collections(ctx);
                 self.set_status(match seed {
                     Some(media) => format!(
                         "Created collection “{}” and added “{}”",
@@ -2534,12 +2544,17 @@ impl VistoraView {
     }
 
     /// Apply the Collection-page rename panel (issue #59).
-    fn apply_collection_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn apply_collection_rename(
+        &mut self,
+        ctx: &ProfileContext,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(collection_id) = self.collections_ctl.collection_rename_target.clone() else {
             return;
         };
         let name = Self::input_value(&self.collections_ctl.collection_rename_input.clone(), cx);
-        match collections_service::rename(&collection_id, &name) {
+        match collections_service::rename(ctx, &collection_id, &name) {
             Ok(renamed) => {
                 self.collections_ctl.collection_rename_target = None;
                 Self::clear_input(
@@ -2547,7 +2562,7 @@ impl VistoraView {
                     window,
                     cx,
                 );
-                self.reload_collections();
+                self.reload_collections(ctx);
                 self.set_status(format!("Renamed collection to “{}”", renamed.name));
             }
             Err(message) => self.set_status_error(message.to_string()),
@@ -2557,11 +2572,16 @@ impl VistoraView {
     /// Confirm-delete the pending collection (issue #59): only the
     /// BeginDelete target may be confirmed; deleting the open
     /// collection returns the shell to the Library page.
-    fn confirm_collection_delete(&mut self, collection_id: &str, cx: &mut Context<Self>) {
+    fn confirm_collection_delete(
+        &mut self,
+        ctx: &ProfileContext,
+        collection_id: &str,
+        cx: &mut Context<Self>,
+    ) {
         if self.collections_ctl.collection_delete_target.as_deref() == Some(collection_id) {
             let name = collection_name_lookup(&self.collections_ctl.collections, collection_id)
                 .unwrap_or_default();
-            match collections_service::delete(collection_id) {
+            match collections_service::delete(ctx, collection_id) {
                 Ok(()) => {
                     self.collections_ctl.collection_delete_target = None;
                     if self.collections_ctl.collection_rename_target.as_deref()
@@ -2571,7 +2591,7 @@ impl VistoraView {
                     }
                     let was_selected =
                         self.collections_ctl.selected_collection.as_deref() == Some(collection_id);
-                    self.reload_collections();
+                    self.reload_collections(ctx);
                     self.set_status(format!(
                         "Deleted collection “{name}” — its titles were not deleted"
                     ));
@@ -6424,14 +6444,14 @@ impl VistoraView {
                     ratings_service::list(&ctx),
                     crate::moderation::admin_override(),
                 ));
+            // Issue #59: collections load only now that the PIN gate is
+            // cleared (the gate was taken above), like the watchlist.
+            self.collections_ctl
+                .replace_collections(visibility_service::visible_collections(
+                    collections_service::list(&ctx),
+                    crate::moderation::admin_override(),
+                ));
         }
-        // Issue #59: collections load only now that the PIN gate is
-        // cleared (the gate was taken above), like the watchlist.
-        self.collections_ctl
-            .replace_collections(visibility_service::visible_collections(
-                collections_service::list(),
-                crate::moderation::admin_override(),
-            ));
         self.load_history(cx);
         self.load_library(cx);
         self.load_diagnostics(cx);
