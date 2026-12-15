@@ -6,6 +6,7 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{json, Value};
 
@@ -25,6 +26,18 @@ pub struct WatchlistItem {
     pub year: Option<i64>,
     /// Playback target to hand the playback service, when confirmed.
     pub play_target: Option<String>,
+    /// When the title was saved, in Unix seconds (issue #80 B7d: the
+    /// Watchlist "Recently added" tab sorts by it). Entries persisted
+    /// before this field existed load as `0` and sort last.
+    pub added_at: u64,
+}
+
+/// Current Unix time in seconds (`0` before the epoch / on clock
+/// failure — the same u64 boundary the app shell uses for stats).
+fn unix_now_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |duration| duration.as_secs())
 }
 
 impl From<&MediaRef> for WatchlistItem {
@@ -35,6 +48,7 @@ impl From<&MediaRef> for WatchlistItem {
             kind_label: media.kind_label.clone(),
             year: media.year,
             play_target: media.play_target.clone(),
+            added_at: unix_now_secs(),
         }
     }
 }
@@ -125,6 +139,9 @@ fn from_json(value: &Value) -> Option<WatchlistItem> {
         kind_label: string("kind_label").unwrap_or_default(),
         year: object.get("year").and_then(Value::as_i64),
         play_target: string("play_target"),
+        // Pre-B7d files carry no timestamp: `0` (sorts last in
+        // "Recently added"), never a fabricated date.
+        added_at: object.get("added_at").and_then(Value::as_u64).unwrap_or(0),
     })
 }
 
@@ -135,6 +152,7 @@ fn to_json(item: &WatchlistItem) -> Value {
         "kind_label": item.kind_label,
         "year": item.year,
         "play_target": item.play_target,
+        "added_at": item.added_at,
     })
 }
 
@@ -350,6 +368,30 @@ mod tests {
     }
 
     #[test]
+    fn added_at_round_trips_and_defaults_to_zero_for_old_entries() {
+        // New saves persist `added_at`; the Recently-added tab sorts
+        // by it.
+        let item = WatchlistItem {
+            id: "a".to_string(),
+            title: "Sintel".to_string(),
+            kind_label: "movie".to_string(),
+            year: Some(2010),
+            play_target: None,
+            added_at: 1_700_000_000,
+        };
+        let loaded = from_json(&to_json(&item)).expect("round-trip parses");
+        assert_eq!(loaded, item);
+        // Pre-B7d JSON without the field loads as 0 (sorts last),
+        // never as a fabricated save date.
+        let old = from_json(&json!({
+            "id": "b", "title": "Old", "kind_label": "movie",
+            "year": 2001, "play_target": null,
+        }))
+        .expect("old entry parses");
+        assert_eq!(old.added_at, 0);
+    }
+
+    #[test]
     fn list_from_valid_array_with_one_bad_entry_does_not_quarantine() {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("vistora-watchlist.json");
@@ -368,6 +410,8 @@ mod tests {
                 kind_label: "movie".to_string(),
                 year: Some(2010),
                 play_target: None,
+                // The fixture JSON predates `added_at` (B7d): loads as 0.
+                added_at: 0,
             }]
         );
         assert!(path.exists(), "partially valid file stays in place");

@@ -107,6 +107,9 @@ impl From<&CollectionMember> for WatchlistItem {
             kind_label: member.kind_label.clone(),
             year: member.year,
             play_target: member.play_target.clone(),
+            // A collection snapshot is not a watchlist save (B7d):
+            // no save timestamp is claimed for it.
+            added_at: 0,
         }
     }
 }

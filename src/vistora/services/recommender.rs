@@ -1346,6 +1346,7 @@ mod tests {
             kind_label: "series".to_string(),
             year: Some(2017),
             play_target: Some("Dark".to_string()),
+            added_at: 0,
         };
         let signal = WatchlistSignal::from_watchlist_item(&item);
         assert_eq!(signal.tmdb_id.as_deref(), Some("1399"));

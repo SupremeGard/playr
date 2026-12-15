@@ -9869,6 +9869,7 @@ mod tests {
             kind_label: "movie".to_string(),
             year: None,
             play_target: play_target.map(ToString::to_string),
+            added_at: 0,
         };
         let mut items = vec![
             item("clean", "Sintel", None),
@@ -9969,6 +9970,7 @@ mod tests {
             kind_label: "movie".to_string(),
             year: Some(2011),
             play_target: Some("Watchlist Title".to_string()),
+            added_at: 0,
         }];
 
         let resolved = resolve_collection_members(&collection, &pool_index, &watchlist, false);

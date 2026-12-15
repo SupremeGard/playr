@@ -829,6 +829,7 @@ mod tests {
             kind_label: "series".to_string(),
             year: Some(2017),
             play_target: Some("Dark".to_string()),
+            added_at: 0,
         }];
         let signals = watchlist_signals(&saved, &pool);
         assert_eq!(signals[0].genres, ["Drama", "Sci-Fi"]);
@@ -849,6 +850,7 @@ mod tests {
             kind_label: "movie".to_string(),
             year: None,
             play_target: None,
+            added_at: 0,
         }];
         let signals = watchlist_signals(&orphan, &pool);
         assert_eq!(signals[0].genres, [] as [String; 0]);
