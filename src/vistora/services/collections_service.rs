@@ -33,8 +33,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{Map, Value};
 
+use super::error::{Result, ServiceError};
 use super::watchlist_service::WatchlistItem;
 use super::MediaRef;
+use super::{profile_scoped_path, save_json_to};
 use crate::history;
 
 /// Collections file name, beside the history/watchlist files.
@@ -139,17 +141,20 @@ pub enum MoveDirection {
 /// Validate a member id for storage: trimmed, non-empty, bounded.
 ///
 /// # Errors
-/// Blank or overlong ids (a title with no stable identity can never be
-/// a collection member — it would collide with every other such row).
-fn validate_member_id(raw: &str) -> Result<String, String> {
+/// `ServiceError::Message` for blank or overlong ids (a title with no
+/// stable identity can never be a collection member — it would collide
+/// with every other such row).
+fn validate_member_id(raw: &str) -> Result<String> {
     let id = raw.trim();
     if id.is_empty() {
-        return Err("This title has no stable id to save in a collection".to_string());
+        return Err(ServiceError::Message(
+            "This title has no stable id to save in a collection".to_string(),
+        ));
     }
     if id.chars().count() > MAX_MEMBER_ID_CHARS {
-        return Err(format!(
+        return Err(ServiceError::Message(format!(
             "This title's id is too long to save in a collection (max {MAX_MEMBER_ID_CHARS} characters)"
-        ));
+        )));
     }
     Ok(id.to_string())
 }
@@ -182,19 +187,23 @@ impl Collection {
     /// Append `media`'s snapshot, preserving curated order.
     ///
     /// # Errors
-    /// The id is blank/overlong, the title is already a member
-    /// (duplicate membership is rejected, never duplicated), or the
-    /// collection holds [`MAX_MEMBERS_PER_COLLECTION`] members.
-    pub fn add_member(&mut self, media: &MediaRef) -> Result<(), String> {
+    /// `ServiceError::Message` when the id is blank/overlong, the title
+    /// is already a member (duplicate membership is rejected, never
+    /// duplicated), or the collection holds
+    /// [`MAX_MEMBERS_PER_COLLECTION`] members.
+    pub fn add_member(&mut self, media: &MediaRef) -> Result<()> {
         let member = CollectionMember::from(media);
         let id = validate_member_id(&member.id)?;
         if self.contains_member(&id) {
-            return Err(format!("“{}” is already in this collection", member.title));
+            return Err(ServiceError::Message(format!(
+                "“{}” is already in this collection",
+                member.title
+            )));
         }
         if self.members.len() >= MAX_MEMBERS_PER_COLLECTION {
-            return Err(format!(
+            return Err(ServiceError::Message(format!(
                 "A collection can hold at most {MAX_MEMBERS_PER_COLLECTION} titles"
-            ));
+            )));
         }
         let mut member = member;
         member.id = id;
@@ -236,8 +245,9 @@ impl Collection {
     /// present. Returns whether the title is a member afterwards.
     ///
     /// # Errors
-    /// Propagates [`Collection::add_member`] errors on the add path.
-    pub fn toggle_member(&mut self, media: &MediaRef) -> Result<bool, String> {
+    /// Propagates [`Collection::add_member`] errors
+    /// (`ServiceError::Message`) on the add path.
+    pub fn toggle_member(&mut self, media: &MediaRef) -> Result<bool> {
         let id = validate_member_id(&media.id)?;
         if self.remove_member(&id) {
             Ok(false)
@@ -254,17 +264,19 @@ impl Collection {
 /// silently cut).
 ///
 /// # Errors
-/// The normalized name is empty or longer than
-/// [`MAX_COLLECTION_NAME_CHARS`] characters.
-pub fn sanitize_collection_name(raw: &str) -> Result<String, String> {
+/// `ServiceError::Message` when the normalized name is empty or longer
+/// than [`MAX_COLLECTION_NAME_CHARS`] characters.
+pub fn sanitize_collection_name(raw: &str) -> Result<String> {
     let name = normalize_name(raw);
     if name.is_empty() {
-        return Err("Collection name must not be empty".to_string());
+        return Err(ServiceError::Message(
+            "Collection name must not be empty".to_string(),
+        ));
     }
     if name.chars().count() > MAX_COLLECTION_NAME_CHARS {
-        return Err(format!(
+        return Err(ServiceError::Message(format!(
             "Collection name must be at most {MAX_COLLECTION_NAME_CHARS} characters"
-        ));
+        )));
     }
     Ok(name)
 }
@@ -317,10 +329,11 @@ fn now_unix_secs() -> Option<u64> {
 /// sibling path (issue #32).
 #[must_use]
 pub fn collections_path() -> PathBuf {
-    history::default_history_path().parent().map_or_else(
-        || PathBuf::from(COLLECTIONS_FILE),
-        |dir| dir.join(COLLECTIONS_FILE),
-    )
+    // `default_history_path` resolves its profile through
+    // `env_profile`; mirror that here so a valid named profile keeps
+    // its nested path. `list`/`with_mutation_path` still fail closed
+    // on an explicitly invalid env value before reaching this.
+    profile_scoped_path(COLLECTIONS_FILE, history::env_profile().as_deref())
 }
 
 /// The collections file for `profile`: the canonical sibling path for
@@ -328,15 +341,7 @@ pub fn collections_path() -> PathBuf {
 /// `profiles/<slug>/vistora-collections.json` for a valid named profile.
 #[must_use]
 pub fn collections_path_for_profile(profile: Option<&str>) -> PathBuf {
-    history::parse_profile_value(profile).map_or_else(
-        || {
-            history::canonical_history_path().parent().map_or_else(
-                || PathBuf::from(COLLECTIONS_FILE),
-                |dir| dir.join(COLLECTIONS_FILE),
-            )
-        },
-        |slug| history::state_dir_for_profile(Some(&slug)).join(COLLECTIONS_FILE),
-    )
+    profile_scoped_path(COLLECTIONS_FILE, profile)
 }
 
 /// Load the collections for this process; a missing/corrupt file loads
@@ -535,42 +540,36 @@ fn to_json(collection: &Collection) -> Value {
 /// Write `collections` to `path` atomically (unique O_EXCL temp +
 /// rename, issue #51); a symlinked `profiles/<slug>` ancestor of
 /// `path` is rejected before any directory creation or write.
-fn save_to(path: &Path, collections: &[Collection]) -> Result<(), String> {
-    history::ensure_profile_containment(path)?;
-    if let Some(parent) = path.parent() {
-        if !parent.as_os_str().is_empty() {
-            fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-        }
-    }
-    let value = Value::Array(collections.iter().map(to_json).collect());
-    let text = serde_json::to_string_pretty(&value).map_err(|e| e.to_string())?;
-    crate::util::atomic_write_unique(path, format!("{text}\n").as_bytes(), false)
-        .map_err(|e| e.to_string())
+fn save_to(path: &Path, collections: &[Collection]) -> Result<()> {
+    save_json_to(
+        path,
+        &Value::Array(collections.iter().map(to_json).collect()),
+        false,
+    )
 }
 
 /// The fail-closed mutation gate (issue #51, mirroring the watchlist
 /// save refusal): an explicitly invalid `$PLAYR_PROFILE` or a failed
 /// containment check refuses before any load-modify-write.
-fn with_mutation_path<T>(f: impl FnOnce(&Path) -> Result<T, String>) -> Result<T, String> {
+fn with_mutation_path<T>(f: impl FnOnce(&Path) -> Result<T>) -> Result<T> {
     if history::env_profile_is_explicitly_invalid() {
-        return Err(format!(
-            "invalid profile in ${} (expected a valid slug); refusing to save to the default profile",
-            history::PROFILE_ENV
-        ));
+        return Err(ServiceError::InvalidProfile {
+            env: history::PROFILE_ENV,
+        });
     }
     let path = collections_path();
-    history::validate_profile_containment(&path)?;
+    history::validate_profile_containment(&path).map_err(ServiceError::Containment)?;
     f(&path)
 }
 
 /// Build a fresh empty collection for `collections` (pure except id
 /// generation): name sanitized, count limit enforced.
-fn create_pure(collections: &[Collection], name: &str) -> Result<Collection, String> {
+fn create_pure(collections: &[Collection], name: &str) -> Result<Collection> {
     let name = sanitize_collection_name(name)?;
     if collections.len() >= MAX_COLLECTIONS {
-        return Err(format!(
+        return Err(ServiceError::Message(format!(
             "You can have at most {MAX_COLLECTIONS} collections"
-        ));
+        )));
     }
     Ok(Collection {
         id: generated_collection_id(),
@@ -580,14 +579,14 @@ fn create_pure(collections: &[Collection], name: &str) -> Result<Collection, Str
     })
 }
 
-fn find_mut<'a>(collections: &'a mut [Collection], id: &str) -> Result<&'a mut Collection, String> {
+fn find_mut<'a>(collections: &'a mut [Collection], id: &str) -> Result<&'a mut Collection> {
     collections
         .iter_mut()
         .find(|collection| collection.id == id)
-        .ok_or_else(|| "Collection not found".to_string())
+        .ok_or_else(|| ServiceError::Message("Collection not found".to_string()))
 }
 
-fn create_in(path: &Path, name: &str) -> Result<Collection, String> {
+fn create_in(path: &Path, name: &str) -> Result<Collection> {
     let mut collections = list_from(path);
     let created = create_pure(&collections, name)?;
     collections.push(created.clone());
@@ -595,7 +594,7 @@ fn create_in(path: &Path, name: &str) -> Result<Collection, String> {
     Ok(created)
 }
 
-fn create_with_member_in(path: &Path, name: &str, media: &MediaRef) -> Result<Collection, String> {
+fn create_with_member_in(path: &Path, name: &str, media: &MediaRef) -> Result<Collection> {
     let mut collections = list_from(path);
     let mut created = create_pure(&collections, name)?;
     created.add_member(media)?;
@@ -604,7 +603,7 @@ fn create_with_member_in(path: &Path, name: &str, media: &MediaRef) -> Result<Co
     Ok(created)
 }
 
-fn rename_in(path: &Path, id: &str, name: &str) -> Result<Collection, String> {
+fn rename_in(path: &Path, id: &str, name: &str) -> Result<Collection> {
     let name = sanitize_collection_name(name)?;
     let mut collections = list_from(path);
     let collection = find_mut(&mut collections, id)?;
@@ -614,19 +613,19 @@ fn rename_in(path: &Path, id: &str, name: &str) -> Result<Collection, String> {
     Ok(renamed)
 }
 
-fn delete_in(path: &Path, id: &str) -> Result<(), String> {
+fn delete_in(path: &Path, id: &str) -> Result<()> {
     let mut collections = list_from(path);
     let Some(index) = collections
         .iter()
         .position(|collection| collection.id == id)
     else {
-        return Err("Collection not found".to_string());
+        return Err(ServiceError::Message("Collection not found".to_string()));
     };
     collections.remove(index);
     save_to(path, &collections)
 }
 
-fn add_member_in(path: &Path, id: &str, media: &MediaRef) -> Result<Collection, String> {
+fn add_member_in(path: &Path, id: &str, media: &MediaRef) -> Result<Collection> {
     let mut collections = list_from(path);
     let updated = {
         let collection = find_mut(&mut collections, id)?;
@@ -637,12 +636,14 @@ fn add_member_in(path: &Path, id: &str, media: &MediaRef) -> Result<Collection, 
     Ok(updated)
 }
 
-fn remove_member_in(path: &Path, id: &str, member_id: &str) -> Result<Collection, String> {
+fn remove_member_in(path: &Path, id: &str, member_id: &str) -> Result<Collection> {
     let mut collections = list_from(path);
     let updated = {
         let collection = find_mut(&mut collections, id)?;
         if !collection.remove_member(member_id) {
-            return Err("That title is not in this collection".to_string());
+            return Err(ServiceError::Message(
+                "That title is not in this collection".to_string(),
+            ));
         }
         collection.clone()
     };
@@ -655,12 +656,14 @@ fn move_member_in(
     id: &str,
     member_id: &str,
     direction: MoveDirection,
-) -> Result<Collection, String> {
+) -> Result<Collection> {
     let mut collections = list_from(path);
     let updated = {
         let collection = find_mut(&mut collections, id)?;
         if collection.member_index(member_id).is_none() {
-            return Err("That title is not in this collection".to_string());
+            return Err(ServiceError::Message(
+                "That title is not in this collection".to_string(),
+            ));
         }
         // An edge move is a persisted no-op (still Ok): the stored
         // order simply does not change.
@@ -671,7 +674,7 @@ fn move_member_in(
     Ok(updated)
 }
 
-fn toggle_member_in(path: &Path, id: &str, media: &MediaRef) -> Result<Collection, String> {
+fn toggle_member_in(path: &Path, id: &str, media: &MediaRef) -> Result<Collection> {
     let mut collections = list_from(path);
     let updated = {
         let collection = find_mut(&mut collections, id)?;
@@ -685,9 +688,12 @@ fn toggle_member_in(path: &Path, id: &str, media: &MediaRef) -> Result<Collectio
 /// Create an empty collection for this process and persist it.
 ///
 /// # Errors
-/// An invalid profile/containment failure, a blank/overlong name, the
-/// [`MAX_COLLECTIONS`] limit, or a write failure.
-pub fn create(name: &str) -> Result<Collection, String> {
+/// `ServiceError::Message` for a blank/overlong name or the
+/// [`MAX_COLLECTIONS`] limit, `ServiceError::InvalidProfile` when
+/// `$PLAYR_PROFILE` is explicitly invalid, `ServiceError::Containment`
+/// when profile containment refuses the path, or `ServiceError::Io` /
+/// `ServiceError::Json` when the file cannot be written.
+pub fn create(name: &str) -> Result<Collection> {
     with_mutation_path(|path| create_in(path, name))
 }
 
@@ -695,18 +701,21 @@ pub fn create(name: &str) -> Result<Collection, String> {
 /// "New collection" action) and persist it in one write.
 ///
 /// # Errors
-/// As [`create`], plus the member-validation errors of
-/// [`Collection::add_member`].
-pub fn create_with_member(name: &str, media: &MediaRef) -> Result<Collection, String> {
+/// As [`create`], plus the `ServiceError::Message` member-validation
+/// errors of [`Collection::add_member`].
+pub fn create_with_member(name: &str, media: &MediaRef) -> Result<Collection> {
     with_mutation_path(|path| create_with_member_in(path, name, media))
 }
 
 /// Rename the collection `id` and persist it.
 ///
 /// # Errors
-/// Invalid profile/containment, unknown id, a blank/overlong name, or
-/// a write failure.
-pub fn rename(id: &str, name: &str) -> Result<Collection, String> {
+/// `ServiceError::Message` for an unknown id or a blank/overlong name,
+/// `ServiceError::InvalidProfile` when `$PLAYR_PROFILE` is explicitly
+/// invalid, `ServiceError::Containment` when profile containment
+/// refuses the path, or `ServiceError::Io` / `ServiceError::Json` when
+/// the file cannot be written.
+pub fn rename(id: &str, name: &str) -> Result<Collection> {
     with_mutation_path(|path| rename_in(path, id, name))
 }
 
@@ -714,26 +723,37 @@ pub fn rename(id: &str, name: &str) -> Result<Collection, String> {
 /// files and other profiles are never touched.
 ///
 /// # Errors
-/// Invalid profile/containment, unknown id, or a write failure.
-pub fn delete(id: &str) -> Result<(), String> {
+/// `ServiceError::Message` for an unknown id,
+/// `ServiceError::InvalidProfile` when `$PLAYR_PROFILE` is explicitly
+/// invalid, `ServiceError::Containment` when profile containment
+/// refuses the path, or `ServiceError::Io` / `ServiceError::Json` when
+/// the file cannot be written.
+pub fn delete(id: &str) -> Result<()> {
     with_mutation_path(|path| delete_in(path, id))
 }
 
 /// Append `media` to the collection `id` and persist.
 ///
 /// # Errors
-/// Invalid profile/containment, unknown collection, duplicate
-/// membership, member-limit/validation errors, or a write failure.
-pub fn add_member(id: &str, media: &MediaRef) -> Result<Collection, String> {
+/// `ServiceError::Message` for an unknown collection, duplicate
+/// membership, or member-limit/validation errors,
+/// `ServiceError::InvalidProfile` when `$PLAYR_PROFILE` is explicitly
+/// invalid, `ServiceError::Containment` when profile containment
+/// refuses the path, or `ServiceError::Io` / `ServiceError::Json` when
+/// the file cannot be written.
+pub fn add_member(id: &str, media: &MediaRef) -> Result<Collection> {
     with_mutation_path(|path| add_member_in(path, id, media))
 }
 
 /// Remove `member_id` from the collection `id` and persist.
 ///
 /// # Errors
-/// Invalid profile/containment, unknown collection or member, or a
-/// write failure.
-pub fn remove_member(id: &str, member_id: &str) -> Result<Collection, String> {
+/// `ServiceError::Message` for an unknown collection or member,
+/// `ServiceError::InvalidProfile` when `$PLAYR_PROFILE` is explicitly
+/// invalid, `ServiceError::Containment` when profile containment
+/// refuses the path, or `ServiceError::Io` / `ServiceError::Json` when
+/// the file cannot be written.
+pub fn remove_member(id: &str, member_id: &str) -> Result<Collection> {
     with_mutation_path(|path| remove_member_in(path, id, member_id))
 }
 
@@ -742,13 +762,12 @@ pub fn remove_member(id: &str, member_id: &str) -> Result<Collection, String> {
 /// the unchanged order.
 ///
 /// # Errors
-/// Invalid profile/containment, unknown collection or member, or a
-/// write failure.
-pub fn move_member(
-    id: &str,
-    member_id: &str,
-    direction: MoveDirection,
-) -> Result<Collection, String> {
+/// `ServiceError::Message` for an unknown collection or member,
+/// `ServiceError::InvalidProfile` when `$PLAYR_PROFILE` is explicitly
+/// invalid, `ServiceError::Containment` when profile containment
+/// refuses the path, or `ServiceError::Io` / `ServiceError::Json` when
+/// the file cannot be written.
+pub fn move_member(id: &str, member_id: &str, direction: MoveDirection) -> Result<Collection> {
     with_mutation_path(|path| move_member_in(path, id, member_id, direction))
 }
 
@@ -756,9 +775,13 @@ pub fn move_member(
 /// and persist.
 ///
 /// # Errors
-/// Invalid profile/containment, unknown collection, member-limit/
-/// validation errors on the add path, or a write failure.
-pub fn toggle_member(id: &str, media: &MediaRef) -> Result<Collection, String> {
+/// `ServiceError::Message` for an unknown collection or member-limit/
+/// validation errors on the add path, `ServiceError::InvalidProfile`
+/// when `$PLAYR_PROFILE` is explicitly invalid,
+/// `ServiceError::Containment` when profile containment refuses the
+/// path, or `ServiceError::Io` / `ServiceError::Json` when the file
+/// cannot be written.
+pub fn toggle_member(id: &str, media: &MediaRef) -> Result<Collection> {
     with_mutation_path(|path| toggle_member_in(path, id, media))
 }
 
@@ -766,6 +789,7 @@ pub fn toggle_member(id: &str, media: &MediaRef) -> Result<Collection, String> {
 mod tests {
     use std::fs;
 
+    use super::super::corrupt_backups;
     use super::*;
 
     fn media(id: &str, title: &str) -> MediaRef {
@@ -780,28 +804,6 @@ mod tests {
 
     fn ids(collection: &Collection) -> Vec<&str> {
         collection.member_ids()
-    }
-
-    /// Sibling `.corrupt-*.bak` files for `file_name` inside `dir`, sorted.
-    fn corrupt_backups(dir: &Path, file_name: &str) -> Vec<PathBuf> {
-        let prefix = format!("{file_name}.corrupt-");
-        let mut backups: Vec<PathBuf> = fs::read_dir(dir)
-            .expect("read dir")
-            .filter_map(Result::ok)
-            .map(|entry| entry.path())
-            .filter(|path| {
-                path.file_name()
-                    .and_then(|name| name.to_str())
-                    .is_some_and(|name| {
-                        name.starts_with(&prefix)
-                            && std::path::Path::new(name)
-                                .extension()
-                                .is_some_and(|ext| ext == "bak")
-                    })
-            })
-            .collect();
-        backups.sort();
-        backups
     }
 
     fn alice_path(dir: &Path) -> PathBuf {
@@ -834,7 +836,10 @@ mod tests {
         // Duplicate membership is rejected deterministically.
         let error = add_member_in(&path, &created.id, &media("a", "Alpha"))
             .expect_err("duplicate rejected");
-        assert!(error.contains("already"), "{error}");
+        assert!(
+            matches!(&error, ServiceError::Message(text) if text.contains("already")),
+            "{error:?}"
+        );
         assert_eq!(ids(&list_from(&path)[0]), ["a", "b", "c"]);
 
         // Reorder: c up twice (second is the edge no-op), a down once.
@@ -959,7 +964,10 @@ mod tests {
             .collect();
         save_to(&path, &seeded).expect("seed at limit");
         let error = create_in(&path, "One Too Many").expect_err("collection limit");
-        assert!(error.contains("at most"), "{error}");
+        assert!(
+            matches!(&error, ServiceError::Message(text) if text.contains("at most")),
+            "{error:?}"
+        );
         assert_eq!(list_from(&path).len(), MAX_COLLECTIONS);
 
         // Member limit: 1000 pure adds pass, the 1001st is rejected.
@@ -977,7 +985,10 @@ mod tests {
         let error = collection
             .add_member(&media("overflow", "Title"))
             .expect_err("member limit");
-        assert!(error.contains("at most"), "{error}");
+        assert!(
+            matches!(&error, ServiceError::Message(text) if text.contains("at most")),
+            "{error:?}"
+        );
         assert_eq!(collection.members.len(), MAX_MEMBERS_PER_COLLECTION);
     }
 
@@ -1129,6 +1140,10 @@ mod tests {
 
         let result = save_to(&path, &[]);
         assert!(result.is_err(), "symlinked profile dir must be rejected");
+        assert!(
+            matches!(result, Err(ServiceError::Containment(_))),
+            "symlinked profile dir must fail with Containment: {result:?}"
+        );
         assert!(
             !outside.path().join("vistora-collections.json").exists(),
             "no write may escape through the symlink"

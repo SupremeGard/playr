@@ -3816,7 +3816,7 @@ impl VistoraView {
                             format!("Removed “{}” from “{}”", media.title, collection.name)
                         });
                     }
-                    Err(message) => self.set_status_error(message),
+                    Err(message) => self.set_status_error(message.to_string()),
                 }
             }
             CollectionAction::Open(collection_id) => {
@@ -3868,7 +3868,7 @@ impl VistoraView {
                         self.reload_collections();
                         self.set_status(format!("Removed “{title}” from “{}”", collection.name));
                     }
-                    Err(message) => self.set_status_error(message),
+                    Err(message) => self.set_status_error(message.to_string()),
                 }
             }
             CollectionAction::MoveMember(collection_id, member_id, direction) => {
@@ -3883,7 +3883,7 @@ impl VistoraView {
                         };
                         self.set_status(format!("Moved “{title}” {verb} in “{}”", collection.name));
                     }
-                    Err(message) => self.set_status_error(message),
+                    Err(message) => self.set_status_error(message.to_string()),
                 }
             }
         }
@@ -3915,7 +3915,7 @@ impl VistoraView {
                     None => format!("Created collection “{}”", created.name),
                 });
             }
-            Err(message) => self.set_status_error(message),
+            Err(message) => self.set_status_error(message.to_string()),
         }
     }
 
@@ -3932,7 +3932,7 @@ impl VistoraView {
                 self.reload_collections();
                 self.set_status(format!("Renamed collection to “{}”", renamed.name));
             }
-            Err(message) => self.set_status_error(message),
+            Err(message) => self.set_status_error(message.to_string()),
         }
     }
 
@@ -3958,7 +3958,7 @@ impl VistoraView {
                         self.navigate_to_page(Page::Library, cx);
                     }
                 }
-                Err(message) => self.set_status_error(message),
+                Err(message) => self.set_status_error(message.to_string()),
             }
         } else {
             self.set_status("Choose “Delete collection” first");
