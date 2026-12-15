@@ -2606,6 +2606,18 @@ struct PlayerShellState {
     serve_generation: u64,
 }
 
+/// Snapshot of one embedded session's recordable facts (#84 slice 30), extracted before the background record spawn.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct SessionFacts {
+    title: String,
+    episode_label: Option<String>,
+    tmdb_id: Option<String>,
+    genres: Vec<String>,
+    subtitle_pref: Option<crate::history::SubtitlePref>,
+    position: u64,
+    facts: history_service::PlayFacts,
+}
+
 /// Outcome of consuming a pending stored audio-track seed on a
 /// polled snapshot (#84): `Pending` keeps the seed armed,
 /// `Applied(index)` selected that track, `Cleared` consumed the
@@ -3363,6 +3375,75 @@ impl PlayerShellState {
         self.player_audio_track_seed_pending = false;
         Some(index)
     }
+
+    /// Snapshot this session's recordable facts (#84 slice 30):
+    /// `None` without media. Verbatim from `record_facts_inner`:
+    /// duration only when the player reported a positive one,
+    /// completion only when the ended latch fired (external
+    /// sessions never reach the recording hook, so no completion is
+    /// ever inferred from process exit), and watched time from the
+    /// session start instant (`0` when unavailable).
+    fn session_facts(&self, ui: &PlayerUiState, now: Instant) -> Option<SessionFacts> {
+        let media = self.player_media.as_ref()?;
+        // Explicit subtitle intent this session (toggle/delay/size
+        // touches only; an auto-chosen track records nothing).
+        let subtitle_pref = super::services::subtitle_service::explicit_subtitle_pref(
+            self.player_subtitle_explicit,
+            ui.subtitles_enabled,
+            self.player_subtitle_lang.as_deref(),
+        );
+        let position =
+            Duration::try_from_secs_f64(ui.position_secs.clamp(0.0, Duration::MAX.as_secs_f64()))
+                .map_or(0, |duration| duration.as_secs());
+        Some(SessionFacts {
+            title: media.title.clone(),
+            episode_label: media.episode_label.clone(),
+            tmdb_id: media.external_ids.tmdb.clone(),
+            genres: media.genres.clone(),
+            subtitle_pref,
+            position,
+            facts: history_service::PlayFacts {
+                duration_secs: known_duration_secs(ui.duration_secs),
+                completed: self.player_completed.then_some(true),
+                watched_secs: watched_secs_since(self.player_session_started_at, now),
+            },
+        })
+    }
+
+    /// Whether this session's facts should be recorded (#84 slice 30):
+    /// superseding plays additionally require a session start, via
+    /// [`should_record_outgoing_facts`]; closes use
+    /// [`close_player_should_record_history`].
+    fn is_recordable(&self, ui: &PlayerUiState, superseding: bool) -> bool {
+        if superseding {
+            should_record_outgoing_facts(
+                self.player_session_started_at.is_some(),
+                self.served_player.is_some(),
+                self.player_webview.is_some(),
+                ui.position_secs,
+            )
+        } else {
+            close_player_should_record_history(
+                self.served_player.is_some(),
+                self.player_webview.is_some(),
+                ui.position_secs,
+            )
+        }
+    }
+
+    /// Capture the page Back should return to (#84 slice 30): a
+    /// Player page never overwrites the original origin, so
+    /// superseding plays keep where playback first started.
+    const fn capture_return_page(&mut self, current: Page) {
+        if !matches!(current, Page::Player) {
+            self.player_return_page = Some(current);
+        }
+    }
+
+    /// Take the captured return page (#84 slice 30), one-shot.
+    const fn take_return_page(&mut self) -> Option<Page> {
+        self.player_return_page.take()
+    }
 }
 
 /// Reduce one seek-bar drag event (#84 slice 28): when seek
@@ -3590,6 +3671,52 @@ impl SettingsFormState {
             Err(error) => format!("Storage operation failed: {error}"),
         });
         result.is_ok()
+    }
+
+    /// Apply a session's volume/muted to settings (#84 slice 30),
+    /// sanitizing the volume exactly as the shell's
+    /// `persist_player_volume_muted` did.
+    const fn apply_volume_muted(&mut self, volume: f32, muted: bool) {
+        self.settings.player_volume = settings_service::sanitize_player_volume(volume);
+        self.settings.player_muted = muted;
+    }
+
+    /// Apply a newly cycled playback speed to settings (#84 slice 30),
+    /// sanitizing it exactly as `persist_playback_speed` did.
+    const fn apply_playback_speed(&mut self, speed: f32) {
+        self.settings.playback_speed = settings_service::sanitize_playback_speed(speed);
+    }
+
+    /// Store an explicit subtitle-size choice (#84 slice 30) via
+    /// [`store_subtitle_size_pref`].
+    const fn apply_subtitle_size_pref(&mut self, size: u32) {
+        store_subtitle_size_pref(&mut self.settings, size);
+    }
+
+    /// Store an explicit subtitle-delay choice (#84 slice 30) via
+    /// [`store_subtitle_delay_pref`].
+    fn apply_subtitle_delay_pref(&mut self, delay: f64) {
+        store_subtitle_delay_pref(&mut self.settings, delay);
+    }
+
+    /// Store an explicit audio-track choice (#84 slice 30) via
+    /// [`store_audio_track_pref`].
+    const fn apply_audio_track_pref(&mut self, index: usize) {
+        store_audio_track_pref(&mut self.settings, index);
+    }
+
+    /// Store the active catalog filters (#84 slice 30), normalized
+    /// exactly as `persist_catalog_filters` did.
+    fn apply_catalog_filters(&mut self, filters: &CatalogFilters) {
+        self.settings.catalog_filters = filters.normalized();
+    }
+
+    /// Save `filters` as a named preset (#84 slice 30), returning
+    /// whether the preset list changed — exactly the
+    /// [`upsert_filter_preset`] result the shell's
+    /// `persist_filter_preset` gated its quiet save on.
+    fn apply_filter_preset(&mut self, name: &str, filters: CatalogFilters) -> bool {
+        upsert_filter_preset(&mut self.settings.filter_presets, name, filters)
     }
 }
 
@@ -6000,9 +6127,7 @@ impl VistoraView {
         // Remember where Back should land (#38): the page playback
         // starts from. Superseding plays from the Player page itself
         // (autoplay-next, Next/Prev) keep the original origin.
-        if self.page != Page::Player {
-            self.player_ctl.player_return_page = Some(self.page);
-        }
+        self.player_ctl.capture_return_page(self.page);
         let mode = self.settings_ctl.settings.playback_mode;
         // Unprobed at dispatch: an embeddable container reads
         // `Unchecked` here, never verified-`Embeddable` (see
@@ -6918,67 +7043,28 @@ impl VistoraView {
         if self.profiles_ctl.profile_boot_error.is_some() {
             return;
         }
-        let recordable = if superseding {
-            should_record_outgoing_facts(
-                self.player_ctl.player_session_started_at.is_some(),
-                self.player_ctl.served_player.is_some(),
-                self.player_ctl.player_webview.is_some(),
-                self.player_state.position_secs,
-            )
-        } else {
-            close_player_should_record_history(
-                self.player_ctl.served_player.is_some(),
-                self.player_ctl.player_webview.is_some(),
-                self.player_state.position_secs,
-            )
-        };
-        if !recordable {
+        if !self
+            .player_ctl
+            .is_recordable(&self.player_state, superseding)
+        {
             return;
         }
-        let Some(media) = self.player_ctl.player_media.as_ref() else {
+        let Some(facts) = self
+            .player_ctl
+            .session_facts(&self.player_state, Instant::now())
+        else {
             return;
-        };
-        // Explicit subtitle intent this session (toggle/delay/size
-        // touches only; an auto-chosen track records nothing).
-        let subtitle_pref = super::services::subtitle_service::explicit_subtitle_pref(
-            self.player_ctl.player_subtitle_explicit,
-            self.player_state.subtitles_enabled,
-            self.player_ctl.player_subtitle_lang.as_deref(),
-        );
-        let title = media.title.clone();
-        let episode_label = media.episode_label.clone();
-        let tmdb_id = media.external_ids.tmdb.clone();
-        let genres = media.genres.clone();
-        let position = std::time::Duration::try_from_secs_f64(
-            self.player_state
-                .position_secs
-                .clamp(0.0, std::time::Duration::MAX.as_secs_f64()),
-        )
-        .map_or(0, |duration| duration.as_secs());
-        // Playback facts from state already known here (#53):
-        // duration only when the player reported a positive one,
-        // completion only when the ended latch fired (external
-        // sessions never reach this hook, so no completion is ever
-        // inferred from process exit), and watched time from the
-        // session start instant (0 when timing is unavailable).
-        let facts = history_service::PlayFacts {
-            duration_secs: known_duration_secs(self.player_state.duration_secs),
-            completed: self.player_ctl.player_completed.then_some(true),
-            watched_secs: watched_secs_since(
-                self.player_ctl.player_session_started_at,
-                Instant::now(),
-            ),
         };
         let task = cx.spawn(async move |this, cx| {
             cx.background_spawn(async move {
                 history_service::record_play_with_facts(
-                    &title,
-                    episode_label.as_deref(),
-                    position,
-                    tmdb_id.as_deref(),
-                    &genres,
-                    subtitle_pref,
-                    facts,
+                    &facts.title,
+                    facts.episode_label.as_deref(),
+                    facts.position,
+                    facts.tmdb_id.as_deref(),
+                    &facts.genres,
+                    facts.subtitle_pref,
+                    facts.facts,
                 );
             })
             .await;
@@ -7040,9 +7126,8 @@ impl VistoraView {
         if self.player_ctl.player_media.is_none() {
             return;
         }
-        self.settings_ctl.settings.player_volume =
-            settings_service::sanitize_player_volume(self.player_state.volume);
-        self.settings_ctl.settings.player_muted = self.player_state.muted;
+        let (volume, muted) = (self.player_state.volume, self.player_state.muted);
+        self.settings_ctl.apply_volume_muted(volume, muted);
         self.save_player_settings_quiet();
     }
 
@@ -7050,8 +7135,7 @@ impl VistoraView {
     /// on the CycleSpeed press (see [`Self::persist_player_volume_muted`]
     /// for why speed differs from volume/muted).
     fn persist_playback_speed(&mut self, speed: f32) {
-        self.settings_ctl.settings.playback_speed =
-            settings_service::sanitize_playback_speed(speed);
+        self.settings_ctl.apply_playback_speed(speed);
         self.save_player_settings_quiet();
     }
 
@@ -7061,17 +7145,17 @@ impl VistoraView {
     /// speculatively on session open. The per-title subtitle-pref
     /// intent flag is set by the command handlers, unchanged.
     fn persist_subtitle_size(&mut self, size: u32) {
-        store_subtitle_size_pref(&mut self.settings_ctl.settings, size);
+        self.settings_ctl.apply_subtitle_size_pref(size);
         self.save_player_settings_quiet();
     }
 
     fn persist_subtitle_delay(&mut self, delay: f64) {
-        store_subtitle_delay_pref(&mut self.settings_ctl.settings, delay);
+        self.settings_ctl.apply_subtitle_delay_pref(delay);
         self.save_player_settings_quiet();
     }
 
     fn persist_audio_track(&mut self, index: usize) {
-        store_audio_track_pref(&mut self.settings_ctl.settings, index);
+        self.settings_ctl.apply_audio_track_pref(index);
         self.save_player_settings_quiet();
     }
 
@@ -7085,7 +7169,8 @@ impl VistoraView {
         if self.profiles_ctl.pin_gate.is_some() || self.profiles_ctl.profile_boot_error.is_some() {
             return;
         }
-        self.settings_ctl.settings.catalog_filters = self.explore_ctl.catalog_filters.normalized();
+        self.settings_ctl
+            .apply_catalog_filters(&self.explore_ctl.catalog_filters);
         self.save_player_settings_quiet();
     }
 
@@ -7095,11 +7180,7 @@ impl VistoraView {
         if self.profiles_ctl.pin_gate.is_some() || self.profiles_ctl.profile_boot_error.is_some() {
             return;
         }
-        if upsert_filter_preset(
-            &mut self.settings_ctl.settings.filter_presets,
-            name,
-            filters,
-        ) {
+        if self.settings_ctl.apply_filter_preset(name, filters) {
             self.save_player_settings_quiet();
         }
     }
@@ -7427,7 +7508,7 @@ impl VistoraView {
                     self.set_player_fullscreen(window, false);
                 } else {
                     let return_page =
-                        resolve_player_return_page(self.player_ctl.player_return_page.take());
+                        resolve_player_return_page(self.player_ctl.take_return_page());
                     self.close_player(cx);
                     self.page = return_page;
                 }
@@ -7482,7 +7563,7 @@ impl VistoraView {
                     self.player_ctl.external_launch_in_progress,
                 ) {
                     let return_page =
-                        resolve_player_return_page(self.player_ctl.player_return_page.take());
+                        resolve_player_return_page(self.player_ctl.take_return_page());
                     self.close_player(cx);
                     self.page = return_page;
                 }
@@ -11849,6 +11930,194 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "vistora-tests")]
+    #[gpui_kit::test]
+    fn settings_apply_volume_muted_sanitizes_and_sets_muted(cx: &mut gpui_kit::TestAppContext) {
+        let mut state = settings_form_state_fixture(cx);
+
+        state.apply_volume_muted(2.0, true);
+        assert_eq!(
+            state.settings.player_volume, 1.0,
+            "volume above 1.0 clamps to 1.0"
+        );
+        assert!(state.settings.player_muted, "muted is stored verbatim");
+
+        state.apply_volume_muted(f32::NAN, false);
+        assert_eq!(
+            state.settings.player_volume, 1.0,
+            "non-finite volume falls back to the 1.0 default"
+        );
+        assert!(!state.settings.player_muted, "unmuted is stored verbatim");
+
+        state.apply_volume_muted(-1.0, false);
+        assert_eq!(
+            state.settings.player_volume, 0.0,
+            "negative volume clamps to 0.0"
+        );
+    }
+
+    #[cfg(feature = "vistora-tests")]
+    #[gpui_kit::test]
+    fn settings_apply_playback_speed_sanitizes(cx: &mut gpui_kit::TestAppContext) {
+        let mut state = settings_form_state_fixture(cx);
+
+        state.apply_playback_speed(99.0);
+        assert_eq!(
+            state.settings.playback_speed, 4.0,
+            "speed above the bridge range clamps to 4.0"
+        );
+        state.apply_playback_speed(0.0);
+        assert_eq!(
+            state.settings.playback_speed, 0.25,
+            "speed below the bridge range clamps to 0.25"
+        );
+        state.apply_playback_speed(f32::NAN);
+        assert_eq!(
+            state.settings.playback_speed, 1.0,
+            "non-finite speed falls back to the 1.0 default"
+        );
+        state.apply_playback_speed(1.5);
+        assert_eq!(
+            state.settings.playback_speed, 1.5,
+            "an in-range speed is stored verbatim"
+        );
+    }
+
+    #[cfg(feature = "vistora-tests")]
+    #[gpui_kit::test]
+    fn settings_apply_subtitle_and_audio_prefs_store_sanitized(cx: &mut gpui_kit::TestAppContext) {
+        let mut state = settings_form_state_fixture(cx);
+
+        state.apply_subtitle_size_pref(999);
+        assert_eq!(
+            state.settings.subtitle_size, 300,
+            "subtitle size clamps to the 300 ceiling"
+        );
+        state.apply_subtitle_size_pref(10);
+        assert_eq!(
+            state.settings.subtitle_size, 50,
+            "subtitle size clamps to the 50 floor"
+        );
+
+        state.apply_subtitle_delay_pref(0.26);
+        assert_eq!(
+            state.settings.subtitle_delay_secs, 0.5,
+            "subtitle delay snaps to the 0.5s grid"
+        );
+        state.apply_subtitle_delay_pref(-99.0);
+        assert_eq!(
+            state.settings.subtitle_delay_secs, -10.0,
+            "subtitle delay clamps to -10.0"
+        );
+
+        state.apply_audio_track_pref(2);
+        assert_eq!(
+            state.settings.audio_track,
+            Some(2),
+            "the chosen audio track index is stored"
+        );
+    }
+
+    #[cfg(feature = "vistora-tests")]
+    #[gpui_kit::test]
+    fn settings_apply_catalog_filters_normalizes(cx: &mut gpui_kit::TestAppContext) {
+        let mut state = settings_form_state_fixture(cx);
+        let filters = super::CatalogFilters {
+            genres: vec![
+                " Drama ".to_string(),
+                " ".to_string(),
+                "drama".to_string(),
+                "Comedy".to_string(),
+            ],
+            min_rating: Some(99.0),
+            min_seeds: -5,
+            query: " dark ".to_string(),
+            ..super::CatalogFilters::default()
+        };
+
+        state.apply_catalog_filters(&filters);
+
+        assert_eq!(
+            state.settings.catalog_filters.genres,
+            ["Drama".to_string(), "Comedy".to_string()],
+            "genres are trimmed, blank-dropped, and case-insensitively deduped"
+        );
+        assert_eq!(
+            state.settings.catalog_filters.min_rating,
+            Some(10.0),
+            "min_rating clamps to 10.0"
+        );
+        assert_eq!(
+            state.settings.catalog_filters.min_seeds, 0,
+            "a negative min_seeds floor raises to 0"
+        );
+        assert_eq!(
+            state.settings.catalog_filters.query, " dark ",
+            "the query is preserved verbatim by normalization"
+        );
+    }
+
+    #[cfg(feature = "vistora-tests")]
+    #[gpui_kit::test]
+    fn settings_apply_filter_preset_upserts_and_reports_change(cx: &mut gpui_kit::TestAppContext) {
+        let mut state = settings_form_state_fixture(cx);
+        let drama = super::CatalogFilters {
+            genres: vec![" Drama ".to_string()],
+            ..super::CatalogFilters::default()
+        };
+
+        assert!(
+            state.apply_filter_preset("  Movie Night ", drama),
+            "a new preset reports a change"
+        );
+        assert_eq!(
+            state.settings.filter_presets.len(),
+            1,
+            "the new preset is stored"
+        );
+        assert_eq!(
+            state.settings.filter_presets[0].name, "Movie Night",
+            "the preset name is trimmed"
+        );
+        assert_eq!(
+            state.settings.filter_presets[0].filters.genres,
+            ["Drama".to_string()],
+            "the preset filters are normalized on save"
+        );
+
+        let comedy = super::CatalogFilters {
+            genres: vec!["Comedy".to_string()],
+            ..super::CatalogFilters::default()
+        };
+        assert!(
+            state.apply_filter_preset("movie night", comedy.clone()),
+            "re-saving under a differently cased same name reports a change"
+        );
+        assert_eq!(
+            state.settings.filter_presets.len(),
+            1,
+            "a case-insensitive duplicate replaces, latest casing wins"
+        );
+        assert_eq!(
+            state.settings.filter_presets[0].name, "movie night",
+            "the latest casing is kept"
+        );
+
+        assert!(
+            !state.apply_filter_preset("movie night", comedy),
+            "re-saving the identical preset reports no change"
+        );
+        assert!(
+            !state.apply_filter_preset("   ", super::CatalogFilters::default()),
+            "a blank name changes nothing"
+        );
+        assert_eq!(
+            state.settings.filter_presets.len(),
+            1,
+            "blank and unchanged saves leave the list alone"
+        );
+    }
+
     fn pin_gate_fixture() -> super::PinGateState {
         super::PinGateState {
             slug: "alice".to_string(),
@@ -14241,6 +14510,164 @@ mod tests {
             player_subtitle_explicit: false,
             serve_generation: 0,
         }
+    }
+
+    #[test]
+    fn player_ctl_session_facts_none_without_media_and_snapshots_media() {
+        use crate::history::SubtitlePref;
+
+        let now = Instant::now();
+        let mut state = player_shell_state_fixture();
+        let ui = PlayerUiState::default();
+        assert!(
+            state.session_facts(&ui, now).is_none(),
+            "no media means no facts to record"
+        );
+
+        let mut media = MediaRef {
+            title: "Dark".to_string(),
+            episode_label: Some("S01E02".to_string()),
+            genres: vec!["Drama".to_string(), "Sci-Fi".to_string()],
+            ..MediaRef::default()
+        };
+        media.external_ids.tmdb = Some("1399".to_string());
+        state.player_media = Some(media);
+        state.player_subtitle_explicit = true;
+        state.player_subtitle_lang = Some("en".to_string());
+        state.player_completed = true;
+        state.player_session_started_at = Some(
+            now.checked_sub(Duration::from_secs(90))
+                .expect("ninety seconds before now is representable"),
+        );
+
+        let ui = PlayerUiState {
+            position_secs: 65.5,
+            duration_secs: 0.0,
+            subtitles_enabled: true,
+            ..PlayerUiState::default()
+        };
+        let facts = state
+            .session_facts(&ui, now)
+            .expect("media present yields facts");
+        assert_eq!(facts.title, "Dark", "title cloned from the media");
+        assert_eq!(
+            facts.episode_label.as_deref(),
+            Some("S01E02"),
+            "episode label cloned from the media"
+        );
+        assert_eq!(
+            facts.tmdb_id.as_deref(),
+            Some("1399"),
+            "tmdb id cloned from the media external ids"
+        );
+        assert_eq!(
+            facts.genres,
+            ["Drama".to_string(), "Sci-Fi".to_string()],
+            "genres cloned from the media"
+        );
+        assert_eq!(
+            facts.subtitle_pref,
+            Some(SubtitlePref::Lang("en".to_string())),
+            "explicit enabled subtitles with a lang record that lang"
+        );
+        assert_eq!(facts.position, 65, "position floors to whole seconds");
+        assert_eq!(
+            facts.facts,
+            super::history_service::PlayFacts {
+                duration_secs: None,
+                completed: Some(true),
+                watched_secs: 90,
+            },
+            "unknown duration stays absent, completion is latched, watched is elapsed"
+        );
+    }
+
+    #[test]
+    fn player_ctl_is_recordable_matrix() {
+        let mut state = player_shell_state_fixture();
+        let ui = PlayerUiState {
+            position_secs: 120.0,
+            ..PlayerUiState::default()
+        };
+        let ui_zero = PlayerUiState {
+            position_secs: 0.0,
+            ..PlayerUiState::default()
+        };
+        // Close with neither a served handle nor a WebView is an
+        // external-only/fallback page: never records here. The
+        // WebView-plus-position branch cannot be built in this
+        // fixture (an Entity needs a context) and is covered by the
+        // `close_player_should_record_history` tests above.
+        assert!(
+            !state.is_recordable(&ui, false),
+            "close with neither served nor webview records nothing"
+        );
+        assert!(
+            !state.is_recordable(&ui, true),
+            "superseding without a session start records nothing"
+        );
+
+        state.served_player = Some(super::playback_service::ServeCloseHandle::none());
+        assert!(
+            state.is_recordable(&ui_zero, false),
+            "close with a served session records even at position 0"
+        );
+        assert!(
+            !state.is_recordable(&ui_zero, true),
+            "superseding a served session still needs the session start"
+        );
+        state.player_session_started_at = Some(Instant::now());
+        assert!(
+            state.is_recordable(&ui_zero, true),
+            "superseding requires (and is satisfied by) start plus served"
+        );
+        assert!(
+            state.is_recordable(&ui, true),
+            "superseding served session with a position records"
+        );
+
+        state.served_player = None;
+        assert!(
+            !state.is_recordable(&ui, true),
+            "superseding with a start but neither served nor webview records nothing"
+        );
+        assert!(
+            !state.is_recordable(&ui, false),
+            "close with neither served nor webview records nothing"
+        );
+    }
+
+    #[test]
+    fn player_ctl_capture_and_take_return_page() {
+        use crate::vistora::navigation::Page;
+
+        let mut state = player_shell_state_fixture();
+        state.capture_return_page(Page::Player);
+        assert_eq!(
+            state.player_return_page, None,
+            "capturing the Player page is a no-op"
+        );
+
+        state.capture_return_page(Page::Details);
+        assert_eq!(
+            state.player_return_page,
+            Some(Page::Details),
+            "a non-Player page is captured as the return origin"
+        );
+        state.capture_return_page(Page::Player);
+        assert_eq!(
+            state.player_return_page,
+            Some(Page::Details),
+            "a Player capture keeps the preset origin"
+        );
+
+        assert_eq!(
+            state.take_return_page(),
+            Some(Page::Details),
+            "take returns the captured origin"
+        );
+        assert_eq!(state.player_return_page, None, "take empties the slot");
+        assert_eq!(state.take_return_page(), None, "a second take yields None");
     }
 
     #[test]
