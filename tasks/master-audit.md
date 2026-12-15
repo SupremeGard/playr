@@ -6,6 +6,31 @@ incl. uncommitted fixes (moderation resolved-gating, handoff, remux cleanup, CI 
 Skills: planning-and-task-breakdown, api-and-interface-design, frontend-ui-engineering,
 performance-optimization, security-and-hardening, doubt-driven-development.
 
+## Post-#90 annotations (2026-12-15)
+
+Dated snapshot below is unchanged; the claims it makes about `kind` are
+superseded as follows (line refs are to the original snapshot numbering):
+
+- §3 "kind is free String with 4 value-sets" (was :43) → structured
+  `MediaKind`-primary: `MediaRef`, `WatchlistItem`, `HistoryItem`,
+  `RatingItem`, `CollectionMember`, and `WatchedSignal` carry structured
+  `kind` (`RatingSignal` remains label-only); sibling persisted/display
+  `kind_label` strings remain via `kind_label_for`/`from_legacy_label`.
+- §3 "as Movie kind" recording (was :51) and §3 Series "Movie-kind
+  recording" (was :65) → episode-aware recording since P1-1;
+  `HistoryItem.kind` structured (#90 slice 2).
+- §5 "stringly kind" (was :88) → label-persisted sibling `kind_label`
+  strings with structured `MediaKind` primary; `episode_label` still
+  string-parsed.
+- §8 "MediaKind/ExternalIds additive" roadmap line (was :127) → DONE,
+  #90 complete 1172a3f; `MediaRef` structured-only, siblings keep
+  `kind_label` JSON.
+- §10 P1-7 "MediaKind enum + kind_label shim" (was :162) → DONE;
+  `MediaRef` has no `kind_label` field; sibling DTOs keep
+  persisted/display `kind_label` via `kind_label_for`/`from_legacy_label`
+  (Generic `WatchedSignal` fallback + `RatingSignal` label-only remain).
+- Phase 1 progress "Next: … P1-7 MediaKind" (was :178) → P1-7 done.
+
 ## 1. Existing architecture map
 - CLI: `run.rs` orchestration (classify → local/magnet/direct/yt-dlp/search → play/download/serve/pipe);
   `media.rs` classification+selectors; `engine.rs` (Knaben→YTS/1337x torrent group, Archive fallback);

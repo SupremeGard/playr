@@ -204,7 +204,7 @@ impl StructuredQuery {
     }
 
     /// Kind constraint, via the shared `KindFilter` semantics.
-    fn kind_passes(&self, media: &MediaRef) -> bool {
+    const fn kind_passes(&self, media: &MediaRef) -> bool {
         match self.kind {
             None => true,
             Some(QueryKind::Movie) => KindFilter::Movies.allows(media),

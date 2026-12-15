@@ -80,8 +80,9 @@ pub struct RatingItem {
     /// `MediaRef::kind` structured kind; loaded from the legacy
     /// `kind_label` via [`MediaKind::from_legacy_label`],
     /// [`MediaKind::Generic`] when unrecognised/empty (lossy on
-    /// reload: e.g. `Episode`/`Season` read back as `Series`).
-    /// `kind_label` remains the only persisted/display string.
+    /// reload: `LocalVideo`/`ExternalRef` → `Movie`,
+    /// `Season`/`Episode` → `Series`). `kind_label` remains the only
+    /// persisted/display string.
     pub kind: MediaKind,
     /// Release year, when known.
     pub year: Option<i64>,

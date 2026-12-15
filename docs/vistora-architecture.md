@@ -251,9 +251,11 @@ decoder is written; the routes were evaluated as follows:
   its serve thread), `ExternalOnly`/`Unknown` closes the session and
   falls back to the normal external path, and a serve failure (VPN
   gate, engine disabled) is surfaced without retrying externally.
-  Embedded magnet plays record history on close
-  (`history_service::record_play`, movie kind — `MediaRef` carries no
-  numeric season/episode, so serve file-picking uses engine defaults).
+  Embedded plays record history on close via
+  `record_play_with_facts`, deriving Movie/Episode from
+  `episode_label`; MediaRef carries structured `MediaKind` +
+  `episode_label` string but no numeric season/episode fields, so
+  direct `serve_magnet` file-picking still uses engine defaults.
 - **Native decode (later, if needed):** libmpv render-to-texture or
   ffmpeg-frame piping, per the feasibility comparison in the Phase 9
   research notes. Both are substantially larger; neither is required

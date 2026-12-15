@@ -88,11 +88,7 @@ impl KindFilter {
     /// refs were labelled `series` before the enum). Other kinds
     /// (`Generic`, `LocalAudio`) pass only [`KindFilter::All`].
     #[must_use]
-    #[allow(
-        clippy::missing_const_for_fn,
-        reason = "const makes clippy flag the pure delegator query_translation::kind_passes as missing_const_for_fn"
-    )]
-    pub fn allows(&self, media: &MediaRef) -> bool {
+    pub const fn allows(&self, media: &MediaRef) -> bool {
         match self {
             KindFilter::All => true,
             KindFilter::Movies => matches!(
@@ -563,8 +559,7 @@ pub fn watched_key_tmdb(bucket: &str, tmdb_id: &str) -> String {
 
 /// TMDB bucket for a ref's watched key, from the structured kind
 /// only: the movie family buckets as `movie`, the series family as
-/// `series`, and `LocalAudio` as `audio`. `Generic` has no bucket
-/// (`None`), whatever legacy label it carries.
+/// `series`, and `LocalAudio` as `audio`. `Generic` has no bucket (`None`).
 const fn tmdb_bucket(media: &MediaRef) -> Option<&'static str> {
     match media.kind {
         MediaKind::Movie | MediaKind::LocalVideo | MediaKind::ExternalRef => Some("movie"),
