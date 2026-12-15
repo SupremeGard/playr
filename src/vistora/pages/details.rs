@@ -48,7 +48,7 @@ pub type RatingHandler =
 /// Resume position for `episode_label` (`None` → the movie/non-episode
 /// `""` key) from a precomputed resume map, when it is over 3 seconds.
 /// Pure; the map is built by the caller (see
-/// `history_service::resume_positions_for_title`), so the page does no I/O.
+/// `history_service::resume_positions_from_items`), so the page does no I/O.
 fn resume_position(map: &HashMap<String, u64>, episode_label: Option<&str>) -> Option<u64> {
     map.get(episode_label.unwrap_or(""))
         .copied()

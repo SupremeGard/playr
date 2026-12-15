@@ -620,6 +620,12 @@ pub struct VistoraView {
     page_scroll: gpui_kit::ScrollHandle,
 
     selected: Option<MediaRef>,
+    /// Resume positions for the selected title, keyed as in
+    /// `history_service::resume_positions_from_items`: precomputed in
+    /// `open_details`, refreshed when a history load completes, and
+    /// read-only during rendering (issue #82) — rendering must not
+    /// load history from disk.
+    selected_resume_positions: std::collections::HashMap<String, u64>,
     local_copy: Option<String>,
     episodes_state: EpisodesState,
     diagnostics: Option<Diagnostics>,
@@ -2574,6 +2580,7 @@ impl VistoraView {
             notifications_open: false,
             page_scroll: gpui_kit::ScrollHandle::new(),
             selected: None,
+            selected_resume_positions: std::collections::HashMap::new(),
             local_copy: None,
             episodes_state: EpisodesState::Idle,
             diagnostics: None,
@@ -2972,6 +2979,14 @@ impl VistoraView {
                 .await;
             let _ = this.update(cx, |view, cx| {
                 view.history = items;
+                let selected_title = view.selected.as_ref().map(|s| s.title.clone());
+                let resume_positions = match selected_title {
+                    Some(title) => {
+                        history_service::resume_positions_from_items(&view.history, &title)
+                    }
+                    None => std::collections::HashMap::new(),
+                };
+                view.selected_resume_positions = resume_positions;
                 view.history_state = LoadState::Ready;
                 cx.notify();
             });
@@ -3553,6 +3568,9 @@ impl VistoraView {
 
     fn open_details(&mut self, media: &MediaRef, cx: &mut Context<Self>) {
         self.selected = Some(media.clone());
+        let resume_positions =
+            history_service::resume_positions_from_items(&self.history, &media.title);
+        self.selected_resume_positions = resume_positions;
         self.local_copy = None;
         self.episodes_state = if media.kind_label == "series" {
             EpisodesState::Loading
@@ -7488,43 +7506,35 @@ impl VistoraView {
             }
             Page::Explore => self.render_explore_page(handlers, columns, &watchlisted, cx),
             Page::Search => self.render_search_page(handlers, columns, &watchlisted, cx),
-            Page::Details => {
-                let resume_positions = self
-                    .selected
+            Page::Details => pages::details::render(
+                self.selected.as_ref(),
+                self.selected
                     .as_ref()
-                    .map_or_else(std::collections::HashMap::new, |media| {
-                        history_service::resume_positions_for_title(&media.title)
-                    });
-                pages::details::render(
-                    self.selected.as_ref(),
-                    self.selected
-                        .as_ref()
-                        .is_some_and(|media| self.watchlisted(&media.id)),
-                    self.selected
-                        .as_ref()
-                        .and_then(|media| ratings_service::rating_for(&self.ratings, media)),
-                    self.local_copy.as_deref(),
-                    match &self.episodes_state {
-                        EpisodesState::Ready(series) => Some(series),
-                        _ => None,
-                    },
-                    matches!(self.episodes_state, EpisodesState::Loading),
-                    match &self.episodes_state {
-                        EpisodesState::Failed(message) => Some(message.as_str()),
-                        _ => None,
-                    },
-                    &resume_positions,
-                    &self.collections,
-                    &self.collection_new_name_input,
-                    &handlers.collection_action,
-                    handlers.play.clone(),
-                    handlers.watch.clone(),
-                    handlers.rate.clone(),
-                    handlers.report.clone(),
-                    cx,
-                )
-                .into_any_element()
-            }
+                    .is_some_and(|media| self.watchlisted(&media.id)),
+                self.selected
+                    .as_ref()
+                    .and_then(|media| ratings_service::rating_for(&self.ratings, media)),
+                self.local_copy.as_deref(),
+                match &self.episodes_state {
+                    EpisodesState::Ready(series) => Some(series),
+                    _ => None,
+                },
+                matches!(self.episodes_state, EpisodesState::Loading),
+                match &self.episodes_state {
+                    EpisodesState::Failed(message) => Some(message.as_str()),
+                    _ => None,
+                },
+                &self.selected_resume_positions,
+                &self.collections,
+                &self.collection_new_name_input,
+                &handlers.collection_action,
+                handlers.play.clone(),
+                handlers.watch.clone(),
+                handlers.rate.clone(),
+                handlers.report.clone(),
+                cx,
+            )
+            .into_any_element(),
             Page::Collection => self.render_collection_page(handlers, &watchlisted, cx),
             Page::Watchlist => {
                 let pool = self.enrichment_pool();

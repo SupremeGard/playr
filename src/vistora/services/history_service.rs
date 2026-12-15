@@ -411,54 +411,52 @@ fn resume_from_entries(
 }
 
 /// Resume positions for `title`, keyed for page rendering: `""` for the
-/// movie/non-episode entry, `"S01E02"` for each episode entry that carries
+/// movie/non-episode entry, `"S01E02"` for each episode item that carries
 /// a usable position.
 ///
-/// Loads the shared history file once and delegates to
-/// `resume_positions_from_entries`; only positions
-/// `resume_from_entries` accepts (carried, most recently played wins,
-/// greater than 3 seconds) appear. Synchronous small-file read like
-/// [`resume_position_secs`], but one load serves a whole details page
-/// instead of one load per episode row.
+/// Pure over an already-loaded snapshot: `items` is expected in
+/// [`list_recent`] order (`played_at` descending, stable), so ties on
+/// `played_at` resolve to the later snapshot entry, matching
+/// `resume_from_entries`. Only positions `resume_from_entries` accepts
+/// appear (carried, most recently played wins, greater than 3 seconds);
+/// position-less items never shadow an older positioned one, and the
+/// greater-than-3-seconds filter is applied after the most recent entry
+/// per label is selected (so a newest position of 3 seconds or less
+/// shadows older ones). Episode items contribute a label only when
+/// their `episode_label` parses to both a season and an episode.
 #[must_use]
-pub fn resume_positions_for_title(title: &str) -> HashMap<String, u64> {
-    let Some(loaded) = load_checked() else {
-        return HashMap::new();
-    };
-    resume_positions_from_entries(&loaded.entries, title)
-}
-
-/// Pure core of [`resume_positions_for_title`] over already-loaded entries.
-fn resume_positions_from_entries(
-    entries: &[history::HistoryEntry],
-    title: &str,
-) -> HashMap<String, u64> {
-    let mut labels: HashSet<String> = HashSet::new();
-    for entry in entries {
-        if !titles_match_for_resume(&entry.title, title) {
+pub fn resume_positions_from_items(items: &[HistoryItem], title: &str) -> HashMap<String, u64> {
+    let mut best: HashMap<String, (u64, u64)> = HashMap::new();
+    for item in items {
+        if !titles_match_for_resume(&item.title, title) {
             continue;
         }
-        match entry.kind {
-            HistoryKind::Movie => {
-                labels.insert(String::new());
+        let Some(position_secs) = item.position_secs else {
+            continue;
+        };
+        let label = match item.kind_label.as_str() {
+            "movie" => String::new(),
+            "episode" => {
+                let Some(episode_label) = item.episode_label.as_deref() else {
+                    continue;
+                };
+                let info = crate::release::parse(episode_label);
+                let (Some(season), Some(episode)) = (info.season, info.episode) else {
+                    continue;
+                };
+                format!("S{season:02}E{episode:02}")
             }
-            HistoryKind::Episode => {
-                if let (Some(season), Some(episode)) = (entry.season, entry.episode) {
-                    labels.insert(format!("S{season:02}E{episode:02}"));
-                }
-            }
+            _ => continue,
+        };
+        let replaces = best
+            .get(&label)
+            .is_none_or(|(played_at, _)| item.played_at >= *played_at);
+        if replaces {
+            best.insert(label, (item.played_at, position_secs));
         }
     }
-    labels
-        .into_iter()
-        .filter_map(|label| {
-            let query = if label.is_empty() {
-                None
-            } else {
-                Some(label.as_str())
-            };
-            resume_from_entries(entries, title, query).map(|secs| (label, secs))
-        })
+    best.into_iter()
+        .filter_map(|(label, (_, secs))| (secs > 3).then_some((label, secs)))
         .collect()
 }
 
@@ -843,7 +841,7 @@ mod tests {
     }
 
     #[test]
-    fn resume_positions_map_keys_movie_empty_and_episodes_by_label() {
+    fn resume_positions_from_items_keys_movie_empty_and_episodes_by_label() {
         use std::collections::HashMap;
         let entries = vec![
             movie("Dark", 100, Some(42)),
@@ -853,13 +851,69 @@ mod tests {
             episode("Dark", 1, 4, 200, None),
             episode("Other", 1, 2, 200, Some(999)),
         ];
+        let items: Vec<HistoryItem> = entries.iter().map(HistoryItem::from_entry).collect();
         let expected: HashMap<String, u64> = [(String::new(), 42), ("S01E02".to_string(), 1200)]
             .into_iter()
             .collect();
         // Most recent positioned episode wins; <=3s and position-less
         // entries are omitted; other titles never leak in.
-        assert_eq!(resume_positions_from_entries(&entries, "dark"), expected);
-        assert!(resume_positions_from_entries(&entries, "Unknown").is_empty());
+        let positions = resume_positions_from_items(&items, "dark");
+        assert_eq!(positions, expected);
+        assert!(resume_positions_from_items(&items, "Unknown").is_empty());
+        // Equivalence spot-check against the entries core on the shared
+        // fixture (which remains for `resume_position_secs`).
+        assert_eq!(
+            positions.get("").copied(),
+            resume_from_entries(&entries, "Dark", None)
+        );
+        assert_eq!(
+            positions.get("S01E02").copied(),
+            resume_from_entries(&entries, "Dark", Some("S01E02"))
+        );
+    }
+
+    #[test]
+    fn resume_positions_from_items_newer_positionless_entry_does_not_shadow() {
+        let entries = [movie("Sintel", 100, Some(100)), movie("Sintel", 999, None)];
+        let items: Vec<HistoryItem> = entries.iter().map(HistoryItem::from_entry).collect();
+        let positions = resume_positions_from_items(&items, "Sintel");
+        assert_eq!(positions.get(""), Some(&100));
+    }
+
+    #[test]
+    fn resume_positions_from_items_newest_at_or_below_three_shadows_older() {
+        let entries = [
+            episode("Dark", 1, 2, 100, Some(600)),
+            episode("Dark", 1, 2, 200, Some(3)),
+        ];
+        let items: Vec<HistoryItem> = entries.iter().map(HistoryItem::from_entry).collect();
+        let positions = resume_positions_from_items(&items, "Dark");
+        assert!(!positions.contains_key("S01E02"));
+        assert!(positions.is_empty());
+    }
+
+    #[test]
+    fn resume_positions_from_items_breaks_played_at_ties_toward_later_snapshot_entry() {
+        let entries = [
+            episode("Dark", 1, 2, 200, Some(600)),
+            episode("Dark", 1, 2, 200, Some(900)),
+        ];
+        let items: Vec<HistoryItem> = entries.iter().map(HistoryItem::from_entry).collect();
+        let positions = resume_positions_from_items(&items, "Dark");
+        assert_eq!(positions.get("S01E02"), Some(&900));
+    }
+
+    #[test]
+    fn resume_positions_from_items_season_only_and_episodeless_episodes_contribute_no_label() {
+        let entries = [
+            history::HistoryEntry::episode("Dark", Some(1), None, 100).with_position(Some(600)),
+            history::HistoryEntry::episode("Dark", None, None, 100).with_position(Some(600)),
+        ];
+        let items: Vec<HistoryItem> = entries.iter().map(HistoryItem::from_entry).collect();
+        let positions = resume_positions_from_items(&items, "Dark");
+        assert!(!positions.contains_key("S01"));
+        assert!(!positions.contains_key(""));
+        assert!(positions.is_empty());
     }
 
     // ---- Issue #78: resume matching across pre-#63 raw-stem titles ----
@@ -881,7 +935,13 @@ mod tests {
         // Episode rows key by clean series title + coords.
         let eps = vec![episode("Dark.S01E02.720p", 1, 2, 100, Some(600))];
         assert_eq!(resume_from_entries(&eps, "Dark", Some("S01E02")), Some(600));
-        let positions = resume_positions_from_entries(&eps, "Dark");
+    }
+
+    #[test]
+    fn resume_positions_from_items_matches_raw_stem_episode_onto_clean_title() {
+        let eps = [episode("Dark.S01E02.720p", 1, 2, 100, Some(600))];
+        let items: Vec<HistoryItem> = eps.iter().map(HistoryItem::from_entry).collect();
+        let positions = resume_positions_from_items(&items, "Dark");
         assert_eq!(positions.get("S01E02"), Some(&600));
     }
 
