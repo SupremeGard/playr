@@ -601,6 +601,9 @@ fn history_signals(history: &[HistoryItem], pool: &[MediaRef]) -> Vec<WatchedSig
                 if signal.genres.is_empty() {
                     signal.genres = enriched.genres;
                 }
+                if signal.kind == MediaKind::Generic {
+                    signal.kind = enriched.kind;
+                }
                 if signal.kind_label.is_empty() {
                     signal.kind_label = enriched.kind_label;
                 }
@@ -1046,6 +1049,28 @@ mod tests {
         let signals = history_signals(&[history_item("Unmatched")], &pool);
         assert_eq!(signals[0].genres.len(), 0);
         assert_eq!(signals[0].tmdb_id, None);
+
+        // A Generic-kind history signal adopts the pool ref's
+        // structured kind, and an empty label is filled from it so
+        // the signal stays coherent.
+        let mut generic = history_item("Series Anchor");
+        generic.kind = MediaKind::Generic;
+        generic.kind_label = String::new();
+        let pool = vec![MediaRef {
+            id: "cand-Series Anchor".to_string(),
+            title: "Series Anchor".to_string(),
+            kind_label: "series".to_string(),
+            kind: MediaKind::Series,
+            genres: vec!["Drama".to_string()],
+            ..MediaRef::default()
+        }];
+        let signals = history_signals(&[generic], &pool);
+        assert_eq!(signals[0].kind, MediaKind::Series);
+        assert_eq!(signals[0].kind_label, "series");
+        // A structured kind already on the signal is not overwritten.
+        let signals = history_signals(&[history_item("Series Anchor")], &pool);
+        assert_eq!(signals[0].kind, MediaKind::Movie);
+        assert_eq!(signals[0].kind_label, "movie");
     }
 
     #[test]
