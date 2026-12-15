@@ -3596,6 +3596,72 @@ impl ProfilesState {
         self.profiles = list.profiles;
         self.profiles_ignored = list.ignored_entries;
     }
+
+    /// Advance the avatar choice for the next created profile (issue #84).
+    const fn cycle_new_avatar(&mut self) {
+        self.profile_new_avatar = self.profile_new_avatar.next();
+    }
+
+    /// Begin renaming `slug`, clearing any stale outcome message.
+    fn begin_rename(&mut self, slug: String) {
+        self.profile_rename_target = Some(slug);
+        self.profile_message = None;
+    }
+
+    /// Begin deleting `slug`, clearing any stale outcome message.
+    fn begin_delete(&mut self, slug: String) {
+        self.profile_delete_target = Some(slug);
+        self.profile_message = None;
+    }
+
+    /// Begin the PIN panel for `slug`, clearing any stale outcome message.
+    fn begin_pin(&mut self, slug: String) {
+        self.profile_pin_target = Some(slug);
+        self.profile_message = None;
+    }
+
+    /// Cancel a pending rename, leaving the outcome message untouched.
+    fn cancel_rename(&mut self) {
+        self.profile_rename_target = None;
+    }
+
+    /// Cancel a pending delete, leaving the outcome message untouched.
+    fn cancel_delete(&mut self) {
+        self.profile_delete_target = None;
+    }
+
+    /// Cancel the pending PIN panel, leaving the outcome message untouched.
+    fn cancel_pin_target(&mut self) {
+        self.profile_pin_target = None;
+    }
+
+    /// Complete a rename of `slug`: close the panel and report it.
+    fn complete_rename(&mut self, slug: &str) {
+        self.profile_rename_target = None;
+        self.profile_message = Some(format!("Renamed {slug}"));
+    }
+
+    /// Refuse a delete whose typed slug does not match the target.
+    fn refuse_delete_mismatch(&mut self, slug: &str) {
+        self.profile_message = Some(format!("Type {slug} exactly to delete it"));
+    }
+
+    /// Complete a delete of `slug`: close the panel and report it.
+    fn complete_delete(&mut self, slug: &str) {
+        self.profile_delete_target = None;
+        self.profile_message = Some(format!("Deleted profile {slug}"));
+    }
+
+    /// Apply a successful PIN-panel operation: refresh the current
+    /// profile when the panel targeted it, close the panel, and
+    /// report `success` with the profile label.
+    fn apply_pin_success(&mut self, profile: &Profile, success: &str) {
+        if profile.slug == self.current_profile.slug {
+            self.current_profile = profile.clone();
+        }
+        self.profile_pin_target = None;
+        self.profile_message = Some(format!("{success} {}", profile.label()));
+    }
 }
 
 /// History-cluster state (issue #84 slice 11: extracted verbatim
@@ -9640,12 +9706,8 @@ impl VistoraView {
     ) {
         match result {
             Ok(profile) => {
-                if profile.slug == self.profiles_ctl.current_profile.slug {
-                    self.profiles_ctl.current_profile = profile.clone();
-                }
+                self.profiles_ctl.apply_pin_success(&profile, success);
                 self.refresh_profiles();
-                self.profiles_ctl.profile_pin_target = None;
-                self.profiles_ctl.profile_message = Some(format!("{success} {}", profile.label()));
             }
             Err(error) => self.profiles_ctl.profile_message = Some(error.to_string()),
         }
@@ -9728,28 +9790,17 @@ impl VistoraView {
         }
         match action {
             ProfileAction::Create => self.create_profile_from_inputs(window, cx),
-            ProfileAction::NextAvatar => {
-                self.profiles_ctl.profile_new_avatar = self.profiles_ctl.profile_new_avatar.next();
-            }
-            ProfileAction::BeginRename(slug) => {
-                self.profiles_ctl.profile_rename_target = Some(slug);
-                self.profiles_ctl.profile_message = None;
-            }
+            ProfileAction::NextAvatar => self.profiles_ctl.cycle_new_avatar(),
+            ProfileAction::BeginRename(slug) => self.profiles_ctl.begin_rename(slug),
             ProfileAction::ApplyRename => self.apply_profile_rename(window, cx),
-            ProfileAction::CancelRename => self.profiles_ctl.profile_rename_target = None,
-            ProfileAction::BeginDelete(slug) => {
-                self.profiles_ctl.profile_delete_target = Some(slug);
-                self.profiles_ctl.profile_message = None;
-            }
+            ProfileAction::CancelRename => self.profiles_ctl.cancel_rename(),
+            ProfileAction::BeginDelete(slug) => self.profiles_ctl.begin_delete(slug),
             ProfileAction::ConfirmDelete => self.confirm_profile_delete(window, cx),
-            ProfileAction::CancelDelete => self.profiles_ctl.profile_delete_target = None,
+            ProfileAction::CancelDelete => self.profiles_ctl.cancel_delete(),
             ProfileAction::CycleAvatar(slug) => self.cycle_profile_avatar(&slug),
-            ProfileAction::BeginPin(slug) => {
-                self.profiles_ctl.profile_pin_target = Some(slug);
-                self.profiles_ctl.profile_message = None;
-            }
+            ProfileAction::BeginPin(slug) => self.profiles_ctl.begin_pin(slug),
             ProfileAction::CancelPin => {
-                self.profiles_ctl.profile_pin_target = None;
+                self.profiles_ctl.cancel_pin_target();
                 self.clear_pin_inputs(window, cx);
             }
             ProfileAction::ApplyPin => self.apply_profile_pin(window, cx),
@@ -9932,10 +9983,9 @@ impl VistoraView {
         let name = Self::input_value(&self.profiles_ctl.profile_rename_input.clone(), cx);
         match profile_service::rename_display(&slug, &name) {
             Ok(_profile) => {
-                self.profiles_ctl.profile_rename_target = None;
+                self.profiles_ctl.complete_rename(&slug);
                 Self::clear_input(&self.profiles_ctl.profile_rename_input.clone(), window, cx);
                 self.refresh_profiles();
-                self.profiles_ctl.profile_message = Some(format!("Renamed {slug}"));
             }
             Err(error) => self.profiles_ctl.profile_message = Some(error.to_string()),
         }
@@ -9947,15 +9997,14 @@ impl VistoraView {
         };
         let typed = Self::input_value(&self.profiles_ctl.profile_delete_input.clone(), cx);
         if typed != slug {
-            self.profiles_ctl.profile_message = Some(format!("Type {slug} exactly to delete it"));
+            self.profiles_ctl.refuse_delete_mismatch(&slug);
             return;
         }
         match profile_service::delete(&slug) {
             Ok(()) => {
-                self.profiles_ctl.profile_delete_target = None;
+                self.profiles_ctl.complete_delete(&slug);
                 Self::clear_input(&self.profiles_ctl.profile_delete_input.clone(), window, cx);
                 self.refresh_profiles();
-                self.profiles_ctl.profile_message = Some(format!("Deleted profile {slug}"));
             }
             Err(error) => self.profiles_ctl.profile_message = Some(error.to_string()),
         }
@@ -11851,6 +11900,225 @@ mod tests {
         assert_eq!(
             state.profiles_ignored, 2,
             "apply_profile_list replaces the ignored-entry count"
+        );
+    }
+
+    #[cfg(feature = "vistora-tests")]
+    #[gpui_kit::test]
+    fn profiles_begin_and_cancel_rename_transitions(cx: &mut gpui_kit::TestAppContext) {
+        let mut state = profiles_state_fixture(cx);
+        state.profile_message = Some("stale".to_string());
+
+        state.begin_rename("alice".to_string());
+
+        assert_eq!(
+            state.profile_rename_target.as_deref(),
+            Some("alice"),
+            "begin_rename sets the rename target"
+        );
+        assert_eq!(
+            state.profile_message, None,
+            "begin_rename clears the message"
+        );
+
+        state.profile_message = Some("keep".to_string());
+        state.cancel_rename();
+
+        assert_eq!(
+            state.profile_rename_target, None,
+            "cancel_rename clears the target"
+        );
+        assert_eq!(
+            state.profile_message.as_deref(),
+            Some("keep"),
+            "cancel_rename preserves the message"
+        );
+    }
+
+    #[cfg(feature = "vistora-tests")]
+    #[gpui_kit::test]
+    fn profiles_begin_and_cancel_delete_transitions(cx: &mut gpui_kit::TestAppContext) {
+        let mut state = profiles_state_fixture(cx);
+        state.profile_message = Some("stale".to_string());
+
+        state.begin_delete("alice".to_string());
+
+        assert_eq!(
+            state.profile_delete_target.as_deref(),
+            Some("alice"),
+            "begin_delete sets the delete target"
+        );
+        assert_eq!(
+            state.profile_message, None,
+            "begin_delete clears the message"
+        );
+
+        state.profile_message = Some("keep".to_string());
+        state.cancel_delete();
+
+        assert_eq!(
+            state.profile_delete_target, None,
+            "cancel_delete clears the target"
+        );
+        assert_eq!(
+            state.profile_message.as_deref(),
+            Some("keep"),
+            "cancel_delete preserves the message"
+        );
+    }
+
+    #[cfg(feature = "vistora-tests")]
+    #[gpui_kit::test]
+    fn profiles_begin_and_cancel_pin_transitions(cx: &mut gpui_kit::TestAppContext) {
+        let mut state = profiles_state_fixture(cx);
+        state.profile_message = Some("stale".to_string());
+
+        state.begin_pin("alice".to_string());
+
+        assert_eq!(
+            state.profile_pin_target.as_deref(),
+            Some("alice"),
+            "begin_pin sets the PIN target"
+        );
+        assert_eq!(state.profile_message, None, "begin_pin clears the message");
+
+        state.profile_message = Some("keep".to_string());
+        state.cancel_pin_target();
+
+        assert_eq!(
+            state.profile_pin_target, None,
+            "cancel_pin_target clears the target"
+        );
+        assert_eq!(
+            state.profile_message.as_deref(),
+            Some("keep"),
+            "cancel_pin_target preserves the message"
+        );
+    }
+
+    #[cfg(feature = "vistora-tests")]
+    #[gpui_kit::test]
+    fn profiles_cycle_new_avatar_advances(cx: &mut gpui_kit::TestAppContext) {
+        let mut state = profiles_state_fixture(cx);
+        let before = state.profile_new_avatar;
+
+        state.cycle_new_avatar();
+
+        assert_ne!(
+            state.profile_new_avatar, before,
+            "cycle_new_avatar advances the avatar"
+        );
+        assert_eq!(
+            state.profile_new_avatar,
+            before.next(),
+            "cycle_new_avatar moves to the next avatar"
+        );
+    }
+
+    #[cfg(feature = "vistora-tests")]
+    #[gpui_kit::test]
+    fn profiles_complete_rename_clears_target_and_reports(cx: &mut gpui_kit::TestAppContext) {
+        let mut state = profiles_state_fixture(cx);
+        state.profile_rename_target = Some("alice".to_string());
+
+        state.complete_rename("alice");
+
+        assert_eq!(
+            state.profile_rename_target, None,
+            "complete_rename clears the target"
+        );
+        assert_eq!(
+            state.profile_message.as_deref(),
+            Some("Renamed alice"),
+            "complete_rename reports the rename"
+        );
+    }
+
+    #[cfg(feature = "vistora-tests")]
+    #[gpui_kit::test]
+    fn profiles_complete_and_refuse_delete_transitions(cx: &mut gpui_kit::TestAppContext) {
+        let mut state = profiles_state_fixture(cx);
+        state.profile_delete_target = Some("alice".to_string());
+
+        state.refuse_delete_mismatch("alice");
+
+        assert_eq!(
+            state.profile_message.as_deref(),
+            Some("Type alice exactly to delete it"),
+            "refuse_delete_mismatch reports the exact typed slug required"
+        );
+        assert_eq!(
+            state.profile_delete_target.as_deref(),
+            Some("alice"),
+            "refuse_delete_mismatch leaves the delete target pending"
+        );
+
+        state.complete_delete("alice");
+
+        assert_eq!(
+            state.profile_delete_target, None,
+            "complete_delete clears the target"
+        );
+        assert_eq!(
+            state.profile_message.as_deref(),
+            Some("Deleted profile alice"),
+            "complete_delete reports the deletion"
+        );
+    }
+
+    #[cfg(feature = "vistora-tests")]
+    #[gpui_kit::test]
+    fn profiles_apply_pin_success_matching_slug_replaces_current(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        let mut state = profiles_state_fixture(cx);
+        state.profile_pin_target = Some("alice".to_string());
+        let mut updated = super::Profile::new("alice");
+        updated.display_name = "Alice A.".to_string();
+        updated.avatar = super::profile_service::Avatar::Ember;
+
+        state.apply_pin_success(&updated, "PIN updated for");
+
+        assert_eq!(
+            state.current_profile, updated,
+            "apply_pin_success replaces the current profile on a matching slug"
+        );
+        assert_eq!(
+            state.profile_pin_target, None,
+            "apply_pin_success clears the PIN target"
+        );
+        assert_eq!(
+            state.profile_message.as_deref(),
+            Some("PIN updated for Alice A."),
+            "apply_pin_success reports success with the profile label"
+        );
+    }
+
+    #[cfg(feature = "vistora-tests")]
+    #[gpui_kit::test]
+    fn profiles_apply_pin_success_non_matching_slug_keeps_current(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        let mut state = profiles_state_fixture(cx);
+        let before = state.current_profile.clone();
+        state.profile_pin_target = Some("bob".to_string());
+        let mut other = super::Profile::new("bob");
+        other.display_name = "Bob".to_string();
+
+        state.apply_pin_success(&other, "PIN updated for");
+
+        assert_eq!(
+            state.current_profile, before,
+            "apply_pin_success keeps the current profile on a non-matching slug"
+        );
+        assert_eq!(
+            state.profile_pin_target, None,
+            "apply_pin_success clears the PIN target"
+        );
+        assert_eq!(
+            state.profile_message.as_deref(),
+            Some("PIN updated for Bob"),
+            "apply_pin_success reports success with the profile label"
         );
     }
 
