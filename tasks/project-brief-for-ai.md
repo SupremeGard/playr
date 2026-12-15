@@ -187,7 +187,7 @@ stored plaintext, 0600 on unix, never exported in backups).
 - `library.rs` — folder walk + filename matching (preview-aware, canonical dedup)
 - `history.rs`/`tvmaze.rs`/`tools.rs`/`backup.rs` — history core, episode metadata, managed tools, backup/restore
 - `ytdlp.rs`/`player.rs` — subprocess wrappers
-- `vistora/` — GPUI shell (`app.rs` navigation + playback manager), `pages/` dumb renderers, `components/` (poster card/row, shared filter bar, states), `services/` the only backend-calling layer: playback_service, playback_decision (pure), stream_format_service (container classification + WebView HTML/bridge), remux_service (ffprobe + copy-remux), subtitle_service (conversion), search/catalog/library/metadata/artwork/episode/history/watchlist/settings/diagnostics/report/recommender/search_recents services
+- `vistora/` — GPUI shell (`app.rs` navigation/render + GPUI-spawning playback/profile methods; cluster state in `*_state.rs`/`player_snapshot.rs`), `pages/` dumb renderers, `components/` (poster card/row, shared filter bar, states), `services/` the only backend-calling layer: playback_service, playback_decision (pure), stream_format_service (container classification + WebView HTML/bridge), remux_service (ffprobe + copy-remux), subtitle_service (conversion), search/catalog/library/metadata/artwork/episode/history/watchlist/settings/diagnostics/report/recommender/search_recents services
 
 ## Development conventions & quality gates
 Library never `process::exit`/tracing-subscriber installs; typed errors;
@@ -195,9 +195,10 @@ stdout=user output, stderr=diagnostics. Subprocess access confined to wrapper
 modules. GUI features opt-in/non-default. Strict CI: `cargo fmt --check`,
 `cargo clippy --all-targets -- -D warnings` (pedantic; default + gui + vistora
 feature jobs), full test suite (unit + e2e with fake yt-dlp/player scripts and
-loopback HTTP fixtures; **no real network in tests** — currently 380 lib +
-91 e2e + 6 doctests default, 760 lib with vistora, 28 gui bin, 1 vistora_ui),
-rustdoc `-D warnings`, MSRV 1.100 check, release build (default features).
+loopback HTTP fixtures; **no real network in tests** — currently 414 lib +
+94 e2e + 6 doctests default, 1,233 lib with vistora (1 ignored), 28 gui bin,
+1 vistora_ui), rustdoc `-D warnings`, MSRV 1.100 check, release build
+(default features).
 Work style: small TDD slices (RED→GREEN), atomic commits, adversarial review
 for security-sensitive changes, measure-before/after for perf work.
 

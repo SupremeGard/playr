@@ -36,7 +36,7 @@ You are a senior Rust engineer working in a single-crate repo: `playr` (CLI/libr
 - Vistora uses GPUI via `gpui-kit =0.13.0` (pinned, pre-release) and an embedded WebView player (wry). Linux forces X11/XWayland.
 - Layout: pages are presentational; backend work lives in `src/vistora/services/*`; decisions are pure functions.
 - Key files:
-  - `src/vistora/app.rs` (about 10k lines; do NOT make it bigger)
+  - `src/vistora/app.rs` (about 7.8k lines, shrinking as #84 slices land; do NOT make it bigger)
   - `src/vistora/pages/*`, `src/vistora/components/*`, `src/vistora/theme.rs`
   - `src/vistora/services/{history_service,search_recents,stats_service,artwork_service,metadata_service,library_service}.rs`
   - `src/release.rs` (`release::parse`)
@@ -50,7 +50,7 @@ You are a senior Rust engineer working in a single-crate repo: `playr` (CLI/libr
 - **Local-first:** no telemetry, no accounts, no mandatory network.
 - **External player** launches only on explicit user action.
 - **Secrets** (TMDB key, PIN hashes) stay 0600, redacted in logs, stripped from backups.
-- **Profile isolation** is a security boundary; the PIN gate suppresses all loads.
+- **Profile isolation** is a security boundary; the PIN gate suppresses all loads (boot now resolved window-free via `ProfilesState::boot_plan`, commit `0dfbba2`).
 - **Data safety:** changes are additive. Old JSON must keep loading. Default-profile paths stay byte-identical. Never silently rewrite or delete user history, library files or stored state.
 
 If a change conflicts with a guarantee, redesign the change.

@@ -56,7 +56,8 @@ src/vistora/
 ├── mod.rs            bootstrap: application(), init, theme, keybindings, window
 ├── theme.rs          VISTORA palette -> Theme::update (the only rgb() site)
 ├── navigation.rs     Page enum, actions!, key contexts
-├── app.rs            VistoraView (shell state only: page, sidebar, search)
+├── app.rs            VistoraView (22 top-level fields: page/tasks/status + extracted `*_ctl` cluster states; GPUI-spawning methods remain on the shell)
+├── *_state.rs        12 extracted cluster-state modules + player_snapshot.rs
 ├── components/       sidebar.rs topbar.rs poster_card.rs poster_row.rs states.rs
 ├── pages/            home.rs explore.rs search.rs details.rs
 │                     watchlist.rs history.rs library.rs settings.rs
@@ -254,8 +255,10 @@ decoder is written; the routes were evaluated as follows:
   Embedded plays record history on close via
   `record_play_with_facts`, deriving Movie/Episode from
   `episode_label`; MediaRef carries structured `MediaKind` +
-  `episode_label` string but no numeric season/episode fields, so
-  direct `serve_magnet` file-picking still uses engine defaults.
+  `episode_label` string but no numeric season/episode fields
+  and no `kind_label` field (shim removed, #90 final `1172a3f`;
+  sibling DTOs keep persisted `kind_label` via `kind_label_for`),
+  so direct `serve_magnet` file-picking still uses engine defaults.
 - **Native decode (later, if needed):** libmpv render-to-texture or
   ffmpeg-frame piping, per the feasibility comparison in the Phase 9
   research notes. Both are substantially larger; neither is required

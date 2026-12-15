@@ -423,15 +423,16 @@ cargo test
 RUSTDOCFLAGS="-D warnings" cargo doc --no-deps
 ```
 
-The test suite (counts by `#[test]` at time of writing) is 309 unit tests
-in the library modules under `src/` (excluding `src/vistora/` and `src/bin/`;
-including proptest properties for the parsers and normalisation), 91
+The test suite (run counts at time of writing, @`c0fe946`) is about 414
+default library tests in `src/` (excluding `src/vistora/` and `src/bin/`;
+including proptest properties for the parsers and normalisation), 94
 end-to-end tests in `tests/cli.rs` that run the real binary against fake
 `yt-dlp` and player shell scripts plus a loopback fixture HTTP server, and
-6 doctests — about 406 tests in the default (no extra features) harness, so
+6 doctests — about 514 tests in the default (no extra features) harness, so
 nothing touches the network. Feature-gated tests are not in that count:
-166 Vistora tests compile only under `--features vistora`, and 28
-`playr-gui` binary tests only under `--features gui`. CI
+1,233 Vistora library tests (1 ignored) compile only under
+`--features vistora`, and 28 `playr-gui` binary tests only under
+`--features gui`. CI
 (`.github/workflows/ci.yml`) runs the same commands, the rustdoc build,
 an MSRV (Rust 1.100) check, and a release build.
 

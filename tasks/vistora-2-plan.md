@@ -11,7 +11,9 @@ moderation round) — not overwritten; this initiative lives here.
 ## Architecture assessment (verified)
 Single crate, Rust 2021, MSRV 1.100. Default = CLI + `embedded-torrent`.
 Opt-in: `gui` (egui, FROZEN), `vistora` (GPUI via gpui-kit 0.13, opt-in).
-Vistora: `src/vistora/{mod,navigation,app(~5.8k lines w/ 43 tests),theme}.rs`,
+Vistora: `src/vistora/{mod,navigation,app(~5.8k lines w/ 43 tests),theme}.rs`
+(2026-12-13 snapshot; @c0fe946 app.rs is 7,838 lines with tests relocated to
+`*_state.rs` modules),
 `pages/` (10: home/explore/search/details/watchlist/history/library/player/
 settings + continue), `services/` (17: catalog, metadata, settings, library,
 episode, stream_format, artwork, playback_decision, recommender, search_recents,
@@ -22,7 +24,8 @@ history (v1 envelope, atomic+quarantine, per-profile paths, slug-validated),
 backup (CLI v1, secret-stripped), library walk, release parser (strong,
 proptested), engine/torrent/search ranking, embedded librqbit + VPN gate,
 tvmaze, tools provisioning. Tests: 318 lib + 91 e2e + 6 doctests + 1 vistora_ui
-integration; extensive embedded unit tests per service.
+integration (2026-12-13 snapshot, superseded; current counts in README);
+extensive embedded unit tests per service.
 
 ## Inventory (condensed; full evidence in audit reports 2026-12-13)
 - ALREADY: hero basic, trending/popular (TMDB-gated), 3 rec rows, recently-added,
