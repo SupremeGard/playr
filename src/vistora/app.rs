@@ -2617,6 +2617,14 @@ enum AudioSeed {
     Cleared,
 }
 
+/// Outcome of [`PlayerShellState::arm_up_next`] (issue #84).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum UpNextArm {
+    None,
+    PlayNow,
+    Countdown,
+}
+
 impl PlayerShellState {
     /// Reset the playback-session fields for a closed player
     /// (#84 slice 16: the shell records the session's facts first,
@@ -2925,6 +2933,112 @@ impl PlayerShellState {
         let duration = duration.filter(|d| *d > 0.0)?;
         self.pending_resume_secs = None;
         (pos < duration - 5.0).then_some(pos)
+    }
+
+    /// Drop any armed Up-Next countdown and its card (issue #67).
+    /// Idempotent; called on cancel/Esc, every new play, and close.
+    fn clear_up_next(&mut self, ui: &mut PlayerUiState) {
+        self.up_next_pending = None;
+        ui.up_next = None;
+    }
+
+    /// Start (or count down to) a verified next episode (issue #84:
+    /// moved from the shell, which passes the autoplay setting and
+    /// raw countdown in and acts on the returned [`UpNextArm`] —
+    /// playing now via `play_media`, or notifying for the card).
+    ///
+    /// Callers have already passed the legacy autoplay gates via
+    /// [`should_autoplay_next_episode`] and consumed this
+    /// generation's one attempt. With a `0s` countdown setting this
+    /// is the exact legacy behaviour (consume the latch, play now);
+    /// otherwise the play is armed generation-guarded and the poll
+    /// tick ([`Self::tick_up_next`]) fires it at the deadline. The
+    /// completion latch stays set while counting, so re-polled
+    /// `ended=true` snapshots cannot re-arm, and a replay
+    /// (`ended=false`) cancels via the tick.
+    fn arm_up_next(
+        &mut self,
+        ui: &mut PlayerUiState,
+        next_media: &MediaRef,
+        generation: u64,
+        autoplay_enabled: bool,
+        countdown_raw: u32,
+    ) -> UpNextArm {
+        let countdown_secs = settings_service::sanitize_autoplay_countdown_secs(countdown_raw);
+        match up_next_arm_action(
+            should_autoplay_next_episode(
+                autoplay_enabled,
+                true,
+                true,
+                next_media.play_target.is_some(),
+            ),
+            countdown_secs,
+        ) {
+            UpNextDecision::None => UpNextArm::None,
+            UpNextDecision::PlayNow => {
+                self.player_completed = false;
+                self.clear_up_next(ui);
+                UpNextArm::PlayNow
+            }
+            UpNextDecision::Countdown => {
+                self.up_next_pending = Some(UpNextPending::new(
+                    next_media.clone(),
+                    generation,
+                    Instant::now(),
+                    countdown_secs,
+                ));
+                ui.up_next = Some(UpNextCard {
+                    title: next_media.title.clone(),
+                    episode_label: next_media.episode_label.clone(),
+                    remaining_secs: countdown_secs,
+                });
+                UpNextArm::Countdown
+            }
+        }
+    }
+
+    /// Fire the armed Up-Next play now (expiry or Play-now): takes
+    /// the pending play, clears its card, and returns it for the
+    /// shell to route through the normal `play_media` path
+    /// (moderation/PIN gates included). Stale-generation pendings
+    /// are dropped, never played. Moved from the shell (issue #84);
+    /// shared by the tick's Fire path and the Play-now command.
+    fn fire_up_next(&mut self, ui: &mut PlayerUiState) -> Option<MediaRef> {
+        let pending = self.up_next_pending.take()?;
+        ui.up_next = None;
+        if !up_next_should_play_now(&pending, self.serve_generation) {
+            return None;
+        }
+        self.player_completed = false;
+        Some(pending.media)
+    }
+
+    /// Poll-tick the Up-Next countdown (issue #84: moved from the
+    /// shell): update the card's remaining seconds, cancel
+    /// stale/replayed pendings, or fire at the deadline. The shell
+    /// routes a `Some(media)` return through `play_media`; stale
+    /// pendings are dropped silently, as the shell's `fire_up_next`
+    /// did.
+    fn tick_up_next(&mut self, ui: &mut PlayerUiState, now: Instant) -> Option<MediaRef> {
+        match up_next_tick(
+            self.up_next_pending.as_ref(),
+            self.serve_generation,
+            self.player_completed,
+            now,
+        ) {
+            UpNextTick::None => None,
+            UpNextTick::Cancel => {
+                self.clear_up_next(ui);
+                None
+            }
+            UpNextTick::Remaining(secs) => {
+                if let Some(card) = &mut ui.up_next {
+                    card.remaining_secs = secs;
+                }
+                None
+            }
+            UpNextTick::Fire => self.fire_up_next(ui),
+        }
     }
 }
 
@@ -7195,8 +7309,7 @@ impl VistoraView {
     /// Drop any armed Up-Next countdown and its card (issue #67).
     /// Idempotent; called on cancel/Esc, every new play, and close.
     fn clear_up_next(&mut self) {
-        self.player_ctl.up_next_pending = None;
-        self.player_state.up_next = None;
+        self.player_ctl.clear_up_next(&mut self.player_state);
     }
 
     /// Start (or count down to) a verified next episode (issue #67).
@@ -7217,38 +7330,16 @@ impl VistoraView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let countdown_secs = settings_service::sanitize_autoplay_countdown_secs(
+        match self.player_ctl.arm_up_next(
+            &mut self.player_state,
+            &next_media,
+            generation,
+            self.settings_ctl.settings.autoplay_next_episode,
             self.settings_ctl.settings.autoplay_countdown_secs,
-        );
-        match up_next_arm_action(
-            should_autoplay_next_episode(
-                self.settings_ctl.settings.autoplay_next_episode,
-                true,
-                true,
-                next_media.play_target.is_some(),
-            ),
-            countdown_secs,
         ) {
-            UpNextDecision::None => {}
-            UpNextDecision::PlayNow => {
-                self.player_ctl.player_completed = false;
-                self.clear_up_next();
-                self.play_media(&next_media, window, cx);
-            }
-            UpNextDecision::Countdown => {
-                self.player_ctl.up_next_pending = Some(UpNextPending::new(
-                    next_media.clone(),
-                    generation,
-                    Instant::now(),
-                    countdown_secs,
-                ));
-                self.player_state.up_next = Some(UpNextCard {
-                    title: next_media.title.clone(),
-                    episode_label: next_media.episode_label.clone(),
-                    remaining_secs: countdown_secs,
-                });
-                cx.notify();
-            }
+            UpNextArm::None => {}
+            UpNextArm::PlayNow => self.play_media(&next_media, window, cx),
+            UpNextArm::Countdown => cx.notify(),
         }
     }
 
@@ -7257,15 +7348,9 @@ impl VistoraView {
     /// normal `play_media` path (moderation/PIN gates included).
     /// Stale-generation pendings are dropped, never played.
     fn fire_up_next(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(pending) = self.player_ctl.up_next_pending.take() else {
-            return;
-        };
-        self.player_state.up_next = None;
-        if !up_next_should_play_now(&pending, self.player_ctl.serve_generation) {
-            return;
+        if let Some(media) = self.player_ctl.fire_up_next(&mut self.player_state) {
+            self.play_media(&media, window, cx);
         }
-        self.player_ctl.player_completed = false;
-        self.play_media(&pending.media, window, cx);
     }
 
     /// Poll-tick the Up-Next countdown (issue #67): update the
@@ -7275,20 +7360,11 @@ impl VistoraView {
     /// whose consumed-marker keeps it from re-arming while a
     /// countdown is pending for this generation.
     fn tick_up_next(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        match up_next_tick(
-            self.player_ctl.up_next_pending.as_ref(),
-            self.player_ctl.serve_generation,
-            self.player_ctl.player_completed,
-            Instant::now(),
-        ) {
-            UpNextTick::None => {}
-            UpNextTick::Cancel => self.clear_up_next(),
-            UpNextTick::Remaining(secs) => {
-                if let Some(card) = &mut self.player_state.up_next {
-                    card.remaining_secs = secs;
-                }
-            }
-            UpNextTick::Fire => self.fire_up_next(window, cx),
+        if let Some(media) = self
+            .player_ctl
+            .tick_up_next(&mut self.player_state, Instant::now())
+        {
+            self.play_media(&media, window, cx);
         }
     }
 
@@ -13262,6 +13338,195 @@ mod tests {
             state.autoplay_consumed_generation,
             Some(7),
             "completed latch keeps the consumed marker"
+        );
+    }
+
+    fn player_ui_with_up_next_card(episode_label: &str) -> PlayerUiState {
+        PlayerUiState {
+            up_next: Some(super::UpNextCard {
+                title: "Dark".to_string(),
+                episode_label: Some(episode_label.to_string()),
+                remaining_secs: 5,
+            }),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn player_shell_state_arm_up_next_play_now_clears_completed_pending_and_card() {
+        use super::UpNextArm;
+        let mut state = player_shell_state_fixture();
+        state.player_completed = true;
+        state.up_next_pending = Some(super::UpNextPending::new(
+            autoplay_series_ref(Some("S01E02")),
+            0,
+            Instant::now(),
+            5,
+        ));
+        let mut ui = player_ui_with_up_next_card("S01E02");
+        let media = autoplay_series_ref(Some("S01E03"));
+        assert!(
+            media.play_target.is_some(),
+            "fixture media carries a playable source"
+        );
+        // Raw countdown 0 (sanitize keeps 0) is the legacy play-now.
+        let outcome = state.arm_up_next(&mut ui, &media, 0, true, 0);
+        assert_eq!(outcome, UpNextArm::PlayNow);
+        assert!(!state.player_completed, "play-now consumes the latch");
+        assert!(state.up_next_pending.is_none(), "pending cleared");
+        assert!(ui.up_next.is_none(), "card cleared");
+    }
+
+    #[test]
+    fn player_shell_state_arm_up_next_countdown_arms_pending_and_card() {
+        use super::UpNextArm;
+        let mut state = player_shell_state_fixture();
+        state.player_completed = true;
+        let mut ui = PlayerUiState::default();
+        let media = autoplay_series_ref(Some("S01E03"));
+        // `sanitize_autoplay_countdown_secs` clamps to `0..=30`, so
+        // raw 5 stays 5.
+        let outcome = state.arm_up_next(&mut ui, &media, 7, true, 5);
+        assert_eq!(outcome, UpNextArm::Countdown);
+        assert!(
+            state.player_completed,
+            "latch stays set while counting down"
+        );
+        let pending = state
+            .up_next_pending
+            .as_ref()
+            .expect("countdown arms a pending play");
+        assert_eq!(pending.generation, 7, "pending keeps the armed generation");
+        assert_eq!(pending.media, media, "pending keeps the armed media");
+        let card = ui.up_next.as_ref().expect("countdown shows the card");
+        assert_eq!(card.title, "Dark");
+        assert_eq!(card.episode_label.as_deref(), Some("S01E03"));
+        assert_eq!(card.remaining_secs, 5);
+    }
+
+    #[test]
+    fn player_shell_state_arm_up_next_none_leaves_state_untouched() {
+        use super::UpNextArm;
+        let mut state = player_shell_state_fixture();
+        state.player_completed = true;
+        state.up_next_pending = Some(super::UpNextPending::new(
+            autoplay_series_ref(Some("S01E02")),
+            3,
+            Instant::now(),
+            5,
+        ));
+        let mut ui = player_ui_with_up_next_card("S01E02");
+        let card_before = ui.up_next.clone();
+        let media = autoplay_series_ref(Some("S01E03"));
+        let outcome = state.arm_up_next(&mut ui, &media, 3, false, 5);
+        assert_eq!(outcome, UpNextArm::None);
+        assert!(
+            state.player_completed,
+            "autoplay-off arm must not consume the latch"
+        );
+        let pending = state
+            .up_next_pending
+            .as_ref()
+            .expect("autoplay-off arm keeps the existing pending");
+        assert_eq!(pending.generation, 3);
+        assert_eq!(pending.media.episode_label.as_deref(), Some("S01E02"));
+        assert_eq!(ui.up_next, card_before, "autoplay-off arm keeps the card");
+    }
+
+    #[test]
+    fn player_shell_state_tick_up_next_remaining_updates_card_and_keeps_pending() {
+        let now = Instant::now();
+        let mut state = player_shell_state_fixture();
+        state.player_completed = true;
+        // Fixture `serve_generation` is 0; armed for 5s, ticked 1s in.
+        state.up_next_pending = Some(super::UpNextPending::new(
+            autoplay_series_ref(Some("S01E03")),
+            0,
+            now,
+            5,
+        ));
+        let mut ui = player_ui_with_up_next_card("S01E03");
+        assert_eq!(
+            state.tick_up_next(&mut ui, now + Duration::from_secs(1)),
+            None
+        );
+        assert!(
+            state.up_next_pending.is_some(),
+            "still counting, pending kept"
+        );
+        assert_eq!(
+            ui.up_next
+                .as_ref()
+                .expect("card kept while counting")
+                .remaining_secs,
+            4,
+            "1s elapsed of 5s (ceiling-rounded)"
+        );
+        assert!(
+            state.player_completed,
+            "latch stays set while counting down"
+        );
+    }
+
+    #[test]
+    fn player_shell_state_tick_up_next_cancel_clears_stale_pending_and_card() {
+        let now = Instant::now();
+        let mut state = player_shell_state_fixture();
+        state.player_completed = true;
+        state.up_next_pending = Some(super::UpNextPending::new(
+            autoplay_series_ref(Some("S01E03")),
+            0,
+            now,
+            5,
+        ));
+        let mut ui = player_ui_with_up_next_card("S01E03");
+        // A newer session superseded the armed generation.
+        state.serve_generation = 1;
+        assert_eq!(state.tick_up_next(&mut ui, now), None);
+        assert!(state.up_next_pending.is_none(), "stale pending dropped");
+        assert!(ui.up_next.is_none(), "stale card dropped");
+    }
+
+    #[test]
+    fn player_shell_state_tick_up_next_fire_returns_media_and_clears() {
+        let now = Instant::now();
+        let mut state = player_shell_state_fixture();
+        state.player_completed = true;
+        // Armed for 5s, ticked 10s in: the deadline has passed.
+        state.up_next_pending = Some(super::UpNextPending::new(
+            autoplay_series_ref(Some("S01E03")),
+            0,
+            now,
+            5,
+        ));
+        let mut ui = player_ui_with_up_next_card("S01E03");
+        let fired = state
+            .tick_up_next(&mut ui, now + Duration::from_secs(10))
+            .expect("deadline passed, armed play fires");
+        assert_eq!(fired, autoplay_series_ref(Some("S01E03")));
+        assert!(state.up_next_pending.is_none(), "fired pending taken");
+        assert!(ui.up_next.is_none(), "fired card cleared");
+        assert!(!state.player_completed, "fire consumes the latch");
+    }
+
+    #[test]
+    fn player_shell_state_fire_up_next_stale_generation_drops_without_playing() {
+        let mut state = player_shell_state_fixture();
+        state.player_completed = true;
+        // Pending armed for generation 8; fixture session is 0.
+        state.up_next_pending = Some(super::UpNextPending::new(
+            autoplay_series_ref(Some("S01E03")),
+            8,
+            Instant::now(),
+            5,
+        ));
+        let mut ui = player_ui_with_up_next_card("S01E03");
+        assert_eq!(state.fire_up_next(&mut ui), None);
+        assert!(state.up_next_pending.is_none(), "stale pending taken");
+        assert!(ui.up_next.is_none(), "stale card cleared");
+        assert!(
+            state.player_completed,
+            "stale fire leaves the completion latch unchanged"
         );
     }
 
