@@ -131,8 +131,8 @@ pub struct WatchedSignal {
     /// Genre names of the played media (empty when unknown).
     pub genres: Vec<String>,
     /// Structured kind of the played media; `Generic` (the
-    /// default) means unknown, so consumers fall back to
-    /// `kind_label` where a label-only distinction is needed.
+    /// default) and `LocalAudio` mean unknown, so consumers fall
+    /// back to `kind_label` where a label-only distinction is needed.
     pub kind: MediaKind,
     /// `movie` / `episode` / `series`, as recorded. Legacy
     /// fallback shim, consulted only for a `Generic`/`LocalAudio`
@@ -1004,7 +1004,7 @@ pub fn tmdb_id_from_id(id: &str) -> Option<String> {
 /// `Some(false)` series-ish, `None` unknown (no bonus either way).
 /// Candidate-side callers pass `""` (the structured arms ignore the
 /// label, so a `Generic`/`LocalAudio` candidate now yields `None`);
-/// the label fallback serves `Generic` [`WatchedSignal`]s only.
+/// the label fallback serves `Generic`/`LocalAudio` [`WatchedSignal`]s only.
 fn kind_family(kind: MediaKind, kind_label: &str) -> Option<bool> {
     match kind {
         MediaKind::Movie | MediaKind::LocalVideo | MediaKind::ExternalRef => Some(true),

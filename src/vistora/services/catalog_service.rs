@@ -7,9 +7,8 @@
 //!
 //! Semantics worth knowing before wiring controls to it:
 //!
-//! - Kind comes from the structured [`MediaRef::kind`] ([`MediaKind`])
-//!   only. Movies accepts
-//!   movie/local-video/external refs; Series accepts
+//! - Kind comes from the structured [`MediaRef::kind`] ([`MediaKind`]) only.
+//!   Movies accepts movie/local-video/external refs; Series accepts
 //!   series/season/episode refs; anything else (including `Generic`
 //!   and `LocalAudio`) is "unknown" for kind filtering and passes only
 //!   [`KindFilter::All`].
