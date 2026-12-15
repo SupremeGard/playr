@@ -22,12 +22,12 @@ use gpui_kit::{
     div, rems, AnyElement, App, Entity, IntoElement, ParentElement as _, Styled as _, Window,
 };
 
-use super::PlayHandler;
-use crate::vistora::components::filter_bar::{filter_bar, FilterBarExtras};
-use crate::vistora::components::poster_card::{poster_card, OpenHandler, WatchlistHandler};
+use crate::vistora::components::filter_bar::{filter_bar, FilterBarExtras, SetFiltersHandler};
+use crate::vistora::components::poster_card::{
+    poster_card, OpenHandler, PlayHandler, WatchlistHandler,
+};
 use crate::vistora::components::poster_row::poster_row_with_play;
 use crate::vistora::components::states::{empty_state, error_state, loading_state};
-use crate::vistora::pages::explore::SetFiltersHandler;
 use crate::vistora::services::catalog_service::{available_genres, CatalogFilters};
 use crate::vistora::services::query_translation::group_search_results;
 use crate::vistora::services::MediaRef;

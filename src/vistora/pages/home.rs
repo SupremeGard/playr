@@ -25,9 +25,8 @@ use super::collection::{
     collections_row, CollectionAction, CollectionActionHandler, CollectionSummary,
 };
 use super::history::is_in_progress;
-use super::PlayHandler;
 use crate::vistora::components::poster_card::{
-    cream_button, media_from_title, poster_card, OpenHandler, WatchlistHandler,
+    cream_button, media_from_title, poster_card, OpenHandler, PlayHandler, WatchlistHandler,
 };
 use crate::vistora::components::poster_row::poster_row;
 use crate::vistora::components::sidebar::SelectHandler;

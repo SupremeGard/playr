@@ -16,8 +16,9 @@ use gpui_kit::component::Sizable as _;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{div, rems, App, IntoElement, ParentElement as _, Styled as _, Window};
 
-use super::PlayHandler;
-use crate::vistora::components::poster_card::{poster_card, OpenHandler, WatchlistHandler};
+use crate::vistora::components::poster_card::{
+    poster_card, OpenHandler, PlayHandler, WatchlistHandler,
+};
 use crate::vistora::components::states::empty_state_with_icon;
 use crate::vistora::services::watchlist_service::WatchlistItem;
 use crate::vistora::services::MediaRef;

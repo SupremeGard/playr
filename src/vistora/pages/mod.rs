@@ -12,12 +12,3 @@ pub mod search;
 pub mod settings;
 pub mod statistics;
 pub mod watchlist;
-
-use std::rc::Rc;
-
-use gpui_kit::Window;
-
-use crate::vistora::services::MediaRef;
-
-/// Playback callback (shell spawns the backend thread with typed events).
-pub type PlayHandler = Rc<dyn Fn(MediaRef, &mut Window, &mut gpui_kit::App)>;

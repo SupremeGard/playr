@@ -26,6 +26,7 @@ use super::collections_state::{
     collection_summaries, resolve_collection_members, CollectionSummariesCache, CollectionsState,
 };
 use super::components;
+use super::components::states::LoadState;
 use super::details_state::{DetailsState, EpisodesState, LoadedNeighbour};
 use super::explore_state::{ExploreState, FetchApplied};
 use super::history_state::HistoryState;
@@ -37,7 +38,6 @@ use super::navigation::{
 };
 use super::pages;
 use super::pages::collection::CollectionSummary;
-use super::pages::history::LoadState;
 use super::pages::player::{
     ab_loop_js, next_subtitle_offset, next_subtitle_size, percent_seek_target, reduce_seek_drag,
     seek_controls_enabled, volume_after_step, ChapterUi, PlayerCommand, PlayerUiState,
@@ -5805,14 +5805,14 @@ impl VistoraView {
         explore_query: &Entity<InputState>,
         preset_name_input: &Entity<InputState>,
     ) -> (
-        pages::explore::SetFiltersHandler,
-        pages::explore::SetFiltersHandler,
+        components::filter_bar::SetFiltersHandler,
+        components::filter_bar::SetFiltersHandler,
         pages::explore::SetSourceHandler,
         pages::explore::LoadMoreHandler,
         components::filter_bar::SavePresetHandler,
         components::filter_bar::DeletePresetHandler,
     ) {
-        let on_set_filters: pages::explore::SetFiltersHandler = {
+        let on_set_filters: components::filter_bar::SetFiltersHandler = {
             let entity = entity.clone();
             let explore_query = explore_query.clone();
             Rc::new(move |filters, window, cx| {
@@ -5839,7 +5839,7 @@ impl VistoraView {
                 });
             })
         };
-        let on_set_search_filters: pages::explore::SetFiltersHandler = {
+        let on_set_search_filters: components::filter_bar::SetFiltersHandler = {
             let entity = entity.clone();
             Rc::new(move |filters, _window, cx| {
                 entity.update(cx, |view, cx| {
@@ -5945,7 +5945,7 @@ impl VistoraView {
                 entity.update(cx, |view, cx| view.toggle_watchlist(&media, cx));
             })
         };
-        let on_play: pages::PlayHandler = {
+        let on_play: components::poster_card::PlayHandler = {
             let entity = entity.clone();
             Rc::new(move |media, window, cx| {
                 entity.update(cx, |view, cx| view.play_media(&media, window, cx));
@@ -6839,9 +6839,9 @@ impl VistoraView {
 struct PageHandlers {
     open: components::poster_card::OpenHandler,
     watch: components::poster_card::WatchlistHandler,
-    play: pages::PlayHandler,
-    set_filters: pages::explore::SetFiltersHandler,
-    set_search_filters: pages::explore::SetFiltersHandler,
+    play: components::poster_card::PlayHandler,
+    set_filters: components::filter_bar::SetFiltersHandler,
+    set_search_filters: components::filter_bar::SetFiltersHandler,
     set_explore_source: pages::explore::SetSourceHandler,
     load_more_explore: pages::explore::LoadMoreHandler,
     save_filter_preset: components::filter_bar::SavePresetHandler,

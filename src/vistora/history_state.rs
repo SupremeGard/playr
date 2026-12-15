@@ -3,7 +3,7 @@
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use super::pages::history::LoadState;
+use super::components::states::LoadState;
 use super::services::history_service::HistoryItem;
 use super::services::stats_service;
 

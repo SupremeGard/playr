@@ -5,7 +5,7 @@
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use super::pages::history::LoadState;
+use super::components::states::LoadState;
 use super::services::library_service;
 use super::services::MediaRef;
 

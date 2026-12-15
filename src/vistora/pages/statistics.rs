@@ -17,8 +17,7 @@ use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::{div, App, IntoElement, ParentElement as _, Styled as _};
 
-use super::history::LoadState;
-use crate::vistora::components::states::{empty_state_with_icon, loading_state};
+use crate::vistora::components::states::{empty_state_with_icon, loading_state, LoadState};
 use crate::vistora::services::stats_service::{
     format_tracked_duration, ActivityBucket, StatsSnapshot,
 };

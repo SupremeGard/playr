@@ -1,7 +1,7 @@
 //! Trending/popular catalog rows (issue #84 slices 11/13: extracted
 //! from `VistoraView`; load_trending spawn stays in app.rs).
 
-use super::pages::history::LoadState;
+use super::components::states::LoadState;
 use super::services::MediaRef;
 
 /// Trending-catalog state (issue #84 slice 11: extracted verbatim

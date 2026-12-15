@@ -47,27 +47,21 @@ use gpui_kit::{
 };
 
 use super::home::hero_match;
-use super::PlayHandler;
 use crate::vistora::components::filter_bar::{
-    filter_bar, DeletePresetHandler, FilterBarExtras, SavePresetHandler,
+    filter_bar, DeletePresetHandler, FilterBarExtras, SavePresetHandler, SetFiltersHandler,
 };
 use crate::vistora::components::poster_card::{
-    media_from_title, poster_card, OpenHandler, WatchlistHandler,
+    media_from_title, poster_card, OpenHandler, PlayHandler, WatchlistHandler,
 };
 use crate::vistora::components::states::{
-    empty_state, empty_state_with_icon, error_state, loading_state,
+    empty_state, empty_state_with_icon, error_state, loading_state, LoadState,
 };
-use crate::vistora::pages::history::LoadState;
 use crate::vistora::services::catalog_service::{
     available_genres, sanitize_genres, CatalogFilters, ExploreSource, FilterPreset, PagedCatalog,
 };
 use crate::vistora::services::history_service::{format_position, HistoryItem};
 use crate::vistora::services::stats_service::MostWatchedTitle;
 use crate::vistora::services::MediaRef;
-
-/// Filter-change callback (shell owns the `CatalogFilters` state).
-/// Defined by the shared filter bar; re-exported for existing callers.
-pub use crate::vistora::components::filter_bar::SetFiltersHandler;
 
 /// Source-tab callback (shell owns the current [`ExploreSource`] and
 /// the accumulated remote pages).

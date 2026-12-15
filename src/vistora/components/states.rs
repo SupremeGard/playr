@@ -148,3 +148,12 @@ pub fn error_state(message: &str, cx: &mut App) -> impl IntoElement {
                 .child("Nothing was changed. Try again."),
         )
 }
+
+/// History load lifecycle.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LoadState {
+    /// Still loading.
+    Loading,
+    /// Loaded (possibly empty).
+    Ready,
+}

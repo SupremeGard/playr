@@ -21,23 +21,14 @@ use gpui_kit::{
 use gpui_kit::{InteractiveElement as _, StatefulInteractiveElement as _};
 
 use super::home::{hero_match, progress_fraction};
-use super::PlayHandler;
 use crate::vistora::components::poster_card::{
-    cream_button, format_runtime_secs, media_from_title, poster_card, OpenHandler, WatchlistHandler,
+    cream_button, format_runtime_secs, media_from_title, poster_card, OpenHandler, PlayHandler,
+    WatchlistHandler,
 };
-use crate::vistora::components::states::{empty_state_with_icon, loading_state};
+use crate::vistora::components::states::{empty_state_with_icon, loading_state, LoadState};
 use crate::vistora::services::history_service::{format_position, HistoryItem};
 use crate::vistora::services::stats_service::{format_tracked_duration, StatsSnapshot};
 use crate::vistora::services::MediaRef;
-
-/// History load lifecycle.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum LoadState {
-    /// Still loading.
-    Loading,
-    /// Loaded (possibly empty).
-    Ready,
-}
 
 /// Whether a history row belongs in "Continue watching" (#56): an
 /// episode that has been started (episodes track position per episode),

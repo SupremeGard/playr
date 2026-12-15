@@ -4,7 +4,7 @@
 use gpui_kit::component::input::InputState;
 use gpui_kit::Entity;
 
-use super::pages::history::LoadState;
+use super::components::states::LoadState;
 use super::services::catalog_service::{CatalogFilters, ExploreSource, PagedCatalog};
 use super::services::MediaRef;
 

@@ -21,8 +21,7 @@ use gpui_kit::{
 };
 
 use super::collection::{CollectionAction, CollectionActionHandler};
-use super::PlayHandler;
-use crate::vistora::components::poster_card::{cream_button, WatchlistHandler};
+use crate::vistora::components::poster_card::{cream_button, PlayHandler, WatchlistHandler};
 use crate::vistora::components::states::{empty_state_with_icon, loading_state};
 use crate::vistora::services::artwork_service;
 use crate::vistora::services::collections_service::Collection;
