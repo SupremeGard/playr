@@ -2499,6 +2499,72 @@ struct WatchlistState {
     enriched_cache: std::cell::RefCell<Option<EnrichedWatchlistCache>>,
 }
 
+impl WatchlistState {
+    /// Visible watchlist items for the current tab (issue #82):
+    /// cached by `(watchlist_rev, tab)` so the Watchlist frame does
+    /// not re-clone/filter/sort on every render. The computation
+    /// itself stays the pure `pages::watchlist::visible_items`.
+    ///
+    /// Moved verbatim onto `WatchlistState` (issue #84 slice 14);
+    /// fields are unqualified here.
+    fn visible_watchlist(&self) -> Vec<WatchlistItem> {
+        if let Some(hit) = self
+            .visible_watchlist_cache
+            .borrow()
+            .as_ref()
+            .filter(|c| c.is_current(self.watchlist_rev, self.watchlist_tab))
+        {
+            return hit.items.clone();
+        }
+        let items = pages::watchlist::visible_items(&self.watchlist, self.watchlist_tab);
+        *self.visible_watchlist_cache.borrow_mut() = Some(VisibleWatchlistCache {
+            watchlist_rev: self.watchlist_rev,
+            tab: self.watchlist_tab,
+            items: items.clone(),
+        });
+        items
+    }
+
+    /// Enriched watchlist display refs for the current tab (issue
+    /// #82): cached by `(watchlist_rev, history_rev, pool_rev, tab)`
+    /// so the Watchlist frame does not re-join against the pools on
+    /// every render. The computation itself stays the pure
+    /// `watchlist_enriched_items`.
+    ///
+    /// Moved onto `WatchlistState` (issue #84 slice 14): the
+    /// history rows/rev and the enrichment pool are passed in by
+    /// the shell, which still owns their sources (history load,
+    /// `pool_rev` bumps, and `enrichment_refs` pool assembly).
+    fn enriched_watchlist(
+        &self,
+        history: &[HistoryItem],
+        history_rev: u64,
+        pool_rev: u64,
+        pool: &[&MediaRef],
+    ) -> Vec<MediaRef> {
+        if let Some(hit) = self.enriched_cache.borrow().as_ref().filter(|cache| {
+            cache.is_current(
+                self.watchlist_rev,
+                history_rev,
+                pool_rev,
+                self.watchlist_tab,
+            )
+        }) {
+            return hit.items.clone();
+        }
+        let visible = self.visible_watchlist();
+        let items = watchlist_enriched_items(&visible, pool, history);
+        *self.enriched_cache.borrow_mut() = Some(EnrichedWatchlistCache {
+            watchlist_rev: self.watchlist_rev,
+            history_rev,
+            pool_rev,
+            tab: self.watchlist_tab,
+            items: items.clone(),
+        });
+        items
+    }
+}
+
 /// Collections/ratings-cluster state (issue #84 slice 9: extracted
 /// verbatim from VistoraView; GPUI-spawning collection/rating
 /// methods stay on the shell for now).
@@ -7993,72 +8059,6 @@ impl VistoraView {
         .into_any_element()
     }
 
-    /// Visible watchlist items for the current tab (issue #82):
-    /// cached by `(watchlist_rev, tab)` so the Watchlist frame does
-    /// not re-clone/filter/sort on every render. The computation
-    /// itself stays the pure `pages::watchlist::visible_items`.
-    fn visible_watchlist(&self) -> Vec<WatchlistItem> {
-        if let Some(hit) = self
-            .watchlist_ctl
-            .visible_watchlist_cache
-            .borrow()
-            .as_ref()
-            .filter(|c| {
-                c.is_current(
-                    self.watchlist_ctl.watchlist_rev,
-                    self.watchlist_ctl.watchlist_tab,
-                )
-            })
-        {
-            return hit.items.clone();
-        }
-        let items = pages::watchlist::visible_items(
-            &self.watchlist_ctl.watchlist,
-            self.watchlist_ctl.watchlist_tab,
-        );
-        *self.watchlist_ctl.visible_watchlist_cache.borrow_mut() = Some(VisibleWatchlistCache {
-            watchlist_rev: self.watchlist_ctl.watchlist_rev,
-            tab: self.watchlist_ctl.watchlist_tab,
-            items: items.clone(),
-        });
-        items
-    }
-
-    /// Enriched watchlist display refs for the current tab (issue
-    /// #82): cached by `(watchlist_rev, history_rev, pool_rev, tab)`
-    /// so the Watchlist frame does not re-join against the pools on
-    /// every render. The computation itself stays the pure
-    /// `watchlist_enriched_items`.
-    fn enriched_watchlist(&self) -> Vec<MediaRef> {
-        if let Some(hit) = self
-            .watchlist_ctl
-            .enriched_cache
-            .borrow()
-            .as_ref()
-            .filter(|cache| {
-                cache.is_current(
-                    self.watchlist_ctl.watchlist_rev,
-                    self.history_ctl.history_rev,
-                    self.pool_rev,
-                    self.watchlist_ctl.watchlist_tab,
-                )
-            })
-        {
-            return hit.items.clone();
-        }
-        let visible = self.visible_watchlist();
-        let pool = self.enrichment_refs();
-        let items = watchlist_enriched_items(&visible, &pool, &self.history_ctl.history);
-        *self.watchlist_ctl.enriched_cache.borrow_mut() = Some(EnrichedWatchlistCache {
-            watchlist_rev: self.watchlist_ctl.watchlist_rev,
-            history_rev: self.history_ctl.history_rev,
-            pool_rev: self.pool_rev,
-            tab: self.watchlist_ctl.watchlist_tab,
-            items: items.clone(),
-        });
-        items
-    }
-
     /// Borrowed enrichment refs for the B7d joins (issue #82): the
     /// display-filtered library + catalog vecs Home's hero matches
     /// against, without cloning the refs. Used by the Watchlist and
@@ -8285,7 +8285,13 @@ impl VistoraView {
             .into_any_element(),
             Page::Collection => self.render_collection_page(handlers, &watchlisted, cx),
             Page::Watchlist => {
-                let enriched = self.enriched_watchlist();
+                let pool = self.enrichment_refs();
+                let enriched = self.watchlist_ctl.enriched_watchlist(
+                    &self.history_ctl.history,
+                    self.history_ctl.history_rev,
+                    self.pool_rev,
+                    &pool,
+                );
                 pages::watchlist::render(
                     &enriched,
                     self.watchlist_ctl.watchlist_tab,
@@ -10792,6 +10798,73 @@ mod tests {
             state.trending_state,
             super::LoadState::Ready,
             "apply marks the trending load ready"
+        );
+    }
+
+    #[test]
+    fn watchlist_visible_watchlist_filters_by_tab_and_caches_by_rev_and_tab() {
+        let mut state = super::WatchlistState {
+            watchlist: vec![
+                WatchlistItem {
+                    id: "movie-1".to_string(),
+                    title: "Movie One".to_string(),
+                    kind_label: "movie".to_string(),
+                    year: Some(2001),
+                    play_target: Some("Movie One".to_string()),
+                    added_at: 10,
+                },
+                WatchlistItem {
+                    id: "series-1".to_string(),
+                    title: "Series One".to_string(),
+                    kind_label: "series".to_string(),
+                    year: Some(2002),
+                    play_target: Some("Series One".to_string()),
+                    added_at: 20,
+                },
+            ],
+            watchlist_rev: 3,
+            watchlist_tab: super::pages::watchlist::WatchlistTab::Movies,
+            visible_watchlist_cache: std::cell::RefCell::new(None),
+            enriched_cache: std::cell::RefCell::new(None),
+        };
+
+        let first = state.visible_watchlist();
+        assert_eq!(first.len(), 1, "the Movies tab keeps only movie rows");
+        assert_eq!(first[0].id, "movie-1", "the Movies tab keeps the movie row");
+        {
+            let cache = state.visible_watchlist_cache.borrow();
+            let stored = cache
+                .as_ref()
+                .expect("the first visible_watchlist call populates the cache");
+            assert!(
+                stored.is_current(3, super::pages::watchlist::WatchlistTab::Movies),
+                "the cache is keyed by the rev + tab it was computed in"
+            );
+            assert_eq!(stored.items, first, "the cache stores the returned items");
+        }
+
+        let second = state.visible_watchlist();
+        assert_eq!(
+            second, first,
+            "a second call at the same rev + tab returns the cached items"
+        );
+
+        state.watchlist_tab = super::pages::watchlist::WatchlistTab::All;
+        let all = state.visible_watchlist();
+        assert_eq!(all.len(), 2, "the tab change recomputes for the new tab");
+        assert_eq!(all[0].id, "movie-1", "All keeps the stored order (movie)");
+        assert_eq!(all[1].id, "series-1", "All keeps the stored order (series)");
+        let cache = state.visible_watchlist_cache.borrow();
+        let stored = cache
+            .as_ref()
+            .expect("the tab-changed call repopulates the cache");
+        assert!(
+            stored.is_current(3, super::pages::watchlist::WatchlistTab::All),
+            "the recomputed cache is keyed by the new tab"
+        );
+        assert_eq!(
+            stored.items, all,
+            "the recomputed cache stores the recomputed items"
         );
     }
 
