@@ -47,6 +47,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::Value;
 
+use super::error::{Result, ServiceError};
 use super::settings_service;
 use crate::history;
 
@@ -226,16 +227,22 @@ impl PinCredential {
 
 /// Validate a *new* PIN against the issue #58 policy. Error strings are
 /// fixed text: they never echo the PIN.
-fn validate_new_pin(pin: &str) -> Result<(), String> {
+fn validate_new_pin(pin: &str) -> Result<()> {
     let chars = pin.chars().count();
     if chars < PIN_MIN_CHARS {
-        return Err(format!("PIN must be at least {PIN_MIN_CHARS} characters"));
+        return Err(ServiceError::Message(format!(
+            "PIN must be at least {PIN_MIN_CHARS} characters"
+        )));
     }
     if chars > PIN_MAX_CHARS {
-        return Err(format!("PIN must be at most {PIN_MAX_CHARS} characters"));
+        return Err(ServiceError::Message(format!(
+            "PIN must be at most {PIN_MAX_CHARS} characters"
+        )));
     }
     if pin.chars().any(char::is_control) {
-        return Err("PIN must not contain control characters".to_string());
+        return Err(ServiceError::Message(
+            "PIN must not contain control characters".to_string(),
+        ));
     }
     Ok(())
 }
@@ -244,13 +251,13 @@ fn validate_new_pin(pin: &str) -> Result<(), String> {
 /// returning the PHC string (`$argon2id$v=19$m=…,t=…,p=…$salt$hash`).
 /// The PIN itself is never stored or logged; KDF errors collapse to a
 /// fixed string so no credential material can surface in a message.
-fn hash_pin(pin: &str) -> Result<String, String> {
+fn hash_pin(pin: &str) -> Result<String> {
     use argon2::password_hash::PasswordHasher as _;
     validate_new_pin(pin)?;
     argon2::Argon2::default()
         .hash_password(pin.as_bytes())
         .map(|hash| hash.to_string())
-        .map_err(|_| "could not hash the PIN".to_string())
+        .map_err(|_| ServiceError::Message("could not hash the PIN".to_string()))
 }
 
 /// Whether `phc` is a usable stored credential: an Argon2id PHC string
@@ -522,10 +529,10 @@ pub fn profiles_root() -> PathBuf {
 
 /// Validate a service slug argument: `Ok("")` for the default profile,
 /// `Ok(slug)` for a valid slug, `Err(..)` for an explicit invalid value.
-fn resolve_slug(slug: &str) -> Result<String, String> {
+fn resolve_slug(slug: &str) -> Result<String> {
     history::resolve_profile_strict(Some(slug))
         .map(Option::unwrap_or_default)
-        .map_err(|bad| format!("invalid profile slug {bad:?}"))
+        .map_err(|bad| ServiceError::Message(format!("invalid profile slug {bad:?}")))
 }
 
 /// Metadata path for `slug`: beside the canonical settings for the default
@@ -535,7 +542,7 @@ pub(crate) fn metadata_path_in(
     canonical_settings: &Path,
     profiles_root: &Path,
     slug: &str,
-) -> Result<PathBuf, String> {
+) -> Result<PathBuf> {
     let slug = resolve_slug(slug)?;
     if slug.is_empty() {
         Ok(settings_dir(canonical_settings).join(PROFILE_METADATA_FILE))
@@ -630,10 +637,10 @@ fn now_unix_secs() -> Option<u64> {
 /// Read metadata for `slug`, quarantining a corrupt file (missing is a
 /// metadata-less profile, not an error). Named profiles are containment
 /// checked before the read.
-fn load_in(canonical_settings: &Path, profiles_root: &Path, slug: &str) -> Result<Profile, String> {
+fn load_in(canonical_settings: &Path, profiles_root: &Path, slug: &str) -> Result<Profile> {
     let slug = resolve_slug(slug)?;
     if !slug.is_empty() {
-        history::check_profile_dir(profiles_root, &slug)?;
+        history::check_profile_dir(profiles_root, &slug).map_err(ServiceError::Containment)?;
     }
     let path = metadata_path_in(canonical_settings, profiles_root, &slug)?;
     let metadata = read_metadata(&path);
@@ -660,16 +667,15 @@ fn read_metadata(path: &Path) -> Metadata {
 }
 
 /// Atomically write metadata at `path` (parent created when needed).
-fn write_metadata(path: &Path, metadata: &Metadata) -> Result<(), String> {
+fn write_metadata(path: &Path, metadata: &Metadata) -> Result<()> {
     if let Some(parent) = path.parent() {
         if !parent.as_os_str().is_empty() {
-            fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+            fs::create_dir_all(parent)?;
         }
     }
-    let text = serde_json::to_string_pretty(&metadata_to_json(metadata))
-        .map_err(|error| error.to_string())?;
-    crate::util::atomic_write_unique(path, format!("{text}\n").as_bytes(), true)
-        .map_err(|error| error.to_string())
+    let text = serde_json::to_string_pretty(&metadata_to_json(metadata))?;
+    crate::util::atomic_write_unique(path, format!("{text}\n").as_bytes(), true)?;
+    Ok(())
 }
 
 /// Enumerate the profiles root for tests/seams (pure paths, no environment).
@@ -727,17 +733,22 @@ fn create_in(
     slug: &str,
     display_name: &str,
     avatar: Avatar,
-) -> Result<Profile, String> {
+) -> Result<Profile> {
     let slug = resolve_slug(slug)?;
     if slug.is_empty() {
-        return Err("the default profile always exists and cannot be created".to_string());
+        return Err(ServiceError::Message(
+            "the default profile always exists and cannot be created".to_string(),
+        ));
     }
-    let profile_dir = history::check_profile_dir(profiles_root, &slug)?;
+    let profile_dir =
+        history::check_profile_dir(profiles_root, &slug).map_err(ServiceError::Containment)?;
     let metadata_path = metadata_path_in(canonical_settings, profiles_root, &slug)?;
     if profile_dir.exists() || metadata_path.exists() {
-        return Err(format!("profile {slug:?} already exists"));
+        return Err(ServiceError::Message(format!(
+            "profile {slug:?} already exists"
+        )));
     }
-    history::ensure_profile_dir(profiles_root, &slug)?;
+    history::ensure_profile_dir(profiles_root, &slug).map_err(ServiceError::Containment)?;
     let metadata = Metadata {
         display_name: sanitize_display_name(display_name),
         avatar,
@@ -755,12 +766,15 @@ fn rename_in(
     profiles_root: &Path,
     slug: &str,
     display_name: &str,
-) -> Result<Profile, String> {
+) -> Result<Profile> {
     let slug = resolve_slug(slug)?;
     if !slug.is_empty() {
-        let profile_dir = history::check_profile_dir(profiles_root, &slug)?;
+        let profile_dir =
+            history::check_profile_dir(profiles_root, &slug).map_err(ServiceError::Containment)?;
         if !profile_dir.is_dir() {
-            return Err(format!("profile {slug:?} does not exist"));
+            return Err(ServiceError::NotFound(format!(
+                "profile {slug:?} does not exist"
+            )));
         }
     }
     let metadata_path = metadata_path_in(canonical_settings, profiles_root, &slug)?;
@@ -776,12 +790,15 @@ fn set_avatar_in(
     profiles_root: &Path,
     slug: &str,
     avatar: Avatar,
-) -> Result<Profile, String> {
+) -> Result<Profile> {
     let slug = resolve_slug(slug)?;
     if !slug.is_empty() {
-        let profile_dir = history::check_profile_dir(profiles_root, &slug)?;
+        let profile_dir =
+            history::check_profile_dir(profiles_root, &slug).map_err(ServiceError::Containment)?;
         if !profile_dir.is_dir() {
-            return Err(format!("profile {slug:?} does not exist"));
+            return Err(ServiceError::NotFound(format!(
+                "profile {slug:?} does not exist"
+            )));
         }
     }
     let metadata_path = metadata_path_in(canonical_settings, profiles_root, &slug)?;
@@ -794,13 +811,16 @@ fn set_avatar_in(
 /// Containment + existence gate shared by the PIN mutators: a named
 /// profile must be a real contained directory; the default profile
 /// always exists (its metadata lives beside the canonical settings).
-fn ensure_pin_target(profiles_root: &Path, slug: &str) -> Result<(), String> {
+fn ensure_pin_target(profiles_root: &Path, slug: &str) -> Result<()> {
     if slug.is_empty() {
         return Ok(());
     }
-    let profile_dir = history::check_profile_dir(profiles_root, slug)?;
+    let profile_dir =
+        history::check_profile_dir(profiles_root, slug).map_err(ServiceError::Containment)?;
     if !profile_dir.is_dir() {
-        return Err(format!("profile {slug:?} does not exist"));
+        return Err(ServiceError::NotFound(format!(
+            "profile {slug:?} does not exist"
+        )));
     }
     Ok(())
 }
@@ -813,10 +833,10 @@ fn verify_pin_in(
     profiles_root: &Path,
     slug: &str,
     pin: &str,
-) -> Result<PinVerify, String> {
+) -> Result<PinVerify> {
     let slug = resolve_slug(slug)?;
     if !slug.is_empty() {
-        history::check_profile_dir(profiles_root, &slug)?;
+        history::check_profile_dir(profiles_root, &slug).map_err(ServiceError::Containment)?;
     }
     let path = metadata_path_in(canonical_settings, profiles_root, &slug)?;
     let metadata = read_metadata(&path);
@@ -842,13 +862,15 @@ fn set_pin_in(
     profiles_root: &Path,
     slug: &str,
     pin: &str,
-) -> Result<Profile, String> {
+) -> Result<Profile> {
     let slug = resolve_slug(slug)?;
     ensure_pin_target(profiles_root, &slug)?;
     let metadata_path = metadata_path_in(canonical_settings, profiles_root, &slug)?;
     let mut metadata = read_metadata(&metadata_path);
     if matches!(metadata.pin, PinCredential::Valid(_)) {
-        return Err("profile already has a PIN; enter the current PIN to change it".to_string());
+        return Err(ServiceError::Message(
+            "profile already has a PIN; enter the current PIN to change it".to_string(),
+        ));
     }
     metadata.pin = PinCredential::Valid(hash_pin(pin)?);
     write_metadata(&metadata_path, &metadata)?;
@@ -865,7 +887,7 @@ fn change_pin_in(
     slug: &str,
     current_pin: &str,
     new_pin: &str,
-) -> Result<Profile, String> {
+) -> Result<Profile> {
     let slug = resolve_slug(slug)?;
     ensure_pin_target(profiles_root, &slug)?;
     let metadata_path = metadata_path_in(canonical_settings, profiles_root, &slug)?;
@@ -873,11 +895,15 @@ fn change_pin_in(
     let stored = match &metadata.pin {
         PinCredential::Valid(phc) => phc.clone(),
         PinCredential::None | PinCredential::Corrupt(_) => {
-            return Err(PIN_INCORRECT_MESSAGE.to_string());
+            return Err(ServiceError::IncorrectPin(
+                PIN_INCORRECT_MESSAGE.to_string(),
+            ));
         }
     };
     if !verify_pin_phc(current_pin, &stored) {
-        return Err(PIN_INCORRECT_MESSAGE.to_string());
+        return Err(ServiceError::IncorrectPin(
+            PIN_INCORRECT_MESSAGE.to_string(),
+        ));
     }
     metadata.pin = PinCredential::Valid(hash_pin(new_pin)?);
     write_metadata(&metadata_path, &metadata)?;
@@ -891,7 +917,7 @@ fn remove_pin_in(
     profiles_root: &Path,
     slug: &str,
     current_pin: &str,
-) -> Result<Profile, String> {
+) -> Result<Profile> {
     let slug = resolve_slug(slug)?;
     ensure_pin_target(profiles_root, &slug)?;
     let metadata_path = metadata_path_in(canonical_settings, profiles_root, &slug)?;
@@ -899,11 +925,15 @@ fn remove_pin_in(
     let stored = match &metadata.pin {
         PinCredential::Valid(phc) => phc.clone(),
         PinCredential::None | PinCredential::Corrupt(_) => {
-            return Err(PIN_INCORRECT_MESSAGE.to_string());
+            return Err(ServiceError::IncorrectPin(
+                PIN_INCORRECT_MESSAGE.to_string(),
+            ));
         }
     };
     if !verify_pin_phc(current_pin, &stored) {
-        return Err(PIN_INCORRECT_MESSAGE.to_string());
+        return Err(ServiceError::IncorrectPin(
+            PIN_INCORRECT_MESSAGE.to_string(),
+        ));
     }
     metadata.pin = PinCredential::None;
     write_metadata(&metadata_path, &metadata)?;
@@ -913,67 +943,75 @@ fn remove_pin_in(
 /// Delete exactly one named profile's directory, after canonical
 /// containment. The default profile is refused: its files are the
 /// canonical pre-profile install's history/settings and are never touched.
-fn delete_in(canonical_settings: &Path, profiles_root: &Path, slug: &str) -> Result<(), String> {
+fn delete_in(canonical_settings: &Path, profiles_root: &Path, slug: &str) -> Result<()> {
     let slug = resolve_slug(slug)?;
     if slug.is_empty() {
-        return Err(
+        return Err(ServiceError::Message(
             "refusing to delete the default profile: its files are the canonical install"
                 .to_string(),
-        );
+        ));
     }
     let _ = canonical_settings;
-    let profile_dir = history::check_profile_dir(profiles_root, &slug)?;
+    let profile_dir =
+        history::check_profile_dir(profiles_root, &slug).map_err(ServiceError::Containment)?;
     if !profile_dir.is_dir() {
-        return Err(format!("profile {slug:?} does not exist"));
+        return Err(ServiceError::NotFound(format!(
+            "profile {slug:?} does not exist"
+        )));
     }
-    let canonical_root = fs::canonicalize(profiles_root)
-        .map_err(|error| format!("cannot resolve {}: {error}", profiles_root.display()))?;
-    let canonical_dir = fs::canonicalize(&profile_dir)
-        .map_err(|error| format!("cannot resolve {}: {error}", profile_dir.display()))?;
+    let canonical_root = fs::canonicalize(profiles_root).map_err(|error| {
+        ServiceError::Message(format!(
+            "cannot resolve {}: {error}",
+            profiles_root.display()
+        ))
+    })?;
+    let canonical_dir = fs::canonicalize(&profile_dir).map_err(|error| {
+        ServiceError::Message(format!("cannot resolve {}: {error}", profile_dir.display()))
+    })?;
     if canonical_dir.parent() != Some(canonical_root.as_path()) {
-        return Err(format!(
+        return Err(ServiceError::Message(format!(
             "refusing to delete {}: not a direct child of {}",
             profile_dir.display(),
             profiles_root.display()
-        ));
+        )));
     }
-    fs::remove_dir_all(&canonical_dir)
-        .map_err(|error| format!("cannot delete {}: {error}", canonical_dir.display()))
+    fs::remove_dir_all(&canonical_dir).map_err(|error| {
+        ServiceError::Message(format!(
+            "cannot delete {}: {error}",
+            canonical_dir.display()
+        ))
+    })
 }
 
 /// Persist `slug` as the boot-time profile in the canonical settings file,
 /// preserving every other key. Refuses a named profile that does not exist
 /// and invalid slugs; removes the key's value for the default profile.
-fn set_default_in(
-    canonical_settings: &Path,
-    profiles_root: &Path,
-    slug: &str,
-) -> Result<(), String> {
+fn set_default_in(canonical_settings: &Path, profiles_root: &Path, slug: &str) -> Result<()> {
     let slug = resolve_slug(slug)?;
     if !slug.is_empty() {
-        let profile_dir = history::check_profile_dir(profiles_root, &slug)?;
+        let profile_dir =
+            history::check_profile_dir(profiles_root, &slug).map_err(ServiceError::Containment)?;
         if !profile_dir.is_dir() {
-            return Err(format!("profile {slug:?} does not exist"));
+            return Err(ServiceError::NotFound(format!(
+                "profile {slug:?} does not exist"
+            )));
         }
     }
     let mut object = read_settings_object(canonical_settings)?;
     object.insert("profile".to_string(), Value::String(slug));
     if let Some(parent) = canonical_settings.parent() {
         if !parent.as_os_str().is_empty() {
-            fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+            fs::create_dir_all(parent)?;
         }
     }
-    let text =
-        serde_json::to_string_pretty(&Value::Object(object)).map_err(|error| error.to_string())?;
-    crate::util::atomic_write_unique(canonical_settings, format!("{text}\n").as_bytes(), true)
-        .map_err(|error| error.to_string())
+    let text = serde_json::to_string_pretty(&Value::Object(object))?;
+    crate::util::atomic_write_unique(canonical_settings, format!("{text}\n").as_bytes(), true)?;
+    Ok(())
 }
 
 /// The canonical settings object (preserved for [`set_default_in`]); a
 /// corrupt file is quarantined first, a missing one starts empty.
-fn read_settings_object(
-    canonical_settings: &Path,
-) -> Result<serde_json::Map<String, Value>, String> {
+fn read_settings_object(canonical_settings: &Path) -> Result<serde_json::Map<String, Value>> {
     match fs::read_to_string(canonical_settings) {
         Ok(text) => {
             if let Ok(Value::Object(object)) = serde_json::from_str::<Value>(&text) {
@@ -988,10 +1026,10 @@ fn read_settings_object(
             history::quarantine_corrupt(canonical_settings);
             Ok(serde_json::Map::new())
         }
-        Err(error) => Err(format!(
+        Err(error) => Err(ServiceError::Message(format!(
             "cannot read {}: {error}",
             canonical_settings.display()
-        )),
+        ))),
     }
 }
 
@@ -1008,7 +1046,7 @@ pub fn list() -> ProfileList {
 ///
 /// # Errors
 /// An invalid slug or a symlinked `profiles/<slug>`.
-pub fn load(slug: &str) -> Result<Profile, String> {
+pub fn load(slug: &str) -> Result<Profile> {
     load_in(
         &settings_service::canonical_settings_path(),
         &profiles_root(),
@@ -1020,7 +1058,7 @@ pub fn load(slug: &str) -> Result<Profile, String> {
 ///
 /// # Errors
 /// Invalid/duplicate slug or a path-containment failure.
-pub fn create(slug: &str, display_name: &str, avatar: Avatar) -> Result<Profile, String> {
+pub fn create(slug: &str, display_name: &str, avatar: Avatar) -> Result<Profile> {
     create_in(
         &settings_service::canonical_settings_path(),
         &profiles_root(),
@@ -1034,7 +1072,7 @@ pub fn create(slug: &str, display_name: &str, avatar: Avatar) -> Result<Profile,
 ///
 /// # Errors
 /// Invalid slug, missing named profile, or a path-containment failure.
-pub fn rename_display(slug: &str, display_name: &str) -> Result<Profile, String> {
+pub fn rename_display(slug: &str, display_name: &str) -> Result<Profile> {
     rename_in(
         &settings_service::canonical_settings_path(),
         &profiles_root(),
@@ -1047,7 +1085,7 @@ pub fn rename_display(slug: &str, display_name: &str) -> Result<Profile, String>
 ///
 /// # Errors
 /// The default profile, an invalid/missing slug, or a containment failure.
-pub fn delete(slug: &str) -> Result<(), String> {
+pub fn delete(slug: &str) -> Result<()> {
     delete_in(
         &settings_service::canonical_settings_path(),
         &profiles_root(),
@@ -1059,7 +1097,7 @@ pub fn delete(slug: &str) -> Result<(), String> {
 ///
 /// # Errors
 /// Invalid/missing slug (named) or a containment failure.
-pub fn set_avatar(slug: &str, avatar: Avatar) -> Result<Profile, String> {
+pub fn set_avatar(slug: &str, avatar: Avatar) -> Result<Profile> {
     set_avatar_in(
         &settings_service::canonical_settings_path(),
         &profiles_root(),
@@ -1073,7 +1111,7 @@ pub fn set_avatar(slug: &str, avatar: Avatar) -> Result<Profile, String> {
 /// # Errors
 /// An invalid slug or a containment failure. A wrong PIN is
 /// [`PinVerify::Incorrect`], never an `Err` carrying credential material.
-pub fn verify_pin(slug: &str, pin: &str) -> Result<PinVerify, String> {
+pub fn verify_pin(slug: &str, pin: &str) -> Result<PinVerify> {
     verify_pin_in(
         &settings_service::canonical_settings_path(),
         &profiles_root(),
@@ -1088,7 +1126,7 @@ pub fn verify_pin(slug: &str, pin: &str) -> Result<PinVerify, String> {
 /// # Errors
 /// Invalid/missing slug (named), an already-protected profile, a PIN
 /// policy violation, or a write failure.
-pub fn set_pin(slug: &str, pin: &str) -> Result<Profile, String> {
+pub fn set_pin(slug: &str, pin: &str) -> Result<Profile> {
     set_pin_in(
         &settings_service::canonical_settings_path(),
         &profiles_root(),
@@ -1100,9 +1138,10 @@ pub fn set_pin(slug: &str, pin: &str) -> Result<Profile, String> {
 /// Change a profile's PIN, requiring the current one (issue #58).
 ///
 /// # Errors
-/// Invalid/missing slug (named), [`PIN_INCORRECT_MESSAGE`] for a wrong
-/// current PIN, a new-PIN policy violation, or a write failure.
-pub fn change_pin(slug: &str, current_pin: &str, new_pin: &str) -> Result<Profile, String> {
+/// Invalid/missing slug (named), `ServiceError::IncorrectPin` (whose
+/// Display is always [`PIN_INCORRECT_MESSAGE`]) for a wrong current PIN,
+/// a new-PIN policy violation, or a write failure.
+pub fn change_pin(slug: &str, current_pin: &str, new_pin: &str) -> Result<Profile> {
     change_pin_in(
         &settings_service::canonical_settings_path(),
         &profiles_root(),
@@ -1115,9 +1154,10 @@ pub fn change_pin(slug: &str, current_pin: &str, new_pin: &str) -> Result<Profil
 /// Remove a profile's PIN, requiring the current one (issue #58).
 ///
 /// # Errors
-/// Invalid/missing slug (named), [`PIN_INCORRECT_MESSAGE`] for a wrong
-/// current PIN, or a write failure.
-pub fn remove_pin(slug: &str, current_pin: &str) -> Result<Profile, String> {
+/// Invalid/missing slug (named), `ServiceError::IncorrectPin` (whose
+/// Display is always [`PIN_INCORRECT_MESSAGE`]) for a wrong current PIN,
+/// or a write failure.
+pub fn remove_pin(slug: &str, current_pin: &str) -> Result<Profile> {
     remove_pin_in(
         &settings_service::canonical_settings_path(),
         &profiles_root(),
@@ -1132,7 +1172,7 @@ pub fn remove_pin(slug: &str, current_pin: &str) -> Result<Profile, String> {
 ///
 /// # Errors
 /// Invalid slug, missing named profile, or a write failure.
-pub fn set_default(slug: &str) -> Result<(), String> {
+pub fn set_default(slug: &str) -> Result<()> {
     set_default_in(
         &settings_service::canonical_settings_path(),
         &profiles_root(),
@@ -1145,7 +1185,7 @@ pub fn set_default(slug: &str) -> Result<(), String> {
 ///
 /// # Errors
 /// `Err(..)` for an explicit invalid slug (never silently the default).
-pub fn mirror_selection(slug: &str) -> Result<(), String> {
+pub fn mirror_selection(slug: &str) -> Result<()> {
     match resolve_slug(slug)? {
         slug if slug.is_empty() => std::env::remove_var(history::PROFILE_ENV),
         slug => std::env::set_var(history::PROFILE_ENV, slug),
@@ -1158,11 +1198,16 @@ pub fn mirror_selection(slug: &str) -> Result<(), String> {
 ///
 /// # Errors
 /// An explicitly invalid `$PLAYR_PROFILE` or a containment failure.
-pub fn active_profile() -> Result<Profile, String> {
+pub fn active_profile() -> Result<Profile> {
     let raw =
         std::env::var_os(history::PROFILE_ENV).map(|value| value.to_string_lossy().into_owned());
     let slug = history::resolve_profile_strict(raw.as_deref())
-        .map_err(|bad| format!("invalid profile {bad:?} in ${}", history::PROFILE_ENV))?
+        .map_err(|bad| {
+            ServiceError::Message(format!(
+                "invalid profile {bad:?} in ${}",
+                history::PROFILE_ENV
+            ))
+        })?
         .unwrap_or_default();
     load(&slug)
 }
@@ -1186,7 +1231,7 @@ mod tests {
     fn backup_names(dir: &Path) -> Vec<String> {
         fs::read_dir(dir)
             .expect("read dir")
-            .filter_map(Result::ok)
+            .filter_map(std::result::Result::ok)
             .map(|entry| entry.file_name().to_string_lossy().into_owned())
             .filter(|name| name.starts_with(&format!("{PROFILE_METADATA_FILE}.corrupt-")))
             .collect()
@@ -1298,7 +1343,7 @@ mod tests {
         create_in(&canonical, &profiles, "alice", "", Avatar::Orbit).expect("create");
         let error = create_in(&canonical, &profiles, "alice", "", Avatar::Orbit)
             .expect_err("duplicate rejected");
-        assert!(error.contains("already exists"), "{error}");
+        assert!(error.to_string().contains("already exists"), "{error}");
     }
 
     #[test]
@@ -1316,7 +1361,7 @@ mod tests {
 
         for slug in [DEFAULT_PROFILE_SLUG, "   "] {
             let error = delete_in(&canonical, &profiles, slug).expect_err("default refused");
-            assert!(error.contains("default profile"), "{error}");
+            assert!(error.to_string().contains("default profile"), "{error}");
         }
 
         assert!(canonical.is_file());
@@ -1353,7 +1398,10 @@ mod tests {
         std::os::unix::fs::symlink(&outside, profiles.join("alice")).expect("plant symlink");
 
         let error = delete_in(&canonical, &profiles, "alice").expect_err("symlink refused");
-        assert!(error.contains("symlink"), "{error}");
+        assert!(
+            matches!(&error, ServiceError::Containment(text) if text.contains("symlink")),
+            "{error}"
+        );
         assert!(outside.join("marker").is_file());
     }
 
@@ -1698,10 +1746,18 @@ mod tests {
 
         let error = change_pin_in(&canonical, &profiles, "alice", "0000", "2222")
             .expect_err("wrong current refused");
-        assert_eq!(error, PIN_INCORRECT_MESSAGE);
+        assert!(
+            matches!(&error, ServiceError::IncorrectPin(text) if text == PIN_INCORRECT_MESSAGE),
+            "{error}"
+        );
+        assert_eq!(error.to_string(), PIN_INCORRECT_MESSAGE);
         let error =
             remove_pin_in(&canonical, &profiles, "alice", "0000").expect_err("remove wrong");
-        assert_eq!(error, PIN_INCORRECT_MESSAGE);
+        assert!(
+            matches!(&error, ServiceError::IncorrectPin(text) if text == PIN_INCORRECT_MESSAGE),
+            "{error}"
+        );
+        assert_eq!(error.to_string(), PIN_INCORRECT_MESSAGE);
 
         change_pin_in(&canonical, &profiles, "alice", "1111", "2222").expect("change");
         assert_eq!(
@@ -1749,9 +1805,12 @@ mod tests {
         for bad in ["", "123", long_pin.as_str(), "12\n34", "12\t34"] {
             let error =
                 set_pin_in(&canonical, &profiles, "alice", bad).expect_err("policy must refuse");
-            assert!(error.starts_with("PIN must"), "got: {error}");
+            assert!(error.to_string().starts_with("PIN must"), "got: {error}");
             if !bad.is_empty() {
-                assert!(!error.contains(bad), "error must not echo the PIN: {error}");
+                assert!(
+                    !error.to_string().contains(bad),
+                    "error must not echo the PIN: {error}"
+                );
             }
         }
         assert_eq!(

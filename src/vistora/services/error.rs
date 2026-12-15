@@ -24,6 +24,11 @@ pub enum ServiceError {
         /// Env var scrutinized (`history::PROFILE_ENV`).
         env: &'static str,
     },
+    /// PIN verification failed (#86): Display is always the generic
+    /// PIN_INCORRECT_MESSAGE text, so a refusal never reveals whether
+    /// a PIN exists, was wrong, or the credential block is corrupt.
+    #[error("{0}")]
+    IncorrectPin(String),
     /// Something named does not exist.
     #[error("{0}")]
     NotFound(String),
@@ -58,6 +63,18 @@ mod tests {
             "invalid profile in $PLAYR_PROFILE (expected a valid slug); \
              refusing to save to the default profile"
         );
+    }
+
+    #[test]
+    fn incorrect_pin_renders_payload_verbatim() {
+        let error = ServiceError::IncorrectPin("Incorrect PIN".to_string());
+        assert_eq!(error.to_string(), "Incorrect PIN");
+    }
+
+    #[test]
+    fn not_found_renders_payload_verbatim() {
+        let error = ServiceError::NotFound("profile \"x\" does not exist".to_string());
+        assert_eq!(error.to_string(), "profile \"x\" does not exist");
     }
 
     #[test]

@@ -8284,7 +8284,7 @@ impl VistoraView {
     /// Apply a finished background PIN verification (issue #58).
     fn complete_pin_gate(
         &mut self,
-        result: Result<PinVerify, String>,
+        result: super::services::error::Result<PinVerify>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -8432,7 +8432,11 @@ impl VistoraView {
     /// Shared Settings PIN-panel completion: on success refresh the
     /// profile list (and the current-profile chip when the panel targeted
     /// it) and close the panel; the caller clears the masked fields.
-    fn finish_pin_panel_op(&mut self, result: Result<Profile, String>, success: &str) {
+    fn finish_pin_panel_op(
+        &mut self,
+        result: super::services::error::Result<Profile>,
+        success: &str,
+    ) {
         match result {
             Ok(profile) => {
                 if profile.slug == self.current_profile.slug {
@@ -8442,7 +8446,7 @@ impl VistoraView {
                 self.profile_pin_target = None;
                 self.profile_message = Some(format!("{success} {}", profile.label()));
             }
-            Err(error) => self.profile_message = Some(error),
+            Err(error) => self.profile_message = Some(error.to_string()),
         }
     }
 
@@ -8552,7 +8556,7 @@ impl VistoraView {
                     cx.restart();
                     return;
                 }
-                Err(error) => self.profile_message = Some(error),
+                Err(error) => self.profile_message = Some(error.to_string()),
             },
         }
         cx.notify();
@@ -8718,7 +8722,7 @@ impl VistoraView {
                 self.refresh_profiles();
                 self.profile_message = Some(format!("Created profile {}", profile.label()));
             }
-            Err(error) => self.profile_message = Some(error),
+            Err(error) => self.profile_message = Some(error.to_string()),
         }
     }
 
@@ -8734,7 +8738,7 @@ impl VistoraView {
                 self.refresh_profiles();
                 self.profile_message = Some(format!("Renamed {slug}"));
             }
-            Err(error) => self.profile_message = Some(error),
+            Err(error) => self.profile_message = Some(error.to_string()),
         }
     }
 
@@ -8754,7 +8758,7 @@ impl VistoraView {
                 self.refresh_profiles();
                 self.profile_message = Some(format!("Deleted profile {slug}"));
             }
-            Err(error) => self.profile_message = Some(error),
+            Err(error) => self.profile_message = Some(error.to_string()),
         }
     }
 
@@ -8770,7 +8774,7 @@ impl VistoraView {
                     self.refresh_profiles();
                     self.profile_message = None;
                 }
-                Err(error) => self.profile_message = Some(error),
+                Err(error) => self.profile_message = Some(error.to_string()),
             }
         }
     }
