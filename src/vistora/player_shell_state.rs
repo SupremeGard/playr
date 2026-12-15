@@ -464,6 +464,22 @@ impl PlayerShellState {
         self.served_live_stats = live_stats;
     }
 
+    /// Install a freshly built WebView (#84 slice 42): record its
+    /// build `outcome`, take its fresh IPC receiver, and store the
+    /// entity. The reuse branch (`load_url` on the existing entity)
+    /// assigns none of this triple, and a build failure records
+    /// only the outcome, so neither of those paths calls this.
+    pub(crate) fn install_webview(
+        &mut self,
+        webview: Entity<gpui_webview::WebView>,
+        ipc_rx: Option<std::sync::Arc<std::sync::Mutex<mpsc::Receiver<String>>>>,
+        outcome: diagnostics_service::WebViewBuildOutcome,
+    ) {
+        self.webview_build_outcome = outcome;
+        self.player_ipc_rx = ipc_rx;
+        self.player_webview = Some(webview);
+    }
+
     /// Stash the `OpenExternal` fallback position (#84 slice 29):
     /// only when there is media to launch, so the one-shot value
     /// cannot leak into a later fresh play; positions `<= 1.0`
@@ -833,6 +849,50 @@ impl PlayerShellState {
             return false;
         }
         self.autoplay_consumed_generation = Some(generation);
+        true
+    }
+
+    /// Current media for an episode-navigation completion (#84
+    /// slice 42): `Some` clone only when `generation` is still
+    /// current and the live media still matches `title`/`coords`;
+    /// stale, mismatched, or media-less completions are `None`.
+    pub(crate) fn nav_completion_media(
+        &self,
+        generation: u64,
+        title: &str,
+        coords: (u32, u32),
+    ) -> Option<MediaRef> {
+        if !serve_generation_is_current(generation, self.serve_generation) {
+            return None;
+        }
+        let current = self.player_media.as_ref()?;
+        if current.title != title || autoplay_episode_coords(current) != Some(coords) {
+            return None;
+        }
+        Some(current.clone())
+    }
+
+    /// Apply resolved `(has_next, has_prev)` flags to `ui` (#84
+    /// slice 42): only when [`Self::nav_completion_media`] matches
+    /// the live session, so a stale completion never flags buttons
+    /// for a newer play. Returns whether the flags applied, for the
+    /// shell's notify decision.
+    pub(crate) fn apply_episode_nav_flags(
+        &mut self,
+        ui: &mut PlayerUiState,
+        generation: u64,
+        title: &str,
+        coords: (u32, u32),
+        flags: (bool, bool),
+    ) -> bool {
+        if self
+            .nav_completion_media(generation, title, coords)
+            .is_none()
+        {
+            return false;
+        }
+        ui.has_next_episode = flags.0;
+        ui.has_prev_episode = flags.1;
         true
     }
 

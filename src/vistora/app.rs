@@ -3526,11 +3526,11 @@ impl VistoraView {
             match gpui_webview::WebView::build(builder, window, cx) {
                 Ok(webview) => {
                     tracing::error!("embedded WebView ready");
-                    self.player_ctl.webview_build_outcome =
-                        diagnostics_service::WebViewBuildOutcome::BuiltOk;
-                    self.player_ctl.player_ipc_rx =
-                        Some(std::sync::Arc::new(std::sync::Mutex::new(ipc_rx)));
-                    self.player_ctl.player_webview = Some(cx.new(|_| webview));
+                    self.player_ctl.install_webview(
+                        cx.new(|_| webview),
+                        Some(std::sync::Arc::new(std::sync::Mutex::new(ipc_rx))),
+                        diagnostics_service::WebViewBuildOutcome::BuiltOk,
+                    );
                     self.library_ctl.set_duplicate_hash_playback_blocked(true);
                 }
                 Err(error) => {
@@ -3894,24 +3894,20 @@ impl VistoraView {
                 .await;
             let _ = this.update(cx, move |view, cx| {
                 // No page gate (issue #34): the generation + media
-                // identity checks below already scope this to the
-                // live session, and the mini-player's episode
-                // buttons need the flags while browsing too.
-                if !serve_generation_is_current(generation, view.player_ctl.serve_generation) {
-                    return;
-                }
-                let Some(current) = view.player_ctl.player_media.as_ref() else {
-                    return;
-                };
-                if current.title != title
-                    || autoplay_episode_coords(current) != Some((season, episode))
-                {
-                    return;
-                }
+                // identity guards in `apply_episode_nav_flags`
+                // already scope this to the live session, and the
+                // mini-player's episode buttons need the flags
+                // while browsing too.
                 if let Ok((next, prev)) = resolved {
-                    view.player_state.has_next_episode = next.is_some();
-                    view.player_state.has_prev_episode = prev.is_some();
-                    cx.notify();
+                    if view.player_ctl.apply_episode_nav_flags(
+                        &mut view.player_state,
+                        generation,
+                        &title,
+                        (season, episode),
+                        (next.is_some(), prev.is_some()),
+                    ) {
+                        cx.notify();
+                    }
                 }
             });
         });
@@ -3969,17 +3965,12 @@ impl VistoraView {
                 })
                 .await;
             let _ = this.update_in(cx, move |view, window, cx| {
-                if !serve_generation_is_current(generation, view.player_ctl.serve_generation) {
+                let Some(current) =
+                    view.player_ctl
+                        .nav_completion_media(generation, &title, (season, episode))
+                else {
                     return; // stale; a newer session owns the player
-                }
-                let Some(current) = view.player_ctl.player_media.clone() else {
-                    return;
                 };
-                if current.title != title
-                    || autoplay_episode_coords(&current) != Some((season, episode))
-                {
-                    return;
-                }
                 let target = match resolved {
                     Ok((next_episode, _prev_episode)) if next => next_episode,
                     Ok((_next_episode, prev_episode)) => prev_episode,
@@ -13172,6 +13163,102 @@ mod tests {
             "a new generation may consume again"
         );
         assert_eq!(state.autoplay_consumed_generation, Some(4));
+    }
+
+    #[test]
+    fn player_ctl_nav_completion_media_guards_generation_title_and_coords() {
+        let mut ctl = player_shell_state_fixture();
+        ctl.serve_generation = 7;
+        let media = autoplay_series_ref(Some("S01E02"));
+        ctl.player_media = Some(media.clone());
+        assert_eq!(
+            ctl.nav_completion_media(7, "Dark", (1, 2)),
+            Some(media),
+            "current generation with matching title and coords returns the current media"
+        );
+        assert_eq!(
+            ctl.nav_completion_media(8, "Dark", (1, 2)),
+            None,
+            "stale generation never resolves to the current media"
+        );
+        assert_eq!(
+            ctl.nav_completion_media(7, "Other", (1, 2)),
+            None,
+            "title mismatch never resolves to the current media"
+        );
+        assert_eq!(
+            ctl.nav_completion_media(7, "Dark", (1, 3)),
+            None,
+            "coords mismatch never resolves to the current media"
+        );
+        assert_eq!(
+            ctl.nav_completion_media(7, "Dark", (2, 2)),
+            None,
+            "a different season also mismatches the coords"
+        );
+        ctl.player_media = None;
+        assert_eq!(
+            ctl.nav_completion_media(7, "Dark", (1, 2)),
+            None,
+            "no current media resolves to nothing"
+        );
+    }
+
+    #[test]
+    fn player_ctl_apply_episode_nav_flags_only_on_match() {
+        let mut ctl = player_shell_state_fixture();
+        ctl.serve_generation = 7;
+        ctl.player_media = Some(autoplay_series_ref(Some("S01E02")));
+        let mut ui = PlayerUiState {
+            has_next_episode: false,
+            has_prev_episode: true,
+            ..PlayerUiState::default()
+        };
+        for (generation, title, coords, why) in [
+            (8_u64, "Dark", (1_u32, 2_u32), "stale generation"),
+            (7, "Other", (1, 2), "title mismatch"),
+            (7, "Dark", (1, 3), "coords mismatch"),
+        ] {
+            assert!(
+                !ctl.apply_episode_nav_flags(&mut ui, generation, title, coords, (true, false)),
+                "{why} does not apply"
+            );
+            assert_eq!(
+                (ui.has_next_episode, ui.has_prev_episode),
+                (false, true),
+                "{why} leaves the ui flags unchanged"
+            );
+        }
+        // No current media at all also never applies.
+        ctl.player_media = None;
+        assert!(
+            !ctl.apply_episode_nav_flags(&mut ui, 7, "Dark", (1, 2), (true, false)),
+            "no current media does not apply"
+        );
+        assert_eq!(
+            (ui.has_next_episode, ui.has_prev_episode),
+            (false, true),
+            "no current media leaves the ui flags unchanged"
+        );
+        ctl.player_media = Some(autoplay_series_ref(Some("S01E02")));
+        assert!(
+            ctl.apply_episode_nav_flags(&mut ui, 7, "Dark", (1, 2), (true, false)),
+            "matching generation, title and coords applies"
+        );
+        assert_eq!(
+            (ui.has_next_episode, ui.has_prev_episode),
+            (true, false),
+            "flags are written verbatim on a match"
+        );
+        assert!(
+            ctl.apply_episode_nav_flags(&mut ui, 7, "Dark", (1, 2), (false, true)),
+            "a second match applies again"
+        );
+        assert_eq!(
+            (ui.has_next_episode, ui.has_prev_episode),
+            (false, true),
+            "flags are replaced, not OR-ed, on each apply"
+        );
     }
 
     #[test]
