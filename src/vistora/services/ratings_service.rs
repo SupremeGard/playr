@@ -21,6 +21,7 @@
 use std::path::{Path, PathBuf};
 
 use super::error::{Result, ServiceError};
+use super::MediaKind;
 use super::MediaRef;
 use super::ProfileContext;
 use super::{profile_scoped_path, save_json_to};
@@ -75,6 +76,13 @@ pub struct RatingItem {
     pub title: String,
     /// `movie` or `series`, as the source labelled it.
     pub kind_label: String,
+    /// Structured kind (issue #90): producers set it from the
+    /// `MediaRef::kind` structured kind; loaded from the legacy
+    /// `kind_label` via [`MediaKind::from_legacy_label`],
+    /// [`MediaKind::Generic`] when unrecognised/empty (lossy on
+    /// reload: e.g. `Episode`/`Season` read back as `Series`).
+    /// `kind_label` remains the only persisted/display string.
+    pub kind: MediaKind,
     /// Release year, when known.
     pub year: Option<i64>,
     /// Playback target to hand the playback service, when confirmed.
@@ -107,6 +115,7 @@ impl RatingItem {
             id,
             title,
             kind_label: media.kind_label.clone(),
+            kind: media.kind,
             year: media.year,
             play_target: media
                 .play_target
@@ -244,10 +253,12 @@ fn list_from(path: &Path) -> Vec<RatingItem> {
 fn from_json(value: &serde_json::Value) -> Option<RatingItem> {
     let object = value.as_object()?;
     let string = |key: &str| object.get(key).and_then(serde_json::Value::as_str);
+    let kind_label = string("kind_label").unwrap_or_default().to_string();
     Some(RatingItem {
         id: string("id")?.to_string(),
         title: string("title").unwrap_or_default().to_string(),
-        kind_label: string("kind_label").unwrap_or_default().to_string(),
+        kind: MediaKind::from_legacy_label(&kind_label).unwrap_or(MediaKind::Generic),
+        kind_label,
         year: object.get("year").and_then(serde_json::Value::as_i64),
         play_target: string("play_target").map(ToString::to_string),
         tmdb_id: string("tmdb_id").map(ToString::to_string),
@@ -296,6 +307,7 @@ fn sanitize_loaded(items: Vec<RatingItem>) -> Vec<RatingItem> {
             title: if title.is_empty() { id.clone() } else { title },
             id,
             kind_label: item.kind_label,
+            kind: item.kind,
             year: item.year,
             play_target: item.play_target.filter(|target| !target.trim().is_empty()),
             tmdb_id: item
@@ -433,6 +445,7 @@ mod tests {
             id: id.to_string(),
             title: title.to_string(),
             kind_label: "movie".to_string(),
+            kind: MediaKind::Movie,
             external_ids: ExternalIds {
                 tmdb: tmdb.map(ToString::to_string),
                 ..ExternalIds::default()
@@ -547,8 +560,70 @@ mod tests {
         assert_eq!(loaded[0].id, "a");
         assert_eq!(loaded[0].value, RatingValue::Like, "first entry wins");
         assert_eq!(loaded[0].genres, ["Drama"]);
+        assert_eq!(loaded[0].kind, MediaKind::Movie);
         assert!(path.exists(), "partially valid file stays");
         assert_eq!(corrupt_backups(dir.path(), RATINGS_FILE).len(), 0);
+    }
+
+    #[test]
+    fn legacy_json_loads_structured_kind_from_kind_label() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join(RATINGS_FILE);
+        let text = r#"[
+            {"id":"series-1","title":"Series One","kind_label":"series","value":"like"},
+            {"id":"episode-1","title":"Episode One","kind_label":"episode","value":"like"},
+            {"id":"podcast-1","title":"Podcast One","kind_label":"podcast","value":"dislike"},
+            {"id":"missing-1","title":"Missing Label","value":"like"}
+        ]"#;
+        fs::write(&path, text).expect("write");
+        let loaded = list_from(&path);
+        assert_eq!(loaded.len(), 4, "{loaded:?}");
+        assert_eq!(loaded[0].kind, MediaKind::Series);
+        assert_eq!(loaded[0].kind_label, "series");
+        assert_eq!(loaded[1].kind, MediaKind::Episode);
+        assert_eq!(loaded[1].kind_label, "episode");
+        assert_eq!(loaded[2].kind, MediaKind::Generic);
+        assert_eq!(loaded[2].kind_label, "podcast");
+        assert_eq!(loaded[3].kind, MediaKind::Generic);
+        assert_eq!(loaded[3].kind_label, "");
+        for item in &loaded {
+            let json = to_json(item);
+            assert!(
+                json.get("kind").is_none(),
+                "to_json must not persist structured kind: {json}"
+            );
+            assert_eq!(
+                json.get("kind_label").and_then(serde_json::Value::as_str),
+                Some(item.kind_label.as_str())
+            );
+        }
+    }
+
+    #[test]
+    fn new_sets_structured_kind_mirroring_media_kind() {
+        let episode_media = MediaRef {
+            id: "episode-1".to_string(),
+            title: "Episode One".to_string(),
+            kind_label: "series".to_string(),
+            kind: MediaKind::Episode,
+            episode_label: Some("S01E02".to_string()),
+            ..MediaRef::default()
+        };
+        let episode = RatingItem::new(&episode_media, RatingValue::Like);
+        assert_eq!(episode.kind, MediaKind::Episode);
+        assert_eq!(episode.kind_label, "series");
+        assert_eq!(episode.episode_label.as_deref(), Some("S01E02"));
+
+        let movie_media = MediaRef {
+            id: "movie-1".to_string(),
+            title: "Movie One".to_string(),
+            kind_label: "movie".to_string(),
+            kind: MediaKind::Movie,
+            ..MediaRef::default()
+        };
+        let movie = RatingItem::new(&movie_media, RatingValue::Dislike);
+        assert_eq!(movie.kind, MediaKind::Movie);
+        assert_eq!(movie.kind_label, "movie");
     }
 
     #[test]
@@ -560,6 +635,7 @@ mod tests {
                 id: format!("seed-{index}"),
                 title: format!("Seed {index}"),
                 kind_label: "movie".to_string(),
+                kind: MediaKind::Movie,
                 year: None,
                 play_target: None,
                 tmdb_id: None,

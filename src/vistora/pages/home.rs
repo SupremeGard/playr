@@ -1209,6 +1209,7 @@ mod tests {
             id: "rate-1".to_string(),
             title: "Renamed Fav".to_string(),
             kind_label: "movie".to_string(),
+            kind: MediaKind::Movie,
             year: None,
             play_target: None,
             tmdb_id: Some("42".to_string()),

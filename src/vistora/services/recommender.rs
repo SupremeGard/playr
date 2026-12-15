@@ -2137,6 +2137,7 @@ mod tests {
             id: "tmdb-movie-42".to_string(),
             title: "Fav".to_string(),
             kind_label: "movie".to_string(),
+            kind: MediaKind::Movie,
             year: Some(2001),
             play_target: Some("Fav".to_string()),
             tmdb_id: Some("42".to_string()),
