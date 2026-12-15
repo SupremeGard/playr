@@ -3040,6 +3040,32 @@ impl PlayerShellState {
             UpNextTick::Fire => self.fire_up_next(ui),
         }
     }
+
+    /// Present the not-embeddable player-page session state (#84
+    /// slice 21: moved verbatim from
+    /// `VistoraView::show_not_embeddable`).
+    ///
+    /// Presenting this page is a new player-page session: bump the
+    /// shared generation so a still-pending background completion
+    /// for the previous session (serve, remux, or the local Direct
+    /// probe) cannot later overwrite it. Callers that captured the
+    /// generation have already checked it before calling (the
+    /// serve/remux failure paths), and the probe reconciliation
+    /// calls this only after its own check, so the bump never
+    /// invalidates the caller's own verdict. `rate` is the seeded
+    /// playback speed the shell derived from settings.
+    fn present_not_embeddable(&mut self, media: &MediaRef, rate: f32) {
+        self.serve_generation = self.serve_generation.saturating_add(1);
+        self.player_webview = None;
+        self.player_polling = false;
+        self.player_media = Some(media.clone());
+        self.player_completed = false;
+        self.up_next_pending = None;
+        self.player_session_started_at = None;
+        self.player_rate = rate;
+        self.player_subtitle_lang = None;
+        self.player_subtitle_explicit = false;
+    }
 }
 
 /// Settings-form state (issue #84 slice 7: extracted
@@ -5589,31 +5615,16 @@ impl VistoraView {
         offer_external: bool,
         cx: &mut Context<Self>,
     ) {
-        // Presenting this page is a new player-page session: bump the
-        // shared generation so a still-pending background completion
-        // for the previous session (serve, remux, or the local Direct
-        // probe below) cannot later overwrite it. Callers that
-        // captured the generation have already checked it before
-        // calling (the serve/remux failure paths), and the probe
-        // reconciliation calls this only after its own check, so the
-        // bump never invalidates the caller's own verdict.
-        self.player_ctl.serve_generation = self.player_ctl.serve_generation.saturating_add(1);
-        self.player_ctl.player_webview = None;
-        self.library_ctl.set_duplicate_hash_playback_blocked(false);
-        self.player_ctl.cleanup_tracked_remux();
-        self.player_ctl.player_polling = false;
-        self.player_ctl.player_media = Some(media.clone());
-        self.player_ctl.player_completed = false;
-        self.player_ctl.up_next_pending = None;
-        self.player_ctl.player_session_started_at = None;
         // Seed persisted playback prefs + verified episode-nav flags
-        // like every other session start (issue #36/#55).
+        // like every other session start (issue #36/#55). These are
+        // pure reads of settings/media, so computing them before the
+        // state sequence below changes nothing observable.
         let (volume, muted, speed, _audio_track, subtitle_size, subtitle_delay) =
             seeded_player_prefs(&self.settings_ctl.settings);
         let (has_next_episode, has_prev_episode) = self.episode_nav_flags_for(media);
-        self.player_ctl.player_rate = speed;
-        self.player_ctl.player_subtitle_lang = None;
-        self.player_ctl.player_subtitle_explicit = false;
+        self.player_ctl.present_not_embeddable(media, speed);
+        self.library_ctl.set_duplicate_hash_playback_blocked(false);
+        self.player_ctl.cleanup_tracked_remux();
         self.player_state = PlayerUiState {
             title: media.title.clone(),
             can_embed: false,
@@ -13528,6 +13539,63 @@ mod tests {
             state.player_completed,
             "stale fire leaves the completion latch unchanged"
         );
+    }
+
+    #[test]
+    fn player_shell_state_present_not_embeddable_applies_sequence_and_bumps_generation_once() {
+        let now = Instant::now();
+        let mut state = player_shell_state_fixture();
+        state.serve_generation = 5;
+        state.player_polling = true;
+        state.player_media = Some(MediaRef::default());
+        state.player_completed = true;
+        state.up_next_pending = Some(super::UpNextPending::new(MediaRef::default(), 5, now, 10));
+        state.player_session_started_at = Some(now);
+        state.player_rate = 9.9;
+        state.player_subtitle_lang = Some("en".to_string());
+        state.player_subtitle_explicit = true;
+        // Spot-check fields the sequence must not touch.
+        state.player_prefs_apply_stage = 2;
+        state.autoplay_consumed_generation = Some(5);
+        state.last_esc_seq = 3;
+
+        let media = MediaRef {
+            title: "Not Embeddable".to_string(),
+            ..MediaRef::default()
+        };
+        state.present_not_embeddable(&media, 1.25);
+
+        assert_eq!(state.serve_generation, 6, "generation bumps exactly once");
+        assert!(!state.player_polling, "polling cleared");
+        assert!(state.player_webview.is_none(), "webview cleared");
+        let presented = state
+            .player_media
+            .as_ref()
+            .expect("presented media is stored");
+        assert_eq!(
+            presented.title, "Not Embeddable",
+            "presented media title kept"
+        );
+        assert!(!state.player_completed, "completed cleared");
+        assert!(state.up_next_pending.is_none(), "up-next pending cleared");
+        assert!(
+            state.player_session_started_at.is_none(),
+            "session start cleared"
+        );
+        assert_eq!(state.player_rate, 1.25, "rate param applied");
+        assert!(
+            state.player_subtitle_lang.is_none(),
+            "subtitle lang cleared"
+        );
+        assert!(!state.player_subtitle_explicit, "subtitle explicit cleared");
+        // Untouched spot-checks: only the named sequence changed.
+        assert_eq!(state.player_prefs_apply_stage, 2, "prefs stage untouched");
+        assert_eq!(
+            state.autoplay_consumed_generation,
+            Some(5),
+            "autoplay marker untouched"
+        );
+        assert_eq!(state.last_esc_seq, 3, "gesture baseline untouched");
     }
 
     #[test]
