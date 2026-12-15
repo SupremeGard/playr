@@ -16,8 +16,9 @@ use gpui_kit::{
 };
 use gpui_kit::{InteractiveElement as _, StatefulInteractiveElement as _};
 
-use super::collection::{collections_library_section, CollectionActionHandler, CollectionSummary};
-use super::home::progress_fraction;
+use crate::vistora::components::collections::{
+    collections_library_section, CollectionActionHandler, CollectionSummary,
+};
 use crate::vistora::components::filter_bar::{
     filter_bar, DeletePresetHandler, FilterBarExtras, SavePresetHandler, SetFiltersHandler,
 };
@@ -28,7 +29,7 @@ use crate::vistora::components::states::{
 };
 use crate::vistora::navigation::Page;
 use crate::vistora::services::catalog_service::{available_genres, CatalogFilters, FilterPreset};
-use crate::vistora::services::history_service::HistoryItem;
+use crate::vistora::services::history_service::{progress_fraction, HistoryItem};
 use crate::vistora::services::stats_service::StatsSnapshot;
 use crate::vistora::services::storage_service::format_bytes;
 use crate::vistora::services::{

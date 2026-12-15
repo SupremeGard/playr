@@ -4,9 +4,11 @@
 //! pure derivations (watched checks) are safe anywhere and are exposed
 //! over an in-memory snapshot.
 
+use std::borrow::Borrow;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
+use super::MediaRef;
 use crate::history::{self, HistoryKind};
 use crate::vistora::services::catalog_service::{watched_key_title, watched_key_tmdb};
 
@@ -567,6 +569,60 @@ pub fn format_position(position_secs: Option<u64>) -> String {
     }
 }
 
+/// Exact-match hero enrichment from pools Home already holds (library,
+/// trending, popular — all display-filtered upstream). Matching mirrors
+/// the remote-poster strictness (#50): normalized-title equality plus
+/// kind compatibility. History rows carry no year, so no year check is
+/// possible here; a non-unique title simply keeps its monogram rather
+/// than borrowing a possibly-wrong poster. No network call happens here.
+pub fn hero_match<'a, B: Borrow<MediaRef>>(
+    latest: &HistoryItem,
+    pool: &'a [B],
+) -> Option<&'a MediaRef> {
+    let wanted = crate::util::normalize(&latest.title);
+    if wanted.is_empty() {
+        return None;
+    }
+    let wanted_kind = if latest.kind_label == "episode" {
+        "series"
+    } else {
+        "movie"
+    };
+    pool.iter().find_map(|media| {
+        let media: &MediaRef = media.borrow();
+        (crate::util::normalize(&media.title) == wanted && media.kind_label == wanted_kind)
+            .then_some(media)
+    })
+}
+
+/// Resume fraction for a card overlay, only when both numbers are
+/// known (#56). Position beyond a known duration clamps to 1.0.
+pub fn progress_fraction(position_secs: Option<u64>, duration_secs: Option<u64>) -> Option<f32> {
+    let position = position_secs?;
+    let duration = duration_secs?;
+    if duration == 0 {
+        return None;
+    }
+    #[allow(clippy::cast_precision_loss)]
+    let fraction = position as f64 / duration as f64;
+    #[allow(clippy::cast_possible_truncation)]
+    Some(fraction.clamp(0.0, 1.0) as f32)
+}
+
+/// Whether a history row belongs in "Continue watching" (#56): an
+/// episode that has been started (episodes track position per episode),
+/// or any row with a resume point. Rows known to be completed are
+/// excluded even when a stale resume point survived, so a finished
+/// title never nags for attention. Unknown completion (`None`) keeps
+/// the row resumable rather than hiding real progress.
+#[must_use]
+pub fn is_in_progress(item: &HistoryItem) -> bool {
+    if item.completed == Some(true) {
+        return false;
+    }
+    item.position_secs.is_some() || item.kind_label == "episode"
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1088,5 +1144,104 @@ mod tests {
             "only the completed episode row contributes its coordinate"
         );
         assert_eq!(coords.len(), 1);
+    }
+
+    // ---- Issue #91: hero_match / progress_fraction / is_in_progress moved
+    // from pages/home.rs and pages/history.rs ----
+
+    #[test]
+    fn hero_match_requires_normalized_title_and_kind() {
+        let pool = vec![
+            MediaRef {
+                title: "Wrong Year".to_string(),
+                kind_label: "movie".to_string(),
+                ..MediaRef::default()
+            },
+            MediaRef {
+                title: "Anchor Film (2021)".to_string(),
+                kind_label: "movie".to_string(),
+                ..MediaRef::default()
+            },
+        ];
+        assert!(
+            hero_match(
+                &history_item("anchor film 2021", "movie", None, None, None, None),
+                &pool
+            )
+            .is_some(),
+            "punctuation-only differences must still match"
+        );
+        // A series history row never borrows a movie's artwork.
+        let mut series_row = history_item("Anchor Film (2021)", "movie", None, None, None, None);
+        series_row.kind_label = "episode".to_string();
+        assert!(hero_match(&series_row, &pool).is_none());
+        // No pool match -> monogram fallback (no borrowed artwork).
+        assert!(hero_match(
+            &history_item("Unrelated", "movie", None, None, None, None),
+            &pool
+        )
+        .is_none());
+        // A blank title can never match (and normalize("") is empty).
+        assert!(hero_match(&history_item("   ", "movie", None, None, None, None), &pool).is_none());
+    }
+
+    #[test]
+    fn progress_fraction_is_only_known_when_both_numbers_are() {
+        assert_eq!(progress_fraction(None, Some(600)), None);
+        assert_eq!(progress_fraction(Some(300), None), None);
+        assert_eq!(progress_fraction(Some(300), Some(0)), None);
+        assert_eq!(progress_fraction(Some(300), Some(600)), Some(0.5));
+        assert_eq!(progress_fraction(Some(900), Some(600)), Some(1.0));
+        // A position past the end never produces negative/over-fill.
+        assert_eq!(progress_fraction(Some(0), Some(600)), Some(0.0));
+    }
+
+    #[test]
+    fn is_in_progress_excludes_completed_even_with_a_resume_point() {
+        assert!(!is_in_progress(&history_item(
+            "Title",
+            "movie",
+            None,
+            Some(60),
+            None,
+            Some(true)
+        )));
+        assert!(!is_in_progress(&history_item(
+            "Title",
+            "episode",
+            None,
+            Some(60),
+            None,
+            Some(true)
+        )));
+    }
+
+    #[test]
+    fn is_in_progress_keeps_started_rows_and_unknown_completion() {
+        assert!(is_in_progress(&history_item(
+            "Title",
+            "movie",
+            None,
+            Some(60),
+            None,
+            None
+        )));
+        assert!(is_in_progress(&history_item(
+            "Title",
+            "movie",
+            None,
+            Some(60),
+            None,
+            Some(false)
+        )));
+        // Episodes are tracked per episode, so an episode row is
+        // resumable even before the player reports a position.
+        assert!(is_in_progress(&history_item(
+            "Title", "episode", None, None, None, None
+        )));
+        // An untouched, never-started movie is not in progress.
+        assert!(!is_in_progress(&history_item(
+            "Title", "movie", None, None, None, None
+        )));
     }
 }

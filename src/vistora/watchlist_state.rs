@@ -3,7 +3,7 @@
 
 use super::components;
 use super::pages;
-use super::services::history_service::HistoryItem;
+use super::services::history_service::{progress_fraction, HistoryItem};
 use super::services::watchlist_service::WatchlistItem;
 use super::services::MediaRef;
 
@@ -208,9 +208,8 @@ pub(crate) fn watchlist_enriched_items(
             let needle = crate::util::normalize(&item.title);
             let resume = history_by_title.get(&needle);
             media.resume_position_secs = resume.and_then(|row| row.position_secs);
-            media.progress = resume.and_then(|row| {
-                pages::home::progress_fraction(row.position_secs, row.duration_secs)
-            });
+            media.progress =
+                resume.and_then(|row| progress_fraction(row.position_secs, row.duration_secs));
             media
         })
         .collect()

@@ -20,7 +20,7 @@ use gpui_kit::{
     Styled as _, StyledImage as _,
 };
 
-use super::collection::{CollectionAction, CollectionActionHandler};
+use crate::vistora::components::collections::{CollectionAction, CollectionActionHandler};
 use crate::vistora::components::poster_card::{cream_button, PlayHandler, WatchlistHandler};
 use crate::vistora::components::states::{empty_state_with_icon, loading_state};
 use crate::vistora::services::artwork_service;

@@ -46,7 +46,6 @@ use gpui_kit::{
     StyledImage as _, Window,
 };
 
-use super::home::hero_match;
 use crate::vistora::components::filter_bar::{
     filter_bar, DeletePresetHandler, FilterBarExtras, SavePresetHandler, SetFiltersHandler,
 };
@@ -59,6 +58,7 @@ use crate::vistora::components::states::{
 use crate::vistora::services::catalog_service::{
     available_genres, sanitize_genres, CatalogFilters, ExploreSource, FilterPreset, PagedCatalog,
 };
+use crate::vistora::services::history_service::hero_match;
 use crate::vistora::services::history_service::{format_position, HistoryItem};
 use crate::vistora::services::stats_service::MostWatchedTitle;
 use crate::vistora::services::MediaRef;

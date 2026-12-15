@@ -15,16 +15,13 @@ use gpui_kit::{
     StatefulInteractiveElement as _, Styled as _, StyledImage as _,
 };
 
-use std::borrow::Borrow;
-
 use crate::vistora::theme::{
     HERO_SCRIM, HERO_SCRIM_BOTTOM_END_ALPHA, HERO_SCRIM_LEFT_END_ALPHA, HERO_SCRIM_LEFT_START_ALPHA,
 };
 
-use super::collection::{
+use crate::vistora::components::collections::{
     collections_row, CollectionAction, CollectionActionHandler, CollectionSummary,
 };
-use super::history::is_in_progress;
 use crate::vistora::components::poster_card::{
     cream_button, media_from_title, poster_card, OpenHandler, PlayHandler, WatchlistHandler,
 };
@@ -32,7 +29,9 @@ use crate::vistora::components::poster_row::poster_row;
 use crate::vistora::components::sidebar::SelectHandler;
 use crate::vistora::components::states::{empty_state, empty_state_with_icon, skeleton_row};
 use crate::vistora::navigation::Page;
-use crate::vistora::services::history_service::{format_position, HistoryItem};
+use crate::vistora::services::history_service::{
+    format_position, hero_match, is_in_progress, progress_fraction, HistoryItem,
+};
 use crate::vistora::services::library_service;
 use crate::vistora::services::ratings_service::RatingItem;
 use crate::vistora::services::recommender::{self, RatingSignal, WatchedSignal, WatchlistSignal};
@@ -49,49 +48,6 @@ fn hero_item(history: &[HistoryItem]) -> Option<&HistoryItem> {
         .iter()
         .find(|item| item.completed != Some(true))
         .or_else(|| history.first())
-}
-
-/// Exact-match hero enrichment from pools Home already holds (library,
-/// trending, popular — all display-filtered upstream). Matching mirrors
-/// the remote-poster strictness (#50): normalized-title equality plus
-/// kind compatibility. History rows carry no year, so no year check is
-/// possible here; a non-unique title simply keeps its monogram rather
-/// than borrowing a possibly-wrong poster. No network call happens here.
-pub(crate) fn hero_match<'a, B: Borrow<MediaRef>>(
-    latest: &HistoryItem,
-    pool: &'a [B],
-) -> Option<&'a MediaRef> {
-    let wanted = crate::util::normalize(&latest.title);
-    if wanted.is_empty() {
-        return None;
-    }
-    let wanted_kind = if latest.kind_label == "episode" {
-        "series"
-    } else {
-        "movie"
-    };
-    pool.iter().find_map(|media| {
-        let media: &MediaRef = media.borrow();
-        (crate::util::normalize(&media.title) == wanted && media.kind_label == wanted_kind)
-            .then_some(media)
-    })
-}
-
-/// Resume fraction for a card overlay, only when both numbers are
-/// known (#56). Position beyond a known duration clamps to 1.0.
-pub(crate) fn progress_fraction(
-    position_secs: Option<u64>,
-    duration_secs: Option<u64>,
-) -> Option<f32> {
-    let position = position_secs?;
-    let duration = duration_secs?;
-    if duration == 0 {
-        return None;
-    }
-    #[allow(clippy::cast_precision_loss)]
-    let fraction = position as f64 / duration as f64;
-    #[allow(clippy::cast_possible_truncation)]
-    Some(fraction.clamp(0.0, 1.0) as f32)
 }
 
 /// Caption for the hero progress bar (e.g. `9% watched` for a 0.09
@@ -1308,41 +1264,6 @@ mod tests {
         let all_done = vec![completed_item("A"), completed_item("B")];
         assert_eq!(hero_item(&all_done).unwrap().title, "A");
         assert!(hero_item(&[]).is_none());
-    }
-
-    #[test]
-    fn hero_match_requires_normalized_title_and_kind() {
-        let pool = vec![
-            media("Wrong Year", &[]),
-            MediaRef {
-                title: "Anchor Film (2021)".to_string(),
-                kind_label: "movie".to_string(),
-                ..MediaRef::default()
-            },
-        ];
-        assert!(
-            hero_match(&history_item("anchor film 2021"), &pool).is_some(),
-            "punctuation-only differences must still match"
-        );
-        // A series history row never borrows a movie's artwork.
-        let mut series_row = history_item("Anchor Film (2021)");
-        series_row.kind_label = "episode".to_string();
-        assert!(hero_match(&series_row, &pool).is_none());
-        // No pool match -> monogram fallback (no borrowed artwork).
-        assert!(hero_match(&history_item("Unrelated"), &pool).is_none());
-        // A blank title can never match (and normalize("") is empty).
-        assert!(hero_match(&history_item("   "), &pool).is_none());
-    }
-
-    #[test]
-    fn progress_fraction_is_only_known_when_both_numbers_are() {
-        assert_eq!(progress_fraction(None, Some(600)), None);
-        assert_eq!(progress_fraction(Some(300), None), None);
-        assert_eq!(progress_fraction(Some(300), Some(0)), None);
-        assert_eq!(progress_fraction(Some(300), Some(600)), Some(0.5));
-        assert_eq!(progress_fraction(Some(900), Some(600)), Some(1.0));
-        // A position past the end never produces negative/over-fill.
-        assert_eq!(progress_fraction(Some(0), Some(600)), Some(0.0));
     }
 
     #[test]

@@ -20,29 +20,16 @@ use gpui_kit::{
 };
 use gpui_kit::{InteractiveElement as _, StatefulInteractiveElement as _};
 
-use super::home::{hero_match, progress_fraction};
 use crate::vistora::components::poster_card::{
     cream_button, format_runtime_secs, media_from_title, poster_card, OpenHandler, PlayHandler,
     WatchlistHandler,
 };
 use crate::vistora::components::states::{empty_state_with_icon, loading_state, LoadState};
-use crate::vistora::services::history_service::{format_position, HistoryItem};
+use crate::vistora::services::history_service::{
+    format_position, hero_match, is_in_progress, progress_fraction, HistoryItem,
+};
 use crate::vistora::services::stats_service::{format_tracked_duration, StatsSnapshot};
 use crate::vistora::services::MediaRef;
-
-/// Whether a history row belongs in "Continue watching" (#56): an
-/// episode that has been started (episodes track position per episode),
-/// or any row with a resume point. Rows known to be completed are
-/// excluded even when a stale resume point survived, so a finished
-/// title never nags for attention. Unknown completion (`None`) keeps
-/// the row resumable rather than hiding real progress.
-#[must_use]
-pub fn is_in_progress(item: &HistoryItem) -> bool {
-    if item.completed == Some(true) {
-        return false;
-    }
-    item.position_secs.is_some() || item.kind_label == "episode"
-}
 
 /// Page heading block (B7d frame): amber eyebrow, 30px title, muted
 /// subtitle — frame strings passed verbatim by the caller.
@@ -648,23 +635,6 @@ mod tests {
             watched_secs: 0,
             play_count: 0,
         }
-    }
-
-    #[test]
-    fn is_in_progress_excludes_completed_even_with_a_resume_point() {
-        assert!(!is_in_progress(&item(Some(60), Some(true), "movie")));
-        assert!(!is_in_progress(&item(Some(60), Some(true), "episode")));
-    }
-
-    #[test]
-    fn is_in_progress_keeps_started_rows_and_unknown_completion() {
-        assert!(is_in_progress(&item(Some(60), None, "movie")));
-        assert!(is_in_progress(&item(Some(60), Some(false), "movie")));
-        // Episodes are tracked per episode, so an episode row is
-        // resumable even before the player reports a position.
-        assert!(is_in_progress(&item(None, None, "episode")));
-        // An untouched, never-started movie is not in progress.
-        assert!(!is_in_progress(&item(None, None, "movie")));
     }
 
     #[test]

@@ -26,6 +26,7 @@ use super::collections_state::{
     collection_summaries, resolve_collection_members, CollectionSummariesCache, CollectionsState,
 };
 use super::components;
+use super::components::collections::CollectionSummary;
 use super::components::states::LoadState;
 use super::details_state::{DetailsState, EpisodesState, LoadedNeighbour};
 use super::explore_state::{ExploreState, FetchApplied};
@@ -37,7 +38,6 @@ use super::navigation::{
     PlayerVolumeDown, PlayerVolumeUp, Quit, ToggleSidebar,
 };
 use super::pages;
-use super::pages::collection::CollectionSummary;
 use super::pages::player::{
     ab_loop_js, next_subtitle_offset, next_subtitle_size, percent_seek_target, reduce_seek_drag,
     seek_controls_enabled, volume_after_step, ChapterUi, PlayerCommand, PlayerUiState,
@@ -2355,12 +2355,12 @@ impl VistoraView {
     )]
     fn handle_collection_action(
         &mut self,
-        action: pages::collection::CollectionAction,
+        action: components::collections::CollectionAction,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         use collections_service::MoveDirection;
-        use pages::collection::CollectionAction;
+        use components::collections::CollectionAction;
         if self.profiles_ctl.pin_gate.is_some() {
             self.set_status("Unlock the profile PIN first");
             cx.notify();
@@ -6170,7 +6170,7 @@ impl VistoraView {
                 });
             })
         };
-        let on_collection_action: pages::collection::CollectionActionHandler = {
+        let on_collection_action: components::collections::CollectionActionHandler = {
             let entity = entity.clone();
             Rc::new(move |action, window, cx| {
                 entity.update(cx, |view, cx| {
@@ -6850,7 +6850,7 @@ struct PageHandlers {
     clear_search_recents: pages::search::ClearRecentsHandler,
     profile_action: pages::settings::ProfileActionHandler,
     storage_action: pages::settings::StorageActionHandler,
-    collection_action: pages::collection::CollectionActionHandler,
+    collection_action: components::collections::CollectionActionHandler,
     save_settings: pages::settings::SettingsHandler,
     cycle_quality: pages::settings::SettingsHandler,
     cycle_playback: pages::settings::SettingsHandler,

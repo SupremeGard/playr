@@ -6,7 +6,7 @@ use gpui_kit::component::input::InputState;
 use gpui_kit::Entity;
 
 use super::app::media_ref_from_snapshot;
-use super::pages::collection::CollectionSummary;
+use super::components::collections::CollectionSummary;
 use super::services::collections_service::Collection;
 use super::services::ratings_service::RatingItem;
 use super::services::visibility_service;
