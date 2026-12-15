@@ -603,6 +603,61 @@ struct PinGateState {
     verifying: bool,
 }
 
+impl PinGateState {
+    /// State the throttle refusal at `now` (issue #58): when the
+    /// backoff is still running, set the generic wait message and
+    /// return the whole seconds remaining (rounded up); otherwise
+    /// return `None` and leave the message untouched.
+    fn throttled_message(&mut self, now: std::time::Instant) -> Option<u64> {
+        let retry_after = self.throttle.retry_after(now);
+        if retry_after.is_zero() {
+            return None;
+        }
+        let secs = retry_after.as_secs() + u64::from(retry_after.subsec_millis() > 0);
+        self.message = Some(format!(
+            "Too many incorrect attempts. Try again in {secs}s."
+        ));
+        Some(secs)
+    }
+
+    /// Mark a background verification in flight and clear any stale
+    /// gate message (issue #58).
+    fn begin_verifying(&mut self) {
+        self.verifying = true;
+        self.message = None;
+    }
+
+    /// Apply a finished verification outcome to the gate (issue #58).
+    ///
+    /// The shell handles the unlock arms (`Correct`/`Unprotected`)
+    /// before delegating here, so those arms change nothing. An
+    /// incorrect PIN records a throttle failure; a corrupt credential
+    /// block locks the gate permanently. Errors (containment/IO
+    /// trouble verifying) stay behind the same generic message with no
+    /// throttle escalation, so service detail — which could carry
+    /// credential material — never reaches the surface.
+    fn apply_failure_outcome(&mut self, result: &super::services::error::Result<PinVerify>) {
+        match result {
+            Ok(PinVerify::Incorrect) => {
+                self.verifying = false;
+                self.throttle.record_failure(Instant::now());
+                self.message = Some(profile_service::PIN_INCORRECT_MESSAGE.to_string());
+            }
+            Ok(PinVerify::Corrupt) => {
+                self.verifying = false;
+                self.corrupt = true;
+                self.message =
+                    Some("This profile's PIN data is damaged and it stays locked.".to_string());
+            }
+            Err(_) => {
+                self.verifying = false;
+                self.message = Some(profile_service::PIN_INCORRECT_MESSAGE.to_string());
+            }
+            Ok(PinVerify::Correct | PinVerify::Unprotected) => {}
+        }
+    }
+}
+
 /// Consecutive empty player polls (at ~700ms each) after which a
 /// stream that has produced no media at all is surfaced as a
 /// temporary "still loading" failure instead of an endless spinner.
@@ -2938,6 +2993,15 @@ struct ProfilesState {
     profile_pin_confirm: Entity<InputState>,
     /// Pending PIN-panel target slug.
     profile_pin_target: Option<String>,
+}
+
+impl ProfilesState {
+    /// Apply a freshly listed profile set (issue #84): replace the
+    /// listed profiles and the ignored-entry count.
+    fn apply_profile_list(&mut self, list: profile_service::ProfileList) {
+        self.profiles = list.profiles;
+        self.profiles_ignored = list.ignored_entries;
+    }
 }
 
 /// History-cluster state (issue #84 slice 11: extracted verbatim
@@ -9117,8 +9181,7 @@ impl VistoraView {
     /// Refresh the profile list from disk after a mutation (#57).
     fn refresh_profiles(&mut self) {
         let list = profile_service::list();
-        self.profiles_ctl.profiles = list.profiles;
-        self.profiles_ctl.profiles_ignored = list.ignored_entries;
+        self.profiles_ctl.apply_profile_list(list);
     }
 
     /// Raw (untrimmed) retained-input value: PINs are compared verbatim,
@@ -9138,33 +9201,39 @@ impl VistoraView {
     /// runs synchronously on this explicit user action — the throttle
     /// above is what keeps repeated hashing off the UI thread.
     fn submit_pin_gate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(gate) = &self.profiles_ctl.pin_gate else {
-            return;
-        };
-        if gate.corrupt || gate.verifying {
-            return; // nothing can verify against a corrupt block; one
-                    // verification at a time (issue #58 follow-up)
+        {
+            let Some(gate) = &self.profiles_ctl.pin_gate else {
+                return;
+            };
+            if gate.corrupt || gate.verifying {
+                return; // nothing can verify against a corrupt block; one
+                        // verification at a time (issue #58 follow-up)
+            }
         }
         let now = Instant::now();
-        let retry_after = gate.throttle.retry_after(now);
-        if !retry_after.is_zero() {
-            let secs = retry_after.as_secs() + u64::from(retry_after.subsec_millis() > 0);
-            if let Some(gate) = &mut self.profiles_ctl.pin_gate {
-                gate.message = Some(format!(
-                    "Too many incorrect attempts. Try again in {secs}s."
-                ));
-            }
+        if self
+            .profiles_ctl
+            .pin_gate
+            .as_mut()
+            .is_some_and(|gate| gate.throttled_message(now).is_some())
+        {
             // Never leave a refused guess sitting in the field.
             Self::clear_input(&self.profiles_ctl.pin_gate_input.clone(), window, cx);
             cx.notify();
             return;
         }
-        let slug = gate.slug.clone();
+        let Some(slug) = self
+            .profiles_ctl
+            .pin_gate
+            .as_ref()
+            .map(|gate| gate.slug.clone())
+        else {
+            return;
+        };
         let pin = Self::raw_input_value(&self.profiles_ctl.pin_gate_input.clone(), cx);
         Self::clear_input(&self.profiles_ctl.pin_gate_input.clone(), window, cx);
         if let Some(gate) = &mut self.profiles_ctl.pin_gate {
-            gate.verifying = true;
-            gate.message = None;
+            gate.begin_verifying();
         }
         cx.notify();
         // Verify off the UI thread (issue #58 follow-up): Argon2id
@@ -9195,28 +9264,9 @@ impl VistoraView {
                 self.finish_pin_unlock(window, cx);
                 return;
             }
-            Ok(PinVerify::Incorrect) => {
+            rest => {
                 if let Some(gate) = &mut self.profiles_ctl.pin_gate {
-                    gate.verifying = false;
-                    gate.throttle.record_failure(Instant::now());
-                    gate.message = Some(profile_service::PIN_INCORRECT_MESSAGE.to_string());
-                }
-            }
-            Ok(PinVerify::Corrupt) => {
-                if let Some(gate) = &mut self.profiles_ctl.pin_gate {
-                    gate.verifying = false;
-                    gate.corrupt = true;
-                    gate.message =
-                        Some("This profile's PIN data is damaged and it stays locked.".to_string());
-                }
-            }
-            Err(_) => {
-                // Containment/IO trouble verifying: stay locked behind
-                // the same generic surface, never a detail that could
-                // carry credential material.
-                if let Some(gate) = &mut self.profiles_ctl.pin_gate {
-                    gate.verifying = false;
-                    gate.message = Some(profile_service::PIN_INCORRECT_MESSAGE.to_string());
+                    gate.apply_failure_outcome(&rest);
                 }
             }
         }
@@ -10927,6 +10977,232 @@ mod tests {
         assert_eq!(
             pairs[6].0, state.settings_artwork_cap,
             "pair 6 targets the artwork cap"
+        );
+    }
+
+    fn pin_gate_fixture() -> super::PinGateState {
+        super::PinGateState {
+            slug: "alice".to_string(),
+            label: "Alice".to_string(),
+            corrupt: false,
+            throttle: super::PinThrottle::new(),
+            message: None,
+            verifying: false,
+        }
+    }
+
+    #[test]
+    fn pin_gate_throttled_message_none_when_fresh_and_sets_message_when_throttled() {
+        let mut gate = pin_gate_fixture();
+        gate.message = Some("keep".to_string());
+        let now = Instant::now();
+        assert_eq!(
+            gate.throttled_message(now),
+            None,
+            "a fresh gate is not throttled"
+        );
+        assert_eq!(
+            gate.message.as_deref(),
+            Some("keep"),
+            "an unthrottled check leaves the message untouched"
+        );
+
+        gate.throttle.record_failure(now);
+        let retry_after = gate.throttle.retry_after(now);
+        let expected_secs = retry_after.as_secs() + u64::from(retry_after.subsec_millis() > 0);
+        assert_eq!(
+            gate.throttled_message(now),
+            Some(expected_secs),
+            "a throttled gate returns the seconds remaining"
+        );
+        assert!(
+            expected_secs >= 1,
+            "the throttled wait is at least one second: {expected_secs}"
+        );
+        let expected_message =
+            format!("Too many incorrect attempts. Try again in {expected_secs}s.");
+        assert_eq!(
+            gate.message.as_deref(),
+            Some(expected_message.as_str()),
+            "a throttled gate states the generic wait"
+        );
+    }
+
+    #[test]
+    fn pin_gate_begin_verifying_sets_flag_and_clears_message() {
+        let mut gate = pin_gate_fixture();
+        gate.message = Some("stale".to_string());
+
+        gate.begin_verifying();
+
+        assert!(
+            gate.verifying,
+            "begin_verifying marks verification in flight"
+        );
+        assert!(
+            gate.message.is_none(),
+            "begin_verifying clears the stale message"
+        );
+    }
+
+    #[test]
+    fn pin_gate_apply_failure_incorrect_records_throttle_and_generic_message() {
+        let mut gate = pin_gate_fixture();
+        gate.verifying = true;
+
+        gate.apply_failure_outcome(&Ok(super::PinVerify::Incorrect));
+
+        assert!(!gate.verifying, "an incorrect PIN ends verification");
+        assert_eq!(
+            gate.throttle.failures(),
+            1,
+            "an incorrect PIN escalates the throttle once"
+        );
+        assert_eq!(
+            gate.message.as_deref(),
+            Some(super::profile_service::PIN_INCORRECT_MESSAGE),
+            "an incorrect PIN shows the generic message"
+        );
+    }
+
+    #[test]
+    fn pin_gate_apply_failure_corrupt_marks_corrupt_without_throttle() {
+        let mut gate = pin_gate_fixture();
+        gate.verifying = true;
+
+        gate.apply_failure_outcome(&Ok(super::PinVerify::Corrupt));
+
+        assert!(!gate.verifying, "a corrupt credential ends verification");
+        assert!(gate.corrupt, "a corrupt credential locks the gate");
+        assert_eq!(
+            gate.message.as_deref(),
+            Some("This profile's PIN data is damaged and it stays locked."),
+            "a corrupt credential states the damaged message"
+        );
+        assert_eq!(
+            gate.throttle.failures(),
+            0,
+            "a corrupt credential does not escalate the throttle"
+        );
+    }
+
+    #[test]
+    fn pin_gate_apply_failure_err_stays_generic_without_throttle() {
+        let mut gate = pin_gate_fixture();
+        gate.verifying = true;
+
+        gate.apply_failure_outcome(&Err(
+            crate::vistora::services::error::ServiceError::Message("boom".to_string()),
+        ));
+
+        assert!(!gate.verifying, "an error ends verification");
+        assert_eq!(
+            gate.message.as_deref(),
+            Some(super::profile_service::PIN_INCORRECT_MESSAGE),
+            "an error stays behind the generic message"
+        );
+        assert_eq!(
+            gate.throttle.failures(),
+            0,
+            "an error does not escalate the throttle"
+        );
+    }
+
+    /// Build a `ProfilesState` with dummy input entities in a
+    /// headless GPUI window (the eight `Entity<InputState>` fields
+    /// cannot be constructed without a context; same harness shape
+    /// as `explore_state_fixture`). Gated on `vistora-tests`, which
+    /// enables gpui-kit's `test-support`.
+    #[cfg(feature = "vistora-tests")]
+    fn profiles_state_fixture(cx: &mut gpui_kit::TestAppContext) -> super::ProfilesState {
+        use gpui_kit::AppContext as _;
+
+        struct FixtureView;
+        impl gpui_kit::Render for FixtureView {
+            fn render(
+                &mut self,
+                _window: &mut gpui_kit::Window,
+                _cx: &mut gpui_kit::Context<Self>,
+            ) -> impl gpui_kit::IntoElement {
+                gpui_kit::div()
+            }
+        }
+
+        let mut created = None;
+        let _handle = cx.open_window(
+            gpui_kit::size(gpui_kit::px(320.), gpui_kit::px(240.)),
+            |window, cx| {
+                let view = cx.new(|_| FixtureView);
+                created = Some((
+                    cx.new(|cx| super::InputState::new(window, cx)),
+                    cx.new(|cx| super::InputState::new(window, cx)),
+                    cx.new(|cx| super::InputState::new(window, cx)),
+                    cx.new(|cx| super::InputState::new(window, cx)),
+                    cx.new(|cx| super::InputState::new(window, cx)),
+                    cx.new(|cx| super::InputState::new(window, cx)),
+                    cx.new(|cx| super::InputState::new(window, cx)),
+                    cx.new(|cx| super::InputState::new(window, cx)),
+                ));
+                gpui_kit::base::Root::new(view, window, cx)
+            },
+        );
+        let (
+            profile_new_slug,
+            profile_new_name,
+            profile_rename_input,
+            profile_delete_input,
+            pin_gate_input,
+            profile_pin_current,
+            profile_pin_new,
+            profile_pin_confirm,
+        ) = created.expect("window builder ran");
+        super::ProfilesState {
+            current_profile: super::Profile::new("alice"),
+            profiles: vec![super::Profile::new("stale")],
+            profiles_ignored: 99,
+            profile_new_avatar: super::Avatar::default(),
+            profile_new_slug,
+            profile_new_name,
+            profile_rename_input,
+            profile_delete_input,
+            profile_rename_target: None,
+            profile_delete_target: None,
+            profile_message: None,
+            profile_boot_error: None,
+            pin_gate: None,
+            pin_gate_input,
+            profile_pin_current,
+            profile_pin_new,
+            profile_pin_confirm,
+            profile_pin_target: None,
+        }
+    }
+
+    #[cfg(feature = "vistora-tests")]
+    #[gpui_kit::test]
+    fn profiles_apply_profile_list_replaces_profiles_and_ignored(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        let mut state = profiles_state_fixture(cx);
+
+        state.apply_profile_list(super::profile_service::ProfileList {
+            profiles: vec![super::Profile::new("alice"), super::Profile::new("")],
+            ignored_entries: 2,
+        });
+
+        let slugs: Vec<&str> = state
+            .profiles
+            .iter()
+            .map(|profile| profile.slug.as_str())
+            .collect();
+        assert_eq!(
+            slugs,
+            vec!["alice", ""],
+            "apply_profile_list replaces the listed profiles"
+        );
+        assert_eq!(
+            state.profiles_ignored, 2,
+            "apply_profile_list replaces the ignored-entry count"
         );
     }
 
