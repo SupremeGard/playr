@@ -135,8 +135,9 @@ pub struct WatchedSignal {
     /// `kind_label` where a label-only distinction is needed.
     pub kind: MediaKind,
     /// `movie` / `episode` / `series`, as recorded. Legacy
-    /// fallback shim, consulted only for a `Generic` kind (see
-    /// `kind_family`); episode gates key on `kind`, not this label.
+    /// fallback shim, consulted only for a `Generic`/`LocalAudio`
+    /// kind (see `kind_family`); episode gates key on `kind`, not
+    /// this label.
     pub kind_label: String,
     /// Recorded plays of this title (#53); `0` = legacy untracked,
     /// which weighs 1 (see module docs).
@@ -1418,6 +1419,38 @@ mod tests {
                 "generic label {label}: {recs:?}"
             );
         }
+    }
+
+    #[test]
+    fn contradictory_series_label_on_movie_signal_does_not_override_structured_kind() {
+        let mut signal = watched("Anchor", MediaKind::Movie, &["Drama"]);
+        signal.kind_label = "series".to_string();
+        let recs = recommend(
+            &[signal],
+            &[],
+            &[],
+            &[
+                candidate("Series Drama", MediaKind::Series, &["Drama"]),
+                candidate("Movie Drama", MediaKind::Movie, &["Drama"]),
+            ],
+            &[],
+            &VisibilityPolicy::new(true),
+        );
+        let movie_score = recs
+            .iter()
+            .find(|r| r.item.title == "Movie Drama")
+            .unwrap()
+            .score;
+        let series_score = recs
+            .iter()
+            .find(|r| r.item.title == "Series Drama")
+            .unwrap()
+            .score;
+        assert_eq!(
+            movie_score - series_score,
+            SAME_KIND_BONUS,
+            "structured Movie kind must win over a contradictory \"series\" label: {recs:?}"
+        );
     }
 
     #[test]

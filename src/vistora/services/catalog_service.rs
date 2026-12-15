@@ -90,7 +90,7 @@ impl KindFilter {
     #[must_use]
     #[allow(
         clippy::missing_const_for_fn,
-        reason = "non-const predicate: const would cascade to delegating callers in other modules"
+        reason = "const makes clippy flag the pure delegator query_translation::kind_passes as missing_const_for_fn"
     )]
     pub fn allows(&self, media: &MediaRef) -> bool {
         match self {

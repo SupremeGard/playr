@@ -32,10 +32,10 @@ pub struct WatchlistItem {
     /// Structured kind (issue #90): producers set it from the
     /// `MediaRef`/`CollectionMember` structured kind; loaded from the
     /// legacy `kind_label` via [`MediaKind::from_legacy_label`],
-    /// [`MediaKind::Generic`] when unrecognised/empty (lossy:
-    /// `LocalVideo`/`ExternalRef`/`Season` read back as
-    /// `Movie`/`Series`). `kind_label` remains the persisted/display
-    /// string this slice.
+    /// [`MediaKind::Generic`] when unrecognised/empty (lossy on
+    /// reload: `LocalVideo`/`ExternalRef` → `Movie`,
+    /// `Season`/`Episode` → `Series`). `kind_label` remains the
+    /// persisted/display string this slice.
     pub kind: MediaKind,
     /// Release year, when known.
     pub year: Option<i64>,

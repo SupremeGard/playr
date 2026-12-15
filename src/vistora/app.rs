@@ -14007,6 +14007,11 @@ mod tests {
         // Identity still comes from the watchlist item.
         assert_eq!(enriched[0].id, "id-match");
         assert_eq!(enriched[0].title, "Shared Title");
+        assert_eq!(
+            enriched[0].kind,
+            MediaKind::Movie,
+            "kind synced from watchlist item, not the Generic pool ref"
+        );
         assert_eq!(enriched[0].play_target, Some("play:id-match".to_string()));
         assert_eq!(enriched[0].source_label, "");
 
