@@ -2101,6 +2101,110 @@ struct ShellSearchState {
     recent: Vec<String>,
 }
 
+/// Outcome of [`ShellSearchState::apply_search_result`] (issue #84).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SearchApplied {
+    Stale,
+    Ready,
+    Failed,
+}
+
+impl ShellSearchState {
+    /// Bump the search revision (stale-completion guard) and return
+    /// the new revision. Saturating: the guard only needs monotonicity.
+    const fn bump_revision(&mut self) -> u64 {
+        self.revision = self.revision.saturating_add(1);
+        self.revision
+    }
+
+    /// Reset to idle: no search state and no results. The shell bumps
+    /// the pool revision and notifies.
+    fn reset_to_idle(&mut self) {
+        self.state = SearchState::Idle;
+        self.results.clear();
+    }
+
+    /// Record a query in recents via [`search_recents::record_explicit`];
+    /// returns whether the list changed.
+    fn record_explicit(&mut self, query: &str, explicit: bool) -> bool {
+        search_recents::record_explicit(&mut self.recent, query, explicit)
+    }
+
+    /// Clear every recorded recent via [`search_recents::clear`];
+    /// returns whether anything was dropped.
+    fn clear_recents(&mut self) -> bool {
+        search_recents::clear(&mut self.recent)
+    }
+
+    /// Apply a direct-target result (issue #76): one synthetic hit for
+    /// the classified target plus the `Ready` state. The shell bumps
+    /// the pool revision, runs the close-player check, switches to the
+    /// Search page, and notifies.
+    fn apply_direct_result(&mut self, query: String, label: &str, item_kind: &str) {
+        self.results = vec![MediaRef {
+            id: query.clone(),
+            title: query.clone(),
+            year: None,
+            kind_label: item_kind.to_string(),
+            source_label: label.to_string(),
+            quality: None,
+            seeds: 0,
+            episode_label: None,
+            play_target: Some(query.clone()),
+            poster_path: None,
+            backdrop_path: None,
+            overview: String::new(),
+            rating: None,
+            genres: Vec::new(),
+            cast: Vec::new(),
+            ..MediaRef::default()
+        }];
+        self.state = SearchState::Ready {
+            query,
+            kind: "Direct target".to_string(),
+        };
+    }
+
+    /// Begin a title search: state `Loading` for `query` and clear any
+    /// previous results. The shell bumps the pool revision, runs the
+    /// close-player check, and spawns the search.
+    fn begin_loading(&mut self, query: String) {
+        self.state = SearchState::Loading { query };
+        self.results.clear();
+    }
+
+    /// Apply a finished title search (issue #84): a stale `revision`
+    /// (a newer edit or submit intervened) changes nothing; otherwise
+    /// `Ok` installs the hits and the `Ready` state, and `Err` states
+    /// the failure (results unchanged). The shell bumps the pool
+    /// revision on `Ready` and notifies on `Ready`/`Failed`.
+    fn apply_search_result(
+        &mut self,
+        revision: u64,
+        query: String,
+        kind: String,
+        result: super::services::error::Result<Vec<MediaRef>>,
+    ) -> SearchApplied {
+        if self.revision != revision {
+            return SearchApplied::Stale;
+        }
+        match result {
+            Ok(hits) => {
+                self.results = hits;
+                self.state = SearchState::Ready { query, kind };
+                SearchApplied::Ready
+            }
+            Err(error) => {
+                self.state = SearchState::Failed {
+                    query,
+                    message: error.to_string(),
+                };
+                SearchApplied::Failed
+            }
+        }
+    }
+}
+
 /// Explore/filter-cluster state (issue #84 slice 5: extracted
 /// verbatim from VistoraView; GPUI-spawning fetch/filter methods stay
 /// on the shell for now).
@@ -3940,7 +4044,7 @@ impl VistoraView {
         if self.profiles_ctl.profile_boot_error.is_some() || self.profiles_ctl.pin_gate.is_some() {
             return; // issue #51/#58: blocked/locked boot persists no recents
         }
-        if !search_recents::record_explicit(&mut self.search_ctl.recent, query, explicit) {
+        if !self.search_ctl.record_explicit(query, explicit) {
             return;
         }
         if let Err(message) = search_recents::save(&self.search_ctl.recent) {
@@ -3956,7 +4060,7 @@ impl VistoraView {
         if self.profiles_ctl.profile_boot_error.is_some() || self.profiles_ctl.pin_gate.is_some() {
             return; // issue #51/#58: blocked/locked boot persists no recents
         }
-        if !search_recents::clear(&mut self.search_ctl.recent) {
+        if !self.search_ctl.clear_recents() {
             return;
         }
         if let Err(message) = search_recents::save(&self.search_ctl.recent) {
@@ -3974,12 +4078,10 @@ impl VistoraView {
     /// cancels the pending debounced search. An emptied field clears
     /// the results back to idle instead of searching.
     fn on_search_text_changed(&mut self, raw: &str, cx: &mut Context<Self>) {
-        self.search_ctl.revision = self.search_ctl.revision.saturating_add(1);
-        let revision = self.search_ctl.revision;
+        let revision = self.search_ctl.bump_revision();
         let query = raw.trim().to_string();
         if query.is_empty() {
-            self.search_ctl.state = SearchState::Idle;
-            self.search_ctl.results.clear();
+            self.search_ctl.reset_to_idle();
             self.bump_pool_rev();
             cx.notify();
             return;
@@ -4014,35 +4116,13 @@ impl VistoraView {
             return;
         }
         self.record_recent_search(&query, explicit);
-        self.search_ctl.revision = self.search_ctl.revision.saturating_add(1);
-        let revision = self.search_ctl.revision;
+        let revision = self.search_ctl.bump_revision();
 
         // Direct targets never touch the catalog engines (mirrors run.rs).
         let kind = library_service::classify(&query);
         if let Some((label, item_kind)) = direct_search_label(kind) {
-            self.search_ctl.results = vec![MediaRef {
-                id: query.clone(),
-                title: query.clone(),
-                year: None,
-                kind_label: item_kind.to_string(),
-                source_label: label.to_string(),
-                quality: None,
-                seeds: 0,
-                episode_label: None,
-                play_target: Some(query.clone()),
-                poster_path: None,
-                backdrop_path: None,
-                overview: String::new(),
-                rating: None,
-                genres: Vec::new(),
-                cast: Vec::new(),
-                ..MediaRef::default()
-            }];
+            self.search_ctl.apply_direct_result(query, label, item_kind);
             self.bump_pool_rev();
-            self.search_ctl.state = SearchState::Ready {
-                query,
-                kind: "Direct target".to_string(),
-            };
             // Issue #34: a live session keeps playing in the
             // mini-player while browsing the results.
             if navigation_away_should_close_player(
@@ -4056,10 +4136,7 @@ impl VistoraView {
             return;
         }
 
-        self.search_ctl.state = SearchState::Loading {
-            query: query.clone(),
-        };
-        self.search_ctl.results.clear();
+        self.search_ctl.begin_loading(query.clone());
         self.bump_pool_rev();
         if navigation_away_should_close_player(
             self.player_ctl.player_webview.is_some(),
@@ -4082,21 +4159,13 @@ impl VistoraView {
                 .await;
             let kind = "Title search · Local Library first, then catalog".to_string();
             let _ = this.update(cx, |view, cx| {
-                if view.search_ctl.revision != revision {
-                    return; // stale search; a newer one owns the page
-                }
-                match result {
-                    Ok(hits) => {
-                        view.search_ctl.results = hits;
-                        view.bump_pool_rev();
-                        view.search_ctl.state = SearchState::Ready { query, kind };
-                    }
-                    Err(error) => {
-                        view.search_ctl.state = SearchState::Failed {
-                            query,
-                            message: error.to_string(),
-                        };
-                    }
+                match view
+                    .search_ctl
+                    .apply_search_result(revision, query, kind, result)
+                {
+                    SearchApplied::Stale => return,
+                    SearchApplied::Ready => view.bump_pool_rev(),
+                    SearchApplied::Failed => {}
                 }
                 cx.notify();
             });
@@ -10279,6 +10348,277 @@ mod tests {
         assert_eq!(
             state.explore_generation, 6,
             "a remote-to-remote switch still leaves the generation alone"
+        );
+    }
+
+    /// Build a `ShellSearchState` with a dummy input entity in a
+    /// headless GPUI window (the `Entity<InputState>` field cannot be
+    /// constructed without a context; same harness shape as
+    /// `explore_state_fixture`). Gated on `vistora-tests`, which
+    /// enables gpui-kit's `test-support`.
+    #[cfg(feature = "vistora-tests")]
+    fn search_state_fixture(cx: &mut gpui_kit::TestAppContext) -> super::ShellSearchState {
+        use gpui_kit::AppContext as _;
+
+        struct FixtureView;
+        impl gpui_kit::Render for FixtureView {
+            fn render(
+                &mut self,
+                _window: &mut gpui_kit::Window,
+                _cx: &mut gpui_kit::Context<Self>,
+            ) -> impl gpui_kit::IntoElement {
+                gpui_kit::div()
+            }
+        }
+
+        let mut created = None;
+        let _handle = cx.open_window(
+            gpui_kit::size(gpui_kit::px(320.), gpui_kit::px(240.)),
+            |window, cx| {
+                let view = cx.new(|_| FixtureView);
+                created = Some(cx.new(|cx| super::InputState::new(window, cx)));
+                gpui_kit::base::Root::new(view, window, cx)
+            },
+        );
+        let input = created.expect("window builder ran");
+        super::ShellSearchState {
+            input,
+            state: super::SearchState::Idle,
+            results: Vec::new(),
+            revision: 0,
+            recent: Vec::new(),
+        }
+    }
+
+    #[cfg(feature = "vistora-tests")]
+    #[gpui_kit::test]
+    fn search_bump_revision_increments_returns_new_and_saturates(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        let mut state = search_state_fixture(cx);
+        assert_eq!(
+            state.bump_revision(),
+            1,
+            "first bump returns the new revision"
+        );
+        assert_eq!(
+            state.revision, 1,
+            "state revision matches the returned value"
+        );
+        assert_eq!(state.bump_revision(), 2, "second bump increments again");
+        assert_eq!(state.revision, 2, "state revision matches the second bump");
+
+        state.revision = u64::MAX;
+        assert_eq!(
+            state.bump_revision(),
+            u64::MAX,
+            "bumping at u64::MAX saturates instead of wrapping"
+        );
+        assert_eq!(
+            state.revision,
+            u64::MAX,
+            "saturated revision stays at u64::MAX"
+        );
+    }
+
+    #[cfg(feature = "vistora-tests")]
+    #[gpui_kit::test]
+    fn search_reset_to_idle_and_begin_loading_transition(cx: &mut gpui_kit::TestAppContext) {
+        let mut state = search_state_fixture(cx);
+        state.results = vec![explore_test_media("a", "A")];
+        state.state = super::SearchState::Ready {
+            query: "dune".to_string(),
+            kind: "Title search".to_string(),
+        };
+
+        state.reset_to_idle();
+        assert_eq!(
+            state.state,
+            super::SearchState::Idle,
+            "reset_to_idle states Idle"
+        );
+        assert!(state.results.is_empty(), "reset_to_idle clears results");
+
+        state.results = vec![explore_test_media("a", "A")];
+        state.begin_loading("dune".to_string());
+        assert_eq!(
+            state.state,
+            super::SearchState::Loading {
+                query: "dune".to_string()
+            },
+            "begin_loading states Loading for the query"
+        );
+        assert!(state.results.is_empty(), "begin_loading clears results");
+    }
+
+    #[cfg(feature = "vistora-tests")]
+    #[gpui_kit::test]
+    fn search_apply_direct_result_sets_hit_and_ready(cx: &mut gpui_kit::TestAppContext) {
+        let mut state = search_state_fixture(cx);
+        let query = "magnet:?xt=urn:btih:abc";
+        state.apply_direct_result(query.to_string(), "Stream", "magnet");
+
+        assert_eq!(state.results.len(), 1, "a direct result is a single hit");
+        let hit = &state.results[0];
+        assert_eq!(hit.id, query, "direct hit id is the query");
+        assert_eq!(hit.title, query, "direct hit title is the query");
+        assert_eq!(
+            hit.play_target.as_deref(),
+            Some(query),
+            "direct hit play_target is the query"
+        );
+        assert_eq!(
+            hit.source_label, "Stream",
+            "direct hit source_label is the label"
+        );
+        assert_eq!(
+            hit.kind_label, "magnet",
+            "direct hit kind_label is the item kind"
+        );
+        assert_eq!(
+            state.state,
+            super::SearchState::Ready {
+                query: query.to_string(),
+                kind: "Direct target".to_string(),
+            },
+            "a direct result states Ready with the Direct target kind"
+        );
+    }
+
+    #[cfg(feature = "vistora-tests")]
+    #[gpui_kit::test]
+    fn search_apply_search_result_stale_ok_and_failed(cx: &mut gpui_kit::TestAppContext) {
+        let mut state = search_state_fixture(cx);
+        state.revision = 1;
+        state.results = vec![explore_test_media("keep", "Keep")];
+        state.state = super::SearchState::Loading {
+            query: "dune".to_string(),
+        };
+
+        let applied = state.apply_search_result(
+            0,
+            "dune".to_string(),
+            "Title search".to_string(),
+            Ok(vec![explore_test_media("stale", "Stale")]),
+        );
+        assert_eq!(
+            applied,
+            super::SearchApplied::Stale,
+            "a superseded revision applies as Stale"
+        );
+        assert_eq!(
+            state.revision, 1,
+            "a stale outcome leaves the revision alone"
+        );
+        assert_eq!(
+            state.state,
+            super::SearchState::Loading {
+                query: "dune".to_string()
+            },
+            "a stale outcome leaves the loading state alone"
+        );
+        assert_eq!(
+            state.results.len(),
+            1,
+            "a stale outcome keeps the prior results"
+        );
+        assert_eq!(
+            state.results[0].id, "keep",
+            "a stale outcome mutates nothing"
+        );
+
+        let applied = state.apply_search_result(
+            1,
+            "dune".to_string(),
+            "Title search".to_string(),
+            Ok(vec![explore_test_media("hit", "Hit")]),
+        );
+        assert_eq!(
+            applied,
+            super::SearchApplied::Ready,
+            "a current Ok applies as Ready"
+        );
+        assert_eq!(state.results.len(), 1, "a Ready outcome installs the hits");
+        assert_eq!(
+            state.results[0].id, "hit",
+            "a Ready outcome installs the fetched hit"
+        );
+        assert_eq!(
+            state.state,
+            super::SearchState::Ready {
+                query: "dune".to_string(),
+                kind: "Title search".to_string(),
+            },
+            "a Ready outcome states Ready with query and kind"
+        );
+
+        state.results = vec![explore_test_media("keep", "Keep")];
+        state.state = super::SearchState::Loading {
+            query: "dune".to_string(),
+        };
+        let applied = state.apply_search_result(
+            1,
+            "dune".to_string(),
+            "Title search".to_string(),
+            Err(crate::vistora::services::error::ServiceError::Message(
+                "boom".to_string(),
+            )),
+        );
+        assert_eq!(
+            applied,
+            super::SearchApplied::Failed,
+            "a current Err applies as Failed"
+        );
+        assert_eq!(
+            state.state,
+            super::SearchState::Failed {
+                query: "dune".to_string(),
+                message: "boom".to_string(),
+            },
+            "a Failed outcome states the error message"
+        );
+        assert_eq!(
+            state.results.len(),
+            1,
+            "a Failed outcome keeps the prior results"
+        );
+        assert_eq!(
+            state.results[0].id, "keep",
+            "a Failed outcome mutates no results"
+        );
+    }
+
+    #[cfg(feature = "vistora-tests")]
+    #[gpui_kit::test]
+    fn search_recents_delegation_records_and_clears(cx: &mut gpui_kit::TestAppContext) {
+        let mut state = search_state_fixture(cx);
+        assert!(
+            !state.record_explicit("dune", false),
+            "a non-explicit submit records nothing"
+        );
+        assert!(
+            state.recent.is_empty(),
+            "non-explicit recording leaves recents empty"
+        );
+
+        assert!(
+            state.record_explicit("dune", true),
+            "an explicit submit records the query"
+        );
+        assert_eq!(
+            state.recent,
+            vec!["dune".to_string()],
+            "the explicit query lands in recents"
+        );
+
+        assert!(
+            state.clear_recents(),
+            "clearing a non-empty list reports a change"
+        );
+        assert!(state.recent.is_empty(), "clear_recents empties the list");
+        assert!(
+            !state.clear_recents(),
+            "clearing an empty list reports no change"
         );
     }
 
