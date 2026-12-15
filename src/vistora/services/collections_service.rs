@@ -72,6 +72,14 @@ pub struct CollectionMember {
     pub title: String,
     /// `movie` or `series`, as the source labelled it.
     pub kind_label: String,
+    /// Structured kind (issue #90): producers set it from the
+    /// `MediaRef` structured kind; loaded from the legacy
+    /// `kind_label` via [`MediaKind::from_legacy_label`],
+    /// [`MediaKind::Generic`] when unrecognised/empty (lossy:
+    /// `LocalVideo`/`ExternalRef`/`Season` read back as
+    /// `Movie`/`Series`). `kind_label` remains the only
+    /// persisted/display string.
+    pub kind: MediaKind,
     /// Release year, when known.
     pub year: Option<i64>,
     /// Playback target to hand the playback service, when confirmed.
@@ -91,6 +99,7 @@ impl From<&MediaRef> for CollectionMember {
             id: media.id.trim().to_string(),
             title,
             kind_label: media.kind_label.clone(),
+            kind: media.kind,
             year: media.year,
             play_target: media
                 .play_target
@@ -108,7 +117,7 @@ impl From<&CollectionMember> for WatchlistItem {
             id: member.id.clone(),
             title: member.title.clone(),
             kind_label: member.kind_label.clone(),
-            kind: MediaKind::from_legacy_label(&member.kind_label).unwrap_or(MediaKind::Generic),
+            kind: member.kind,
             year: member.year,
             play_target: member.play_target.clone(),
             // A collection snapshot is not a watchlist save (B7d):
@@ -411,6 +420,7 @@ fn sanitize_loaded(collections: Vec<Collection>) -> Vec<Collection> {
                 },
                 id: member_id,
                 kind_label: member.kind_label,
+                kind: member.kind,
                 year: member.year,
                 play_target: member
                     .play_target
@@ -441,10 +451,12 @@ fn member_from_json(value: &Value) -> Option<CollectionMember> {
             .and_then(Value::as_str)
             .map(ToString::to_string)
     };
+    let kind_label = string("kind_label").unwrap_or_default();
     Some(CollectionMember {
         id: string("id")?,
         title: string("title").unwrap_or_default(),
-        kind_label: string("kind_label").unwrap_or_default(),
+        kind: MediaKind::from_legacy_label(&kind_label).unwrap_or(MediaKind::Generic),
+        kind_label,
         year: object.get("year").and_then(Value::as_i64),
         play_target: string("play_target").filter(|target| !target.trim().is_empty()),
     })
@@ -473,6 +485,7 @@ fn from_json(value: &Value) -> Option<Collection> {
                             id: id.to_string(),
                             title: id.to_string(),
                             kind_label: String::new(),
+                            kind: MediaKind::Generic,
                             year: None,
                             play_target: None,
                         })
@@ -793,6 +806,7 @@ mod tests {
             id: id.to_string(),
             title: title.to_string(),
             kind_label: "movie".to_string(),
+            kind: MediaKind::Movie,
             play_target: Some(title.to_string()),
             ..MediaRef::default()
         }
@@ -828,6 +842,10 @@ mod tests {
         let loaded = list_from(&path);
         assert_eq!(loaded.len(), 1);
         assert_eq!(ids(&loaded[0]), ["a", "b", "c"]);
+        // Reloaded members derive the structured kind from the persisted label.
+        for member in &loaded[0].members {
+            assert_eq!(member.kind, MediaKind::Movie, "member {} kind", member.id);
+        }
 
         // Duplicate membership is rejected deterministically.
         let error = add_member_in(&path, &created.id, &media("a", "Alpha"))
@@ -886,6 +904,11 @@ mod tests {
         assert_eq!(ids(&created), ["a"]);
         assert_eq!(created.members[0].title, "Alpha");
         assert_eq!(ids(&list_from(&path)[0]), ["a"]);
+        assert_eq!(
+            list_from(&path)[0].members[0].kind,
+            MediaKind::Movie,
+            "reloaded member kind"
+        );
     }
 
     #[test]
@@ -1032,6 +1055,106 @@ mod tests {
             0,
             "missing-file load must not create files"
         );
+    }
+
+    #[test]
+    fn legacy_json_loads_structured_kind_from_kind_label() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("vistora-collections.json");
+        let text = r#"[
+            {"id":"c1","name":"List","created_at":null,"members":[
+                {"id":"s1","title":"Series One","kind_label":"series","year":2020,"play_target":null},
+                {"id":"p1","title":"Podcast One","kind_label":"podcast","year":null,"play_target":null},
+                {"id":"e1","title":"Empty Label","kind_label":"","year":null,"play_target":null}
+            ]}
+        ]"#;
+        fs::write(&path, text).expect("write collections file");
+
+        let loaded = list_from(&path);
+        assert_eq!(loaded.len(), 1);
+        let members = &loaded[0].members;
+        assert_eq!(members.len(), 3);
+        // Structured kind derives from the legacy label; unknown/empty
+        // labels fall back to Generic and the label stays verbatim.
+        assert_eq!(members[0].kind, MediaKind::Series, "series label kind");
+        assert_eq!(members[0].kind_label, "series");
+        assert_eq!(
+            members[1].kind,
+            MediaKind::Generic,
+            "unknown label kind: {:?}",
+            members[1].kind_label
+        );
+        assert_eq!(members[1].kind_label, "podcast");
+        assert_eq!(
+            members[2].kind,
+            MediaKind::Generic,
+            "empty label kind: {:?}",
+            members[2].kind_label
+        );
+        assert_eq!(members[2].kind_label, "");
+
+        // The structured kind is in-memory only: persisted JSON carries
+        // just the verbatim kind_label, never a "kind" key.
+        for member in members {
+            let json = member_to_json(member);
+            let object = json.as_object().expect("member object");
+            assert!(
+                !object.contains_key("kind"),
+                "member {} must not persist kind: {object:?}",
+                member.id
+            );
+            assert_eq!(
+                object.get("kind_label"),
+                Some(&Value::String(member.kind_label.clone())),
+                "member {} label verbatim",
+                member.id
+            );
+        }
+    }
+
+    #[test]
+    fn producer_and_watchlist_conversion_keep_structured_kind_without_regenerating_label() {
+        // Episode refs carry the legacy "series" label; the structured
+        // kind must survive verbatim in both directions instead of being
+        // regenerated from (or collapsed via) the label.
+        let episode = MediaRef {
+            id: "ep1".to_string(),
+            title: "Episode One".to_string(),
+            kind_label: "series".to_string(),
+            kind: MediaKind::Episode,
+            ..MediaRef::default()
+        };
+        let member = CollectionMember::from(&episode);
+        assert_eq!(member.kind, MediaKind::Episode);
+        assert_eq!(member.kind_label, "series");
+
+        let item = WatchlistItem::from(&member);
+        assert_eq!(
+            item.kind,
+            MediaKind::Episode,
+            "watchlist kind must not collapse to Series via the label"
+        );
+        assert_eq!(item.kind_label, "series");
+    }
+
+    #[test]
+    fn member_ids_only_from_json_fallback_kind_is_generic() {
+        let value = serde_json::json!({
+            "id": "c1",
+            "name": "List",
+            "member_ids": ["a", "b"]
+        });
+        let loaded = from_json(&value).expect("member_ids-only collection loads");
+        assert_eq!(loaded.members.len(), 2);
+        for member in &loaded.members {
+            assert_eq!(
+                member.kind,
+                MediaKind::Generic,
+                "member {} fallback kind",
+                member.id
+            );
+            assert_eq!(member.kind_label, "", "member {} fallback label", member.id);
+        }
     }
 
     #[test]
