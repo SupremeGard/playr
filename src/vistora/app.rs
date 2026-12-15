@@ -607,46 +607,10 @@ pub struct VistoraView {
     /// methods stay on the shell for now).
     collections_ctl: CollectionsState,
     status: Option<StatusMessage>,
-    /// Active profile metadata (issue #57) for the topbar chip: display
-    /// name/avatar loaded from the profile selected at boot.
-    current_profile: Profile,
-    /// Listed profiles (default first) and the count of non-conforming
-    /// entries in `profiles/`, refreshed after every profile operation.
-    profiles: Vec<Profile>,
-    profiles_ignored: usize,
-    /// Avatar choice applied to the next created profile.
-    profile_new_avatar: Avatar,
-    /// Retained profile form fields.
-    profile_new_slug: Entity<InputState>,
-    profile_new_name: Entity<InputState>,
-    profile_rename_input: Entity<InputState>,
-    profile_delete_input: Entity<InputState>,
-    /// Pending rename/delete-confirmation targets (slug).
-    profile_rename_target: Option<String>,
-    profile_delete_target: Option<String>,
-    /// Last profile-operation outcome (validation errors included).
-    profile_message: Option<String>,
-    /// Issue #51 fail-closed boot: `Some(message)` when the explicit
-    /// profile (env or canonical settings) was invalid or its dir
-    /// failed symlink containment. While set, no profile state is
-    /// loaded or written this boot (history/watchlist/recents/settings
-    /// saves are refused); the message is shown via `status`.
-    profile_boot_error: Option<String>,
-    /// Issue #58 PIN gate: `Some` while the boot-selected profile is
-    /// PIN-protected (or its credential block is corrupt) and unverified.
-    /// While set, the gate surface replaces the shell and no profile
-    /// history/settings/recents/watchlist load and no save runs — the
-    /// same fail-closed shape as `profile_boot_error`, with an unlock
-    /// path. Cleared only by a correct PIN (see `submit_pin_gate`).
-    pin_gate: Option<PinGateState>,
-    /// Retained masked PIN field for the boot gate.
-    pin_gate_input: Entity<InputState>,
-    /// Retained masked PIN-panel fields (Settings → Profiles, #58).
-    profile_pin_current: Entity<InputState>,
-    profile_pin_new: Entity<InputState>,
-    profile_pin_confirm: Entity<InputState>,
-    /// Pending PIN-panel target slug.
-    profile_pin_target: Option<String>,
+    /// Profiles/PIN-cluster state (issue #84 slice 10: extracted
+    /// verbatim from this view; GPUI-spawning profile/PIN
+    /// methods stay on the shell for now).
+    profiles_ctl: ProfilesState,
 }
 
 /// Boot PIN-gate state (issue #58): which profile is locked, the in-memory
@@ -2489,6 +2453,52 @@ struct CollectionsState {
     collection_delete_target: Option<String>,
 }
 
+/// Profiles/PIN-cluster state (issue #84 slice 10: extracted
+/// verbatim from VistoraView; GPUI-spawning profile/PIN
+/// methods stay on the shell for now).
+struct ProfilesState {
+    /// Active profile metadata (issue #57) for the topbar chip: display
+    /// name/avatar loaded from the profile selected at boot.
+    current_profile: Profile,
+    /// Listed profiles (default first) and the count of non-conforming
+    /// entries in `profiles/`, refreshed after every profile operation.
+    profiles: Vec<Profile>,
+    profiles_ignored: usize,
+    /// Avatar choice applied to the next created profile.
+    profile_new_avatar: Avatar,
+    /// Retained profile form fields.
+    profile_new_slug: Entity<InputState>,
+    profile_new_name: Entity<InputState>,
+    profile_rename_input: Entity<InputState>,
+    profile_delete_input: Entity<InputState>,
+    /// Pending rename/delete-confirmation targets (slug).
+    profile_rename_target: Option<String>,
+    profile_delete_target: Option<String>,
+    /// Last profile-operation outcome (validation errors included).
+    profile_message: Option<String>,
+    /// Issue #51 fail-closed boot: `Some(message)` when the explicit
+    /// profile (env or canonical settings) was invalid or its dir
+    /// failed symlink containment. While set, no profile state is
+    /// loaded or written this boot (history/watchlist/recents/settings
+    /// saves are refused); the message is shown via `status`.
+    profile_boot_error: Option<String>,
+    /// Issue #58 PIN gate: `Some` while the boot-selected profile is
+    /// PIN-protected (or its credential block is corrupt) and unverified.
+    /// While set, the gate surface replaces the shell and no profile
+    /// history/settings/recents/watchlist load and no save runs — the
+    /// same fail-closed shape as `profile_boot_error`, with an unlock
+    /// path. Cleared only by a correct PIN (see `submit_pin_gate`).
+    pin_gate: Option<PinGateState>,
+    /// Retained masked PIN field for the boot gate.
+    pin_gate_input: Entity<InputState>,
+    /// Retained masked PIN-panel fields (Settings → Profiles, #58).
+    profile_pin_current: Entity<InputState>,
+    profile_pin_new: Entity<InputState>,
+    profile_pin_confirm: Entity<InputState>,
+    /// Pending PIN-panel target slug.
+    profile_pin_target: Option<String>,
+}
+
 /// Memoized [`stats_service::StatsSnapshot`] for `stats_now`
 /// (issue #82): current only for the `history_rev` and UTC month it
 /// was computed in.
@@ -3047,24 +3057,26 @@ impl VistoraView {
                 collection_delete_target: None,
             },
             status: profile_boot_error.clone().map(StatusMessage::error),
-            current_profile,
-            profiles: profile_list.profiles,
-            profiles_ignored: profile_list.ignored_entries,
-            profile_new_avatar: Avatar::default(),
-            profile_new_slug: profile_inputs.new_slug,
-            profile_new_name: profile_inputs.new_name,
-            profile_rename_input: profile_inputs.rename,
-            profile_delete_input: profile_inputs.delete,
-            profile_rename_target: None,
-            profile_delete_target: None,
-            profile_message: None,
-            profile_boot_error,
-            pin_gate,
-            pin_gate_input,
-            profile_pin_current: profile_inputs.pin_current,
-            profile_pin_new: profile_inputs.pin_new,
-            profile_pin_confirm: profile_inputs.pin_confirm,
-            profile_pin_target: None,
+            profiles_ctl: ProfilesState {
+                current_profile,
+                profiles: profile_list.profiles,
+                profiles_ignored: profile_list.ignored_entries,
+                profile_new_avatar: Avatar::default(),
+                profile_new_slug: profile_inputs.new_slug,
+                profile_new_name: profile_inputs.new_name,
+                profile_rename_input: profile_inputs.rename,
+                profile_delete_input: profile_inputs.delete,
+                profile_rename_target: None,
+                profile_delete_target: None,
+                profile_message: None,
+                profile_boot_error,
+                pin_gate,
+                pin_gate_input,
+                profile_pin_current: profile_inputs.pin_current,
+                profile_pin_new: profile_inputs.pin_new,
+                profile_pin_confirm: profile_inputs.pin_confirm,
+                profile_pin_target: None,
+            },
         };
         // Issue #61: seed the search-within field from the restored
         // filter set's query (`set_value` emits no `Change`, so the
@@ -3076,19 +3088,20 @@ impl VistoraView {
                 state.set_value(boot_query, window, cx);
             });
         }
-        if view.profile_boot_error.is_none() && view.pin_gate.is_none() {
+        if view.profiles_ctl.profile_boot_error.is_none() && view.profiles_ctl.pin_gate.is_none() {
             view.load_history(cx);
         }
         // Issue #58: while PIN-locked, every load stays deferred until
         // `finish_pin_unlock` runs them after a correct PIN. (The
         // boot-error path keeps its existing library/diagnostics/
         // trending loads in the branch below — unchanged by this gate.)
-        if view.pin_gate.is_none() {
+        if view.profiles_ctl.pin_gate.is_none() {
             view.load_library(cx);
             view.load_diagnostics(cx);
             view.load_trending(cx);
         } else {
-            let handle = gpui_kit::Focusable::focus_handle(view.pin_gate_input.read(cx), cx);
+            let handle =
+                gpui_kit::Focusable::focus_handle(view.profiles_ctl.pin_gate_input.read(cx), cx);
             handle.focus(window, cx);
         }
         // Issue #68 startup orphan sweep: background and
@@ -3112,7 +3125,7 @@ impl VistoraView {
     }
 
     fn load_trending(&mut self, cx: &mut Context<Self>) {
-        if self.pin_gate.is_some() {
+        if self.profiles_ctl.pin_gate.is_some() {
             return; // issue #58: locked profiles load nothing
         }
         let allow_override = crate::moderation::admin_override();
@@ -3308,7 +3321,7 @@ impl VistoraView {
     }
 
     fn load_diagnostics(&mut self, cx: &mut Context<Self>) {
-        if self.pin_gate.is_some() {
+        if self.profiles_ctl.pin_gate.is_some() {
             return; // issue #58: locked profiles load nothing
         }
         let player = self.settings_ctl.settings.player.clone();
@@ -3360,7 +3373,7 @@ impl VistoraView {
     }
 
     fn load_history(&mut self, cx: &mut Context<Self>) {
-        if self.profile_boot_error.is_some() || self.pin_gate.is_some() {
+        if self.profiles_ctl.profile_boot_error.is_some() || self.profiles_ctl.pin_gate.is_some() {
             // Issue #51: a blocked boot loads no profile history.
             // Issue #58: a PIN-locked profile loads none either.
             self.history_state = LoadState::Ready;
@@ -3396,7 +3409,7 @@ impl VistoraView {
     }
 
     fn load_library(&mut self, cx: &mut Context<Self>) {
-        if self.pin_gate.is_some() {
+        if self.profiles_ctl.pin_gate.is_some() {
             // Issue #58: a PIN-locked profile loads nothing (the gate
             // surface replaces the shell, so this is defense in depth).
             // This guard also covers the library index: no index file
@@ -3495,7 +3508,7 @@ impl VistoraView {
     /// (issue #62), like the filter-set persistence: behind the PIN
     /// gate / boot block this writes nothing at all.
     fn persist_hash_duplicates_setting(&mut self) {
-        if self.pin_gate.is_some() || self.profile_boot_error.is_some() {
+        if self.profiles_ctl.pin_gate.is_some() || self.profiles_ctl.profile_boot_error.is_some() {
             return;
         }
         self.save_player_settings_quiet();
@@ -3504,7 +3517,7 @@ impl VistoraView {
     /// Toggle the Library page between the poster grid and the
     /// Duplicates view (issue #62). Session-only view state.
     fn toggle_duplicate_view(&mut self, cx: &mut Context<Self>) {
-        if self.pin_gate.is_some() {
+        if self.profiles_ctl.pin_gate.is_some() {
             return;
         }
         self.library_ctl.toggle_duplicate_view();
@@ -3518,7 +3531,7 @@ impl VistoraView {
     /// bumps the job generation (stale completions become no-ops),
     /// and cancels any running job.
     fn toggle_hash_duplicates(&mut self, cx: &mut Context<Self>) {
-        if self.pin_gate.is_some() || self.profile_boot_error.is_some() {
+        if self.profiles_ctl.pin_gate.is_some() || self.profiles_ctl.profile_boot_error.is_some() {
             return;
         }
         self.settings_ctl.settings.hash_duplicates = !self.settings_ctl.settings.hash_duplicates;
@@ -3561,7 +3574,7 @@ impl VistoraView {
     /// members without a validated hash — streaming SHA-256 on the
     /// background executor with progress mirrored like a scan.
     fn start_duplicate_hashing(&mut self, cx: &mut Context<Self>) {
-        if self.pin_gate.is_some() || self.profile_boot_error.is_some() {
+        if self.profiles_ctl.pin_gate.is_some() || self.profiles_ctl.profile_boot_error.is_some() {
             return;
         }
         if !self.settings_ctl.settings.hash_duplicates || self.library_ctl.duplicate_hash_running {
@@ -3667,7 +3680,7 @@ impl VistoraView {
     /// still updates): a search must never fail because its history
     /// could not be written.
     fn record_recent_search(&mut self, query: &str, explicit: bool) {
-        if self.profile_boot_error.is_some() || self.pin_gate.is_some() {
+        if self.profiles_ctl.profile_boot_error.is_some() || self.profiles_ctl.pin_gate.is_some() {
             return; // issue #51/#58: blocked/locked boot persists no recents
         }
         if !search_recents::record_explicit(&mut self.search_ctl.recent, query, explicit) {
@@ -3683,7 +3696,7 @@ impl VistoraView {
     /// blocked/locked-boot guard as recording: nothing persists while
     /// the profile is booting blocked or PIN-locked.
     fn clear_recent_searches(&mut self, cx: &mut Context<Self>) {
-        if self.profile_boot_error.is_some() || self.pin_gate.is_some() {
+        if self.profiles_ctl.profile_boot_error.is_some() || self.profiles_ctl.pin_gate.is_some() {
             return; // issue #51/#58: blocked/locked boot persists no recents
         }
         if !search_recents::clear(&mut self.search_ctl.recent) {
@@ -3736,7 +3749,7 @@ impl VistoraView {
     /// the recents list; debounced auto-searches pass `false`
     /// (issue #64).
     fn submit_search(&mut self, raw: &str, explicit: bool, cx: &mut Context<Self>) {
-        if self.pin_gate.is_some() {
+        if self.profiles_ctl.pin_gate.is_some() {
             return; // issue #58: the gate surface owns the shell while locked
         }
         let query = raw.trim().to_string();
@@ -3966,11 +3979,11 @@ impl VistoraView {
     }
 
     fn toggle_watchlist(&mut self, media: &MediaRef, cx: &mut Context<Self>) {
-        if self.pin_gate.is_some() {
+        if self.profiles_ctl.pin_gate.is_some() {
             cx.notify();
             return; // issue #58: locked profiles persist nothing
         }
-        if let Some(error) = self.profile_boot_error.clone() {
+        if let Some(error) = self.profiles_ctl.profile_boot_error.clone() {
             self.set_status_error(error);
             cx.notify();
             return;
@@ -4026,12 +4039,12 @@ impl VistoraView {
     /// boot-guards mirror `toggle_watchlist`: while locked or
     /// boot-blocked, nothing loads or persists.
     fn rate_media(&mut self, media: &MediaRef, value: RatingValue, cx: &mut Context<Self>) {
-        if self.pin_gate.is_some() {
+        if self.profiles_ctl.pin_gate.is_some() {
             self.set_status("Unlock the profile PIN first");
             cx.notify();
             return; // issue #58: locked profiles persist nothing
         }
-        if let Some(error) = self.profile_boot_error.clone() {
+        if let Some(error) = self.profiles_ctl.profile_boot_error.clone() {
             self.set_status_error(error);
             cx.notify();
             return;
@@ -4153,12 +4166,12 @@ impl VistoraView {
     ) {
         use collections_service::MoveDirection;
         use pages::collection::CollectionAction;
-        if self.pin_gate.is_some() {
+        if self.profiles_ctl.pin_gate.is_some() {
             self.set_status("Unlock the profile PIN first");
             cx.notify();
             return; // issue #58: locked profiles persist nothing
         }
-        if let Some(error) = self.profile_boot_error.clone() {
+        if let Some(error) = self.profiles_ctl.profile_boot_error.clone() {
             self.set_status_error(error);
             cx.notify();
             return;
@@ -4368,7 +4381,7 @@ impl VistoraView {
         reason = "one linear play dispatch: gates, then external/serve/embedded routing"
     )]
     fn play_media(&mut self, media: &MediaRef, window: &mut Window, cx: &mut Context<Self>) {
-        if self.pin_gate.is_some() {
+        if self.profiles_ctl.pin_gate.is_some() {
             cx.notify();
             return; // issue #58: nothing plays from a locked profile
         }
@@ -5431,7 +5444,7 @@ impl VistoraView {
     }
 
     fn record_facts_inner(&mut self, cx: &mut Context<Self>, superseding: bool) {
-        if self.profile_boot_error.is_some() {
+        if self.profiles_ctl.profile_boot_error.is_some() {
             return;
         }
         let recordable = if superseding {
@@ -5528,7 +5541,7 @@ impl VistoraView {
     /// Save the in-memory settings, logging (never surfacing) a
     /// failure: playback-pref persistence must not interrupt play.
     fn save_player_settings_quiet(&self) {
-        if self.profile_boot_error.is_some() {
+        if self.profiles_ctl.profile_boot_error.is_some() {
             return; // issue #51: blocked boot writes no settings
         }
         if let Err(error) = settings_service::save(&self.settings_ctl.settings) {
@@ -5594,7 +5607,7 @@ impl VistoraView {
     /// boot-blocked this writes nothing at all (issue #58/#51):
     /// no filter state persists behind the gate.
     fn persist_catalog_filters(&mut self) {
-        if self.pin_gate.is_some() || self.profile_boot_error.is_some() {
+        if self.profiles_ctl.pin_gate.is_some() || self.profiles_ctl.profile_boot_error.is_some() {
             return;
         }
         self.settings_ctl.settings.catalog_filters = self.explore_ctl.catalog_filters.normalized();
@@ -5604,7 +5617,7 @@ impl VistoraView {
     /// Save `filters` as a named preset in settings (issue #61),
     /// guarded exactly like [`persist_catalog_filters`](Self::persist_catalog_filters).
     fn persist_filter_preset(&mut self, name: &str, filters: CatalogFilters) {
-        if self.pin_gate.is_some() || self.profile_boot_error.is_some() {
+        if self.profiles_ctl.pin_gate.is_some() || self.profiles_ctl.profile_boot_error.is_some() {
             return;
         }
         if upsert_filter_preset(
@@ -5619,7 +5632,7 @@ impl VistoraView {
     /// Delete a named preset from settings (issue #61), guarded
     /// exactly like [`persist_catalog_filters`](Self::persist_catalog_filters).
     fn remove_filter_preset_by_name(&mut self, name: &str) {
-        if self.pin_gate.is_some() || self.profile_boot_error.is_some() {
+        if self.profiles_ctl.pin_gate.is_some() || self.profiles_ctl.profile_boot_error.is_some() {
             return;
         }
         if remove_filter_preset(&mut self.settings_ctl.settings.filter_presets, name) {
@@ -7054,7 +7067,10 @@ impl VistoraView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.pin_gate.is_some() || self.palette.is_open() || !matches!(self.page, Page::Player) {
+        if self.profiles_ctl.pin_gate.is_some()
+            || self.palette.is_open()
+            || !matches!(self.page, Page::Player)
+        {
             return;
         }
         let modifiers = event.keystroke.modifiers;
@@ -7233,7 +7249,7 @@ impl VistoraView {
     /// Search keeps a live session in the mini-player (issue #34); only a
     /// session with no WebView to mini-mount is closed, exactly as before.
     fn focus_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.pin_gate.is_some() {
+        if self.profiles_ctl.pin_gate.is_some() {
             return; // issue #58: no shell surface is reachable while locked
         }
         if navigation_away_should_close_player(
@@ -7252,7 +7268,7 @@ impl VistoraView {
     /// (issue #34): with a live WebView session the session stays mounted
     /// as the mini-player; without one, navigation closes it as before.
     fn navigate_to_page(&mut self, page: Page, cx: &mut Context<Self>) {
-        if self.pin_gate.is_some() {
+        if self.profiles_ctl.pin_gate.is_some() {
             return; // issue #58: sidebar/palette navigation stays locked
         }
         if navigation_away_should_close_player(self.player_ctl.player_webview.is_some(), page) {
@@ -7289,7 +7305,7 @@ impl VistoraView {
     /// the filter field, and focus it. The panel renders as a row in the
     /// root column (see `Render`), outside every WebView rect.
     fn open_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.pin_gate.is_some() || self.palette.is_open() {
+        if self.profiles_ctl.pin_gate.is_some() || self.palette.is_open() {
             return; // issue #58: the palette cannot open over the gate
         }
         self.palette_commands = palette_service::build_commands(&self.history);
@@ -7404,7 +7420,7 @@ impl VistoraView {
     /// Record a run command id in the bounded recents (best-effort save,
     /// mirroring `record_recent_search`).
     fn record_recent_command(&mut self, id: &str) {
-        if self.profile_boot_error.is_some() {
+        if self.profiles_ctl.profile_boot_error.is_some() {
             return; // issue #51: blocked boot persists no recents
         }
         if !palette_service::record_recent(&mut self.recent_commands, id) {
@@ -7505,14 +7521,15 @@ impl VistoraView {
     /// Whether the boot PIN gate is up (issue #58; test/UI-state access).
     #[must_use]
     pub const fn pin_gate_is_active(&self) -> bool {
-        self.pin_gate.is_some()
+        self.profiles_ctl.pin_gate.is_some()
     }
 
     /// The PIN gate's surface message, if any (issue #58; never carries
     /// PIN material — wrong guesses and corrupt blocks are generic).
     #[must_use]
     pub fn pin_gate_message(&self) -> Option<&str> {
-        self.pin_gate
+        self.profiles_ctl
+            .pin_gate
             .as_ref()
             .and_then(|gate| gate.message.as_deref())
     }
@@ -7623,7 +7640,7 @@ impl VistoraView {
     /// page renders presentationally; the unlock handler funnels back
     /// into `submit_pin_gate` through the shell's entity handle.
     fn render_pin_gate(&self, entity: &Entity<Self>, cx: &mut App) -> Option<gpui_kit::AnyElement> {
-        let gate = self.pin_gate.as_ref()?;
+        let gate = self.profiles_ctl.pin_gate.as_ref()?;
         let on_unlock: pages::settings::SettingsHandler = {
             let entity = entity.clone();
             Rc::new(move |window, cx| {
@@ -7636,7 +7653,7 @@ impl VistoraView {
                 gate.message.as_deref(),
                 gate.corrupt,
                 gate.verifying,
-                &self.pin_gate_input.clone(),
+                &self.profiles_ctl.pin_gate_input.clone(),
                 on_unlock,
                 cx,
             )
@@ -7670,21 +7687,21 @@ impl VistoraView {
 
     fn render_settings_page(&self, handlers: &PageHandlers, cx: &mut App) -> gpui_kit::AnyElement {
         let profiles = pages::settings::ProfilesSection {
-            profiles: &self.profiles,
-            current_slug: &self.current_profile.slug,
-            ignored_entries: self.profiles_ignored,
-            new_avatar: self.profile_new_avatar,
-            rename_target: self.profile_rename_target.as_deref(),
-            delete_target: self.profile_delete_target.as_deref(),
-            message: self.profile_message.as_deref(),
-            new_slug_input: &self.profile_new_slug,
-            new_name_input: &self.profile_new_name,
-            rename_input: &self.profile_rename_input,
-            delete_input: &self.profile_delete_input,
-            pin_target: self.profile_pin_target.as_deref(),
-            pin_current_input: &self.profile_pin_current,
-            pin_new_input: &self.profile_pin_new,
-            pin_confirm_input: &self.profile_pin_confirm,
+            profiles: &self.profiles_ctl.profiles,
+            current_slug: &self.profiles_ctl.current_profile.slug,
+            ignored_entries: self.profiles_ctl.profiles_ignored,
+            new_avatar: self.profiles_ctl.profile_new_avatar,
+            rename_target: self.profiles_ctl.profile_rename_target.as_deref(),
+            delete_target: self.profiles_ctl.profile_delete_target.as_deref(),
+            message: self.profiles_ctl.profile_message.as_deref(),
+            new_slug_input: &self.profiles_ctl.profile_new_slug,
+            new_name_input: &self.profiles_ctl.profile_new_name,
+            rename_input: &self.profiles_ctl.profile_rename_input,
+            delete_input: &self.profiles_ctl.profile_delete_input,
+            pin_target: self.profiles_ctl.profile_pin_target.as_deref(),
+            pin_current_input: &self.profiles_ctl.profile_pin_current,
+            pin_new_input: &self.profiles_ctl.profile_pin_new,
+            pin_confirm_input: &self.profiles_ctl.profile_pin_confirm,
             on_action: handlers.profile_action.clone(),
         };
         let storage = pages::settings::StorageSection {
@@ -8687,8 +8704,8 @@ impl VistoraView {
     /// Refresh the profile list from disk after a mutation (#57).
     fn refresh_profiles(&mut self) {
         let list = profile_service::list();
-        self.profiles = list.profiles;
-        self.profiles_ignored = list.ignored_entries;
+        self.profiles_ctl.profiles = list.profiles;
+        self.profiles_ctl.profiles_ignored = list.ignored_entries;
     }
 
     /// Raw (untrimmed) retained-input value: PINs are compared verbatim,
@@ -8708,7 +8725,7 @@ impl VistoraView {
     /// runs synchronously on this explicit user action — the throttle
     /// above is what keeps repeated hashing off the UI thread.
     fn submit_pin_gate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(gate) = &self.pin_gate else {
+        let Some(gate) = &self.profiles_ctl.pin_gate else {
             return;
         };
         if gate.corrupt || gate.verifying {
@@ -8719,20 +8736,20 @@ impl VistoraView {
         let retry_after = gate.throttle.retry_after(now);
         if !retry_after.is_zero() {
             let secs = retry_after.as_secs() + u64::from(retry_after.subsec_millis() > 0);
-            if let Some(gate) = &mut self.pin_gate {
+            if let Some(gate) = &mut self.profiles_ctl.pin_gate {
                 gate.message = Some(format!(
                     "Too many incorrect attempts. Try again in {secs}s."
                 ));
             }
             // Never leave a refused guess sitting in the field.
-            Self::clear_input(&self.pin_gate_input.clone(), window, cx);
+            Self::clear_input(&self.profiles_ctl.pin_gate_input.clone(), window, cx);
             cx.notify();
             return;
         }
         let slug = gate.slug.clone();
-        let pin = Self::raw_input_value(&self.pin_gate_input.clone(), cx);
-        Self::clear_input(&self.pin_gate_input.clone(), window, cx);
-        if let Some(gate) = &mut self.pin_gate {
+        let pin = Self::raw_input_value(&self.profiles_ctl.pin_gate_input.clone(), cx);
+        Self::clear_input(&self.profiles_ctl.pin_gate_input.clone(), window, cx);
+        if let Some(gate) = &mut self.profiles_ctl.pin_gate {
             gate.verifying = true;
             gate.message = None;
         }
@@ -8766,14 +8783,14 @@ impl VistoraView {
                 return;
             }
             Ok(PinVerify::Incorrect) => {
-                if let Some(gate) = &mut self.pin_gate {
+                if let Some(gate) = &mut self.profiles_ctl.pin_gate {
                     gate.verifying = false;
                     gate.throttle.record_failure(Instant::now());
                     gate.message = Some(profile_service::PIN_INCORRECT_MESSAGE.to_string());
                 }
             }
             Ok(PinVerify::Corrupt) => {
-                if let Some(gate) = &mut self.pin_gate {
+                if let Some(gate) = &mut self.profiles_ctl.pin_gate {
                     gate.verifying = false;
                     gate.corrupt = true;
                     gate.message =
@@ -8784,7 +8801,7 @@ impl VistoraView {
                 // Containment/IO trouble verifying: stay locked behind
                 // the same generic surface, never a detail that could
                 // carry credential material.
-                if let Some(gate) = &mut self.pin_gate {
+                if let Some(gate) = &mut self.profiles_ctl.pin_gate {
                     gate.verifying = false;
                     gate.message = Some(profile_service::PIN_INCORRECT_MESSAGE.to_string());
                 }
@@ -8801,7 +8818,7 @@ impl VistoraView {
     /// under us), degrade to the #51 boot-error surface instead of
     /// loading anything.
     fn finish_pin_unlock(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(gate) = self.pin_gate.take() else {
+        let Some(gate) = self.profiles_ctl.pin_gate.take() else {
             return;
         };
         match settings_service::load_for_boot() {
@@ -8825,7 +8842,7 @@ impl VistoraView {
                     profile: gate.slug.clone(),
                     ..UserSettings::default()
                 };
-                self.profile_boot_error = Some(message.clone());
+                self.profiles_ctl.profile_boot_error = Some(message.clone());
                 self.set_status_error(message);
                 cx.notify();
                 return;
@@ -8917,9 +8934,9 @@ impl VistoraView {
 
     /// Clear the three masked PIN-panel fields.
     fn clear_pin_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        Self::clear_input(&self.profile_pin_current.clone(), window, cx);
-        Self::clear_input(&self.profile_pin_new.clone(), window, cx);
-        Self::clear_input(&self.profile_pin_confirm.clone(), window, cx);
+        Self::clear_input(&self.profiles_ctl.profile_pin_current.clone(), window, cx);
+        Self::clear_input(&self.profiles_ctl.profile_pin_new.clone(), window, cx);
+        Self::clear_input(&self.profiles_ctl.profile_pin_confirm.clone(), window, cx);
     }
 
     /// Shared Settings PIN-panel completion: on success refresh the
@@ -8932,14 +8949,14 @@ impl VistoraView {
     ) {
         match result {
             Ok(profile) => {
-                if profile.slug == self.current_profile.slug {
-                    self.current_profile = profile.clone();
+                if profile.slug == self.profiles_ctl.current_profile.slug {
+                    self.profiles_ctl.current_profile = profile.clone();
                 }
                 self.refresh_profiles();
-                self.profile_pin_target = None;
-                self.profile_message = Some(format!("{success} {}", profile.label()));
+                self.profiles_ctl.profile_pin_target = None;
+                self.profiles_ctl.profile_message = Some(format!("{success} {}", profile.label()));
             }
-            Err(error) => self.profile_message = Some(error.to_string()),
+            Err(error) => self.profiles_ctl.profile_message = Some(error.to_string()),
         }
     }
 
@@ -8947,24 +8964,26 @@ impl VistoraView {
     /// reset for a corrupt one, change (current PIN required) for a
     /// protected one. New/confirm mismatch is refused before any hashing.
     fn apply_profile_pin(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(slug) = self.profile_pin_target.clone() else {
+        let Some(slug) = self.profiles_ctl.profile_pin_target.clone() else {
             return;
         };
-        let new_pin = Self::raw_input_value(&self.profile_pin_new.clone(), cx);
-        let confirm = Self::raw_input_value(&self.profile_pin_confirm.clone(), cx);
+        let new_pin = Self::raw_input_value(&self.profiles_ctl.profile_pin_new.clone(), cx);
+        let confirm = Self::raw_input_value(&self.profiles_ctl.profile_pin_confirm.clone(), cx);
         if new_pin != confirm {
-            self.profile_message = Some("PINs do not match".to_string());
+            self.profiles_ctl.profile_message = Some("PINs do not match".to_string());
             cx.notify();
             return;
         }
         let status = self
+            .profiles_ctl
             .profiles
             .iter()
             .find(|profile| profile.slug == slug)
             .map(|profile| profile.pin_status);
         let result = match status {
             Some(PinStatus::Protected) => {
-                let current = Self::raw_input_value(&self.profile_pin_current.clone(), cx);
+                let current =
+                    Self::raw_input_value(&self.profiles_ctl.profile_pin_current.clone(), cx);
                 profile_service::change_pin(&slug, &current, &new_pin)
             }
             // Unprotected sets, corrupt resets — both are `set_pin`;
@@ -8980,10 +8999,10 @@ impl VistoraView {
 
     /// Remove the pending target's PIN (issue #58; current PIN required).
     fn remove_profile_pin(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(slug) = self.profile_pin_target.clone() else {
+        let Some(slug) = self.profiles_ctl.profile_pin_target.clone() else {
             return;
         };
-        let current = Self::raw_input_value(&self.profile_pin_current.clone(), cx);
+        let current = Self::raw_input_value(&self.profiles_ctl.profile_pin_current.clone(), cx);
         let result = profile_service::remove_pin(&slug, &current);
         let cleared = result.is_ok();
         self.finish_pin_panel_op(result, "PIN removed for");
@@ -9003,43 +9022,43 @@ impl VistoraView {
         cx: &mut Context<Self>,
     ) {
         use pages::settings::ProfileAction;
-        if let Some(error) = self.profile_boot_error.clone() {
+        if let Some(error) = self.profiles_ctl.profile_boot_error.clone() {
             self.set_status_error(error);
             cx.notify();
             return;
         }
-        if self.pin_gate.is_some() {
+        if self.profiles_ctl.pin_gate.is_some() {
             // Issue #58: the gate surface replaces the shell while
             // locked, so profile actions are unreachable — defense in
             // depth, mirroring the boot-error refusal above.
-            self.profile_message = Some("Unlock the profile PIN first".to_string());
+            self.profiles_ctl.profile_message = Some("Unlock the profile PIN first".to_string());
             cx.notify();
             return;
         }
         match action {
             ProfileAction::Create => self.create_profile_from_inputs(window, cx),
             ProfileAction::NextAvatar => {
-                self.profile_new_avatar = self.profile_new_avatar.next();
+                self.profiles_ctl.profile_new_avatar = self.profiles_ctl.profile_new_avatar.next();
             }
             ProfileAction::BeginRename(slug) => {
-                self.profile_rename_target = Some(slug);
-                self.profile_message = None;
+                self.profiles_ctl.profile_rename_target = Some(slug);
+                self.profiles_ctl.profile_message = None;
             }
             ProfileAction::ApplyRename => self.apply_profile_rename(window, cx),
-            ProfileAction::CancelRename => self.profile_rename_target = None,
+            ProfileAction::CancelRename => self.profiles_ctl.profile_rename_target = None,
             ProfileAction::BeginDelete(slug) => {
-                self.profile_delete_target = Some(slug);
-                self.profile_message = None;
+                self.profiles_ctl.profile_delete_target = Some(slug);
+                self.profiles_ctl.profile_message = None;
             }
             ProfileAction::ConfirmDelete => self.confirm_profile_delete(window, cx),
-            ProfileAction::CancelDelete => self.profile_delete_target = None,
+            ProfileAction::CancelDelete => self.profiles_ctl.profile_delete_target = None,
             ProfileAction::CycleAvatar(slug) => self.cycle_profile_avatar(&slug),
             ProfileAction::BeginPin(slug) => {
-                self.profile_pin_target = Some(slug);
-                self.profile_message = None;
+                self.profiles_ctl.profile_pin_target = Some(slug);
+                self.profiles_ctl.profile_message = None;
             }
             ProfileAction::CancelPin => {
-                self.profile_pin_target = None;
+                self.profiles_ctl.profile_pin_target = None;
                 self.clear_pin_inputs(window, cx);
             }
             ProfileAction::ApplyPin => self.apply_profile_pin(window, cx),
@@ -9049,7 +9068,7 @@ impl VistoraView {
                     cx.restart();
                     return;
                 }
-                Err(error) => self.profile_message = Some(error.to_string()),
+                Err(error) => self.profiles_ctl.profile_message = Some(error.to_string()),
             },
         }
         cx.notify();
@@ -9068,12 +9087,12 @@ impl VistoraView {
         cx: &mut Context<Self>,
     ) {
         use pages::settings::{StorageAction, StorageConfirm};
-        if let Some(error) = self.profile_boot_error.clone() {
+        if let Some(error) = self.profiles_ctl.profile_boot_error.clone() {
             self.settings_ctl.storage_message = Some(error);
             cx.notify();
             return;
         }
-        if self.pin_gate.is_some() {
+        if self.profiles_ctl.pin_gate.is_some() {
             self.settings_ctl.storage_message = Some("Unlock the profile PIN first".to_string());
             cx.notify();
             return;
@@ -9208,57 +9227,59 @@ impl VistoraView {
     }
 
     fn create_profile_from_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let slug = Self::input_value(&self.profile_new_slug.clone(), cx);
-        let name = Self::input_value(&self.profile_new_name.clone(), cx);
-        match profile_service::create(&slug, &name, self.profile_new_avatar) {
+        let slug = Self::input_value(&self.profiles_ctl.profile_new_slug.clone(), cx);
+        let name = Self::input_value(&self.profiles_ctl.profile_new_name.clone(), cx);
+        match profile_service::create(&slug, &name, self.profiles_ctl.profile_new_avatar) {
             Ok(profile) => {
-                Self::clear_input(&self.profile_new_slug.clone(), window, cx);
-                Self::clear_input(&self.profile_new_name.clone(), window, cx);
+                Self::clear_input(&self.profiles_ctl.profile_new_slug.clone(), window, cx);
+                Self::clear_input(&self.profiles_ctl.profile_new_name.clone(), window, cx);
                 self.refresh_profiles();
-                self.profile_message = Some(format!("Created profile {}", profile.label()));
+                self.profiles_ctl.profile_message =
+                    Some(format!("Created profile {}", profile.label()));
             }
-            Err(error) => self.profile_message = Some(error.to_string()),
+            Err(error) => self.profiles_ctl.profile_message = Some(error.to_string()),
         }
     }
 
     fn apply_profile_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(slug) = self.profile_rename_target.clone() else {
+        let Some(slug) = self.profiles_ctl.profile_rename_target.clone() else {
             return;
         };
-        let name = Self::input_value(&self.profile_rename_input.clone(), cx);
+        let name = Self::input_value(&self.profiles_ctl.profile_rename_input.clone(), cx);
         match profile_service::rename_display(&slug, &name) {
             Ok(_profile) => {
-                self.profile_rename_target = None;
-                Self::clear_input(&self.profile_rename_input.clone(), window, cx);
+                self.profiles_ctl.profile_rename_target = None;
+                Self::clear_input(&self.profiles_ctl.profile_rename_input.clone(), window, cx);
                 self.refresh_profiles();
-                self.profile_message = Some(format!("Renamed {slug}"));
+                self.profiles_ctl.profile_message = Some(format!("Renamed {slug}"));
             }
-            Err(error) => self.profile_message = Some(error.to_string()),
+            Err(error) => self.profiles_ctl.profile_message = Some(error.to_string()),
         }
     }
 
     fn confirm_profile_delete(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(slug) = self.profile_delete_target.clone() else {
+        let Some(slug) = self.profiles_ctl.profile_delete_target.clone() else {
             return;
         };
-        let typed = Self::input_value(&self.profile_delete_input.clone(), cx);
+        let typed = Self::input_value(&self.profiles_ctl.profile_delete_input.clone(), cx);
         if typed != slug {
-            self.profile_message = Some(format!("Type {slug} exactly to delete it"));
+            self.profiles_ctl.profile_message = Some(format!("Type {slug} exactly to delete it"));
             return;
         }
         match profile_service::delete(&slug) {
             Ok(()) => {
-                self.profile_delete_target = None;
-                Self::clear_input(&self.profile_delete_input.clone(), window, cx);
+                self.profiles_ctl.profile_delete_target = None;
+                Self::clear_input(&self.profiles_ctl.profile_delete_input.clone(), window, cx);
                 self.refresh_profiles();
-                self.profile_message = Some(format!("Deleted profile {slug}"));
+                self.profiles_ctl.profile_message = Some(format!("Deleted profile {slug}"));
             }
-            Err(error) => self.profile_message = Some(error.to_string()),
+            Err(error) => self.profiles_ctl.profile_message = Some(error.to_string()),
         }
     }
 
     fn cycle_profile_avatar(&mut self, slug: &str) {
         let current = self
+            .profiles_ctl
             .profiles
             .iter()
             .find(|profile| profile.slug == slug)
@@ -9267,21 +9288,21 @@ impl VistoraView {
             match profile_service::set_avatar(slug, current.next()) {
                 Ok(_) => {
                     self.refresh_profiles();
-                    self.profile_message = None;
+                    self.profiles_ctl.profile_message = None;
                 }
-                Err(error) => self.profile_message = Some(error.to_string()),
+                Err(error) => self.profiles_ctl.profile_message = Some(error.to_string()),
             }
         }
     }
 
     /// Persist the settings form values (quality keeps its cycled value).
     fn save_settings(&mut self, cx: &mut Context<Self>) {
-        if let Some(error) = self.profile_boot_error.clone() {
+        if let Some(error) = self.profiles_ctl.profile_boot_error.clone() {
             self.set_status_error(error);
             cx.notify();
             return;
         }
-        if self.pin_gate.is_some() {
+        if self.profiles_ctl.pin_gate.is_some() {
             self.set_status("Unlock the profile PIN first");
             cx.notify();
             return; // issue #58: a locked profile writes nothing
@@ -9487,7 +9508,7 @@ impl Render for VistoraView {
         // Issue #58 PIN gate: while locked, the gate surface below is the
         // only child — header/sidebar/content/mini-player are all
         // suppressed, and the page content is not even built.
-        let pin_gate_active = self.pin_gate.is_some();
+        let pin_gate_active = self.profiles_ctl.pin_gate.is_some();
         let show_mini_player = !pin_gate_active
             && mini_player_should_show(self.player_ctl.player_webview.is_some(), self.page);
         let status_to_show = if fullscreen_player || pin_gate_active {
@@ -9510,7 +9531,7 @@ impl Render for VistoraView {
         // the bell toggles the notifications popover.
         let header = components::topbar::render_header(
             &self.search_ctl.input.clone(),
-            &self.current_profile,
+            &self.profiles_ctl.current_profile,
             Rc::clone(&on_select),
             on_notifications,
             cx,
