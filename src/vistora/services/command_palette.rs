@@ -162,9 +162,9 @@ pub fn build_commands(history: &[HistoryItem]) -> Vec<PaletteCommand> {
     for page in Page::SIDEBAR.iter().copied() {
         push!(PaletteCommand {
             id: format!("go-{}", page.id()),
-            title: format!("Go to {}", page.label()),
+            title: format!("Go to {}", page.canonical_label()),
             category: PaletteCategory::GoTo,
-            keywords: format!("{} {}", page.label(), page.id()),
+            keywords: format!("{} {}", page.canonical_label(), page.id()),
             action: PaletteAction::GoTo(page),
         });
     }

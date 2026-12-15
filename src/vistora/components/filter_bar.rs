@@ -257,6 +257,8 @@ fn presets_row(
                     .ghost()
                     .small()
                     .label("×")
+                    .accessibility_label(format!("Delete preset {}", preset.name))
+                    .tooltip(format!("Delete preset {}", preset.name))
                     .on_click(move |_, window, cx| handler(&name, window, cx)),
             );
         }

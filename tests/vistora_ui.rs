@@ -40,22 +40,22 @@ fn vistora_shell_navigation_and_direct_search(cx: &mut TestAppContext) {
         assert_eq!(view.read(cx).page(), Page::Home);
 
         // Sidebar: Settings destination exists and is clickable. The
-        // sidebar registers the item under its section scope ("3-0", the
-        // fourth group) with a composite NamedChild id.
+        // flat sidebar menu (issue #80 B7b: no section groups) registers
+        // each item under the single menu's scope ("0") with a
+        // composite NamedChild id; the menu element itself carries the
+        // integer id `0`, so there is no name scope to enter.
         let settings_id = gpui_kit::ElementId::NamedChild(
             std::sync::Arc::new(gpui_kit::ElementId::from("settings")),
-            "3-0".into(),
+            "0".into(),
         );
-        let scoped = window.within("3-0");
         assert!(
-            scoped
+            window
                 .find_all(settings_id.clone())
                 .iter()
                 .any(gpui_kit::test::ElementSnapshot::visible),
             "settings sidebar item should be visible"
         );
-        drop(scoped);
-        window.within("3-0").click(settings_id, cx);
+        window.click(settings_id.clone(), cx);
         assert_eq!(view.read(cx).page(), Page::Settings);
 
         // Empty submit is a no-op (stays on Settings).
@@ -94,13 +94,7 @@ fn vistora_shell_navigation_and_direct_search(cx: &mut TestAppContext) {
             SearchState::Ready { query, .. } if query == "https://example.com/movie.mp4"
         ));
     });
-    cx.update_window(handle.into(), |_, window, cx| {
-        window.render_frame(cx);
-        // Sidebar toggle from the top bar.
-        window.click("toggle-sidebar", cx);
-        assert!(view.read(cx).collapsed());
-    })
-    .expect("update_window failed");
+    sidebar_and_notifications_flow(cx, handle, &view);
 
     // Command palette (issue #54): open/filter/enter, then esc/click.
     palette_open_filter_enter(cx, handle, &view);
@@ -109,6 +103,43 @@ fn vistora_shell_navigation_and_direct_search(cx: &mut TestAppContext) {
     // PIN gate (issue #58): a protected profile boots locked, wrong PINs
     // are generically refused and throttled, the correct PIN unlocks.
     pin_gate_flow(cx);
+}
+
+/// Sidebar toggle + notifications popover (issue #80 B7b): the header
+/// toggle button is gone with the frame restructure, so Ctrl+B is the
+/// collapse path; the header bell toggles the honest empty-state
+/// panel and Esc closes it off the Player page.
+fn sidebar_and_notifications_flow(
+    cx: &mut TestAppContext,
+    handle: WindowHandle<gpui_kit::base::Root>,
+    view: &Entity<VistoraView>,
+) {
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.press("ctrl-b", cx);
+        assert!(view.read(cx).collapsed());
+
+        window.render_frame(cx);
+        window.click("header-notifications", cx);
+        assert!(
+            view.read(cx).notifications_is_open(),
+            "bell should open the notifications popover"
+        );
+        window.render_frame(cx);
+        assert!(
+            window
+                .find_all("notifications-panel")
+                .iter()
+                .any(gpui_kit::test::ElementSnapshot::visible),
+            "notifications panel should be visible while open"
+        );
+        window.press("escape", cx);
+        assert!(
+            !view.read(cx).notifications_is_open(),
+            "escape should close the notifications popover"
+        );
+    })
+    .expect("update_window failed");
 }
 
 /// PIN-gate flow (issue #58), run inside the single sequential UI test
@@ -134,7 +165,7 @@ fn pin_gate_flow(cx: &mut TestAppContext) {
 
     let settings_id = gpui_kit::ElementId::NamedChild(
         std::sync::Arc::new(gpui_kit::ElementId::from("settings")),
-        "3-0".into(),
+        "0".into(),
     );
 
     cx.update_window(handle.into(), |_, window, cx| {

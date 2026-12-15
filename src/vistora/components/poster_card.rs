@@ -1,6 +1,8 @@
-//! Poster card: artwork slot (placeholder until artwork caching lands),
-//! title, and the metadata the source actually knows. Never invents ratings
-//! or artwork; a missing poster is an honest, styled placeholder.
+//! Poster card (issue #80 B7c, Q8 landscape): 246×132 artwork with
+//! on-artwork bookmark/star/progress overlays inside a bordered
+//! container, caption below the artwork, and the metadata the source
+//! actually knows. Never invents ratings or artwork; a missing poster
+//! is the designed typographic fallback (A22), not a bare monogram.
 
 use std::rc::Rc;
 
@@ -8,11 +10,13 @@ use gpui_kit::assets::IconName;
 use gpui_kit::base::v_flex;
 use gpui_kit::base::{h_flex, StyledExt as _};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::Sizable as _;
-use gpui_kit::{div, IntoElement, ParentElement as _, RenderOnce, Styled as _, Window};
+use gpui_kit::component::{ActiveTheme as _, Icon};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::{div, AnyElement, IntoElement, ParentElement as _, RenderOnce, Styled as _, Window};
 use gpui_kit::{InteractiveElement as _, StatefulInteractiveElement as _, StyledImage as _};
 
+use crate::vistora::services::history_service::format_position;
 use crate::vistora::services::{MediaKind, MediaRef};
 
 /// Open-details callback.
@@ -76,113 +80,218 @@ impl PosterCard {
     }
 }
 
-/// Poster artwork area: cached image when present, otherwise a monogram
-/// placeholder (guaranteed visible; an icon glyph did not paint here).
+/// Card width: the B1 frame's 246px landscape card
+/// (`figma/bold/home-cinematic.svg` card rects 246×132) as rems at the
+/// 16px base.
+const CARD_WIDTH_REMS: f32 = 15.375; // 246px
+
+/// Landscape artwork area (`rems(8.25)` = 132px, frame geometry): cached
+/// image covering the area when present, otherwise the A22 typographic
+/// fallback — a sidebar→secondary gradient with the centred title
+/// (line-clamped, so long titles ellipsize instead of overflowing).
+/// On-artwork overlays (bookmark, star badge, progress bar) are layered
+/// over this by the caller.
 fn render_artwork(media: &MediaRef, cx: &mut gpui_kit::App) -> impl IntoElement {
-    // No-poster tiles sit on the lighter `border` surface so an absent poster
-    // reads as an intentional slab; real artwork keeps the card surface
-    // (mostly hidden behind the full-bleed image either way).
-    let artwork_bg = if media.poster_path.is_some() {
-        cx.theme().secondary
-    } else {
-        cx.theme().border
-    };
-    let hover_border = cx.theme().primary;
+    let layer = media.poster_path.as_ref().map_or_else(
+        || {
+            div()
+                .absolute()
+                .inset_0()
+                .bg(gpui_kit::linear_gradient(
+                    180.,
+                    gpui_kit::linear_color_stop(cx.theme().sidebar, 0.),
+                    gpui_kit::linear_color_stop(cx.theme().secondary, 1.),
+                ))
+                .flex()
+                .items_center()
+                .justify_center()
+                .px_2()
+                .child(
+                    div()
+                        .text_sm()
+                        .font_semibold()
+                        .text_center()
+                        .line_clamp(2)
+                        .overflow_hidden()
+                        .text_color(cx.theme().foreground)
+                        .child(media.title.clone()),
+                )
+                .into_any_element()
+        },
+        |path| {
+            gpui_kit::img(path.clone())
+                .absolute()
+                .inset_0()
+                .w_full()
+                .h_full()
+                .object_fit(gpui_kit::ObjectFit::Cover)
+                .into_any_element()
+        },
+    );
     div()
-        .h_56()
-        .rounded_lg()
-        .bg(artwork_bg)
-        .border_1()
-        .border_color(cx.theme().border)
-        // Whole-card hover (see POSTER_CARD_GROUP): refine only the border
-        // color, leaving width/radius/background from the base style intact.
-        .group_hover(POSTER_CARD_GROUP, |style| style.border_color(hover_border))
-        .flex()
-        .items_center()
-        .justify_center()
+        .relative()
+        .w_full()
+        .h(gpui_kit::rems(8.25))
         .overflow_hidden()
-        .child(media.poster_path.as_ref().map_or_else(
-            || {
-                let initial = media
-                    .title
-                    .chars()
-                    .find(|c| c.is_alphanumeric())
-                    .unwrap_or('•')
-                    .to_uppercase()
-                    .to_string();
-                div()
-                    // 4xl-equivalent: `Styled` stops at text_3xl in this GPUI
-                    // build, so size via text_size (2.25rem), as in pages/home.
-                    .text_size(gpui_kit::rems(2.25))
-                    .font_bold()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(initial)
-                    .into_any_element()
-            },
-            |path| {
-                gpui_kit::img(path.clone())
-                    .w_full()
-                    .h_56()
-                    .object_fit(gpui_kit::ObjectFit::Cover)
-                    .into_any_element()
-            },
-        ))
+        .bg(cx.theme().secondary)
+        .child(layer)
 }
 
-/// Thin resume-progress bar drawn under the artwork when the media
-/// carries a known `progress` fraction (#56). Absent when unknown — the
-/// card never fabricates progress.
-fn render_progress(media: &MediaRef, cx: &mut gpui_kit::App) -> Option<impl IntoElement> {
+/// Watchlist bookmark pinned to the artwork's top-right, inside a
+/// translucent circle so the ghost icon button reads over any artwork.
+/// The button keeps its T9c tooltip/accessible name and `poster-watchlist-*`
+/// id; only its placement moved (bottom row → artwork).
+fn bookmark_overlay(button: Button, cx: &mut gpui_kit::App) -> AnyElement {
+    div()
+        .absolute()
+        .top_1()
+        .right_1()
+        .rounded_full()
+        .bg(cx.theme().background.alpha(0.6))
+        .p_1()
+        .child(button)
+        .into_any_element()
+}
+
+/// Star rating badge pinned to the artwork's bottom-right (Q9: the
+/// `IconName::Star` icon, never a ★ glyph): amber star + the plain
+/// `{rating:.1}` value on a translucent dark pill.
+fn star_badge(rating: f64, cx: &mut gpui_kit::App) -> AnyElement {
+    h_flex()
+        .absolute()
+        .bottom_1()
+        .right_1()
+        .items_center()
+        .gap_1()
+        .rounded_full()
+        .bg(cx.theme().background.alpha(0.65))
+        .px_2()
+        .py_0p5()
+        .child(
+            Icon::new(IconName::Star)
+                .size_3()
+                .text_color(cx.theme().primary),
+        )
+        .child(
+            div()
+                .text_xs()
+                .font_semibold()
+                .text_color(cx.theme().foreground)
+                .child(format!("{rating:.1}")),
+        )
+        .into_any_element()
+}
+
+/// Thin resume-progress bar pinned to the artwork's bottom edge when
+/// the media carries a known `progress` fraction (#56, #80 B7c). The
+/// card never fabricates progress: unknown fractions render nothing
+/// (no reserved slot — the bar overlays the artwork now, so caption
+/// alignment no longer depends on it).
+fn render_progress(media: &MediaRef, cx: &mut gpui_kit::App) -> Option<AnyElement> {
     let fraction = media.progress?.clamp(0.0, 1.0);
     Some(
         div()
+            .absolute()
+            .bottom_0()
+            .left_0()
+            .right_0()
             .h_1()
-            .w_full()
-            .mt_1()
-            .rounded_full()
-            // Track and fill share the row: a full-width subtle track
-            // with a primary-coloured fill sized by the fraction.
-            .bg(cx.theme().border)
+            .bg(cx.theme().foreground.alpha(0.25))
             .child(
                 div()
                     .h_1()
-                    .rounded_full()
                     .bg(cx.theme().primary)
                     .w(gpui_kit::relative(fraction)),
-            ),
+            )
+            .into_any_element(),
     )
+}
+
+/// Caption zone inside the bordered container, below the artwork:
+/// title, meta line (rating excluded — the star badge shows it), and
+/// the optional PLAY button (with-play cards only, B7c/A16 caps).
+fn caption_zone(
+    title: &str,
+    meta: Vec<String>,
+    play: Option<Button>,
+    cx: &mut gpui_kit::App,
+) -> impl IntoElement {
+    v_flex()
+        .gap_1()
+        .px_3()
+        .py_2()
+        .child(
+            div()
+                .text_sm()
+                .font_semibold()
+                .line_clamp(2)
+                .h_10()
+                .overflow_hidden()
+                .text_color(cx.theme().foreground)
+                .child(title.to_string()),
+        )
+        .child(
+            div()
+                .text_xs()
+                .line_clamp(2)
+                .h_8()
+                .overflow_hidden()
+                .text_color(cx.theme().muted_foreground)
+                .child(meta.join(" · ")),
+        )
+        .when_some(play, |this, play_button| {
+            this.child(h_flex().child(play_button))
+        })
+}
+
+/// Caption meta segments for `media` (issue #80 B7d frame order):
+/// source (skipped when empty — Watchlist cards clear it so the frame
+/// caption `year · Resume at …` leads), year, resume position and
+/// watched percent (only when history knows them), then
+/// quality/runtime/seeds/unavailable/episode/watched. The rating is
+/// deliberately absent: the on-artwork star badge shows it (B7c).
+/// Pure so the segment order is unit-testable without rendering.
+fn meta_segments(media: &MediaRef, watched: bool) -> Vec<String> {
+    let mut meta = Vec::new();
+    if !media.source_label.is_empty() {
+        meta.push(media.source_label.clone());
+    }
+    if let Some(year) = media.year {
+        meta.push(year.to_string());
+    }
+    if let Some(position) = media.resume_position_secs {
+        meta.push(format!("Resume at {}", format_position(Some(position))));
+    }
+    if let Some(progress) = media.progress {
+        meta.push(format!("{:.0}% watched", progress.clamp(0.0, 1.0) * 100.0));
+    }
+    if let Some(quality) = media.quality {
+        meta.push(format!("{quality}p"));
+    }
+    if let Some(runtime_secs) = media.runtime_secs {
+        meta.push(format_runtime_secs(runtime_secs));
+    }
+    if media.seeds > 0 {
+        meta.push(format!("{} seeds", media.seeds));
+    }
+    if !media.available {
+        // Issue #60: set only by a scan that proved absence or a
+        // failed play-time recheck; the card stops presenting the
+        // title as playable-looking.
+        meta.push("Unavailable".to_string());
+    }
+    if let Some(episode) = &media.episode_label {
+        meta.push(episode.clone());
+    }
+    if watched {
+        meta.push("Watched".to_string());
+    }
+    meta
 }
 
 impl RenderOnce for PosterCard {
     fn render(self, _window: &mut Window, cx: &mut gpui_kit::App) -> impl IntoElement {
-        let mut meta = vec![self.media.source_label.clone()];
-        if let Some(year) = self.media.year {
-            meta.push(year.to_string());
-        }
-        if let Some(quality) = self.media.quality {
-            meta.push(format!("{quality}p"));
-        }
-        if let Some(runtime_secs) = self.media.runtime_secs {
-            meta.push(format_runtime_secs(runtime_secs));
-        }
-        if self.media.seeds > 0 {
-            meta.push(format!("{} seeds", self.media.seeds));
-        }
-        if !self.media.available {
-            // Issue #60: set only by a scan that proved absence or a
-            // failed play-time recheck; the card stops presenting the
-            // title as playable-looking.
-            meta.push("Unavailable".to_string());
-        }
-        if let Some(episode) = &self.media.episode_label {
-            meta.push(episode.clone());
-        }
-        if self.watched {
-            meta.push("Watched".to_string());
-        }
-        if let Some(rating) = self.media.rating {
-            meta.push(format!("{rating:.1}/10"));
-        }
+        let meta = meta_segments(&self.media, self.watched);
         let open_media = self.media.clone();
         let open = Rc::clone(&self.on_open);
         let watch_media = self.media.clone();
@@ -193,7 +302,8 @@ impl RenderOnce for PosterCard {
             Button::new(format!("poster-play-{}", media.id))
                 .primary()
                 .small()
-                .label("Play")
+                .icon(IconName::Play)
+                .label("PLAY")
                 .on_click(move |_, window, cx| handler(media.clone(), window, cx))
         });
         let watch_label = if self.in_watchlist {
@@ -206,57 +316,58 @@ impl RenderOnce for PosterCard {
         } else {
             IconName::BookmarkPlus
         };
+        let watch_button = Button::new(format!("poster-watchlist-{}", watch_media.id))
+            .ghost()
+            .small()
+            .icon(watch_icon)
+            .accessibility_label(watch_label)
+            .tooltip(watch_label)
+            .text_color(cx.theme().foreground)
+            .on_click(move |_, window, cx| {
+                watch(watch_media.clone(), window, cx);
+            });
+        let hover_border = cx.theme().primary;
+        let progress = render_progress(&self.media, cx);
 
         div()
             .id(format!("poster-card-{}", self.media.id))
             .group(POSTER_CARD_GROUP)
-            .w_48()
+            .w(gpui_kit::rems(CARD_WIDTH_REMS))
             .flex_shrink_0()
             .cursor_pointer()
             .on_click(move |_, window, cx| open(open_media.clone(), window, cx))
             .child(
                 v_flex()
-                    .gap_2()
-                    .child(render_artwork(&self.media, cx))
-                    .children(render_progress(&self.media, cx))
+                    .rounded_lg()
+                    .bg(cx.theme().background)
+                    .border_1()
+                    .border_color(cx.theme().border)
+                    // Whole-card hover (see POSTER_CARD_GROUP): refine only
+                    // the border color, leaving the rest of the style intact.
+                    // The container's own overflow clips the artwork's top
+                    // corners to this radius (details hero precedent).
+                    .group_hover(POSTER_CARD_GROUP, |style| {
+                        style.border_color(hover_border)
+                    })
+                    .overflow_hidden()
                     .child(
                         div()
-                            .text_sm()
-                            .font_semibold()
-                            .line_clamp(2)
-                            .h_10()
-                            .overflow_hidden()
-                            .text_color(cx.theme().foreground)
-                            .child(self.media.title.clone()),
+                            .relative()
+                            .child(render_artwork(&self.media, cx))
+                            .child(bookmark_overlay(watch_button, cx))
+                            .when_some(self.media.rating, |this, rating| {
+                                this.child(star_badge(rating, cx))
+                            })
+                            .when_some(progress, gpui_kit::ParentElement::child),
                     )
-                    .child(
-                        div()
-                            .text_xs()
-                            .line_clamp(2)
-                            .h_8()
-                            .overflow_hidden()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(meta.join(" · ")),
-                    )
-                    .child(
-                        h_flex().gap_2().children(play).child(
-                            Button::new(format!("poster-watchlist-{}", watch_media.id))
-                                .ghost()
-                                .small()
-                                .icon(watch_icon)
-                                .label(watch_label)
-                                .on_click(move |_, window, cx| {
-                                    watch(watch_media.clone(), window, cx);
-                                }),
-                        ),
-                    ),
+                    .child(caption_zone(&self.media.title, meta, play, cx)),
             )
     }
 }
 
 /// Short runtime for the card meta line (issue #63): `45 min` under
 /// an hour, `2h 1m` at/over it. Pure.
-fn format_runtime_secs(runtime_secs: u64) -> String {
+pub(crate) fn format_runtime_secs(runtime_secs: u64) -> String {
     let minutes = runtime_secs / 60;
     if minutes >= 60 {
         format!("{}h {}m", minutes / 60, minutes % 60)
@@ -302,7 +413,42 @@ pub fn media_from_title(title: &str, source_label: &str) -> MediaRef {
 
 #[cfg(test)]
 mod tests {
-    use super::format_runtime_secs;
+    use super::{format_runtime_secs, meta_segments};
+    use crate::vistora::services::MediaRef;
+
+    #[test]
+    fn meta_segments_skip_empty_source_and_place_resume_after_year() {
+        // Watchlist frame caption: `2014 · Resume at 09:06 · 9% watched`
+        // (empty source skipped, resume + percent right after the year).
+        let media = MediaRef {
+            source_label: String::new(),
+            year: Some(2014),
+            resume_position_secs: Some(546),
+            progress: Some(0.09),
+            rating: Some(4.5),
+            ..MediaRef::default()
+        };
+        assert_eq!(
+            meta_segments(&media, false),
+            ["2014", "Resume at 09:06", "9% watched"]
+        );
+        // A known source still leads, and the rating never re-enters
+        // the caption (the star badge carries it, B7c).
+        let sourced = MediaRef {
+            source_label: "History".to_string(),
+            ..media.clone()
+        };
+        assert_eq!(
+            meta_segments(&sourced, false),
+            ["History", "2014", "Resume at 09:06", "9% watched"]
+        );
+        // No resume facts: no resume segments, nothing fabricated.
+        let bare = MediaRef {
+            year: Some(2024),
+            ..MediaRef::default()
+        };
+        assert_eq!(meta_segments(&bare, false), ["2024"]);
+    }
 
     #[test]
     fn issue63_format_runtime_secs_under_and_over_an_hour() {

@@ -243,9 +243,36 @@ impl Page {
         }
     }
 
-    /// Sidebar/topbar label (single canonical term per destination).
+    /// Sidebar label in the frame's caps/short form (issue #80 B7a,
+    /// B6 A16): `HOME`, `STATS`, `LOCAL`, `CONTINUE`, ….
+    /// Accessible/canonical names use [`Self::canonical_label`].
+    /// Details/Collection/Player are not sidebar destinations and no
+    /// caller reads their labels today; they are caps here only for
+    /// consistency.
     #[must_use]
     pub const fn label(&self) -> &'static str {
+        match self {
+            Self::Home => "HOME",
+            Self::Explore => "EXPLORE",
+            Self::Search => "SEARCH",
+            Self::Watchlist => "WATCHLIST",
+            Self::ContinueWatching => "CONTINUE",
+            Self::History => "HISTORY",
+            Self::Statistics => "STATS",
+            Self::Library => "LOCAL",
+            Self::Settings => "SETTINGS",
+            Self::Details => "DETAILS",
+            Self::Collection => "COLLECTION",
+            Self::Player => "PLAYER",
+        }
+    }
+
+    /// Canonical (sentence-case) destination name: the pre-B7a
+    /// [`Self::label`] values. Rail tooltips and command-palette
+    /// titles/keywords use this so accessible names and search keep
+    /// the full terms (`Statistics`, `Local Library`, …).
+    #[must_use]
+    pub const fn canonical_label(&self) -> &'static str {
         match self {
             Self::Home => "Home",
             Self::Explore => "Explore",

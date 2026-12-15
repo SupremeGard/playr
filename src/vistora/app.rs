@@ -9,14 +9,16 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use gpui_kit::base::{h_flex, v_flex};
+use gpui_kit::assets::IconName;
+use gpui_kit::base::{h_flex, v_flex, StyledExt as _};
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::component::Icon;
 use gpui_kit::component::TitleBar;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     div, App, AppContext as _, Context, Entity, FocusHandle, IntoElement, ParentElement as _,
-    Render, Styled as _, Subscription, Task, Window,
+    Render, Styled as _, Subscription, Task, TestSupportExt as _, Window,
 };
 use gpui_kit::{InteractiveElement as _, StatefulInteractiveElement as _};
 
@@ -109,18 +111,34 @@ fn write_player_html(path: &std::path::Path, html: &str) -> std::io::Result<()> 
     file.write_all(html.as_bytes())
 }
 
-/// Poster-grid column count for the current window width: cards are
-/// `w_48` (12rem) plus gaps, and the sidebar consumes part of the width,
-/// so budget 260px per column against the full viewport (2..=8).
-fn grid_columns(window: &Window) -> usize {
-    let available = window.viewport_size().width;
-    let mut columns: usize = 2;
-    let mut threshold = gpui_kit::px(260.);
-    while columns < 8 && threshold < available {
+/// Width (px) of the expanded sidebar lane: the frame's 148px
+/// (issue #80 B2/B7b), set as an absolute pixel width in
+/// `components::sidebar` (the only form the crate reads).
+const SIDEBAR_EXPANDED_WIDTH_PX: f32 = 148.;
+/// Width (px) of the collapsed custom rail (`w_12` in
+/// `components::sidebar`, issue #80 B7b).
+const SIDEBAR_COLLAPSED_WIDTH_PX: f32 = 48.;
+
+/// Per-column pitch of the poster grids (px): the B7c landscape card
+/// (`rems(15.375)` = 246px, `poster_card`) plus the `gap_3` row gap
+/// (12px).
+const GRID_CARD_PITCH_PX: f32 = 258.;
+
+/// Poster-grid column count budgeted against the *content* width:
+/// viewport width minus the sidebar lane minus page padding (`p_6` =
+/// 24px per side on the grid pages), at a 258px pitch per column
+/// (246px landscape cards + 12px gap, issue #80 B7c), clamped to
+/// 2..=8. At 1280px that is 4 columns expanded (1280 − 148 − 48 =
+/// 1084px of content), 4 collapsed (1184px) and 4 fullscreen (1232px).
+fn grid_columns(viewport_width: gpui_kit::Pixels, sidebar_width: gpui_kit::Pixels) -> usize {
+    let content_width = (viewport_width - sidebar_width - gpui_kit::px(48.)).max(gpui_kit::px(0.));
+    let mut columns = 0;
+    let mut used = gpui_kit::px(0.);
+    while columns < 8 && used + gpui_kit::px(GRID_CARD_PITCH_PX) <= content_width {
         columns += 1;
-        threshold += gpui_kit::px(260.);
+        used += gpui_kit::px(GRID_CARD_PITCH_PX);
     }
-    columns
+    columns.clamp(2, 8)
 }
 
 /// Title-search workhorse (background executor only): structured
@@ -456,6 +474,37 @@ enum EpisodesState {
     Failed(String),
 }
 
+/// Severity of a shell status-line message: `Info` renders in the theme
+/// primary colour, `Error` in the theme danger colour (V2).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum StatusKind {
+    Info,
+    Error,
+}
+
+/// A status-line message with its severity.
+#[derive(Clone, Debug)]
+struct StatusMessage {
+    text: String,
+    kind: StatusKind,
+}
+
+impl StatusMessage {
+    fn info(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            kind: StatusKind::Info,
+        }
+    }
+
+    fn error(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            kind: StatusKind::Error,
+        }
+    }
+}
+
 /// Retained tasks (search/load/playback). Dropping a `Task` cancels it, so
 /// they live here for the view's lifetime.
 // The bools are independent shell flags (sidebar collapsed, player
@@ -560,6 +609,15 @@ pub struct VistoraView {
     /// Focus handle captured when the palette opened, restored on close
     /// (Esc) or on commands that stay on the current page.
     palette_prior_focus: Option<FocusHandle>,
+    /// Notifications popover visibility (issue #80 B7b, B6 A17): honest
+    /// empty-state panel under the header; no notification backend
+    /// exists yet. Closed by the bell toggle, any page navigation,
+    /// opening the palette, or Esc off the Player page.
+    notifications_open: bool,
+    /// Tracked scroll handle for the `page-scroll` container
+    /// (issue #80 B7f): cloned into the Settings render so its frame
+    /// pills can scroll retained rows into view via `ScrollAnchor`.
+    page_scroll: gpui_kit::ScrollHandle,
 
     selected: Option<MediaRef>,
     local_copy: Option<String>,
@@ -815,7 +873,7 @@ pub struct VistoraView {
     collection_rename_target: Option<String>,
     /// Pending delete-confirmation target (collection id).
     collection_delete_target: Option<String>,
-    status: Option<String>,
+    status: Option<StatusMessage>,
     /// Active profile metadata (issue #57) for the topbar chip: display
     /// name/avatar loaded from the profile selected at boot.
     current_profile: Profile,
@@ -2137,6 +2195,16 @@ struct ProfileInputs {
 }
 
 impl VistoraView {
+    /// Set an informational status-line message (theme primary).
+    fn set_status(&mut self, text: impl Into<String>) {
+        self.status = Some(StatusMessage::info(text));
+    }
+
+    /// Set an error status-line message (theme danger).
+    fn set_status_error(&mut self, text: impl Into<String>) {
+        self.status = Some(StatusMessage::error(text));
+    }
+
     /// Explore search-within field and its subscription: every edit
     /// mirrors the text into `catalog_filters.query` (the pure service
     /// trims/matches it in `apply`).
@@ -2482,6 +2550,8 @@ impl VistoraView {
             palette_commands: Vec::new(),
             recent_commands: initial_recent_commands,
             palette_prior_focus: None,
+            notifications_open: false,
+            page_scroll: gpui_kit::ScrollHandle::new(),
             selected: None,
             local_copy: None,
             episodes_state: EpisodesState::Idle,
@@ -2565,7 +2635,7 @@ impl VistoraView {
             collection_rename_input: collection_rename,
             collection_rename_target: None,
             collection_delete_target: None,
-            status: profile_boot_error.clone(),
+            status: profile_boot_error.clone().map(StatusMessage::error),
             current_profile,
             profiles: profile_list.profiles,
             profiles_ignored: profile_list.ignored_entries,
@@ -2988,9 +3058,7 @@ impl VistoraView {
                     library_service::IndexedScanOutcome::Cancelled => {
                         // Issue #60: keep the previous library, dirs,
                         // and scan report exactly as they were; say so.
-                        view.status = Some(
-                            "Library scan cancelled — showing the previous results.".to_string(),
-                        );
+                        view.set_status("Library scan cancelled — showing the previous results.");
                     }
                 }
                 view.library_state = LoadState::Ready;
@@ -3546,7 +3614,7 @@ impl VistoraView {
             return; // issue #58: locked profiles persist nothing
         }
         if let Some(error) = self.profile_boot_error.clone() {
-            self.status = Some(error);
+            self.set_status_error(error);
             cx.notify();
             return;
         }
@@ -3561,14 +3629,14 @@ impl VistoraView {
                     watchlist_service::list(),
                     crate::moderation::admin_override(),
                 );
-                self.status = Some(if self.watchlist.iter().any(|i| i.id == media.id) {
+                self.set_status(if self.watchlist.iter().any(|i| i.id == media.id) {
                     format!("Saved “{}” to your watchlist", media.title)
                 } else {
                     format!("Removed “{}” from your watchlist", media.title)
                 });
             }
             Err(message) => {
-                self.status = Some(format!("Couldn’t update watchlist: {message}"));
+                self.set_status_error(format!("Couldn’t update watchlist: {message}"));
             }
         }
         cx.notify();
@@ -3587,12 +3655,12 @@ impl VistoraView {
     /// boot-blocked, nothing loads or persists.
     fn rate_media(&mut self, media: &MediaRef, value: RatingValue, cx: &mut Context<Self>) {
         if self.pin_gate.is_some() {
-            self.status = Some("Unlock the profile PIN first".to_string());
+            self.set_status("Unlock the profile PIN first");
             cx.notify();
             return; // issue #58: locked profiles persist nothing
         }
         if let Some(error) = self.profile_boot_error.clone() {
-            self.status = Some(error);
+            self.set_status_error(error);
             cx.notify();
             return;
         }
@@ -3605,7 +3673,7 @@ impl VistoraView {
         match result {
             Ok(()) => {
                 self.reload_ratings();
-                self.status = Some(if current == Some(value) {
+                self.set_status(if current == Some(value) {
                     format!("Removed your rating for “{}”", media.title)
                 } else if value == RatingValue::Like {
                     format!(
@@ -3617,7 +3685,7 @@ impl VistoraView {
                 });
             }
             Err(message) => {
-                self.status = Some(format!("Couldn’t update your rating: {message}"));
+                self.set_status_error(format!("Couldn’t update your rating: {message}"));
             }
         }
         cx.notify();
@@ -3684,12 +3752,12 @@ impl VistoraView {
         use collections_service::MoveDirection;
         use pages::collection::CollectionAction;
         if self.pin_gate.is_some() {
-            self.status = Some("Unlock the profile PIN first".to_string());
+            self.set_status("Unlock the profile PIN first");
             cx.notify();
             return; // issue #58: locked profiles persist nothing
         }
         if let Some(error) = self.profile_boot_error.clone() {
-            self.status = Some(error);
+            self.set_status_error(error);
             cx.notify();
             return;
         }
@@ -3705,13 +3773,13 @@ impl VistoraView {
                     Ok(collection) => {
                         let added = collection.contains_member(&media.id);
                         self.reload_collections();
-                        self.status = Some(if added {
+                        self.set_status(if added {
                             format!("Added “{}” to “{}”", media.title, collection.name)
                         } else {
                             format!("Removed “{}” from “{}”", media.title, collection.name)
                         });
                     }
-                    Err(message) => self.status = Some(message),
+                    Err(message) => self.set_status_error(message),
                 }
             }
             CollectionAction::Open(collection_id) => {
@@ -3726,7 +3794,7 @@ impl VistoraView {
                     self.navigate_to_page(Page::Collection, cx);
                     return;
                 }
-                self.status = Some("Collection not found".to_string());
+                self.set_status_error("Collection not found");
             }
             CollectionAction::BackToLibrary => {
                 self.navigate_to_page(Page::Library, cx);
@@ -3761,9 +3829,9 @@ impl VistoraView {
                 match collections_service::remove_member(&collection_id, &member_id) {
                     Ok(collection) => {
                         self.reload_collections();
-                        self.status = Some(format!("Removed “{title}” from “{}”", collection.name));
+                        self.set_status(format!("Removed “{title}” from “{}”", collection.name));
                     }
-                    Err(message) => self.status = Some(message),
+                    Err(message) => self.set_status_error(message),
                 }
             }
             CollectionAction::MoveMember(collection_id, member_id, direction) => {
@@ -3776,10 +3844,9 @@ impl VistoraView {
                             MoveDirection::Up => "up",
                             MoveDirection::Down => "down",
                         };
-                        self.status =
-                            Some(format!("Moved “{title}” {verb} in “{}”", collection.name));
+                        self.set_status(format!("Moved “{title}” {verb} in “{}”", collection.name));
                     }
-                    Err(message) => self.status = Some(message),
+                    Err(message) => self.set_status_error(message),
                 }
             }
         }
@@ -3803,7 +3870,7 @@ impl VistoraView {
             Ok(created) => {
                 Self::clear_input(&self.collection_new_name_input.clone(), window, cx);
                 self.reload_collections();
-                self.status = Some(match seed {
+                self.set_status(match seed {
                     Some(media) => format!(
                         "Created collection “{}” and added “{}”",
                         created.name, media.title
@@ -3811,7 +3878,7 @@ impl VistoraView {
                     None => format!("Created collection “{}”", created.name),
                 });
             }
-            Err(message) => self.status = Some(message),
+            Err(message) => self.set_status_error(message),
         }
     }
 
@@ -3826,9 +3893,9 @@ impl VistoraView {
                 self.collection_rename_target = None;
                 Self::clear_input(&self.collection_rename_input.clone(), window, cx);
                 self.reload_collections();
-                self.status = Some(format!("Renamed collection to “{}”", renamed.name));
+                self.set_status(format!("Renamed collection to “{}”", renamed.name));
             }
-            Err(message) => self.status = Some(message),
+            Err(message) => self.set_status_error(message),
         }
     }
 
@@ -3846,7 +3913,7 @@ impl VistoraView {
                     }
                     let was_selected = self.selected_collection.as_deref() == Some(collection_id);
                     self.reload_collections();
-                    self.status = Some(format!(
+                    self.set_status(format!(
                         "Deleted collection “{name}” — its titles were not deleted"
                     ));
                     if was_selected {
@@ -3854,10 +3921,10 @@ impl VistoraView {
                         self.navigate_to_page(Page::Library, cx);
                     }
                 }
-                Err(message) => self.status = Some(message),
+                Err(message) => self.set_status_error(message),
             }
         } else {
-            self.status = Some("Choose “Delete collection” first".to_string());
+            self.set_status("Choose “Delete collection” first");
         }
     }
 
@@ -3877,7 +3944,7 @@ impl VistoraView {
             return; // issue #58: nothing plays from a locked profile
         }
         let Some(target) = media.play_target.clone() else {
-            self.status = Some(format!(
+            self.set_status_error(format!(
                 "No playable source confirmed for “{}” yet",
                 media.title
             ));
@@ -3893,7 +3960,7 @@ impl VistoraView {
             && crate::moderation::check(&media.title, &[target.as_str()], Some(&media.source_label))
                 != crate::moderation::Verdict::Allow
         {
-            self.status = Some(format!("Blocked by adult-content filter: {}", media.title));
+            self.set_status_error(format!("Blocked by adult-content filter: {}", media.title));
             cx.notify();
             return;
         }
@@ -3910,7 +3977,7 @@ impl VistoraView {
                 let selected = std::slice::from_mut(selected);
                 mark_unavailable_by_id(selected, &media.id);
             }
-            self.status = Some(reason);
+            self.set_status_error(reason);
             cx.notify();
             return;
         }
@@ -4010,7 +4077,7 @@ impl VistoraView {
             // meaning, TemporaryFailure asks the user to retry.
             Decision::ExternalNow => self.play_external(media, cx),
             Decision::TemporaryFailure => {
-                self.status = Some(format!(
+                self.set_status_error(format!(
                     "Couldn’t play “{}” right now — please try again",
                     media.title
                 ));
@@ -4024,7 +4091,7 @@ impl VistoraView {
     /// not-embeddable Player page when the served file cannot embed).
     fn start_serve_play(&mut self, media: &MediaRef, cx: &mut Context<Self>) {
         let Some(target) = media.play_target.clone() else {
-            self.status = Some(format!(
+            self.set_status_error(format!(
                 "No playable source confirmed for “{}” yet",
                 media.title
             ));
@@ -4056,7 +4123,7 @@ impl VistoraView {
     /// not-embeddable Player page is shown).
     fn start_serve_title_play(&mut self, media: &MediaRef, cx: &mut Context<Self>) {
         let Some(target) = media.play_target.clone() else {
-            self.status = Some(format!(
+            self.set_status_error(format!(
                 "No playable source confirmed for “{}” yet",
                 media.title
             ));
@@ -4193,7 +4260,7 @@ impl VistoraView {
                 true
             }
             Decision::TemporaryFailure => {
-                self.status = Some(format!(
+                self.set_status_error(format!(
                     "Couldn’t play “{}” right now — please try again",
                     media.title
                 ));
@@ -4249,7 +4316,7 @@ impl VistoraView {
             ..PlayerUiState::default()
         };
         self.page = Page::Player;
-        self.status = Some(format!(
+        self.set_status(format!(
             "Preparing “{}” for the built-in player…",
             media.title
         ));
@@ -4374,7 +4441,7 @@ impl VistoraView {
         self.cleanup_tracked_remux();
         self.serve_generation = self.serve_generation.saturating_add(1);
         let generation = self.serve_generation;
-        self.status = Some(status);
+        self.set_status(status);
         cx.notify();
         let (tx, rx) = mpsc::channel::<playback_service::ServeOutcome>();
         start(tx);
@@ -4481,11 +4548,11 @@ impl VistoraView {
                     }
                     Ok(playback_service::ServeOutcome::Failed { error, .. }) => {
                         tracing::warn!("serve failed for “{}”: {error}", media.title);
-                        view.status = Some(format!("Couldn’t start “{}”: {error}", media.title));
+                        view.set_status_error(format!("Couldn’t start “{}”: {error}", media.title));
                         cx.notify();
                     }
                     Err(_) => {
-                        view.status = Some(format!(
+                        view.set_status_error(format!(
                             "Torrent engine stopped before “{}” was ready",
                             media.title
                         ));
@@ -4671,7 +4738,7 @@ impl VistoraView {
         // leak one file per play.
         let html_path = player_html_path();
         if let Err(error) = write_player_html(&html_path, &html) {
-            self.status = Some(format!("Couldn’t prepare embedded player: {error}"));
+            self.set_status_error(format!("Couldn’t prepare embedded player: {error}"));
             cx.notify();
             return;
         }
@@ -4725,7 +4792,7 @@ impl VistoraView {
                     if mode == PlaybackMode::AlwaysExternal {
                         self.play_external(media, cx);
                     } else {
-                        self.status = Some(format!("Embedded player unavailable ({error})"));
+                        self.set_status_error(format!("Embedded player unavailable ({error})"));
                         self.show_reason(media, FallbackReason::DecoderInitFailed, mode, cx);
                     }
                     return;
@@ -4772,7 +4839,7 @@ impl VistoraView {
         self.player_subtitle_explicit = false;
         if let Some(note) = &subtitle_error {
             tracing::warn!("subtitles unavailable for “{}”: {note}", media.title);
-            self.status = Some(format!("Subtitles unavailable: {note}"));
+            self.set_status_error(format!("Subtitles unavailable: {note}"));
         }
         self.page = Page::Player;
         // Root track_focus handle must hold GPUI focus for
@@ -5209,7 +5276,7 @@ impl VistoraView {
                 let neighbour = autoplay_episode_media_ref(&media, season, episode);
                 self.play_media(&neighbour, window, cx);
             } else {
-                self.status = Some(format!(
+                self.set_status(format!(
                     "No {direction} episode listed for “{}”",
                     media.title
                 ));
@@ -5249,7 +5316,7 @@ impl VistoraView {
                         autoplay_episode_media_ref(&current, target_season, target_episode);
                     view.play_media(&neighbour, window, cx);
                 } else {
-                    view.status = Some(format!("No {direction} episode listed for “{title}”"));
+                    view.set_status(format!("No {direction} episode listed for “{title}”"));
                     cx.notify();
                 }
             });
@@ -5414,14 +5481,14 @@ impl VistoraView {
                 if self.player_state.has_next_episode {
                     self.navigate_episode(true, window, cx);
                 } else if let Some(media) = &self.player_media {
-                    self.status = Some(format!("No next episode listed for “{}”", media.title));
+                    self.set_status(format!("No next episode listed for “{}”", media.title));
                 }
             }
             PlayerCommand::PrevEpisode => {
                 if self.player_state.has_prev_episode {
                     self.navigate_episode(false, window, cx);
                 } else if let Some(media) = &self.player_media {
-                    self.status = Some(format!("No previous episode listed for “{}”", media.title));
+                    self.set_status(format!("No previous episode listed for “{}”", media.title));
                 }
             }
             PlayerCommand::Fullscreen => {
@@ -6305,7 +6372,7 @@ impl VistoraView {
             return;
         }
         let Some(target) = media.play_target.clone() else {
-            self.status = Some(format!(
+            self.set_status_error(format!(
                 "No playable source confirmed for “{}” yet",
                 media.title
             ));
@@ -6313,7 +6380,7 @@ impl VistoraView {
             return;
         };
         self.external_launch_in_progress = true;
-        self.status = Some(format!("Playing “{}” in your player…", media.title));
+        self.set_status(format!("Playing “{}” in your player…", media.title));
         cx.notify();
         let (tx, rx) = mpsc::channel::<PlaybackEvent>();
         let title = media.title.clone();
@@ -6340,15 +6407,15 @@ impl VistoraView {
                 // never stick.
                 view.external_launch_in_progress = false;
                 if let Ok(PlaybackEvent::Finished { title, outcome }) = event {
-                    view.status = Some(if outcome == "Finished" {
-                        format!("Finished “{title}”")
+                    if outcome == "Finished" {
+                        view.set_status(format!("Finished “{title}”"));
                     } else if outcome.contains("player not found") {
-                        format!(
+                        view.set_status_error(format!(
                             "Stopped “{title}”: {outcome} Install VLC or choose mpv in Settings."
-                        )
+                        ));
                     } else {
-                        format!("Stopped “{title}”: {outcome}")
-                    });
+                        view.set_status_error(format!("Stopped “{title}”: {outcome}"));
+                    }
                     // The backend recorded history; refresh our snapshot.
                     view.history_state = LoadState::Loading;
                     cx.notify();
@@ -6700,6 +6767,9 @@ impl VistoraView {
             self.close_player(cx);
         }
         self.page = page;
+        // Any navigation (sidebar, palette Go-to, header gear/pill)
+        // closes the notifications popover (issue #80 B7b).
+        self.notifications_open = false;
         cx.notify();
     }
 
@@ -6732,6 +6802,8 @@ impl VistoraView {
         }
         self.palette_commands = palette_service::build_commands(&self.history);
         let visible = self.palette_visible_ids_for("");
+        // Opening the palette closes the notifications popover (B7b).
+        self.notifications_open = false;
         self.palette_prior_focus = window.focused(cx);
         self.palette.open(visible);
         self.palette_input.update(cx, |state, cx| {
@@ -6790,6 +6862,17 @@ impl VistoraView {
         cx: &mut Context<Self>,
     ) {
         if !self.palette.is_open() {
+            // Notifications popover (issue #80 B7b): Esc closes it —
+            // except on the Player page, where `PlayerBack` owns
+            // Escape in `PLAYER_CONTEXT` and must not be stolen from.
+            if self.notifications_open
+                && event.keystroke.key == "escape"
+                && !matches!(self.page, Page::Player)
+            {
+                self.notifications_open = false;
+                cx.notify();
+                cx.stop_propagation();
+            }
             return;
         }
         let key = match event.keystroke.key.as_str() {
@@ -6921,6 +7004,12 @@ impl VistoraView {
         self.palette.is_open()
     }
 
+    /// Whether the notifications popover is open (test/UI-state access).
+    #[must_use]
+    pub const fn notifications_is_open(&self) -> bool {
+        self.notifications_open
+    }
+
     /// Whether the boot PIN gate is up (issue #58; test/UI-state access).
     #[must_use]
     pub const fn pin_gate_is_active(&self) -> bool {
@@ -6956,17 +7045,20 @@ impl VistoraView {
     }
 
     /// The palette panel itself (issue #54) — video-bounds solution: the
-    /// root render mounts this as a row in the root column, between the
-    /// topbar and the page content, NEVER as an absolutely-positioned
-    /// overlay over the page. A native WebView surface occludes GPUI
-    /// content inside its bounds, so an overlay over live video would be
-    /// invisible; a layout row instead *shrinks* the video's bounds (the
-    /// gpui-webview prepaint re-geometries the surface every frame
-    /// without reloading — see `mini_player_should_show`). Sitting above
-    /// both mount points (the full player inside the content row and the
-    /// mini strip below it), the panel is disjoint from the WebView rect
-    /// in every state while the exactly-one-mount invariant is untouched.
-    /// Closing the palette simply gives the video its space back.
+    /// root render mounts this as a full-width layout row directly
+    /// below the header (issue #80 B7b frame stacking; placement is
+    /// key-context driven, so Esc behaviour is unchanged in every
+    /// state), NEVER as an
+    /// absolutely-positioned overlay over the page. A native WebView
+    /// surface occludes GPUI content inside its bounds, so an overlay
+    /// over live video would be invisible; a layout row instead
+    /// *shrinks* the video's bounds (the gpui-webview prepaint
+    /// re-geometries the surface every frame without reloading — see
+    /// `mini_player_should_show`). Above the page scroll (the full
+    /// player) and disjoint from the mini strip below the shell row,
+    /// the panel never overlaps a WebView rect in any state while the
+    /// exactly-one-mount invariant is untouched. Closing the palette
+    /// simply gives the video its space back.
     fn render_palette_panel(
         &self,
         on_run: components::command_palette::PaletteRunHandler,
@@ -6980,6 +7072,59 @@ impl VistoraView {
             cx,
         )
         .into_any_element()
+    }
+
+    /// Notifications popover panel (issue #80 B7b, B6 A17): an honest
+    /// empty state — no notification backend exists yet, so the panel
+    /// says so instead of inventing items. Mounted by the root render
+    /// as a right-aligned row directly under the header (before the
+    /// palette row). Copy is the B2 `shell-states.svg` spec verbatim.
+    fn render_notifications_panel(cx: &mut App) -> gpui_kit::AnyElement {
+        h_flex()
+            .w_full()
+            .justify_end()
+            .px_4()
+            .pb_2()
+            .child(
+                h_flex()
+                    .id("notifications-panel")
+                    .w_80()
+                    .flex_shrink_0()
+                    .items_start()
+                    .gap_3()
+                    .p_4()
+                    .rounded_lg()
+                    .bg(cx.theme().secondary)
+                    .border_1()
+                    .border_color(cx.theme().border)
+                    // `StyledExt` shadow helper (gpui-pre box-shadow
+                    // style methods: shadow_sm/md/lg/…).
+                    .shadow_md()
+                    .test_support()
+                    .child(
+                        Icon::new(IconName::Bell)
+                            .size_5()
+                            .text_color(cx.theme().muted_foreground),
+                    )
+                    .child(
+                        v_flex()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_semibold()
+                                    .text_color(cx.theme().foreground)
+                                    .child("No notifications yet"),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child("Activity and alerts will show up here."),
+                            ),
+                    ),
+            )
+            .into_any_element()
     }
 
     /// Boot PIN gate element (issue #58), or `None` when unlocked. The
@@ -7117,6 +7262,18 @@ impl VistoraView {
         .into_any_element()
     }
 
+    /// Stats snapshot computed on render (issue #66, B7d reuse): the
+    /// Statistics page's pattern shared by Explore's popular panel
+    /// and the History/Library stat cards. Profile invariant: see
+    /// `stats_service::compute` — `self.history` only ever holds the
+    /// active profile's rows.
+    fn stats_now(&self) -> stats_service::StatsSnapshot {
+        let now_secs = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |duration| duration.as_secs());
+        stats_service::compute(&self.history, now_secs)
+    }
+
     /// Explore page: library scan state + search-within field wired in,
     /// plus the issue #37 source tab and accumulated remote pages.
     fn render_explore_page(
@@ -7230,7 +7387,19 @@ impl VistoraView {
         window: &mut Window,
         cx: &mut App,
     ) -> gpui_kit::AnyElement {
-        let columns = grid_columns(window);
+        // Sidebar lane actually mounted this frame: none in OS
+        // fullscreen (same predicate `sync_fullscreen_layout`
+        // returns, already run by the root render), the 64px rail
+        // when collapsed, else the expanded sidebar's 255px.
+        let fullscreen_player = self.page == Page::Player && self.player_fullscreen;
+        let sidebar_width = if fullscreen_player {
+            gpui_kit::px(0.)
+        } else if self.collapsed {
+            gpui_kit::px(SIDEBAR_COLLAPSED_WIDTH_PX)
+        } else {
+            gpui_kit::px(SIDEBAR_EXPANDED_WIDTH_PX)
+        };
+        let columns = grid_columns(window.viewport_size().width, sidebar_width);
         let watchlisted = |id: &str| self.watchlist.iter().any(|item| item.id == id);
         // Issue #59: Home/Library collection cards, resolved through
         // the filtered pools; empty (and pool-free) with no collections.
@@ -7331,10 +7500,7 @@ impl VistoraView {
             // gated content is not rendered while locked), so the
             // snapshot can never mix profiles.
             Page::Statistics => {
-                let now_secs = SystemTime::now()
-                    .duration_since(UNIX_EPOCH)
-                    .map_or(0, |duration| duration.as_secs());
-                let stats = stats_service::compute(&self.history, now_secs);
+                let stats = self.stats_now();
                 pages::statistics::render(&stats, &self.history_state, cx).into_any_element()
             }
             Page::Library => {
@@ -7538,7 +7704,7 @@ impl VistoraView {
         search_input: &Entity<InputState>,
     ) -> (
         components::sidebar::SelectHandler,
-        components::topbar::ToggleHandler,
+        components::topbar::NotificationsHandler,
         PageHandlers,
     ) {
         let on_select: components::sidebar::SelectHandler = {
@@ -7549,11 +7715,14 @@ impl VistoraView {
                 });
             })
         };
-        let on_toggle: components::topbar::ToggleHandler = {
+        // Header bell (issue #80 B7b): toggles the notifications popover.
+        // (The sidebar toggle button left the header with the frame
+        // restructure; Ctrl/Cmd+B still drives `on_toggle_sidebar`.)
+        let on_notifications: components::topbar::NotificationsHandler = {
             let entity = entity.clone();
             Rc::new(move |_window, cx| {
                 entity.update(cx, |view, cx| {
-                    view.collapsed = !view.collapsed;
+                    view.notifications_open = !view.notifications_open;
                     cx.notify();
                 });
             })
@@ -7581,12 +7750,17 @@ impl VistoraView {
             let entity = entity.clone();
             Rc::new(move |media, _window, cx| {
                 entity.update(cx, |view, cx| {
-                    view.status = Some(
-                        match report_service::report_title(&media.title, &media.source_label) {
-                            Ok(()) => format!("Reported “{}” for admin review", media.title),
-                            Err(message) => format!("Couldn’t report “{}”: {message}", media.title),
-                        },
-                    );
+                    match report_service::report_title(&media.title, &media.source_label) {
+                        Ok(()) => {
+                            view.set_status(format!("Reported “{}” for admin review", media.title));
+                        }
+                        Err(message) => {
+                            view.set_status_error(format!(
+                                "Couldn’t report “{}”: {message}",
+                                media.title
+                            ));
+                        }
+                    }
                     cx.notify();
                 });
             })
@@ -7602,12 +7776,12 @@ impl VistoraView {
             Rc::new(move |id, _window, cx| {
                 entity.update(cx, |view, cx| {
                     if let Some(error) = view.profile_boot_error.clone() {
-                        view.status = Some(error);
+                        view.set_status_error(error);
                         cx.notify();
                         return;
                     }
                     if view.pin_gate.is_some() {
-                        view.status = Some("Unlock the profile PIN first".to_string());
+                        view.set_status("Unlock the profile PIN first");
                         cx.notify();
                         return; // issue #58
                     }
@@ -7618,7 +7792,7 @@ impl VistoraView {
                                 crate::moderation::admin_override(),
                             );
                         }
-                        Err(message) => view.status = Some(message),
+                        Err(message) => view.set_status_error(message),
                     }
                     cx.notify();
                 });
@@ -7819,8 +7993,8 @@ impl VistoraView {
             })
         };
         (
-            on_select,
-            on_toggle,
+            on_select.clone(),
+            on_notifications,
             PageHandlers {
                 open: on_open,
                 watch: on_watch,
@@ -7998,7 +8172,7 @@ impl VistoraView {
                     ..UserSettings::default()
                 };
                 self.profile_boot_error = Some(message.clone());
-                self.status = Some(message);
+                self.set_status_error(message);
                 cx.notify();
                 return;
             }
@@ -8149,7 +8323,7 @@ impl VistoraView {
     ) {
         use pages::settings::ProfileAction;
         if let Some(error) = self.profile_boot_error.clone() {
-            self.status = Some(error);
+            self.set_status_error(error);
             cx.notify();
             return;
         }
@@ -8419,12 +8593,12 @@ impl VistoraView {
     /// Persist the settings form values (quality keeps its cycled value).
     fn save_settings(&mut self, cx: &mut Context<Self>) {
         if let Some(error) = self.profile_boot_error.clone() {
-            self.status = Some(error);
+            self.set_status_error(error);
             cx.notify();
             return;
         }
         if self.pin_gate.is_some() {
-            self.status = Some("Unlock the profile PIN first".to_string());
+            self.set_status("Unlock the profile PIN first");
             cx.notify();
             return; // issue #58: a locked profile writes nothing
         }
@@ -8519,16 +8693,16 @@ impl VistoraView {
         match settings_service::save(&settings) {
             Ok(()) => {
                 self.settings = settings;
-                self.status = Some(if cap_invalid {
-                    "Settings saved (artwork cap kept: not a number)".to_string()
+                self.set_status(if cap_invalid {
+                    "Settings saved (artwork cap kept: not a number)"
                 } else {
-                    "Settings saved".to_string()
+                    "Settings saved"
                 });
                 self.library_state = LoadState::Loading;
                 self.load_library(cx);
             }
             Err(message) => {
-                self.status = Some(format!("Couldn’t save settings: {message}"));
+                self.set_status_error(format!("Couldn’t save settings: {message}"));
             }
         }
         cx.notify();
@@ -8608,7 +8782,7 @@ impl Render for VistoraView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let entity = cx.entity().clone();
 
-        let (on_select, on_toggle, handlers) = Self::build_handlers(
+        let (on_select, on_notifications, handlers) = Self::build_handlers(
             &entity,
             &self.explore_query,
             &self.filter_preset_name,
@@ -8617,7 +8791,7 @@ impl Render for VistoraView {
 
         let fullscreen_player = self.sync_fullscreen_layout(window);
         // Issue #58 PIN gate: while locked, the gate surface below is the
-        // only child — titlebar/topbar/sidebar/content/mini-player are all
+        // only child — header/sidebar/content/mini-player are all
         // suppressed, and the page content is not even built.
         let pin_gate_active = self.pin_gate.is_some();
         let show_mini_player =
@@ -8635,6 +8809,18 @@ impl Render for VistoraView {
         let pin_gate_element = self.render_pin_gate(&entity, cx);
 
         let content = self.render_gated_content(&handlers, window, cx, pin_gate_active);
+
+        // Global header content (issue #80 B7b frame stacking): built
+        // here as an owned element for the `TitleBar` below. The gear
+        // and profile pill navigate through a clone of `on_select`;
+        // the bell toggles the notifications popover.
+        let header = components::topbar::render_header(
+            &self.search.clone(),
+            &self.current_profile,
+            Rc::clone(&on_select),
+            on_notifications,
+            cx,
+        );
 
         v_flex()
             .track_focus(&self.focus)
@@ -8664,41 +8850,56 @@ impl Render for VistoraView {
             .size_full()
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
+            // Frame stacking (issue #80 B7b, B6 A13/B2 A′): the crate
+            // `TitleBar` element itself is the 70px global header —
+            // `window_controls(false)` (app-drawn caption buttons ride
+            // trailing in the header children), height refined 34→70px
+            // (`refine_style` runs after the crate's `TITLE_BAR_HEIGHT`
+            // in its render, so the instance height wins), solid
+            // background over the crate's title-bar gradient. Drag /
+            // double-click zoom stay the crate's built-in bar handling.
+            // Hidden in fullscreen and behind the PIN gate as before.
             .when(!fullscreen_player && !pin_gate_active, |this| {
                 this.child(
-                    TitleBar::new().child(
-                        div()
-                            .text_sm()
-                            .text_color(cx.theme().muted_foreground)
-                            .child("Your movies. Your streams. One player."),
-                    ),
+                    TitleBar::new()
+                        .window_controls(false)
+                        .h(gpui_kit::px(70.))
+                        .bg(cx.theme().background)
+                        .child(header),
                 )
-            })
-            .when(!fullscreen_player && !pin_gate_active, |this| {
-                this.child(components::topbar::render(
-                    &self.search.clone(),
-                    &self.current_profile,
-                    on_toggle,
-                    cx,
-                ))
-            })
-            // Command palette panel (issue #54): a layout row in this
-            // column, outside every WebView rect — see
-            // `render_palette_panel` for the video-bounds rationale.
-            .when(!pin_gate_active && self.palette.is_open(), |this| {
-                this.child(self.render_palette_panel(on_palette_run, cx))
             })
             // Boot PIN gate (issue #58): the only surface while locked.
             .when_some(pin_gate_element, gpui_kit::ParentElement::child)
+            // Notifications popover row (issue #80 B7b): right-aligned
+            // panel directly under the header, before the palette row.
+            .when(!pin_gate_active && self.notifications_open, |this| {
+                this.child(Self::render_notifications_panel(cx))
+            })
+            // Command palette panel (issue #54): a full-width layout
+            // row below the header, outside every WebView rect — see
+            // `render_palette_panel` for the video-bounds rationale.
+            // In fullscreen the header is hidden, so this row sits at
+            // the top of the root column above the (full-width) shell
+            // row; key handling is `root_key_context`-driven and
+            // placement-independent, so player Esc behaviour is
+            // unchanged.
+            .when(!pin_gate_active && self.palette.is_open(), |this| {
+                this.child(self.render_palette_panel(on_palette_run, cx))
+            })
+            // Status strip: full-width root row (kind colours as in
+            // the T9a right-column placement this replaces).
             .when_some(status_to_show, |this, status| {
                 this.child(
                     div()
                         .px_4()
                         .py_2()
                         .text_sm()
-                        .text_color(cx.theme().primary)
+                        .text_color(match status.kind {
+                            StatusKind::Info => cx.theme().primary,
+                            StatusKind::Error => cx.theme().danger,
+                        })
                         .bg(cx.theme().secondary)
-                        .child(status),
+                        .child(status.text),
                 )
             })
             .when(!pin_gate_active, |this| {
@@ -8723,6 +8924,7 @@ impl Render for VistoraView {
                                 .min_w_0()
                                 .min_h_0()
                                 .overflow_scroll()
+                                .track_scroll(&self.page_scroll)
                                 .child(content),
                         ),
                 )
@@ -8747,19 +8949,20 @@ mod tests {
         autoplay_generation_consumed, chrome_anim_progress, chrome_visible, clean_title_for_lookup,
         close_player_should_record_history, collection_summaries, command_should_fire,
         debounce_allows, episode_nav_flags_from_list, error_surface_for, exact_tmdb_poster,
-        external_handoff_should_close_player, fold_page_activity, ipc_recent, is_audio_only_target,
-        is_same_play_request, known_duration_secs, library_generation_is_current,
-        mark_unavailable_by_id, parse_player_snapshot, player_command_for_ipc, player_html_name,
-        player_html_path, probed_direct_external_reason, reconcile_player_snapshot_fields,
-        resolve_collection_members, retain_visible_history_items, retain_visible_media_refs,
-        retain_visible_watchlist_items, search_debounce_should_fire, seeded_audio_track,
-        seeded_player_prefs, serve_generation_is_current, should_autoplay_next_episode,
-        should_record_outgoing_facts, snapshot_has_no_video, snapshot_is_empty, stall_should_flag,
-        store_audio_track_pref, store_subtitle_delay_pref, store_subtitle_size_pref,
-        tmdb_title_is_visible, toggle_autoplay_next_episode, visible_collections,
-        watched_secs_since, ErrorSurface, PlayerCommand, PlayerSnapshot, PlayerUiState,
-        CHROME_ANIM, CHROME_IDLE_HIDE, COMMAND_DEBOUNCE, IPC_DEDUP_WINDOW, IPC_KIND_BACK,
-        IPC_KIND_FULLSCREEN, SEARCH_DEBOUNCE, STALL_POLL_THRESHOLD,
+        external_handoff_should_close_player, fold_page_activity, grid_columns, ipc_recent,
+        is_audio_only_target, is_same_play_request, known_duration_secs,
+        library_generation_is_current, mark_unavailable_by_id, parse_player_snapshot,
+        player_command_for_ipc, player_html_name, player_html_path, probed_direct_external_reason,
+        reconcile_player_snapshot_fields, resolve_collection_members, retain_visible_history_items,
+        retain_visible_media_refs, retain_visible_watchlist_items, search_debounce_should_fire,
+        seeded_audio_track, seeded_player_prefs, serve_generation_is_current,
+        should_autoplay_next_episode, should_record_outgoing_facts, snapshot_has_no_video,
+        snapshot_is_empty, stall_should_flag, store_audio_track_pref, store_subtitle_delay_pref,
+        store_subtitle_size_pref, tmdb_title_is_visible, toggle_autoplay_next_episode,
+        visible_collections, watched_secs_since, ErrorSurface, PlayerCommand, PlayerSnapshot,
+        PlayerUiState, CHROME_ANIM, CHROME_IDLE_HIDE, COMMAND_DEBOUNCE, IPC_DEDUP_WINDOW,
+        IPC_KIND_BACK, IPC_KIND_FULLSCREEN, SEARCH_DEBOUNCE, SIDEBAR_COLLAPSED_WIDTH_PX,
+        SIDEBAR_EXPANDED_WIDTH_PX, STALL_POLL_THRESHOLD,
     };
     use super::{metadata_service, FallbackReason, HistoryItem, MediaRef, WatchlistItem};
     use std::time::{Duration, Instant};
@@ -8782,6 +8985,39 @@ mod tests {
                 "{leaf}"
             );
         }
+    }
+
+    #[test]
+    fn grid_columns_budgets_content_width() {
+        // 1280px viewport at the 258px landscape pitch (B7c): the
+        // expanded 148px sidebar leaves 1084px of content (4 cards),
+        // the collapsed 48px rail 1184px (still 4), and fullscreen the
+        // full width minus padding 1232px (still 4).
+        assert_eq!(
+            grid_columns(gpui_kit::px(1280.), gpui_kit::px(SIDEBAR_EXPANDED_WIDTH_PX)),
+            4
+        );
+        assert_eq!(
+            grid_columns(
+                gpui_kit::px(1280.),
+                gpui_kit::px(SIDEBAR_COLLAPSED_WIDTH_PX)
+            ),
+            4
+        );
+        assert_eq!(grid_columns(gpui_kit::px(1280.), gpui_kit::px(0.)), 4);
+        // Narrow windows clamp to the 2-column floor, wide ones to 8.
+        assert_eq!(
+            grid_columns(gpui_kit::px(600.), gpui_kit::px(SIDEBAR_EXPANDED_WIDTH_PX)),
+            2
+        );
+        assert_eq!(
+            grid_columns(gpui_kit::px(200.), gpui_kit::px(SIDEBAR_EXPANDED_WIDTH_PX)),
+            2
+        );
+        assert_eq!(
+            grid_columns(gpui_kit::px(2400.), gpui_kit::px(SIDEBAR_EXPANDED_WIDTH_PX)),
+            8
+        );
     }
 
     #[test]
