@@ -539,6 +539,11 @@ pub struct VistoraView {
     stats_cache: std::cell::RefCell<Option<StatsCache>>,
     history_state: LoadState,
     library: Vec<MediaRef>,
+    /// Bumped at every pool mutation (`library`, the trending/popular
+    /// catalog vecs, `search_results`, `explore_catalog`); the
+    /// pool-cache key for collection summaries and the enriched
+    /// watchlist — see `summaries_cache` / `enriched_cache`.
+    pool_rev: u64,
     library_dirs: Vec<String>,
     library_state: LoadState,
     /// Stale-completion guard for library scans: bumped on every
@@ -882,10 +887,24 @@ pub struct VistoraView {
     /// filtered/sorted vec only changes when the watchlist reloads
     /// or the tab changes.
     visible_watchlist_cache: std::cell::RefCell<Option<VisibleWatchlistCache>>,
+    /// Memoizes `enriched_watchlist` per `(watchlist_rev, history_rev,
+    /// pool_rev, tab)` (issue #82): render calls it every Watchlist
+    /// frame, but the enriched refs only change when one of those
+    /// inputs changes.
+    enriched_cache: std::cell::RefCell<Option<EnrichedWatchlistCache>>,
     /// Manual collections (issue #59) for the active profile, loaded
     /// like the watchlist (name-visible only) and refreshed after
     /// every mutation; empty while PIN-locked or boot-blocked.
     collections: Vec<Collection>,
+    /// Bumped at every `collections` assignment after boot
+    /// (`reload_collections`, PIN unlock); the summaries-cache key —
+    /// see `summaries_cache`.
+    collections_rev: u64,
+    /// Memoizes `collection_summaries_now` per `(collections_rev,
+    /// watchlist_rev, pool_rev, allow_override)` (issue #82): render
+    /// calls it several times per frame, but the cards only change
+    /// when collections, the watchlist, or a pool changes.
+    summaries_cache: std::cell::RefCell<Option<CollectionSummariesCache>>,
     /// Like/dislike ratings (issue #65) for the active profile,
     /// loaded like the watchlist (visible titles only) and refreshed
     /// after every mutation; empty while PIN-locked or boot-blocked,
@@ -2201,7 +2220,65 @@ impl VisibleWatchlistCache {
     }
 }
 
+/// Memoized collection summaries for `collection_summaries_now`
+/// (issue #82): current only for the `collections_rev`,
+/// `watchlist_rev`, `pool_rev`, and admin override it was computed in.
+struct CollectionSummariesCache {
+    collections_rev: u64,
+    watchlist_rev: u64,
+    pool_rev: u64,
+    allow_override: bool,
+    summaries: Vec<CollectionSummary>,
+}
+
+impl CollectionSummariesCache {
+    const fn is_current(
+        &self,
+        collections_rev: u64,
+        watchlist_rev: u64,
+        pool_rev: u64,
+        allow_override: bool,
+    ) -> bool {
+        self.collections_rev == collections_rev
+            && self.watchlist_rev == watchlist_rev
+            && self.pool_rev == pool_rev
+            && self.allow_override == allow_override
+    }
+}
+
+/// Memoized enriched watchlist items for `enriched_watchlist`
+/// (issue #82): current only for the `watchlist_rev`, `history_rev`,
+/// `pool_rev`, and tab it was computed in.
+struct EnrichedWatchlistCache {
+    watchlist_rev: u64,
+    history_rev: u64,
+    pool_rev: u64,
+    tab: pages::watchlist::WatchlistTab,
+    items: Vec<MediaRef>,
+}
+
+impl EnrichedWatchlistCache {
+    fn is_current(
+        &self,
+        watchlist_rev: u64,
+        history_rev: u64,
+        pool_rev: u64,
+        tab: pages::watchlist::WatchlistTab,
+    ) -> bool {
+        self.watchlist_rev == watchlist_rev
+            && self.history_rev == history_rev
+            && self.pool_rev == pool_rev
+            && self.tab == tab
+    }
+}
+
 impl VistoraView {
+    /// Bump the pool revision (issue #82): call at every pool
+    /// mutation so the summaries/enriched caches recompute.
+    const fn bump_pool_rev(&mut self) {
+        self.pool_rev = self.pool_rev.wrapping_add(1);
+    }
+
     /// Set an informational status-line message (theme primary).
     fn set_status(&mut self, text: impl Into<String>) {
         self.status = Some(StatusMessage::info(text));
@@ -2534,6 +2611,7 @@ impl VistoraView {
                 LoadState::Loading
             },
             library: Vec::new(),
+            pool_rev: 0,
             library_dirs: Vec::new(),
             library_state: if pin_locked {
                 LoadState::Ready
@@ -2645,7 +2723,10 @@ impl VistoraView {
             watchlist_rev: 0,
             watchlist_tab: pages::watchlist::WatchlistTab::All,
             visible_watchlist_cache: std::cell::RefCell::new(None),
+            enriched_cache: std::cell::RefCell::new(None),
             collections: initial_collections,
+            collections_rev: 0,
+            summaries_cache: std::cell::RefCell::new(None),
             ratings: initial_ratings,
             selected_collection: None,
             collection_new_name_input: collection_new_name,
@@ -2755,6 +2836,7 @@ impl VistoraView {
                 view.trending_tv = tv;
                 view.popular_movies = popular_movies;
                 view.popular_tv = popular_tv;
+                view.bump_pool_rev();
                 view.trending_state = LoadState::Ready;
                 cx.notify();
             });
@@ -2835,6 +2917,7 @@ impl VistoraView {
             self.explore_loading_more = false;
             self.explore_remote_state = LoadState::Loading;
             self.explore_catalog.reset();
+            self.bump_pool_rev();
             self.explore_load_error = None;
         }
         let allow_override = crate::moderation::admin_override();
@@ -2888,6 +2971,7 @@ impl VistoraView {
                         view.explore_load_error = None;
                         view.explore_catalog
                             .append_page(fetched_page, total_pages, items);
+                        view.bump_pool_rev();
                     }
                     Err(()) => {
                         // Keep any accumulated items; the page re-offers
@@ -3074,6 +3158,7 @@ impl VistoraView {
                     library_service::IndexedScanOutcome::Complete(items, scan_report, sizes) => {
                         view.library_dirs = dirs;
                         view.library = items;
+                        view.bump_pool_rev();
                         view.library_sizes = sizes;
                         view.library_scan_report = scan_report;
                         // Issue #62: duplicate groups derive from the
@@ -3404,6 +3489,7 @@ impl VistoraView {
         if query.is_empty() {
             self.search_state = SearchState::Idle;
             self.search_results.clear();
+            self.bump_pool_rev();
             cx.notify();
             return;
         }
@@ -3457,6 +3543,7 @@ impl VistoraView {
                 cast: Vec::new(),
                 ..MediaRef::default()
             }];
+            self.bump_pool_rev();
             self.search_state = SearchState::Ready {
                 query,
                 kind: "Direct target".to_string(),
@@ -3475,6 +3562,7 @@ impl VistoraView {
             query: query.clone(),
         };
         self.search_results.clear();
+        self.bump_pool_rev();
         if navigation_away_should_close_player(self.player_webview.is_some(), Page::Search) {
             self.close_player(cx);
         }
@@ -3499,6 +3587,7 @@ impl VistoraView {
                 match result {
                     Ok(hits) => {
                         view.search_results = hits;
+                        view.bump_pool_rev();
                         view.search_state = SearchState::Ready { query, kind };
                     }
                     Err(error) => {
@@ -3759,15 +3848,34 @@ impl VistoraView {
     /// #59); empty without touching the pools when there are no
     /// collections. Callers invoke it lazily only on Home/Library arms (#82).
     fn collection_summaries_now(&self) -> Vec<CollectionSummary> {
+        let allow_override = crate::moderation::admin_override();
         if self.collections.is_empty() {
             return Vec::new();
         }
-        collection_summaries(
+        if let Some(hit) = self.summaries_cache.borrow().as_ref().filter(|cache| {
+            cache.is_current(
+                self.collections_rev,
+                self.watchlist_rev,
+                self.pool_rev,
+                allow_override,
+            )
+        }) {
+            return hit.summaries.clone();
+        }
+        let summaries = collection_summaries(
             &self.collections,
             &self.collection_pool_index(),
             &self.watchlist,
-            crate::moderation::admin_override(),
-        )
+            allow_override,
+        );
+        *self.summaries_cache.borrow_mut() = Some(CollectionSummariesCache {
+            collections_rev: self.collections_rev,
+            watchlist_rev: self.watchlist_rev,
+            pool_rev: self.pool_rev,
+            allow_override,
+            summaries: summaries.clone(),
+        });
+        summaries
     }
 
     /// Refresh the shell's collections from disk (issue #59),
@@ -3777,6 +3885,7 @@ impl VistoraView {
             collections_service::list(),
             crate::moderation::admin_override(),
         );
+        self.collections_rev = self.collections_rev.wrapping_add(1);
     }
 
     /// Handle a collections action (issue #59) from Home/Library
@@ -4020,6 +4129,7 @@ impl VistoraView {
                 let selected = std::slice::from_mut(selected);
                 mark_unavailable_by_id(selected, &media.id);
             }
+            self.bump_pool_rev();
             self.set_status_error(reason);
             cx.notify();
             return;
@@ -7384,6 +7494,35 @@ impl VistoraView {
         items
     }
 
+    /// Enriched watchlist display refs for the current tab (issue
+    /// #82): cached by `(watchlist_rev, history_rev, pool_rev, tab)`
+    /// so the Watchlist frame does not re-join against the pools on
+    /// every render. The computation itself stays the pure
+    /// `watchlist_enriched_items`.
+    fn enriched_watchlist(&self) -> Vec<MediaRef> {
+        if let Some(hit) = self.enriched_cache.borrow().as_ref().filter(|cache| {
+            cache.is_current(
+                self.watchlist_rev,
+                self.history_rev,
+                self.pool_rev,
+                self.watchlist_tab,
+            )
+        }) {
+            return hit.items.clone();
+        }
+        let visible = self.visible_watchlist();
+        let pool = self.enrichment_refs();
+        let items = watchlist_enriched_items(&visible, &pool, &self.history);
+        *self.enriched_cache.borrow_mut() = Some(EnrichedWatchlistCache {
+            watchlist_rev: self.watchlist_rev,
+            history_rev: self.history_rev,
+            pool_rev: self.pool_rev,
+            tab: self.watchlist_tab,
+            items: items.clone(),
+        });
+        items
+    }
+
     /// Borrowed enrichment refs for the B7d joins (issue #82): the
     /// display-filtered library + catalog vecs Home's hero matches
     /// against, without cloning the refs. Used by the Watchlist and
@@ -7604,9 +7743,7 @@ impl VistoraView {
             .into_any_element(),
             Page::Collection => self.render_collection_page(handlers, &watchlisted, cx),
             Page::Watchlist => {
-                let pool = self.enrichment_refs();
-                let visible = self.visible_watchlist();
-                let enriched = watchlist_enriched_items(&visible, &pool, &self.history);
+                let enriched = self.enriched_watchlist();
                 pages::watchlist::render(
                     &enriched,
                     self.watchlist_tab,
@@ -8358,6 +8495,7 @@ impl VistoraView {
             collections_service::list(),
             crate::moderation::admin_override(),
         );
+        self.collections_rev = self.collections_rev.wrapping_add(1);
         // Issue #65: ratings load only now that the PIN gate is
         // cleared (the gate was taken above), like the watchlist.
         self.ratings = visibility_service::visible_rating_items(
@@ -9139,10 +9277,11 @@ mod tests {
         should_autoplay_next_episode, should_record_outgoing_facts, snapshot_has_no_video,
         snapshot_is_empty, stall_should_flag, store_audio_track_pref, store_subtitle_delay_pref,
         store_subtitle_size_pref, toggle_autoplay_next_episode, watched_secs_since,
-        watchlist_enriched_items, ErrorSurface, PlayerCommand, PlayerSnapshot, PlayerUiState,
-        StatsCache, VisibleWatchlistCache, CHROME_ANIM, CHROME_IDLE_HIDE, COMMAND_DEBOUNCE,
-        IPC_DEDUP_WINDOW, IPC_KIND_BACK, IPC_KIND_FULLSCREEN, SEARCH_DEBOUNCE,
-        SIDEBAR_COLLAPSED_WIDTH_PX, SIDEBAR_EXPANDED_WIDTH_PX, STALL_POLL_THRESHOLD,
+        watchlist_enriched_items, CollectionSummariesCache, EnrichedWatchlistCache, ErrorSurface,
+        PlayerCommand, PlayerSnapshot, PlayerUiState, StatsCache, VisibleWatchlistCache,
+        CHROME_ANIM, CHROME_IDLE_HIDE, COMMAND_DEBOUNCE, IPC_DEDUP_WINDOW, IPC_KIND_BACK,
+        IPC_KIND_FULLSCREEN, SEARCH_DEBOUNCE, SIDEBAR_COLLAPSED_WIDTH_PX,
+        SIDEBAR_EXPANDED_WIDTH_PX, STALL_POLL_THRESHOLD,
     };
     use super::{
         history_service::HistoryItem, metadata_service, FallbackReason, MediaRef, WatchlistItem,
@@ -9183,6 +9322,70 @@ mod tests {
         );
         assert!(
             !cache.is_current(2, super::pages::watchlist::WatchlistTab::Recent),
+            "any other key must miss"
+        );
+    }
+
+    #[test]
+    fn collection_summaries_cache_is_current_only_for_the_same_keys() {
+        let cache = CollectionSummariesCache {
+            collections_rev: 3,
+            watchlist_rev: 5,
+            pool_rev: 7,
+            allow_override: false,
+            summaries: Vec::new(),
+        };
+        assert!(
+            cache.is_current(3, 5, 7, false),
+            "same collections/watchlist/pool revs + override hits"
+        );
+        assert!(
+            !cache.is_current(4, 5, 7, false),
+            "collections reload must miss"
+        );
+        assert!(
+            !cache.is_current(3, 6, 7, false),
+            "watchlist reload must miss"
+        );
+        assert!(!cache.is_current(3, 5, 8, false), "pool change must miss");
+        assert!(
+            !cache.is_current(3, 5, 7, true),
+            "admin override change must miss"
+        );
+        assert!(!cache.is_current(2, 4, 6, true), "any other key must miss");
+    }
+
+    #[test]
+    fn enriched_watchlist_cache_is_current_only_for_the_same_keys() {
+        let cache = EnrichedWatchlistCache {
+            watchlist_rev: 3,
+            history_rev: 5,
+            pool_rev: 7,
+            tab: super::pages::watchlist::WatchlistTab::Movies,
+            items: Vec::new(),
+        };
+        assert!(
+            cache.is_current(3, 5, 7, super::pages::watchlist::WatchlistTab::Movies),
+            "same watchlist/history/pool revs + tab hits"
+        );
+        assert!(
+            !cache.is_current(4, 5, 7, super::pages::watchlist::WatchlistTab::Movies),
+            "watchlist reload must miss"
+        );
+        assert!(
+            !cache.is_current(3, 6, 7, super::pages::watchlist::WatchlistTab::Movies),
+            "history reload must miss"
+        );
+        assert!(
+            !cache.is_current(3, 5, 8, super::pages::watchlist::WatchlistTab::Movies),
+            "pool change must miss"
+        );
+        assert!(
+            !cache.is_current(3, 5, 7, super::pages::watchlist::WatchlistTab::All),
+            "tab change must miss"
+        );
+        assert!(
+            !cache.is_current(2, 4, 6, super::pages::watchlist::WatchlistTab::Recent),
             "any other key must miss"
         );
     }
