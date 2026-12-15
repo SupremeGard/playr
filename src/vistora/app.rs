@@ -538,66 +538,15 @@ pub struct VistoraView {
     /// changes when history reloads or the UTC month rolls over.
     stats_cache: std::cell::RefCell<Option<StatsCache>>,
     history_state: LoadState,
-    library: Vec<MediaRef>,
+    /// Library scan + duplicates state (issue #84 slice 1: extracted
+    /// from this view; only the state lives in `LibraryState`, the
+    /// GPUI-spawning load/scan methods stay on the shell for now).
+    library_ctl: LibraryState,
     /// Bumped at every pool mutation (`library`, the trending/popular
     /// catalog vecs, `search_results`, `explore_catalog`); the
     /// pool-cache key for collection summaries and the enriched
     /// watchlist — see `summaries_cache` / `enriched_cache`.
     pool_rev: u64,
-    library_dirs: Vec<String>,
-    library_state: LoadState,
-    /// Stale-completion guard for library scans: bumped on every
-    /// `load_library` start; completions capturing an old value are
-    /// no-ops (issue #49, mirroring `explore_generation`).
-    library_generation: u64,
-    /// What the latest completed scan could not cover (missing or
-    /// unreadable configured folders, depth-cap hits), rendered as
-    /// one line on the Library page instead of the empty state.
-    library_scan_report: library_service::ScanReport,
-    /// Running counts from the in-flight library scan (issue #60),
-    /// fed by a bounded polling task while `library_state` is
-    /// `Loading`; reset when a scan completes or is cancelled.
-    library_scan_progress: library_service::ScanProgress,
-    /// Cancellation token of the in-flight library scan (issue #60):
-    /// `Some` only between `load_library` start and its completion
-    /// applying. The Library page's Cancel button cancels it; the
-    /// walk then stops and its completion keeps the previous library
-    /// contents and previous on-disk index untouched.
-    library_scan_cancel: Option<library_service::CancelToken>,
-    /// Per-file sizes from the latest completed scan (issue #62),
-    /// keyed by each library ref's id; feeds duplicate grouping
-    /// without any render-path filesystem access. Replaced only by a
-    /// completed scan (a cancelled scan keeps the previous map).
-    library_sizes: BTreeMap<String, u64>,
-    /// Whether the Library page shows the Duplicates view instead of
-    /// the poster grid (issue #62). Session-only view state, like
-    /// the sidebar collapse; the persisted opt-in is
-    /// `UserSettings::hash_duplicates`.
-    duplicate_view: bool,
-    /// In-memory validated content hashes by member path
-    /// (issue #62): never persisted, revalidated against each
-    /// member's scan stamp at grouping time, and pruned of stale
-    /// entries whenever a scan completes.
-    duplicate_hashes: library_service::HashCache,
-    /// Whether an opt-in hashing job is currently running.
-    duplicate_hash_running: bool,
-    /// Latest mirrored progress of the running hashing job.
-    duplicate_hash_progress: library_service::HashProgress,
-    /// Stale-completion guard for hashing jobs (issue #62), bumped
-    /// on every job start and toggle-off.
-    duplicate_hash_generation: u64,
-    /// Cancellation token of the running hashing job, if any.
-    duplicate_hash_cancel: Option<library_service::CancelToken>,
-    /// Latest hashing outcome line for the Duplicates view
-    /// (blocked-by-playback, cancelled, complete, …).
-    duplicate_hash_message: Option<String>,
-    /// Shared playback block for the hashing job (issue #62):
-    /// mirrors `player_webview.is_some()` (updated at the three
-    /// assignment sites) so the background hasher — which cannot
-    /// read view state — aborts promptly if playback starts
-    /// mid-job. The shell additionally refuses to START a job while
-    /// a session is active.
-    duplicate_hash_playback_blocked: std::sync::Arc<AtomicBool>,
 
     search_state: SearchState,
     search_results: Vec<MediaRef>,
@@ -2190,6 +2139,72 @@ struct ProfileInputs {
     pin_confirm: Entity<InputState>,
 }
 
+/// Library scan + duplicates state (issue #84 slice 1: extracted
+/// verbatim from VistoraView; GPUI-spawning load/scan methods stay
+/// on the shell for now, this struct owns only the state).
+#[derive(Debug)]
+#[allow(
+    clippy::struct_field_names,
+    reason = "field names extracted verbatim from VistoraView (issue #84 slice 1)"
+)]
+struct LibraryState {
+    library: Vec<MediaRef>,
+    library_dirs: Vec<String>,
+    library_state: LoadState,
+    /// Stale-completion guard for library scans: bumped on every
+    /// `load_library` start; completions capturing an old value are
+    /// no-ops (issue #49, mirroring `explore_generation`).
+    library_generation: u64,
+    /// What the latest completed scan could not cover (missing or
+    /// unreadable configured folders, depth-cap hits), rendered as
+    /// one line on the Library page instead of the empty state.
+    library_scan_report: library_service::ScanReport,
+    /// Running counts from the in-flight library scan (issue #60),
+    /// fed by a bounded polling task while `library_state` is
+    /// `Loading`; reset when a scan completes or is cancelled.
+    library_scan_progress: library_service::ScanProgress,
+    /// Cancellation token of the in-flight library scan (issue #60):
+    /// `Some` only between `load_library` start and its completion
+    /// applying. The Library page's Cancel button cancels it; the
+    /// walk then stops and its completion keeps the previous library
+    /// contents and previous on-disk index untouched.
+    library_scan_cancel: Option<library_service::CancelToken>,
+    /// Per-file sizes from the latest completed scan (issue #62),
+    /// keyed by each library ref's id; feeds duplicate grouping
+    /// without any render-path filesystem access. Replaced only by a
+    /// completed scan (a cancelled scan keeps the previous map).
+    library_sizes: BTreeMap<String, u64>,
+    /// Whether the Library page shows the Duplicates view instead of
+    /// the poster grid (issue #62). Session-only view state, like
+    /// the sidebar collapse; the persisted opt-in is
+    /// `UserSettings::hash_duplicates`.
+    duplicate_view: bool,
+    /// In-memory validated content hashes by member path
+    /// (issue #62): never persisted, revalidated against each
+    /// member's scan stamp at grouping time, and pruned of stale
+    /// entries whenever a scan completes.
+    duplicate_hashes: library_service::HashCache,
+    /// Whether an opt-in hashing job is currently running.
+    duplicate_hash_running: bool,
+    /// Latest mirrored progress of the running hashing job.
+    duplicate_hash_progress: library_service::HashProgress,
+    /// Stale-completion guard for hashing jobs (issue #62), bumped
+    /// on every job start and toggle-off.
+    duplicate_hash_generation: u64,
+    /// Cancellation token of the running hashing job, if any.
+    duplicate_hash_cancel: Option<library_service::CancelToken>,
+    /// Latest hashing outcome line for the Duplicates view
+    /// (blocked-by-playback, cancelled, complete, …).
+    duplicate_hash_message: Option<String>,
+    /// Shared playback block for the hashing job (issue #62):
+    /// mirrors `player_webview.is_some()` (updated at the three
+    /// assignment sites) so the background hasher — which cannot
+    /// read view state — aborts promptly if playback starts
+    /// mid-job. The shell additionally refuses to START a job while
+    /// a session is active.
+    duplicate_hash_playback_blocked: std::sync::Arc<AtomicBool>,
+}
+
 /// Memoized [`stats_service::StatsSnapshot`] for `stats_now`
 /// (issue #82): current only for the `history_rev` and UTC month it
 /// was computed in.
@@ -2610,27 +2625,29 @@ impl VistoraView {
             } else {
                 LoadState::Loading
             },
-            library: Vec::new(),
-            pool_rev: 0,
-            library_dirs: Vec::new(),
-            library_state: if pin_locked {
-                LoadState::Ready
-            } else {
-                LoadState::Loading
+            library_ctl: LibraryState {
+                library: Vec::new(),
+                library_dirs: Vec::new(),
+                library_state: if pin_locked {
+                    LoadState::Ready
+                } else {
+                    LoadState::Loading
+                },
+                library_generation: 0,
+                library_scan_report: library_service::ScanReport::default(),
+                library_scan_progress: library_service::ScanProgress::default(),
+                library_scan_cancel: None,
+                library_sizes: BTreeMap::new(),
+                duplicate_view: false,
+                duplicate_hashes: library_service::HashCache::new(),
+                duplicate_hash_running: false,
+                duplicate_hash_progress: library_service::HashProgress::default(),
+                duplicate_hash_generation: 0,
+                duplicate_hash_cancel: None,
+                duplicate_hash_message: None,
+                duplicate_hash_playback_blocked: std::sync::Arc::new(AtomicBool::new(false)),
             },
-            library_generation: 0,
-            library_scan_report: library_service::ScanReport::default(),
-            library_scan_progress: library_service::ScanProgress::default(),
-            library_scan_cancel: None,
-            library_sizes: BTreeMap::new(),
-            duplicate_view: false,
-            duplicate_hashes: library_service::HashCache::new(),
-            duplicate_hash_running: false,
-            duplicate_hash_progress: library_service::HashProgress::default(),
-            duplicate_hash_generation: 0,
-            duplicate_hash_cancel: None,
-            duplicate_hash_message: None,
-            duplicate_hash_playback_blocked: std::sync::Arc::new(AtomicBool::new(false)),
+            pool_rev: 0,
             search_state: SearchState::Idle,
             search_results: Vec::new(),
             search_revision: 0,
@@ -3077,15 +3094,15 @@ impl VistoraView {
             // surface replaces the shell, so this is defense in depth).
             // This guard also covers the library index: no index file
             // is read or written while locked (issue #60).
-            self.library_state = LoadState::Ready;
+            self.library_ctl.library_state = LoadState::Ready;
             return;
         }
         // Set here (not only by callers) so every entry path — boot,
         // rescan, palette, PIN unlock — drives the progress polling
         // task and the page's scanning state identically.
-        self.library_state = LoadState::Loading;
-        self.library_generation += 1;
-        let generation = self.library_generation;
+        self.library_ctl.library_state = LoadState::Loading;
+        self.library_ctl.library_generation += 1;
+        let generation = self.library_ctl.library_generation;
         let settings_dirs = self.settings.library_dirs.clone();
         let allow_override = crate::moderation::admin_override();
         // Issue #60: fresh cancel token + progress cell for this scan.
@@ -3093,8 +3110,8 @@ impl VistoraView {
         // executor; a bounded polling task (below) mirrors them into
         // view state, exiting as soon as the scan settles.
         let cancel = library_service::CancelToken::new();
-        self.library_scan_cancel = Some(cancel.clone());
-        self.library_scan_progress = library_service::ScanProgress::default();
+        self.library_ctl.library_scan_cancel = Some(cancel.clone());
+        self.library_ctl.library_scan_progress = library_service::ScanProgress::default();
         let shared_progress = std::sync::Arc::new(std::sync::Mutex::new(
             library_service::ScanProgress::default(),
         ));
@@ -3106,16 +3123,18 @@ impl VistoraView {
                     .await;
                 let keep_polling = this
                     .update(cx, |view, cx| {
-                        if !library_generation_is_current(generation, view.library_generation)
-                            || view.library_state != LoadState::Loading
+                        if !library_generation_is_current(
+                            generation,
+                            view.library_ctl.library_generation,
+                        ) || view.library_ctl.library_state != LoadState::Loading
                         {
                             return false;
                         }
                         let snapshot = *poll_progress
                             .lock()
                             .unwrap_or_else(std::sync::PoisonError::into_inner);
-                        if snapshot != view.library_scan_progress {
-                            view.library_scan_progress = snapshot;
+                        if snapshot != view.library_ctl.library_scan_progress {
+                            view.library_ctl.library_scan_progress = snapshot;
                             cx.notify();
                         }
                         true
@@ -3149,26 +3168,26 @@ impl VistoraView {
                 })
                 .await;
             let _ = this.update(cx, |view, cx| {
-                if !library_generation_is_current(generation, view.library_generation) {
+                if !library_generation_is_current(generation, view.library_ctl.library_generation) {
                     return; // stale scan; a fresher load owns the page
                 }
-                view.library_scan_cancel = None;
-                view.library_scan_progress = library_service::ScanProgress::default();
+                view.library_ctl.library_scan_cancel = None;
+                view.library_ctl.library_scan_progress = library_service::ScanProgress::default();
                 match outcome {
                     library_service::IndexedScanOutcome::Complete(items, scan_report, sizes) => {
-                        view.library_dirs = dirs;
-                        view.library = items;
+                        view.library_ctl.library_dirs = dirs;
+                        view.library_ctl.library = items;
                         view.bump_pool_rev();
-                        view.library_sizes = sizes;
-                        view.library_scan_report = scan_report;
+                        view.library_ctl.library_sizes = sizes;
+                        view.library_ctl.library_scan_report = scan_report;
                         // Issue #62: duplicate groups derive from the
                         // fresh library/sizes on every render, and
                         // hashes whose stamp no longer matches (file
                         // touched/resized/vanished) are dropped now.
                         library_service::prune_stale_hashes(
-                            &mut view.duplicate_hashes,
-                            &view.library,
-                            &view.library_sizes,
+                            &mut view.library_ctl.duplicate_hashes,
+                            &view.library_ctl.library,
+                            &view.library_ctl.library_sizes,
                         );
                     }
                     library_service::IndexedScanOutcome::Cancelled => {
@@ -3177,7 +3196,7 @@ impl VistoraView {
                         view.set_status("Library scan cancelled — showing the previous results.");
                     }
                 }
-                view.library_state = LoadState::Ready;
+                view.library_ctl.library_state = LoadState::Ready;
                 cx.notify();
             });
         });
@@ -3189,7 +3208,7 @@ impl VistoraView {
     /// `Cancelled` arm above (previous contents kept); this only
     /// flips the flag — it never blocks the UI thread.
     fn cancel_library_scan(&mut self, cx: &mut Context<Self>) {
-        if let Some(token) = &self.library_scan_cancel {
+        if let Some(token) = &self.library_ctl.library_scan_cancel {
             token.cancel();
         }
         cx.notify();
@@ -3202,7 +3221,8 @@ impl VistoraView {
     /// an existing `Some`, so the flag stays set). The background
     /// hasher polls this flag and aborts mid-job if playback starts.
     fn set_duplicate_hash_playback_blocked(&self, blocked: bool) {
-        self.duplicate_hash_playback_blocked
+        self.library_ctl
+            .duplicate_hash_playback_blocked
             .store(blocked, Ordering::Relaxed);
     }
 
@@ -3222,7 +3242,7 @@ impl VistoraView {
         if self.pin_gate.is_some() {
             return;
         }
-        self.duplicate_view = !self.duplicate_view;
+        self.library_ctl.duplicate_view = !self.library_ctl.duplicate_view;
         cx.notify();
     }
 
@@ -3241,13 +3261,15 @@ impl VistoraView {
         if self.settings.hash_duplicates {
             self.start_duplicate_hashing(cx);
         } else {
-            let was_running = self.duplicate_hash_running;
-            self.duplicate_hash_generation = self.duplicate_hash_generation.saturating_add(1);
-            if let Some(token) = self.duplicate_hash_cancel.take() {
+            let was_running = self.library_ctl.duplicate_hash_running;
+            self.library_ctl.duplicate_hash_generation =
+                self.library_ctl.duplicate_hash_generation.saturating_add(1);
+            if let Some(token) = self.library_ctl.duplicate_hash_cancel.take() {
                 token.cancel();
             }
-            self.duplicate_hash_running = false;
-            self.duplicate_hash_message = was_running.then(|| "Hashing cancelled.".to_string());
+            self.library_ctl.duplicate_hash_running = false;
+            self.library_ctl.duplicate_hash_message =
+                was_running.then(|| "Hashing cancelled.".to_string());
         }
         cx.notify();
     }
@@ -3256,7 +3278,7 @@ impl VistoraView {
     /// the running job, or starts one when idle. The start itself
     /// re-checks every guard (opt-in, playback, scan state).
     fn hash_duplicate_action(&mut self, cx: &mut Context<Self>) {
-        if self.duplicate_hash_running {
+        if self.library_ctl.duplicate_hash_running {
             self.cancel_duplicate_hashing(cx);
         } else {
             self.start_duplicate_hashing(cx);
@@ -3268,7 +3290,7 @@ impl VistoraView {
     /// generation-current) applies the partial hashes plus the
     /// cancelled line.
     fn cancel_duplicate_hashing(&mut self, cx: &mut Context<Self>) {
-        if let Some(token) = &self.duplicate_hash_cancel {
+        if let Some(token) = &self.library_ctl.duplicate_hash_cancel {
             token.cancel();
         }
         cx.notify();
@@ -3287,49 +3309,52 @@ impl VistoraView {
         if self.pin_gate.is_some() || self.profile_boot_error.is_some() {
             return;
         }
-        if !self.settings.hash_duplicates || self.duplicate_hash_running {
+        if !self.settings.hash_duplicates || self.library_ctl.duplicate_hash_running {
             return;
         }
         if self.player_webview.is_some() {
-            self.duplicate_hash_message = Some(
+            self.library_ctl.duplicate_hash_message = Some(
                 "Hashing will not run while playback is active \u{2014} stop playback, then choose Hash candidates."
                     .to_string(),
             );
             cx.notify();
             return;
         }
-        if self.library_state == LoadState::Loading {
-            self.duplicate_hash_message =
+        if self.library_ctl.library_state == LoadState::Loading {
+            self.library_ctl.duplicate_hash_message =
                 Some("Wait for the library scan to finish, then hash candidates.".to_string());
             cx.notify();
             return;
         }
         let groups = library_service::group_duplicates(
-            &self.library,
-            &self.library_sizes,
-            &self.duplicate_hashes,
+            &self.library_ctl.library,
+            &self.library_ctl.library_sizes,
+            &self.library_ctl.duplicate_hashes,
         );
-        let targets = library_service::duplicate_hash_targets(&groups, &self.duplicate_hashes);
+        let targets =
+            library_service::duplicate_hash_targets(&groups, &self.library_ctl.duplicate_hashes);
         if targets.is_empty() {
-            self.duplicate_hash_message =
+            self.library_ctl.duplicate_hash_message =
                 Some("No same-size duplicate candidates to hash.".to_string());
             cx.notify();
             return;
         }
         let total = targets.len();
-        self.duplicate_hash_generation = self.duplicate_hash_generation.saturating_add(1);
-        let generation = self.duplicate_hash_generation;
+        self.library_ctl.duplicate_hash_generation =
+            self.library_ctl.duplicate_hash_generation.saturating_add(1);
+        let generation = self.library_ctl.duplicate_hash_generation;
         let cancel = library_service::CancelToken::new();
-        self.duplicate_hash_cancel = Some(cancel.clone());
-        self.duplicate_hash_running = true;
-        self.duplicate_hash_message = None;
-        self.duplicate_hash_progress = library_service::HashProgress {
+        self.library_ctl.duplicate_hash_cancel = Some(cancel.clone());
+        self.library_ctl.duplicate_hash_running = true;
+        self.library_ctl.duplicate_hash_message = None;
+        self.library_ctl.duplicate_hash_progress = library_service::HashProgress {
             completed: 0,
             total,
         };
-        let shared_progress =
-            std::sync::Arc::new(std::sync::Mutex::new(self.duplicate_hash_progress));
-        let blocked = std::sync::Arc::clone(&self.duplicate_hash_playback_blocked);
+        let shared_progress = std::sync::Arc::new(std::sync::Mutex::new(
+            self.library_ctl.duplicate_hash_progress,
+        ));
+        let blocked = std::sync::Arc::clone(&self.library_ctl.duplicate_hash_playback_blocked);
         self.spawn_duplicate_hash_progress_poller(cx, generation, shared_progress.clone());
         let task = cx.spawn(async move |this, cx| {
             let outcome = cx
@@ -3372,16 +3397,16 @@ impl VistoraView {
                 .update(cx, |view, cx| {
                     if !duplicate_hash_generation_is_current(
                         generation,
-                        view.duplicate_hash_generation,
-                    ) || !view.duplicate_hash_running
+                        view.library_ctl.duplicate_hash_generation,
+                    ) || !view.library_ctl.duplicate_hash_running
                     {
                         return false;
                     }
                     let snapshot = *shared_progress
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    if snapshot != view.duplicate_hash_progress {
-                        view.duplicate_hash_progress = snapshot;
+                    if snapshot != view.library_ctl.duplicate_hash_progress {
+                        view.library_ctl.duplicate_hash_progress = snapshot;
                         cx.notify();
                     }
                     true
@@ -3404,25 +3429,30 @@ impl VistoraView {
         outcome: library_service::HashJobOutcome,
         total: usize,
     ) {
-        if !duplicate_hash_generation_is_current(generation, self.duplicate_hash_generation) {
+        if !duplicate_hash_generation_is_current(
+            generation,
+            self.library_ctl.duplicate_hash_generation,
+        ) {
             return;
         }
-        self.duplicate_hash_running = false;
-        self.duplicate_hash_cancel = None;
-        self.duplicate_hash_progress = library_service::HashProgress {
+        self.library_ctl.duplicate_hash_running = false;
+        self.library_ctl.duplicate_hash_cancel = None;
+        self.library_ctl.duplicate_hash_progress = library_service::HashProgress {
             completed: outcome.completed_files,
             total,
         };
         let hashed = outcome.hashes.len();
         for hash in outcome.hashes {
-            self.duplicate_hashes.insert(hash.path.clone(), hash);
+            self.library_ctl
+                .duplicate_hashes
+                .insert(hash.path.clone(), hash);
         }
         library_service::prune_stale_hashes(
-            &mut self.duplicate_hashes,
-            &self.library,
-            &self.library_sizes,
+            &mut self.library_ctl.duplicate_hashes,
+            &self.library_ctl.library,
+            &self.library_ctl.library_sizes,
         );
-        self.duplicate_hash_message = Some(if outcome.cancelled {
+        self.library_ctl.duplicate_hash_message = Some(if outcome.cancelled {
             format!("Hashing cancelled \u{2014} {hashed} of {total} files hashed.")
         } else if outcome.aborted_for_playback {
             format!(
@@ -3827,7 +3857,7 @@ impl VistoraView {
     fn collection_pool_index(&self) -> std::collections::HashMap<&str, &MediaRef> {
         let mut index = std::collections::HashMap::new();
         for pool in [
-            &self.library,
+            &self.library_ctl.library,
             &self.trending_movies,
             &self.trending_tv,
             &self.popular_movies,
@@ -4123,7 +4153,7 @@ impl VistoraView {
         // unavailable so it stops presenting as playable. One stat;
         // the same probe class other handlers already run here.
         if let Some(reason) = library_service::missing_local_file_reason(media) {
-            mark_unavailable_by_id(&mut self.library, &media.id);
+            mark_unavailable_by_id(&mut self.library_ctl.library, &media.id);
             mark_unavailable_by_id(&mut self.search_results, &media.id);
             if let Some(selected) = self.selected.as_mut() {
                 let selected = std::slice::from_mut(selected);
@@ -7133,8 +7163,8 @@ impl VistoraView {
             PaletteAction::ScanLibrary => {
                 // Same guard as the Library page's rescan button: never
                 // overlap a scan already in flight.
-                if self.library_state != LoadState::Loading {
-                    self.library_state = LoadState::Loading;
+                if self.library_ctl.library_state != LoadState::Loading {
+                    self.library_ctl.library_state = LoadState::Loading;
                     self.load_library(cx);
                 }
                 self.focus_prior_or_root(prior, window, cx);
@@ -7528,7 +7558,8 @@ impl VistoraView {
     /// against, without cloning the refs. Used by the Watchlist and
     /// Continue Watching arms.
     fn enrichment_refs(&self) -> Vec<&MediaRef> {
-        self.library
+        self.library_ctl
+            .library
             .iter()
             .chain(&self.trending_movies)
             .chain(&self.trending_tv)
@@ -7549,8 +7580,8 @@ impl VistoraView {
         let watched_keys = history_service::completed_watched_keys(&self.history);
         let stats = self.stats_now();
         pages::explore::render(
-            &self.library,
-            &self.library_state,
+            &self.library_ctl.library,
+            &self.library_ctl.library_state,
             self.catalog_filters.clone(),
             &watched_keys,
             &self.settings.filter_presets,
@@ -7689,7 +7720,7 @@ impl VistoraView {
                 let collection_summaries = self.collection_summaries_now();
                 pages::home::render(
                     &self.history,
-                    &self.library,
+                    &self.library_ctl.library,
                     &self.trending_movies,
                     &self.trending_tv,
                     &self.popular_movies,
@@ -7810,21 +7841,21 @@ impl VistoraView {
                 // (moderation-filtered, PIN-gated) library vec plus
                 // scan sizes and in-memory hashes — pure, no IO, and
                 // only computed while the Duplicates view shows.
-                let duplicate_groups = if self.duplicate_view {
+                let duplicate_groups = if self.library_ctl.duplicate_view {
                     library_service::group_duplicates(
-                        &self.library,
-                        &self.library_sizes,
-                        &self.duplicate_hashes,
+                        &self.library_ctl.library,
+                        &self.library_ctl.library_sizes,
+                        &self.library_ctl.duplicate_hashes,
                     )
                 } else {
                     Vec::new()
                 };
                 pages::library::render(
-                    &self.library_dirs,
-                    &self.library,
-                    &self.library_state,
-                    &self.library_scan_report,
-                    &self.library_scan_progress,
+                    &self.library_ctl.library_dirs,
+                    &self.library_ctl.library,
+                    &self.library_ctl.library_state,
+                    &self.library_ctl.library_scan_report,
+                    &self.library_ctl.library_scan_progress,
                     &self.catalog_filters,
                     &history_service::completed_watched_keys(&self.history),
                     &history_service::completed_episode_coords(&self.history),
@@ -7843,12 +7874,12 @@ impl VistoraView {
                     handlers.rescan_library.clone(),
                     handlers.cancel_library_scan.clone(),
                     &pages::library::DuplicatesView {
-                        showing: self.duplicate_view,
+                        showing: self.library_ctl.duplicate_view,
                         groups: &duplicate_groups,
                         hash_enabled: self.settings.hash_duplicates,
-                        hash_running: self.duplicate_hash_running,
-                        hash_progress: self.duplicate_hash_progress,
-                        hash_message: self.duplicate_hash_message.as_deref(),
+                        hash_running: self.library_ctl.duplicate_hash_running,
+                        hash_progress: self.library_ctl.duplicate_hash_progress,
+                        hash_message: self.library_ctl.duplicate_hash_message.as_deref(),
                         on_toggle_view: handlers.toggle_duplicate_view.clone(),
                         on_toggle_hashing: handlers.toggle_hash_duplicates.clone(),
                         on_hash_action: handlers.hash_duplicate_action.clone(),
@@ -8128,8 +8159,8 @@ impl VistoraView {
                     // The button is disabled while a scan runs; stay
                     // guarded here too so a stray activation can never
                     // spawn a second overlapping scan.
-                    if view.library_state != LoadState::Loading {
-                        view.library_state = LoadState::Loading;
+                    if view.library_ctl.library_state != LoadState::Loading {
+                        view.library_ctl.library_state = LoadState::Loading;
                         view.load_library(cx);
                         cx.notify();
                     }
@@ -9012,7 +9043,7 @@ impl VistoraView {
                 } else {
                     "Settings saved"
                 });
-                self.library_state = LoadState::Loading;
+                self.library_ctl.library_state = LoadState::Loading;
                 self.load_library(cx);
             }
             Err(message) => {
