@@ -508,12 +508,6 @@ impl StatusMessage {
 
 /// Retained tasks (search/load/playback). Dropping a `Task` cancels it, so
 /// they live here for the view's lifetime.
-// The bools are independent shell flags (sidebar collapsed, player
-// polling, player fullscreen), not a state machine.
-#[allow(
-    clippy::struct_excessive_bools,
-    reason = "independent shell flags, not interrelated states"
-)]
 pub struct VistoraView {
     page: Page,
     collapsed: bool,
@@ -607,195 +601,16 @@ pub struct VistoraView {
     /// beside the state files; blank resolves to the default.
     settings_backup_path: Entity<InputState>,
     player_state: PlayerUiState,
-    /// Session-ended latch: set by an `ended` bridge snapshot (see
-    /// [`reconcile_player_snapshot_fields`]), cleared by an
-    /// `ended=false` snapshot (replay/seek-back) and on every
-    /// session start/`close_player`. View-side because
-    /// `PlayerUiState` has no completed field; the autoplay-next
-    /// consumer (`maybe_autoplay_next_episode`, issue #25) reads the
-    /// false→true transition of this latch.
-    /// Completion itself surfaces via `player_state.playing`/
-    /// `buffering` (both false while latched).
-    player_completed: bool,
-    /// Instant the current embedded session started (issue #53): set
-    /// in `open_embedded_player_url`'s tail on every session start,
-    /// cleared by `close_player` and by the non-embedded presentations
-    /// that reset `player_completed`. `close_player` derives the
-    /// session's `watched_secs` from it; `None` means session timing
-    /// is unavailable and records `0`, never a guess.
-    player_session_started_at: Option<Instant>,
-    /// Serve generation for which autoplay-next was already consumed
-    /// (issue #25): set when a completion commits to resolving the
-    /// next episode, before the latch is cleared / the next play
-    /// starts, so re-polled `ended=true` snapshots cannot loop.
-    /// Compared against `serve_generation` (see
-    /// [`autoplay_generation_consumed`]); cleared by the polling
-    /// caller whenever the completion latch is false (replay).
-    autoplay_consumed_generation: Option<u64>,
-    /// Verified next episode counting down on the Up-Next card
-    /// (issue #67): armed by `maybe_autoplay_next_episode` instead
-    /// of playing instantly when `autoplay_countdown_secs > 0`,
-    /// fired by the poll tick at its deadline or by Play-now, and
-    /// cleared by Cancel/Esc, any new play (`play_media`), and
-    /// `close_player`. Its `player_state.up_next` twin is display
-    /// only; this field is authoritative.
-    up_next_pending: Option<UpNextPending>,
-    /// Last page-reported `playbackRate` (issue #36: also mirrors
-    /// `player_state.speed`, seeded from settings at session start
-    /// and driven by the CycleSpeed button via bridge `setSpeed`).
-    player_rate: f32,
-    /// Initial-prefs apply stage for a fresh player page (issue #36):
-    /// `0` = nothing pending, `1` = seeded prefs not yet sent to the
-    /// new page, `2` = sent, awaiting the first post-apply snapshot
-    /// (whose volume/rate must reconcile normally). Prevents the
-    /// fresh element's `1.0` defaults from overwriting the seeded UI
-    /// state for one poll before the apply lands.
-    player_prefs_apply_stage: u8,
-    /// Pending stored audio-track seed (issue #55): set at session
-    /// start when a preference is stored, applied on the first poll
-    /// whose snapshot reports a positive track count (see
-    /// `seeded_audio_track`), then cleared. Unknown counts keep it
-    /// pending without applying anything; cleared by `close_player`.
-    player_audio_track_seed_pending: bool,
-    /// Page Back/OpenExternal returns to after playback (#38):
-    /// captured in `play_media` when playback starts from a
-    /// non-Player page (autoplay/next-episode supersedes from the
-    /// Player page keep the original origin); `None` resolves to
-    /// Home. Taken (one-shot) by the Back/OpenExternal handlers.
-    player_return_page: Option<Page>,
-    /// True while an external-player launch is in flight (set by
-    /// `play_external` before spawning, cleared by its `Finished`
-    /// handler on success and error alike): re-entry — e.g. an
-    /// `OpenExternal` double-click — is a no-op, so no duplicate
-    /// player processes spawn.
-    external_launch_in_progress: bool,
-    /// One-shot resume handshake for the `OpenExternal` fallback: the
-    /// arm captures `player_state.position_secs` here *before*
-    /// `close_player` resets it, and `play_external` `take()`s it into
-    /// `PlayRequest::start_position_secs`. When it is `None` (fresh
-    /// plays), `play_external` falls back to the saved history resume
-    /// position for the title instead.
-    pending_fallback_position: Option<f64>,
-    /// Resume position (seconds) for the current embedded-player
-    /// session, looked up from history in `open_embedded_player_url`'s
-    /// common tail. Applied (and cleared) by `start_player_polling` on
-    /// the first poll that reports a positive duration: seeked to when
-    /// comfortably before the end, dropped when near the end. Cleared
-    /// also by `close_player`.
-    pending_resume_secs: Option<f64>,
-    player_media: Option<MediaRef>,
-    player_webview: Option<Entity<gpui_webview::WebView>>,
-    player_polling: bool,
-    /// Receiver for page-side IPC commands from the embedded
-    /// player's `wry` handler (see `open_embedded_player_url`).
-    /// `Some` only between a fresh WebView build and
-    /// [`Self::start_player_ipc_task`], which `take()`s it into the
-    /// drain task — so a second starter call (WebView reuse) is a
-    /// no-op. `None` again after `close_player`.
-    player_ipc_rx: Option<std::sync::Arc<std::sync::Mutex<mpsc::Receiver<String>>>>,
-    /// Last `esc` / `fs` gesture counters seen via polling
-    /// snapshots (see [`PlayerSnapshot::esc_seq`]). Reset to `0` on
-    /// every (re)load in `open_embedded_player_url`, matching the
-    /// fresh page-side counters, so the first poll is a baseline and
-    /// never fires spuriously.
-    last_esc_seq: u64,
-    last_fs_seq: u64,
-    /// Issue #67 counterparts for the `spd` / `nxt` / `prv` bridge
-    /// counters, same baseline/reset discipline as `esc`/`fs`.
-    last_spd_seq: u64,
-    last_nxt_seq: u64,
-    last_prv_seq: u64,
-    /// Last IPC-executed player command as `(kind, instant)` —
-    /// kind `0` = Escape/Back gesture family, `1` = Fullscreen,
-    /// `2` = speed cycle, `3` = next episode, `4` = previous
-    /// episode (issue #67; see the `IPC_KIND_*` consts). Lets the
-    /// polling fallback suppress re-firing a gesture the IPC path
-    /// already executed ([`ipc_recent`]).
-    last_ipc_at: Option<(u8, Instant)>,
-    /// Last executed Escape/Back / Fullscreen command instants, for
-    /// the host-level debounce in `handle_player_command`: one
-    /// physical Esc/F press can be delivered twice (IPC fast path +
-    /// polling counter fallback, in either arrival order), and
-    /// executing both turned a single Esc into "exit fullscreen AND
-    /// close player". Escape and Back share the `last_back_at`
-    /// slot, so a duplicate delivery across that family is likewise
-    /// collapsed. Any repeat within [`COMMAND_DEBOUNCE`] is dropped.
-    last_back_at: Option<Instant>,
-    last_fullscreen_at: Option<Instant>,
-    /// Issue #67 host debounce slots, same dual-delivery rationale
-    /// as Esc/Fullscreen above: speed-cycle presses share one slot,
-    /// next/previous episode share another (the episode-nav family,
-    /// like Escape/Back). A deliberate repeat within
-    /// [`COMMAND_DEBOUNCE`] is dropped — the documented tradeoff
-    /// for exactly-once delivery across the IPC + polling paths.
-    last_cycle_speed_at: Option<Instant>,
-    last_episode_nav_at: Option<Instant>,
-    /// Whether the player page is in OS fullscreen (video-only
-    /// layout: no title bar, topbar, status strip, or sidebar).
-    /// Synced against `window.is_fullscreen()` in `render` so a
-    /// window-manager exit can't leave it stale.
-    player_fullscreen: bool,
-    /// When `player_fullscreen` last changed by our own toggle.
-    /// `Window::is_fullscreen` only updates once the window manager
-    /// answers the toggle request, so the sync in
-    /// `sync_fullscreen_layout` trusts our flag until this is older
-    /// than the grace period (and only then reconciles a
-    /// WM-initiated exit).
-    fullscreen_set_at: Option<Instant>,
-    /// Transport-chrome show/hide animation phase (fullscreen idle
-    /// auto-hide animates height+opacity instead of jumping).
-    chrome_phase: ChromePhase,
-    /// Last pointer activity (GPUI mouse-move over chrome, or the
-    /// WebView bridge's JS idle report via polling). Drives the
-    /// fullscreen transport-bar auto-hide.
-    last_pointer_activity: Instant,
-    /// Last page-reported keydown (`lastKey` in the bridge state),
-    /// for change logging in polling diagnostics.
-    last_page_key: String,
-    /// Last GPUI mouse position seen, to ignore no-op move events.
-    last_mouse_pos: Option<gpui_kit::Point<gpui_kit::Pixels>>,
-    served_player: Option<playback_service::ServeCloseHandle>,
-    /// Live torrent stats cell of the current served session
-    /// (issue #68): set/cleared everywhere `served_player` is, and
-    /// read (snapshot only) at diagnostics-collect time.
-    served_live_stats: Option<playback_service::LiveStatsCell>,
-    /// Last fresh WebView build outcome this session (issue #68):
-    /// `NotAttempted` until the first integrated play builds one.
-    webview_build_outcome: diagnostics_service::WebViewBuildOutcome,
+    /// Playback-session state (issue #84 slice 6: extracted
+    /// from this view; only the state lives in
+    /// `PlayerShellState`, the GPUI-spawning
+    /// playback/polling/IPC methods stay on the shell for
+    /// now).
+    player_ctl: PlayerShellState,
     /// Pending Storage confirmation (issue #68).
     storage_confirm: Option<pages::settings::StorageConfirm>,
     /// Last storage-operation result line (issue #68).
     storage_message: Option<String>,
-    /// Successful local-remux output currently being played by the
-    /// embedded player, if any. Created under
-    /// `temp_dir()/playr-remux/` by `remux_service::remux_local_file`;
-    /// deleted (best-effort) when the session ends — `close_player`,
-    /// a superseding play, or quit — via
-    /// `remux_service::cleanup_remux_output`, so a remuxed copy
-    /// does not consume disk for the rest of the machine's uptime.
-    remuxed_player_path: Option<std::path::PathBuf>,
-    /// Embedded-player HTML written for the current play, if any.
-    /// Unique per play (`player_html_path`, issue #17); tracked like
-    /// `remuxed_player_path` so the previous play's file is deleted
-    /// when a new play supersedes it and the current one on
-    /// close/quit — unique names would otherwise leak one file per
-    /// play in `/tmp` for the machine's uptime.
-    tracked_player_html_path: Option<std::path::PathBuf>,
-    /// Language tag of the current session's subtitle track, when
-    /// tagged (solely for the remembered-pref derivation at close).
-    player_subtitle_lang: Option<String>,
-    /// Whether the user explicitly touched any subtitle control
-    /// (toggle/delay/size) this session. Only then does close
-    /// record a subtitle pref — an auto-chosen track alone records
-    /// nothing (see `subtitle_service::explicit_subtitle_pref`).
-    player_subtitle_explicit: bool,
-    /// Shared async-completion guard (see
-    /// [`serve_generation_is_current`]): bumped when a new player
-    /// session starts (serve/remux starters, the integrated-play
-    /// entry funnel, a not-embeddable presentation), when the player
-    /// closes, and on quit. Background completions capturing an old
-    /// value are stale no-ops.
-    serve_generation: u64,
     watchlist: Vec<WatchlistItem>,
     /// Bumped at every `watchlist` assignment; the visible-items
     /// cache key — see `visible_watchlist_cache`.
@@ -2439,6 +2254,206 @@ struct ExploreState {
     search_filters: CatalogFilters,
 }
 
+/// Playback-session state (issue #84 slice 6: extracted
+/// verbatim from VistoraView; GPUI-spawning
+/// playback/polling/IPC methods stay on the shell for now).
+#[derive(Debug)]
+#[allow(
+    clippy::struct_field_names,
+    reason = "field names extracted verbatim from VistoraView (issue #84 slice 6)"
+)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent playback-session flags, not interrelated states"
+)]
+struct PlayerShellState {
+    /// Session-ended latch: set by an `ended` bridge snapshot (see
+    /// [`reconcile_player_snapshot_fields`]), cleared by an
+    /// `ended=false` snapshot (replay/seek-back) and on every
+    /// session start/`close_player`. View-side because
+    /// `PlayerUiState` has no completed field; the autoplay-next
+    /// consumer (`maybe_autoplay_next_episode`, issue #25) reads the
+    /// false→true transition of this latch.
+    /// Completion itself surfaces via `player_state.playing`/
+    /// `buffering` (both false while latched).
+    player_completed: bool,
+    /// Instant the current embedded session started (issue #53): set
+    /// in `open_embedded_player_url`'s tail on every session start,
+    /// cleared by `close_player` and by the non-embedded presentations
+    /// that reset `player_completed`. `close_player` derives the
+    /// session's `watched_secs` from it; `None` means session timing
+    /// is unavailable and records `0`, never a guess.
+    player_session_started_at: Option<Instant>,
+    /// Serve generation for which autoplay-next was already consumed
+    /// (issue #25): set when a completion commits to resolving the
+    /// next episode, before the latch is cleared / the next play
+    /// starts, so re-polled `ended=true` snapshots cannot loop.
+    /// Compared against `serve_generation` (see
+    /// [`autoplay_generation_consumed`]); cleared by the polling
+    /// caller whenever the completion latch is false (replay).
+    autoplay_consumed_generation: Option<u64>,
+    /// Verified next episode counting down on the Up-Next card
+    /// (issue #67): armed by `maybe_autoplay_next_episode` instead
+    /// of playing instantly when `autoplay_countdown_secs > 0`,
+    /// fired by the poll tick at its deadline or by Play-now, and
+    /// cleared by Cancel/Esc, any new play (`play_media`), and
+    /// `close_player`. Its `player_state.up_next` twin is display
+    /// only; this field is authoritative.
+    up_next_pending: Option<UpNextPending>,
+    /// Last page-reported `playbackRate` (issue #36: also mirrors
+    /// `player_state.speed`, seeded from settings at session start
+    /// and driven by the CycleSpeed button via bridge `setSpeed`).
+    player_rate: f32,
+    /// Initial-prefs apply stage for a fresh player page (issue #36):
+    /// `0` = nothing pending, `1` = seeded prefs not yet sent to the
+    /// new page, `2` = sent, awaiting the first post-apply snapshot
+    /// (whose volume/rate must reconcile normally). Prevents the
+    /// fresh element's `1.0` defaults from overwriting the seeded UI
+    /// state for one poll before the apply lands.
+    player_prefs_apply_stage: u8,
+    /// Pending stored audio-track seed (issue #55): set at session
+    /// start when a preference is stored, applied on the first poll
+    /// whose snapshot reports a positive track count (see
+    /// `seeded_audio_track`), then cleared. Unknown counts keep it
+    /// pending without applying anything; cleared by `close_player`.
+    player_audio_track_seed_pending: bool,
+    /// Page Back/OpenExternal returns to after playback (#38):
+    /// captured in `play_media` when playback starts from a
+    /// non-Player page (autoplay/next-episode supersedes from the
+    /// Player page keep the original origin); `None` resolves to
+    /// Home. Taken (one-shot) by the Back/OpenExternal handlers.
+    player_return_page: Option<Page>,
+    /// True while an external-player launch is in flight (set by
+    /// `play_external` before spawning, cleared by its `Finished`
+    /// handler on success and error alike): re-entry — e.g. an
+    /// `OpenExternal` double-click — is a no-op, so no duplicate
+    /// player processes spawn.
+    external_launch_in_progress: bool,
+    /// One-shot resume handshake for the `OpenExternal` fallback: the
+    /// arm captures `player_state.position_secs` here *before*
+    /// `close_player` resets it, and `play_external` `take()`s it into
+    /// `PlayRequest::start_position_secs`. When it is `None` (fresh
+    /// plays), `play_external` falls back to the saved history resume
+    /// position for the title instead.
+    pending_fallback_position: Option<f64>,
+    /// Resume position (seconds) for the current embedded-player
+    /// session, looked up from history in `open_embedded_player_url`'s
+    /// common tail. Applied (and cleared) by `start_player_polling` on
+    /// the first poll that reports a positive duration: seeked to when
+    /// comfortably before the end, dropped when near the end. Cleared
+    /// also by `close_player`.
+    pending_resume_secs: Option<f64>,
+    player_media: Option<MediaRef>,
+    player_webview: Option<Entity<gpui_webview::WebView>>,
+    player_polling: bool,
+    /// Receiver for page-side IPC commands from the embedded
+    /// player's `wry` handler (see `open_embedded_player_url`).
+    /// `Some` only between a fresh WebView build and
+    /// [`Self::start_player_ipc_task`], which `take()`s it into the
+    /// drain task — so a second starter call (WebView reuse) is a
+    /// no-op. `None` again after `close_player`.
+    player_ipc_rx: Option<std::sync::Arc<std::sync::Mutex<mpsc::Receiver<String>>>>,
+    /// Last `esc` / `fs` gesture counters seen via polling
+    /// snapshots (see [`PlayerSnapshot::esc_seq`]). Reset to `0` on
+    /// every (re)load in `open_embedded_player_url`, matching the
+    /// fresh page-side counters, so the first poll is a baseline and
+    /// never fires spuriously.
+    last_esc_seq: u64,
+    last_fs_seq: u64,
+    /// Issue #67 counterparts for the `spd` / `nxt` / `prv` bridge
+    /// counters, same baseline/reset discipline as `esc`/`fs`.
+    last_spd_seq: u64,
+    last_nxt_seq: u64,
+    last_prv_seq: u64,
+    /// Last IPC-executed player command as `(kind, instant)` —
+    /// kind `0` = Escape/Back gesture family, `1` = Fullscreen,
+    /// `2` = speed cycle, `3` = next episode, `4` = previous
+    /// episode (issue #67; see the `IPC_KIND_*` consts). Lets the
+    /// polling fallback suppress re-firing a gesture the IPC path
+    /// already executed ([`ipc_recent`]).
+    last_ipc_at: Option<(u8, Instant)>,
+    /// Last executed Escape/Back / Fullscreen command instants, for
+    /// the host-level debounce in `handle_player_command`: one
+    /// physical Esc/F press can be delivered twice (IPC fast path +
+    /// polling counter fallback, in either arrival order), and
+    /// executing both turned a single Esc into "exit fullscreen AND
+    /// close player". Escape and Back share the `last_back_at`
+    /// slot, so a duplicate delivery across that family is likewise
+    /// collapsed. Any repeat within [`COMMAND_DEBOUNCE`] is dropped.
+    last_back_at: Option<Instant>,
+    last_fullscreen_at: Option<Instant>,
+    /// Issue #67 host debounce slots, same dual-delivery rationale
+    /// as Esc/Fullscreen above: speed-cycle presses share one slot,
+    /// next/previous episode share another (the episode-nav family,
+    /// like Escape/Back). A deliberate repeat within
+    /// [`COMMAND_DEBOUNCE`] is dropped — the documented tradeoff
+    /// for exactly-once delivery across the IPC + polling paths.
+    last_cycle_speed_at: Option<Instant>,
+    last_episode_nav_at: Option<Instant>,
+    /// Whether the player page is in OS fullscreen (video-only
+    /// layout: no title bar, topbar, status strip, or sidebar).
+    /// Synced against `window.is_fullscreen()` in `render` so a
+    /// window-manager exit can't leave it stale.
+    player_fullscreen: bool,
+    /// When `player_fullscreen` last changed by our own toggle.
+    /// `Window::is_fullscreen` only updates once the window manager
+    /// answers the toggle request, so the sync in
+    /// `sync_fullscreen_layout` trusts our flag until this is older
+    /// than the grace period (and only then reconciles a
+    /// WM-initiated exit).
+    fullscreen_set_at: Option<Instant>,
+    /// Transport-chrome show/hide animation phase (fullscreen idle
+    /// auto-hide animates height+opacity instead of jumping).
+    chrome_phase: ChromePhase,
+    /// Last pointer activity (GPUI mouse-move over chrome, or the
+    /// WebView bridge's JS idle report via polling). Drives the
+    /// fullscreen transport-bar auto-hide.
+    last_pointer_activity: Instant,
+    /// Last page-reported keydown (`lastKey` in the bridge state),
+    /// for change logging in polling diagnostics.
+    last_page_key: String,
+    /// Last GPUI mouse position seen, to ignore no-op move events.
+    last_mouse_pos: Option<gpui_kit::Point<gpui_kit::Pixels>>,
+    served_player: Option<playback_service::ServeCloseHandle>,
+    /// Live torrent stats cell of the current served session
+    /// (issue #68): set/cleared everywhere `served_player` is, and
+    /// read (snapshot only) at diagnostics-collect time.
+    served_live_stats: Option<playback_service::LiveStatsCell>,
+    /// Last fresh WebView build outcome this session (issue #68):
+    /// `NotAttempted` until the first integrated play builds one.
+    webview_build_outcome: diagnostics_service::WebViewBuildOutcome,
+    /// Successful local-remux output currently being played by the
+    /// embedded player, if any. Created under
+    /// `temp_dir()/playr-remux/` by `remux_service::remux_local_file`;
+    /// deleted (best-effort) when the session ends — `close_player`,
+    /// a superseding play, or quit — via
+    /// `remux_service::cleanup_remux_output`, so a remuxed copy
+    /// does not consume disk for the rest of the machine's uptime.
+    remuxed_player_path: Option<std::path::PathBuf>,
+    /// Embedded-player HTML written for the current play, if any.
+    /// Unique per play (`player_html_path`, issue #17); tracked like
+    /// `remuxed_player_path` so the previous play's file is deleted
+    /// when a new play supersedes it and the current one on
+    /// close/quit — unique names would otherwise leak one file per
+    /// play in `/tmp` for the machine's uptime.
+    tracked_player_html_path: Option<std::path::PathBuf>,
+    /// Language tag of the current session's subtitle track, when
+    /// tagged (solely for the remembered-pref derivation at close).
+    player_subtitle_lang: Option<String>,
+    /// Whether the user explicitly touched any subtitle control
+    /// (toggle/delay/size) this session. Only then does close
+    /// record a subtitle pref — an auto-chosen track alone records
+    /// nothing (see `subtitle_service::explicit_subtitle_pref`).
+    player_subtitle_explicit: bool,
+    /// Shared async-completion guard (see
+    /// [`serve_generation_is_current`]): bumped when a new player
+    /// session starts (serve/remux starters, the integrated-play
+    /// entry funnel, a not-embeddable presentation), when the player
+    /// closes, and on quit. Background completions capturing an old
+    /// value are stale no-ops.
+    serve_generation: u64,
+}
+
 /// Memoized [`stats_service::StatsSnapshot`] for `stats_now`
 /// (issue #82): current only for the `history_rev` and UTC month it
 /// was computed in.
@@ -2933,47 +2948,49 @@ impl VistoraView {
             settings_artwork_cap: settings_inputs.artwork_cap,
             settings_backup_path: settings_inputs.backup_path,
             player_state: PlayerUiState::default(),
-            player_completed: false,
-            player_session_started_at: None,
-            autoplay_consumed_generation: None,
-            up_next_pending: None,
-            player_rate: 1.0,
-            player_prefs_apply_stage: 0,
-            player_audio_track_seed_pending: false,
-            player_return_page: None,
-            external_launch_in_progress: false,
-            pending_fallback_position: None,
-            pending_resume_secs: None,
-            player_media: None,
-            player_webview: None,
-            player_polling: false,
-            player_ipc_rx: None,
-            last_esc_seq: 0,
-            last_fs_seq: 0,
-            last_spd_seq: 0,
-            last_nxt_seq: 0,
-            last_prv_seq: 0,
-            last_ipc_at: None,
-            last_back_at: None,
-            last_fullscreen_at: None,
-            last_cycle_speed_at: None,
-            last_episode_nav_at: None,
-            player_fullscreen: false,
-            fullscreen_set_at: None,
-            chrome_phase: ChromePhase::Visible,
-            last_pointer_activity: Instant::now(),
-            last_page_key: String::new(),
-            last_mouse_pos: None,
-            served_player: None,
-            served_live_stats: None,
-            webview_build_outcome: diagnostics_service::WebViewBuildOutcome::NotAttempted,
+            player_ctl: PlayerShellState {
+                player_completed: false,
+                player_session_started_at: None,
+                autoplay_consumed_generation: None,
+                up_next_pending: None,
+                player_rate: 1.0,
+                player_prefs_apply_stage: 0,
+                player_audio_track_seed_pending: false,
+                player_return_page: None,
+                external_launch_in_progress: false,
+                pending_fallback_position: None,
+                pending_resume_secs: None,
+                player_media: None,
+                player_webview: None,
+                player_polling: false,
+                player_ipc_rx: None,
+                last_esc_seq: 0,
+                last_fs_seq: 0,
+                last_spd_seq: 0,
+                last_nxt_seq: 0,
+                last_prv_seq: 0,
+                last_ipc_at: None,
+                last_back_at: None,
+                last_fullscreen_at: None,
+                last_cycle_speed_at: None,
+                last_episode_nav_at: None,
+                player_fullscreen: false,
+                fullscreen_set_at: None,
+                chrome_phase: ChromePhase::Visible,
+                last_pointer_activity: Instant::now(),
+                last_page_key: String::new(),
+                last_mouse_pos: None,
+                served_player: None,
+                served_live_stats: None,
+                webview_build_outcome: diagnostics_service::WebViewBuildOutcome::NotAttempted,
+                remuxed_player_path: None,
+                tracked_player_html_path: None,
+                player_subtitle_lang: None,
+                player_subtitle_explicit: false,
+                serve_generation: 0,
+            },
             storage_confirm: None,
             storage_message: None,
-            remuxed_player_path: None,
-            tracked_player_html_path: None,
-            player_subtitle_lang: None,
-            player_subtitle_explicit: false,
-            serve_generation: 0,
             watchlist: initial_watchlist,
             watchlist_rev: 0,
             watchlist_tab: pages::watchlist::WatchlistTab::All,
@@ -3260,8 +3277,8 @@ impl VistoraView {
         // Issue #68: the tracked WebView build outcome (no probe
         // build) and the live served-session summary from the real
         // engine stats cell when a torrent session is active.
-        let webview_outcome = self.webview_build_outcome.clone();
-        let torrent_summary = self.served_live_stats.as_ref().and_then(|cell| {
+        let webview_outcome = self.player_ctl.webview_build_outcome.clone();
+        let torrent_summary = self.player_ctl.served_live_stats.as_ref().and_then(|cell| {
             let snapshot = cell
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -3504,7 +3521,7 @@ impl VistoraView {
         if !self.settings.hash_duplicates || self.library_ctl.duplicate_hash_running {
             return;
         }
-        if self.player_webview.is_some() {
+        if self.player_ctl.player_webview.is_some() {
             self.library_ctl.duplicate_hash_message = Some(
                 "Hashing will not run while playback is active \u{2014} stop playback, then choose Hash candidates."
                     .to_string(),
@@ -3712,7 +3729,10 @@ impl VistoraView {
             };
             // Issue #34: a live session keeps playing in the
             // mini-player while browsing the results.
-            if navigation_away_should_close_player(self.player_webview.is_some(), Page::Search) {
+            if navigation_away_should_close_player(
+                self.player_ctl.player_webview.is_some(),
+                Page::Search,
+            ) {
                 self.close_player(cx);
             }
             self.page = Page::Search;
@@ -3725,7 +3745,10 @@ impl VistoraView {
         };
         self.search_ctl.results.clear();
         self.bump_pool_rev();
-        if navigation_away_should_close_player(self.player_webview.is_some(), Page::Search) {
+        if navigation_away_should_close_player(
+            self.player_ctl.player_webview.is_some(),
+            Page::Search,
+        ) {
             self.close_player(cx);
         }
         self.page = Page::Search;
@@ -4249,6 +4272,10 @@ impl VistoraView {
     /// explicit choice) or for web-page targets (below). Everything
     /// else that the integrated player cannot play becomes an
     /// explicit fallback offer — never a silent external launch.
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one linear play dispatch: gates, then external/serve/embedded routing"
+    )]
     fn play_media(&mut self, media: &MediaRef, window: &mut Window, cx: &mut Context<Self>) {
         if self.pin_gate.is_some() {
             cx.notify();
@@ -4302,6 +4329,7 @@ impl VistoraView {
         // own launch guard; this covers the page already open here.)
         if self.page == Page::Player
             && self
+                .player_ctl
                 .player_media
                 .as_ref()
                 .is_some_and(|current| is_same_play_request(current, media))
@@ -4316,7 +4344,7 @@ impl VistoraView {
         // starts from. Superseding plays from the Player page itself
         // (autoplay-next, Next/Prev) keep the original origin.
         if self.page != Page::Player {
-            self.player_return_page = Some(self.page);
+            self.player_ctl.player_return_page = Some(self.page);
         }
         let mode = self.settings.playback_mode;
         // Unprobed at dispatch: an embeddable container reads
@@ -4496,23 +4524,23 @@ impl VistoraView {
         // calling (the serve/remux failure paths), and the probe
         // reconciliation calls this only after its own check, so the
         // bump never invalidates the caller's own verdict.
-        self.serve_generation = self.serve_generation.saturating_add(1);
-        self.player_webview = None;
+        self.player_ctl.serve_generation = self.player_ctl.serve_generation.saturating_add(1);
+        self.player_ctl.player_webview = None;
         self.library_ctl.set_duplicate_hash_playback_blocked(false);
         self.cleanup_tracked_remux();
-        self.player_polling = false;
-        self.player_media = Some(media.clone());
-        self.player_completed = false;
-        self.up_next_pending = None;
-        self.player_session_started_at = None;
+        self.player_ctl.player_polling = false;
+        self.player_ctl.player_media = Some(media.clone());
+        self.player_ctl.player_completed = false;
+        self.player_ctl.up_next_pending = None;
+        self.player_ctl.player_session_started_at = None;
         // Seed persisted playback prefs + verified episode-nav flags
         // like every other session start (issue #36/#55).
         let (volume, muted, speed, _audio_track, subtitle_size, subtitle_delay) =
             seeded_player_prefs(&self.settings);
         let (has_next_episode, has_prev_episode) = self.episode_nav_flags_for(media);
-        self.player_rate = speed;
-        self.player_subtitle_lang = None;
-        self.player_subtitle_explicit = false;
+        self.player_ctl.player_rate = speed;
+        self.player_ctl.player_subtitle_lang = None;
+        self.player_ctl.player_subtitle_explicit = false;
         self.player_state = PlayerUiState {
             title: media.title.clone(),
             can_embed: false,
@@ -4602,22 +4630,22 @@ impl VistoraView {
     /// completion (player closed / another play started meanwhile) a
     /// no-op.
     fn start_local_remux(&mut self, media: &MediaRef, target: &str, cx: &mut Context<Self>) {
-        if let Some(handle) = self.served_player.take() {
+        if let Some(handle) = self.player_ctl.served_player.take() {
             handle.close();
         }
-        self.served_live_stats = None;
+        self.player_ctl.served_live_stats = None;
         // Superseding the previous session: its remux output is done.
         self.cleanup_tracked_remux();
-        self.serve_generation = self.serve_generation.saturating_add(1);
-        let generation = self.serve_generation;
+        self.player_ctl.serve_generation = self.player_ctl.serve_generation.saturating_add(1);
+        let generation = self.player_ctl.serve_generation;
         self.record_outgoing_session_facts(cx);
-        self.player_media = Some(media.clone());
-        self.player_completed = false;
-        self.player_session_started_at = None;
+        self.player_ctl.player_media = Some(media.clone());
+        self.player_ctl.player_completed = false;
+        self.player_ctl.player_session_started_at = None;
         let (volume, muted, speed, _audio_track, subtitle_size, subtitle_delay) =
             seeded_player_prefs(&self.settings);
         let (has_next_episode, has_prev_episode) = self.episode_nav_flags_for(media);
-        self.player_rate = speed;
+        self.player_ctl.player_rate = speed;
         self.player_state = PlayerUiState {
             title: media.title.clone(),
             buffering: true,
@@ -4657,7 +4685,7 @@ impl VistoraView {
                 })
                 .await;
             let _ = this.update_in(cx, move |view, window, cx| {
-                if !serve_generation_is_current(generation, view.serve_generation) {
+                if !serve_generation_is_current(generation, view.player_ctl.serve_generation) {
                     // Stale completion (player closed / superseded
                     // while `ffmpeg` ran): nobody will play this
                     // output, so delete it instead of leaking a
@@ -4678,7 +4706,7 @@ impl VistoraView {
                         // superseding plays) delete it when this
                         // session ends instead of leaking it.
                         view.cleanup_tracked_remux();
-                        view.remuxed_player_path = Some(mp4_path.clone());
+                        view.player_ctl.remuxed_player_path = Some(mp4_path.clone());
                         let source_url = file_url_for_path(&mp4_path.to_string_lossy());
                         view.open_embedded_player_url(
                             &media,
@@ -4749,14 +4777,14 @@ impl VistoraView {
         start: impl FnOnce(mpsc::Sender<playback_service::ServeOutcome>) + Send + 'static,
     ) {
         self.record_outgoing_session_facts(cx);
-        if let Some(handle) = self.served_player.take() {
+        if let Some(handle) = self.player_ctl.served_player.take() {
             handle.close();
         }
-        self.served_live_stats = None;
+        self.player_ctl.served_live_stats = None;
         // Superseding the previous session: its remux output is done.
         self.cleanup_tracked_remux();
-        self.serve_generation = self.serve_generation.saturating_add(1);
-        let generation = self.serve_generation;
+        self.player_ctl.serve_generation = self.player_ctl.serve_generation.saturating_add(1);
+        let generation = self.player_ctl.serve_generation;
         self.set_status(status);
         cx.notify();
         let (tx, rx) = mpsc::channel::<playback_service::ServeOutcome>();
@@ -4766,7 +4794,7 @@ impl VistoraView {
         let task = cx.spawn(async move |this, cx| {
             let outcome = cx.background_spawn(async move { rx.recv() }).await;
             let _ = this.update_in(cx, move |view, window, cx| {
-                if !serve_generation_is_current(generation, view.serve_generation) {
+                if !serve_generation_is_current(generation, view.player_ctl.serve_generation) {
                     return; // stale; dropping `outcome` closes any session
                 }
                 match outcome {
@@ -4793,8 +4821,8 @@ impl VistoraView {
                         );
                         match plan {
                             EmbedPlan::Direct => {
-                                view.served_player = Some(close);
-                                view.served_live_stats = live_stats;
+                                view.player_ctl.served_player = Some(close);
+                                view.player_ctl.served_live_stats = live_stats;
                                 let subtitle_track = subtitle_path.as_ref().map(|path| {
                                     stream_format_service::SubtitleTrack {
                                         src: file_url_for_path(&path.to_string_lossy()),
@@ -4907,7 +4935,7 @@ impl VistoraView {
         // their own starters (`begin_serve`/`start_local_remux`),
         // and every player-page presentation or close bumps too, so
         // no session-start path leaves the generation untouched.
-        self.serve_generation = self.serve_generation.saturating_add(1);
+        self.player_ctl.serve_generation = self.player_ctl.serve_generation.saturating_add(1);
         let mut local_direct_generation: Option<u64> = None;
         if library_service::classify(target) == TargetKind::LocalFile {
             // Lexical plan first (unprobed): only a `Direct` plan
@@ -4940,7 +4968,7 @@ impl VistoraView {
                     // page now runs in the background after the player
                     // opens (never on the UI thread); a failed probe
                     // (no ffprobe) still proceeds as before.
-                    local_direct_generation = Some(self.serve_generation);
+                    local_direct_generation = Some(self.player_ctl.serve_generation);
                 }
             }
         }
@@ -4996,7 +5024,7 @@ impl VistoraView {
                 })
                 .await;
             let _ = this.update(cx, move |view, cx| {
-                if !serve_generation_is_current(generation, view.serve_generation) {
+                if !serve_generation_is_current(generation, view.player_ctl.serve_generation) {
                     return; // stale; a newer session owns the player page
                 }
                 if let Some(reason) = probed_direct_external_reason(&target, probe.ok().as_ref())
@@ -5058,11 +5086,15 @@ impl VistoraView {
             cx.notify();
             return;
         }
-        if let Some(previous) = self.tracked_player_html_path.replace(html_path.clone()) {
+        if let Some(previous) = self
+            .player_ctl
+            .tracked_player_html_path
+            .replace(html_path.clone())
+        {
             let _ = std::fs::remove_file(previous);
         }
         let file_url = file_url_for_path(&html_path.to_string_lossy());
-        if let Some(existing) = &self.player_webview {
+        if let Some(existing) = &self.player_ctl.player_webview {
             existing.update(cx, |view, _| {
                 view.load_url(&file_url);
             });
@@ -5083,18 +5115,20 @@ impl VistoraView {
             match gpui_webview::WebView::build(builder, window, cx) {
                 Ok(webview) => {
                     tracing::error!("embedded WebView ready");
-                    self.webview_build_outcome = diagnostics_service::WebViewBuildOutcome::BuiltOk;
-                    self.player_ipc_rx = Some(std::sync::Arc::new(std::sync::Mutex::new(ipc_rx)));
-                    self.player_webview = Some(cx.new(|_| webview));
+                    self.player_ctl.webview_build_outcome =
+                        diagnostics_service::WebViewBuildOutcome::BuiltOk;
+                    self.player_ctl.player_ipc_rx =
+                        Some(std::sync::Arc::new(std::sync::Mutex::new(ipc_rx)));
+                    self.player_ctl.player_webview = Some(cx.new(|_| webview));
                     self.library_ctl.set_duplicate_hash_playback_blocked(true);
                 }
                 Err(error) => {
                     tracing::error!("embedded WebView build failed: {error}");
-                    if let Some(handle) = self.served_player.take() {
+                    if let Some(handle) = self.player_ctl.served_player.take() {
                         handle.close();
                     }
-                    self.served_live_stats = None;
-                    self.webview_build_outcome =
+                    self.player_ctl.served_live_stats = None;
+                    self.player_ctl.webview_build_outcome =
                         diagnostics_service::WebViewBuildOutcome::Failed(error.to_string());
                     // Decoder-init failure: the integrated player
                     // could not even start. Present the
@@ -5124,7 +5158,7 @@ impl VistoraView {
         // session.
         self.record_outgoing_session_facts(cx);
         self.persist_player_volume_muted();
-        self.player_media = Some(media.clone());
+        self.player_ctl.player_media = Some(media.clone());
         let subtitle_available = subtitle_track.is_some();
         let (volume, muted, speed, audio_track, subtitle_size, subtitle_delay) =
             seeded_player_prefs(&self.settings);
@@ -5148,11 +5182,11 @@ impl VistoraView {
         // Audio seed (issue #55): applied lazily on the first poll
         // reporting a positive track count (see the polling handler);
         // unknown counts never apply it.
-        self.player_audio_track_seed_pending = audio_track.is_some();
+        self.player_ctl.player_audio_track_seed_pending = audio_track.is_some();
         // Fresh subtitle session state (see the view fields): the
         // auto-chosen track alone must not record a pref at close.
-        self.player_subtitle_lang = subtitle_lang;
-        self.player_subtitle_explicit = false;
+        self.player_ctl.player_subtitle_lang = subtitle_lang;
+        self.player_ctl.player_subtitle_explicit = false;
         if let Some(note) = &subtitle_error {
             tracing::warn!("subtitles unavailable for “{}”: {note}", media.title);
             self.set_status_error(format!("Subtitles unavailable: {note}"));
@@ -5167,26 +5201,26 @@ impl VistoraView {
         // at 0, so re-baseline here and drop any IPC dedup record
         // from the previous page. The first poll then compares
         // against 0 and cannot phantom-fire.
-        self.last_esc_seq = 0;
-        self.last_fs_seq = 0;
-        self.last_spd_seq = 0;
-        self.last_nxt_seq = 0;
-        self.last_prv_seq = 0;
-        self.player_completed = false;
-        self.up_next_pending = None;
+        self.player_ctl.last_esc_seq = 0;
+        self.player_ctl.last_fs_seq = 0;
+        self.player_ctl.last_spd_seq = 0;
+        self.player_ctl.last_nxt_seq = 0;
+        self.player_ctl.last_prv_seq = 0;
+        self.player_ctl.player_completed = false;
+        self.player_ctl.up_next_pending = None;
         // Session start for the `watched_secs` recorded at close
         // (#53): stamped here, in the common tail every embedded
         // session start funnels through, before polling begins.
-        self.player_session_started_at = Some(Instant::now());
-        self.player_rate = speed;
-        self.last_ipc_at = None;
-        self.last_back_at = None;
-        self.last_fullscreen_at = None;
-        self.last_cycle_speed_at = None;
-        self.last_episode_nav_at = None;
+        self.player_ctl.player_session_started_at = Some(Instant::now());
+        self.player_ctl.player_rate = speed;
+        self.player_ctl.last_ipc_at = None;
+        self.player_ctl.last_back_at = None;
+        self.player_ctl.last_fullscreen_at = None;
+        self.player_ctl.last_cycle_speed_at = None;
+        self.player_ctl.last_episode_nav_at = None;
         // Apply the seeded volume/muted/speed to the fresh page on
         // the first poll (see `handle_polled_player_snapshot`).
-        self.player_prefs_apply_stage = 1;
+        self.player_ctl.player_prefs_apply_stage = 1;
         // Verified-list flags are seeded above from the loaded list
         // when available; otherwise resolve them in the background
         // (issue #36) — unknown stays hidden until verified.
@@ -5199,7 +5233,7 @@ impl VistoraView {
         // or less already come back as `None`, and the filter repeats
         // the guard in case that ever changes. Positions beyond
         // `u32::MAX` seconds are ignored rather than wrapping.
-        self.pending_resume_secs =
+        self.player_ctl.pending_resume_secs =
             history_service::resume_position_secs(&media.title, media.episode_label.as_deref())
                 .filter(|secs| *secs > 3)
                 .and_then(|secs| u32::try_from(secs).ok().map(f64::from));
@@ -5210,7 +5244,7 @@ impl VistoraView {
 
     /// Evaluate JavaScript in the embedded player (no-op without one).
     fn eval_player_js(&self, cx: &mut App, js: &str) {
-        if let Some(webview) = &self.player_webview {
+        if let Some(webview) = &self.player_ctl.player_webview {
             let js = js.to_string();
             webview.update(cx, |view, _| {
                 let _ = view.raw().evaluate_script(&js);
@@ -5223,7 +5257,7 @@ impl VistoraView {
     /// are ever removed — see `remux_service::cleanup_remux_output`).
     /// Idempotent: the tracked path is taken, so repeat calls no-op.
     fn cleanup_tracked_remux(&mut self) {
-        if let Some(path) = self.remuxed_player_path.take() {
+        if let Some(path) = self.player_ctl.remuxed_player_path.take() {
             remux_service::cleanup_remux_output(&path);
         }
     }
@@ -5234,7 +5268,7 @@ impl VistoraView {
     /// from `close_player`/`on_quit`; a superseding play deletes the
     /// previous file in `open_embedded_player_url`.
     fn cleanup_tracked_player_html(&mut self) {
-        if let Some(path) = self.tracked_player_html_path.take() {
+        if let Some(path) = self.player_ctl.tracked_player_html_path.take() {
             if path.parent() == Some(std::env::temp_dir().as_path()) {
                 let _ = std::fs::remove_file(path);
             }
@@ -5262,27 +5296,27 @@ impl VistoraView {
         // also changes page-side and is only final here).
         self.persist_player_volume_muted();
         self.record_session_facts(cx);
-        self.serve_generation = self.serve_generation.saturating_add(1);
-        if let Some(handle) = self.served_player.take() {
+        self.player_ctl.serve_generation = self.player_ctl.serve_generation.saturating_add(1);
+        if let Some(handle) = self.player_ctl.served_player.take() {
             handle.close();
         }
-        self.served_live_stats = None;
-        self.player_webview = None;
+        self.player_ctl.served_live_stats = None;
+        self.player_ctl.player_webview = None;
         self.library_ctl.set_duplicate_hash_playback_blocked(false);
         self.cleanup_tracked_remux();
         self.cleanup_tracked_player_html();
-        self.player_subtitle_lang = None;
-        self.player_subtitle_explicit = false;
-        self.pending_resume_secs = None;
-        self.player_ipc_rx = None;
-        self.player_media = None;
-        self.player_polling = false;
-        self.player_completed = false;
-        self.up_next_pending = None;
-        self.player_session_started_at = None;
-        self.player_prefs_apply_stage = 0;
-        self.player_audio_track_seed_pending = false;
-        self.player_rate = self.settings.playback_speed;
+        self.player_ctl.player_subtitle_lang = None;
+        self.player_ctl.player_subtitle_explicit = false;
+        self.player_ctl.pending_resume_secs = None;
+        self.player_ctl.player_ipc_rx = None;
+        self.player_ctl.player_media = None;
+        self.player_ctl.player_polling = false;
+        self.player_ctl.player_completed = false;
+        self.player_ctl.up_next_pending = None;
+        self.player_ctl.player_session_started_at = None;
+        self.player_ctl.player_prefs_apply_stage = 0;
+        self.player_ctl.player_audio_track_seed_pending = false;
+        self.player_ctl.player_rate = self.settings.playback_speed;
         self.player_state = PlayerUiState::default();
     }
 
@@ -5310,30 +5344,30 @@ impl VistoraView {
         }
         let recordable = if superseding {
             should_record_outgoing_facts(
-                self.player_session_started_at.is_some(),
-                self.served_player.is_some(),
-                self.player_webview.is_some(),
+                self.player_ctl.player_session_started_at.is_some(),
+                self.player_ctl.served_player.is_some(),
+                self.player_ctl.player_webview.is_some(),
                 self.player_state.position_secs,
             )
         } else {
             close_player_should_record_history(
-                self.served_player.is_some(),
-                self.player_webview.is_some(),
+                self.player_ctl.served_player.is_some(),
+                self.player_ctl.player_webview.is_some(),
                 self.player_state.position_secs,
             )
         };
         if !recordable {
             return;
         }
-        let Some(media) = self.player_media.as_ref() else {
+        let Some(media) = self.player_ctl.player_media.as_ref() else {
             return;
         };
         // Explicit subtitle intent this session (toggle/delay/size
         // touches only; an auto-chosen track records nothing).
         let subtitle_pref = super::services::subtitle_service::explicit_subtitle_pref(
-            self.player_subtitle_explicit,
+            self.player_ctl.player_subtitle_explicit,
             self.player_state.subtitles_enabled,
-            self.player_subtitle_lang.as_deref(),
+            self.player_ctl.player_subtitle_lang.as_deref(),
         );
         let title = media.title.clone();
         let episode_label = media.episode_label.clone();
@@ -5353,8 +5387,11 @@ impl VistoraView {
         // session start instant (0 when timing is unavailable).
         let facts = history_service::PlayFacts {
             duration_secs: known_duration_secs(self.player_state.duration_secs),
-            completed: self.player_completed.then_some(true),
-            watched_secs: watched_secs_since(self.player_session_started_at, Instant::now()),
+            completed: self.player_ctl.player_completed.then_some(true),
+            watched_secs: watched_secs_since(
+                self.player_ctl.player_session_started_at,
+                Instant::now(),
+            ),
         };
         let task = cx.spawn(async move |this, cx| {
             cx.background_spawn(async move {
@@ -5420,7 +5457,7 @@ impl VistoraView {
     /// without a live session (`player_media`), so a stray close can
     /// never overwrite stored prefs with idle defaults.
     fn persist_player_volume_muted(&mut self) {
-        if self.player_media.is_none() {
+        if self.player_ctl.player_media.is_none() {
             return;
         }
         self.settings.player_volume =
@@ -5512,7 +5549,7 @@ impl VistoraView {
     /// completion never flags buttons for a newer play. Failures and
     /// `Ok` nones simply leave the buttons hidden.
     fn maybe_spawn_episode_nav_flag_resolve(&mut self, cx: &mut Context<Self>) {
-        let Some(media) = self.player_media.clone() else {
+        let Some(media) = self.player_ctl.player_media.clone() else {
             return;
         };
         if media.play_target.is_none() {
@@ -5524,7 +5561,7 @@ impl VistoraView {
         if loaded_series_for(&self.episodes_state, self.selected.as_ref(), &media).is_some() {
             return;
         }
-        let generation = self.serve_generation;
+        let generation = self.player_ctl.serve_generation;
         let title = media.title.clone();
         let (season, episode) = coords;
         let task = cx.spawn(async move |this, cx| {
@@ -5539,10 +5576,10 @@ impl VistoraView {
                 // identity checks below already scope this to the
                 // live session, and the mini-player's episode
                 // buttons need the flags while browsing too.
-                if !serve_generation_is_current(generation, view.serve_generation) {
+                if !serve_generation_is_current(generation, view.player_ctl.serve_generation) {
                     return;
                 }
-                let Some(current) = view.player_media.as_ref() else {
+                let Some(current) = view.player_ctl.player_media.as_ref() else {
                     return;
                 };
                 if current.title != title
@@ -5570,7 +5607,7 @@ impl VistoraView {
     /// neighbour (final/first episode, unknown show, fetch error)
     /// keeps the current play and notes it in the status line.
     fn navigate_episode(&mut self, next: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(media) = self.player_media.clone() else {
+        let Some(media) = self.player_ctl.player_media.clone() else {
             return;
         };
         let Some(coords) = autoplay_episode_coords(&media) else {
@@ -5600,7 +5637,7 @@ impl VistoraView {
             }
             return;
         }
-        let generation = self.serve_generation;
+        let generation = self.player_ctl.serve_generation;
         let title = media.title.clone();
         let (season, episode) = coords;
         let task = cx.spawn(async move |this, cx| {
@@ -5611,10 +5648,10 @@ impl VistoraView {
                 })
                 .await;
             let _ = this.update_in(cx, move |view, window, cx| {
-                if !serve_generation_is_current(generation, view.serve_generation) {
+                if !serve_generation_is_current(generation, view.player_ctl.serve_generation) {
                     return; // stale; a newer session owns the player
                 }
-                let Some(current) = view.player_media.clone() else {
+                let Some(current) = view.player_ctl.player_media.clone() else {
                     return;
                 };
                 if current.title != title
@@ -5659,14 +5696,14 @@ impl VistoraView {
         // be immediately followed by a duplicate-delivery Back
         // closing the player (and vice versa).
         let debounce_slot = match &command {
-            PlayerCommand::Back | PlayerCommand::Escape => Some(&mut self.last_back_at),
-            PlayerCommand::Fullscreen => Some(&mut self.last_fullscreen_at),
+            PlayerCommand::Back | PlayerCommand::Escape => Some(&mut self.player_ctl.last_back_at),
+            PlayerCommand::Fullscreen => Some(&mut self.player_ctl.last_fullscreen_at),
             // Issue #67: the same dual-delivery families for the
             // host-owned shortcut gestures (IPC fast path + polling
             // fallback, either order). Next/Prev share one slot.
-            PlayerCommand::CycleSpeed => Some(&mut self.last_cycle_speed_at),
+            PlayerCommand::CycleSpeed => Some(&mut self.player_ctl.last_cycle_speed_at),
             PlayerCommand::NextEpisode | PlayerCommand::PrevEpisode => {
-                Some(&mut self.last_episode_nav_at)
+                Some(&mut self.player_ctl.last_episode_nav_at)
             }
             _ => None,
         };
@@ -5725,13 +5762,13 @@ impl VistoraView {
             PlayerCommand::ToggleSubtitles => {
                 let enabled = !self.player_state.subtitles_enabled;
                 self.player_state.subtitles_enabled = enabled;
-                self.player_subtitle_explicit = true;
+                self.player_ctl.player_subtitle_explicit = true;
                 self.eval_player_js(cx, &format!("window.__vistora?.setSubtitles({enabled})"));
             }
             PlayerCommand::AdjustSubtitleOffset(delta) => {
                 let next = next_subtitle_offset(self.player_state.subtitle_offset_secs, delta);
                 self.player_state.subtitle_offset_secs = next;
-                self.player_subtitle_explicit = true;
+                self.player_ctl.player_subtitle_explicit = true;
                 self.eval_player_js(cx, &format!("window.__vistora?.setSubOffset({next:.3})"));
                 // Persist the delay default immediately (issue #55).
                 self.persist_subtitle_delay(next);
@@ -5739,7 +5776,7 @@ impl VistoraView {
             PlayerCommand::CycleSubtitleSize => {
                 let next = next_subtitle_size(self.player_state.subtitle_size_percent);
                 self.player_state.subtitle_size_percent = next;
-                self.player_subtitle_explicit = true;
+                self.player_ctl.player_subtitle_explicit = true;
                 self.eval_player_js(cx, &format!("window.__vistora?.setSubSize({next})"));
                 // Persist the size default immediately (issue #55).
                 self.persist_subtitle_size(next);
@@ -5747,7 +5784,7 @@ impl VistoraView {
             PlayerCommand::CycleSpeed => {
                 let next = next_speed(self.player_state.speed);
                 self.player_state.speed = next;
-                self.player_rate = next;
+                self.player_ctl.player_rate = next;
                 self.eval_player_js(cx, &format!("window.__vistora?.setSpeed({next:.3})"));
                 // Speed persists immediately on cycle (issue #36).
                 self.persist_playback_speed(next);
@@ -5765,7 +5802,7 @@ impl VistoraView {
                     // Persist the audio preference immediately
                     // (issue #55); a manual cycle also supersedes
                     // any pending seed for this session.
-                    self.player_audio_track_seed_pending = false;
+                    self.player_ctl.player_audio_track_seed_pending = false;
                     self.persist_audio_track(index);
                 }
             }
@@ -5813,14 +5850,14 @@ impl VistoraView {
                 // verified-list-only inside `navigate_episode`.
                 if self.player_state.has_next_episode {
                     self.navigate_episode(true, window, cx);
-                } else if let Some(media) = &self.player_media {
+                } else if let Some(media) = &self.player_ctl.player_media {
                     self.set_status(format!("No next episode listed for “{}”", media.title));
                 }
             }
             PlayerCommand::PrevEpisode => {
                 if self.player_state.has_prev_episode {
                     self.navigate_episode(false, window, cx);
-                } else if let Some(media) = &self.player_media {
+                } else if let Some(media) = &self.player_ctl.player_media {
                     self.set_status(format!("No previous episode listed for “{}”", media.title));
                 }
             }
@@ -5830,17 +5867,17 @@ impl VistoraView {
                 // so a fullscreen gesture aimed at the mini surface
                 // (page double-click/`F` via IPC or polling) expands
                 // to the full player instead of flashing fullscreen.
-                if !matches!(self.page, Page::Player) && self.player_webview.is_some() {
+                if !matches!(self.page, Page::Player) && self.player_ctl.player_webview.is_some() {
                     self.page = Page::Player;
                 } else {
-                    self.set_player_fullscreen(window, !self.player_fullscreen);
+                    self.set_player_fullscreen(window, !self.player_ctl.player_fullscreen);
                 }
             }
             PlayerCommand::Expand => {
                 // Mini expand (issue #34): back to the full Player
                 // page with the same WebView session untouched — no
                 // reload, same position. No-op without a live session.
-                if self.player_webview.is_some() {
+                if self.player_ctl.player_webview.is_some() {
                     self.page = Page::Player;
                 }
             }
@@ -5852,12 +5889,13 @@ impl VistoraView {
                 self.close_player(cx);
             }
             PlayerCommand::Back => {
-                if self.player_fullscreen {
+                if self.player_ctl.player_fullscreen {
                     // First Back leaves fullscreen and stays on
                     // the player; a second one leaves the player.
                     self.set_player_fullscreen(window, false);
                 } else {
-                    let return_page = resolve_player_return_page(self.player_return_page.take());
+                    let return_page =
+                        resolve_player_return_page(self.player_ctl.player_return_page.take());
                     self.close_player(cx);
                     self.page = return_page;
                 }
@@ -5867,9 +5905,10 @@ impl VistoraView {
                 // #67), then only exits fullscreen; it never leaves
                 // the player (that is the Back button's job). Outside
                 // fullscreen/card this is a deliberate no-op.
-                if self.up_next_pending.is_some() || self.player_state.up_next.is_some() {
+                if self.player_ctl.up_next_pending.is_some() || self.player_state.up_next.is_some()
+                {
                     self.clear_up_next();
-                } else if self.player_fullscreen {
+                } else if self.player_ctl.player_fullscreen {
                     self.set_player_fullscreen(window, false);
                 }
             }
@@ -5890,10 +5929,10 @@ impl VistoraView {
                 // `play_external` to resume from (only when there is a
                 // media to launch, so the one-shot value cannot leak
                 // into a later fresh play).
-                let media = self.player_media.clone();
+                let media = self.player_ctl.player_media.clone();
                 if media.is_some() {
                     let pos = self.player_state.position_secs;
-                    self.pending_fallback_position = (pos > 1.0).then_some(pos);
+                    self.player_ctl.pending_fallback_position = (pos > 1.0).then_some(pos);
                 }
                 // Tear the integrated session down for *every*
                 // session kind (served, local/direct, remuxed, and a
@@ -5911,9 +5950,10 @@ impl VistoraView {
                 if external_handoff_should_close_player(
                     media.is_some(),
                     has_target,
-                    self.external_launch_in_progress,
+                    self.player_ctl.external_launch_in_progress,
                 ) {
-                    let return_page = resolve_player_return_page(self.player_return_page.take());
+                    let return_page =
+                        resolve_player_return_page(self.player_ctl.player_return_page.take());
                     self.close_player(cx);
                     self.page = return_page;
                 }
@@ -5937,7 +5977,7 @@ impl VistoraView {
     /// breaks. Unknown bodies are debug-logged only (see
     /// [`player_command_for_ipc`]).
     fn start_player_ipc_task(&mut self, cx: &mut Context<Self>) {
-        let Some(rx) = self.player_ipc_rx.take() else {
+        let Some(rx) = self.player_ctl.player_ipc_rx.take() else {
             return;
         };
         let task = cx.spawn(async move |this, cx| {
@@ -5973,7 +6013,7 @@ impl VistoraView {
                                 _ => None,
                             };
                             if let Some(kind) = kind {
-                                view.last_ipc_at = Some((kind, Instant::now()));
+                                view.player_ctl.last_ipc_at = Some((kind, Instant::now()));
                             }
                             view.handle_player_command(command, window, cx);
                         }
@@ -6005,10 +6045,10 @@ impl VistoraView {
     ///   temporary failure ("still loading"), never a fallback offer;
     ///   any non-empty snapshot resets the counter and clears the note.
     fn start_player_polling(&mut self, cx: &mut Context<Self>) {
-        if self.player_polling {
+        if self.player_ctl.player_polling {
             return;
         }
-        self.player_polling = true;
+        self.player_ctl.player_polling = true;
         let (tx, rx) = mpsc::channel::<String>();
         let rx = std::sync::Arc::new(std::sync::Mutex::new(rx));
         let task = cx.spawn(async move |this, cx| {
@@ -6021,8 +6061,8 @@ impl VistoraView {
                     .await;
                 let webview = this
                     .update(cx, |view, cx| {
-                        let Some(webview) = view.player_webview.clone() else {
-                            view.player_polling = false;
+                        let Some(webview) = view.player_ctl.player_webview.clone() else {
+                            view.player_ctl.player_polling = false;
                             return None;
                         };
                         if !started {
@@ -6097,14 +6137,14 @@ impl VistoraView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let generation_before = self.serve_generation;
-        let was_completed = self.player_completed;
+        let generation_before = self.player_ctl.serve_generation;
+        let was_completed = self.player_ctl.player_completed;
         // Apply seeded prefs to a fresh page once (issue #36, stage
         // 1 → 2): this snapshot was captured before the apply, so its
         // volume/muted/rate/audio must not reconcile this tick; the
         // next snapshot (stage 2) reflects the applied values and
         // reconciles normally, clearing the stage.
-        let prefs_just_applied = self.player_prefs_apply_stage == 1;
+        let prefs_just_applied = self.player_ctl.player_prefs_apply_stage == 1;
         if prefs_just_applied {
             let volume = self.player_state.volume;
             let muted = self.player_state.muted;
@@ -6127,22 +6167,22 @@ impl VistoraView {
                 // The fresh element starts unmuted; one toggle lands it.
                 self.eval_player_js(cx, "window.__vistora?.toggleMute()");
             }
-            self.player_prefs_apply_stage = 2;
+            self.player_ctl.player_prefs_apply_stage = 2;
         }
         // `apply_player_snapshot` has no `Window`, so it
         // returns counter-fallback commands for the
         // caller (which has one) to execute.
         let pending =
             self.apply_player_snapshot(snapshot, empty_polls, had_error_note, !prefs_just_applied);
-        if self.player_prefs_apply_stage == 2 && !prefs_just_applied {
-            self.player_prefs_apply_stage = 0;
+        if self.player_ctl.player_prefs_apply_stage == 2 && !prefs_just_applied {
+            self.player_ctl.player_prefs_apply_stage = 0;
         }
         // Stored audio-track seed (issue #55): apply on the first
         // poll reporting a positive track count, then clear the
         // pending flag whether it applied or the index is out of
         // range for this session. Unknown counts (-1) keep it
         // pending and apply nothing — no UI pretends otherwise.
-        if self.player_audio_track_seed_pending {
+        if self.player_ctl.player_audio_track_seed_pending {
             if let Some(count) = snapshot.audio_count.filter(|count| *count > 0) {
                 if let Some(index) = seeded_audio_track(self.settings.audio_track, count) {
                     self.eval_player_js(
@@ -6151,7 +6191,7 @@ impl VistoraView {
                     );
                     self.player_state.audio_active = Some(index);
                 }
-                self.player_audio_track_seed_pending = false;
+                self.player_ctl.player_audio_track_seed_pending = false;
             }
         }
         for command in pending {
@@ -6166,10 +6206,14 @@ impl VistoraView {
         // closed the player wins. The marker clears
         // whenever the latch is false (replay / fresh
         // session), re-arming a later completion.
-        if !self.player_completed {
-            self.autoplay_consumed_generation = None;
+        if !self.player_ctl.player_completed {
+            self.player_ctl.autoplay_consumed_generation = None;
         }
-        self.maybe_autoplay_next_episode(!was_completed && self.player_completed, window, cx);
+        self.maybe_autoplay_next_episode(
+            !was_completed && self.player_ctl.player_completed,
+            window,
+            cx,
+        );
         // Up-Next countdown tick (issue #67): after autoplay above
         // (its consumed-marker suppresses re-arming while armed), so
         // an expiry fire bumps the generation and the resume guard
@@ -6192,14 +6236,14 @@ impl VistoraView {
         // Live-session gate instead of a page gate (issue #34): the
         // resume seek is a bridge call on the same single session, so
         // it applies identically from the mini-player strip.
-        if self.player_webview.is_some()
+        if self.player_ctl.player_webview.is_some()
             && self.player_state.can_embed
-            && !self.player_completed
-            && serve_generation_is_current(generation_before, self.serve_generation)
+            && !self.player_ctl.player_completed
+            && serve_generation_is_current(generation_before, self.player_ctl.serve_generation)
         {
-            if let Some(pos) = self.pending_resume_secs {
+            if let Some(pos) = self.player_ctl.pending_resume_secs {
                 if let Some(duration) = snapshot.duration.filter(|duration| *duration > 0.0) {
-                    self.pending_resume_secs = None;
+                    self.player_ctl.pending_resume_secs = None;
                     if pos < duration - 5.0 {
                         self.eval_player_js(cx, &format!("window.__vistora?.seek({pos:.3})"));
                         self.eval_player_js(cx, "window.__vistora?.play()");
@@ -6224,18 +6268,18 @@ impl VistoraView {
         now: Instant,
     ) -> Vec<PlayerCommand> {
         let mut pending: Vec<PlayerCommand> = Vec::new();
-        if command_should_fire(self.last_esc_seq, snapshot.esc_seq)
-            && !ipc_recent(self.last_ipc_at, IPC_KIND_BACK, now)
+        if command_should_fire(self.player_ctl.last_esc_seq, snapshot.esc_seq)
+            && !ipc_recent(self.player_ctl.last_ipc_at, IPC_KIND_BACK, now)
         {
             pending.push(PlayerCommand::Escape);
         }
-        self.last_esc_seq = snapshot.esc_seq;
-        if command_should_fire(self.last_fs_seq, snapshot.fs_seq)
-            && !ipc_recent(self.last_ipc_at, IPC_KIND_FULLSCREEN, now)
+        self.player_ctl.last_esc_seq = snapshot.esc_seq;
+        if command_should_fire(self.player_ctl.last_fs_seq, snapshot.fs_seq)
+            && !ipc_recent(self.player_ctl.last_ipc_at, IPC_KIND_FULLSCREEN, now)
         {
             pending.push(PlayerCommand::Fullscreen);
         }
-        self.last_fs_seq = snapshot.fs_seq;
+        self.player_ctl.last_fs_seq = snapshot.fs_seq;
         // Issue #67 host-owned shortcut gestures, identical
         // discipline: increase fires once unless the IPC fast path
         // already executed this kind within the dedup window; the
@@ -6243,24 +6287,24 @@ impl VistoraView {
         // reload resets re-baseline silently). Volume ↑/↓ and digit
         // seeks are page-local in the bridge and have no counters —
         // they reconcile via the `vol`/`t` snapshot fields instead.
-        if command_should_fire(self.last_spd_seq, snapshot.spd_seq)
-            && !ipc_recent(self.last_ipc_at, IPC_KIND_SPEED_CYCLE, now)
+        if command_should_fire(self.player_ctl.last_spd_seq, snapshot.spd_seq)
+            && !ipc_recent(self.player_ctl.last_ipc_at, IPC_KIND_SPEED_CYCLE, now)
         {
             pending.push(PlayerCommand::CycleSpeed);
         }
-        self.last_spd_seq = snapshot.spd_seq;
-        if command_should_fire(self.last_nxt_seq, snapshot.nxt_seq)
-            && !ipc_recent(self.last_ipc_at, IPC_KIND_NEXT_EPISODE, now)
+        self.player_ctl.last_spd_seq = snapshot.spd_seq;
+        if command_should_fire(self.player_ctl.last_nxt_seq, snapshot.nxt_seq)
+            && !ipc_recent(self.player_ctl.last_ipc_at, IPC_KIND_NEXT_EPISODE, now)
         {
             pending.push(PlayerCommand::NextEpisode);
         }
-        self.last_nxt_seq = snapshot.nxt_seq;
-        if command_should_fire(self.last_prv_seq, snapshot.prv_seq)
-            && !ipc_recent(self.last_ipc_at, IPC_KIND_PREV_EPISODE, now)
+        self.player_ctl.last_nxt_seq = snapshot.nxt_seq;
+        if command_should_fire(self.player_ctl.last_prv_seq, snapshot.prv_seq)
+            && !ipc_recent(self.player_ctl.last_ipc_at, IPC_KIND_PREV_EPISODE, now)
         {
             pending.push(PlayerCommand::PrevEpisode);
         }
-        self.last_prv_seq = snapshot.prv_seq;
+        self.player_ctl.last_prv_seq = snapshot.prv_seq;
         pending
     }
 
@@ -6286,17 +6330,17 @@ impl VistoraView {
         had_error_note: &mut bool,
         sync_prefs: bool,
     ) -> Vec<PlayerCommand> {
-        fold_page_activity(&mut self.last_pointer_activity, snapshot.idle_ms);
+        fold_page_activity(&mut self.player_ctl.last_pointer_activity, snapshot.idle_ms);
         // Diagnostic: a changed page-side lastKey proves keydowns
         // reach the WebView page (vs. swallowed before it).
-        if !snapshot.last_key.is_empty() && snapshot.last_key != self.last_page_key {
+        if !snapshot.last_key.is_empty() && snapshot.last_key != self.player_ctl.last_page_key {
             tracing::trace!(
                 "page keydown lastKey={:?} esc={} fs={}",
                 snapshot.last_key,
                 snapshot.esc_seq,
                 snapshot.fs_seq
             );
-            self.last_page_key.clone_from(&snapshot.last_key);
+            self.player_ctl.last_page_key.clone_from(&snapshot.last_key);
         }
         // Gesture counters before every other section — including
         // the latched-unsupported skip below: Esc must still leave
@@ -6323,8 +6367,8 @@ impl VistoraView {
         reconcile_player_snapshot_fields(
             &mut self.player_state,
             snapshot,
-            &mut self.player_completed,
-            &mut self.player_rate,
+            &mut self.player_ctl.player_completed,
+            &mut self.player_ctl.player_rate,
             sync_prefs,
         );
         // Latched unsupported failure: position/duration above are the
@@ -6352,6 +6396,7 @@ impl VistoraView {
                 }
             } else if snapshot_has_no_video(snapshot)
                 && !self
+                    .player_ctl
                     .player_media
                     .as_ref()
                     .and_then(|media| media.play_target.as_deref())
@@ -6418,7 +6463,7 @@ impl VistoraView {
     /// Drop any armed Up-Next countdown and its card (issue #67).
     /// Idempotent; called on cancel/Esc, every new play, and close.
     fn clear_up_next(&mut self) {
-        self.up_next_pending = None;
+        self.player_ctl.up_next_pending = None;
         self.player_state.up_next = None;
     }
 
@@ -6454,12 +6499,12 @@ impl VistoraView {
         ) {
             UpNextDecision::None => {}
             UpNextDecision::PlayNow => {
-                self.player_completed = false;
+                self.player_ctl.player_completed = false;
                 self.clear_up_next();
                 self.play_media(&next_media, window, cx);
             }
             UpNextDecision::Countdown => {
-                self.up_next_pending = Some(UpNextPending::new(
+                self.player_ctl.up_next_pending = Some(UpNextPending::new(
                     next_media.clone(),
                     generation,
                     Instant::now(),
@@ -6480,14 +6525,14 @@ impl VistoraView {
     /// normal `play_media` path (moderation/PIN gates included).
     /// Stale-generation pendings are dropped, never played.
     fn fire_up_next(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(pending) = self.up_next_pending.take() else {
+        let Some(pending) = self.player_ctl.up_next_pending.take() else {
             return;
         };
         self.player_state.up_next = None;
-        if !up_next_should_play_now(&pending, self.serve_generation) {
+        if !up_next_should_play_now(&pending, self.player_ctl.serve_generation) {
             return;
         }
-        self.player_completed = false;
+        self.player_ctl.player_completed = false;
         self.play_media(&pending.media, window, cx);
     }
 
@@ -6499,9 +6544,9 @@ impl VistoraView {
     /// countdown is pending for this generation.
     fn tick_up_next(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match up_next_tick(
-            self.up_next_pending.as_ref(),
-            self.serve_generation,
-            self.player_completed,
+            self.player_ctl.up_next_pending.as_ref(),
+            self.player_ctl.serve_generation,
+            self.player_ctl.player_completed,
             Instant::now(),
         ) {
             UpNextTick::None => {}
@@ -6560,13 +6605,13 @@ impl VistoraView {
         }
         if self.page != Page::Player
             || autoplay_generation_consumed(
-                self.autoplay_consumed_generation,
-                self.serve_generation,
+                self.player_ctl.autoplay_consumed_generation,
+                self.player_ctl.serve_generation,
             )
         {
             return;
         }
-        let Some(media) = self.player_media.clone() else {
+        let Some(media) = self.player_ctl.player_media.clone() else {
             return;
         };
         let Some(coords) = autoplay_episode_coords(&media) else {
@@ -6581,8 +6626,8 @@ impl VistoraView {
         // before any resolution or play, so neither re-polled
         // `ended=true` snapshots nor a stale background completion
         // can start a second one.
-        let generation = self.serve_generation;
-        self.autoplay_consumed_generation = Some(generation);
+        let generation = self.player_ctl.serve_generation;
+        self.player_ctl.autoplay_consumed_generation = Some(generation);
 
         // Fast path: the verified list for this series is already
         // loaded (details page state) — resolve purely, no network.
@@ -6634,13 +6679,16 @@ impl VistoraView {
                 // this completion was already consumed/replayed
                 // (the polling caller clears the marker when the
                 // latch goes false), or playback is no longer ended.
-                if !serve_generation_is_current(generation, view.serve_generation)
-                    || !autoplay_generation_consumed(view.autoplay_consumed_generation, generation)
-                    || !view.player_completed
+                if !serve_generation_is_current(generation, view.player_ctl.serve_generation)
+                    || !autoplay_generation_consumed(
+                        view.player_ctl.autoplay_consumed_generation,
+                        generation,
+                    )
+                    || !view.player_ctl.player_completed
                 {
                     return;
                 }
-                let Some(current) = view.player_media.clone() else {
+                let Some(current) = view.player_ctl.player_media.clone() else {
                     return;
                 };
                 if current.title != title
@@ -6671,7 +6719,7 @@ impl VistoraView {
         self.record_outgoing_session_facts(cx);
         // Consume the one-shot fallback position first so a blocked or
         // target-less launch cannot leak it into a later fresh play.
-        let pending_fallback_position = self.pending_fallback_position.take();
+        let pending_fallback_position = self.player_ctl.pending_fallback_position.take();
         // Start-position precedence: a mid-playback `OpenExternal`
         // handoff (`pending_fallback_position`, the live embedded
         // position captured before `close_player`) always wins.
@@ -6701,7 +6749,7 @@ impl VistoraView {
         });
         // Duplicate-launch guard: a launch is already in flight (e.g.
         // an `OpenExternal` double-click). Status stays untouched.
-        if self.external_launch_in_progress {
+        if self.player_ctl.external_launch_in_progress {
             return;
         }
         let Some(target) = media.play_target.clone() else {
@@ -6712,7 +6760,7 @@ impl VistoraView {
             cx.notify();
             return;
         };
-        self.external_launch_in_progress = true;
+        self.player_ctl.external_launch_in_progress = true;
         self.set_status(format!("Playing “{}” in your player…", media.title));
         cx.notify();
         let (tx, rx) = mpsc::channel::<PlaybackEvent>();
@@ -6738,7 +6786,7 @@ impl VistoraView {
                 // Cleared on every completion path — success, playback
                 // error, and even a dead channel — so the guard can
                 // never stick.
-                view.external_launch_in_progress = false;
+                view.player_ctl.external_launch_in_progress = false;
                 if let Ok(PlaybackEvent::Finished { title, outcome }) = event {
                     if outcome == "Finished" {
                         view.set_status(format!("Finished “{title}”"));
@@ -6760,11 +6808,11 @@ impl VistoraView {
     }
 
     fn on_quit(&mut self, _: &Quit, _window: &mut Window, cx: &mut Context<Self>) {
-        self.serve_generation = self.serve_generation.saturating_add(1);
-        if let Some(handle) = self.served_player.take() {
+        self.player_ctl.serve_generation = self.player_ctl.serve_generation.saturating_add(1);
+        if let Some(handle) = self.player_ctl.served_player.take() {
             handle.close();
         }
-        self.served_live_stats = None;
+        self.player_ctl.served_live_stats = None;
         self.cleanup_tracked_remux();
         self.cleanup_tracked_player_html();
         cx.quit();
@@ -6926,12 +6974,12 @@ impl VistoraView {
     /// back immediately (the old code) intermittently desynced the
     /// flag and broke Esc-exits-fullscreen.
     fn set_player_fullscreen(&mut self, window: &Window, value: bool) {
-        if value == self.player_fullscreen {
+        if value == self.player_ctl.player_fullscreen {
             return;
         }
         window.toggle_fullscreen();
-        self.player_fullscreen = value;
-        self.fullscreen_set_at = Some(Instant::now());
+        self.player_ctl.player_fullscreen = value;
+        self.player_ctl.fullscreen_set_at = Some(Instant::now());
     }
 
     /// Advance the chrome animation toward `desired` visibility and
@@ -6940,7 +6988,7 @@ impl VistoraView {
     fn sync_chrome(&mut self, desired: bool) -> f32 {
         let now = Instant::now();
         let target = if desired { 1.0 } else { 0.0 };
-        let (current, settled) = match self.chrome_phase {
+        let (current, settled) = match self.player_ctl.chrome_phase {
             ChromePhase::Visible => (1.0, true),
             ChromePhase::Hidden => (0.0, true),
             ChromePhase::Animating { from, to, started } => {
@@ -6952,13 +7000,13 @@ impl VistoraView {
         if settled {
             let done = (desired && current >= 1.0) || (!desired && current <= 0.0);
             if done {
-                self.chrome_phase = if desired {
+                self.player_ctl.chrome_phase = if desired {
                     ChromePhase::Visible
                 } else {
                     ChromePhase::Hidden
                 };
             } else {
-                self.chrome_phase = ChromePhase::Animating {
+                self.player_ctl.chrome_phase = ChromePhase::Animating {
                     from: current,
                     to: target,
                     started: now,
@@ -6967,12 +7015,12 @@ impl VistoraView {
             return current;
         }
         // Mid-animation: keep heading to `target`; reverse if flipped.
-        let heading_to_target = match self.chrome_phase {
+        let heading_to_target = match self.player_ctl.chrome_phase {
             ChromePhase::Animating { to, .. } => (to - target).abs() < f32::EPSILON,
             ChromePhase::Visible | ChromePhase::Hidden => false,
         };
         if !heading_to_target {
-            self.chrome_phase = ChromePhase::Animating {
+            self.player_ctl.chrome_phase = ChromePhase::Animating {
                 from: current,
                 to: target,
                 started: now,
@@ -7014,12 +7062,12 @@ impl VistoraView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.last_mouse_pos == Some(event.position) {
+        if self.player_ctl.last_mouse_pos == Some(event.position) {
             return;
         }
-        self.last_mouse_pos = Some(event.position);
-        self.last_pointer_activity = Instant::now();
-        if self.player_fullscreen {
+        self.player_ctl.last_mouse_pos = Some(event.position);
+        self.player_ctl.last_pointer_activity = Instant::now();
+        if self.player_ctl.player_fullscreen {
             cx.notify();
         }
     }
@@ -7037,15 +7085,16 @@ impl VistoraView {
     /// timeout lands without timer plumbing) and returns on the
     /// next pointer move.
     fn sync_fullscreen_layout(&mut self, window: &Window) -> bool {
-        if self.player_fullscreen && self.page != Page::Player {
+        if self.player_ctl.player_fullscreen && self.page != Page::Player {
             // Leaving the player always exits fullscreen. Toggle
             // unconditionally on our flag: a still-pending enter
             // request is cancelled by the paired toggle, and a
             // settled window simply toggles off.
             self.set_player_fullscreen(window, false);
-        } else if self.player_fullscreen
+        } else if self.player_ctl.player_fullscreen
             && !window.is_fullscreen()
             && self
+                .player_ctl
                 .fullscreen_set_at
                 .is_some_and(|at| at.elapsed() > FULLSCREEN_GRACE)
         {
@@ -7053,15 +7102,15 @@ impl VistoraView {
             // fullscreen: the WM exited it behind our back. Trust
             // the window now (until the grace elapses, is_fullscreen
             // may merely be reporting the pre-toggle state).
-            self.player_fullscreen = false;
-            self.fullscreen_set_at = None;
+            self.player_ctl.player_fullscreen = false;
+            self.player_ctl.fullscreen_set_at = None;
         }
-        let fullscreen_player = self.page == Page::Player && self.player_fullscreen;
+        let fullscreen_player = self.page == Page::Player && self.player_ctl.player_fullscreen;
         let desired = chrome_visible(
             fullscreen_player,
             self.player_state.playing,
             self.player_state.can_embed,
-            self.last_pointer_activity.elapsed(),
+            self.player_ctl.last_pointer_activity.elapsed(),
         );
         self.player_state.chrome_progress = self.sync_chrome(desired);
         fullscreen_player
@@ -7080,7 +7129,10 @@ impl VistoraView {
         if self.pin_gate.is_some() {
             return; // issue #58: no shell surface is reachable while locked
         }
-        if navigation_away_should_close_player(self.player_webview.is_some(), Page::Search) {
+        if navigation_away_should_close_player(
+            self.player_ctl.player_webview.is_some(),
+            Page::Search,
+        ) {
             self.close_player(cx);
         }
         self.page = Page::Search;
@@ -7096,7 +7148,7 @@ impl VistoraView {
         if self.pin_gate.is_some() {
             return; // issue #58: sidebar/palette navigation stays locked
         }
-        if navigation_away_should_close_player(self.player_webview.is_some(), page) {
+        if navigation_away_should_close_player(self.player_ctl.player_webview.is_some(), page) {
             self.close_player(cx);
         }
         self.page = page;
@@ -7563,7 +7615,7 @@ impl VistoraView {
     }
 
     fn render_player_page(&self, handlers: &PageHandlers, cx: &mut App) -> gpui_kit::AnyElement {
-        let video_slot: gpui_kit::AnyElement = self.player_webview.as_ref().map_or_else(
+        let video_slot: gpui_kit::AnyElement = self.player_ctl.player_webview.as_ref().map_or_else(
             || div().into_any_element(),
             |webview| webview.clone().into_any_element(),
         );
@@ -7579,11 +7631,12 @@ impl VistoraView {
     /// inside the scrolling page container, so the native surface's
     /// bounds always match its painted box.
     fn render_mini_strip(&self, handlers: &PageHandlers, cx: &mut App) -> gpui_kit::AnyElement {
-        let video_slot: gpui_kit::AnyElement = self.player_webview.as_ref().map_or_else(
+        let video_slot: gpui_kit::AnyElement = self.player_ctl.player_webview.as_ref().map_or_else(
             || div().into_any_element(),
             |webview| webview.clone().into_any_element(),
         );
         let poster_path = self
+            .player_ctl
             .player_media
             .as_ref()
             .and_then(|media| media.poster_path.clone());
@@ -7824,7 +7877,7 @@ impl VistoraView {
         // fullscreen (same predicate `sync_fullscreen_layout`
         // returns, already run by the root render), the 64px rail
         // when collapsed, else the expanded sidebar's 255px.
-        let fullscreen_player = self.page == Page::Player && self.player_fullscreen;
+        let fullscreen_player = self.page == Page::Player && self.player_ctl.player_fullscreen;
         let sidebar_width = if fullscreen_player {
             gpui_kit::px(0.)
         } else if self.collapsed {
@@ -9277,8 +9330,8 @@ impl Render for VistoraView {
         // only child — header/sidebar/content/mini-player are all
         // suppressed, and the page content is not even built.
         let pin_gate_active = self.pin_gate.is_some();
-        let show_mini_player =
-            !pin_gate_active && mini_player_should_show(self.player_webview.is_some(), self.page);
+        let show_mini_player = !pin_gate_active
+            && mini_player_should_show(self.player_ctl.player_webview.is_some(), self.page);
         let status_to_show = if fullscreen_player || pin_gate_active {
             None
         } else {
