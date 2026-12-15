@@ -518,7 +518,6 @@ pub struct VistoraView {
     page: Page,
     collapsed: bool,
     focus: FocusHandle,
-    search: Entity<InputState>,
     /// Explore search-within field; its text mirrors
     /// `catalog_filters.query` (subscription writes in, the filter
     /// handler writes back on Clear so the field empties with it).
@@ -543,21 +542,18 @@ pub struct VistoraView {
     /// GPUI-spawning load/scan methods stay on the shell for now).
     library_ctl: LibraryState,
     /// Bumped at every pool mutation (`library`, the trending/popular
-    /// catalog vecs, `search_results`, `explore_catalog`); the
+    /// catalog vecs, `search_ctl.results`, `explore_catalog`); the
     /// pool-cache key for collection summaries and the enriched
     /// watchlist — see `summaries_cache` / `enriched_cache`.
     pool_rev: u64,
 
-    search_state: SearchState,
-    search_results: Vec<MediaRef>,
-    search_revision: u64,
-    /// Recently submitted queries, most recent first (bounded in
-    /// `search_recents`); loaded once at construction and persisted on
-    /// every submit.
-    recent_searches: Vec<String>,
+    /// Search submit + recents state (issue #84 slice 4: extracted
+    /// from this view; only the state lives in `ShellSearchState`, the
+    /// submit/debounce GPUI methods stay on the shell for now).
+    search_ctl: ShellSearchState,
 
-    /// Command-palette filter field (issue #54); retained like `search`,
-    /// focused only while the palette is open.
+    /// Command-palette filter field (issue #54); retained like
+    /// `search_ctl.input`, focused only while the palette is open.
     palette_input: Entity<InputState>,
     /// Palette open/close/query/selection reducer (pure state in
     /// `services::command_palette`); the shell owns focus around it.
@@ -2408,6 +2404,26 @@ impl LibraryState {
     }
 }
 
+/// Search submit + recents state (issue #84 slice 4: extracted
+/// verbatim from VistoraView; submit/debounce GPUI methods stay
+/// on the shell for now).
+#[derive(Debug)]
+struct ShellSearchState {
+    /// Retained search input entity (was `VistoraView::search`).
+    input: Entity<InputState>,
+    /// Search lifecycle (was `search_state`).
+    state: SearchState,
+    /// Latest search hits (was `search_results`).
+    results: Vec<MediaRef>,
+    /// Stale-completion guard for debounced/submitted searches
+    /// (was `search_revision`).
+    revision: u64,
+    /// Recently submitted queries, most recent first (bounded in
+    /// `search_recents`); loaded once at construction and persisted on
+    /// every submit.
+    recent: Vec<String>,
+}
+
 /// Memoized [`stats_service::StatsSnapshot`] for `stats_now`
 /// (issue #82): current only for the `history_rev` and UTC month it
 /// was computed in.
@@ -2809,7 +2825,6 @@ impl VistoraView {
             page: Page::Home,
             collapsed: false,
             focus,
-            search,
             explore_query,
             filter_preset_name,
             _subscriptions: vec![
@@ -2851,10 +2866,13 @@ impl VistoraView {
                 duplicate_hash_playback_blocked: std::sync::Arc::new(AtomicBool::new(false)),
             },
             pool_rev: 0,
-            search_state: SearchState::Idle,
-            search_results: Vec::new(),
-            search_revision: 0,
-            recent_searches: initial_recents,
+            search_ctl: ShellSearchState {
+                input: search,
+                state: SearchState::Idle,
+                results: Vec::new(),
+                revision: 0,
+                recent: initial_recents,
+            },
             palette_input,
             palette: PaletteState::new(),
             palette_commands: Vec::new(),
@@ -3566,10 +3584,10 @@ impl VistoraView {
         if self.profile_boot_error.is_some() || self.pin_gate.is_some() {
             return; // issue #51/#58: blocked/locked boot persists no recents
         }
-        if !search_recents::record_explicit(&mut self.recent_searches, query, explicit) {
+        if !search_recents::record_explicit(&mut self.search_ctl.recent, query, explicit) {
             return;
         }
-        if let Err(message) = search_recents::save(&self.recent_searches) {
+        if let Err(message) = search_recents::save(&self.search_ctl.recent) {
             tracing::warn!("could not save search recents: {message}");
         }
     }
@@ -3582,10 +3600,10 @@ impl VistoraView {
         if self.profile_boot_error.is_some() || self.pin_gate.is_some() {
             return; // issue #51/#58: blocked/locked boot persists no recents
         }
-        if !search_recents::clear(&mut self.recent_searches) {
+        if !search_recents::clear(&mut self.search_ctl.recent) {
             return;
         }
-        if let Err(message) = search_recents::save(&self.recent_searches) {
+        if let Err(message) = search_recents::save(&self.search_ctl.recent) {
             tracing::warn!("could not save search recents: {message}");
         }
         cx.notify();
@@ -3600,12 +3618,12 @@ impl VistoraView {
     /// cancels the pending debounced search. An emptied field clears
     /// the results back to idle instead of searching.
     fn on_search_text_changed(&mut self, raw: &str, cx: &mut Context<Self>) {
-        self.search_revision = self.search_revision.saturating_add(1);
-        let revision = self.search_revision;
+        self.search_ctl.revision = self.search_ctl.revision.saturating_add(1);
+        let revision = self.search_ctl.revision;
         let query = raw.trim().to_string();
         if query.is_empty() {
-            self.search_state = SearchState::Idle;
-            self.search_results.clear();
+            self.search_ctl.state = SearchState::Idle;
+            self.search_ctl.results.clear();
             self.bump_pool_rev();
             cx.notify();
             return;
@@ -3613,7 +3631,11 @@ impl VistoraView {
         let task = cx.spawn(async move |this, cx| {
             cx.background_executor().timer(SEARCH_DEBOUNCE).await;
             let _ = this.update(cx, |view, cx| {
-                if !search_debounce_should_fire(revision, view.search_revision, query.is_empty()) {
+                if !search_debounce_should_fire(
+                    revision,
+                    view.search_ctl.revision,
+                    query.is_empty(),
+                ) {
                     return; // superseded by a newer edit or an Enter submit
                 }
                 // Debounced auto-search: never recorded in recents (#64).
@@ -3636,13 +3658,13 @@ impl VistoraView {
             return;
         }
         self.record_recent_search(&query, explicit);
-        self.search_revision = self.search_revision.saturating_add(1);
-        let revision = self.search_revision;
+        self.search_ctl.revision = self.search_ctl.revision.saturating_add(1);
+        let revision = self.search_ctl.revision;
 
         // Direct targets never touch the catalog engines (mirrors run.rs).
         let kind = library_service::classify(&query);
         if let Some((label, item_kind)) = direct_search_label(kind) {
-            self.search_results = vec![MediaRef {
+            self.search_ctl.results = vec![MediaRef {
                 id: query.clone(),
                 title: query.clone(),
                 year: None,
@@ -3661,7 +3683,7 @@ impl VistoraView {
                 ..MediaRef::default()
             }];
             self.bump_pool_rev();
-            self.search_state = SearchState::Ready {
+            self.search_ctl.state = SearchState::Ready {
                 query,
                 kind: "Direct target".to_string(),
             };
@@ -3675,10 +3697,10 @@ impl VistoraView {
             return;
         }
 
-        self.search_state = SearchState::Loading {
+        self.search_ctl.state = SearchState::Loading {
             query: query.clone(),
         };
-        self.search_results.clear();
+        self.search_ctl.results.clear();
         self.bump_pool_rev();
         if navigation_away_should_close_player(self.player_webview.is_some(), Page::Search) {
             self.close_player(cx);
@@ -3698,17 +3720,17 @@ impl VistoraView {
                 .await;
             let kind = "Title search · Local Library first, then catalog".to_string();
             let _ = this.update(cx, |view, cx| {
-                if view.search_revision != revision {
+                if view.search_ctl.revision != revision {
                     return; // stale search; a newer one owns the page
                 }
                 match result {
                     Ok(hits) => {
-                        view.search_results = hits;
+                        view.search_ctl.results = hits;
                         view.bump_pool_rev();
-                        view.search_state = SearchState::Ready { query, kind };
+                        view.search_ctl.state = SearchState::Ready { query, kind };
                     }
                     Err(error) => {
-                        view.search_state = SearchState::Failed {
+                        view.search_ctl.state = SearchState::Failed {
                             query,
                             message: error.to_string(),
                         };
@@ -3949,7 +3971,7 @@ impl VistoraView {
             &self.trending_tv,
             &self.popular_movies,
             &self.popular_tv,
-            &self.search_results,
+            &self.search_ctl.results,
         ] {
             for media in pool {
                 index.entry(media.id.as_str()).or_insert(media);
@@ -4241,7 +4263,7 @@ impl VistoraView {
         // the same probe class other handlers already run here.
         if let Some(reason) = library_service::missing_local_file_reason(media) {
             mark_unavailable_by_id(&mut self.library_ctl.library, &media.id);
-            mark_unavailable_by_id(&mut self.search_results, &media.id);
+            mark_unavailable_by_id(&mut self.search_ctl.results, &media.id);
             if let Some(selected) = self.selected.as_mut() {
                 let selected = std::slice::from_mut(selected);
                 mark_unavailable_by_id(selected, &media.id);
@@ -7039,7 +7061,7 @@ impl VistoraView {
             self.close_player(cx);
         }
         self.page = Page::Search;
-        let handle = gpui_kit::Focusable::focus_handle(self.search.read(cx), cx);
+        let handle = gpui_kit::Focusable::focus_handle(self.search_ctl.input.read(cx), cx);
         handle.focus(window, cx);
         cx.notify();
     }
@@ -7711,9 +7733,9 @@ impl VistoraView {
     ) -> gpui_kit::AnyElement {
         let watched_keys = history_service::completed_watched_keys(&self.history);
         pages::search::render(
-            &self.search_state,
-            &self.search_results,
-            &self.recent_searches,
+            &self.search_ctl.state,
+            &self.search_ctl.results,
+            &self.search_ctl.recent,
             self.search_filters.clone(),
             &watched_keys,
             columns,
@@ -7724,7 +7746,7 @@ impl VistoraView {
             handlers.set_search_filters.clone(),
             handlers.recent_search.clone(),
             handlers.clear_search_recents.clone(),
-            &self.search,
+            &self.search_ctl.input,
             cx,
         )
         .into_any_element()
@@ -8600,7 +8622,7 @@ impl VistoraView {
                 return;
             }
         }
-        self.recent_searches = search_recents::list();
+        self.search_ctl.recent = search_recents::list();
         self.recent_commands = palette_service::list();
         self.watchlist = visibility_service::visible_watchlist_items(
             watchlist_service::list(),
@@ -8930,7 +8952,7 @@ impl VistoraView {
                     view.settings = loaded;
                     view.seed_settings_inputs(window, cx);
                     view.catalog_filters = view.settings.catalog_filters.clone();
-                    view.recent_searches = search_recents::list();
+                    view.search_ctl.recent = search_recents::list();
                     view.watchlist = visibility_service::visible_watchlist_items(
                         watchlist_service::list(),
                         crate::moderation::admin_override(),
@@ -9155,13 +9177,13 @@ impl VistoraView {
     /// The retained search input state (top bar owns rendering).
     #[must_use]
     pub fn search_input(&self) -> Entity<InputState> {
-        self.search.clone()
+        self.search_ctl.input.clone()
     }
 
     /// Current search lifecycle state.
     #[must_use]
     pub const fn search_state(&self) -> &SearchState {
-        &self.search_state
+        &self.search_ctl.state
     }
 
     fn watchlisted(&self, id: &str) -> bool {
@@ -9223,7 +9245,7 @@ impl Render for VistoraView {
             &entity,
             &self.explore_query,
             &self.filter_preset_name,
-            &self.search,
+            &self.search_ctl.input,
         );
 
         let fullscreen_player = self.sync_fullscreen_layout(window);
@@ -9252,7 +9274,7 @@ impl Render for VistoraView {
         // and profile pill navigate through a clone of `on_select`;
         // the bell toggles the notifications popover.
         let header = components::topbar::render_header(
-            &self.search.clone(),
+            &self.search_ctl.input.clone(),
             &self.current_profile,
             Rc::clone(&on_select),
             on_notifications,
