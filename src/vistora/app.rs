@@ -2674,6 +2674,74 @@ impl PlayerShellState {
         }
     }
 
+    /// Host debounce slot for `command` (#84 slice 23): one
+    /// physical press can arrive twice (IPC fast path + polling
+    /// fallback, either order), so related commands share a slot —
+    /// Escape/Back and Next/PrevEpisode are families — and a repeat
+    /// within [`COMMAND_DEBOUNCE`] is dropped.
+    const fn debounce_slot(&mut self, command: &PlayerCommand) -> Option<&mut Option<Instant>> {
+        match command {
+            PlayerCommand::Back | PlayerCommand::Escape => Some(&mut self.last_back_at),
+            PlayerCommand::Fullscreen => Some(&mut self.last_fullscreen_at),
+            PlayerCommand::CycleSpeed => Some(&mut self.last_cycle_speed_at),
+            PlayerCommand::NextEpisode | PlayerCommand::PrevEpisode => {
+                Some(&mut self.last_episode_nav_at)
+            }
+            _ => None,
+        }
+    }
+
+    /// Whether `command` may execute at `now` (#84 slice 23):
+    /// commands without a debounce slot are always admitted;
+    /// slotted commands are admitted only when [`debounce_allows`]
+    /// and stamp their slot with `now`.
+    fn admit_command(&mut self, command: &PlayerCommand, now: Instant) -> bool {
+        let Some(slot) = self.debounce_slot(command) else {
+            return true;
+        };
+        if !debounce_allows(*slot, now) {
+            return false;
+        }
+        *slot = Some(now);
+        true
+    }
+
+    /// Record an IPC-executed `command` at `now` (#84 slice 23),
+    /// stamping `last_ipc_at` with its dedup kind. The shell calls
+    /// this *before* handling the command so the polling fallback
+    /// suppresses its duplicate delivery of the same gesture.
+    const fn note_ipc_command(&mut self, command: &PlayerCommand, now: Instant) {
+        let kind = match command {
+            PlayerCommand::Escape => Some(IPC_KIND_BACK),
+            PlayerCommand::Fullscreen => Some(IPC_KIND_FULLSCREEN),
+            PlayerCommand::CycleSpeed => Some(IPC_KIND_SPEED_CYCLE),
+            PlayerCommand::NextEpisode => Some(IPC_KIND_NEXT_EPISODE),
+            PlayerCommand::PrevEpisode => Some(IPC_KIND_PREV_EPISODE),
+            _ => None,
+        };
+        if let Some(kind) = kind {
+            self.last_ipc_at = Some((kind, now));
+        }
+    }
+
+    /// Whether an IPC execution of `kind` is still within
+    /// [`IPC_DEDUP_WINDOW`] of `now` (#84 slice 23); see the free
+    /// `ipc_recent` fn.
+    fn ipc_recent(&self, kind: u8, now: Instant) -> bool {
+        ipc_recent(self.last_ipc_at, kind, now)
+    }
+
+    /// Install a freshly serving session's close handle and live
+    /// stats cell (#84 slice 23), replacing whatever supersede left.
+    fn install_served_session(
+        &mut self,
+        close: playback_service::ServeCloseHandle,
+        live_stats: Option<playback_service::LiveStatsCell>,
+    ) {
+        self.served_player = Some(close);
+        self.served_live_stats = live_stats;
+    }
+
     /// Decode `esc`/`fs` counter increases into fallback commands
     /// (the page may have eaten the keydown or the IPC post may
     /// have no-opped, so an increased counter is the reliable
@@ -2692,13 +2760,13 @@ impl PlayerShellState {
     ) -> Vec<PlayerCommand> {
         let mut pending: Vec<PlayerCommand> = Vec::new();
         if command_should_fire(self.last_esc_seq, snapshot.esc_seq)
-            && !ipc_recent(self.last_ipc_at, IPC_KIND_BACK, now)
+            && !self.ipc_recent(IPC_KIND_BACK, now)
         {
             pending.push(PlayerCommand::Escape);
         }
         self.last_esc_seq = snapshot.esc_seq;
         if command_should_fire(self.last_fs_seq, snapshot.fs_seq)
-            && !ipc_recent(self.last_ipc_at, IPC_KIND_FULLSCREEN, now)
+            && !self.ipc_recent(IPC_KIND_FULLSCREEN, now)
         {
             pending.push(PlayerCommand::Fullscreen);
         }
@@ -2711,19 +2779,19 @@ impl PlayerShellState {
         // seeks are page-local in the bridge and have no counters —
         // they reconcile via the `vol`/`t` snapshot fields instead.
         if command_should_fire(self.last_spd_seq, snapshot.spd_seq)
-            && !ipc_recent(self.last_ipc_at, IPC_KIND_SPEED_CYCLE, now)
+            && !self.ipc_recent(IPC_KIND_SPEED_CYCLE, now)
         {
             pending.push(PlayerCommand::CycleSpeed);
         }
         self.last_spd_seq = snapshot.spd_seq;
         if command_should_fire(self.last_nxt_seq, snapshot.nxt_seq)
-            && !ipc_recent(self.last_ipc_at, IPC_KIND_NEXT_EPISODE, now)
+            && !self.ipc_recent(IPC_KIND_NEXT_EPISODE, now)
         {
             pending.push(PlayerCommand::NextEpisode);
         }
         self.last_nxt_seq = snapshot.nxt_seq;
         if command_should_fire(self.last_prv_seq, snapshot.prv_seq)
-            && !ipc_recent(self.last_ipc_at, IPC_KIND_PREV_EPISODE, now)
+            && !self.ipc_recent(IPC_KIND_PREV_EPISODE, now)
         {
             pending.push(PlayerCommand::PrevEpisode);
         }
@@ -5930,14 +5998,12 @@ impl VistoraView {
         start: impl FnOnce(mpsc::Sender<playback_service::ServeOutcome>) + Send + 'static,
     ) {
         self.record_outgoing_session_facts(cx);
-        if let Some(handle) = self.player_ctl.served_player.take() {
+        let (served, generation) = self.player_ctl.supersede_previous();
+        if let Some(handle) = served {
             handle.close();
         }
-        self.player_ctl.served_live_stats = None;
         // Superseding the previous session: its remux output is done.
         self.player_ctl.cleanup_tracked_remux();
-        self.player_ctl.serve_generation = self.player_ctl.serve_generation.saturating_add(1);
-        let generation = self.player_ctl.serve_generation;
         self.set_status(status);
         cx.notify();
         let (tx, rx) = mpsc::channel::<playback_service::ServeOutcome>();
@@ -5974,8 +6040,7 @@ impl VistoraView {
                         );
                         match plan {
                             EmbedPlan::Direct => {
-                                view.player_ctl.served_player = Some(close);
-                                view.player_ctl.served_live_stats = live_stats;
+                                view.player_ctl.install_served_session(close, live_stats);
                                 let subtitle_track = subtitle_path.as_ref().map(|path| {
                                     stream_format_service::SubtitleTrack {
                                         src: file_url_for_path(&path.to_string_lossy()),
@@ -6798,31 +6863,14 @@ impl VistoraView {
         cx: &mut Context<Self>,
     ) {
         tracing::debug!("player command {command:?}");
-        // Host-level debounce: collapse duplicate deliveries of one
-        // physical Escape/Back/Fullscreen press (IPC + polling
-        // fallback, either order). Escape and Back share the
-        // `last_back_at` slot, so an Esc that exits fullscreen cannot
-        // be immediately followed by a duplicate-delivery Back
-        // closing the player (and vice versa).
-        let debounce_slot = match &command {
-            PlayerCommand::Back | PlayerCommand::Escape => Some(&mut self.player_ctl.last_back_at),
-            PlayerCommand::Fullscreen => Some(&mut self.player_ctl.last_fullscreen_at),
-            // Issue #67: the same dual-delivery families for the
-            // host-owned shortcut gestures (IPC fast path + polling
-            // fallback, either order). Next/Prev share one slot.
-            PlayerCommand::CycleSpeed => Some(&mut self.player_ctl.last_cycle_speed_at),
-            PlayerCommand::NextEpisode | PlayerCommand::PrevEpisode => {
-                Some(&mut self.player_ctl.last_episode_nav_at)
-            }
-            _ => None,
-        };
-        if let Some(slot) = debounce_slot {
-            let now = Instant::now();
-            if !debounce_allows(*slot, now) {
-                tracing::debug!("debounced duplicate {command:?}");
-                return;
-            }
-            *slot = Some(now);
+        // Host-level debounce (see `PlayerShellState::admit_command`):
+        // collapse duplicate deliveries of one physical press (IPC +
+        // polling fallback, either order); related commands share a
+        // slot, so an Esc that exits fullscreen cannot be immediately
+        // followed by a duplicate-delivery Back closing the player.
+        if !self.player_ctl.admit_command(&command, Instant::now()) {
+            tracing::debug!("debounced duplicate {command:?}");
+            return;
         }
         match command {
             PlayerCommand::TogglePlay => {
@@ -7105,25 +7153,7 @@ impl VistoraView {
                 let _ =
                     this.update_in(cx, |view, window, cx| match player_command_for_ipc(&body) {
                         Some(command) => {
-                            // Record the execution *before* handling
-                            // so the
-                            // polling-counter fallback suppresses its
-                            // duplicate delivery of this same gesture
-                            // for [`IPC_DEDUP_WINDOW`]. Every command
-                            // `player_command_for_ipc` can yield has a
-                            // dedup kind (issue #67 added speed/next/
-                            // prev alongside Escape/Fullscreen).
-                            let kind = match command {
-                                PlayerCommand::Escape => Some(IPC_KIND_BACK),
-                                PlayerCommand::Fullscreen => Some(IPC_KIND_FULLSCREEN),
-                                PlayerCommand::CycleSpeed => Some(IPC_KIND_SPEED_CYCLE),
-                                PlayerCommand::NextEpisode => Some(IPC_KIND_NEXT_EPISODE),
-                                PlayerCommand::PrevEpisode => Some(IPC_KIND_PREV_EPISODE),
-                                _ => None,
-                            };
-                            if let Some(kind) = kind {
-                                view.player_ctl.last_ipc_at = Some((kind, Instant::now()));
-                            }
+                            view.player_ctl.note_ipc_command(&command, Instant::now());
                             view.handle_player_command(command, window, cx);
                         }
                         None => {
@@ -10207,8 +10237,9 @@ mod tests {
         watchlist_enriched_items, CollectionSummariesCache, EnrichedWatchlistCache, ErrorSurface,
         PlayerCommand, PlayerSnapshot, PlayerUiState, StatsCache, VisibleWatchlistCache,
         CHROME_ANIM, CHROME_IDLE_HIDE, COMMAND_DEBOUNCE, IPC_DEDUP_WINDOW, IPC_KIND_BACK,
-        IPC_KIND_FULLSCREEN, SEARCH_DEBOUNCE, SIDEBAR_COLLAPSED_WIDTH_PX,
-        SIDEBAR_EXPANDED_WIDTH_PX, STALL_POLL_THRESHOLD,
+        IPC_KIND_FULLSCREEN, IPC_KIND_NEXT_EPISODE, IPC_KIND_PREV_EPISODE, IPC_KIND_SPEED_CYCLE,
+        SEARCH_DEBOUNCE, SIDEBAR_COLLAPSED_WIDTH_PX, SIDEBAR_EXPANDED_WIDTH_PX,
+        STALL_POLL_THRESHOLD,
     };
     use super::{
         history_service::HistoryItem, metadata_service, FallbackReason, MediaRef, WatchlistItem,
@@ -13099,6 +13130,112 @@ mod tests {
         assert_eq!(state.serve_generation, 6, "generation bumps once");
         assert!(state.served_player.is_none(), "served player stays taken");
         assert!(state.served_live_stats.is_none(), "live stats stay None");
+    }
+
+    #[test]
+    fn player_shell_state_admit_command_debounces_by_family_slot() {
+        let t0 = Instant::now();
+        let mut state = player_shell_state_fixture();
+        // Commands without a debounce slot are always admitted and
+        // stamp nothing.
+        assert!(state.admit_command(&PlayerCommand::TogglePlay, t0));
+        assert!(state.admit_command(&PlayerCommand::TogglePlay, t0));
+        assert_eq!(state.last_back_at, None, "TogglePlay stamps no slot");
+        assert_eq!(state.last_fullscreen_at, None, "TogglePlay stamps no slot");
+        assert_eq!(state.last_cycle_speed_at, None, "TogglePlay stamps no slot");
+        assert_eq!(state.last_episode_nav_at, None, "TogglePlay stamps no slot");
+        // First Escape is admitted and stamps the shared Back slot;
+        // an immediate repeat (same family, same instant or within
+        // the window) is dropped.
+        assert!(state.admit_command(&PlayerCommand::Escape, t0));
+        assert_eq!(state.last_back_at, Some(t0), "Escape stamps last_back_at");
+        assert!(!state.admit_command(&PlayerCommand::Escape, t0));
+        assert!(!state.admit_command(&PlayerCommand::Back, t0 + Duration::from_millis(599)));
+        assert_eq!(
+            state.last_back_at,
+            Some(t0),
+            "debounced repeats do not restamp"
+        );
+        // Fullscreen has its own slot: admitted within the Back window.
+        let fs_at = t0 + Duration::from_millis(599);
+        assert!(state.admit_command(&PlayerCommand::Fullscreen, fs_at));
+        assert_eq!(state.last_fullscreen_at, Some(fs_at));
+        // After the window a deliberate repeat goes through and restamps.
+        let later = t0 + COMMAND_DEBOUNCE;
+        assert!(state.admit_command(&PlayerCommand::Escape, later));
+        assert_eq!(state.last_back_at, Some(later), "admitted repeat restamps");
+    }
+
+    #[test]
+    fn player_shell_state_note_ipc_command_maps_kinds() {
+        let t0 = Instant::now();
+        let cases = [
+            (PlayerCommand::Escape, IPC_KIND_BACK),
+            (PlayerCommand::Fullscreen, IPC_KIND_FULLSCREEN),
+            (PlayerCommand::CycleSpeed, IPC_KIND_SPEED_CYCLE),
+            (PlayerCommand::NextEpisode, IPC_KIND_NEXT_EPISODE),
+            (PlayerCommand::PrevEpisode, IPC_KIND_PREV_EPISODE),
+        ];
+        for (command, kind) in &cases {
+            let mut state = player_shell_state_fixture();
+            state.note_ipc_command(command, t0);
+            assert_eq!(
+                state.last_ipc_at,
+                Some((*kind, t0)),
+                "{command:?} stamps its dedup kind"
+            );
+        }
+        // Commands with no dedup kind leave the record untouched.
+        let mut state = player_shell_state_fixture();
+        state.note_ipc_command(&PlayerCommand::TogglePlay, t0);
+        assert_eq!(state.last_ipc_at, None, "TogglePlay has no dedup kind");
+    }
+
+    #[test]
+    fn player_shell_state_ipc_recent_method_matches_kind_and_window() {
+        let t0 = Instant::now();
+        let mut state = player_shell_state_fixture();
+        assert!(!state.ipc_recent(IPC_KIND_BACK, t0), "no IPC record yet");
+        state.note_ipc_command(&PlayerCommand::Escape, t0);
+        assert!(state.ipc_recent(IPC_KIND_BACK, t0), "same kind is recent");
+        assert!(
+            !state.ipc_recent(IPC_KIND_FULLSCREEN, t0),
+            "different kind does not match"
+        );
+        assert!(!state.ipc_recent(
+            IPC_KIND_BACK,
+            t0 + IPC_DEDUP_WINDOW + Duration::from_millis(1)
+        ));
+    }
+
+    #[test]
+    fn player_shell_state_install_served_session_installs_handle_and_stats() {
+        let mut state = player_shell_state_fixture();
+        assert!(state.served_player.is_none(), "no served handle yet");
+        assert!(state.served_live_stats.is_none(), "no live stats yet");
+
+        state.install_served_session(
+            super::playback_service::ServeCloseHandle::none(),
+            Some(std::sync::Arc::new(std::sync::Mutex::new(None))),
+        );
+
+        assert!(state.served_player.is_some(), "close handle installed");
+        assert!(state.served_live_stats.is_some(), "live stats installed");
+        let handle = state
+            .served_player
+            .take()
+            .expect("installed handle is taken back");
+        handle.close();
+
+        // A non-torrent (direct) serving outcome carries no stats
+        // cell: installing `None` clears the previous cell while the
+        // handle is still installed.
+        state.install_served_session(super::playback_service::ServeCloseHandle::none(), None);
+        assert!(state.served_player.is_some(), "close handle installed");
+        assert!(
+            state.served_live_stats.is_none(),
+            "no stats cell for a direct hit"
+        );
     }
 
     #[test]
