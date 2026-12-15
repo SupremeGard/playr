@@ -870,10 +870,18 @@ pub struct VistoraView {
     /// value are stale no-ops.
     serve_generation: u64,
     watchlist: Vec<WatchlistItem>,
+    /// Bumped at every `watchlist` assignment; the visible-items
+    /// cache key — see `visible_watchlist_cache`.
+    watchlist_rev: u64,
     /// Watchlist tab filter (issue #80 B7d, B6 A20): session-only
     /// view state like the sidebar collapse; the tab enum lives with
     /// the page (`pages::watchlist::WatchlistTab`).
     watchlist_tab: pages::watchlist::WatchlistTab,
+    /// Memoizes `visible_watchlist` per `(watchlist_rev, tab)`
+    /// (issue #82): render calls it every Watchlist frame, but the
+    /// filtered/sorted vec only changes when the watchlist reloads
+    /// or the tab changes.
+    visible_watchlist_cache: std::cell::RefCell<Option<VisibleWatchlistCache>>,
     /// Manual collections (issue #59) for the active profile, loaded
     /// like the watchlist (name-visible only) and refreshed after
     /// every mutation; empty while PIN-locked or boot-blocked.
@@ -2178,6 +2186,21 @@ impl StatsCache {
     }
 }
 
+/// Memoized visible watchlist items for `visible_watchlist`
+/// (issue #82): current only for the `watchlist_rev` and tab it was
+/// computed in.
+struct VisibleWatchlistCache {
+    watchlist_rev: u64,
+    tab: pages::watchlist::WatchlistTab,
+    items: Vec<WatchlistItem>,
+}
+
+impl VisibleWatchlistCache {
+    fn is_current(&self, watchlist_rev: u64, tab: pages::watchlist::WatchlistTab) -> bool {
+        self.watchlist_rev == watchlist_rev && self.tab == tab
+    }
+}
+
 impl VistoraView {
     /// Set an informational status-line message (theme primary).
     fn set_status(&mut self, text: impl Into<String>) {
@@ -2619,7 +2642,9 @@ impl VistoraView {
             player_subtitle_explicit: false,
             serve_generation: 0,
             watchlist: initial_watchlist,
+            watchlist_rev: 0,
             watchlist_tab: pages::watchlist::WatchlistTab::All,
+            visible_watchlist_cache: std::cell::RefCell::new(None),
             collections: initial_collections,
             ratings: initial_ratings,
             selected_collection: None,
@@ -3638,6 +3663,7 @@ impl VistoraView {
                     watchlist_service::list(),
                     crate::moderation::admin_override(),
                 );
+                self.watchlist_rev = self.watchlist_rev.wrapping_add(1);
                 self.set_status(if self.watchlist.iter().any(|i| i.id == media.id) {
                     format!("Saved “{}” to your watchlist", media.title)
                 } else {
@@ -7332,6 +7358,28 @@ impl VistoraView {
         snapshot
     }
 
+    /// Visible watchlist items for the current tab (issue #82):
+    /// cached by `(watchlist_rev, tab)` so the Watchlist frame does
+    /// not re-clone/filter/sort on every render. The computation
+    /// itself stays the pure `pages::watchlist::visible_items`.
+    fn visible_watchlist(&self) -> Vec<WatchlistItem> {
+        if let Some(hit) = self
+            .visible_watchlist_cache
+            .borrow()
+            .as_ref()
+            .filter(|c| c.is_current(self.watchlist_rev, self.watchlist_tab))
+        {
+            return hit.items.clone();
+        }
+        let items = pages::watchlist::visible_items(&self.watchlist, self.watchlist_tab);
+        *self.visible_watchlist_cache.borrow_mut() = Some(VisibleWatchlistCache {
+            watchlist_rev: self.watchlist_rev,
+            tab: self.watchlist_tab,
+            items: items.clone(),
+        });
+        items
+    }
+
     /// Enrichment pool for the B7d joins (Continue featured/rows):
     /// the same display-filtered library + catalog vecs Home's hero
     /// matches against. Watchlist cards now use [`Self::enrichment_refs`]
@@ -7566,7 +7614,7 @@ impl VistoraView {
             Page::Collection => self.render_collection_page(handlers, &watchlisted, cx),
             Page::Watchlist => {
                 let pool = self.enrichment_refs();
-                let visible = pages::watchlist::visible_items(&self.watchlist, self.watchlist_tab);
+                let visible = self.visible_watchlist();
                 let enriched = watchlist_enriched_items(&visible, &pool, &self.history);
                 pages::watchlist::render(
                     &enriched,
@@ -8311,6 +8359,7 @@ impl VistoraView {
             watchlist_service::list(),
             crate::moderation::admin_override(),
         );
+        self.watchlist_rev = self.watchlist_rev.wrapping_add(1);
         // Issue #59: collections load only now that the PIN gate is
         // cleared (the gate was taken above), like the watchlist.
         self.collections = visibility_service::visible_collections(
@@ -8634,6 +8683,7 @@ impl VistoraView {
                         watchlist_service::list(),
                         crate::moderation::admin_override(),
                     );
+                    view.watchlist_rev = view.watchlist_rev.wrapping_add(1);
                     view.load_history(cx);
                 }
                 view.load_diagnostics(cx);
@@ -9094,9 +9144,9 @@ mod tests {
         snapshot_is_empty, stall_should_flag, store_audio_track_pref, store_subtitle_delay_pref,
         store_subtitle_size_pref, toggle_autoplay_next_episode, watched_secs_since,
         watchlist_enriched_items, ErrorSurface, PlayerCommand, PlayerSnapshot, PlayerUiState,
-        StatsCache, CHROME_ANIM, CHROME_IDLE_HIDE, COMMAND_DEBOUNCE, IPC_DEDUP_WINDOW,
-        IPC_KIND_BACK, IPC_KIND_FULLSCREEN, SEARCH_DEBOUNCE, SIDEBAR_COLLAPSED_WIDTH_PX,
-        SIDEBAR_EXPANDED_WIDTH_PX, STALL_POLL_THRESHOLD,
+        StatsCache, VisibleWatchlistCache, CHROME_ANIM, CHROME_IDLE_HIDE, COMMAND_DEBOUNCE,
+        IPC_DEDUP_WINDOW, IPC_KIND_BACK, IPC_KIND_FULLSCREEN, SEARCH_DEBOUNCE,
+        SIDEBAR_COLLAPSED_WIDTH_PX, SIDEBAR_EXPANDED_WIDTH_PX, STALL_POLL_THRESHOLD,
     };
     use super::{
         history_service::HistoryItem, metadata_service, FallbackReason, MediaRef, WatchlistItem,
@@ -9114,6 +9164,31 @@ mod tests {
         assert!(!cache.is_current(4, (2026, 1)), "history reload must miss");
         assert!(!cache.is_current(3, (2026, 2)), "month rollover must miss");
         assert!(!cache.is_current(2, (2025, 12)), "any other key must miss");
+    }
+
+    #[test]
+    fn visible_watchlist_cache_is_current_only_for_the_same_rev_and_tab() {
+        let cache = VisibleWatchlistCache {
+            watchlist_rev: 3,
+            tab: super::pages::watchlist::WatchlistTab::Movies,
+            items: Vec::new(),
+        };
+        assert!(
+            cache.is_current(3, super::pages::watchlist::WatchlistTab::Movies),
+            "same rev + tab hits"
+        );
+        assert!(
+            !cache.is_current(4, super::pages::watchlist::WatchlistTab::Movies),
+            "watchlist reload must miss"
+        );
+        assert!(
+            !cache.is_current(3, super::pages::watchlist::WatchlistTab::All),
+            "tab change must miss"
+        );
+        assert!(
+            !cache.is_current(2, super::pages::watchlist::WatchlistTab::Recent),
+            "any other key must miss"
+        );
     }
 
     #[test]
