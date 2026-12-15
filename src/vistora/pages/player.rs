@@ -1,77 +1,36 @@
-//! Embedded-player page: the video surface supplied by the integrator plus
-//! an always-visible, Netflix-style transport bar.
+//! Embedded-player page: dumb always-visible transport bar over the video surface.
+//! Renders [`PlayerUiState`], forwards interactions as [`PlayerCommand`] via
+//! [`PlayerHandler`]; shell owns WebView, session, and key/action bindings
+//! ([`PLAYER_CONTEXT`]).
 //!
-//! The page is dumb on purpose: it renders a [`PlayerUiState`] DTO and
-//! forwards every interaction as a [`PlayerCommand`] through a
-//! [`PlayerHandler`]. Owning the WebView, the backend player session, and
-//! keyboard/action bindings is the shell's job — this module only exports
-//! [`PLAYER_CONTEXT`] so the shell can bind player keys under that context.
+//! Seek is custom, not pinned gpui-kit 0.13.0 `Slider`:
+//! `Slider::new(&Entity<SliderState>)` offers no range/value/on_change builder, and the
+//! retained entity's mutators (`&mut Window` + owner `Context`) and change events
+//! (`subscribe_in`) cannot be driven from [`render`], which gets only `&mut App`. The
+//! one active drag is therefore the shell-owned [`PlayerUiState::seek_drag`] slot
+//! (#87), forwarded as [`PlayerCommand::SeekDrag`].
 //!
-//! ## Seek-bar decision (Slider investigated, not used)
+//! Keyboard layering: root context is palette-while-open, else [`PLAYER_CONTEXT`] on
+//! this page — Esc (`PlayerCommand::Escape` via `PlayerBack`) dismisses Up-Next, else
+//! exits fullscreen only, never leaves the player (Back's job), and
+//! notifications-popover Esc must not steal it here.
 //!
-//! Verified against the pinned registry sources (gpui-kit 0.13.0):
-//!
-//! - `gpui-component-0.13.0/src/slider.rs:115` — `Slider::new` takes
-//!   `&Entity<SliderState>`; the element has no `.range()` / `.value()` /
-//!   `.on_change()` builder (only `horizontal` / `disabled` /
-//!   `accessibility_label` / `reverse` / `tab_stop` / `tab_index`).
-//! - `gpui-base-0.13.0/src/slider.rs:163,191,205,295` — range and value live
-//!   on the retained `SliderState` entity (`SliderState::new().min(..)
-//!   .max(..).step(..).default_value(..)`), mutated after construction via
-//!   `set_value` / `set_min` / `set_max` (`gpui-base-0.13.0/src/slider.rs:
-//!   302-344`), every one of which needs `&mut Window` plus a
-//!   `Context<SliderState>`.
-//! - `gpui-base-0.13.0/src/slider.rs:20-26` — changes are entity events
-//!   (`SliderEvent::Change` / `SliderEvent::Release`), so an owning view must
-//!   `cx.subscribe_in` on the entity and translate them (this is how
-//!   gpui-base's own color picker consumes it, `color_picker.rs:226`).
-//!
-//! [`render`] receives only `&mut App` — no `Window`, no owner `Context` —
-//! so it cannot create/sync an `Entity<SliderState>` from
-//! `position_secs` / `duration_secs`, nor subscribe to its events, without
-//! new shell-side plumbing beyond this page's DTO. That limitation is now
-//! only partly binding: the seek bar (a fill `div` sized with
-//! `gpui_kit::relative(frac)`, verified:
-//! `pub const fn relative(fraction: f32) -> DefiniteLength` in
-//! `gpui-pre-0.3.16/src/geometry.rs:3818`, and `.max_w(relative(..))` is used
-//! the same way in gpui-component's `bubble.rs:134`) is clickable-to-seek
-//! and drag-scrubbable without a retained `SliderState`: an outer hit-area
-//! `div` captures the track's bounds in `Div::on_children_prepainted`, a
-//! left `on_mouse_down` seeks immediately to the clicked fraction
-//! ([`PlayerCommand::SeekTo`], as before), subsequent `on_mouse_move`s
-//! with the left button held (`MouseMoveEvent::dragging()`, verified in
-//! `gpui-pre-0.3.16/src/interactive.rs`) update only a preview (fill +
-//! time label, no seek command per move), and the left `on_mouse_up`
-//! commits one final `SeekTo`. Leaving the hit area mid-drag
-//! (`on_hover(false)`) or releasing outside it (`on_mouse_up_out`)
-//! cancels the preview without committing. The press/move/release
-//! decision is the pure `reduce_seek_drag` reducer; the one active
-//! drag lives in the shell-owned [`PlayerUiState::seek_drag`] slot
-//! (#87), cleared on release/cancel when the shell reduces the
-//! forwarded [`PlayerCommand::SeekDrag`] event. Precise seeking
-//! is still offered through keyboard-focusable
-//! −10s/+10s `Button`s emitting `PlayerCommand::SeekTo`. Volume follows the
-//! button-only pattern (mute toggle plus −/+ `Button`s emitting
-//! `PlayerCommand::SetVolume`). If the shell later owns `SliderState`
-//! entities and subscriptions, a real `Slider` (with drag) can replace the
-//! track without changing the [`PlayerCommand`] surface.
-//!
-//! The video area uses the theme `background` token (the closest theme-side
-//! surface to black; the theme color set has no black token), so the Back
-//! overlay and buffering label keep theme contrast in both light and dark
-//! themes, and the control bar sits on the solid `PLAYER_BAR_SCRIM` band
-//! (issue #80 B7f) with the usual `border_t` separator.
-//!
-//! Keyboard (issue #67): the extra shortcuts (↑/↓ volume, `</>`
-//! speed, `n`/`p` episodes, digits 1–9 seek) are wired in both
-//! delivery layers — GPUI actions/digit keydown in the shell and
-//! the bridge's JS keydown — with dedup for the host-owned ones
-//! (see `stream_format_service`). A `?` help overlay is deliberately
-//! skipped: any overlay over the native video surface would be
-//! occluded by it, and the palette's layout-row model (shrinking
-//! the video bounds) is not trivial to reuse for a transient help
-//! card; the shortcut keys are instead named in the relevant
-//! button tooltips.
+//! Details:
+//! - Drag: hit-area div captures bounds (`on_children_prepainted`); press seeks
+//!   (`SeekTo`), move with left button held previews fill + time label only,
+//!   release commits one `SeekTo`,
+//!   leave/release-outside cancels; pure [`reduce_seek_drag`] decides, shell clears the
+//!   slot on release/cancel.
+//! - Precise/volume: keyboard-focusable −10s/+10s `Button`s emit `SeekTo`; volume is
+//!   buttons only (mute, −/+) emitting `SetVolume`. A future shell-owned `SliderState`
+//!   could replace the track without changing [`PlayerCommand`].
+//! - Surface: video area uses theme `background` (no black token, so the Back
+//!   overlay and buffering label keep contrast in both themes); control bar sits
+//!   on solid `PLAYER_BAR_SCRIM` with `border_t`.
+//! - Shortcuts (#67): ↑/↓ volume, `</>` speed, `n`/`p` episodes, digits 1–9 seek, wired
+//!   in shell GPUI actions/digit keydown and bridge JS keydown (host-owned deduped; see
+//!   `stream_format_service`); no `?` overlay — the native surface would occlude it, so
+//!   keys are named in tooltips.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -221,9 +180,10 @@ pub struct ChapterUi {
 }
 
 /// Render state for the embedded player.
-// The four bools are independent transport/UI flags (embeddable,
-// playing, muted, buffering), not a state machine.
-#[allow(clippy::struct_excessive_bools)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent transport/UI flags (can_embed/external_allowed, playing, muted, buffering, subtitle available+enabled, has_next/prev_episode, show_chapters), not a state machine"
+)]
 #[derive(Clone, Debug, PartialEq)]
 pub struct PlayerUiState {
     /// Title shown in the control bar.
@@ -550,7 +510,11 @@ impl Default for PlayerUiState {
 ///
 /// Sub-second parts floor, so `9.9` is `0:09`. Negative and non-finite
 /// inputs (unknown position/duration) render as `0:00`.
-#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "guarded finite and > 0 before floor() as u64, so sign-loss/truncation cannot occur; sub-second parts floor for m:ss display (non-finite/negative render 0:00)"
+)]
 pub fn format_clock(secs: f64) -> String {
     if !secs.is_finite() || secs <= 0.0 {
         return "0:00".to_string();
@@ -849,10 +813,10 @@ pub fn reduce_seek_drag(
                 .and_then(clamped_fraction)
                 .or(drag.preview_fraction)
                 .unwrap_or(drag.down_fraction);
-            // Exact equality is the point: fractions come from the same
-            // pixel arithmetic, so an unchanged pointer position yields a
-            // bit-identical fraction, and only a real move re-seeks.
-            #[allow(clippy::float_cmp)]
+            #[allow(
+                clippy::float_cmp,
+                reason = "exact equality is the point: final_fraction and drag.down_fraction come from the same pixel arithmetic, so an unchanged pointer yields a bit-identical fraction and only a real move re-seeks"
+            )]
             if final_fraction == drag.down_fraction {
                 return SeekDragOutcome::None;
             }

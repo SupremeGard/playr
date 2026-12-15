@@ -103,7 +103,10 @@ fn tab_button(
 /// Render the watchlist from shell-enriched refs, already in
 /// `visible_items` order for `tab` (the shell applies the pure
 /// filter/sort before enriching, so this page only lays out).
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Watchlist render takes the shell-enriched items for the selected tab (filter/sort already applied by the shell, see doc above) plus tab handler, column count, watchlisted predicate, and open/toggle-watchlist/play handlers directly"
+)]
 #[allow(
     clippy::too_many_lines,
     reason = "one linear page (heading, tabs, cards, hint); splitting would scatter the tab state"

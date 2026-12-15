@@ -354,7 +354,10 @@ fn action_row(
 /// Title + meta + overview + cast/director + actions block, anchored
 /// bottom-left over the hero artwork/scrims (B7e flush hero, both the
 /// artwork and no-art branches).
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "info_block is the hero bottom-left block: it forwards media/meta, watchlist+rating state, play label, and the play/watchlist/rate/report handlers verbatim from render_hero (same signature)"
+)]
 fn info_block(
     media: &MediaRef,
     meta: &[MetaEntry],
@@ -436,7 +439,10 @@ fn info_block(
 /// gradient+watermark no-art fallback, under left/bottom scrims,
 /// with the info block anchored bottom-left. Layout and content are
 /// identical in both branches; only the background layer swaps.
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "render_hero shares info_block's exact DTO+handler signature (media/meta, watchlist+rating, play label, play/watchlist/rate/report handlers) because only the background layer swaps between artwork and no-art branches"
+)]
 fn render_hero(
     media: &MediaRef,
     meta: &[MetaEntry],
@@ -578,7 +584,11 @@ fn render_hero(
 // DTO + handler params are passed directly (see home.rs rationale).
 // The resume map is the app-built std `HashMap` (history_service), not a
 // caller-chosen hasher, hence the implicit-hasher allowance.
-#[allow(clippy::too_many_arguments, clippy::implicit_hasher)]
+#[allow(
+    clippy::too_many_arguments,
+    clippy::implicit_hasher,
+    reason = "DTO+handler params passed directly (see home.rs rationale): media/episodes DTOs, resume map, collections and inputs, plus collection/play/watchlist/rate/report handlers; resume_positions is the std HashMap built by history_service::resume_positions_from_items, not a caller-chosen hasher"
+)]
 pub fn render(
     media: Option<&MediaRef>,
     in_watchlist: bool,

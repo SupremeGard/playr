@@ -1011,7 +1011,10 @@ impl VistoraView {
     }
 
     /// Build the shell and kick off the initial background loads.
-    #[allow(clippy::too_many_lines)]
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one linear shell construction: retained search/palette/preset/PIN inputs and subscriptions, fail-closed profile/PIN boot, and initial loads deferred behind the PIN gate; splitting would scatter the entity wiring"
+    )]
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let search = cx.new(|cx| {
             InputState::new(window, cx)
@@ -5799,7 +5802,6 @@ impl VistoraView {
     /// mirrors the dispatched query back into the search-within input
     /// (only differs on Clear, which resets the filters wholesale), so
     /// the retained field and `catalog_filters.query` never drift.
-    #[allow(clippy::too_many_lines)]
     fn build_filter_handlers(
         entity: &Entity<Self>,
         explore_query: &Entity<InputState>,
@@ -5902,7 +5904,10 @@ impl VistoraView {
     }
 
     /// Build every page/shell callback from the view's entity handle.
-    #[allow(clippy::too_many_lines)]
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one linear callback-construction pass over every sidebar/topbar/poster/search/scan/duplicates/settings handler, each cloning the entity and forwarding to its view method before PageHandlers is assembled"
+    )]
     fn build_handlers(
         entity: &Entity<Self>,
         explore_query: &Entity<InputState>,

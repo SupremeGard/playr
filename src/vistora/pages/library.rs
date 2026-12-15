@@ -637,7 +637,10 @@ fn sources_panel(on_select: &SelectHandler, cx: &mut App) -> impl IntoElement {
 /// shell's persisted Explore/Library filter set) narrows the local
 /// grid — watched/missing/available/local criteria included — via
 /// `CatalogFilters::apply_with_watched` over the local refs.
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Library render's full DTO+handler set from the shell dispatch: directories/items/state/scan report+progress, persisted filter set with watched keys/episodes, presets+input, columns, collections, duplicates view, stats snapshot+history, and select/open/watchlist/collection/rescan handlers"
+)]
 #[allow(
     clippy::implicit_hasher,
     reason = "the shell passes the standard HashSet from completed_watched_keys"

@@ -276,7 +276,10 @@ fn render_result_cell(
 // Page renders take their DTO slices + handlers directly; bundling them
 // into a params struct would not add safety at this call-site count (see home.rs).
 /// Render the Search page body (the input lives in the top bar).
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Search render passes SearchState/results/recents, filter set, watched keys and column count, watchlisted predicate, retained search_input, and open/toggle-watchlist/play/set-filters/recent-search handlers directly as on other pages (see home.rs rationale in the comment above)"
+)]
 #[allow(
     clippy::too_many_lines,
     reason = "one page render (issue #64 grouped + grid branches); splitting would bury the state match"

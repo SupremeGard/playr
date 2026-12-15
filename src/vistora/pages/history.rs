@@ -401,7 +401,10 @@ fn history_row(
 /// Render History (or Continue Watching when `continue_only`).
 /// `pool` enriches the Continue featured panel/cards; `stats` binds
 /// the History stat cards. Both are computed by the shell.
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "one signature for both modes: items+LoadState+continue_only select Continue vs History, pool enriches the Continue featured panel, snapshot binds the History stat cards, plus watchlisted predicate and open/toggle-watchlist/play handlers"
+)]
 #[allow(
     clippy::too_many_lines,
     reason = "one render fn for both modes (Continue featured/rows, History cards/groups); splitting would bury the mode branch"

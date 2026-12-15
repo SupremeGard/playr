@@ -417,7 +417,10 @@ pub fn recommend(
                     && effective_history
                         .iter()
                         .any(|entry| entry.family == candidate_family);
-                #[allow(clippy::cast_possible_wrap)]
+                #[allow(
+                    clippy::cast_possible_wrap,
+                    reason = "weighted and anchor_overlap are shared-genre counts over the in-memory signals (per-signal weight capped, intersections bounded by the candidate genre set), far below i64::MAX; the cast only widens usize counts into the i64 score"
+                )]
                 let score = CONTINUE_BONUS
                     + (weighted as i64) * 10
                     + (anchor_overlap as i64) * 5
@@ -473,7 +476,10 @@ pub fn recommend(
             && effective_history
                 .iter()
                 .any(|entry| entry.family == candidate_family);
-        #[allow(clippy::cast_possible_wrap)]
+        #[allow(
+            clippy::cast_possible_wrap,
+            reason = "weighted and anchor_overlap are genre-overlap counts over the in-memory history/watchlist/liked signals, bounded by candidate genre count times signal count and far below i64::MAX; usize-to-i64 widening for the ranking score"
+        )]
         let score = (weighted as i64) * 10
             + (anchor_overlap as i64) * 5
             + if same_kind { SAME_KIND_BONUS } else { 0 };

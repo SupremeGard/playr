@@ -681,7 +681,6 @@ fn profile_pin_panel(
 /// — the shell owns the input, the throttle, and every load deferred
 /// behind this gate. A corrupt credential shows no input at all (nothing
 /// can verify against it; it fails closed).
-#[allow(clippy::too_many_arguments)]
 pub fn render_pin_gate(
     label: &str,
     message: Option<&str>,
@@ -1514,7 +1513,10 @@ fn retained_playback_panel(
 }
 
 /// Render Settings with editable preferences and diagnostics.
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Settings page wiring in one signature: UserSettings, six retained edit inputs (player/subtitle/library/yt-dlp/TMDB/VPN), diagnostics/profiles/storage sections, the save/cycle/toggle SettingsHandlers for its rows, page_scroll, and select handler"
+)]
 pub fn render(
     settings: &UserSettings,
     player_input: &Entity<InputState>,

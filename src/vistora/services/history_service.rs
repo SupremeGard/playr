@@ -603,9 +603,15 @@ pub fn progress_fraction(position_secs: Option<u64>, duration_secs: Option<u64>)
     if duration == 0 {
         return None;
     }
-    #[allow(clippy::cast_precision_loss)]
+    #[allow(
+        clippy::cast_precision_loss,
+        reason = "u64 playback position/duration seconds convert to f64 for the display resume fraction; any precision loss is irrelevant after clamping to 0.0..=1.0 on the next line"
+    )]
     let fraction = position as f64 / duration as f64;
-    #[allow(clippy::cast_possible_truncation)]
+    #[allow(
+        clippy::cast_possible_truncation,
+        reason = "fraction is clamped to 0.0..=1.0 immediately before the f64-to-f32 cast, so truncation cannot overflow; only overlay display precision is lost"
+    )]
     Some(fraction.clamp(0.0, 1.0) as f32)
 }
 

@@ -87,7 +87,6 @@ fn delete_panel(
 /// One member tile: its poster card plus Up/Down/Remove controls.
 /// Up/Down disable at the stored-order edges (the shell's move is a
 /// persisted no-op there, so nothing here can imply a move happened).
-#[allow(clippy::too_many_arguments)]
 fn member_tile(
     collection: &Collection,
     member: &MediaRef,
@@ -269,7 +268,10 @@ fn delete_section(
 /// Render the selected collection's detail view (`None` → not-found
 /// state with the way back; the shell clears the selection on delete,
 /// so this is only the stale-id surface).
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "collection detail render takes the collection/members DTOs, rename/delete targets, rename input, watchlisted predicate, and open/watchlist-toggle/CollectionAction handlers directly from its single shell call site (app.rs page dispatch)"
+)]
 pub fn render(
     collection: Option<&Collection>,
     members: &[MediaRef],

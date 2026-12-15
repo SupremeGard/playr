@@ -491,7 +491,10 @@ fn grid_rows(
 /// honest no-key / loading / error / empty states, the accumulated
 /// grid filtered client-side, and the Load more (or Retry) footer
 /// pinned by `total_pages`.
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "remote (Trending/Popular) body takes its source/filters/watched set/column count, watchlisted predicate, open+toggle handlers, the accumulated RemoteExplore state, and the load-more handler directly; the client-side filtered grid and footer are one nested flex column"
+)]
 fn remote_body(
     source: ExploreSource,
     filters: &CatalogFilters,
@@ -605,7 +608,10 @@ fn remote_body(
 /// the library is empty. `query_input` is the retained search-within
 /// field owned by the shell.
 // DTO + handler (+ column count) params passed directly, as on other pages.
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Explore render passes its DTO+handler (+column count) set directly as on other pages (see comment above): library/remote sources, filter and preset state/handlers, retained query input, history/popular featured data, and open/play/toggle handlers from the shell dispatch"
+)]
 #[allow(
     clippy::implicit_hasher,
     reason = "the shell passes the standard HashSet from completed_watched_keys"
