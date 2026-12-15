@@ -48,6 +48,10 @@ pub struct PlayRequest {
     /// mpv; see [`start_args`]). `None` (the default) plays from the
     /// beginning, as do non-finite or `<= 1.0` values.
     pub start_position_secs: Option<f64>,
+    /// GUI-supplied profile carrier (issue #85 S8): `Some("")` =
+    /// GUI default profile, `Some(slug)` = named profile, `None` =
+    /// core env resolution (headless/tests).
+    pub profile: Option<String>,
 }
 
 impl PlayRequest {
@@ -63,6 +67,7 @@ impl PlayRequest {
             ytdlp_bin: None,
             vpn_iface: None,
             start_position_secs: None,
+            profile: None,
         }
     }
 }
@@ -359,6 +364,7 @@ fn cli_for_request(request: &PlayRequest) -> Cli {
         player_args: request.start_position_secs.map_or_else(Vec::new, |secs| {
             start_args(request.player.as_deref().unwrap_or("vlc"), secs)
         }),
+        profile: request.profile.clone(),
     }
 }
 
@@ -1063,6 +1069,7 @@ mod tests {
         assert_eq!(cli.sub_pick, None);
         assert_eq!(cli.vpn_iface, None);
         assert_eq!(cli.player_args.len(), 0);
+        assert_eq!(cli.profile, None);
     }
 
     #[test]
@@ -1073,6 +1080,7 @@ mod tests {
         request.subtitle_lang = Some("en".to_string());
         request.vpn_iface = Some("wg0".to_string());
         request.ytdlp_bin = Some("/x/yt-dlp".to_string());
+        request.profile = Some("alice".to_string());
         let cli = cli_for_request(&request);
         assert_eq!(cli.target.as_deref(), Some("magnet:?xt=urn:btih:abc"));
         assert_eq!(cli.player, "mpv");
@@ -1081,6 +1089,7 @@ mod tests {
         assert_eq!(cli.vpn_iface.as_deref(), Some("wg0"));
         assert_eq!(cli.ytdlp_bin, "/x/yt-dlp");
         assert_eq!(cli.sub_pick, None);
+        assert_eq!(cli.profile.as_deref(), Some("alice"));
     }
 
     #[test]

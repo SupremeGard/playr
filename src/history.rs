@@ -990,6 +990,17 @@ pub(crate) fn default_history_path() -> PathBuf {
     state_dir_for_profile(env_profile().as_deref()).join("history.json")
 }
 
+/// History path for an explicit CLI profile selection (issue #85 S8):
+/// `Some(p)` resolves `p` exactly like the env selection
+/// (empty/invalid -> default profile, via [`history_path_for_profile`]);
+/// `None` is the env-based [`default_history_path`] (real CLI parses).
+#[must_use]
+pub(crate) fn cli_history_path(cli_profile: Option<&str>) -> PathBuf {
+    cli_profile.map_or_else(default_history_path, |p| {
+        history_path_for_profile(resolve_state_home(), Some(p))
+    })
+}
+
 fn resolve_state_home() -> Option<PathBuf> {
     if let Some(state_home) = env::var_os("XDG_STATE_HOME") {
         let state_home = PathBuf::from(state_home);
@@ -1888,6 +1899,30 @@ mod tests {
         assert_eq!(
             history_path_for_profile(None, Some("kid-zone")),
             PathBuf::from("playr/profiles/kid-zone/history.json")
+        );
+    }
+
+    #[test]
+    fn cli_history_path_none_matches_default_and_some_resolves() {
+        // `None` is the env-based default (same env, deterministic).
+        assert_eq!(cli_history_path(None), default_history_path());
+        assert!(
+            cli_history_path(Some("alice"))
+                .ends_with(PathBuf::from("profiles").join("alice").join("history.json")),
+            "named profile must nest under profiles/alice: {:?}",
+            cli_history_path(Some("alice"))
+        );
+        // Empty folds to the default profile (no `profiles` segment).
+        let default_path = cli_history_path(Some(""));
+        assert!(
+            default_path.ends_with("history.json"),
+            "empty profile must end in history.json: {default_path:?}"
+        );
+        assert!(
+            !default_path
+                .components()
+                .any(|c| c.as_os_str() == "profiles"),
+            "empty profile must not nest under profiles: {default_path:?}"
         );
     }
 

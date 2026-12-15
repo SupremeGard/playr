@@ -1246,7 +1246,8 @@ fn find_with_episode(
     // catalog hit whose title was recorded with a position resumes
     // there. `--continue` picks the latest title; this lookup is what
     // attaches the saved position to the chosen hit.
-    let resume_history = crate::history::load(&crate::history::default_history_path());
+    let resume_history =
+        crate::history::load(&crate::history::cli_history_path(cli.profile.as_deref()));
     let allow_adult = crate::moderation::effective_allow_adult(cli.allow_adult);
     let mut last_error: Option<Error> = None;
     for hit in &hits[start..] {
@@ -1314,7 +1315,12 @@ fn find_with_episode(
                     // automatic play), carry the applied remembered
                     // pref forward so the memory does not die.
                     let stored_pref = outcome.subtitle_pref.or_else(|| remembered_pref.clone());
-                    record_history(hit, outcome.position_secs, stored_pref);
+                    record_history(
+                        cli.profile.as_deref(),
+                        hit,
+                        outcome.position_secs,
+                        stored_pref,
+                    );
                 }
                 return Ok(());
             }
@@ -1669,15 +1675,20 @@ fn record_if_played(
 ) {
     if let Ok(position) = result {
         if !cli.dry_run {
-            record_history(hit, *position, subtitle_pref);
+            record_history(cli.profile.as_deref(), hit, *position, subtitle_pref);
         }
     }
 }
 
-fn record_history(hit: &Hit, position_secs: Option<u64>, subtitle_pref: Option<SubtitlePref>) {
+fn record_history(
+    cli_profile: Option<&str>,
+    hit: &Hit,
+    position_secs: Option<u64>,
+    subtitle_pref: Option<SubtitlePref>,
+) {
     use crate::history::{HistoryEntry, HistoryKind};
 
-    let path = crate::history::default_history_path();
+    let path = crate::history::cli_history_path(cli_profile);
     let mut history = crate::history::load(&path);
     let entry = (if hit.season.is_some() {
         HistoryEntry::now_with_position(

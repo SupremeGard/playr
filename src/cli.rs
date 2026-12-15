@@ -213,6 +213,13 @@ pub struct Cli {
     /// Extra arguments appended to the player command
     #[arg(last = true, value_name = "PLAYER_ARGS", global = true)]
     pub player_args: Vec<String>,
+
+    /// GUI-supplied profile selection for history record/resume
+    /// (issue #85 S8): `Some("")` = GUI default profile,
+    /// `Some(slug)` = named; `None` (real CLI parse) = env-based
+    /// resolution. Skipped by clap (never an argv/env flag).
+    #[arg(skip)]
+    pub profile: Option<String>,
 }
 
 /// Subcommands.
@@ -481,6 +488,14 @@ mod tests {
         assert!(Cli::try_parse_from(["playr", "backup"]).is_err());
         assert!(Cli::try_parse_from(["playr", "backup", "export"]).is_err());
         assert!(Cli::try_parse_from(["playr", "backup", "import"]).is_err());
+    }
+
+    #[test]
+    fn cli_profile_defaults_to_none_when_parsing() {
+        let cli = Cli::parse_from(["playr", "https://example.com/a.mp4"]);
+        assert_eq!(cli.profile, None);
+        let cli = Cli::parse_from(["playr", "find", "sintel"]);
+        assert_eq!(cli.profile, None);
     }
 
     #[test]

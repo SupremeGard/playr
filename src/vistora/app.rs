@@ -4775,6 +4775,12 @@ impl VistoraView {
         request
             .vpn_iface
             .clone_from(&self.settings_ctl.settings.vpn_iface);
+        request.profile = Some(
+            self.profile_ctx()
+                .and_then(|ctx| ctx.slug())
+                .unwrap_or("")
+                .to_string(),
+        );
         // `start_position` above already encodes the precedence
         // (pending fallback > history resume > beginning);
         // `start_args` re-checks finiteness/`> 1.0` downstream.
