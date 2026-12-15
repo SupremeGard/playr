@@ -515,15 +515,10 @@ pub struct VistoraView {
     _subscriptions: Vec<Subscription>,
     tasks: Vec<Task<()>>,
 
-    history: Vec<HistoryItem>,
-    /// Bumped at every `history` assignment (the `load_history`
-    /// completion); the stats-cache key — see `stats_cache`.
-    history_rev: u64,
-    /// Memoizes `stats_now` per `(history_rev, month)`: render calls
-    /// it several times per frame (issue #82), but the snapshot only
-    /// changes when history reloads or the UTC month rolls over.
-    stats_cache: std::cell::RefCell<Option<StatsCache>>,
-    history_state: LoadState,
+    /// History-cluster state (issue #84 slice 11: extracted
+    /// verbatim from this view; GPUI-spawning history load / stats
+    /// methods stay on the shell for now).
+    history_ctl: HistoryState,
     /// Library scan + duplicates state (issue #84 slice 1: extracted
     /// from this view; only the state lives in `LibraryState`, the
     /// GPUI-spawning load/scan methods stay on the shell for now).
@@ -539,21 +534,11 @@ pub struct VistoraView {
     /// submit/debounce GPUI methods stay on the shell for now).
     search_ctl: ShellSearchState,
 
-    /// Command-palette filter field (issue #54); retained like
-    /// `search_ctl.input`, focused only while the palette is open.
-    palette_input: Entity<InputState>,
-    /// Palette open/close/query/selection reducer (pure state in
-    /// `services::command_palette`); the shell owns focus around it.
-    palette: PaletteState,
-    /// Command list built from current shell state at palette open
-    /// (recent plays snapshot the history loaded by then).
-    palette_commands: Vec<PaletteCommand>,
-    /// Recently run command ids, most recent first (bounded in
-    /// `palette_service`); loaded once at construction like recents.
-    recent_commands: Vec<String>,
-    /// Focus handle captured when the palette opened, restored on close
-    /// (Esc) or on commands that stay on the current page.
-    palette_prior_focus: Option<FocusHandle>,
+    /// Palette-shell state (issue #84 slice 11: extracted
+    /// verbatim from this view; GPUI-spawning palette
+    /// focus/open/close and command-execution methods stay on the
+    /// shell for now).
+    palette_ctl: PaletteShellState,
     /// Notifications popover visibility (issue #80 B7b, B6 A17): honest
     /// empty-state panel under the header; no notification backend
     /// exists yet. Closed by the bell toggle, any page navigation,
@@ -564,25 +549,14 @@ pub struct VistoraView {
     /// pills can scroll retained rows into view via `ScrollAnchor`.
     page_scroll: gpui_kit::ScrollHandle,
 
-    selected: Option<MediaRef>,
-    /// Resume positions for the selected title, keyed as in
-    /// `history_service::resume_positions_from_items`: precomputed in
-    /// `open_details`, refreshed when a history load completes, and
-    /// read-only during rendering (issue #82) — rendering must not
-    /// load history from disk.
-    selected_resume_positions: std::collections::HashMap<String, u64>,
-    local_copy: Option<String>,
-    episodes_state: EpisodesState,
-    diagnostics: Option<Diagnostics>,
-    trending_movies: Vec<MediaRef>,
-    trending_tv: Vec<MediaRef>,
-    popular_movies: Vec<MediaRef>,
-    popular_tv: Vec<MediaRef>,
-    /// Catalog-row load lifecycle (#56): `Loading` from view creation
-    /// until the TMDB fetch (or its API-key early return) completes, so
-    /// Home can show honest skeleton rows instead of silently empty
-    /// sections.
-    trending_state: LoadState,
+    /// Details-cluster state (issue #84 slice 11: extracted
+    /// verbatim from this view; GPUI-spawning details/episodes
+    /// fetch methods stay on the shell for now).
+    details_ctl: DetailsState,
+    /// Trending-catalog state (issue #84 slice 11: extracted
+    /// verbatim from this view; GPUI-spawning trending load methods
+    /// stay on the shell for now).
+    trending_ctl: TrendingState,
     /// Explore/filter-cluster state (issue #84 slice 5: extracted
     /// verbatim from this view; GPUI-spawning fetch/filter methods
     /// stay on the shell for now).
@@ -2499,6 +2473,83 @@ struct ProfilesState {
     profile_pin_target: Option<String>,
 }
 
+/// History-cluster state (issue #84 slice 11: extracted verbatim
+/// from VistoraView; GPUI-spawning history load / stats methods stay
+/// on the shell for now).
+#[allow(
+    clippy::struct_field_names,
+    reason = "field names extracted verbatim from VistoraView (issue #84 slice 11)"
+)]
+struct HistoryState {
+    history: Vec<HistoryItem>,
+    /// Bumped at every `history` assignment (the `load_history`
+    /// completion); the stats-cache key — see `stats_cache`.
+    history_rev: u64,
+    /// Memoizes `stats_now` per `(history_rev, month)`: render calls
+    /// it several times per frame (issue #82), but the snapshot only
+    /// changes when history reloads or the UTC month rolls over.
+    stats_cache: std::cell::RefCell<Option<StatsCache>>,
+    history_state: LoadState,
+}
+
+/// Palette-shell state (issue #84 slice 11: extracted verbatim
+/// from VistoraView; GPUI-spawning palette focus/open/close and
+/// command-execution methods stay on the shell for now).
+#[derive(Debug)]
+struct PaletteShellState {
+    /// Command-palette filter field (issue #54); retained like
+    /// `search_ctl.input`, focused only while the palette is open.
+    palette_input: Entity<InputState>,
+    /// Palette open/close/query/selection reducer (pure state in
+    /// `services::command_palette`); the shell owns focus around it.
+    palette: PaletteState,
+    /// Command list built from current shell state at palette open
+    /// (recent plays snapshot the history loaded by then).
+    palette_commands: Vec<PaletteCommand>,
+    /// Recently run command ids, most recent first (bounded in
+    /// `palette_service`); loaded once at construction like recents.
+    recent_commands: Vec<String>,
+    /// Focus handle captured when the palette opened, restored on close
+    /// (Esc) or on commands that stay on the current page.
+    palette_prior_focus: Option<FocusHandle>,
+}
+
+/// Details-cluster state (issue #84 slice 11: extracted verbatim
+/// from VistoraView; GPUI-spawning details/episodes fetch methods
+/// stay on the shell for now).
+struct DetailsState {
+    selected: Option<MediaRef>,
+    /// Resume positions for the selected title, keyed as in
+    /// `history_service::resume_positions_from_items`: precomputed in
+    /// `open_details`, refreshed when a history load completes, and
+    /// read-only during rendering (issue #82) — rendering must not
+    /// load history from disk.
+    selected_resume_positions: std::collections::HashMap<String, u64>,
+    local_copy: Option<String>,
+    episodes_state: EpisodesState,
+    diagnostics: Option<Diagnostics>,
+}
+
+/// Trending-catalog state (issue #84 slice 11: extracted verbatim
+/// from VistoraView; GPUI-spawning trending load methods stay on
+/// the shell for now).
+#[derive(Debug)]
+#[allow(
+    clippy::struct_field_names,
+    reason = "field names extracted verbatim from VistoraView (issue #84 slice 11)"
+)]
+struct TrendingState {
+    trending_movies: Vec<MediaRef>,
+    trending_tv: Vec<MediaRef>,
+    popular_movies: Vec<MediaRef>,
+    popular_tv: Vec<MediaRef>,
+    /// Catalog-row load lifecycle (#56): `Loading` from view creation
+    /// until the TMDB fetch (or its API-key early return) completes, so
+    /// Home can show honest skeleton rows instead of silently empty
+    /// sections.
+    trending_state: LoadState,
+}
+
 /// Memoized [`stats_service::StatsSnapshot`] for `stats_now`
 /// (issue #82): current only for the `history_rev` and UTC month it
 /// was computed in.
@@ -2908,13 +2959,15 @@ impl VistoraView {
                 pin_gate_subscription,
             ],
             tasks: Vec::new(),
-            history: Vec::new(),
-            history_rev: 0,
-            stats_cache: std::cell::RefCell::new(None),
-            history_state: if profile_boot_error.is_some() || pin_locked {
-                LoadState::Ready
-            } else {
-                LoadState::Loading
+            history_ctl: HistoryState {
+                history: Vec::new(),
+                history_rev: 0,
+                stats_cache: std::cell::RefCell::new(None),
+                history_state: if profile_boot_error.is_some() || pin_locked {
+                    LoadState::Ready
+                } else {
+                    LoadState::Loading
+                },
             },
             library_ctl: LibraryState {
                 library: Vec::new(),
@@ -2946,27 +2999,33 @@ impl VistoraView {
                 revision: 0,
                 recent: initial_recents,
             },
-            palette_input,
-            palette: PaletteState::new(),
-            palette_commands: Vec::new(),
-            recent_commands: initial_recent_commands,
-            palette_prior_focus: None,
+            palette_ctl: PaletteShellState {
+                palette_input,
+                palette: PaletteState::new(),
+                palette_commands: Vec::new(),
+                recent_commands: initial_recent_commands,
+                palette_prior_focus: None,
+            },
             notifications_open: false,
             page_scroll: gpui_kit::ScrollHandle::new(),
-            selected: None,
-            selected_resume_positions: std::collections::HashMap::new(),
-            local_copy: None,
-            episodes_state: EpisodesState::Idle,
-            diagnostics: None,
-            trending_movies: Vec::new(),
-            trending_state: if pin_locked {
-                LoadState::Ready
-            } else {
-                LoadState::Loading
+            details_ctl: DetailsState {
+                selected: None,
+                selected_resume_positions: std::collections::HashMap::new(),
+                local_copy: None,
+                episodes_state: EpisodesState::Idle,
+                diagnostics: None,
             },
-            trending_tv: Vec::new(),
-            popular_movies: Vec::new(),
-            popular_tv: Vec::new(),
+            trending_ctl: TrendingState {
+                trending_movies: Vec::new(),
+                trending_state: if pin_locked {
+                    LoadState::Ready
+                } else {
+                    LoadState::Loading
+                },
+                trending_tv: Vec::new(),
+                popular_movies: Vec::new(),
+                popular_tv: Vec::new(),
+            },
             // Issue #61: restored from the loaded settings (already
             // blanked to defaults while PIN-locked or boot-blocked
             // above, so no filter state loads behind the gate).
@@ -3158,12 +3217,12 @@ impl VistoraView {
                 })
                 .await;
             let _ = this.update(cx, |view, cx| {
-                view.trending_movies = movies;
-                view.trending_tv = tv;
-                view.popular_movies = popular_movies;
-                view.popular_tv = popular_tv;
+                view.trending_ctl.trending_movies = movies;
+                view.trending_ctl.trending_tv = tv;
+                view.trending_ctl.popular_movies = popular_movies;
+                view.trending_ctl.popular_tv = popular_tv;
                 view.bump_pool_rev();
-                view.trending_state = LoadState::Ready;
+                view.trending_ctl.trending_state = LoadState::Ready;
                 cx.notify();
             });
         });
@@ -3365,7 +3424,7 @@ impl VistoraView {
                 })
                 .await;
             let _ = this.update(cx, |view, cx| {
-                view.diagnostics = Some(diag);
+                view.details_ctl.diagnostics = Some(diag);
                 cx.notify();
             });
         });
@@ -3376,7 +3435,7 @@ impl VistoraView {
         if self.profiles_ctl.profile_boot_error.is_some() || self.profiles_ctl.pin_gate.is_some() {
             // Issue #51: a blocked boot loads no profile history.
             // Issue #58: a PIN-locked profile loads none either.
-            self.history_state = LoadState::Ready;
+            self.history_ctl.history_state = LoadState::Ready;
             return;
         }
         let allow_override = crate::moderation::admin_override();
@@ -3391,17 +3450,18 @@ impl VistoraView {
                 })
                 .await;
             let _ = this.update(cx, |view, cx| {
-                view.history = items;
-                view.history_rev = view.history_rev.wrapping_add(1);
-                let selected_title = view.selected.as_ref().map(|s| s.title.clone());
+                view.history_ctl.history = items;
+                view.history_ctl.history_rev = view.history_ctl.history_rev.wrapping_add(1);
+                let selected_title = view.details_ctl.selected.as_ref().map(|s| s.title.clone());
                 let resume_positions = match selected_title {
-                    Some(title) => {
-                        history_service::resume_positions_from_items(&view.history, &title)
-                    }
+                    Some(title) => history_service::resume_positions_from_items(
+                        &view.history_ctl.history,
+                        &title,
+                    ),
                     None => std::collections::HashMap::new(),
                 };
-                view.selected_resume_positions = resume_positions;
-                view.history_state = LoadState::Ready;
+                view.details_ctl.selected_resume_positions = resume_positions;
+                view.history_ctl.history_state = LoadState::Ready;
                 cx.notify();
             });
         });
@@ -3867,7 +3927,9 @@ impl VistoraView {
                 })
                 .await;
             let _ = this.update(cx, |view, cx| {
-                if let (Some(enriched), Some(selected)) = (enriched, view.selected.as_mut()) {
+                if let (Some(enriched), Some(selected)) =
+                    (enriched, view.details_ctl.selected.as_mut())
+                {
                     if selected.id == selected_id {
                         if !enriched.overview.is_empty() {
                             selected.overview = enriched.overview;
@@ -3896,12 +3958,12 @@ impl VistoraView {
     }
 
     fn open_details(&mut self, media: &MediaRef, cx: &mut Context<Self>) {
-        self.selected = Some(media.clone());
+        self.details_ctl.selected = Some(media.clone());
         let resume_positions =
-            history_service::resume_positions_from_items(&self.history, &media.title);
-        self.selected_resume_positions = resume_positions;
-        self.local_copy = None;
-        self.episodes_state = if media.kind_label == "series" {
+            history_service::resume_positions_from_items(&self.history_ctl.history, &media.title);
+        self.details_ctl.selected_resume_positions = resume_positions;
+        self.details_ctl.local_copy = None;
+        self.details_ctl.episodes_state = if media.kind_label == "series" {
             EpisodesState::Loading
         } else {
             EpisodesState::Idle
@@ -3929,18 +3991,19 @@ impl VistoraView {
                     .await;
                 let _ = this.update(cx, |view, cx| {
                     if view
+                        .details_ctl
                         .selected
                         .as_ref()
                         .is_some_and(|selected| selected.title == title)
                     {
                         if poster.is_some() {
-                            if let Some(selected) = view.selected.as_mut() {
+                            if let Some(selected) = view.details_ctl.selected.as_mut() {
                                 if selected.poster_path.is_none() {
                                     selected.poster_path = poster;
                                 }
                             }
                         }
-                        view.episodes_state = match result {
+                        view.details_ctl.episodes_state = match result {
                             Ok(series) => EpisodesState::Ready(series),
                             Err(error) => EpisodesState::Failed(error.to_string()),
                         };
@@ -3965,11 +4028,12 @@ impl VistoraView {
                     .await;
                 let _ = this.update(cx, |view, cx| {
                     if view
+                        .details_ctl
                         .selected
                         .as_ref()
                         .is_some_and(|selected| selected.title == title)
                     {
-                        view.local_copy = found;
+                        view.details_ctl.local_copy = found;
                         cx.notify();
                     }
                 });
@@ -4084,10 +4148,10 @@ impl VistoraView {
         let mut index = std::collections::HashMap::new();
         for pool in [
             &self.library_ctl.library,
-            &self.trending_movies,
-            &self.trending_tv,
-            &self.popular_movies,
-            &self.popular_tv,
+            &self.trending_ctl.trending_movies,
+            &self.trending_ctl.trending_tv,
+            &self.trending_ctl.popular_movies,
+            &self.trending_ctl.popular_tv,
             &self.search_ctl.results,
         ] {
             for media in pool {
@@ -4418,7 +4482,7 @@ impl VistoraView {
         if let Some(reason) = library_service::missing_local_file_reason(media) {
             mark_unavailable_by_id(&mut self.library_ctl.library, &media.id);
             mark_unavailable_by_id(&mut self.search_ctl.results, &media.id);
-            if let Some(selected) = self.selected.as_mut() {
+            if let Some(selected) = self.details_ctl.selected.as_mut() {
                 let selected = std::slice::from_mut(selected);
                 mark_unavailable_by_id(selected, &media.id);
             }
@@ -5512,7 +5576,7 @@ impl VistoraView {
             })
             .await;
             let _ = this.update(cx, |view, cx| {
-                view.history_state = LoadState::Loading;
+                view.history_ctl.history_state = LoadState::Loading;
                 view.load_history(cx);
             });
         });
@@ -5532,10 +5596,14 @@ impl VistoraView {
         let Some(coords) = autoplay_episode_coords(media) else {
             return (false, false);
         };
-        loaded_series_for(&self.episodes_state, self.selected.as_ref(), media)
-            .map_or((false, false), |series| {
-                episode_nav_flags_from_list(series, coords.0, coords.1)
-            })
+        loaded_series_for(
+            &self.details_ctl.episodes_state,
+            self.details_ctl.selected.as_ref(),
+            media,
+        )
+        .map_or((false, false), |series| {
+            episode_nav_flags_from_list(series, coords.0, coords.1)
+        })
     }
 
     /// Save the in-memory settings, logging (never surfacing) a
@@ -5668,7 +5736,13 @@ impl VistoraView {
         let Some(coords) = autoplay_episode_coords(&media) else {
             return;
         };
-        if loaded_series_for(&self.episodes_state, self.selected.as_ref(), &media).is_some() {
+        if loaded_series_for(
+            &self.details_ctl.episodes_state,
+            self.details_ctl.selected.as_ref(),
+            &media,
+        )
+        .is_some()
+        {
             return;
         }
         let generation = self.player_ctl.serve_generation;
@@ -5727,9 +5801,11 @@ impl VistoraView {
             return;
         }
         let direction = if next { "next" } else { "previous" };
-        if let Some(series) =
-            loaded_series_for(&self.episodes_state, self.selected.as_ref(), &media)
-        {
+        if let Some(series) = loaded_series_for(
+            &self.details_ctl.episodes_state,
+            self.details_ctl.selected.as_ref(),
+            &media,
+        ) {
             let target = if next {
                 episode_service::next_after_episode(series, coords.0, coords.1)
             } else {
@@ -6747,12 +6823,13 @@ impl VistoraView {
 
         // Fast path: the verified list for this series is already
         // loaded (details page state) — resolve purely, no network.
-        if let EpisodesState::Ready(series) = &self.episodes_state {
+        if let EpisodesState::Ready(series) = &self.details_ctl.episodes_state {
             let loaded_for_series = series
                 .show_name
                 .trim()
                 .eq_ignore_ascii_case(media.title.trim())
                 || self
+                    .details_ctl
                     .selected
                     .as_ref()
                     .is_some_and(|selected| selected.title == media.title);
@@ -6918,7 +6995,7 @@ impl VistoraView {
                         view.set_status_error(format!("Stopped “{title}”: {outcome}"));
                     }
                     // The backend recorded history; refresh our snapshot.
-                    view.history_state = LoadState::Loading;
+                    view.history_ctl.history_state = LoadState::Loading;
                     cx.notify();
                     view.load_history(cx);
                 }
@@ -7068,7 +7145,7 @@ impl VistoraView {
         cx: &mut Context<Self>,
     ) {
         if self.profiles_ctl.pin_gate.is_some()
-            || self.palette.is_open()
+            || self.palette_ctl.palette.is_open()
             || !matches!(self.page, Page::Player)
         {
             return;
@@ -7284,19 +7361,23 @@ impl VistoraView {
     /// Visible palette command ids for `query` against the built list and
     /// the recent-commands order (pure scoring lives in the service).
     fn palette_visible_ids_for(&self, query: &str) -> Vec<String> {
-        palette_service::filter_commands(&self.palette_commands, query, &self.recent_commands)
-            .iter()
-            .map(|command| command.id.clone())
-            .collect()
+        palette_service::filter_commands(
+            &self.palette_ctl.palette_commands,
+            query,
+            &self.palette_ctl.recent_commands,
+        )
+        .iter()
+        .map(|command| command.id.clone())
+        .collect()
     }
 
     /// Palette filter edit: re-filter and reset the selection to the top.
     fn on_palette_query_changed(&mut self, query: &str, cx: &mut Context<Self>) {
-        if !self.palette.is_open() {
+        if !self.palette_ctl.palette.is_open() {
             return; // stray input event after close: typing must not reopen
         }
         let visible = self.palette_visible_ids_for(query);
-        self.palette.set_query(query, visible);
+        self.palette_ctl.palette.set_query(query, visible);
         cx.notify();
     }
 
@@ -7305,19 +7386,20 @@ impl VistoraView {
     /// the filter field, and focus it. The panel renders as a row in the
     /// root column (see `Render`), outside every WebView rect.
     fn open_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.profiles_ctl.pin_gate.is_some() || self.palette.is_open() {
+        if self.profiles_ctl.pin_gate.is_some() || self.palette_ctl.palette.is_open() {
             return; // issue #58: the palette cannot open over the gate
         }
-        self.palette_commands = palette_service::build_commands(&self.history);
+        self.palette_ctl.palette_commands =
+            palette_service::build_commands(&self.history_ctl.history);
         let visible = self.palette_visible_ids_for("");
         // Opening the palette closes the notifications popover (B7b).
         self.notifications_open = false;
-        self.palette_prior_focus = window.focused(cx);
-        self.palette.open(visible);
-        self.palette_input.update(cx, |state, cx| {
+        self.palette_ctl.palette_prior_focus = window.focused(cx);
+        self.palette_ctl.palette.open(visible);
+        self.palette_ctl.palette_input.update(cx, |state, cx| {
             state.set_value(String::new(), window, cx);
         });
-        let handle = gpui_kit::Focusable::focus_handle(self.palette_input.read(cx), cx);
+        let handle = gpui_kit::Focusable::focus_handle(self.palette_ctl.palette_input.read(cx), cx);
         handle.focus(window, cx);
         cx.notify();
     }
@@ -7325,11 +7407,11 @@ impl VistoraView {
     /// Close the palette. With `restore`, focus returns to the element
     /// captured at open (or the root handle when nothing was focused).
     fn close_palette(&mut self, window: &mut Window, cx: &mut Context<Self>, restore: bool) {
-        if !self.palette.is_open() {
+        if !self.palette_ctl.palette.is_open() {
             return;
         }
-        self.palette.close();
-        let prior = self.palette_prior_focus.take();
+        self.palette_ctl.palette.close();
+        let prior = self.palette_ctl.palette_prior_focus.take();
         if restore {
             self.focus_prior_or_root(prior, window, cx);
         }
@@ -7349,7 +7431,7 @@ impl VistoraView {
     }
 
     fn on_focus_palette(&mut self, _: &FocusPalette, window: &mut Window, cx: &mut Context<Self>) {
-        if self.palette.is_open() {
+        if self.palette_ctl.palette.is_open() {
             self.close_palette(window, cx, true);
         } else {
             self.open_palette(window, cx);
@@ -7369,7 +7451,7 @@ impl VistoraView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.palette.is_open() {
+        if !self.palette_ctl.palette.is_open() {
             // Notifications popover (issue #80 B7b): Esc closes it —
             // except on the Player page, where `PlayerBack` owns
             // Escape in `PLAYER_CONTEXT` and must not be stolen from.
@@ -7389,12 +7471,12 @@ impl VistoraView {
             "escape" => PaletteKey::Escape,
             _ => return,
         };
-        match self.palette.handle_key(key) {
+        match self.palette_ctl.palette.handle_key(key) {
             PaletteEffect::Close => {
                 // handle_key already closed the reducer state; restore
                 // focus like close_palette(restore=true) without the
                 // already-closed early return swallowing it.
-                let prior = self.palette_prior_focus.take();
+                let prior = self.palette_ctl.palette_prior_focus.take();
                 self.focus_prior_or_root(prior, window, cx);
                 cx.notify();
             }
@@ -7408,10 +7490,15 @@ impl VistoraView {
 
     /// Run the currently selected palette command (Enter path).
     fn run_selected_palette_command(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.palette.is_open() {
+        if !self.palette_ctl.palette.is_open() {
             return; // a queued PressEnter after close must not re-run
         }
-        let Some(id) = self.palette.selected_id().map(ToString::to_string) else {
+        let Some(id) = self
+            .palette_ctl
+            .palette
+            .selected_id()
+            .map(ToString::to_string)
+        else {
             return;
         };
         self.run_palette_command_by_id(&id, window, cx);
@@ -7423,10 +7510,10 @@ impl VistoraView {
         if self.profiles_ctl.profile_boot_error.is_some() {
             return; // issue #51: blocked boot persists no recents
         }
-        if !palette_service::record_recent(&mut self.recent_commands, id) {
+        if !palette_service::record_recent(&mut self.palette_ctl.recent_commands, id) {
             return;
         }
-        if let Err(message) = palette_service::save(&self.recent_commands) {
+        if let Err(message) = palette_service::save(&self.palette_ctl.recent_commands) {
             tracing::warn!("could not save command recents: {message}");
         }
     }
@@ -7438,10 +7525,11 @@ impl VistoraView {
     /// History page, scan via `load_library`, diagnostics via the
     /// Settings page that hosts the section, sidebar via the toggle.
     fn run_palette_command_by_id(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.palette.is_open() {
+        if !self.palette_ctl.palette.is_open() {
             return;
         }
         let Some(command) = self
+            .palette_ctl
             .palette_commands
             .iter()
             .find(|candidate| candidate.id == id)
@@ -7450,8 +7538,8 @@ impl VistoraView {
             return;
         };
         self.record_recent_command(&command.id);
-        let prior = self.palette_prior_focus.take();
-        self.palette.close();
+        let prior = self.palette_ctl.palette_prior_focus.take();
+        self.palette_ctl.palette.close();
         match command.action {
             PaletteAction::GoTo(page) => {
                 self.navigate_to_page(page, cx);
@@ -7497,7 +7585,7 @@ impl VistoraView {
     /// palette is open (focus trap, issue #54), else the player context
     /// on the Player page, else the general shell context.
     const fn root_key_context(&self) -> &'static str {
-        if self.palette.is_open() {
+        if self.palette_ctl.palette.is_open() {
             super::navigation::PALETTE_CONTEXT
         } else if matches!(self.page, Page::Player) {
             pages::player::PLAYER_CONTEXT
@@ -7509,7 +7597,7 @@ impl VistoraView {
     /// Whether the command palette is open (test/UI-state access).
     #[must_use]
     pub const fn palette_is_open(&self) -> bool {
-        self.palette.is_open()
+        self.palette_ctl.palette.is_open()
     }
 
     /// Whether the notifications popover is open (test/UI-state access).
@@ -7537,7 +7625,7 @@ impl VistoraView {
     /// The retained palette filter input (test access; rendering uses it).
     #[must_use]
     pub fn palette_input(&self) -> Entity<InputState> {
-        self.palette_input.clone()
+        self.palette_ctl.palette_input.clone()
     }
 
     /// Row-click handler for the palette panel, built from the shell's
@@ -7574,9 +7662,9 @@ impl VistoraView {
         cx: &mut App,
     ) -> gpui_kit::AnyElement {
         components::command_palette::render(
-            &self.palette_input.clone(),
-            &self.palette_commands,
-            &self.palette,
+            &self.palette_ctl.palette_input.clone(),
+            &self.palette_ctl.palette_commands,
+            &self.palette_ctl.palette,
             on_run,
             cx,
         )
@@ -7719,7 +7807,7 @@ impl VistoraView {
             &self.settings_ctl.settings_ytdlp,
             &self.settings_ctl.settings_tmdb,
             &self.settings_ctl.settings_vpn,
-            self.diagnostics.as_ref(),
+            self.details_ctl.diagnostics.as_ref(),
             &profiles,
             &storage,
             handlers.save_settings.clone(),
@@ -7777,7 +7865,7 @@ impl VistoraView {
     /// Stats snapshot computed on render (issue #66, B7d reuse): the
     /// Statistics page's pattern shared by Explore's popular panel
     /// and the History/Library stat cards. Profile invariant: see
-    /// `stats_service::compute` — `self.history` only ever holds the
+    /// `stats_service::compute` — `self.history_ctl.history` only ever holds the
     /// active profile's rows.
     ///
     /// Cached by `(history_rev, month)` (issue #82): recomputed only
@@ -7795,16 +7883,17 @@ impl VistoraView {
             .map_or(0, |duration| duration.as_secs());
         let month_key = stats_service::month_key(now_secs);
         if let Some(hit) = self
+            .history_ctl
             .stats_cache
             .borrow()
             .as_ref()
-            .filter(|cache| cache.is_current(self.history_rev, month_key))
+            .filter(|cache| cache.is_current(self.history_ctl.history_rev, month_key))
         {
             return hit.snapshot.clone();
         }
-        let snapshot = stats_service::compute(&self.history, now_secs);
-        *self.stats_cache.borrow_mut() = Some(StatsCache {
-            history_rev: self.history_rev,
+        let snapshot = stats_service::compute(&self.history_ctl.history, now_secs);
+        *self.history_ctl.stats_cache.borrow_mut() = Some(StatsCache {
+            history_rev: self.history_ctl.history_rev,
             month_key,
             snapshot: snapshot.clone(),
         });
@@ -7856,7 +7945,7 @@ impl VistoraView {
             .filter(|cache| {
                 cache.is_current(
                     self.watchlist_ctl.watchlist_rev,
-                    self.history_rev,
+                    self.history_ctl.history_rev,
                     self.pool_rev,
                     self.watchlist_ctl.watchlist_tab,
                 )
@@ -7866,10 +7955,10 @@ impl VistoraView {
         }
         let visible = self.visible_watchlist();
         let pool = self.enrichment_refs();
-        let items = watchlist_enriched_items(&visible, &pool, &self.history);
+        let items = watchlist_enriched_items(&visible, &pool, &self.history_ctl.history);
         *self.watchlist_ctl.enriched_cache.borrow_mut() = Some(EnrichedWatchlistCache {
             watchlist_rev: self.watchlist_ctl.watchlist_rev,
-            history_rev: self.history_rev,
+            history_rev: self.history_ctl.history_rev,
             pool_rev: self.pool_rev,
             tab: self.watchlist_ctl.watchlist_tab,
             items: items.clone(),
@@ -7885,10 +7974,10 @@ impl VistoraView {
         self.library_ctl
             .library
             .iter()
-            .chain(&self.trending_movies)
-            .chain(&self.trending_tv)
-            .chain(&self.popular_movies)
-            .chain(&self.popular_tv)
+            .chain(&self.trending_ctl.trending_movies)
+            .chain(&self.trending_ctl.trending_tv)
+            .chain(&self.trending_ctl.popular_movies)
+            .chain(&self.trending_ctl.popular_tv)
             .collect()
     }
 
@@ -7901,7 +7990,7 @@ impl VistoraView {
         watchlisted: &dyn Fn(&str) -> bool,
         cx: &mut App,
     ) -> gpui_kit::AnyElement {
-        let watched_keys = history_service::completed_watched_keys(&self.history);
+        let watched_keys = history_service::completed_watched_keys(&self.history_ctl.history);
         let stats = self.stats_now();
         pages::explore::render(
             &self.library_ctl.library,
@@ -7928,7 +8017,7 @@ impl VistoraView {
             },
             handlers.set_explore_source.clone(),
             handlers.load_more_explore.clone(),
-            &self.history,
+            &self.history_ctl.history,
             &stats.most_watched,
             self.explore_ctl.explore_filters_visible,
             &handlers.toggle_explore_filters,
@@ -7946,7 +8035,7 @@ impl VistoraView {
         watchlisted: &dyn Fn(&str) -> bool,
         cx: &mut App,
     ) -> gpui_kit::AnyElement {
-        let watched_keys = history_service::completed_watched_keys(&self.history);
+        let watched_keys = history_service::completed_watched_keys(&self.history_ctl.history);
         pages::search::render(
             &self.search_ctl.state,
             &self.search_ctl.results,
@@ -8047,13 +8136,13 @@ impl VistoraView {
                 // Issue #82: computed lazily here, not on every page.
                 let collection_summaries = self.collection_summaries_now();
                 pages::home::render(
-                    &self.history,
+                    &self.history_ctl.history,
                     &self.library_ctl.library,
-                    &self.trending_movies,
-                    &self.trending_tv,
-                    &self.popular_movies,
-                    &self.popular_tv,
-                    self.trending_state == LoadState::Loading,
+                    &self.trending_ctl.trending_movies,
+                    &self.trending_ctl.trending_tv,
+                    &self.trending_ctl.popular_movies,
+                    &self.trending_ctl.popular_tv,
+                    self.trending_ctl.trending_state == LoadState::Loading,
                     &watchlisted,
                     &self.watchlist_ctl.watchlist,
                     &self.collections_ctl.ratings,
@@ -8072,24 +8161,25 @@ impl VistoraView {
             Page::Explore => self.render_explore_page(handlers, columns, &watchlisted, cx),
             Page::Search => self.render_search_page(handlers, columns, &watchlisted, cx),
             Page::Details => pages::details::render(
-                self.selected.as_ref(),
-                self.selected
+                self.details_ctl.selected.as_ref(),
+                self.details_ctl
+                    .selected
                     .as_ref()
                     .is_some_and(|media| self.watchlisted(&media.id)),
-                self.selected.as_ref().and_then(|media| {
+                self.details_ctl.selected.as_ref().and_then(|media| {
                     ratings_service::rating_for(&self.collections_ctl.ratings, media)
                 }),
-                self.local_copy.as_deref(),
-                match &self.episodes_state {
+                self.details_ctl.local_copy.as_deref(),
+                match &self.details_ctl.episodes_state {
                     EpisodesState::Ready(series) => Some(series),
                     _ => None,
                 },
-                matches!(self.episodes_state, EpisodesState::Loading),
-                match &self.episodes_state {
+                matches!(self.details_ctl.episodes_state, EpisodesState::Loading),
+                match &self.details_ctl.episodes_state {
                     EpisodesState::Failed(message) => Some(message.as_str()),
                     _ => None,
                 },
-                &self.selected_resume_positions,
+                &self.details_ctl.selected_resume_positions,
                 &self.collections_ctl.collections,
                 &self.collections_ctl.collection_new_name_input,
                 &handlers.collection_action,
@@ -8120,8 +8210,8 @@ impl VistoraView {
                 let pool = self.enrichment_refs();
                 let stats = self.stats_now();
                 pages::history::render(
-                    &self.history,
-                    &self.history_state,
+                    &self.history_ctl.history,
+                    &self.history_ctl.history_state,
                     true,
                     &pool,
                     &stats,
@@ -8136,8 +8226,8 @@ impl VistoraView {
             Page::History => {
                 let stats = self.stats_now();
                 pages::history::render(
-                    &self.history,
-                    &self.history_state,
+                    &self.history_ctl.history,
+                    &self.history_ctl.history_state,
                     false,
                     &[],
                     &stats,
@@ -8158,7 +8248,8 @@ impl VistoraView {
             // snapshot can never mix profiles.
             Page::Statistics => {
                 let stats = self.stats_now();
-                pages::statistics::render(&stats, &self.history_state, cx).into_any_element()
+                pages::statistics::render(&stats, &self.history_ctl.history_state, cx)
+                    .into_any_element()
             }
             Page::Library => {
                 let stats = self.stats_now();
@@ -8185,8 +8276,8 @@ impl VistoraView {
                     &self.library_ctl.library_scan_report,
                     &self.library_ctl.library_scan_progress,
                     &self.explore_ctl.catalog_filters,
-                    &history_service::completed_watched_keys(&self.history),
-                    &history_service::completed_episode_coords(&self.history),
+                    &history_service::completed_watched_keys(&self.history_ctl.history),
+                    &history_service::completed_episode_coords(&self.history_ctl.history),
                     &self.settings_ctl.settings.filter_presets,
                     &self.explore_ctl.filter_preset_name,
                     &handlers.set_filters,
@@ -8213,7 +8304,7 @@ impl VistoraView {
                         on_hash_action: handlers.hash_duplicate_action.clone(),
                     },
                     &stats,
-                    &self.history,
+                    &self.history_ctl.history,
                     &handlers.select_page,
                     cx,
                 )
@@ -8849,7 +8940,7 @@ impl VistoraView {
             }
         }
         self.search_ctl.recent = search_recents::list();
-        self.recent_commands = palette_service::list();
+        self.palette_ctl.recent_commands = palette_service::list();
         self.watchlist_ctl.watchlist = visibility_service::visible_watchlist_items(
             watchlist_service::list(),
             crate::moderation::admin_override(),
@@ -9598,7 +9689,7 @@ impl Render for VistoraView {
             // row; key handling is `root_key_context`-driven and
             // placement-independent, so player Esc behaviour is
             // unchanged.
-            .when(!pin_gate_active && self.palette.is_open(), |this| {
+            .when(!pin_gate_active && self.palette_ctl.palette.is_open(), |this| {
                 this.child(self.render_palette_panel(on_palette_run, cx))
             })
             // Status strip: full-width root row (kind colours as in
