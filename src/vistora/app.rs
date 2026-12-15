@@ -3708,7 +3708,7 @@ impl VistoraView {
 
     /// Home/Library collection cards for the current state (issue
     /// #59); empty without touching the pools when there are no
-    /// collections.
+    /// collections. Callers invoke it lazily only on Home/Library arms (#82).
     fn collection_summaries_now(&self) -> Vec<CollectionSummary> {
         if self.collections.is_empty() {
             return Vec::new();
@@ -7460,9 +7460,6 @@ impl VistoraView {
         };
         let columns = grid_columns(window.viewport_size().width, sidebar_width);
         let watchlisted = |id: &str| self.watchlist.iter().any(|item| item.id == id);
-        // Issue #59: Home/Library collection cards, resolved through
-        // the filtered pools; empty (and pool-free) with no collections.
-        let collection_summaries = self.collection_summaries_now();
         // Issue #65: the recommender's self-moderation guard gets
         // the same display policy every other row uses.
         let allow_override = crate::moderation::admin_override();
@@ -7475,6 +7472,10 @@ impl VistoraView {
                 // SEE ALL button navigates through the sidebar's
                 // select handler.
                 let stats = self.stats_now();
+                // Issue #59: Home/Library collection cards, resolved through
+                // the filtered pools; empty (and pool-free) with no collections.
+                // Issue #82: computed lazily here, not on every page.
+                let collection_summaries = self.collection_summaries_now();
                 pages::home::render(
                     &self.history,
                     &self.library,
@@ -7593,6 +7594,9 @@ impl VistoraView {
             }
             Page::Library => {
                 let stats = self.stats_now();
+                // Issue #82: collection cards are computed lazily on
+                // this arm only (see Page::Home for the #59 note).
+                let collection_summaries = self.collection_summaries_now();
                 // Issue #62: groups derive from the current
                 // (moderation-filtered, PIN-gated) library vec plus
                 // scan sizes and in-memory hashes — pure, no IO, and
