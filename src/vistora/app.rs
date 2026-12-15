@@ -3372,6 +3372,49 @@ impl SettingsFormState {
             ),
         ]
     }
+
+    /// Begin a pending storage confirmation and clear any stale
+    /// result message (issue #84 slice 25).
+    ///
+    /// Moved verbatim from the `Begin*` arms of
+    /// `VistoraView::handle_storage_action`.
+    fn begin_confirm(&mut self, confirm: pages::settings::StorageConfirm) {
+        self.storage_confirm = Some(confirm);
+        self.storage_message = None;
+    }
+
+    /// Cancel any pending storage confirmation, leaving the last
+    /// result message untouched (issue #84 slice 25).
+    ///
+    /// Moved verbatim from the `CancelConfirm` arm of
+    /// `VistoraView::handle_storage_action`.
+    const fn cancel_confirm(&mut self) {
+        self.storage_confirm = None;
+    }
+
+    /// Mark a storage operation as running: clear the pending
+    /// confirmation and post the working message (issue #84 slice 25).
+    ///
+    /// Moved verbatim from the head of
+    /// `VistoraView::spawn_storage_op`.
+    fn begin_storage_op(&mut self) {
+        self.storage_confirm = None;
+        self.storage_message = Some("Working…".to_string());
+    }
+
+    /// Apply a finished storage operation's result to the message
+    /// and return whether it succeeded (issue #84 slice 25).
+    ///
+    /// Moved verbatim from the completion closure of
+    /// `VistoraView::spawn_storage_op`: an `Ok` posts its message,
+    /// an `Err` posts the failure line.
+    fn apply_storage_result(&mut self, result: &super::services::error::Result<String>) -> bool {
+        self.storage_message = Some(match result {
+            Ok(message) => message.clone(),
+            Err(error) => format!("Storage operation failed: {error}"),
+        });
+        result.is_ok()
+    }
 }
 
 /// Watchlist-cluster state (issue #84 slice 8: extracted
@@ -9747,22 +9790,20 @@ impl VistoraView {
         }
         match action {
             StorageAction::BeginClearArtwork => {
-                self.settings_ctl.storage_confirm = Some(StorageConfirm::ClearArtwork);
-                self.settings_ctl.storage_message = None;
+                self.settings_ctl
+                    .begin_confirm(StorageConfirm::ClearArtwork);
             }
             StorageAction::BeginClearTvmaze => {
-                self.settings_ctl.storage_confirm = Some(StorageConfirm::ClearTvmaze);
-                self.settings_ctl.storage_message = None;
+                self.settings_ctl.begin_confirm(StorageConfirm::ClearTvmaze);
             }
             StorageAction::BeginCleanTemps => {
-                self.settings_ctl.storage_confirm = Some(StorageConfirm::CleanTemps);
-                self.settings_ctl.storage_message = None;
+                self.settings_ctl.begin_confirm(StorageConfirm::CleanTemps);
             }
             StorageAction::BeginImport => {
-                self.settings_ctl.storage_confirm = Some(StorageConfirm::ImportBackup);
-                self.settings_ctl.storage_message = None;
+                self.settings_ctl
+                    .begin_confirm(StorageConfirm::ImportBackup);
             }
-            StorageAction::CancelConfirm => self.settings_ctl.storage_confirm = None,
+            StorageAction::CancelConfirm => self.settings_ctl.cancel_confirm(),
             StorageAction::ConfirmClearArtwork => {
                 self.spawn_storage_op(cx, false, move || {
                     storage_service::clear_artwork_cache()
@@ -9826,16 +9867,11 @@ impl VistoraView {
         reload_state: bool,
         work: impl FnOnce() -> super::services::error::Result<String> + Send + 'static,
     ) {
-        self.settings_ctl.storage_confirm = None;
-        self.settings_ctl.storage_message = Some("Working…".to_string());
+        self.settings_ctl.begin_storage_op();
         let task = cx.spawn(async move |this, cx| {
             let result = cx.background_spawn(async move { work() }).await;
             let _ = this.update_in(cx, move |view, window, cx| {
-                let succeeded = result.is_ok();
-                view.settings_ctl.storage_message = Some(match &result {
-                    Ok(message) => message.clone(),
-                    Err(error) => format!("Storage operation failed: {error}"),
-                });
+                let succeeded = view.settings_ctl.apply_storage_result(&result);
                 if reload_state && succeeded {
                     // The active boot profile stays authoritative
                     // this process even if the imported settings
@@ -11488,6 +11524,107 @@ mod tests {
         assert_eq!(
             pairs[6].0, state.settings_artwork_cap,
             "pair 6 targets the artwork cap"
+        );
+    }
+
+    #[cfg(feature = "vistora-tests")]
+    #[gpui_kit::test]
+    fn settings_storage_begin_confirm_sets_confirm_and_clears_message(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        let mut state = settings_form_state_fixture(cx);
+        state.storage_message = Some("stale".to_string());
+
+        state.begin_confirm(super::pages::settings::StorageConfirm::ClearArtwork);
+
+        assert_eq!(
+            state.storage_confirm,
+            Some(super::pages::settings::StorageConfirm::ClearArtwork),
+            "begin_confirm records the pending confirmation"
+        );
+        assert!(
+            state.storage_message.is_none(),
+            "begin_confirm clears the stale message"
+        );
+    }
+
+    #[cfg(feature = "vistora-tests")]
+    #[gpui_kit::test]
+    fn settings_storage_cancel_confirm_clears_confirm_and_keeps_message(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        let mut state = settings_form_state_fixture(cx);
+        state.storage_confirm = Some(super::pages::settings::StorageConfirm::ClearArtwork);
+        state.storage_message = Some("keep".to_string());
+
+        state.cancel_confirm();
+
+        assert!(
+            state.storage_confirm.is_none(),
+            "cancel_confirm clears the pending confirmation"
+        );
+        assert_eq!(
+            state.storage_message.as_deref(),
+            Some("keep"),
+            "cancel_confirm leaves the message untouched"
+        );
+    }
+
+    #[cfg(feature = "vistora-tests")]
+    #[gpui_kit::test]
+    fn settings_storage_begin_storage_op_clears_confirm_and_sets_working_message(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        let mut state = settings_form_state_fixture(cx);
+        state.storage_confirm = Some(super::pages::settings::StorageConfirm::ClearArtwork);
+        state.storage_message = Some("stale".to_string());
+
+        state.begin_storage_op();
+
+        assert!(
+            state.storage_confirm.is_none(),
+            "begin_storage_op clears the pending confirmation"
+        );
+        assert_eq!(
+            state.storage_message.as_deref(),
+            Some("Working…"),
+            "begin_storage_op posts the working message"
+        );
+    }
+
+    #[cfg(feature = "vistora-tests")]
+    #[gpui_kit::test]
+    fn settings_storage_apply_storage_result_ok_sets_message_and_true(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        let mut state = settings_form_state_fixture(cx);
+
+        let succeeded = state.apply_storage_result(&Ok("done".to_string()));
+
+        assert!(succeeded, "an Ok result reports success");
+        assert_eq!(
+            state.storage_message.as_deref(),
+            Some("done"),
+            "an Ok result posts its message"
+        );
+    }
+
+    #[cfg(feature = "vistora-tests")]
+    #[gpui_kit::test]
+    fn settings_storage_apply_storage_result_err_sets_failure_message_and_false(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        let mut state = settings_form_state_fixture(cx);
+
+        let succeeded = state.apply_storage_result(&Err(
+            crate::vistora::services::error::ServiceError::Message("boom".to_string()),
+        ));
+
+        assert!(!succeeded, "an Err result reports failure");
+        assert_eq!(
+            state.storage_message.as_deref(),
+            Some("Storage operation failed: boom"),
+            "an Err result posts the failure line"
         );
     }
 
