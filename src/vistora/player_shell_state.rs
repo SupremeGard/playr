@@ -1346,3 +1346,1890 @@ pub(crate) fn loaded_series_for<'a>(
         || selected.is_some_and(|selected| selected.title == media.title);
     loaded_for_series.then_some(series)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::super::player_snapshot::{COMMAND_DEBOUNCE, IPC_DEDUP_WINDOW};
+    use super::*;
+
+    fn snapshot(
+        position: Option<f64>,
+        error_code: i64,
+        video_width: f64,
+        video_tracks: i64,
+    ) -> PlayerSnapshot {
+        PlayerSnapshot {
+            position,
+            duration: None,
+            paused: None,
+            buffered: None,
+            error_code,
+            error_message: String::new(),
+            video_width,
+            video_tracks,
+            idle_ms: None,
+            esc_seq: 0,
+            fs_seq: 0,
+            spd_seq: 0,
+            nxt_seq: 0,
+            prv_seq: 0,
+            last_key: String::new(),
+            volume: None,
+            muted: None,
+            ended: None,
+            rate: None,
+            audio_count: None,
+            audio_active: None,
+        }
+    }
+
+    fn player_shell_state_fixture() -> super::PlayerShellState {
+        super::PlayerShellState {
+            player_completed: false,
+            player_session_started_at: None,
+            autoplay_consumed_generation: None,
+            up_next_pending: None,
+            player_rate: 1.0,
+            player_prefs_apply_stage: 0,
+            player_audio_track_seed_pending: false,
+            player_return_page: None,
+            external_launch_in_progress: false,
+            pending_fallback_position: None,
+            pending_resume_secs: None,
+            player_media: None,
+            player_webview: None,
+            player_polling: false,
+            player_ipc_rx: None,
+            last_esc_seq: 0,
+            last_fs_seq: 0,
+            last_spd_seq: 0,
+            last_nxt_seq: 0,
+            last_prv_seq: 0,
+            last_ipc_at: None,
+            last_back_at: None,
+            last_fullscreen_at: None,
+            last_cycle_speed_at: None,
+            last_episode_nav_at: None,
+            player_fullscreen: false,
+            fullscreen_set_at: None,
+            chrome_phase: super::ChromePhase::Visible,
+            last_pointer_activity: Instant::now(),
+            last_page_key: String::new(),
+            last_mouse_pos: None,
+            served_player: None,
+            served_live_stats: None,
+            webview_build_outcome: super::diagnostics_service::WebViewBuildOutcome::NotAttempted,
+            remuxed_player_path: None,
+            tracked_player_html_path: None,
+            player_subtitle_lang: None,
+            player_subtitle_explicit: false,
+            serve_generation: 0,
+        }
+    }
+
+    fn player_ui_with_up_next_card(episode_label: &str) -> PlayerUiState {
+        PlayerUiState {
+            up_next: Some(UpNextCard {
+                title: "Dark".to_string(),
+                episode_label: Some(episode_label.to_string()),
+                remaining_secs: 5,
+            }),
+            ..Default::default()
+        }
+    }
+
+    fn autoplay_series_ref(episode_label: Option<&str>) -> MediaRef {
+        MediaRef {
+            id: "tmdb-tv-1".to_string(),
+            title: "Dark".to_string(),
+            kind: MediaKind::Series,
+            episode_label: episode_label.map(str::to_string),
+            play_target: Some("Dark".to_string()),
+            ..MediaRef::default()
+        }
+    }
+
+    #[test]
+    fn session_watched_secs_measures_elapsed_and_never_fabricates() {
+        let now = Instant::now();
+        // No session start recorded (timing unavailable): 0, never a guess.
+        assert_eq!(watched_secs_since(None, now), 0);
+        // Real elapsed whole seconds since the session start.
+        assert_eq!(
+            watched_secs_since(
+                Some(now.checked_sub(Duration::from_secs(90)).expect("90s ago")),
+                now,
+            ),
+            90
+        );
+        assert_eq!(watched_secs_since(Some(now), now), 0);
+        // A start "in the future" (clock quirk) clamps to 0, never wraps.
+        assert_eq!(
+            watched_secs_since(Some(now + Duration::from_secs(5)), now),
+            0
+        );
+    }
+
+    #[test]
+    fn known_duration_secs_accepts_only_positive_finite_durations() {
+        assert_eq!(known_duration_secs(3661.9), Some(3661));
+        assert_eq!(known_duration_secs(0.0), None);
+        assert_eq!(known_duration_secs(-5.0), None);
+        assert_eq!(known_duration_secs(0.5), None);
+        assert_eq!(known_duration_secs(f64::NAN), None);
+        assert_eq!(known_duration_secs(f64::INFINITY), None);
+    }
+
+    #[test]
+    fn chrome_animation_eases_between_endpoints() {
+        let start = Instant::now();
+        // Hide: 1 -> 0 over CHROME_ANIM (easeOutQuad: fast start).
+        assert_eq!(chrome_anim_progress(1.0, 0.0, start, start), 1.0);
+        assert_eq!(
+            chrome_anim_progress(1.0, 0.0, start, start + CHROME_ANIM),
+            0.0
+        );
+        assert_eq!(
+            chrome_anim_progress(1.0, 0.0, start, start + CHROME_ANIM * 4),
+            0.0
+        );
+        let mid = chrome_anim_progress(1.0, 0.0, start, start + CHROME_ANIM / 2);
+        assert!((mid - 0.25).abs() < 0.01, "easeOutQuad midpoint: {mid}");
+        // Show: 0 -> 1.
+        assert_eq!(chrome_anim_progress(0.0, 1.0, start, start), 0.0);
+        assert_eq!(
+            chrome_anim_progress(0.0, 1.0, start, start + CHROME_ANIM),
+            1.0
+        );
+        // Reversal midpoint: from mid-progress toward the other end.
+        let reversed = chrome_anim_progress(0.25, 1.0, start, start + CHROME_ANIM);
+        assert_eq!(reversed, 1.0);
+    }
+
+    #[test]
+    fn player_ctl_session_facts_none_without_media_and_snapshots_media() {
+        use crate::history::SubtitlePref;
+
+        let now = Instant::now();
+        let mut state = player_shell_state_fixture();
+        let ui = PlayerUiState::default();
+        assert!(
+            state.session_facts(&ui, now).is_none(),
+            "no media means no facts to record"
+        );
+
+        let mut media = MediaRef {
+            title: "Dark".to_string(),
+            episode_label: Some("S01E02".to_string()),
+            genres: vec!["Drama".to_string(), "Sci-Fi".to_string()],
+            ..MediaRef::default()
+        };
+        media.external_ids.tmdb = Some("1399".to_string());
+        state.player_media = Some(media);
+        state.player_subtitle_explicit = true;
+        state.player_subtitle_lang = Some("en".to_string());
+        state.player_completed = true;
+        state.player_session_started_at = Some(
+            now.checked_sub(Duration::from_secs(90))
+                .expect("ninety seconds before now is representable"),
+        );
+
+        let ui = PlayerUiState {
+            position_secs: 65.5,
+            duration_secs: 0.0,
+            subtitles_enabled: true,
+            ..PlayerUiState::default()
+        };
+        let facts = state
+            .session_facts(&ui, now)
+            .expect("media present yields facts");
+        assert_eq!(facts.title, "Dark", "title cloned from the media");
+        assert_eq!(
+            facts.episode_label.as_deref(),
+            Some("S01E02"),
+            "episode label cloned from the media"
+        );
+        assert_eq!(
+            facts.tmdb_id.as_deref(),
+            Some("1399"),
+            "tmdb id cloned from the media external ids"
+        );
+        assert_eq!(
+            facts.genres,
+            ["Drama".to_string(), "Sci-Fi".to_string()],
+            "genres cloned from the media"
+        );
+        assert_eq!(
+            facts.subtitle_pref,
+            Some(SubtitlePref::Lang("en".to_string())),
+            "explicit enabled subtitles with a lang record that lang"
+        );
+        assert_eq!(facts.position, 65, "position floors to whole seconds");
+        assert_eq!(
+            facts.facts,
+            super::history_service::PlayFacts {
+                duration_secs: None,
+                completed: Some(true),
+                watched_secs: 90,
+            },
+            "unknown duration stays absent, completion is latched, watched is elapsed"
+        );
+    }
+
+    #[test]
+    fn player_ctl_is_recordable_matrix() {
+        let mut state = player_shell_state_fixture();
+        let ui = PlayerUiState {
+            position_secs: 120.0,
+            ..PlayerUiState::default()
+        };
+        let ui_zero = PlayerUiState {
+            position_secs: 0.0,
+            ..PlayerUiState::default()
+        };
+        // Close with neither a served handle nor a WebView is an
+        // external-only/fallback page: never records here. The
+        // WebView-plus-position branch cannot be built in this
+        // fixture (an Entity needs a context) and is covered by the
+        // `close_player_should_record_history` tests above.
+        assert!(
+            !state.is_recordable(&ui, false),
+            "close with neither served nor webview records nothing"
+        );
+        assert!(
+            !state.is_recordable(&ui, true),
+            "superseding without a session start records nothing"
+        );
+
+        state.served_player = Some(super::playback_service::ServeCloseHandle::none());
+        assert!(
+            state.is_recordable(&ui_zero, false),
+            "close with a served session records even at position 0"
+        );
+        assert!(
+            !state.is_recordable(&ui_zero, true),
+            "superseding a served session still needs the session start"
+        );
+        state.player_session_started_at = Some(Instant::now());
+        assert!(
+            state.is_recordable(&ui_zero, true),
+            "superseding requires (and is satisfied by) start plus served"
+        );
+        assert!(
+            state.is_recordable(&ui, true),
+            "superseding served session with a position records"
+        );
+
+        state.served_player = None;
+        assert!(
+            !state.is_recordable(&ui, true),
+            "superseding with a start but neither served nor webview records nothing"
+        );
+        assert!(
+            !state.is_recordable(&ui, false),
+            "close with neither served nor webview records nothing"
+        );
+    }
+
+    #[test]
+    fn player_ctl_capture_and_take_return_page() {
+        use crate::vistora::navigation::Page;
+
+        let mut state = player_shell_state_fixture();
+        state.capture_return_page(Page::Player);
+        assert_eq!(
+            state.player_return_page, None,
+            "capturing the Player page is a no-op"
+        );
+
+        state.capture_return_page(Page::Details);
+        assert_eq!(
+            state.player_return_page,
+            Some(Page::Details),
+            "a non-Player page is captured as the return origin"
+        );
+        state.capture_return_page(Page::Player);
+        assert_eq!(
+            state.player_return_page,
+            Some(Page::Details),
+            "a Player capture keeps the preset origin"
+        );
+
+        assert_eq!(
+            state.take_return_page(),
+            Some(Page::Details),
+            "take returns the captured origin"
+        );
+        assert_eq!(state.player_return_page, None, "take empties the slot");
+        assert_eq!(state.take_return_page(), None, "a second take yields None");
+    }
+
+    #[test]
+    fn player_ctl_stash_fallback_position_only_with_media_and_past_one_second() {
+        let mut state = player_shell_state_fixture();
+        state.pending_fallback_position = Some(5.0);
+        state.stash_fallback_position(false, 42.0);
+        assert_eq!(
+            state.pending_fallback_position,
+            Some(5.0),
+            "no media preserves the preset fallback position"
+        );
+        state.stash_fallback_position(true, 1.0);
+        assert_eq!(
+            state.pending_fallback_position, None,
+            "position at 1.0s captures nothing"
+        );
+        state.pending_fallback_position = Some(5.0);
+        state.stash_fallback_position(true, 0.5);
+        assert_eq!(
+            state.pending_fallback_position, None,
+            "position below 1.0s captures nothing"
+        );
+        state.stash_fallback_position(true, 42.0);
+        assert_eq!(
+            state.pending_fallback_position,
+            Some(42.0),
+            "position past 1.0s is stashed verbatim"
+        );
+    }
+
+    #[test]
+    fn player_ctl_external_launch_begin_finish_cycle() {
+        let mut state = player_shell_state_fixture();
+        assert!(
+            state.begin_external_launch(),
+            "first begin claims the launch"
+        );
+        assert!(state.external_launch_in_progress, "begin sets the flag");
+        assert!(
+            !state.begin_external_launch(),
+            "second begin while in flight is refused"
+        );
+        assert!(
+            state.external_launch_in_progress,
+            "refused begin leaves the flag set"
+        );
+        state.finish_external_launch();
+        assert!(!state.external_launch_in_progress, "finish clears the flag");
+        assert!(
+            state.begin_external_launch(),
+            "begin claims again after finish"
+        );
+        assert!(state.external_launch_in_progress, "re-begin sets the flag");
+    }
+
+    #[test]
+    fn player_ctl_apply_fullscreen_toggle_sets_flag_and_instant() {
+        let mut state = player_shell_state_fixture();
+        let now = Instant::now();
+        state.apply_fullscreen_toggle(true, now);
+        assert!(state.player_fullscreen, "toggle to true sets the flag");
+        assert_eq!(
+            state.fullscreen_set_at,
+            Some(now),
+            "toggle stamps the supplied instant"
+        );
+        let later = now + Duration::from_secs(1);
+        state.apply_fullscreen_toggle(false, later);
+        assert!(!state.player_fullscreen, "toggle to false clears the flag");
+        assert_eq!(
+            state.fullscreen_set_at,
+            Some(later),
+            "toggle restamps with the supplied instant"
+        );
+    }
+
+    #[test]
+    fn player_ctl_should_exit_fullscreen_off_page_matrix() {
+        let mut state = player_shell_state_fixture();
+        assert!(
+            !state.should_exit_fullscreen_off_page(false),
+            "not fullscreen: no exit off-page"
+        );
+        assert!(
+            !state.should_exit_fullscreen_off_page(true),
+            "not fullscreen: no exit on-page"
+        );
+        state.player_fullscreen = true;
+        assert!(
+            state.should_exit_fullscreen_off_page(false),
+            "fullscreen off-page must exit"
+        );
+        assert!(
+            !state.should_exit_fullscreen_off_page(true),
+            "fullscreen on-page stays"
+        );
+    }
+
+    #[test]
+    fn player_ctl_trust_window_exit_respects_grace_and_window_state() {
+        let now = Instant::now();
+        // Within grace (FULLSCREEN_GRACE is 750ms): the window may
+        // still report the pre-toggle state, so never trust it.
+        let mut state = player_shell_state_fixture();
+        state.player_fullscreen = true;
+        state.fullscreen_set_at = Some(now);
+        assert!(
+            !state.trust_window_exit(false, now),
+            "within grace the window exit is not trusted"
+        );
+        assert!(state.player_fullscreen, "within grace flag unchanged");
+        assert_eq!(
+            state.fullscreen_set_at,
+            Some(now),
+            "within grace instant unchanged"
+        );
+        // Past grace and the window is not fullscreen: trust it.
+        let settled_at = now
+            .checked_sub(FULLSCREEN_GRACE + Duration::from_secs(1))
+            .expect("grace plus one second before now is representable");
+        state.fullscreen_set_at = Some(settled_at);
+        assert!(
+            state.trust_window_exit(false, now),
+            "past grace the window exit is trusted"
+        );
+        assert!(
+            !state.player_fullscreen,
+            "trusted exit clears the fullscreen flag"
+        );
+        assert_eq!(
+            state.fullscreen_set_at, None,
+            "trusted exit clears the toggle instant"
+        );
+        // Past grace but the window still reports fullscreen: no trust.
+        let mut state = player_shell_state_fixture();
+        state.player_fullscreen = true;
+        state.fullscreen_set_at = Some(settled_at);
+        assert!(
+            !state.trust_window_exit(true, now),
+            "window fullscreen is never overridden"
+        );
+        assert!(state.player_fullscreen, "window-fullscreen flag unchanged");
+        assert_eq!(
+            state.fullscreen_set_at,
+            Some(settled_at),
+            "window-fullscreen instant unchanged"
+        );
+        // No toggle instant recorded: nothing to trust against.
+        let mut state = player_shell_state_fixture();
+        state.player_fullscreen = true;
+        assert!(
+            !state.trust_window_exit(false, now),
+            "missing toggle instant never trusts the window"
+        );
+        assert!(state.player_fullscreen, "missing-instant flag unchanged");
+        // Not fullscreen at all: no trust, whatever the window says.
+        let mut state = player_shell_state_fixture();
+        state.fullscreen_set_at = Some(settled_at);
+        assert!(
+            !state.trust_window_exit(false, now),
+            "not fullscreen: window exit is not trusted"
+        );
+        assert_eq!(
+            state.fullscreen_set_at,
+            Some(settled_at),
+            "not-fullscreen instant unchanged"
+        );
+    }
+
+    #[test]
+    fn player_ctl_sync_chrome_settled_and_animating_starts() {
+        let now = Instant::now();
+        let mut state = player_shell_state_fixture();
+        state.chrome_phase = super::ChromePhase::Visible;
+        assert_eq!(
+            state.sync_chrome(true, now),
+            1.0,
+            "Visible + desired stays fully shown"
+        );
+        assert_eq!(
+            state.chrome_phase,
+            super::ChromePhase::Visible,
+            "Visible + desired stays settled Visible"
+        );
+        let mut state = player_shell_state_fixture();
+        state.chrome_phase = super::ChromePhase::Visible;
+        assert_eq!(
+            state.sync_chrome(false, now),
+            1.0,
+            "Visible + undesired starts from fully shown"
+        );
+        assert_eq!(
+            state.chrome_phase,
+            super::ChromePhase::Animating {
+                from: 1.0,
+                to: 0.0,
+                started: now,
+            },
+            "Visible + undesired animates 1 -> 0 from now"
+        );
+        let mut state = player_shell_state_fixture();
+        state.chrome_phase = super::ChromePhase::Hidden;
+        assert_eq!(
+            state.sync_chrome(true, now),
+            0.0,
+            "Hidden + desired starts from fully hidden"
+        );
+        assert_eq!(
+            state.chrome_phase,
+            super::ChromePhase::Animating {
+                from: 0.0,
+                to: 1.0,
+                started: now,
+            },
+            "Hidden + desired animates 0 -> 1 from now"
+        );
+        let mut state = player_shell_state_fixture();
+        state.chrome_phase = super::ChromePhase::Hidden;
+        assert_eq!(
+            state.sync_chrome(false, now),
+            0.0,
+            "Hidden + undesired stays fully hidden"
+        );
+        assert_eq!(
+            state.chrome_phase,
+            super::ChromePhase::Hidden,
+            "Hidden + undesired stays settled Hidden"
+        );
+    }
+
+    #[test]
+    fn player_ctl_toggle_subtitles_flips_and_marks_explicit() {
+        let mut ctl = player_shell_state_fixture();
+        let mut ui = PlayerUiState {
+            subtitles_enabled: true,
+            ..PlayerUiState::default()
+        };
+        assert!(!ctl.toggle_subtitles(&mut ui));
+        assert!(!ui.subtitles_enabled);
+        assert!(ctl.player_subtitle_explicit);
+        assert!(ctl.toggle_subtitles(&mut ui));
+        assert!(ui.subtitles_enabled);
+        assert!(ctl.player_subtitle_explicit);
+    }
+
+    #[test]
+    fn player_ctl_adjust_subtitle_offset_clamps_via_oracle_and_marks_explicit() {
+        let mut ctl = player_shell_state_fixture();
+        let mut ui = PlayerUiState {
+            subtitle_offset_secs: 9.5,
+            ..PlayerUiState::default()
+        };
+        let expected = super::next_subtitle_offset(9.5, 5.0);
+        assert_eq!(ctl.adjust_subtitle_offset(&mut ui, 5.0), expected);
+        assert_eq!(ui.subtitle_offset_secs, expected);
+        assert_eq!(ui.subtitle_offset_secs, 10.0);
+        assert!(ctl.player_subtitle_explicit);
+    }
+
+    #[test]
+    fn player_ctl_cycle_subtitle_size_advances_and_marks_explicit() {
+        let mut ctl = player_shell_state_fixture();
+        let mut ui = PlayerUiState {
+            subtitle_size_percent: 100,
+            ..PlayerUiState::default()
+        };
+        assert_eq!(ctl.cycle_subtitle_size(&mut ui), 125);
+        assert_eq!(ui.subtitle_size_percent, 125);
+        assert!(ctl.player_subtitle_explicit);
+    }
+
+    #[test]
+    fn player_ctl_cycle_speed_sets_ui_and_ctl_rate_equal() {
+        let mut ctl = player_shell_state_fixture();
+        let mut ui = PlayerUiState {
+            speed: 1.0,
+            ..PlayerUiState::default()
+        };
+        let next = ctl.cycle_speed(&mut ui);
+        assert_eq!(next, 1.25);
+        assert_eq!(ui.speed, next);
+        assert_eq!(ctl.player_rate, next);
+    }
+
+    #[test]
+    fn player_ctl_cycle_audio_track_noop_without_tracks_and_advances_with_them() {
+        let mut ctl = player_shell_state_fixture();
+        ctl.player_audio_track_seed_pending = true;
+        let mut ui = PlayerUiState {
+            audio_track_count: -1,
+            audio_active: None,
+            ..PlayerUiState::default()
+        };
+        assert_eq!(ctl.cycle_audio_track(&mut ui), None);
+        assert_eq!(ui.audio_active, None);
+        assert!(ctl.player_audio_track_seed_pending);
+        ui.audio_track_count = 0;
+        assert_eq!(ctl.cycle_audio_track(&mut ui), None);
+        assert_eq!(ui.audio_active, None);
+        assert!(ctl.player_audio_track_seed_pending);
+        ui.audio_track_count = 3;
+        ui.audio_active = Some(0);
+        assert_eq!(ctl.cycle_audio_track(&mut ui), Some(1));
+        assert_eq!(ui.audio_active, Some(1));
+        assert!(!ctl.player_audio_track_seed_pending);
+    }
+
+    #[test]
+    #[allow(
+        clippy::too_many_lines,
+        reason = "reset inventory test enumerates every owned and excluded field verbatim"
+    )]
+    fn player_shell_state_reset_session_clears_owned_fields_and_preserves_excluded() {
+        use crate::vistora::navigation::Page;
+        let now = Instant::now();
+        let mut state = player_shell_state_fixture();
+        state.serve_generation = 5;
+        state.served_live_stats = Some(std::sync::Arc::new(std::sync::Mutex::new(None)));
+        state.player_subtitle_lang = Some("en".to_string());
+        state.player_subtitle_explicit = true;
+        state.pending_resume_secs = Some(42.0);
+        let (_tx, rx) = std::sync::mpsc::channel::<String>();
+        state.player_ipc_rx = Some(std::sync::Arc::new(std::sync::Mutex::new(rx)));
+        state.player_media = Some(MediaRef::default());
+        state.player_polling = true;
+        state.player_completed = true;
+        state.up_next_pending = Some(super::UpNextPending::new(MediaRef::default(), 5, now, 10));
+        state.player_session_started_at = Some(now);
+        state.player_prefs_apply_stage = 2;
+        state.player_audio_track_seed_pending = true;
+        state.player_rate = 3.0;
+        // Excluded fields: reset_session must NOT touch these (they are
+        // reset elsewhere, or owned by the cleanup fns / shell).
+        state.last_esc_seq = 3;
+        state.last_fs_seq = 4;
+        state.last_spd_seq = 5;
+        state.last_nxt_seq = 6;
+        state.last_prv_seq = 7;
+        state.last_ipc_at = Some((1, now));
+        state.last_back_at = Some(now);
+        state.last_fullscreen_at = Some(now);
+        state.last_cycle_speed_at = Some(now);
+        state.last_episode_nav_at = Some(now);
+        state.player_fullscreen = true;
+        state.fullscreen_set_at = Some(now);
+        state.chrome_phase = super::ChromePhase::Hidden;
+        state.last_pointer_activity = now;
+        state.last_page_key = "k".to_string();
+        state.pending_fallback_position = Some(9.0);
+        state.player_return_page = Some(Page::Home);
+        state.external_launch_in_progress = true;
+        state.remuxed_player_path = Some(std::path::PathBuf::from("/tmp/playr-remux/x.mp4"));
+        state.tracked_player_html_path = Some(std::path::PathBuf::from("/tmp/player.html"));
+        state.webview_build_outcome = super::diagnostics_service::WebViewBuildOutcome::BuiltOk;
+        state.autoplay_consumed_generation = Some(5);
+
+        let served = state.reset_session(1.5);
+
+        assert!(served.is_none(), "no served player to return");
+        assert_eq!(state.serve_generation, 6, "generation bumps once");
+        assert!(state.served_player.is_none(), "served player taken");
+        assert!(state.served_live_stats.is_none(), "live stats cleared");
+        assert!(state.player_webview.is_none(), "webview cleared");
+        assert!(
+            state.player_subtitle_lang.is_none(),
+            "subtitle lang cleared"
+        );
+        assert!(!state.player_subtitle_explicit, "subtitle explicit cleared");
+        assert!(
+            state.pending_resume_secs.is_none(),
+            "pending resume cleared"
+        );
+        assert!(state.player_ipc_rx.is_none(), "ipc receiver cleared");
+        assert!(state.player_media.is_none(), "media cleared");
+        assert!(!state.player_polling, "polling cleared");
+        assert!(!state.player_completed, "completed cleared");
+        assert!(state.up_next_pending.is_none(), "up-next pending cleared");
+        assert!(
+            state.player_session_started_at.is_none(),
+            "session start cleared"
+        );
+        assert_eq!(state.player_prefs_apply_stage, 0, "prefs stage cleared");
+        assert!(
+            !state.player_audio_track_seed_pending,
+            "audio seed pending cleared"
+        );
+        assert_eq!(state.player_rate, 1.5, "rate param applied");
+        // Excluded: preserved verbatim.
+        assert_eq!(state.last_esc_seq, 3, "last_esc_seq preserved");
+        assert_eq!(state.last_fs_seq, 4, "last_fs_seq preserved");
+        assert_eq!(state.last_spd_seq, 5, "last_spd_seq preserved");
+        assert_eq!(state.last_nxt_seq, 6, "last_nxt_seq preserved");
+        assert_eq!(state.last_prv_seq, 7, "last_prv_seq preserved");
+        assert_eq!(state.last_ipc_at, Some((1, now)), "last_ipc_at preserved");
+        assert_eq!(state.last_back_at, Some(now), "last_back_at preserved");
+        assert_eq!(
+            state.last_fullscreen_at,
+            Some(now),
+            "last_fullscreen_at preserved"
+        );
+        assert_eq!(
+            state.last_cycle_speed_at,
+            Some(now),
+            "last_cycle_speed_at preserved"
+        );
+        assert_eq!(
+            state.last_episode_nav_at,
+            Some(now),
+            "last_episode_nav_at preserved"
+        );
+        assert!(state.player_fullscreen, "fullscreen preserved");
+        assert_eq!(
+            state.fullscreen_set_at,
+            Some(now),
+            "fullscreen_set_at preserved"
+        );
+        assert_eq!(
+            state.chrome_phase,
+            super::ChromePhase::Hidden,
+            "chrome phase preserved"
+        );
+        assert_eq!(
+            state.last_pointer_activity, now,
+            "last pointer activity preserved"
+        );
+        assert_eq!(state.last_page_key, "k", "last page key preserved");
+        assert_eq!(
+            state.pending_fallback_position,
+            Some(9.0),
+            "pending fallback position preserved"
+        );
+        assert_eq!(
+            state.player_return_page,
+            Some(Page::Home),
+            "return page preserved"
+        );
+        assert!(
+            state.external_launch_in_progress,
+            "external launch preserved"
+        );
+        assert_eq!(
+            state.remuxed_player_path,
+            Some(std::path::PathBuf::from("/tmp/playr-remux/x.mp4")),
+            "remuxed path preserved (cleanup fn owns it)"
+        );
+        assert_eq!(
+            state.tracked_player_html_path,
+            Some(std::path::PathBuf::from("/tmp/player.html")),
+            "tracked html path preserved (cleanup fn owns it)"
+        );
+        assert_eq!(
+            state.webview_build_outcome,
+            super::diagnostics_service::WebViewBuildOutcome::BuiltOk,
+            "webview build outcome preserved"
+        );
+        assert_eq!(
+            state.autoplay_consumed_generation,
+            Some(5),
+            "autoplay consumed generation preserved"
+        );
+    }
+
+    #[test]
+    fn player_shell_state_reset_session_returns_served_handle() {
+        let mut state = player_shell_state_fixture();
+        state.serve_generation = 5;
+        state.served_player = Some(super::playback_service::ServeCloseHandle::none());
+
+        let served = state.reset_session(2.0);
+
+        let handle = served.expect("served handle returned to the shell");
+        handle.close();
+        assert!(state.served_player.is_none(), "served player taken");
+        assert_eq!(state.serve_generation, 6, "generation bumps once");
+        assert_eq!(state.player_rate, 2.0, "rate param applied");
+    }
+
+    #[test]
+    fn player_shell_state_supersede_previous_returns_handle_and_bumps_generation() {
+        let mut state = player_shell_state_fixture();
+        state.serve_generation = 5;
+        state.served_player = Some(super::playback_service::ServeCloseHandle::none());
+        state.served_live_stats = Some(std::sync::Arc::new(std::sync::Mutex::new(None)));
+        state.player_media = Some(MediaRef::default());
+
+        let (served, generation) = state.supersede_previous();
+
+        let handle = served.expect("served handle returned to the shell");
+        handle.close();
+        assert_eq!(generation, 6, "returned generation is the bumped one");
+        assert_eq!(state.serve_generation, 6, "generation bumps once");
+        assert!(state.served_player.is_none(), "served player taken");
+        assert!(state.served_live_stats.is_none(), "live stats cleared");
+        assert!(
+            state.player_media.is_some(),
+            "still-old media preserved for the outgoing-facts recording"
+        );
+    }
+
+    #[test]
+    fn player_shell_state_supersede_previous_without_handle_returns_none_and_bumps() {
+        let mut state = player_shell_state_fixture();
+        state.serve_generation = 5;
+
+        let (served, generation) = state.supersede_previous();
+
+        assert!(served.is_none(), "no served player to return");
+        assert_eq!(generation, 6, "returned generation is the bumped one");
+        assert_eq!(state.serve_generation, 6, "generation bumps once");
+        assert!(state.served_player.is_none(), "served player stays taken");
+        assert!(state.served_live_stats.is_none(), "live stats stay None");
+    }
+
+    #[test]
+    fn player_shell_state_admit_command_debounces_by_family_slot() {
+        let t0 = Instant::now();
+        let mut state = player_shell_state_fixture();
+        // Commands without a debounce slot are always admitted and
+        // stamp nothing.
+        assert!(state.admit_command(&PlayerCommand::TogglePlay, t0));
+        assert!(state.admit_command(&PlayerCommand::TogglePlay, t0));
+        assert_eq!(state.last_back_at, None, "TogglePlay stamps no slot");
+        assert_eq!(state.last_fullscreen_at, None, "TogglePlay stamps no slot");
+        assert_eq!(state.last_cycle_speed_at, None, "TogglePlay stamps no slot");
+        assert_eq!(state.last_episode_nav_at, None, "TogglePlay stamps no slot");
+        // First Escape is admitted and stamps the shared Back slot;
+        // an immediate repeat (same family, same instant or within
+        // the window) is dropped.
+        assert!(state.admit_command(&PlayerCommand::Escape, t0));
+        assert_eq!(state.last_back_at, Some(t0), "Escape stamps last_back_at");
+        assert!(!state.admit_command(&PlayerCommand::Escape, t0));
+        assert!(!state.admit_command(&PlayerCommand::Back, t0 + Duration::from_millis(599)));
+        assert_eq!(
+            state.last_back_at,
+            Some(t0),
+            "debounced repeats do not restamp"
+        );
+        // Fullscreen has its own slot: admitted within the Back window.
+        let fs_at = t0 + Duration::from_millis(599);
+        assert!(state.admit_command(&PlayerCommand::Fullscreen, fs_at));
+        assert_eq!(state.last_fullscreen_at, Some(fs_at));
+        // After the window a deliberate repeat goes through and restamps.
+        let later = t0 + COMMAND_DEBOUNCE;
+        assert!(state.admit_command(&PlayerCommand::Escape, later));
+        assert_eq!(state.last_back_at, Some(later), "admitted repeat restamps");
+    }
+
+    #[test]
+    fn player_shell_state_note_ipc_command_maps_kinds() {
+        let t0 = Instant::now();
+        let cases = [
+            (PlayerCommand::Escape, IPC_KIND_BACK),
+            (PlayerCommand::Fullscreen, IPC_KIND_FULLSCREEN),
+            (PlayerCommand::CycleSpeed, IPC_KIND_SPEED_CYCLE),
+            (PlayerCommand::NextEpisode, IPC_KIND_NEXT_EPISODE),
+            (PlayerCommand::PrevEpisode, IPC_KIND_PREV_EPISODE),
+        ];
+        for (command, kind) in &cases {
+            let mut state = player_shell_state_fixture();
+            state.note_ipc_command(command, t0);
+            assert_eq!(
+                state.last_ipc_at,
+                Some((*kind, t0)),
+                "{command:?} stamps its dedup kind"
+            );
+        }
+        // Commands with no dedup kind leave the record untouched.
+        let mut state = player_shell_state_fixture();
+        state.note_ipc_command(&PlayerCommand::TogglePlay, t0);
+        assert_eq!(state.last_ipc_at, None, "TogglePlay has no dedup kind");
+    }
+
+    #[test]
+    fn player_shell_state_ipc_recent_method_matches_kind_and_window() {
+        let t0 = Instant::now();
+        let mut state = player_shell_state_fixture();
+        assert!(!state.ipc_recent(IPC_KIND_BACK, t0), "no IPC record yet");
+        state.note_ipc_command(&PlayerCommand::Escape, t0);
+        assert!(state.ipc_recent(IPC_KIND_BACK, t0), "same kind is recent");
+        assert!(
+            !state.ipc_recent(IPC_KIND_FULLSCREEN, t0),
+            "different kind does not match"
+        );
+        assert!(!state.ipc_recent(
+            IPC_KIND_BACK,
+            t0 + IPC_DEDUP_WINDOW + Duration::from_millis(1)
+        ));
+    }
+
+    #[test]
+    fn player_shell_state_install_served_session_installs_handle_and_stats() {
+        let mut state = player_shell_state_fixture();
+        assert!(state.served_player.is_none(), "no served handle yet");
+        assert!(state.served_live_stats.is_none(), "no live stats yet");
+
+        state.install_served_session(
+            super::playback_service::ServeCloseHandle::none(),
+            Some(std::sync::Arc::new(std::sync::Mutex::new(None))),
+        );
+
+        assert!(state.served_player.is_some(), "close handle installed");
+        assert!(state.served_live_stats.is_some(), "live stats installed");
+        let handle = state
+            .served_player
+            .take()
+            .expect("installed handle is taken back");
+        handle.close();
+
+        // A non-torrent (direct) serving outcome carries no stats
+        // cell: installing `None` clears the previous cell while the
+        // handle is still installed.
+        state.install_served_session(super::playback_service::ServeCloseHandle::none(), None);
+        assert!(state.served_player.is_some(), "close handle installed");
+        assert!(
+            state.served_live_stats.is_none(),
+            "no stats cell for a direct hit"
+        );
+    }
+
+    #[test]
+    fn player_shell_state_finish_embedded_start_applies_some_params_and_resets_marks() {
+        let now = Instant::now();
+        let mut state = player_shell_state_fixture();
+        state.last_esc_seq = 3;
+        state.last_fs_seq = 4;
+        state.last_spd_seq = 5;
+        state.last_nxt_seq = 6;
+        state.last_prv_seq = 7;
+        state.last_ipc_at = Some((1, now));
+        state.last_back_at = Some(now);
+        state.last_fullscreen_at = Some(now);
+        state.last_cycle_speed_at = Some(now);
+        state.last_episode_nav_at = Some(now);
+        state.player_completed = true;
+        state.up_next_pending = Some(super::UpNextPending::new(MediaRef::default(), 5, now, 10));
+        state.player_prefs_apply_stage = 2;
+        state.player_rate = 9.9;
+        state.player_subtitle_lang = Some("en".to_string());
+        state.player_subtitle_explicit = true;
+        state.player_audio_track_seed_pending = false;
+        state.pending_resume_secs = None;
+        state.player_session_started_at = None;
+
+        state.finish_embedded_start(true, Some("fr".to_string()), 1.25, Some(42.0));
+
+        assert!(
+            state.player_audio_track_seed_pending,
+            "audio seed pending param applied"
+        );
+        assert_eq!(
+            state.player_subtitle_lang,
+            Some("fr".to_string()),
+            "subtitle lang param applied"
+        );
+        assert!(
+            !state.player_subtitle_explicit,
+            "subtitle explicit cleared for the fresh session"
+        );
+        assert_eq!(state.last_esc_seq, 0, "last_esc_seq re-baselined");
+        assert_eq!(state.last_fs_seq, 0, "last_fs_seq re-baselined");
+        assert_eq!(state.last_spd_seq, 0, "last_spd_seq re-baselined");
+        assert_eq!(state.last_nxt_seq, 0, "last_nxt_seq re-baselined");
+        assert_eq!(state.last_prv_seq, 0, "last_prv_seq re-baselined");
+        assert!(!state.player_completed, "completion latch cleared");
+        assert!(state.up_next_pending.is_none(), "up-next pending cleared");
+        assert!(
+            state.player_session_started_at.is_some(),
+            "session start stamped"
+        );
+        assert_eq!(state.player_rate, 1.25, "rate param applied");
+        assert!(state.last_ipc_at.is_none(), "ipc dedup record cleared");
+        assert!(state.last_back_at.is_none(), "back debounce cleared");
+        assert!(
+            state.last_fullscreen_at.is_none(),
+            "fullscreen debounce cleared"
+        );
+        assert!(
+            state.last_cycle_speed_at.is_none(),
+            "cycle-speed debounce cleared"
+        );
+        assert!(
+            state.last_episode_nav_at.is_none(),
+            "episode-nav debounce cleared"
+        );
+        assert_eq!(state.player_prefs_apply_stage, 1, "prefs stage armed");
+        assert_eq!(
+            state.pending_resume_secs,
+            Some(42.0),
+            "pending resume param applied"
+        );
+    }
+
+    #[test]
+    fn player_shell_state_finish_embedded_start_applies_none_params_and_clears_old_values() {
+        let now = Instant::now();
+        let mut state = player_shell_state_fixture();
+        state.last_esc_seq = 3;
+        state.last_fs_seq = 4;
+        state.last_spd_seq = 5;
+        state.last_nxt_seq = 6;
+        state.last_prv_seq = 7;
+        state.last_ipc_at = Some((1, now));
+        state.last_back_at = Some(now);
+        state.last_fullscreen_at = Some(now);
+        state.last_cycle_speed_at = Some(now);
+        state.last_episode_nav_at = Some(now);
+        state.player_completed = true;
+        state.up_next_pending = Some(super::UpNextPending::new(MediaRef::default(), 5, now, 10));
+        state.player_prefs_apply_stage = 2;
+        state.player_rate = 9.9;
+        state.player_subtitle_lang = Some("en".to_string());
+        state.player_subtitle_explicit = true;
+        state.player_audio_track_seed_pending = true;
+        state.pending_resume_secs = Some(99.0);
+        state.player_session_started_at = None;
+
+        state.finish_embedded_start(false, None, 2.5, None);
+
+        assert!(
+            !state.player_audio_track_seed_pending,
+            "audio seed pending param applied"
+        );
+        assert!(
+            state.player_subtitle_lang.is_none(),
+            "subtitle lang param applied"
+        );
+        assert!(
+            !state.player_subtitle_explicit,
+            "subtitle explicit cleared for the fresh session"
+        );
+        assert_eq!(
+            (
+                state.last_esc_seq,
+                state.last_fs_seq,
+                state.last_spd_seq,
+                state.last_nxt_seq,
+                state.last_prv_seq
+            ),
+            (0, 0, 0, 0, 0),
+            "gesture counters re-baselined"
+        );
+        assert!(!state.player_completed, "completion latch cleared");
+        assert!(state.up_next_pending.is_none(), "up-next pending cleared");
+        assert!(
+            state.player_session_started_at.is_some(),
+            "session start stamped"
+        );
+        assert_eq!(state.player_rate, 2.5, "rate param applied");
+        assert!(state.last_ipc_at.is_none(), "ipc dedup record cleared");
+        assert!(state.last_back_at.is_none(), "back debounce cleared");
+        assert!(
+            state.last_fullscreen_at.is_none(),
+            "fullscreen debounce cleared"
+        );
+        assert!(
+            state.last_cycle_speed_at.is_none(),
+            "cycle-speed debounce cleared"
+        );
+        assert!(
+            state.last_episode_nav_at.is_none(),
+            "episode-nav debounce cleared"
+        );
+        assert_eq!(state.player_prefs_apply_stage, 1, "prefs stage armed");
+        assert!(
+            state.pending_resume_secs.is_none(),
+            "pending resume param applied"
+        );
+    }
+
+    #[test]
+    fn player_shell_state_cleanup_tracked_remux_deletes_file_and_clears_path() {
+        let dir = super::remux_service::remux_temp_dir();
+        std::fs::create_dir_all(&dir).expect("create remux temp dir");
+        let path = super::remux_service::remux_output_path(std::path::Path::new(
+            "/films/cleanup-test.mkv",
+        ));
+        std::fs::write(&path, b"remuxed").expect("write tracked remux output");
+        assert!(path.exists(), "tracked remux output exists before cleanup");
+
+        let mut state = player_shell_state_fixture();
+        state.remuxed_player_path = Some(path.clone());
+        state.cleanup_tracked_remux();
+
+        assert!(!path.exists(), "tracked remux output deleted");
+        assert!(
+            state.remuxed_player_path.is_none(),
+            "tracked remux path cleared"
+        );
+        // Idempotent: a repeat call no-ops.
+        state.cleanup_tracked_remux();
+        assert!(state.remuxed_player_path.is_none());
+    }
+
+    #[test]
+    fn player_shell_state_cleanup_tracked_player_html_deletes_file_and_clears_path() {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |duration| duration.as_nanos());
+        let path = std::env::temp_dir().join(format!(
+            "playr-player-html-cleanup-test-{}-{stamp}.html",
+            std::process::id()
+        ));
+        std::fs::write(&path, b"<html></html>").expect("write tracked player html");
+        assert!(path.exists(), "tracked player html exists before cleanup");
+
+        let mut state = player_shell_state_fixture();
+        state.tracked_player_html_path = Some(path.clone());
+        state.cleanup_tracked_player_html();
+
+        assert!(!path.exists(), "tracked player html deleted");
+        assert!(
+            state.tracked_player_html_path.is_none(),
+            "tracked player html path cleared"
+        );
+        state.cleanup_tracked_player_html();
+        assert!(state.tracked_player_html_path.is_none());
+    }
+
+    #[test]
+    fn player_shell_state_gesture_fallback_fires_on_esc_increase_and_advances_baseline() {
+        let mut state = player_shell_state_fixture();
+        let snap = PlayerSnapshot {
+            esc_seq: 1,
+            ..snapshot(None, 0, 0.0, -1)
+        };
+
+        let commands = state.gesture_fallback_commands(&snap, Instant::now());
+
+        assert_eq!(commands, vec![PlayerCommand::Escape]);
+        assert_eq!(state.last_esc_seq, 1, "baseline advanced to the snapshot");
+    }
+
+    #[test]
+    fn player_shell_state_gesture_fallback_suppresses_recent_ipc_but_advances_baseline() {
+        let mut state = player_shell_state_fixture();
+        state.last_ipc_at = Some((IPC_KIND_BACK, Instant::now()));
+        let snap = PlayerSnapshot {
+            esc_seq: 2,
+            ..snapshot(None, 0, 0.0, -1)
+        };
+
+        let commands = state.gesture_fallback_commands(&snap, Instant::now());
+
+        assert!(
+            commands.is_empty(),
+            "the IPC fast path already executed this gesture"
+        );
+        assert_eq!(state.last_esc_seq, 2, "suppressed fires never retry");
+    }
+
+    #[test]
+    fn player_shell_state_gesture_fallback_no_increase_fires_nothing() {
+        let mut state = player_shell_state_fixture();
+        let snap = snapshot(None, 0, 0.0, -1);
+
+        let commands = state.gesture_fallback_commands(&snap, Instant::now());
+
+        assert!(commands.is_empty(), "no gesture counter increased");
+        assert_eq!(state.last_esc_seq, 0);
+    }
+
+    #[test]
+    fn player_shell_state_apply_snapshot_applies_position_and_duration_to_ui() {
+        let mut state = player_shell_state_fixture();
+        let mut ui = PlayerUiState::default();
+        let mut empty_polls = 0;
+        let mut had_error_note = false;
+        let snap = PlayerSnapshot {
+            position: Some(12.0),
+            duration: Some(100.0),
+            paused: Some(false),
+            buffered: Some(120.0),
+            ..snapshot(None, 0, 0.0, -1)
+        };
+
+        let commands = state.apply_player_snapshot(
+            &mut ui,
+            &snap,
+            &mut empty_polls,
+            &mut had_error_note,
+            true,
+            true,
+        );
+
+        assert!(commands.is_empty(), "no gesture counters increased");
+        assert_eq!(ui.position_secs, 12.0);
+        assert_eq!(ui.duration_secs, 100.0);
+        assert!(ui.playing);
+        assert_eq!(empty_polls, 0);
+        assert!(!had_error_note);
+    }
+
+    #[test]
+    fn player_shell_state_apply_snapshot_ended_latches_completed() {
+        let mut state = player_shell_state_fixture();
+        let mut ui = PlayerUiState {
+            playing: true,
+            buffering: true,
+            ..PlayerUiState::default()
+        };
+        let mut empty_polls = 0;
+        let mut had_error_note = false;
+        // `paused`/`buffered` stay missing so the later branches do
+        // not recompute `playing`/`buffering`: only the reconcile
+        // `ended` handling can clear them here.
+        let snap = PlayerSnapshot {
+            duration: Some(100.0),
+            ended: Some(true),
+            ..snapshot(None, 0, 0.0, -1)
+        };
+
+        state.apply_player_snapshot(
+            &mut ui,
+            &snap,
+            &mut empty_polls,
+            &mut had_error_note,
+            true,
+            true,
+        );
+
+        assert!(state.player_completed, "ended latches completion");
+        assert!(!ui.playing);
+        assert!(!ui.buffering);
+        assert!(ui.can_embed, "ended is completion, not a failure latch");
+    }
+
+    #[test]
+    fn player_shell_state_apply_snapshot_empty_increments_empty_polls() {
+        let mut state = player_shell_state_fixture();
+        let mut ui = PlayerUiState::default();
+        let mut empty_polls = 0;
+        let mut had_error_note = false;
+        let snap = snapshot(None, 0, 0.0, -1);
+
+        state.apply_player_snapshot(
+            &mut ui,
+            &snap,
+            &mut empty_polls,
+            &mut had_error_note,
+            true,
+            true,
+        );
+
+        assert_eq!(empty_polls, 1);
+        assert!(!had_error_note);
+    }
+
+    #[test]
+    fn player_shell_state_apply_snapshot_unsupported_error_latches_embed_failure() {
+        let mut state = player_shell_state_fixture();
+        let mut ui = PlayerUiState::default();
+        let mut empty_polls = 3;
+        let mut had_error_note = false;
+        // HTMLMediaElement code 4 (src-not-supported): unsupported.
+        let snap = snapshot(None, 4, 0.0, -1);
+
+        state.apply_player_snapshot(
+            &mut ui,
+            &snap,
+            &mut empty_polls,
+            &mut had_error_note,
+            true,
+            true,
+        );
+
+        assert!(!ui.can_embed);
+        assert_eq!(
+            ui.embed_note.as_deref(),
+            Some("The integrated player can't play this file.")
+        );
+        assert!(ui.external_allowed, "fallback offer was passed in");
+        assert!(ui.fallback_reason.is_some());
+        assert_eq!(ui.error_note, None);
+        assert_eq!(empty_polls, 0);
+    }
+
+    #[test]
+    fn player_shell_state_prefs_stage_helpers_follow_stage_transitions() {
+        let mut state = player_shell_state_fixture();
+        assert!(!state.prefs_apply_pending(), "stage 0: nothing pending");
+        assert_eq!(state.player_prefs_apply_stage, 0);
+
+        state.player_prefs_apply_stage = 1;
+        assert!(state.prefs_apply_pending());
+
+        state.mark_prefs_applied();
+        assert_eq!(state.player_prefs_apply_stage, 2);
+        assert!(!state.prefs_apply_pending());
+
+        state.clear_prefs_stage_after_snapshot(true);
+        assert_eq!(
+            state.player_prefs_apply_stage, 2,
+            "just-applied keeps stage"
+        );
+
+        state.clear_prefs_stage_after_snapshot(false);
+        assert_eq!(
+            state.player_prefs_apply_stage, 0,
+            "next snapshot clears stage"
+        );
+    }
+
+    #[test]
+    fn player_shell_state_consume_audio_seed_pending_applied_and_cleared() {
+        // Not pending: nothing to consume, even with a usable count.
+        let mut state = player_shell_state_fixture();
+        assert_eq!(
+            state.consume_audio_seed(Some(3), Some(1)),
+            super::AudioSeed::Pending
+        );
+
+        // Unknown/non-positive counts keep the seed pending.
+        let mut state = player_shell_state_fixture();
+        state.player_audio_track_seed_pending = true;
+        assert_eq!(
+            state.consume_audio_seed(None, Some(1)),
+            super::AudioSeed::Pending
+        );
+        assert!(state.player_audio_track_seed_pending);
+        assert_eq!(
+            state.consume_audio_seed(Some(-1), Some(1)),
+            super::AudioSeed::Pending
+        );
+        assert!(
+            state.player_audio_track_seed_pending,
+            "unknown count keeps the seed pending"
+        );
+
+        // Positive count with an in-range configured index applies.
+        let mut state = player_shell_state_fixture();
+        state.player_audio_track_seed_pending = true;
+        assert_eq!(
+            state.consume_audio_seed(Some(3), Some(1)),
+            super::AudioSeed::Applied(1)
+        );
+        assert!(!state.player_audio_track_seed_pending);
+
+        // Positive count with an out-of-range (or unset) index clears.
+        let mut state = player_shell_state_fixture();
+        state.player_audio_track_seed_pending = true;
+        assert_eq!(
+            state.consume_audio_seed(Some(3), Some(5)),
+            super::AudioSeed::Cleared
+        );
+        assert!(!state.player_audio_track_seed_pending);
+
+        let mut state = player_shell_state_fixture();
+        state.player_audio_track_seed_pending = true;
+        assert_eq!(
+            state.consume_audio_seed(Some(3), None),
+            super::AudioSeed::Cleared
+        );
+        assert!(!state.player_audio_track_seed_pending);
+    }
+
+    #[test]
+    fn player_shell_state_take_resume_seek_waits_for_duration_and_drops_near_end() {
+        // No pending resume: nothing to take.
+        let mut state = player_shell_state_fixture();
+        assert_eq!(state.take_resume_seek(Some(100.0)), None);
+
+        // Duration unknown/non-positive: keep the pending position.
+        let mut state = player_shell_state_fixture();
+        state.pending_resume_secs = Some(30.0);
+        assert_eq!(state.take_resume_seek(None), None);
+        assert_eq!(state.pending_resume_secs, Some(30.0));
+        assert_eq!(state.take_resume_seek(Some(0.0)), None);
+        assert_eq!(state.pending_resume_secs, Some(30.0));
+
+        // Seekable: returns the position and clears it.
+        assert_eq!(state.take_resume_seek(Some(100.0)), Some(30.0));
+        assert_eq!(state.pending_resume_secs, None);
+
+        // Near the end: clears without seeking.
+        let mut state = player_shell_state_fixture();
+        state.pending_resume_secs = Some(96.0);
+        assert_eq!(state.take_resume_seek(Some(100.0)), None);
+        assert_eq!(state.pending_resume_secs, None);
+    }
+
+    #[test]
+    fn player_shell_state_clear_autoplay_marker_only_when_not_completed() {
+        let mut state = player_shell_state_fixture();
+        state.autoplay_consumed_generation = Some(7);
+        state.clear_autoplay_marker_if_not_completed();
+        assert_eq!(state.autoplay_consumed_generation, None);
+
+        let mut state = player_shell_state_fixture();
+        state.player_completed = true;
+        state.autoplay_consumed_generation = Some(7);
+        state.clear_autoplay_marker_if_not_completed();
+        assert_eq!(
+            state.autoplay_consumed_generation,
+            Some(7),
+            "completed latch keeps the consumed marker"
+        );
+    }
+
+    #[test]
+    fn player_shell_state_arm_up_next_play_now_clears_completed_pending_and_card() {
+        use super::UpNextArm;
+        let mut state = player_shell_state_fixture();
+        state.player_completed = true;
+        state.up_next_pending = Some(super::UpNextPending::new(
+            autoplay_series_ref(Some("S01E02")),
+            0,
+            Instant::now(),
+            5,
+        ));
+        let mut ui = player_ui_with_up_next_card("S01E02");
+        let media = autoplay_series_ref(Some("S01E03"));
+        assert!(
+            media.play_target.is_some(),
+            "fixture media carries a playable source"
+        );
+        // Raw countdown 0 (sanitize keeps 0) is the legacy play-now.
+        let outcome = state.arm_up_next(&mut ui, &media, 0, true, 0);
+        assert_eq!(outcome, UpNextArm::PlayNow);
+        assert!(!state.player_completed, "play-now consumes the latch");
+        assert!(state.up_next_pending.is_none(), "pending cleared");
+        assert!(ui.up_next.is_none(), "card cleared");
+    }
+
+    #[test]
+    fn player_shell_state_arm_up_next_countdown_arms_pending_and_card() {
+        use super::UpNextArm;
+        let mut state = player_shell_state_fixture();
+        state.player_completed = true;
+        let mut ui = PlayerUiState::default();
+        let media = autoplay_series_ref(Some("S01E03"));
+        // `sanitize_autoplay_countdown_secs` clamps to `0..=30`, so
+        // raw 5 stays 5.
+        let outcome = state.arm_up_next(&mut ui, &media, 7, true, 5);
+        assert_eq!(outcome, UpNextArm::Countdown);
+        assert!(
+            state.player_completed,
+            "latch stays set while counting down"
+        );
+        let pending = state
+            .up_next_pending
+            .as_ref()
+            .expect("countdown arms a pending play");
+        assert_eq!(pending.generation, 7, "pending keeps the armed generation");
+        assert_eq!(pending.media, media, "pending keeps the armed media");
+        let card = ui.up_next.as_ref().expect("countdown shows the card");
+        assert_eq!(card.title, "Dark");
+        assert_eq!(card.episode_label.as_deref(), Some("S01E03"));
+        assert_eq!(card.remaining_secs, 5);
+    }
+
+    #[test]
+    fn player_shell_state_arm_up_next_none_leaves_state_untouched() {
+        use super::UpNextArm;
+        let mut state = player_shell_state_fixture();
+        state.player_completed = true;
+        state.up_next_pending = Some(super::UpNextPending::new(
+            autoplay_series_ref(Some("S01E02")),
+            3,
+            Instant::now(),
+            5,
+        ));
+        let mut ui = player_ui_with_up_next_card("S01E02");
+        let card_before = ui.up_next.clone();
+        let media = autoplay_series_ref(Some("S01E03"));
+        let outcome = state.arm_up_next(&mut ui, &media, 3, false, 5);
+        assert_eq!(outcome, UpNextArm::None);
+        assert!(
+            state.player_completed,
+            "autoplay-off arm must not consume the latch"
+        );
+        let pending = state
+            .up_next_pending
+            .as_ref()
+            .expect("autoplay-off arm keeps the existing pending");
+        assert_eq!(pending.generation, 3);
+        assert_eq!(pending.media.episode_label.as_deref(), Some("S01E02"));
+        assert_eq!(ui.up_next, card_before, "autoplay-off arm keeps the card");
+    }
+
+    #[test]
+    fn player_shell_state_tick_up_next_remaining_updates_card_and_keeps_pending() {
+        let now = Instant::now();
+        let mut state = player_shell_state_fixture();
+        state.player_completed = true;
+        // Fixture `serve_generation` is 0; armed for 5s, ticked 1s in.
+        state.up_next_pending = Some(super::UpNextPending::new(
+            autoplay_series_ref(Some("S01E03")),
+            0,
+            now,
+            5,
+        ));
+        let mut ui = player_ui_with_up_next_card("S01E03");
+        assert_eq!(
+            state.tick_up_next(&mut ui, now + Duration::from_secs(1)),
+            None
+        );
+        assert!(
+            state.up_next_pending.is_some(),
+            "still counting, pending kept"
+        );
+        assert_eq!(
+            ui.up_next
+                .as_ref()
+                .expect("card kept while counting")
+                .remaining_secs,
+            4,
+            "1s elapsed of 5s (ceiling-rounded)"
+        );
+        assert!(
+            state.player_completed,
+            "latch stays set while counting down"
+        );
+    }
+
+    #[test]
+    fn player_shell_state_tick_up_next_cancel_clears_stale_pending_and_card() {
+        let now = Instant::now();
+        let mut state = player_shell_state_fixture();
+        state.player_completed = true;
+        state.up_next_pending = Some(super::UpNextPending::new(
+            autoplay_series_ref(Some("S01E03")),
+            0,
+            now,
+            5,
+        ));
+        let mut ui = player_ui_with_up_next_card("S01E03");
+        // A newer session superseded the armed generation.
+        state.serve_generation = 1;
+        assert_eq!(state.tick_up_next(&mut ui, now), None);
+        assert!(state.up_next_pending.is_none(), "stale pending dropped");
+        assert!(ui.up_next.is_none(), "stale card dropped");
+    }
+
+    #[test]
+    fn player_shell_state_tick_up_next_fire_returns_media_and_clears() {
+        let now = Instant::now();
+        let mut state = player_shell_state_fixture();
+        state.player_completed = true;
+        // Armed for 5s, ticked 10s in: the deadline has passed.
+        state.up_next_pending = Some(super::UpNextPending::new(
+            autoplay_series_ref(Some("S01E03")),
+            0,
+            now,
+            5,
+        ));
+        let mut ui = player_ui_with_up_next_card("S01E03");
+        let fired = state
+            .tick_up_next(&mut ui, now + Duration::from_secs(10))
+            .expect("deadline passed, armed play fires");
+        assert_eq!(fired, autoplay_series_ref(Some("S01E03")));
+        assert!(state.up_next_pending.is_none(), "fired pending taken");
+        assert!(ui.up_next.is_none(), "fired card cleared");
+        assert!(!state.player_completed, "fire consumes the latch");
+    }
+
+    #[test]
+    fn player_shell_state_fire_up_next_stale_generation_drops_without_playing() {
+        let mut state = player_shell_state_fixture();
+        state.player_completed = true;
+        // Pending armed for generation 8; fixture session is 0.
+        state.up_next_pending = Some(super::UpNextPending::new(
+            autoplay_series_ref(Some("S01E03")),
+            8,
+            Instant::now(),
+            5,
+        ));
+        let mut ui = player_ui_with_up_next_card("S01E03");
+        assert_eq!(state.fire_up_next(&mut ui), None);
+        assert!(state.up_next_pending.is_none(), "stale pending taken");
+        assert!(ui.up_next.is_none(), "stale card cleared");
+        assert!(
+            state.player_completed,
+            "stale fire leaves the completion latch unchanged"
+        );
+    }
+
+    #[test]
+    fn player_shell_state_present_not_embeddable_applies_sequence_and_bumps_generation_once() {
+        let now = Instant::now();
+        let mut state = player_shell_state_fixture();
+        state.serve_generation = 5;
+        state.player_polling = true;
+        state.player_media = Some(MediaRef::default());
+        state.player_completed = true;
+        state.up_next_pending = Some(super::UpNextPending::new(MediaRef::default(), 5, now, 10));
+        state.player_session_started_at = Some(now);
+        state.player_rate = 9.9;
+        state.player_subtitle_lang = Some("en".to_string());
+        state.player_subtitle_explicit = true;
+        // Spot-check fields the sequence must not touch.
+        state.player_prefs_apply_stage = 2;
+        state.autoplay_consumed_generation = Some(5);
+        state.last_esc_seq = 3;
+
+        let media = MediaRef {
+            title: "Not Embeddable".to_string(),
+            ..MediaRef::default()
+        };
+        state.present_not_embeddable(&media, 1.25);
+
+        assert_eq!(state.serve_generation, 6, "generation bumps exactly once");
+        assert!(!state.player_polling, "polling cleared");
+        assert!(state.player_webview.is_none(), "webview cleared");
+        let presented = state
+            .player_media
+            .as_ref()
+            .expect("presented media is stored");
+        assert_eq!(
+            presented.title, "Not Embeddable",
+            "presented media title kept"
+        );
+        assert!(!state.player_completed, "completed cleared");
+        assert!(state.up_next_pending.is_none(), "up-next pending cleared");
+        assert!(
+            state.player_session_started_at.is_none(),
+            "session start cleared"
+        );
+        assert_eq!(state.player_rate, 1.25, "rate param applied");
+        assert!(
+            state.player_subtitle_lang.is_none(),
+            "subtitle lang cleared"
+        );
+        assert!(!state.player_subtitle_explicit, "subtitle explicit cleared");
+        // Untouched spot-checks: only the named sequence changed.
+        assert_eq!(state.player_prefs_apply_stage, 2, "prefs stage untouched");
+        assert_eq!(
+            state.autoplay_consumed_generation,
+            Some(5),
+            "autoplay marker untouched"
+        );
+        assert_eq!(state.last_esc_seq, 3, "gesture baseline untouched");
+    }
+
+    #[test]
+    fn should_autoplay_requires_setting_transition_verified_next_and_source() {
+        // Only the all-true row plays the next episode.
+        assert!(should_autoplay_next_episode(true, true, true, true));
+        for (setting, transition, verified, source) in [
+            (false, true, true, true),
+            (true, false, true, true),
+            (true, true, false, true),
+            (true, true, true, false),
+            (false, false, false, false),
+        ] {
+            assert!(
+                !should_autoplay_next_episode(setting, transition, verified, source),
+                "setting={setting} transition={transition} verified={verified} source={source}"
+            );
+        }
+    }
+
+    #[test]
+    fn autoplay_generation_consumed_only_for_the_same_generation() {
+        assert!(!autoplay_generation_consumed(None, 3));
+        assert!(autoplay_generation_consumed(Some(3), 3));
+        assert!(!autoplay_generation_consumed(Some(3), 4));
+    }
+
+    #[test]
+    fn consume_autoplay_attempt_is_one_shot_per_generation() {
+        let mut state = player_shell_state_fixture();
+        assert!(
+            state.consume_autoplay_attempt(3),
+            "first attempt consumes generation 3"
+        );
+        assert_eq!(state.autoplay_consumed_generation, Some(3));
+        assert!(
+            !state.consume_autoplay_attempt(3),
+            "same generation cannot consume twice"
+        );
+        assert_eq!(state.autoplay_consumed_generation, Some(3));
+        assert!(
+            state.consume_autoplay_attempt(4),
+            "a new generation may consume again"
+        );
+        assert_eq!(state.autoplay_consumed_generation, Some(4));
+    }
+
+    #[test]
+    fn player_ctl_nav_completion_media_guards_generation_title_and_coords() {
+        let mut ctl = player_shell_state_fixture();
+        ctl.serve_generation = 7;
+        let media = autoplay_series_ref(Some("S01E02"));
+        ctl.player_media = Some(media.clone());
+        assert_eq!(
+            ctl.nav_completion_media(7, "Dark", (1, 2)),
+            Some(media),
+            "current generation with matching title and coords returns the current media"
+        );
+        assert_eq!(
+            ctl.nav_completion_media(8, "Dark", (1, 2)),
+            None,
+            "stale generation never resolves to the current media"
+        );
+        assert_eq!(
+            ctl.nav_completion_media(7, "Other", (1, 2)),
+            None,
+            "title mismatch never resolves to the current media"
+        );
+        assert_eq!(
+            ctl.nav_completion_media(7, "Dark", (1, 3)),
+            None,
+            "coords mismatch never resolves to the current media"
+        );
+        assert_eq!(
+            ctl.nav_completion_media(7, "Dark", (2, 2)),
+            None,
+            "a different season also mismatches the coords"
+        );
+        ctl.player_media = None;
+        assert_eq!(
+            ctl.nav_completion_media(7, "Dark", (1, 2)),
+            None,
+            "no current media resolves to nothing"
+        );
+    }
+
+    #[test]
+    fn player_ctl_apply_episode_nav_flags_only_on_match() {
+        let mut ctl = player_shell_state_fixture();
+        ctl.serve_generation = 7;
+        ctl.player_media = Some(autoplay_series_ref(Some("S01E02")));
+        let mut ui = PlayerUiState {
+            has_next_episode: false,
+            has_prev_episode: true,
+            ..PlayerUiState::default()
+        };
+        for (generation, title, coords, why) in [
+            (8_u64, "Dark", (1_u32, 2_u32), "stale generation"),
+            (7, "Other", (1, 2), "title mismatch"),
+            (7, "Dark", (1, 3), "coords mismatch"),
+        ] {
+            assert!(
+                !ctl.apply_episode_nav_flags(&mut ui, generation, title, coords, (true, false)),
+                "{why} does not apply"
+            );
+            assert_eq!(
+                (ui.has_next_episode, ui.has_prev_episode),
+                (false, true),
+                "{why} leaves the ui flags unchanged"
+            );
+        }
+        // No current media at all also never applies.
+        ctl.player_media = None;
+        assert!(
+            !ctl.apply_episode_nav_flags(&mut ui, 7, "Dark", (1, 2), (true, false)),
+            "no current media does not apply"
+        );
+        assert_eq!(
+            (ui.has_next_episode, ui.has_prev_episode),
+            (false, true),
+            "no current media leaves the ui flags unchanged"
+        );
+        ctl.player_media = Some(autoplay_series_ref(Some("S01E02")));
+        assert!(
+            ctl.apply_episode_nav_flags(&mut ui, 7, "Dark", (1, 2), (true, false)),
+            "matching generation, title and coords applies"
+        );
+        assert_eq!(
+            (ui.has_next_episode, ui.has_prev_episode),
+            (true, false),
+            "flags are written verbatim on a match"
+        );
+        assert!(
+            ctl.apply_episode_nav_flags(&mut ui, 7, "Dark", (1, 2), (false, true)),
+            "a second match applies again"
+        );
+        assert_eq!(
+            (ui.has_next_episode, ui.has_prev_episode),
+            (false, true),
+            "flags are replaced, not OR-ed, on each apply"
+        );
+    }
+
+    #[test]
+    fn autoplay_episode_coords_need_a_series_episode_label() {
+        assert_eq!(
+            autoplay_episode_coords(&autoplay_series_ref(Some("S01E02"))),
+            Some((1, 2))
+        );
+        assert_eq!(
+            autoplay_episode_coords(&autoplay_series_ref(Some("S02E10"))),
+            Some((2, 10))
+        );
+        // No label / season-only label: no verifiable current episode.
+        assert_eq!(autoplay_episode_coords(&autoplay_series_ref(None)), None);
+        assert_eq!(
+            autoplay_episode_coords(&autoplay_series_ref(Some("S01"))),
+            None
+        );
+        // Movies never autoplay into a next episode.
+        let mut movie = autoplay_series_ref(Some("S01E02"));
+        movie.kind = MediaKind::Movie;
+        assert_eq!(autoplay_episode_coords(&movie), None);
+    }
+
+    #[test]
+    fn autoplay_episode_media_ref_mirrors_details_next_up_construction() {
+        let base = autoplay_series_ref(Some("S01E02"));
+        let next = autoplay_episode_media_ref(&base, 2, 1);
+        assert_eq!(next.title, "Dark", "clean series title is kept");
+        assert_eq!(next.episode_label.as_deref(), Some("S02E01"));
+        assert_eq!(next.play_target.as_deref(), Some("Dark s02e01"));
+        assert_eq!(next.id, base.id, "same series identity as details rows");
+    }
+
+    #[test]
+    fn seeded_audio_track_applies_only_when_reported_track_exists() {
+        // Issue #55: None = auto/first; never invent a track.
+        assert_eq!(seeded_audio_track(Some(1), 3), Some(1));
+        assert_eq!(seeded_audio_track(Some(0), 1), Some(0));
+        assert_eq!(seeded_audio_track(Some(5), 3), None);
+        assert_eq!(seeded_audio_track(None, 3), None);
+        // Unknown count (-1, WebKitGTK without audioTracks) or zero:
+        // the stored preference simply does not apply (hidden button).
+        assert_eq!(seeded_audio_track(Some(0), -1), None);
+        assert_eq!(seeded_audio_track(Some(0), 0), None);
+        assert_eq!(seeded_audio_track(Some(0), -2), None);
+    }
+
+    #[test]
+    fn episode_nav_flags_from_loaded_list_only() {
+        use crate::vistora::services::episode_service::{
+            EpisodeView, SeasonEpisodes, SeriesEpisodes,
+        };
+        let view = |season: u32, episode: u32| EpisodeView {
+            season,
+            episode,
+            title: None,
+            watched: false,
+            image: None,
+            runtime: None,
+        };
+        let series = SeriesEpisodes {
+            show_name: "Dark".to_string(),
+            show_id: 1,
+            poster_url: None,
+            seasons: vec![
+                SeasonEpisodes {
+                    season: 1,
+                    episodes: vec![view(1, 1), view(1, 2)],
+                },
+                SeasonEpisodes {
+                    season: 2,
+                    episodes: vec![view(2, 1)],
+                },
+            ],
+        };
+        assert_eq!(episode_nav_flags_from_list(&series, 1, 1), (true, false));
+        assert_eq!(episode_nav_flags_from_list(&series, 1, 2), (true, true));
+        assert_eq!(episode_nav_flags_from_list(&series, 2, 1), (false, true));
+        let empty = SeriesEpisodes {
+            seasons: vec![],
+            ..series.clone()
+        };
+        assert_eq!(episode_nav_flags_from_list(&empty, 1, 1), (false, false));
+    }
+
+    #[test]
+    fn serve_generation_current_only_when_unchanged() {
+        assert!(serve_generation_is_current(0, 0));
+        assert!(serve_generation_is_current(7, 7));
+        assert!(serve_generation_is_current(u64::MAX, u64::MAX));
+        // Any newer session (bumped once or more) makes it stale, in
+        // either comparison direction.
+        assert!(!serve_generation_is_current(7, 8));
+        assert!(!serve_generation_is_current(8, 7));
+        assert!(!serve_generation_is_current(0, u64::MAX));
+    }
+}
