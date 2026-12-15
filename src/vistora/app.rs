@@ -7285,6 +7285,7 @@ mod tests {
     };
     use super::super::search_state::exact_tmdb_poster;
     use super::super::services::library_service::clean_title_for_lookup;
+    use super::super::services::MediaKind;
     use super::super::settings_form_state::store_audio_track_pref;
     use super::super::watchlist_state::{
         watchlist_enriched_items, EnrichedWatchlistCache, VisibleWatchlistCache,
@@ -10483,6 +10484,7 @@ mod tests {
                 id: "stale-1".to_string(),
                 title: "Stale One".to_string(),
                 kind_label: "movie".to_string(),
+                kind: MediaKind::Movie,
                 year: Some(2001),
                 play_target: Some("Stale One".to_string()),
                 added_at: 10,
@@ -10496,6 +10498,7 @@ mod tests {
             id: "movie-1".to_string(),
             title: "Movie One".to_string(),
             kind_label: "movie".to_string(),
+            kind: MediaKind::Movie,
             year: Some(2001),
             play_target: Some("Movie One".to_string()),
             added_at: 10,
@@ -10521,6 +10524,7 @@ mod tests {
                     id: "movie-1".to_string(),
                     title: "Movie One".to_string(),
                     kind_label: "movie".to_string(),
+                    kind: MediaKind::Movie,
                     year: Some(2001),
                     play_target: Some("Movie One".to_string()),
                     added_at: 10,
@@ -10529,6 +10533,7 @@ mod tests {
                     id: "series-1".to_string(),
                     title: "Series One".to_string(),
                     kind_label: "series".to_string(),
+                    kind: MediaKind::Series,
                     year: Some(2002),
                     play_target: Some("Series One".to_string()),
                     added_at: 20,
@@ -13425,6 +13430,7 @@ mod tests {
             id: "wl".to_string(),
             title: "Watchlist Title".to_string(),
             kind_label: "movie".to_string(),
+            kind: MediaKind::Movie,
             year: Some(2011),
             play_target: Some("Watchlist Title".to_string()),
             added_at: 0,
@@ -13900,6 +13906,7 @@ mod tests {
             id: id.to_string(),
             title: title.to_string(),
             kind_label: "movie".to_string(),
+            kind: MediaKind::Movie,
             year: Some(2000),
             play_target: Some(format!("play:{id}")),
             added_at: 7,

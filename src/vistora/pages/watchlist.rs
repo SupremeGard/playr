@@ -21,7 +21,7 @@ use crate::vistora::components::poster_card::{
 };
 use crate::vistora::components::states::empty_state_with_icon;
 use crate::vistora::services::watchlist_service::WatchlistItem;
-use crate::vistora::services::MediaRef;
+use crate::vistora::services::{MediaKind, MediaRef};
 
 /// Remove-from-watchlist callback (kept for the shell's handler
 /// surface; the page itself removes via the card bookmark toggle).
@@ -34,7 +34,7 @@ pub enum WatchlistTab {
     /// Stored insertion order.
     #[default]
     All,
-    /// `kind_label == "movie"` rows only.
+    /// Structured [`MediaKind::Movie`] rows only.
     Movies,
     /// `added_at` descending (pre-B7d `0` rows last).
     Recent,
@@ -44,17 +44,19 @@ pub enum WatchlistTab {
 pub type SetTabHandler = Rc<dyn Fn(WatchlistTab, &mut Window, &mut App)>;
 
 /// The saved items one tab shows. Pure (A20 rules): All keeps stored
-/// order; Movies keeps `kind_label == "movie"` (`kind_label_for`
-/// values in `services/mod.rs`: movie/series/audio/""); Recent
-/// sorts by `added_at` descending, stable for ties and for the
-/// `0` defaults of pre-B7d entries.
+/// order; Movies keeps the structured [`MediaKind::Movie`] kind
+/// (legacy-loaded `LocalVideo`/`ExternalRef` rows read back as
+/// `Movie` — the lossy legacy caveat in
+/// [`MediaKind::from_legacy_label`]); Recent sorts by `added_at`
+/// descending, stable for ties and for the `0` defaults of pre-B7d
+/// entries.
 #[must_use]
 pub fn visible_items(items: &[WatchlistItem], tab: WatchlistTab) -> Vec<WatchlistItem> {
     match tab {
         WatchlistTab::All => items.to_vec(),
         WatchlistTab::Movies => items
             .iter()
-            .filter(|item| item.kind_label == "movie")
+            .filter(|item| item.kind == MediaKind::Movie)
             .cloned()
             .collect(),
         WatchlistTab::Recent => {
@@ -240,13 +242,14 @@ pub fn render(
 
 #[cfg(test)]
 mod tests {
-    use super::{visible_items, WatchlistItem, WatchlistTab};
+    use super::{visible_items, MediaKind, WatchlistItem, WatchlistTab};
 
     fn item(id: &str, kind_label: &str, added_at: u64) -> WatchlistItem {
         WatchlistItem {
             id: id.to_string(),
             title: id.to_string(),
             kind_label: kind_label.to_string(),
+            kind: MediaKind::from_legacy_label(kind_label).unwrap_or(MediaKind::Generic),
             year: None,
             play_target: None,
             added_at,
@@ -266,7 +269,7 @@ mod tests {
             .map(|item| item.id)
             .collect();
         assert_eq!(ids, ["old-movie", "new-series", "mid-movie"]);
-        // Movies: kind_label == "movie" only, stored order kept.
+        // Movies: structured Movie kind only, stored order kept.
         let ids: Vec<String> = visible_items(&items, WatchlistTab::Movies)
             .into_iter()
             .map(|item| item.id)

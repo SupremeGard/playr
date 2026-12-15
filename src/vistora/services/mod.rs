@@ -65,6 +65,28 @@ pub enum MediaKind {
     ExternalRef,
 }
 
+impl MediaKind {
+    /// Map a legacy `kind_label` string back to the canonical structured
+    /// kind (issue #90 slice 1). Inverse of [`kind_label_for`] at its
+    /// canonical representatives only: `"movie"` -> [`MediaKind::Movie`],
+    /// `"series"` -> [`MediaKind::Series`], `"episode"` ->
+    /// [`MediaKind::Episode`] (history rows' distinct spelling),
+    /// `"audio"` -> [`MediaKind::LocalAudio`]; `""` and anything unknown
+    /// -> `None`. Lossy by design: `LocalVideo`/`ExternalRef`/`Season`
+    /// collapse into `Movie`/`Series` in the legacy strings and cannot
+    /// be recovered from them.
+    #[must_use]
+    pub fn from_legacy_label(label: &str) -> Option<MediaKind> {
+        match label {
+            "movie" => Some(Self::Movie),
+            "series" => Some(Self::Series),
+            "episode" => Some(Self::Episode),
+            "audio" => Some(Self::LocalAudio),
+            _ => None,
+        }
+    }
+}
+
 /// Structured external identifiers for a [`MediaRef`], when the source
 /// knows them. All `None` by default; populated additively per producer.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -467,6 +489,28 @@ mod tests {
         assert_eq!(kind_label_for(MediaKind::ExternalRef), "movie");
         assert_eq!(kind_label_for(MediaKind::Generic), "");
         assert_eq!(kind_label_for(MediaKind::LocalAudio), "audio");
+    }
+
+    #[test]
+    fn media_kind_from_legacy_label_table() {
+        assert_eq!(
+            MediaKind::from_legacy_label("movie"),
+            Some(MediaKind::Movie)
+        );
+        assert_eq!(
+            MediaKind::from_legacy_label("series"),
+            Some(MediaKind::Series)
+        );
+        assert_eq!(
+            MediaKind::from_legacy_label("episode"),
+            Some(MediaKind::Episode)
+        );
+        assert_eq!(
+            MediaKind::from_legacy_label("audio"),
+            Some(MediaKind::LocalAudio)
+        );
+        assert_eq!(MediaKind::from_legacy_label(""), None);
+        assert_eq!(MediaKind::from_legacy_label("podcast"), None);
     }
 
     #[test]

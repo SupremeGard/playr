@@ -35,9 +35,9 @@ use serde_json::{Map, Value};
 
 use super::error::{Result, ServiceError};
 use super::watchlist_service::WatchlistItem;
-use super::MediaRef;
 use super::ProfileContext;
 use super::{profile_scoped_path, save_json_to};
+use super::{MediaKind, MediaRef};
 use crate::history;
 
 /// Collections file name, beside the history/watchlist files.
@@ -108,6 +108,7 @@ impl From<&CollectionMember> for WatchlistItem {
             id: member.id.clone(),
             title: member.title.clone(),
             kind_label: member.kind_label.clone(),
+            kind: MediaKind::from_legacy_label(&member.kind_label).unwrap_or(MediaKind::Generic),
             year: member.year,
             play_target: member.play_target.clone(),
             // A collection snapshot is not a watchlist save (B7d):

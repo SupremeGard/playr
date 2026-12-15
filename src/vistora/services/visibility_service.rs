@@ -181,6 +181,7 @@ pub fn visible_collections(
 
 #[cfg(test)]
 mod tests {
+    use super::super::MediaKind;
     use super::*;
 
     fn media_ref(title: &str, source_label: &str, overview: &str) -> MediaRef {
@@ -312,6 +313,7 @@ mod tests {
             id: id.to_string(),
             title: title.to_string(),
             kind_label: "movie".to_string(),
+            kind: MediaKind::Movie,
             year: None,
             play_target: play_target.map(ToString::to_string),
             added_at: 0,

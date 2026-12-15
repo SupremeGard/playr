@@ -11,6 +11,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde_json::{json, Value};
 
 use super::error::Result;
+use super::MediaKind;
 use super::MediaRef;
 use super::ProfileContext;
 use super::{profile_scoped_path, save_json_to};
@@ -28,6 +29,14 @@ pub struct WatchlistItem {
     pub title: String,
     /// `movie` or `series`.
     pub kind_label: String,
+    /// Structured kind (issue #90): producers set it from the
+    /// `MediaRef`/`CollectionMember` structured kind; loaded from the
+    /// legacy `kind_label` via [`MediaKind::from_legacy_label`],
+    /// [`MediaKind::Generic`] when unrecognised/empty (lossy:
+    /// `LocalVideo`/`ExternalRef`/`Season` read back as
+    /// `Movie`/`Series`). `kind_label` remains the persisted/display
+    /// string this slice.
+    pub kind: MediaKind,
     /// Release year, when known.
     pub year: Option<i64>,
     /// Playback target to hand the playback service, when confirmed.
@@ -52,6 +61,7 @@ impl From<&MediaRef> for WatchlistItem {
             id: media.id.clone(),
             title: media.title.clone(),
             kind_label: media.kind_label.clone(),
+            kind: media.kind,
             year: media.year,
             play_target: media.play_target.clone(),
             added_at: unix_now_secs(),
@@ -128,10 +138,12 @@ fn from_json(value: &Value) -> Option<WatchlistItem> {
             .and_then(Value::as_str)
             .map(ToString::to_string)
     };
+    let kind_label = string("kind_label").unwrap_or_default();
     Some(WatchlistItem {
         id: string("id")?,
         title: string("title")?,
-        kind_label: string("kind_label").unwrap_or_default(),
+        kind: MediaKind::from_legacy_label(&kind_label).unwrap_or(MediaKind::Generic),
+        kind_label,
         year: object.get("year").and_then(Value::as_i64),
         play_target: string("play_target"),
         // Pre-B7d files carry no timestamp: `0` (sorts last in
@@ -322,6 +334,7 @@ mod tests {
             id: "sintel".to_string(),
             title: "Sintel".to_string(),
             kind_label: "movie".to_string(),
+            kind: MediaKind::Movie,
             year: Some(2010),
             ..MediaRef::default()
         };
@@ -332,6 +345,7 @@ mod tests {
         assert_eq!(loaded.len(), 1, "one watchlist entry: {loaded:?}");
         assert_eq!(loaded[0].id, "sintel");
         assert_eq!(loaded[0].title, "Sintel");
+        assert_eq!(loaded[0].kind, MediaKind::Movie);
 
         remove(&ctx, "sintel").expect("remove ctx");
         assert!(!contains(&ctx, "sintel"));
@@ -389,11 +403,17 @@ mod tests {
             id: "a".to_string(),
             title: "Sintel".to_string(),
             kind_label: "movie".to_string(),
+            kind: MediaKind::Movie,
             year: Some(2010),
             play_target: None,
             added_at: 1_700_000_000,
         };
-        let loaded = from_json(&to_json(&item)).expect("round-trip parses");
+        let saved = to_json(&item);
+        assert!(
+            saved.get("kind").is_none(),
+            "structured kind not persisted: {saved}"
+        );
+        let loaded = from_json(&saved).expect("round-trip parses");
         assert_eq!(loaded, item);
         // Pre-B7d JSON without the field loads as 0 (sorts last),
         // never as a fabricated save date.
@@ -422,6 +442,7 @@ mod tests {
                 id: "a".to_string(),
                 title: "Sintel".to_string(),
                 kind_label: "movie".to_string(),
+                kind: MediaKind::Movie,
                 year: Some(2010),
                 play_target: None,
                 // The fixture JSON predates `added_at` (B7d): loads as 0.
@@ -433,5 +454,34 @@ mod tests {
             corrupt_backups(dir.path(), "vistora-watchlist.json").len(),
             0
         );
+    }
+
+    #[test]
+    fn legacy_json_loads_structured_kind_from_kind_label() {
+        // Old JSON carries only the legacy label (no structured kind
+        // key): the kind is recovered from the label, unknown labels
+        // fall back to Generic with the label preserved as written.
+        let series = from_json(&json!({
+            "id": "a", "title": "Dark", "kind_label": "series",
+            "year": 2017, "play_target": null, "added_at": 5,
+        }))
+        .expect("legacy series entry parses");
+        assert_eq!(series.kind, MediaKind::Series);
+        assert_eq!(series.kind_label, "series");
+
+        let unknown = from_json(&json!({
+            "id": "b", "title": "Show", "kind_label": "podcast",
+            "year": null, "play_target": null,
+        }))
+        .expect("unknown-label entry parses");
+        assert_eq!(unknown.kind, MediaKind::Generic);
+        assert_eq!(unknown.kind_label, "podcast");
+
+        let saved = to_json(&series);
+        assert!(
+            saved.get("kind").is_none(),
+            "to_json still writes only kind_label: {saved}"
+        );
+        assert_eq!(saved["kind_label"], "series");
     }
 }

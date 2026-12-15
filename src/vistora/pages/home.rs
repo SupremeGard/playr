@@ -1105,6 +1105,7 @@ mod tests {
     #[test]
     fn watchlist_only_user_gets_recommendations_via_enriched_signals() {
         use crate::vistora::services::watchlist_service::WatchlistItem;
+        use crate::vistora::services::MediaKind;
         // Persisted watchlist rows carry no genres; Home joins them to
         // pool refs by tmdb-id (then id/title) to borrow genres.
         let pool = vec![
@@ -1121,6 +1122,7 @@ mod tests {
             id: "tmdb-tv-1399".to_string(),
             title: "Dark".to_string(),
             kind_label: "series".to_string(),
+            kind: MediaKind::Series,
             year: Some(2017),
             play_target: Some("Dark".to_string()),
             added_at: 0,
@@ -1143,6 +1145,7 @@ mod tests {
             id: "gone".to_string(),
             title: "Gone".to_string(),
             kind_label: "movie".to_string(),
+            kind: MediaKind::Movie,
             year: None,
             play_target: None,
             added_at: 0,

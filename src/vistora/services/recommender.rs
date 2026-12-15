@@ -1401,6 +1401,7 @@ mod tests {
             id: "tmdb-tv-1399".to_string(),
             title: "Dark".to_string(),
             kind_label: "series".to_string(),
+            kind: MediaKind::Series,
             year: Some(2017),
             play_target: Some("Dark".to_string()),
             added_at: 0,
