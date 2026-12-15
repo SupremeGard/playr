@@ -110,7 +110,11 @@ pub(crate) fn parse_time_pos_event(line: &str) -> Option<u64> {
     if !data.is_finite() || data < 0.0 {
         return None;
     }
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "guarded above: data is finite and >= 0.0, so no sign loss; the fractional part is floored by design (whole-second time-pos), and an oversized finite value saturates to u64::MAX instead of wrapping"
+    )]
     Some(data as u64)
 }
 

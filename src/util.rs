@@ -311,14 +311,6 @@ pub(crate) fn known_program_path(program: &str) -> Option<std::path::PathBuf> {
     candidates.into_iter().find(|path| path.is_file())
 }
 
-/// Non-Windows stub: no known install locations. Only the Windows
-/// callers reference it, so it is dead code off Windows.
-#[cfg(not(windows))]
-#[allow(dead_code)]
-pub(crate) const fn known_program_path(_program: &str) -> Option<std::path::PathBuf> {
-    None
-}
-
 #[cfg(test)]
 mod tests {
     use proptest::prelude::*;
