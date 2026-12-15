@@ -8,18 +8,20 @@ use std::time::{Duration, Instant};
 use gpui_kit::Entity;
 
 use super::app::{
-    close_player_should_record_history, command_should_fire, debounce_allows, error_surface_for,
-    fold_page_activity, ipc_recent, is_audio_only_target, reconcile_player_snapshot_fields,
-    should_autoplay_next_episode, should_record_outgoing_facts, snapshot_has_no_video,
-    snapshot_is_empty, stall_should_flag, up_next_arm_action, up_next_should_play_now,
-    up_next_tick, ErrorSurface, PlayerSnapshot, UpNextDecision, UpNextPending, UpNextTick,
-    IPC_KIND_BACK, IPC_KIND_FULLSCREEN, IPC_KIND_NEXT_EPISODE, IPC_KIND_PREV_EPISODE,
-    IPC_KIND_SPEED_CYCLE,
+    close_player_should_record_history, is_audio_only_target, should_autoplay_next_episode,
+    should_record_outgoing_facts, stall_should_flag, up_next_arm_action, up_next_should_play_now,
+    up_next_tick, UpNextDecision, UpNextPending, UpNextTick,
 };
 use super::navigation::Page;
 use super::pages::player::{
     next_audio_track, next_speed, next_subtitle_offset, next_subtitle_size, PlayerCommand,
     PlayerUiState, UpNextCard,
+};
+use super::player_snapshot::{
+    command_should_fire, debounce_allows, error_surface_for, fold_page_activity, ipc_recent,
+    reconcile_player_snapshot_fields, snapshot_has_no_video, snapshot_is_empty, ErrorSurface,
+    PlayerSnapshot, IPC_KIND_BACK, IPC_KIND_FULLSCREEN, IPC_KIND_NEXT_EPISODE,
+    IPC_KIND_PREV_EPISODE, IPC_KIND_SPEED_CYCLE,
 };
 use super::services::diagnostics_service;
 use super::services::history_service;
@@ -231,14 +233,14 @@ pub(crate) struct PlayerShellState {
     /// executing both turned a single Esc into "exit fullscreen AND
     /// close player". Escape and Back share the `last_back_at`
     /// slot, so a duplicate delivery across that family is likewise
-    /// collapsed. Any repeat within [`super::app::COMMAND_DEBOUNCE`] is dropped.
+    /// collapsed. Any repeat within [`super::player_snapshot::COMMAND_DEBOUNCE`] is dropped.
     pub(crate) last_back_at: Option<Instant>,
     pub(crate) last_fullscreen_at: Option<Instant>,
     /// Issue #67 host debounce slots, same dual-delivery rationale
     /// as Esc/Fullscreen above: speed-cycle presses share one slot,
     /// next/previous episode share another (the episode-nav family,
     /// like Escape/Back). A deliberate repeat within
-    /// [`super::app::COMMAND_DEBOUNCE`] is dropped — the documented tradeoff
+    /// [`super::player_snapshot::COMMAND_DEBOUNCE`] is dropped — the documented tradeoff
     /// for exactly-once delivery across the IPC + polling paths.
     pub(crate) last_cycle_speed_at: Option<Instant>,
     pub(crate) last_episode_nav_at: Option<Instant>,
@@ -393,7 +395,7 @@ impl PlayerShellState {
     /// physical press can arrive twice (IPC fast path + polling
     /// fallback, either order), so related commands share a slot —
     /// Escape/Back and Next/PrevEpisode are families — and a repeat
-    /// within [`super::app::COMMAND_DEBOUNCE`] is dropped.
+    /// within [`super::player_snapshot::COMMAND_DEBOUNCE`] is dropped.
     pub(crate) const fn debounce_slot(
         &mut self,
         command: &PlayerCommand,
@@ -443,7 +445,7 @@ impl PlayerShellState {
     }
 
     /// Whether an IPC execution of `kind` is still within
-    /// [`super::app::IPC_DEDUP_WINDOW`] of `now` (#84 slice 23); see the free
+    /// [`super::player_snapshot::IPC_DEDUP_WINDOW`] of `now` (#84 slice 23); see the free
     /// `ipc_recent` fn.
     pub(crate) fn ipc_recent(&self, kind: u8, now: Instant) -> bool {
         ipc_recent(self.last_ipc_at, kind, now)
@@ -639,7 +641,7 @@ impl PlayerShellState {
     /// execute via `VistoraView::handle_player_command`: this fn has no
     /// `&mut Window`, which the Fullscreen/Back arms need. A counter
     /// increase fires its command unless the IPC path already
-    /// executed the same gesture within [`super::app::IPC_DEDUP_WINDOW`]
+    /// executed the same gesture within [`super::player_snapshot::IPC_DEDUP_WINDOW`]
     /// ([`ipc_recent`]); the recorded counters always advance to
     /// the snapshot values, so a suppressed fire is not retried and
     /// a reload-reset decrease simply re-baselines without firing.
