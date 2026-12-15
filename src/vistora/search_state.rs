@@ -351,3 +351,408 @@ pub(crate) fn visible_indexed_outcome(
         cancelled @ library_service::IndexedScanOutcome::Cancelled => cancelled,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(feature = "vistora-tests")]
+    fn explore_test_media(id: &str, title: &str) -> MediaRef {
+        MediaRef {
+            id: id.to_string(),
+            title: title.to_string(),
+            ..MediaRef::default()
+        }
+    }
+
+    /// Build a `ShellSearchState` with a dummy input entity in a
+    /// headless GPUI window (the `Entity<InputState>` field cannot be
+    /// constructed without a context; same harness shape as
+    /// `explore_state_fixture`). Gated on `vistora-tests`, which
+    /// enables gpui-kit's `test-support`.
+    #[cfg(feature = "vistora-tests")]
+    fn search_state_fixture(cx: &mut gpui_kit::TestAppContext) -> super::ShellSearchState {
+        use gpui_kit::AppContext as _;
+
+        struct FixtureView;
+        impl gpui_kit::Render for FixtureView {
+            fn render(
+                &mut self,
+                _window: &mut gpui_kit::Window,
+                _cx: &mut gpui_kit::Context<Self>,
+            ) -> impl gpui_kit::IntoElement {
+                gpui_kit::div()
+            }
+        }
+
+        let mut created = None;
+        let _handle = cx.open_window(
+            gpui_kit::size(gpui_kit::px(320.), gpui_kit::px(240.)),
+            |window, cx| {
+                let view = cx.new(|_| FixtureView);
+                created = Some(cx.new(|cx| super::InputState::new(window, cx)));
+                gpui_kit::base::Root::new(view, window, cx)
+            },
+        );
+        let input = created.expect("window builder ran");
+        super::ShellSearchState {
+            input,
+            state: super::SearchState::Idle,
+            results: Vec::new(),
+            revision: 0,
+            recent: Vec::new(),
+        }
+    }
+
+    #[cfg(feature = "vistora-tests")]
+    #[gpui_kit::test]
+    fn search_bump_revision_increments_returns_new_and_saturates(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        let mut state = search_state_fixture(cx);
+        assert_eq!(
+            state.bump_revision(),
+            1,
+            "first bump returns the new revision"
+        );
+        assert_eq!(
+            state.revision, 1,
+            "state revision matches the returned value"
+        );
+        assert_eq!(state.bump_revision(), 2, "second bump increments again");
+        assert_eq!(state.revision, 2, "state revision matches the second bump");
+
+        state.revision = u64::MAX;
+        assert_eq!(
+            state.bump_revision(),
+            u64::MAX,
+            "bumping at u64::MAX saturates instead of wrapping"
+        );
+        assert_eq!(
+            state.revision,
+            u64::MAX,
+            "saturated revision stays at u64::MAX"
+        );
+    }
+
+    #[cfg(feature = "vistora-tests")]
+    #[gpui_kit::test]
+    fn search_reset_to_idle_and_begin_loading_transition(cx: &mut gpui_kit::TestAppContext) {
+        let mut state = search_state_fixture(cx);
+        state.results = vec![explore_test_media("a", "A")];
+        state.state = super::SearchState::Ready {
+            query: "dune".to_string(),
+            kind: "Title search".to_string(),
+        };
+
+        state.reset_to_idle();
+        assert_eq!(
+            state.state,
+            super::SearchState::Idle,
+            "reset_to_idle states Idle"
+        );
+        assert!(state.results.is_empty(), "reset_to_idle clears results");
+
+        state.results = vec![explore_test_media("a", "A")];
+        state.begin_loading("dune".to_string());
+        assert_eq!(
+            state.state,
+            super::SearchState::Loading {
+                query: "dune".to_string()
+            },
+            "begin_loading states Loading for the query"
+        );
+        assert!(state.results.is_empty(), "begin_loading clears results");
+    }
+
+    #[cfg(feature = "vistora-tests")]
+    #[gpui_kit::test]
+    fn search_apply_direct_result_sets_hit_and_ready(cx: &mut gpui_kit::TestAppContext) {
+        let mut state = search_state_fixture(cx);
+        let query = "magnet:?xt=urn:btih:abc";
+        state.apply_direct_result(query.to_string(), "Stream", MediaKind::ExternalRef);
+
+        assert_eq!(state.results.len(), 1, "a direct result is a single hit");
+        let hit = &state.results[0];
+        assert_eq!(hit.id, query, "direct hit id is the query");
+        assert_eq!(hit.title, query, "direct hit title is the query");
+        assert_eq!(
+            hit.play_target.as_deref(),
+            Some(query),
+            "direct hit play_target is the query"
+        );
+        assert_eq!(
+            hit.source_label, "Stream",
+            "direct hit source_label is the label"
+        );
+        assert_eq!(
+            hit.kind,
+            MediaKind::ExternalRef,
+            "direct hit kind is the structured item kind"
+        );
+        assert_eq!(
+            state.state,
+            super::SearchState::Ready {
+                query: query.to_string(),
+                kind: "Direct target".to_string(),
+            },
+            "a direct result states Ready with the Direct target kind"
+        );
+    }
+
+    #[cfg(feature = "vistora-tests")]
+    #[gpui_kit::test]
+    fn search_apply_search_result_stale_ok_and_failed(cx: &mut gpui_kit::TestAppContext) {
+        let mut state = search_state_fixture(cx);
+        state.revision = 1;
+        state.results = vec![explore_test_media("keep", "Keep")];
+        state.state = super::SearchState::Loading {
+            query: "dune".to_string(),
+        };
+
+        let applied = state.apply_search_result(
+            0,
+            "dune".to_string(),
+            "Title search".to_string(),
+            Ok(vec![explore_test_media("stale", "Stale")]),
+        );
+        assert_eq!(
+            applied,
+            super::SearchApplied::Stale,
+            "a superseded revision applies as Stale"
+        );
+        assert_eq!(
+            state.revision, 1,
+            "a stale outcome leaves the revision alone"
+        );
+        assert_eq!(
+            state.state,
+            super::SearchState::Loading {
+                query: "dune".to_string()
+            },
+            "a stale outcome leaves the loading state alone"
+        );
+        assert_eq!(
+            state.results.len(),
+            1,
+            "a stale outcome keeps the prior results"
+        );
+        assert_eq!(
+            state.results[0].id, "keep",
+            "a stale outcome mutates nothing"
+        );
+
+        let applied = state.apply_search_result(
+            1,
+            "dune".to_string(),
+            "Title search".to_string(),
+            Ok(vec![explore_test_media("hit", "Hit")]),
+        );
+        assert_eq!(
+            applied,
+            super::SearchApplied::Ready,
+            "a current Ok applies as Ready"
+        );
+        assert_eq!(state.results.len(), 1, "a Ready outcome installs the hits");
+        assert_eq!(
+            state.results[0].id, "hit",
+            "a Ready outcome installs the fetched hit"
+        );
+        assert_eq!(
+            state.state,
+            super::SearchState::Ready {
+                query: "dune".to_string(),
+                kind: "Title search".to_string(),
+            },
+            "a Ready outcome states Ready with query and kind"
+        );
+
+        state.results = vec![explore_test_media("keep", "Keep")];
+        state.state = super::SearchState::Loading {
+            query: "dune".to_string(),
+        };
+        let applied = state.apply_search_result(
+            1,
+            "dune".to_string(),
+            "Title search".to_string(),
+            Err(crate::vistora::services::error::ServiceError::Message(
+                "boom".to_string(),
+            )),
+        );
+        assert_eq!(
+            applied,
+            super::SearchApplied::Failed,
+            "a current Err applies as Failed"
+        );
+        assert_eq!(
+            state.state,
+            super::SearchState::Failed {
+                query: "dune".to_string(),
+                message: "boom".to_string(),
+            },
+            "a Failed outcome states the error message"
+        );
+        assert_eq!(
+            state.results.len(),
+            1,
+            "a Failed outcome keeps the prior results"
+        );
+        assert_eq!(
+            state.results[0].id, "keep",
+            "a Failed outcome mutates no results"
+        );
+    }
+
+    #[cfg(feature = "vistora-tests")]
+    #[gpui_kit::test]
+    fn search_recents_delegation_records_and_clears(cx: &mut gpui_kit::TestAppContext) {
+        let mut state = search_state_fixture(cx);
+        assert!(
+            !state.record_explicit("dune", false),
+            "a non-explicit submit records nothing"
+        );
+        assert!(
+            state.recent.is_empty(),
+            "non-explicit recording leaves recents empty"
+        );
+
+        assert!(
+            state.record_explicit("dune", true),
+            "an explicit submit records the query"
+        );
+        assert_eq!(
+            state.recent,
+            vec!["dune".to_string()],
+            "the explicit query lands in recents"
+        );
+
+        assert!(
+            state.clear_recents(),
+            "clearing a non-empty list reports a change"
+        );
+        assert!(state.recent.is_empty(), "clear_recents empties the list");
+        assert!(
+            !state.clear_recents(),
+            "clearing an empty list reports no change"
+        );
+    }
+
+    #[cfg(feature = "vistora-tests")]
+    #[gpui_kit::test]
+    fn search_set_recents_replaces_preset(cx: &mut gpui_kit::TestAppContext) {
+        let mut state = search_state_fixture(cx);
+        state.recent = vec!["stale".to_string()];
+
+        state.set_recents(vec!["dune".to_string(), "arrival".to_string()]);
+
+        assert_eq!(
+            state.recent,
+            vec!["dune".to_string(), "arrival".to_string()],
+            "set_recents replaces the preset recents"
+        );
+    }
+
+    #[test]
+    fn remote_poster_requires_exact_title_kind_and_year_when_known() {
+        // Issue #50: a poster-bearing wrong-title/wrong-year/wrong-kind
+        // result listed first must never be used as the remote poster;
+        // only an exact normalized-title (+kind, +year when both known)
+        // match with a poster qualifies.
+        let candidate = |id, media_type: &str, title: &str, year, poster: Option<&str>| {
+            metadata_service::TmdbTitle {
+                id,
+                media_type: media_type.to_string(),
+                title: title.to_string(),
+                year,
+                overview: String::new(),
+                poster_url: poster.map(ToString::to_string),
+                backdrop_url: None,
+                rating: 0.0,
+                genre_ids: Vec::new(),
+                cast: Vec::new(),
+            }
+        };
+        let results = vec![
+            candidate(
+                1,
+                "movie",
+                "Wrong Title",
+                Some(2021),
+                Some("wrong-title.jpg"),
+            ),
+            candidate(
+                2,
+                "movie",
+                "Spider-Man: No Way Home",
+                Some(2019),
+                Some("wrong-year.jpg"),
+            ),
+            candidate(
+                3,
+                "tv",
+                "Spider-Man: No Way Home",
+                Some(2021),
+                Some("wrong-kind.jpg"),
+            ),
+            candidate(4, "movie", "Spider-Man: No Way Home", Some(2021), None),
+            candidate(
+                5,
+                "movie",
+                "spider man no way home",
+                Some(2021),
+                Some("exact.jpg"),
+            ),
+        ];
+        let picked = exact_tmdb_poster(&results, "Spider-Man: No Way Home", Some(2021), "movie")
+            .expect("exact match enriches poster");
+        assert_eq!(picked.id, 5);
+        assert_eq!(picked.poster_url.as_deref(), Some("exact.jpg"));
+
+        // No exact candidate at all: the poster-bearing wrong ones are
+        // not a fallback.
+        assert!(exact_tmdb_poster(
+            &results[..3],
+            "Spider-Man: No Way Home",
+            Some(2021),
+            "movie"
+        )
+        .is_none());
+
+        // Year unknown on the candidate side still accepts an exact
+        // title+kind match. With no query year there is nothing to
+        // disambiguate by, so the first exact title+kind poster wins.
+        let undated = vec![candidate(
+            6,
+            "movie",
+            "Spider-Man: No Way Home",
+            None,
+            Some("undated.jpg"),
+        )];
+        assert_eq!(
+            exact_tmdb_poster(&undated, "Spider-Man: No Way Home", Some(2021), "movie")
+                .map(|title| title.id),
+            Some(6)
+        );
+        assert_eq!(
+            exact_tmdb_poster(&results, "Spider-Man: No Way Home", None, "movie")
+                .map(|title| title.id),
+            Some(2)
+        );
+
+        // The `series` alias counts as `tv` (mirroring TMDB parsing).
+        let series = vec![candidate(
+            7,
+            "series",
+            "Some Show",
+            Some(2020),
+            Some("tv.jpg"),
+        )];
+        assert_eq!(
+            exact_tmdb_poster(&series, "Some Show", Some(2020), "tv").map(|title| title.id),
+            Some(7)
+        );
+
+        // A blank query never matches.
+        assert!(exact_tmdb_poster(&results, "  ", Some(2021), "movie").is_none());
+    }
+}

@@ -164,3 +164,309 @@ pub(crate) fn collection_summaries(
         })
         .collect()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::super::services::MediaKind;
+    use super::*;
+
+    #[cfg(feature = "vistora-tests")]
+    use super::super::services::ratings_service::RatingValue;
+
+    /// Build a `CollectionsState` with dummy input entities in a
+    /// headless GPUI window (the two `Entity<InputState>` fields
+    /// cannot be constructed without a context; same harness shape as
+    /// `search_state_fixture`). Presets one stale collection and one
+    /// stale rating at rev 3 so replacement is observable. Gated on
+    /// `vistora-tests`, which enables gpui-kit's `test-support`.
+    #[cfg(feature = "vistora-tests")]
+    fn collections_state_fixture(cx: &mut gpui_kit::TestAppContext) -> super::CollectionsState {
+        use gpui_kit::AppContext as _;
+
+        struct FixtureView;
+        impl gpui_kit::Render for FixtureView {
+            fn render(
+                &mut self,
+                _window: &mut gpui_kit::Window,
+                _cx: &mut gpui_kit::Context<Self>,
+            ) -> impl gpui_kit::IntoElement {
+                gpui_kit::div()
+            }
+        }
+
+        let mut created = None;
+        let _handle = cx.open_window(
+            gpui_kit::size(gpui_kit::px(320.), gpui_kit::px(240.)),
+            |window, cx| {
+                let view = cx.new(|_| FixtureView);
+                created = Some((
+                    cx.new(|cx| super::InputState::new(window, cx)),
+                    cx.new(|cx| super::InputState::new(window, cx)),
+                ));
+                gpui_kit::base::Root::new(view, window, cx)
+            },
+        );
+        let (collection_new_name_input, collection_rename_input) =
+            created.expect("window builder ran");
+        super::CollectionsState {
+            collections: vec![Collection {
+                id: "stale".to_string(),
+                name: "Stale".to_string(),
+                members: Vec::new(),
+                created_at: None,
+            }],
+            collections_rev: 3,
+            summaries_cache: std::cell::RefCell::new(None),
+            ratings: vec![RatingItem {
+                id: "stale-1".to_string(),
+                title: "Stale One".to_string(),
+                kind_label: "movie".to_string(),
+                kind: MediaKind::Movie,
+                year: Some(2001),
+                play_target: Some("Stale One".to_string()),
+                tmdb_id: None,
+                genres: Vec::new(),
+                episode_label: None,
+                value: RatingValue::Like,
+            }],
+            selected_collection: None,
+            collection_new_name_input,
+            collection_rename_input,
+            collection_rename_target: None,
+            collection_delete_target: None,
+        }
+    }
+
+    #[cfg(feature = "vistora-tests")]
+    #[gpui_kit::test]
+    fn collections_replace_collections_swaps_and_bumps_rev(cx: &mut gpui_kit::TestAppContext) {
+        let mut state = collections_state_fixture(cx);
+        let replacement = vec![Collection {
+            id: "c1".to_string(),
+            name: "Favorites".to_string(),
+            members: Vec::new(),
+            created_at: None,
+        }];
+
+        state.replace_collections(replacement.clone());
+
+        assert_eq!(
+            state.collections, replacement,
+            "replace_collections swaps in the replacement collections"
+        );
+        assert_eq!(
+            state.collections_rev, 4,
+            "replace_collections bumps the rev 3 -> 4"
+        );
+    }
+
+    #[cfg(feature = "vistora-tests")]
+    #[gpui_kit::test]
+    fn collections_apply_ratings_swaps_and_leaves_rev(cx: &mut gpui_kit::TestAppContext) {
+        let mut state = collections_state_fixture(cx);
+        let replacement = vec![RatingItem {
+            id: "movie-1".to_string(),
+            title: "Movie One".to_string(),
+            kind_label: "movie".to_string(),
+            kind: MediaKind::Movie,
+            year: Some(2001),
+            play_target: Some("Movie One".to_string()),
+            tmdb_id: None,
+            genres: Vec::new(),
+            episode_label: None,
+            value: RatingValue::Dislike,
+        }];
+
+        state.apply_ratings(replacement.clone());
+
+        assert_eq!(
+            state.ratings, replacement,
+            "apply_ratings swaps in the replacement ratings"
+        );
+        assert_eq!(
+            state.collections_rev, 3,
+            "apply_ratings leaves the collections rev untouched"
+        );
+    }
+
+    #[test]
+    fn collection_summaries_cache_is_current_only_for_the_same_keys() {
+        let cache = CollectionSummariesCache {
+            collections_rev: 3,
+            watchlist_rev: 5,
+            pool_rev: 7,
+            allow_override: false,
+            summaries: Vec::new(),
+        };
+        assert!(
+            cache.is_current(3, 5, 7, false),
+            "same collections/watchlist/pool revs + override hits"
+        );
+        assert!(
+            !cache.is_current(4, 5, 7, false),
+            "collections reload must miss"
+        );
+        assert!(
+            !cache.is_current(3, 6, 7, false),
+            "watchlist reload must miss"
+        );
+        assert!(!cache.is_current(3, 5, 8, false), "pool change must miss");
+        assert!(
+            !cache.is_current(3, 5, 7, true),
+            "admin override change must miss"
+        );
+        assert!(!cache.is_current(2, 4, 6, true), "any other key must miss");
+    }
+
+    #[test]
+    fn resolve_collection_members_prefers_pools_then_watchlist_then_snapshot() {
+        use std::collections::HashMap;
+
+        use crate::vistora::services::collections_service::{Collection, CollectionMember};
+        let member = |id: &str, title: &str| CollectionMember {
+            id: id.to_string(),
+            title: title.to_string(),
+            kind_label: "movie".to_string(),
+            kind: MediaKind::Movie,
+            year: None,
+            play_target: Some(title.to_string()),
+        };
+        let collection = Collection {
+            id: "c1".to_string(),
+            name: "List".to_string(),
+            members: vec![
+                member("pool", "Stale Snapshot Name"),
+                member("pool-bad", "Clean Snapshot Name"),
+                member("wl", "Old Snapshot Name"),
+                member("snap", "Snapshot Title"),
+                member("bad", "Hot.Porn.Stars.XXX.2023"),
+            ],
+            created_at: None,
+        };
+        let pool_media = MediaRef {
+            id: "pool".to_string(),
+            title: "Pool Title".to_string(),
+            play_target: Some("Pool Title".to_string()),
+            poster_path: Some(std::path::PathBuf::from("/posters/pool.jpg")),
+            ..MediaRef::default()
+        };
+        // The pool row for this id is itself blocked: the clean-looking
+        // snapshot must NOT leak through as a fallback.
+        let pool_bad = MediaRef {
+            id: "pool-bad".to_string(),
+            title: "Hot.Porn.Stars.XXX.2023".to_string(),
+            play_target: Some("Hot.Porn.Stars.XXX.2023".to_string()),
+            ..MediaRef::default()
+        };
+        let mut pool_index: HashMap<&str, &MediaRef> = HashMap::new();
+        pool_index.insert("pool", &pool_media);
+        pool_index.insert("pool-bad", &pool_bad);
+        let watchlist = vec![WatchlistItem {
+            id: "wl".to_string(),
+            title: "Watchlist Title".to_string(),
+            kind_label: "movie".to_string(),
+            kind: MediaKind::Movie,
+            year: Some(2011),
+            play_target: Some("Watchlist Title".to_string()),
+            added_at: 0,
+        }];
+
+        let resolved = resolve_collection_members(&collection, &pool_index, &watchlist, false);
+        let titles: Vec<&str> = resolved.iter().map(|m| m.title.as_str()).collect();
+        assert_eq!(titles, ["Pool Title", "Watchlist Title", "Snapshot Title"]);
+        // Pool artwork wins; snapshot/watchlist fallbacks carry none.
+        assert_eq!(
+            resolved[0].poster_path,
+            Some(std::path::PathBuf::from("/posters/pool.jpg"))
+        );
+        assert_eq!(resolved[1].source_label, "Watchlist");
+        assert_eq!(resolved[1].poster_path, None);
+        assert_eq!(resolved[2].source_label, "Collection");
+        assert_eq!(resolved[2].poster_path, None);
+
+        // The admin override shows the blocked snapshot member too
+        // (and still never the blocked pool row's clean snapshot).
+        let resolved = resolve_collection_members(&collection, &pool_index, &watchlist, true);
+        let titles: Vec<&str> = resolved.iter().map(|m| m.title.as_str()).collect();
+        assert_eq!(
+            titles,
+            [
+                "Pool Title",
+                "Hot.Porn.Stars.XXX.2023",
+                "Watchlist Title",
+                "Snapshot Title",
+                "Hot.Porn.Stars.XXX.2023"
+            ]
+        );
+    }
+
+    #[test]
+    fn collection_summaries_use_first_visible_member_artwork_and_count() {
+        use std::collections::HashMap;
+
+        use crate::vistora::services::collections_service::{Collection, CollectionMember};
+        let member = |id: &str, title: &str| CollectionMember {
+            id: id.to_string(),
+            title: title.to_string(),
+            kind_label: "movie".to_string(),
+            kind: MediaKind::Movie,
+            year: None,
+            play_target: Some(title.to_string()),
+        };
+        let pool_media = MediaRef {
+            id: "pool".to_string(),
+            title: "Pool Title".to_string(),
+            play_target: Some("Pool Title".to_string()),
+            poster_path: Some(std::path::PathBuf::from("/posters/pool.jpg")),
+            ..MediaRef::default()
+        };
+        let mut pool_index: HashMap<&str, &MediaRef> = HashMap::new();
+        pool_index.insert("pool", &pool_media);
+
+        // First member has no artwork: the card shows none (later
+        // members' art is never borrowed as "first member artwork").
+        let snapshot_first = Collection {
+            id: "c1".to_string(),
+            name: "Snapshot First".to_string(),
+            members: vec![
+                member("snap", "Snapshot Title"),
+                member("pool", "Pool Title"),
+            ],
+            created_at: None,
+        };
+        // A blocked first member is skipped: the pool member becomes
+        // the first visible one and supplies the artwork.
+        let blocked_first = Collection {
+            id: "c2".to_string(),
+            name: "Blocked First".to_string(),
+            members: vec![
+                member("bad", "Hot.Porn.Stars.XXX.2023"),
+                member("pool", "Pool Title"),
+            ],
+            created_at: None,
+        };
+        let empty = Collection {
+            id: "c3".to_string(),
+            name: "Empty".to_string(),
+            members: Vec::new(),
+            created_at: None,
+        };
+
+        let summaries = collection_summaries(
+            &[snapshot_first, blocked_first, empty],
+            &pool_index,
+            &[],
+            false,
+        );
+        assert_eq!(summaries.len(), 3);
+        assert_eq!(summaries[0].poster_path, None);
+        assert_eq!(summaries[0].member_count, 2);
+        assert_eq!(
+            summaries[1].poster_path,
+            Some(std::path::PathBuf::from("/posters/pool.jpg"))
+        );
+        assert_eq!(summaries[1].member_count, 1, "blocked member not counted");
+        assert_eq!(summaries[2].poster_path, None);
+        assert_eq!(summaries[2].member_count, 0);
+    }
+}
