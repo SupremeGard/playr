@@ -25,8 +25,10 @@ task, without waiting for the user to name a skill:
   `addyosmani/agent-skills`, locked in `skills-lock.json`; also installed
   globally at `~/.agents/skills/<id>/`). If the skill tool cannot load a
   skill, read its `SKILL.md` directly.
-- Combined with the Rust rule below: a Rust task loads the relevant Addy
-  skill(s) **and** `rust-best-practices`, both by default.
+- For GPUI work, compose skills in this order: load `using-agent-skills`
+  first, then the relevant Addy workflow skill, `rust-best-practices`, and
+  finally the applicable GPUI skill. Compose them rather than replacing one
+  with another.
 
 ## Rust: `rust-best-practices` by default
 
