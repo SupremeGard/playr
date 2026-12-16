@@ -24,6 +24,31 @@ pub(crate) fn unique_temp_path(target: &Path, pid: u32, nanos: u128, seq: usize)
     target.with_file_name(format!("{file_name}.{pid}.{nanos}.{seq}.tmp"))
 }
 
+/// Creation permissions for [`atomic_write_unique`]: the semantic
+/// replacement for an `owner_only` boolean. [`FileMode::User`] is
+/// the default; [`FileMode::OwnerOnly`] creates the temp file `0600`
+/// on unix (settings, which hold the TMDB key).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum FileMode {
+    /// Normal creation permissions.
+    #[default]
+    User,
+    /// Owner-only (`0600` on unix) from creation.
+    OwnerOnly,
+}
+
+/// How [`title_score`] treats titles advertising a trailer, teaser,
+/// or sample: the semantic replacement for a `reject_previews`
+/// boolean. [`PreviewPolicy::Allow`] is the default.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum PreviewPolicy {
+    /// Score preview titles normally (archive/catalog searches).
+    #[default]
+    Allow,
+    /// Preview titles score 0 unless the query asks for one.
+    Reject,
+}
+
 /// Write `contents` to `target` atomically: a unique sibling temp file
 /// opened with `create_new` (O_EXCL, so a pre-existing entry — symlink
 /// included — at a guessed name fails/retries instead of being
@@ -31,7 +56,7 @@ pub(crate) fn unique_temp_path(target: &Path, pid: u32, nanos: u128, seq: usize)
 /// removed best-effort on any failure. Parent directory creation is
 /// the caller's job.
 ///
-/// When `owner_only` is set (settings, which hold the TMDB key), the
+/// When `mode` is [`FileMode::OwnerOnly`] (settings, which hold the TMDB key), the
 /// temp file is created `0600` on unix via
 /// [`OpenOptionsExt::mode`](std::os::unix::fs::OpenOptionsExt::mode) —
 /// applied at creation, i.e. *before* any content is written — and the
@@ -43,7 +68,7 @@ pub(crate) fn unique_temp_path(target: &Path, pid: u32, nanos: u128, seq: usize)
 pub(crate) fn atomic_write_unique(
     target: &Path,
     contents: &[u8],
-    owner_only: bool,
+    mode: FileMode,
 ) -> std::io::Result<()> {
     let mut last_error: Option<std::io::Error> = None;
     for _ in 0..16 {
@@ -55,9 +80,9 @@ pub(crate) fn atomic_write_unique(
         let mut options = std::fs::OpenOptions::new();
         options.write(true).create_new(true);
         #[cfg(not(unix))]
-        let _ = owner_only;
+        let _ = mode;
         #[cfg(unix)]
-        if owner_only {
+        if matches!(mode, FileMode::OwnerOnly) {
             use std::os::unix::fs::OpenOptionsExt as _;
             options.mode(0o600);
         }
@@ -139,14 +164,14 @@ pub fn normalize(text: &str) -> String {
 /// Title-match score shared by the catalog and torrent ranking: exact
 /// normalised title 3, prefix 2, substring 1, else 0.
 ///
-/// When `reject_previews` is set, titles advertising a trailer/teaser/sample
+/// With [`PreviewPolicy::Reject`], titles advertising a trailer/teaser/sample
 /// score 0 unless the query itself asks for one (release names advertise
 /// previews as readily as films; archive titles do not, so that search
-/// passes `false`).
+/// passes [`PreviewPolicy::Allow`]).
 #[must_use]
-pub(crate) fn title_score(title: &str, needle: &str, reject_previews: bool) -> u8 {
+pub(crate) fn title_score(title: &str, needle: &str, previews: PreviewPolicy) -> u8 {
     let title = normalize(title);
-    let is_preview = reject_previews
+    let is_preview = matches!(previews, PreviewPolicy::Reject)
         && title
             .split_whitespace()
             .any(|word| ["trailer", "teaser", "sample"].contains(&word))
@@ -348,15 +373,30 @@ mod tests {
 
     #[test]
     fn scores_titles_exact_prefix_substring() {
-        assert_eq!(title_score("Sintel", "sintel", false), 3);
-        assert_eq!(title_score("Sintel 2010", "sintel", false), 2);
-        assert_eq!(title_score("The Sintel Cut", "sintel", false), 1);
-        assert_eq!(title_score("Other Film", "sintel", false), 0);
+        assert_eq!(title_score("Sintel", "sintel", PreviewPolicy::Allow), 3);
+        assert_eq!(
+            title_score("Sintel 2010", "sintel", PreviewPolicy::Allow),
+            2
+        );
+        assert_eq!(
+            title_score("The Sintel Cut", "sintel", PreviewPolicy::Allow),
+            1
+        );
+        assert_eq!(title_score("Other Film", "sintel", PreviewPolicy::Allow), 0);
         // Previews score 0 only when the caller rejects them, and never
         // when the query itself asks for one.
-        assert_eq!(title_score("Sintel Trailer", "sintel", true), 0);
-        assert_eq!(title_score("Sintel Trailer", "sintel", false), 2);
-        assert_eq!(title_score("Sintel Trailer", "sintel trailer", true), 3);
+        assert_eq!(
+            title_score("Sintel Trailer", "sintel", PreviewPolicy::Reject),
+            0
+        );
+        assert_eq!(
+            title_score("Sintel Trailer", "sintel", PreviewPolicy::Allow),
+            2
+        );
+        assert_eq!(
+            title_score("Sintel Trailer", "sintel trailer", PreviewPolicy::Reject),
+            3
+        );
     }
 
     #[test]
@@ -398,9 +438,12 @@ mod tests {
         #[test]
         fn title_score_is_bounded(title in ".*", needle in ".*", reject in any::<bool>()) {
             let normalized_needle = normalize(&needle);
-            prop_assert!(
-                title_score(&title, &normalized_needle, reject) <= 3
-            );
+            let previews = if reject {
+                PreviewPolicy::Reject
+            } else {
+                PreviewPolicy::Allow
+            };
+            prop_assert!(title_score(&title, &normalized_needle, previews) <= 3);
         }
     }
 
@@ -425,8 +468,8 @@ mod tests {
     fn atomic_write_unique_roundtrips_and_replaces() {
         let dir = tempfile::tempdir().expect("tempdir");
         let target = dir.path().join("state.json");
-        atomic_write_unique(&target, b"one", false).expect("first write");
-        atomic_write_unique(&target, b"two", false).expect("second write");
+        atomic_write_unique(&target, b"one", FileMode::User).expect("first write");
+        atomic_write_unique(&target, b"two", FileMode::User).expect("second write");
         assert_eq!(std::fs::read(&target).expect("read"), b"two");
         // No temp files are left behind on success.
         let leftovers: Vec<_> = std::fs::read_dir(dir.path())
@@ -443,7 +486,7 @@ mod tests {
         use std::os::unix::fs::PermissionsExt as _;
         let dir = tempfile::tempdir().expect("tempdir");
         let target = dir.path().join("vistora-settings.json");
-        atomic_write_unique(&target, b"{}", true).expect("write");
+        atomic_write_unique(&target, b"{}", FileMode::OwnerOnly).expect("write");
         let mode = std::fs::metadata(&target)
             .expect("metadata")
             .permissions()

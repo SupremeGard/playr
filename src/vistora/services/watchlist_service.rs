@@ -212,7 +212,7 @@ fn save_to(path: &Path, items: &[WatchlistItem]) -> Result<()> {
     save_json_to(
         path,
         &Value::Array(items.iter().map(to_json).collect()),
-        false,
+        crate::util::FileMode::User,
     )
 }
 

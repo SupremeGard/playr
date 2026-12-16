@@ -674,7 +674,11 @@ fn write_metadata(path: &Path, metadata: &Metadata) -> Result<()> {
         }
     }
     let text = serde_json::to_string_pretty(&metadata_to_json(metadata))?;
-    crate::util::atomic_write_unique(path, format!("{text}\n").as_bytes(), true)?;
+    crate::util::atomic_write_unique(
+        path,
+        format!("{text}\n").as_bytes(),
+        crate::util::FileMode::OwnerOnly,
+    )?;
     Ok(())
 }
 
@@ -1005,7 +1009,11 @@ fn set_default_in(canonical_settings: &Path, profiles_root: &Path, slug: &str) -
         }
     }
     let text = serde_json::to_string_pretty(&Value::Object(object))?;
-    crate::util::atomic_write_unique(canonical_settings, format!("{text}\n").as_bytes(), true)?;
+    crate::util::atomic_write_unique(
+        canonical_settings,
+        format!("{text}\n").as_bytes(),
+        crate::util::FileMode::OwnerOnly,
+    )?;
     Ok(())
 }
 

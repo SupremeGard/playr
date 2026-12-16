@@ -556,7 +556,7 @@ fn save_to(path: &Path, collections: &[Collection]) -> Result<()> {
     save_json_to(
         path,
         &Value::Array(collections.iter().map(to_json).collect()),
-        false,
+        crate::util::FileMode::User,
     )
 }
 

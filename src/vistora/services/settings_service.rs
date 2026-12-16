@@ -684,7 +684,11 @@ fn save_to(path: &Path, settings: &UserSettings) -> Result<()> {
     let normalized = settings.normalized();
     // Validate before containment (unlike other stores); preserve.
     normalized.validate()?;
-    save_json_to(path, &to_json_value(&normalized), true)
+    save_json_to(
+        path,
+        &to_json_value(&normalized),
+        crate::util::FileMode::OwnerOnly,
+    )
 }
 
 /// `settings` as a JSON object (the normalized form), for persistence/tests.

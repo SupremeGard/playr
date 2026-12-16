@@ -1163,7 +1163,8 @@ pub(crate) fn save(path: &Path, history: &History) -> Result<()> {
     // predictable `<file>.<pid>.tmp` opened with truncate, which a
     // pre-planted symlink at that name could redirect. The helper
     // renames over `path` and cleans the temp on failure.
-    crate::util::atomic_write_unique(path, text.as_bytes(), false).map_err(Error::Io)
+    crate::util::atomic_write_unique(path, text.as_bytes(), crate::util::FileMode::User)
+        .map_err(Error::Io)
 }
 
 #[cfg(test)]

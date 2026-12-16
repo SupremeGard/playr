@@ -483,7 +483,7 @@ pub(crate) fn save_to(path: &Path, entries: &BTreeMap<String, IndexEntry>) -> Re
         "version": INDEX_FORMAT_VERSION,
         "entries": entries.iter().map(|(path, entry)| entry_to_json(path, entry)).collect::<Vec<_>>(),
     });
-    save_json_to(path, &value, false)
+    save_json_to(path, &value, crate::util::FileMode::User)
 }
 
 #[cfg(test)]

@@ -224,7 +224,8 @@ fn write_atomic(path: &Path, text: &str) -> Result<()> {
     // Unique O_EXCL sibling temp (pid+nanos+seq, issue #71 — the same
     // helper every other state writer uses), 0600 at creation because a
     // backup carries private history/settings, renamed over `path`.
-    crate::util::atomic_write_unique(path, text.as_bytes(), true).map_err(Error::Io)
+    crate::util::atomic_write_unique(path, text.as_bytes(), crate::util::FileMode::OwnerOnly)
+        .map_err(Error::Io)
 }
 
 /// Unix seconds now, saturating to `0` before the epoch.
