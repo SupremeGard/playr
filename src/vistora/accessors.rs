@@ -39,7 +39,7 @@ impl VistoraView {
     /// Whether the notifications popover is open (test/UI-state access).
     #[must_use]
     pub const fn notifications_is_open(&self) -> bool {
-        self.notifications_open
+        self.palette_ctl.notifications_open
     }
 
     /// Whether the boot PIN gate is up (issue #58; test/UI-state access).

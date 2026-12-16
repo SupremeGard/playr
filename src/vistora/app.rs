@@ -29,7 +29,7 @@ use super::components;
 use super::components::collections::CollectionSummary;
 use super::components::states::LoadState;
 use super::details_state::{DetailsState, EpisodesState, LoadedNeighbour};
-use super::explore_state::{ExploreState, FetchApplied};
+use super::explore_state::{ExploreState, FetchApplied, FetchGate, LoadMorePlan};
 use super::history_state::HistoryState;
 use super::library_state::{HashStart, HashStartGate, LibraryState, ScanApplied};
 use super::navigation::{
@@ -53,7 +53,8 @@ use super::player_ui_state::{
 };
 use super::profiles_state::{BootPlan, ProfilesState};
 use super::search_state::{
-    SearchApplied, ShellSearchState, run_title_search, visible_indexed_outcome,
+    SearchApplied, SearchSubmitPlan, ShellSearchState, plan_search_submit, run_title_search,
+    visible_indexed_outcome,
 };
 use super::services::catalog_service::{
     CatalogFilters, ExploreSource, PagedCatalog, remove_filter_preset,
@@ -211,18 +212,6 @@ fn not_embeddable_note(target: &str, detail: Option<&str>) -> String {
         )
 }
 
-/// Search display labels for a direct (non-title) target kind, or
-/// `None` for a plain title search (issue #76: exhaustive match, no
-/// unreachable arm).
-const fn direct_search_label(kind: TargetKind) -> Option<(&'static str, MediaKind)> {
-    match kind {
-        TargetKind::Magnet | TargetKind::DirectMedia => Some(("Stream", MediaKind::ExternalRef)),
-        TargetKind::LocalFile => Some(("Local Library", MediaKind::LocalVideo)),
-        TargetKind::WebPage => Some(("Stream", MediaKind::Generic)),
-        TargetKind::Title => None,
-    }
-}
-
 /// Mark every ref with `id` in `items` unavailable (issue #60): used
 /// when a play-time existence recheck finds a local file gone, so
 /// the row that just failed to play stops presenting as playable.
@@ -324,11 +313,6 @@ pub struct VistoraView {
     /// focus/open/close and command-execution methods stay on the
     /// shell for now).
     pub(crate) palette_ctl: PaletteShellState,
-    /// Notifications popover visibility (issue #80 B7b, B6 A17): honest
-    /// empty-state panel under the header; no notification backend
-    /// exists yet. Closed by the bell toggle, any page navigation,
-    /// opening the palette, or Esc off the Player page.
-    pub(crate) notifications_open: bool,
     /// Tracked scroll handle for the `page-scroll` container
     /// (issue #80 B7f): cloned into the Settings render so its frame
     /// pills can scroll retained rows into view via `ScrollAnchor`.
@@ -1173,8 +1157,8 @@ impl VistoraView {
                 palette_commands: Vec::new(),
                 recent_commands: initial_recent_commands,
                 palette_prior_focus: None,
+                notifications_open: false,
             },
-            notifications_open: false,
             page_scroll: gpui_kit::ScrollHandle::new(),
             details_ctl: DetailsState {
                 selected: None,
@@ -1421,24 +1405,20 @@ impl VistoraView {
     fn load_more_explore(&mut self, cx: &mut Context<Self>) {
         // No ctx (boot-blocked) reads as "no key": TMDB sections stay
         // hidden on the boot-blocked surface (explore is unreachable
-        // there in practice).
+        // there in practice). The plan decision lives on the
+        // controller (#84); this shell only starts the fetch.
         let has_key = self
             .profile_ctx()
             .is_some_and(metadata_service::has_api_key);
-        if !self.explore_ctl.can_load_more() || !has_key {
-            return;
+        match self.explore_ctl.load_more_plan(has_key) {
+            Some(LoadMorePlan::FirstPage) => {
+                self.start_explore_fetch(1, false, cx);
+            }
+            Some(LoadMorePlan::Next(page)) => {
+                self.start_explore_fetch(page, true, cx);
+            }
+            None => {}
         }
-        if self.explore_ctl.explore_catalog.is_empty() {
-            self.start_explore_fetch(1, false, cx);
-            return;
-        }
-        if !self.explore_ctl.explore_catalog.has_next()
-            && self.explore_ctl.explore_load_error.is_none()
-        {
-            return;
-        }
-        let page = self.explore_ctl.next_page();
-        self.start_explore_fetch(page, true, cx);
     }
 
     /// Start one remote Explore fetch for `page` of the current source
@@ -1451,25 +1431,26 @@ impl VistoraView {
     /// rejected at TMDB parse time and re-checked here via
     /// `visibility_service::tmdb_title_is_visible` before accumulation (same as Home).
     fn start_explore_fetch(&mut self, page: u32, load_more: bool, cx: &mut Context<Self>) {
-        if !self.explore_ctl.explore_source.is_remote() {
-            return;
-        }
-        // No ctx (boot-blocked) reads as "no key" (see
-        // `load_more_explore`): the no-key branch hides TMDB sections.
-        let Some(ctx) = self.profile_ctx().cloned() else {
-            self.explore_ctl.note_no_api_key();
-            cx.notify();
-            return;
+        // The remote/key gate lives on the controller (#84). No
+        // ctx (boot-blocked) reads as "no key" (see
+        // `load_more_explore`): the no-key branch hides TMDB
+        // sections; `Begin` therefore implies a ctx exists.
+        let ctx = self.profile_ctx().cloned();
+        let has_key = ctx.as_ref().is_some_and(metadata_service::has_api_key);
+        let (generation, reset) = match self.explore_ctl.begin_remote_fetch(has_key, load_more) {
+            FetchGate::NotRemote => return,
+            FetchGate::NoKey => {
+                cx.notify();
+                return;
+            }
+            FetchGate::Begin { generation, reset } => (generation, reset),
         };
-        if !metadata_service::has_api_key(&ctx) {
-            self.explore_ctl.note_no_api_key();
-            cx.notify();
-            return;
-        }
-        let (generation, reset) = self.explore_ctl.begin_fetch(load_more);
         if reset {
             self.library_ctl.bump_pool_rev();
         }
+        let Some(ctx) = ctx else {
+            return; // unreachable: Begin implies has_key implies a ctx
+        };
         let source = self.explore_ctl.explore_source;
         let media_types = source.tmdb_media_types(self.explore_ctl.catalog_filters.kind);
         let visibility = self.visibility;
@@ -1960,31 +1941,37 @@ impl VistoraView {
         if self.profiles_ctl.pin_gate.is_some() {
             return; // issue #58: the gate surface owns the shell while locked
         }
-        let query = raw.trim().to_string();
-        if query.is_empty() {
-            return;
-        }
+        // Trim/classify plan lives on the search controller (#84).
+        // Direct targets never touch the catalog engines (mirrors
+        // run.rs); Empty is a no-op submit.
+        let query = match plan_search_submit(raw) {
+            SearchSubmitPlan::Empty => return,
+            SearchSubmitPlan::Direct {
+                query,
+                label,
+                kind: media_kind,
+            } => {
+                self.record_recent_search(&query, explicit);
+                self.search_ctl.bump_revision();
+                self.search_ctl
+                    .apply_direct_result(query, label, media_kind);
+                self.library_ctl.bump_pool_rev();
+                // Issue #34: a live session keeps playing in the
+                // mini-player while browsing the results.
+                if navigation_away_should_close_player(
+                    self.player_ctl.player_webview.is_some(),
+                    Page::Search,
+                ) {
+                    self.close_player(cx);
+                }
+                self.page = Page::Search;
+                cx.notify();
+                return;
+            }
+            SearchSubmitPlan::Title { query } => query,
+        };
         self.record_recent_search(&query, explicit);
         let revision = self.search_ctl.bump_revision();
-
-        // Direct targets never touch the catalog engines (mirrors run.rs).
-        let kind = library_service::classify(&query);
-        if let Some((label, media_kind)) = direct_search_label(kind) {
-            self.search_ctl
-                .apply_direct_result(query, label, media_kind);
-            self.library_ctl.bump_pool_rev();
-            // Issue #34: a live session keeps playing in the
-            // mini-player while browsing the results.
-            if navigation_away_should_close_player(
-                self.player_ctl.player_webview.is_some(),
-                Page::Search,
-            ) {
-                self.close_player(cx);
-            }
-            self.page = Page::Search;
-            cx.notify();
-            return;
-        }
 
         // `ctx` is `None` only while boot-blocked, where the search
         // surface is unreachable; refuse before entering `Loading`
@@ -4908,7 +4895,7 @@ impl VistoraView {
         self.page = page;
         // Any navigation (sidebar, palette Go-to, header gear/pill)
         // closes the notifications popover (issue #80 B7b).
-        self.notifications_open = false;
+        self.palette_ctl.close_notifications();
         cx.notify();
     }
 
@@ -4933,7 +4920,7 @@ impl VistoraView {
         self.palette_ctl.rebuild_commands(&self.history_ctl.history);
         let visible = self.palette_ctl.visible_ids("");
         // Opening the palette closes the notifications popover (B7b).
-        self.notifications_open = false;
+        self.palette_ctl.close_notifications();
         self.palette_ctl.palette_prior_focus = window.focused(cx);
         self.palette_ctl.palette.open(visible);
         self.palette_ctl.palette_input.update(cx, |state, cx| {
@@ -4995,11 +4982,11 @@ impl VistoraView {
             // Notifications popover (issue #80 B7b): Esc closes it —
             // except on the Player page, where `PlayerBack` owns
             // Escape in `PLAYER_CONTEXT` and must not be stolen from.
-            if self.notifications_open
+            if self.palette_ctl.notifications_open
                 && event.keystroke.key == "escape"
                 && !matches!(self.page, Page::Player)
             {
-                self.notifications_open = false;
+                self.palette_ctl.close_notifications();
                 cx.notify();
                 cx.stop_propagation();
             }
@@ -5881,7 +5868,7 @@ impl VistoraView {
             let entity = entity.clone();
             Rc::new(move |_window, cx| {
                 entity.update(cx, |view, cx| {
-                    view.notifications_open = !view.notifications_open;
+                    view.palette_ctl.toggle_notifications();
                     cx.notify();
                 });
             })
@@ -6956,7 +6943,7 @@ impl Render for VistoraView {
             .when_some(pin_gate_element, gpui_kit::ParentElement::child)
             // Notifications popover row (issue #80 B7b): right-aligned
             // panel directly under the header, before the palette row.
-            .when(!pin_gate_active && self.notifications_open, |this| {
+            .when(!pin_gate_active && self.palette_ctl.notifications_open, |this| {
                 this.child(Self::render_notifications_panel(cx))
             })
             // Command palette panel (issue #54): a full-width layout
@@ -7047,27 +7034,27 @@ mod tests {
         use super::super::services::library_service::TargetKind;
 
         assert_eq!(
-            super::direct_search_label(TargetKind::Magnet),
+            crate::vistora::search_state::direct_search_label(TargetKind::Magnet),
             Some(("Stream", MediaKind::ExternalRef)),
             "magnet direct hits are unstructured external refs"
         );
         assert_eq!(
-            super::direct_search_label(TargetKind::LocalFile),
+            crate::vistora::search_state::direct_search_label(TargetKind::LocalFile),
             Some(("Local Library", MediaKind::LocalVideo)),
             "local-file direct hits are local videos"
         );
         assert_eq!(
-            super::direct_search_label(TargetKind::DirectMedia),
+            crate::vistora::search_state::direct_search_label(TargetKind::DirectMedia),
             Some(("Stream", MediaKind::ExternalRef)),
             "direct-media hits are unstructured external refs"
         );
         assert_eq!(
-            super::direct_search_label(TargetKind::WebPage),
+            crate::vistora::search_state::direct_search_label(TargetKind::WebPage),
             Some(("Stream", MediaKind::Generic)),
             "web-page direct hits carry no structured kind"
         );
         assert_eq!(
-            super::direct_search_label(TargetKind::Title),
+            crate::vistora::search_state::direct_search_label(TargetKind::Title),
             None,
             "plain title searches are not direct targets"
         );
