@@ -15,7 +15,7 @@ use std::time::{Duration, SystemTime};
 
 use tracing::debug;
 
-use super::error::{Result, ServiceError};
+use super::super::error::{Result, ServiceError};
 
 /// Our known temp subdirectories directly under `std::env::temp_dir()`
 /// (issue #68): the remux outputs, librqbit session dirs, and the
@@ -238,7 +238,7 @@ pub(crate) fn clear_matching(dir: &Path, keep: fn(&str) -> bool) -> Result<Clear
 /// `ServiceError::Message` when the cache root is a
 /// symlink/not a directory (see [`clear_matching`]).
 pub(crate) fn clear_artwork_cache() -> Result<ClearReport> {
-    clear_artwork_cache_in(&super::artwork_service::cache_dir())
+    clear_artwork_cache_in(&super::super::artwork_service::cache_dir())
 }
 
 /// [`clear_artwork_cache`] over an explicit dir (the test seam).
@@ -247,7 +247,10 @@ pub(crate) fn clear_artwork_cache() -> Result<ClearReport> {
 /// `ServiceError::Message` when the root is a symlink/not a
 /// directory (see [`clear_matching`]).
 pub(crate) fn clear_artwork_cache_in(dir: &Path) -> Result<ClearReport> {
-    clear_matching(dir, super::artwork_service::is_artwork_cache_file_name)
+    clear_matching(
+        dir,
+        super::super::artwork_service::is_artwork_cache_file_name,
+    )
 }
 
 /// Clear the TVMaze episode cache: only `tvmaze-episodes-<id>.json`

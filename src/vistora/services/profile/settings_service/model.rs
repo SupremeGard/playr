@@ -1,6 +1,6 @@
-use super::super::catalog_service::{sanitize_filter_presets, CatalogFilters, FilterPreset};
-use super::super::error::{Result, ServiceError};
-use super::super::playback_decision::PlaybackMode;
+use super::super::super::catalog_service::{sanitize_filter_presets, CatalogFilters, FilterPreset};
+use super::super::super::error::{Result, ServiceError};
+use super::super::super::playback_decision::PlaybackMode;
 use super::sanitize::{
     normalized_optional, sanitize_artwork_cache_cap_mib, sanitize_autoplay_countdown_secs,
     sanitize_playback_speed, sanitize_player_volume, sanitize_subtitle_delay_secs,
@@ -285,8 +285,8 @@ impl UserSettings {
 mod tests {
     use serde_json::json;
 
-    use super::super::super::catalog_service::{CatalogFilters, FilterPreset};
-    use super::super::super::playback_decision::PlaybackMode;
+    use super::super::super::super::catalog_service::{CatalogFilters, FilterPreset};
+    use super::super::super::super::playback_decision::PlaybackMode;
     use super::super::{from_json_value, to_json_value};
     use super::*;
 

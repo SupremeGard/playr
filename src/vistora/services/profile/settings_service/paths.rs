@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use super::super::profile_scoped_path;
+use super::super::super::profile_scoped_path;
 
 /// Settings file name, beside the history file.
 pub(super) const SETTINGS_FILE: &str = "vistora-settings.json";
@@ -28,7 +28,7 @@ mod tests {
     use std::fs;
     use std::path::Path;
 
-    use super::super::super::error::ServiceError;
+    use super::super::super::super::error::ServiceError;
     use super::super::model::UserSettings;
     use super::super::store::load_for_boot_from;
     use super::super::{canonical_settings_path, to_json_value};

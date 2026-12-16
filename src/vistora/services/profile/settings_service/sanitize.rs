@@ -132,8 +132,8 @@ pub(super) fn normalized_optional(value: Option<&String>) -> Option<String> {
 mod tests {
     use serde_json::{json, Value};
 
-    use super::super::super::catalog_service::CatalogFilters;
-    use super::super::super::playback_decision::PlaybackMode;
+    use super::super::super::super::catalog_service::CatalogFilters;
+    use super::super::super::super::playback_decision::PlaybackMode;
     use super::super::model::UserSettings;
     use super::super::{from_json_value, to_json_value};
     use super::*;

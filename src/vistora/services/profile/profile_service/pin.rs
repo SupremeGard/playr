@@ -2,7 +2,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
-use super::super::error::{Result, ServiceError};
+use super::super::super::error::{Result, ServiceError};
 
 /// Shortest accepted PIN, in characters (issue #58 policy).
 pub(crate) const PIN_MIN_CHARS: usize = 4;

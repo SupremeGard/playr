@@ -4,8 +4,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::Value;
 
-use super::super::error::{Result, ServiceError};
-use super::super::settings_service;
+use super::super::super::error::{Result, ServiceError};
+use super::super::super::settings_service;
 use super::model::{
     Avatar, Metadata, Profile, ProfileList, DEFAULT_PROFILE_SLUG, MAX_DISPLAY_NAME_CHARS,
     PROFILES_DIR, PROFILE_METADATA_FILE,

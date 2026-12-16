@@ -3,12 +3,12 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{json, Value};
 
-use super::super::catalog_service::{
+use super::super::super::catalog_service::{
     filter_presets_from_json_value, filter_presets_to_json_value, CatalogFilters,
 };
-use super::super::error::{Result, ServiceError};
-use super::super::playback_decision::PlaybackMode;
-use super::super::{save_json_to, ProfileContext};
+use super::super::super::error::{Result, ServiceError};
+use super::super::super::playback_decision::PlaybackMode;
+use super::super::super::{save_json_to, ProfileContext};
 use super::model::UserSettings;
 use super::paths::{canonical_settings_path, settings_path_for_profile, SETTINGS_FILE};
 use super::sanitize::{
@@ -202,7 +202,7 @@ pub(crate) fn save(ctx: &ProfileContext, settings: &UserSettings) -> Result<()> 
     // TMDB key so its next call re-reads settings (and the env vars).
     // Invalidation happens only here, after `save_to`'s rename has
     // succeeded — a failed save leaves the cached key untouched.
-    super::super::metadata_service::invalidate_api_key_cache();
+    super::super::super::metadata_service::invalidate_api_key_cache();
     Ok(())
 }
 
@@ -433,9 +433,9 @@ mod tests {
 
     use serde_json::json;
 
-    use super::super::super::error::ServiceError;
-    use super::super::super::playback_decision::PlaybackMode;
-    use super::super::super::{corrupt_backups, ProfileContext, StateHomeGuard};
+    use super::super::super::super::error::ServiceError;
+    use super::super::super::super::playback_decision::PlaybackMode;
+    use super::super::super::super::{corrupt_backups, ProfileContext, StateHomeGuard};
     use super::super::paths::SETTINGS_FILE;
     use super::*;
 

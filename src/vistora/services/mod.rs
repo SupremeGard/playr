@@ -14,6 +14,7 @@ pub(crate) mod history_service;
 pub(crate) mod library;
 pub(crate) mod metadata;
 pub(crate) mod playback;
+pub(crate) mod profile;
 #[cfg_attr(
     not(test),
     allow(
@@ -22,12 +23,9 @@ pub(crate) mod playback;
     )
 )]
 pub(crate) use library::library_service::index as library_index;
-pub mod profile_service;
 pub(crate) mod recommender;
 pub(crate) mod report_service;
-pub(crate) mod settings_service;
 pub(crate) mod stats_service;
-pub(crate) mod storage_service;
 pub(crate) mod visibility_service;
 pub(crate) mod watchlist_service;
 
@@ -45,6 +43,9 @@ pub(crate) use playback::ratings_service;
 pub(crate) use playback::remux_service;
 pub(crate) use playback::stream_format_service;
 pub(crate) use playback::subtitle_service;
+pub use profile::profile_service;
+pub(crate) use profile::settings_service;
+pub(crate) use profile::storage_service;
 pub(crate) mod dto;
 pub(crate) mod store;
 #[cfg(test)]
