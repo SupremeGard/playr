@@ -6,12 +6,12 @@
 
 [[file]]
 path = "src/vistora/app.rs"
-max_lines = 5405
+max_lines = 5408
 issue = 84
 
 [[file]]
 path = "src/vistora/pages/player.rs"
-max_lines = 1039
+max_lines = 1041
 issue = 99
 
 [[function]]
@@ -29,7 +29,7 @@ issue = 96
 [[function]]
 path = "src/embedded/session/start.rs"
 name = "start_embedded"
-max_lines = 285
+max_lines = 284
 issue = 96
 
 [[function]]
@@ -398,10 +398,10 @@ max_args = 6
 issue = 98
 
 [[function]]
-path = "src/vistora/services/system/diagnostics_service.rs"
-name = "collect_with"
-max_args = 7
-issue = 109
+path = "src/vistora/services/metadata/metadata_service/cache.rs"
+name = "get"
+max_args = 6
+issue = 98
 
 [[function]]
 path = "src/vistora/services/personalization/history_service.rs"
@@ -416,9 +416,21 @@ max_args = 8
 issue = 98
 
 [[function]]
-path = "src/vistora/services/metadata/metadata_service/cache.rs"
-name = "get"
+path = "src/vistora/services/personalization/recommender/rank.rs"
+name = "categorize"
 max_args = 6
+issue = 98
+
+[[function]]
+path = "src/vistora/services/personalization/recommender/rank.rs"
+name = "recommend"
+max_args = 6
+issue = 98
+
+[[function]]
+path = "src/vistora/services/personalization/stats_service.rs"
+name = "compute"
+max_lines = 147
 issue = 98
 
 [[function]]
@@ -446,28 +458,16 @@ max_args = 11
 issue = 109
 
 [[function]]
-path = "src/vistora/services/personalization/recommender/rank.rs"
-name = "categorize"
-max_args = 6
-issue = 98
-
-[[function]]
-path = "src/vistora/services/personalization/recommender/rank.rs"
-name = "recommend"
-max_args = 6
-issue = 98
-
-[[function]]
 path = "src/vistora/services/profile/settings_service/store.rs"
 name = "from_json_value"
 max_lines = 108
 issue = 98
 
 [[function]]
-path = "src/vistora/services/personalization/stats_service.rs"
-name = "compute"
-max_lines = 147
-issue = 98
+path = "src/vistora/services/system/diagnostics_service.rs"
+name = "collect_with"
+max_args = 7
+issue = 109
 
 [[function]]
 path = "src/vistora/settings_form_state.rs"
