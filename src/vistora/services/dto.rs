@@ -151,28 +151,16 @@ pub(crate) fn state_dir_at(state_home: Option<&Path>, profile: Option<&str>) -> 
 /// canonical sibling of the default history path for the default
 /// profile (`None`, empty, or invalid), and
 /// `profiles/<slug>/<file_name>` under the state directory for a
-/// valid named profile. Pure: reads no environment. Invalid slugs
-/// never reach a path join.
+/// valid named profile. Pure: reads no environment (callers pass
+/// the boot-captured root, e.g. [`ProfileContext::state_root`]).
+/// Invalid slugs never reach a path join.
 #[must_use]
-pub(crate) fn profile_scoped_path_at(
+pub(crate) fn profile_scoped_path(
     state_home: Option<&Path>,
     file_name: &str,
     profile: Option<&str>,
 ) -> PathBuf {
     state_dir_at(state_home, profile).join(file_name)
-}
-
-/// The profile-scoped path for a sibling state file `file_name`,
-/// resolving the state home from the environment at call time.
-///
-/// Legacy env-based form retained only for the test-only
-/// `*_path_for_profile` helpers in the sibling services; production
-/// resolution goes through [`ProfileContext`] (carried root) or
-/// [`profile_scoped_path_at`] with an explicit root.
-#[must_use]
-pub(crate) fn profile_scoped_path(file_name: &str, profile: Option<&str>) -> PathBuf {
-    let state_home = ProfileContext::capture_state_root_from_env();
-    profile_scoped_path_at(state_home.as_deref(), file_name, profile)
 }
 
 /// Explicit profile context for Vistora services (issue #85): the
@@ -253,10 +241,10 @@ impl ProfileContext {
     }
 
     /// Profile-scoped path for a sibling state file under the
-    /// carried root (see [`profile_scoped_path_at`]).
+    /// carried root (see [`profile_scoped_path`]).
     #[must_use]
     pub fn path(&self, file_name: &str) -> PathBuf {
-        profile_scoped_path_at(self.state_root(), file_name, self.slug())
+        profile_scoped_path(self.state_root(), file_name, self.slug())
     }
 
     /// This profile's history file under the carried root.

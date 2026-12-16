@@ -23,7 +23,9 @@ use crate::history;
 /// `$PLAYR_PROFILE` wins; else the canonical settings file's `profile`
 /// field selects a named profile whose settings are loaded instead;
 /// else (no explicit profile anywhere) the canonical settings
-/// themselves are the legitimate default profile.
+/// themselves are the legitimate default profile. `state_home` is
+/// the boot-captured state root (issue #85); every path derives from
+/// it, never from a per-call env read.
 ///
 /// # Errors
 /// `ServiceError::Validation` or `ServiceError::Containment` — and no
@@ -46,15 +48,20 @@ use crate::history;
 /// `ProfileContext` from the returned `profile` (no env write,
 /// issue #85 S9); sibling services (history/watchlist/recents)
 /// resolve the same profile by threading that ctx.
-pub(crate) fn load_for_boot() -> Result<UserSettings> {
-    let canonical = canonical_settings_path();
+pub(crate) fn load_for_boot(state_home: Option<&Path>) -> Result<UserSettings> {
+    let canonical = canonical_settings_path(state_home);
     let profiles_root = canonical
         .parent()
         .map_or_else(|| PathBuf::from("profiles"), |dir| dir.join("profiles"));
+    // Boot boundary (issue #85): the one remaining env read here is
+    // the raw `$PLAYR_PROFILE` slug, resolved strictly (fail-closed)
+    // by `load_for_boot_from`. The state root arrives explicitly via
+    // `state_home` (captured once by the caller at boot), so no
+    // per-call env resolution remains after boot.
     let raw_env =
         std::env::var_os(history::PROFILE_ENV).map(|value| value.to_string_lossy().into_owned());
     load_for_boot_from(&canonical, raw_env.as_deref(), &profiles_root, &|slug| {
-        settings_path_for_profile(Some(slug))
+        settings_path_for_profile(state_home, Some(slug))
     })
 }
 

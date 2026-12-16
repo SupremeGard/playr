@@ -80,8 +80,11 @@ impl From<&MediaRef> for WatchlistItem {
 /// default profile (`None`, empty, or invalid) and
 /// `profiles/<slug>/vistora-watchlist.json` for a valid named profile.
 #[must_use]
-pub(crate) fn watchlist_path_for_profile(profile: Option<&str>) -> PathBuf {
-    profile_scoped_path(FILE_NAME, profile)
+pub(crate) fn watchlist_path_for_profile(
+    state_home: Option<&Path>,
+    profile: Option<&str>,
+) -> PathBuf {
+    profile_scoped_path(state_home, FILE_NAME, profile)
 }
 
 /// Load the watchlist for `ctx`'s profile; a missing/corrupt file
@@ -203,9 +206,8 @@ mod tests {
     use std::fs;
 
     use super::super::super::error::ServiceError;
-    use super::super::super::{STATE_HOME_ENV_LOCK, StateHomeGuard, corrupt_backups};
+    use super::super::super::{StateHomeGuard, corrupt_backups};
     use super::*;
-    use crate::history;
 
     #[test]
     fn list_from_quarantines_garbage_file_once_and_returns_empty() {
@@ -266,34 +268,25 @@ mod tests {
 
     #[test]
     fn watchlist_path_for_profile_keeps_default_canonical_and_nests_named() {
-        // Hold the state-home lock so a concurrent temp-state test
-        // cannot flip `$XDG_STATE_HOME` between the calls below.
-        let _state_lock = STATE_HOME_ENV_LOCK
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        // Default profile: exact sibling of the canonical history path.
+        // Explicit carried root (issue #85): exact joins, no env lock needed.
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = Some(dir.path());
+        let canonical_dir = dir.path().join("playr");
         assert_eq!(
-            watchlist_path_for_profile(None),
-            history::canonical_history_path()
-                .parent()
-                .expect("parent")
-                .join("vistora-watchlist.json")
-        );
-        // Invalid/empty also default (no traversal out of the state dir).
-        assert_eq!(
-            watchlist_path_for_profile(Some("../x")),
-            watchlist_path_for_profile(None)
+            watchlist_path_for_profile(root, None),
+            canonical_dir.join("vistora-watchlist.json")
         );
         assert_eq!(
-            watchlist_path_for_profile(Some("")),
-            watchlist_path_for_profile(None)
+            watchlist_path_for_profile(root, Some("../x")),
+            watchlist_path_for_profile(root, None)
         );
-        // Named profile nests under profiles/<slug>/.
         assert_eq!(
-            watchlist_path_for_profile(Some("alice")),
-            history::canonical_history_path()
-                .parent()
-                .expect("parent")
+            watchlist_path_for_profile(root, Some("")),
+            watchlist_path_for_profile(root, None)
+        );
+        assert_eq!(
+            watchlist_path_for_profile(root, Some("alice")),
+            canonical_dir
                 .join("profiles")
                 .join("alice")
                 .join("vistora-watchlist.json")

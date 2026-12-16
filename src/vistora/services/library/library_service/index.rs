@@ -269,8 +269,8 @@ fn kind_from_name(name: &str) -> Option<MediaKind> {
 /// The index file for `profile`: the canonical sibling for the
 /// default profile and `profiles/<slug>/…` for a valid named one.
 #[must_use]
-pub(crate) fn index_path_for_profile(profile: Option<&str>) -> PathBuf {
-    profile_scoped_path(INDEX_FILE_NAME, profile)
+pub(crate) fn index_path_for_profile(state_home: Option<&Path>, profile: Option<&str>) -> PathBuf {
+    profile_scoped_path(state_home, INDEX_FILE_NAME, profile)
 }
 
 /// Load `ctx`'s profile index with the profile guards applied; a
@@ -497,7 +497,6 @@ mod tests {
         CachedMedia, INDEX_FILE_NAME, INDEX_FORMAT_VERSION, IndexEntry, LibraryIndex,
         ProfileContext, load, load_from, save, save_to, stamp_of, time_of,
     };
-    use crate::history;
     use crate::vistora::services::MediaKind;
 
     fn sample_entry(title: &str) -> IndexEntry {
@@ -727,28 +726,21 @@ mod tests {
 
     #[test]
     fn index_path_for_profile_keeps_default_canonical_and_nests_named() {
-        // Hold the state-home env lock: canonical_history_path() reads
-        // $XDG_STATE_HOME and parallel StateHomeGuard tests mutate it;
-        // both sides of each assert derive from the same locked env.
+        // Explicit carried root (issue #85): exact joins, no env lock needed.
         let dir = tempfile::tempdir().expect("tempdir");
-        let _state_home = super::super::super::super::StateHomeGuard::set(dir.path());
+        let root = Some(dir.path());
+        let canonical_dir = dir.path().join("playr");
         assert_eq!(
-            super::index_path_for_profile(None),
-            history::canonical_history_path()
-                .parent()
-                .expect("parent")
-                .join("vistora-library-index.json")
+            super::index_path_for_profile(root, None),
+            canonical_dir.join("vistora-library-index.json")
         );
         assert_eq!(
-            super::index_path_for_profile(Some("../x")),
-            super::index_path_for_profile(None),
-            "invalid slug folds to the default profile (no traversal)"
+            super::index_path_for_profile(root, Some("../x")),
+            super::index_path_for_profile(root, None)
         );
         assert_eq!(
-            super::index_path_for_profile(Some("alice")),
-            history::canonical_history_path()
-                .parent()
-                .expect("parent")
+            super::index_path_for_profile(root, Some("alice")),
+            canonical_dir
                 .join("profiles")
                 .join("alice")
                 .join("vistora-library-index.json")

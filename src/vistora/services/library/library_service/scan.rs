@@ -219,7 +219,7 @@ pub(crate) fn list_local_indexed_with_report(
 ) -> IndexedScanOutcome {
     list_local_indexed_at(
         settings_dirs,
-        &library_index::index_path_for_profile(ctx.slug()),
+        &library_index::index_path_for_profile(ctx.state_root(), ctx.slug()),
         cancel,
         on_progress,
     )

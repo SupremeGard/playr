@@ -1,26 +1,32 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use super::super::super::profile_scoped_path;
 
 /// Settings file name, beside the history file.
 pub(super) const SETTINGS_FILE: &str = "vistora-settings.json";
 
-/// The canonical (default-profile) settings file, next to the canonical
-/// history path and ignoring any profile selection: the file existing
-/// default-profile installs have always used, and the boot-time profile
-/// selector ([`super::store::load_for_boot`] reads its `profile` field first).
+/// The canonical (default-profile) settings file under the carried
+/// state home `state_home`, next to the canonical history path and
+/// ignoring any profile selection: the file existing default-profile
+/// installs have always used, and the boot-time profile selector
+/// ([`super::store::load_for_boot`] reads its `profile` field first).
+/// Pure: the caller supplies the boot-captured root.
 #[must_use]
-pub(crate) fn canonical_settings_path() -> PathBuf {
-    profile_scoped_path(SETTINGS_FILE, None)
+pub(crate) fn canonical_settings_path(state_home: Option<&Path>) -> PathBuf {
+    profile_scoped_path(state_home, SETTINGS_FILE, None)
 }
 
-/// The settings file for `profile`: the canonical path for the default
-/// profile (`None`, empty, or invalid — never a traversal) and
+/// The settings file for `profile` under the carried state home
+/// `state_home`: the canonical path for the default profile (`None`,
+/// empty, or invalid — never a traversal) and
 /// `profiles/<slug>/vistora-settings.json` beside the canonical
-/// settings file for a valid named profile.
+/// settings file for a valid named profile. Pure.
 #[must_use]
-pub(crate) fn settings_path_for_profile(profile: Option<&str>) -> PathBuf {
-    profile_scoped_path(SETTINGS_FILE, profile)
+pub(crate) fn settings_path_for_profile(
+    state_home: Option<&Path>,
+    profile: Option<&str>,
+) -> PathBuf {
+    profile_scoped_path(state_home, SETTINGS_FILE, profile)
 }
 
 #[cfg(test)]
@@ -33,35 +39,43 @@ mod tests {
     use super::super::store::load_for_boot_from;
     use super::super::{canonical_settings_path, to_json_value};
     use super::*;
-    use crate::history;
 
     #[test]
     fn settings_path_for_profile_keeps_default_canonical_and_nests_named() {
-        let canonical_dir = history::canonical_history_path()
-            .parent()
-            .expect("parent")
-            .to_path_buf();
+        // Explicit carried root (issue #85): the same exact joins the
+        // env-based resolvers produced for this root, with no env read.
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = Some(dir.path());
+        let canonical_dir = dir.path().join("playr");
         // Default (and invalid) -> exact legacy sibling path.
-        assert_eq!(settings_path_for_profile(None), canonical_settings_path());
         assert_eq!(
-            settings_path_for_profile(None),
+            settings_path_for_profile(root, None),
+            canonical_settings_path(root)
+        );
+        assert_eq!(
+            settings_path_for_profile(root, None),
             canonical_dir.join("vistora-settings.json")
         );
         assert_eq!(
-            settings_path_for_profile(Some("../x")),
-            canonical_settings_path()
+            settings_path_for_profile(root, Some("../x")),
+            canonical_settings_path(root)
         );
         assert_eq!(
-            settings_path_for_profile(Some("")),
-            canonical_settings_path()
+            settings_path_for_profile(root, Some("")),
+            canonical_settings_path(root)
         );
         // Named -> profiles/<slug>/vistora-settings.json.
         assert_eq!(
-            settings_path_for_profile(Some("alice")),
+            settings_path_for_profile(root, Some("alice")),
             canonical_dir
                 .join("profiles")
                 .join("alice")
                 .join("vistora-settings.json")
+        );
+        // Unresolved root keeps the relative `playr` fallback.
+        assert_eq!(
+            settings_path_for_profile(None, None),
+            PathBuf::from("playr").join("vistora-settings.json")
         );
     }
 

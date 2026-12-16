@@ -369,8 +369,11 @@ pub(crate) fn filter_commands<'a>(
     not(test),
     allow(dead_code, reason = "used only by this module's unit tests")
 )]
-pub(crate) fn recents_path_for_profile(profile: Option<&str>) -> PathBuf {
-    profile_scoped_path(FILE_NAME, profile)
+pub(crate) fn recents_path_for_profile(
+    state_home: Option<&Path>,
+    profile: Option<&str>,
+) -> PathBuf {
+    profile_scoped_path(state_home, FILE_NAME, profile)
 }
 
 /// Load recent command ids for `ctx`'s profile, most recent first; a
@@ -610,7 +613,7 @@ impl PaletteState {
 mod tests {
     use std::fs;
 
-    use super::super::super::{STATE_HOME_ENV_LOCK, StateHomeGuard, corrupt_backups};
+    use super::super::super::{StateHomeGuard, corrupt_backups};
     use super::*;
     use crate::vistora::navigation::Page;
     use crate::vistora::services::MediaKind;
@@ -875,27 +878,21 @@ mod tests {
 
     #[test]
     fn recents_path_for_profile_keeps_default_canonical_and_nests_named() {
-        // Hold the state-home lock so a concurrent temp-state test
-        // cannot flip `$XDG_STATE_HOME` between the calls below.
-        let _state_lock = STATE_HOME_ENV_LOCK
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // Explicit carried root (issue #85): exact joins, no env lock needed.
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = Some(dir.path());
+        let canonical_dir = dir.path().join("playr");
         assert_eq!(
-            recents_path_for_profile(None),
-            crate::history::canonical_history_path()
-                .parent()
-                .expect("parent")
-                .join("vistora-command-recents.json")
+            recents_path_for_profile(root, None),
+            canonical_dir.join("vistora-command-recents.json")
         );
         assert_eq!(
-            recents_path_for_profile(Some("../x")),
-            recents_path_for_profile(None)
+            recents_path_for_profile(root, Some("../x")),
+            recents_path_for_profile(root, None)
         );
         assert_eq!(
-            recents_path_for_profile(Some("kid-zone")),
-            crate::history::canonical_history_path()
-                .parent()
-                .expect("parent")
+            recents_path_for_profile(root, Some("kid-zone")),
+            canonical_dir
                 .join("profiles")
                 .join("kid-zone")
                 .join("vistora-command-recents.json")

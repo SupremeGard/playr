@@ -105,6 +105,19 @@ pub(crate) struct BootPlan {
     /// Boot-resolved explicit profile (issue #85): `None` while
     /// boot-blocked; `None` slug inside = default profile.
     pub(crate) profile_ctx: Option<ProfileContext>,
+    /// State root captured once at boot (issue #85), carried even
+    /// while boot-blocked (when `profile_ctx` is `None`) so the
+    /// backup-path prefill and profile listings keep resolving
+    /// against the boot root without env reads. `None` = unresolved
+    /// (relative `playr` fallback).
+    pub(crate) state_root: Option<std::path::PathBuf>,
+    /// Tolerant profile slug for the boot-error backup prefill
+    /// only (issue #85): the strict boot slug on success; on a
+    /// fail-closed boot error the *tolerant* env selection captured
+    /// by [`ProfilesState::boot_plan`] (invalid env folds to the
+    /// default profile, exactly as the pre-existing prefill did).
+    /// Never used to load or write profile state.
+    pub(crate) fallback_slug: Option<String>,
     /// Issue #58 PIN gate: `Some` while the boot-selected profile
     /// is PIN-protected (or corrupt) and unverified.
     pub(crate) pin_gate: Option<PinGateState>,
@@ -161,6 +174,27 @@ impl BootPlan {
     )]
     pub(crate) const fn pin_locked(&self) -> bool {
         self.pin_gate.is_some()
+    }
+
+    /// The backup-path prefill directory (issue #85): the
+    /// boot-resolved profile's dir, or — only on boot error, when
+    /// there is no ctx — the boot-captured tolerant fallback dir at
+    /// the boot-captured root, preserving the prefill exactly (an
+    /// invalid env folds to the default profile; a valid env slug
+    /// whose boot failed for containment/canonical-file reasons
+    /// still prefills that profile's dir). Storage actions
+    /// themselves stay refused by the boot-error guard.
+    #[must_use]
+    pub(crate) fn backup_dir(&self) -> std::path::PathBuf {
+        self.profile_ctx.as_ref().map_or_else(
+            || {
+                super::services::state_dir_at(
+                    self.state_root.as_deref(),
+                    self.fallback_slug.as_deref(),
+                )
+            },
+            |ctx| ctx.state_dir(),
+        )
     }
 
     /// Whether loads are gated: boot-blocked or PIN-locked.
@@ -222,6 +256,10 @@ pub(crate) struct ProfilesState {
     /// boot-blocked; threaded into service calls from slice S1 on;
     /// `None` slug inside = default profile.
     pub(crate) profile_ctx: Option<ProfileContext>,
+    /// State root captured once at boot (issue #85), retained even
+    /// while boot-blocked so profile operations and tolerant
+    /// fallbacks resolve against the boot root, never the env.
+    pub(crate) state_root: Option<std::path::PathBuf>,
     /// Issue #58 PIN gate: `Some` while the boot-selected profile is
     /// PIN-protected (or its credential block is corrupt) and unverified.
     /// While set, the gate surface replaces the shell and no profile
@@ -241,22 +279,43 @@ pub(crate) struct ProfilesState {
 
 impl ProfilesState {
     /// Resolve the fail-closed boot plan from the real environment
-    /// (issues #84/#83): load the boot settings, the boot profile (with
-    /// the metadata-less fallback), and the profile list, then defer
-    /// every decision to [`Self::boot_plan_with`]. This wrapper
-    /// derives no `ProfileContext` itself — that happens exactly
-    /// once inside `boot_plan_with`. The display-moderation policy
-    /// is the shell's captured copy, so boot never re-reads the
-    /// environment (issue #83).
+    /// (issues #84/#83): capture the state root once (issue #85),
+    /// load the boot settings, the boot profile (with the
+    /// metadata-less fallback), and the profile list against it,
+    /// then defer every decision to [`Self::boot_plan_with`], which
+    /// derives the `ProfileContext` from the captured root exactly
+    /// once. The display-moderation policy is the shell's captured
+    /// copy, so boot never re-reads the environment (issue #83).
     pub(crate) fn boot_plan(visibility: visibility_service::VisibilityPolicy) -> BootPlan {
-        let boot = settings_service::load_for_boot();
+        // Boot boundary (issue #85): capture the state root from the
+        // environment exactly once here, then thread it through the
+        // boot settings load, the boot profile/list reads, and the
+        // derived `ProfileContext`. No service re-reads env afterwards.
+        let state_root = ProfileContext::capture_state_root_from_env();
+        let boot = settings_service::load_for_boot(state_root.as_deref());
         let slug = boot
             .as_ref()
             .ok()
             .map_or_else(String::new, |settings| settings.profile.clone());
-        let boot_profile = profile_service::load(&slug).unwrap_or_else(|_| Profile::new(&slug));
-        let profile_list = profile_service::list();
-        Self::boot_plan_with(boot, boot_profile, profile_list, visibility)
+        let boot_profile = profile_service::load(state_root.as_deref(), &slug)
+            .unwrap_or_else(|_| Profile::new(&slug));
+        let profile_list = profile_service::list(state_root.as_deref());
+        let mut plan = Self::boot_plan_with(
+            boot,
+            boot_profile,
+            profile_list,
+            visibility,
+            state_root.clone(),
+        );
+        if plan.profile_boot_error.is_some() {
+            // Boot-error prefill only (issue #85): capture the
+            // tolerant env selection once, at this same boot
+            // boundary, so the shell never calls `env_profile`
+            // itself. Strict fail-closed state handling is unchanged:
+            // the tolerant slug only prefills the backup path field.
+            plan.fallback_slug = crate::history::env_profile();
+        }
+        plan
     }
 
     /// Pure boot core (issue #84): the fail-closed middle formerly
@@ -264,10 +323,10 @@ impl ProfilesState {
     /// tests need no environment.
     ///
     /// Sequencing (issues #32/#51, moved verbatim): the boot result
-    /// resolves the `ProfileContext` from `settings.profile`
-    /// exactly once (issue #85: no env write) threaded into every
-    /// service below, so all resolutions agree without reading the
-    /// process env mid-session. An explicitly invalid profile (env
+    /// resolves the `ProfileContext` from `settings.profile` and the
+    /// boot-captured `state_root` exactly once (issue #85: no env
+    /// write, no env read) threaded into every service below, so all
+    /// resolutions agree without reading the process env mid-session. An explicitly invalid profile (env
     /// or canonical settings) or a symlinked `profiles/<slug>`
     /// fails closed: `profile_boot_error` carries the message
     /// (surfaced via the shell's `status`), no profile state loads,
@@ -301,15 +360,15 @@ impl ProfilesState {
         boot_profile: Profile,
         profile_list: ProfileList,
         visibility: visibility_service::VisibilityPolicy,
+        state_root: Option<std::path::PathBuf>,
     ) -> BootPlan {
-        let (settings, profile_boot_error, profile_ctx) = match boot {
+        let (settings, profile_boot_error, profile_ctx, fallback_slug) = match boot {
             Ok(settings) => {
-                let ctx = ProfileContext::from_validated_slug(crate::history::parse_profile_value(
-                    Some(&settings.profile),
-                ));
-                (settings, None, Some(ctx))
+                let slug = crate::history::parse_profile_value(Some(&settings.profile));
+                let ctx = ProfileContext::with_state_root(slug.clone(), state_root.clone());
+                (settings, None, Some(ctx), slug)
             }
-            Err(error) => (UserSettings::default(), Some(error.to_string()), None),
+            Err(error) => (UserSettings::default(), Some(error.to_string()), None, None),
         };
         let pin_gate = if profile_boot_error.is_none() && boot_profile.pin_status.requires_unlock()
         {
@@ -358,6 +417,8 @@ impl ProfilesState {
             settings,
             profile_boot_error,
             profile_ctx,
+            state_root,
+            fallback_slug,
             pin_gate,
             current_profile: boot_profile,
             profile_list,
@@ -448,6 +509,25 @@ impl ProfilesState {
         self.pin_gate.take()
     }
 
+    /// The boot-resolved profile context, or the tolerant
+    /// default-profile fallback at the boot root while
+    /// boot-blocked (issue #85).
+    #[must_use]
+    pub(crate) fn profile_ctx_or_fallback(&self) -> ProfileContext {
+        self.profile_ctx
+            .clone()
+            .unwrap_or_else(|| self.fallback_ctx())
+    }
+
+    /// The tolerant default-profile fallback context at the
+    /// boot-captured root (issue #85): used only while boot-blocked
+    /// (no ctx), for loads that mirror the tolerant core resolution
+    /// (TMDB key read, diagnostics paths, library load).
+    #[must_use]
+    pub(crate) fn fallback_ctx(&self) -> ProfileContext {
+        ProfileContext::with_state_root(None, self.state_root.clone())
+    }
+
     /// Fail the boot closed (issue #84): record `message` as the boot
     /// error, clear the boot-resolved profile context (issue #85), and
     /// return it for the status surface.
@@ -497,6 +577,7 @@ mod tests {
             boot_profile.clone(),
             profile_list.clone(),
             visibility_service::VisibilityPolicy::new(visibility_service::Visibility::Enforce),
+            None,
         );
 
         assert_eq!(plan.phase(), BootPhase::BootError, "boot error wins");
@@ -535,6 +616,7 @@ mod tests {
             profile_with_status("alice", PinStatus::Protected),
             profile_list_fixture(),
             visibility_service::VisibilityPolicy::new(visibility_service::Visibility::Enforce),
+            None,
         );
 
         assert_eq!(plan.phase(), BootPhase::Locked);
@@ -546,10 +628,11 @@ mod tests {
         assert!(!gate.verifying, "fresh gate is not verifying");
         assert_eq!(
             plan.profile_ctx,
-            Some(ProfileContext::from_validated_slug(Some(
-                "alice".to_string()
-            ))),
-            "ctx derives from the validated slug exactly once"
+            Some(ProfileContext::with_state_root(
+                Some("alice".to_string()),
+                None
+            )),
+            "ctx derives from the validated slug and explicit root exactly once"
         );
         assert_eq!(plan.settings.profile, "alice", "slug survives blanking");
         assert_eq!(
@@ -582,6 +665,7 @@ mod tests {
             profile_with_status("alice", PinStatus::Corrupt),
             profile_list_fixture(),
             visibility_service::VisibilityPolicy::new(visibility_service::Visibility::Enforce),
+            None,
         );
 
         assert_eq!(plan.phase(), BootPhase::Locked);
@@ -608,6 +692,7 @@ mod tests {
             Profile::new("alice"),
             profile_list_fixture(),
             visibility_service::VisibilityPolicy::new(visibility_service::Visibility::Enforce),
+            Some(dir.path().to_path_buf()),
         );
 
         assert_eq!(plan.phase(), BootPhase::Ready);
@@ -641,13 +726,17 @@ mod tests {
             Profile::new(""),
             profile_list_fixture(),
             visibility_service::VisibilityPolicy::new(visibility_service::Visibility::Enforce),
+            Some(dir.path().to_path_buf()),
         );
 
         assert_eq!(plan.phase(), BootPhase::Ready);
         assert_eq!(
             plan.profile_ctx,
-            Some(ProfileContext::from_validated_slug(None)),
-            "default profile ctx is the validated None slug"
+            Some(ProfileContext::with_state_root(
+                None,
+                Some(dir.path().to_path_buf())
+            )),
+            "default profile ctx is the validated None slug at the explicit root"
         );
         assert!(plan.pin_gate.is_none(), "default profile has no gate");
         assert_eq!(plan.settings, UserSettings::default());
@@ -875,6 +964,7 @@ mod tests {
             profile_message: None,
             profile_boot_error: None,
             profile_ctx: None,
+            state_root: None,
             pin_gate: None,
             pin_gate_input,
             profile_pin_current,

@@ -211,8 +211,11 @@ pub(crate) fn rating_for(items: &[RatingItem], media: &MediaRef) -> Option<Ratin
     not(test),
     allow(dead_code, reason = "used only by this module's unit tests")
 )]
-pub(crate) fn ratings_path_for_profile(profile: Option<&str>) -> PathBuf {
-    profile_scoped_path(RATINGS_FILE, profile)
+pub(crate) fn ratings_path_for_profile(
+    state_home: Option<&Path>,
+    profile: Option<&str>,
+) -> PathBuf {
+    profile_scoped_path(state_home, RATINGS_FILE, profile)
 }
 
 /// Load `ctx`'s ratings; a missing/corrupt file loads as empty
@@ -428,7 +431,7 @@ pub(crate) fn clear(ctx: &ProfileContext, media: &MediaRef) -> Result<()> {
 mod tests {
     use std::fs;
 
-    use super::super::super::{STATE_HOME_ENV_LOCK, StateHomeGuard, corrupt_backups};
+    use super::super::super::{StateHomeGuard, corrupt_backups};
     use super::*;
     use crate::vistora::services::ExternalIds;
 
@@ -692,27 +695,21 @@ mod tests {
 
     #[test]
     fn ratings_path_for_profile_keeps_default_canonical_and_nests_named() {
-        // Hold the state-home lock so a concurrent temp-state test
-        // cannot flip `$XDG_STATE_HOME` between the calls below.
-        let _state_lock = STATE_HOME_ENV_LOCK
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // Explicit carried root (issue #85): exact joins, no env lock needed.
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = Some(dir.path());
+        let canonical_dir = dir.path().join("playr");
         assert_eq!(
-            ratings_path_for_profile(None),
-            crate::history::canonical_history_path()
-                .parent()
-                .expect("parent")
-                .join(RATINGS_FILE)
+            ratings_path_for_profile(root, None),
+            canonical_dir.join(RATINGS_FILE)
         );
         assert_eq!(
-            ratings_path_for_profile(Some("../x")),
-            ratings_path_for_profile(None)
+            ratings_path_for_profile(root, Some("../x")),
+            ratings_path_for_profile(root, None)
         );
         assert_eq!(
-            ratings_path_for_profile(Some("alice")),
-            crate::history::canonical_history_path()
-                .parent()
-                .expect("parent")
+            ratings_path_for_profile(root, Some("alice")),
+            canonical_dir
                 .join("profiles")
                 .join("alice")
                 .join(RATINGS_FILE)
