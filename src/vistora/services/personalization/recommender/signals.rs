@@ -1,7 +1,7 @@
-use super::super::history_service::HistoryItem;
-use super::super::ratings_service::{RatingItem, RatingValue};
-use super::super::watchlist_service::WatchlistItem;
-use super::super::{kind_label_for, MediaKind, MediaRef};
+use super::super::super::history_service::HistoryItem;
+use super::super::super::ratings_service::{RatingItem, RatingValue};
+use super::super::super::watchlist_service::WatchlistItem;
+use super::super::super::{kind_label_for, MediaKind, MediaRef};
 use super::ids::{media_tmdb_id, tmdb_id_from_id};
 
 /// One watched title's recommendation signal: what the recommender
@@ -194,9 +194,9 @@ pub(crate) struct Recommendation {
 
 #[cfg(test)]
 mod tests {
-    use super::super::super::history_service::HistoryItem;
-    use super::super::super::watchlist_service::WatchlistItem;
-    use super::super::super::{MediaKind, MediaRef};
+    use super::super::super::super::history_service::HistoryItem;
+    use super::super::super::super::watchlist_service::WatchlistItem;
+    use super::super::super::super::{MediaKind, MediaRef};
     use super::*;
 
     fn genre_vec(names: &[&str]) -> Vec<String> {

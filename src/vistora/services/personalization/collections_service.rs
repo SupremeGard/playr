@@ -33,11 +33,11 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{Map, Value};
 
-use super::error::{Result, ServiceError};
-use super::watchlist_service::WatchlistItem;
-use super::ProfileContext;
-use super::{kind_label_for, MediaKind, MediaRef};
-use super::{profile_scoped_path, save_json_to};
+use super::super::error::{Result, ServiceError};
+use super::super::watchlist_service::WatchlistItem;
+use super::super::ProfileContext;
+use super::super::{kind_label_for, MediaKind, MediaRef};
+use super::super::{profile_scoped_path, save_json_to};
 use crate::history;
 
 /// Collections file name, beside the history/watchlist files.
@@ -784,7 +784,7 @@ pub(crate) fn toggle_member(
 mod tests {
     use std::fs;
 
-    use super::super::{corrupt_backups, StateHomeGuard, STATE_HOME_ENV_LOCK};
+    use super::super::super::{corrupt_backups, StateHomeGuard, STATE_HOME_ENV_LOCK};
     use super::*;
 
     fn media(id: &str, title: &str) -> MediaRef {

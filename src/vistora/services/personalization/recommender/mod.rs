@@ -1,13 +1,13 @@
 //! Local, explainable recommender (issues #30, #65): a pure function
 //! over data the Home page already holds. No ML dependency, no
 //! network, nothing leaves the machine — inputs are in-memory signals
-//! and candidate [`super::MediaRef`]s, outputs are ranked with plain-English
+//! and candidate [`super::super::MediaRef`]s, outputs are ranked with plain-English
 //! reasons.
 //!
 //! # Input contract (moderation guard lives here too, issue #65)
 //!
 //! `recommend` takes a mandatory `policy`
-//! ([`VisibilityPolicy`](super::visibility_service::VisibilityPolicy),
+//! ([`VisibilityPolicy`](super::super::visibility_service::VisibilityPolicy),
 //! the typed display-moderation policy whose env-derived override
 //! the shell captures) applied to **every** candidate before any
 //! scoring — including Continue-Your-Series episodes — so a

@@ -1,8 +1,8 @@
 use std::collections::{HashMap, HashSet};
 
-use super::super::ratings_service::RatingValue;
-use super::super::visibility_service::VisibilityPolicy;
-use super::super::{MediaKind, MediaRef};
+use super::super::super::ratings_service::RatingValue;
+use super::super::super::visibility_service::VisibilityPolicy;
+use super::super::super::{MediaKind, MediaRef};
 use super::ids::media_tmdb_id;
 use super::signals::{
     RatingSignal, Recommendation, RecommendationCategory, WatchedSignal, WatchlistSignal,
@@ -882,9 +882,9 @@ fn is_excluded(
 
 #[cfg(test)]
 mod tests {
-    use super::super::super::ratings_service::RatingValue;
-    use super::super::super::visibility_service::{Visibility, VisibilityPolicy};
-    use super::super::super::{kind_label_for, ExternalIds, MediaKind, MediaRef};
+    use super::super::super::super::ratings_service::RatingValue;
+    use super::super::super::super::visibility_service::{Visibility, VisibilityPolicy};
+    use super::super::super::super::{kind_label_for, ExternalIds, MediaKind, MediaRef};
     use super::super::signals::Recommendation;
     use super::*;
 

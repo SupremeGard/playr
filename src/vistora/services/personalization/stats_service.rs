@@ -31,8 +31,8 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use super::history_service::{history_item_is_completed, HistoryItem};
-use super::MediaKind;
+use super::super::history_service::{history_item_is_completed, HistoryItem};
+use super::super::MediaKind;
 
 /// Monthly/yearly activity counts cap for the "top" lists.
 const TOP_CAP: usize = 8;

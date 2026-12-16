@@ -8,8 +8,8 @@ use std::borrow::Borrow;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
-use super::ProfileContext;
-use super::{kind_label_for, MediaKind, MediaRef};
+use super::super::ProfileContext;
+use super::super::{kind_label_for, MediaKind, MediaRef};
 use crate::history::{self, HistoryKind};
 use crate::vistora::services::catalog_service::{watched_key_title, watched_key_tmdb};
 
@@ -1210,7 +1210,7 @@ mod tests {
     #[test]
     fn ctx_record_and_list_round_trip_named_profile_under_temp_state_home() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let _state_home = super::super::StateHomeGuard::set(dir.path());
+        let _state_home = super::super::super::StateHomeGuard::set(dir.path());
         let alice = ProfileContext::from_validated_slug(Some("alice".to_string()));
         let default_ctx = ProfileContext::from_validated_slug(None);
 

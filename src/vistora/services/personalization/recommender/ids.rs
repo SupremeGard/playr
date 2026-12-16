@@ -1,6 +1,6 @@
-use super::super::MediaRef;
+use super::super::super::MediaRef;
 
-/// The candidate's TMDB id: structured [`super::super::ExternalIds::tmdb`]
+/// The candidate's TMDB id: structured [`super::super::super::ExternalIds::tmdb`]
 /// when present, else parsed from a legacy `tmdb-{movie|tv}-{id}` id.
 #[must_use]
 pub(crate) fn media_tmdb_id(media: &MediaRef) -> Option<String> {
