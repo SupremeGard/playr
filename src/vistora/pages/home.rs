@@ -36,7 +36,7 @@ use crate::vistora::services::library_service;
 use crate::vistora::services::ratings_service::RatingItem;
 use crate::vistora::services::recommender::{self, RatingSignal, WatchedSignal, WatchlistSignal};
 use crate::vistora::services::stats_service::{format_tracked_duration, StatsSnapshot};
-use crate::vistora::services::visibility_service::{Visibility, VisibilityPolicy};
+use crate::vistora::services::visibility_service::VisibilityPolicy;
 use crate::vistora::services::watchlist_service::WatchlistItem;
 use crate::vistora::services::{MediaKind, MediaRef};
 
@@ -1004,6 +1004,7 @@ pub fn render(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::vistora::services::visibility_service::Visibility;
 
     fn history_item(title: &str) -> HistoryItem {
         HistoryItem {

@@ -9,7 +9,7 @@ use super::app::media_ref_from_snapshot;
 use super::components::collections::CollectionSummary;
 use super::services::collections_service::Collection;
 use super::services::ratings_service::RatingItem;
-use super::services::visibility_service::{self, Visibility, VisibilityPolicy};
+use super::services::visibility_service::{self, VisibilityPolicy};
 use super::services::watchlist_service::WatchlistItem;
 use super::services::MediaRef;
 
@@ -294,31 +294,61 @@ mod tests {
             collections_rev: 3,
             watchlist_rev: 5,
             pool_rev: 7,
-            visibility: VisibilityPolicy::new(Visibility::Enforce),
+            visibility: VisibilityPolicy::new(visibility_service::Visibility::Enforce),
             summaries: Vec::new(),
         };
         assert!(
-            cache.is_current(3, 5, 7, VisibilityPolicy::new(Visibility::Enforce)),
+            cache.is_current(
+                3,
+                5,
+                7,
+                VisibilityPolicy::new(visibility_service::Visibility::Enforce)
+            ),
             "same collections/watchlist/pool revs + override hits"
         );
         assert!(
-            !cache.is_current(4, 5, 7, VisibilityPolicy::new(Visibility::Enforce)),
+            !cache.is_current(
+                4,
+                5,
+                7,
+                VisibilityPolicy::new(visibility_service::Visibility::Enforce)
+            ),
             "collections reload must miss"
         );
         assert!(
-            !cache.is_current(3, 6, 7, VisibilityPolicy::new(Visibility::Enforce)),
+            !cache.is_current(
+                3,
+                6,
+                7,
+                VisibilityPolicy::new(visibility_service::Visibility::Enforce)
+            ),
             "watchlist reload must miss"
         );
         assert!(
-            !cache.is_current(3, 5, 8, VisibilityPolicy::new(Visibility::Enforce)),
+            !cache.is_current(
+                3,
+                5,
+                8,
+                VisibilityPolicy::new(visibility_service::Visibility::Enforce)
+            ),
             "pool change must miss"
         );
         assert!(
-            !cache.is_current(3, 5, 7, VisibilityPolicy::new(Visibility::Allow)),
+            !cache.is_current(
+                3,
+                5,
+                7,
+                VisibilityPolicy::new(visibility_service::Visibility::Allow)
+            ),
             "admin override change must miss"
         );
         assert!(
-            !cache.is_current(2, 4, 6, VisibilityPolicy::new(Visibility::Allow)),
+            !cache.is_current(
+                2,
+                4,
+                6,
+                VisibilityPolicy::new(visibility_service::Visibility::Allow)
+            ),
             "any other key must miss"
         );
     }
@@ -380,7 +410,7 @@ mod tests {
             &collection,
             &pool_index,
             &watchlist,
-            VisibilityPolicy::new(Visibility::Enforce),
+            VisibilityPolicy::new(visibility_service::Visibility::Enforce),
         );
         let titles: Vec<&str> = resolved.iter().map(|m| m.title.as_str()).collect();
         assert_eq!(titles, ["Pool Title", "Watchlist Title", "Snapshot Title"]);
@@ -400,7 +430,7 @@ mod tests {
             &collection,
             &pool_index,
             &watchlist,
-            VisibilityPolicy::new(Visibility::Allow),
+            VisibilityPolicy::new(visibility_service::Visibility::Allow),
         );
         let titles: Vec<&str> = resolved.iter().map(|m| m.title.as_str()).collect();
         assert_eq!(
@@ -471,7 +501,7 @@ mod tests {
             &[snapshot_first, blocked_first, empty],
             &pool_index,
             &[],
-            VisibilityPolicy::new(Visibility::Enforce),
+            VisibilityPolicy::new(visibility_service::Visibility::Enforce),
         );
         assert_eq!(summaries.len(), 3);
         assert_eq!(summaries[0].poster_path, None);

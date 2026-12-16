@@ -40,4 +40,5 @@ pub(crate) use session::{
 pub(crate) use session::{
     serve_magnet_subtitled, LiveTorrentStats, ServeSubtitleOptions, ServedMagnet,
 };
-pub(crate) use vpn::{ensure_vpn, list_interfaces, vpn_present, VpnPolicy};
+pub use vpn::VpnPolicy;
+pub(crate) use vpn::{ensure_vpn, list_interfaces, vpn_present};

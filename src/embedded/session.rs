@@ -387,10 +387,6 @@ pub(crate) fn serve_magnet_subtitled(
 }
 
 /// Playback choices threaded from the CLI into [`play_magnet`].
-#[expect(
-    clippy::struct_excessive_bools,
-    reason = "independent playback switches threaded verbatim from the CLI; grouping them would hide the mapping"
-)]
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct MagnetPlayOptions<'a> {
     /// Extra arguments appended to the player command.
