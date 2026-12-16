@@ -281,6 +281,27 @@ fn frame_heading_block(cx: &mut App) -> impl IntoElement {
                 .child("Tune playback, library, and appearance for your setup."),
         )
 }
+/// Frame quality display (issue #80 B7f): `AUTO` iff the stored
+/// cap is the best-available variant (`quality_cap: None`, the
+/// old "Best available" label); a cap renders caps-transformed.
+fn frame_quality_label(settings: &UserSettings) -> String {
+    settings.quality_cap.map_or_else(
+        || "AUTO".to_string(),
+        |cap| format!("{cap}p cap").to_uppercase(),
+    )
+}
+
+/// Derived Subtitles pill (B6 A4): the retained subtitle-language
+/// field's current value, caps-transformed; blank reads `OFF`.
+fn frame_subtitle_pill_label(subtitle_input: &Entity<InputState>, cx: &mut App) -> String {
+    let subtitle_value = subtitle_input.read(cx).value().trim().to_string();
+    if subtitle_value.is_empty() {
+        "OFF".to_string()
+    } else {
+        subtitle_value.to_uppercase()
+    }
+}
+
 /// Frame heading block + PLAYBACK/LIBRARY summary panels (issue #80
 /// B7f, `settings.svg`): the heading leads the page; the panels are
 /// summaries whose pills map 1:1 onto retained code rows (quality
@@ -303,21 +324,8 @@ pub(super) fn frame_heading_and_panels(
     on_select_page: SelectHandler,
     cx: &mut App,
 ) -> impl IntoElement {
-    // Frame quality display (issue #80 B7f): `AUTO` iff the stored
-    // cap is the best-available variant (`quality_cap: None`, the
-    // old "Best available" label); a cap renders caps-transformed.
-    let quality_label = settings.quality_cap.map_or_else(
-        || "AUTO".to_string(),
-        |cap| format!("{cap}p cap").to_uppercase(),
-    );
-    // Derived Subtitles pill (B6 A4): the retained subtitle-language
-    // field's current value, caps-transformed; blank reads `OFF`.
-    let subtitle_value = subtitle_input.read(cx).value().trim().to_string();
-    let subtitle_pill_label = if subtitle_value.is_empty() {
-        "OFF".to_string()
-    } else {
-        subtitle_value.to_uppercase()
-    };
+    let quality_label = frame_quality_label(settings);
+    let subtitle_pill_label = frame_subtitle_pill_label(&subtitle_input, cx);
     let quality_on_click = on_cycle_quality.clone();
     let on_cycle_quality_pill =
         move |_event: &gpui_kit::ClickEvent, window: &mut Window, cx: &mut App| {

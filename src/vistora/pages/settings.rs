@@ -79,15 +79,11 @@ pub fn render(
     on_select_page: SelectHandler,
     cx: &mut App,
 ) -> impl IntoElement {
-    // Scroll targets for the frame pills: one anchor per retained
-    // edit row, all bound to the page scroll handle (crate
-    // `ScrollAnchor::for_handle` in pinned gpui-pre
-    // `elements/div.rs`; the anchor form reaches rows nested inside
-    // the page, unlike child indexes).
+    // One anchor per frame-pill target row, all bound to the page
+    // scroll handle; the anchor form reaches nested rows directly.
     let subtitle_anchor = ScrollAnchor::for_handle(page_scroll.clone());
     let library_anchor = ScrollAnchor::for_handle(page_scroll.clone());
     let tmdb_anchor = ScrollAnchor::for_handle(page_scroll.clone());
-
     let mut page = v_flex().gap_4().p_6();
     page = page.child(section::frame_heading_and_panels(
         settings,
@@ -101,8 +97,7 @@ pub fn render(
         on_select_page,
         cx,
     ));
-    // Profiles (issue #57): they decide whose history/settings the
-    // rest of this page edits.
+    // Profiles (issue #57) decide whose settings this page edits.
     page = page.child(profiles::render_profiles(profiles, cx));
     page = page.child(playback::retained_playback_panel(
         settings,
@@ -117,8 +112,7 @@ pub fn render(
         on_subtitle_delay_up,
         cx,
     ));
-    // Retained editable preferences (issue #80 B7f) in code order,
-    // with Save immediately after Network (code position kept).
+    // Retained preferences in code order, Save after Network.
     page = page
         .child(general::library_panel(
             settings,
@@ -138,7 +132,6 @@ pub fn render(
     page = page
         .child(storage::render_storage_section(storage, diagnostics, cx))
         .child(general::diagnostics_panel(diagnostics, cx));
-
     page
 }
 
