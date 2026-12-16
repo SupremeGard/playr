@@ -2,13 +2,13 @@
 //! section headings/titles, retained row chrome, and the frame
 //! heading/summary panels (issue #80 B7f, `settings.svg`).
 
-use gpui_kit::base::{h_flex, v_flex, StyledExt as _};
+use gpui_kit::base::{StyledExt as _, h_flex, v_flex};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::{ActiveTheme as _, Sizable as _};
 use gpui_kit::{
-    div, rems, App, Entity, InteractiveElement as _, IntoElement, ParentElement as _, ScrollAnchor,
-    StatefulInteractiveElement as _, Styled as _, Window,
+    App, Entity, InteractiveElement as _, IntoElement, ParentElement as _, ScrollAnchor,
+    StatefulInteractiveElement as _, Styled as _, Window, div, rems,
 };
 
 use crate::vistora::components::sidebar::SelectHandler;
@@ -51,7 +51,7 @@ pub(super) fn section_header(title: &str, help: &str, cx: &mut App) -> impl Into
         )
 }
 /// One read-only settings row: label + current effective value.
-pub(super) fn row(label: &str, value: &str, cx: &mut App) -> impl IntoElement {
+pub(super) fn row(label: &str, value: &str, cx: &mut App) -> impl IntoElement + use<> {
     h_flex()
         .items_center()
         .gap_3()

@@ -163,11 +163,7 @@ impl DuplicateSummary {
     #[must_use]
     pub fn line(&self) -> String {
         const fn plural<'a>(count: usize, one: &'a str, many: &'a str) -> &'a str {
-            if count == 1 {
-                one
-            } else {
-                many
-            }
+            if count == 1 { one } else { many }
         }
         let likely_total = self.likely_duplicates + self.exact_duplicates;
         let mut parts = vec![

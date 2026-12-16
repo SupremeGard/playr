@@ -9,28 +9,28 @@ use std::rc::Rc;
 use gpui_kit::assets::IconName;
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::base::{h_flex, v_flex};
-use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::Disableable as _;
 use gpui_kit::component::Icon;
 use gpui_kit::component::Sizable as _;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::{
-    div, rgb, AnyElement, App, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
-    Styled as _, StyledImage as _,
+    AnyElement, App, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Styled as _,
+    StyledImage as _, div, rgb,
 };
 
 use crate::vistora::components::collections::{CollectionAction, CollectionActionHandler};
-use crate::vistora::components::poster_card::{cream_button, PlayHandler, WatchlistHandler};
+use crate::vistora::components::poster_card::{PlayHandler, WatchlistHandler, cream_button};
 use crate::vistora::components::states::{empty_state_with_icon, loading_state};
 use crate::vistora::services::artwork_service;
 use crate::vistora::services::collections_service::Collection;
 use crate::vistora::services::episode_service::{
-    next_unwatched, season_label, season_progress, EpisodeView, SeasonProgress, SeriesEpisodes,
+    EpisodeView, SeasonProgress, SeriesEpisodes, next_unwatched, season_label, season_progress,
 };
 use crate::vistora::services::history_service::format_position;
 use crate::vistora::services::ratings_service::RatingValue;
-use crate::vistora::services::{kind_label_for, MediaKind, MediaRef};
+use crate::vistora::services::{MediaKind, MediaRef, kind_label_for};
 use crate::vistora::theme::{
     HERO_SCRIM, HERO_SCRIM_BOTTOM_END_ALPHA, HERO_SCRIM_LEFT_END_ALPHA, HERO_SCRIM_LEFT_START_ALPHA,
 };

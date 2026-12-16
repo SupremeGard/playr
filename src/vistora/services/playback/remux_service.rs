@@ -122,10 +122,10 @@ fn parse_ffmpeg_stream_line(line: &str, probe: &mut CodecProbe) {
         let Some((_after_kind, video_rest)) = rest.split_once("Video:") else {
             return;
         };
-        if let Some(codec) = first_codec_token(video_rest) {
-            if probe.video.is_none() {
-                probe.video = Some(codec);
-            }
+        if let Some(codec) = first_codec_token(video_rest)
+            && probe.video.is_none()
+        {
+            probe.video = Some(codec);
         }
         return;
     };
@@ -214,14 +214,14 @@ pub(crate) fn parse_ffprobe_chapters(output: &str) -> Vec<Chapter> {
             continue;
         }
         if trimmed == "[/CHAPTER]" {
-            if let Some(block) = pending.take() {
-                if let Some(start_secs) = block.start_secs() {
-                    let title = block
-                        .title
-                        .map(|title| title.trim().to_string())
-                        .filter(|title| !title.is_empty());
-                    raw.push((start_secs, title));
-                }
+            if let Some(block) = pending.take()
+                && let Some(start_secs) = block.start_secs()
+            {
+                let title = block
+                    .title
+                    .map(|title| title.trim().to_string())
+                    .filter(|title| !title.is_empty());
+                raw.push((start_secs, title));
             }
             continue;
         }
@@ -512,8 +512,9 @@ pub(crate) fn remux_local_file(input: &Path) -> Result<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::{
-        build_remux_command, cleanup_remux_output, is_copy_remux_eligible, is_remux_output_path,
-        parse_ffmpeg_stderr, parse_ffprobe_output, remux_output_path, remux_temp_dir, CodecProbe,
+        CodecProbe, build_remux_command, cleanup_remux_output, is_copy_remux_eligible,
+        is_remux_output_path, parse_ffmpeg_stderr, parse_ffprobe_output, remux_output_path,
+        remux_temp_dir,
     };
     use std::path::{Path, PathBuf};
 
@@ -650,7 +651,7 @@ codec_name=subrip\ncodec_type=subtitle\n";
 
     #[test]
     fn parses_ffprobe_chapters_with_title_fallback_and_sorting() {
-        use super::{parse_ffprobe_chapters, Chapter};
+        use super::{Chapter, parse_ffprobe_chapters};
         // Realistic `-show_chapters` default output; entries are
         // deliberately out of order and the third has no title.
         let output = "\
@@ -678,7 +679,7 @@ codec_name=subrip\ncodec_type=subtitle\n";
 
     #[test]
     fn parses_ffprobe_chapters_order_independent_and_start_fallback() {
-        use super::{parse_ffprobe_chapters, Chapter};
+        use super::{Chapter, parse_ffprobe_chapters};
         // Field order inside a block is not guaranteed (issue #40
         // lesson): TAG/times/time_base shuffled must parse the
         // same, and a missing `start_time` falls back to
@@ -699,7 +700,7 @@ codec_name=subrip\ncodec_type=subtitle\n";
 
     #[test]
     fn ffprobe_chapters_absent_or_malformed_yield_no_chapters() {
-        use super::{parse_ffprobe_chapters, Chapter};
+        use super::{Chapter, parse_ffprobe_chapters};
         assert_eq!(parse_ffprobe_chapters(""), Vec::<Chapter>::new());
         assert_eq!(
             parse_ffprobe_chapters("codec_name=h264\ncodec_type=video\n"),
@@ -752,10 +753,11 @@ codec_name=subrip\ncodec_type=subtitle\n";
     #[test]
     fn remux_output_path_is_temp_mp4_with_sanitised_stem() {
         let path: PathBuf = remux_output_path(Path::new("/films/My Movie (2020).mkv"));
-        assert!(path
-            .extension()
-            .and_then(|ext| ext.to_str())
-            .is_some_and(|ext| ext.eq_ignore_ascii_case("mp4")));
+        assert!(
+            path.extension()
+                .and_then(|ext| ext.to_str())
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("mp4"))
+        );
         assert_eq!(
             path.parent()
                 .and_then(Path::file_name)

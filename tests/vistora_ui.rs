@@ -5,18 +5,26 @@
 //! synchronously through the same classification the CLI uses.
 
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
-use gpui_kit::{px, size, AppContext as _, Entity, TestAppContext, WindowHandle};
+use gpui_kit::{AppContext as _, Entity, TestAppContext, WindowHandle, px, size};
 use playr::vistora::test_api::theme;
-use playr::vistora::test_api::{bind_keys, Page, SearchState, VistoraView};
+use playr::vistora::test_api::{Page, SearchState, VistoraView, bind_keys};
 
+#[expect(
+    unsafe_code,
+    reason = "edition 2024 makes env::set_var unsafe; this binary's single sequential test sets both vars once before construction"
+)]
 #[gpui_kit::test]
 fn vistora_shell_navigation_and_direct_search(cx: &mut TestAppContext) {
     // Isolate user state before constructing the view (history + library
     // resolve paths from the environment at call time). One sequential
     // test: env vars are process-global.
     let state = tempfile::tempdir().expect("state tempdir");
-    std::env::set_var("XDG_STATE_HOME", state.path());
-    std::env::set_var("PLAYR_LIBRARY", state.path());
+    // SAFETY: the only test in this binary; both variables are set once
+    // before the view is constructed and never mutated again.
+    unsafe {
+        std::env::set_var("XDG_STATE_HOME", state.path());
+        std::env::set_var("PLAYR_LIBRARY", state.path());
+    }
 
     cx.update(|cx| {
         gpui_kit::init(cx);

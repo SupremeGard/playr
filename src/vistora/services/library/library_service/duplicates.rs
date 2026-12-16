@@ -126,10 +126,11 @@ pub(super) fn validated_hash(
     hashes: &HashCache,
 ) -> Option<String> {
     for key in [local_path(media), media.id.as_str()] {
-        if let Some(entry) = hashes.get(key) {
-            if entry.size == size && entry.modified == media.added_at {
-                return Some(entry.sha256.clone());
-            }
+        if let Some(entry) = hashes.get(key)
+            && entry.size == size
+            && entry.modified == media.added_at
+        {
+            return Some(entry.sha256.clone());
         }
     }
     None
@@ -624,11 +625,13 @@ mod tests {
         assert_eq!(groups.len(), 1, "only the unknown-year pair groups");
         assert_eq!(groups[0].year, None);
         assert_eq!(groups[0].members.len(), 2);
-        assert!(groups[0]
-            .members
-            .iter()
-            .all(|member| member.path().starts_with("/lib/c/")
-                || member.path().starts_with("/lib/d/")));
+        assert!(
+            groups[0]
+                .members
+                .iter()
+                .all(|member| member.path().starts_with("/lib/c/")
+                    || member.path().starts_with("/lib/d/"))
+        );
     }
 
     #[test]

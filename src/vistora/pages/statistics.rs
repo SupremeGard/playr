@@ -15,11 +15,11 @@ use gpui_kit::assets::IconName;
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::ActiveTheme as _;
-use gpui_kit::{div, App, IntoElement, ParentElement as _, Styled as _};
+use gpui_kit::{App, IntoElement, ParentElement as _, Styled as _, div};
 
-use crate::vistora::components::states::{empty_state_with_icon, loading_state, LoadState};
+use crate::vistora::components::states::{LoadState, empty_state_with_icon, loading_state};
 use crate::vistora::services::stats_service::{
-    format_tracked_duration, ActivityBucket, StatsSnapshot,
+    ActivityBucket, StatsSnapshot, format_tracked_duration,
 };
 
 /// Coverage caveat under the title: what the tracked numbers below

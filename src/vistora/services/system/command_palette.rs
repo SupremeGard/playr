@@ -24,8 +24,8 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
-use super::super::error::Result;
 use super::super::ProfileContext;
+use super::super::error::Result;
 use super::super::{profile_scoped_path, save_json_to};
 use crate::history;
 use crate::vistora::navigation::Page;
@@ -335,10 +335,10 @@ pub(crate) fn filter_commands<'a>(
     if query.is_empty() {
         let mut out: Vec<&PaletteCommand> = Vec::with_capacity(commands.len());
         for id in recent_ids {
-            if let Some(command) = commands.iter().find(|c| &c.id == id) {
-                if !out.iter().any(|seen| seen.id == command.id) {
-                    out.push(command);
-                }
+            if let Some(command) = commands.iter().find(|c| &c.id == id)
+                && !out.iter().any(|seen| seen.id == command.id)
+            {
+                out.push(command);
             }
         }
         let recent_ids_seen: Vec<String> = out.iter().map(|c| c.id.clone()).collect();
@@ -626,11 +626,11 @@ impl PaletteState {
 mod tests {
     use std::fs;
 
-    use super::super::super::{corrupt_backups, StateHomeGuard, STATE_HOME_ENV_LOCK};
+    use super::super::super::{STATE_HOME_ENV_LOCK, StateHomeGuard, corrupt_backups};
     use super::*;
     use crate::vistora::navigation::Page;
-    use crate::vistora::services::history_service::HistoryItem;
     use crate::vistora::services::MediaKind;
+    use crate::vistora::services::history_service::HistoryItem;
 
     fn history_item(title: &str, episode_label: Option<&str>) -> HistoryItem {
         HistoryItem {

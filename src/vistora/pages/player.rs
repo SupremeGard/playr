@@ -36,28 +36,28 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
+use gpui_kit::StyledImage as _;
 use gpui_kit::assets::IconName;
-use gpui_kit::base::{h_flex, v_flex, StyledExt as _};
-use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::spinner::Spinner;
+use gpui_kit::base::{StyledExt as _, h_flex, v_flex};
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::Disableable as _;
 use gpui_kit::component::Selectable as _;
 use gpui_kit::component::Sizable as _;
-use gpui_kit::StyledImage as _;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::spinner::Spinner;
 use gpui_kit::{
-    div, px, relative, rgb, AnyElement, App, Bounds, InteractiveElement as _, IntoElement,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels,
-    StatefulInteractiveElement as _, Styled as _, Window,
+    AnyElement, App, Bounds, InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels, StatefulInteractiveElement as _,
+    Styled as _, Window, div, px, relative, rgb,
 };
 
 use crate::vistora::components::states::{empty_state, empty_state_with_icon};
 use crate::vistora::player_ui_state::{
-    clamp_volume, current_chapter_index, display_fraction, display_position_secs,
-    format_audio_track_label, format_clock, format_speed_label, format_subtitle_offset,
-    next_chapter_target, prev_chapter_target, seek_controls_enabled, seek_fraction, seek_target,
-    up_next_label, PlayerCommand, PlayerUiState, SeekDragEvent, UpNextCard,
-    SUBTITLE_OFFSET_MAX_SECS, SUBTITLE_OFFSET_STEP_SECS,
+    PlayerCommand, PlayerUiState, SUBTITLE_OFFSET_MAX_SECS, SUBTITLE_OFFSET_STEP_SECS,
+    SeekDragEvent, UpNextCard, clamp_volume, current_chapter_index, display_fraction,
+    display_position_secs, format_audio_track_label, format_clock, format_speed_label,
+    format_subtitle_offset, next_chapter_target, prev_chapter_target, seek_controls_enabled,
+    seek_fraction, seek_target, up_next_label,
 };
 use crate::vistora::theme::PLAYER_BAR_SCRIM;
 
@@ -785,10 +785,10 @@ fn transport_controls(
     ];
     // Episode navigation (issue #36): Back, Prev?, Play, Next?, …
     let mut nav = episode_nav_buttons(state, on_command).into_iter();
-    if state.has_prev_episode {
-        if let Some(button) = nav.next() {
-            controls.insert(1, button);
-        }
+    if state.has_prev_episode
+        && let Some(button) = nav.next()
+    {
+        controls.insert(1, button);
     }
     if state.has_next_episode {
         let at = if state.has_prev_episode { 3 } else { 2 };
@@ -848,16 +848,18 @@ fn playback_controls(
     let transport_enabled = state.can_embed;
     let speed_handler = on_command.clone();
     let audio_handler = on_command.clone();
-    let mut controls = vec![Button::new("player-cycle-speed")
-        .ghost()
-        .small()
-        .label(format_speed_label(state.speed))
-        .tooltip("Playback speed (comma/period keys)")
-        .disabled(!transport_enabled)
-        .on_click(move |_, window, cx| {
-            speed_handler(PlayerCommand::CycleSpeed, window, cx);
-        })
-        .into_any_element()];
+    let mut controls = vec![
+        Button::new("player-cycle-speed")
+            .ghost()
+            .small()
+            .label(format_speed_label(state.speed))
+            .tooltip("Playback speed (comma/period keys)")
+            .disabled(!transport_enabled)
+            .on_click(move |_, window, cx| {
+                speed_handler(PlayerCommand::CycleSpeed, window, cx);
+            })
+            .into_any_element(),
+    ];
     if let Some(label) = format_audio_track_label(state.audio_track_count, state.audio_active) {
         controls.push(
             Button::new("player-cycle-audio-track")

@@ -22,12 +22,12 @@ use std::rc::Rc;
 use gpui_kit::assets::IconName;
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::base::{h_flex, v_flex};
+use gpui_kit::component::Sizable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputState};
-use gpui_kit::component::Sizable as _;
 use gpui_kit::component::{ActiveTheme as _, Icon};
 use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::{div, px, rems, App, Entity, IntoElement, ParentElement as _, Styled as _, Window};
+use gpui_kit::{App, Entity, IntoElement, ParentElement as _, Styled as _, Window, div, px, rems};
 
 use crate::vistora::components::sidebar::SelectHandler;
 use crate::vistora::navigation::Page;
@@ -180,7 +180,7 @@ pub(crate) fn render_header(
     on_select: SelectHandler,
     on_notifications: NotificationsHandler,
     cx: &mut App,
-) -> impl IntoElement {
+) -> impl IntoElement + use<> {
     let on_gear_select = Rc::clone(&on_select);
     let on_pill_select = Rc::clone(&on_select);
 

@@ -503,8 +503,7 @@ fn choose_file(files: &[Value], quality: Option<Height>) -> Option<Choice> {
 /// Browser user agent sent by every search engine. 1337x sits behind a
 /// bot check that refuses non-browser UAs outright; a plain browser UA at
 /// least gets the request considered, and the other engines ignore it.
-pub(crate) const USER_AGENT: &str =
-    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36";
+pub(crate) const USER_AGENT: &str = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36";
 
 /// Read a JSON document from `url`.
 fn get_json(url: &str) -> Result<Value> {

@@ -62,9 +62,10 @@ mod tests {
     #[test]
     fn temp_dir_is_per_process() {
         let dir = temp_dir();
-        assert!(dir
-            .to_string_lossy()
-            .contains(&std::process::id().to_string()));
+        assert!(
+            dir.to_string_lossy()
+                .contains(&std::process::id().to_string())
+        );
     }
 
     #[test]

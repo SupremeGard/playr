@@ -1061,10 +1061,10 @@ fn escape_js_string(input: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        build_embed_html, classify_embeddable, embed_plan, escape_html_attr, escape_html_text,
-        escape_js_string, is_browser_playable_container, known_container_token, mime_for,
         EmbedCapability, EmbedPlan, IPC_BACK, IPC_FULLSCREEN, IPC_NEXT_EPISODE, IPC_PREV_EPISODE,
-        IPC_SPEED_CYCLE,
+        IPC_SPEED_CYCLE, build_embed_html, classify_embeddable, embed_plan, escape_html_attr,
+        escape_html_text, escape_js_string, is_browser_playable_container, known_container_token,
+        mime_for,
     };
 
     #[test]
@@ -1308,7 +1308,7 @@ mod tests {
 
     #[test]
     fn embed_html_with_subtitles_injects_track_and_cue_style() {
-        use super::{build_embed_html_with_subtitles, SubtitleTrack};
+        use super::{SubtitleTrack, build_embed_html_with_subtitles};
         let track = SubtitleTrack {
             src: "file:///tmp/playr-torrent/x/subtitle.vtt".to_string(),
             lang: Some("en".to_string()),
@@ -1345,7 +1345,7 @@ mod tests {
 
     #[test]
     fn embed_html_subtitle_track_escapes_attributes_and_clamps_size() {
-        use super::{build_embed_html_with_subtitles, SubtitleTrack};
+        use super::{SubtitleTrack, build_embed_html_with_subtitles};
         let track = SubtitleTrack {
             src: "file:///tmp/a b\" injected=\"x.vtt".to_string(),
             lang: Some("en\" bad".to_string()),

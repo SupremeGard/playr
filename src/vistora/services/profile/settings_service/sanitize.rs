@@ -100,11 +100,7 @@ pub(crate) fn sanitize_subtitle_delay_secs(secs: f64) -> f64 {
         return 0.0;
     }
     let clamped = ((secs / 0.5).round() * 0.5).clamp(-10.0, 10.0);
-    if clamped == 0.0 {
-        0.0
-    } else {
-        clamped
-    }
+    if clamped == 0.0 { 0.0 } else { clamped }
 }
 
 /// The quality cap unchanged when it is a usable vertical-pixel cap.
@@ -130,7 +126,7 @@ pub(super) fn normalized_optional(value: Option<&String>) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use serde_json::{json, Value};
+    use serde_json::{Value, json};
 
     use super::super::super::super::catalog_service::CatalogFilters;
     use super::super::super::super::playback_decision::PlaybackMode;

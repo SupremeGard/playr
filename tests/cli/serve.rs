@@ -1,7 +1,7 @@
 //! `--serve` tests: printed URL/path and PID lines, dry-run
 //! plans, mode-conflict errors, and SIGTERM cleanup.
 
-use super::common::{fake_catalog, logging_player, playr, script, SINTEL_FILES, TWO_MATCHES};
+use super::common::{SINTEL_FILES, TWO_MATCHES, fake_catalog, logging_player, playr, script};
 use predicates::prelude::*;
 use std::path::PathBuf;
 

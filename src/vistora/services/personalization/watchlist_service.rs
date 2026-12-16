@@ -8,12 +8,12 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
-use super::super::error::Result;
 use super::super::MediaRef;
 use super::super::ProfileContext;
-use super::super::{kind_label_for, MediaKind};
+use super::super::error::Result;
+use super::super::{MediaKind, kind_label_for};
 use super::super::{profile_scoped_path, save_json_to};
 use crate::history;
 
@@ -211,7 +211,7 @@ mod tests {
     use std::fs;
 
     use super::super::super::error::ServiceError;
-    use super::super::super::{corrupt_backups, StateHomeGuard, STATE_HOME_ENV_LOCK};
+    use super::super::super::{STATE_HOME_ENV_LOCK, StateHomeGuard, corrupt_backups};
     use super::*;
 
     #[test]

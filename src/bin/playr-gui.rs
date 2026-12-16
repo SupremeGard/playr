@@ -355,17 +355,17 @@ fn history_args() -> Vec<String> {
 /// season/episode (best match, no `--pick`). An episode entry missing
 /// its season/episode falls back to playing the title directly.
 fn history_play_args(entry: &HistoryEntry) -> Vec<String> {
-    if entry.kind == "episode" {
-        if let (Some(season), Some(episode)) = (entry.season, entry.episode) {
-            return vec![
-                "find".to_owned(),
-                entry.title.clone(),
-                "--season".to_owned(),
-                season.to_string(),
-                "--episode".to_owned(),
-                episode.to_string(),
-            ];
-        }
+    if entry.kind == "episode"
+        && let (Some(season), Some(episode)) = (entry.season, entry.episode)
+    {
+        return vec![
+            "find".to_owned(),
+            entry.title.clone(),
+            "--season".to_owned(),
+            season.to_string(),
+            "--episode".to_owned(),
+            episode.to_string(),
+        ];
     }
     vec![entry.title.clone()]
 }
@@ -544,18 +544,19 @@ fn primary_text(m: &Match) -> String {
 /// Secondary row text: engine, quality and seeds, omitting absent parts.
 fn secondary_text(m: &Match) -> String {
     let mut parts: Vec<String> = Vec::new();
-    if let Some(engine) = &m.engine {
-        if !engine.is_empty() {
-            parts.push(engine.clone());
-        }
+    if let Some(engine) = &m.engine
+        && !engine.is_empty()
+    {
+        parts.push(engine.clone());
     }
     if let Some(quality) = m.quality {
         parts.push(format!("{quality}p"));
     }
-    if let Some(identifier) = &m.identifier {
-        if m.source == "archive" && !identifier.is_empty() {
-            parts.push(identifier.clone());
-        }
+    if let Some(identifier) = &m.identifier
+        && m.source == "archive"
+        && !identifier.is_empty()
+    {
+        parts.push(identifier.clone());
     }
     parts.push(format!("seeds {}", m.seeds));
     parts.join(" · ")
@@ -1314,12 +1315,14 @@ mod tests {
     fn params_from_fields_rejects_episode_without_season() {
         assert!(params_from_fields(None, "", "2").is_err());
         assert!(params_from_fields(None, "0", "2").is_err());
-        assert!(validate_params(&SearchParams {
-            quality: None,
-            season: None,
-            episode: Some(2),
-        })
-        .is_err());
+        assert!(
+            validate_params(&SearchParams {
+                quality: None,
+                season: None,
+                episode: Some(2),
+            })
+            .is_err()
+        );
         assert!(validate_params(&sample_params()).is_ok());
         assert!(validate_params(&SearchParams::default()).is_ok());
     }

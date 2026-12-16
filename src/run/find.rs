@@ -12,7 +12,7 @@ use crate::cli::{Cli, FindArgs};
 use crate::engine::SearchContext;
 use crate::error::{Error, Result};
 use crate::history::SubtitlePref;
-use crate::media::{is_magnet, FormatSpec};
+use crate::media::{FormatSpec, is_magnet};
 use crate::player::Player;
 use crate::search::{self, Hit};
 use crate::ytdlp::YtDlp;

@@ -84,26 +84,26 @@ fn series_display_title(media: &MediaRef) -> String {
         }
     };
     let parsed = crate::release::parse(&stem);
-    if parsed.episode.is_some() || parsed.season.is_some() {
-        if let Some(title) = meaningful(&parsed.clean_title, &stem) {
-            return title;
-        }
+    if (parsed.episode.is_some() || parsed.season.is_some())
+        && let Some(title) = meaningful(&parsed.clean_title, &stem)
+    {
+        return title;
     }
     if let Some(parent) = path.parent() {
         let parent_name = parent
             .file_name()
             .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
         let parent_parsed = crate::release::parse(&parent_name);
-        if parent_parsed.season.is_some() && parent_parsed.episode.is_none() {
-            if let Some(grandparent_name) = parent
+        if parent_parsed.season.is_some()
+            && parent_parsed.episode.is_none()
+            && let Some(grandparent_name) = parent
                 .parent()
                 .and_then(|dir| dir.file_name())
                 .map(|name| name.to_string_lossy().into_owned())
-            {
-                let cleaned = crate::release::parse(&grandparent_name).clean_title;
-                if let Some(title) = meaningful(&cleaned, &grandparent_name) {
-                    return title;
-                }
+        {
+            let cleaned = crate::release::parse(&grandparent_name).clean_title;
+            if let Some(title) = meaningful(&cleaned, &grandparent_name) {
+                return title;
             }
         }
     }
@@ -185,13 +185,13 @@ pub(crate) fn group_local_library(
                 (Some(_), Some(_)) => Some(crate::util::normalize(&series_display_title(media))),
                 _ => None,
             });
-        if let Some(key) = key {
-            if let Some(series) = series_by_key.get(&key) {
-                if emitted.insert(key) {
-                    entries.push(LocalLibraryEntry::Series(Box::new(series.clone())));
-                }
-                continue;
+        if let Some(key) = key
+            && let Some(series) = series_by_key.get(&key)
+        {
+            if emitted.insert(key) {
+                entries.push(LocalLibraryEntry::Series(Box::new(series.clone())));
             }
+            continue;
         }
         entries.push(LocalLibraryEntry::Single(Box::new(media.clone())));
     }
@@ -265,7 +265,7 @@ fn build_local_series(
 mod tests {
     use std::time::SystemTime;
 
-    use super::{group_local_library, LocalLibraryEntry};
+    use super::{LocalLibraryEntry, group_local_library};
     use crate::vistora::services::{MediaKind, MediaRef};
 
     fn dup_ref(
@@ -393,8 +393,10 @@ mod tests {
             2,
             "a season-only pack plus one episode never manufacture a series"
         );
-        assert!(entries
-            .iter()
-            .all(|entry| matches!(entry, LocalLibraryEntry::Single(_))));
+        assert!(
+            entries
+                .iter()
+                .all(|entry| matches!(entry, LocalLibraryEntry::Single(_)))
+        );
     }
 }

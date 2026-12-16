@@ -11,24 +11,24 @@
 use gpui_kit::assets::IconName;
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::base::{h_flex, v_flex};
-use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::Sizable as _;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::{
-    div, rems, AnyElement, App, IntoElement, ParentElement as _, Styled as _, StyledImage as _,
+    AnyElement, App, IntoElement, ParentElement as _, Styled as _, StyledImage as _, div, rems,
 };
 use gpui_kit::{InteractiveElement as _, StatefulInteractiveElement as _};
 
 use crate::vistora::components::poster_card::{
-    cream_button, format_runtime_secs, media_from_title, poster_card, OpenHandler, PlayHandler,
-    WatchlistHandler,
+    OpenHandler, PlayHandler, WatchlistHandler, cream_button, format_runtime_secs,
+    media_from_title, poster_card,
 };
-use crate::vistora::components::states::{empty_state_with_icon, loading_state, LoadState};
+use crate::vistora::components::states::{LoadState, empty_state_with_icon, loading_state};
 use crate::vistora::services::history_service::{
-    format_position, hero_match, is_in_progress, progress_fraction, HistoryItem,
+    HistoryItem, format_position, hero_match, is_in_progress, progress_fraction,
 };
-use crate::vistora::services::stats_service::{format_tracked_duration, StatsSnapshot};
+use crate::vistora::services::stats_service::{StatsSnapshot, format_tracked_duration};
 use crate::vistora::services::{MediaKind, MediaRef};
 
 /// Page heading block (B7d frame): amber eyebrow, 30px title, muted

@@ -8,12 +8,12 @@ use std::rc::Rc;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::base::v_flex;
-use gpui_kit::base::{h_flex, StyledExt as _};
-use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
+use gpui_kit::base::{StyledExt as _, h_flex};
 use gpui_kit::component::Sizable as _;
+use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
 use gpui_kit::component::{ActiveTheme as _, Icon};
 use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::{div, AnyElement, IntoElement, ParentElement as _, RenderOnce, Styled as _, Window};
+use gpui_kit::{AnyElement, IntoElement, ParentElement as _, RenderOnce, Styled as _, Window, div};
 use gpui_kit::{InteractiveElement as _, StatefulInteractiveElement as _, StyledImage as _};
 
 use crate::vistora::services::history_service::format_position;

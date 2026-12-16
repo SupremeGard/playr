@@ -4,11 +4,11 @@ use tracing::debug;
 
 use super::super::super::ProfileContext;
 use super::cache::{
-    api_key, get_json, key_fingerprint, list_cache, with_api_key, CacheKey, LIST_TTL,
+    CacheKey, LIST_TTL, api_key, get_json, key_fingerprint, list_cache, with_api_key,
 };
 use super::model::{
-    normalize_media_type, normalize_page, parse_page, parse_person_results, parse_results,
-    TmdbPage, TmdbTitle, API_BASE,
+    API_BASE, TmdbPage, TmdbTitle, normalize_media_type, normalize_page, parse_page,
+    parse_person_results, parse_results,
 };
 use crate::search::percent_encode;
 
@@ -273,9 +273,9 @@ mod tests {
         let plain = search_url("movie", "Dune", None, "KEY");
         assert!(!plain.contains("year="), "{plain}");
         assert_eq!(
-                plain,
-                "https://api.themoviedb.org/3/search/movie?query=Dune&include_adult=false&page=1&api_key=KEY"
-            );
+            plain,
+            "https://api.themoviedb.org/3/search/movie?query=Dune&include_adult=false&page=1&api_key=KEY"
+        );
     }
 
     #[test]

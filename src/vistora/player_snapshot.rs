@@ -4,7 +4,7 @@
 
 use std::time::{Duration, Instant};
 
-use super::player_ui_state::{clamp_speed, PlayerUiState};
+use super::player_ui_state::{PlayerUiState, clamp_speed};
 use super::services::playback_decision::{self, FallbackReason, MediaErrorKind};
 
 /// The activity instant implied by a JS-reported idle duration:
@@ -28,10 +28,9 @@ pub(crate) fn activity_instant_from_idle(now: Instant, idle_ms: f64) -> Option<I
 pub(crate) fn fold_page_activity(last_activity: &mut Instant, idle_ms: Option<f64>) {
     if let Some(activity) =
         idle_ms.and_then(|idle| activity_instant_from_idle(Instant::now(), idle))
+        && activity > *last_activity
     {
-        if activity > *last_activity {
-            *last_activity = activity;
-        }
+        *last_activity = activity;
     }
 }
 
@@ -372,19 +371,20 @@ pub(crate) fn reconcile_player_snapshot_fields(
     // its element defaults (vol/rate 1.0) must not overwrite the
     // seeded UI state; the next snapshot reconciles normally.
     if sync_prefs {
-        if let Some(volume) = snapshot.volume {
-            if volume.is_finite() {
-                state.volume = volume.clamp(0.0, 1.0);
-            }
+        if let Some(volume) = snapshot.volume
+            && volume.is_finite()
+        {
+            state.volume = volume.clamp(0.0, 1.0);
         }
         if let Some(muted) = snapshot.muted {
             state.muted = muted;
         }
-        if let Some(new_rate) = snapshot.rate {
-            if new_rate.is_finite() && new_rate > 0.0 {
-                *rate = new_rate;
-                state.speed = clamp_speed(new_rate);
-            }
+        if let Some(new_rate) = snapshot.rate
+            && new_rate.is_finite()
+            && new_rate > 0.0
+        {
+            *rate = new_rate;
+            state.speed = clamp_speed(new_rate);
         }
         if let Some(count) = snapshot.audio_count {
             state.audio_track_count = count;

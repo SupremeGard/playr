@@ -5,7 +5,10 @@
     clippy::doc_markdown,
     reason = "crate docs are the README: user-facing prose (tool proper nouns), not API doc comments"
 )]
-#![forbid(unsafe_code)]
+// deny (not forbid) so edition 2024's unsafe env mutation gets narrow,
+// reasoned `#[expect(unsafe_code)]` exceptions at the few audited sites;
+// every other unsafe block still fails the build.
+#![deny(unsafe_code)]
 #![warn(missing_docs)]
 
 // Intended public surface (issue #104): `cli`, `error`, `media`,

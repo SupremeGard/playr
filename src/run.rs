@@ -11,7 +11,7 @@ use tracing::debug;
 use crate::cli::{Cli, Command as CliCommand, FindArgs};
 use crate::error::{Error, Result};
 use crate::library;
-use crate::media::{is_magnet, FormatSpec};
+use crate::media::{FormatSpec, is_magnet};
 use crate::player::Player;
 
 mod doctor;

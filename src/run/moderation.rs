@@ -160,19 +160,17 @@ pub(super) fn local_path_texts(path: &str) -> Vec<String> {
     if let Some(stem) = path
         .file_stem()
         .map(|stem| stem.to_string_lossy().into_owned())
+        && !stem.is_empty()
     {
-        if !stem.is_empty() {
-            texts.push(stem);
-        }
+        texts.push(stem);
     }
     if let Some(parent) = path
         .parent()
         .and_then(std::path::Path::file_name)
         .map(|name| name.to_string_lossy().into_owned())
+        && !parent.is_empty()
     {
-        if !parent.is_empty() {
-            texts.push(parent);
-        }
+        texts.push(parent);
     }
     texts
 }
@@ -567,12 +565,14 @@ mod tests {
         // A resolved title blocks even behind a benign URL (the
         // helper accepts a title when a resolver surfaces one; the
         // current probe API passes `None`).
-        assert!(resolved_moderation_detail(
-            false,
-            "https://cdn.example.com/clip.mp4",
-            Some("Hot Porn Stars"),
-        )
-        .is_some());
+        assert!(
+            resolved_moderation_detail(
+                false,
+                "https://cdn.example.com/clip.mp4",
+                Some("Hot Porn Stars"),
+            )
+            .is_some()
+        );
         // Benign resolved URL + title allow; the admin-gated
         // `allow_adult` (already effective-gated by the caller)
         // allows anything.

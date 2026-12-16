@@ -4,14 +4,14 @@
 
 use std::rc::Rc;
 
-use gpui_kit::base::{h_flex, StyledExt as _};
+use gpui_kit::base::{StyledExt as _, h_flex};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::Input;
 use gpui_kit::component::{ActiveTheme as _, Sizable as _};
-use gpui_kit::{div, App, IntoElement, ParentElement as _, Styled as _};
+use gpui_kit::{App, IntoElement, ParentElement as _, Styled as _, div};
 
 use super::profiles::{ProfileAction, ProfileActionHandler, ProfilesSection};
-use super::storage::{storage_button, StorageAction, StorageConfirm, StorageSection};
+use super::storage::{StorageAction, StorageConfirm, StorageSection, storage_button};
 
 /// Variant for [`action_button`]: the commit action of a panel is
 /// primary, ordinary dismissals are ghost, and an irreversible

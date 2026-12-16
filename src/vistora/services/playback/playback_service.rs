@@ -20,7 +20,7 @@ use std::thread;
 use crate::cli::Cli;
 use crate::embedded::VpnPolicy;
 
-use super::super::playback_decision::{assess, CompatStatus};
+use super::super::playback_decision::{CompatStatus, assess};
 
 /// A typed playback request leaving the UI.
 #[derive(Debug, Clone, PartialEq)]
@@ -669,43 +669,43 @@ pub(crate) fn serve_title(
             None => {}
         }
 
-        if had_torrent_hits {
-            if let Ok(archive_hits) = crate::engine::search_archive(&context, &query) {
-                match try_hits(
-                    &archive_hits,
-                    quality,
-                    season,
-                    episode,
-                    request.vpn_iface.as_deref(),
-                    request.vpn_policy,
-                    context.allow_adult,
-                    &subtitles,
-                    &mut vpn_checked,
-                    &mut fallback_url,
-                    &mut last_error,
-                ) {
-                    Some(AcceptedHit::Served(served)) => {
-                        hold_served(title, *served, on_done);
-                        return;
-                    }
-                    Some(AcceptedHit::Direct(url)) => {
-                        on_done(ServeOutcome::Serving {
-                            title,
-                            url,
-                            subtitle_path: None,
-                            subtitle_lang: None,
-                            subtitle_error: None,
-                            close: ServeCloseHandle::none(),
-                            live_stats: None,
-                        });
-                        return;
-                    }
-                    Some(AcceptedHit::Fatal(error)) => {
-                        on_done(ServeOutcome::Failed { title, error });
-                        return;
-                    }
-                    None => {}
+        if had_torrent_hits
+            && let Ok(archive_hits) = crate::engine::search_archive(&context, &query)
+        {
+            match try_hits(
+                &archive_hits,
+                quality,
+                season,
+                episode,
+                request.vpn_iface.as_deref(),
+                request.vpn_policy,
+                context.allow_adult,
+                &subtitles,
+                &mut vpn_checked,
+                &mut fallback_url,
+                &mut last_error,
+            ) {
+                Some(AcceptedHit::Served(served)) => {
+                    hold_served(title, *served, on_done);
+                    return;
                 }
+                Some(AcceptedHit::Direct(url)) => {
+                    on_done(ServeOutcome::Serving {
+                        title,
+                        url,
+                        subtitle_path: None,
+                        subtitle_lang: None,
+                        subtitle_error: None,
+                        close: ServeCloseHandle::none(),
+                        live_stats: None,
+                    });
+                    return;
+                }
+                Some(AcceptedHit::Fatal(error)) => {
+                    on_done(ServeOutcome::Failed { title, error });
+                    return;
+                }
+                None => {}
             }
         }
 
@@ -908,8 +908,8 @@ mod tests {
     use clap::Parser as _;
 
     use super::{
-        cli_for_request, final_serve_outcome, remember_fallback, served_disposition, start_args,
-        PlayRequest, ServeOutcome, ServedDisposition,
+        PlayRequest, ServeOutcome, ServedDisposition, cli_for_request, final_serve_outcome,
+        remember_fallback, served_disposition, start_args,
     };
     use crate::cli::Cli;
 

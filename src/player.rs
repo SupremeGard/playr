@@ -765,15 +765,21 @@ mod tests {
 
     #[test]
     fn exe_suffixed_paths_still_sniff_as_mpv_and_vlc() {
-        assert!(Player::parse(r"C:\mpv\mpv.exe")
-            .expect("valid spec")
-            .is_mpv());
-        assert!(Player::parse(r"C:\VideoLAN\VLC\vlc.exe")
-            .expect("valid spec")
-            .is_vlc());
-        assert!(!Player::parse(r"C:\tools\other.exe")
-            .expect("valid spec")
-            .is_vlc());
+        assert!(
+            Player::parse(r"C:\mpv\mpv.exe")
+                .expect("valid spec")
+                .is_mpv()
+        );
+        assert!(
+            Player::parse(r"C:\VideoLAN\VLC\vlc.exe")
+                .expect("valid spec")
+                .is_vlc()
+        );
+        assert!(
+            !Player::parse(r"C:\tools\other.exe")
+                .expect("valid spec")
+                .is_vlc()
+        );
     }
 
     #[test]

@@ -95,32 +95,33 @@ pub(super) fn pipe(
     // whose producer failed with a held-back outdated segment retries;
     // that segment stays suppressed then, and the retry's stderr streams
     // live on its own.
-    if attempt.result.is_ok() && attempt.producer_failed {
-        if let Some(segment) = &attempt.outdated_segment {
-            if heal_outdated(cli, ytdlp, segment)? {
-                debug!("retrying --pipe once with a freshly provisioned yt-dlp");
-                // The healed binary may resolve different URLs than
-                // the pre-probe saw: re-gate its merge-selector probe
-                // (the producer's selector) before retrying.
-                gate_best_effort_probe(cli, ytdlp.probe_with_selector(target, &spec.merge()))?;
-                let retry = pipe_attempt(cli, player, ytdlp, spec, target, start_secs);
-                return retry.result;
-            }
-            // No heal: the held-back segment never reached the terminal
-            // during streaming, so print it once now (already trimmed).
-            eprintln!("{segment}");
-            return attempt.result;
+    if attempt.result.is_ok()
+        && attempt.producer_failed
+        && let Some(segment) = &attempt.outdated_segment
+    {
+        if heal_outdated(cli, ytdlp, segment)? {
+            debug!("retrying --pipe once with a freshly provisioned yt-dlp");
+            // The healed binary may resolve different URLs than
+            // the pre-probe saw: re-gate its merge-selector probe
+            // (the producer's selector) before retrying.
+            gate_best_effort_probe(cli, ytdlp.probe_with_selector(target, &spec.merge()))?;
+            let retry = pipe_attempt(cli, player, ytdlp, spec, target, start_secs);
+            return retry.result;
         }
+        // No heal: the held-back segment never reached the terminal
+        // during streaming, so print it once now (already trimmed).
+        eprintln!("{segment}");
+        return attempt.result;
     }
 
-    if attempt.result.is_err() {
-        if let Some(segment) = &attempt.outdated_segment {
-            // Consumer failure wins (unchanged): the marker is
-            // debug-logged, then shown once so the producer error
-            // stays visible before the player error is returned.
-            debug!("yt-dlp stream failed outdated after the player failed; not retrying");
-            eprintln!("{segment}");
-        }
+    if attempt.result.is_err()
+        && let Some(segment) = &attempt.outdated_segment
+    {
+        // Consumer failure wins (unchanged): the marker is
+        // debug-logged, then shown once so the producer error
+        // stays visible before the player error is returned.
+        debug!("yt-dlp stream failed outdated after the player failed; not retrying");
+        eprintln!("{segment}");
     }
     attempt.result
 }

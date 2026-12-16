@@ -52,9 +52,9 @@
 
 use std::collections::HashSet;
 
-use super::super::catalog_service::{effective_id, CatalogFilters, KindFilter};
-use super::super::library_service::{clean_title_for_lookup, DuplicateKindFamily};
 use super::super::MediaRef;
+use super::super::catalog_service::{CatalogFilters, KindFilter, effective_id};
+use super::super::library_service::{DuplicateKindFamily, clean_title_for_lookup};
 
 /// Which broad kind a query asks for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -494,17 +494,16 @@ fn extract_years(
             continue;
         }
         let core = cores[index].clone();
-        if let Some(year) = year_of_core(&core) {
-            if let Some((next, from, to)) = detached_range_at(tokens, cores, consumed, index, year)
-            {
-                set_year_from(query, from);
-                set_year_to(query, to);
-                for slot in &mut consumed[index..next] {
-                    *slot = true;
-                }
-                index = next;
-                continue;
+        if let Some(year) = year_of_core(&core)
+            && let Some((next, from, to)) = detached_range_at(tokens, cores, consumed, index, year)
+        {
+            set_year_from(query, from);
+            set_year_to(query, to);
+            for slot in &mut consumed[index..next] {
+                *slot = true;
             }
+            index = next;
+            continue;
         }
         if let Some((from, to)) = range_of_core(&core) {
             set_year_from(query, from);
@@ -829,8 +828,8 @@ pub(crate) fn group_search_results(results: &[MediaRef]) -> Vec<SearchGroup> {
 #[cfg(test)]
 mod tests {
     use super::{
-        group_search_results, merge_search_results, translate, QueryKind, SearchGroup,
-        StructuredQuery,
+        QueryKind, SearchGroup, StructuredQuery, group_search_results, merge_search_results,
+        translate,
     };
     use crate::vistora::services::catalog_service::{CatalogFilters, KindFilter};
     use crate::vistora::services::{MediaKind, MediaRef};

@@ -285,16 +285,15 @@ fn parse_srt(normalized: &str) -> Vec<Cue> {
         if block.is_empty() {
             return;
         }
-        if let Some(pos) = block.iter().position(|line| line.contains("-->")) {
-            if let Some((start_ms, end_ms)) = parse_timing_line(block[pos]) {
-                if let Some(text) = clean_cue_text(&block[pos + 1..].join("\n")) {
-                    cues.push(Cue {
-                        start_ms,
-                        end_ms,
-                        text,
-                    });
-                }
-            }
+        if let Some(pos) = block.iter().position(|line| line.contains("-->"))
+            && let Some((start_ms, end_ms)) = parse_timing_line(block[pos])
+            && let Some(text) = clean_cue_text(&block[pos + 1..].join("\n"))
+        {
+            cues.push(Cue {
+                start_ms,
+                end_ms,
+                text,
+            });
         }
         block.clear();
     };
@@ -645,14 +644,18 @@ mod tests {
     #[test]
     fn format_is_sniffed_when_extension_is_unknown() {
         let srt = "1\n00:00:01,000 --> 00:00:02,000\nSniffed\n";
-        assert!(convert_to_webvtt(srt, "m.bin")
-            .expect("srt sniffed")
-            .contains("Sniffed"));
+        assert!(
+            convert_to_webvtt(srt, "m.bin")
+                .expect("srt sniffed")
+                .contains("Sniffed")
+        );
         let ass =
             "[Events]\nFormat: Start, End, Text\nDialogue: 0:00:01.00,0:00:02.00,Sniffed ass\n";
-        assert!(convert_to_webvtt(ass, "m.bin")
-            .expect("ass sniffed")
-            .contains("Sniffed ass"));
+        assert!(
+            convert_to_webvtt(ass, "m.bin")
+                .expect("ass sniffed")
+                .contains("Sniffed ass")
+        );
     }
 
     #[test]

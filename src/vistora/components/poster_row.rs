@@ -3,12 +3,12 @@
 
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::base::{h_flex, v_flex};
-use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::ActiveTheme as _;
-use gpui_kit::{div, App, IntoElement, ParentElement as _, Styled as _};
+use gpui_kit::component::scroll::ScrollableElement as _;
+use gpui_kit::{App, IntoElement, ParentElement as _, Styled as _, div};
 use gpui_kit::{InteractiveElement as _, StatefulInteractiveElement as _};
 
-use super::poster_card::{poster_card, OpenHandler, PlayHandler, WatchlistHandler};
+use super::poster_card::{OpenHandler, PlayHandler, WatchlistHandler, poster_card};
 use crate::vistora::services::MediaRef;
 
 /// Render a titled, horizontally scrolling row of poster cards.

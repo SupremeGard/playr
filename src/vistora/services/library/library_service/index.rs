@@ -37,11 +37,11 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
-use super::super::super::error::Result;
 use super::super::super::ProfileContext;
-use super::super::super::{profile_scoped_path, save_json_to, ExternalIds, MediaKind, MediaRef};
+use super::super::super::error::Result;
+use super::super::super::{ExternalIds, MediaKind, MediaRef, profile_scoped_path, save_json_to};
 use crate::history;
 
 /// On-disk format version written as `"version"` in the JSON. A file
@@ -492,8 +492,8 @@ mod tests {
 
     use super::super::super::super::error::ServiceError;
     use super::{
-        load, load_from, save, save_to, stamp_of, time_of, CachedMedia, IndexEntry, LibraryIndex,
-        ProfileContext, INDEX_FILE_NAME, INDEX_FORMAT_VERSION,
+        CachedMedia, INDEX_FILE_NAME, INDEX_FORMAT_VERSION, IndexEntry, LibraryIndex,
+        ProfileContext, load, load_from, save, save_to, stamp_of, time_of,
     };
     use crate::history;
     use crate::vistora::services::MediaKind;
@@ -548,18 +548,26 @@ mod tests {
         // Lookup is stamp-exact; any drift is a miss.
         let hit = loaded.lookup("/lib/Bravo (2002).mkv", 1_700_000_000, 123, 42);
         assert!(hit.is_some());
-        assert!(loaded
-            .lookup("/lib/Bravo (2002).mkv", 1_700_000_001, 123, 42)
-            .is_none());
-        assert!(loaded
-            .lookup("/lib/Bravo (2002).mkv", 1_700_000_000, 124, 42)
-            .is_none());
-        assert!(loaded
-            .lookup("/lib/Bravo (2002).mkv", 1_700_000_000, 123, 43)
-            .is_none());
-        assert!(loaded
-            .lookup("/lib/Missing.mkv", 1_700_000_000, 123, 42)
-            .is_none());
+        assert!(
+            loaded
+                .lookup("/lib/Bravo (2002).mkv", 1_700_000_001, 123, 42)
+                .is_none()
+        );
+        assert!(
+            loaded
+                .lookup("/lib/Bravo (2002).mkv", 1_700_000_000, 124, 42)
+                .is_none()
+        );
+        assert!(
+            loaded
+                .lookup("/lib/Bravo (2002).mkv", 1_700_000_000, 123, 43)
+                .is_none()
+        );
+        assert!(
+            loaded
+                .lookup("/lib/Missing.mkv", 1_700_000_000, 123, 42)
+                .is_none()
+        );
 
         // Rebuild uses the current path spelling and mark available.
         let media = hit

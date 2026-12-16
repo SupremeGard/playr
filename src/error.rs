@@ -88,7 +88,9 @@ pub enum Error {
     StreamNeedsMerge,
 
     /// `--next`/`--continue` was given but no episode has been watched yet.
-    #[error("no watched episode to continue from\n  play a series episode first (e.g. playr \"show s01e01\")")]
+    #[error(
+        "no watched episode to continue from\n  play a series episode first (e.g. playr \"show s01e01\")"
+    )]
     NoWatchHistory,
 
     /// `--next` reached the end of a series (per episode metadata).
@@ -261,7 +263,9 @@ pub enum Error {
 
     /// No peer served the torrent metadata within the timeout: the
     /// copy is almost certainly dead (stale seed counts are common).
-    #[error("torrent failed: timed out waiting for torrent metadata (no peer served it; the copy may be dead)")]
+    #[error(
+        "torrent failed: timed out waiting for torrent metadata (no peer served it; the copy may be dead)"
+    )]
     TorrentMetadataTimeout,
 
     /// The torrent resolved, but carries no playable video file.
@@ -287,7 +291,9 @@ pub enum Error {
 
     /// This build was compiled without the `embedded-torrent` feature,
     /// so magnet links cannot be played.
-    #[error("torrent failed: this build has no embedded torrent engine (rebuild with the default `embedded-torrent` feature)")]
+    #[error(
+        "torrent failed: this build has no embedded torrent engine (rebuild with the default `embedded-torrent` feature)"
+    )]
     EmbeddedTorrentDisabled,
 
     /// The player exited with a non-zero status.
@@ -572,10 +578,12 @@ mod tests {
             Error::TorrentMetadataTimeout.to_string(),
             "torrent failed: timed out waiting for torrent metadata (no peer served it; the copy may be dead)"
         );
-        assert!(Error::TorrentVpnDown {
-            wanted: "wg0".to_string()
-        }
-        .is_usage());
+        assert!(
+            Error::TorrentVpnDown {
+                wanted: "wg0".to_string()
+            }
+            .is_usage()
+        );
         assert_eq!(
             Error::NoWatchHistory.to_string(),
             "no watched episode to continue from\n  play a series episode first (e.g. playr \"show s01e01\")"
@@ -590,12 +598,14 @@ mod tests {
             .to_string(),
             "no next episode after \"Dark\" S03E08 (the series has ended)"
         );
-        assert!(!Error::SeriesFinished {
-            title: "Dark".to_string(),
-            season: 3,
-            episode: 8,
-        }
-        .is_usage());
+        assert!(
+            !Error::SeriesFinished {
+                title: "Dark".to_string(),
+                season: 3,
+                episode: 8,
+            }
+            .is_usage()
+        );
         assert_eq!(
             Error::NoWatchHistory.exit_code(),
             ExitCode::from(EXIT_USAGE)

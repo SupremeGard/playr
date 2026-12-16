@@ -9,7 +9,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
 use super::super::ProfileContext;
-use super::super::{kind_label_for, MediaKind, MediaRef};
+use super::super::{MediaKind, MediaRef, kind_label_for};
 use crate::history::{self, HistoryKind};
 use crate::vistora::services::catalog_service::{watched_key_title, watched_key_tmdb};
 
@@ -1138,11 +1138,13 @@ mod tests {
         series_row.kind = MediaKind::Episode;
         assert!(hero_match(&series_row, &pool).is_none());
         // No pool match -> monogram fallback (no borrowed artwork).
-        assert!(hero_match(
-            &history_item("Unrelated", "movie", None, None, None, None),
-            &pool
-        )
-        .is_none());
+        assert!(
+            hero_match(
+                &history_item("Unrelated", "movie", None, None, None, None),
+                &pool
+            )
+            .is_none()
+        );
         // A blank title can never match (and normalize("") is empty).
         assert!(hero_match(&history_item("   ", "movie", None, None, None, None), &pool).is_none());
     }
@@ -1256,7 +1258,7 @@ mod tests {
     #[test]
     fn played_entry_with_pref_carries_pref_and_derived_coords() {
         use crate::history::{HistoryKind, SubtitlePref};
-        use crate::vistora::services::history_service::{play_entry_with_facts, PlayFacts};
+        use crate::vistora::services::history_service::{PlayFacts, play_entry_with_facts};
         // Explicit language pref on an episode play: pref lands on
         // the episode entry with the played media's metadata.
         let entry = play_entry_with_facts(

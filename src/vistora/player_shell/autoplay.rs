@@ -7,15 +7,15 @@
 use std::time::Instant;
 
 use super::super::app::{
-    up_next_arm_action, up_next_should_play_now, up_next_tick, UpNextDecision, UpNextPending,
-    UpNextTick,
+    UpNextDecision, UpNextPending, UpNextTick, up_next_arm_action, up_next_should_play_now,
+    up_next_tick,
 };
 use super::super::details_state::EpisodesState;
 use super::super::player_ui_state::{PlayerUiState, UpNextCard};
 use super::super::services::episode_service::{self, SeriesEpisodes};
 use super::super::services::settings_service;
 use super::super::services::{MediaKind, MediaRef};
-use super::{serve_generation_is_current, PlayerShellState};
+use super::{PlayerShellState, serve_generation_is_current};
 
 /// Outcome of [`PlayerShellState::arm_up_next`] (issue #84).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -3,26 +3,25 @@
 //! the label helpers those rows (and the retained hash toggle in
 //! `general`) display.
 
-use gpui_kit::base::{h_flex, StyledExt as _};
+use gpui_kit::base::{StyledExt as _, h_flex};
 use gpui_kit::component::button::Button;
 use gpui_kit::component::input::InputState;
 use gpui_kit::component::{ActiveTheme as _, Sizable as _};
-use gpui_kit::{div, App, Entity, IntoElement, ParentElement as _, ScrollAnchor, Styled as _};
+use gpui_kit::{App, Entity, IntoElement, ParentElement as _, ScrollAnchor, Styled as _, div};
 
 use crate::vistora::player_ui_state::format_subtitle_offset;
 use crate::vistora::services::settings_service::{
-    sanitize_autoplay_countdown_secs, sanitize_subtitle_size, UserSettings,
+    UserSettings, sanitize_autoplay_countdown_secs, sanitize_subtitle_size,
 };
 
-use super::section;
 use super::SettingsHandler;
+use super::section;
 
 /// Per-section help, split out of the former single help paragraph;
 /// every factual claim from it is preserved under its owning section.
 pub(super) const PLAYBACK_HELP: &str = "Player may embed arguments (e.g. “mpv --fs”; split on whitespace, so quoted paths with spaces will break). Quality cycles Auto → 720p → 1080p → 2160p. Playback cycles Integrated only → Integrated + VLC fallback → Always external: the integrated player plays first, VLC is only offered when the integrated player can’t play the stream, and Always external is the compatibility mode that always launches the external player. Autoplay next episode applies to integrated playback only and plays the verified next episode when playback ends. On Linux, PLAYR_VISTORA_WAYLAND=1 opts into a native Wayland window, where the integrated player is unavailable and playback falls back to the external offer.";
 /// Torrent-only scope and the override of per-title remembered choices.
-pub(super) const SUBTITLES_HELP: &str =
-    "Subtitle language applies to torrent plays only, and when set it overrides any per-title remembered choice. Subtitle size cycles 100% → 125% → 150% and subtitle delay steps within ±10s in 0.5s steps; both are starting defaults for each player session and can also be changed during playback.";
+pub(super) const SUBTITLES_HELP: &str = "Subtitle language applies to torrent plays only, and when set it overrides any per-title remembered choice. Subtitle size cycles 100% → 125% → 150% and subtitle delay steps within ±10s in 0.5s steps; both are starting defaults for each player session and can also be changed during playback.";
 /// Subtitle-delay stepper row (issue #55): "-" / value / "+"
 /// buttons stepping the stored default in 0.5s steps.
 fn subtitle_delay_row(
@@ -74,11 +73,7 @@ fn subtitle_delay_row(
 /// Generic On/Off toggle label (issues #55/#62).
 #[must_use]
 pub(crate) const fn on_off_label(enabled: bool) -> &'static str {
-    if enabled {
-        "On"
-    } else {
-        "Off"
-    }
+    if enabled { "On" } else { "Off" }
 }
 
 /// Autoplay-next toggle label (issue #55).

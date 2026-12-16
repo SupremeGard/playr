@@ -34,11 +34,11 @@ mod vpn;
 pub(crate) use magnet::parse_magnet;
 pub(crate) use pick::TorrentFile;
 pub(crate) use session::{
-    play_magnet, serve_magnet, EmbeddedOutcome, MagnetPlayOptions, MagnetServeOptions,
+    EmbeddedOutcome, MagnetPlayOptions, MagnetServeOptions, play_magnet, serve_magnet,
 };
 #[cfg(feature = "vistora")]
 pub(crate) use session::{
-    serve_magnet_subtitled, LiveTorrentStats, ServeSubtitleOptions, ServedMagnet,
+    LiveTorrentStats, ServeSubtitleOptions, ServedMagnet, serve_magnet_subtitled,
 };
 pub(crate) use vpn::VpnPolicy;
 pub(crate) use vpn::{ensure_vpn, list_interfaces, vpn_present};

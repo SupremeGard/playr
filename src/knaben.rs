@@ -16,7 +16,7 @@ use serde_json::Value;
 
 use crate::engine::{SearchContext, SearchEngine};
 use crate::error::{Engine, Error, Result};
-use crate::search::{env_or, get_text, number, percent_encode, Hit, HitSource};
+use crate::search::{Hit, HitSource, env_or, get_text, number, percent_encode};
 use crate::torrent::magnet_from_hash;
 
 /// Knaben search API (v2; see <https://knaben.org/api/v2>).
@@ -132,17 +132,17 @@ fn parse_hits(value: &Value) -> Vec<Hit> {
 /// a `magnet:?` URI is not trusted as one.
 fn magnet_for(hit: &Value, title: &str) -> Option<String> {
     for key in ["magnetUrl", "magnet_url", "magnet"] {
-        if let Some(magnet) = hit.get(key).and_then(Value::as_str) {
-            if magnet.starts_with("magnet:?") {
-                return Some(magnet.to_string());
-            }
+        if let Some(magnet) = hit.get(key).and_then(Value::as_str)
+            && magnet.starts_with("magnet:?")
+        {
+            return Some(magnet.to_string());
         }
     }
     for key in ["hash", "infoHash", "infohash"] {
-        if let Some(hash) = hit.get(key).and_then(Value::as_str) {
-            if !hash.trim().is_empty() {
-                return Some(magnet_from_hash(hash.trim(), title));
-            }
+        if let Some(hash) = hit.get(key).and_then(Value::as_str)
+            && !hash.trim().is_empty()
+        {
+            return Some(magnet_from_hash(hash.trim(), title));
         }
     }
     None

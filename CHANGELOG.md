@@ -34,6 +34,19 @@ Cargo's 0.x semantics: a minor bump may break the library API.
 
 ### Changed
 
+- Migrated the crate from edition 2021 to edition 2024 (issue #107):
+  `edition` is now `"2024"` in both `Cargo.toml` and `rustfmt.toml`
+  (rustfmt's edition-2024 formatting is accepted verbatim). The MSRV
+  floor is unchanged at Rust 1.100 — edition 2024 has been stable
+  since 1.85, so this is not a breaking change for downstream users
+  and no dependency pin changed. Edition-forced adaptations only:
+  `env::set_var`/`remove_var` are now unsafe and are wrapped at the
+  audited call sites (lock-serialized tests, Vistora startup, the
+  single UI integration test) under a `#![deny(unsafe_code)]` library
+  policy with narrow reasoned `#[expect]` exceptions, two
+  `impl IntoElement` returns use precise `use<>` capture, and nested
+  `if`s collapse to let-chains. No behaviour, output, JSON, argv or
+  persisted-format change.
 - Regrouped `src/vistora/services/` by domain (issue #105, move-only):
   the flat service bucket now lives under `catalog/`, `library/`,
   `metadata/`, `playback/`, `profile/`, `personalization/` and

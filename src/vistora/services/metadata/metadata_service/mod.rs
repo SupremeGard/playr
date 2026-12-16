@@ -26,7 +26,7 @@ mod search;
 pub(crate) use cache::has_api_key;
 pub(crate) use cache::invalidate_api_key_cache;
 pub(crate) use details::details;
-pub(crate) use model::{genre_name, TmdbTitle};
+pub(crate) use model::{TmdbTitle, genre_name};
 pub(crate) use poster::wikipedia_poster_url;
 pub(crate) use search::{
     popular, popular_page, search, search_person, search_with_year, trending, trending_page,

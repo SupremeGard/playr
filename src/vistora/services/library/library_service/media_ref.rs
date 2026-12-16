@@ -5,7 +5,7 @@ use std::time::SystemTime;
 
 use crate::vistora::services::{ExternalIds, MediaKind, MediaRef};
 
-use super::nfo::{parse_nfo_poster, read_nfo_text, sibling_nfo_metadata, NfoMetadata};
+use super::nfo::{NfoMetadata, parse_nfo_poster, read_nfo_text, sibling_nfo_metadata};
 
 /// File modified time for `path`, when its metadata can be read.
 /// Filesystem probe; call from a background executor only (as

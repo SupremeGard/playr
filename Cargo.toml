@@ -1,7 +1,7 @@
 [package]
 name = "playr"
 version = "1.9.0"
-edition = "2021"
+edition = "2024"
 rust-version = "1.100"
 description = "Play any media URL or file in VLC, mpv, or any other player, resolving web pages with yt-dlp"
 license = "MIT"
@@ -139,7 +139,9 @@ insta = "1"
 [lints.rust]
 # warn (not forbid) at package level so the binary's one documented
 # unsafe block (SIGPIPE reset in src/main.rs, expect-suppressed) can
-# compile; the library hard-forbids unsafe via #![forbid] in lib.rs.
+# compile; the library denies unsafe via #![deny] in lib.rs, with
+# narrow reasoned #[expect] exceptions only where edition 2024
+# requires them (env mutation in tests / Vistora startup).
 unsafe_code = "warn"
 missing_docs = "warn"
 

@@ -941,8 +941,8 @@ mod tests {
     #[test]
     fn list_scanned_with_progress_cancel_stops_walk_and_returns_none() {
         use std::sync::{
-            atomic::{AtomicBool, Ordering},
             Arc, Mutex,
+            atomic::{AtomicBool, Ordering},
         };
 
         let dir = tempfile::tempdir().expect("tempdir");

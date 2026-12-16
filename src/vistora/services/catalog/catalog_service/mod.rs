@@ -69,8 +69,8 @@ pub(crate) use filters::{
 };
 pub(crate) use genres::{available_genres, cycle_genre_selection, sanitize_genres};
 pub(crate) use presets::{
-    filter_presets_from_json_value, filter_presets_to_json_value, remove_filter_preset,
-    sanitize_filter_presets, upsert_filter_preset, FilterPreset,
+    FilterPreset, filter_presets_from_json_value, filter_presets_to_json_value,
+    remove_filter_preset, sanitize_filter_presets, upsert_filter_preset,
 };
 pub(crate) use source::effective_id;
 pub(crate) use source::{ExploreSource, PagedCatalog};

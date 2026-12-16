@@ -33,10 +33,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{Map, Value};
 
+use super::super::ProfileContext;
 use super::super::error::{Result, ServiceError};
 use super::super::watchlist_service::WatchlistItem;
-use super::super::ProfileContext;
-use super::super::{kind_label_for, MediaKind, MediaRef};
+use super::super::{MediaKind, MediaRef, kind_label_for};
 use super::super::{profile_scoped_path, save_json_to};
 use crate::history;
 
@@ -784,7 +784,7 @@ pub(crate) fn toggle_member(
 mod tests {
     use std::fs;
 
-    use super::super::super::{corrupt_backups, StateHomeGuard, STATE_HOME_ENV_LOCK};
+    use super::super::super::{STATE_HOME_ENV_LOCK, StateHomeGuard, corrupt_backups};
     use super::*;
 
     fn media(id: &str, title: &str) -> MediaRef {
@@ -913,13 +913,17 @@ mod tests {
         assert_eq!(collection.member_index("b"), Some(1));
 
         // Toggle: absent adds, present removes.
-        assert!(collection
-            .toggle_member(&media("c", "Gamma"))
-            .expect("toggle add"));
+        assert!(
+            collection
+                .toggle_member(&media("c", "Gamma"))
+                .expect("toggle add")
+        );
         assert_eq!(ids(&collection), ["a", "b", "c"]);
-        assert!(!collection
-            .toggle_member(&media("b", "Beta"))
-            .expect("toggle remove"));
+        assert!(
+            !collection
+                .toggle_member(&media("b", "Beta"))
+                .expect("toggle remove")
+        );
         assert_eq!(ids(&collection), ["a", "c"]);
 
         // Moves at the edges and for absent members change nothing.

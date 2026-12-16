@@ -2,16 +2,16 @@
 //! from `VistoraView`; GPUI collection/rating methods stay in
 //! app.rs).
 
-use gpui_kit::component::input::InputState;
 use gpui_kit::Entity;
+use gpui_kit::component::input::InputState;
 
 use super::app::media_ref_from_snapshot;
 use super::components::collections::CollectionSummary;
+use super::services::MediaRef;
 use super::services::collections_service::Collection;
 use super::services::ratings_service::RatingItem;
 use super::services::visibility_service::{self, VisibilityPolicy};
 use super::services::watchlist_service::WatchlistItem;
-use super::services::MediaRef;
 
 /// Collections/ratings-cluster state (issue #84 slice 9: extracted
 /// verbatim from VistoraView; GPUI-spawning collection/rating

@@ -2,18 +2,18 @@
 //! from VistoraView; GPUI submit/debounce methods stay on the
 //! shell in app.rs).
 
-use gpui_kit::component::input::InputState;
 use gpui_kit::Entity;
+use gpui_kit::component::input::InputState;
 
 use super::pages::search::SearchState;
 use super::services::library_service::clean_title_for_lookup;
 use super::services::query_translation::{self, QueryKind};
 use super::services::search_recents;
-use super::services::{
-    artwork_service, episode_service, library_service, metadata_service, search_service,
-    visibility_service, ProfileContext,
-};
 use super::services::{MediaKind, MediaRef};
+use super::services::{
+    ProfileContext, artwork_service, episode_service, library_service, metadata_service,
+    search_service, visibility_service,
+};
 
 /// Search submit + recents state (issue #84 slice 4: extracted
 /// verbatim from VistoraView; submit/debounce GPUI methods stay
@@ -321,16 +321,16 @@ pub(crate) fn lookup_remote_poster(
 ) -> Option<(String, f64)> {
     if metadata_service::has_api_key(ctx) {
         let results = metadata_service::search(ctx, query, kind);
-        if let Some(title) = exact_tmdb_poster(&results, query, year, kind) {
-            if let Some(url) = &title.poster_url {
-                return Some((url.clone(), title.rating));
-            }
+        if let Some(title) = exact_tmdb_poster(&results, query, year, kind)
+            && let Some(url) = &title.poster_url
+        {
+            return Some((url.clone(), title.rating));
         }
     }
-    if kind == "tv" {
-        if let Some(url) = episode_service::show_poster_url(query) {
-            return Some((url, 0.0));
-        }
+    if kind == "tv"
+        && let Some(url) = episode_service::show_poster_url(query)
+    {
+        return Some((url, 0.0));
     }
     metadata_service::wikipedia_poster_url(query, year, kind).map(|url| (url, 0.0))
 }
@@ -717,13 +717,15 @@ mod tests {
 
         // No exact candidate at all: the poster-bearing wrong ones are
         // not a fallback.
-        assert!(exact_tmdb_poster(
-            &results[..3],
-            "Spider-Man: No Way Home",
-            Some(2021),
-            "movie"
-        )
-        .is_none());
+        assert!(
+            exact_tmdb_poster(
+                &results[..3],
+                "Spider-Man: No Way Home",
+                Some(2021),
+                "movie"
+            )
+            .is_none()
+        );
 
         // Year unknown on the candidate side still accepts an exact
         // title+kind match. With no query year there is nothing to

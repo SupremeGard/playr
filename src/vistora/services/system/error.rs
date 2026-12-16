@@ -19,7 +19,9 @@ pub enum ServiceError {
     #[error("{0}")]
     Containment(String),
     /// Explicitly invalid `$PLAYR_PROFILE`; save refused (never fall back to default profile).
-    #[error("invalid profile in ${env} (expected a valid slug); refusing to save to the default profile")]
+    #[error(
+        "invalid profile in ${env} (expected a valid slug); refusing to save to the default profile"
+    )]
     InvalidProfile {
         /// Env var scrutinized (`history::PROFILE_ENV`).
         env: &'static str,

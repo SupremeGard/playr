@@ -31,8 +31,8 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use super::super::history_service::{history_item_is_completed, HistoryItem};
 use super::super::MediaKind;
+use super::super::history_service::{HistoryItem, history_item_is_completed};
 
 /// Monthly/yearly activity counts cap for the "top" lists.
 const TOP_CAP: usize = 8;
@@ -884,10 +884,12 @@ mod tests {
         assert_eq!(stats.total_plays_tracked, 2 * u64::from(u32::MAX) + 7 + 1);
         // Blank titles join no title-based metric.
         assert_eq!(stats.unique_titles_played, 2); // Huge + Future
-        assert!(stats
-            .most_watched
-            .iter()
-            .all(|entry| !entry.title.trim().is_empty()));
+        assert!(
+            stats
+                .most_watched
+                .iter()
+                .all(|entry| !entry.title.trim().is_empty())
+        );
         // Absurd-but-finite "now": buckets still compute, no panic.
         let at_max = compute(&[far_future], u64::MAX);
         assert_eq!(at_max.monthly_activity.len(), 12);

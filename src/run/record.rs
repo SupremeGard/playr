@@ -23,10 +23,10 @@ pub(super) fn record_if_played(
     result: &Result<Option<u64>>,
     subtitle_pref: Option<SubtitlePref>,
 ) {
-    if let Ok(position) = result {
-        if !cli.dry_run {
-            record_history(cli.profile.as_deref(), hit, *position, subtitle_pref);
-        }
+    if let Ok(position) = result
+        && !cli.dry_run
+    {
+        record_history(cli.profile.as_deref(), hit, *position, subtitle_pref);
     }
 }
 pub(super) fn record_history(

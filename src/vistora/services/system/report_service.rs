@@ -62,10 +62,10 @@ pub(crate) fn append_report(path: &Path, title: &str, source: &str) -> Result<()
             "cannot report an untitled entry".to_string(),
         ));
     }
-    if let Some(parent) = path.parent() {
-        if !parent.as_os_str().is_empty() {
-            std::fs::create_dir_all(parent)?;
-        }
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent)?;
     }
     let mut file = OpenOptions::new().create(true).append(true).open(path)?;
     writeln!(file, "{}", report_line(title, source))?;

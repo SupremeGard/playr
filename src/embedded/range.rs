@@ -173,11 +173,11 @@ pub(super) fn serve_connection(
                 return;
             }
         };
-        if start > 0 {
-            if let Err(e) = file_stream.seek(std::io::SeekFrom::Start(start)).await {
-                debug!(%e, "torrent stream seek failed");
-                return;
-            }
+        if start > 0
+            && let Err(e) = file_stream.seek(std::io::SeekFrom::Start(start)).await
+        {
+            debug!(%e, "torrent stream seek failed");
+            return;
         }
         let mut remaining = length;
         let mut buf = vec![0u8; CHUNK_BYTES];

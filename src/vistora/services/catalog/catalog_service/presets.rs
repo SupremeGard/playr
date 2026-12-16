@@ -1,4 +1,4 @@
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use super::filters::CatalogFilters;
 
@@ -248,9 +248,11 @@ mod tests {
         assert_eq!(sanitized.len(), MAX_FILTER_PRESETS);
         assert_eq!(sanitized[0].name, "First");
         assert_eq!(sanitized[0].filters.min_rating, Some(10.0));
-        assert!(!sanitized
-            .iter()
-            .any(|preset| preset.name.contains("first") && preset.name != "First"));
+        assert!(
+            !sanitized
+                .iter()
+                .any(|preset| preset.name.contains("first") && preset.name != "First")
+        );
     }
 
     #[test]

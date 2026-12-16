@@ -64,10 +64,9 @@ pub(crate) fn media_watched_keys(media: &MediaRef) -> Vec<String> {
         .as_deref()
         .map(str::trim)
         .filter(|id| !id.is_empty())
+        && let Some(bucket) = tmdb_bucket(media)
     {
-        if let Some(bucket) = tmdb_bucket(media) {
-            keys.push(watched_key_tmdb(bucket, tmdb));
-        }
+        keys.push(watched_key_tmdb(bucket, tmdb));
     }
     keys
 }
@@ -231,9 +230,11 @@ mod tests {
         assert!(media_is_watched(&tmdb_item, &series_bucket));
         // Blank normalized titles contribute no title key.
         let blank = rich("blank", "!!!");
-        assert!(media_watched_keys(&blank)
-            .iter()
-            .all(|key| key != &super::watched_key_title("!!!")));
+        assert!(
+            media_watched_keys(&blank)
+                .iter()
+                .all(|key| key != &super::watched_key_title("!!!"))
+        );
     }
 
     #[test]

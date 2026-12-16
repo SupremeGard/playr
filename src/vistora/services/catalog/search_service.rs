@@ -10,7 +10,7 @@
 //! `run` title search), so every row offers Play instead of dead-ending on
 //! "No playable source confirmed". Magnet hits keep their magnet verbatim.
 
-use crate::engine::{search_archive, search_torrent_group, SearchContext};
+use crate::engine::{SearchContext, search_archive, search_torrent_group};
 use crate::media::Height;
 use crate::search::{Hit, HitSource};
 

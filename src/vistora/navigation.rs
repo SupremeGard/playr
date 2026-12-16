@@ -2,7 +2,7 @@
 //! keyboard commands (declared once, bound in `mod.rs`, handled by the shell).
 
 use gpui_kit::assets::IconName;
-use gpui_kit::{actions, KeyBinding};
+use gpui_kit::{KeyBinding, actions};
 
 actions!(
     vistora,

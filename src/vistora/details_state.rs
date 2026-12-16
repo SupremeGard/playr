@@ -118,12 +118,11 @@ impl DetailsState {
             .as_ref()
             .is_some_and(|selected| selected.title == title)
         {
-            if poster.is_some() {
-                if let Some(selected) = self.selected.as_mut() {
-                    if selected.poster_path.is_none() {
-                        selected.poster_path = poster;
-                    }
-                }
+            if poster.is_some()
+                && let Some(selected) = self.selected.as_mut()
+                && selected.poster_path.is_none()
+            {
+                selected.poster_path = poster;
             }
             self.episodes_state = match result {
                 Ok(series) => EpisodesState::Ready(series),

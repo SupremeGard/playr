@@ -25,11 +25,7 @@ impl Height {
     /// user input.
     #[must_use]
     pub const fn new(pixels: u32) -> Option<Self> {
-        if pixels > 0 {
-            Some(Self(pixels))
-        } else {
-            None
-        }
+        if pixels > 0 { Some(Self(pixels)) } else { None }
     }
 
     /// Pixels in this cap.

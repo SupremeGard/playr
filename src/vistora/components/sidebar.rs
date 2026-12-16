@@ -12,15 +12,15 @@
 
 use std::rc::Rc;
 
+use gpui_kit::ParentElement as _;
 use gpui_kit::assets::IconName;
 use gpui_kit::base::v_flex;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::sidebar::{Sidebar, SidebarMenu, SidebarMenuItem};
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::Icon;
 use gpui_kit::component::Selectable as _;
-use gpui_kit::ParentElement as _;
-use gpui_kit::{div, px, AnyElement, App, IntoElement, Styled as _, Window};
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::sidebar::{Sidebar, SidebarMenu, SidebarMenuItem};
+use gpui_kit::{AnyElement, App, IntoElement, Styled as _, Window, div, px};
 
 use crate::vistora::navigation::Page;
 

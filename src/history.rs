@@ -793,12 +793,11 @@ fn profiles_ancestor(path: &Path) -> Option<(PathBuf, String)> {
     let mut components = path.components().peekable();
     while let Some(component) = components.next() {
         prefix.push(component.as_os_str());
-        if component.as_os_str() == "profiles" {
-            if let Some(Component::Normal(slug)) = components.clone().next() {
-                if let Some(slug) = slug.to_str().filter(|s| valid_profile_slug(s)) {
-                    found = Some((prefix.clone(), slug.to_string()));
-                }
-            }
+        if component.as_os_str() == "profiles"
+            && let Some(Component::Normal(slug)) = components.clone().next()
+            && let Some(slug) = slug.to_str().filter(|s| valid_profile_slug(s))
+        {
+            found = Some((prefix.clone(), slug.to_string()));
         }
     }
     found
@@ -1149,13 +1148,13 @@ pub(crate) fn save(path: &Path, history: &History) -> Result<()> {
         ))
     })?;
 
-    if let Some(parent) = path.parent() {
-        if !parent.as_os_str().is_empty() {
-            fs::create_dir_all(parent).map_err(|source| Error::TempDir {
-                path: parent.to_path_buf(),
-                source,
-            })?;
-        }
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        fs::create_dir_all(parent).map_err(|source| Error::TempDir {
+            path: parent.to_path_buf(),
+            source,
+        })?;
     }
 
     // Issue #51: unique O_EXCL temp (pid+nanos+seq via

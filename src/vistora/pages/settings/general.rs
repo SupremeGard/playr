@@ -7,19 +7,18 @@
 use gpui_kit::base::v_flex;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::InputState;
-use gpui_kit::{div, App, Entity, IntoElement, ParentElement as _, ScrollAnchor, Styled as _};
+use gpui_kit::{App, Entity, IntoElement, ParentElement as _, ScrollAnchor, Styled as _, div};
 
-use crate::vistora::services::diagnostics_service::{adult_blocking_status, Diagnostics};
+use crate::vistora::services::diagnostics_service::{Diagnostics, adult_blocking_status};
 use crate::vistora::services::settings_service::UserSettings;
 
+use super::SettingsHandler;
 use super::playback::on_off_label;
 use super::section;
-use super::SettingsHandler;
 
 /// Separator and `PLAYR_LIBRARY` precedence (the configured folders win
 /// while set).
-pub(super) const LIBRARY_HELP: &str =
-    "Library folders are separated by “;” and override PLAYR_LIBRARY while set. Content hashing for duplicate candidates is off by default; when turned on, the Library duplicates view can hash same-size candidate files by SHA-256 in the background (never during playback) to verify exact duplicates. Hashing is grouping only \u{2014} no file is ever deleted, moved, or changed.";
+pub(super) const LIBRARY_HELP: &str = "Library folders are separated by “;” and override PLAYR_LIBRARY while set. Content hashing for duplicate candidates is off by default; when turned on, the Library duplicates view can hash same-size candidate files by SHA-256 in the background (never during playback) to verify exact duplicates. Hashing is grouping only \u{2014} no file is ever deleted, moved, or changed.";
 /// Includes the plaintext-storage disclosure for the saved key.
 pub(super) const DISCOVERY_HELP: &str = "The TMDB API key (free at themoviedb.org) enables trending rows, ratings, cast and poster enrichment; it is stored in plaintext in vistora-settings.json — the TMDB_API_KEY environment variable works too, and a saved key here wins over it.";
 /// yt-dlp fallback behaviour plus VPN-interface auto-detection.

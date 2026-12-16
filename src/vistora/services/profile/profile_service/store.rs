@@ -7,11 +7,11 @@ use serde_json::Value;
 use super::super::super::error::{Result, ServiceError};
 use super::super::super::settings_service;
 use super::model::{
-    Avatar, Metadata, Profile, ProfileList, DEFAULT_PROFILE_SLUG, MAX_DISPLAY_NAME_CHARS,
-    PROFILES_DIR, PROFILE_METADATA_FILE,
+    Avatar, DEFAULT_PROFILE_SLUG, MAX_DISPLAY_NAME_CHARS, Metadata, PROFILE_METADATA_FILE,
+    PROFILES_DIR, Profile, ProfileList,
 };
 use super::pin::{
-    hash_pin, pin_phc_is_valid, verify_pin_phc, PinCredential, PinVerify, PIN_INCORRECT_MESSAGE,
+    PIN_INCORRECT_MESSAGE, PinCredential, PinVerify, hash_pin, pin_phc_is_valid, verify_pin_phc,
 };
 use crate::history;
 
@@ -187,10 +187,10 @@ fn read_metadata(path: &Path) -> Metadata {
 
 /// Atomically write metadata at `path` (parent created when needed).
 fn write_metadata(path: &Path, metadata: &Metadata) -> Result<()> {
-    if let Some(parent) = path.parent() {
-        if !parent.as_os_str().is_empty() {
-            fs::create_dir_all(parent)?;
-        }
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        fs::create_dir_all(parent)?;
     }
     let text = serde_json::to_string_pretty(&metadata_to_json(metadata))?;
     crate::util::atomic_write_unique(
@@ -526,10 +526,10 @@ pub(super) fn set_default_in(
     }
     let mut object = read_settings_object(canonical_settings)?;
     object.insert("profile".to_string(), Value::String(slug));
-    if let Some(parent) = canonical_settings.parent() {
-        if !parent.as_os_str().is_empty() {
-            fs::create_dir_all(parent)?;
-        }
+    if let Some(parent) = canonical_settings.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        fs::create_dir_all(parent)?;
     }
     let text = serde_json::to_string_pretty(&Value::Object(object))?;
     crate::util::atomic_write_unique(

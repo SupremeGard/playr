@@ -34,7 +34,7 @@ use tracing::debug;
 
 use crate::error::{Engine, Result};
 use crate::media::Height;
-use crate::search::{get_text, number, percent_encode, Hit, HitSource};
+use crate::search::{Hit, HitSource, get_text, number, percent_encode};
 use crate::util::normalize;
 
 /// YTS movie list API (the JSON endpoint behind <https://yts.pw/>).

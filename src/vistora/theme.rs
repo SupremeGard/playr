@@ -8,7 +8,7 @@
 //! the registered theme over the palette.
 
 use gpui_kit::component::{ActiveTheme as _, Theme, ThemeMode};
-use gpui_kit::{px, rgb, App, Rgba};
+use gpui_kit::{App, Rgba, px, rgb};
 
 /// Bundled profile-avatar accent colours (issue #57), indexed by
 /// `profile_service::Avatar::color_index`. Kept here because this module is

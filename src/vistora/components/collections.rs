@@ -8,19 +8,19 @@ use std::rc::Rc;
 
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::base::{h_flex, v_flex};
+use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::component::Sizable as _;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::scroll::ScrollableElement as _;
-use gpui_kit::component::ActiveTheme as _;
-use gpui_kit::component::Sizable as _;
 use gpui_kit::{
-    div, AnyElement, App, Entity, IntoElement, ParentElement as _, Styled as _, StyledImage as _,
-    Window,
+    AnyElement, App, Entity, IntoElement, ParentElement as _, Styled as _, StyledImage as _,
+    Window, div,
 };
 use gpui_kit::{InteractiveElement as _, StatefulInteractiveElement as _};
 
-use crate::vistora::services::collections_service::MoveDirection;
 use crate::vistora::services::MediaRef;
+use crate::vistora::services::collections_service::MoveDirection;
 
 /// Every collection action a page can dispatch (shell owns the store
 /// and the filesystem, mirroring settings' `ProfileAction`).

@@ -6,40 +6,39 @@ use std::rc::Rc;
 use gpui_kit::assets::IconName;
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::base::{h_flex, v_flex};
-use gpui_kit::component::button::Button;
-use gpui_kit::component::input::InputState;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::Sizable as _;
+use gpui_kit::component::button::Button;
+use gpui_kit::component::input::InputState;
 use gpui_kit::{
-    div, rems, AnyElement, App, Entity, IntoElement, ParentElement as _, Styled as _,
-    StyledImage as _, Window,
+    AnyElement, App, Entity, IntoElement, ParentElement as _, Styled as _, StyledImage as _,
+    Window, div, rems,
 };
 use gpui_kit::{InteractiveElement as _, StatefulInteractiveElement as _};
 
 use crate::vistora::components::collections::{
-    collections_library_section, CollectionActionHandler, CollectionSummary,
+    CollectionActionHandler, CollectionSummary, collections_library_section,
 };
 use crate::vistora::components::filter_bar::{
-    filter_bar, DeletePresetHandler, FilterBarExtras, SavePresetHandler, SetFiltersHandler,
+    DeletePresetHandler, FilterBarExtras, SavePresetHandler, SetFiltersHandler, filter_bar,
 };
-use crate::vistora::components::poster_card::{poster_card, OpenHandler, WatchlistHandler};
+use crate::vistora::components::poster_card::{OpenHandler, WatchlistHandler, poster_card};
 use crate::vistora::components::sidebar::SelectHandler;
 use crate::vistora::components::states::{
-    empty_state, empty_state_with_icon, loading_state, LoadState,
+    LoadState, empty_state, empty_state_with_icon, loading_state,
 };
 use crate::vistora::navigation::Page;
-use crate::vistora::services::catalog_service::{available_genres, CatalogFilters, FilterPreset};
-use crate::vistora::services::history_service::{progress_fraction, HistoryItem};
+use crate::vistora::services::catalog_service::{CatalogFilters, FilterPreset, available_genres};
+use crate::vistora::services::history_service::{HistoryItem, progress_fraction};
 use crate::vistora::services::stats_service::StatsSnapshot;
 use crate::vistora::services::storage_service::format_bytes;
 use crate::vistora::services::{
+    MediaRef,
     episode_service::season_label,
     library_service::{
-        duplicate_summary, group_local_library, DuplicateGroup, DuplicateHashState,
-        DuplicateMember, HashProgress, LocalLibraryEntry, LocalSeriesGroup, ScanProgress,
-        ScanReport,
+        DuplicateGroup, DuplicateHashState, DuplicateMember, HashProgress, LocalLibraryEntry,
+        LocalSeriesGroup, ScanProgress, ScanReport, duplicate_summary, group_local_library,
     },
-    MediaRef,
 };
 
 /// Rescan callback (shell owns the library scan; the page only asks).

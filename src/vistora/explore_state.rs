@@ -1,12 +1,12 @@
 //! Explore/filter state (issue #84 slices 5/12: extracted from
 //! VistoraView; GPUI fetch spawn stays on the shell in app.rs).
 
-use gpui_kit::component::input::InputState;
 use gpui_kit::Entity;
+use gpui_kit::component::input::InputState;
 
 use super::components::states::LoadState;
-use super::services::catalog_service::{CatalogFilters, ExploreSource, PagedCatalog};
 use super::services::MediaRef;
+use super::services::catalog_service::{CatalogFilters, ExploreSource, PagedCatalog};
 
 /// Explore/filter-cluster state (issue #84 slice 5: extracted
 /// verbatim from VistoraView; GPUI-spawning fetch/filter methods stay

@@ -6,7 +6,7 @@ use gpui_kit::base::StyledExt as _;
 use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{ActiveTheme as _, Icon};
-use gpui_kit::{div, AnyElement, App, IntoElement, ParentElement as _, Styled as _};
+use gpui_kit::{AnyElement, App, IntoElement, ParentElement as _, Styled as _, div};
 
 /// Genuine loading indicator with the operation named.
 pub(crate) fn loading_state(what: &str, cx: &mut App) -> impl IntoElement {

@@ -49,8 +49,8 @@
 
 use std::fmt;
 
-use super::super::remux_service::{is_copy_remux_eligible, CodecProbe};
-use super::super::stream_format_service::{embed_plan, known_container_token, EmbedPlan};
+use super::super::remux_service::{CodecProbe, is_copy_remux_eligible};
+use super::super::stream_format_service::{EmbedPlan, embed_plan, known_container_token};
 
 /// How the user wants media played back: integrated web-view player
 /// only, integrated with an external-player fallback offer, or always
@@ -642,11 +642,11 @@ pub(crate) fn decide(
 #[cfg(test)]
 mod tests {
     use super::{
+        CompatStatus, Decision, FallbackReason, MediaErrorKind, PlaybackMode, SourceAssessment,
         assess, classify_webview_error, container_label, decide, reason_for_browser_decode,
-        reason_for_probe, CompatStatus, Decision, FallbackReason, MediaErrorKind, PlaybackMode,
-        SourceAssessment,
+        reason_for_probe,
     };
-    use crate::vistora::services::remux_service::{is_copy_remux_eligible, CodecProbe};
+    use crate::vistora::services::remux_service::{CodecProbe, is_copy_remux_eligible};
     use crate::vistora::services::stream_format_service::EmbedPlan;
 
     fn probe(video: Option<&str>, audio: &[&str]) -> CodecProbe {

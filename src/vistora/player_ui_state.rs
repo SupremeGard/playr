@@ -853,8 +853,9 @@ pub(crate) const fn clamp_volume(volume: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::{
-        display_fraction, display_position_secs, format_clock, reduce_seek_drag, seek_fraction,
-        seek_target_for_fraction, PlayerUiState, SeekDragEvent, SeekDragOutcome, SeekDragState,
+        PlayerUiState, SeekDragEvent, SeekDragOutcome, SeekDragState, display_fraction,
+        display_position_secs, format_clock, reduce_seek_drag, seek_fraction,
+        seek_target_for_fraction,
     };
 
     #[test]
@@ -1480,7 +1481,7 @@ mod tests {
 
     #[test]
     fn up_next_card_defaults_absent_and_labels_the_countdown() {
-        use super::{up_next_label, PlayerCommand, UpNextCard};
+        use super::{PlayerCommand, UpNextCard, up_next_label};
         // No card until the shell arms a verified next episode.
         let state = PlayerUiState::new("Sintel");
         assert_eq!(state.up_next, None);
@@ -1567,7 +1568,7 @@ mod tests {
 
     #[test]
     fn chapter_prev_next_navigation_math() {
-        use super::{next_chapter_target, prev_chapter_target, ChapterUi};
+        use super::{ChapterUi, next_chapter_target, prev_chapter_target};
         let chapters = vec![
             ChapterUi {
                 start_secs: 0.0,

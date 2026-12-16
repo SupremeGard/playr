@@ -11,9 +11,9 @@
 //! (derived from watch history); this layer only matches coordinates, it
 //! does not read the history file itself.
 
-use super::super::error::{Result, ServiceError};
 use super::super::ProfileContext;
-use crate::tvmaze::{episodes, next_after, search_show, EpisodeInfo};
+use super::super::error::{Result, ServiceError};
+use crate::tvmaze::{EpisodeInfo, episodes, next_after, search_show};
 use crate::vistora::services::artwork_service;
 
 /// One episode as the details page renders it.

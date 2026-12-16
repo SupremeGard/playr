@@ -11,8 +11,8 @@ use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, px, rems, rgb, AnyElement, App, InteractiveElement as _, IntoElement, ParentElement as _,
-    StatefulInteractiveElement as _, Styled as _, StyledImage as _,
+    AnyElement, App, InteractiveElement as _, IntoElement, ParentElement as _,
+    StatefulInteractiveElement as _, Styled as _, StyledImage as _, div, px, rems, rgb,
 };
 
 use crate::vistora::theme::{
@@ -20,22 +20,22 @@ use crate::vistora::theme::{
 };
 
 use crate::vistora::components::collections::{
-    collections_row, CollectionAction, CollectionActionHandler, CollectionSummary,
+    CollectionAction, CollectionActionHandler, CollectionSummary, collections_row,
 };
 use crate::vistora::components::poster_card::{
-    cream_button, media_from_title, poster_card, OpenHandler, PlayHandler, WatchlistHandler,
+    OpenHandler, PlayHandler, WatchlistHandler, cream_button, media_from_title, poster_card,
 };
 use crate::vistora::components::poster_row::poster_row;
 use crate::vistora::components::sidebar::SelectHandler;
 use crate::vistora::components::states::{empty_state, empty_state_with_icon, skeleton_row};
 use crate::vistora::navigation::Page;
 use crate::vistora::services::history_service::{
-    format_position, hero_match, is_in_progress, progress_fraction, HistoryItem,
+    HistoryItem, format_position, hero_match, is_in_progress, progress_fraction,
 };
 use crate::vistora::services::library_service;
 use crate::vistora::services::ratings_service::RatingItem;
 use crate::vistora::services::recommender::{self, RatingSignal, WatchedSignal, WatchlistSignal};
-use crate::vistora::services::stats_service::{format_tracked_duration, StatsSnapshot};
+use crate::vistora::services::stats_service::{StatsSnapshot, format_tracked_duration};
 use crate::vistora::services::visibility_service::VisibilityPolicy;
 use crate::vistora::services::watchlist_service::WatchlistItem;
 use crate::vistora::services::{MediaKind, MediaRef};
@@ -619,13 +619,12 @@ fn pool_match<'a>(
     id: &str,
     title: &str,
 ) -> Option<&'a MediaRef> {
-    if let Some(tmdb) = tmdb_id.map(str::trim).filter(|value| !value.is_empty()) {
-        if let Some(media) = pool
+    if let Some(tmdb) = tmdb_id.map(str::trim).filter(|value| !value.is_empty())
+        && let Some(media) = pool
             .iter()
             .find(|media| recommender::media_tmdb_id(media).as_deref() == Some(tmdb))
-        {
-            return Some(media);
-        }
+    {
+        return Some(media);
     }
     if let Some(media) = pool.iter().find(|media| media.id == id) {
         return Some(media);
@@ -1130,8 +1129,8 @@ mod tests {
 
     #[test]
     fn watchlist_only_user_gets_recommendations_via_enriched_signals() {
-        use crate::vistora::services::watchlist_service::WatchlistItem;
         use crate::vistora::services::MediaKind;
+        use crate::vistora::services::watchlist_service::WatchlistItem;
         // Persisted watchlist rows carry no genres; Home joins them to
         // pool refs by tmdb-id (then id/title) to borrow genres.
         let pool = vec![
@@ -1188,8 +1187,8 @@ mod tests {
 
     #[test]
     fn rating_signals_enrich_genres_from_a_pool_match_by_tmdb() {
-        use crate::vistora::services::ratings_service::{RatingItem, RatingValue};
         use crate::vistora::services::ExternalIds;
+        use crate::vistora::services::ratings_service::{RatingItem, RatingValue};
         // A rating recorded without genres (empty snapshot) borrows
         // them from the pool ref with the same TMDB id, then drives
         // the Similar-to-Your-Favorites row end to end.

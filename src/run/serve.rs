@@ -8,15 +8,15 @@ use tracing::{debug, info};
 use super::find;
 use super::moderation::hit_moderation_detail;
 use super::moderation::log_chosen_source;
+use super::playback::Source;
 use super::playback::decide;
 use super::playback::fetch_merged;
-use super::playback::Source;
 use super::temp::create_temp_dir;
 use super::temp::temp_dir;
 use crate::cli::{Cli, FindArgs};
 use crate::engine::SearchContext;
 use crate::error::{Error, Result};
-use crate::media::{is_magnet, FormatSpec};
+use crate::media::{FormatSpec, is_magnet};
 use crate::player::{Audio, BuildOptions, Player};
 use crate::search::{self, Hit};
 use crate::util::describe;
@@ -198,8 +198,8 @@ impl SignalWait {
 #[cfg(windows)]
 impl SignalWait {
     fn new() -> Result<Self> {
-        use std::sync::atomic::AtomicBool;
         use std::sync::Arc;
+        use std::sync::atomic::AtomicBool;
 
         let terminated = Arc::new(AtomicBool::new(false));
         signal_hook::flag::register(signal_hook::consts::SIGTERM, Arc::clone(&terminated))
@@ -605,10 +605,10 @@ fn serve_direct_run_with_signals(
             let media = fetch_merged(cli, ytdlp, spec, target, &dir)?;
             print_serve_lines(&media.to_string_lossy())?;
             signals.wait();
-            if !cli.keep {
-                if let Err(error) = fs::remove_dir_all(&dir) {
-                    debug!(path = %dir.display(), %error, "could not remove temporary directory");
-                }
+            if !cli.keep
+                && let Err(error) = fs::remove_dir_all(&dir)
+            {
+                debug!(path = %dir.display(), %error, "could not remove temporary directory");
             }
             Ok(())
         }

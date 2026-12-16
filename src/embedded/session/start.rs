@@ -10,17 +10,17 @@ use std::path::PathBuf;
 use tracing::debug;
 
 use super::super::magnet::parse_magnet;
-use super::super::pick::{choose_file, chosen_file_blocked, FileChoiceError, TorrentFile};
-use super::super::range::{serve_connection, CHUNK_BYTES};
+use super::super::pick::{FileChoiceError, TorrentFile, choose_file, chosen_file_blocked};
+use super::super::range::{CHUNK_BYTES, serve_connection};
 use super::super::subtitle;
 use super::super::subtitle_pick::{
-    derive_subtitle_pref, pick_from_ranked, prompt_for_subtitle_pick, serve_subtitle_index,
-    SubtitleChoiceSource,
+    SubtitleChoiceSource, derive_subtitle_pref, pick_from_ranked, prompt_for_subtitle_pick,
+    serve_subtitle_index,
 };
 use super::super::vpn::ensure_vpn;
 use super::{
-    restrict_dir_perms, session_dir, EmbeddedSession, MagnetPlayOptions, MAX_SUBTITLE_BYTES,
-    METADATA_TIMEOUT_SECS, SUBTITLE_TIMEOUT_SECS,
+    EmbeddedSession, MAX_SUBTITLE_BYTES, METADATA_TIMEOUT_SECS, MagnetPlayOptions,
+    SUBTITLE_TIMEOUT_SECS, restrict_dir_perms, session_dir,
 };
 use crate::error::{Error, Result};
 use crate::player::Player;
@@ -51,8 +51,8 @@ pub(super) fn start_embedded(
     player: Option<&Player>,
 ) -> Result<EmbeddedSession> {
     use std::io::IsTerminal as _;
-    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::Duration;
 
     let MagnetPlayOptions {
@@ -288,8 +288,8 @@ pub(super) fn start_embedded(
         // and error shape as the video file — before any download.
         // An explicit pick/picker choice of an adult-named subtitle
         // refuses playback rather than being handed to the player.
-        if let Some(subtitle_file) = &subtitle {
-            if chosen_file_blocked(
+        if let Some(subtitle_file) = &subtitle
+            && chosen_file_blocked(
                 &files[index].name,
                 torrent_name.as_deref(),
                 internal_name.as_deref(),
@@ -300,7 +300,6 @@ pub(super) fn start_embedded(
                     detail: subtitle_file.name.clone(),
                 });
             }
-        }
         let chosen = files
             .into_iter()
             .nth(index)

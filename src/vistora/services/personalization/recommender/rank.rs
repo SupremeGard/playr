@@ -294,31 +294,25 @@ fn merge_categories(
     let media = prepared.media;
     let weighted = scores.watched.weighted + scores.watchlist.overlap + scores.ratings.overlap;
     let anchor_overlap = scores.watched.anchor.map_or(0, |(overlap, _)| overlap);
-    if let Some(coords) = candidate_episode_coords(media) {
-        if is_continue_episode(ctx.history, media, coords)
-            && !watchlist_blocks_continue(
-                media,
-                prepared.media_tmdb.as_deref(),
-                coords,
-                ctx.watchlist,
-            )
-        {
-            let score = ranking_score(
-                weighted,
-                anchor_overlap,
-                scores.watched.same_kind,
-                CONTINUE_BONUS,
-            );
-            return Some((
-                Recommendation {
-                    item: media.clone(),
-                    reason: format!("Continue watching {}", media.title),
-                    category: RecommendationCategory::ContinueYourSeries,
-                    score,
-                },
-                continue_recency(ctx.history, media),
-            ));
-        }
+    if let Some(coords) = candidate_episode_coords(media)
+        && is_continue_episode(ctx.history, media, coords)
+        && !watchlist_blocks_continue(media, prepared.media_tmdb.as_deref(), coords, ctx.watchlist)
+    {
+        let score = ranking_score(
+            weighted,
+            anchor_overlap,
+            scores.watched.same_kind,
+            CONTINUE_BONUS,
+        );
+        return Some((
+            Recommendation {
+                item: media.clone(),
+                reason: format!("Continue watching {}", media.title),
+                category: RecommendationCategory::ContinueYourSeries,
+                score,
+            },
+            continue_recency(ctx.history, media),
+        ));
     }
     if is_excluded(
         media,
@@ -646,13 +640,13 @@ fn categorize(
             format!("Because you watched {title}"),
         ),
         _ => {
-            if anchor.is_none() {
-                if let Some((_, title)) = watchlist_anchor {
-                    return (
-                        RecommendationCategory::RecommendedForYou,
-                        format!("Because you saved {title}"),
-                    );
-                }
+            if anchor.is_none()
+                && let Some((_, title)) = watchlist_anchor
+            {
+                return (
+                    RecommendationCategory::RecommendedForYou,
+                    format!("Because you saved {title}"),
+                );
             }
             // Weighted overlap > 0 (checked by the caller) guarantees
             // a shared genre; the empty fallback is unreachable-safe.
@@ -884,7 +878,7 @@ fn is_excluded(
 mod tests {
     use super::super::super::super::ratings_service::RatingValue;
     use super::super::super::super::visibility_service::{Visibility, VisibilityPolicy};
-    use super::super::super::super::{kind_label_for, ExternalIds, MediaKind, MediaRef};
+    use super::super::super::super::{ExternalIds, MediaKind, MediaRef, kind_label_for};
     use super::super::signals::Recommendation;
     use super::*;
 
@@ -1636,9 +1630,10 @@ mod tests {
             1,
             "{recs:?}"
         );
-        assert!(recs
-            .iter()
-            .all(|r| r.item.episode_label.as_deref() != Some("S01E02")));
+        assert!(
+            recs.iter()
+                .all(|r| r.item.episode_label.as_deref() != Some("S01E02"))
+        );
         // With no pool-resident unwatched episode, the row is absent.
         let pool = vec![candidate("Dark", MediaKind::Series, &["Drama"])];
         let recs = recommend(
@@ -1649,9 +1644,10 @@ mod tests {
             &[],
             VisibilityPolicy::new(Visibility::Allow),
         );
-        assert!(recs
-            .iter()
-            .all(|r| r.category != RecommendationCategory::ContinueYourSeries));
+        assert!(
+            recs.iter()
+                .all(|r| r.category != RecommendationCategory::ContinueYourSeries)
+        );
     }
 
     #[test]
@@ -1694,9 +1690,10 @@ mod tests {
             &[],
             VisibilityPolicy::new(Visibility::Allow),
         );
-        assert!(recs
-            .iter()
-            .all(|r| r.category == RecommendationCategory::ContinueYourSeries));
+        assert!(
+            recs.iter()
+                .all(|r| r.category == RecommendationCategory::ContinueYourSeries)
+        );
         // Equal scores: Zebra's divergently-labelled episode history
         // still supplies the winning recency, despite sorting later
         // by title.

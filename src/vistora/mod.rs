@@ -37,7 +37,7 @@ mod watchlist_state;
 #[cfg(feature = "vistora-tests")]
 pub mod test_api {
     pub use super::app::VistoraView;
-    pub use super::navigation::{bind_keys, Page};
+    pub use super::navigation::{Page, bind_keys};
     pub use super::pages::search::SearchState;
     pub use super::services::profile_service::{self, Avatar};
 
@@ -47,9 +47,9 @@ pub mod test_api {
     /// `pub` is E0365, while its `pub` items re-export cleanly.
     pub mod theme {
         pub use super::super::theme::{
-            apply, avatar_color, CREAM_BUTTON, CREAM_BUTTON_FOREGROUND, HERO_SCRIM,
-            HERO_SCRIM_BOTTOM_END_ALPHA, HERO_SCRIM_LEFT_END_ALPHA, HERO_SCRIM_LEFT_START_ALPHA,
-            PLAYER_BAR_SCRIM,
+            CREAM_BUTTON, CREAM_BUTTON_FOREGROUND, HERO_SCRIM, HERO_SCRIM_BOTTOM_END_ALPHA,
+            HERO_SCRIM_LEFT_END_ALPHA, HERO_SCRIM_LEFT_START_ALPHA, PLAYER_BAR_SCRIM, apply,
+            avatar_color,
         };
     }
 
@@ -63,7 +63,7 @@ pub mod test_api {
 }
 
 use gpui_kit::component::TitleBar;
-use gpui_kit::{init, open_window, AppContext as _, TaskExt as _, WindowOptions};
+use gpui_kit::{AppContext as _, TaskExt as _, WindowOptions, init, open_window};
 
 /// Install the process-wide rustls crypto provider (ring).
 ///
@@ -130,6 +130,10 @@ fn init_logging() {
 }
 
 /// Launch the VISTORA window. Blocks until the app quits (the GPUI event loop).
+#[expect(
+    unsafe_code,
+    reason = "edition 2024 makes env::set_var unsafe; it is set once on the main thread before launch, before any other thread exists"
+)]
 pub fn run() {
     init_logging();
     ensure_tls_provider();
@@ -141,7 +145,11 @@ pub fn run() {
     // (and its web processes) are created; harmless elsewhere.
     #[cfg(any(target_os = "linux", target_os = "freebsd"))]
     if std::env::var_os("WEBKIT_DISABLE_DMABUF_RENDERER").is_none() {
-        std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1");
+        // SAFETY: `run()` is entered directly from the binary's main
+        // thread before the application (and any thread) is launched,
+        // so no other thread can be reading the environment
+        // concurrently with this single startup mutation.
+        unsafe { std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1") };
     }
     #[cfg(any(target_os = "linux", target_os = "freebsd"))]
     let app = launch_application();

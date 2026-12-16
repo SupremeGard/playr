@@ -98,10 +98,9 @@ impl ApiKeyCache {
             slug: cached_slug,
             key,
         } = &*slot
+            && cached_slug.as_deref() == slug
         {
-            if cached_slug.as_deref() == slug {
-                return key.clone();
-            }
+            return key.clone();
         }
         let resolved = load();
         *slot = CachedKey::Resolved {
@@ -500,12 +499,11 @@ impl<V: Clone> TtlCache<V> {
     ) -> Option<V> {
         {
             let entries = self.lock();
-            if let Some(entry) = entries.get(&key) {
-                if entry.fingerprint == fingerprint
-                    && now.saturating_duration_since(entry.fetched_at) < ttl
-                {
-                    return Some(entry.value.clone());
-                }
+            if let Some(entry) = entries.get(&key)
+                && entry.fingerprint == fingerprint
+                && now.saturating_duration_since(entry.fetched_at) < ttl
+            {
+                return Some(entry.value.clone());
             }
         }
         // Miss/expired/mismatched: fetch with no lock held (see type docs).
@@ -661,11 +659,11 @@ mod tests {
         // key) in its error detail; logging `%error` verbatim would leak
         // the key even if the `url` field itself were redacted.
         assert_eq!(
-                redact_api_key_in_text(
-                    "request to https://api.themoviedb.org/3/movie/popular?api_key=SECRET failed with HTTP 401"
-                ),
-                "request to https://api.themoviedb.org/3/movie/popular?api_key=REDACTED failed with HTTP 401"
-            );
+            redact_api_key_in_text(
+                "request to https://api.themoviedb.org/3/movie/popular?api_key=SECRET failed with HTTP 401"
+            ),
+            "request to https://api.themoviedb.org/3/movie/popular?api_key=REDACTED failed with HTTP 401"
+        );
         // Key in the middle of the embedded URL: following params and
         // prose survive.
         assert_eq!(
@@ -1058,12 +1056,14 @@ mod tests {
         }
         assert_eq!(calls.get(), keys.len());
         for key in &keys {
-            assert!(cache
-                .get(key.clone(), t0, ttl, 3, || {
-                    calls.set(calls.get() + 1);
-                    None
-                })
-                .is_some());
+            assert!(
+                cache
+                    .get(key.clone(), t0, ttl, 3, || {
+                        calls.set(calls.get() + 1);
+                        None
+                    })
+                    .is_some()
+            );
         }
         assert_eq!(calls.get(), keys.len());
     }
@@ -1123,12 +1123,14 @@ mod tests {
             id,
         };
         for id in 1..=4 {
-            assert!(cache
-                .get(make_key(id), t0, ttl, 5, || {
-                    calls.set(calls.get() + 1);
-                    Some(vec![sample_title(id)])
-                })
-                .is_some());
+            assert!(
+                cache
+                    .get(make_key(id), t0, ttl, 5, || {
+                        calls.set(calls.get() + 1);
+                        Some(vec![sample_title(id)])
+                    })
+                    .is_some()
+            );
         }
         let before = calls.get();
         assert_eq!(

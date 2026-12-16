@@ -2,17 +2,17 @@
 //! PIN status label, the per-profile PIN panel, and the boot PIN
 //! gate shown instead of the shell until a PIN verifies.
 
-use gpui_kit::base::{h_flex, v_flex, StyledExt as _};
+use gpui_kit::base::{StyledExt as _, h_flex, v_flex};
+use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputState};
-use gpui_kit::component::ActiveTheme as _;
-use gpui_kit::{div, App, Entity, IntoElement, ParentElement as _, Styled as _};
+use gpui_kit::{App, Entity, IntoElement, ParentElement as _, Styled as _, div};
 
 use crate::vistora::services::profile_service::PinStatus;
 
+use super::SettingsHandler;
 use super::confirmations;
 use super::profiles::{ProfileAction, ProfilesSection};
-use super::SettingsHandler;
 
 /// Human-readable PIN status for a profile row (issue #58).
 #[must_use]

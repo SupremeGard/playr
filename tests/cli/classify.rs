@@ -3,8 +3,8 @@
 //! dry-run plans, and episode tokens detected in titles.
 
 use super::common::{
-    assert_cli_snapshot, fake_catalog, knaben_server, logging_player, playr, stdout_of,
-    SINTEL_FILES, TWO_MATCHES,
+    SINTEL_FILES, TWO_MATCHES, assert_cli_snapshot, fake_catalog, knaben_server, logging_player,
+    playr, stdout_of,
 };
 use predicates::prelude::*;
 use std::fs;
@@ -79,9 +79,11 @@ fn a_bare_title_is_searched_and_played() {
         .assert()
         .success();
 
-    assert!(fs::read_to_string(log)
-        .expect("player log")
-        .contains("sintel-1080.mp4"));
+    assert!(
+        fs::read_to_string(log)
+            .expect("player log")
+            .contains("sintel-1080.mp4")
+    );
 }
 
 #[test]
@@ -99,9 +101,11 @@ fn no_search_keeps_bare_words_as_file_targets() {
         .assert()
         .success();
 
-    assert!(fs::read_to_string(log)
-        .expect("player log")
-        .contains("Sintel"));
+    assert!(
+        fs::read_to_string(log)
+            .expect("player log")
+            .contains("Sintel")
+    );
 }
 
 #[test]

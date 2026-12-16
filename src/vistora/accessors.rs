@@ -4,8 +4,8 @@
 //! Inherent impls must live in this crate; placement in a sibling
 //! module changes no behaviour.
 
-use gpui_kit::component::input::InputState;
 use gpui_kit::Entity;
+use gpui_kit::component::input::InputState;
 
 use super::app::VistoraView;
 use super::navigation::Page;

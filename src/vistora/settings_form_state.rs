@@ -2,11 +2,11 @@
 //! from `VistoraView`; entity read/write + save stays on the
 //! shell in app.rs).
 
-use gpui_kit::component::input::InputState;
 use gpui_kit::Entity;
+use gpui_kit::component::input::InputState;
 
 use super::pages::settings::StorageConfirm;
-use super::services::catalog_service::{upsert_filter_preset, CatalogFilters};
+use super::services::catalog_service::{CatalogFilters, upsert_filter_preset};
 use super::services::settings_service::{self, UserSettings};
 
 /// Settings-form state (issue #84 slice 7: extracted

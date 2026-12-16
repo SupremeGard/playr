@@ -13,12 +13,12 @@
 //! [`Visibility`] mode — lifts the denylisted/blank directions when
 //! it allows.
 
+use super::super::MediaRef;
 use super::super::collections_service::Collection;
 use super::super::history_service::HistoryItem;
 use super::super::metadata_service::TmdbTitle;
 use super::super::ratings_service::RatingItem;
 use super::super::watchlist_service::WatchlistItem;
-use super::super::MediaRef;
 
 /// Whether display moderation is enforced or the admin override
 /// lifts it: the semantic replacement for a bare `visibility.allows_override()`

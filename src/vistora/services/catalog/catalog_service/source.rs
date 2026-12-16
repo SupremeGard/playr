@@ -1,4 +1,4 @@
-use super::super::super::{kind_label_for, MediaRef};
+use super::super::super::{MediaRef, kind_label_for};
 use super::filters::KindFilter;
 
 /// Which source the Explore page is browsing (issue #37).

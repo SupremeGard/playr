@@ -317,7 +317,7 @@ impl MediaRef {
 mod tests {
     use std::path::PathBuf;
 
-    use super::{kind_label_for, ExternalIds, MediaKind, MediaRef, ProfileContext};
+    use super::{ExternalIds, MediaKind, MediaRef, ProfileContext, kind_label_for};
     use crate::vistora::services::metadata_service::TmdbTitle;
 
     fn tmdb(media_type: &str, id: i64) -> TmdbTitle {

@@ -10,20 +10,20 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use gpui_kit::assets::IconName;
-use gpui_kit::base::{h_flex, v_flex, StyledExt as _};
-use gpui_kit::component::input::{InputEvent, InputState};
+use gpui_kit::base::{StyledExt as _, h_flex, v_flex};
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::Icon;
 use gpui_kit::component::TitleBar;
+use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, App, AppContext as _, Context, Entity, FocusHandle, IntoElement, ParentElement as _,
-    Render, Styled as _, Subscription, Task, TestSupportExt as _, Window,
+    App, AppContext as _, Context, Entity, FocusHandle, IntoElement, ParentElement as _, Render,
+    Styled as _, Subscription, Task, TestSupportExt as _, Window, div,
 };
 use gpui_kit::{InteractiveElement as _, StatefulInteractiveElement as _};
 
 use super::collections_state::{
-    collection_summaries, resolve_collection_members, CollectionSummariesCache, CollectionsState,
+    CollectionSummariesCache, CollectionsState, collection_summaries, resolve_collection_members,
 };
 use super::components;
 use super::components::collections::CollectionSummary;
@@ -31,7 +31,7 @@ use super::components::states::LoadState;
 use super::details_state::{DetailsState, EpisodesState, LoadedNeighbour};
 use super::explore_state::{ExploreState, FetchApplied};
 use super::history_state::HistoryState;
-use super::library_state::{duplicate_hash_generation_is_current, LibraryState, ScanApplied};
+use super::library_state::{LibraryState, ScanApplied, duplicate_hash_generation_is_current};
 use super::navigation::{
     FocusPalette, FocusSearch, Page, PlayerBack, PlayerCycleSpeed, PlayerFullscreen, PlayerMute,
     PlayerNextEpisode, PlayerPrevEpisode, PlayerSeekBack, PlayerSeekForward, PlayerToggle,
@@ -41,22 +41,22 @@ use super::pages;
 use super::pages::search::SearchState;
 use super::palette_state::PaletteShellState;
 use super::player_shell::{
-    autoplay_episode_coords, autoplay_episode_media_ref, autoplay_generation_consumed,
-    loaded_series_for, serve_generation_is_current, should_autoplay_next_episode, AudioSeed,
-    ChromePhase, PlayerShellState, UpNextArm,
+    AudioSeed, ChromePhase, PlayerShellState, UpNextArm, autoplay_episode_coords,
+    autoplay_episode_media_ref, autoplay_generation_consumed, loaded_series_for,
+    serve_generation_is_current, should_autoplay_next_episode,
 };
-use super::player_snapshot::{parse_player_snapshot, PlayerSnapshot};
+use super::player_snapshot::{PlayerSnapshot, parse_player_snapshot};
 use super::player_ui_state::{
-    ab_loop_js, next_subtitle_offset, next_subtitle_size, percent_seek_target, reduce_seek_drag,
-    seek_controls_enabled, volume_after_step, ChapterUi, PlayerCommand, PlayerUiState,
-    SeekDragEvent, SeekDragOutcome,
+    ChapterUi, PlayerCommand, PlayerUiState, SeekDragEvent, SeekDragOutcome, ab_loop_js,
+    next_subtitle_offset, next_subtitle_size, percent_seek_target, reduce_seek_drag,
+    seek_controls_enabled, volume_after_step,
 };
 use super::profiles_state::{BootPlan, ProfilesState};
 use super::search_state::{
-    run_title_search, visible_indexed_outcome, SearchApplied, ShellSearchState,
+    SearchApplied, ShellSearchState, run_title_search, visible_indexed_outcome,
 };
 use super::services::catalog_service::{
-    remove_filter_preset, CatalogFilters, ExploreSource, PagedCatalog,
+    CatalogFilters, ExploreSource, PagedCatalog, remove_filter_preset,
 };
 use super::services::collections_service::{self, Collection};
 use super::services::command_palette::{
@@ -67,7 +67,7 @@ use super::services::episode_service;
 use super::services::history_service;
 use super::services::library_service::{self, TargetKind};
 use super::services::playback_decision::{
-    assess, decide, CompatStatus, Decision, FallbackReason, PlaybackMode,
+    CompatStatus, Decision, FallbackReason, PlaybackMode, assess, decide,
 };
 use super::services::playback_service::{PlayRequest, PlaybackEvent};
 use super::services::profile_service::{self, Avatar, PinStatus, PinVerify, Profile};
@@ -80,11 +80,11 @@ use super::services::storage_service;
 use super::services::stream_format_service::{self, EmbedPlan};
 use super::services::watchlist_service::WatchlistItem;
 use super::services::{
-    artwork_service, metadata_service, playback_service, visibility_service, watchlist_service,
-    MediaKind, MediaRef, ProfileContext,
+    MediaKind, MediaRef, ProfileContext, artwork_service, metadata_service, playback_service,
+    visibility_service, watchlist_service,
 };
 use super::settings_form_state::{
-    store_subtitle_delay_pref, store_subtitle_size_pref, SettingsFormState,
+    SettingsFormState, store_subtitle_delay_pref, store_subtitle_size_pref,
 };
 use super::trending_state::TrendingState;
 use super::watchlist_state::WatchlistState;
@@ -1681,27 +1681,29 @@ impl VistoraView {
         ));
         {
             let poll_progress = std::sync::Arc::clone(&shared_progress);
-            let poll_task = cx.spawn(async move |this, cx| loop {
-                cx.background_executor()
-                    .timer(Duration::from_millis(150))
-                    .await;
-                let keep_polling = this
-                    .update(cx, |view, cx| {
-                        if !view.library_ctl.is_scan_current(generation) {
-                            return false;
-                        }
-                        let snapshot = *poll_progress
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner);
-                        if snapshot != view.library_ctl.library_scan_progress {
-                            view.library_ctl.library_scan_progress = snapshot;
-                            cx.notify();
-                        }
-                        true
-                    })
-                    .unwrap_or_default();
-                if !keep_polling {
-                    break;
+            let poll_task = cx.spawn(async move |this, cx| {
+                loop {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(150))
+                        .await;
+                    let keep_polling = this
+                        .update(cx, |view, cx| {
+                            if !view.library_ctl.is_scan_current(generation) {
+                                return false;
+                            }
+                            let snapshot = *poll_progress
+                                .lock()
+                                .unwrap_or_else(std::sync::PoisonError::into_inner);
+                            if snapshot != view.library_ctl.library_scan_progress {
+                                view.library_ctl.library_scan_progress = snapshot;
+                                cx.notify();
+                            }
+                            true
+                        })
+                        .unwrap_or_default();
+                    if !keep_polling {
+                        break;
+                    }
                 }
             });
             self.tasks.push(poll_task);
@@ -1892,31 +1894,33 @@ impl VistoraView {
         generation: u64,
         shared_progress: std::sync::Arc<std::sync::Mutex<library_service::HashProgress>>,
     ) {
-        let poll_task = cx.spawn(async move |this, cx| loop {
-            cx.background_executor()
-                .timer(Duration::from_millis(150))
-                .await;
-            let keep_polling = this
-                .update(cx, |view, cx| {
-                    if !duplicate_hash_generation_is_current(
-                        generation,
-                        view.library_ctl.duplicate_hash_generation,
-                    ) || !view.library_ctl.duplicate_hash_running
-                    {
-                        return false;
-                    }
-                    let snapshot = *shared_progress
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    if snapshot != view.library_ctl.duplicate_hash_progress {
-                        view.library_ctl.duplicate_hash_progress = snapshot;
-                        cx.notify();
-                    }
-                    true
-                })
-                .unwrap_or_default();
-            if !keep_polling {
-                break;
+        let poll_task = cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(150))
+                    .await;
+                let keep_polling = this
+                    .update(cx, |view, cx| {
+                        if !duplicate_hash_generation_is_current(
+                            generation,
+                            view.library_ctl.duplicate_hash_generation,
+                        ) || !view.library_ctl.duplicate_hash_running
+                        {
+                            return false;
+                        }
+                        let snapshot = *shared_progress
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
+                        if snapshot != view.library_ctl.duplicate_hash_progress {
+                            view.library_ctl.duplicate_hash_progress = snapshot;
+                            cx.notify();
+                        }
+                        true
+                    })
+                    .unwrap_or_default();
+                if !keep_polling {
+                    break;
+                }
             }
         });
         self.tasks.push(poll_task);
@@ -1955,10 +1959,10 @@ impl VistoraView {
         if !self.search_ctl.clear_recents() {
             return;
         }
-        if let Some(ctx) = self.profile_ctx().cloned() {
-            if let Err(message) = search_recents::save(&ctx, &self.search_ctl.recent) {
-                tracing::warn!("could not save search recents: {message}");
-            }
+        if let Some(ctx) = self.profile_ctx().cloned()
+            && let Err(message) = search_recents::save(&ctx, &self.search_ctl.recent)
+        {
+            tracing::warn!("could not save search recents: {message}");
         }
         cx.notify();
     }
@@ -2108,10 +2112,10 @@ impl VistoraView {
                 })
                 .await;
             let _ = this.update(cx, |view, cx| {
-                if let Some(enriched) = enriched {
-                    if view.details_ctl.apply_enrichment(&selected_id, enriched) {
-                        cx.notify();
-                    }
+                if let Some(enriched) = enriched
+                    && view.details_ctl.apply_enrichment(&selected_id, enriched)
+                {
+                    cx.notify();
                 }
             });
         });
@@ -3800,16 +3804,16 @@ impl VistoraView {
                 // already scope this to the live session, and the
                 // mini-player's episode buttons need the flags
                 // while browsing too.
-                if let Ok((next, prev)) = resolved {
-                    if view.player_ctl.apply_episode_nav_flags(
+                if let Ok((next, prev)) = resolved
+                    && view.player_ctl.apply_episode_nav_flags(
                         &mut view.player_state,
                         generation,
                         &title,
                         (season, episode),
                         (next.is_some(), prev.is_some()),
-                    ) {
-                        cx.notify();
-                    }
+                    )
+                {
+                    cx.notify();
                 }
             });
         });
@@ -4380,11 +4384,10 @@ impl VistoraView {
             && self.player_state.can_embed
             && !self.player_ctl.player_completed
             && serve_generation_is_current(generation_before, self.player_ctl.serve_generation)
+            && let Some(pos) = self.player_ctl.take_resume_seek(snapshot.duration)
         {
-            if let Some(pos) = self.player_ctl.take_resume_seek(snapshot.duration) {
-                self.eval_player_js(cx, &format!("window.__vistora?.seek({pos:.3})"));
-                self.eval_player_js(cx, "window.__vistora?.play()");
-            }
+            self.eval_player_js(cx, &format!("window.__vistora?.seek({pos:.3})"));
+            self.eval_player_js(cx, "window.__vistora?.play()");
         }
         cx.notify();
     }
@@ -4576,16 +4579,16 @@ impl VistoraView {
                 // Any resolution failure (unknown show, transport)
                 // and `Ok(None)` (final listed episode) stop here:
                 // completed state stays, no error is shown.
-                if let Some(next) = resolved.ok().flatten() {
-                    if should_autoplay_next_episode(
+                if let Some(next) = resolved.ok().flatten()
+                    && should_autoplay_next_episode(
                         view.settings_ctl.settings.autoplay_next_episode,
                         true,
                         true,
                         current.play_target.is_some(),
-                    ) {
-                        let next_media = autoplay_episode_media_ref(&current, next.0, next.1);
-                        view.start_up_next(next_media, generation, window, cx);
-                    }
+                    )
+                {
+                    let next_media = autoplay_episode_media_ref(&current, next.0, next.1);
+                    view.start_up_next(next_media, generation, window, cx);
                 }
             });
         });
@@ -6319,7 +6322,7 @@ impl VistoraView {
             };
             if gate.corrupt || gate.verifying {
                 return; // nothing can verify against a corrupt block; one
-                        // verification at a time (issue #58 follow-up)
+                // verification at a time (issue #58 follow-up)
             }
         }
         let now = Instant::now();
@@ -7116,13 +7119,13 @@ mod tests {
     use super::super::services::MediaKind;
     use super::remux_service::CodecProbe;
     use super::{
+        CHROME_IDLE_HIDE, PlayerCommand, PlayerUiState, SEARCH_DEBOUNCE,
+        SIDEBAR_COLLAPSED_WIDTH_PX, SIDEBAR_EXPANDED_WIDTH_PX, STALL_POLL_THRESHOLD,
         chrome_visible, close_player_should_record_history, external_handoff_should_close_player,
         grid_columns, is_audio_only_target, is_same_play_request, mark_unavailable_by_id,
         player_command_for_ipc, player_html_name, player_html_path, probed_direct_external_reason,
         search_debounce_should_fire, seeded_player_prefs, should_record_outgoing_facts,
-        stall_should_flag, toggle_autoplay_next_episode, PlayerCommand, PlayerUiState,
-        CHROME_IDLE_HIDE, SEARCH_DEBOUNCE, SIDEBAR_COLLAPSED_WIDTH_PX, SIDEBAR_EXPANDED_WIDTH_PX,
-        STALL_POLL_THRESHOLD,
+        stall_should_flag, toggle_autoplay_next_episode,
     };
     use super::{FallbackReason, MediaRef};
     use std::time::{Duration, Instant};
@@ -7313,7 +7316,7 @@ mod tests {
 
     #[test]
     fn extra_shortcut_key_mapping_covers_gpui_and_js_key_names() {
-        use super::{player_key_action, PlayerKeyAction};
+        use super::{PlayerKeyAction, player_key_action};
         // Volume (↑/↓): GPUI key names and JS `event.key` values.
         for key in ["up", "ArrowUp"] {
             assert_eq!(
@@ -7428,7 +7431,7 @@ mod tests {
 
     #[test]
     fn player_ctl_apply_seek_drag_disabled_clears_drag_and_enabled_seeks() {
-        use super::{apply_seek_drag, SeekDragEvent};
+        use super::{SeekDragEvent, apply_seek_drag};
         // Disabled (unknown duration): any drag is dropped.
         let mut ui = PlayerUiState {
             seek_drag: Some(crate::vistora::player_ui_state::SeekDragState {
@@ -7547,7 +7550,7 @@ mod tests {
 
     #[test]
     fn up_next_arm_decision_preserves_autoplay_gates() {
-        use super::{up_next_arm_action, UpNextDecision};
+        use super::{UpNextDecision, up_next_arm_action};
         // Issue #67: countdown arms only when legacy autoplay would
         // have fired (setting + transition + verified next + source).
         assert_eq!(up_next_arm_action(true, 10), UpNextDecision::Countdown);
@@ -7576,7 +7579,7 @@ mod tests {
 
     #[test]
     fn up_next_pending_ticks_expires_cancels_and_guards_generation() {
-        use super::{up_next_should_play_now, up_next_tick, UpNextPending, UpNextTick};
+        use super::{UpNextPending, UpNextTick, up_next_should_play_now, up_next_tick};
         let media = autoplay_series_ref(Some("S01E03"));
         let now = Instant::now();
         let pending = UpNextPending::new(media, 7, now, 10);

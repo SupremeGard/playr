@@ -306,7 +306,7 @@ pub(super) fn sibling_nfo_metadata(video: &Path) -> Option<NfoMetadata> {
 #[cfg(test)]
 mod tests {
     use super::{
-        decode_xml_entities, parse_nfo_metadata, parse_nfo_poster, read_nfo_text, MAX_NFO_BYTES,
+        MAX_NFO_BYTES, decode_xml_entities, parse_nfo_metadata, parse_nfo_poster, read_nfo_text,
     };
 
     #[test]

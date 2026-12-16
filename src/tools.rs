@@ -702,10 +702,10 @@ fn install_from_archive_with_spec(
     }
     fs::create_dir_all(dir)?;
     let extract_tmp = dir.join(format!("{}-extract.tmp", tool.name()));
-    if extract_tmp.exists() {
-        if let Err(error) = fs::remove_dir_all(&extract_tmp) {
-            tracing::debug!(path = %extract_tmp.display(), %error, "could not clear stale extract dir");
-        }
+    if extract_tmp.exists()
+        && let Err(error) = fs::remove_dir_all(&extract_tmp)
+    {
+        tracing::debug!(path = %extract_tmp.display(), %error, "could not clear stale extract dir");
     }
     fs::create_dir_all(&extract_tmp)?;
     let result = install_extracted_archive(archive_path, tool, dir, spec, &extract_tmp);
@@ -855,10 +855,8 @@ pub(crate) fn provision_in(tool: Tool, dir: &Path) -> Result<PathBuf> {
 /// [`provision_in`] with an explicit `force`: when `force` is set an
 /// already-provisioned copy is re-downloaded instead of returned.
 fn provision_in_force(tool: Tool, dir: &Path, force: bool) -> Result<PathBuf> {
-    if !force {
-        if let Some(path) = provisioned_path(tool, dir) {
-            return Ok(path);
-        }
+    if !force && let Some(path) = provisioned_path(tool, dir) {
+        return Ok(path);
     }
     // Resolve the spec before any download: a tool with no pinned
     // build for this platform fails here, before network.
@@ -891,10 +889,11 @@ fn provision_in_force(tool: Tool, dir: &Path, force: bool) -> Result<PathBuf> {
 /// nothing is ever downloaded here.
 #[must_use]
 pub(crate) fn resolve_ytdlp_bin(requested: &str) -> String {
-    if requested == "yt-dlp" && !command_exists("yt-dlp") {
-        if let Some(path) = provisioned_path(Tool::YtDlp, &default_tools_dir()) {
-            return path.to_string_lossy().into_owned();
-        }
+    if requested == "yt-dlp"
+        && !command_exists("yt-dlp")
+        && let Some(path) = provisioned_path(Tool::YtDlp, &default_tools_dir())
+    {
+        return path.to_string_lossy().into_owned();
     }
     requested.to_string()
 }
@@ -1479,6 +1478,10 @@ mod tests {
         assert!(!tools.join("ffmpeg-extract.tmp").exists());
     }
 
+    #[expect(
+        unsafe_code,
+        reason = "edition 2024 makes env::set_var/remove_var unsafe; SPEC_ENV_LOCK serializes the mutation"
+    )]
     #[test]
     #[cfg(unix)]
     fn install_from_archive_honours_the_spec_env_overrides() {
@@ -1490,23 +1493,40 @@ mod tests {
         let (archive, sha256) = make_ffmpeg_archive(dir.path(), true);
         let tools = dir.path().join("tools");
         // Serialised by SPEC_ENV_LOCK and restored immediately below.
-        std::env::set_var("PLAYR_FFMPEG_ARCHIVE_URL", "http://127.0.0.1/ffmpeg.tar.xz");
-        std::env::set_var("PLAYR_FFMPEG_SHA256", &sha256);
+        // SAFETY: `_env` holds SPEC_ENV_LOCK, which serializes every test
+        // that mutates or reads these variables; they are restored below
+        // before the lock is released.
+        unsafe {
+            std::env::set_var("PLAYR_FFMPEG_ARCHIVE_URL", "http://127.0.0.1/ffmpeg.tar.xz");
+            std::env::set_var("PLAYR_FFMPEG_SHA256", &sha256);
+        }
         let result = install_from_archive(&archive, Tool::Ffmpeg, &tools);
-        std::env::remove_var("PLAYR_FFMPEG_ARCHIVE_URL");
-        std::env::remove_var("PLAYR_FFMPEG_SHA256");
+        // SAFETY: same lock-held window as the set above.
+        unsafe {
+            std::env::remove_var("PLAYR_FFMPEG_ARCHIVE_URL");
+            std::env::remove_var("PLAYR_FFMPEG_SHA256");
+        }
         let installed = result.expect("install via env-overridden spec");
         assert_eq!(installed, tools.join("ffmpeg"));
         assert!(installed.exists());
     }
 
+    #[expect(
+        unsafe_code,
+        reason = "edition 2024 makes env::set_var/remove_var unsafe; SPEC_ENV_LOCK serializes the mutation"
+    )]
     #[test]
     fn spec_honours_the_ytdlp_env_overrides() {
         // Locked against `specs_pin_version_url_and_checksum` and the
         // ffmpeg override test: `spec()` reads the process environment.
         let _env = lock_spec_env();
-        std::env::set_var("PLAYR_YTDLP_URL", "http://127.0.0.1/yt-dlp_fake");
-        std::env::set_var("PLAYR_YTDLP_SHA256", "a".repeat(64));
+        // SAFETY: `_env` holds SPEC_ENV_LOCK, which serializes every test
+        // that mutates or reads these variables; they are restored below
+        // before the lock is released.
+        unsafe {
+            std::env::set_var("PLAYR_YTDLP_URL", "http://127.0.0.1/yt-dlp_fake");
+            std::env::set_var("PLAYR_YTDLP_SHA256", "a".repeat(64));
+        }
         let overridden =
             spec(Tool::YtDlp, platform("linux", "x86_64")).expect("overridden yt-dlp spec");
         // Overrides apply regardless of arch: the same override pair
@@ -1514,8 +1534,11 @@ mod tests {
         // pinned file name).
         let overridden_arm =
             spec(Tool::YtDlp, platform("linux", "aarch64")).expect("overridden arm64 yt-dlp spec");
-        std::env::remove_var("PLAYR_YTDLP_URL");
-        std::env::remove_var("PLAYR_YTDLP_SHA256");
+        // SAFETY: same lock-held window as the set above.
+        unsafe {
+            std::env::remove_var("PLAYR_YTDLP_URL");
+            std::env::remove_var("PLAYR_YTDLP_SHA256");
+        }
         assert_eq!(overridden.url, "http://127.0.0.1/yt-dlp_fake");
         assert_eq!(overridden.sha256, "a".repeat(64));
         assert_eq!(overridden_arm.url, "http://127.0.0.1/yt-dlp_fake");

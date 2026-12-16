@@ -20,10 +20,10 @@
 
 use std::path::{Path, PathBuf};
 
-use super::super::error::{Result, ServiceError};
 use super::super::MediaRef;
 use super::super::ProfileContext;
-use super::super::{kind_label_for, MediaKind};
+use super::super::error::{Result, ServiceError};
+use super::super::{MediaKind, kind_label_for};
 use super::super::{profile_scoped_path, save_json_to};
 use crate::history;
 
@@ -435,7 +435,7 @@ pub(crate) fn clear(ctx: &ProfileContext, media: &MediaRef) -> Result<()> {
 mod tests {
     use std::fs;
 
-    use super::super::super::{corrupt_backups, StateHomeGuard, STATE_HOME_ENV_LOCK};
+    use super::super::super::{STATE_HOME_ENV_LOCK, StateHomeGuard, corrupt_backups};
     use super::*;
     use crate::vistora::services::ExternalIds;
 

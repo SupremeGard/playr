@@ -1,20 +1,20 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use super::super::super::catalog_service::{
-    filter_presets_from_json_value, filter_presets_to_json_value, CatalogFilters,
+    CatalogFilters, filter_presets_from_json_value, filter_presets_to_json_value,
 };
 use super::super::super::error::{Result, ServiceError};
 use super::super::super::playback_decision::PlaybackMode;
-use super::super::super::{save_json_to, ProfileContext};
+use super::super::super::{ProfileContext, save_json_to};
 use super::model::UserSettings;
-use super::paths::{canonical_settings_path, settings_path_for_profile, SETTINGS_FILE};
+use super::paths::{SETTINGS_FILE, canonical_settings_path, settings_path_for_profile};
 use super::sanitize::{
-    sanitize_artwork_cache_cap_mib, sanitize_autoplay_countdown_secs, sanitize_playback_speed,
-    sanitize_player_volume, sanitize_subtitle_delay_secs, sanitize_subtitle_size,
-    valid_quality_cap, DEFAULT_ARTWORK_CACHE_CAP_MIB, DEFAULT_AUTOPLAY_COUNTDOWN_SECS,
+    DEFAULT_ARTWORK_CACHE_CAP_MIB, DEFAULT_AUTOPLAY_COUNTDOWN_SECS, sanitize_artwork_cache_cap_mib,
+    sanitize_autoplay_countdown_secs, sanitize_playback_speed, sanitize_player_volume,
+    sanitize_subtitle_delay_secs, sanitize_subtitle_size, valid_quality_cap,
 };
 use crate::history;
 
@@ -435,7 +435,7 @@ mod tests {
 
     use super::super::super::super::error::ServiceError;
     use super::super::super::super::playback_decision::PlaybackMode;
-    use super::super::super::super::{corrupt_backups, ProfileContext, StateHomeGuard};
+    use super::super::super::super::{ProfileContext, StateHomeGuard, corrupt_backups};
     use super::super::paths::SETTINGS_FILE;
     use super::*;
 

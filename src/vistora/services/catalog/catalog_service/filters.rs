@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use super::super::super::{MediaKind, MediaRef};
 use super::genres::sanitize_genres;
@@ -674,10 +674,10 @@ impl CatalogFilters {
                 return false;
             }
         }
-        if let Some(min_quality) = self.min_quality {
-            if media.quality.is_none_or(|quality| quality < min_quality) {
-                return false;
-            }
+        if let Some(min_quality) = self.min_quality
+            && media.quality.is_none_or(|quality| quality < min_quality)
+        {
+            return false;
         }
         if media.seeds < self.min_seeds {
             return false;
@@ -691,13 +691,12 @@ impl CatalogFilters {
         {
             return false;
         }
-        if let Some(floor) = min_rating {
-            if media
+        if let Some(floor) = min_rating
+            && media
                 .rating
                 .is_none_or(|rating| !rating.is_finite() || rating < floor)
-            {
-                return false;
-            }
+        {
+            return false;
         }
         match self.watched {
             WatchedStatus::Any => {}

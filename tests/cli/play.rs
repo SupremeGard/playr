@@ -4,8 +4,8 @@
 //! history live in `find`/`history` instead.
 
 use super::common::{
-    fake_catalog, fake_search_server, logging_player, playr, script, SINTEL_FILES, TWO_MATCHES,
-    X1337_DETAIL, X1337_LISTING, YTS_EMPTY, YTS_SINTEL,
+    SINTEL_FILES, TWO_MATCHES, X1337_DETAIL, X1337_LISTING, YTS_EMPTY, YTS_SINTEL, fake_catalog,
+    fake_search_server, logging_player, playr, script,
 };
 use predicates::prelude::*;
 use std::fs;
@@ -62,9 +62,11 @@ fn direct_media_never_calls_ytdlp() {
         .success();
 
     assert!(!marker.exists(), "yt-dlp should not run for direct media");
-    assert!(fs::read_to_string(log)
-        .expect("player log")
-        .contains("movie.mp4"));
+    assert!(
+        fs::read_to_string(log)
+            .expect("player log")
+            .contains("movie.mp4")
+    );
 }
 
 #[test]
@@ -162,9 +164,11 @@ fn local_stream_server_is_played_without_ytdlp() {
         .success();
 
     assert!(!marker.exists(), "yt-dlp should not run for a local server");
-    assert!(fs::read_to_string(log)
-        .expect("player log")
-        .contains("stream/5"));
+    assert!(
+        fs::read_to_string(log)
+            .expect("player log")
+            .contains("stream/5")
+    );
 }
 
 #[test]

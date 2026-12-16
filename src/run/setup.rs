@@ -166,10 +166,8 @@ pub(super) fn display_name(path: &std::path::Path) -> String {
         .file_stem()
         .and_then(|stem| stem.to_str())
         .is_some_and(|stem| GENERIC.contains(&stem.to_ascii_lowercase().as_str()));
-    if generic {
-        if let Some(parent) = path.parent().and_then(std::path::Path::file_name) {
-            return format!("{}/{}", parent.to_string_lossy(), file);
-        }
+    if generic && let Some(parent) = path.parent().and_then(std::path::Path::file_name) {
+        return format!("{}/{}", parent.to_string_lossy(), file);
     }
     file
 }

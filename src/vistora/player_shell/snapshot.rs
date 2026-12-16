@@ -8,8 +8,8 @@ use std::time::Instant;
 
 use super::super::app::{is_audio_only_target, stall_should_flag};
 use super::super::player_snapshot::{
-    error_surface_for, fold_page_activity, reconcile_player_snapshot_fields, snapshot_has_no_video,
-    snapshot_is_empty, ErrorSurface, PlayerSnapshot,
+    ErrorSurface, PlayerSnapshot, error_surface_for, fold_page_activity,
+    reconcile_player_snapshot_fields, snapshot_has_no_video, snapshot_is_empty,
 };
 use super::super::player_ui_state::{PlayerCommand, PlayerUiState};
 use super::super::services::playback_decision::FallbackReason;
@@ -70,10 +70,10 @@ impl PlayerShellState {
         if let Some(t) = snapshot.position {
             ui.position_secs = t;
         }
-        if let Some(d) = snapshot.duration {
-            if d > 0.0 {
-                ui.duration_secs = d;
-            }
+        if let Some(d) = snapshot.duration
+            && d > 0.0
+        {
+            ui.duration_secs = d;
         }
         // Page-authoritative volume/muted/ended/rate (like position/
         // duration above): page `m` mute + natural end reach the UI
@@ -141,10 +141,10 @@ impl PlayerShellState {
                             .to_string(),
                     );
                     ui.buffering = false;
-                } else if ui.error_note.is_none() {
-                    if let (Some(t), Some(buffered)) = (snapshot.position, snapshot.buffered) {
-                        ui.buffering = buffered < t + 2.0;
-                    }
+                } else if ui.error_note.is_none()
+                    && let (Some(t), Some(buffered)) = (snapshot.position, snapshot.buffered)
+                {
+                    ui.buffering = buffered < t + 2.0;
                 }
             } else {
                 // Media has arrived: reset the stall count and clear

@@ -80,11 +80,7 @@ pub(crate) fn local_episode_tier(
     let (ref_season, ref_episode) = info.map_or((None, None), |info| (info.season, info.episode));
     query.episode.map_or_else(
         || {
-            if ref_season == Some(season) {
-                0
-            } else {
-                4
-            }
+            if ref_season == Some(season) { 0 } else { 4 }
         },
         |wanted| {
             if ref_season == Some(season) && ref_episode == Some(wanted) {

@@ -219,10 +219,11 @@ pub(super) fn pin_phc_is_valid(phc: &str) -> bool {
     if parsed.algorithm.as_str() != "argon2id" || parsed.salt.is_none() || parsed.hash.is_none() {
         return false;
     }
-    if let Some(version) = parsed.version {
-        if version != 16 && version != 19 {
-            return false;
-        }
+    if let Some(version) = parsed.version
+        && version != 16
+        && version != 19
+    {
+        return false;
     }
     let (Some(m_cost), Some(t_cost), Some(p_cost)) = (
         parsed.params.get_decimal("m"),
@@ -240,7 +241,7 @@ pub(super) fn pin_phc_is_valid(phc: &str) -> bool {
 /// compares outputs in constant time). Invalid stored material simply
 /// does not verify — see [`PinVerify::Corrupt`] handling at callers.
 pub(super) fn verify_pin_phc(pin: &str, phc: &str) -> bool {
-    use argon2::password_hash::{phc::PasswordHash, PasswordVerifier as _};
+    use argon2::password_hash::{PasswordVerifier as _, phc::PasswordHash};
     if !pin_phc_is_valid(phc) {
         return false;
     }
@@ -259,7 +260,7 @@ mod tests {
 
     use serde_json::json;
 
-    use super::super::model::{Avatar, PROFILES_DIR, PROFILE_METADATA_FILE};
+    use super::super::model::{Avatar, PROFILE_METADATA_FILE, PROFILES_DIR};
     use super::super::store::{create_in, load_in, rename_in, set_pin_in, verify_pin_in};
     use super::*;
 

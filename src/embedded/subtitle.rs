@@ -761,8 +761,8 @@ mod tests {
     }
 
     #[test]
-    fn ranked_subtitle_candidates_contains_every_candidate_once_in_tier_order_without_preferred_lang(
-    ) {
+    fn ranked_subtitle_candidates_contains_every_candidate_once_in_tier_order_without_preferred_lang()
+     {
         let files = vec![
             file(0, "Movie.mkv", 900),
             file(1, "Movie.en.srt", 100),

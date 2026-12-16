@@ -578,10 +578,10 @@ impl EmbeddedSession {
         handle.block_on(async move {
             session.stop().await;
         });
-        if !self.keep {
-            if let Err(error) = std::fs::remove_dir_all(&self.dir) {
-                debug!(path = %self.dir.display(), %error, "could not remove torrent session directory");
-            }
+        if !self.keep
+            && let Err(error) = std::fs::remove_dir_all(&self.dir)
+        {
+            debug!(path = %self.dir.display(), %error, "could not remove torrent session directory");
         }
     }
 }

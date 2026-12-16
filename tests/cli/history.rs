@@ -4,8 +4,8 @@
 //! `find_dry_run_*` / `find_non_magnet_*` tests).
 
 use super::common::{
-    fake_catalog, fixture_server, knaben_server, logging_player, playr, script, seed_history,
-    stdout_of, SEEDED_HISTORY, SINTEL_FILES, TVMAZE_SHOW, TWO_MATCHES,
+    SEEDED_HISTORY, SINTEL_FILES, TVMAZE_SHOW, TWO_MATCHES, fake_catalog, fixture_server,
+    knaben_server, logging_player, playr, script, seed_history, stdout_of,
 };
 use assert_cmd::Command;
 use predicates::prelude::*;

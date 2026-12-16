@@ -10,14 +10,14 @@ use std::rc::Rc;
 use gpui_kit::assets::IconName;
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::base::{h_flex, v_flex};
-use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::Sizable as _;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::{div, rems, App, IntoElement, ParentElement as _, Styled as _, Window};
+use gpui_kit::{App, IntoElement, ParentElement as _, Styled as _, Window, div, rems};
 
 use crate::vistora::components::poster_card::{
-    poster_card, OpenHandler, PlayHandler, WatchlistHandler,
+    OpenHandler, PlayHandler, WatchlistHandler, poster_card,
 };
 use crate::vistora::components::states::empty_state_with_icon;
 use crate::vistora::services::watchlist_service::WatchlistItem;
@@ -238,7 +238,7 @@ pub(crate) fn render(
 
 #[cfg(test)]
 mod tests {
-    use super::{visible_items, MediaKind, WatchlistItem, WatchlistTab};
+    use super::{MediaKind, WatchlistItem, WatchlistTab, visible_items};
 
     fn item(id: &str, kind_label: &str, added_at: u64) -> WatchlistItem {
         WatchlistItem {

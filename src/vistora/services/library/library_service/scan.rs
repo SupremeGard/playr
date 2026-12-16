@@ -2,8 +2,8 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
 
 use crate::vistora::services::{MediaRef, ProfileContext};
 use crate::{library, media};
@@ -306,10 +306,10 @@ fn list_local_indexed_at(
 
     // Persist only on change: a full-hit scan rewrites nothing, a
     // scan with vanished files drops them from the stored index too.
-    if entries != index.entries {
-        if let Err(error) = library_index::save_guarded_to(index_path, &entries) {
-            tracing::warn!("library index could not be saved (serving uncached results): {error}");
-        }
+    if entries != index.entries
+        && let Err(error) = library_index::save_guarded_to(index_path, &entries)
+    {
+        tracing::warn!("library index could not be saved (serving uncached results): {error}");
     }
 
     let mut missing_dirs = missing;
@@ -393,8 +393,8 @@ mod tests {
     use super::super::duplicates::group_duplicates;
     use super::super::hashing::HashCache;
     use super::{
-        list_local_indexed_at, list_local_with_report, missing_local_file_reason, CancelToken,
-        IndexedScanOutcome,
+        CancelToken, IndexedScanOutcome, list_local_indexed_at, list_local_with_report,
+        missing_local_file_reason,
     };
     use crate::vistora::services::MediaRef;
 
@@ -790,9 +790,11 @@ mod tests {
             groups[0].classification,
             DuplicateClassification::LikelyDuplicate
         );
-        assert!(groups[0]
-            .members
-            .iter()
-            .all(|member| member.size == Some(10)));
+        assert!(
+            groups[0]
+                .members
+                .iter()
+                .all(|member| member.size == Some(10))
+        );
     }
 }

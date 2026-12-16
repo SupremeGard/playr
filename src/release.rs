@@ -144,27 +144,28 @@ fn find_season_episode(lower: &str, bytes: &[u8]) -> Option<EpisodeMatch> {
     let mut index = 0;
     while index < bytes.len() {
         let at_boundary = index == 0 || !is_word_byte(bytes[index - 1]);
-        if bytes[index] == b's' && at_boundary {
-            if let Some((season, after_season)) = digit_run(bytes, index + 1) {
-                let season_digits = after_season - (index + 1);
-                if season <= 99 && (1..=2).contains(&season_digits) {
-                    return match episode_after(lower, bytes, after_season) {
-                        Some((episode, episode_end, end)) => Some(EpisodeMatch {
-                            season: Some(season),
-                            episode: Some(episode),
-                            episode_end,
-                            start: index,
-                            end,
-                        }),
-                        None => Some(EpisodeMatch {
-                            season: Some(season),
-                            episode: None,
-                            episode_end: None,
-                            start: index,
-                            end: after_season,
-                        }),
-                    };
-                }
+        if bytes[index] == b's'
+            && at_boundary
+            && let Some((season, after_season)) = digit_run(bytes, index + 1)
+        {
+            let season_digits = after_season - (index + 1);
+            if season <= 99 && (1..=2).contains(&season_digits) {
+                return match episode_after(lower, bytes, after_season) {
+                    Some((episode, episode_end, end)) => Some(EpisodeMatch {
+                        season: Some(season),
+                        episode: Some(episode),
+                        episode_end,
+                        start: index,
+                        end,
+                    }),
+                    None => Some(EpisodeMatch {
+                        season: Some(season),
+                        episode: None,
+                        episode_end: None,
+                        start: index,
+                        end: after_season,
+                    }),
+                };
             }
         }
         index += 1;
@@ -191,46 +192,43 @@ fn episode_after(lower: &str, bytes: &[u8], at: usize) -> Option<(u32, Option<u3
                 .then_some(after_episode + 2)
         },
     );
-    if let Some(range_start) = range_at {
-        if let Some((end_episode, after_end)) = digit_run(bytes, range_start) {
-            if end_episode > episode && end_episode <= 999 {
-                return Some((episode, Some(end_episode), after_end));
-            }
-        }
+    if let Some(range_start) = range_at
+        && let Some((end_episode, after_end)) = digit_run(bytes, range_start)
+        && end_episode > episode
+        && end_episode <= 999
+    {
+        return Some((episode, Some(end_episode), after_end));
     }
     Some((episode, None, after_episode))
 }
 
 /// `Season 2 Episode 5`, `Season 2`, and bare `Episode 5`.
 fn find_season_words(lower: &str, bytes: &[u8]) -> Option<EpisodeMatch> {
-    if let Some(start) = find_word(lower, "season") {
-        if let Some((season, after_season)) = int_after_word(lower, bytes, start + "season".len()) {
-            if season <= 99 {
-                // Optional "episode N" / "ep N" right after the season.
-                let mut end = after_season;
-                let mut episode = None;
-                for word in ["episode", "ep"] {
-                    if let Some(word_at) = find_word_at(lower, word, after_season) {
-                        if let Some((value, after)) =
-                            int_after_word(lower, bytes, word_at + word.len())
-                        {
-                            if value <= 999 {
-                                episode = Some(value);
-                                end = after;
-                            }
-                        }
-                        break;
-                    }
+    if let Some(start) = find_word(lower, "season")
+        && let Some((season, after_season)) = int_after_word(lower, bytes, start + "season".len())
+        && season <= 99
+    {
+        // Optional "episode N" / "ep N" right after the season.
+        let mut end = after_season;
+        let mut episode = None;
+        for word in ["episode", "ep"] {
+            if let Some(word_at) = find_word_at(lower, word, after_season) {
+                if let Some((value, after)) = int_after_word(lower, bytes, word_at + word.len())
+                    && value <= 999
+                {
+                    episode = Some(value);
+                    end = after;
                 }
-                return Some(EpisodeMatch {
-                    season: Some(season),
-                    episode,
-                    episode_end: None,
-                    start,
-                    end,
-                });
+                break;
             }
         }
+        return Some(EpisodeMatch {
+            season: Some(season),
+            episode,
+            episode_end: None,
+            start,
+            end,
+        });
     }
     let start = find_word(lower, "episode")?;
     let (episode, end) = int_after_word(lower, bytes, start + "episode".len())?;
@@ -250,25 +248,25 @@ fn find_nxm(lower: &str, bytes: &[u8]) -> Option<EpisodeMatch> {
     let mut index = 0;
     while index < bytes.len() {
         let at_boundary = index == 0 || !is_word_byte(bytes[index - 1]);
-        if bytes[index].is_ascii_digit() && at_boundary {
-            if let Some((season, after_season)) = digit_run(bytes, index) {
-                let season_digits = after_season - index;
-                if (1..=2).contains(&season_digits)
-                    && (1..=99).contains(&season)
-                    && bytes.get(after_season) == Some(&b'x')
-                {
-                    if let Some((episode, after_episode)) = digit_run(bytes, after_season + 1) {
-                        let episode_digits = after_episode - (after_season + 1);
-                        if episode <= 999 && (1..=3).contains(&episode_digits) {
-                            return Some(EpisodeMatch {
-                                season: Some(season),
-                                episode: Some(episode),
-                                episode_end: None,
-                                start: index,
-                                end: after_episode,
-                            });
-                        }
-                    }
+        if bytes[index].is_ascii_digit()
+            && at_boundary
+            && let Some((season, after_season)) = digit_run(bytes, index)
+        {
+            let season_digits = after_season - index;
+            if (1..=2).contains(&season_digits)
+                && (1..=99).contains(&season)
+                && bytes.get(after_season) == Some(&b'x')
+                && let Some((episode, after_episode)) = digit_run(bytes, after_season + 1)
+            {
+                let episode_digits = after_episode - (after_season + 1);
+                if episode <= 999 && (1..=3).contains(&episode_digits) {
+                    return Some(EpisodeMatch {
+                        season: Some(season),
+                        episode: Some(episode),
+                        episode_end: None,
+                        start: index,
+                        end: after_episode,
+                    });
                 }
             }
         }
@@ -312,14 +310,15 @@ fn int_after_word(lower: &str, bytes: &[u8], at: usize) -> Option<(u32, usize)> 
 fn find_year(bytes: &[u8]) -> Option<(u32, usize, usize)> {
     let mut index = 0;
     while index < bytes.len() {
-        if bytes[index].is_ascii_digit() && (index == 0 || !bytes[index - 1].is_ascii_digit()) {
-            if let Some((value, after)) = digit_run(bytes, index) {
-                if after - index == 4 && (1900..=2099).contains(&value) {
-                    return Some((value, index, after));
-                }
-                index = after;
-                continue;
+        if bytes[index].is_ascii_digit()
+            && (index == 0 || !bytes[index - 1].is_ascii_digit())
+            && let Some((value, after)) = digit_run(bytes, index)
+        {
+            if after - index == 4 && (1900..=2099).contains(&value) {
+                return Some((value, index, after));
             }
+            index = after;
+            continue;
         }
         index += 1;
     }
@@ -351,10 +350,10 @@ fn clean_title(
     spans.sort_unstable();
     let mut cursor = 0;
     for (start, end) in spans {
-        if start > cursor {
-            if let Some(part) = title.get(cursor..start) {
-                kept.push_str(part);
-            }
+        if start > cursor
+            && let Some(part) = title.get(cursor..start)
+        {
+            kept.push_str(part);
         }
         cursor = cursor.max(end);
     }

@@ -12,20 +12,20 @@
 
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::base::{h_flex, v_flex};
-use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::Disableable as _;
 use gpui_kit::component::Sizable as _;
-use gpui_kit::{div, AnyElement, App, Entity, IntoElement, ParentElement as _, Styled as _};
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::{AnyElement, App, Entity, IntoElement, ParentElement as _, Styled as _, div};
 
 use crate::vistora::components::collections::{
-    member_count_label, CollectionAction, CollectionActionHandler,
+    CollectionAction, CollectionActionHandler, member_count_label,
 };
-use crate::vistora::components::poster_card::{poster_card, OpenHandler, WatchlistHandler};
+use crate::vistora::components::poster_card::{OpenHandler, WatchlistHandler, poster_card};
 use crate::vistora::components::states::empty_state;
-use crate::vistora::services::collections_service::{Collection, MoveDirection};
 use crate::vistora::services::MediaRef;
+use crate::vistora::services::collections_service::{Collection, MoveDirection};
 
 /// Delete-confirmation panel (simple two-step confirm, mirroring the
 /// profile panel's Begin/Confirm/Cancel shape without typed input:

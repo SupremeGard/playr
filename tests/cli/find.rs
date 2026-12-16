@@ -4,9 +4,9 @@
 //! in `play`; history-driven `find_*` tests live in `history`.
 
 use super::common::{
-    assert_cli_snapshot, fake_catalog, fake_search_server, fixture_server, knaben_server,
-    logging_player, playr, stdout_of, SINTEL_FILES, TVMAZE_EPISODES, TVMAZE_SHOW, TWO_MATCHES,
-    X1337_DETAIL, X1337_LISTING, YTS_DEAD, YTS_EMPTY, YTS_SINTEL,
+    SINTEL_FILES, TVMAZE_EPISODES, TVMAZE_SHOW, TWO_MATCHES, X1337_DETAIL, X1337_LISTING, YTS_DEAD,
+    YTS_EMPTY, YTS_SINTEL, assert_cli_snapshot, fake_catalog, fake_search_server, fixture_server,
+    knaben_server, logging_player, playr, stdout_of,
 };
 use predicates::prelude::*;
 use std::fs;

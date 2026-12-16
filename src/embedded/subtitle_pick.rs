@@ -6,8 +6,8 @@
 use crate::error::{Error, Result};
 use crate::history::SubtitlePref;
 
-use super::subtitle;
 use super::TorrentFile;
+use super::subtitle;
 
 /// Resolve an explicit `--sub-pick` against the ranked subtitle
 /// candidates (`ranked` holds indices into the file list, best first):

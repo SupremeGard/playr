@@ -227,13 +227,13 @@ fn to_pretty_text(value: &Value) -> Result<String> {
 /// failure. Only `path` itself is replaced — sibling `.bak` quarantine
 /// files are never touched.
 fn write_atomic(path: &Path, text: &str) -> Result<()> {
-    if let Some(parent) = path.parent() {
-        if !parent.as_os_str().is_empty() {
-            fs::create_dir_all(parent).map_err(|source| Error::TempDir {
-                path: parent.to_path_buf(),
-                source,
-            })?;
-        }
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        fs::create_dir_all(parent).map_err(|source| Error::TempDir {
+            path: parent.to_path_buf(),
+            source,
+        })?;
     }
     // Unique O_EXCL sibling temp (pid+nanos+seq, issue #71 — the same
     // helper every other state writer uses), 0600 at creation because a
@@ -437,12 +437,12 @@ fn validated_sections(envelope: &Value) -> Result<Sections> {
             )));
         }
     }
-    if let Some(created_at) = object.get("created_at") {
-        if created_at.as_u64().is_none() {
-            return Err(invalid(format!(
-                "\"created_at\" must be a Unix timestamp, got {created_at}"
-            )));
-        }
+    if let Some(created_at) = object.get("created_at")
+        && created_at.as_u64().is_none()
+    {
+        return Err(invalid(format!(
+            "\"created_at\" must be a Unix timestamp, got {created_at}"
+        )));
     }
     Ok(Sections {
         history: present_section(object, "history", valid_history)?,
@@ -473,7 +473,7 @@ mod tests {
     use std::fs;
     use std::path::Path;
 
-    use serde_json::{json, Value};
+    use serde_json::{Value, json};
 
     use super::*;
     use crate::error::Error;

@@ -123,11 +123,11 @@ pub(crate) fn dir_stats(dir: &Path) -> Option<(u64, u64)> {
             };
             if file_type.is_dir() {
                 stack.push(entry.path());
-            } else if file_type.is_file() {
-                if let Ok(metadata) = entry.metadata() {
-                    total = total.saturating_add(metadata.len());
-                    count = count.saturating_add(1);
-                }
+            } else if file_type.is_file()
+                && let Ok(metadata) = entry.metadata()
+            {
+                total = total.saturating_add(metadata.len());
+                count = count.saturating_add(1);
             }
             // Symlinks and anything else: skipped, never followed.
         }
@@ -159,11 +159,11 @@ pub(crate) fn matching_files_stats(dir: &Path, keep: fn(&str) -> bool) -> Option
         let Some(name) = entry.file_name().to_str().map(ToString::to_string) else {
             continue;
         };
-        if keep(&name) {
-            if let Ok(metadata) = entry.metadata() {
-                total = total.saturating_add(metadata.len());
-                count = count.saturating_add(1);
-            }
+        if keep(&name)
+            && let Ok(metadata) = entry.metadata()
+        {
+            total = total.saturating_add(metadata.len());
+            count = count.saturating_add(1);
         }
     }
     Some((total, count))
@@ -740,10 +740,11 @@ mod tests {
         assert!(!root.path().join("playr-remux/old.mp4").exists());
         assert!(root.path().join("playr-remux/new.mp4").exists());
         assert!(!root.path().join("playr-torrent/oldhash-1").exists());
-        assert!(root
-            .path()
-            .join("playr-torrent/newhash-2/movie.mkv")
-            .exists());
+        assert!(
+            root.path()
+                .join("playr-torrent/newhash-2/movie.mkv")
+                .exists()
+        );
         assert!(!root.path().join("playr-moderation/frame-old.jpg").exists());
         assert!(root.path().join("playr-moderation/frame-new.jpg").exists());
         assert!(!root.path().join("vistora-player-111-222-3.html").exists());

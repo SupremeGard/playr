@@ -33,35 +33,35 @@ use std::collections::HashSet;
 use std::rc::Rc;
 
 use gpui_kit::assets::IconName;
+use gpui_kit::base::StyledExt as _;
 use gpui_kit::base::h_flex;
 use gpui_kit::base::v_flex;
-use gpui_kit::base::StyledExt as _;
+use gpui_kit::component::Sizable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::InputState;
-use gpui_kit::component::Sizable as _;
 use gpui_kit::component::{ActiveTheme as _, Selectable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, rems, AnyElement, App, Entity, IntoElement, ParentElement as _, Styled as _,
-    StyledImage as _, Window,
+    AnyElement, App, Entity, IntoElement, ParentElement as _, Styled as _, StyledImage as _,
+    Window, div, rems,
 };
 
 use crate::vistora::components::filter_bar::{
-    filter_bar, DeletePresetHandler, FilterBarExtras, SavePresetHandler, SetFiltersHandler,
+    DeletePresetHandler, FilterBarExtras, SavePresetHandler, SetFiltersHandler, filter_bar,
 };
 use crate::vistora::components::poster_card::{
-    media_from_title, poster_card, OpenHandler, PlayHandler, WatchlistHandler,
+    OpenHandler, PlayHandler, WatchlistHandler, media_from_title, poster_card,
 };
 use crate::vistora::components::states::{
-    empty_state, empty_state_with_icon, error_state, loading_state, LoadState,
+    LoadState, empty_state, empty_state_with_icon, error_state, loading_state,
 };
+use crate::vistora::services::MediaRef;
 use crate::vistora::services::catalog_service::{
-    available_genres, sanitize_genres, CatalogFilters, ExploreSource, FilterPreset, PagedCatalog,
+    CatalogFilters, ExploreSource, FilterPreset, PagedCatalog, available_genres, sanitize_genres,
 };
 use crate::vistora::services::history_service::hero_match;
-use crate::vistora::services::history_service::{format_position, HistoryItem};
+use crate::vistora::services::history_service::{HistoryItem, format_position};
 use crate::vistora::services::stats_service::MostWatchedTitle;
-use crate::vistora::services::MediaRef;
 
 /// Source-tab callback (shell owns the current [`ExploreSource`] and
 /// the accumulated remote pages).

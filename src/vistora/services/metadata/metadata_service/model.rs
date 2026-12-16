@@ -130,10 +130,11 @@ fn parse_year(value: &Value, media_type: &str) -> Option<i64> {
             continue;
         };
         let prefix: String = text.trim().chars().take(4).collect();
-        if prefix.chars().count() == 4 && prefix.chars().all(|ch| ch.is_ascii_digit()) {
-            if let Ok(year) = prefix.parse::<i64>() {
-                return Some(year);
-            }
+        if prefix.chars().count() == 4
+            && prefix.chars().all(|ch| ch.is_ascii_digit())
+            && let Ok(year) = prefix.parse::<i64>()
+        {
+            return Some(year);
         }
     }
     None
@@ -146,14 +147,14 @@ fn parse_genre_ids(value: &Value) -> Vec<i64> {
         .get("genre_ids")
         .and_then(Value::as_array)
         .map_or_default(|items| items.iter().filter_map(json_i64).collect());
-    if ids.is_empty() {
-        if let Some(genres) = value.get("genres").and_then(Value::as_array) {
-            ids = genres
-                .iter()
-                .filter_map(|genre| genre.get("id"))
-                .filter_map(json_i64)
-                .collect();
-        }
+    if ids.is_empty()
+        && let Some(genres) = value.get("genres").and_then(Value::as_array)
+    {
+        ids = genres
+            .iter()
+            .filter_map(|genre| genre.get("id"))
+            .filter_map(json_i64)
+            .collect();
     }
     ids
 }
@@ -248,11 +249,7 @@ pub(crate) fn parse_title(value: &Value, media_type: &str) -> Option<TmdbTitle> 
 
 /// TMDB pages are 1-based; clamp a caller-supplied 0 to the first page.
 pub(super) const fn normalize_page(page: u32) -> u32 {
-    if page == 0 {
-        1
-    } else {
-        page
-    }
+    if page == 0 { 1 } else { page }
 }
 
 /// Parse a TMDB list payload into one [`TmdbPage`]: titles via

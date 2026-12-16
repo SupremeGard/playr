@@ -47,15 +47,15 @@
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, SystemTime};
 
 use tracing::debug;
 
 use super::super::ProfileContext;
 
-use crate::moderation_provider::{default_moderator, is_http_url, url_is_fetchable, ImageVerdict};
+use crate::moderation_provider::{ImageVerdict, default_moderator, is_http_url, url_is_fetchable};
 use crate::search::shared_agent;
 use crate::tools::sha256_hex;
 
@@ -146,14 +146,14 @@ fn resolve_cache_dir(
             "artwork: relative XDG_CACHE_HOME ignored"
         );
     }
-    if let Some(home) = home {
-        if !home.as_os_str().is_empty() {
-            return home
-                .join(".local")
-                .join("cache")
-                .join("playr")
-                .join("artwork");
-        }
+    if let Some(home) = home
+        && !home.as_os_str().is_empty()
+    {
+        return home
+            .join(".local")
+            .join("cache")
+            .join("playr")
+            .join("artwork");
     }
     fallback_temp.join("playr").join("artwork")
 }
@@ -255,13 +255,12 @@ pub(crate) fn fetch(ctx: &ProfileContext, url: &str) -> Option<PathBuf> {
         return None;
     }
     let path = local_path_for(url);
-    if let Some(parent) = path.parent() {
-        if !parent.as_os_str().is_empty() {
-            if let Err(error) = fs::create_dir_all(parent) {
-                debug!(path = %parent.display(), %error, "artwork: cache dir not creatable");
-                return None;
-            }
-        }
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+        && let Err(error) = fs::create_dir_all(parent)
+    {
+        debug!(path = %parent.display(), %error, "artwork: cache dir not creatable");
+        return None;
     }
     let temp_path = sibling_temp_path(&path);
     if let Err(error) = fs::write(&temp_path, &bytes) {
@@ -356,27 +355,28 @@ fn download(url: &str) -> Option<Vec<u8>> {
         // Mirror ureq-proto: a redirection other than 304 with a
         // Location header is a redirect to follow; anything else is
         // the final response.
-        if status.is_redirection() && status.as_u16() != 304 {
-            if let Some(location) = response.headers().get(ureq::http::header::LOCATION) {
-                let location = match location.to_str() {
-                    Ok(location) => location.to_string(),
-                    Err(error) => {
-                        debug!(%error, url = %current, "artwork: redirect Location is not valid text");
-                        return None;
-                    }
-                };
-                if hop == MAX_REDIRECTS {
-                    debug!(url = %current, "artwork: too many redirects");
+        if status.is_redirection()
+            && status.as_u16() != 304
+            && let Some(location) = response.headers().get(ureq::http::header::LOCATION)
+        {
+            let location = match location.to_str() {
+                Ok(location) => location.to_string(),
+                Err(error) => {
+                    debug!(%error, url = %current, "artwork: redirect Location is not valid text");
                     return None;
                 }
-                drop(response);
-                let Some(next) = resolve_redirect(&current, &location) else {
-                    debug!(url = %current, location, "artwork: redirect Location not resolvable");
-                    return None;
-                };
-                current = next;
-                continue;
+            };
+            if hop == MAX_REDIRECTS {
+                debug!(url = %current, "artwork: too many redirects");
+                return None;
             }
+            drop(response);
+            let Some(next) = resolve_redirect(&current, &location) else {
+                debug!(url = %current, location, "artwork: redirect Location not resolvable");
+                return None;
+            };
+            current = next;
+            continue;
         }
         return match response
             .body_mut()
@@ -696,9 +696,10 @@ mod tests {
         // SHA-256 hex stem: 64 lowercase hex chars.
         let stem = file_name(&first).trim_end_matches(".jpg").to_string();
         assert_eq!(stem.len(), 64);
-        assert!(stem
-            .chars()
-            .all(|ch| ch.is_ascii_hexdigit() && !ch.is_ascii_uppercase()));
+        assert!(
+            stem.chars()
+                .all(|ch| ch.is_ascii_hexdigit() && !ch.is_ascii_uppercase())
+        );
 
         // Parent is the playr/artwork cache dir.
         let parent = first.parent().expect("cache path has a parent");

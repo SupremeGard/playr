@@ -5,12 +5,12 @@
 
 use std::rc::Rc;
 
-use gpui_kit::base::{h_flex, v_flex, StyledExt as _};
+use gpui_kit::base::{StyledExt as _, h_flex, v_flex};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::{ActiveTheme as _, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::{div, App, Entity, IntoElement, ParentElement as _, Styled as _, Window};
+use gpui_kit::{App, Entity, IntoElement, ParentElement as _, Styled as _, Window, div};
 
 use crate::vistora::services::profile_service::{Avatar, Profile};
 use crate::vistora::theme::avatar_color;

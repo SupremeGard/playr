@@ -245,7 +245,7 @@ mod tests {
     use super::super::duplicate_types::{DuplicateClassification, DuplicateHashState};
     use super::super::duplicates::{duplicate_summary, group_duplicates, prune_stale_hashes};
     use super::super::scan::CancelToken;
-    use super::{duplicate_hash_targets, hash_candidate_files, FileHash, HashCache, HashTarget};
+    use super::{FileHash, HashCache, HashTarget, duplicate_hash_targets, hash_candidate_files};
     use crate::vistora::services::{MediaKind, MediaRef};
 
     fn at_secs(secs: u64) -> SystemTime {

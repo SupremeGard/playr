@@ -152,7 +152,9 @@ pub(crate) fn webview_status_line(outcome: &WebViewBuildOutcome, os: &str) -> St
         }
     };
     if os == "linux" {
-        format!("{base} · Linux: WebView needs an X11 window (XWayland counts; PLAYR_VISTORA_WAYLAND=1 opts into native Wayland, where the integrated player is unavailable)")
+        format!(
+            "{base} · Linux: WebView needs an X11 window (XWayland counts; PLAYR_VISTORA_WAYLAND=1 opts into native Wayland, where the integrated player is unavailable)"
+        )
     } else {
         format!("{base} · {os}")
     }

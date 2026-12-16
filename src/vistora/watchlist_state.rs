@@ -3,9 +3,9 @@
 
 use super::components;
 use super::pages;
-use super::services::history_service::{progress_fraction, HistoryItem};
-use super::services::watchlist_service::WatchlistItem;
 use super::services::MediaRef;
+use super::services::history_service::{HistoryItem, progress_fraction};
+use super::services::watchlist_service::WatchlistItem;
 
 /// Watchlist-cluster state (issue #84 slice 8: extracted
 /// verbatim from VistoraView; GPUI-spawning watchlist

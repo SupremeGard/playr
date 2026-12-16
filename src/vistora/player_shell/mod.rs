@@ -19,22 +19,22 @@ use std::time::{Duration, Instant};
 
 use gpui_kit::Entity;
 
-use super::app::{close_player_should_record_history, should_record_outgoing_facts, UpNextPending};
+use super::app::{UpNextPending, close_player_should_record_history, should_record_outgoing_facts};
 use super::navigation::Page;
 use super::player_snapshot::{
-    debounce_allows, ipc_recent, IPC_KIND_BACK, IPC_KIND_FULLSCREEN, IPC_KIND_NEXT_EPISODE,
-    IPC_KIND_PREV_EPISODE, IPC_KIND_SPEED_CYCLE,
+    IPC_KIND_BACK, IPC_KIND_FULLSCREEN, IPC_KIND_NEXT_EPISODE, IPC_KIND_PREV_EPISODE,
+    IPC_KIND_SPEED_CYCLE, debounce_allows, ipc_recent,
 };
 use super::player_ui_state::{PlayerCommand, PlayerUiState};
+use super::services::MediaRef;
 use super::services::diagnostics_service;
 use super::services::history_service;
 use super::services::playback_service;
 use super::services::remux_service;
-use super::services::MediaRef;
 
 pub(crate) use autoplay::{
-    autoplay_episode_coords, autoplay_episode_media_ref, autoplay_generation_consumed,
-    episode_nav_flags_from_list, loaded_series_for, should_autoplay_next_episode, UpNextArm,
+    UpNextArm, autoplay_episode_coords, autoplay_episode_media_ref, autoplay_generation_consumed,
+    episode_nav_flags_from_list, loaded_series_for, should_autoplay_next_episode,
 };
 pub(crate) use chrome::ChromePhase;
 pub(crate) use prefs::AudioSeed;
@@ -320,10 +320,10 @@ impl PlayerShellState {
     /// from `close_player`/`on_quit`; a superseding play deletes the
     /// previous file in `open_embedded_player_url`.
     pub(crate) fn cleanup_tracked_player_html(&mut self) {
-        if let Some(path) = self.tracked_player_html_path.take() {
-            if path.parent() == Some(std::env::temp_dir().as_path()) {
-                let _ = std::fs::remove_file(path);
-            }
+        if let Some(path) = self.tracked_player_html_path.take()
+            && path.parent() == Some(std::env::temp_dir().as_path())
+        {
+            let _ = std::fs::remove_file(path);
         }
     }
 

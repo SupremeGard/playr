@@ -7,8 +7,8 @@
 use std::time::Instant;
 
 use super::super::player_snapshot::{
-    command_should_fire, PlayerSnapshot, IPC_KIND_BACK, IPC_KIND_FULLSCREEN, IPC_KIND_NEXT_EPISODE,
-    IPC_KIND_PREV_EPISODE, IPC_KIND_SPEED_CYCLE,
+    IPC_KIND_BACK, IPC_KIND_FULLSCREEN, IPC_KIND_NEXT_EPISODE, IPC_KIND_PREV_EPISODE,
+    IPC_KIND_SPEED_CYCLE, PlayerSnapshot, command_should_fire,
 };
 use super::super::player_ui_state::PlayerCommand;
 use super::PlayerShellState;

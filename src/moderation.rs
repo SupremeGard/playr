@@ -236,10 +236,10 @@ pub(crate) fn check(title: &str, extra_texts: &[&str], source: Option<&str>) -> 
 #[must_use]
 pub(crate) fn check_hit(hit: &Hit) -> Verdict {
     let mut sources: Vec<String> = Vec::new();
-    if let Some(name) = &hit.source_name {
-        if !name.trim().is_empty() {
-            sources.push(name.clone());
-        }
+    if let Some(name) = &hit.source_name
+        && !name.trim().is_empty()
+    {
+        sources.push(name.clone());
     }
     let engine_name = match &hit.source {
         HitSource::Magnet { engine, .. } | HitSource::Page { engine, .. } => {

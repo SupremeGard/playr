@@ -2,7 +2,7 @@
 
 use crate::cli::Cli;
 use crate::error::{Error, Result};
-use crate::media::{is_direct_media, is_existing_path, is_local_host, is_url, FormatSpec};
+use crate::media::{FormatSpec, is_direct_media, is_existing_path, is_local_host, is_url};
 use crate::player::{Audio, Plan, PlayOptions, Player};
 use crate::ytdlp::{Probe, YtDlp};
 use std::fs;
@@ -329,10 +329,11 @@ pub(super) fn play_merged(
         ipc_socket: Some(&ipc_socket),
     });
 
-    if !cli.keep && !cli.dry_run {
-        if let Err(error) = fs::remove_dir_all(&dir) {
-            debug!(path = %dir.display(), %error, "could not remove temporary directory");
-        }
+    if !cli.keep
+        && !cli.dry_run
+        && let Err(error) = fs::remove_dir_all(&dir)
+    {
+        debug!(path = %dir.display(), %error, "could not remove temporary directory");
     }
     result
 }

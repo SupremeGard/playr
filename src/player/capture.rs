@@ -10,13 +10,13 @@
 //! `run` drive the watchers defined here.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 #[cfg(any(unix, windows))]
 use tracing::debug;
 
-use super::{is_mpv_bin, is_vlc_bin, Plan, Player};
+use super::{Plan, Player, is_mpv_bin, is_vlc_bin};
 
 /// Sentinel in the watcher's [`AtomicU64`] meaning "no position seen yet".
 const IPC_POSITION_NONE: u64 = u64::MAX;

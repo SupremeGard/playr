@@ -526,10 +526,10 @@ fn write_episode_cache(
         .map_err(|source| std::io::Error::new(std::io::ErrorKind::InvalidData, source))?;
     let text = format!("{text}\n");
 
-    if let Some(parent) = path.parent() {
-        if !parent.as_os_str().is_empty() {
-            fs::create_dir_all(parent)?;
-        }
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        fs::create_dir_all(parent)?;
     }
 
     // Unique O_EXCL sibling temp (pid+nanos+seq, issue #71), renamed
@@ -625,15 +625,15 @@ fn fetch_episodes_from_api(show_id: u64) -> Result<Vec<EpisodeInfo>> {
 pub(crate) fn episodes(show_id: u64) -> Result<Vec<EpisodeInfo>> {
     let cache_path = episodes_cache_path(show_id, Some(default_cache_dir()));
     let cached = load_episode_cache(&cache_path);
-    if let Some(entry) = &cached {
-        if cache_fresh(entry.fetched_at, now_secs()) {
-            debug!(
-                show_id,
-                fetched_at = entry.fetched_at,
-                "tvmaze cache: fresh episode list served from cache"
-            );
-            return Ok(entry.episodes.clone());
-        }
+    if let Some(entry) = &cached
+        && cache_fresh(entry.fetched_at, now_secs())
+    {
+        debug!(
+            show_id,
+            fetched_at = entry.fetched_at,
+            "tvmaze cache: fresh episode list served from cache"
+        );
+        return Ok(entry.episodes.clone());
     }
 
     match fetch_episodes_from_api(show_id) {
@@ -1020,6 +1020,10 @@ mod tests {
     }
 
     impl EnvGuard {
+        #[expect(
+            unsafe_code,
+            reason = "edition 2024 makes env::set_var unsafe; ENV_LOCK serializes the mutation"
+        )]
         fn set(cache_dir: &Path, api: &str) -> Self {
             let lock = ENV_LOCK
                 .lock()
@@ -1029,8 +1033,13 @@ mod tests {
                 previous_cache_dir: env::var_os("PLAYR_TVMAZE_CACHE_DIR"),
                 previous_api: env::var_os("PLAYR_TVMAZE_API"),
             };
-            env::set_var("PLAYR_TVMAZE_CACHE_DIR", cache_dir);
-            env::set_var("PLAYR_TVMAZE_API", api);
+            // SAFETY: `lock` (transferred into the guard) holds ENV_LOCK
+            // until drop, serializing every test that mutates these
+            // variables; drop restores them via `restore_env`.
+            unsafe {
+                env::set_var("PLAYR_TVMAZE_CACHE_DIR", cache_dir);
+                env::set_var("PLAYR_TVMAZE_API", api);
+            }
             guard
         }
     }
@@ -1042,10 +1051,17 @@ mod tests {
         }
     }
 
+    #[expect(
+        unsafe_code,
+        reason = "edition 2024 makes env::set_var/remove_var unsafe; only called from EnvGuard::drop under ENV_LOCK"
+    )]
     fn restore_env(name: &str, value: Option<&std::ffi::OsString>) {
+        // SAFETY: the sole caller is `EnvGuard::drop`, which runs while
+        // the guard still holds ENV_LOCK, so no other test mutates these
+        // variables concurrently.
         match value {
-            Some(value) => env::set_var(name, value),
-            None => env::remove_var(name),
+            Some(value) => unsafe { env::set_var(name, value) },
+            None => unsafe { env::remove_var(name) },
         }
     }
 

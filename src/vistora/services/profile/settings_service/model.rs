@@ -1,11 +1,11 @@
-use super::super::super::catalog_service::{sanitize_filter_presets, CatalogFilters, FilterPreset};
+use super::super::super::catalog_service::{CatalogFilters, FilterPreset, sanitize_filter_presets};
 use super::super::super::error::{Result, ServiceError};
 use super::super::super::playback_decision::PlaybackMode;
 use super::sanitize::{
-    normalized_optional, sanitize_artwork_cache_cap_mib, sanitize_autoplay_countdown_secs,
-    sanitize_playback_speed, sanitize_player_volume, sanitize_subtitle_delay_secs,
-    sanitize_subtitle_size, valid_quality_cap, DEFAULT_ARTWORK_CACHE_CAP_MIB,
-    DEFAULT_AUTOPLAY_COUNTDOWN_SECS,
+    DEFAULT_ARTWORK_CACHE_CAP_MIB, DEFAULT_AUTOPLAY_COUNTDOWN_SECS, normalized_optional,
+    sanitize_artwork_cache_cap_mib, sanitize_autoplay_countdown_secs, sanitize_playback_speed,
+    sanitize_player_volume, sanitize_subtitle_delay_secs, sanitize_subtitle_size,
+    valid_quality_cap,
 };
 use crate::history;
 use crate::media::Height;
@@ -261,14 +261,14 @@ impl UserSettings {
                 "player must not be empty".to_string(),
             ));
         }
-        if let Some(pixels) = self.quality_cap {
-            if valid_quality_cap(pixels).is_none() {
-                return Err(ServiceError::Message(format!(
-                    "quality_cap must be within {}..={} vertical pixels (got {pixels})",
-                    Height::MIN,
-                    Height::MAX
-                )));
-            }
+        if let Some(pixels) = self.quality_cap
+            && valid_quality_cap(pixels).is_none()
+        {
+            return Err(ServiceError::Message(format!(
+                "quality_cap must be within {}..={} vertical pixels (got {pixels})",
+                Height::MIN,
+                Height::MAX
+            )));
         }
         let profile = self.profile.trim();
         if !profile.is_empty() && !history::valid_profile_slug(profile) {

@@ -3,9 +3,10 @@
 
 use std::time::Instant;
 
-use gpui_kit::component::input::InputState;
 use gpui_kit::Entity;
+use gpui_kit::component::input::InputState;
 
+use super::services::ProfileContext;
 use super::services::collections_service::{self, Collection};
 use super::services::command_palette;
 use super::services::error::Result;
@@ -17,7 +18,6 @@ use super::services::search_recents;
 use super::services::settings_service::{self, UserSettings};
 use super::services::visibility_service;
 use super::services::watchlist_service::{self, WatchlistItem};
-use super::services::ProfileContext;
 
 /// Boot PIN-gate state (issue #58): which profile is locked, the in-memory
 /// attempt throttle, and the generic surface message. Holds no credential
@@ -465,8 +465,8 @@ impl ProfilesState {
 mod tests {
     use std::cell::Cell;
 
-    use super::super::services::error::ServiceError;
     use super::super::services::StateHomeGuard;
+    use super::super::services::error::ServiceError;
     use super::*;
 
     fn profile_with_status(slug: &str, pin_status: PinStatus) -> Profile {

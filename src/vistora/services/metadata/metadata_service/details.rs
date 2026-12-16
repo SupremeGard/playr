@@ -2,9 +2,9 @@ use std::time::Instant;
 
 use super::super::super::ProfileContext;
 use super::cache::{
-    api_key, details_cache, get_json, key_fingerprint, with_api_key, CacheKey, DETAILS_TTL,
+    CacheKey, DETAILS_TTL, api_key, details_cache, get_json, key_fingerprint, with_api_key,
 };
-use super::model::{normalize_media_type, parse_title, TmdbTitle, API_BASE};
+use super::model::{API_BASE, TmdbTitle, normalize_media_type, parse_title};
 
 /// Full details for one title (`media_type` as in [`super::search`], `id` is the
 /// TMDB id). Genre ids come from the details payload's `genres[].id`, and
