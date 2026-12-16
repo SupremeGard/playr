@@ -39,8 +39,9 @@ and `run::serve_magnet_run` *before* any torrent traffic. `play_magnet` /
 
 ## Decision: in-process service layer (not Shape-B subprocess)
 
-The frozen `playr-gui` shells out to the `playr` binary
-(`find --list --json`, `history --json`, …). VISTORA instead links the
+The former frozen `playr-gui` shelled out to the `playr` binary
+(`find --list --json`, `history --json`, …) until it was removed (see
+the 2026-12-16 decision below). VISTORA instead links the
 library and calls the backend through services, because the brief requires
 reusing `search/engine/library/history/tvmaze/embedded/player/ytdlp/tools/run`
 directly, and the CLI contract cannot list the local library or return
@@ -284,7 +285,7 @@ their case. `format_position` zero-pads minutes (`09:06`).
    **never** part of default/release builds — the GUI stack is large and
    platform-specific — but `cargo check/test --locked` at the 1.100 MSRV
    must stay green without the feature. Dependency pins originally chosen
-   for 1.85 (`librqbit`, `eframe`, `proptest`) are unchanged and build on
+   for 1.85 (`librqbit`, `proptest`) are unchanged and build on
    1.100; relaxing them is optional future cleanup.
 2. **In-process tokio.** `embedded` builds its own multi-thread tokio
    runtime and `block_on`s inside it. Playback must run on a dedicated OS

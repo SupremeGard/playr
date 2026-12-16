@@ -55,8 +55,8 @@ Details live next to each entry in `Cargo.toml`; in short:
   GPUI stack; the pair must stay feature-aligned.
 - `argon2 = "=0.6.0"` — profile PIN hashing; chosen for its declared
   rust-version and verified on the MSRV before adoption.
-- `eframe = "=0.32.0"`, `signal-hook = "=0.4.6"` — newer releases
-  declare higher rust-versions; these stay opt-in behind features.
+- `signal-hook = "=0.4.6"` — newer releases declare higher
+  rust-versions; this pin stays as chosen (see `Cargo.toml`).
 
 Exact pins are revisited deliberately, one at a time, never by a broad
 `cargo update`.
@@ -66,8 +66,7 @@ Exact pins are revisited deliberately, one at a time, never by a broad
 1. **One dependency per PR.** Read the changelog/migration notes for
    the bump; note the license and the `cargo tree` effect.
 2. **Prove MSRV 1.100**: `cargo check --locked` plus the relevant
-   feature builds (`--features gui`, `--features vistora`) that pull
-   the crate in.
+   feature build (`--features vistora`) that pulls the crate in.
 3. **Targeted update only**: `cargo update -p <crate>` (add `-p` for
    each transitive pin that must move with it). Review the
    `Cargo.lock` diff as part of the PR; never hand-edit it, never run

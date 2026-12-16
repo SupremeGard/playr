@@ -156,7 +156,7 @@ playr history [--json]
 | `history [--json]` | List watch history, most recent first (title, `SxxExx` for episodes, resume position, played-at time); `--json` prints one object with an `entries` array instead. Empty history prints an empty result and exits 0 |
 | `--no-torrent` | Skip Knaben, YTS and 1337x; search only the Internet Archive film collection |
 | `--list` | With `find`: list the matches and exit |
-| `--json` | With `find`: print the matches as one JSON object (implies `--list`); used by `playr-gui` |
+| `--json` | With `find`: print the matches as one JSON object (implies `--list`) |
 | `--pick <N>` | With `find`: play the Nth match (`1` is best) |
 | `--no-search` | Never treat a bare word as a title; play it as a file or URL |
 | `--no-library` | Skip local film folders and search only the catalog engines |
@@ -287,53 +287,15 @@ download URLs/checksums) are documented at their use sites in the source.
    (`--vpn-iface <NAME>` to require a specific one, `--allow-no-vpn` to
    bypass); without one, `playr` refuses to start torrent traffic.
 
-## 7. GUI (`playr-gui`)
+## 7. GUI
 
-**In-VLC search (primary):** `packaging/vlc/playr.lua` is a VLC
+**In-VLC search:** `packaging/vlc/playr.lua` is a VLC
 3.0.x Lua extension that adds a native search dialog inside VLC
 itself (View menu → “playr search”): query, quality/season/episode
 fields, results list, Play, Next episode, Continue, and a history
 panel, with playback inside the same VLC. Install it with
 `packaging/vlc/install.sh` (see `packaging/vlc/README.md`); it
-talks to the `playr` binary on PATH (or `$PLAYR_BIN`). The egui
-window described below is frozen/experimental.
-
-`playr-gui` is an optional graphical front-end: a search window on top of
-the `playr` binary. Searching is graphical, but playback stays in the
-`vlc` binary via `playr` (Shape B — no embedded player): the GUI shells
-out to `playr find <query> --list --json` to search and to
-`playr find <query> --pick <N>` to play, so the search engines, the
-embedded torrent engine and its VPN gate, watch history, and VLC
-position capture all behave exactly as they do from the terminal.
-
-Build it (the `gui` feature is opt-in and non-default; `eframe` 0.32 is
-pinned — see the rationale in `Cargo.toml`):
-
-```bash
-cargo build --features gui
-# or, installing both binaries:
-cargo install --path . --features gui
-```
-
-That produces `playr-gui` next to `playr` (in the same target profile
-directory for a build, or `~/.cargo/bin/` for an install). It needs a display server
-(Wayland or X11) to open its window, and it finds the `playr` binary as
-a sibling of `playr-gui` when one is there, otherwise as `playr` on
-`PATH`.
-
-Use it by typing a query in the search field — `SxxExx` tokens work, as
-on the terminal, because `playr` parses them — and pressing Enter (or
-the Search button) to search. Up/Down arrows move the selection, `/`
-focuses the search field, and clicking a row, or pressing Enter on the
-selected row, plays it. Optional controls narrow a search: a quality
-preset (Auto or a height such as `720` or `1080`) and season/episode
-fields (0 or empty means unset; an episode without a season is an error
-shown in the status line, and nothing is spawned). "Next episode" and
-"Continue" buttons spawn `playr --next` and `playr --continue`. A
-history panel lists your watch history (loaded with
-`playr history --json`, with a Refresh button): each row shows the
-title, `SxxExx` for episodes, and the saved position; clicking a row
-plays it - a movie by title, an episode with its season and episode.
+talks to the `playr` binary on PATH (or `$PLAYR_BIN`).
 
 ### VISTORA (`vistora`, GPUI)
 
@@ -458,9 +420,8 @@ end-to-end tests in `tests/cli.rs` that run the real binary against fake
 `yt-dlp` and player shell scripts plus a loopback fixture HTTP server, and
 6 doctests — about 514 tests in the default (no extra features) harness, so
 nothing touches the network. Feature-gated tests are not in that count:
-1,233 Vistora library tests (1 ignored) compile only under
-`--features vistora`, and 28 `playr-gui` binary tests only under
-`--features gui`. CI
+1,265 Vistora library tests (1 ignored) compile only under
+`--features vistora`. CI
 (`.github/workflows/ci.yml`) runs the same commands, the rustdoc build,
 an MSRV (Rust 1.100) check, and a release build.
 
@@ -492,7 +453,6 @@ src/
 ├── vistora/     VISTORA GPUI front-end (--features vistora): app shell,
 │                components, pages, and the service layer over the modules above
 └── bin/
-    ├── playr-gui.rs  optional egui GUI binary (--features gui, frozen): search window over the CLI
     └── vistora.rs    VISTORA binary shim (--features vistora)
 tests/
 ├── cli.rs       end-to-end tests with fake subprocesses

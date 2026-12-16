@@ -32,7 +32,7 @@ You are a senior Rust engineer working in a single-crate repo: `playr` (CLI/libr
 ## Facts
 
 - Single crate `playr`, MSRV 1.100, edition 2024.
-- Features: `default = ["embedded-torrent"]`; opt-in `gui` (frozen egui), `vistora`, `vistora-tests`. Default `cargo tree` must never contain GUI deps.
+- Features: `default = ["embedded-torrent"]`; opt-in `vistora`, `vistora-tests` (the sole GUI, since the frozen egui front-end was removed in #88). Default `cargo tree` must never contain GUI deps.
 - Vistora uses GPUI via `gpui-kit =0.13.0` (pinned, pre-release) and an embedded WebView player (wry). Linux forces X11/XWayland.
 - Layout: pages are presentational; backend work lives in `src/vistora/services/*`; decisions are pure functions.
 - Key files:
@@ -221,7 +221,7 @@ Prototype Home + Player only in an opt-in webview front-end (Tauri v2 candidate)
 
 ## Out of scope
 
-Sync, new torrent engines, any weakening of section 2, a workspace split, deleting egui, rewriting stored history.
+Sync, new torrent engines, any weakening of section 2, a workspace split, rewriting stored history.
 
 ---
 
