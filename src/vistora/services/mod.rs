@@ -5,7 +5,6 @@
 //! subprocesses) runs behind these functions so views can dispatch it to a
 //! background executor and stay responsive.
 
-pub(crate) mod artwork_service;
 pub(crate) mod catalog;
 pub(crate) mod collections_service;
 pub(crate) mod command_palette;
@@ -13,6 +12,7 @@ pub(crate) mod diagnostics_service;
 pub(crate) mod error;
 pub(crate) mod history_service;
 pub(crate) mod library;
+pub(crate) mod metadata;
 #[cfg_attr(
     not(test),
     allow(
@@ -21,7 +21,6 @@ pub(crate) mod library;
     )
 )]
 pub(crate) use library::library_service::index as library_index;
-pub(crate) mod metadata_service;
 pub(crate) mod playback_decision;
 pub(crate) mod playback_service;
 pub mod profile_service;
@@ -43,6 +42,8 @@ pub(crate) use catalog::search_recents;
 pub(crate) use catalog::search_service;
 pub(crate) use library::episode_service;
 pub(crate) use library::library_service;
+pub(crate) use metadata::artwork_service;
+pub(crate) use metadata::metadata_service;
 pub(crate) mod dto;
 pub(crate) mod store;
 #[cfg(test)]

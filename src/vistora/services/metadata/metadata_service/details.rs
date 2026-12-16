@@ -1,6 +1,6 @@
 use std::time::Instant;
 
-use super::super::ProfileContext;
+use super::super::super::ProfileContext;
 use super::cache::{
     api_key, details_cache, get_json, key_fingerprint, with_api_key, CacheKey, DETAILS_TTL,
 };

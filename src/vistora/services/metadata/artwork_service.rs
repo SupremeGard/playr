@@ -53,7 +53,7 @@ use std::time::{Duration, SystemTime};
 
 use tracing::debug;
 
-use super::ProfileContext;
+use super::super::ProfileContext;
 
 use crate::moderation_provider::{default_moderator, is_http_url, url_is_fetchable, ImageVerdict};
 use crate::search::shared_agent;
@@ -101,7 +101,7 @@ const CAP_BYTES: u64 = 512 * 1024 * 1024;
 /// scaled (saturating). Pure.
 #[must_use]
 pub(crate) fn cap_bytes_for_mib(mib: u32) -> u64 {
-    u64::from(super::settings_service::sanitize_artwork_cache_cap_mib(mib))
+    u64::from(super::super::settings_service::sanitize_artwork_cache_cap_mib(mib))
         .saturating_mul(1024 * 1024)
 }
 
@@ -661,7 +661,7 @@ static CACHE_SWEEP_DONE: OnceLock<()> = OnceLock::new();
 /// once-per-process cap read stays correct).
 fn sweep_cache_once_per_process(ctx: &ProfileContext) {
     CACHE_SWEEP_DONE.get_or_init(|| {
-        let cap_mib = super::settings_service::load(ctx).artwork_cache_cap_mib;
+        let cap_mib = super::super::settings_service::load(ctx).artwork_cache_cap_mib;
         sweep_cache_at(&cache_dir(), cap_bytes_for_mib(cap_mib), SystemTime::now());
     });
 }
