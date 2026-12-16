@@ -56,6 +56,13 @@ Cargo's 0.x semantics: a minor bump may break the library API.
   `history`, `setup_doctor`, `moderation`, `library`). Test-only
   change: the same 94 tests keep their names (now under their area
   module), no snapshots moved or changed, and no behaviour change.
+- Moved the player UI state machine out of `pages/player.rs` into a pure
+  `player_ui_state.rs` (`PlayerUiState`, `PlayerCommand`, seek/loop/
+  volume/speed/audio helpers and their tests, no GPUI import), leaving
+  the page render-only, and split `player_shell_state.rs` into a
+  `player_shell/` folder module (`fullscreen`, `chrome`, `snapshot`,
+  `fallback`, `autoplay`, `prefs`). No element ids, keyboard bindings,
+  playback IPC, or snapshot schema changed; no behaviour change.
 
 ### Added
 

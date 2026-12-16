@@ -38,19 +38,19 @@ use super::navigation::{
     PlayerVolumeDown, PlayerVolumeUp, Quit, ToggleSidebar,
 };
 use super::pages;
-use super::pages::player::{
-    ab_loop_js, next_subtitle_offset, next_subtitle_size, percent_seek_target, reduce_seek_drag,
-    seek_controls_enabled, volume_after_step, ChapterUi, PlayerCommand, PlayerUiState,
-    SeekDragEvent, SeekDragOutcome,
-};
 use super::pages::search::SearchState;
 use super::palette_state::PaletteShellState;
-use super::player_shell_state::{
+use super::player_shell::{
     autoplay_episode_coords, autoplay_episode_media_ref, autoplay_generation_consumed,
     loaded_series_for, serve_generation_is_current, should_autoplay_next_episode, AudioSeed,
     ChromePhase, PlayerShellState, UpNextArm,
 };
 use super::player_snapshot::{parse_player_snapshot, PlayerSnapshot};
+use super::player_ui_state::{
+    ab_loop_js, next_subtitle_offset, next_subtitle_size, percent_seek_target, reduce_seek_drag,
+    seek_controls_enabled, volume_after_step, ChapterUi, PlayerCommand, PlayerUiState,
+    SeekDragEvent, SeekDragOutcome,
+};
 use super::profiles_state::{BootPlan, ProfilesState};
 use super::search_state::{
     run_title_search, visible_indexed_outcome, SearchApplied, ShellSearchState,
@@ -768,7 +768,7 @@ fn storage_clear_message(label: &str, report: &storage_service::ClearReport) -> 
 /// subtitle_delay_secs)` seeding every new integrated player
 /// session (issues #36/#55), sanitized from the persisted settings.
 /// The audio index is carried as a preference only; see
-/// [`super::player_shell_state::seeded_audio_track`] for when it
+/// `seeded_audio_track` (in `player_shell::prefs`) for when it
 /// actually applies.
 fn seeded_player_prefs(settings: &UserSettings) -> (f32, bool, f32, Option<usize>, u32, f64) {
     (
@@ -7170,9 +7170,7 @@ impl Render for VistoraView {
 
 #[cfg(test)]
 mod tests {
-    use super::super::player_shell_state::{
-        autoplay_episode_media_ref, should_autoplay_next_episode,
-    };
+    use super::super::player_shell::{autoplay_episode_media_ref, should_autoplay_next_episode};
     use super::super::services::MediaKind;
     use super::remux_service::CodecProbe;
     use super::{
@@ -7491,7 +7489,7 @@ mod tests {
         use super::{apply_seek_drag, SeekDragEvent};
         // Disabled (unknown duration): any drag is dropped.
         let mut ui = PlayerUiState {
-            seek_drag: Some(crate::vistora::pages::player::SeekDragState {
+            seek_drag: Some(crate::vistora::player_ui_state::SeekDragState {
                 down_fraction: 0.25,
                 preview_fraction: Some(0.5),
             }),
