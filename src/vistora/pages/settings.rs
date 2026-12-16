@@ -30,12 +30,11 @@ use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::Sizable as _;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, rems, App, Entity, InteractiveElement as _, IntoElement, ParentElement as _, ScrollAnchor,
-    ScrollHandle, StatefulInteractiveElement as _, Styled as _, Window,
+    div, App, Entity, IntoElement, ParentElement as _, ScrollAnchor, ScrollHandle, Styled as _,
+    Window,
 };
 
 use crate::vistora::components::sidebar::SelectHandler;
-use crate::vistora::navigation::Page;
 use crate::vistora::pages::player::format_subtitle_offset;
 use crate::vistora::services::artwork_service;
 use crate::vistora::services::diagnostics_service::{adult_blocking_status, Diagnostics};
@@ -46,20 +45,7 @@ use crate::vistora::services::settings_service::{
 use crate::vistora::services::storage_service;
 use crate::vistora::theme::avatar_color;
 
-/// §14 section headings, in render order. No General heading: no
-/// persisted general preference (theme/appearance/startup/language/
-/// notifications) exists in `settings_service` to group under it.
-const SECTION_TITLES: [&str; 9] = [
-    "Profiles",
-    "Playback",
-    "Subtitles",
-    "Library",
-    "Discovery",
-    "Network",
-    "Security",
-    "Storage",
-    "Diagnostics",
-];
+mod section;
 
 /// Profile management help (issue #57): what is separate, what switching
 /// actually does, and what is cosmetic.
@@ -409,9 +395,11 @@ fn profile_row(
 /// The Profiles section: current/list, create form, and the conditional
 /// rename/delete panels.
 fn render_profiles(section: &ProfilesSection<'_>, cx: &mut App) -> impl IntoElement {
-    let mut body = v_flex()
-        .gap_3()
-        .child(section_header(SECTION_TITLES[0], PROFILES_HELP, cx));
+    let mut body = v_flex().gap_3().child(section::section_header(
+        section::SECTION_TITLES[0],
+        PROFILES_HELP,
+        cx,
+    ));
 
     if let Some(message) = section.message {
         body = body.child(
@@ -747,94 +735,6 @@ pub fn render_pin_gate(
         .child(card)
 }
 
-/// One read-only settings row: label + current effective value.
-fn row(label: &str, value: &str, cx: &mut App) -> impl IntoElement {
-    h_flex()
-        .items_center()
-        .gap_3()
-        .p_3()
-        .rounded_lg()
-        .bg(cx.theme().secondary)
-        .border_1()
-        .border_color(cx.theme().border)
-        .child(
-            div()
-                .w_56()
-                .flex_shrink_0()
-                .text_sm()
-                .font_semibold()
-                .text_color(cx.theme().foreground)
-                .child(label.to_string()),
-        )
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .text_sm()
-                .text_color(cx.theme().muted_foreground)
-                .child(value.to_string()),
-        )
-}
-
-/// One editable row: label + retained text input.
-fn edit_row(label: &str, input: &Entity<InputState>, cx: &mut App) -> impl IntoElement {
-    h_flex()
-        .items_center()
-        .gap_3()
-        .p_3()
-        .rounded_lg()
-        .bg(cx.theme().secondary)
-        .border_1()
-        .border_color(cx.theme().border)
-        .child(
-            div()
-                .w_56()
-                .flex_shrink_0()
-                .text_sm()
-                .font_semibold()
-                .text_color(cx.theme().foreground)
-                .child(label.to_string()),
-        )
-        .child(div().flex_1().min_w_0().child(Input::new(input)))
-}
-
-/// One cycle/toggle row: label + small button showing the current
-/// value, invoking `on_click` (issue #55 rows reuse the existing
-/// quality/playback cycle-button pattern).
-fn cycle_row(
-    id: &'static str,
-    label: &str,
-    value: String,
-    on_click: SettingsHandler,
-    cx: &mut App,
-) -> impl IntoElement {
-    h_flex()
-        .items_center()
-        .gap_3()
-        .p_3()
-        .rounded_lg()
-        .bg(cx.theme().secondary)
-        .border_1()
-        .border_color(cx.theme().border)
-        .child(
-            div()
-                .w_56()
-                .flex_shrink_0()
-                .text_sm()
-                .font_semibold()
-                .text_color(cx.theme().foreground)
-                .child(label.to_string()),
-        )
-        .child(
-            // Cycle values are visible button labels: caps at render
-            // (the label fns keep their sentence-case strings).
-            Button::new(id)
-                .small()
-                .label(value.to_uppercase())
-                .on_click(move |_, window, cx| on_click(window, cx)),
-        )
-}
-
 /// Subtitle-delay stepper row (issue #55): "-" / value / "+"
 /// buttons stepping the stored default in 0.5s steps.
 fn subtitle_delay_row(
@@ -881,148 +781,6 @@ fn subtitle_delay_row(
                 .tooltip("Subtitles later (0.5s)")
                 .accessibility_label("Subtitles later (0.5s)")
                 .on_click(move |_, window, cx| on_up(window, cx)),
-        )
-}
-
-/// Frame panel chrome (issue #80 B7f, from `settings.svg`): secondary
-/// fill, border, rounded-lg, `p_5` (SVG panel padding measures 18px;
-/// `p_5` is the nearest scale step). Callers append rows.
-fn frame_panel(title: &str, cx: &mut App) -> gpui_kit::Div {
-    div()
-        .flex()
-        .flex_col()
-        .flex_1()
-        .min_w_0()
-        .gap_3()
-        .p_5()
-        .rounded_lg()
-        .bg(cx.theme().secondary)
-        .border_1()
-        .border_color(cx.theme().border)
-        .child(
-            div()
-                .text_size(rems(0.9375))
-                .font_semibold()
-                .text_color(cx.theme().foreground)
-                .child(title.to_string()),
-        )
-}
-
-/// Retained-section panel wrap (issue #80 B7f): the existing bordered
-/// row cards grouped inside one secondary/border/rounded panel, so
-/// the code sections keep their rows verbatim under frame chrome.
-fn retained_panel(cx: &mut App) -> gpui_kit::Div {
-    div()
-        .flex()
-        .flex_col()
-        .gap_3()
-        .p_3()
-        .rounded_lg()
-        .bg(cx.theme().secondary)
-        .border_1()
-        .border_color(cx.theme().border)
-}
-
-/// One frame summary row: label + sublabel left (flex_1), pill right.
-fn frame_row(
-    label: &str,
-    sublabel: &str,
-    pill: gpui_kit::AnyElement,
-    cx: &mut App,
-) -> impl IntoElement {
-    h_flex()
-        .items_center()
-        .gap_3()
-        .child(
-            v_flex()
-                .flex_1()
-                .min_w_0()
-                .gap_0p5()
-                .child(
-                    div()
-                        .text_sm()
-                        .font_medium()
-                        .text_color(cx.theme().foreground)
-                        .child(label.to_string()),
-                )
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(sublabel.to_string()),
-                ),
-        )
-        .child(pill)
-}
-
-/// Frame value pill (issue #80 B7f, `settings.svg` pills: dark fill,
-/// border, amber text): a bordered secondary wrapper div carrying a
-/// ghost small button with primary text, so the pill colours are
-/// exact at rest (wrapper pattern precedent: the player Back scrim).
-fn frame_pill(
-    id: &'static str,
-    label: String,
-    on_click: impl Fn(&gpui_kit::ClickEvent, &mut Window, &mut App) + 'static,
-    cx: &mut App,
-) -> gpui_kit::AnyElement {
-    div()
-        .rounded_md()
-        .bg(cx.theme().secondary)
-        .border_1()
-        .border_color(cx.theme().border)
-        .child(
-            Button::new(id)
-                .ghost()
-                .small()
-                .label(label)
-                .text_color(cx.theme().primary)
-                .on_click(on_click),
-        )
-        .into_any_element()
-}
-
-/// Scroll-to + focus handler for a frame pill targeting a retained
-/// edit row (issue #80 B7f): the row carries a [`ScrollAnchor`] bound
-/// to the page scroll handle; clicking scrolls it to the viewport
-/// top on the next frame and focuses its input.
-fn scroll_and_focus(
-    anchor: ScrollAnchor,
-    input: Entity<InputState>,
-) -> impl Fn(&gpui_kit::ClickEvent, &mut Window, &mut App) + 'static {
-    move |_, window: &mut Window, cx: &mut App| {
-        anchor.scroll_to(window, cx);
-        // `Focusable::focus_handle` + `FocusHandle::focus` is the
-        // shell's input-focus idiom (app.rs pin-gate/search focus).
-        let handle = gpui_kit::Focusable::focus_handle(input.read(cx), cx);
-        handle.focus(window, cx);
-    }
-}
-
-/// Wrap a retained row as a scroll target: element id plus the
-/// [`ScrollAnchor`] the frame pills scroll to. `anchor_scroll` is a
-/// `StatefulInteractiveElement` method (pinned gpui-pre
-/// `elements/div.rs`), so it attaches after `.id()`.
-fn anchored_row(id: &'static str, anchor: ScrollAnchor, row: impl IntoElement) -> impl IntoElement {
-    div().id(id).anchor_scroll(Some(anchor)).child(row)
-}
-
-/// One §14 section heading with its short help text.
-fn section_header(title: &str, help: &str, cx: &mut App) -> impl IntoElement {
-    v_flex()
-        .gap_1()
-        .child(
-            div()
-                .pt_2()
-                .text_lg()
-                .font_semibold()
-                .text_color(cx.theme().foreground)
-                .child(title.to_string()),
-        )
-        .child(
-            div()
-                .text_xs()
-                .text_color(cx.theme().muted_foreground)
-                .child(help.to_string()),
         )
 }
 
@@ -1083,31 +841,35 @@ fn render_diagnostics(diagnostics: Option<&Diagnostics>, cx: &mut App) -> impl I
         let vpn = vpn_status(diag);
         let presence = |present: bool| if present { "Detected" } else { "Not detected" };
         section = section
-            .child(row("Environment", &diag.headline(), cx))
-            .child(row("Player (vlc)", presence(diag.player_present), cx))
-            .child(row("Player (mpv)", presence(diag.mpv_present), cx))
-            .child(row(
+            .child(section::row("Environment", &diag.headline(), cx))
+            .child(section::row(
+                "Player (vlc)",
+                presence(diag.player_present),
+                cx,
+            ))
+            .child(section::row("Player (mpv)", presence(diag.mpv_present), cx))
+            .child(section::row(
                 "yt-dlp",
                 diag.ytdlp_version.as_deref().unwrap_or("Not detected"),
                 cx,
             ))
-            .child(row(
+            .child(section::row(
                 "ffmpeg",
                 diag.ffmpeg_version.as_deref().unwrap_or("Not detected"),
                 cx,
             ))
-            .child(row("VPN", &vpn, cx))
-            .child(row("WebView", &diag.webview_status, cx))
-            .child(row("Torrent engine", &diag.torrent_status, cx))
-            .child(row(
+            .child(section::row("VPN", &vpn, cx))
+            .child(section::row("WebView", &diag.webview_status, cx))
+            .child(section::row("Torrent engine", &diag.torrent_status, cx))
+            .child(section::row(
                 "Moderation verdict cache",
                 &format!("{} entries (in memory only)", diag.verdict_cache_entries),
                 cx,
             ))
-            .child(row("Watch history file", &diag.history_file, cx))
-            .child(row("Watchlist file", &diag.watchlist_file, cx));
+            .child(section::row("Watch history file", &diag.history_file, cx))
+            .child(section::row("Watchlist file", &diag.watchlist_file, cx));
     } else {
-        section = section.child(row("Environment", "Probing tools…", cx));
+        section = section.child(section::row("Environment", "Probing tools…", cx));
     }
     section
 }
@@ -1212,10 +974,22 @@ fn render_storage_section(
 
     let mut body = v_flex()
         .gap_3()
-        .child(section_header(SECTION_TITLES[7], STORAGE_HELP, cx))
-        .child(row("Artwork cache directory", &cache_dir_label, cx))
-        .child(row("Artwork cache size", &artwork_size, cx))
-        .child(edit_row("Artwork cache cap (MiB)", section.cap_input, cx))
+        .child(section::section_header(
+            section::SECTION_TITLES[7],
+            STORAGE_HELP,
+            cx,
+        ))
+        .child(section::row(
+            "Artwork cache directory",
+            &cache_dir_label,
+            cx,
+        ))
+        .child(section::row("Artwork cache size", &artwork_size, cx))
+        .child(section::edit_row(
+            "Artwork cache cap (MiB)",
+            section.cap_input,
+            cx,
+        ))
         .child(
             h_flex()
                 .gap_2()
@@ -1238,9 +1012,9 @@ fn render_storage_section(
                     &section.on_action,
                 )),
         )
-        .child(row("TVMaze cache", &tvmaze_size, cx))
-        .child(row("Provisioned tools cache", &tools_size, cx))
-        .child(edit_row("Backup file", section.backup_input, cx))
+        .child(section::row("TVMaze cache", &tvmaze_size, cx))
+        .child(section::row("Provisioned tools cache", &tools_size, cx))
+        .child(section::edit_row("Backup file", section.backup_input, cx))
         .child(
             h_flex()
                 .gap_2()
@@ -1313,140 +1087,6 @@ pub fn subtitle_delay_label(secs: f64) -> String {
     format_subtitle_offset(secs)
 }
 
-/// Frame heading block (`settings.svg` 12:798–801): eyebrow, H1,
-/// subtitle — byte-exact frame copy.
-fn frame_heading_block(cx: &mut App) -> impl IntoElement {
-    v_flex()
-        .gap_1()
-        .child(
-            div()
-                .text_xs()
-                .font_semibold()
-                .text_color(cx.theme().primary)
-                .child("PREFERENCES"),
-        )
-        .child(
-            div()
-                .text_size(rems(1.875))
-                .font_semibold()
-                .text_color(cx.theme().foreground)
-                .child("Settings"),
-        )
-        .child(
-            div()
-                .text_sm()
-                .text_color(cx.theme().muted_foreground)
-                .child("Tune playback, library, and appearance for your setup."),
-        )
-}
-
-/// Frame heading block + PLAYBACK/LIBRARY summary panels (issue #80
-/// B7f, `settings.svg`): the heading leads the page; the panels are
-/// summaries whose pills map 1:1 onto retained code rows (quality
-/// cycle), scroll-and-focus retained edit rows (subtitles/library/
-/// TMDB), or navigate (history). No Resume row (B6 A1) and no
-/// APPEARANCE panel (A2/A3) — no such settings exist.
-#[allow(
-    clippy::too_many_arguments,
-    reason = "one pill per retained row; the wiring is the point of this helper"
-)]
-fn frame_heading_and_panels(
-    quality_label: String,
-    on_cycle_quality: SettingsHandler,
-    subtitle_pill_label: String,
-    subtitle_anchor: ScrollAnchor,
-    subtitle_input: Entity<InputState>,
-    library_anchor: ScrollAnchor,
-    library_input: Entity<InputState>,
-    tmdb_anchor: ScrollAnchor,
-    tmdb_input: Entity<InputState>,
-    on_select_page: SelectHandler,
-    cx: &mut App,
-) -> impl IntoElement {
-    let quality_on_click = on_cycle_quality.clone();
-    let on_cycle_quality_pill =
-        move |_event: &gpui_kit::ClickEvent, window: &mut Window, cx: &mut App| {
-            quality_on_click(window, cx);
-        };
-    let review_select = on_select_page.clone();
-    let on_review = move |_event: &gpui_kit::ClickEvent, window: &mut Window, cx: &mut App| {
-        review_select(Page::History, window, cx);
-    };
-    v_flex()
-        .gap_4()
-        .child(frame_heading_block(cx))
-        // (b) Frame summary panels: PLAYBACK + LIBRARY side by side.
-        // No Resume row (B6 A1) and no APPEARANCE panel (A2/A3). The
-        // quality pill is the 1:1 mapping (same `settings-quality`
-        // id and cycle handler; the retained duplicate is removed).
-        .child(
-            h_flex()
-                .items_stretch()
-                .gap_3()
-                .child(
-                    frame_panel("PLAYBACK", cx)
-                        .child(frame_row(
-                            "Video quality",
-                            "Choose an automatic quality",
-                            frame_pill(
-                                "settings-quality",
-                                quality_label,
-                                on_cycle_quality_pill,
-                                cx,
-                            ),
-                            cx,
-                        ))
-                        .child(frame_row(
-                            "Subtitles",
-                            "Default subtitle preference",
-                            frame_pill(
-                                "settings-frame-subtitles",
-                                subtitle_pill_label,
-                                scroll_and_focus(subtitle_anchor, subtitle_input),
-                                cx,
-                            ),
-                            cx,
-                        )),
-                )
-                .child(
-                    frame_panel("LIBRARY", cx)
-                        .child(frame_row(
-                            "Local folders",
-                            "Manage media sources",
-                            frame_pill(
-                                "settings-frame-library",
-                                "MANAGE".to_string(),
-                                scroll_and_focus(library_anchor, library_input),
-                                cx,
-                            ),
-                            cx,
-                        ))
-                        .child(frame_row(
-                            "Search providers",
-                            "Catalog and link sources",
-                            frame_pill(
-                                "settings-frame-discovery",
-                                "CONFIGURE".to_string(),
-                                scroll_and_focus(tmdb_anchor, tmdb_input),
-                                cx,
-                            ),
-                            cx,
-                        ))
-                        .child(frame_row(
-                            "Playback history",
-                            "Tracking preferences",
-                            frame_pill(
-                                "settings-frame-history",
-                                "REVIEW".to_string(),
-                                on_review,
-                                cx,
-                            ),
-                            cx,
-                        )),
-                ),
-        )
-}
-
 /// Retained Playback + Subtitles panel (issue #80 B7f): every code
 /// row in code order with handlers unchanged; the quality row lives
 /// in the frame panel instead (no duplicate here).
@@ -1467,37 +1107,45 @@ fn retained_playback_panel(
     on_subtitle_delay_up: SettingsHandler,
     cx: &mut App,
 ) -> impl IntoElement {
-    retained_panel(cx)
-        .child(section_header(SECTION_TITLES[1], PLAYBACK_HELP, cx))
-        .child(edit_row("Default player", player_input, cx))
-        .child(cycle_row(
+    section::retained_panel(cx)
+        .child(section::section_header(
+            section::SECTION_TITLES[1],
+            PLAYBACK_HELP,
+            cx,
+        ))
+        .child(section::edit_row("Default player", player_input, cx))
+        .child(section::cycle_row(
             "settings-playback",
             "Playback",
             settings.playback_mode.label().to_string(),
             on_cycle_playback,
             cx,
         ))
-        .child(cycle_row(
+        .child(section::cycle_row(
             "settings-autoplay-next",
             "Autoplay next episode",
             autoplay_next_label(settings.autoplay_next_episode).to_string(),
             on_toggle_autoplay,
             cx,
         ))
-        .child(cycle_row(
+        .child(section::cycle_row(
             "settings-autoplay-countdown",
             "Autoplay countdown",
             autoplay_countdown_label(settings.autoplay_countdown_secs),
             on_cycle_autoplay_countdown,
             cx,
         ))
-        .child(section_header(SECTION_TITLES[2], SUBTITLES_HELP, cx))
-        .child(anchored_row(
+        .child(section::section_header(
+            section::SECTION_TITLES[2],
+            SUBTITLES_HELP,
+            cx,
+        ))
+        .child(section::anchored_row(
             "settings-row-subtitle-language",
             subtitle_anchor,
-            edit_row("Subtitle language", subtitle_input, cx),
+            section::edit_row("Subtitle language", subtitle_input, cx),
         ))
-        .child(cycle_row(
+        .child(section::cycle_row(
             "settings-subtitle-size",
             "Subtitle size",
             subtitle_size_label(settings.subtitle_size),
@@ -1566,7 +1214,7 @@ pub fn render(
     let tmdb_anchor = ScrollAnchor::for_handle(page_scroll.clone());
 
     let mut page = v_flex().gap_4().p_6();
-    page = page.child(frame_heading_and_panels(
+    page = page.child(section::frame_heading_and_panels(
         quality_label,
         on_cycle_quality,
         subtitle_pill_label,
@@ -1605,14 +1253,18 @@ pub fn render(
     ));
 
     page = page.child(
-        retained_panel(cx)
-            .child(section_header(SECTION_TITLES[3], LIBRARY_HELP, cx))
-            .child(anchored_row(
+        section::retained_panel(cx)
+            .child(section::section_header(
+                section::SECTION_TITLES[3],
+                LIBRARY_HELP,
+                cx,
+            ))
+            .child(section::anchored_row(
                 "settings-row-library-folders",
                 library_anchor,
-                edit_row("Library folders", library_input, cx),
+                section::edit_row("Library folders", library_input, cx),
             ))
-            .child(cycle_row(
+            .child(section::cycle_row(
                 "settings-hash-duplicates",
                 "Hash duplicate candidates",
                 on_off_label(settings.hash_duplicates).to_string(),
@@ -1622,22 +1274,26 @@ pub fn render(
     );
 
     page = page.child(
-        retained_panel(cx)
-            .child(section_header(SECTION_TITLES[4], DISCOVERY_HELP, cx))
-            .child(anchored_row(
+        section::retained_panel(cx)
+            .child(section::section_header(
+                section::SECTION_TITLES[4],
+                DISCOVERY_HELP,
+                cx,
+            ))
+            .child(section::anchored_row(
                 "settings-row-tmdb-key",
                 tmdb_anchor,
-                edit_row("TMDB API key", tmdb_input, cx),
+                section::edit_row("TMDB API key", tmdb_input, cx),
             )),
     );
 
     // Network, then Save immediately after it (code position kept).
     page = page
         .child(
-            retained_panel(cx)
-                .child(section_header(SECTION_TITLES[5], NETWORK_HELP, cx))
-                .child(edit_row("yt-dlp binary", ytdlp_input, cx))
-                .child(edit_row("VPN interface", vpn_input, cx)),
+            section::retained_panel(cx)
+                .child(section::section_header(section::SECTION_TITLES[5], NETWORK_HELP, cx))
+                .child(section::edit_row("yt-dlp binary", ytdlp_input, cx))
+                .child(section::edit_row("VPN interface", vpn_input, cx)),
         )
         .child(
             div().child(
@@ -1647,23 +1303,31 @@ pub fn render(
                     .on_click(move |_, window, cx| on_save(window, cx)),
             ),
         )
-        .child(section_header(SECTION_TITLES[6], SECURITY_HELP, cx))
+        .child(section::section_header(section::SECTION_TITLES[6], SECURITY_HELP, cx))
         // Locked indicator, not a toggle: normal users cannot disable
         // adult filtering (STRICT mode). Only the machine admin can
         // override, via the moderation env (see the Security help above).
-        .child(row("Adult blocking", &adult_blocking_status(), cx));
+        .child(section::row("Adult blocking", &adult_blocking_status(), cx));
 
     // Moderation diagnostics row, grouped under Security (moved out of
     // the diagnostics snapshot block).
     if let Some(diag) = diagnostics {
-        page = page.child(row("Adult-content blocking", &diag.moderation_status, cx));
+        page = page.child(section::row(
+            "Adult-content blocking",
+            &diag.moderation_status,
+            cx,
+        ));
     }
 
     page = page
-        .child(retained_panel(cx).child(render_storage_section(storage, diagnostics, cx)))
+        .child(section::retained_panel(cx).child(render_storage_section(storage, diagnostics, cx)))
         .child(
-            retained_panel(cx)
-                .child(section_header(SECTION_TITLES[8], DIAGNOSTICS_HELP, cx))
+            section::retained_panel(cx)
+                .child(section::section_header(
+                    section::SECTION_TITLES[8],
+                    DIAGNOSTICS_HELP,
+                    cx,
+                ))
                 .child(render_diagnostics(diagnostics, cx)),
         );
 
@@ -1674,24 +1338,6 @@ pub fn render(
 mod tests {
 
     use super::*;
-
-    #[test]
-    fn section_titles_are_in_s14_order_without_general() {
-        assert_eq!(
-            SECTION_TITLES,
-            [
-                "Profiles",
-                "Playback",
-                "Subtitles",
-                "Library",
-                "Discovery",
-                "Network",
-                "Security",
-                "Storage",
-                "Diagnostics",
-            ]
-        );
-    }
 
     /// Every factual caveat from the former single help paragraph (plus
     /// the trailing diagnostics note) survives the split, under some
