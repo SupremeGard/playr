@@ -75,7 +75,7 @@ pub(crate) struct ImportSummary {
 /// is the fail-closed default; only an explicit
 /// [`ImportMode::Overwrite`] replaces files that already exist.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub enum ImportMode {
+pub(crate) enum ImportMode {
     /// Refuse when a state file the import would replace exists.
     #[default]
     RefuseExisting,

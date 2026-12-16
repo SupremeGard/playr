@@ -13,7 +13,7 @@ use crate::vistora::services::MediaRef;
 
 /// Render a titled, horizontally scrolling row of poster cards.
 /// `watchlisted` reports membership by media id.
-pub fn poster_row(
+pub(crate) fn poster_row(
     title: impl Into<String>,
     items: &[MediaRef],
     watchlisted: &dyn Fn(&str) -> bool,
@@ -35,7 +35,7 @@ pub fn poster_row(
 /// Like [`poster_row`], plus a quick-play (resume) button on every card
 /// when `on_play` is supplied (#56). Cards keep opening Details on a
 /// plain click; Play is the separate affordance.
-pub fn poster_row_with_play(
+pub(crate) fn poster_row_with_play(
     title: impl Into<String>,
     items: &[MediaRef],
     watchlisted: &dyn Fn(&str) -> bool,

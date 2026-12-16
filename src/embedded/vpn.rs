@@ -14,7 +14,7 @@ use tracing::warn;
 /// the default, and only an explicit [`VpnPolicy::AllowAbsent`]
 /// bypasses the gate (with a warning).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub enum VpnPolicy {
+pub(crate) enum VpnPolicy {
     /// Fail-closed: refuse unless a matching VPN interface is up.
     #[default]
     Required,

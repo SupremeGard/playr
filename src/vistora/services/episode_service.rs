@@ -18,7 +18,7 @@ use crate::vistora::services::artwork_service;
 
 /// One episode as the details page renders it.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct EpisodeView {
+pub(crate) struct EpisodeView {
     /// Season number. Season `0` is specials.
     pub season: u32,
     /// Episode number within the season.
@@ -38,7 +38,7 @@ pub struct EpisodeView {
 
 /// All episodes of one season, in episode order.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SeasonEpisodes {
+pub(crate) struct SeasonEpisodes {
     /// Season number. Season `0` is specials and sorts first.
     pub season: u32,
     /// Episodes of this season, ascending by episode number.
@@ -47,7 +47,7 @@ pub struct SeasonEpisodes {
 
 /// A show's full episode list, grouped by season.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SeriesEpisodes {
+pub(crate) struct SeriesEpisodes {
     /// Show name as TVMaze spells it (not necessarily the searched title).
     pub show_name: String,
     /// TVMaze show id, for follow-up episode lookups.
@@ -61,7 +61,7 @@ pub struct SeriesEpisodes {
 /// The next unwatched episode of a series, as selected by
 /// [`next_unwatched`].
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct NextEpisode {
+pub(crate) struct NextEpisode {
     /// Season number of the episode. Season `0` is specials, returned only
     /// under the fallback rule documented on [`next_unwatched`].
     pub season: u32,
@@ -91,7 +91,7 @@ pub struct NextEpisode {
 ///   apart from "could not reach TVMaze".
 /// * The propagated TVMaze error text (as `ServiceError::Message`) when
 ///   the search request or the episode fetch fails.
-pub fn load_episodes(
+pub(crate) fn load_episodes(
     ctx: &ProfileContext,
     title: &str,
     watched: &[(u32, u32)],
@@ -137,7 +137,7 @@ fn warm_episode_artwork(ctx: &ProfileContext, infos: &[EpisodeInfo]) {
 /// Blocking network work — call from a background executor. `None` when
 /// TVMaze has no match or the show has no artwork.
 #[must_use]
-pub fn show_poster_url(title: &str) -> Option<String> {
+pub(crate) fn show_poster_url(title: &str) -> Option<String> {
     search_show(title)
         .ok()
         .flatten()
@@ -169,7 +169,7 @@ pub fn show_poster_url(title: &str) -> Option<String> {
 ///   as in [`load_episodes`].
 /// * The propagated TVMaze error text (as `ServiceError::Message`) when
 ///   the search request or the episode fetch fails.
-pub fn next_episode(
+pub(crate) fn next_episode(
     _ctx: &ProfileContext,
     title: &str,
     season: u32,
@@ -184,7 +184,7 @@ pub fn next_episode(
 
 /// Verified `(next, prev)` neighbours of a `(season, episode)`
 /// coordinate, as returned by [`episode_neighbors`].
-pub type NeighborEpisodes = (Option<(u32, u32)>, Option<(u32, u32)>);
+pub(crate) type NeighborEpisodes = (Option<(u32, u32)>, Option<(u32, u32)>);
 
 /// Both verified neighbours of `(season, episode)` for the show titled
 /// `title`, resolved against the real TVMaze episode list in one fetch
@@ -203,7 +203,7 @@ pub type NeighborEpisodes = (Option<(u32, u32)>, Option<(u32, u32)>);
 ///   [`next_episode`].
 /// * The propagated TVMaze error text (as `ServiceError::Message`) when
 ///   the search request or the episode fetch fails.
-pub fn episode_neighbors(
+pub(crate) fn episode_neighbors(
     _ctx: &ProfileContext,
     title: &str,
     season: u32,
@@ -237,7 +237,7 @@ pub fn episode_neighbors(
 /// [`next_unwatched`] also applies), while after a special the next
 /// listed episode follows normally. Input order does not matter.
 #[must_use]
-pub fn next_after_episode(
+pub(crate) fn next_after_episode(
     series: &SeriesEpisodes,
     season: u32,
     episode: u32,
@@ -264,7 +264,7 @@ pub fn next_after_episode(
 /// `S01E01` is the last special when specials are listed. Input order
 /// does not matter.
 #[must_use]
-pub fn prev_before_episode(
+pub(crate) fn prev_before_episode(
     series: &SeriesEpisodes,
     season: u32,
     episode: u32,
@@ -281,7 +281,7 @@ pub fn prev_before_episode(
 /// Display label for a season heading: `"Specials"` for season `0`,
 /// `"Season N"` otherwise.
 #[must_use]
-pub fn season_label(season: u32) -> String {
+pub(crate) fn season_label(season: u32) -> String {
     if season == 0 {
         "Specials".to_string()
     } else {
@@ -310,7 +310,7 @@ pub fn season_label(season: u32) -> String {
 /// The returned [`NextEpisode`] clones the originating episode's title
 /// (`None` passes through as `None`).
 #[must_use]
-pub fn next_unwatched(series: &SeriesEpisodes) -> Option<NextEpisode> {
+pub(crate) fn next_unwatched(series: &SeriesEpisodes) -> Option<NextEpisode> {
     let mut unwatched: Vec<&EpisodeView> = series
         .seasons
         .iter()
@@ -331,7 +331,7 @@ pub fn next_unwatched(series: &SeriesEpisodes) -> Option<NextEpisode> {
 
 /// Watched/total counts for one season.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct SeasonProgress {
+pub(crate) struct SeasonProgress {
     /// Season number. Season `0` is specials.
     pub season: u32,
     /// Episodes with `watched == true`.
@@ -343,6 +343,10 @@ pub struct SeasonProgress {
 impl SeasonProgress {
     /// Episodes in this season not yet watched (`total - watched`).
     #[must_use]
+    #[cfg_attr(
+        not(test),
+        allow(dead_code, reason = "used only by this module's unit tests")
+    )]
     pub const fn unwatched(self) -> usize {
         self.total - self.watched
     }
@@ -350,21 +354,17 @@ impl SeasonProgress {
 
 /// Watched/total counts for a whole series: per season plus overall.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SeriesProgress {
+#[cfg_attr(
+    not(test),
+    allow(dead_code, reason = "used only by this module's unit tests")
+)]
+pub(crate) struct SeriesProgress {
     /// Per-season counts, in the series' stored season order.
     pub seasons: Vec<SeasonProgress>,
     /// Watched episodes across all seasons.
     pub watched: usize,
     /// All episodes across all seasons.
     pub total: usize,
-}
-
-impl SeriesProgress {
-    /// Episodes in the series not yet watched (`total - watched`).
-    #[must_use]
-    pub const fn unwatched(&self) -> usize {
-        self.total - self.watched
-    }
 }
 
 /// Watched/total for one season. Pure: no network, no I/O.
@@ -377,7 +377,7 @@ impl SeriesProgress {
 /// applies; only numbered season-`0` episodes exist at this layer
 /// (TVMaze parsing skips unnumbered specials).
 #[must_use]
-pub fn season_progress(season: &SeasonEpisodes) -> SeasonProgress {
+pub(crate) fn season_progress(season: &SeasonEpisodes) -> SeasonProgress {
     SeasonProgress {
         season: season.season,
         watched: season
@@ -392,7 +392,11 @@ pub fn season_progress(season: &SeasonEpisodes) -> SeasonProgress {
 /// Per-season and overall watched/total for `series`. Pure: no network,
 /// no I/O. See [`season_progress`] for the counting and specials rules.
 #[must_use]
-pub fn series_progress(series: &SeriesEpisodes) -> SeriesProgress {
+#[cfg_attr(
+    not(test),
+    allow(dead_code, reason = "used only by this module's unit tests")
+)]
+pub(crate) fn series_progress(series: &SeriesEpisodes) -> SeriesProgress {
     let seasons: Vec<SeasonProgress> = series.seasons.iter().map(season_progress).collect();
     SeriesProgress {
         watched: seasons.iter().map(|p| p.watched).sum(),
@@ -409,7 +413,11 @@ pub fn series_progress(series: &SeriesEpisodes) -> SeriesProgress {
 /// series (or one with every episode watched) counts as `0`. Delegates to
 /// [`season_progress`] so there is exactly one counting implementation.
 #[must_use]
-pub fn unwatched_count(series: &SeriesEpisodes) -> usize {
+#[cfg_attr(
+    not(test),
+    allow(dead_code, reason = "used only by this module's unit tests")
+)]
+pub(crate) fn unwatched_count(series: &SeriesEpisodes) -> usize {
     series
         .seasons
         .iter()

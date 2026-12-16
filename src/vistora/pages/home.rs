@@ -788,7 +788,7 @@ fn recommendation_elements(
         &rating_signals,
         &pool,
         &popular_pool,
-        &allow,
+        allow,
     );
     recommendation_rows(&recommendations)
         .into_iter()
@@ -814,7 +814,7 @@ fn recommendation_elements(
     clippy::too_many_lines,
     reason = "one Home render in section order (flush hero from history, trending/popular/library rows, collections, stats); DTO slices and handlers passed directly - bundling them into a params struct would not add safety at this single shell call site (see comment above)"
 )]
-pub fn render(
+pub(crate) fn render(
     history: &[HistoryItem],
     library: &[MediaRef],
     trending_movies: &[MediaRef],
@@ -825,7 +825,7 @@ pub fn render(
     watchlisted: &dyn Fn(&str) -> bool,
     watchlist: &[WatchlistItem],
     ratings: &[RatingItem],
-    allow: &VisibilityPolicy,
+    allow: VisibilityPolicy,
     collection_summaries: &[CollectionSummary],
     on_collection: &CollectionActionHandler,
     on_open: OpenHandler,
@@ -920,7 +920,7 @@ pub fn render(
         popular_tv,
         watchlist,
         ratings,
-        *allow,
+        allow,
         watchlisted,
         &on_open,
         &on_toggle_watchlist,
@@ -1163,7 +1163,7 @@ mod tests {
             &[],
             &pool,
             &[],
-            &VisibilityPolicy::new(Visibility::Allow),
+            VisibilityPolicy::new(Visibility::Allow),
         );
         assert_eq!(
             recs.iter()
@@ -1227,7 +1227,7 @@ mod tests {
             &signals,
             &pool,
             &[],
-            &VisibilityPolicy::new(Visibility::Allow),
+            VisibilityPolicy::new(Visibility::Allow),
         );
         assert_eq!(
             recs.iter()
@@ -1286,7 +1286,7 @@ mod tests {
             &[],
             &pool,
             &[],
-            &VisibilityPolicy::new(Visibility::Allow),
+            VisibilityPolicy::new(Visibility::Allow),
         );
         let titles: Vec<&str> = recs.iter().map(|r| r.item.title.as_str()).collect();
         assert_eq!(titles, ["Similar Pick"]);

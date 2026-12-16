@@ -64,19 +64,14 @@ mod presets;
 mod source;
 mod watched;
 
-pub use filters::sanitize_min_rating;
-pub use filters::{
+pub(crate) use filters::{
     CatalogFilters, KindFilter, RatingPreset, SeedPreset, SortOrder, WatchedStatus, YearPreset,
 };
-pub use genres::{available_genres, cycle_genre_selection, sanitize_genres, MAX_FILTER_GENRES};
-pub use presets::{
+pub(crate) use genres::{available_genres, cycle_genre_selection, sanitize_genres};
+pub(crate) use presets::{
     filter_presets_from_json_value, filter_presets_to_json_value, remove_filter_preset,
-    sanitize_filter_preset_name, sanitize_filter_presets, upsert_filter_preset, FilterPreset,
-    MAX_FILTER_PRESETS, MAX_FILTER_PRESET_NAME_CHARS,
+    sanitize_filter_presets, upsert_filter_preset, FilterPreset,
 };
 pub(crate) use source::effective_id;
-pub use source::{ExploreSource, PagedCatalog};
-pub use watched::{
-    media_is_missing_artwork, media_is_missing_metadata, media_is_watched, media_watched_keys,
-    watched_key_title, watched_key_tmdb,
-};
+pub(crate) use source::{ExploreSource, PagedCatalog};
+pub(crate) use watched::{watched_key_title, watched_key_tmdb};

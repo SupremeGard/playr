@@ -43,10 +43,10 @@ use crate::vistora::services::{
 };
 
 /// Rescan callback (shell owns the library scan; the page only asks).
-pub type RescanHandler = Rc<dyn Fn(&mut Window, &mut App)>;
+pub(crate) type RescanHandler = Rc<dyn Fn(&mut Window, &mut App)>;
 
 /// Cancel-scan callback (same shape; the shell owns the token).
-pub type CancelScanHandler = RescanHandler;
+pub(crate) type CancelScanHandler = RescanHandler;
 
 /// One honest progress line for a running scan (issue #60): running
 /// counts only — a total/percentage would be invented, since the tree
@@ -71,7 +71,7 @@ fn scan_progress_line(progress: &ScanProgress) -> String {
 /// inputs, hashing jobs) are owned by the shell; this page is
 /// presentational only and offers NO delete/move/file actions —
 /// grouping is for manual cleanup outside the app.
-pub struct DuplicatesView<'a> {
+pub(crate) struct DuplicatesView<'a> {
     /// Whether the Duplicates view replaces the poster grid.
     pub showing: bool,
     /// Current duplicate groups over the local library.
@@ -649,7 +649,7 @@ fn sources_panel(on_select: &SelectHandler, cx: &mut App) -> impl IntoElement {
     clippy::too_many_lines,
     reason = "one render fn for the page; filter wiring (issue #61) should not force a split"
 )]
-pub fn render(
+pub(crate) fn render(
     directories: &[String],
     items: &[MediaRef],
     state: &LoadState,

@@ -5,14 +5,14 @@ use serde_json::Value;
 use super::super::error::{Result, ServiceError};
 
 /// Shortest accepted PIN, in characters (issue #58 policy).
-pub const PIN_MIN_CHARS: usize = 4;
+pub(crate) const PIN_MIN_CHARS: usize = 4;
 /// Longest accepted PIN, in characters (issue #58 policy).
-pub const PIN_MAX_CHARS: usize = 64;
+pub(crate) const PIN_MAX_CHARS: usize = 64;
 
 /// Generic PIN-failure message: wrong PIN, change/remove with a wrong
 /// current PIN, and corrupt credential blocks all surface exactly this,
 /// so a refusal never reveals whether a PIN exists or what was typed.
-pub const PIN_INCORRECT_MESSAGE: &str = "Incorrect PIN";
+pub(crate) const PIN_INCORRECT_MESSAGE: &str = "Incorrect PIN";
 
 /// Argon2 parameter ceilings accepted from a stored PHC string. Hashes
 /// this build produces use the crate defaults (m=19456 KiB, t=2, p=1);
@@ -61,7 +61,7 @@ impl PinStatus {
 /// `Corrupt` intentionally collapse to [`PIN_INCORRECT_MESSAGE`] at the
 /// UI layer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PinVerify {
+pub(crate) enum PinVerify {
     /// The profile has no PIN; nothing to verify.
     Unprotected,
     /// The PIN matches the stored Argon2id hash.
@@ -76,7 +76,7 @@ pub enum PinVerify {
 /// 0 attempts → no delay, then 1s, 2s, 4s, 8s, 16s, 32s, capped at 60s.
 /// Pure function of the failure count — callers/tests inject the clock.
 #[must_use]
-pub fn pin_backoff_delay(failed_attempts: u32) -> Duration {
+pub(crate) fn pin_backoff_delay(failed_attempts: u32) -> Duration {
     if failed_attempts == 0 {
         return Duration::ZERO;
     }
@@ -89,7 +89,7 @@ pub fn pin_backoff_delay(failed_attempts: u32) -> Duration {
 /// persists) resets it. No persisted lockout exists, so a forgotten
 /// throttle can never brick the profile; the PIN itself is still required.
 #[derive(Debug, Clone, Copy, Default)]
-pub struct PinThrottle {
+pub(crate) struct PinThrottle {
     failures: u32,
     blocked_until: Option<Instant>,
 }
@@ -103,6 +103,10 @@ impl PinThrottle {
 
     /// Consecutive failures since the last success/restart.
     #[must_use]
+    #[cfg_attr(
+        not(test),
+        allow(dead_code, reason = "used only by this module's unit tests")
+    )]
     pub const fn failures(&self) -> u32 {
         self.failures
     }
@@ -123,6 +127,10 @@ impl PinThrottle {
     }
 
     /// Record a success: the failure count and any backoff reset.
+    #[cfg_attr(
+        not(test),
+        allow(dead_code, reason = "used only by this module's unit tests")
+    )]
     pub const fn record_success(&mut self) {
         self.failures = 0;
         self.blocked_until = None;

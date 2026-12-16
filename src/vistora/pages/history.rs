@@ -409,7 +409,7 @@ fn history_row(
     clippy::too_many_lines,
     reason = "one render fn for both modes (Continue featured/rows, History cards/groups); splitting would bury the mode branch"
 )]
-pub fn render(
+pub(crate) fn render(
     items: &[HistoryItem],
     state: &LoadState,
     continue_only: bool,

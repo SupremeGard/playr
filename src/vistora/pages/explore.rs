@@ -65,22 +65,22 @@ use crate::vistora::services::MediaRef;
 
 /// Source-tab callback (shell owns the current [`ExploreSource`] and
 /// the accumulated remote pages).
-pub type SetSourceHandler = Rc<dyn Fn(ExploreSource, &mut Window, &mut App)>;
+pub(crate) type SetSourceHandler = Rc<dyn Fn(ExploreSource, &mut Window, &mut App)>;
 
 /// "Load more" callback (shell fetches the next TMDB page; on failure
 /// the accumulated items stay and this remains as the retry).
-pub type LoadMoreHandler = Rc<dyn Fn(&mut Window, &mut App)>;
+pub(crate) type LoadMoreHandler = Rc<dyn Fn(&mut Window, &mut App)>;
 
 /// Filters-button callback (B7d, B6 A21): toggles the inline filter
 /// bar's visibility; the shell owns the bool.
-pub type ToggleFiltersHandler = Rc<dyn Fn(&mut Window, &mut App)>;
+pub(crate) type ToggleFiltersHandler = Rc<dyn Fn(&mut Window, &mut App)>;
 
 /// Remote-source render inputs: the accumulated pages plus the fetch
 /// lifecycle. `has_key` is the shell's
 /// `metadata_service::has_api_key(ctx)` snapshot for the boot-resolved
 /// profile — when false the page names the missing TMDB key instead of
 /// inventing rows.
-pub struct RemoteExplore<'a> {
+pub(crate) struct RemoteExplore<'a> {
     /// Accumulated, deduplicated titles loaded so far.
     pub catalog: &'a PagedCatalog,
     /// Initial-page load state (spinner only while nothing is loaded).
@@ -621,7 +621,7 @@ fn remote_body(
     clippy::too_many_lines,
     reason = "one render fn (heading, tabs, filter bar, Library panels, grid); splitting would bury the source branch"
 )]
-pub fn render(
+pub(crate) fn render(
     library: &[MediaRef],
     library_state: &LoadState,
     filters: CatalogFilters,

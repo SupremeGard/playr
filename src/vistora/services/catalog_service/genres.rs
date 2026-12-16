@@ -3,13 +3,13 @@ use super::super::MediaRef;
 /// Maximum selected genres retained by [`sanitize_genres`] (issue #61):
 /// a selection is a handful of names; the bound keeps a hand-edited
 /// settings file from bloating the persisted set without limit.
-pub const MAX_FILTER_GENRES: usize = 20;
+pub(crate) const MAX_FILTER_GENRES: usize = 20;
 
 /// Trimmed, blank-dropped, case-insensitively deduplicated genres
 /// (first casing wins), bounded to [`MAX_FILTER_GENRES`] (issue #61).
 /// Pure.
 #[must_use]
-pub fn sanitize_genres(genres: &[String]) -> Vec<String> {
+pub(crate) fn sanitize_genres(genres: &[String]) -> Vec<String> {
     let mut sanitized = dedup_trimmed(genres);
     sanitized.truncate(MAX_FILTER_GENRES);
     sanitized
@@ -41,7 +41,7 @@ fn dedup_trimmed(genres: &[String]) -> Vec<String> {
 /// the only genre list the filter bar offers — a genre no loaded item
 /// carries is never presented as a working control.
 #[must_use]
-pub fn available_genres(items: &[MediaRef]) -> Vec<String> {
+pub(crate) fn available_genres(items: &[MediaRef]) -> Vec<String> {
     let mut present: Vec<String> = Vec::new();
     for media in items {
         present.extend(media.genres.iter().cloned());
@@ -57,7 +57,7 @@ pub fn available_genres(items: &[MediaRef]) -> Vec<String> {
 /// empty, mirroring the Year/Seed preset cycles. Matching is trimmed
 /// and case-insensitive; the returned name uses `available`'s casing.
 #[must_use]
-pub fn cycle_genre_selection(current: &[String], available: &[String]) -> Vec<String> {
+pub(crate) fn cycle_genre_selection(current: &[String], available: &[String]) -> Vec<String> {
     let available = dedup_trimmed(available);
     let Some(first) = available.first() else {
         return Vec::new();

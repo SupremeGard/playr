@@ -39,23 +39,19 @@ mod profiles;
 mod section;
 mod storage;
 
-pub use pin::{pin_status_label, render_pin_gate};
-pub use playback::{
-    autoplay_countdown_label, autoplay_next_label, on_off_label, subtitle_delay_label,
-    subtitle_size_label,
-};
-pub use profiles::{ProfileAction, ProfileActionHandler, ProfilesSection};
-pub use storage::{StorageAction, StorageActionHandler, StorageConfirm, StorageSection};
+pub(crate) use pin::render_pin_gate;
+pub(crate) use profiles::{ProfileAction, ProfileActionHandler, ProfilesSection};
+pub(crate) use storage::{StorageAction, StorageActionHandler, StorageConfirm, StorageSection};
 
 /// Save / cycle-quality callback (shell owns the settings state).
-pub type SettingsHandler = Rc<dyn Fn(&mut Window, &mut App)>;
+pub(crate) type SettingsHandler = Rc<dyn Fn(&mut Window, &mut App)>;
 
 /// Render Settings with editable preferences and diagnostics.
 #[allow(
     clippy::too_many_arguments,
     reason = "Settings page wiring in one signature: UserSettings, six retained edit inputs (player/subtitle/library/yt-dlp/TMDB/VPN), diagnostics/profiles/storage sections, the save/cycle/toggle SettingsHandlers for its rows, page_scroll, and select handler"
 )]
-pub fn render(
+pub(crate) fn render(
     settings: &UserSettings,
     player_input: &Entity<InputState>,
     subtitle_input: &Entity<InputState>,

@@ -22,7 +22,7 @@ const FILE_NAME: &str = "vistora-watchlist.json";
 
 /// One saved title.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct WatchlistItem {
+pub(crate) struct WatchlistItem {
     /// Stable id (path, magnet, or normalized title key).
     pub id: String,
     /// Display title.
@@ -69,25 +69,11 @@ impl From<&MediaRef> for WatchlistItem {
     }
 }
 
-/// The watchlist file for this process.
-///
-/// Profile-aware through `history::default_history_path`: a named
-/// `$PLAYR_PROFILE` profile keeps its watchlist under
-/// `profiles/<slug>/`; the default profile keeps the exact canonical
-/// sibling path (issue #32).
-#[must_use]
-pub fn watchlist_path() -> PathBuf {
-    // `default_history_path` resolves its profile through
-    // `env_profile`; mirror that here so a valid named profile keeps
-    // its nested path.
-    profile_scoped_path(FILE_NAME, history::env_profile().as_deref())
-}
-
 /// The watchlist file for `profile`: the canonical sibling path for the
 /// default profile (`None`, empty, or invalid) and
 /// `profiles/<slug>/vistora-watchlist.json` for a valid named profile.
 #[must_use]
-pub fn watchlist_path_for_profile(profile: Option<&str>) -> PathBuf {
+pub(crate) fn watchlist_path_for_profile(profile: Option<&str>) -> PathBuf {
     profile_scoped_path(FILE_NAME, profile)
 }
 
@@ -100,7 +86,7 @@ pub fn watchlist_path_for_profile(profile: Option<&str>) -> PathBuf {
 /// the next save cannot destroy the only copy; a missing or otherwise
 /// unreadable file quarantines nothing.
 #[must_use]
-pub fn list(ctx: &ProfileContext) -> Vec<WatchlistItem> {
+pub(crate) fn list(ctx: &ProfileContext) -> Vec<WatchlistItem> {
     // Issue #51 front-door guard: a symlinked profile dir loads
     // nothing (never the default profile's watchlist through the
     // tolerant path helpers); `save` surfaces the matching error.
@@ -165,7 +151,11 @@ fn to_json(item: &WatchlistItem) -> Value {
 
 /// Whether `id` is watchlisted in `ctx`'s profile.
 #[must_use]
-pub fn contains(ctx: &ProfileContext, id: &str) -> bool {
+#[cfg_attr(
+    not(test),
+    allow(dead_code, reason = "used only by this module's unit tests")
+)]
+pub(crate) fn contains(ctx: &ProfileContext, id: &str) -> bool {
     list(ctx).iter().any(|item| item.id == id)
 }
 
@@ -175,7 +165,7 @@ pub fn contains(ctx: &ProfileContext, id: &str) -> bool {
 /// `ServiceError::Containment` when profile containment refuses the
 /// path, or `ServiceError::Io` / `ServiceError::Json` when the file
 /// cannot be written.
-pub fn add(ctx: &ProfileContext, media: &MediaRef) -> Result<()> {
+pub(crate) fn add(ctx: &ProfileContext, media: &MediaRef) -> Result<()> {
     let mut items = list(ctx);
     if items.iter().any(|item| item.id == media.id) {
         return Ok(());
@@ -190,7 +180,7 @@ pub fn add(ctx: &ProfileContext, media: &MediaRef) -> Result<()> {
 /// `ServiceError::Containment` when profile containment refuses the
 /// path, or `ServiceError::Io` / `ServiceError::Json` when the file
 /// cannot be written.
-pub fn remove(ctx: &ProfileContext, id: &str) -> Result<()> {
+pub(crate) fn remove(ctx: &ProfileContext, id: &str) -> Result<()> {
     let mut items = list(ctx);
     items.retain(|item| item.id != id);
     save(ctx, &items)

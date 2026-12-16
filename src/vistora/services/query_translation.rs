@@ -58,7 +58,7 @@ use super::MediaRef;
 
 /// Which broad kind a query asks for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum QueryKind {
+pub(crate) enum QueryKind {
     /// Films.
     Movie,
     /// Series / TV.
@@ -78,7 +78,7 @@ impl QueryKind {
 
 /// A structured search query: the fixed-grammar translation of free text.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct StructuredQuery {
+pub(crate) struct StructuredQuery {
     /// Remaining title text after every recognised clause was removed.
     pub terms: String,
     /// Kind restriction, when a kind word was present.
@@ -100,6 +100,10 @@ pub struct StructuredQuery {
 impl StructuredQuery {
     /// `(season, episode)` when the query named a specific episode.
     #[must_use]
+    #[cfg_attr(
+        not(test),
+        allow(dead_code, reason = "used only by this module's unit tests")
+    )]
     pub const fn episode_pair(&self) -> Option<(u32, u32)> {
         match (self.season, self.episode) {
             (Some(season), Some(episode)) => Some((season, episode)),
@@ -226,6 +230,10 @@ impl StructuredQuery {
     ///   the query's ALL-genre fetch predicate to the filter bar's
     ///   any-of — use the sequential composition when that matters.
     #[must_use]
+    #[cfg_attr(
+        not(test),
+        allow(dead_code, reason = "used only by this module's unit tests")
+    )]
     pub fn to_catalog_filters(&self, base: &CatalogFilters) -> CatalogFilters {
         let mut out = base.clone();
         if out.kind == KindFilter::All {
@@ -259,7 +267,7 @@ impl StructuredQuery {
 /// The default genre vocabulary: TMDB's canonical genre names (the same
 /// names `metadata_service::genre_name` resolves).
 #[must_use]
-pub fn genre_vocab() -> Vec<String> {
+pub(crate) fn genre_vocab() -> Vec<String> {
     [
         "Action",
         "Adventure",
@@ -693,7 +701,7 @@ fn apply_kinds(rest_cores: &[String], consumed: &mut [bool], query: &mut Structu
 /// documented on the module. `genre_vocab` supplies the canonical genre
 /// names matched case-insensitively as whole words.
 #[must_use]
-pub fn translate(raw: &str, genre_vocab: &[String]) -> StructuredQuery {
+pub(crate) fn translate(raw: &str, genre_vocab: &[String]) -> StructuredQuery {
     let mut query = StructuredQuery::default();
     let tokens: Vec<String> = raw.split_whitespace().map(ToString::to_string).collect();
     if tokens.is_empty() {
@@ -729,7 +737,7 @@ pub fn translate(raw: &str, genre_vocab: &[String]) -> StructuredQuery {
 
 /// One display group of merged search results.
 #[derive(Debug, Clone, PartialEq)]
-pub struct SearchGroup {
+pub(crate) struct SearchGroup {
     /// Section label: `Local`, `Stream` or `Catalog`.
     pub label: &'static str,
     /// Results in this group, per-source ranking preserved.
@@ -740,7 +748,7 @@ pub struct SearchGroup {
 /// Stream(catalog) -> Catalog(TMDB), collapsing cross-source duplicates
 /// of the same film (the local card survives).
 #[must_use]
-pub fn merge_search_results(
+pub(crate) fn merge_search_results(
     local: Vec<MediaRef>,
     catalog: Vec<MediaRef>,
     tmdb: Vec<MediaRef>,
@@ -797,7 +805,7 @@ pub fn merge_search_results(
 /// Partition merged results into display groups in Local / Stream /
 /// Catalog order, preserving within-group order. Empty groups omitted.
 #[must_use]
-pub fn group_search_results(results: &[MediaRef]) -> Vec<SearchGroup> {
+pub(crate) fn group_search_results(results: &[MediaRef]) -> Vec<SearchGroup> {
     const LABELS: [&str; 3] = ["Local", "Stream", "Catalog"];
     let mut buckets: [Vec<MediaRef>; 3] = [Vec::new(), Vec::new(), Vec::new()];
     for media in results {

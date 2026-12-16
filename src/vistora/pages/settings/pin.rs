@@ -16,7 +16,7 @@ use super::SettingsHandler;
 
 /// Human-readable PIN status for a profile row (issue #58).
 #[must_use]
-pub const fn pin_status_label(status: PinStatus) -> &'static str {
+pub(crate) const fn pin_status_label(status: PinStatus) -> &'static str {
     match status {
         PinStatus::Unprotected => "No PIN",
         PinStatus::Protected => "PIN protected",
@@ -92,7 +92,7 @@ pub(super) fn profile_pin_panel(
 /// — the shell owns the input, the throttle, and every load deferred
 /// behind this gate. A corrupt credential shows no input at all (nothing
 /// can verify against it; it fails closed).
-pub fn render_pin_gate(
+pub(crate) fn render_pin_gate(
     label: &str,
     message: Option<&str>,
     corrupt: bool,

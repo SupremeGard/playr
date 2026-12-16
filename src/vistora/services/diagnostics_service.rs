@@ -21,7 +21,7 @@ use crate::util;
     clippy::struct_excessive_bools,
     reason = "independent snapshot flags (player/mpv presence, VPN connected, torrent compiled-in)"
 )]
-pub struct Diagnostics {
+pub(crate) struct Diagnostics {
     /// Player executable checked for: the configured player passed to
     /// [`collect_with`], trimmed, or `"vlc"` when it is blank (the
     /// [`collect`] default).
@@ -118,7 +118,7 @@ pub struct Diagnostics {
 /// [`collect_with`]. Reuse (`load_url`) does not change it — it is
 /// the outcome of the last *build*, honestly.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum WebViewBuildOutcome {
+pub(crate) enum WebViewBuildOutcome {
     /// No WebView build attempted yet this session.
     NotAttempted,
     /// The last build succeeded.
@@ -137,7 +137,7 @@ pub enum WebViewBuildOutcome {
 /// one line and capped so a verbose backend error cannot blow up
 /// the row.
 #[must_use]
-pub fn webview_status_line(outcome: &WebViewBuildOutcome, os: &str) -> String {
+pub(crate) fn webview_status_line(outcome: &WebViewBuildOutcome, os: &str) -> String {
     let base = match outcome {
         WebViewBuildOutcome::NotAttempted => "Not built yet this session".to_string(),
         WebViewBuildOutcome::BuiltOk => "Built OK".to_string(),
@@ -161,7 +161,7 @@ pub fn webview_status_line(outcome: &WebViewBuildOutcome, os: &str) -> String {
 /// Torrent engine line (issue #68): honest compiled-in state plus
 /// the live-session summary when one exists. Pure.
 #[must_use]
-pub fn torrent_status_line(compiled_in: bool, live_summary: Option<&str>) -> String {
+pub(crate) fn torrent_status_line(compiled_in: bool, live_summary: Option<&str>) -> String {
     if !compiled_in {
         return "Engine not compiled in (embedded-torrent feature off)".to_string();
     }
@@ -177,7 +177,7 @@ pub fn torrent_status_line(compiled_in: bool, live_summary: Option<&str>) -> Str
 /// but length not yet reported) renders honestly instead of a
 /// fake percentage.
 #[must_use]
-pub fn torrent_live_summary(
+pub(crate) fn torrent_live_summary(
     progress_bytes: u64,
     total_bytes: u64,
     live_peers: Option<usize>,
@@ -225,7 +225,7 @@ fn dir_total_bytes(dir: &Path) -> Option<u64> {
 /// the locked Settings row plus the diagnostics row stay in sync
 /// with the backend counts/admin-override state.
 #[must_use]
-pub fn adult_blocking_status() -> String {
+pub(crate) fn adult_blocking_status() -> String {
     crate::moderation::status_summary()
 }
 
@@ -290,25 +290,6 @@ fn effective_ytdlp_bin(ytdlp_bin: &str) -> &str {
     }
 }
 
-/// Probe the environment once and snapshot it as [`Diagnostics`],
-/// using the CLI defaults: player `"vlc"`, `yt-dlp` bin `"yt-dlp"`,
-/// no configured library dirs, no WebView build attempted, and no
-/// live torrent session. Equivalent to
-/// `collect_with(ctx, "vlc", "yt-dlp", &[], None, &WebViewBuildOutcome::NotAttempted, None)`;
-/// see [`collect_with`] for the blocking and platform caveats.
-#[must_use]
-pub fn collect(ctx: &ProfileContext) -> Diagnostics {
-    collect_with(
-        ctx,
-        "vlc",
-        "yt-dlp",
-        &[],
-        None,
-        &WebViewBuildOutcome::NotAttempted,
-        None,
-    )
-}
-
 /// Probe the environment once, settings-aware, and snapshot it as
 /// [`Diagnostics`].
 ///
@@ -349,7 +330,7 @@ pub fn collect(ctx: &ProfileContext) -> Diagnostics {
 ///   that exist; with `HOME` unset (common on Windows) the list is
 ///   empty unless `PLAYR_LIBRARY` is set.
 #[must_use]
-pub fn collect_with(
+pub(crate) fn collect_with(
     ctx: &ProfileContext,
     player: &str,
     ytdlp_bin: &str,

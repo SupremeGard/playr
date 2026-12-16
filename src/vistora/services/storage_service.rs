@@ -21,18 +21,19 @@ use super::error::{Result, ServiceError};
 /// (issue #68): the remux outputs, librqbit session dirs, and the
 /// moderation frame grabs. The sweep only ever removes *contents* of
 /// these, never the directories themselves.
-pub const KNOWN_TEMP_SUBDIRS: [&str; 3] = ["playr-remux", "playr-torrent", "playr-moderation"];
+pub(crate) const KNOWN_TEMP_SUBDIRS: [&str; 3] =
+    ["playr-remux", "playr-torrent", "playr-moderation"];
 
 /// Conservative age gate for the temp sweep (24 h): live sessions
 /// write/stream continuously, so anything this young is treated as
 /// possibly in use by a live (or concurrent-process) session and
 /// kept. Per-session tracked cleanup remains the primary mechanism;
 /// this sweep only reclaims crash orphans.
-pub const TEMP_SWEEP_MAX_AGE: Duration = Duration::from_hours(24);
+pub(crate) const TEMP_SWEEP_MAX_AGE: Duration = Duration::from_hours(24);
 
 /// What a cache clear removed (or failed to remove).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct ClearReport {
+pub(crate) struct ClearReport {
     /// Files (and matching symlink entries) removed.
     pub removed_files: usize,
     /// Bytes freed by removed regular files (symlinks count 0).
@@ -43,7 +44,7 @@ pub struct ClearReport {
 
 /// What an expired-temp sweep removed/refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct SweepReport {
+pub(crate) struct SweepReport {
     /// Entries removed (files, symlink entries, aged directories).
     pub removed_entries: usize,
     /// Roots refused untouched because they are symlinks (or the
@@ -56,7 +57,7 @@ pub struct SweepReport {
 /// Library duplicates view (via the settings-page wrapper), and the
 /// diagnostics torrent summary.
 #[must_use]
-pub fn format_bytes(bytes: u64) -> String {
+pub(crate) fn format_bytes(bytes: u64) -> String {
     const UNITS: [&str; 5] = ["B", "KiB", "MiB", "GiB", "TiB"];
     let mut divisor: u64 = 1;
     let mut unit = 0;
@@ -102,7 +103,7 @@ fn check_root(dir: &Path) -> RootCheck {
 /// root is missing, unreadable, not a directory, or a symlink —
 /// the same semantics the artwork-cache row has always had (#70).
 #[must_use]
-pub fn dir_stats(dir: &Path) -> Option<(u64, u64)> {
+pub(crate) fn dir_stats(dir: &Path) -> Option<(u64, u64)> {
     match check_root(dir) {
         RootCheck::RealDir => {}
         RootCheck::Missing | RootCheck::Refused(_) => return None,
@@ -140,7 +141,7 @@ pub fn dir_stats(dir: &Path) -> Option<(u64, u64)> {
 /// files count, state files never do. `None` under the same root
 /// conditions as [`dir_stats`].
 #[must_use]
-pub fn matching_files_stats(dir: &Path, keep: fn(&str) -> bool) -> Option<(u64, u64)> {
+pub(crate) fn matching_files_stats(dir: &Path, keep: fn(&str) -> bool) -> Option<(u64, u64)> {
     match check_root(dir) {
         RootCheck::RealDir => {}
         RootCheck::Missing | RootCheck::Refused(_) => return None,
@@ -181,7 +182,7 @@ pub fn matching_files_stats(dir: &Path, keep: fn(&str) -> bool) -> Option<(u64, 
 /// `ServiceError::Message` when the root exists but is a symlink or
 /// not a directory (fail-closed containment), or when the directory
 /// cannot be listed (with its context preserved).
-pub fn clear_matching(dir: &Path, keep: fn(&str) -> bool) -> Result<ClearReport> {
+pub(crate) fn clear_matching(dir: &Path, keep: fn(&str) -> bool) -> Result<ClearReport> {
     match check_root(dir) {
         RootCheck::RealDir => {}
         RootCheck::Missing => return Ok(ClearReport::default()),
@@ -236,7 +237,7 @@ pub fn clear_matching(dir: &Path, keep: fn(&str) -> bool) -> Result<ClearReport>
 /// # Errors
 /// `ServiceError::Message` when the cache root is a
 /// symlink/not a directory (see [`clear_matching`]).
-pub fn clear_artwork_cache() -> Result<ClearReport> {
+pub(crate) fn clear_artwork_cache() -> Result<ClearReport> {
     clear_artwork_cache_in(&super::artwork_service::cache_dir())
 }
 
@@ -245,7 +246,7 @@ pub fn clear_artwork_cache() -> Result<ClearReport> {
 /// # Errors
 /// `ServiceError::Message` when the root is a symlink/not a
 /// directory (see [`clear_matching`]).
-pub fn clear_artwork_cache_in(dir: &Path) -> Result<ClearReport> {
+pub(crate) fn clear_artwork_cache_in(dir: &Path) -> Result<ClearReport> {
     clear_matching(dir, super::artwork_service::is_artwork_cache_file_name)
 }
 
@@ -257,7 +258,7 @@ pub fn clear_artwork_cache_in(dir: &Path) -> Result<ClearReport> {
 /// # Errors
 /// `ServiceError::Message` when the cache root is a
 /// symlink/not a directory (see [`clear_matching`]).
-pub fn clear_tvmaze_cache() -> Result<ClearReport> {
+pub(crate) fn clear_tvmaze_cache() -> Result<ClearReport> {
     clear_tvmaze_cache_in(&crate::tvmaze::cache_dir())
 }
 
@@ -266,7 +267,7 @@ pub fn clear_tvmaze_cache() -> Result<ClearReport> {
 /// # Errors
 /// `ServiceError::Message` when the root is a symlink/not a
 /// directory (see [`clear_matching`]).
-pub fn clear_tvmaze_cache_in(dir: &Path) -> Result<ClearReport> {
+pub(crate) fn clear_tvmaze_cache_in(dir: &Path) -> Result<ClearReport> {
     clear_matching(dir, crate::tvmaze::is_episode_cache_file_name)
 }
 
@@ -274,7 +275,7 @@ pub fn clear_tvmaze_cache_in(dir: &Path) -> Result<ClearReport> {
 /// files: `vistora-player-<pid>-<nanos>-<seq>.html` (all-numeric
 /// parts). Pure.
 #[must_use]
-pub fn is_player_html_name(name: &str) -> bool {
+pub(crate) fn is_player_html_name(name: &str) -> bool {
     let Some(inner) = name
         .strip_prefix("vistora-player-")
         .and_then(|rest| rest.strip_suffix(".html"))
@@ -287,7 +288,7 @@ pub fn is_player_html_name(name: &str) -> bool {
 /// Whether `name` is a merged-download temp dir leaf:
 /// `playr-<pid>-<nanos>-<seq>` (all-numeric parts). Pure.
 #[must_use]
-pub fn is_merged_download_name(name: &str) -> bool {
+pub(crate) fn is_merged_download_name(name: &str) -> bool {
     let Some(inner) = name.strip_prefix("playr-") else {
         return false;
     };
@@ -344,7 +345,11 @@ fn remove_aged_entry(path: &Path, is_dir: bool, report: &mut SweepReport) {
 /// in-progress sessions are far younger than 24 h (see
 /// [`TEMP_SWEEP_MAX_AGE`]).
 #[must_use]
-pub fn sweep_expired_temps_at(temp_root: &Path, now: SystemTime, max_age: Duration) -> SweepReport {
+pub(crate) fn sweep_expired_temps_at(
+    temp_root: &Path,
+    now: SystemTime,
+    max_age: Duration,
+) -> SweepReport {
     let mut report = SweepReport::default();
     match check_root(temp_root) {
         RootCheck::RealDir => {}
@@ -415,14 +420,14 @@ pub fn sweep_expired_temps_at(temp_root: &Path, now: SystemTime, max_age: Durati
 /// at boot before any profile unlock: it touches only machine temp
 /// space under our own known names, never profile data.
 #[must_use]
-pub fn sweep_expired_temps() -> SweepReport {
+pub(crate) fn sweep_expired_temps() -> SweepReport {
     sweep_expired_temps_at(&std::env::temp_dir(), SystemTime::now(), TEMP_SWEEP_MAX_AGE)
 }
 
 /// The GUI backup's default destination: `playr-backup.json` beside
 /// the active profile's state files. Pure.
 #[must_use]
-pub fn default_backup_path(state_dir: &Path) -> PathBuf {
+pub(crate) fn default_backup_path(state_dir: &Path) -> PathBuf {
     state_dir.join("playr-backup.json")
 }
 
@@ -430,7 +435,7 @@ pub fn default_backup_path(state_dir: &Path) -> PathBuf {
 /// anything else is the trimmed text as a path (relative stays
 /// relative to the process cwd). Pure.
 #[must_use]
-pub fn resolve_backup_path(input: &str, state_dir: &Path) -> PathBuf {
+pub(crate) fn resolve_backup_path(input: &str, state_dir: &Path) -> PathBuf {
     let trimmed = input.trim();
     if trimmed.is_empty() {
         default_backup_path(state_dir)
@@ -453,7 +458,7 @@ fn count_phrase(count: Option<usize>, one: &str, many: &str) -> String {
 ///
 /// # Errors
 /// `ServiceError::Message` holding the core export failure's text.
-pub fn export_to(state_dir: &Path, destination: &Path) -> Result<String> {
+pub(crate) fn export_to(state_dir: &Path, destination: &Path) -> Result<String> {
     let summary = crate::backup::export_backup(state_dir, destination)
         .map_err(|error| ServiceError::Message(error.to_string()))?;
     Ok(format!(
@@ -478,7 +483,7 @@ pub fn export_to(state_dir: &Path, destination: &Path) -> Result<String> {
 /// # Errors
 /// `ServiceError::Message` holding the core import failure's text
 /// (corrupt envelope, unreadable source, containment refusal).
-pub fn import_from(
+pub(crate) fn import_from(
     state_dir: &Path,
     source: &Path,
     mode: crate::backup::ImportMode,

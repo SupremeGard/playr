@@ -42,7 +42,7 @@ use crate::media;
 
 /// Whether an embedded browser `<video>` element can play a target.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub enum EmbedCapability {
+pub(crate) enum EmbedCapability {
     /// The browser can play it (with the generated `hls.js` bootstrap
     /// filled in for `.m3u8` playlists).
     Embeddable,
@@ -116,7 +116,7 @@ const HLS_CDN_URL: &str = "https://cdnjs.cloudflare.com/ajax/libs/hls.js/1.5.13/
 /// owns what fullscreen means (enter/exit) and must handle the message
 /// from its `IPC` handler; the page itself cannot enter OS fullscreen
 /// reliably. See [`build_embed_html`] for the full interaction contract.
-pub const IPC_FULLSCREEN: &str = "vistora-fullscreen";
+pub(crate) const IPC_FULLSCREEN: &str = "vistora-fullscreen";
 
 /// `IPC` message body posted by the embedded page (via `window.ipc.postMessage`,
 /// available when the host sets `wry`'s `with_ipc_handler`) when the user
@@ -126,26 +126,26 @@ pub const IPC_FULLSCREEN: &str = "vistora-fullscreen";
 /// the `GPUI` `Esc` behaviour, the host should exit fullscreen first if
 /// fullscreen, and otherwise leave the player. See [`build_embed_html`]
 /// for the full interaction contract.
-pub const IPC_BACK: &str = "vistora-back";
+pub(crate) const IPC_BACK: &str = "vistora-back";
 
 /// `IPC` message body posted by the embedded page when the user
 /// presses `</>` or `,</>.`: the host should cycle playback speed
 /// (issue #67). Host-owned like fullscreen because the cycle list
 /// and its persistence live in the shell; the page also bumps the
 /// `spd` polling counter so a lost post still fires exactly once.
-pub const IPC_SPEED_CYCLE: &str = "vistora-speed-cycle";
+pub(crate) const IPC_SPEED_CYCLE: &str = "vistora-speed-cycle";
 
 /// `IPC` message body posted by the embedded page when the user
 /// presses `n`: the host should play the verified next episode
 /// (issue #67; the shell gates on its verified-neighbour flags).
 /// The page also bumps the `nxt` polling counter.
-pub const IPC_NEXT_EPISODE: &str = "vistora-next-episode";
+pub(crate) const IPC_NEXT_EPISODE: &str = "vistora-next-episode";
 
 /// `IPC` message body posted by the embedded page when the user
 /// presses `p`: the host should play the verified previous episode
 /// (issue #67; same verified-flag gate as [`IPC_NEXT_EPISODE`]).
 /// The page also bumps the `prv` polling counter.
-pub const IPC_PREV_EPISODE: &str = "vistora-prev-episode";
+pub(crate) const IPC_PREV_EPISODE: &str = "vistora-prev-episode";
 
 /// Classify a playback target (local path, `http(s)` URL, magnet URI,
 /// web page, or bare title) by whether the embedded player can play it.
@@ -160,7 +160,7 @@ pub const IPC_PREV_EPISODE: &str = "vistora-prev-episode";
 /// ending in `.mp4` is embeddable whether or not it exists yet, so the
 /// caller should confirm existence before building player `HTML`.
 #[must_use]
-pub fn classify_embeddable(target: &str) -> EmbedCapability {
+pub(crate) fn classify_embeddable(target: &str) -> EmbedCapability {
     let target = target.trim();
     if target.is_empty() || media::is_magnet(target) {
         return EmbedCapability::Unknown;
@@ -184,7 +184,7 @@ pub fn classify_embeddable(target: &str) -> EmbedCapability {
 /// source (a local file can be remuxed on disk; a magnet-served
 /// localhost URL may not be) is the caller's decision.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub enum EmbedPlan {
+pub(crate) enum EmbedPlan {
     /// Browser-playable container: load it in the embedded player.
     Direct,
     /// A container browsers cannot decode, but which often carries
@@ -218,7 +218,7 @@ const REMUX_CANDIDATE_EXTENSIONS: &[&str] = &["m2ts", "mkv", "mts", "ts"];
 /// (`http://127.0.0.1:3347/Sintel.mkv`) classify alike; magnets and
 /// web pages stay [`EmbedPlan::Unknown`].
 #[must_use]
-pub fn embed_plan(target: &str) -> EmbedPlan {
+pub(crate) fn embed_plan(target: &str) -> EmbedPlan {
     match classify_embeddable(target) {
         EmbedCapability::Embeddable => EmbedPlan::Direct,
         EmbedCapability::Unknown => EmbedPlan::Unknown,
@@ -263,7 +263,11 @@ pub(crate) fn known_container_token(target: &str) -> Option<String> {
 /// judgement only; exotic codecs inside a playable container (for
 /// example `HEVC` in `.mov`) can still fail in a given browser.
 #[must_use]
-pub fn is_browser_playable_container(container: &str) -> bool {
+#[cfg_attr(
+    not(test),
+    allow(dead_code, reason = "used only by this module's unit tests")
+)]
+pub(crate) fn is_browser_playable_container(container: &str) -> bool {
     container_extension(container).is_some_and(|ext| EMBEDDABLE_EXTENSIONS.contains(&ext.as_str()))
 }
 
@@ -275,7 +279,7 @@ pub fn is_browser_playable_container(container: &str) -> bool {
 /// unrecognised extensions. External-only containers (for example
 /// `.mkv`) still map to their well-known type.
 #[must_use]
-pub fn mime_for(url: &str) -> Option<&'static str> {
+pub(crate) fn mime_for(url: &str) -> Option<&'static str> {
     let ext = container_extension(url)?;
     MIME_TABLE
         .iter()
@@ -442,7 +446,7 @@ pub fn mime_for(url: &str) -> Option<&'static str> {
 /// attribute-escaped here regardless. `size_percent` seeds the
 /// `::cue` font size and is clamped to `50..=300`.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SubtitleTrack {
+pub(crate) struct SubtitleTrack {
     /// Track source URL (already resolved, e.g. a `file:///` URL).
     pub src: String,
     /// BCP-47 language tag for `srclang`, when known.
@@ -461,7 +465,11 @@ fn clamp_subtitle_size_percent(percent: u32) -> u32 {
 
 /// [`build_embed_html`] without a subtitle track (unchanged output).
 #[must_use]
-pub fn build_embed_html(title: &str, source_url: &str, mime: Option<&str>) -> String {
+#[cfg_attr(
+    not(test),
+    allow(dead_code, reason = "used only by this module's unit tests")
+)]
+pub(crate) fn build_embed_html(title: &str, source_url: &str, mime: Option<&str>) -> String {
     build_embed_html_with_subtitles(title, source_url, mime, None)
 }
 
@@ -486,7 +494,7 @@ pub fn build_embed_html(title: &str, source_url: &str, mime: Option<&str>) -> St
 /// [`build_embed_html`]; the track's `src`/`srclang`/`label` are
 /// attribute-escaped the same way.
 #[must_use]
-pub fn build_embed_html_with_subtitles(
+pub(crate) fn build_embed_html_with_subtitles(
     title: &str,
     source_url: &str,
     mime: Option<&str>,

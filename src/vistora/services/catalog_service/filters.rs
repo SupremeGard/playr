@@ -9,7 +9,7 @@ use super::watched::{media_is_missing_artwork, media_is_missing_metadata, media_
 /// Which kinds a page shows (matched on the structured
 /// [`MediaRef::kind`] only; see [`KindFilter::allows`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum KindFilter {
+pub(crate) enum KindFilter {
     /// Every structured kind, including `Generic` and `LocalAudio`.
     #[default]
     All,
@@ -29,7 +29,7 @@ impl KindFilter {
     /// refs were labelled `series` before the enum). Other kinds
     /// (`Generic`, `LocalAudio`) pass only [`KindFilter::All`].
     #[must_use]
-    pub const fn allows(&self, media: &MediaRef) -> bool {
+    pub const fn allows(self, media: &MediaRef) -> bool {
         match self {
             KindFilter::All => true,
             KindFilter::Movies => matches!(
@@ -46,7 +46,7 @@ impl KindFilter {
 
 /// Order applied to the items that survive filtering.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum SortOrder {
+pub(crate) enum SortOrder {
     /// Keep the input order (discovery/search relevance) untouched.
     #[default]
     Relevance,
@@ -65,7 +65,7 @@ pub enum SortOrder {
 /// the existing bound semantics apply unchanged: any set bound excludes
 /// unknown-year items (see module docs).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum YearPreset {
+pub(crate) enum YearPreset {
     /// No bounds: unknown years pass.
     #[default]
     Any,
@@ -138,7 +138,7 @@ impl YearPreset {
 /// on [`MediaRef`] (see module docs), so any positive preset excludes
 /// items with unknown seed counts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum SeedPreset {
+pub(crate) enum SeedPreset {
     /// No floor (`min_seeds == 0`): everything passes.
     #[default]
     Any,
@@ -197,7 +197,7 @@ impl SeedPreset {
 /// Watched-status restriction (issue #61), driven by the caller's
 /// watched-key set (see the module docs for the key definition).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum WatchedStatus {
+pub(crate) enum WatchedStatus {
     /// Watched and unwatched both pass.
     #[default]
     Any,
@@ -256,7 +256,7 @@ impl WatchedStatus {
 /// just a [`CatalogFilters::min_rating`] value, so the unknown-rating
 /// exclusion applies unchanged.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum RatingPreset {
+pub(crate) enum RatingPreset {
     /// No floor (`min_rating == None`): everything passes.
     #[default]
     Any,
@@ -328,7 +328,7 @@ impl RatingPreset {
     clippy::struct_excessive_bools,
     reason = "independent filter toggles (missing-metadata/artwork, local-only, available-only)"
 )]
-pub struct CatalogFilters {
+pub(crate) struct CatalogFilters {
     /// Kind restriction; [`KindFilter::All`] by default.
     pub kind: KindFilter,
     /// Inclusive lower year bound. Excludes items with unknown year.
@@ -378,7 +378,7 @@ pub struct CatalogFilters {
 /// to `0.0..=10.0`, with `0.0` (and any non-finite input) reading as no
 /// floor (`None`).
 #[must_use]
-pub fn sanitize_min_rating(min_rating: Option<f64>) -> Option<f64> {
+pub(crate) fn sanitize_min_rating(min_rating: Option<f64>) -> Option<f64> {
     let rating = min_rating?;
     if !rating.is_finite() || rating <= 0.0 {
         None
@@ -534,6 +534,10 @@ impl CatalogFilters {
     /// sorts); [`SortOrder::Relevance`] therefore preserves the input
     /// order exactly, filtered or not.
     #[must_use]
+    #[cfg_attr(
+        not(test),
+        allow(dead_code, reason = "used only by this module's unit tests")
+    )]
     pub fn apply(&self, items: &[MediaRef]) -> Vec<MediaRef> {
         self.apply_with_watched(items, &HashSet::new())
     }

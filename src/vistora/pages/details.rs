@@ -37,11 +37,11 @@ use crate::vistora::theme::{
 
 /// "Report adult content" callback (shell records title+source for
 /// admin review and surfaces the outcome via its status line).
-pub type ReportHandler = Rc<dyn Fn(MediaRef, &mut gpui_kit::Window, &mut gpui_kit::App)>;
+pub(crate) type ReportHandler = Rc<dyn Fn(MediaRef, &mut gpui_kit::Window, &mut gpui_kit::App)>;
 
 /// Like/dislike callback (issue #65): the shell records the rating
 /// for this profile; rating the already-active value again clears it.
-pub type RatingHandler =
+pub(crate) type RatingHandler =
     Rc<dyn Fn(MediaRef, RatingValue, &mut gpui_kit::Window, &mut gpui_kit::App)>;
 
 /// Resume position for `episode_label` (`None` → the movie/non-episode
@@ -589,7 +589,7 @@ fn render_hero(
     clippy::implicit_hasher,
     reason = "DTO+handler params passed directly (see home.rs rationale): media/episodes DTOs, resume map, collections and inputs, plus collection/play/watchlist/rate/report handlers; resume_positions is the std HashMap built by history_service::resume_positions_from_items, not a caller-chosen hasher"
 )]
-pub fn render(
+pub(crate) fn render(
     media: Option<&MediaRef>,
     in_watchlist: bool,
     rating: Option<RatingValue>,

@@ -23,11 +23,11 @@ mod model;
 mod poster;
 mod search;
 
-pub use cache::has_api_key;
+pub(crate) use cache::has_api_key;
 pub(crate) use cache::invalidate_api_key_cache;
-pub use details::details;
-pub use model::{genre_name, parse_title, TmdbPage, TmdbTitle};
-pub use poster::wikipedia_poster_url;
-pub use search::{
+pub(crate) use details::details;
+pub(crate) use model::{genre_name, TmdbTitle};
+pub(crate) use poster::wikipedia_poster_url;
+pub(crate) use search::{
     popular, popular_page, search, search_person, search_with_year, trending, trending_page,
 };

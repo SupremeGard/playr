@@ -25,7 +25,7 @@ use crate::vistora::services::MediaRef;
 /// Every collection action a page can dispatch (shell owns the store
 /// and the filesystem, mirroring settings' `ProfileAction`).
 #[derive(Debug, Clone, PartialEq)]
-pub enum CollectionAction {
+pub(crate) enum CollectionAction {
     /// Create a collection from the retained new-name input.
     Create,
     /// Create a collection from the new-name input, seeded with this title.
@@ -56,13 +56,13 @@ pub enum CollectionAction {
 }
 
 /// Collection action callback (shell owns state and filesystem).
-pub type CollectionActionHandler = Rc<dyn Fn(CollectionAction, &mut Window, &mut App)>;
+pub(crate) type CollectionActionHandler = Rc<dyn Fn(CollectionAction, &mut Window, &mut App)>;
 
 /// One collection as Home/Library cards see it: name, first-member
 /// artwork (when any), and the *visible* member count. Built by the
 /// shell's resolution pass — never from raw unfiltered rows.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CollectionSummary {
+pub(crate) struct CollectionSummary {
     /// Stable collection id (the Open action payload).
     pub id: String,
     /// Display name.
@@ -189,7 +189,7 @@ fn collection_card(
 
 /// Home's "Collections" row. The caller renders it only when at least
 /// one collection exists (never an empty fake section).
-pub fn collections_row(
+pub(crate) fn collections_row(
     summaries: &[CollectionSummary],
     on_action: &CollectionActionHandler,
     cx: &mut App,
@@ -248,7 +248,7 @@ fn create_row(
 /// The Library page's Collections section: cards (or the honest empty
 /// line) plus the create row. Rendered even while the library scan is
 /// running or empty — collections are independent of the scan.
-pub fn collections_library_section(
+pub(crate) fn collections_library_section(
     summaries: &[CollectionSummary],
     new_name_input: &Entity<InputState>,
     on_action: &CollectionActionHandler,

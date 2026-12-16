@@ -25,7 +25,7 @@ use super::error::{Result, ServiceError};
 /// Codecs probed from one media file: the first video stream's codec
 /// and every audio stream's codec, lowercased (`h264`, `aac`, …).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct CodecProbe {
+pub(crate) struct CodecProbe {
     /// First video stream codec name, if any was found.
     pub video: Option<String>,
     /// Every audio stream codec name, in stream order.
@@ -38,7 +38,7 @@ pub struct CodecProbe {
 /// stream) would need a re-encode or would not play in a browser
 /// `<video>` element even after rewrapping.
 #[must_use]
-pub fn is_copy_remux_eligible(probe: &CodecProbe) -> bool {
+pub(crate) fn is_copy_remux_eligible(probe: &CodecProbe) -> bool {
     probe.video.as_deref() == Some("h264")
         && probe
             .audio
@@ -67,7 +67,7 @@ fn normalize_codec(token: &str) -> String {
 /// once both its name and type have been seen, in either order, and
 /// an incomplete trailing pair is dropped.
 #[must_use]
-pub fn parse_ffprobe_output(output: &str) -> CodecProbe {
+pub(crate) fn parse_ffprobe_output(output: &str) -> CodecProbe {
     let mut probe = CodecProbe::default();
     let mut pending_type: Option<String> = None;
     let mut pending_name: Option<String> = None;
@@ -103,7 +103,7 @@ pub fn parse_ffprobe_output(output: &str) -> CodecProbe {
 /// [`CodecProbe`]. Pure and best-effort; works whether or not
 /// `ffprobe` is installed.
 #[must_use]
-pub fn parse_ffmpeg_stderr(output: &str) -> CodecProbe {
+pub(crate) fn parse_ffmpeg_stderr(output: &str) -> CodecProbe {
     let mut probe = CodecProbe::default();
     for line in output.lines() {
         parse_ffmpeg_stream_line(line, &mut probe);
@@ -149,7 +149,7 @@ fn first_codec_token(rest: &str) -> Option<String> {
 /// (1-based position after sorting/filtering) by the parser —
 /// never invented beyond that honest fallback label.
 #[derive(Debug, Clone, PartialEq)]
-pub struct Chapter {
+pub(crate) struct Chapter {
     /// Chapter start time in seconds.
     pub start_secs: f64,
     /// Chapter title, or `Chapter N` when the container has none.
@@ -204,7 +204,7 @@ impl ChapterBlock {
     clippy::float_cmp,
     reason = "identical start_time text parses to identical f64 bits; duplicate detection is exact by design"
 )]
-pub fn parse_ffprobe_chapters(output: &str) -> Vec<Chapter> {
+pub(crate) fn parse_ffprobe_chapters(output: &str) -> Vec<Chapter> {
     let mut pending: Option<ChapterBlock> = None;
     let mut raw: Vec<(f64, Option<String>)> = Vec::new();
     for line in output.lines() {
@@ -266,7 +266,7 @@ pub fn parse_ffprobe_chapters(output: &str) -> Vec<Chapter> {
 /// Local files (and the originals behind local remuxes) only;
 /// remote/served streams are never probed this way.
 #[must_use]
-pub fn probe_chapters(path: &Path) -> Vec<Chapter> {
+pub(crate) fn probe_chapters(path: &Path) -> Vec<Chapter> {
     let output = Command::new("ffprobe")
         .args([
             "-v",
@@ -297,7 +297,7 @@ pub fn probe_chapters(path: &Path) -> Vec<Chapter> {
 ///
 /// Returns `ServiceError::Message` when `ffmpeg` cannot be run at
 /// all, or when no video codec could be determined for `path`.
-pub fn probe_codecs(path: &Path) -> Result<CodecProbe> {
+pub(crate) fn probe_codecs(path: &Path) -> Result<CodecProbe> {
     let ffprobe = Command::new("ffprobe")
         .args([
             "-v",
@@ -356,7 +356,7 @@ fn probe_with_ffmpeg(path: &Path) -> Result<CodecProbe> {
 /// argv vector (never through a shell), so paths with spaces or
 /// quotes need no quoting.
 #[must_use]
-pub fn build_remux_command(input: &Path, output: &Path) -> Vec<String> {
+pub(crate) fn build_remux_command(input: &Path, output: &Path) -> Vec<String> {
     vec![
         "-y".to_string(),
         "-i".to_string(),
@@ -379,7 +379,7 @@ pub fn build_remux_command(input: &Path, output: &Path) -> Vec<String> {
 /// The stem is sanitised to `[A-Za-z0-9._-]`; a missing stem becomes
 /// `video`. Pure apart from reading the clock/process id.
 #[must_use]
-pub fn remux_output_path(input: &Path) -> PathBuf {
+pub(crate) fn remux_output_path(input: &Path) -> PathBuf {
     let stem = input
         .file_stem()
         .map(|stem| stem.to_string_lossy().into_owned())
@@ -404,7 +404,7 @@ pub fn remux_output_path(input: &Path) -> PathBuf {
 /// Directory holding every remux output this process creates:
 /// `std::env::temp_dir()/playr-remux/`.
 #[must_use]
-pub fn remux_temp_dir() -> PathBuf {
+pub(crate) fn remux_temp_dir() -> PathBuf {
     std::env::temp_dir().join("playr-remux")
 }
 
@@ -413,7 +413,7 @@ pub fn remux_temp_dir() -> PathBuf {
 /// deleted by [`cleanup_remux_output`], so files the user owns
 /// elsewhere (or nested below the remux dir) are never touched.
 #[must_use]
-pub fn is_remux_output_path(path: &Path) -> bool {
+pub(crate) fn is_remux_output_path(path: &Path) -> bool {
     path.parent() == Some(remux_temp_dir().as_path())
 }
 
@@ -422,7 +422,7 @@ pub fn is_remux_output_path(path: &Path) -> bool {
 /// including an already-deleted file — are ignored. Callers track
 /// the successful output of [`remux_local_file`] and clean it up
 /// when the player session that plays it ends.
-pub fn cleanup_remux_output(path: &Path) {
+pub(crate) fn cleanup_remux_output(path: &Path) {
     if is_remux_output_path(path) {
         let _ = std::fs::remove_file(path);
     }
@@ -442,7 +442,7 @@ pub fn cleanup_remux_output(path: &Path) {
 /// not copy-remux eligible, the remux directory cannot be created,
 /// `ffmpeg` cannot be run or exits non-zero, or no output is
 /// produced.
-pub fn remux_local_file(input: &Path) -> Result<PathBuf> {
+pub(crate) fn remux_local_file(input: &Path) -> Result<PathBuf> {
     let probe = probe_codecs(input)?;
     if !is_copy_remux_eligible(&probe) {
         let video = probe.video.as_deref().unwrap_or("unknown");

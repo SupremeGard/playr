@@ -10,7 +10,7 @@
 
 /// Transport command emitted by the player controls (shell executes it).
 #[derive(Clone, Debug, PartialEq)]
-pub enum PlayerCommand {
+pub(crate) enum PlayerCommand {
     /// Play when paused, pause when playing.
     TogglePlay,
     /// Seek to this absolute position, in seconds.
@@ -89,7 +89,7 @@ pub enum PlayerCommand {
 /// Rendered as a layout row (never over the native video surface);
 /// `None` in [`PlayerUiState`] means no card.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct UpNextCard {
+pub(crate) struct UpNextCard {
     /// Clean series title of the next episode.
     pub title: String,
     /// `SxxExx` label of the next episode, when known.
@@ -101,7 +101,7 @@ pub struct UpNextCard {
 /// Up-Next card headline: `Up next: Dark · S01E03 — 10s` (episode
 /// segment omitted when the label is unknown). Pure.
 #[must_use]
-pub fn up_next_label(card: &UpNextCard) -> String {
+pub(crate) fn up_next_label(card: &UpNextCard) -> String {
     card.episode_label
         .as_deref()
         .filter(|label| !label.trim().is_empty())
@@ -121,7 +121,7 @@ pub fn up_next_label(card: &UpNextCard) -> String {
 /// [`PlayerUiState`] means no chapter UI at all (remote/served
 /// streams, chapter-less files, failed probes) — never faked.
 #[derive(Clone, Debug, PartialEq)]
-pub struct ChapterUi {
+pub(crate) struct ChapterUi {
     /// Chapter start time in seconds.
     pub start_secs: f64,
     /// Chapter title (`Chapter N` fallback applied by the parser).
@@ -134,7 +134,7 @@ pub struct ChapterUi {
     reason = "independent transport/UI flags (can_embed/external_allowed, playing, muted, buffering, subtitle available+enabled, has_next/prev_episode, show_chapters), not a state machine"
 )]
 #[derive(Clone, Debug, PartialEq)]
-pub struct PlayerUiState {
+pub(crate) struct PlayerUiState {
     /// Title shown in the control bar.
     pub title: String,
     /// Whether the format can play in the embedded surface at all.
@@ -337,17 +337,14 @@ impl PlayerUiState {
 }
 
 /// Subtitle delay step and limit, in seconds (issue #35).
-pub const SUBTITLE_OFFSET_STEP_SECS: f64 = 0.5;
+pub(crate) const SUBTITLE_OFFSET_STEP_SECS: f64 = 0.5;
 /// Maximum absolute subtitle offset, in seconds.
-pub const SUBTITLE_OFFSET_MAX_SECS: f64 = 10.0;
-/// Subtitle size cycle, in percent.
-pub const SUBTITLE_SIZE_CYCLE: [u32; 3] = [100, 125, 150];
-
+pub(crate) const SUBTITLE_OFFSET_MAX_SECS: f64 = 10.0;
 /// Next subtitle offset after applying `delta` to `current`:
 /// snapped to the 0.5s grid and clamped to `±10s`; non-finite
 /// inputs count as `0.0`. Pure.
 #[must_use]
-pub fn next_subtitle_offset(current: f64, delta: f64) -> f64 {
+pub(crate) fn next_subtitle_offset(current: f64, delta: f64) -> f64 {
     let base = if current.is_finite() { current } else { 0.0 };
     let step = if delta.is_finite() { delta } else { 0.0 };
     let snapped = ((base + step) / SUBTITLE_OFFSET_STEP_SECS).round() * SUBTITLE_OFFSET_STEP_SECS;
@@ -357,7 +354,7 @@ pub fn next_subtitle_offset(current: f64, delta: f64) -> f64 {
 /// Next subtitle size percent in the 100 → 125 → 150 cycle; unknown
 /// current values restart at 100. Pure.
 #[must_use]
-pub const fn next_subtitle_size(current: u32) -> u32 {
+pub(crate) const fn next_subtitle_size(current: u32) -> u32 {
     match current {
         100 => 125,
         125 => 150,
@@ -371,7 +368,7 @@ pub const fn next_subtitle_size(current: u32) -> u32 {
     clippy::float_cmp,
     reason = "the snapped offset is exactly 0.0 when no step has accumulated"
 )]
-pub fn format_subtitle_offset(secs: f64) -> String {
+pub(crate) fn format_subtitle_offset(secs: f64) -> String {
     let normalized = next_subtitle_offset(secs, 0.0);
     if normalized == 0.0 {
         "0.0s".to_string()
@@ -381,7 +378,7 @@ pub fn format_subtitle_offset(secs: f64) -> String {
 }
 
 /// Playback-speed cycle (issue #36), in button-press order.
-pub const SPEED_CYCLE: [f32; 5] = [1.0, 1.25, 1.5, 2.0, 0.5];
+pub(crate) const SPEED_CYCLE: [f32; 5] = [1.0, 1.25, 1.5, 2.0, 0.5];
 
 /// Next speed in [`SPEED_CYCLE`] after `current`:
 /// 1.0 → 1.25 → 1.5 → 2.0 → 0.5 → 1.0. Unknown/off-cycle or
@@ -394,7 +391,7 @@ pub const SPEED_CYCLE: [f32; 5] = [1.0, 1.25, 1.5, 2.0, 0.5];
     clippy::float_cmp,
     reason = "cycle values are exactly representable; equality is the cycle lookup"
 )]
-pub fn next_speed(current: f32) -> f32 {
+pub(crate) fn next_speed(current: f32) -> f32 {
     SPEED_CYCLE
         .iter()
         .position(|speed| *speed == current)
@@ -404,7 +401,7 @@ pub fn next_speed(current: f32) -> f32 {
 /// Playback speed clamped to the bridge range `0.25..=4.0`;
 /// non-finite input is `1.0`. Pure.
 #[must_use]
-pub const fn clamp_speed(speed: f32) -> f32 {
+pub(crate) const fn clamp_speed(speed: f32) -> f32 {
     if speed.is_finite() {
         speed.clamp(0.25, 4.0)
     } else {
@@ -415,7 +412,7 @@ pub const fn clamp_speed(speed: f32) -> f32 {
 /// Speed button label: `1x`, `1.25x`, `0.5x` (trailing zeros trimmed;
 /// the value is clamped first). Pure.
 #[must_use]
-pub fn format_speed_label(speed: f32) -> String {
+pub(crate) fn format_speed_label(speed: f32) -> String {
     let clamped = clamp_speed(speed);
     let text = format!("{clamped:.2}");
     let trimmed = text.trim_end_matches('0').trim_end_matches('.');
@@ -427,7 +424,7 @@ pub fn format_speed_label(speed: f32) -> String {
 /// active restarting at `0`. `None` when there is nothing to cycle
 /// (`count <= 1`, including `-1` unknown). Pure.
 #[must_use]
-pub fn next_audio_track(count: i32, active: Option<usize>) -> Option<usize> {
+pub(crate) fn next_audio_track(count: i32, active: Option<usize>) -> Option<usize> {
     let count = usize::try_from(count).ok().filter(|count| *count > 1)?;
     Some(match active {
         Some(index) if index < count => (index + 1) % count,
@@ -440,7 +437,7 @@ pub fn next_audio_track(count: i32, active: Option<usize>) -> Option<usize> {
 /// (`-1`). An unreported active index renders as `?` rather than
 /// guessing. Pure.
 #[must_use]
-pub fn format_audio_track_label(count: i32, active: Option<usize>) -> Option<String> {
+pub(crate) fn format_audio_track_label(count: i32, active: Option<usize>) -> Option<String> {
     let count = usize::try_from(count).ok().filter(|count| *count > 1)?;
     let current = active
         .filter(|index| *index < count)
@@ -464,7 +461,7 @@ impl Default for PlayerUiState {
     clippy::cast_sign_loss,
     reason = "guarded finite and > 0 before floor() as u64, so sign-loss/truncation cannot occur; sub-second parts floor for m:ss display (non-finite/negative render 0:00)"
 )]
-pub fn format_clock(secs: f64) -> String {
+pub(crate) fn format_clock(secs: f64) -> String {
     if !secs.is_finite() || secs <= 0.0 {
         return "0:00".to_string();
     }
@@ -483,7 +480,7 @@ pub fn format_clock(secs: f64) -> String {
 /// are live: the format must be embeddable and the duration known
 /// and positive. Shared by the full player and the mini strip
 /// (issue #67) so both enable/disable identically.
-pub fn seek_controls_enabled(state: &PlayerUiState) -> bool {
+pub(crate) fn seek_controls_enabled(state: &PlayerUiState) -> bool {
     state.can_embed && state.duration_secs.is_finite() && state.duration_secs > 0.0
 }
 
@@ -491,7 +488,7 @@ pub fn seek_controls_enabled(state: &PlayerUiState) -> bool {
 /// "restart this chapter" rather than "previous chapter" (issue
 /// #67): strictly more than this presumed-intent threshold
 /// restarts; at or under it, Prev steps back one chapter.
-pub const CHAPTER_PREV_RESTART_SECS: f64 = 3.0;
+pub(crate) const CHAPTER_PREV_RESTART_SECS: f64 = 3.0;
 
 /// Chapter-prev seek target (issue #67): if more than
 /// [`CHAPTER_PREV_RESTART_SECS`] into the current chapter, that
@@ -502,7 +499,7 @@ pub const CHAPTER_PREV_RESTART_SECS: f64 = 3.0;
 /// are kept sorted by the parser; unsorted input still resolves
 /// by scan order — callers pass probed, sorted chapters).
 #[must_use]
-pub fn prev_chapter_target(chapters: &[ChapterUi], position_secs: f64) -> Option<f64> {
+pub(crate) fn prev_chapter_target(chapters: &[ChapterUi], position_secs: f64) -> Option<f64> {
     let position = if position_secs.is_finite() {
         position_secs
     } else {
@@ -525,7 +522,7 @@ pub fn prev_chapter_target(chapters: &[ChapterUi], position_secs: f64) -> Option
 /// (or with no chapters). A non-finite position counts as `0.0`.
 /// Pure.
 #[must_use]
-pub fn next_chapter_target(chapters: &[ChapterUi], position_secs: f64) -> Option<f64> {
+pub(crate) fn next_chapter_target(chapters: &[ChapterUi], position_secs: f64) -> Option<f64> {
     let position = if position_secs.is_finite() {
         position_secs
     } else {
@@ -541,7 +538,7 @@ pub fn next_chapter_target(chapters: &[ChapterUi], position_secs: f64) -> Option
 /// or before it), for list highlighting (issue #67); `None` before
 /// the first chapter or with none. Pure.
 #[must_use]
-pub fn current_chapter_index(chapters: &[ChapterUi], position_secs: f64) -> Option<usize> {
+pub(crate) fn current_chapter_index(chapters: &[ChapterUi], position_secs: f64) -> Option<usize> {
     let position = if position_secs.is_finite() {
         position_secs
     } else {
@@ -559,7 +556,11 @@ pub fn current_chapter_index(chapters: &[ChapterUi], position_secs: f64) -> Opti
 /// fails the crossing test. This pure fn mirrors the bridge's
 /// `timeupdate` check exactly. Pure.
 #[must_use]
-pub fn ab_loop_target(a: Option<f64>, b: Option<f64>, position_secs: f64) -> Option<f64> {
+#[cfg_attr(
+    not(test),
+    allow(dead_code, reason = "used only by this module's unit tests")
+)]
+pub(crate) fn ab_loop_target(a: Option<f64>, b: Option<f64>, position_secs: f64) -> Option<f64> {
     let (a, b) = (a?, b?);
     if a.is_finite() && b.is_finite() && position_secs.is_finite() && a < b && position_secs >= b {
         Some(a)
@@ -576,7 +577,7 @@ pub fn ab_loop_target(a: Option<f64>, b: Option<f64>, position_secs: f64) -> Opt
 /// (`B <= A` can never form). Re-setting a marker replaces it when
 /// the range stays valid. Pure.
 #[must_use]
-pub fn ab_marker_after_set(
+pub(crate) fn ab_marker_after_set(
     a: Option<f64>,
     b: Option<f64>,
     position_secs: f64,
@@ -608,7 +609,7 @@ pub fn ab_marker_after_set(
 /// unusable. Non-finite markers count as unset (the shell's setter
 /// already guarantees finite, this is belt-and-braces). Pure.
 #[must_use]
-pub fn ab_loop_js(a: Option<f64>, b: Option<f64>) -> String {
+pub(crate) fn ab_loop_js(a: Option<f64>, b: Option<f64>) -> String {
     let usable = |marker: Option<f64>| marker.filter(|value| value.is_finite());
     match (usable(a), usable(b)) {
         (None, None) => "window.__vistora?.clearLoop()".to_string(),
@@ -657,7 +658,7 @@ fn seek_target_for_fraction(frac: f32, duration_secs: f64) -> Option<f64> {
 /// One in-flight seek-bar drag: the fraction sought on press and, once
 /// the pointer moves, the fraction currently being previewed.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct SeekDragState {
+pub(crate) struct SeekDragState {
     /// Fraction (clamped to `0.0..=1.0`) already sought on mouse-down.
     pub down_fraction: f32,
     /// Fraction being previewed, or `None` until the first move.
@@ -668,7 +669,7 @@ pub struct SeekDragState {
 /// the track geometry was unavailable (e.g. bounds not yet painted);
 /// the caller sends `Move` only while the left button is held.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub enum SeekDragEvent {
+pub(crate) enum SeekDragEvent {
     /// Left press on the track (seek immediately, then preview moves).
     Down(Option<f32>),
     /// Left-button move over the track (preview only, never seeks).
@@ -682,7 +683,7 @@ pub enum SeekDragEvent {
 
 /// What a [`SeekDragEvent`] should do next.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub enum SeekDragOutcome {
+pub(crate) enum SeekDragOutcome {
     /// Nothing: no command, no visible change.
     None,
     /// Issue one `SeekTo` at these seconds (press, or release-commit).
@@ -712,7 +713,7 @@ const fn clamped_fraction(frac: f32) -> Option<f32> {
 ///
 /// Unusable fractions/durations are no-ops that leave any active drag
 /// untouched (except `Up`/`Cancel`, which always end it).
-pub fn reduce_seek_drag(
+pub(crate) fn reduce_seek_drag(
     active: &mut Option<SeekDragState>,
     event: SeekDragEvent,
     duration_secs: f64,
@@ -805,7 +806,7 @@ pub(crate) fn display_position_secs(state: &PlayerUiState, drag: Option<SeekDrag
 /// delta counts as no step, and the result clamps to `0.0..=1.0`.
 /// Pure.
 #[must_use]
-pub fn volume_after_step(current: f32, delta: f32) -> f32 {
+pub(crate) fn volume_after_step(current: f32, delta: f32) -> f32 {
     let step = if delta.is_finite() { delta } else { 0.0 };
     clamp_volume(clamp_volume(current) + step)
 }
@@ -813,7 +814,7 @@ pub fn volume_after_step(current: f32, delta: f32) -> f32 {
 /// Fraction for digit keys `1`-`9` (issue #67): digit 1 → 10% …
 /// digit 9 → 90%. `0` and `10+` are not seeks. Pure.
 #[must_use]
-pub const fn digit_seek_fraction(digit: u32) -> Option<f32> {
+pub(crate) const fn digit_seek_fraction(digit: u32) -> Option<f32> {
     match digit {
         1 => Some(0.1),
         2 => Some(0.2),
@@ -832,7 +833,7 @@ pub const fn digit_seek_fraction(digit: u32) -> Option<f32> {
 /// of a known duration, clamped to the media. `None` when the digit
 /// is not `1`-`9` or the duration is non-finite/non-positive. Pure.
 #[must_use]
-pub fn percent_seek_target(digit: u32, duration_secs: f64) -> Option<f64> {
+pub(crate) fn percent_seek_target(digit: u32, duration_secs: f64) -> Option<f64> {
     let fraction = f64::from(digit_seek_fraction(digit)?);
     if !duration_secs.is_finite() || duration_secs <= 0.0 {
         return None;

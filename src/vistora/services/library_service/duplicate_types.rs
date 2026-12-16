@@ -9,7 +9,7 @@ use super::duplicates::local_path;
 /// catalog-shaped ref and a `LocalVideo` scan ref are the same
 /// family, as are `Series`, `Season` and `Episode` refs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub enum DuplicateKindFamily {
+pub(crate) enum DuplicateKindFamily {
     /// Films (`Movie` / `LocalVideo` / `ExternalRef` kinds).
     Movie,
     /// Series-shaped refs (`Series` / `Season` / `Episode` kinds).
@@ -48,7 +48,7 @@ impl DuplicateKindFamily {
 /// How a duplicate group's members relate (issue #62). Grouping only:
 /// nothing here ever deletes, moves, or modifies a file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DuplicateClassification {
+pub(crate) enum DuplicateClassification {
     /// At least two members share a validated content hash: exact
     /// content duplicates (verified, not guessed).
     ExactDuplicate,
@@ -74,7 +74,7 @@ impl DuplicateClassification {
 
 /// One member's content-hash state within its group (issue #62).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum DuplicateHashState {
+pub(crate) enum DuplicateHashState {
     /// No validated hash attached (hashing off, not run yet, the file
     /// was skipped, or its cached stamp went stale).
     NotHashed,
@@ -98,7 +98,7 @@ impl DuplicateHashState {
 
 /// One file inside a [`DuplicateGroup`] (issue #62).
 #[derive(Debug, Clone, PartialEq)]
-pub struct DuplicateMember {
+pub(crate) struct DuplicateMember {
     /// The local library ref this member was grouped from (cloned;
     /// grouping never mutates the caller's refs).
     pub media: MediaRef,
@@ -121,7 +121,7 @@ impl DuplicateMember {
 /// duplicates/variants for manual cleanup. The app never deletes,
 /// moves, or modifies grouped files.
 #[derive(Debug, Clone, PartialEq)]
-pub struct DuplicateGroup {
+pub(crate) struct DuplicateGroup {
     /// Normalized clean title (the group key's title component).
     pub normalized_title: String,
     /// Human-readable title for the group heading (the cleaned title
@@ -143,7 +143,7 @@ pub struct DuplicateGroup {
 /// Counts over a set of duplicate groups (issue #62), for the
 /// Duplicates view headline.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct DuplicateSummary {
+pub(crate) struct DuplicateSummary {
     /// Total groups.
     pub groups: usize,
     /// Groups classified [`DuplicateClassification::LikelyDuplicate`].

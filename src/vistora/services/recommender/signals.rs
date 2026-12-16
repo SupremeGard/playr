@@ -10,7 +10,7 @@ use super::ids::{media_tmdb_id, tmdb_id_from_id};
 /// `genres` that issue #29 stores on raw history entries but the
 /// `HistoryItem` DTO does not yet carry across.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct WatchedSignal {
+pub(crate) struct WatchedSignal {
     /// Title as played (the clean series title for episodes).
     pub title: String,
     /// TMDB id of the played media, when the playing path knew it.
@@ -76,7 +76,7 @@ impl WatchedSignal {
 
 /// One watchlisted title's recommendation signal.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct WatchlistSignal {
+pub(crate) struct WatchlistSignal {
     /// Stable id (path, magnet, `tmdb-{movie|tv}-{id}`, …).
     pub id: String,
     /// Display title.
@@ -93,18 +93,6 @@ pub struct WatchlistSignal {
 }
 
 impl WatchlistSignal {
-    /// Signal from a [`MediaRef`] being watchlisted (full evidence).
-    #[must_use]
-    pub fn from_media(media: &MediaRef) -> Self {
-        Self {
-            id: media.id.clone(),
-            title: media.title.clone(),
-            tmdb_id: media_tmdb_id(media),
-            genres: media.genres.clone(),
-            episode_label: media.episode_label.clone(),
-        }
-    }
-
     /// Signal from a persisted [`WatchlistItem`]: id/title verbatim,
     /// TMDB id parsed from a `tmdb-{kind}-{id}` id when present,
     /// genres empty (the persisted row stores none).
@@ -122,7 +110,7 @@ impl WatchlistSignal {
 
 /// One liked/disliked title's recommendation signal (issue #65).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RatingSignal {
+pub(crate) struct RatingSignal {
     /// Stable id (path, magnet, `tmdb-{movie|tv}-{id}`, …).
     pub id: String,
     /// Display title.
@@ -140,20 +128,6 @@ pub struct RatingSignal {
 }
 
 impl RatingSignal {
-    /// Signal from a [`MediaRef`] being rated (full evidence).
-    #[must_use]
-    pub fn from_media(media: &MediaRef, value: RatingValue) -> Self {
-        Self {
-            id: media.id.clone(),
-            title: media.title.clone(),
-            tmdb_id: media_tmdb_id(media),
-            genres: media.genres.clone(),
-            kind_label: kind_label_for(media.kind).to_string(),
-            episode_label: media.episode_label.clone(),
-            value,
-        }
-    }
-
     /// Signal from a persisted [`RatingItem`] (evidence captured at
     /// rating time; Home may enrich an empty genre list from a pool
     /// ref, issue #65).
@@ -173,7 +147,7 @@ impl RatingSignal {
 
 /// Which honest category a recommendation belongs to.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum RecommendationCategory {
+pub(crate) enum RecommendationCategory {
     /// Unwatched pool episode of a series with episode history (#65).
     ContinueYourSeries,
     /// A specific watched title explains this pick.
@@ -206,7 +180,7 @@ impl RecommendationCategory {
 
 /// One ranked, explained recommendation.
 #[derive(Debug, Clone, PartialEq)]
-pub struct Recommendation {
+pub(crate) struct Recommendation {
     /// The candidate media (cloned from the input pool).
     pub item: MediaRef,
     /// Plain-English explanation generated from the contributing

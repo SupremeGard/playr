@@ -127,7 +127,11 @@ fn get_wikipedia_json(url: &str) -> Option<Value> {
 /// page/image matches. Images come from `upload.wikimedia.org` via the
 /// shared artwork cache when fetched by the caller.
 #[must_use]
-pub fn wikipedia_poster_url(title: &str, year: Option<i64>, media_type: &str) -> Option<String> {
+pub(crate) fn wikipedia_poster_url(
+    title: &str,
+    year: Option<i64>,
+    media_type: &str,
+) -> Option<String> {
     let kind = normalize_media_type(media_type)?;
     let qualifier = if kind == "movie" {
         "film"

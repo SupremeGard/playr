@@ -57,7 +57,7 @@ use crate::history;
 /// new facts until the video's mtime happened to change, while a
 /// rebuild re-parses fresh on the next scan and preserves the old
 /// file beside it as `.corrupt-*.bak`.
-pub const INDEX_FORMAT_VERSION: u64 = 2;
+pub(crate) const INDEX_FORMAT_VERSION: u64 = 2;
 
 const INDEX_FILE_NAME: &str = "vistora-library-index.json";
 
@@ -68,7 +68,7 @@ const INDEX_FILE_NAME: &str = "vistora-library-index.json";
 /// walk itself (id/play target from the current path spelling,
 /// `added_at` from the current stamp).
 #[derive(Debug, Clone, PartialEq)]
-pub struct CachedMedia {
+pub(crate) struct CachedMedia {
     /// Display title (NFO `<title>` or filename-derived).
     pub title: String,
     /// Release year, when known.
@@ -157,7 +157,7 @@ impl CachedMedia {
 /// One indexed file: the walk stamp that validates the snapshot, and
 /// the snapshot itself.
 #[derive(Debug, Clone, PartialEq)]
-pub struct IndexEntry {
+pub(crate) struct IndexEntry {
     /// File mtime, whole seconds since the Unix epoch (may be
     /// negative for pre-epoch timestamps).
     pub mtime_secs: i64,
@@ -172,7 +172,7 @@ pub struct IndexEntry {
 /// The whole index: canonical path string → entry. `BTreeMap` keeps
 /// the on-disk order (and equality checks) deterministic.
 #[derive(Debug, Clone, Default, PartialEq)]
-pub struct LibraryIndex {
+pub(crate) struct LibraryIndex {
     /// Entries by canonical path.
     pub entries: BTreeMap<String, IndexEntry>,
 }
@@ -264,20 +264,10 @@ fn kind_from_name(name: &str) -> Option<MediaKind> {
     })
 }
 
-/// The index file for this process (see the module docs for the
-/// profile resolution, mirroring `watchlist_service::watchlist_path`;
-/// resolved through the shared `profile_scoped_path` helper with this
-/// process's env profile, so a valid named profile keeps its nested
-/// path).
-#[must_use]
-pub fn index_path() -> PathBuf {
-    profile_scoped_path(INDEX_FILE_NAME, history::env_profile().as_deref())
-}
-
 /// The index file for `profile`: the canonical sibling for the
 /// default profile and `profiles/<slug>/…` for a valid named one.
 #[must_use]
-pub fn index_path_for_profile(profile: Option<&str>) -> PathBuf {
+pub(crate) fn index_path_for_profile(profile: Option<&str>) -> PathBuf {
     profile_scoped_path(INDEX_FILE_NAME, profile)
 }
 
@@ -287,7 +277,11 @@ pub fn index_path_for_profile(profile: Option<&str>) -> PathBuf {
 /// construction (boot-validated), so no env-profile check is
 /// needed; the containment guard still applies.
 #[must_use]
-pub fn load(ctx: &ProfileContext) -> LibraryIndex {
+#[cfg_attr(
+    not(test),
+    allow(dead_code, reason = "used only by this module's unit tests")
+)]
+pub(crate) fn load(ctx: &ProfileContext) -> LibraryIndex {
     load_guarded_from(&ctx.path(INDEX_FILE_NAME))
 }
 
@@ -309,7 +303,7 @@ pub(crate) fn load_guarded_from(path: &Path) -> LibraryIndex {
 /// returned; a missing or otherwise unreadable file (other than
 /// invalid UTF-8, which proves corruption) quarantines nothing.
 #[must_use]
-pub fn load_from(path: &Path) -> LibraryIndex {
+pub(crate) fn load_from(path: &Path) -> LibraryIndex {
     match fs::read_to_string(path) {
         Ok(text) => match serde_json::from_str::<Value>(&text) {
             Ok(value) if has_supported_shape(&value) => LibraryIndex {
@@ -450,7 +444,11 @@ fn entry_to_json(path: &str, entry: &IndexEntry) -> Value {
 /// the path, or `ServiceError::Io` / `ServiceError::Json` when the
 /// file cannot be written. Callers serving a scan must log and
 /// continue with uncached results rather than fail the scan.
-pub fn save(ctx: &ProfileContext, entries: &BTreeMap<String, IndexEntry>) -> Result<()> {
+#[cfg_attr(
+    not(test),
+    allow(dead_code, reason = "used only by this module's unit tests")
+)]
+pub(crate) fn save(ctx: &ProfileContext, entries: &BTreeMap<String, IndexEntry>) -> Result<()> {
     save_guarded_to(&ctx.path(INDEX_FILE_NAME), entries)
 }
 

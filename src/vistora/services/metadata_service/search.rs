@@ -21,7 +21,7 @@ use crate::search::percent_encode;
 /// configured, the media type or query is unusable, or the request fails
 /// with nothing cached.
 #[must_use]
-pub fn search(ctx: &ProfileContext, query: &str, media_type: &str) -> Vec<TmdbTitle> {
+pub(crate) fn search(ctx: &ProfileContext, query: &str, media_type: &str) -> Vec<TmdbTitle> {
     search_with_year(ctx, query, media_type, None)
 }
 
@@ -30,7 +30,7 @@ pub fn search(ctx: &ProfileContext, query: &str, media_type: &str) -> Vec<TmdbTi
 /// the cache key, so a year-filtered search never serves an unfiltered
 /// cache entry. `None` is exactly [`search`].
 #[must_use]
-pub fn search_with_year(
+pub(crate) fn search_with_year(
     ctx: &ProfileContext,
     query: &str,
     media_type: &str,
@@ -122,7 +122,7 @@ fn person_search_url(name: &str, key: &str) -> String {
 /// degradation when TMDB is unavailable (callers surface local hits
 /// and title search only).
 #[must_use]
-pub fn search_person(ctx: &ProfileContext, name: &str) -> Vec<TmdbTitle> {
+pub(crate) fn search_person(ctx: &ProfileContext, name: &str) -> Vec<TmdbTitle> {
     if name.trim().is_empty() {
         return Vec::new();
     }
@@ -164,7 +164,7 @@ fn trending_url(kind: &str, key: &str, page: u32) -> String {
 /// Today's trending titles, page 1 (the historical Home behaviour).
 /// See [`trending_page`].
 #[must_use]
-pub fn trending(ctx: &ProfileContext, media_type: &str) -> Vec<TmdbTitle> {
+pub(crate) fn trending(ctx: &ProfileContext, media_type: &str) -> Vec<TmdbTitle> {
     trending_page(ctx, media_type, 1).map_or_else(Vec::new, |page| page.titles)
 }
 
@@ -179,7 +179,7 @@ pub fn trending(ctx: &ProfileContext, media_type: &str) -> Vec<TmdbTitle> {
 /// is unusable, or the request fails with nothing cached, so callers
 /// doing "load more" can keep their existing items and offer a retry.
 #[must_use]
-pub fn trending_page(ctx: &ProfileContext, media_type: &str, page: u32) -> Option<TmdbPage> {
+pub(crate) fn trending_page(ctx: &ProfileContext, media_type: &str, page: u32) -> Option<TmdbPage> {
     let Some(kind) = normalize_media_type(media_type) else {
         debug!(
             media_type,
@@ -216,7 +216,7 @@ fn popular_url(kind: &str, key: &str, page: u32) -> String {
 /// Popular titles, page 1 (the historical Home behaviour).
 /// See [`popular_page`].
 #[must_use]
-pub fn popular(ctx: &ProfileContext, media_type: &str) -> Vec<TmdbTitle> {
+pub(crate) fn popular(ctx: &ProfileContext, media_type: &str) -> Vec<TmdbTitle> {
     popular_page(ctx, media_type, 1).map_or_else(Vec::new, |page| page.titles)
 }
 
@@ -231,7 +231,7 @@ pub fn popular(ctx: &ProfileContext, media_type: &str) -> Vec<TmdbTitle> {
 /// is unusable, or the request fails with nothing cached, so callers
 /// doing "load more" can keep their existing items and offer a retry.
 #[must_use]
-pub fn popular_page(ctx: &ProfileContext, media_type: &str, page: u32) -> Option<TmdbPage> {
+pub(crate) fn popular_page(ctx: &ProfileContext, media_type: &str, page: u32) -> Option<TmdbPage> {
     let Some(kind) = normalize_media_type(media_type) else {
         debug!(
             media_type,

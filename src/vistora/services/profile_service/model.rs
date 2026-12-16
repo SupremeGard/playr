@@ -1,14 +1,14 @@
 use super::pin::{PinCredential, PinStatus};
 
 /// The default (profile-less) profile slug.
-pub const DEFAULT_PROFILE_SLUG: &str = "";
+pub(crate) const DEFAULT_PROFILE_SLUG: &str = "";
 
 /// Metadata file name inside a profile directory (and beside the canonical
 /// settings file for the default profile).
-pub const PROFILE_METADATA_FILE: &str = "profile.json";
+pub(crate) const PROFILE_METADATA_FILE: &str = "profile.json";
 
 /// Subdirectory of the state home holding named profiles.
-pub const PROFILES_DIR: &str = "profiles";
+pub(crate) const PROFILES_DIR: &str = "profiles";
 
 /// Longest display name kept, in characters (cosmetic only).
 pub(super) const MAX_DISPLAY_NAME_CHARS: usize = 40;
@@ -167,7 +167,7 @@ impl Profile {
 
 /// Result of enumerating the profiles root.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct ProfileList {
+pub(crate) struct ProfileList {
     /// The default profile first, then named profiles sorted by slug.
     pub profiles: Vec<Profile>,
     /// Entries skipped because they were not a real directory with a valid
@@ -179,6 +179,10 @@ pub struct ProfileList {
 impl ProfileList {
     /// The entry for `slug`, if listed.
     #[must_use]
+    #[cfg_attr(
+        not(test),
+        allow(dead_code, reason = "used only by this module's unit tests")
+    )]
     pub fn get(&self, slug: &str) -> Option<&Profile> {
         self.profiles.iter().find(|profile| profile.slug == slug)
     }

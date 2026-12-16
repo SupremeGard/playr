@@ -37,12 +37,18 @@ mod paths;
 mod sanitize;
 mod store;
 
-pub use model::UserSettings;
-pub use paths::{canonical_settings_path, settings_path, settings_path_for_profile};
-pub use sanitize::{
+pub(crate) use model::UserSettings;
+pub(crate) use paths::canonical_settings_path;
+pub(crate) use sanitize::{
     next_autoplay_countdown_secs, sanitize_artwork_cache_cap_mib, sanitize_autoplay_countdown_secs,
     sanitize_playback_speed, sanitize_player_volume, sanitize_subtitle_delay_secs,
-    sanitize_subtitle_size, DEFAULT_ARTWORK_CACHE_CAP_MIB, DEFAULT_AUTOPLAY_COUNTDOWN_SECS,
-    MAX_ARTWORK_CACHE_CAP_MIB, MAX_AUTOPLAY_COUNTDOWN_SECS, MIN_ARTWORK_CACHE_CAP_MIB,
+    sanitize_subtitle_size,
 };
-pub use store::{from_json_value, load, load_for_boot, save, to_json_value};
+#[cfg_attr(
+    not(test),
+    allow(
+        unused_imports,
+        reason = "from_json_value/to_json_value are named by unit tests through this facade"
+    )
+)]
+pub(crate) use store::{from_json_value, load, load_for_boot, save, to_json_value};

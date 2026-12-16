@@ -6,7 +6,7 @@
 
 [[file]]
 path = "src/vistora/app.rs"
-max_lines = 5444
+max_lines = 5405
 issue = 84
 
 [[file]]
@@ -413,18 +413,6 @@ issue = 98
 path = "src/vistora/services/history_service.rs"
 name = "record_play_with_facts"
 max_args = 8
-issue = 98
-
-[[function]]
-path = "src/vistora/services/history_service.rs"
-name = "record_play_with_metadata"
-max_args = 6
-issue = 98
-
-[[function]]
-path = "src/vistora/services/history_service.rs"
-name = "record_play_with_subtitle_pref"
-max_args = 7
 issue = 98
 
 [[function]]

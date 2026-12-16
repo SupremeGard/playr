@@ -11,10 +11,10 @@
 //! see issue #57).
 
 /// Maximum number of recorded recent-command ids kept (most recent survive).
-pub const MAX_RECENT_COMMANDS: usize = 10;
+pub(crate) const MAX_RECENT_COMMANDS: usize = 10;
 
 /// Maximum number of recent plays offered as commands.
-pub const MAX_RECENT_PLAYS: usize = 5;
+pub(crate) const MAX_RECENT_PLAYS: usize = 5;
 
 /// The recent-commands state file name, next to the watch history.
 const FILE_NAME: &str = "vistora-command-recents.json";
@@ -33,7 +33,7 @@ use crate::vistora::services::history_service::HistoryItem;
 
 /// Category of a palette command; also the tie-break order after score.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PaletteCategory {
+pub(crate) enum PaletteCategory {
     /// A page destination ("Go to …", plus the Search… focus command).
     GoTo,
     /// Playing a recently watched title from history.
@@ -67,7 +67,7 @@ impl PaletteCategory {
 /// What running a command dispatches in the shell. Every variant is an
 /// already-existing shell behaviour; the palette adds no new actions.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum PaletteAction {
+pub(crate) enum PaletteAction {
     /// Switch to a page (the sidebar navigation path).
     GoTo(Page),
     /// Go to the Search page and focus the existing topbar search field
@@ -91,7 +91,7 @@ pub enum PaletteAction {
 
 /// One runnable palette row.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PaletteCommand {
+pub(crate) struct PaletteCommand {
     /// Stable domain id (never a list index): sidebar/element identity
     /// and the recent-commands persistence key.
     pub id: String,
@@ -154,7 +154,7 @@ fn unique_id(base: &str, used: &[String]) -> String {
 /// titles are skipped, exact `(title, episode_label)` duplicates collapse,
 /// and the list is capped at [`MAX_RECENT_PLAYS`].
 #[must_use]
-pub fn build_commands(history: &[HistoryItem]) -> Vec<PaletteCommand> {
+pub(crate) fn build_commands(history: &[HistoryItem]) -> Vec<PaletteCommand> {
     let mut commands: Vec<PaletteCommand> = Vec::new();
     let mut used_ids: Vec<String> = Vec::new();
     macro_rules! push {
@@ -300,7 +300,7 @@ fn keyword_score(query: &str, haystack: &str) -> Option<u32> {
 /// Deterministic filter score for one command, or `None` for no match.
 /// Case-insensitive; the query is trimmed.
 #[must_use]
-pub fn score(query: &str, command: &PaletteCommand) -> Option<u32> {
+pub(crate) fn score(query: &str, command: &PaletteCommand) -> Option<u32> {
     let query = query.trim().to_lowercase();
     if query.is_empty() {
         return Some(0);
@@ -326,7 +326,7 @@ pub fn score(query: &str, command: &PaletteCommand) -> Option<u32> {
 /// descending [`score`], ties broken by category rank, then title
 /// (case-insensitive), then id — fully deterministic for a given input.
 #[must_use]
-pub fn filter_commands<'a>(
+pub(crate) fn filter_commands<'a>(
     commands: &'a [PaletteCommand],
     query: &str,
     recent_ids: &[String],
@@ -363,28 +363,22 @@ pub fn filter_commands<'a>(
     scored.into_iter().map(|(_, command)| command).collect()
 }
 
-/// The recents file for this process, next to the watch history
-/// (profile-aware through `history::default_history_path`).
-#[must_use]
-pub fn recents_path() -> PathBuf {
-    // `default_history_path` resolves its profile through
-    // `env_profile`; mirror that here so a valid named profile keeps
-    // its nested path.
-    profile_scoped_path(FILE_NAME, history::env_profile().as_deref())
-}
-
 /// The recents file for `profile`: canonical sibling path for the default
 /// profile (`None`, empty, or invalid) and `profiles/<slug>/…` for a valid
 /// named profile. Mirrors `search_recents::recents_path_for_profile`.
 #[must_use]
-pub fn recents_path_for_profile(profile: Option<&str>) -> PathBuf {
+#[cfg_attr(
+    not(test),
+    allow(dead_code, reason = "used only by this module's unit tests")
+)]
+pub(crate) fn recents_path_for_profile(profile: Option<&str>) -> PathBuf {
     profile_scoped_path(FILE_NAME, profile)
 }
 
 /// Load recent command ids for `ctx`'s profile, most recent first; a
 /// missing/corrupt file loads as empty (see `search_recents::list`).
 #[must_use]
-pub fn list(ctx: &ProfileContext) -> Vec<String> {
+pub(crate) fn list(ctx: &ProfileContext) -> Vec<String> {
     let path = ctx.path(FILE_NAME);
     if history::validate_profile_containment(&path).is_err() {
         return Vec::new();
@@ -421,7 +415,7 @@ fn list_from(path: &Path) -> Vec<String> {
 /// Record `id` at the front of `recents` (pure): trimmed, blank skipped,
 /// an existing entry for the same id removed (move-to-front), list bounded
 /// to [`MAX_RECENT_COMMANDS`]. Returns whether the list changed.
-pub fn record_recent(recents: &mut Vec<String>, id: &str) -> bool {
+pub(crate) fn record_recent(recents: &mut Vec<String>, id: &str) -> bool {
     let trimmed = id.trim();
     if trimmed.is_empty() {
         return false;
@@ -456,7 +450,7 @@ fn sanitize(raw: &[String]) -> Vec<String> {
 /// `ServiceError::Containment` when profile containment refuses the
 /// path, or `ServiceError::Io` / `ServiceError::Json` when the file
 /// cannot be written (via `save_json_to`).
-pub fn save(ctx: &ProfileContext, recents: &[String]) -> Result<()> {
+pub(crate) fn save(ctx: &ProfileContext, recents: &[String]) -> Result<()> {
     save_to(&ctx.path(FILE_NAME), recents)
 }
 
@@ -476,12 +470,16 @@ fn save_to(path: &Path, recents: &[String]) -> Result<()> {
 /// A palette-relevant key press, abstracted from GPUI key events so the
 /// state machine stays pure. Typing itself arrives as query changes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PaletteKey {
+pub(crate) enum PaletteKey {
     /// Move the selection up (wraps).
     Up,
     /// Move the selection down (wraps).
     Down,
     /// Activate the selected command.
+    #[cfg_attr(
+        not(test),
+        allow(dead_code, reason = "used only by this module's unit tests")
+    )]
     Enter,
     /// Close without activating (the shell restores prior focus).
     Escape,
@@ -489,7 +487,7 @@ pub enum PaletteKey {
 
 /// The effect of a [`PaletteKey`] on a [`PaletteState`].
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum PaletteEffect {
+pub(crate) enum PaletteEffect {
     /// Nothing for the shell to do.
     None,
     /// The palette closed itself (Escape); shell restores prior focus.
@@ -504,7 +502,7 @@ pub enum PaletteEffect {
 /// this reducer owns only the pure selection logic over the visible ids
 /// the shell recomputes from [`filter_commands`] on every query change.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct PaletteState {
+pub(crate) struct PaletteState {
     open: bool,
     query: String,
     selected: usize,
@@ -526,6 +524,10 @@ impl PaletteState {
 
     /// The current filter query (empty while closed).
     #[must_use]
+    #[cfg_attr(
+        not(test),
+        allow(dead_code, reason = "used only by this module's unit tests")
+    )]
     pub fn query(&self) -> &str {
         &self.query
     }
@@ -563,12 +565,6 @@ impl PaletteState {
         self.query.clear();
         self.selected = 0;
         self.visible_ids.clear();
-    }
-
-    /// Replace the visible rows, clamping the selection into range.
-    pub fn refresh(&mut self, visible_ids: Vec<String>) {
-        self.visible_ids = visible_ids;
-        self.clamp_selection();
     }
 
     /// Set the filter query and visible rows; selection resets to the top.

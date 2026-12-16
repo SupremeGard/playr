@@ -25,11 +25,11 @@ use gpui_kit::{
 use crate::vistora::services::command_palette::{PaletteCommand, PaletteState};
 
 /// Run-a-command callback (owned by the shell): receives the command id.
-pub type PaletteRunHandler = Rc<dyn Fn(String, &mut Window, &mut App)>;
+pub(crate) type PaletteRunHandler = Rc<dyn Fn(String, &mut Window, &mut App)>;
 
 /// Render the palette panel: filter input, then one clickable row per
 /// visible command (selected row highlighted), or an honest empty line.
-pub fn render(
+pub(crate) fn render(
     input: &Entity<InputState>,
     commands: &[PaletteCommand],
     state: &PaletteState,

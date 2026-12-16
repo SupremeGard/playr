@@ -38,7 +38,7 @@ pub(crate) fn profiles_root_for(canonical_settings: &Path) -> PathBuf {
 
 /// The profiles root for this process.
 #[must_use]
-pub fn profiles_root() -> PathBuf {
+pub(crate) fn profiles_root() -> PathBuf {
     profiles_root_for(&settings_service::canonical_settings_path())
 }
 
@@ -70,7 +70,7 @@ pub(crate) fn metadata_path_in(
 /// single spaces, then cap at `MAX_DISPLAY_NAME_CHARS` characters. An empty
 /// result means "no display name".
 #[must_use]
-pub fn sanitize_display_name(raw: &str) -> String {
+pub(crate) fn sanitize_display_name(raw: &str) -> String {
     let folded: String = raw
         .chars()
         .map(|c| if c.is_control() { ' ' } else { c })
@@ -566,7 +566,7 @@ fn read_settings_object(canonical_settings: &Path) -> Result<serde_json::Map<Str
 
 /// List profiles for this process.
 #[must_use]
-pub fn list() -> ProfileList {
+pub(crate) fn list() -> ProfileList {
     list_in(
         &settings_service::canonical_settings_path(),
         &profiles_root(),
@@ -577,7 +577,7 @@ pub fn list() -> ProfileList {
 ///
 /// # Errors
 /// An invalid slug or a symlinked `profiles/<slug>`.
-pub fn load(slug: &str) -> Result<Profile> {
+pub(crate) fn load(slug: &str) -> Result<Profile> {
     load_in(
         &settings_service::canonical_settings_path(),
         &profiles_root(),
@@ -603,7 +603,7 @@ pub fn create(slug: &str, display_name: &str, avatar: Avatar) -> Result<Profile>
 ///
 /// # Errors
 /// Invalid slug, missing named profile, or a path-containment failure.
-pub fn rename_display(slug: &str, display_name: &str) -> Result<Profile> {
+pub(crate) fn rename_display(slug: &str, display_name: &str) -> Result<Profile> {
     rename_in(
         &settings_service::canonical_settings_path(),
         &profiles_root(),
@@ -616,7 +616,7 @@ pub fn rename_display(slug: &str, display_name: &str) -> Result<Profile> {
 ///
 /// # Errors
 /// The default profile, an invalid/missing slug, or a containment failure.
-pub fn delete(slug: &str) -> Result<()> {
+pub(crate) fn delete(slug: &str) -> Result<()> {
     delete_in(
         &settings_service::canonical_settings_path(),
         &profiles_root(),
@@ -628,7 +628,7 @@ pub fn delete(slug: &str) -> Result<()> {
 ///
 /// # Errors
 /// Invalid/missing slug (named) or a containment failure.
-pub fn set_avatar(slug: &str, avatar: Avatar) -> Result<Profile> {
+pub(crate) fn set_avatar(slug: &str, avatar: Avatar) -> Result<Profile> {
     set_avatar_in(
         &settings_service::canonical_settings_path(),
         &profiles_root(),
@@ -642,7 +642,7 @@ pub fn set_avatar(slug: &str, avatar: Avatar) -> Result<Profile> {
 /// # Errors
 /// An invalid slug or a containment failure. A wrong PIN is
 /// [`PinVerify::Incorrect`], never an `Err` carrying credential material.
-pub fn verify_pin(slug: &str, pin: &str) -> Result<PinVerify> {
+pub(crate) fn verify_pin(slug: &str, pin: &str) -> Result<PinVerify> {
     verify_pin_in(
         &settings_service::canonical_settings_path(),
         &profiles_root(),
@@ -672,7 +672,7 @@ pub fn set_pin(slug: &str, pin: &str) -> Result<Profile> {
 /// Invalid/missing slug (named), `ServiceError::IncorrectPin` (whose
 /// Display is always [`PIN_INCORRECT_MESSAGE`]) for a wrong current PIN,
 /// a new-PIN policy violation, or a write failure.
-pub fn change_pin(slug: &str, current_pin: &str, new_pin: &str) -> Result<Profile> {
+pub(crate) fn change_pin(slug: &str, current_pin: &str, new_pin: &str) -> Result<Profile> {
     change_pin_in(
         &settings_service::canonical_settings_path(),
         &profiles_root(),
@@ -688,7 +688,7 @@ pub fn change_pin(slug: &str, current_pin: &str, new_pin: &str) -> Result<Profil
 /// Invalid/missing slug (named), `ServiceError::IncorrectPin` (whose
 /// Display is always [`PIN_INCORRECT_MESSAGE`]) for a wrong current PIN,
 /// or a write failure.
-pub fn remove_pin(slug: &str, current_pin: &str) -> Result<Profile> {
+pub(crate) fn remove_pin(slug: &str, current_pin: &str) -> Result<Profile> {
     remove_pin_in(
         &settings_service::canonical_settings_path(),
         &profiles_root(),

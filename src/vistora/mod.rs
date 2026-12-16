@@ -4,26 +4,63 @@
 //! component theme and the `Root` machinery inside `open_window`), then the
 //! VISTORA theme, then keybindings (before any menu reads the keymap).
 
-pub mod app;
-pub mod collections_state;
-pub mod components;
-pub mod details_state;
-pub mod explore_state;
-pub mod history_state;
-pub mod library_state;
-pub mod navigation;
-pub mod pages;
-pub mod palette_state;
-pub mod player_shell;
-pub mod player_snapshot;
-pub mod player_ui_state;
-pub mod profiles_state;
-pub mod search_state;
-pub mod services;
-pub mod settings_form_state;
-pub mod theme;
-pub mod trending_state;
-pub mod watchlist_state;
+mod accessors;
+mod app;
+mod collections_state;
+mod components;
+mod details_state;
+mod explore_state;
+mod history_state;
+mod library_state;
+mod navigation;
+mod pages;
+mod palette_state;
+mod player_shell;
+mod player_snapshot;
+mod player_ui_state;
+mod profiles_state;
+mod search_state;
+mod services;
+mod settings_form_state;
+mod theme;
+mod trending_state;
+mod watchlist_state;
+
+/// UI-integration-test surface (issue #104): the only paths outside
+/// this crate may name besides [`run`], and only with the
+/// `vistora-tests` feature. `#[doc(hidden)]` keeps it out of the
+/// published docs; the definitions stay `pub` inside their private
+/// modules so these re-exports can widen them to the test crate —
+/// `pub(crate)` definitions would make a `pub use` here fail with
+/// E0365.
+#[doc(hidden)]
+#[cfg(feature = "vistora-tests")]
+pub mod test_api {
+    pub use super::app::VistoraView;
+    pub use super::navigation::{bind_keys, Page};
+    pub use super::pages::search::SearchState;
+    pub use super::services::profile_service::{self, Avatar};
+
+    /// Theme tokens/installer for the UI test. A wrapper module
+    /// around the private `theme` module instead of
+    /// `pub use super::theme;`: re-exporting a private module as
+    /// `pub` is E0365, while its `pub` items re-export cleanly.
+    pub mod theme {
+        pub use super::super::theme::{
+            apply, avatar_color, CREAM_BUTTON, CREAM_BUTTON_FOREGROUND, HERO_SCRIM,
+            HERO_SCRIM_BOTTOM_END_ALPHA, HERO_SCRIM_LEFT_END_ALPHA, HERO_SCRIM_LEFT_START_ALPHA,
+            PLAYER_BAR_SCRIM,
+        };
+    }
+
+    /// Delegate to the crate-internal installer so external tests
+    /// (feature `vistora-tests` only) can install the provider,
+    /// while in-crate tests use the `pub(crate)` original under
+    /// every feature combination.
+    pub fn ensure_tls_provider_for_test() {
+        super::ensure_tls_provider_for_test();
+    }
+}
 
 use gpui_kit::component::TitleBar;
 use gpui_kit::{init, open_window, AppContext as _, TaskExt as _, WindowOptions};
@@ -36,8 +73,14 @@ use gpui_kit::{init, open_window, AppContext as _, TaskExt as _, WindowOptions};
 /// parsing CLI. Ring is chosen deliberately to unify with librqbit's
 /// reqwest backend and avoid a second crypto stack; an already-installed
 /// provider is fine to keep.
-#[doc(hidden)]
-pub fn ensure_tls_provider_for_test() {
+#[cfg_attr(
+    not(any(test, feature = "vistora-tests")),
+    allow(
+        dead_code,
+        reason = "used by unit tests and the vistora-tests test_api delegate"
+    )
+)]
+pub(crate) fn ensure_tls_provider_for_test() {
     ensure_tls_provider();
 }
 

@@ -3,7 +3,7 @@ use crate::media::Height;
 /// Preferred playback speed: finite values clamp to `0.25..=4.0`
 /// (the bridge's range); non-finite input is the `1.0` default.
 #[must_use]
-pub const fn sanitize_playback_speed(speed: f32) -> f32 {
+pub(crate) const fn sanitize_playback_speed(speed: f32) -> f32 {
     if speed.is_finite() {
         speed.clamp(0.25, 4.0)
     } else {
@@ -14,7 +14,7 @@ pub const fn sanitize_playback_speed(speed: f32) -> f32 {
 /// Preferred player volume: finite values clamp to `0.0..=1.0`;
 /// non-finite input is the `1.0` default.
 #[must_use]
-pub const fn sanitize_player_volume(volume: f32) -> f32 {
+pub(crate) const fn sanitize_player_volume(volume: f32) -> f32 {
     if volume.is_finite() {
         volume.clamp(0.0, 1.0)
     } else {
@@ -25,7 +25,7 @@ pub const fn sanitize_player_volume(volume: f32) -> f32 {
 /// Preferred subtitle size percent (issue #55): clamped to the
 /// bridge's `::cue` range `50..=300`.
 #[must_use]
-pub const fn sanitize_subtitle_size(size: u32) -> u32 {
+pub(crate) const fn sanitize_subtitle_size(size: u32) -> u32 {
     if size < 50 {
         50
     } else if size > 300 {
@@ -36,14 +36,14 @@ pub const fn sanitize_subtitle_size(size: u32) -> u32 {
 }
 
 /// Default autoplay-next countdown in seconds (issue #67).
-pub const DEFAULT_AUTOPLAY_COUNTDOWN_SECS: u32 = 10;
+pub(crate) const DEFAULT_AUTOPLAY_COUNTDOWN_SECS: u32 = 10;
 /// Maximum autoplay-next countdown in seconds (issue #67).
-pub const MAX_AUTOPLAY_COUNTDOWN_SECS: u32 = 30;
+pub(crate) const MAX_AUTOPLAY_COUNTDOWN_SECS: u32 = 30;
 
 /// Autoplay-next countdown seconds (issue #67): clamped to
 /// `0..=30` (`0` = immediate legacy autoplay, no Up-Next card).
 #[must_use]
-pub const fn sanitize_autoplay_countdown_secs(secs: u32) -> u32 {
+pub(crate) const fn sanitize_autoplay_countdown_secs(secs: u32) -> u32 {
     if secs > MAX_AUTOPLAY_COUNTDOWN_SECS {
         MAX_AUTOPLAY_COUNTDOWN_SECS
     } else {
@@ -53,17 +53,17 @@ pub const fn sanitize_autoplay_countdown_secs(secs: u32) -> u32 {
 
 /// Default artwork-cache cap in MiB (issue #68): the former
 /// hardcoded 512 MiB sweep cap.
-pub const DEFAULT_ARTWORK_CACHE_CAP_MIB: u32 = 512;
+pub(crate) const DEFAULT_ARTWORK_CACHE_CAP_MIB: u32 = 512;
 /// Smallest accepted artwork-cache cap in MiB (issue #68).
-pub const MIN_ARTWORK_CACHE_CAP_MIB: u32 = 16;
+pub(crate) const MIN_ARTWORK_CACHE_CAP_MIB: u32 = 16;
 /// Largest accepted artwork-cache cap in MiB (issue #68).
-pub const MAX_ARTWORK_CACHE_CAP_MIB: u32 = 8192;
+pub(crate) const MAX_ARTWORK_CACHE_CAP_MIB: u32 = 8192;
 
 /// Artwork-cache cap in MiB (issue #68): clamped to
 /// `16..=8192` so a hand-edited settings file can neither starve
 /// the cache to uselessness nor unbound it.
 #[must_use]
-pub const fn sanitize_artwork_cache_cap_mib(mib: u32) -> u32 {
+pub(crate) const fn sanitize_artwork_cache_cap_mib(mib: u32) -> u32 {
     if mib < MIN_ARTWORK_CACHE_CAP_MIB {
         MIN_ARTWORK_CACHE_CAP_MIB
     } else if mib > MAX_ARTWORK_CACHE_CAP_MIB {
@@ -77,7 +77,7 @@ pub const fn sanitize_artwork_cache_cap_mib(mib: u32) -> u32 {
 /// `0 → 5 → 10 → 15 → 30 → 0`; off-cycle (or over-max, sanitized
 /// first) values restart at `0` (immediate). Pure.
 #[must_use]
-pub const fn next_autoplay_countdown_secs(current: u32) -> u32 {
+pub(crate) const fn next_autoplay_countdown_secs(current: u32) -> u32 {
     match sanitize_autoplay_countdown_secs(current) {
         0 => 5,
         5 => 10,
@@ -95,7 +95,7 @@ pub const fn next_autoplay_countdown_secs(current: u32) -> u32 {
     clippy::float_cmp,
     reason = "normalizing -0.0 to the 0.0 default after snapping"
 )]
-pub fn sanitize_subtitle_delay_secs(secs: f64) -> f64 {
+pub(crate) fn sanitize_subtitle_delay_secs(secs: f64) -> f64 {
     if !secs.is_finite() {
         return 0.0;
     }

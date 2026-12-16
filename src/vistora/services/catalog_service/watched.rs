@@ -13,7 +13,7 @@ use super::super::{MediaKind, MediaRef};
 /// normalized title. Yields the bare prefix `title:` only when both
 /// forms are empty; builders never insert that.
 #[must_use]
-pub fn watched_key_title(title: &str) -> String {
+pub(crate) fn watched_key_title(title: &str) -> String {
     let clean = crate::util::normalize(&crate::release::parse(title).clean_title);
     if clean.is_empty() {
         return format!("title:{}", crate::util::normalize(title));
@@ -26,7 +26,7 @@ pub fn watched_key_title(title: &str) -> String {
 /// `series`, …) and the id trimmed. The bucket matters: TMDB movie and
 /// TV ids are separate namespaces.
 #[must_use]
-pub fn watched_key_tmdb(bucket: &str, tmdb_id: &str) -> String {
+pub(crate) fn watched_key_tmdb(bucket: &str, tmdb_id: &str) -> String {
     format!(
         "tmdb:{}:{}",
         bucket.trim().to_ascii_lowercase(),
@@ -52,7 +52,7 @@ const fn tmdb_bucket(media: &MediaRef) -> Option<&'static str> {
 /// are known). An item is watched when the caller's set holds *any* of
 /// these keys (see [`media_is_watched`]).
 #[must_use]
-pub fn media_watched_keys(media: &MediaRef) -> Vec<String> {
+pub(crate) fn media_watched_keys(media: &MediaRef) -> Vec<String> {
     let mut keys = Vec::new();
     let title_key = watched_key_title(&media.title);
     if title_key != "title:" {
@@ -79,7 +79,7 @@ pub fn media_watched_keys(media: &MediaRef) -> Vec<String> {
     clippy::implicit_hasher,
     reason = "callers pass the standard HashSet built by completed_watched_keys"
 )]
-pub fn media_is_watched(media: &MediaRef, watched_keys: &HashSet<String>) -> bool {
+pub(crate) fn media_is_watched(media: &MediaRef, watched_keys: &HashSet<String>) -> bool {
     media_watched_keys(media)
         .iter()
         .any(|key| watched_keys.contains(key))
@@ -91,7 +91,7 @@ pub fn media_is_watched(media: &MediaRef, watched_keys: &HashSet<String>) -> boo
 /// is known, and both rating and year are unknown. Kind, artwork,
 /// seeds, and cast are not part of the predicate.
 #[must_use]
-pub fn media_is_missing_metadata(media: &MediaRef) -> bool {
+pub(crate) fn media_is_missing_metadata(media: &MediaRef) -> bool {
     !media.title.trim().is_empty()
         && media.overview.trim().is_empty()
         && media.genres.iter().all(|genre| genre.trim().is_empty())
@@ -102,7 +102,7 @@ pub fn media_is_missing_metadata(media: &MediaRef) -> bool {
 /// Whether `media` has no artwork at all (issue #61): neither a poster
 /// nor a backdrop path is known.
 #[must_use]
-pub const fn media_is_missing_artwork(media: &MediaRef) -> bool {
+pub(crate) const fn media_is_missing_artwork(media: &MediaRef) -> bool {
     media.poster_path.is_none() && media.backdrop_path.is_none()
 }
 

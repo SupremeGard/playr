@@ -60,11 +60,11 @@ pub enum SearchState {
 
 /// Recent-search activation: fills the top-bar field with the chosen
 /// query and submits it.
-pub type RecentHandler = Rc<dyn Fn(&str, &mut Window, &mut App)>;
+pub(crate) type RecentHandler = Rc<dyn Fn(&str, &mut Window, &mut App)>;
 
 /// Clear-recents activation (issue #64): drops every recorded search
 /// query. Distinct from the palette's own recent commands (#54).
-pub type ClearRecentsHandler = Rc<dyn Fn(&mut Window, &mut App)>;
+pub(crate) type ClearRecentsHandler = Rc<dyn Fn(&mut Window, &mut App)>;
 
 /// Recently submitted queries, most recent first, shown only before any
 /// search has run (issue #80 B7d, B6 A21): a panel whose heading row
@@ -288,7 +288,7 @@ fn render_result_cell(
     clippy::implicit_hasher,
     reason = "the shell passes the standard HashSet from completed_watched_keys"
 )]
-pub fn render(
+pub(crate) fn render(
     state: &SearchState,
     results: &[MediaRef],
     recents: &[String],

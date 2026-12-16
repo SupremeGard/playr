@@ -15,7 +15,7 @@ use crate::search::{get_text, percent_encode};
 /// Lets the UI distinguish "TMDB not configured" (hide TMDB sections,
 /// show a hint) from "configured but no results".
 #[must_use]
-pub fn has_api_key(ctx: &ProfileContext) -> bool {
+pub(crate) fn has_api_key(ctx: &ProfileContext) -> bool {
     api_key(ctx).is_some()
 }
 

@@ -45,13 +45,13 @@ actions!(
 );
 
 /// Key context carried by the shell root; every global binding scopes to it.
-pub const CONTEXT: &str = "Vistora";
+pub(crate) const CONTEXT: &str = "Vistora";
 
 /// Key context while the command palette is open (issue #54): the shell
 /// root carries this instead of [`CONTEXT`]/the player context, so player
 /// transport keys and page actions cannot fire underneath the palette —
 /// in particular Esc closes the palette and NEVER leaves the player.
-pub const PALETTE_CONTEXT: &str = "VistoraPalette";
+pub(crate) const PALETTE_CONTEXT: &str = "VistoraPalette";
 
 /// Register global keybindings. Must run after `gpui_kit::init` and before
 /// any `cx.set_menus` call.
