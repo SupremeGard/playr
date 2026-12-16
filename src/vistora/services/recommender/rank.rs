@@ -28,8 +28,8 @@ const MAX_SIGNAL_WEIGHT: u32 = 3;
 /// its genre overlap. `popular` flags the subset of candidates from
 /// the popular pool (for `PopularInYourGenres`); it need not be
 /// disjoint from `candidates`. Each candidate flows through the
-/// five scoring stages ([`candidate_pool`], [`score_watched`],
-/// [`score_watchlist`], [`score_ratings`], [`merge_categories`]).
+/// five scoring stages (`candidate_pool`, `score_watched`,
+/// `score_watchlist`, `score_ratings`, `merge_categories`).
 #[must_use]
 pub fn recommend(
     history: &[WatchedSignal],
@@ -116,7 +116,7 @@ impl<'a> ScoringContext<'a> {
     }
 }
 
-/// One candidate that survived [`candidate_pool`], with its identity
+/// One candidate that survived `candidate_pool`, with its identity
 /// keys and effective (dislike-free) genres.
 struct PreparedCandidate<'a> {
     media: &'a MediaRef,
@@ -142,7 +142,7 @@ struct AnchorScore<'a> {
 }
 
 /// The three scoring stages' contributions for one candidate, before
-/// [`merge_categories`] combines them.
+/// `merge_categories` combines them.
 struct CandidateScores<'a> {
     watched: WatchedScore<'a>,
     watchlist: AnchorScore<'a>,
@@ -251,7 +251,7 @@ fn score_watchlist<'c>(
 
 /// Stage 4: ratings scoring for one prepared candidate — liked-title
 /// overlap at weight 1 plus the best liked-title anchor. (Disliked
-/// titles/genres were already applied by [`candidate_pool`].)
+/// titles/genres were already applied by `candidate_pool`.)
 fn score_ratings<'c>(
     ctx: &'c ScoringContext<'_>,
     prepared: &PreparedCandidate<'_>,

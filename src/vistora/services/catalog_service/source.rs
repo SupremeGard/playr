@@ -87,7 +87,7 @@ pub(crate) fn effective_id(media: &MediaRef) -> String {
 /// `total_pages`.
 ///
 /// Pure: no I/O. Callers fetch a page (TMDB `page=N`, 1-based), then
-/// [`PagedCatalog::append_page`]; [`CatalogFilters::apply`] runs over
+/// [`PagedCatalog::append_page`]; [`super::CatalogFilters::apply`] runs over
 /// [`PagedCatalog::items`] exactly as it runs over the library slice.
 /// An empty fetched page exhausts the list even if `total_pages`
 /// claimed more pages exist, so a shifting tail cannot page forever.

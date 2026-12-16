@@ -90,7 +90,7 @@ pub struct UserSettings {
     /// named profile's own file under `profiles/<slug>/`; the default
     /// profile's file is the canonical sibling of `history.json` and
     /// carries `""`. In the canonical file the field doubles as the
-    /// boot-time selector (see [`load_for_boot`]). Per-field JSON
+    /// boot-time selector (see [`super::load_for_boot`]). Per-field JSON
     /// loading normalizes invalid values to `""` (never a path part),
     /// but the boot path reads the raw canonical field and rejects an
     /// explicitly invalid value instead of selecting the default

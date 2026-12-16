@@ -28,7 +28,7 @@ const PIN_BACKOFF_CAP_SECS: u64 = 60;
 
 /// PIN protection state of a profile (issue #58). Carries no credential
 /// material: the PHC string itself never leaves this module inside a
-/// [`Profile`], so it cannot leak through `Debug` formatting or the UI.
+/// [`super::Profile`], so it cannot leak through `Debug` formatting or the UI.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum PinStatus {
     /// No PIN set (missing/`null` `pin_phc`): every legacy profile.

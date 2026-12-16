@@ -540,7 +540,7 @@ impl CatalogFilters {
 
     /// The items passing every filter, in `sort` order, with watched
     /// status (issue #61) evaluated against `watched_keys` (keys as
-    /// defined by [`watched_key_title`]/[`watched_key_tmdb`]; build the
+    /// defined by [`super::watched_key_title`]/[`super::watched_key_tmdb`]; build the
     /// set from completed history via
     /// `history_service::completed_watched_keys`).
     ///

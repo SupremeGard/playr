@@ -1,7 +1,7 @@
 //! Local, explainable recommender (issues #30, #65): a pure function
 //! over data the Home page already holds. No ML dependency, no
 //! network, nothing leaves the machine — inputs are in-memory signals
-//! and candidate [`MediaRef`]s, outputs are ranked with plain-English
+//! and candidate [`super::MediaRef`]s, outputs are ranked with plain-English
 //! reasons.
 //!
 //! # Input contract (moderation guard lives here too, issue #65)

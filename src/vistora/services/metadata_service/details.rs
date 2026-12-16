@@ -6,7 +6,7 @@ use super::cache::{
 };
 use super::model::{normalize_media_type, parse_title, TmdbTitle, API_BASE};
 
-/// Full details for one title (`media_type` as in [`search`], `id` is the
+/// Full details for one title (`media_type` as in [`super::search`], `id` is the
 /// TMDB id). Genre ids come from the details payload's `genres[].id`, and
 /// cast names from its `credits.cast[]` (requested via
 /// `append_to_response=credits`).

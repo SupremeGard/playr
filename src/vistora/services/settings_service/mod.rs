@@ -26,7 +26,7 @@
 //! Validation mirrors the CLI flags (`src/cli.rs`): `player` is a free-form
 //! command (default `vlc`, may carry arguments such as `mpv --fs`),
 //! `quality_cap` is a vertical-pixel cap in
-//! [`Height::MIN`]..=[`Height::MAX`] (144..=4320), `subtitle_lang` is a
+//! [`crate::media::Height::MIN`]..=[`crate::media::Height::MAX`] (144..=4320), `subtitle_lang` is a
 //! language code such as `en`/`pt-BR`, `library_dirs` are directories to
 //! search, `ytdlp_bin` overrides the yt-dlp executable, and
 //! The persisted `safe_filter` field is legacy and ignored (see its

@@ -1,4 +1,4 @@
-//! Pure catalog filtering and sorting over [`MediaRef`] lists.
+//! Pure catalog filtering and sorting over [`super::MediaRef`] lists.
 //!
 //! No I/O and no GPUI: given the items a page already holds and a
 //! [`CatalogFilters`] value describing the user's current controls,
@@ -7,7 +7,7 @@
 //!
 //! Semantics worth knowing before wiring controls to it:
 //!
-//! - Kind comes from the structured [`MediaRef::kind`] ([`MediaKind`]) only.
+//! - Kind comes from the structured [`super::MediaRef::kind`] ([`super::MediaKind`]) only.
 //!   Movies accepts movie/local-video/external refs; Series accepts
 //!   series/season/episode refs; anything else (including `Generic`
 //!   and `LocalAudio`) is "unknown" for kind filtering and passes only
