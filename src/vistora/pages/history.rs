@@ -22,7 +22,7 @@ use gpui_kit::{InteractiveElement as _, StatefulInteractiveElement as _};
 
 use crate::vistora::components::poster_card::{
     OpenHandler, PlayHandler, WatchlistHandler, cream_button, format_runtime_secs,
-    media_from_title, poster_card,
+    media_from_title, play_button_label, poster_card,
 };
 use crate::vistora::components::states::{LoadState, empty_state_with_icon, loading_state};
 use crate::vistora::services::history_service::{
@@ -245,7 +245,7 @@ fn featured_panel(
     // Cream RESUME (B6 cream scope: featured/resume panels, as the
     // Home hero PLAY), label from the shared `play_button_label`
     // rule, caps-transformed (A16).
-    let resume_label = super::details::play_button_label(item.position_secs).to_uppercase();
+    let resume_label = play_button_label(item.position_secs).to_uppercase();
     text = text.child(
         h_flex()
             .gap_3()

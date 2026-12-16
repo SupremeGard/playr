@@ -48,6 +48,29 @@ pub(crate) fn cream_button(id: impl Into<gpui_kit::ElementId>, cx: &mut gpui_kit
         .text_color(cream_foreground)
 }
 
+/// `"Resume at {mm:ss}"` for a resume position over 3 seconds, else empty.
+/// Mirrors home.rs's hero chip text (and its `format_position` shape);
+/// the near-end case is settled at apply time in the player, so any
+/// position the history layer accepted is labelled here.
+pub(crate) fn episode_resume_label(position: Option<u64>) -> String {
+    position
+        .filter(|secs| *secs > 3)
+        .map_or_else(String::new, |secs| {
+            format!("Resume at {}", format_position(Some(secs)))
+        })
+}
+
+/// Primary play-button label: resume text when the selected item/episode
+/// has a usable resume position, else plain `"Play"`.
+pub(crate) fn play_button_label(position: Option<u64>) -> String {
+    let label = episode_resume_label(position);
+    if label.is_empty() {
+        "Play".to_string()
+    } else {
+        label
+    }
+}
+
 /// Hover group shared by a card and its artwork: the (stateful) card carries
 /// `InteractiveElement::group`, the artwork refines its border via
 /// `group_hover`. Group hitboxes are a paint-time push/pop stack, so reusing
@@ -434,7 +457,7 @@ pub(crate) fn media_from_title(title: &str, source_label: &str) -> MediaRef {
 
 #[cfg(test)]
 mod tests {
-    use super::{format_runtime_secs, meta_segments};
+    use super::{episode_resume_label, format_runtime_secs, meta_segments, play_button_label};
     use crate::vistora::services::MediaRef;
 
     #[test]
@@ -469,6 +492,23 @@ mod tests {
             ..MediaRef::default()
         };
         assert_eq!(meta_segments(&bare, false), ["2024"]);
+    }
+
+    #[test]
+    fn play_button_label_resumes_only_above_three_seconds() {
+        assert_eq!(play_button_label(None), "Play");
+        assert_eq!(play_button_label(Some(0)), "Play");
+        assert_eq!(play_button_label(Some(3)), "Play");
+        assert_eq!(play_button_label(Some(4)), "Resume at 00:04");
+        assert_eq!(play_button_label(Some(65)), "Resume at 01:05");
+        assert_eq!(play_button_label(Some(3661)), "Resume at 1:01:01");
+    }
+
+    #[test]
+    fn episode_resume_label_is_empty_at_or_below_three_seconds() {
+        assert_eq!(episode_resume_label(None), "");
+        assert_eq!(episode_resume_label(Some(3)), "");
+        assert_eq!(episode_resume_label(Some(83)), "Resume at 01:23");
     }
 
     #[test]

@@ -21,14 +21,15 @@ use gpui_kit::{
 };
 
 use crate::vistora::components::collections::{CollectionAction, CollectionActionHandler};
-use crate::vistora::components::poster_card::{PlayHandler, WatchlistHandler, cream_button};
+use crate::vistora::components::poster_card::{
+    PlayHandler, WatchlistHandler, cream_button, episode_resume_label, play_button_label,
+};
 use crate::vistora::components::states::{empty_state_with_icon, loading_state};
 use crate::vistora::services::artwork_service;
 use crate::vistora::services::collections_service::Collection;
 use crate::vistora::services::episode_service::{
     EpisodeView, SeasonProgress, SeriesEpisodes, next_unwatched, season_label, season_progress,
 };
-use crate::vistora::services::history_service::format_position;
 use crate::vistora::services::ratings_service::RatingValue;
 use crate::vistora::services::{MediaKind, MediaRef, kind_label_for};
 use crate::vistora::theme::{
@@ -52,29 +53,6 @@ fn resume_position(map: &HashMap<String, u64>, episode_label: Option<&str>) -> O
     map.get(episode_label.unwrap_or(""))
         .copied()
         .filter(|secs| *secs > 3)
-}
-
-/// `"Resume at {mm:ss}"` for a resume position over 3 seconds, else empty.
-/// Mirrors home.rs's hero chip text (and its `format_position` shape);
-/// the near-end case is settled at apply time in the player, so any
-/// position the history layer accepted is labelled here.
-fn episode_resume_label(position: Option<u64>) -> String {
-    position
-        .filter(|secs| *secs > 3)
-        .map_or_else(String::new, |secs| {
-            format!("Resume at {}", format_position(Some(secs)))
-        })
-}
-
-/// Primary play-button label: resume text when the selected item/episode
-/// has a usable resume position, else plain `"Play"`.
-pub(crate) fn play_button_label(position: Option<u64>) -> String {
-    let label = episode_resume_label(position);
-    if label.is_empty() {
-        "Play".to_string()
-    } else {
-        label
-    }
 }
 
 /// Like-button label: names the active state when this title is
@@ -1091,23 +1069,6 @@ mod tests {
         assert_eq!(ep.episode_label.as_deref(), Some("S01E02"));
         // The backend target token is unchanged.
         assert_eq!(ep.play_target.as_deref(), Some("Dark s01e02"));
-    }
-
-    #[test]
-    fn play_button_label_resumes_only_above_three_seconds() {
-        assert_eq!(play_button_label(None), "Play");
-        assert_eq!(play_button_label(Some(0)), "Play");
-        assert_eq!(play_button_label(Some(3)), "Play");
-        assert_eq!(play_button_label(Some(4)), "Resume at 00:04");
-        assert_eq!(play_button_label(Some(65)), "Resume at 01:05");
-        assert_eq!(play_button_label(Some(3661)), "Resume at 1:01:01");
-    }
-
-    #[test]
-    fn episode_resume_label_is_empty_at_or_below_three_seconds() {
-        assert_eq!(episode_resume_label(None), "");
-        assert_eq!(episode_resume_label(Some(3)), "");
-        assert_eq!(episode_resume_label(Some(83)), "Resume at 01:23");
     }
 
     #[test]
