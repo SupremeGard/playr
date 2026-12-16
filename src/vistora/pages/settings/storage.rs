@@ -69,7 +69,8 @@ pub enum StorageConfirm {
 pub type StorageActionHandler = Rc<dyn Fn(StorageAction, &mut Window, &mut App)>;
 
 /// Everything the Storage section renders, bundled like
-/// [`ProfilesSection`] (issue #68). All state is owned by the shell.
+/// [`super::profiles::ProfilesSection`] (issue #68). All state is owned
+/// by the shell.
 pub struct StorageSection<'a> {
     /// Retained artwork-cap (MiB) field, saved with the settings form.
     pub cap_input: &'a Entity<InputState>,
