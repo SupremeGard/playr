@@ -34,6 +34,12 @@ Cargo's 0.x semantics: a minor bump may break the library API.
 
 ### Changed
 
+- Moved the shared play-button label helpers (`play_button_label` and
+  its `episode_resume_label` dependency, with their tests) from the
+  Details page into `components::poster_card` (issue #91). The History
+  page no longer reaches sideways into `pages::details` via
+  `super::details::…`; both pages now import the label rule from
+  components. Move-only: identical labels, tests, and visual output.
 - Added headless shell-flow coverage for the Vistora player
   (issue #92): the UI integration test now PLAYs a direct result
   through the real `build_handlers`/`play_media` path and drives
