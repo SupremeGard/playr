@@ -2,15 +2,20 @@
 //! identity signal, the boot-validated profile context, and the
 //! primary `MediaRef` every page renders.
 //!
-//! Sibling persisted DTOs keep their own `kind_label` strings, derived
-//! from [`MediaKind`] via [`kind_label_for`] by their converters.
+//! Sibling persisted DTOs (watchlist, ratings, collections) keep a
+//! serialization-only `kind_label` mirror at their storage boundary
+//! (producers derive it from [`MediaKind`] via [`kind_label_for`]);
+//! runtime code matches on [`MediaKind`] everywhere, and
+//! non-persisted DTOs (history, recommender signals) carry no
+//! label string at all.
 
 use std::path::PathBuf;
 use std::time::SystemTime;
 
 /// Structured kind of a [`MediaRef`]: the primary kind signal.
-/// Sibling persisted DTOs keep their own `kind_label` strings,
-/// derived from this enum via [`kind_label_for`] by their converters.
+/// Persisted sibling DTOs keep only a serialization-mirror
+/// `kind_label`, derived from this enum via [`kind_label_for`] by
+/// their producers and converters.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) enum MediaKind {
     /// A feature film from a structured catalogue (e.g. TMDB `movie`).
