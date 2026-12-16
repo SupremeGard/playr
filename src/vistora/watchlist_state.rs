@@ -88,15 +88,17 @@ impl WatchlistState {
     /// `watchlist_enriched_items`.
     ///
     /// Moved onto `WatchlistState` (issue #84 slice 14): the
-    /// history rows/rev and the enrichment pool are passed in by
-    /// the shell, which still owns their sources (history load,
-    /// `pool_rev` bumps, and `enrichment_refs` pool assembly).
-    pub(crate) fn enriched_watchlist(
+    /// history rows/rev are passed in by the shell, which still
+    /// owns their sources (history load, `pool_rev` bumps). The
+    /// enrichment pool is supplied lazily (issue #82): `pool()`
+    /// runs only on a cache miss, so a hit does not even walk the
+    /// pool vecs to collect their refs.
+    pub(crate) fn enriched_or_compute<'a>(
         &self,
         history: &[HistoryItem],
         history_rev: u64,
         pool_rev: u64,
-        pool: &[&MediaRef],
+        pool: impl FnOnce() -> Vec<&'a MediaRef>,
     ) -> Vec<MediaRef> {
         if let Some(hit) = self.enriched_cache.borrow().as_ref().filter(|cache| {
             cache.is_current(
@@ -108,8 +110,9 @@ impl WatchlistState {
         }) {
             return hit.items.clone();
         }
+        let pool = pool();
         let visible = self.visible_watchlist();
-        let items = watchlist_enriched_items(&visible, pool, history);
+        let items = watchlist_enriched_items(&visible, &pool, history);
         *self.enriched_cache.borrow_mut() = Some(EnrichedWatchlistCache {
             watchlist_rev: self.watchlist_rev,
             history_rev,
@@ -453,6 +456,39 @@ mod tests {
         assert!(
             !cache.is_current(2, 4, 6, super::pages::watchlist::WatchlistTab::Recent),
             "any other key must miss"
+        );
+    }
+    #[test]
+    fn watchlist_enriched_or_compute_collects_the_pool_only_on_a_miss() {
+        use std::cell::Cell;
+
+        let state = super::WatchlistState {
+            watchlist: vec![watchlist_enrichment_item("movie-1", "Movie One")],
+            watchlist_rev: 3,
+            watchlist_tab: super::pages::watchlist::WatchlistTab::All,
+            visible_watchlist_cache: std::cell::RefCell::new(None),
+            enriched_cache: std::cell::RefCell::new(None),
+        };
+        let collects = Cell::new(0);
+        let collect_pool = |collects: &Cell<i32>| {
+            collects.set(collects.get() + 1);
+            Vec::new()
+        };
+
+        let first = state.enriched_or_compute(&[], 5, 7, || collect_pool(&collects));
+        assert_eq!(first.len(), 1, "the saved item enriches (fallback)");
+        assert_eq!(first[0].id, "movie-1", "identity comes from the watchlist");
+        assert_eq!(collects.get(), 1, "a miss collects the pool once");
+
+        let second = state.enriched_or_compute(&[], 5, 7, || collect_pool(&collects));
+        assert_eq!(second, first, "the same revs hit the memo");
+        assert_eq!(collects.get(), 1, "a hit must not collect the pool");
+
+        let _ = state.enriched_or_compute(&[], 5, 8, || collect_pool(&collects));
+        assert_eq!(
+            collects.get(),
+            2,
+            "a pool rev bump misses and collects again"
         );
     }
     #[test]

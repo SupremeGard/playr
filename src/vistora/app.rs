@@ -5529,12 +5529,13 @@ impl VistoraView {
             .into_any_element(),
             Page::Collection => self.render_collection_page(handlers, &watchlisted, cx),
             Page::Watchlist => {
-                let pool = self.enrichment_refs();
-                let enriched = self.watchlist_ctl.enriched_watchlist(
+                // Issue #82: the enrichment pool is collected only
+                // on a cache miss (see `enriched_or_compute`).
+                let enriched = self.watchlist_ctl.enriched_or_compute(
                     &self.history_ctl.history,
                     self.history_ctl.history_rev,
                     self.library_ctl.pool_rev,
-                    &pool,
+                    || self.enrichment_refs(),
                 );
                 pages::watchlist::render(
                     &enriched,
