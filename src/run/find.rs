@@ -4,7 +4,7 @@ mod listing;
 
 use super::moderation::hit_moderation_detail;
 use super::moderation::log_chosen_source;
-use super::play_inner;
+use super::playback::play_inner;
 use super::record::record_history;
 use super::record::record_if_played;
 use super::serve::{magnet, serve_find_with_episode};
