@@ -34,6 +34,18 @@ Cargo's 0.x semantics: a minor bump may break the library API.
 
 ### Changed
 
+- Finished the `MediaKind` migration in Vistora (issue #90): runtime
+  logic (watchlist tabs, history resume grouping, recommender
+  same-kind scoring and episode gates, Home enrichment) now matches
+  on the structured `MediaKind` everywhere instead of `kind_label`
+  strings. `HistoryItem` and the recommender signals
+  (`WatchedSignal`, `RatingSignal`) no longer carry a label string
+  at all. The persisted watchlist/ratings/collections DTOs keep
+  `kind_label` only as a serialization mirror at the storage
+  boundary: on-disk JSON keys and spellings are unchanged, old
+  files load exactly as before, and every loaded spelling
+  (including legacy `episode` and unknown labels) round-trips
+  byte-for-byte. No persisted format change.
 - Captured the display-moderation policy once in the Vistora shell
   (issue #83 finishing slice): `VistoraView` now holds the
   `VisibilityPolicy` taken from the environment at construction and
