@@ -40,7 +40,7 @@ use super::navigation::{
 use super::pages;
 use super::pages::search::SearchState;
 use super::palette_state::PaletteShellState;
-use super::player_shell_state::{
+use super::player_shell::{
     autoplay_episode_coords, autoplay_episode_media_ref, autoplay_generation_consumed,
     loaded_series_for, serve_generation_is_current, should_autoplay_next_episode, AudioSeed,
     ChromePhase, PlayerShellState, UpNextArm,
@@ -768,7 +768,7 @@ fn storage_clear_message(label: &str, report: &storage_service::ClearReport) -> 
 /// subtitle_delay_secs)` seeding every new integrated player
 /// session (issues #36/#55), sanitized from the persisted settings.
 /// The audio index is carried as a preference only; see
-/// [`super::player_shell_state::seeded_audio_track`] for when it
+/// `seeded_audio_track` (in `player_shell::prefs`) for when it
 /// actually applies.
 fn seeded_player_prefs(settings: &UserSettings) -> (f32, bool, f32, Option<usize>, u32, f64) {
     (
@@ -7170,9 +7170,7 @@ impl Render for VistoraView {
 
 #[cfg(test)]
 mod tests {
-    use super::super::player_shell_state::{
-        autoplay_episode_media_ref, should_autoplay_next_episode,
-    };
+    use super::super::player_shell::{autoplay_episode_media_ref, should_autoplay_next_episode};
     use super::super::services::MediaKind;
     use super::remux_service::CodecProbe;
     use super::{

@@ -1,6 +1,6 @@
 //! Bridge player snapshot parse/reconcile + gesture dedup
 //! primitives (issue #84 slice 38; polling/IPC loops stay in
-//! app.rs/player_shell_state.rs).
+//! app.rs/player_shell/).
 
 use std::time::{Duration, Instant};
 
@@ -339,7 +339,7 @@ pub(crate) fn parse_player_snapshot(state: &serde_json::Value) -> PlayerSnapshot
 /// Reconcile the page-authoritative snapshot fields (`vol`,
 /// `muted`, `ended`, `rate`) into the UI state, mirroring how
 /// position/duration/paused are reconciled in
-/// [`super::player_shell_state::PlayerShellState::apply_player_snapshot`]: when a field is present
+/// [`super::player_shell::PlayerShellState::apply_player_snapshot`]: when a field is present
 /// the page wins (overwriting optimistic Rust writes from transport
 /// buttons); when it is missing (`None` — older cached page or the
 /// `{}` not-ready poll) the current UI value is left untouched.
