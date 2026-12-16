@@ -334,18 +334,18 @@ fn sanitize_loaded(items: Vec<RatingItem>) -> Vec<RatingItem> {
 /// Validate a rating id for storage: trimmed, non-empty, bounded.
 ///
 /// # Errors
-/// `ServiceError::Message` for blank or overlong ids (a title with no
+/// `ServiceError::Validation` for blank or overlong ids (a title with no
 /// stable identity can never be rated — it would collide with every
 /// other such row).
 fn validate_rating_id(raw: &str) -> Result<String> {
     let id = raw.trim();
     if id.is_empty() {
-        return Err(ServiceError::Message(
+        return Err(ServiceError::Validation(
             "This title has no stable id to rate".to_string(),
         ));
     }
     if id.chars().count() > MAX_RATING_ID_CHARS {
-        return Err(ServiceError::Message(format!(
+        return Err(ServiceError::Validation(format!(
             "This title's id is too long to rate (max {MAX_RATING_ID_CHARS} characters)"
         )));
     }
@@ -378,7 +378,7 @@ fn set_in(path: &Path, media: &MediaRef, value: RatingValue) -> Result<RatingIte
         !rating_matches(existing, &item.id, item.tmdb_id.as_deref(), &item.title)
     });
     if items.len() >= MAX_RATINGS {
-        return Err(ServiceError::Message(format!(
+        return Err(ServiceError::Validation(format!(
             "You can rate at most {MAX_RATINGS} titles"
         )));
     }
@@ -401,7 +401,7 @@ fn clear_in(path: &Path, media: &MediaRef) -> Result<()> {
 /// normalized title, so there is always at most one rating per title.
 ///
 /// # Errors
-/// `ServiceError::Message` for a blank/overlong id or the
+/// `ServiceError::Validation` for a blank/overlong id or the
 /// [`MAX_RATINGS`] limit, `ServiceError::Containment` when profile
 /// containment refuses the path, or `ServiceError::Io` /
 /// `ServiceError::Json` when the file cannot be written.
@@ -654,7 +654,7 @@ mod tests {
         )
         .expect_err("over limit");
         assert!(
-            matches!(&error, ServiceError::Message(text) if text.contains("at most")),
+            matches!(&error, ServiceError::Validation(text) if text.contains("at most")),
             "{error:?}"
         );
         assert_eq!(list_from(&path).len(), MAX_RATINGS);

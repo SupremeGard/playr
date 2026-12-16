@@ -159,18 +159,18 @@ pub(crate) enum MoveDirection {
 /// Validate a member id for storage: trimmed, non-empty, bounded.
 ///
 /// # Errors
-/// `ServiceError::Message` for blank or overlong ids (a title with no
+/// `ServiceError::Validation` for blank or overlong ids (a title with no
 /// stable identity can never be a collection member — it would collide
 /// with every other such row).
 fn validate_member_id(raw: &str) -> Result<String> {
     let id = raw.trim();
     if id.is_empty() {
-        return Err(ServiceError::Message(
+        return Err(ServiceError::Validation(
             "This title has no stable id to save in a collection".to_string(),
         ));
     }
     if id.chars().count() > MAX_MEMBER_ID_CHARS {
-        return Err(ServiceError::Message(format!(
+        return Err(ServiceError::Validation(format!(
             "This title's id is too long to save in a collection (max {MAX_MEMBER_ID_CHARS} characters)"
         )));
     }
@@ -205,7 +205,7 @@ impl Collection {
     /// Append `media`'s snapshot, preserving curated order.
     ///
     /// # Errors
-    /// `ServiceError::Message` when the id is blank/overlong, the title
+    /// `ServiceError::Validation` when the id is blank/overlong, the title
     /// is already a member (duplicate membership is rejected, never
     /// duplicated), or the collection holds
     /// [`MAX_MEMBERS_PER_COLLECTION`] members.
@@ -213,13 +213,13 @@ impl Collection {
         let member = CollectionMember::from(media);
         let id = validate_member_id(&member.id)?;
         if self.contains_member(&id) {
-            return Err(ServiceError::Message(format!(
+            return Err(ServiceError::Validation(format!(
                 "“{}” is already in this collection",
                 member.title
             )));
         }
         if self.members.len() >= MAX_MEMBERS_PER_COLLECTION {
-            return Err(ServiceError::Message(format!(
+            return Err(ServiceError::Validation(format!(
                 "A collection can hold at most {MAX_MEMBERS_PER_COLLECTION} titles"
             )));
         }
@@ -264,7 +264,7 @@ impl Collection {
     ///
     /// # Errors
     /// Propagates [`Collection::add_member`] errors
-    /// (`ServiceError::Message`) on the add path.
+    /// (`ServiceError::Validation`) on the add path.
     pub fn toggle_member(&mut self, media: &MediaRef) -> Result<bool> {
         let id = validate_member_id(&media.id)?;
         if self.remove_member(&id) {
@@ -282,17 +282,17 @@ impl Collection {
 /// silently cut).
 ///
 /// # Errors
-/// `ServiceError::Message` when the normalized name is empty or longer
+/// `ServiceError::Validation` when the normalized name is empty or longer
 /// than [`MAX_COLLECTION_NAME_CHARS`] characters.
 pub(crate) fn sanitize_collection_name(raw: &str) -> Result<String> {
     let name = normalize_name(raw);
     if name.is_empty() {
-        return Err(ServiceError::Message(
+        return Err(ServiceError::Validation(
             "Collection name must not be empty".to_string(),
         ));
     }
     if name.chars().count() > MAX_COLLECTION_NAME_CHARS {
-        return Err(ServiceError::Message(format!(
+        return Err(ServiceError::Validation(format!(
             "Collection name must be at most {MAX_COLLECTION_NAME_CHARS} characters"
         )));
     }
@@ -559,7 +559,7 @@ fn with_mutation_path<T>(ctx: &ProfileContext, f: impl FnOnce(&Path) -> Result<T
 fn create_pure(collections: &[Collection], name: &str) -> Result<Collection> {
     let name = sanitize_collection_name(name)?;
     if collections.len() >= MAX_COLLECTIONS {
-        return Err(ServiceError::Message(format!(
+        return Err(ServiceError::Validation(format!(
             "You can have at most {MAX_COLLECTIONS} collections"
         )));
     }
@@ -575,7 +575,7 @@ fn find_mut<'a>(collections: &'a mut [Collection], id: &str) -> Result<&'a mut C
     collections
         .iter_mut()
         .find(|collection| collection.id == id)
-        .ok_or_else(|| ServiceError::Message("Collection not found".to_string()))
+        .ok_or_else(|| ServiceError::NotFound("Collection not found".to_string()))
 }
 
 fn create_in(path: &Path, name: &str) -> Result<Collection> {
@@ -611,7 +611,7 @@ fn delete_in(path: &Path, id: &str) -> Result<()> {
         .iter()
         .position(|collection| collection.id == id)
     else {
-        return Err(ServiceError::Message("Collection not found".to_string()));
+        return Err(ServiceError::NotFound("Collection not found".to_string()));
     };
     collections.remove(index);
     save_to(path, &collections)
@@ -637,7 +637,7 @@ fn remove_member_in(path: &Path, id: &str, member_id: &str) -> Result<Collection
     let updated = {
         let collection = find_mut(&mut collections, id)?;
         if !collection.remove_member(member_id) {
-            return Err(ServiceError::Message(
+            return Err(ServiceError::NotFound(
                 "That title is not in this collection".to_string(),
             ));
         }
@@ -657,7 +657,7 @@ fn move_member_in(
     let updated = {
         let collection = find_mut(&mut collections, id)?;
         if collection.member_index(member_id).is_none() {
-            return Err(ServiceError::Message(
+            return Err(ServiceError::NotFound(
                 "That title is not in this collection".to_string(),
             ));
         }
@@ -684,7 +684,7 @@ fn toggle_member_in(path: &Path, id: &str, media: &MediaRef) -> Result<Collectio
 /// Create an empty collection for `ctx`'s profile and persist it.
 ///
 /// # Errors
-/// `ServiceError::Message` for a blank/overlong name or the
+/// `ServiceError::Validation` for a blank/overlong name or the
 /// [`MAX_COLLECTIONS`] limit, `ServiceError::Containment` when
 /// profile containment refuses the path, or `ServiceError::Io` /
 /// `ServiceError::Json` when the file cannot be written.
@@ -696,7 +696,7 @@ pub(crate) fn create(ctx: &ProfileContext, name: &str) -> Result<Collection> {
 /// "New collection" action) and persist it in one write.
 ///
 /// # Errors
-/// As [`create`], plus the `ServiceError::Message` member-validation
+/// As [`create`], plus the `ServiceError::Validation` member-validation
 /// errors of [`Collection::add_member`].
 pub(crate) fn create_with_member(
     ctx: &ProfileContext,
@@ -709,7 +709,8 @@ pub(crate) fn create_with_member(
 /// Rename the collection `id` and persist it.
 ///
 /// # Errors
-/// `ServiceError::Message` for an unknown id or a blank/overlong name,
+/// `ServiceError::NotFound` for an unknown id or `ServiceError::Validation`
+/// for a blank/overlong name,
 /// `ServiceError::Containment` when profile containment refuses the
 /// path, or `ServiceError::Io` / `ServiceError::Json` when the file
 /// cannot be written.
@@ -721,7 +722,7 @@ pub(crate) fn rename(ctx: &ProfileContext, id: &str, name: &str) -> Result<Colle
 /// files and other profiles are never touched.
 ///
 /// # Errors
-/// `ServiceError::Message` for an unknown id,
+/// `ServiceError::NotFound` for an unknown id,
 /// `ServiceError::Containment` when profile containment refuses the
 /// path, or `ServiceError::Io` / `ServiceError::Json` when the file
 /// cannot be written.
@@ -732,7 +733,7 @@ pub(crate) fn delete(ctx: &ProfileContext, id: &str) -> Result<()> {
 /// Remove `member_id` from the collection `id` and persist.
 ///
 /// # Errors
-/// `ServiceError::Message` for an unknown collection or member,
+/// `ServiceError::NotFound` for an unknown collection or member,
 /// `ServiceError::Containment` when profile containment refuses the
 /// path, or `ServiceError::Io` / `ServiceError::Json` when the file
 /// cannot be written.
@@ -745,7 +746,7 @@ pub(crate) fn remove_member(ctx: &ProfileContext, id: &str, member_id: &str) -> 
 /// the unchanged order.
 ///
 /// # Errors
-/// `ServiceError::Message` for an unknown collection or member,
+/// `ServiceError::NotFound` for an unknown collection or member,
 /// `ServiceError::Containment` when profile containment refuses the
 /// path, or `ServiceError::Io` / `ServiceError::Json` when the file
 /// cannot be written.
@@ -762,7 +763,8 @@ pub(crate) fn move_member(
 /// and persist.
 ///
 /// # Errors
-/// `ServiceError::Message` for an unknown collection or member-limit/
+/// `ServiceError::NotFound` for an unknown collection or member, or
+/// `ServiceError::Validation` for the member limit and the other
 /// validation errors on the add path,
 /// `ServiceError::Containment` when profile containment refuses the
 /// path, or `ServiceError::Io` / `ServiceError::Json` when the file
@@ -831,7 +833,7 @@ mod tests {
         let error = add_member_in(&path, &created.id, &media("a", "Alpha"))
             .expect_err("duplicate rejected");
         assert!(
-            matches!(&error, ServiceError::Message(text) if text.contains("already")),
+            matches!(&error, ServiceError::Validation(text) if text.contains("already")),
             "{error:?}"
         );
         assert_eq!(ids(&list_from(&path)[0]), ["a", "b", "c"]);
@@ -968,7 +970,7 @@ mod tests {
         save_to(&path, &seeded).expect("seed at limit");
         let error = create_in(&path, "One Too Many").expect_err("collection limit");
         assert!(
-            matches!(&error, ServiceError::Message(text) if text.contains("at most")),
+            matches!(&error, ServiceError::Validation(text) if text.contains("at most")),
             "{error:?}"
         );
         assert_eq!(list_from(&path).len(), MAX_COLLECTIONS);
@@ -989,7 +991,7 @@ mod tests {
             .add_member(&media("overflow", "Title"))
             .expect_err("member limit");
         assert!(
-            matches!(&error, ServiceError::Message(text) if text.contains("at most")),
+            matches!(&error, ServiceError::Validation(text) if text.contains("at most")),
             "{error:?}"
         );
         assert_eq!(collection.members.len(), MAX_MEMBERS_PER_COLLECTION);
