@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 
 use assert_cmd::Command;
 
+/// Command for the compiled `playr` binary under test.
 pub(crate) fn playr() -> Command {
     Command::cargo_bin("playr").expect("playr binary is built for tests")
 }
@@ -89,8 +90,10 @@ pub(crate) fn fake_catalog(_dir: &Path, search_json: &str, metadata_json: &str) 
     ])
 }
 
+/// Internet Archive search fixture with two Sintel hits.
 pub(crate) const TWO_MATCHES: &str = r#"{"response":{"numFound":2,"docs":[{"identifier":"sintel-trailer","title":"Sintel Trailer","downloads":900},{"identifier":"sintel","title":"Sintel","year":2010,"downloads":10}]}}"#;
 
+/// Internet Archive metadata fixture listing Sintel files.
 pub(crate) const SINTEL_FILES: &str = r#"{"files":[{"name":"sintel-240.mp4","size":"100","height":"240"},{"name":"sintel-1080.mp4","size":"500","height":"1080"},{"name":"Sintel.en.srt","size":"1"}]}"#;
 
 /// A fixture server answering every search engine: Knaben, YTS by API,
@@ -112,6 +115,7 @@ pub(crate) fn fake_search_server(
     ])
 }
 
+/// YTS listing fixture: one Sintel movie, two torrent variants.
 pub(crate) const YTS_SINTEL: &str = r#"{"status":"ok","data":{"movie_count":1,"movies":[{"title":"Sintel","title_english":"Sintel","title_long":"Sintel (2010)","year":2010,"torrents":[{"hash":"A779FA758F2229586EEBC2E5960EB32FE5659596","quality":"720p","seeds":39,"peers":8},{"hash":"B779FA758F2229586EEBC2E5960EB32FE5659596","quality":"1080p","seeds":120,"peers":9}]}]}}"#;
 
 /// YTS variants whose hashes are too short to be infohashes, so the
@@ -119,17 +123,23 @@ pub(crate) const YTS_SINTEL: &str = r#"{"status":"ok","data":{"movie_count":1,"m
 /// them offline, which is how a dead copy surfaces without network.
 pub(crate) const YTS_DEAD: &str = r#"{"status":"ok","data":{"movie_count":1,"movies":[{"title":"Sintel","title_english":"Sintel","title_long":"Sintel (2010)","year":2010,"torrents":[{"hash":"A779","quality":"720p","seeds":39,"peers":8},{"hash":"B779","quality":"1080p","seeds":120,"peers":9}]}]}}"#;
 
+/// YTS listing fixture with no movies.
 pub(crate) const YTS_EMPTY: &str = r#"{"status":"ok","data":{"movie_count":0}}"#;
 
+/// 1337x category-search listing fixture for one Sintel torrent.
 pub(crate) const X1337_LISTING: &str = r#"<table><tbody><tr><td class="coll-1 name"><a href="/torrent/111/Sintel-2010-1080p/">Sintel 2010 1080p BluRay x264</a></td><td class="coll-2 time">2024</td><td class="coll-3 seeds">1234</td><td class="coll-4 leeches">5</td><td class="coll-5 size">1.4 GB</td></tr></tbody></table>"#;
 
+/// 1337x detail-page fixture carrying the Sintel magnet link.
 pub(crate) const X1337_DETAIL: &str = r#"<div class="detail magnet"><a href="magnet:?xt=urn:btih:CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC&amp;dn=Sintel+2010">Magnet Download</a></div>"#;
 
+/// Knaben search fixture with two Breaking Bad episode hits.
 pub(crate) const KNABEN_BREAKING_BAD: &str = r#"{"hits":[{"title":"Breaking Bad S01E02 1080p WEBRip","hash":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","magnetUrl":"magnet:?xt=urn:btih:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&dn=Breaking+Bad","seeders":42,"date":"2013-11-02T10:00:00+00:00"},{"title":"Breaking Bad S01E03 720p","hash":"BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB","magnetUrl":null,"seeders":7}]}"#;
 
+/// `TVMaze` show-search fixture matching Breaking Bad.
 pub(crate) const TVMAZE_SHOW: &str =
     r#"[{"score":0.9,"show":{"id":1396,"name":"Breaking Bad","premiered":"2008-01-20"}}]"#;
 
+/// `TVMaze` episode fixture for Breaking Bad season 1.
 pub(crate) const TVMAZE_EPISODES: &str = r#"[{"id":1,"name":"Pilot","season":1,"number":1},{"id":2,"name":"Cat's in the Bag…","season":1,"number":2},{"id":3,"name":"…And the Bag's in the River","season":1,"number":3}]"#;
 
 /// A fixture server where Knaben answers and YTS/1337x have nothing.
@@ -154,6 +164,7 @@ pub(crate) fn seed_history(state: &Path, body: &str) -> PathBuf {
     path
 }
 
+/// Seeded history fixture: four entries, two with resume positions.
 pub(crate) const SEEDED_HISTORY: &str = r#"{"version":1,"entries":[{"title":"Sintel","kind":"movie","played_at":100},{"title":"Dark","kind":"episode","season":1,"episode":2,"played_at":300,"position_secs":3723},{"title":"Other Film","kind":"movie","played_at":200,"position_secs":60},{"title":"Tie Show","kind":"episode","season":2,"episode":1,"played_at":200}]}"#;
 
 /// Locate a real executable by name on this test process's PATH.
