@@ -254,8 +254,12 @@ impl ProfilesState {
             .map_or_else(String::new, |settings| settings.profile.clone());
         let boot_profile = profile_service::load(&slug).unwrap_or_else(|_| Profile::new(&slug));
         let profile_list = profile_service::list();
-        let allow_override = crate::moderation::admin_override();
-        Self::boot_plan_with(boot, boot_profile, profile_list, allow_override)
+        Self::boot_plan_with(
+            boot,
+            boot_profile,
+            profile_list,
+            visibility_service::VisibilityPolicy::from_env(),
+        )
     }
 
     /// Pure boot core (issue #84): the fail-closed middle formerly
@@ -299,7 +303,7 @@ impl ProfilesState {
         boot: Result<UserSettings>,
         boot_profile: Profile,
         profile_list: ProfileList,
-        allow_override: bool,
+        visibility: visibility_service::VisibilityPolicy,
     ) -> BootPlan {
         let (settings, profile_boot_error, profile_ctx) = match boot {
             Ok(settings) => {
@@ -338,23 +342,20 @@ impl ProfilesState {
         let initial_recents = gated(blocked, profile_ctx.as_ref(), search_recents::list);
         let initial_recent_commands = gated(blocked, profile_ctx.as_ref(), command_palette::list);
         let initial_watchlist = gated(blocked, profile_ctx.as_ref(), |ctx| {
-            visibility_service::visible_watchlist_items(
-                watchlist_service::list(ctx),
-                allow_override,
-            )
+            visibility_service::visible_watchlist_items(watchlist_service::list(ctx), visibility)
         });
         // Issue #59: collections follow the watchlist's boot rules —
         // nothing loads while boot-blocked or PIN-locked; the real
         // load happens in `finish_pin_unlock` (issue #58).
         let initial_collections = gated(blocked, profile_ctx.as_ref(), |ctx| {
-            visibility_service::visible_collections(collections_service::list(ctx), allow_override)
+            visibility_service::visible_collections(collections_service::list(ctx), visibility)
         });
         // Issue #65: ratings follow the watchlist's boot rules —
         // nothing loads while boot-blocked or PIN-locked (never while
         // pin_gate.is_some()); the real load happens in
         // `finish_pin_unlock` (issue #58).
         let initial_ratings = gated(blocked, profile_ctx.as_ref(), |ctx| {
-            visibility_service::visible_rating_items(ratings_service::list(ctx), allow_override)
+            visibility_service::visible_rating_items(ratings_service::list(ctx), visibility)
         });
         BootPlan {
             settings,
@@ -498,7 +499,7 @@ mod tests {
             Err(ServiceError::Message("boot failed sentinel".to_string())),
             boot_profile.clone(),
             profile_list.clone(),
-            false,
+            visibility_service::VisibilityPolicy::new(visibility_service::Visibility::Enforce),
         );
 
         assert_eq!(plan.phase(), BootPhase::BootError, "boot error wins");
@@ -536,7 +537,7 @@ mod tests {
             Ok(alice_settings()),
             profile_with_status("alice", PinStatus::Protected),
             profile_list_fixture(),
-            false,
+            visibility_service::VisibilityPolicy::new(visibility_service::Visibility::Enforce),
         );
 
         assert_eq!(plan.phase(), BootPhase::Locked);
@@ -583,7 +584,7 @@ mod tests {
             Ok(alice_settings()),
             profile_with_status("alice", PinStatus::Corrupt),
             profile_list_fixture(),
-            false,
+            visibility_service::VisibilityPolicy::new(visibility_service::Visibility::Enforce),
         );
 
         assert_eq!(plan.phase(), BootPhase::Locked);
@@ -609,7 +610,7 @@ mod tests {
             Ok(alice_settings()),
             Profile::new("alice"),
             profile_list_fixture(),
-            false,
+            visibility_service::VisibilityPolicy::new(visibility_service::Visibility::Enforce),
         );
 
         assert_eq!(plan.phase(), BootPhase::Ready);
@@ -642,7 +643,7 @@ mod tests {
             Ok(UserSettings::default()),
             Profile::new(""),
             profile_list_fixture(),
-            false,
+            visibility_service::VisibilityPolicy::new(visibility_service::Visibility::Enforce),
         );
 
         assert_eq!(plan.phase(), BootPhase::Ready);

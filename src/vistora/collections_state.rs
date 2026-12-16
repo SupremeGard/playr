@@ -9,7 +9,7 @@ use super::app::media_ref_from_snapshot;
 use super::components::collections::CollectionSummary;
 use super::services::collections_service::Collection;
 use super::services::ratings_service::RatingItem;
-use super::services::visibility_service;
+use super::services::visibility_service::{self, Visibility, VisibilityPolicy};
 use super::services::watchlist_service::WatchlistItem;
 use super::services::MediaRef;
 
@@ -26,7 +26,7 @@ pub(crate) struct CollectionsState {
     /// see `summaries_cache`.
     pub(crate) collections_rev: u64,
     /// Memoizes `collection_summaries_now` per `(collections_rev,
-    /// watchlist_rev, pool_rev, allow_override)` (issue #82): render
+    /// watchlist_rev, pool_rev, visibility)` (issue #82): render
     /// calls it several times per frame, but the cards only change
     /// when collections, the watchlist, or a pool changes.
     pub(crate) summaries_cache: std::cell::RefCell<Option<CollectionSummariesCache>>,
@@ -70,22 +70,22 @@ pub(crate) struct CollectionSummariesCache {
     pub(crate) collections_rev: u64,
     pub(crate) watchlist_rev: u64,
     pub(crate) pool_rev: u64,
-    pub(crate) allow_override: bool,
+    pub(crate) visibility: VisibilityPolicy,
     pub(crate) summaries: Vec<CollectionSummary>,
 }
 
 impl CollectionSummariesCache {
-    pub(crate) const fn is_current(
+    pub(crate) fn is_current(
         &self,
         collections_rev: u64,
         watchlist_rev: u64,
         pool_rev: u64,
-        allow_override: bool,
+        visibility: VisibilityPolicy,
     ) -> bool {
         self.collections_rev == collections_rev
             && self.watchlist_rev == watchlist_rev
             && self.pool_rev == pool_rev
-            && self.allow_override == allow_override
+            && self.visibility == visibility
     }
 }
 
@@ -107,24 +107,24 @@ pub(crate) fn resolve_collection_members(
     collection: &Collection,
     pool_index: &std::collections::HashMap<&str, &MediaRef>,
     watchlist: &[WatchlistItem],
-    allow_override: bool,
+    visibility: VisibilityPolicy,
 ) -> Vec<MediaRef> {
     let mut resolved = Vec::new();
     for member in &collection.members {
         if let Some(pool_media) = pool_index.get(member.id.as_str()) {
-            if visibility_service::media_ref_is_visible(pool_media, allow_override) {
+            if visibility_service::media_ref_is_visible(pool_media, visibility) {
                 resolved.push((*pool_media).clone());
             }
             continue;
         }
         if let Some(item) = watchlist.iter().find(|item| item.id == member.id) {
-            if visibility_service::watchlist_item_is_visible(item, allow_override) {
+            if visibility_service::watchlist_item_is_visible(item, visibility) {
                 resolved.push(media_ref_from_snapshot(item, "Watchlist"));
             }
             continue;
         }
         let snapshot = WatchlistItem::from(member);
-        if visibility_service::watchlist_item_is_visible(&snapshot, allow_override) {
+        if visibility_service::watchlist_item_is_visible(&snapshot, visibility) {
             resolved.push(media_ref_from_snapshot(&snapshot, "Collection"));
         }
     }
@@ -143,13 +143,12 @@ pub(crate) fn collection_summaries(
     collections: &[Collection],
     pool_index: &std::collections::HashMap<&str, &MediaRef>,
     watchlist: &[WatchlistItem],
-    allow_override: bool,
+    visibility: VisibilityPolicy,
 ) -> Vec<CollectionSummary> {
     collections
         .iter()
         .map(|collection| {
-            let members =
-                resolve_collection_members(collection, pool_index, watchlist, allow_override);
+            let members = resolve_collection_members(collection, pool_index, watchlist, visibility);
             CollectionSummary {
                 id: collection.id.clone(),
                 name: collection.name.clone(),
@@ -295,27 +294,33 @@ mod tests {
             collections_rev: 3,
             watchlist_rev: 5,
             pool_rev: 7,
-            allow_override: false,
+            visibility: VisibilityPolicy::new(Visibility::Enforce),
             summaries: Vec::new(),
         };
         assert!(
-            cache.is_current(3, 5, 7, false),
+            cache.is_current(3, 5, 7, VisibilityPolicy::new(Visibility::Enforce)),
             "same collections/watchlist/pool revs + override hits"
         );
         assert!(
-            !cache.is_current(4, 5, 7, false),
+            !cache.is_current(4, 5, 7, VisibilityPolicy::new(Visibility::Enforce)),
             "collections reload must miss"
         );
         assert!(
-            !cache.is_current(3, 6, 7, false),
+            !cache.is_current(3, 6, 7, VisibilityPolicy::new(Visibility::Enforce)),
             "watchlist reload must miss"
         );
-        assert!(!cache.is_current(3, 5, 8, false), "pool change must miss");
         assert!(
-            !cache.is_current(3, 5, 7, true),
+            !cache.is_current(3, 5, 8, VisibilityPolicy::new(Visibility::Enforce)),
+            "pool change must miss"
+        );
+        assert!(
+            !cache.is_current(3, 5, 7, VisibilityPolicy::new(Visibility::Allow)),
             "admin override change must miss"
         );
-        assert!(!cache.is_current(2, 4, 6, true), "any other key must miss");
+        assert!(
+            !cache.is_current(2, 4, 6, VisibilityPolicy::new(Visibility::Allow)),
+            "any other key must miss"
+        );
     }
 
     #[test]
@@ -371,7 +376,12 @@ mod tests {
             added_at: 0,
         }];
 
-        let resolved = resolve_collection_members(&collection, &pool_index, &watchlist, false);
+        let resolved = resolve_collection_members(
+            &collection,
+            &pool_index,
+            &watchlist,
+            VisibilityPolicy::new(Visibility::Enforce),
+        );
         let titles: Vec<&str> = resolved.iter().map(|m| m.title.as_str()).collect();
         assert_eq!(titles, ["Pool Title", "Watchlist Title", "Snapshot Title"]);
         // Pool artwork wins; snapshot/watchlist fallbacks carry none.
@@ -386,7 +396,12 @@ mod tests {
 
         // The admin override shows the blocked snapshot member too
         // (and still never the blocked pool row's clean snapshot).
-        let resolved = resolve_collection_members(&collection, &pool_index, &watchlist, true);
+        let resolved = resolve_collection_members(
+            &collection,
+            &pool_index,
+            &watchlist,
+            VisibilityPolicy::new(Visibility::Allow),
+        );
         let titles: Vec<&str> = resolved.iter().map(|m| m.title.as_str()).collect();
         assert_eq!(
             titles,
@@ -456,7 +471,7 @@ mod tests {
             &[snapshot_first, blocked_first, empty],
             &pool_index,
             &[],
-            false,
+            VisibilityPolicy::new(Visibility::Enforce),
         );
         assert_eq!(summaries.len(), 3);
         assert_eq!(summaries[0].poster_path, None);

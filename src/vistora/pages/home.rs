@@ -36,7 +36,7 @@ use crate::vistora::services::library_service;
 use crate::vistora::services::ratings_service::RatingItem;
 use crate::vistora::services::recommender::{self, RatingSignal, WatchedSignal, WatchlistSignal};
 use crate::vistora::services::stats_service::{format_tracked_duration, StatsSnapshot};
-use crate::vistora::services::visibility_service::VisibilityPolicy;
+use crate::vistora::services::visibility_service::{Visibility, VisibilityPolicy};
 use crate::vistora::services::watchlist_service::WatchlistItem;
 use crate::vistora::services::{MediaKind, MediaRef};
 
@@ -1156,8 +1156,14 @@ mod tests {
         assert_eq!(signals[0].genres, ["Drama", "Sci-Fi"]);
         assert_eq!(signals[0].tmdb_id.as_deref(), Some("1399"));
         // End to end: no history at all, saved title excluded, pick kept.
-        let recs =
-            recommender::recommend(&[], &signals, &[], &pool, &[], &VisibilityPolicy::new(true));
+        let recs = recommender::recommend(
+            &[],
+            &signals,
+            &[],
+            &pool,
+            &[],
+            &VisibilityPolicy::new(Visibility::Allow),
+        );
         assert_eq!(
             recs.iter()
                 .map(|r| r.item.title.as_str())
@@ -1214,8 +1220,14 @@ mod tests {
         }];
         let signals = rating_signals(&ratings, &pool);
         assert_eq!(signals[0].genres, ["Drama"]);
-        let recs =
-            recommender::recommend(&[], &[], &signals, &pool, &[], &VisibilityPolicy::new(true));
+        let recs = recommender::recommend(
+            &[],
+            &[],
+            &signals,
+            &pool,
+            &[],
+            &VisibilityPolicy::new(Visibility::Allow),
+        );
         assert_eq!(
             recs.iter()
                 .map(|r| r.item.title.as_str())
@@ -1267,8 +1279,14 @@ mod tests {
             media("Similar Pick", &["Drama", "Thriller"]),
         ];
         let signals = history_signals(&[history_item("Anchor Film")], &pool);
-        let recs =
-            recommender::recommend(&signals, &[], &[], &pool, &[], &VisibilityPolicy::new(true));
+        let recs = recommender::recommend(
+            &signals,
+            &[],
+            &[],
+            &pool,
+            &[],
+            &VisibilityPolicy::new(Visibility::Allow),
+        );
         let titles: Vec<&str> = recs.iter().map(|r| r.item.title.as_str()).collect();
         assert_eq!(titles, ["Similar Pick"]);
         assert_eq!(recs[0].reason, "Because you watched Anchor Film");

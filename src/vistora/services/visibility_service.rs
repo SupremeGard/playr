@@ -9,8 +9,9 @@
 //!
 //! Filtering is display-only: persisted rows are never deleted. The
 //! predicates are fail-closed, and the admin override — derived from
-//! the environment at the call sites and passed in as a `bool` —
-//! lifts the denylisted/blank directions when it allows.
+//! the environment at the call sites and threaded as a
+//! [`Visibility`] mode — lifts the denylisted/blank directions when
+//! it allows.
 
 use super::collections_service::Collection;
 use super::history_service::HistoryItem;
@@ -19,38 +20,60 @@ use super::ratings_service::RatingItem;
 use super::watchlist_service::WatchlistItem;
 use super::MediaRef;
 
-/// Display-moderation policy: the captured admin-override flag plus
+/// Whether display moderation is enforced or the admin override
+/// lifts it: the semantic replacement for a bare `visibility.allows_override()`
+/// boolean, so a call site reads `Visibility::Allow` instead of an
+/// unreadable `true`. Fail-closed by construction: [`Visibility::Enforce`]
+/// is the default.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Visibility {
+    /// Fail-closed: denylisted, blank, and tainted rows are hidden.
+    #[default]
+    Enforce,
+    /// The env-derived admin override lifts display filtering.
+    Allow,
+}
+
+/// Display-moderation policy: the captured admin-override mode plus
 /// the predicates it governs (issue #83). Constructed from the
 /// environment at call sites ([`VisibilityPolicy::from_env`]) or
-/// explicitly in tests; the flag is never persisted and user
+/// explicitly in tests; the mode is never persisted and user
 /// settings cannot set it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct VisibilityPolicy {
-    /// Whether the env-derived admin override lifts filtering.
-    allow_override: bool,
+    mode: Visibility,
 }
 
 impl VisibilityPolicy {
-    /// Wrap a captured `crate::moderation::admin_override` flag.
-    pub const fn new(allow_override: bool) -> Self {
-        Self { allow_override }
+    /// Wrap an explicit [`Visibility`] mode.
+    pub const fn new(mode: Visibility) -> Self {
+        Self { mode }
     }
 
-    /// Capture the flag from the environment at the call site.
+    /// Capture the mode from the environment at the call site.
     pub fn from_env() -> Self {
-        Self::new(crate::moderation::admin_override())
+        Self::new(if crate::moderation::admin_override() {
+            Visibility::Allow
+        } else {
+            Visibility::Enforce
+        })
+    }
+
+    /// Whether the admin override lifts filtering under this policy.
+    const fn allows_override(self) -> bool {
+        matches!(self.mode, Visibility::Allow)
     }
 
     /// Whether a [`MediaRef`] row may be shown under this policy.
     pub fn media_ref_is_visible(&self, media: &MediaRef) -> bool {
-        media_ref_is_visible(media, self.allow_override)
+        media_ref_is_visible(media, *self)
     }
 
     /// Play-path gate (#83): override lifts; otherwise only an
     /// `Allow` verdict passes (blocked and uncertain both refuse).
     /// `target` is an extra text alongside title/source.
     pub fn play_path_allowed(&self, title: &str, target: &str, source: Option<&str>) -> bool {
-        self.allow_override
+        self.allows_override()
             || crate::moderation::check(title, &[target], source)
                 == crate::moderation::Verdict::Allow
     }
@@ -58,9 +81,9 @@ impl VisibilityPolicy {
 
 /// Whether a [`MediaRef`] row may be shown: title + source label,
 /// with overview/genres/cast, the play target and the poster path as
-/// extra texts (all already on the row). `allow_override` must be the
-/// captured `crate::moderation::admin_override` flag.
-pub fn media_ref_is_visible(media: &MediaRef, allow_override: bool) -> bool {
+/// extra texts (all already on the row). `visibility` must be the
+/// captured display policy (see [`VisibilityPolicy::from_env`]).
+pub fn media_ref_is_visible(media: &MediaRef, visibility: VisibilityPolicy) -> bool {
     let genres = media.genres.join(" ");
     let poster = media
         .poster_path
@@ -81,101 +104,132 @@ pub fn media_ref_is_visible(media: &MediaRef, allow_override: bool) -> bool {
         &media.title,
         &extras,
         Some(&media.source_label),
-        allow_override,
+        visibility.allows_override(),
     )
 }
 
 /// Drop every [`MediaRef`] row failing [`media_ref_is_visible`].
-pub fn retain_visible_media_refs(items: &mut Vec<MediaRef>, allow_override: bool) {
-    items.retain(|item| media_ref_is_visible(item, allow_override));
+pub fn retain_visible_media_refs(items: &mut Vec<MediaRef>, visibility: VisibilityPolicy) {
+    items.retain(|item| media_ref_is_visible(item, visibility));
 }
 
 /// Whether a TMDB trending/search row may be shown: title, with the
-/// overview and cast as extra texts. `allow_override` must be the
-/// captured `crate::moderation::admin_override` flag.
-pub fn tmdb_title_is_visible(title: &TmdbTitle, allow_override: bool) -> bool {
+/// overview and cast as extra texts. `visibility` must be the
+/// captured display policy (see [`VisibilityPolicy::from_env`]).
+pub fn tmdb_title_is_visible(title: &TmdbTitle, visibility: VisibilityPolicy) -> bool {
     let mut extras: Vec<&str> = vec![title.overview.as_str()];
     extras.extend(title.cast.iter().map(String::as_str));
     if let Some(poster) = title.poster_url.as_deref() {
         extras.push(poster);
     }
-    crate::moderation::is_visible_with_override(&title.title, &extras, Some("TMDB"), allow_override)
+    crate::moderation::is_visible_with_override(
+        &title.title,
+        &extras,
+        Some("TMDB"),
+        visibility.allows_override(),
+    )
 }
 
 /// Whether a history row may be shown: title only (history stores no
 /// source), with the episode label as an extra text when present.
-pub fn history_item_is_visible(item: &HistoryItem, allow_override: bool) -> bool {
+pub fn history_item_is_visible(item: &HistoryItem, visibility: VisibilityPolicy) -> bool {
     let extras: &[&str] = match item.episode_label.as_deref() {
         Some(label) => &[label],
         None => &[],
     };
-    crate::moderation::is_visible_with_override(&item.title, extras, None, allow_override)
+    crate::moderation::is_visible_with_override(
+        &item.title,
+        extras,
+        None,
+        visibility.allows_override(),
+    )
 }
 
 /// Drop every history row failing [`history_item_is_visible`]
 /// (display-only: the history file keeps its rows).
-pub fn retain_visible_history_items(items: &mut Vec<HistoryItem>, allow_override: bool) {
-    items.retain(|item| history_item_is_visible(item, allow_override));
+pub fn retain_visible_history_items(items: &mut Vec<HistoryItem>, visibility: VisibilityPolicy) {
+    items.retain(|item| history_item_is_visible(item, visibility));
 }
 
 /// Whether a watchlist row may be shown: title, with the stored play
 /// target as an extra text when present (no source label is stored).
-pub fn watchlist_item_is_visible(item: &WatchlistItem, allow_override: bool) -> bool {
+pub fn watchlist_item_is_visible(item: &WatchlistItem, visibility: VisibilityPolicy) -> bool {
     let extras: Vec<&str> = item.play_target.iter().map(String::as_str).collect();
-    crate::moderation::is_visible_with_override(&item.title, &extras, None, allow_override)
+    crate::moderation::is_visible_with_override(
+        &item.title,
+        &extras,
+        None,
+        visibility.allows_override(),
+    )
 }
 
 /// Drop every watchlist row failing [`watchlist_item_is_visible`]
 /// (display-only: the watchlist file keeps its entries).
-pub fn retain_visible_watchlist_items(items: &mut Vec<WatchlistItem>, allow_override: bool) {
-    items.retain(|item| watchlist_item_is_visible(item, allow_override));
+pub fn retain_visible_watchlist_items(
+    items: &mut Vec<WatchlistItem>,
+    visibility: VisibilityPolicy,
+) {
+    items.retain(|item| watchlist_item_is_visible(item, visibility));
 }
 
 /// The watchlist rows to display from a freshly loaded vec; entries
 /// filtered out here stay on disk untouched.
 pub fn visible_watchlist_items(
     mut items: Vec<WatchlistItem>,
-    allow_override: bool,
+    visibility: VisibilityPolicy,
 ) -> Vec<WatchlistItem> {
-    retain_visible_watchlist_items(&mut items, allow_override);
+    retain_visible_watchlist_items(&mut items, visibility);
     items
 }
 
 /// Whether a rating row may be shown (and its title used as a
 /// recommendation anchor, issue #65): title, with the stored play
 /// target as an extra text when present — the watchlist predicate.
-pub fn rating_item_is_visible(item: &RatingItem, allow_override: bool) -> bool {
+pub fn rating_item_is_visible(item: &RatingItem, visibility: VisibilityPolicy) -> bool {
     let extras: Vec<&str> = item.play_target.iter().map(String::as_str).collect();
-    crate::moderation::is_visible_with_override(&item.title, &extras, None, allow_override)
+    crate::moderation::is_visible_with_override(
+        &item.title,
+        &extras,
+        None,
+        visibility.allows_override(),
+    )
 }
 
 /// Drop every rating row failing [`rating_item_is_visible`]
 /// (display-only: the ratings file keeps its entries).
-pub fn retain_visible_rating_items(items: &mut Vec<RatingItem>, allow_override: bool) {
-    items.retain(|item| rating_item_is_visible(item, allow_override));
+pub fn retain_visible_rating_items(items: &mut Vec<RatingItem>, visibility: VisibilityPolicy) {
+    items.retain(|item| rating_item_is_visible(item, visibility));
 }
 
 /// The rating rows to display from a freshly loaded vec; entries
 /// filtered out here stay on disk untouched.
-pub fn visible_rating_items(mut items: Vec<RatingItem>, allow_override: bool) -> Vec<RatingItem> {
-    retain_visible_rating_items(&mut items, allow_override);
+pub fn visible_rating_items(
+    mut items: Vec<RatingItem>,
+    visibility: VisibilityPolicy,
+) -> Vec<RatingItem> {
+    retain_visible_rating_items(&mut items, visibility);
     items
 }
 
 /// Whether a collection's own name may be shown (issue #59): user
 /// labels get the same display filtering as every other title text,
 /// on the name alone (members are filtered individually at resolve).
-pub fn collection_is_visible(collection: &Collection, allow_override: bool) -> bool {
-    crate::moderation::is_visible_with_override(&collection.name, &[], None, allow_override)
+pub fn collection_is_visible(collection: &Collection, visibility: VisibilityPolicy) -> bool {
+    crate::moderation::is_visible_with_override(
+        &collection.name,
+        &[],
+        None,
+        visibility.allows_override(),
+    )
 }
 
 /// Drop every collection whose name fails [`collection_is_visible`]
 /// (display-only: the collections file keeps its entries).
 pub fn visible_collections(
     mut collections: Vec<Collection>,
-    allow_override: bool,
+    visibility: VisibilityPolicy,
 ) -> Vec<Collection> {
-    collections.retain(|collection| collection_is_visible(collection, allow_override));
+    collections.retain(|collection| collection_is_visible(collection, visibility));
     collections
 }
 
@@ -213,7 +267,7 @@ mod tests {
             media_ref("Clean Title 2024", "Catalog", "a pornographic description"),
             media_ref("Hot.Porn.Stars.XXX.2023", "Catalog", ""),
         ];
-        retain_visible_media_refs(&mut items, false);
+        retain_visible_media_refs(&mut items, VisibilityPolicy::new(Visibility::Enforce));
         let titles: Vec<&str> = items.iter().map(|item| item.title.as_str()).collect();
         assert_eq!(titles, ["Sintel"]);
 
@@ -222,7 +276,7 @@ mod tests {
             media_ref("  ", "Catalog", ""),
             media_ref("Hot.Porn.Stars.XXX.2023", "PornHub mirror", "pornographic"),
         ];
-        retain_visible_media_refs(&mut items, true);
+        retain_visible_media_refs(&mut items, VisibilityPolicy::new(Visibility::Allow));
         assert_eq!(items.len(), 2);
     }
 
@@ -237,7 +291,7 @@ mod tests {
             media_ref("Dune: Part Two", "Catalog", "A wholesome epic."),
             media_ref("Hot.Porn.Stars.XXX.2023", "Catalog", ""),
         ];
-        retain_visible_media_refs(&mut items, false);
+        retain_visible_media_refs(&mut items, VisibilityPolicy::new(Visibility::Enforce));
         let titles: Vec<&str> = items.iter().map(|item| item.title.as_str()).collect();
         assert_eq!(titles, ["Dune: Part Two"]);
     }
@@ -288,7 +342,7 @@ mod tests {
                 play_count: 0,
             },
         ];
-        retain_visible_history_items(&mut items, false);
+        retain_visible_history_items(&mut items, VisibilityPolicy::new(Visibility::Enforce));
         let titles: Vec<&str> = items.iter().map(|item| item.title.as_str()).collect();
         assert_eq!(titles, ["Sintel"]);
 
@@ -306,7 +360,7 @@ mod tests {
             watched_secs: 0,
             play_count: 0,
         }];
-        retain_visible_history_items(&mut items, true);
+        retain_visible_history_items(&mut items, VisibilityPolicy::new(Visibility::Allow));
         assert_eq!(items.len(), 1);
     }
 
@@ -331,12 +385,12 @@ mod tests {
                 Some("https://pornhub.example/watch"),
             ),
         ];
-        retain_visible_watchlist_items(&mut items, false);
+        retain_visible_watchlist_items(&mut items, VisibilityPolicy::new(Visibility::Enforce));
         let ids: Vec<&str> = items.iter().map(|item| item.id.as_str()).collect();
         assert_eq!(ids, ["clean"]);
 
         let mut items = vec![item("blank", "", None)];
-        retain_visible_watchlist_items(&mut items, true);
+        retain_visible_watchlist_items(&mut items, VisibilityPolicy::new(Visibility::Allow));
         assert_eq!(items.len(), 1);
     }
 
@@ -354,7 +408,7 @@ mod tests {
                 collection("a", "Sintel Picks"),
                 collection("b", "Hot.Porn.Stars.XXX.2023"),
             ],
-            false,
+            VisibilityPolicy::new(Visibility::Enforce),
         );
         let ids: Vec<&str> = visible.iter().map(|c| c.id.as_str()).collect();
         assert_eq!(ids, ["a"]);
@@ -365,7 +419,7 @@ mod tests {
                 collection("a", "Sintel Picks"),
                 collection("b", "Hot.Porn.Stars.XXX.2023"),
             ],
-            true,
+            VisibilityPolicy::new(Visibility::Allow),
         );
         assert_eq!(visible.len(), 2);
     }
@@ -386,52 +440,64 @@ mod tests {
         };
         assert!(tmdb_title_is_visible(
             &title("Sintel", "A wholesome short film.", &["Cast Member"]),
-            false
+            VisibilityPolicy::new(Visibility::Enforce)
         ));
-        assert!(!tmdb_title_is_visible(&title("", "", &[]), false));
+        assert!(!tmdb_title_is_visible(
+            &title("", "", &[]),
+            VisibilityPolicy::new(Visibility::Enforce)
+        ));
         assert!(!tmdb_title_is_visible(
             &title("Clean Title 2024", "a pornographic description", &[]),
-            false
+            VisibilityPolicy::new(Visibility::Enforce)
         ));
         assert!(!tmdb_title_is_visible(
             &title("Clean Title 2024", "wholesome", &["PornHub Star"]),
-            false
+            VisibilityPolicy::new(Visibility::Enforce)
         ));
-        assert!(tmdb_title_is_visible(&title("", "pornographic", &[]), true));
+        assert!(tmdb_title_is_visible(
+            &title("", "pornographic", &[]),
+            VisibilityPolicy::new(Visibility::Allow)
+        ));
     }
 
     #[test]
     fn visibility_policy_media_ref_honours_the_captured_override() {
         let blank = media_ref("  ", "Catalog", "");
-        assert!(VisibilityPolicy::new(true).media_ref_is_visible(&blank));
-        assert!(!VisibilityPolicy::new(false).media_ref_is_visible(&blank));
+        assert!(VisibilityPolicy::new(Visibility::Allow).media_ref_is_visible(&blank));
+        assert!(!VisibilityPolicy::new(Visibility::Enforce).media_ref_is_visible(&blank));
     }
 
     #[test]
     fn visibility_policy_play_path_allowed_requires_an_allow_verdict_without_override() {
         // The admin override lifts the gate even for a denylisted title.
-        assert!(VisibilityPolicy::new(true).play_path_allowed(
+        assert!(VisibilityPolicy::new(Visibility::Allow).play_path_allowed(
             "Hot.Porn.Stars.XXX.2023",
             "Sintel",
             Some("Catalog"),
         ));
         // Clean title + clean target passes without the override.
-        assert!(VisibilityPolicy::new(false).play_path_allowed(
-            "Sintel",
-            "Sintel",
-            Some("Catalog")
-        ));
+        assert!(
+            VisibilityPolicy::new(Visibility::Enforce).play_path_allowed(
+                "Sintel",
+                "Sintel",
+                Some("Catalog")
+            )
+        );
         // A denylisted title refuses ...
-        assert!(!VisibilityPolicy::new(false).play_path_allowed(
-            "Hot.Porn.Stars.XXX.2023",
-            "Sintel",
-            Some("Catalog"),
-        ));
+        assert!(
+            !VisibilityPolicy::new(Visibility::Enforce).play_path_allowed(
+                "Hot.Porn.Stars.XXX.2023",
+                "Sintel",
+                Some("Catalog"),
+            )
+        );
         // ... and so does a clean title with a denylisted play target.
-        assert!(!VisibilityPolicy::new(false).play_path_allowed(
-            "Sintel",
-            "Hot.Porn.Stars.XXX.2023",
-            Some("Catalog"),
-        ));
+        assert!(
+            !VisibilityPolicy::new(Visibility::Enforce).play_path_allowed(
+                "Sintel",
+                "Hot.Porn.Stars.XXX.2023",
+                Some("Catalog"),
+            )
+        );
     }
 }
