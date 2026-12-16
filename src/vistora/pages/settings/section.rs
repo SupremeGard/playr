@@ -13,6 +13,7 @@ use gpui_kit::{
 
 use crate::vistora::components::sidebar::SelectHandler;
 use crate::vistora::navigation::Page;
+use crate::vistora::services::settings_service::UserSettings;
 
 use super::SettingsHandler;
 
@@ -291,9 +292,8 @@ fn frame_heading_block(cx: &mut App) -> impl IntoElement {
     reason = "one pill per retained row; the wiring is the point of this helper"
 )]
 pub(super) fn frame_heading_and_panels(
-    quality_label: String,
+    settings: &UserSettings,
     on_cycle_quality: SettingsHandler,
-    subtitle_pill_label: String,
     subtitle_anchor: ScrollAnchor,
     subtitle_input: Entity<InputState>,
     library_anchor: ScrollAnchor,
@@ -303,6 +303,21 @@ pub(super) fn frame_heading_and_panels(
     on_select_page: SelectHandler,
     cx: &mut App,
 ) -> impl IntoElement {
+    // Frame quality display (issue #80 B7f): `AUTO` iff the stored
+    // cap is the best-available variant (`quality_cap: None`, the
+    // old "Best available" label); a cap renders caps-transformed.
+    let quality_label = settings.quality_cap.map_or_else(
+        || "AUTO".to_string(),
+        |cap| format!("{cap}p cap").to_uppercase(),
+    );
+    // Derived Subtitles pill (B6 A4): the retained subtitle-language
+    // field's current value, caps-transformed; blank reads `OFF`.
+    let subtitle_value = subtitle_input.read(cx).value().trim().to_string();
+    let subtitle_pill_label = if subtitle_value.is_empty() {
+        "OFF".to_string()
+    } else {
+        subtitle_value.to_uppercase()
+    };
     let quality_on_click = on_cycle_quality.clone();
     let on_cycle_quality_pill =
         move |_event: &gpui_kit::ClickEvent, window: &mut Window, cx: &mut App| {

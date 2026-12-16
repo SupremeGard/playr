@@ -216,7 +216,7 @@ pub(super) fn render_storage_section(
     if let Some(confirm) = section.confirm {
         body = body.child(storage_confirm_panel(section, confirm, cx));
     }
-    body
+    section::retained_panel(cx).child(body)
 }
 
 #[cfg(test)]
