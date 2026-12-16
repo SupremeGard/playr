@@ -12,9 +12,10 @@
 //! `setup_doctor` (`setup`/`doctor`), `moderation` (fail-closed
 //! refusals), `library` (local-first matching), and `common`
 //! (the shared fake-binary/loopback harness). All modules form
-//! one integration-test binary, so test names keep their
-//! `cli::<area>::<name>` shape and process-global env handling
-//! is unchanged from the pre-split suite.
+//! one integration-test binary, so each test keeps its exact
+//! function name under its area module (`<area>::<name>` in
+//! libtest output) and process-global env handling is unchanged
+//! from the pre-split suite.
 
 #[path = "cli/classify.rs"]
 mod classify;
