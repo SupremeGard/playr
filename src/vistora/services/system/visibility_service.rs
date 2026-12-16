@@ -9,7 +9,7 @@
 //!
 //! Filtering is display-only: persisted rows are never deleted. The
 //! predicates are fail-closed, and the admin override — derived from
-//! the environment at the call sites and threaded as a
+//! the environment once at shell construction and threaded as a
 //! [`Visibility`] mode — lifts the denylisted/blank directions when
 //! it allows.
 
@@ -35,10 +35,10 @@ pub(crate) enum Visibility {
 }
 
 /// Display-moderation policy: the captured admin-override mode plus
-/// the predicates it governs (issue #83). Constructed from the
-/// environment at call sites ([`VisibilityPolicy::from_env`]) or
-/// explicitly in tests; the mode is never persisted and user
-/// settings cannot set it.
+/// the predicates it governs (issue #83). Captured from the
+/// environment once at shell construction
+/// ([`VisibilityPolicy::from_env`]) or explicitly in tests; the mode
+/// is never persisted and user settings cannot set it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct VisibilityPolicy {
     mode: Visibility,
@@ -50,7 +50,9 @@ impl VisibilityPolicy {
         Self { mode }
     }
 
-    /// Capture the mode from the environment at the call site.
+    /// Capture the mode from the environment. The shell calls this
+    /// exactly once (at construction) and threads the copy inward;
+    /// this is the single env-capture boundary (issue #83).
     pub fn from_env() -> Self {
         Self::new(if crate::moderation::admin_override() {
             Visibility::Allow
@@ -62,6 +64,20 @@ impl VisibilityPolicy {
     /// Whether the admin override lifts filtering under this policy.
     const fn allows_override(self) -> bool {
         matches!(self.mode, Visibility::Allow)
+    }
+
+    /// Whether an adult-content request may take effect under this
+    /// policy: exactly the admin override (the enum-to-bool
+    /// conversion stays here, inside the service; issue #83).
+    pub const fn allow_adult(self) -> bool {
+        self.allows_override()
+    }
+
+    /// Whether the safe filter is engaged under this policy: the
+    /// negation of the admin override, so `Enforce` (fail-closed)
+    /// always engages it (issue #83).
+    pub const fn safe_filter(self) -> bool {
+        !self.allows_override()
     }
 
     /// Whether a [`MediaRef`] row may be shown under this policy.
@@ -474,6 +490,19 @@ mod tests {
         let blank = media_ref("  ", "Catalog", "");
         assert!(VisibilityPolicy::new(Visibility::Allow).media_ref_is_visible(&blank));
         assert!(!VisibilityPolicy::new(Visibility::Enforce).media_ref_is_visible(&blank));
+    }
+
+    #[test]
+    fn visibility_policy_derivations_are_fail_closed_without_override() {
+        // Issue #83: the shell derives its two bool boundaries from
+        // the captured policy; Enforce (the default) must engage the
+        // safe filter and refuse adult requests, Allow inverts both.
+        let enforce = VisibilityPolicy::new(Visibility::Enforce);
+        assert!(enforce.safe_filter());
+        assert!(!enforce.allow_adult());
+        let allow = VisibilityPolicy::new(Visibility::Allow);
+        assert!(!allow.safe_filter());
+        assert!(allow.allow_adult());
     }
 
     #[test]
