@@ -6713,7 +6713,11 @@ impl VistoraView {
                 let state_dir = crate::backup::default_state_dir_for_profile(ctx.slug());
                 let source = self.backup_path_from_input(&ctx, cx);
                 self.spawn_storage_op(cx, true, move || {
-                    storage_service::import_from(&state_dir, &source, true)
+                    storage_service::import_from(
+                        &state_dir,
+                        &source,
+                        crate::backup::ImportMode::Overwrite,
+                    )
                 });
             }
         }
