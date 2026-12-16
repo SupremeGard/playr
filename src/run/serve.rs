@@ -90,7 +90,14 @@ pub(super) fn magnet(
     }
 
     let parsed = crate::embedded::parse_magnet(target)?;
-    crate::embedded::ensure_vpn(cli.vpn_iface.as_deref(), cli.allow_no_vpn)?;
+    crate::embedded::ensure_vpn(
+        cli.vpn_iface.as_deref(),
+        if cli.allow_no_vpn {
+            crate::embedded::VpnPolicy::AllowAbsent
+        } else {
+            crate::embedded::VpnPolicy::Required
+        },
+    )?;
     crate::embedded::play_magnet(
         player,
         target,
@@ -112,7 +119,11 @@ pub(super) fn magnet(
             initial_peers: None,
             disable_dht: false,
             vpn_iface: cli.vpn_iface.as_deref(),
-            allow_no_vpn: cli.allow_no_vpn,
+            vpn_policy: if cli.allow_no_vpn {
+                crate::embedded::VpnPolicy::AllowAbsent
+            } else {
+                crate::embedded::VpnPolicy::Required
+            },
         },
     )
 }
@@ -283,7 +294,14 @@ fn serve_magnet_run(
     }
 
     let parsed = crate::embedded::parse_magnet(target)?;
-    crate::embedded::ensure_vpn(cli.vpn_iface.as_deref(), cli.allow_no_vpn)?;
+    crate::embedded::ensure_vpn(
+        cli.vpn_iface.as_deref(),
+        if cli.allow_no_vpn {
+            crate::embedded::VpnPolicy::AllowAbsent
+        } else {
+            crate::embedded::VpnPolicy::Required
+        },
+    )?;
     let served = crate::embedded::serve_magnet(
         target,
         &parsed.infohash,
@@ -293,7 +311,11 @@ fn serve_magnet_run(
             file_hint,
             keep: cli.keep,
             vpn_iface: cli.vpn_iface.as_deref(),
-            allow_no_vpn: cli.allow_no_vpn,
+            vpn_policy: if cli.allow_no_vpn {
+                crate::embedded::VpnPolicy::AllowAbsent
+            } else {
+                crate::embedded::VpnPolicy::Required
+            },
         },
     )?;
     // The server is live before anything reaches stdout: a caller

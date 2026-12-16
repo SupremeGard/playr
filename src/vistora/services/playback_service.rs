@@ -18,6 +18,7 @@
 use std::thread;
 
 use crate::cli::Cli;
+use crate::embedded::VpnPolicy;
 
 use super::playback_decision::{assess, CompatStatus};
 
@@ -133,9 +134,9 @@ pub struct ServeRequest {
     /// Optional exact VPN interface name (`--vpn-iface`) for the
     /// fail-closed VPN gate, as in [`PlayRequest::vpn_iface`].
     pub vpn_iface: Option<String>,
-    /// Bypass the fail-closed VPN gate (`--allow-no-vpn`). The UI
-    /// never sets this; it exists for headless probes/tests.
-    pub allow_no_vpn: bool,
+    /// VPN gate policy (`--allow-no-vpn`). The UI never bypasses;
+    /// it exists for headless probes/tests.
+    pub vpn_policy: VpnPolicy,
     /// Resolve and download a torrent subtitle for the integrated
     /// player (converted to WebVTT before reporting). The GUI sets
     /// this; CLI `--serve` never does.
@@ -157,7 +158,7 @@ impl ServeRequest {
             target: target.into(),
             title: title.into(),
             vpn_iface: None,
-            allow_no_vpn: false,
+            vpn_policy: VpnPolicy::Required,
             include_subtitles: false,
             subtitle_lang: None,
             subtitle_pick: None,
@@ -179,9 +180,9 @@ pub struct ServeTitleRequest {
     /// Optional exact VPN interface name (`--vpn-iface`) for the
     /// fail-closed VPN gate, as in [`PlayRequest::vpn_iface`].
     pub vpn_iface: Option<String>,
-    /// Bypass the fail-closed VPN gate (`--allow-no-vpn`). The UI
-    /// never sets this; it exists for headless probes/tests.
-    pub allow_no_vpn: bool,
+    /// VPN gate policy (`--allow-no-vpn`). The UI never bypasses;
+    /// it exists for headless probes/tests.
+    pub vpn_policy: VpnPolicy,
     /// Request to disable the safe (adult) filter for this resolution
     /// (`--allow-adult`); it only takes effect under the admin env
     /// override (see `crate::moderation::effective_allow_adult`),
@@ -206,7 +207,7 @@ impl ServeTitleRequest {
             title: title.into(),
             quality_cap: None,
             vpn_iface: None,
-            allow_no_vpn: false,
+            vpn_policy: VpnPolicy::Required,
             allow_adult: false,
             include_subtitles: false,
             subtitle_lang: None,
@@ -405,7 +406,7 @@ pub fn play(request: PlayRequest, on_done: impl FnOnce(PlaybackEvent) + Send + '
 /// lifetime: the caller receives only the served URL and a
 /// [`ServeCloseHandle`], and the thread closes the session when that
 /// handle is closed or dropped. The VPN gate is fail-closed unless
-/// the request opts in with `allow_no_vpn`, matching the external
+/// the request opts in with `VpnPolicy::AllowAbsent`, matching the external
 /// magnet path (the UI never opts in).
 pub fn serve_magnet(request: ServeRequest, on_done: impl FnOnce(ServeOutcome) + Send + 'static) {
     thread::spawn(move || {
@@ -419,7 +420,7 @@ pub fn serve_magnet(request: ServeRequest, on_done: impl FnOnce(ServeOutcome) + 
         match start_served_magnet(
             &request.target,
             request.vpn_iface.as_deref(),
-            request.allow_no_vpn,
+            request.vpn_policy,
             None,
             None,
             &subtitles,
@@ -449,7 +450,7 @@ enum ServeAttemptError {
 fn start_served_magnet(
     magnet: &str,
     vpn_iface: Option<&str>,
-    allow_no_vpn: bool,
+    vpn_policy: VpnPolicy,
     season: Option<u32>,
     episode: Option<u32>,
     subtitles: &crate::embedded::ServeSubtitleOptions<'_>,
@@ -458,7 +459,7 @@ fn start_served_magnet(
     let parsed = crate::embedded::parse_magnet(magnet)
         .map_err(|error| ServeAttemptError::Retry(error.to_string()))?;
     if !*vpn_checked {
-        crate::embedded::ensure_vpn(vpn_iface, allow_no_vpn)
+        crate::embedded::ensure_vpn(vpn_iface, vpn_policy)
             .map_err(|error| ServeAttemptError::Fatal(error.to_string()))?;
         *vpn_checked = true;
     }
@@ -471,7 +472,7 @@ fn start_served_magnet(
             file_hint: None,
             keep: false,
             vpn_iface,
-            allow_no_vpn,
+            vpn_policy,
         },
         subtitles,
     )
@@ -626,7 +627,7 @@ pub fn serve_title(
             season,
             episode,
             request.vpn_iface.as_deref(),
-            request.allow_no_vpn,
+            request.vpn_policy,
             context.allow_adult,
             &subtitles,
             &mut vpn_checked,
@@ -665,7 +666,7 @@ pub fn serve_title(
                     season,
                     episode,
                     request.vpn_iface.as_deref(),
-                    request.allow_no_vpn,
+                    request.vpn_policy,
                     context.allow_adult,
                     &subtitles,
                     &mut vpn_checked,
@@ -778,7 +779,7 @@ fn try_hits(
     season: Option<u32>,
     episode: Option<u32>,
     vpn_iface: Option<&str>,
-    allow_no_vpn: bool,
+    vpn_policy: VpnPolicy,
     allow_adult: bool,
     subtitles: &crate::embedded::ServeSubtitleOptions<'_>,
     vpn_checked: &mut bool,
@@ -792,7 +793,7 @@ fn try_hits(
             season,
             episode,
             vpn_iface,
-            allow_no_vpn,
+            vpn_policy,
             allow_adult,
             subtitles,
             vpn_checked,
@@ -848,7 +849,7 @@ fn try_hit(
     season: Option<u32>,
     episode: Option<u32>,
     vpn_iface: Option<&str>,
-    allow_no_vpn: bool,
+    vpn_policy: VpnPolicy,
     allow_adult: bool,
     subtitles: &crate::embedded::ServeSubtitleOptions<'_>,
     vpn_checked: &mut bool,
@@ -876,7 +877,7 @@ fn try_hit(
         match start_served_magnet(
             &source.url,
             vpn_iface,
-            allow_no_vpn,
+            vpn_policy,
             season,
             episode,
             subtitles,
