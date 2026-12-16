@@ -15,11 +15,6 @@ max_lines = 1560
 issue = 99
 
 [[file]]
-path = "src/vistora/pages/settings.rs"
-max_lines = 1359
-issue = 100
-
-[[file]]
 path = "tests/cli.rs"
 max_lines = 2642
 issue = 101
@@ -360,27 +355,26 @@ issue = 109
 
 [[function]]
 path = "src/vistora/pages/settings.rs"
-name = "frame_heading_and_panels"
-max_args = 11
-issue = 100
-
-[[function]]
-path = "src/vistora/pages/settings.rs"
 name = "render"
-max_lines = 119
 max_args = 22
 issue = 100
 
 [[function]]
-path = "src/vistora/pages/settings.rs"
+path = "src/vistora/pages/settings/pin.rs"
 name = "render_pin_gate"
 max_args = 7
 issue = 100
 
 [[function]]
-path = "src/vistora/pages/settings.rs"
+path = "src/vistora/pages/settings/playback.rs"
 name = "retained_playback_panel"
 max_args = 11
+issue = 100
+
+[[function]]
+path = "src/vistora/pages/settings/section.rs"
+name = "frame_heading_and_panels"
+max_args = 10
 issue = 100
 
 [[function]]
