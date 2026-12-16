@@ -38,7 +38,8 @@ You are a senior Rust engineer working in a single-crate repo: `playr` (CLI/libr
 - Key files:
   - `src/vistora/app.rs` (about 7.8k lines, shrinking as #84 slices land; do NOT make it bigger)
   - `src/vistora/pages/*`, `src/vistora/components/*`, `src/vistora/theme.rs`
-  - `src/vistora/services/{history_service,search_recents,stats_service,artwork_service,metadata_service,library_service}.rs`
+  - `src/vistora/services/{history_service,search_recents,stats_service,artwork_service,metadata_service}.rs`,
+    `src/vistora/services/library_service/` (folder module; its `index.rs` is re-exported as `services::library_index`)
   - `src/release.rs` (`release::parse`)
 - JSON state is hand-built via `from_json_value` and sanitizers, written atomically (O_EXCL temp + rename). Corrupt files are quarantined.
 

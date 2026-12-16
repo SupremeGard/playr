@@ -22,10 +22,10 @@ spawning (yt-dlp/player/ffmpeg) and filesystem walks all block the caller.
 | `library.rs` | `directories()` (`--library`/`PLAYR_LIBRARY`/`~/Videos|Movies|Downloads`), filename scoring walk | filesystem |
 | `history.rs` | JSON dedup history, `latest()`, resume positions, subtitle prefs | filesystem (tiny) |
 | `tvmaze.rs` | show/episode metadata, season rollover for `--next`, 7-day disk cache | network (cached) |
-| `embedded.rs` + `embedded/` submodules | librqbit magnet playback over a localhost range server; **VPN fail-closed gate `ensure_vpn`** (split into magnet/VPN/pick/range/session/subtitle-pick modules) | network+process, owns a tokio runtime |
+| `embedded.rs` + `embedded/` submodules | librqbit magnet playback over a localhost range server; **VPN fail-closed gate `ensure_vpn`** (split into magnet/VPN/pick/range/session/subtitle/subtitle-pick modules) | network+process, owns a tokio runtime |
 | `player.rs` | `Player::parse/build*/play*` (VLC/mpv), mpv-IPC position capture | process (blocks until exit) |
 | `ytdlp.rs` / `tools.rs` | yt-dlp probe/fetch/download; managed checksum-verified tool copies | process+network |
-| `run.rs` | CLI orchestration (`run(cli)`), the only sanctioned playback path today | everything |
+| `run.rs` + `run/` submodules | CLI orchestration (`run(cli)` dispatch in `run.rs`; setup/doctor/history/find/serve/record/moderation/playback/pipe/temp in `run/` submodules), the only sanctioned playback path today | everything |
 
 The VPN gate lives in `embedded::ensure_vpn` and is enforced by `run::magnet`
 and `run::serve_magnet_run` *before* any torrent traffic. `play_magnet` /
@@ -61,19 +61,65 @@ src/vistora/
 ├── components/       sidebar.rs topbar.rs poster_card.rs poster_row.rs states.rs
 ├── pages/            home.rs explore.rs search.rs details.rs
 │                     watchlist.rs history.rs library.rs settings.rs
-└── services/         mod.rs (AppServices global)
-    ├── history_service.rs   load/sort/next-episode over history.rs
-    ├── library_service.rs   directories() + list()/search() over library.rs
-    ├── search_service.rs    engine::search_* over search/torrent/knaben
-    ├── playback_service.rs  typed PlaybackEvent/PlayRequest; play via run()
-    └── watchlist_service.rs persistent JSON watchlist (new, VISTORA-only)
+└── services/         mod.rs (shared DTOs + profile context: MediaRef/MediaKind/
+    │                   ExternalIds, ProfileContext, profile_scoped_path, save_json_to)
+    ├── artwork_service.rs     artwork disk cache (poster/backdrop by URL hash)
+    ├── catalog_service.rs     pure catalog filtering/sorting over MediaRef lists
+    ├── collections_service.rs manual collections, per-profile JSON beside the watchlist
+    ├── command_palette.rs     pure command-palette model + per-profile recent ids
+    ├── diagnostics_service.rs environment diagnostics over the backend probes
+    ├── episode_service.rs     TV episode lists for details, over tvmaze
+    ├── error.rs               error::ServiceError / error::Result (typed service errors)
+    ├── history_service.rs     history reads/writes + derivations over history.rs
+    ├── library_service/       local-library reads over library.rs (folder module)
+    │   ├── mod.rs             re-exports (directories, scan, search, series, ...)
+    │   ├── index.rs           persistent incremental index; re-exported as
+    │   │                      services::library_index
+    │   └── directories.rs, duplicates.rs, duplicate_types.rs, hashing.rs,
+    │       media_ref.rs, nfo.rs, recently_added.rs, scan.rs, search.rs, series.rs
+    ├── metadata_service.rs    TMDB client; no fake data when no key is configured
+    ├── playback_decision.rs   pure playback decisions (decide())
+    ├── playback_service.rs    typed PlayRequest/PlaybackEvent; play via run()
+    ├── profile_service.rs     profile metadata manager (slug-keyed, PIN handling)
+    ├── query_translation.rs   pure natural-language -> structured query translation
+    ├── ratings_service.rs     per-profile like/dislike ratings JSON
+    ├── recommender.rs         pure, local explainable recommender
+    ├── remux_service.rs       ffprobe + copy-remux of local media for the embedded player
+    ├── report_service.rs      adult-content reports (append-only log for admin review)
+    ├── search_recents.rs      bounded recent searches, per-profile JSON
+    ├── search_service.rs      catalog search over engine (torrent group, then archive)
+    ├── settings_service.rs    persistent VISTORA-only user settings JSON
+    ├── stats_service.rs       pure statistics aggregation over history rows
+    ├── storage_service.rs     cache clearing, expired-temp sweep, backup/restore wrappers
+    ├── stream_format_service.rs stream classification + embedded-player HTML/JS bridge
+    ├── subtitle_service.rs    subtitle conversion to WebVTT + preference derivation
+    ├── visibility_service.rs  display-moderation visibility predicates, one per DTO
+    └── watchlist_service.rs   persistent per-profile JSON watchlist (VISTORA-only)
 ```
 
 Rules enforced by construction:
 
 - UI components receive DTOs (`HistoryItem`, `LibraryItem`, `SearchHitView`,
   `WatchlistItem`); backend types (`Hit`, `HistoryEntry`) never leak into
-  render code.
+  render code. The shared primary DTO is `MediaRef` in `services/mod.rs`,
+  with structured `MediaKind` + `ExternalIds` as its kind/identity signal;
+  sibling persisted DTOs keep a derived `kind_label` string via
+  `kind_label_for`. There is no global service instance: callers invoke
+  service modules directly, and per-profile store services take an explicit
+  `ProfileContext` (the boot-validated profile slug; `None` = default).
+- Persistent per-profile JSON stores (watchlist, collections, ratings,
+  search recents, command-palette recents, settings) resolve their files with
+  `ProfileContext::path` / `profile_scoped_path` — beside the canonical
+  history path for the default profile, under `profiles/<slug>/` for a
+  named one — and write through `save_json_to`, which checks profile
+  containment, creates the parent directory, and atomically renames a
+  unique temp file over the target (`owner_only` gives settings its
+  `0600` file). History resolves its file via `ProfileContext::history_path`.
+  Fallible service operations return
+  `error::Result<T>` (`error::ServiceError`: `Io`, `Json`, `Containment`,
+  `InvalidProfile`, `IncorrectPin`, `NotFound`, `Message`); the pure
+  decision/filter services (catalog, playback decision, query
+  translation, recommender, statistics) do no I/O and return plain values.
 - Blocking work (network, walks, subprocesses) runs via
   `cx.background_spawn` or a dedicated `std::thread` (playback), never on
   the GPUI main thread; results return as one coherent state update with a

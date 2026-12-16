@@ -1,3 +1,8 @@
+> **Dated snapshot — do not treat line counts or line references below as
+> current.** The line counts and line references in this file are a
+> 2026-12-13 snapshot and are intentionally not updated. For current
+> metrics, see tracking issue #109.
+
 # Phase 0 Audit — playr + Vistora vs Master Development Prompt (2026-12-13)
 
 Method: 5 parallel read-only subagent slices (A core arch §4, B UI §5/7/14, C playback/subtitles/series §6–9,
