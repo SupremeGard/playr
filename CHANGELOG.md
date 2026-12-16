@@ -34,6 +34,17 @@ Cargo's 0.x semantics: a minor bump may break the library API.
 
 ### Changed
 
+- Replaced bare `bool` mode flags in shared signatures with small
+  semantic enums (issue #102), with no behaviour change: visibility
+  moderation now threads `Visibility::{Enforce, Allow}` (fail-closed
+  default `Enforce`), the player takes `Audio::{WithVideo, Only}` and
+  `Plan::{Print, Execute}` plus `BuildOptions`/`PlayOptions`, the VPN
+  gate takes `VpnPolicy::{Required, AllowAbsent}` (fail-closed
+  default), atomic writes take `FileMode::{User, OwnerOnly}`, title
+  scoring takes `PreviewPolicy::{Allow, Reject}`, and backup import
+  takes `ImportMode::{RefuseExisting, Overwrite}`. Player argv, VPN
+  decisions, visibility verdicts, file modes, and scores are
+  unchanged; existing tests keep their expectations.
 - Split `src/run.rs` (4,273 lines) into a `src/run/` module tree
   (`setup`, `doctor`, `history_cmd`, `find`, `serve`, `record`,
   `moderation`, `playback`, `temp`, plus the existing `pipe`);
