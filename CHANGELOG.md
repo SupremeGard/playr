@@ -118,6 +118,14 @@ Cargo's 0.x semantics: a minor bump may break the library API.
 
 ### Added
 
+- Supply-chain gates (issue #108, CI/docs only; no dependency changed):
+  `deny.toml` (cargo-deny advisories/licenses/bans/sources policy with
+  three dated, issue-linked advisory exceptions expiring 2027-06-16)
+  and a separate `.github/workflows/supply-chain.yml` running
+  cargo-deny on push/PR plus a weekly scheduled advisory scan, and
+  blocking cargo-machete for unused dependencies. Local commands and
+  the exact-pin upgrade process are documented in README §10 and
+  `docs/dependencies.md`.
 - File/function size-budget ratchet: `scripts/size-budget.py` and
   `size-budget.toml` enforce the checked-in production-line and argument
   baselines (with per-entry issue numbers) in CI and locally. No new
