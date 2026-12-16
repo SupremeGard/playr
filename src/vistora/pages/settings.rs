@@ -36,16 +36,18 @@ use gpui_kit::{
 
 use crate::vistora::components::sidebar::SelectHandler;
 use crate::vistora::pages::player::format_subtitle_offset;
-use crate::vistora::services::artwork_service;
 use crate::vistora::services::diagnostics_service::{adult_blocking_status, Diagnostics};
 use crate::vistora::services::profile_service::{Avatar, PinStatus, Profile};
 use crate::vistora::services::settings_service::{
     sanitize_autoplay_countdown_secs, sanitize_subtitle_size, UserSettings,
 };
-use crate::vistora::services::storage_service;
 use crate::vistora::theme::avatar_color;
 
+mod confirmations;
 mod section;
+mod storage;
+
+pub use storage::{StorageAction, StorageActionHandler, StorageConfirm, StorageSection};
 
 /// Profile management help (issue #57): what is separate, what switching
 /// actually does, and what is cosmetic.
@@ -68,9 +70,6 @@ const NETWORK_HELP: &str = "A custom yt-dlp binary disables the managed-copy fal
 /// Locked adult blocking: scope, machine-admin override, blocked-source
 /// list location/ownership, and the details-page reporting path.
 const SECURITY_HELP: &str = "Adult blocking is always on and cannot be turned off here: adult/porn content is blocked in search, library, history and playback, even when a search asks for it. Only the machine admin can override it via the PLAYR_MODERATION_ADMIN=1 environment variable (for support use); the blocked-source list lives in blocked-sources.txt next to the settings file and is admin-edited. Suspicious titles can be flagged for admin review with “Report adult content” on the details page.";
-/// Cache-cap range, manual clears, temp sweep and backup scope
-/// (issue #68).
-const STORAGE_HELP: &str = "Poster and backdrop artwork is cached in this directory and swept automatically, oldest first and never touching files modified within the last 24 hours, when the total grows past the cap below (default 512 MiB; 16–8192 MiB; a changed cap applies from the next startup's sweep). Clearing is manual and confirmed: it removes only this app's own cache files — for TVMaze only its episode-cache files — and never history, settings, watchlist or media. “Clean expired temps” removes only entries older than 24 hours under this app's own temp folders (playr-remux, playr-torrent, playr-moderation, player HTML and merged-download leftovers); the same sweep also runs automatically at startup. Backup exports the active profile's history, watchlist, settings and search recents to the file below with API keys and PIN material stripped; importing replaces those files after confirmation. Backups cover the active profile only.";
 /// Probe caveats that used to trail the whole page.
 const DIAGNOSTICS_HELP: &str = "Player detection probes via `sh` on Windows, so “not detected” there can be a false negative; magnet playback stays behind the embedded engine's VPN gate. The WebView row reports this session's last integrated-player build outcome (no probe build is attempted for diagnostics) and the torrent row shows live engine stats while a torrent is serving. `playr doctor` prints the same diagnostics in the terminal.";
 
@@ -160,69 +159,6 @@ pub struct ProfilesSection<'a> {
     pub pin_confirm_input: &'a Entity<InputState>,
     /// Dispatches every profile action to the shell.
     pub on_action: ProfileActionHandler,
-}
-
-/// Storage actions (issue #68). The page only dispatches; the shell
-/// executes every filesystem effect (background, PIN/boot-guarded)
-/// and reports counts back through [`StorageSection::message`].
-/// Destructive actions are two-step: a `Begin*` shows the confirm
-/// panel, the matching `Confirm*` runs it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum StorageAction {
-    /// Show the artwork-cache clear confirmation.
-    BeginClearArtwork,
-    /// Clear the artwork cache (confirmed).
-    ConfirmClearArtwork,
-    /// Show the TVMaze-cache clear confirmation.
-    BeginClearTvmaze,
-    /// Clear the TVMaze episode cache (confirmed).
-    ConfirmClearTvmaze,
-    /// Show the expired-temps cleanup confirmation.
-    BeginCleanTemps,
-    /// Sweep expired temps (confirmed).
-    ConfirmCleanTemps,
-    /// Show the backup-import (force-replace) confirmation.
-    BeginImport,
-    /// Import the backup at the path field (confirmed, force).
-    ConfirmImport,
-    /// Dismiss the pending confirmation panel.
-    CancelConfirm,
-    /// Export a backup to the path field (no confirmation: the
-    /// atomic core writer replaces only that destination file).
-    ExportBackup,
-}
-
-/// Pending destructive-action confirmation shown by the Storage
-/// section (issue #68), mirroring the collection two-step delete.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum StorageConfirm {
-    /// Artwork-cache clear awaiting confirmation.
-    ClearArtwork,
-    /// TVMaze-cache clear awaiting confirmation.
-    ClearTvmaze,
-    /// Expired-temps sweep awaiting confirmation.
-    CleanTemps,
-    /// Backup import (force replace) awaiting confirmation.
-    ImportBackup,
-}
-
-/// Storage action callback (shell owns state and filesystem).
-pub type StorageActionHandler = Rc<dyn Fn(StorageAction, &mut Window, &mut App)>;
-
-/// Everything the Storage section renders, bundled like
-/// [`ProfilesSection`] (issue #68). All state is owned by the shell.
-pub struct StorageSection<'a> {
-    /// Retained artwork-cap (MiB) field, saved with the settings form.
-    pub cap_input: &'a Entity<InputState>,
-    /// Retained backup destination/source path field (prefilled with
-    /// the default beside the state files; blank means the default).
-    pub backup_input: &'a Entity<InputState>,
-    /// Pending two-step confirmation, when any.
-    pub confirm: Option<StorageConfirm>,
-    /// Last storage-operation result (counts removed/restored).
-    pub message: Option<&'a str>,
-    /// Dispatches every storage action to the shell.
-    pub on_action: StorageActionHandler,
 }
 
 /// One circular monogram badge in a bundled avatar colour.
@@ -443,60 +379,6 @@ fn render_profiles(section: &ProfilesSection<'_>, cx: &mut App) -> impl IntoElem
     body
 }
 
-/// Variant for [`action_button`]: the commit action of a panel is
-/// primary, ordinary dismissals are ghost, and an irreversible
-/// destructive commit is danger.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum ActionButtonKind {
-    Primary,
-    Ghost,
-    Danger,
-}
-
-/// One action button wired to the shell's profile-action handler.
-fn action_button(
-    id: &str,
-    label: &str,
-    kind: ActionButtonKind,
-    action: ProfileAction,
-    on_action: &ProfileActionHandler,
-) -> gpui_kit::AnyElement {
-    let handler = Rc::clone(on_action);
-    // Visible button labels render caps (issue #80 B6 A16); callers
-    // keep passing sentence-case strings.
-    let button = Button::new(id.to_string())
-        .small()
-        .label(label.to_uppercase())
-        .on_click(move |_, window, cx| handler(action.clone(), window, cx));
-    match kind {
-        ActionButtonKind::Primary => button.primary(),
-        ActionButtonKind::Ghost => button.ghost(),
-        ActionButtonKind::Danger => button.danger(),
-    }
-    .into_any_element()
-}
-
-/// Shared flat panel shell for the Profiles sub-panels.
-fn profile_panel_shell(title: String, cx: &mut App) -> gpui_kit::Div {
-    let _ = cx;
-    div()
-        .flex()
-        .flex_col()
-        .gap_2()
-        .p_3()
-        .rounded_lg()
-        .bg(cx.theme().secondary)
-        .border_1()
-        .border_color(cx.theme().border)
-        .child(
-            div()
-                .text_sm()
-                .font_semibold()
-                .text_color(cx.theme().foreground)
-                .child(title),
-        )
-}
-
 /// Create-profile form panel.
 fn profile_create_panel(section: &ProfilesSection<'_>, cx: &mut App) -> impl IntoElement {
     let avatar_button = {
@@ -506,7 +388,7 @@ fn profile_create_panel(section: &ProfilesSection<'_>, cx: &mut App) -> impl Int
             .label(format!("Avatar: {}", section.new_avatar.label()).to_uppercase())
             .on_click(move |_, window, cx| handler(ProfileAction::NextAvatar, window, cx))
     };
-    profile_panel_shell("Create profile".to_string(), cx)
+    confirmations::profile_panel_shell("Create profile".to_string(), cx)
         .child(
             div()
                 .text_xs()
@@ -520,10 +402,10 @@ fn profile_create_panel(section: &ProfilesSection<'_>, cx: &mut App) -> impl Int
                 .items_center()
                 .gap_2()
                 .child(avatar_button)
-                .child(action_button(
+                .child(confirmations::action_button(
                     "profile-create",
                     "Create profile",
-                    ActionButtonKind::Primary,
+                    confirmations::ActionButtonKind::Primary,
                     ProfileAction::Create,
                     &section.on_action,
                 )),
@@ -541,22 +423,22 @@ fn profile_rename_panel(
         .iter()
         .find(|profile| profile.slug == target)
         .map_or_else(|| target.to_string(), |profile| profile.label().to_string());
-    profile_panel_shell(format!("Rename display name for {label}"), cx)
+    confirmations::profile_panel_shell(format!("Rename display name for {label}"), cx)
         .child(Input::new(section.rename_input).id("profile-rename-name"))
         .child(
             h_flex()
                 .gap_2()
-                .child(action_button(
+                .child(confirmations::action_button(
                     "profile-rename-save",
                     "Save name",
-                    ActionButtonKind::Primary,
+                    confirmations::ActionButtonKind::Primary,
                     ProfileAction::ApplyRename,
                     &section.on_action,
                 ))
-                .child(action_button(
+                .child(confirmations::action_button(
                     "profile-rename-cancel",
                     "Cancel",
-                    ActionButtonKind::Ghost,
+                    confirmations::ActionButtonKind::Ghost,
                     ProfileAction::CancelRename,
                     &section.on_action,
                 )),
@@ -569,7 +451,7 @@ fn profile_delete_panel(
     target: &str,
     cx: &mut App,
 ) -> impl IntoElement {
-    profile_panel_shell(format!("Delete profile \u{201c}{target}\u{201d} permanently?"), cx)
+    confirmations::profile_panel_shell(format!("Delete profile \u{201c}{target}\u{201d} permanently?"), cx)
         .child(
             div()
                 .text_xs()
@@ -582,17 +464,17 @@ fn profile_delete_panel(
         .child(
             h_flex()
                 .gap_2()
-                .child(action_button(
+                .child(confirmations::action_button(
                     "profile-delete-confirm-button",
                     "Delete permanently",
-                    ActionButtonKind::Danger,
+                    confirmations::ActionButtonKind::Danger,
                     ProfileAction::ConfirmDelete,
                     &section.on_action,
                 ))
-                .child(action_button(
+                .child(confirmations::action_button(
                     "profile-delete-cancel",
                     "Cancel",
-                    ActionButtonKind::Ghost,
+                    confirmations::ActionButtonKind::Ghost,
                     ProfileAction::CancelDelete,
                     &section.on_action,
                 )),
@@ -617,7 +499,7 @@ fn profile_pin_panel(
         || (target.to_string(), PinStatus::Unprotected),
         |profile| (profile.label().to_string(), profile.pin_status),
     );
-    let mut panel = profile_panel_shell(format!("PIN for {label}"), cx).child(
+    let mut panel = confirmations::profile_panel_shell(format!("PIN for {label}"), cx).child(
         div()
             .text_xs()
             .text_color(cx.theme().muted_foreground)
@@ -638,26 +520,26 @@ fn profile_pin_panel(
         PinStatus::Corrupt => "Reset PIN",
         PinStatus::Unprotected => "Set PIN",
     };
-    let mut buttons = h_flex().gap_2().child(action_button(
+    let mut buttons = h_flex().gap_2().child(confirmations::action_button(
         "profile-pin-apply",
         apply_label,
-        ActionButtonKind::Primary,
+        confirmations::ActionButtonKind::Primary,
         ProfileAction::ApplyPin,
         &section.on_action,
     ));
     if status.is_protected() {
-        buttons = buttons.child(action_button(
+        buttons = buttons.child(confirmations::action_button(
             "profile-pin-remove",
             "Remove PIN",
-            ActionButtonKind::Ghost,
+            confirmations::ActionButtonKind::Ghost,
             ProfileAction::RemovePin,
             &section.on_action,
         ));
     }
-    buttons = buttons.child(action_button(
+    buttons = buttons.child(confirmations::action_button(
         "profile-pin-cancel",
         "Cancel",
-        ActionButtonKind::Ghost,
+        confirmations::ActionButtonKind::Ghost,
         ProfileAction::CancelPin,
         &section.on_action,
     ));
@@ -784,30 +666,6 @@ fn subtitle_delay_row(
         )
 }
 
-/// Human-readable byte size (`512 B`, `1.5 KiB`, `512.0 MiB`, …).
-/// Delegates to the one implementation in `storage_service`
-/// (issue #68), shared with the Library duplicates view (#62) and
-/// the diagnostics summaries.
-pub(crate) fn format_bytes(bytes: u64) -> String {
-    storage_service::format_bytes(bytes)
-}
-
-/// Artwork-cache size-row value from the diagnostics snapshot
-/// (#70): the background-computed total, or an honest
-/// not-created-yet. The page never walks the filesystem itself.
-fn artwork_cache_label(bytes: Option<u64>) -> String {
-    bytes.map_or_else(|| "Not created yet".to_string(), format_bytes)
-}
-
-/// TVMaze cache row value (issue #68): size plus file count, or the
-/// honest not-created state while the snapshot is still probing.
-fn tvmaze_cache_label(bytes: Option<u64>, files: Option<u64>) -> String {
-    match (bytes, files) {
-        (Some(bytes), Some(files)) => format!("{} ({files} files)", format_bytes(bytes)),
-        _ => "Not created yet".to_string(),
-    }
-}
-
 /// VPN diagnostics line: detected state, or — when not connected —
 /// the verbatim Up-adapter list so an exact name can be copied into
 /// the VPN interface field above (desktop VPNs).
@@ -872,178 +730,6 @@ fn render_diagnostics(diagnostics: Option<&Diagnostics>, cx: &mut App) -> impl I
         section = section.child(section::row("Environment", "Probing tools…", cx));
     }
     section
-}
-
-/// One small Storage-section button wired to the shell handler.
-fn storage_button(
-    id: &str,
-    label: &str,
-    action: StorageAction,
-    on_action: &StorageActionHandler,
-) -> gpui_kit::AnyElement {
-    let handler = Rc::clone(on_action);
-    Button::new(id.to_string())
-        .ghost()
-        .small()
-        .label(label.to_uppercase())
-        .on_click(move |_, window, cx| handler(action, window, cx))
-        .into_any_element()
-}
-
-/// Two-step confirmation panel for a pending destructive storage
-/// action (issue #68), mirroring the collection/profile panels.
-fn storage_confirm_panel(
-    section: &StorageSection<'_>,
-    confirm: StorageConfirm,
-    cx: &mut App,
-) -> impl IntoElement {
-    let (title, body, confirm_label, confirm_action) = match confirm {
-        StorageConfirm::ClearArtwork => (
-            "Clear artwork cache?",
-            "Removes only this app's cached poster/backdrop images from the directory above. They re-download on demand; your library and history are untouched.",
-            "Clear artwork cache",
-            StorageAction::ConfirmClearArtwork,
-        ),
-        StorageConfirm::ClearTvmaze => (
-            "Clear TVMaze cache?",
-            "Removes only TVMaze episode-cache files (tvmaze-episodes-*.json). History, settings and watchlist are never touched; episode lists re-fetch when needed.",
-            "Clear TVMaze cache",
-            StorageAction::ConfirmClearTvmaze,
-        ),
-        StorageConfirm::CleanTemps => (
-            "Clean expired temps?",
-            "Removes only entries older than 24 hours under playr-remux/, playr-torrent/ and playr-moderation/, plus aged player-HTML and merged-download leftovers in the temp folder. Live sessions (younger than 24 hours) are kept. The same sweep also runs automatically at startup.",
-            "Clean expired temps",
-            StorageAction::ConfirmCleanTemps,
-        ),
-        StorageConfirm::ImportBackup => (
-            "Restore backup?",
-            "Replaces the active profile's history, watchlist, settings and search-recents files present in the backup at the path above (absent sections are left untouched; API keys and PIN material are never restored). This cannot be undone without another backup.",
-            "Restore backup",
-            StorageAction::ConfirmImport,
-        ),
-    };
-    profile_panel_shell(title.to_string(), cx)
-        .child(
-            div()
-                .text_xs()
-                .text_color(cx.theme().muted_foreground)
-                .child(body),
-        )
-        .child(
-            h_flex()
-                .gap_2()
-                .child(storage_button(
-                    "storage-confirm",
-                    confirm_label,
-                    confirm_action,
-                    &section.on_action,
-                ))
-                .child(storage_button(
-                    "storage-confirm-cancel",
-                    "Cancel",
-                    StorageAction::CancelConfirm,
-                    &section.on_action,
-                )),
-        )
-}
-
-/// The Storage section (issue #68): cache sizes from the background
-/// diagnostics snapshot, the artwork cap field (saved with the form
-/// above), confirmed clears/cleanup, and GUI backup/restore. The
-/// page touches no filesystem beyond the cache-dir *path* display;
-/// the shell executes and reports counts.
-fn render_storage_section(
-    section: &StorageSection<'_>,
-    diagnostics: Option<&Diagnostics>,
-    cx: &mut App,
-) -> impl IntoElement {
-    let cache_dir_label = artwork_service::cache_dir().display().to_string();
-    let artwork_size = diagnostics.map_or_else(
-        || "Loading…".to_string(),
-        |diag| artwork_cache_label(diag.artwork_cache_bytes),
-    );
-    let tvmaze_size = diagnostics.map_or_else(
-        || "Loading…".to_string(),
-        |diag| tvmaze_cache_label(diag.tvmaze_cache_bytes, diag.tvmaze_cache_files),
-    );
-    let tools_size = diagnostics.map_or_else(
-        || "Loading…".to_string(),
-        |diag| artwork_cache_label(diag.tools_cache_bytes),
-    );
-
-    let mut body = v_flex()
-        .gap_3()
-        .child(section::section_header(
-            section::SECTION_TITLES[7],
-            STORAGE_HELP,
-            cx,
-        ))
-        .child(section::row(
-            "Artwork cache directory",
-            &cache_dir_label,
-            cx,
-        ))
-        .child(section::row("Artwork cache size", &artwork_size, cx))
-        .child(section::edit_row(
-            "Artwork cache cap (MiB)",
-            section.cap_input,
-            cx,
-        ))
-        .child(
-            h_flex()
-                .gap_2()
-                .child(storage_button(
-                    "storage-clear-artwork",
-                    "Clear artwork cache…",
-                    StorageAction::BeginClearArtwork,
-                    &section.on_action,
-                ))
-                .child(storage_button(
-                    "storage-clear-tvmaze",
-                    "Clear TVMaze cache…",
-                    StorageAction::BeginClearTvmaze,
-                    &section.on_action,
-                ))
-                .child(storage_button(
-                    "storage-clean-temps",
-                    "Clean expired temps…",
-                    StorageAction::BeginCleanTemps,
-                    &section.on_action,
-                )),
-        )
-        .child(section::row("TVMaze cache", &tvmaze_size, cx))
-        .child(section::row("Provisioned tools cache", &tools_size, cx))
-        .child(section::edit_row("Backup file", section.backup_input, cx))
-        .child(
-            h_flex()
-                .gap_2()
-                .child(storage_button(
-                    "storage-export-backup",
-                    "Export backup",
-                    StorageAction::ExportBackup,
-                    &section.on_action,
-                ))
-                .child(storage_button(
-                    "storage-import-backup",
-                    "Import backup…",
-                    StorageAction::BeginImport,
-                    &section.on_action,
-                )),
-        );
-
-    if let Some(message) = section.message {
-        body = body.child(
-            div()
-                .text_sm()
-                .text_color(cx.theme().primary)
-                .child(message.to_string()),
-        );
-    }
-    if let Some(confirm) = section.confirm {
-        body = body.child(storage_confirm_panel(section, confirm, cx));
-    }
-    body
 }
 
 /// Generic On/Off toggle label (issues #55/#62).
@@ -1320,7 +1006,13 @@ pub fn render(
     }
 
     page = page
-        .child(section::retained_panel(cx).child(render_storage_section(storage, diagnostics, cx)))
+        .child(
+            section::retained_panel(cx).child(storage::render_storage_section(
+                storage,
+                diagnostics,
+                cx,
+            )),
+        )
         .child(
             section::retained_panel(cx)
                 .child(section::section_header(
@@ -1337,6 +1029,7 @@ pub fn render(
 #[cfg(test)]
 mod tests {
 
+    use super::storage::STORAGE_HELP;
     use super::*;
 
     /// Every factual caveat from the former single help paragraph (plus
@@ -1418,23 +1111,6 @@ mod tests {
     }
 
     #[test]
-    fn format_bytes_scales_by_unit() {
-        assert_eq!(format_bytes(0), "0 B");
-        assert_eq!(format_bytes(512), "512 B");
-        assert_eq!(format_bytes(1023), "1023 B");
-        assert_eq!(format_bytes(1024), "1.0 KiB");
-        assert_eq!(format_bytes(1536), "1.5 KiB");
-        assert_eq!(format_bytes(512 * 1024 * 1024), "512.0 MiB");
-    }
-
-    #[test]
-    fn tvmaze_cache_label_shows_size_and_count() {
-        assert_eq!(tvmaze_cache_label(Some(1536), Some(3)), "1.5 KiB (3 files)");
-        assert_eq!(tvmaze_cache_label(None, None), "Not created yet");
-        assert_eq!(tvmaze_cache_label(Some(10), None), "Not created yet");
-    }
-
-    #[test]
     fn storage_help_states_cap_clears_sweep_and_backup_scope() {
         // Issue #68: the help must not claim "no manual clear" any
         // more, and must name the containment/backup limits.
@@ -1452,12 +1128,5 @@ mod tests {
         }
         assert!(DIAGNOSTICS_HELP.contains("last integrated-player build outcome"));
         assert!(DIAGNOSTICS_HELP.contains("live engine stats"));
-    }
-
-    #[test]
-    fn artwork_cache_label_formats_snapshot_values() {
-        assert_eq!(artwork_cache_label(Some(123)), "123 B");
-        assert_eq!(artwork_cache_label(Some(0)), "0 B");
-        assert_eq!(artwork_cache_label(None), "Not created yet");
     }
 }
