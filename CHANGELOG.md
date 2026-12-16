@@ -32,6 +32,15 @@ Cargo's 0.x semantics: a minor bump may break the library API.
   now release-clean-title based, while never crossing different
   release years).
 
+### Changed
+
+- Split `services/library_service.rs` (4,111 lines) into a
+  `services/library_service/` folder module (`directories`, `scan`,
+  `recently_added`, `duplicates`, `hashing`, `series`, `search`,
+  `media_ref`, `nfo`, `index`); `library_index` is re-exported from there
+  and every `services::library_service::*` path is unchanged. No behaviour
+  change.
+
 ### Added
 
 - History now records playback facts alongside the resume position:

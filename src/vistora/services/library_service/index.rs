@@ -39,9 +39,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::{json, Value};
 
-use super::error::Result;
-use super::ProfileContext;
-use super::{profile_scoped_path, save_json_to, ExternalIds, MediaKind, MediaRef};
+use super::super::error::Result;
+use super::super::ProfileContext;
+use super::super::{profile_scoped_path, save_json_to, ExternalIds, MediaKind, MediaRef};
 use crate::history;
 
 /// On-disk format version written as `"version"` in the JSON. A file
@@ -492,7 +492,7 @@ mod tests {
     use std::path::{Path, PathBuf};
     use std::time::{Duration, UNIX_EPOCH};
 
-    use super::super::error::ServiceError;
+    use super::super::super::error::ServiceError;
     use super::{
         load, load_from, save, save_to, stamp_of, time_of, CachedMedia, IndexEntry, LibraryIndex,
         ProfileContext, INDEX_FILE_NAME, INDEX_FORMAT_VERSION,
@@ -775,7 +775,7 @@ mod tests {
     #[test]
     fn ctx_save_then_load_round_trips_named_profile_under_temp_state_home() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let _state_home = super::super::StateHomeGuard::set(dir.path());
+        let _state_home = super::super::super::StateHomeGuard::set(dir.path());
         let ctx = ProfileContext::from_validated_slug(Some("alice".to_string()));
         let mut entries = BTreeMap::new();
         entries.insert("/lib/Bravo (2002).mkv".to_string(), sample_entry("Bravo"));
