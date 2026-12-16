@@ -1,4 +1,4 @@
-use super::super::{kind_label_for, MediaRef};
+use super::super::super::{kind_label_for, MediaRef};
 use super::filters::KindFilter;
 
 /// Which source the Explore page is browsing (issue #37).
@@ -186,7 +186,7 @@ impl PagedCatalog {
 
 #[cfg(test)]
 mod tests {
-    use super::super::super::{ExternalIds, MediaKind, MediaRef};
+    use super::super::super::super::{ExternalIds, MediaKind, MediaRef};
     use super::super::filters::KindFilter;
     use super::*;
 

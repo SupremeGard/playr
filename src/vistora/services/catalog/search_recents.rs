@@ -11,9 +11,9 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
-use super::error::Result;
-use super::ProfileContext;
-use super::{profile_scoped_path, save_json_to};
+use super::super::error::Result;
+use super::super::ProfileContext;
+use super::super::{profile_scoped_path, save_json_to};
 use crate::history;
 
 /// Maximum number of recorded queries kept (most recent survive).
@@ -171,7 +171,7 @@ fn save_to(path: &Path, recents: &[String]) -> Result<()> {
 mod tests {
     use std::fs;
 
-    use super::super::{corrupt_backups, StateHomeGuard, STATE_HOME_ENV_LOCK};
+    use super::super::super::{corrupt_backups, StateHomeGuard, STATE_HOME_ENV_LOCK};
     use super::*;
 
     #[test]

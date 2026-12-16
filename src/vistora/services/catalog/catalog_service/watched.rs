@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 
-use super::super::{MediaKind, MediaRef};
+use super::super::super::{MediaKind, MediaRef};
 
 /// Watched-set key for a title (issues #61/#78): `title:` + the
 /// normalized RELEASE-CLEAN title, so a pre-#63 history row recorded
@@ -110,7 +110,7 @@ pub(crate) const fn media_is_missing_artwork(media: &MediaRef) -> bool {
 mod tests {
     use std::collections::HashSet;
 
-    use super::super::super::MediaRef;
+    use super::super::super::super::MediaRef;
     use super::super::filters::{CatalogFilters, WatchedStatus};
     use super::*;
 

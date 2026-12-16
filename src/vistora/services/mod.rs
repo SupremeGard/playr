@@ -6,7 +6,7 @@
 //! background executor and stay responsive.
 
 pub(crate) mod artwork_service;
-pub(crate) mod catalog_service;
+pub(crate) mod catalog;
 pub(crate) mod collections_service;
 pub(crate) mod command_palette;
 pub(crate) mod diagnostics_service;
@@ -26,13 +26,10 @@ pub(crate) mod metadata_service;
 pub(crate) mod playback_decision;
 pub(crate) mod playback_service;
 pub mod profile_service;
-pub(crate) mod query_translation;
 pub(crate) mod ratings_service;
 pub(crate) mod recommender;
 pub(crate) mod remux_service;
 pub(crate) mod report_service;
-pub(crate) mod search_recents;
-pub(crate) mod search_service;
 pub(crate) mod settings_service;
 pub(crate) mod stats_service;
 pub(crate) mod storage_service;
@@ -41,6 +38,10 @@ pub(crate) mod subtitle_service;
 pub(crate) mod visibility_service;
 pub(crate) mod watchlist_service;
 
+pub(crate) use catalog::catalog_service;
+pub(crate) use catalog::query_translation;
+pub(crate) use catalog::search_recents;
+pub(crate) use catalog::search_service;
 pub(crate) mod dto;
 pub(crate) mod store;
 #[cfg(test)]

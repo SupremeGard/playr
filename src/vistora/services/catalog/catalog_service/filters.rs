@@ -2,7 +2,7 @@ use std::collections::HashSet;
 
 use serde_json::{json, Value};
 
-use super::super::{MediaKind, MediaRef};
+use super::super::super::{MediaKind, MediaRef};
 use super::genres::sanitize_genres;
 use super::watched::{media_is_missing_artwork, media_is_missing_metadata, media_is_watched};
 
@@ -730,7 +730,7 @@ impl CatalogFilters {
 
 #[cfg(test)]
 mod tests {
-    use super::super::super::MediaRef;
+    use super::super::super::super::MediaRef;
     use super::*;
 
     fn media(

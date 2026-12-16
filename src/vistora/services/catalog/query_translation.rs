@@ -52,9 +52,9 @@
 
 use std::collections::HashSet;
 
-use super::catalog_service::{effective_id, CatalogFilters, KindFilter};
-use super::library_service::{clean_title_for_lookup, DuplicateKindFamily};
-use super::MediaRef;
+use super::super::catalog_service::{effective_id, CatalogFilters, KindFilter};
+use super::super::library_service::{clean_title_for_lookup, DuplicateKindFamily};
+use super::super::MediaRef;
 
 /// Which broad kind a query asks for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -14,9 +14,9 @@ use crate::engine::{search_archive, search_torrent_group, SearchContext};
 use crate::media::Height;
 use crate::search::{Hit, HitSource};
 
-use super::error::{Result, ServiceError};
-use super::query_translation::StructuredQuery;
-use super::{ExternalIds, MediaKind, MediaRef};
+use super::super::error::{Result, ServiceError};
+use super::super::query_translation::StructuredQuery;
+use super::super::{ExternalIds, MediaKind, MediaRef};
 
 /// Hits kept per search (mirrors `run::SEARCH_LIMIT` headroom for the UI).
 const LIMIT: usize = 24;

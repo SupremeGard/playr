@@ -1,4 +1,4 @@
-use super::super::MediaRef;
+use super::super::super::MediaRef;
 
 /// Maximum selected genres retained by [`sanitize_genres`] (issue #61):
 /// a selection is a handful of names; the bound keeps a hand-edited
@@ -81,7 +81,7 @@ pub(crate) fn cycle_genre_selection(current: &[String], available: &[String]) ->
 
 #[cfg(test)]
 mod tests {
-    use super::super::super::MediaRef;
+    use super::super::super::super::MediaRef;
     use super::super::filters::CatalogFilters;
     use super::*;
 
