@@ -90,6 +90,37 @@ pub(crate) struct LibraryState {
     /// mid-job. The shell additionally refuses to START a job while
     /// a session is active.
     pub(crate) duplicate_hash_playback_blocked: std::sync::Arc<AtomicBool>,
+    /// Bumped at every pool mutation (`library`, the trending/popular
+    /// catalog vecs, `search_ctl.results`, `explore_catalog`); the
+    /// pool-cache key for collection summaries and the enriched
+    /// watchlist — see `summaries_cache` / `enriched_cache`
+    /// (issue #84: moved from `VistoraView`, whose pool mutations
+    /// arrive through this controller's scan/search/explore paths).
+    pub(crate) pool_rev: u64,
+}
+
+/// Inputs to [`LibraryState::hash_start`] (#84): the shell reads
+/// these from profile/settings/player state it owns; the controller
+/// owns the refusal decision and its message.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct HashStartGate {
+    /// PIN-locked or boot-blocked: hashing persists/runs nothing.
+    pub(crate) locked: bool,
+    /// The persisted per-profile opt-in (`UserSettings`).
+    pub(crate) opted_in: bool,
+    /// An embedded playback session is active (never hash then).
+    pub(crate) playback_active: bool,
+}
+
+/// Outcome of [`LibraryState::hash_start`] (#84).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum HashStart {
+    /// Refused without a message (locked, opted out, already running).
+    RefusedSilently,
+    /// Refused with `duplicate_hash_message` set for the view.
+    RefusedWithMessage,
+    /// Start approved over these targets.
+    Ready(Vec<library_service::HashTarget>),
 }
 
 /// Outcome of [`LibraryState::apply_scan_outcome`] (issue #84).
@@ -101,6 +132,67 @@ pub(crate) enum ScanApplied {
 }
 
 impl LibraryState {
+    /// Bump the pool revision (issue #82): call at every pool
+    /// mutation so the summaries/enriched caches recompute (#84:
+    /// moved from the shell).
+    pub(crate) const fn bump_pool_rev(&mut self) {
+        self.pool_rev = self.pool_rev.wrapping_add(1);
+    }
+
+    /// Mirror one polled scan-progress snapshot (#84): store it and
+    /// return whether it changed, for the shell poller's notify
+    /// decision. Generation currency stays the caller's check via
+    /// [`Self::is_scan_current`].
+    pub(crate) fn note_scan_progress(&mut self, snapshot: library_service::ScanProgress) -> bool {
+        std::mem::replace(&mut self.library_scan_progress, snapshot) != snapshot
+    }
+
+    /// Whether the hashing progress poller should keep running
+    /// (#84): the job's generation is still current and a job is
+    /// still running.
+    pub(crate) const fn hash_poll_active(&self, generation: u64) -> bool {
+        duplicate_hash_generation_is_current(generation, self.duplicate_hash_generation)
+            && self.duplicate_hash_running
+    }
+
+    /// Mirror one polled hash-progress snapshot (#84): store it and
+    /// return whether it changed, for the poller's notify decision.
+    pub(crate) fn note_hash_progress(&mut self, snapshot: library_service::HashProgress) -> bool {
+        std::mem::replace(&mut self.duplicate_hash_progress, snapshot) != snapshot
+    }
+
+    /// Gate a hashing-job start (#84: the refusal chain moved from
+    /// the shell's `start_duplicate_hashing`). Silent refusals
+    /// (locked, opted out, already running) set no message; the
+    /// with-message refusals (playback active, scan in flight, no
+    /// candidates) set `duplicate_hash_message` exactly as the
+    /// shell did. Approval returns the targets for `begin_hashing`.
+    pub(crate) fn hash_start(&mut self, gate: HashStartGate) -> HashStart {
+        if gate.locked || !gate.opted_in || self.duplicate_hash_running {
+            return HashStart::RefusedSilently;
+        }
+        if gate.playback_active {
+            self.duplicate_hash_message = Some(
+                "Hashing will not run while playback is active \u{2014} stop playback, then choose Hash candidates."
+                    .to_string(),
+            );
+            return HashStart::RefusedWithMessage;
+        }
+        if self.library_state == LoadState::Loading {
+            self.duplicate_hash_message =
+                Some("Wait for the library scan to finish, then hash candidates.".to_string());
+            return HashStart::RefusedWithMessage;
+        }
+        let targets = self.hash_targets();
+        if targets.is_empty() {
+            self.duplicate_hash_message =
+                Some("No same-size duplicate candidates to hash.".to_string());
+            HashStart::RefusedWithMessage
+        } else {
+            HashStart::Ready(targets)
+        }
+    }
+
     /// Cancel the in-flight library scan (issue #60), if any. The
     /// walk polls the token per entry and its completion applies the
     /// `Cancelled` arm (previous contents kept); this only flips the
@@ -318,6 +410,7 @@ mod tests {
             duplicate_hash_playback_blocked: std::sync::Arc::new(
                 std::sync::atomic::AtomicBool::new(false),
             ),
+            pool_rev: 0,
         }
     }
     fn scan_test_file_hash(
@@ -353,6 +446,7 @@ mod tests {
             duplicate_hash_playback_blocked: std::sync::Arc::new(
                 std::sync::atomic::AtomicBool::new(false),
             ),
+            pool_rev: 0,
         };
 
         let (generation, cancel) = state.begin_hashing(3);
@@ -746,6 +840,163 @@ mod tests {
             "the current generation is still scan-current after a stale apply"
         );
     }
+    #[test]
+    fn library_pool_rev_bumps_and_wraps() {
+        let mut state = library_state_fixture();
+        assert_eq!(state.pool_rev, 0, "fixture starts at revision 0");
+        state.bump_pool_rev();
+        assert_eq!(state.pool_rev, 1, "bump increments by one");
+        state.pool_rev = u64::MAX;
+        state.bump_pool_rev();
+        assert_eq!(state.pool_rev, 0, "bump wraps instead of overflowing");
+    }
+
+    #[test]
+    fn library_progress_mirroring_reports_change_and_poll_activity() {
+        let mut state = library_state_fixture();
+        let (generation, _cancel) = state.begin_scan();
+        let snapshot = super::library_service::ScanProgress {
+            files_seen: 3,
+            dirs_seen: 0,
+        };
+        assert!(
+            state.note_scan_progress(snapshot),
+            "a differing snapshot is a change"
+        );
+        assert_eq!(state.library_scan_progress, snapshot, "snapshot stored");
+        assert!(
+            !state.note_scan_progress(snapshot),
+            "repeating the same snapshot is not a change"
+        );
+        assert!(state.is_scan_current(generation), "scan still current");
+        assert!(
+            !state.is_scan_current(generation + 1),
+            "a newer generation supersedes the poller"
+        );
+
+        // Hash poller: active only while current generation + running.
+        let (hash_gen, _hash_cancel) = state.begin_hashing(2);
+        assert!(
+            state.hash_poll_active(hash_gen),
+            "current running job polls"
+        );
+        assert!(
+            !state.hash_poll_active(hash_gen + 1),
+            "stale generation stops polling"
+        );
+        let hash_snapshot = super::library_service::HashProgress {
+            completed: 1,
+            total: 2,
+        };
+        assert!(
+            state.note_hash_progress(hash_snapshot),
+            "differing hash progress is a change"
+        );
+        assert!(
+            !state.note_hash_progress(hash_snapshot),
+            "repeated hash progress is not a change"
+        );
+        state.stop_hashing();
+        assert!(
+            !state.hash_poll_active(hash_gen),
+            "a stopped job stops polling"
+        );
+    }
+
+    #[test]
+    fn library_hash_start_gates_refusals_and_ready_targets() {
+        let gate = |locked: bool, opted_in: bool, playback_active: bool| super::HashStartGate {
+            locked,
+            opted_in,
+            playback_active,
+        };
+        let mut state = library_state_fixture();
+        // Silent refusals set no message.
+        assert_eq!(
+            state.hash_start(gate(true, true, false)),
+            super::HashStart::RefusedSilently,
+            "locked profile refuses silently"
+        );
+        assert_eq!(
+            state.hash_start(gate(false, false, false)),
+            super::HashStart::RefusedSilently,
+            "opted-out refuses silently"
+        );
+        state.duplicate_hash_running = true;
+        assert_eq!(
+            state.hash_start(gate(false, true, false)),
+            super::HashStart::RefusedSilently,
+            "already running refuses silently"
+        );
+        state.duplicate_hash_running = false;
+        assert_eq!(
+            state.duplicate_hash_message, None,
+            "silent refusals state nothing"
+        );
+
+        // Playback-active refusal states why.
+        assert_eq!(
+            state.hash_start(gate(false, true, true)),
+            super::HashStart::RefusedWithMessage,
+            "playback active refuses with a message"
+        );
+        assert!(
+            state
+                .duplicate_hash_message
+                .as_deref()
+                .is_some_and(|m| m.starts_with("Hashing will not run while playback")),
+            "playback message states the block"
+        );
+
+        // Scan-in-flight refusal states why.
+        state.library_state = super::LoadState::Loading;
+        assert_eq!(
+            state.hash_start(gate(false, true, false)),
+            super::HashStart::RefusedWithMessage,
+            "scan in flight refuses with a message"
+        );
+        assert!(
+            state
+                .duplicate_hash_message
+                .as_deref()
+                .is_some_and(|m| m.starts_with("Wait for the library scan")),
+            "scan message states the wait"
+        );
+        state.library_state = super::LoadState::Ready;
+
+        // No candidates refusal (empty library).
+        assert_eq!(
+            state.hash_start(gate(false, true, false)),
+            super::HashStart::RefusedWithMessage,
+            "no candidates refuses with a message"
+        );
+        assert_eq!(
+            state.duplicate_hash_message.as_deref(),
+            Some("No same-size duplicate candidates to hash.")
+        );
+
+        // Ready: two same-size local candidates become targets.
+        let local_ref = |path: &str| super::MediaRef {
+            id: path.to_string(),
+            title: "Sintel".to_string(),
+            kind: crate::vistora::services::MediaKind::Movie,
+            source_label: "Local Library".to_string(),
+            play_target: Some(path.to_string()),
+            ..super::MediaRef::default()
+        };
+        state.library = vec![local_ref("/films/a.mp4"), local_ref("/films/b.mp4")];
+        state.library_sizes = std::collections::BTreeMap::from([
+            ("/films/a.mp4".to_string(), 100_u64),
+            ("/films/b.mp4".to_string(), 100_u64),
+        ]);
+        match state.hash_start(gate(false, true, false)) {
+            super::HashStart::Ready(targets) => {
+                assert_eq!(targets.len(), 2, "both same-size members are targets");
+            }
+            other => panic!("expected Ready targets, got {other:?}"),
+        }
+    }
+
     #[test]
     fn overlapping_library_loads_keep_only_the_fresh_generation() {
         // Two overlapping loads: the first captures generation 1, the

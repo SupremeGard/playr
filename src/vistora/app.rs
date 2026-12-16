@@ -31,7 +31,7 @@ use super::components::states::LoadState;
 use super::details_state::{DetailsState, EpisodesState, LoadedNeighbour};
 use super::explore_state::{ExploreState, FetchApplied};
 use super::history_state::HistoryState;
-use super::library_state::{LibraryState, ScanApplied, duplicate_hash_generation_is_current};
+use super::library_state::{HashStart, HashStartGate, LibraryState, ScanApplied};
 use super::navigation::{
     FocusPalette, FocusSearch, Page, PlayerBack, PlayerCycleSpeed, PlayerFullscreen, PlayerMute,
     PlayerNextEpisode, PlayerPrevEpisode, PlayerSeekBack, PlayerSeekForward, PlayerToggle,
@@ -314,12 +314,6 @@ pub struct VistoraView {
     /// from this view; only the state lives in `LibraryState`, the
     /// GPUI-spawning load/scan methods stay on the shell for now).
     library_ctl: LibraryState,
-    /// Bumped at every pool mutation (`library`, the trending/popular
-    /// catalog vecs, `search_ctl.results`, `explore_catalog`); the
-    /// pool-cache key for collection summaries and the enriched
-    /// watchlist — see `summaries_cache` / `enriched_cache`.
-    pool_rev: u64,
-
     /// Search submit + recents state (issue #84 slice 4: extracted
     /// from this view; only the state lives in `ShellSearchState`, the
     /// submit/debounce GPUI methods stay on the shell for now).
@@ -891,12 +885,6 @@ fn apply_seek_drag(ui: &mut PlayerUiState, event: SeekDragEvent) -> Option<f64> 
 }
 
 impl VistoraView {
-    /// Bump the pool revision (issue #82): call at every pool
-    /// mutation so the summaries/enriched caches recompute.
-    const fn bump_pool_rev(&mut self) {
-        self.pool_rev = self.pool_rev.wrapping_add(1);
-    }
-
     /// Set an informational status-line message (theme primary).
     fn set_status(&mut self, text: impl Into<String>) {
         self.status = Some(StatusMessage::info(text));
@@ -1170,8 +1158,8 @@ impl VistoraView {
                 duplicate_hash_cancel: None,
                 duplicate_hash_message: None,
                 duplicate_hash_playback_blocked: std::sync::Arc::new(AtomicBool::new(false)),
+                pool_rev: 0,
             },
-            pool_rev: 0,
             search_ctl: ShellSearchState {
                 input: search,
                 state: SearchState::Idle,
@@ -1407,7 +1395,7 @@ impl VistoraView {
             let _ = this.update(cx, |view, cx| {
                 view.trending_ctl
                     .apply_trending(movies, tv, popular_movies, popular_tv);
-                view.bump_pool_rev();
+                view.library_ctl.bump_pool_rev();
                 cx.notify();
             });
         });
@@ -1480,7 +1468,7 @@ impl VistoraView {
         }
         let (generation, reset) = self.explore_ctl.begin_fetch(load_more);
         if reset {
-            self.bump_pool_rev();
+            self.library_ctl.bump_pool_rev();
         }
         let source = self.explore_ctl.explore_source;
         let media_types = source.tmdb_media_types(self.explore_ctl.catalog_filters.kind);
@@ -1526,7 +1514,7 @@ impl VistoraView {
             let _ = this.update(cx, |view, cx| {
                 match view.explore_ctl.apply_fetch_outcome(generation, result) {
                     FetchApplied::Stale => return,
-                    FetchApplied::Complete => view.bump_pool_rev(),
+                    FetchApplied::Complete => view.library_ctl.bump_pool_rev(),
                     FetchApplied::Failed => {}
                 }
                 cx.notify();
@@ -1675,8 +1663,7 @@ impl VistoraView {
                             let snapshot = *poll_progress
                                 .lock()
                                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-                            if snapshot != view.library_ctl.library_scan_progress {
-                                view.library_ctl.library_scan_progress = snapshot;
+                            if view.library_ctl.note_scan_progress(snapshot) {
                                 cx.notify();
                             }
                             true
@@ -1717,7 +1704,7 @@ impl VistoraView {
                     .apply_scan_outcome(generation, dirs, outcome)
                 {
                     ScanApplied::Stale => return,
-                    ScanApplied::Complete => view.bump_pool_rev(),
+                    ScanApplied::Complete => view.library_ctl.bump_pool_rev(),
                     ScanApplied::Cancelled => {
                         view.set_status("Library scan cancelled — showing the previous results.");
                     }
@@ -1807,33 +1794,21 @@ impl VistoraView {
     /// members without a validated hash — streaming SHA-256 on the
     /// background executor with progress mirrored like a scan.
     fn start_duplicate_hashing(&mut self, cx: &mut Context<Self>) {
-        if self.profiles_ctl.pin_gate.is_some() || self.profiles_ctl.profile_boot_error.is_some() {
-            return;
-        }
-        if !self.settings_ctl.settings.hash_duplicates || self.library_ctl.duplicate_hash_running {
-            return;
-        }
-        if self.player_ctl.player_webview.is_some() {
-            self.library_ctl.duplicate_hash_message = Some(
-                "Hashing will not run while playback is active \u{2014} stop playback, then choose Hash candidates."
-                    .to_string(),
-            );
-            cx.notify();
-            return;
-        }
-        if self.library_ctl.library_state == LoadState::Loading {
-            self.library_ctl.duplicate_hash_message =
-                Some("Wait for the library scan to finish, then hash candidates.".to_string());
-            cx.notify();
-            return;
-        }
-        let targets = self.library_ctl.hash_targets();
-        if targets.is_empty() {
-            self.library_ctl.duplicate_hash_message =
-                Some("No same-size duplicate candidates to hash.".to_string());
-            cx.notify();
-            return;
-        }
+        // The refusal chain lives on the controller (#84); the
+        // shell only states a message refusal and notifies.
+        let targets = match self.library_ctl.hash_start(HashStartGate {
+            locked: self.profiles_ctl.pin_gate.is_some()
+                || self.profiles_ctl.profile_boot_error.is_some(),
+            opted_in: self.settings_ctl.settings.hash_duplicates,
+            playback_active: self.player_ctl.player_webview.is_some(),
+        }) {
+            HashStart::RefusedSilently => return,
+            HashStart::RefusedWithMessage => {
+                cx.notify();
+                return;
+            }
+            HashStart::Ready(targets) => targets,
+        };
         let total = targets.len();
         let (generation, cancel) = self.library_ctl.begin_hashing(total);
         let shared_progress = std::sync::Arc::new(std::sync::Mutex::new(
@@ -1882,18 +1857,13 @@ impl VistoraView {
                     .await;
                 let keep_polling = this
                     .update(cx, |view, cx| {
-                        if !duplicate_hash_generation_is_current(
-                            generation,
-                            view.library_ctl.duplicate_hash_generation,
-                        ) || !view.library_ctl.duplicate_hash_running
-                        {
+                        if !view.library_ctl.hash_poll_active(generation) {
                             return false;
                         }
                         let snapshot = *shared_progress
                             .lock()
                             .unwrap_or_else(std::sync::PoisonError::into_inner);
-                        if snapshot != view.library_ctl.duplicate_hash_progress {
-                            view.library_ctl.duplicate_hash_progress = snapshot;
+                        if view.library_ctl.note_hash_progress(snapshot) {
                             cx.notify();
                         }
                         true
@@ -1961,7 +1931,7 @@ impl VistoraView {
         let query = raw.trim().to_string();
         if query.is_empty() {
             self.search_ctl.reset_to_idle();
-            self.bump_pool_rev();
+            self.library_ctl.bump_pool_rev();
             cx.notify();
             return;
         }
@@ -2002,7 +1972,7 @@ impl VistoraView {
         if let Some((label, media_kind)) = direct_search_label(kind) {
             self.search_ctl
                 .apply_direct_result(query, label, media_kind);
-            self.bump_pool_rev();
+            self.library_ctl.bump_pool_rev();
             // Issue #34: a live session keeps playing in the
             // mini-player while browsing the results.
             if navigation_away_should_close_player(
@@ -2023,7 +1993,7 @@ impl VistoraView {
             return;
         };
         self.search_ctl.begin_loading(query.clone());
-        self.bump_pool_rev();
+        self.library_ctl.bump_pool_rev();
         if navigation_away_should_close_player(
             self.player_ctl.player_webview.is_some(),
             Page::Search,
@@ -2056,7 +2026,7 @@ impl VistoraView {
                     .apply_search_result(revision, query, kind, result)
                 {
                     SearchApplied::Stale => return,
-                    SearchApplied::Ready => view.bump_pool_rev(),
+                    SearchApplied::Ready => view.library_ctl.bump_pool_rev(),
                     SearchApplied::Failed => {}
                 }
                 cx.notify();
@@ -2315,7 +2285,7 @@ impl VistoraView {
                 cache.is_current(
                     self.collections_ctl.collections_rev,
                     self.watchlist_ctl.watchlist_rev,
-                    self.pool_rev,
+                    self.library_ctl.pool_rev,
                     visibility,
                 )
             })
@@ -2331,7 +2301,7 @@ impl VistoraView {
         *self.collections_ctl.summaries_cache.borrow_mut() = Some(CollectionSummariesCache {
             collections_rev: self.collections_ctl.collections_rev,
             watchlist_rev: self.watchlist_ctl.watchlist_rev,
-            pool_rev: self.pool_rev,
+            pool_rev: self.library_ctl.pool_rev,
             visibility,
             summaries: summaries.clone(),
         });
@@ -2637,7 +2607,7 @@ impl VistoraView {
                 let selected = std::slice::from_mut(selected);
                 mark_unavailable_by_id(selected, &media.id);
             }
-            self.bump_pool_rev();
+            self.library_ctl.bump_pool_rev();
             self.set_status_error(reason);
             cx.notify();
             return;
@@ -5621,7 +5591,7 @@ impl VistoraView {
                 let enriched = self.watchlist_ctl.enriched_watchlist(
                     &self.history_ctl.history,
                     self.history_ctl.history_rev,
-                    self.pool_rev,
+                    self.library_ctl.pool_rev,
                     &pool,
                 );
                 pages::watchlist::render(
