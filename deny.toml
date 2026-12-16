@@ -1,6 +1,7 @@
 # cargo-deny policy for playr (issue #108).
 #
-# Baseline is the committed Cargo.lock (1131 packages, all features).
+# Baseline is the committed Cargo.lock (1061 packages, all features;
+# 1131 before #88 removed the egui subtree).
 # This file gates *new* dependencies; it does not upgrade anything.
 # Exact pins documented in Cargo.toml (librqbit, gpui-kit, argon2, ...)
 # stay as they are — see docs/dependencies.md for the upgrade process.
