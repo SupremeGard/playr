@@ -415,10 +415,11 @@ fn resolve_player_bin(bin: &str) -> String {
     #[cfg(windows)]
     {
         let bare = !bin.contains(['\\', '/']);
-        if bare && !crate::util::windows_program_on_path(bin) {
-            if let Some(known) = crate::util::known_program_path(bin) {
-                return known.to_string_lossy().into_owned();
-            }
+        if bare
+            && !crate::util::windows_program_on_path(bin)
+            && let Some(known) = crate::util::known_program_path(bin)
+        {
+            return known.to_string_lossy().into_owned();
         }
     }
     bin.to_string()
