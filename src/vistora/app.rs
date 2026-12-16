@@ -6675,14 +6675,14 @@ impl VistoraView {
                 });
             }
             StorageAction::ExportBackup => {
-                let state_dir = crate::backup::default_state_dir_for_profile(ctx.slug());
+                let state_dir = ctx.state_dir();
                 let destination = self.backup_path_from_input(&ctx, cx);
                 self.spawn_storage_op(cx, false, move || {
                     storage_service::export_to(&state_dir, &destination)
                 });
             }
             StorageAction::ConfirmImport => {
-                let state_dir = crate::backup::default_state_dir_for_profile(ctx.slug());
+                let state_dir = ctx.state_dir();
                 let source = self.backup_path_from_input(&ctx, cx);
                 self.spawn_storage_op(cx, true, move || {
                     storage_service::import_from(
@@ -6704,10 +6704,7 @@ impl VistoraView {
         cx: &mut Context<Self>,
     ) -> std::path::PathBuf {
         let input = Self::input_value(&self.settings_ctl.settings_backup_path.clone(), cx);
-        storage_service::resolve_backup_path(
-            &input,
-            &crate::backup::default_state_dir_for_profile(ctx.slug()),
-        )
+        storage_service::resolve_backup_path(&input, &ctx.state_dir())
     }
 
     /// Run one confirmed storage operation on the background

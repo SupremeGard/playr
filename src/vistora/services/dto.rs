@@ -9,7 +9,7 @@
 //! non-persisted DTOs (history, recommender signals) carry no
 //! label string at all.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 /// Structured kind of a [`MediaRef`]: the primary kind signal.
@@ -130,42 +130,104 @@ pub(crate) const fn kind_label_for(kind: MediaKind) -> &'static str {
     }
 }
 
-/// The profile-scoped path for a sibling state file `file_name`.
-///
-/// The canonical sibling of the default history path for the default
+/// The state directory for `profile` under an explicitly carried
+/// state home `state_home` (the `resolve_state_home` output captured
+/// once at boot): `<state_home>/playr` for the default profile
+/// (`None`, empty, or invalid — an invalid slug never reaches a path
+/// join) and `<state_home>/playr/profiles/<slug>` for a valid named
+/// profile. Pure: reads no environment, so with the same captured
+/// root it yields byte-identical paths to
+/// `history::state_dir_for_profile` (which resolves the env itself).
+#[must_use]
+pub(crate) fn state_dir_at(state_home: Option<&Path>, profile: Option<&str>) -> PathBuf {
+    crate::history::history_path_for_profile(state_home.map(Path::to_path_buf), profile)
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .map_or_else(|| PathBuf::from("playr"), Path::to_path_buf)
+}
+
+/// The profile-scoped path for a sibling state file `file_name`
+/// under an explicitly carried state home `state_home`: the
+/// canonical sibling of the default history path for the default
 /// profile (`None`, empty, or invalid), and
-/// `profiles/<slug>/<file_name>` under the state directory for a valid
-/// named profile. Invalid slugs never reach a path join.
+/// `profiles/<slug>/<file_name>` under the state directory for a
+/// valid named profile. Pure: reads no environment. Invalid slugs
+/// never reach a path join.
+#[must_use]
+pub(crate) fn profile_scoped_path_at(
+    state_home: Option<&Path>,
+    file_name: &str,
+    profile: Option<&str>,
+) -> PathBuf {
+    state_dir_at(state_home, profile).join(file_name)
+}
+
+/// The profile-scoped path for a sibling state file `file_name`,
+/// resolving the state home from the environment at call time.
+///
+/// Legacy env-based form retained only for the test-only
+/// `*_path_for_profile` helpers in the sibling services; production
+/// resolution goes through [`ProfileContext`] (carried root) or
+/// [`profile_scoped_path_at`] with an explicit root.
 #[must_use]
 pub(crate) fn profile_scoped_path(file_name: &str, profile: Option<&str>) -> PathBuf {
-    crate::history::parse_profile_value(profile).map_or_else(
-        || {
-            crate::history::canonical_history_path()
-                .parent()
-                .map_or_else(|| PathBuf::from(file_name), |dir| dir.join(file_name))
-        },
-        |slug| crate::history::state_dir_for_profile(Some(&slug)).join(file_name),
-    )
+    let state_home = ProfileContext::capture_state_root_from_env();
+    profile_scoped_path_at(state_home.as_deref(), file_name, profile)
 }
 
 /// Explicit profile context for Vistora services (issue #85): the
 /// boot-resolved slug (`None` = default profile), validated once at
-/// boot/unlock. Threaded explicitly into service calls so profile
-/// resolution never reads the process env mid-session; the CLI core
+/// boot/unlock, plus the state root resolved once at boot. Threaded
+/// explicitly into service calls so profile and state-home
+/// resolution never read the process env mid-session; the CLI core
 /// keeps its env-based resolution untouched.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProfileContext {
     slug: Option<String>,
+    state_root: Option<PathBuf>,
 }
 
 impl ProfileContext {
-    /// Wrap an already-validated slug (from strict boot resolution:
-    /// valid env slug, canonical settings `profile`, or `None` for
-    /// the default profile). The only constructor — invalid slugs
-    /// are refused at boot (`load_for_boot`), never folded here.
+    /// The single env-reading helper behind the boot constructors:
+    /// resolve `$XDG_STATE_HOME` (else `$HOME/.local/state`) exactly
+    /// once, at construction. Production captures it at boot
+    /// (`ProfilesState::boot_plan`); nothing re-reads it afterwards.
     #[must_use]
-    pub const fn from_validated_slug(slug: Option<String>) -> Self {
-        Self { slug }
+    pub(crate) fn capture_state_root_from_env() -> Option<PathBuf> {
+        crate::history::resolve_state_home()
+    }
+
+    /// Boot constructor: wrap an already-validated slug (from strict
+    /// boot resolution: valid env slug, canonical settings
+    /// `profile`, or `None` for the default profile) and capture
+    /// the state root from the environment once. This is the
+    /// production boot boundary — invalid slugs are refused at boot
+    /// (`load_for_boot`, fail-closed), never folded here.
+    #[must_use]
+    pub fn from_env(slug: Option<String>) -> Self {
+        Self {
+            slug,
+            state_root: Self::capture_state_root_from_env(),
+        }
+    }
+
+    /// Wrap an already-validated slug, capturing the state root via
+    /// the same single helper as [`Self::from_env`]. Kept for the
+    /// many existing call sites (tests construct under
+    /// `StateHomeGuard`, so the captured root is the test's temp
+    /// state home; production boot uses [`Self::from_env`] /
+    /// [`Self::with_state_root`] with the boot-captured root).
+    #[must_use]
+    pub fn from_validated_slug(slug: Option<String>) -> Self {
+        Self::from_env(slug)
+    }
+
+    /// Wrap an already-validated slug with an explicitly carried
+    /// state root (no environment read): the boot-captured root in
+    /// production, a tempdir root in tests.
+    #[must_use]
+    pub const fn with_state_root(slug: Option<String>, state_root: Option<PathBuf>) -> Self {
+        Self { slug, state_root }
     }
 
     /// The selected profile slug (`None` = default profile).
@@ -174,17 +236,33 @@ impl ProfileContext {
         self.slug.as_deref()
     }
 
-    /// Profile-scoped path for a sibling state file (see
-    /// [`profile_scoped_path`]).
+    /// The state root captured at construction (`None` when neither
+    /// `$XDG_STATE_HOME` nor `$HOME` resolved — paths then fall back
+    /// to the relative `playr` directory, exactly as the tolerant
+    /// core resolvers do).
     #[must_use]
-    pub fn path(&self, file_name: &str) -> PathBuf {
-        profile_scoped_path(file_name, self.slug())
+    pub fn state_root(&self) -> Option<&Path> {
+        self.state_root.as_deref()
     }
 
-    /// This profile's history file.
+    /// This profile's state directory under the carried root (see
+    /// [`state_dir_at`]).
+    #[must_use]
+    pub fn state_dir(&self) -> PathBuf {
+        state_dir_at(self.state_root(), self.slug())
+    }
+
+    /// Profile-scoped path for a sibling state file under the
+    /// carried root (see [`profile_scoped_path_at`]).
+    #[must_use]
+    pub fn path(&self, file_name: &str) -> PathBuf {
+        profile_scoped_path_at(self.state_root(), file_name, self.slug())
+    }
+
+    /// This profile's history file under the carried root.
     #[must_use]
     pub fn history_path(&self) -> PathBuf {
-        crate::history::state_dir_for_profile(self.slug()).join("history.json")
+        crate::history::history_path_for_profile(self.state_root.clone(), self.slug())
     }
 }
 
@@ -524,6 +602,96 @@ mod tests {
             default_path.parent().and_then(|dir| dir.file_name()),
             Some(std::ffi::OsStr::new("playr")),
             "default history path {default_path:?} sits directly in the playr dir"
+        );
+    }
+
+    #[test]
+    fn carried_state_roots_resolve_disjoint_exact_paths() {
+        // Issue #85: the carried root, not the env, drives resolution.
+        // Two contexts with different explicit roots resolve exact,
+        // disjoint paths (pure path arithmetic — no directories are
+        // created and no env is read or mutated).
+        let root_a = std::env::temp_dir().join("playr-carried-root-a");
+        let root_b = std::env::temp_dir().join("playr-carried-root-b");
+        let named_a =
+            ProfileContext::with_state_root(Some("alice".to_string()), Some(root_a.clone()));
+        let default_b = ProfileContext::with_state_root(None, Some(root_b.clone()));
+
+        assert_eq!(named_a.state_root(), Some(root_a.as_path()));
+        assert_eq!(
+            named_a.path("settings.json"),
+            root_a
+                .join("playr")
+                .join("profiles")
+                .join("alice")
+                .join("settings.json")
+        );
+        assert_eq!(
+            named_a.history_path(),
+            root_a
+                .join("playr")
+                .join("profiles")
+                .join("alice")
+                .join("history.json")
+        );
+        assert_eq!(
+            named_a.state_dir(),
+            root_a.join("playr").join("profiles").join("alice")
+        );
+        // Default profile: the exact legacy sibling location.
+        assert_eq!(
+            default_b.path("settings.json"),
+            root_b.join("playr").join("settings.json")
+        );
+        assert_eq!(
+            default_b.history_path(),
+            root_b.join("playr").join("history.json")
+        );
+        assert_eq!(default_b.state_dir(), root_b.join("playr"));
+        // Disjoint: no path under one root is under the other.
+        assert!(!named_a.path("settings.json").starts_with(&root_b));
+        assert!(!default_b.path("settings.json").starts_with(&root_a));
+        assert_ne!(named_a, default_b);
+
+        // Unresolved root (`None`) keeps the relative `playr` fallback
+        // byte-identical to the tolerant core resolvers.
+        let unresolved = ProfileContext::with_state_root(Some("alice".to_string()), None);
+        assert_eq!(
+            unresolved.path("settings.json"),
+            PathBuf::from("playr")
+                .join("profiles")
+                .join("alice")
+                .join("settings.json")
+        );
+        assert_eq!(
+            unresolved.history_path(),
+            PathBuf::from("playr")
+                .join("profiles")
+                .join("alice")
+                .join("history.json")
+        );
+    }
+
+    #[test]
+    fn carried_state_root_ignores_ambient_env_state_home() {
+        // Even with `$XDG_STATE_HOME` pointed elsewhere (under the
+        // shared guard), a context carrying an explicit root still
+        // resolves under that root — proof the carried root, not a
+        // per-call env read, drives `path`/`history_path`.
+        use crate::vistora::services::StateHomeGuard;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let _state_home = StateHomeGuard::set(dir.path());
+        let carried = std::env::temp_dir().join("playr-carried-root-fixed");
+        let ctx = ProfileContext::with_state_root(None, Some(carried.clone()));
+        assert_eq!(
+            ctx.path("settings.json"),
+            carried.join("playr").join("settings.json"),
+            "carried root wins over the ambient $XDG_STATE_HOME"
+        );
+        assert_eq!(
+            ctx.history_path(),
+            carried.join("playr").join("history.json")
         );
     }
 
