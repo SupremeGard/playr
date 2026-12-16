@@ -91,10 +91,6 @@ pub(crate) const fn next_autoplay_countdown_secs(current: u32) -> u32 {
 /// player UI's `0.5s` grid and clamped to `-10.0..=10.0`;
 /// non-finite input is the `0.0` default.
 #[must_use]
-#[allow(
-    clippy::float_cmp,
-    reason = "normalizing -0.0 to the 0.0 default after snapping"
-)]
 pub(crate) fn sanitize_subtitle_delay_secs(secs: f64) -> f64 {
     if !secs.is_finite() {
         return 0.0;

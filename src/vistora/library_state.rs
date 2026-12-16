@@ -30,7 +30,7 @@ pub(crate) const fn duplicate_hash_generation_is_current(captured: u64, current:
 /// verbatim from VistoraView; GPUI-spawning load/scan methods stay
 /// on the shell for now, this struct owns only the state).
 #[derive(Debug)]
-#[allow(
+#[expect(
     clippy::struct_field_names,
     reason = "field names extracted verbatim from VistoraView (issue #84 slice 1)"
 )]

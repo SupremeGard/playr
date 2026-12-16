@@ -3,35 +3,12 @@
 //! [`PlayerHandler`]; shell owns WebView, session, and key/action bindings
 //! ([`PLAYER_CONTEXT`]).
 //!
-//! Seek is custom, not pinned gpui-kit 0.13.0 `Slider`:
-//! `Slider::new(&Entity<SliderState>)` offers no range/value/on_change builder, and the
-//! retained entity's mutators (`&mut Window` + owner `Context`) and change events
-//! (`subscribe_in`) cannot be driven from [`render`], which gets only `&mut App`. The
-//! one active drag is therefore the shell-owned [`PlayerUiState::seek_drag`] slot
-//! (#87), forwarded as [`PlayerCommand::SeekDrag`].
-//!
-//! Keyboard layering: root context is palette-while-open, else [`PLAYER_CONTEXT`] on
-//! this page — Esc (`PlayerCommand::Escape` via `PlayerBack`) dismisses Up-Next, else
-//! exits fullscreen only, never leaves the player (Back's job), and
-//! notifications-popover Esc must not steal it here.
-//!
-//! Details:
-//! - Drag: hit-area div captures bounds (`on_children_prepainted`); press seeks
-//!   (`SeekTo`), move with left button held previews fill + time label only,
-//!   release commits one `SeekTo`,
-//!   leave/release-outside cancels; pure
-//!   [`crate::vistora::player_ui_state::reduce_seek_drag`] decides, shell clears
-//!   the slot on release/cancel.
-//! - Precise/volume: keyboard-focusable −10s/+10s `Button`s emit `SeekTo`; volume is
-//!   buttons only (mute, −/+) emitting `SetVolume`. A future shell-owned `SliderState`
-//!   could replace the track without changing [`PlayerCommand`].
-//! - Surface: video area uses theme `background` (no black token, so the Back
-//!   overlay and buffering label keep contrast in both themes); control bar sits
-//!   on solid `PLAYER_BAR_SCRIM` with `border_t`.
-//! - Shortcuts (#67): ↑/↓ volume, `</>` speed, `n`/`p` episodes, digits 1–9 seek, wired
-//!   in shell GPUI actions/digit keydown and bridge JS keydown (host-owned deduped; see
-//!   `stream_format_service`); no `?` overlay — the native surface would occlude it, so
-//!   keys are named in tooltips.
+//! Seek is a custom drag track (not gpui-kit `Slider`, which `render` cannot
+//! drive): the one active drag is the shell-owned [`PlayerUiState::seek_drag`]
+//! slot, decided by `reduce_seek_drag`. Esc exits fullscreen only (or dismisses
+//! Up-Next), never leaves the player — leaving is Back's job. Rationale for
+//! the drag, surface colours, and shortcut layering: `docs/vistora-architecture.md`
+//! ("Embedded playback").
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -197,7 +174,7 @@ fn seek_bar_with_id(
 /// probed chapter start strictly inside the track. No chapters
 /// (the common case) renders exactly the pre-#67 track. The mini
 /// seek bar shares this track, so it shows the same ticks.
-#[allow(
+#[expect(
     clippy::cast_possible_truncation,
     reason = "tick position is a relative-width fraction; precision is irrelevant"
 )]

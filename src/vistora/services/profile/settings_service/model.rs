@@ -13,7 +13,7 @@ use crate::media::Height;
 /// User settings persisted by VISTORA.
 // `PartialEq` only (no `Eq`): the issue #36 playback prefs are `f32`.
 #[derive(Debug, Clone, PartialEq)]
-#[allow(
+#[expect(
     clippy::struct_excessive_bools,
     reason = "independent persisted toggles (embedded mirror, legacy safe_filter, autoplay, muted, hash_duplicates)"
 )]

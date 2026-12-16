@@ -129,7 +129,7 @@ pub struct ChapterUi {
 }
 
 /// Render state for the embedded player.
-#[allow(
+#[expect(
     clippy::struct_excessive_bools,
     reason = "independent transport/UI flags (can_embed/external_allowed, playing, muted, buffering, subtitle available+enabled, has_next/prev_episode, show_chapters), not a state machine"
 )]
@@ -364,10 +364,6 @@ pub(crate) const fn next_subtitle_size(current: u32) -> u32 {
 
 /// Human-readable subtitle offset: `0.0s`, `+0.5s`, `-1.0s`.
 #[must_use]
-#[allow(
-    clippy::float_cmp,
-    reason = "the snapped offset is exactly 0.0 when no step has accumulated"
-)]
 pub(crate) fn format_subtitle_offset(secs: f64) -> String {
     let normalized = next_subtitle_offset(secs, 0.0);
     if normalized == 0.0 {
@@ -387,7 +383,7 @@ pub(crate) const SPEED_CYCLE: [f32; 5] = [1.0, 1.25, 1.5, 2.0, 0.5];
 /// point, and the page only ever reports values the bridge clamped
 /// from this cycle or the seeded settings value.
 #[must_use]
-#[allow(
+#[expect(
     clippy::float_cmp,
     reason = "cycle values are exactly representable; equality is the cycle lookup"
 )]
@@ -456,7 +452,7 @@ impl Default for PlayerUiState {
 ///
 /// Sub-second parts floor, so `9.9` is `0:09`. Negative and non-finite
 /// inputs (unknown position/duration) render as `0:00`.
-#[allow(
+#[expect(
     clippy::cast_possible_truncation,
     clippy::cast_sign_loss,
     reason = "guarded finite and > 0 before floor() as u64, so sign-loss/truncation cannot occur; sub-second parts floor for m:ss display (non-finite/negative render 0:00)"
@@ -751,7 +747,7 @@ pub(crate) fn reduce_seek_drag(
                 .and_then(clamped_fraction)
                 .or(drag.preview_fraction)
                 .unwrap_or(drag.down_fraction);
-            #[allow(
+            #[expect(
                 clippy::float_cmp,
                 reason = "exact equality is the point: final_fraction and drag.down_fraction come from the same pixel arithmetic, so an unchanged pointer yields a bit-identical fraction and only a real move re-seeks"
             )]
@@ -771,7 +767,7 @@ pub(crate) fn reduce_seek_drag(
 /// Fill fraction to render: the drag preview while scrubbing, else the
 /// elapsed fraction (the pre-drag behavior). Unknown/invalid duration
 /// renders an empty track, preview or not.
-#[allow(
+#[expect(
     clippy::cast_possible_truncation,
     reason = "elapsed fraction for a relative-width fill; precision is irrelevant"
 )]

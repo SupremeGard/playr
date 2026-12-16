@@ -15,7 +15,7 @@ use gpui_kit::{App, Rgba, px, rgb};
 /// the one sanctioned place for raw `rgb(0x…)` literals; avatars are
 /// cosmetic monogram backgrounds, never network images.
 #[must_use]
-#[allow(
+#[expect(
     clippy::unreadable_literal,
     reason = "RRGGBB brand colours by definition: the six profile-avatar accent hexes (orbit amber, ember, tide, grove, violet, slate) are raw rgb() values in this module, the sanctioned place for rgb(0x…) literals"
 )]
@@ -37,7 +37,7 @@ pub fn avatar_color(index: usize) -> Rgba {
 /// `#F2EDDE`, per the `figma/bold/home-cinematic.svg` header.
 /// `rgb()` is not a `const fn` in pinned gpui-pre, so the token is a
 /// `u32` hex (as in [`avatar_color`]) and call sites use `rgb(...)`.
-#[allow(
+#[expect(
     clippy::unreadable_literal,
     reason = "RRGGBB by definition: #F2EDDE is the Figma Home PLAY-button fill (node_3_2 5:35), stored as u32 hex because rgb() is not a const fn in pinned gpui-pre"
 )]
@@ -46,7 +46,7 @@ pub const CREAM_BUTTON: u32 = 0xF2EDDE;
 /// Foreground on [`CREAM_BUTTON`]: the theme background `#0B0C10`.
 /// The frame text fill is `#050506` (node `5:36`); normalised to the
 /// background token here (contrast 16.70:1 on cream, B6 §3).
-#[allow(
+#[expect(
     clippy::unreadable_literal,
     reason = "RRGGBB by definition: #0B0C10 is the theme background colour used as the foreground on CREAM_BUTTON (16.70:1 contrast, B6 §3)"
 )]
@@ -58,7 +58,7 @@ pub const CREAM_BUTTON_FOREGROUND: u32 = 0x0B0C10;
 /// `HERO_SCRIM_*_ALPHA` consts via `rgb(HERO_SCRIM).alpha(..)` at
 /// `linear_gradient` call sites; pinned GPUI gradients take exactly
 /// two stops, so the frame's mid stop (0.58 at 48%) has no const.
-#[allow(
+#[expect(
     clippy::unreadable_literal,
     reason = "RRGGBB by definition: #030304 is the near-black colour from the Home hero gradient stops (node_3_2 5:15), paired with HERO_SCRIM_*_ALPHA at call sites"
 )]
@@ -76,7 +76,7 @@ pub const HERO_SCRIM_BOTTOM_END_ALPHA: f32 = 0.52;
 /// Player bar scrim colour (issue #80 B7a). Source: B5
 /// `figma/bold/player.svg` `barGrad` stops (`#050506`); the frame's
 /// mid stop (0.82 at 50%) likewise has no const (two-stop API).
-#[allow(
+#[expect(
     clippy::unreadable_literal,
     reason = "RRGGBB by definition: #050506 is the B5 player.svg barGrad stop colour for the player bar scrim band"
 )]
@@ -86,7 +86,7 @@ pub const PLAYER_BAR_SCRIM: u32 = 0x050506;
 ///
 /// Palette values are `RRGGBB` hex by definition — grouping digits would
 /// obscure the brand colors, hence the targeted allow.
-#[allow(
+#[expect(
     clippy::unreadable_literal,
     reason = "palette values are RRGGBB hex by definition; grouping the digits would obscure the brand colours (see apply doc)"
 )]

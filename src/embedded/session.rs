@@ -551,7 +551,7 @@ impl EmbeddedSession {
             reason = "only the VISTORA GUI diagnostics path calls this accessor"
         )
     )]
-    #[allow(
+    #[expect(
         clippy::unnecessary_wraps,
         reason = "Option mirrors the no-engine stub's signature so call sites compile in both builds; a None cell means not-yet-reported"
     )]

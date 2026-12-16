@@ -47,9 +47,9 @@ pub(crate) use storage::{StorageAction, StorageActionHandler, StorageConfirm, St
 pub(crate) type SettingsHandler = Rc<dyn Fn(&mut Window, &mut App)>;
 
 /// Render Settings with editable preferences and diagnostics.
-#[allow(
+#[expect(
     clippy::too_many_arguments,
-    reason = "Settings page wiring in one signature: UserSettings, six retained edit inputs (player/subtitle/library/yt-dlp/TMDB/VPN), diagnostics/profiles/storage sections, the save/cycle/toggle SettingsHandlers for its rows, page_scroll, and select handler"
+    reason = "Settings page wiring in one signature: UserSettings, six retained edit inputs (player/subtitle/library/yt-dlp/TMDB/VPN), diagnostics/profiles/storage sections, the save/cycle/toggle SettingsHandlers for its rows, page_scroll, and select handler; shrink tracked by the size-budget.toml ratchet (scripts/size-budget.py)"
 )]
 pub(crate) fn render(
     settings: &UserSettings,

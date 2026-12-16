@@ -97,7 +97,13 @@ const MAX_SCAN_REPORT_PATHS: usize = 3;
 /// `depth_capped` records that the `MAX_DEPTH` descent limit cut the
 /// walk short somewhere.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-#[cfg_attr(not(feature = "vistora"), allow(dead_code))]
+#[cfg_attr(
+    not(feature = "vistora"),
+    allow(
+        dead_code,
+        reason = "only the VISTORA GUI path uses this; CLI-only builds never call it"
+    )
+)]
 pub(crate) struct ScanReport {
     pub(crate) missing_dirs: Vec<PathBuf>,
     pub(crate) unreadable_paths: Vec<PathBuf>,
@@ -161,7 +167,13 @@ pub(crate) fn search(dirs: &[PathBuf], query: &str) -> Option<PathBuf> {
 /// [`search`]'s best-pick tie-breaks by, extended to the whole ranked
 /// list. An empty normalized query matches nothing.
 #[must_use]
-#[cfg_attr(not(feature = "vistora"), allow(dead_code))]
+#[cfg_attr(
+    not(feature = "vistora"),
+    allow(
+        dead_code,
+        reason = "only the VISTORA GUI path uses this; CLI-only builds never call it"
+    )
+)]
 pub(crate) fn search_all(dirs: &[PathBuf], query: &str) -> Vec<PathBuf> {
     let needle = crate::util::normalize(query);
     if needle.is_empty() {
@@ -186,7 +198,13 @@ pub(crate) fn search_all(dirs: &[PathBuf], query: &str) -> Vec<PathBuf> {
 /// `Movie.Trailer.mkv` is not the film and must not appear as a library
 /// row. Hidden and non-video skips from the walk are unchanged.
 #[must_use]
-#[cfg_attr(not(feature = "vistora"), allow(dead_code))]
+#[cfg_attr(
+    not(feature = "vistora"),
+    allow(
+        dead_code,
+        reason = "only the VISTORA GUI path uses this; CLI-only builds never call it"
+    )
+)]
 pub(crate) fn list(dirs: &[PathBuf]) -> Vec<PathBuf> {
     let mut files = collect(dirs);
     files.retain(|path| !is_preview_path(path));
@@ -221,7 +239,13 @@ pub(crate) fn list_with_report(dirs: &[PathBuf]) -> (Vec<PathBuf>, ScanReport) {
 /// being measured), so consumers must present these as running
 /// counts, never as a percentage.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-#[cfg_attr(not(feature = "vistora"), allow(dead_code))]
+#[cfg_attr(
+    not(feature = "vistora"),
+    allow(
+        dead_code,
+        reason = "only the VISTORA GUI path uses this; CLI-only builds never call it"
+    )
+)]
 pub(crate) struct ScanProgress {
     /// Video files encountered so far, before preview filtering and
     /// deduplication (it is a walk-activity count, not a result count).
@@ -234,7 +258,13 @@ pub(crate) struct ScanProgress {
 /// metadata an incremental index needs captured during the same walk
 /// (no second stat pass per file at the call site).
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(not(feature = "vistora"), allow(dead_code))]
+#[cfg_attr(
+    not(feature = "vistora"),
+    allow(
+        dead_code,
+        reason = "only the VISTORA GUI path uses this; CLI-only builds never call it"
+    )
+)]
 pub(crate) struct ScannedFile {
     /// First-seen spelling, exactly as the walk yielded it (the same
     /// path [`list`] returns).
@@ -263,7 +293,13 @@ pub(crate) struct ScannedFile {
 /// preview filter, dedup, and sort); each additionally carries its
 /// canonical dedup key, mtime, and size.
 #[must_use]
-#[cfg_attr(not(feature = "vistora"), allow(dead_code))]
+#[cfg_attr(
+    not(feature = "vistora"),
+    allow(
+        dead_code,
+        reason = "only the VISTORA GUI path uses this; CLI-only builds never call it"
+    )
+)]
 pub(crate) fn list_scanned_with_progress(
     dirs: &[PathBuf],
     should_cancel: &dyn Fn() -> bool,
@@ -587,7 +623,13 @@ fn is_preview_stem(stem: &str) -> bool {
 }
 
 /// Whether `path`'s stem advertises a preview (see [`is_preview_stem`]).
-#[cfg_attr(not(feature = "vistora"), allow(dead_code))]
+#[cfg_attr(
+    not(feature = "vistora"),
+    allow(
+        dead_code,
+        reason = "only the VISTORA GUI path uses this; CLI-only builds never call it"
+    )
+)]
 fn is_preview_path(path: &Path) -> bool {
     path.file_stem()
         .is_some_and(|stem| is_preview_stem(&stem.to_string_lossy()))

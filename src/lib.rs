@@ -49,7 +49,7 @@ mod run;
 #[cfg(feature = "vistora")]
 // Handler `Rc`s are cloned into element closures by design; reference
 // signatures would fight the `RenderOnce` builders' lifetimes.
-#[allow(
+#[expect(
     clippy::needless_pass_by_value,
     reason = "vistora handlers are Rc<dyn Fn(..)> values cloned into GPUI element closures (e.g. the on_click move closures in sidebar/filter_bar), so they are taken by value into 'static captures; a borrowed &Rc would tie those closures to the shell's lifetime"
 )]

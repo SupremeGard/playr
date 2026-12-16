@@ -557,7 +557,7 @@ mod tests {
             .expect("backdate dir");
     }
 
-    #[allow(
+    #[expect(
         clippy::case_sensitive_file_extension_comparisons,
         reason = "test predicate only: fixture files are written with lowercase names by construction"
     )]

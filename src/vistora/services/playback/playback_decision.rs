@@ -1302,9 +1302,9 @@ mod tests {
     }
 
     #[test]
-    #[allow(
+    #[expect(
         clippy::too_many_lines,
-        reason = "one table covering every plan x probe class"
+        reason = "one table covering every plan x probe class; shrink tracked by the size-budget.toml ratchet (scripts/size-budget.py)"
     )]
     fn assess_table() {
         // (target, probe, compat, container, reason, lexical plan)

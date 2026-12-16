@@ -168,12 +168,12 @@ pub(crate) struct StatsSnapshot {
 ///   (corrupt/blank rows still count in entry, watch-time, genre and
 ///   activity metrics).
 #[must_use]
-#[allow(
+#[expect(
     clippy::too_many_lines,
     clippy::cast_possible_truncation,
     clippy::cast_sign_loss,
     clippy::cast_precision_loss,
-    reason = "single-pass aggregation; the month offset is range-checked before indexing and percents are display-grade f64"
+    reason = "single-pass aggregation; the month offset is range-checked before indexing and percents are display-grade f64; shrink tracked by the size-budget.toml ratchet (scripts/size-budget.py)"
 )]
 pub(crate) fn compute(history: &[HistoryItem], now_secs: u64) -> StatsSnapshot {
     let mut snapshot = StatsSnapshot {
@@ -378,13 +378,11 @@ fn episode_row_is_in_progress(item: &HistoryItem) -> bool {
 }
 
 /// `(year, month)` shifted by `delta` months (either sign).
-#[allow(
-    clippy::cast_possible_truncation,
-    reason = "rem_euclid(12) + 1 is always in 1..=12"
-)]
 fn month_add(year: i64, month: u32, delta: i64) -> (i64, u32) {
     let total = year * 12 + i64::from(month - 1) + delta;
-    (total.div_euclid(12), (total.rem_euclid(12) + 1) as u32)
+    // rem_euclid(12) + 1 is always in 1..=12, so the conversion fits.
+    let month = u32::try_from(total.rem_euclid(12) + 1).expect("month in 1..=12");
+    (total.div_euclid(12), month)
 }
 
 /// Signed months from `from` to `to` (both `(year, month)`).
@@ -426,8 +424,7 @@ pub(crate) const fn month_key(now_secs: u64) -> (i64, u32) {
 /// Howard Hinnant's `civil_from_days` algorithm — pure integer math,
 /// no date dependency. `secs` is a `u64`, so the day count always
 /// fits comfortably in `i64` (no overflow path).
-#[allow(
-    clippy::cast_possible_truncation,
+#[expect(
     clippy::cast_possible_wrap,
     reason = "guarded by the range check below (saturates at i64::MAX)"
 )]
@@ -442,7 +439,7 @@ const fn civil_from_unix_secs(secs: u64) -> (i64, u32, u32) {
 }
 
 /// Hinnant's `civil_from_days`: days since 1970-01-01 → `(y, m, d)`.
-#[allow(
+#[expect(
     clippy::cast_possible_truncation,
     clippy::cast_sign_loss,
     clippy::cast_possible_wrap,

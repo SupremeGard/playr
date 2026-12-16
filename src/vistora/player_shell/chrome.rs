@@ -32,10 +32,6 @@ pub(crate) enum ChromePhase {
 
 /// Eased chrome progress `elapsed` after an animation from `from`
 /// to `to` started at `started` (easeOutQuad, clamped).
-#[allow(
-    clippy::cast_precision_loss,
-    reason = "millisecond counts are small; precision loss is irrelevant for animation progress"
-)]
 pub(crate) fn chrome_anim_progress(from: f32, to: f32, started: Instant, now: Instant) -> f32 {
     let t = (now.duration_since(started).as_secs_f32() / CHROME_ANIM.as_secs_f32()).clamp(0.0, 1.0);
     let eased = 1.0 - (1.0 - t) * (1.0 - t);

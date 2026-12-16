@@ -289,7 +289,9 @@ impl StatusMessage {
 }
 
 /// Retained tasks (search/load/playback). Dropping a `Task` cancels it, so
-/// they live here for the view's lifetime.
+/// they live here for the view's lifetime. Each `*_ctl` field below holds
+/// only that cluster's state (extracted under issue #84); the GPUI-spawning
+/// load/scan/playback methods stay on this shell.
 pub struct VistoraView {
     pub(crate) page: Page,
     pub(crate) collapsed: bool,
@@ -297,58 +299,30 @@ pub struct VistoraView {
     _subscriptions: Vec<Subscription>,
     tasks: Vec<Task<()>>,
 
-    /// History-cluster state (issue #84 slice 11: extracted
-    /// verbatim from this view; GPUI-spawning history load / stats
-    /// methods stay on the shell for now).
+    /// History-cluster state (issue #84 slice 11).
     history_ctl: HistoryState,
-    /// Library scan + duplicates state (issue #84 slice 1: extracted
-    /// from this view; only the state lives in `LibraryState`, the
-    /// GPUI-spawning load/scan methods stay on the shell for now).
+    /// Library scan + duplicates state (issue #84 slice 1).
     library_ctl: LibraryState,
-    /// Search submit + recents state (issue #84 slice 4: extracted
-    /// from this view; only the state lives in `ShellSearchState`, the
-    /// submit/debounce GPUI methods stay on the shell for now).
+    /// Search submit + recents state (issue #84 slice 4).
     pub(crate) search_ctl: ShellSearchState,
-
-    /// Palette-shell state (issue #84 slice 11: extracted
-    /// verbatim from this view; GPUI-spawning palette
-    /// focus/open/close and command-execution methods stay on the
-    /// shell for now).
+    /// Palette-shell state (issue #84 slice 11).
     pub(crate) palette_ctl: PaletteShellState,
-    /// Details-cluster state (issue #84 slice 11: extracted
-    /// verbatim from this view; GPUI-spawning details/episodes
-    /// fetch methods stay on the shell for now).
+    /// Details-cluster state (issue #84 slice 11).
     details_ctl: DetailsState,
-    /// Trending-catalog state (issue #84 slice 11: extracted
-    /// verbatim from this view; GPUI-spawning trending load methods
-    /// stay on the shell for now).
+    /// Trending-catalog state (issue #84 slice 11).
     trending_ctl: TrendingState,
-    /// Explore/filter-cluster state (issue #84 slice 5: extracted
-    /// verbatim from this view; GPUI-spawning fetch/filter methods
-    /// stay on the shell for now).
+    /// Explore/filter-cluster state (issue #84 slice 5).
     explore_ctl: ExploreState,
-    /// Settings-form state (issue #84 slice 7: extracted
-    /// verbatim from this view; GPUI-spawning settings
-    /// save/storage methods stay on the shell for now).
+    /// Settings-form state (issue #84 slice 7).
     settings_ctl: SettingsFormState,
-    /// Playback-session state (issue #84 slice 6: extracted
-    /// from this view; only the state lives in
-    /// `PlayerShellState`, the GPUI-spawning
-    /// playback/polling/IPC methods stay on the shell for
-    /// now).
+    /// Playback-session state (issue #84 slice 6).
     pub(crate) player_ctl: PlayerShellState,
-    /// Watchlist-cluster state (issue #84 slice 8: extracted
-    /// verbatim from this view; GPUI-spawning watchlist
-    /// toggle/reload methods stay on the shell for now).
+    /// Watchlist-cluster state (issue #84 slice 8).
     watchlist_ctl: WatchlistState,
-    /// Collections/ratings-cluster state (issue #84 slice 9: extracted
-    /// verbatim from this view; GPUI-spawning collection/rating
-    /// methods stay on the shell for now).
+    /// Collections/ratings-cluster state (issue #84 slice 9).
     collections_ctl: CollectionsState,
     pub(crate) status: Option<StatusMessage>,
-    /// Profiles/PIN-cluster state (issue #84 slice 10: extracted
-    /// verbatim from this view; GPUI-spawning profile/PIN
-    /// methods stay on the shell for now).
+    /// Profiles/PIN-cluster state (issue #84 slice 10).
     pub(crate) profiles_ctl: ProfilesState,
 }
 
@@ -982,9 +956,9 @@ impl VistoraView {
     }
 
     /// Build the shell and kick off the initial background loads.
-    #[allow(
+    #[expect(
         clippy::too_many_lines,
-        reason = "one linear shell construction: retained search/palette/preset/PIN inputs and subscriptions, boot via ProfilesState::boot_plan, and initial loads deferred behind the PIN gate; splitting would scatter the entity wiring"
+        reason = "one linear shell construction: retained search/palette/preset/PIN inputs and subscriptions, boot via ProfilesState::boot_plan, and initial loads deferred behind the PIN gate; splitting would scatter the entity wiring; shrink tracked by the size-budget.toml ratchet (scripts/size-budget.py)"
     )]
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let search = cx.new(|cx| {
@@ -2248,9 +2222,9 @@ impl VistoraView {
     /// cards, the Details add/remove rows, or the Collection page.
     /// PIN- and boot-guards mirror `toggle_watchlist`: while locked
     /// or boot-blocked, nothing loads or persists.
-    #[allow(
+    #[expect(
         clippy::too_many_lines,
-        reason = "one match arm per CollectionAction; collections_ctl prefix (issue #84 slice 9) pushed it over the limit"
+        reason = "one match arm per CollectionAction; collections_ctl prefix (issue #84 slice 9) pushed it over the limit; shrink tracked by the size-budget.toml ratchet (scripts/size-budget.py)"
     )]
     fn handle_collection_action(
         &mut self,
@@ -2494,10 +2468,6 @@ impl VistoraView {
     /// explicit choice) or for web-page targets (below). Everything
     /// else that the integrated player cannot play becomes an
     /// explicit fallback offer — never a silent external launch.
-    #[allow(
-        clippy::too_many_lines,
-        reason = "one linear play dispatch: gates, then external/serve/embedded routing"
-    )]
     fn play_media(&mut self, media: &MediaRef, window: &mut Window, cx: &mut Context<Self>) {
         if self.profiles_ctl.pin_locked() {
             cx.notify();
@@ -2964,9 +2934,9 @@ impl VistoraView {
     /// Common serve machinery: close any live session, bump the
     /// generation, run `start` to produce an outcome on the channel,
     /// then play/fail from it when it arrives.
-    #[allow(
+    #[expect(
         clippy::too_many_lines,
-        reason = "one linear serve-outcome dispatch (playing/external/failure presentations)"
+        reason = "one linear serve-outcome dispatch (playing/external/failure presentations); shrink tracked by the size-budget.toml ratchet (scripts/size-budget.py)"
     )]
     fn begin_serve(
         &mut self,
@@ -3249,10 +3219,10 @@ impl VistoraView {
     /// optionally with a subtitle track (torrent-serve plays) and/or
     /// a non-fatal subtitle failure note (shown in the control bar
     /// and status while playback continues without subtitles).
-    #[allow(
+    #[expect(
         clippy::too_many_arguments,
         clippy::too_many_lines,
-        reason = "the subtitle track/lang/note triple is threaded verbatim from the serve outcome; one linear session-start tail"
+        reason = "the subtitle track/lang/note triple is threaded verbatim from the serve outcome; one linear session-start tail; shrink tracked by the size-budget.toml ratchet (scripts/size-budget.py)"
     )]
     fn open_embedded_player_url(
         &mut self,
@@ -3767,9 +3737,9 @@ impl VistoraView {
     }
 
     /// Apply a player-page command to the WebView and optimistic UI state.
-    #[allow(
+    #[expect(
         clippy::too_many_lines,
-        reason = "one match over every PlayerCommand variant, each arm a few lines"
+        reason = "one match over every PlayerCommand variant, each arm a few lines; shrink tracked by the size-budget.toml ratchet (scripts/size-budget.py)"
     )]
     fn handle_player_command(
         &mut self,
@@ -4300,40 +4270,21 @@ impl VistoraView {
         }
     }
 
-    /// Autoplay the next episode after integrated playback ends
-    /// (issue #25), called from the polling loop when the
-    /// `player_completed` latch transitions false→true.
+    /// Autoplay the next episode after integrated playback ends (issue #25),
+    /// called on the `player_completed` false→true latch transition.
     ///
-    /// Integrated only: `ended` exists only in the embedded bridge's
-    /// snapshots, so external-player plays never latch completion
-    /// and never reach here — the GUI cannot observe an external
-    /// player's end (accepted residual for this slice).
-    ///
-    /// Verified-list only: the next episode comes from
-    /// [`episode_service::next_after_episode`] over the already-loaded
-    /// verified TVMaze list when it matches the playing series, else
-    /// from [`episode_service::next_episode`] resolved in the
-    /// background (TVMaze search + cached episode list +
-    /// `next_after` — season rollover included). No episode number is
-    /// ever guessed from history (the same verified-list-only rule CLI
-    /// `--next` follows since issue #52): no verified next (final
-    /// episode, unknown show, fetch error) simply stops with the
-    /// completed state intact and no error shown.
-    ///
-    /// Up-Next countdown (issue #67): a resolved verified next goes
-    /// through [`Self::start_up_next`] — played instantly only when
-    /// the countdown setting is `0s`, otherwise armed for the
-    /// cancelable card. The Player-page gate above is unchanged, so
-    /// mini-player completion never arms a countdown (the card is a
-    /// Player-page surface; expanding after the end does not re-arm,
-    /// exactly as autoplay never fired from the mini strip).
-    ///
-    /// Loop safety (one autoplay per completion): the attempt is
-    /// consumed for the current `serve_generation` before resolving
-    /// (`autoplay_consumed_generation`), and the latch is cleared
-    /// before the next play starts, whose session start bumps the
-    /// generation and resets `ended` state again. Re-polled
-    /// `ended=true` snapshots therefore cannot re-trigger.
+    /// Integrated only (external plays never latch completion, so never reach
+    /// here) and verified-list only: the next episode comes from
+    /// `episode_service` over the verified episode list (already-loaded list
+    /// or a background TVMaze resolution, season rollover included). No
+    /// episode number is ever guessed from history — no verified next simply
+    /// stops with the completed state intact and no error. A resolved next
+    /// goes through `start_up_next` (instant at a `0s` countdown, else the
+    /// cancelable Up-Next card); the Player-page gate is unchanged, so
+    /// mini-player completion never arms a countdown. Loop safety: the
+    /// attempt is consumed for the current `serve_generation` before
+    /// resolving and the latch is cleared before the next play, so re-polled
+    /// `ended=true` snapshots cannot re-trigger.
     fn maybe_autoplay_next_episode(
         &mut self,
         completed_transition: bool,
@@ -5426,9 +5377,9 @@ impl VistoraView {
         .into_any_element()
     }
 
-    #[allow(
+    #[expect(
         clippy::too_many_lines,
-        reason = "one match arm per page; mechanical arg additions (#60) should not force a split"
+        reason = "one match arm per page; mechanical arg additions (#60) should not force a split; shrink tracked by the size-budget.toml ratchet (scripts/size-budget.py)"
     )]
     fn render_page(
         &self,
@@ -5793,9 +5744,9 @@ impl VistoraView {
     }
 
     /// Build every page/shell callback from the view's entity handle.
-    #[allow(
+    #[expect(
         clippy::too_many_lines,
-        reason = "one linear callback-construction pass over every sidebar/topbar/poster/search/scan/duplicates/settings handler, each cloning the entity and forwarding to its view method before PageHandlers is assembled"
+        reason = "one linear callback-construction pass over every sidebar/topbar/poster/search/scan/duplicates/settings handler, each cloning the entity and forwarding to its view method before PageHandlers is assembled; shrink tracked by the size-budget.toml ratchet (scripts/size-budget.py)"
     )]
     fn build_handlers(
         entity: &Entity<Self>,
@@ -6780,9 +6731,9 @@ struct PageHandlers {
 }
 
 impl Render for VistoraView {
-    #[allow(
+    #[expect(
         clippy::too_many_lines,
-        reason = "one shell render; mechanical wiring additions (issue #61) should not force a split"
+        reason = "one shell render; mechanical wiring additions (issue #61) should not force a split; shrink tracked by the size-budget.toml ratchet (scripts/size-budget.py)"
     )]
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let entity = cx.entity().clone();

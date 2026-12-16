@@ -252,9 +252,9 @@ fn hero_chip(content: AnyElement, cx: &mut App) -> AnyElement {
 /// block anchored bottom-left.
 // Page hero composition is one linear block; splitting it would scatter
 // the same theme lookups without adding clarity.
-#[allow(
+#[expect(
     clippy::too_many_lines,
-    reason = "one linear hero composition (artwork/no-artwork backdrop, scrims, eyebrow/title/meta/overview/resume/progress/actions anchored bottom-left); splitting would scatter the same theme lookups (see comment above)"
+    reason = "one linear hero composition (artwork/no-artwork backdrop, scrims, eyebrow/title/meta/overview/resume/progress/actions anchored bottom-left); splitting would scatter the same theme lookups (see comment above); shrink tracked by the size-budget.toml ratchet (scripts/size-budget.py)"
 )]
 fn render_hero(
     latest: &HistoryItem,
@@ -742,9 +742,9 @@ fn recommendation_rows(
 /// no raw-pool candidate can slip a blocked title into a row. No
 /// rows at all when the signals carry no genre evidence (honest
 /// empty).
-#[allow(
+#[expect(
     clippy::too_many_arguments,
-    reason = "reuses exactly the data render already receives (trending/popular/library candidate pools, watchlist+rating signals, VisibilityPolicy allow, watchlisted predicate) plus poster open/toggle handlers; it fetches nothing new (see doc above)"
+    reason = "reuses exactly the data render already receives (trending/popular/library candidate pools, watchlist+rating signals, VisibilityPolicy allow, watchlisted predicate) plus poster open/toggle handlers; it fetches nothing new (see doc above); shrink tracked by the size-budget.toml ratchet (scripts/size-budget.py)"
 )]
 fn recommendation_elements(
     history: &[HistoryItem],
@@ -805,10 +805,10 @@ fn recommendation_elements(
 /// Render Home.
 // Page renders take their DTO slices + handlers directly; bundling them
 // into a params struct would not add safety at this call-site count.
-#[allow(
+#[expect(
     clippy::too_many_arguments,
     clippy::too_many_lines,
-    reason = "one Home render in section order (flush hero from history, trending/popular/library rows, collections, stats); DTO slices and handlers passed directly - bundling them into a params struct would not add safety at this single shell call site (see comment above)"
+    reason = "one Home render in section order (flush hero from history, trending/popular/library rows, collections, stats); DTO slices and handlers passed directly - bundling them into a params struct would not add safety at this single shell call site (see comment above); shrink tracked by the size-budget.toml ratchet (scripts/size-budget.py)"
 )]
 pub(crate) fn render(
     history: &[HistoryItem],

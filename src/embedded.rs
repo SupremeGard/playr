@@ -18,7 +18,13 @@
 
 // Without the engine the pure helpers below are only exercised by
 // tests, which would otherwise read as dead code.
-#![cfg_attr(not(feature = "embedded-torrent"), allow(dead_code))]
+#![cfg_attr(
+    not(feature = "embedded-torrent"),
+    allow(
+        dead_code,
+        reason = "without the engine the pure helpers are only exercised by tests"
+    )
+)]
 
 mod magnet;
 mod pick;

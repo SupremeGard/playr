@@ -17,7 +17,7 @@ use crate::util;
 
 /// Snapshot of the external tools and paths playback depends on.
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[allow(
+#[expect(
     clippy::struct_excessive_bools,
     reason = "independent snapshot flags (player/mpv presence, VPN connected, torrent compiled-in)"
 )]

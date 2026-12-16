@@ -269,7 +269,7 @@ fn score_ratings<'c>(
 /// The ranking score shared by both merge branches: `base` (the flat
 /// Continue-Your-Series bonus, or 0) plus the weighted genre overlap
 /// and the single-anchor overlap, plus the same-kind bonus.
-#[allow(
+#[expect(
     clippy::cast_possible_wrap,
     reason = "weighted and anchor_overlap are genre-overlap counts over the in-memory history/watchlist/liked signals (per-signal weight capped, intersections bounded by the candidate genre set), far below i64::MAX; the cast only widens usize counts into the i64 score"
 )]

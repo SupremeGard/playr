@@ -140,9 +140,9 @@ fn enriched_media(item: &HistoryItem, pool: &[&MediaRef]) -> MediaRef {
 /// eyebrow, title, enriched meta, overview, and the resume/progress
 /// row plus bar (only when the fraction is known), followed by the
 /// cream RESUME and outline DETAILS actions.
-#[allow(
+#[expect(
     clippy::too_many_lines,
-    reason = "one linear featured panel; splitting would scatter the same theme lookups"
+    reason = "one linear featured panel; splitting would scatter the same theme lookups; shrink tracked by the size-budget.toml ratchet (scripts/size-budget.py)"
 )]
 fn featured_panel(
     item: &HistoryItem,
@@ -401,13 +401,13 @@ fn history_row(
 /// Render History (or Continue Watching when `continue_only`).
 /// `pool` enriches the Continue featured panel/cards; `stats` binds
 /// the History stat cards. Both are computed by the shell.
-#[allow(
+#[expect(
     clippy::too_many_arguments,
-    reason = "one signature for both modes: items+LoadState+continue_only select Continue vs History, pool enriches the Continue featured panel, snapshot binds the History stat cards, plus watchlisted predicate and open/toggle-watchlist/play handlers"
+    reason = "one signature for both modes: items+LoadState+continue_only select Continue vs History, pool enriches the Continue featured panel, snapshot binds the History stat cards, plus watchlisted predicate and open/toggle-watchlist/play handlers; shrink tracked by the size-budget.toml ratchet (scripts/size-budget.py)"
 )]
-#[allow(
+#[expect(
     clippy::too_many_lines,
-    reason = "one render fn for both modes (Continue featured/rows, History cards/groups); splitting would bury the mode branch"
+    reason = "one render fn for both modes (Continue featured/rows, History cards/groups); splitting would bury the mode branch; shrink tracked by the size-budget.toml ratchet (scripts/size-budget.py)"
 )]
 pub(crate) fn render(
     items: &[HistoryItem],

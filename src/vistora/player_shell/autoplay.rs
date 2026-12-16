@@ -258,7 +258,7 @@ impl PlayerShellState {
 /// the series has a playable source (the same `play_target` gate as
 /// the details Next-up row).
 #[must_use]
-#[allow(
+#[expect(
     clippy::fn_params_excessive_bools,
     reason = "the four independent autoplay gates as a decision table"
 )]

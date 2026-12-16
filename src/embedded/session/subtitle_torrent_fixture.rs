@@ -52,10 +52,6 @@ fn write_fake_player(dir: &Path, log: &Path, snapshot: &Path) -> PathBuf {
     path
 }
 
-#[allow(
-    clippy::too_many_arguments,
-    reason = "one shared loopback fixture threaded through every case"
-)]
 /// Remove every session dir for `infohash` under
 /// `<temp>/playr-torrent/` (leaves are `<infohash>-<unique>`,
 /// since issue #17's unpredictable naming).
@@ -73,9 +69,9 @@ fn remove_session_dirs(infohash: &str) {
     }
 }
 
-#[allow(
+#[expect(
     clippy::too_many_arguments,
-    reason = "loopback fixture case driver; a params struct would obscure the harness"
+    reason = "loopback fixture case driver; a params struct would obscure the harness; shrink tracked by the size-budget.toml ratchet (scripts/size-budget.py)"
 )]
 fn run_case(
     player: &Player,
@@ -130,9 +126,9 @@ fn run_case(
 }
 
 #[test]
-#[allow(
+#[expect(
     clippy::too_many_lines,
-    reason = "the four sequential cases share one seeder and must not run in parallel (fixed session dir)"
+    reason = "the four sequential cases share one seeder and must not run in parallel (fixed session dir); shrink tracked by the size-budget.toml ratchet (scripts/size-budget.py)"
 )]
 fn loopback_torrent_subtitle_selection_hands_the_ranked_winner_to_the_player() {
     let root = tempfile::tempdir().expect("tempdir");

@@ -109,9 +109,9 @@ pub(crate) fn subtitle_delay_label(secs: f64) -> String {
 /// Retained Playback + Subtitles panel (issue #80 B7f): every code
 /// row in code order with handlers unchanged; the quality row lives
 /// in the frame panel instead (no duplicate here).
-#[allow(
+#[expect(
     clippy::too_many_arguments,
-    reason = "one row per settings handler; grouping would hide the wiring"
+    reason = "one row per settings handler; grouping would hide the wiring; shrink tracked by the size-budget.toml ratchet (scripts/size-budget.py)"
 )]
 pub(super) fn retained_playback_panel(
     settings: &UserSettings,

@@ -636,17 +636,13 @@ fn sources_panel(on_select: &SelectHandler, cx: &mut App) -> impl IntoElement {
 /// shell's persisted Explore/Library filter set) narrows the local
 /// grid — watched/missing/available/local criteria included — via
 /// `CatalogFilters::apply_with_watched` over the local refs.
-#[allow(
+#[expect(
     clippy::too_many_arguments,
-    reason = "Library render's full DTO+handler set from the shell dispatch: directories/items/state/scan report+progress, persisted filter set with watched keys/episodes, presets+input, columns, collections, duplicates view, stats snapshot+history, and select/open/watchlist/collection/rescan handlers"
+    reason = "Library render's full DTO+handler set from the shell dispatch: directories/items/state/scan report+progress, persisted filter set with watched keys/episodes, presets+input, columns, collections, duplicates view, stats snapshot+history, and select/open/watchlist/collection/rescan handlers; shrink tracked by the size-budget.toml ratchet (scripts/size-budget.py)"
 )]
-#[allow(
-    clippy::implicit_hasher,
-    reason = "the shell passes the standard HashSet from completed_watched_keys"
-)]
-#[allow(
+#[expect(
     clippy::too_many_lines,
-    reason = "one render fn for the page; filter wiring (issue #61) should not force a split"
+    reason = "one render fn for the page; filter wiring (issue #61) should not force a split; shrink tracked by the size-budget.toml ratchet (scripts/size-budget.py)"
 )]
 pub(crate) fn render(
     directories: &[String],

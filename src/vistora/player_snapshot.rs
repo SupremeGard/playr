@@ -9,7 +9,7 @@ use super::services::playback_decision::{self, FallbackReason, MediaErrorKind};
 
 /// The activity instant implied by a JS-reported idle duration:
 /// `now - idle`. `None` for non-finite or negative reports.
-#[allow(
+#[expect(
     clippy::cast_possible_truncation,
     clippy::cast_sign_loss,
     reason = "guarded finite and >= 0 above; millisecond truncation is fine for an idle timestamp"
@@ -259,7 +259,7 @@ pub(crate) struct PlayerSnapshot {
 /// defaults (notably the gesture counters read as `0`, which never
 /// fires the polling fallback; the `vol`/`muted`/`ended`/`rate`
 /// fields read as `None`, which preserves current UI state).
-#[allow(
+#[expect(
     clippy::cast_possible_truncation,
     reason = "volume/rate precision beyond f32 is irrelevant for UI state"
 )]

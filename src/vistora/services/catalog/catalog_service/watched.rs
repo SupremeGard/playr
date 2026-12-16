@@ -74,10 +74,6 @@ pub(crate) fn media_watched_keys(media: &MediaRef) -> Vec<String> {
 /// Whether `media` is watched under `watched_keys` (issue #61): any of
 /// [`media_watched_keys`] is present. Unknown/absent keys = unwatched.
 #[must_use]
-#[allow(
-    clippy::implicit_hasher,
-    reason = "callers pass the standard HashSet built by completed_watched_keys"
-)]
 pub(crate) fn media_is_watched(media: &MediaRef, watched_keys: &HashSet<String>) -> bool {
     media_watched_keys(media)
         .iter()

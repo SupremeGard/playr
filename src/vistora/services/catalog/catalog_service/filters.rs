@@ -301,10 +301,6 @@ impl RatingPreset {
     /// stored `0.0` reads as Any), or `None` for a custom floor no
     /// preset owns (the cycle then restarts at Any).
     #[must_use]
-    #[allow(
-        clippy::float_cmp,
-        reason = "preset floors are exact literals and sanitizing preserves loaded values"
-    )]
     pub fn from_filters(filters: &CatalogFilters) -> Option<Self> {
         let floor = sanitize_min_rating(filters.min_rating);
         [Self::Any, Self::AtLeast7, Self::AtLeast8]
@@ -324,7 +320,7 @@ impl RatingPreset {
 /// Not `Copy`: the search-within `query` owns a `String`.
 // `PartialEq` only (no `Eq`): `min_rating` is an `f64` (issue #61).
 #[derive(Debug, Clone, PartialEq, Default)]
-#[allow(
+#[expect(
     clippy::struct_excessive_bools,
     reason = "independent filter toggles (missing-metadata/artwork, local-only, available-only)"
 )]
