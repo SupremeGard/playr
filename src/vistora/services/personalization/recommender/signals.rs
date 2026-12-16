@@ -222,7 +222,6 @@ mod tests {
     fn history_item_signal_carries_tmdb_id_and_genres() {
         let item = HistoryItem {
             title: "Sintel".to_string(),
-            kind_label: "movie".to_string(),
             kind: MediaKind::Movie,
             episode_label: None,
             position_secs: Some(12),
@@ -295,7 +294,6 @@ mod tests {
     fn history_item_signal_carries_play_count_recency_and_episode() {
         let item = HistoryItem {
             title: "Dark".to_string(),
-            kind_label: "episode".to_string(),
             kind: MediaKind::Episode,
             episode_label: Some("S01E02".to_string()),
             position_secs: Some(12),

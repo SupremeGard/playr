@@ -1005,7 +1005,6 @@ mod tests {
     fn history_item(title: &str) -> HistoryItem {
         HistoryItem {
             title: title.to_string(),
-            kind_label: "movie".to_string(),
             kind: MediaKind::Movie,
             episode_label: None,
             position_secs: None,
@@ -1323,7 +1322,6 @@ mod tests {
             completed_item("Finished"),
             in_progress_item("Untouched", None, Some(600)),
             HistoryItem {
-                kind_label: "episode".to_string(),
                 kind: MediaKind::Episode,
                 ..history_item("Started Episode")
             },

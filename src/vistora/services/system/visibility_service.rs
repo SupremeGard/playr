@@ -326,7 +326,6 @@ mod tests {
         let mut items = vec![
             HistoryItem {
                 title: "Sintel".to_string(),
-                kind_label: "movie".to_string(),
                 kind: MediaKind::Movie,
                 episode_label: None,
                 position_secs: None,
@@ -340,7 +339,6 @@ mod tests {
             },
             HistoryItem {
                 title: String::new(),
-                kind_label: "movie".to_string(),
                 kind: MediaKind::Movie,
                 episode_label: None,
                 position_secs: None,
@@ -354,7 +352,6 @@ mod tests {
             },
             HistoryItem {
                 title: "Hot.Porn.Stars.XXX.2023".to_string(),
-                kind_label: "movie".to_string(),
                 kind: MediaKind::Movie,
                 episode_label: None,
                 position_secs: None,
@@ -373,7 +370,6 @@ mod tests {
 
         let mut items = vec![HistoryItem {
             title: String::new(),
-            kind_label: "movie".to_string(),
             kind: MediaKind::Movie,
             episode_label: None,
             position_secs: None,

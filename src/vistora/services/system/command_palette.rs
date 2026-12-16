@@ -635,11 +635,6 @@ mod tests {
     fn history_item(title: &str, episode_label: Option<&str>) -> HistoryItem {
         HistoryItem {
             title: title.to_string(),
-            kind_label: if episode_label.is_some() {
-                "episode".to_string()
-            } else {
-                "movie".to_string()
-            },
             kind: if episode_label.is_some() {
                 MediaKind::Episode
             } else {
