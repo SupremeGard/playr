@@ -86,6 +86,10 @@ Cargo's 0.x semantics: a minor bump may break the library API.
   `watched`, `presets`, `source`); every
   `services::catalog_service::*` path is unchanged. No behaviour
   change.
+- Split `services/profile_service.rs` (1,844 lines) into a
+  `services/profile_service/` folder module (`model`, `pin`,
+  `store`); every public `services::profile_service::*` path is
+  unchanged. No behaviour change.
 
 ### Added
 
