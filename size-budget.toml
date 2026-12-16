@@ -5,16 +5,6 @@
 # Delete or ratchet entries down as the linked issues land; never raise them.
 
 [[file]]
-path = "src/embedded.rs"
-max_lines = 1520
-issue = 96
-
-[[file]]
-path = "src/run.rs"
-max_lines = 1996
-issue = 95
-
-[[file]]
 path = "src/vistora/app.rs"
 max_lines = 5444
 issue = 84
@@ -30,31 +20,38 @@ max_lines = 1359
 issue = 100
 
 [[file]]
-path = "src/vistora/services/library_service.rs"
-max_lines = 1569
-issue = 97
-
-[[file]]
 path = "tests/cli.rs"
 max_lines = 2642
 issue = 101
 
 [[function]]
-path = "src/embedded.rs"
+path = "src/embedded/pick.rs"
 name = "chosen_file_blocked_with_override"
 max_args = 6
 issue = 96
 
 [[function]]
-path = "src/embedded.rs"
+path = "src/embedded/range.rs"
 name = "serve_connection"
 max_lines = 101
 issue = 96
 
 [[function]]
-path = "src/embedded.rs"
+path = "src/embedded/session/start.rs"
 name = "start_embedded"
 max_lines = 285
+issue = 96
+
+[[function]]
+path = "src/embedded/session/subtitle_torrent_fixture.rs"
+name = "loopback_torrent_subtitle_selection_hands_the_ranked_winner_to_the_player"
+max_lines = 161
+issue = 96
+
+[[function]]
+path = "src/embedded/session/subtitle_torrent_fixture.rs"
+name = "run_case"
+max_args = 8
 issue = 96
 
 [[function]]
@@ -88,41 +85,27 @@ max_args = 6
 issue = 109
 
 [[function]]
-path = "src/run.rs"
+path = "src/run/find.rs"
 name = "find_with_episode"
-max_lines = 152
 max_args = 9
 issue = 95
 
 [[function]]
-path = "src/run.rs"
-name = "magnet"
-max_args = 9
-issue = 95
-
-[[function]]
-path = "src/run.rs"
-name = "play_inner"
+path = "src/run/find.rs"
+name = "play_archive_fallback"
 max_args = 6
 issue = 95
 
 [[function]]
-path = "src/run.rs"
-name = "play_merged"
+path = "src/run/find.rs"
+name = "play_catalog"
+max_args = 7
+issue = 95
+
+[[function]]
+path = "src/run/find.rs"
+name = "search_hits"
 max_args = 6
-issue = 95
-
-[[function]]
-path = "src/run.rs"
-name = "serve_find_with_episode"
-max_lines = 108
-max_args = 8
-issue = 95
-
-[[function]]
-path = "src/run.rs"
-name = "serve_magnet_run"
-max_args = 8
 issue = 95
 
 [[function]]
@@ -137,6 +120,48 @@ name = "pipe_attempt"
 max_lines = 105
 max_args = 6
 issue = 109
+
+[[function]]
+path = "src/run/playback.rs"
+name = "play_inner"
+max_args = 6
+issue = 95
+
+[[function]]
+path = "src/run/playback.rs"
+name = "play_merged"
+max_args = 6
+issue = 95
+
+[[function]]
+path = "src/run/serve.rs"
+name = "magnet"
+max_args = 9
+issue = 95
+
+[[function]]
+path = "src/run/serve.rs"
+name = "serve_archive_fallback"
+max_args = 7
+issue = 95
+
+[[function]]
+path = "src/run/serve.rs"
+name = "serve_find_with_episode"
+max_args = 8
+issue = 95
+
+[[function]]
+path = "src/run/serve.rs"
+name = "serve_magnet"
+max_args = 7
+issue = 95
+
+[[function]]
+path = "src/run/serve.rs"
+name = "serve_magnet_run"
+max_args = 8
+issue = 95
 
 [[function]]
 path = "src/vistora/app.rs"
