@@ -370,7 +370,7 @@ function M.resolve_playr(opts)
 end
 
 -- ---------------------------------------------------------------------------
--- Control fields (parity with src/bin/playr-gui.rs)
+-- Control fields (parity with the former egui front-end)
 -- ---------------------------------------------------------------------------
 
 --- Parse one numeric control field: empty/`0` means unset (nil).
@@ -508,7 +508,7 @@ end
 --- Replay a history entry: a movie plays its title directly
 --- (`playr "<title>"`); an episode searches `find` with its
 --- season/episode, falling back to the direct title when either
---- is missing (parity with the egui GUI).
+--- is missing (parity with the former egui GUI).
 function M.history_play_args(entry)
   if entry and entry.kind == "episode"
       and entry.season ~= nil and entry.episode ~= nil then
@@ -545,7 +545,7 @@ function M.detach_find_command(binary, query, index, params)
 end
 
 -- ---------------------------------------------------------------------------
--- Response parsing (parity with playr-gui.rs parse_* helpers)
+-- Response parsing (parity with the former egui front-end's parse_* helpers)
 -- ---------------------------------------------------------------------------
 
 local function is_null(v) return v == nil or v == json.null end
@@ -699,7 +699,7 @@ function M.parse_print_url(text)
 end
 
 -- ---------------------------------------------------------------------------
--- Row text (parity with playr-gui.rs)
+-- Row text (parity with the former egui front-end)
 -- ---------------------------------------------------------------------------
 
 --- Primary row text: `describe`, plus `— "<episode_title>"` when set.

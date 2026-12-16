@@ -106,7 +106,7 @@ eq(M.resolve_playr({ env = function(name)
    "/fn/playr", "resolve: env as function")
 
 -- ---------------------------------------------------------------------------
--- Control fields and validation (parity with playr-gui.rs)
+-- Control fields and validation (parity with the former egui front-end)
 -- ---------------------------------------------------------------------------
 
 eq(M.parse_optional_field("", "Season"), nil, "field: empty is unset")

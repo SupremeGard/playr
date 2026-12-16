@@ -344,6 +344,18 @@ Cargo's 0.x semantics: a minor bump may break the library API.
   get chapter ticks, a chapter list, and prev/next-chapter buttons;
   and A–B loop markers work on any embedded stream.
 
+### Removed
+
+- Removed the frozen egui front-end `playr-gui` entirely (issue #88,
+  user decision 2026-12-16): the `playr-gui` binary, the opt-in `gui`
+  cargo feature, and the pinned `eframe =0.32.0` dependency (with its
+  eframe/egui/glutin/winit subtree in `Cargo.lock`) are gone, along
+  with its CI `gui` job and `packaging/playr-gui.desktop` entry.
+  Building with `--features gui` now fails to resolve. VISTORA (GPUI)
+  is the sole GUI and is unchanged; the CLI and library behaviour are
+  unaffected. Rationale: `docs/vistora-architecture.md` ("Decision
+  (2026-12-16, issue #88)").
+
 
 ## [1.9.0] - 2026-12-13
 

@@ -39,8 +39,9 @@ and `run::serve_magnet_run` *before* any torrent traffic. `play_magnet` /
 
 ## Decision: in-process service layer (not Shape-B subprocess)
 
-The frozen `playr-gui` shells out to the `playr` binary
-(`find --list --json`, `history --json`, …). VISTORA instead links the
+The former frozen `playr-gui` shelled out to the `playr` binary
+(`find --list --json`, `history --json`, …) until it was removed (see
+the 2026-12-16 decision below). VISTORA instead links the
 library and calls the backend through services, because the brief requires
 reusing `search/engine/library/history/tvmaze/embedded/player/ytdlp/tools/run`
 directly, and the CLI contract cannot list the local library or return
@@ -48,6 +49,51 @@ structured history beyond `--json`. Trade-offs accepted and tracked below
 (tokio-in-process, dual GUI/backend builds). If linking proves untenable on
 a platform, the service layer is the seam to swap for the subprocess
 contract — UI code must never bypass it.
+
+## Decision (2026-12-16, issue #88): remove the frozen egui front-end
+
+**Status:** Accepted (user decision, 2026-12-16). Removal over keeping
+or deprecating.
+
+**Context.** Two GUI front-ends were built and CI'd in parallel: the
+frozen egui `playr-gui` (`src/bin/playr-gui.rs`, feature `gui`, pinned
+`eframe =0.32.0`, shelling out to the `playr` CLI) and VISTORA
+(`src/vistora/**`, feature `vistora`, GPUI via gpui-kit), the active
+front-end. Keeping both split dependency, CI, packaging, and
+documentation cost across two user interfaces doing the same job, and
+the egui binary was explicitly frozen — no owner, no new features —
+while still pulling the whole eframe/egui/glutin/winit subtree into
+`Cargo.lock` and the supply-chain graph.
+
+**Decision.** Remove the egui front-end entirely: delete
+`src/bin/playr-gui.rs`, the `gui` cargo feature, the `eframe`
+dependency, `packaging/playr-gui.desktop`, and the CI `gui` job.
+VISTORA (GPUI) is the sole GUI. The CLI, the library, VISTORA, and the
+in-VLC Lua extension are unchanged.
+
+**Alternatives considered.**
+
+- *Keep `playr-gui` as a supported feature* — rejected: it would need
+  an owner and full maintenance (pins, CI, docs) for a frozen duplicate
+  of VISTORA.
+- *Advisory deprecation* — rejected: a deprecated-but-built binary
+  keeps the dependency/CI/docs cost indefinitely (zombie code) with no
+  migration benefit, since no code depends on it and VISTORA already
+  covers the GUI role. The former implementation remains available in
+  git history if ever needed.
+
+**Consequences.**
+
+- Breaking for anyone building `--features gui` / the `playr-gui`
+  binary: both no longer exist (recorded under `Removed` in
+  `CHANGELOG.md` `[Unreleased]`; the crate follows 0.x semantics per
+  the changelog head, so a minor bump may break).
+- The eframe/egui/glutin/winit subtree leaves `Cargo.lock`; the
+  `librqbit` and gpui pins are untouched.
+- CI loses the `gui` job; packaging and docs no longer reference the
+  egui binary. No persisted state was produced exclusively by
+  `playr-gui` (it shelled out to the CLI and shared its state files),
+  so no data migration is needed.
 
 ## Proposed GPUI architecture (as implemented)
 
@@ -239,7 +285,7 @@ their case. `format_position` zero-pads minutes (`09:06`).
    **never** part of default/release builds — the GUI stack is large and
    platform-specific — but `cargo check/test --locked` at the 1.100 MSRV
    must stay green without the feature. Dependency pins originally chosen
-   for 1.85 (`librqbit`, `eframe`, `proptest`) are unchanged and build on
+   for 1.85 (`librqbit`, `proptest`) are unchanged and build on
    1.100; relaxing them is optional future cleanup.
 2. **In-process tokio.** `embedded` builds its own multi-thread tokio
    runtime and `block_on`s inside it. Playback must run on a dedicated OS

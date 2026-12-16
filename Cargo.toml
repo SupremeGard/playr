@@ -18,9 +18,6 @@ default = ["embedded-torrent"]
 # torrent subprocess). Optional so --no-default-features builds a
 # magnet-less binary whose magnet path returns a structured error.
 embedded-torrent = ["dep:librqbit", "dep:tokio"]
-# GUI front-end (src/bin/playr-gui.rs): purely additive, non-default, so
-# the core binary and its MSRV are untouched unless explicitly opted in.
-gui = ["dep:eframe"]
 # VISTORA GPUI front-end (src/bin/vistora.rs + src/vistora/): purely
 # additive and non-default — the GPUI stack is large and platform-specific
 # (needs Rust 1.100+, now our MSRV), so the default CLI/release builds
@@ -30,11 +27,6 @@ vistora = ["dep:gpui-kit", "dep:gpui-webview", "dep:wry", "dep:argon2"]
 # test-support instrumentation only when explicitly opted in, so default
 # `cargo test` builds never compile the test harness.
 vistora-tests = ["vistora", "gpui-kit?/test-support"]
-
-[[bin]]
-name = "playr-gui"
-path = "src/bin/playr-gui.rs"
-required-features = ["gui"]
 
 [[bin]]
 name = "vistora"
@@ -97,16 +89,6 @@ libc = "0.2.191"
 # retained unchanged after the raise to 1.100 in 1.9.0) — only the
 # iterator feature (no low-level/channel extras).
 signal-hook = { version = "=0.4.6", default-features = false, features = ["iterator"] }
-# egui front-end, pinned =0.32.0 (chosen under the former 1.85 MSRV
-# floor and retained unchanged after the raise to 1.100 in 1.9.0):
-# 0.33+ declares rust-version 1.88 (0.38 declares 1.95) while 0.32.0
-# declares 1.85 (verified then with `cargo +1.85 check --features gui`).
-# Optional behind `gui`; default features trimmed to the native
-# glow/wayland/x11 path. Cargo.lock additionally pins three transitive
-# gui deps to the newest releases compatible with that original 1.85
-# floor (calloop 0.14.4, image 0.25.9, wayland-protocols 0.32.12) —
-# their newer releases declare >1.85.
-eframe = { version = "=0.32.0", optional = true, default-features = false, features = ["default_fonts", "glow", "wayland", "x11"] }
 # VISTORA desktop app: the single sanctioned GUI dependency for the new
 # front-end (GPUI + styled components via gpui_kit::*). Opt-in only; see
 # the `vistora` feature above. Pinned to the current 0.13 line documented
