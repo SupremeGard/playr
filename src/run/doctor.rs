@@ -1,6 +1,6 @@
 //! `playr doctor` diagnostic collection and text/JSON rendering.
 
-use super::ytdlp_kind;
+use super::setup::ytdlp_kind;
 use crate::cli::{Cli, DoctorArgs};
 use crate::player::Player;
 
