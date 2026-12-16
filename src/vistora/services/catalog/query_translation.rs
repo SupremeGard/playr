@@ -45,15 +45,17 @@
 //! local_passes`] / [`StructuredQuery::tmdb_passes`] — then merges with
 //! [`merge_search_results`] (cross-source dedup, Local card survives)
 //! and the Search page renders [`group_search_results`] sections.
-//! Page [`CatalogFilters`]
-//! compose on top sequentially, and [`StructuredQuery::
-//! to_catalog_filters`] documents the field-by-field precedence for
+//! Page `CatalogFilters`
+//! compose on top sequentially, and `StructuredQuery::
+//! to_catalog_filters` documents the field-by-field precedence for
 //! callers that want one combined filter set.
 
 use std::collections::HashSet;
 
 use super::super::MediaRef;
-use super::super::catalog_service::{CatalogFilters, KindFilter, effective_id};
+#[cfg(test)]
+use super::super::catalog_service::CatalogFilters;
+use super::super::catalog_service::{KindFilter, effective_id};
 use super::super::library_service::{DuplicateKindFamily, clean_title_for_lookup};
 
 /// Which broad kind a query asks for.
@@ -100,10 +102,7 @@ pub(crate) struct StructuredQuery {
 impl StructuredQuery {
     /// `(season, episode)` when the query named a specific episode.
     #[must_use]
-    #[cfg_attr(
-        not(test),
-        allow(dead_code, reason = "used only by this module's unit tests")
-    )]
+    #[cfg(test)]
     pub const fn episode_pair(&self) -> Option<(u32, u32)> {
         match (self.season, self.episode) {
             (Some(season), Some(episode)) => Some((season, episode)),
@@ -230,10 +229,7 @@ impl StructuredQuery {
     ///   the query's ALL-genre fetch predicate to the filter bar's
     ///   any-of — use the sequential composition when that matters.
     #[must_use]
-    #[cfg_attr(
-        not(test),
-        allow(dead_code, reason = "used only by this module's unit tests")
-    )]
+    #[cfg(test)]
     pub fn to_catalog_filters(&self, base: &CatalogFilters) -> CatalogFilters {
         let mut out = base.clone();
         if out.kind == KindFilter::All {

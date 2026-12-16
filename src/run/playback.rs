@@ -21,6 +21,17 @@ pub(super) enum Source {
     /// Separate streams that must be muxed first.
     Merge,
 }
+/// Inputs for [`play_inner`], [`play_merged`], and [`super::pipe::pipe`],
+/// bundled so the playback helpers stay within the argument budget.
+#[derive(Clone, Copy)]
+pub(super) struct PlayTarget<'a> {
+    pub(super) cli: &'a Cli,
+    pub(super) player: &'a Player,
+    pub(super) spec: &'a FormatSpec,
+    pub(super) target: &'a str,
+    pub(super) start_secs: Option<u64>,
+}
+
 pub(super) fn play(
     cli: &Cli,
     player: &Player,
@@ -32,20 +43,27 @@ pub(super) fn play(
     // (see `ensure_ytdlp`) without changing the shared reference that
     // find/--next thread through their callers.
     let mut ytdlp = ytdlp.clone();
-    play_inner(cli, player, &mut ytdlp, spec, target, None).map(|_position| ())
+    let input = PlayTarget {
+        cli,
+        player,
+        spec,
+        target,
+        start_secs: None,
+    };
+    play_inner(&mut ytdlp, &input).map(|_position| ())
 }
 /// Play a target, optionally resuming at `start_secs`, returning the
 /// player-reported final position when one was captured (mpv IPC /
 /// vlc RC polling, in direct and `--pipe` mode alike). Formats/
 /// downloads report `None`.
-pub(super) fn play_inner(
-    cli: &Cli,
-    player: &Player,
-    ytdlp: &mut YtDlp,
-    spec: &FormatSpec,
-    target: &str,
-    start_secs: Option<u64>,
-) -> Result<Option<u64>> {
+pub(super) fn play_inner(ytdlp: &mut YtDlp, input: &PlayTarget<'_>) -> Result<Option<u64>> {
+    let PlayTarget {
+        cli,
+        player,
+        spec,
+        target,
+        start_secs,
+    } = *input;
     if cli.list_formats {
         // No resolved-target gate here, deliberately: a format listing
         // only prints yt-dlp's format table — it launches/plays
@@ -152,9 +170,9 @@ pub(super) fn play_inner(
                 player.ensure_installed()?;
             }
             if cli.pipe {
-                return super::pipe::pipe(cli, player, ytdlp, spec, target, start_secs);
+                return super::pipe::pipe(ytdlp, input);
             }
-            play_merged(cli, player, ytdlp, spec, target, start_secs)
+            play_merged(ytdlp, input)
         }
     }
 }
@@ -296,14 +314,14 @@ pub(super) fn fetch_merged(
         Err(error) => Err(error),
     }
 }
-pub(super) fn play_merged(
-    cli: &Cli,
-    player: &Player,
-    ytdlp: &mut YtDlp,
-    spec: &FormatSpec,
-    target: &str,
-    start_secs: Option<u64>,
-) -> Result<Option<u64>> {
+pub(super) fn play_merged(ytdlp: &mut YtDlp, input: &PlayTarget<'_>) -> Result<Option<u64>> {
+    let PlayTarget {
+        cli,
+        player,
+        spec,
+        target,
+        start_secs,
+    } = *input;
     let dir = temp_dir();
     create_temp_dir(&dir)?;
 
@@ -445,12 +463,14 @@ mod tests {
             let mut ytdlp = YtDlp::new(bin.to_string_lossy().into_owned(), Vec::new());
             let spec = FormatSpec::default();
             let result = play_inner(
-                &cli,
-                &player,
                 &mut ytdlp,
-                &spec,
-                "https://example.com/watch/1",
-                None,
+                &PlayTarget {
+                    cli: &cli,
+                    player: &player,
+                    spec: &spec,
+                    target: "https://example.com/watch/1",
+                    start_secs: None,
+                },
             );
             let _ = std::fs::remove_dir_all(&dir);
             result
@@ -594,12 +614,14 @@ mod tests {
         let mut ytdlp = YtDlp::new(bin.to_string_lossy().into_owned(), Vec::new());
         let spec = FormatSpec::default();
         let result = play_inner(
-            &cli,
-            &player,
             &mut ytdlp,
-            &spec,
-            "https://example.com/watch/1",
-            None,
+            &PlayTarget {
+                cli: &cli,
+                player: &player,
+                spec: &spec,
+                target: "https://example.com/watch/1",
+                start_secs: None,
+            },
         );
         let _ = std::fs::remove_dir_all(&dir);
         result.expect("dry-run download must skip the probe gate");

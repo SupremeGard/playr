@@ -94,27 +94,27 @@ pub fn run(cli: &Cli) -> Result<()> {
 
     if is_magnet(target) {
         if cli.serve {
-            return serve::serve_magnet(
+            return serve::serve_magnet(&serve::ServeMagnetRequest {
                 cli,
                 target,
-                cli.season,
-                cli.episode,
-                cli.torrent_file.as_deref(),
-                cli.sub_lang.as_deref(),
-                cli.sub_pick,
-            );
+                season: cli.season,
+                episode: cli.episode,
+                file_hint: cli.torrent_file.as_deref(),
+                sub_lang: cli.sub_lang.as_deref(),
+                sub_pick: cli.sub_pick,
+            });
         }
-        return serve::magnet(
+        return serve::magnet(&serve::MagnetRequest {
             cli,
-            &player,
+            player: &player,
             target,
-            cli.season,
-            cli.episode,
-            cli.torrent_file.as_deref(),
-            cli.sub_lang.as_deref(),
-            cli.sub_pick,
-            None,
-        )
+            season: cli.season,
+            episode: cli.episode,
+            file_hint: cli.torrent_file.as_deref(),
+            sub_lang: cli.sub_lang.as_deref(),
+            sub_pick: cli.sub_pick,
+            start_secs: None,
+        })
         .map(|_outcome| ());
     }
 

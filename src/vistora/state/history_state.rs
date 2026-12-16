@@ -3,9 +3,9 @@
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use super::components::states::LoadState;
-use super::services::history_service::{self, HistoryItem};
-use super::services::stats_service;
+use super::super::components::states::LoadState;
+use super::super::services::history_service::{self, HistoryItem};
+use super::super::services::stats_service;
 
 /// History-cluster state (issue #84 slice 11: extracted verbatim
 /// from VistoraView; GPUI-spawning history load / stats methods stay

@@ -213,7 +213,7 @@ impl Page {
 
     /// Sidebar section heading this page sits under.
     #[must_use]
-    pub const fn section(&self) -> &'static str {
+    pub const fn section(self) -> &'static str {
         match self {
             Self::Home | Self::Explore | Self::Search => "Discover",
             Self::Watchlist | Self::ContinueWatching | Self::History | Self::Statistics => {
@@ -226,7 +226,7 @@ impl Page {
 
     /// Stable domain id (ElementId/sidebar identity — never a list index).
     #[must_use]
-    pub const fn id(&self) -> &'static str {
+    pub const fn id(self) -> &'static str {
         match self {
             Self::Home => "home",
             Self::Explore => "explore",
@@ -250,7 +250,7 @@ impl Page {
     /// caller reads their labels today; they are caps here only for
     /// consistency.
     #[must_use]
-    pub const fn label(&self) -> &'static str {
+    pub const fn label(self) -> &'static str {
         match self {
             Self::Home => "HOME",
             Self::Explore => "EXPLORE",
@@ -272,7 +272,7 @@ impl Page {
     /// titles/keywords use this so accessible names and search keep
     /// the full terms (`Statistics`, `Local Library`, …).
     #[must_use]
-    pub const fn canonical_label(&self) -> &'static str {
+    pub const fn canonical_label(self) -> &'static str {
         match self {
             Self::Home => "Home",
             Self::Explore => "Explore",
@@ -291,7 +291,7 @@ impl Page {
 
     /// Lucide icon for the destination.
     #[must_use]
-    pub const fn icon(&self) -> IconName {
+    pub const fn icon(self) -> IconName {
         match self {
             Self::Home => IconName::House,
             Self::Explore => IconName::Compass,

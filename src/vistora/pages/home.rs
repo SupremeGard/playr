@@ -6,13 +6,12 @@
 use gpui_kit::assets::IconName;
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::base::{h_flex, v_flex};
-use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::scroll::ScrollableElement as _;
-use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _};
+use gpui_kit::component::button::Button;
+use gpui_kit::component::{ActiveTheme as _, Icon};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, InteractiveElement as _, IntoElement, ParentElement as _,
-    StatefulInteractiveElement as _, Styled as _, StyledImage as _, div, px, rems, rgb,
+    AnyElement, App, IntoElement, ParentElement as _, Styled as _, StyledImage as _, div, px, rems,
+    rgb,
 };
 
 use crate::vistora::theme::{
@@ -20,15 +19,12 @@ use crate::vistora::theme::{
 };
 
 use crate::vistora::components::collections::{
-    CollectionAction, CollectionActionHandler, CollectionSummary, collections_row,
+    CollectionActionHandler, CollectionSummary, collections_row,
 };
 use crate::vistora::components::poster_card::{
-    OpenHandler, PlayHandler, WatchlistHandler, cream_button, media_from_title, poster_card,
+    OpenHandler, PlayHandler, WatchlistHandler, cream_button, media_from_title,
 };
-use crate::vistora::components::poster_row::poster_row;
 use crate::vistora::components::sidebar::SelectHandler;
-use crate::vistora::components::states::{empty_state, empty_state_with_icon, skeleton_row};
-use crate::vistora::navigation::Page;
 use crate::vistora::services::history_service::{
     HistoryItem, format_position, hero_match, is_in_progress, progress_fraction,
 };
@@ -39,6 +35,12 @@ use crate::vistora::services::stats_service::{StatsSnapshot, format_tracked_dura
 use crate::vistora::services::visibility_service::VisibilityPolicy;
 use crate::vistora::services::watchlist_service::WatchlistItem;
 use crate::vistora::services::{MediaKind, MediaRef};
+use crate::vistora::state::home_state::HomeDerivations;
+
+use super::home_sections::{
+    HomeHistoryInputs, HomeLocalInputs, RemoteRowsInputs, history_section, home_local_section,
+    recommendation_rows_section, remote_rows_section,
+};
 
 /// The hero title: the most recent history row that is not known to be
 /// completed (#56), falling back to the newest row when every entry is
@@ -71,12 +73,39 @@ fn hero_progress_caption(fraction: f32) -> String {
 /// episode label, series kind for episode rows, play target, and the
 /// history-derived progress. Unmatched rows stay bare
 /// `media_from_title` refs (honest: nothing is invented).
-fn continue_watching_items(history: &[HistoryItem], pool: &[MediaRef]) -> Vec<MediaRef> {
+fn continue_watching_items<B: std::borrow::Borrow<MediaRef>>(
+    history: &[HistoryItem],
+    pool: &[B],
+) -> Vec<MediaRef> {
+    // Pool index by normalized title (issue #125): candidates keep
+    // pool order per title, so the first kind-compatible candidate
+    // is exactly the ref `hero_match` would scan to, without a
+    // per-row pool scan.
+    let mut by_title: std::collections::HashMap<String, Vec<&MediaRef>> =
+        std::collections::HashMap::new();
+    for media in pool {
+        let media = media.borrow();
+        by_title
+            .entry(crate::util::normalize(&media.title))
+            .or_default()
+            .push(media);
+    }
     history
         .iter()
         .filter(|item| is_in_progress(item))
         .map(|item| {
-            let mut media = hero_match(item, pool)
+            let wanted = crate::util::normalize(&item.title);
+            let matched = if wanted.is_empty() {
+                None
+            } else {
+                by_title.get(&wanted).and_then(|candidates| {
+                    candidates
+                        .iter()
+                        .find(|media| item.kind.shares_bucket(media.kind))
+                        .copied()
+                })
+            };
+            let mut media = matched
                 .cloned()
                 .unwrap_or_else(|| media_from_title(&item.title, "History"));
             // History identity always wins, exactly as in render_hero:
@@ -107,64 +136,6 @@ fn continue_watching_items(history: &[HistoryItem], pool: &[MediaRef]) -> Vec<Me
 /// mirrors `poster_row_with_play`'s internals exactly (same
 /// `poster-row` id, axis-locked wheel routing, quick-play cards);
 /// `poster_row_with_play` itself is untouched for every other row.
-fn continue_watching_section(
-    items: &[MediaRef],
-    watchlisted: &dyn Fn(&str) -> bool,
-    on_open: OpenHandler,
-    on_toggle_watchlist: WatchlistHandler,
-    on_play: &PlayHandler,
-    on_navigate: &SelectHandler,
-    cx: &mut App,
-) -> impl IntoElement {
-    let navigate = on_navigate.clone();
-    v_flex()
-        .gap_3()
-        .child(
-            h_flex()
-                .items_center()
-                .justify_between()
-                .child(
-                    div()
-                        .text_lg()
-                        .font_semibold()
-                        .text_color(cx.theme().foreground)
-                        .child("Continue watching"),
-                )
-                .child(
-                    Button::new("home-continue-see-all")
-                        .ghost()
-                        .small()
-                        .text_color(cx.theme().muted_foreground)
-                        .label("SEE ALL")
-                        .tooltip("See all Continue Watching")
-                        .child(Icon::new(IconName::ArrowRight).size_3())
-                        .on_click(move |_, window, cx| {
-                            navigate(Page::ContinueWatching, window, cx);
-                        }),
-                ),
-        )
-        .child(
-            h_flex()
-                .id("poster-row")
-                // Axis-lock wheel routing, as in poster_row_with_play:
-                // a plain vertical wheel keeps scrolling the PAGE;
-                // Shift+wheel scrolls the row sideways.
-                .restrict_scroll_to_axis()
-                .gap_3()
-                .overflow_x_scrollbar()
-                .children(items.iter().map(|media| {
-                    poster_card(
-                        media.clone(),
-                        watchlisted(&media.id),
-                        on_open.clone(),
-                        on_toggle_watchlist.clone(),
-                    )
-                    .with_play(on_play.clone())
-                    .into_any_element()
-                })),
-        )
-}
-
 /// The four SESSION METRICS strip texts (issue #80 B7g, frame
 /// `home-cinematic.svg` strip row): the caps section label, tracked
 /// watch time via [`format_tracked_duration`] uppercased, tracked
@@ -244,25 +215,17 @@ fn hero_chip(content: AnyElement, cx: &mut App) -> AnyElement {
         .into_any_element()
 }
 
-/// Cinematic hero for the most recently played (unfinished) title
-/// (issue #80 B1 frame / B7c): a full-bleed layered backdrop — artwork
-/// (poster preferred over backdrop, as before) or the designed
-/// gradient+watermark no-art fallback — under left/bottom gradient
-/// scrims, with the eyebrow/title/meta/overview/resume/progress/actions
-/// block anchored bottom-left.
-// Page hero composition is one linear block; splitting it would scatter
-// the same theme lookups without adding clarity.
-#[expect(
-    clippy::too_many_lines,
-    reason = "one linear hero composition (artwork/no-artwork backdrop, scrims, eyebrow/title/meta/overview/resume/progress/actions anchored bottom-left); splitting would scatter the same theme lookups (see comment above); shrink tracked by the size-budget.toml ratchet (scripts/size-budget.py)"
-)]
-fn render_hero(
-    latest: &HistoryItem,
-    enriched: Option<&MediaRef>,
-    on_play: &PlayHandler,
-    on_open: &OpenHandler,
-    cx: &mut App,
-) -> impl IntoElement {
+/// Derived hero content shared by the hero sub-builders (issue #126).
+struct HeroPrep {
+    media: MediaRef,
+    eyebrow: String,
+    overview: String,
+    genres: String,
+    rating: Option<f64>,
+    year: Option<i64>,
+}
+
+fn hero_prep(latest: &HistoryItem, enriched: Option<&MediaRef>) -> HeroPrep {
     let mut hero_media = enriched.cloned().unwrap_or_else(|| {
         let mut media = media_from_title(&latest.title, "History");
         media.episode_label.clone_from(&latest.episode_label);
@@ -281,10 +244,6 @@ fn render_hero(
     }
     hero_media.play_target = Some(latest.title.clone());
     hero_media.progress = progress_fraction(latest.position_secs, latest.duration_secs);
-    let play_media = hero_media.clone();
-    let play = on_play.clone();
-    let open_media = hero_media.clone();
-    let open = on_open.clone();
     let mut eyebrow = "Continue watching".to_string();
     if let Some(episode) = &latest.episode_label {
         eyebrow = format!("Continue watching · {episode}");
@@ -294,8 +253,22 @@ fn render_hero(
     let genres = enriched.map_or_else(String::new, |media| media.genres.join(" · "));
     let rating = enriched.and_then(|media| media.rating);
     let year = enriched.and_then(|media| media.year);
-    // Background artwork selection, as before: poster preferred over
-    // backdrop from the exact-matched pool ref (#56).
+    HeroPrep {
+        media: hero_media,
+        eyebrow,
+        overview,
+        genres,
+        rating,
+        year,
+    }
+}
+
+fn hero_background_layer(
+    latest: &HistoryItem,
+    enriched: Option<&MediaRef>,
+    cx: &mut App,
+) -> AnyElement {
+    let foreground = cx.theme().foreground;
     let artwork = enriched.and_then(|media| {
         media
             .poster_path
@@ -303,9 +276,7 @@ fn render_hero(
             .or(media.backdrop_path.as_ref())
             .cloned()
     });
-    let foreground = cx.theme().foreground;
-    let background = cx.theme().background;
-    let background_layer = artwork.map_or_else(
+    artwork.map_or_else(
         || {
             // No-artwork fallback (home-noart.svg): diagonal
             // sidebar→secondary gradient — 135deg runs top-left to
@@ -350,7 +321,166 @@ fn render_hero(
                 .object_fit(gpui_kit::ObjectFit::Cover)
                 .into_any_element()
         },
-    );
+    )
+}
+
+fn hero_meta_row(prep: &HeroPrep, cx: &mut App) -> Option<AnyElement> {
+    if prep.genres.is_empty() && prep.year.is_none() && prep.rating.is_none() {
+        return None;
+    }
+    let foreground = cx.theme().foreground;
+    let mut row = h_flex().gap_2().flex_wrap();
+    if let Some(year) = prep.year {
+        row = row.child(hero_chip(
+            div()
+                .text_xs()
+                .text_color(foreground)
+                .child(year.to_string())
+                .into_any_element(),
+            cx,
+        ));
+    }
+    if !prep.genres.is_empty() {
+        row = row.child(hero_chip(
+            div()
+                .text_xs()
+                .text_color(foreground)
+                .child(prep.genres.clone())
+                .into_any_element(),
+            cx,
+        ));
+    }
+    if let Some(rating) = prep.rating {
+        row = row.child(hero_chip(
+            h_flex()
+                .items_center()
+                .gap_1()
+                .child(
+                    Icon::new(IconName::Star)
+                        .size_3()
+                        .text_color(cx.theme().primary),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(foreground)
+                        .child(format!("{rating:.1}/10")),
+                )
+                .into_any_element(),
+            cx,
+        ));
+    }
+    Some(row.into_any_element())
+}
+
+fn hero_resume_chip(latest: &HistoryItem, cx: &mut App) -> AnyElement {
+    let foreground = cx.theme().foreground;
+    let background = cx.theme().background;
+    h_flex()
+        .child(
+            div()
+                .rounded_full()
+                .bg(background.alpha(0.65))
+                .border_1()
+                .border_color(foreground.alpha(0.25))
+                .px_3()
+                .py_1()
+                .child(div().text_xs().text_color(foreground).child(format!(
+                    "Resume at {}",
+                    format_position(latest.position_secs)
+                ))),
+        )
+        .into_any_element()
+}
+
+fn hero_progress_row(fraction: f32, cx: &mut App) -> AnyElement {
+    let fraction = fraction.clamp(0.0, 1.0);
+    let foreground = cx.theme().foreground;
+    h_flex()
+        .items_center()
+        .gap_2()
+        .child(
+            div()
+                .w_56()
+                .h_1()
+                .rounded_full()
+                .bg(foreground.alpha(0.25))
+                .child(
+                    div()
+                        .h_1()
+                        .rounded_full()
+                        .bg(cx.theme().primary)
+                        .w(gpui_kit::relative(fraction)),
+                ),
+        )
+        .child(
+            div()
+                .text_xs()
+                .text_color(foreground.alpha(0.85))
+                .child(hero_progress_caption(fraction)),
+        )
+        .into_any_element()
+}
+
+fn hero_actions(
+    prep: &HeroPrep,
+    on_play: &PlayHandler,
+    on_open: &OpenHandler,
+    cx: &mut App,
+) -> AnyElement {
+    let play_media = prep.media.clone();
+    let play = on_play.clone();
+    let open_media = prep.media.clone();
+    let open = on_open.clone();
+    let foreground = cx.theme().foreground;
+    let background = cx.theme().background;
+    div()
+        .pt_2()
+        .child(
+            h_flex()
+                .gap_3()
+                .child(
+                    cream_button("hero-play", cx)
+                        .icon(IconName::Play)
+                        .label("PLAY")
+                        .on_click(move |_, window, cx| {
+                            play(play_media.clone(), window, cx);
+                        }),
+                )
+                .child(
+                    // Outline on scrim (B7a verdict): instance
+                    // bg/text/border refinements win at rest
+                    // over the outline variant.
+                    Button::new("hero-details")
+                        .outline()
+                        .bg(background.alpha(0.45))
+                        .text_color(foreground)
+                        .border_color(foreground.alpha(0.35))
+                        .label("DETAILS")
+                        .on_click(move |_, window, cx| {
+                            open(open_media.clone(), window, cx);
+                        }),
+                ),
+        )
+        .into_any_element()
+}
+
+/// Cinematic hero for the most recently played (unfinished) title
+/// (issue #80 B1 frame / B7c): a full-bleed layered backdrop — artwork
+/// (poster preferred over backdrop, as before) or the designed
+/// gradient+watermark no-art fallback — under left/bottom gradient
+/// scrims, with the eyebrow/title/meta/overview/resume/progress/actions
+/// block anchored bottom-left.
+fn render_hero(
+    latest: &HistoryItem,
+    enriched: Option<&MediaRef>,
+    on_play: &PlayHandler,
+    on_open: &OpenHandler,
+    cx: &mut App,
+) -> impl IntoElement {
+    let foreground = cx.theme().foreground;
+    let prep = hero_prep(latest, enriched);
+    let background_layer = hero_background_layer(latest, enriched, cx);
     div()
         // Frame hero height: image rect y70 h450 in the 1280 canvas
         // (home-cinematic.svg) = rems(28.125) at the 16px base.
@@ -410,7 +540,7 @@ fn render_hero(
                         .text_xs()
                         .font_semibold()
                         .text_color(cx.theme().primary)
-                        .child(eyebrow),
+                        .child(prep.eyebrow.clone()),
                 )
                 .child(
                     div()
@@ -423,54 +553,8 @@ fn render_hero(
                         .text_color(foreground)
                         .child(latest.title.clone()),
                 )
-                .when(
-                    !genres.is_empty() || year.is_some() || rating.is_some(),
-                    |this| {
-                        let mut row = h_flex().gap_2().flex_wrap();
-                        if let Some(year) = year {
-                            row = row.child(hero_chip(
-                                div()
-                                    .text_xs()
-                                    .text_color(foreground)
-                                    .child(year.to_string())
-                                    .into_any_element(),
-                                cx,
-                            ));
-                        }
-                        if !genres.is_empty() {
-                            row = row.child(hero_chip(
-                                div()
-                                    .text_xs()
-                                    .text_color(foreground)
-                                    .child(genres.clone())
-                                    .into_any_element(),
-                                cx,
-                            ));
-                        }
-                        if let Some(rating) = rating {
-                            row = row.child(hero_chip(
-                                h_flex()
-                                    .items_center()
-                                    .gap_1()
-                                    .child(
-                                        Icon::new(IconName::Star)
-                                            .size_3()
-                                            .text_color(cx.theme().primary),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .text_color(foreground)
-                                            .child(format!("{rating:.1}/10")),
-                                    )
-                                    .into_any_element(),
-                                cx,
-                            ));
-                        }
-                        this.child(row)
-                    },
-                )
-                .when(!overview.is_empty(), |this| {
+                .when_some(hero_meta_row(&prep, cx), gpui_kit::ParentElement::child)
+                .when(!prep.overview.is_empty(), |this| {
                     this.child(
                         div()
                             .text_sm()
@@ -478,89 +562,21 @@ fn render_hero(
                             .overflow_hidden()
                             .max_w(rems(40.))
                             .text_color(foreground.alpha(0.85))
-                            .child(overview.clone()),
+                            .child(prep.overview.clone()),
                     )
                 })
                 .when(latest.position_secs.is_some(), |this| {
-                    this.child(
-                        h_flex().child(
-                            div()
-                                .rounded_full()
-                                .bg(background.alpha(0.65))
-                                .border_1()
-                                .border_color(foreground.alpha(0.25))
-                                .px_3()
-                                .py_1()
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(foreground)
-                                        .child(format!(
-                                            "Resume at {}",
-                                            format_position(latest.position_secs)
-                                        )),
-                                ),
-                        ),
-                    )
+                    this.child(hero_resume_chip(latest, cx))
                 })
                 // Hero progress bar (T9b shape, B7c scrim restyle): only
                 // when the fraction is known, never fabricated. Track is
                 // w_56 (224px) at h_1; on the scrims the track is
                 // translucent foreground and the caption foreground at
                 // 85% (A10 strength), fill stays primary.
-                .when_some(hero_media.progress, |this, fraction| {
-                    let fraction = fraction.clamp(0.0, 1.0);
-                    this.child(
-                        h_flex().items_center().gap_2().child(
-                            div()
-                                .w_56()
-                                .h_1()
-                                .rounded_full()
-                                .bg(foreground.alpha(0.25))
-                                .child(
-                                    div()
-                                        .h_1()
-                                        .rounded_full()
-                                        .bg(cx.theme().primary)
-                                        .w(gpui_kit::relative(fraction)),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(foreground.alpha(0.85))
-                                .child(hero_progress_caption(fraction)),
-                        ),
-                    )
+                .when_some(prep.media.progress, |this, fraction| {
+                    this.child(hero_progress_row(fraction, cx))
                 })
-                .child(
-                    div().pt_2().child(
-                        h_flex()
-                            .gap_3()
-                            .child(
-                                cream_button("hero-play", cx)
-                                    .icon(IconName::Play)
-                                    .label("PLAY")
-                                    .on_click(move |_, window, cx| {
-                                        play(play_media.clone(), window, cx);
-                                    }),
-                            )
-                            .child(
-                                // Outline on scrim (B7a verdict): instance
-                                // bg/text/border refinements win at rest
-                                // over the outline variant.
-                                Button::new("hero-details")
-                                    .outline()
-                                    .bg(background.alpha(0.45))
-                                    .text_color(foreground)
-                                    .border_color(foreground.alpha(0.35))
-                                    .label("DETAILS")
-                                    .on_click(move |_, window, cx| {
-                                        open(open_media.clone(), window, cx);
-                                    }),
-                            ),
-                    ),
-                ),
+                .child(hero_actions(&prep, on_play, on_open, cx))
         )
 }
 
@@ -568,9 +584,10 @@ fn render_hero(
 /// mtime captured during the background library scan. The shared
 /// `library` slice keeps its path-sorted order for Explore/Library.
 fn recently_added_take(library: &[MediaRef]) -> Vec<MediaRef> {
-    library_service::recently_added(library)
+    // Top-16 selection without sorting the rest (issue #125); the
+    // result is the full recently-added order's 16-row prefix.
+    library_service::recently_added_top(library, 16)
         .into_iter()
-        .take(16)
         .cloned()
         .collect()
 }
@@ -581,16 +598,27 @@ fn recently_added_take(library: &[MediaRef]) -> Vec<MediaRef> {
 /// CLI (or before #29) may lack them, so those are enriched from a
 /// pool media of the same (normalized) title when one is at hand,
 /// and otherwise contribute only watch-exclusion and kind.
-fn history_signals(history: &[HistoryItem], pool: &[MediaRef]) -> Vec<WatchedSignal> {
+fn history_signals<B: std::borrow::Borrow<MediaRef>>(
+    history: &[HistoryItem],
+    pool: &[B],
+) -> Vec<WatchedSignal> {
+    // First pool ref per normalized title (issue #125), built once
+    // instead of a find-scan per history row; first-wins preserves
+    // the previous find order exactly (including the empty needle).
+    let mut by_title: std::collections::HashMap<String, &MediaRef> =
+        std::collections::HashMap::new();
+    for media in pool {
+        let media = media.borrow();
+        by_title
+            .entry(crate::util::normalize(&media.title))
+            .or_insert(media);
+    }
     history
         .iter()
         .map(|item| {
             let mut signal = WatchedSignal::from_history_item(item);
             let needle = crate::util::normalize(&item.title);
-            if let Some(media) = pool
-                .iter()
-                .find(|media| crate::util::normalize(&media.title) == needle)
-            {
+            if let Some(media) = by_title.get(&needle).copied() {
                 let enriched = WatchedSignal::from_media(media);
                 if signal.tmdb_id.is_none() {
                     signal.tmdb_id = enriched.tmdb_id;
@@ -607,44 +635,73 @@ fn history_signals(history: &[HistoryItem], pool: &[MediaRef]) -> Vec<WatchedSig
         .collect()
 }
 
-/// First pool ref matching by TMDB id, then exact id, then
-/// normalized title (issue #65 enrichment join, mirroring
-/// `history_signals`' title join plus the stronger TMDB/id keys).
-fn pool_match<'a>(
-    pool: &'a [MediaRef],
-    tmdb_id: Option<&str>,
-    id: &str,
-    title: &str,
-) -> Option<&'a MediaRef> {
-    if let Some(tmdb) = tmdb_id.map(str::trim).filter(|value| !value.is_empty())
-        && let Some(media) = pool
-            .iter()
-            .find(|media| recommender::media_tmdb_id(media).as_deref() == Some(tmdb))
-    {
-        return Some(media);
+/// Pool lookup indexes for the issue #65 enrichment join (issue
+/// #125): first pool ref per TMDB id, per exact id, and per
+/// normalized title, built once per signals build instead of up to
+/// three find-scans per row. First-wins per key preserves the
+/// previous sequential-find order exactly.
+struct PoolIndex<'a> {
+    tmdb: std::collections::HashMap<String, &'a MediaRef>,
+    id: std::collections::HashMap<&'a str, &'a MediaRef>,
+    title: std::collections::HashMap<String, &'a MediaRef>,
+}
+
+impl<'a> PoolIndex<'a> {
+    fn new<B: std::borrow::Borrow<MediaRef>>(pool: &'a [B]) -> Self {
+        let mut index = Self {
+            tmdb: std::collections::HashMap::new(),
+            id: std::collections::HashMap::new(),
+            title: std::collections::HashMap::new(),
+        };
+        for media in pool {
+            let media = media.borrow();
+            if let Some(tmdb) = recommender::media_tmdb_id(media) {
+                index.tmdb.entry(tmdb).or_insert(media);
+            }
+            index.id.entry(media.id.as_str()).or_insert(media);
+            index
+                .title
+                .entry(crate::util::normalize(&media.title))
+                .or_insert(media);
+        }
+        index
     }
-    if let Some(media) = pool.iter().find(|media| media.id == id) {
-        return Some(media);
+
+    /// First pool ref matching by TMDB id, then exact id, then
+    /// normalized title (issue #65), as the previous `pool_match`
+    /// find-scans resolved.
+    fn find(&self, tmdb_id: Option<&str>, id: &str, title: &str) -> Option<&'a MediaRef> {
+        if let Some(tmdb) = tmdb_id.map(str::trim).filter(|value| !value.is_empty())
+            && let Some(media) = self.tmdb.get(tmdb)
+        {
+            return Some(media);
+        }
+        if let Some(media) = self.id.get(id) {
+            return Some(media);
+        }
+        let needle = crate::util::normalize(title);
+        if needle.is_empty() {
+            return None;
+        }
+        self.title.get(&needle).copied()
     }
-    let needle = crate::util::normalize(title);
-    if needle.is_empty() {
-        return None;
-    }
-    pool.iter()
-        .find(|media| crate::util::normalize(&media.title) == needle)
 }
 
 /// Watchlist signals for Home (issue #65): persisted rows carry no
 /// genres, so each is joined to a pool ref (tmdb-id, then id, then
 /// title) to borrow genres/TMDB id/episode label when missing.
 /// Unmatched rows contribute title/id evidence (and exclusion) only.
-fn watchlist_signals(watchlist: &[WatchlistItem], pool: &[MediaRef]) -> Vec<WatchlistSignal> {
+fn watchlist_signals<B: std::borrow::Borrow<MediaRef>>(
+    watchlist: &[WatchlistItem],
+    pool: &[B],
+) -> Vec<WatchlistSignal> {
+    let pool_index = PoolIndex::new(pool);
     watchlist
         .iter()
         .map(|item| {
             let mut signal = WatchlistSignal::from_watchlist_item(item);
             if let Some(media) =
-                pool_match(pool, signal.tmdb_id.as_deref(), &signal.id, &signal.title)
+                pool_index.find(signal.tmdb_id.as_deref(), &signal.id, &signal.title)
             {
                 if signal.tmdb_id.is_none() {
                     signal.tmdb_id = recommender::media_tmdb_id(media);
@@ -664,13 +721,17 @@ fn watchlist_signals(watchlist: &[WatchlistItem], pool: &[MediaRef]) -> Vec<Watc
 /// Rating signals for Home (issue #65): ratings snapshot their
 /// genres at rating time; an empty snapshot is enriched from a pool
 /// ref by the same tmdb-id/id/title join as the watchlist.
-fn rating_signals(ratings: &[RatingItem], pool: &[MediaRef]) -> Vec<RatingSignal> {
+fn rating_signals<B: std::borrow::Borrow<MediaRef>>(
+    ratings: &[RatingItem],
+    pool: &[B],
+) -> Vec<RatingSignal> {
+    let pool_index = PoolIndex::new(pool);
     ratings
         .iter()
         .map(|item| {
             let mut signal = RatingSignal::from_rating_item(item);
             if let Some(media) =
-                pool_match(pool, signal.tmdb_id.as_deref(), &signal.id, &signal.title)
+                pool_index.find(signal.tmdb_id.as_deref(), &signal.id, &signal.title)
             {
                 if signal.tmdb_id.is_none() {
                     signal.tmdb_id = recommender::media_tmdb_id(media);
@@ -731,106 +792,152 @@ fn recommendation_rows(
         .collect()
 }
 
-/// Local recommendation rows, computed purely from the params
-/// `render` already receives (issue #65): the candidate pool is the
-/// same already-display-filtered trending/popular/library vecs this
-/// page renders, watchlisted ids are still pre-filtered via the
-/// `watchlisted` predicate, and the real watchlist + rating signals
-/// are now passed through (enriched from the unfiltered pool, which
-/// also serves history enrichment). `allow` is the shell's display
-/// policy, handed to the recommender's self-moderation guard so
-/// no raw-pool candidate can slip a blocked title into a row. No
-/// rows at all when the signals carry no genre evidence (honest
-/// empty).
-#[expect(
-    clippy::too_many_arguments,
-    reason = "reuses exactly the data render already receives (trending/popular/library candidate pools, watchlist+rating signals, VisibilityPolicy allow, watchlisted predicate) plus poster open/toggle handlers; it fetches nothing new (see doc above); shrink tracked by the size-budget.toml ratchet (scripts/size-budget.py)"
-)]
-fn recommendation_elements(
-    history: &[HistoryItem],
-    library: &[MediaRef],
-    trending_movies: &[MediaRef],
-    trending_tv: &[MediaRef],
-    popular_movies: &[MediaRef],
-    popular_tv: &[MediaRef],
-    watchlist: &[WatchlistItem],
-    ratings: &[RatingItem],
-    allow: VisibilityPolicy,
-    watchlisted: &dyn Fn(&str) -> bool,
-    on_open: &OpenHandler,
-    on_toggle_watchlist: &WatchlistHandler,
-    cx: &mut App,
-) -> Vec<AnyElement> {
-    let enrichment_pool: Vec<MediaRef> = trending_movies
+/// Inputs to [`derive_home`]: the DTO slices `render` already
+/// receives, bundled so the derivation stays a one-argument pure
+/// function the shell's Home cache (#125) can memoize by revision.
+pub(crate) struct HomeDerivationInputs<'a> {
+    pub(crate) history: &'a [HistoryItem],
+    pub(crate) library: &'a [MediaRef],
+    pub(crate) trending_movies: &'a [MediaRef],
+    pub(crate) trending_tv: &'a [MediaRef],
+    pub(crate) popular_movies: &'a [MediaRef],
+    pub(crate) popular_tv: &'a [MediaRef],
+    pub(crate) watchlist: &'a [WatchlistItem],
+    pub(crate) ratings: &'a [RatingItem],
+    pub(crate) allow: VisibilityPolicy,
+}
+
+/// Home's derived data (issue #125): hero enrichment, Continue
+/// Watching items, recommendation rows, and the recently-added
+/// top 16, computed purely from [`HomeDerivationInputs`] — the
+/// same pools, orders, and signals the old per-render path used
+/// (issue #65: candidate pool is the already-display-filtered
+/// trending/popular/library vecs, watchlisted ids pre-filtered,
+/// `allow` handed to the recommender's self-moderation guard).
+/// No rows at all when the signals carry no genre evidence
+/// (honest empty). The shell memoizes the result by revision, so
+/// this runs only when an input revision changes.
+pub(crate) fn derive_home(inputs: &HomeDerivationInputs<'_>) -> HomeDerivations {
+    // Hero/Continue pool order, as the old render built it:
+    // library first, then the catalog rows. Refs only — no
+    // full-pool deep clone on the miss either.
+    let hero_pool: Vec<&MediaRef> = inputs
+        .library
         .iter()
-        .chain(trending_tv)
-        .chain(popular_movies)
-        .chain(popular_tv)
-        .chain(library)
-        .cloned()
+        .chain(inputs.trending_movies)
+        .chain(inputs.trending_tv)
+        .chain(inputs.popular_movies)
+        .chain(inputs.popular_tv)
+        .collect();
+    let hero_enriched = hero_item(inputs.history)
+        .and_then(|latest| hero_match(latest, &hero_pool))
+        .cloned();
+    let continue_items = continue_watching_items(inputs.history, &hero_pool);
+    // Enrichment order, as the old render path used: catalog rows
+    // first, library last. Refs only; the watchlisted-id set is
+    // the old `watchlisted` predicate over the watchlist slice.
+    let enrichment_pool: Vec<&MediaRef> = inputs
+        .trending_movies
+        .iter()
+        .chain(inputs.trending_tv)
+        .chain(inputs.popular_movies)
+        .chain(inputs.popular_tv)
+        .chain(inputs.library)
+        .collect();
+    let watchlisted_ids: std::collections::HashSet<&str> = inputs
+        .watchlist
+        .iter()
+        .map(|item| item.id.as_str())
         .collect();
     let pool: Vec<MediaRef> = enrichment_pool
         .iter()
-        .filter(|media| !watchlisted(&media.id))
+        .filter(|media| !watchlisted_ids.contains(media.id.as_str()))
+        .map(|media| (*media).clone())
+        .collect();
+    let popular_pool: Vec<MediaRef> = inputs
+        .popular_movies
+        .iter()
+        .chain(inputs.popular_tv)
         .cloned()
         .collect();
-    let popular_pool: Vec<MediaRef> = popular_movies.iter().chain(popular_tv).cloned().collect();
-    let signals = history_signals(history, &enrichment_pool);
-    let watchlist_signals = watchlist_signals(watchlist, &enrichment_pool);
-    let rating_signals = rating_signals(ratings, &enrichment_pool);
-    let recommendations = recommender::recommend(
-        &signals,
-        &watchlist_signals,
-        &rating_signals,
-        &pool,
-        &popular_pool,
-        allow,
-    );
-    recommendation_rows(&recommendations)
-        .into_iter()
-        .map(|(heading, items)| {
-            poster_row(
-                heading,
-                &items,
-                watchlisted,
-                on_open.clone(),
-                on_toggle_watchlist.clone(),
-                cx,
-            )
-            .into_any_element()
-        })
-        .collect()
+    let signals = history_signals(inputs.history, &enrichment_pool);
+    let watchlist_sigs = watchlist_signals(inputs.watchlist, &enrichment_pool);
+    let rating_sigs = rating_signals(inputs.ratings, &enrichment_pool);
+    let recommendations = recommender::recommend(recommender::RecommendationInputs {
+        history: &signals,
+        watchlist: &watchlist_sigs,
+        ratings: &rating_sigs,
+        candidates: &pool,
+        popular: &popular_pool,
+        policy: inputs.allow,
+    });
+    HomeDerivations {
+        hero_enriched,
+        continue_items,
+        recommendation_rows: recommendation_rows(&recommendations),
+        recently_added: recently_added_take(inputs.library),
+        watchlist_empty: inputs.watchlist.is_empty(),
+        ratings_empty: inputs.ratings.is_empty(),
+    }
+}
+
+/// Inputs for [`render`], bundled so the Home page entry point stays
+/// within the argument budget: the source DTO slices and loading state,
+/// the shell-cached derivations, the watchlisted predicate, collection
+/// summaries, shell stats, and the shell-owned handlers.
+pub(crate) struct HomeRenderInputs<'a> {
+    /// Watch history rows.
+    pub(crate) history: &'a [HistoryItem],
+    /// Local library refs.
+    pub(crate) library: &'a [MediaRef],
+    /// Trending movie rows.
+    pub(crate) trending_movies: &'a [MediaRef],
+    /// Trending TV rows.
+    pub(crate) trending_tv: &'a [MediaRef],
+    /// Popular movie rows.
+    pub(crate) popular_movies: &'a [MediaRef],
+    /// Popular TV rows.
+    pub(crate) popular_tv: &'a [MediaRef],
+    /// Whether the remote rows are loading.
+    pub(crate) trending_loading: bool,
+    /// Watchlisted predicate for poster cards.
+    pub(crate) watchlisted: &'a dyn Fn(&str) -> bool,
+    /// Shell-cached derived Home data.
+    pub(crate) derivations: &'a HomeDerivations,
+    /// Collection cards for the Collections row.
+    pub(crate) collection_summaries: &'a [CollectionSummary],
+    /// Collection-action handler.
+    pub(crate) on_collection: &'a CollectionActionHandler,
+    /// Open-details handler.
+    pub(crate) on_open: OpenHandler,
+    /// Watchlist-toggle handler.
+    pub(crate) on_toggle_watchlist: WatchlistHandler,
+    /// Play handler.
+    pub(crate) on_play: PlayHandler,
+    /// Shell-computed stats for the session metrics strip.
+    pub(crate) stats: &'a StatsSnapshot,
+    /// Sidebar page-selection handler.
+    pub(crate) on_navigate: SelectHandler,
 }
 
 /// Render Home.
-// Page renders take their DTO slices + handlers directly; bundling them
-// into a params struct would not add safety at this call-site count.
-#[expect(
-    clippy::too_many_arguments,
-    clippy::too_many_lines,
-    reason = "one Home render in section order (flush hero from history, trending/popular/library rows, collections, stats); DTO slices and handlers passed directly - bundling them into a params struct would not add safety at this single shell call site (see comment above); shrink tracked by the size-budget.toml ratchet (scripts/size-budget.py)"
-)]
-pub(crate) fn render(
-    history: &[HistoryItem],
-    library: &[MediaRef],
-    trending_movies: &[MediaRef],
-    trending_tv: &[MediaRef],
-    popular_movies: &[MediaRef],
-    popular_tv: &[MediaRef],
-    trending_loading: bool,
-    watchlisted: &dyn Fn(&str) -> bool,
-    watchlist: &[WatchlistItem],
-    ratings: &[RatingItem],
-    allow: VisibilityPolicy,
-    collection_summaries: &[CollectionSummary],
-    on_collection: &CollectionActionHandler,
-    on_open: OpenHandler,
-    on_toggle_watchlist: WatchlistHandler,
-    on_play: PlayHandler,
-    stats: &StatsSnapshot,
-    on_navigate: SelectHandler,
-    cx: &mut App,
-) -> impl IntoElement {
+pub(crate) fn render(inputs: &HomeRenderInputs<'_>, cx: &mut App) -> impl IntoElement {
+    let history = inputs.history;
+    let library = inputs.library;
+    let trending_movies = inputs.trending_movies;
+    let trending_tv = inputs.trending_tv;
+    let popular_movies = inputs.popular_movies;
+    let popular_tv = inputs.popular_tv;
+    let trending_loading = inputs.trending_loading;
+    let watchlisted = inputs.watchlisted;
+    let derivations = inputs.derivations;
+    let collection_summaries = inputs.collection_summaries;
+    let on_collection = inputs.on_collection;
+    let on_open = &inputs.on_open;
+    let on_toggle_watchlist = &inputs.on_toggle_watchlist;
+    let on_play = &inputs.on_play;
+    let stats = inputs.stats;
+    let on_navigate = &inputs.on_navigate;
     // Flush cinematic hero (B7c): the outer column carries no page
     // padding so the hero spans the full content width; every other
     // section sits in one padded inner column below it. With no
@@ -843,54 +950,34 @@ pub(crate) fn render(
         body = body.pt_6();
     }
 
-    // Pools Home already holds, all display-filtered upstream. The hero
-    // matches against these only — no extra network calls (#56).
-    let hero_pool: Vec<MediaRef> = library
-        .iter()
-        .chain(trending_movies)
-        .chain(trending_tv)
-        .chain(popular_movies)
-        .chain(popular_tv)
-        .cloned()
-        .collect();
-
+    // Hero enrichment and every other derived row come from the
+    // shell's revision-keyed cache (issue #125, `home_state`):
+    // unchanged inputs reuse them with no pool clone, scoring, or
+    // sort. The pools are display-filtered upstream — no extra
+    // network calls (#56), no filesystem I/O here (#82).
     if let Some(latest) = latest {
-        let enriched = hero_match(latest, &hero_pool);
-        page = page.child(render_hero(latest, enriched, &on_play, &on_open, cx));
+        page = page.child(render_hero(
+            latest,
+            derivations.hero_enriched.as_ref(),
+            on_play,
+            on_open,
+            cx,
+        ));
     }
 
-    if history.is_empty() {
-        // Issue #65: a watchlist-only (or likes-only) user still gets
-        // recommendation rows below, so the nothing-played empty
-        // state shows only when there is truly no taste evidence.
-        if watchlist.is_empty() && ratings.is_empty() {
-            body = body.child(empty_state_with_icon(
-                "Nothing played yet",
-                "Play a title from search or the terminal (`playr \"…\"`) and it will show up here with its resume position.",
-                IconName::Clapperboard,
-                None,
-                cx,
-            ));
-        }
-    } else {
-        let continue_items = continue_watching_items(history, &hero_pool);
-        if continue_items.is_empty() {
-            body = body.child(empty_state(
-                "Nothing to continue",
-                "Finished titles move out of this row. Start something new from search or your library.",
-                cx,
-            ));
-        } else {
-            body = body.child(continue_watching_section(
-                &continue_items,
-                watchlisted,
-                on_open.clone(),
-                on_toggle_watchlist.clone(),
-                &on_play,
-                &on_navigate,
-                cx,
-            ));
-        }
+    if let Some(section) = history_section(
+        &HomeHistoryInputs {
+            history_empty: history.is_empty(),
+            derivations,
+            watchlisted,
+            on_open,
+            on_toggle_watchlist,
+            on_play,
+            on_navigate,
+        },
+        cx,
+    ) {
+        body = body.child(section);
     }
 
     // Session metrics strip (issue #80 B7g): between Continue
@@ -907,92 +994,37 @@ pub(crate) fn render(
         body = body.child(collections_row(collection_summaries, on_collection, cx));
     }
 
-    for row in recommendation_elements(
-        history,
-        library,
-        trending_movies,
-        trending_tv,
-        popular_movies,
-        popular_tv,
-        watchlist,
-        ratings,
-        allow,
+    body = body.children(recommendation_rows_section(
+        derivations,
         watchlisted,
-        &on_open,
-        &on_toggle_watchlist,
+        on_open,
+        on_toggle_watchlist,
         cx,
-    ) {
-        body = body.child(row);
-    }
-
-    for (title, items) in [
-        ("Trending movies", trending_movies),
-        ("Trending TV series", trending_tv),
-        ("Popular movies", popular_movies),
-        ("Popular TV series", popular_tv),
-    ] {
-        if !items.is_empty() {
-            body = body.child(poster_row(
-                title,
-                items,
-                watchlisted,
-                on_open.clone(),
-                on_toggle_watchlist.clone(),
-                cx,
-            ));
-        }
-    }
-    let remote_rows_empty = trending_movies.is_empty()
-        && trending_tv.is_empty()
-        && popular_movies.is_empty()
-        && popular_tv.is_empty();
-    if remote_rows_empty && trending_loading {
-        // Genuine loading state (#56): neutral placeholders, replaced by
-        // the real rows when the catalog fetch lands.
-        body = body
-            .child(skeleton_row("Trending movies", 4, cx))
-            .child(skeleton_row("Popular movies", 4, cx));
-    } else if trending_movies.is_empty() && trending_tv.is_empty() {
-        body = body.child(
-            div()
-                .text_xs()
-                .text_color(cx.theme().muted_foreground)
-                .child("Tip: add your TMDB API key in Settings to enable trending rows. Metadata by TMDB; this product uses the TMDB API but is not endorsed by TMDB."),
-        );
-    }
-
-    if library.is_empty() {
-        // The Local Library button reuses the collection handler Home
-        // already receives: its BackToLibrary action is the shell's
-        // navigate-to-Library-page dispatch, so no new plumbing is
-        // needed through app.rs (T9b).
-        let back_to_library = on_collection.clone();
-        body = body.child(empty_state_with_icon(
-            "No local movies found",
-            "Add folders under Local Library (or set PLAYR_LIBRARY) and your films will appear here.",
-            IconName::FolderOpen,
-            Some(
-                Button::new("home-local-library")
-                    .outline()
-                    .label("Local Library")
-                    .on_click(move |_, window, cx| {
-                        back_to_library(CollectionAction::BackToLibrary, window, cx);
-                    })
-                    .into_any_element(),
-            ),
-            cx,
-        ));
-    } else {
-        let recent = recently_added_take(library);
-        body = body.child(poster_row(
-            "Recently added",
-            &recent,
+    ));
+    body = body.children(remote_rows_section(
+        &RemoteRowsInputs {
+            trending_movies,
+            trending_tv,
+            popular_movies,
+            popular_tv,
+            trending_loading,
             watchlisted,
             on_open,
             on_toggle_watchlist,
-            cx,
-        ));
-    }
+        },
+        cx,
+    ));
+    body = body.child(home_local_section(
+        &HomeLocalInputs {
+            library_empty: library.is_empty(),
+            recently_added: &derivations.recently_added,
+            watchlisted,
+            on_open,
+            on_toggle_watchlist,
+            on_collection,
+        },
+        cx,
+    ));
 
     page.child(body)
 }
@@ -1148,14 +1180,14 @@ mod tests {
         assert_eq!(signals[0].genres, ["Drama", "Sci-Fi"]);
         assert_eq!(signals[0].tmdb_id.as_deref(), Some("1399"));
         // End to end: no history at all, saved title excluded, pick kept.
-        let recs = recommender::recommend(
-            &[],
-            &signals,
-            &[],
-            &pool,
-            &[],
-            VisibilityPolicy::new(Visibility::Allow),
-        );
+        let recs = recommender::recommend(recommender::RecommendationInputs {
+            history: &[],
+            watchlist: &signals,
+            ratings: &[],
+            candidates: &pool,
+            popular: &[],
+            policy: VisibilityPolicy::new(Visibility::Allow),
+        });
         assert_eq!(
             recs.iter()
                 .map(|r| r.item.title.as_str())
@@ -1212,14 +1244,14 @@ mod tests {
         }];
         let signals = rating_signals(&ratings, &pool);
         assert_eq!(signals[0].genres, ["Drama"]);
-        let recs = recommender::recommend(
-            &[],
-            &[],
-            &signals,
-            &pool,
-            &[],
-            VisibilityPolicy::new(Visibility::Allow),
-        );
+        let recs = recommender::recommend(recommender::RecommendationInputs {
+            history: &[],
+            watchlist: &[],
+            ratings: &signals,
+            candidates: &pool,
+            popular: &[],
+            policy: VisibilityPolicy::new(Visibility::Allow),
+        });
         assert_eq!(
             recs.iter()
                 .map(|r| r.item.title.as_str())
@@ -1271,14 +1303,14 @@ mod tests {
             media("Similar Pick", &["Drama", "Thriller"]),
         ];
         let signals = history_signals(&[history_item("Anchor Film")], &pool);
-        let recs = recommender::recommend(
-            &signals,
-            &[],
-            &[],
-            &pool,
-            &[],
-            VisibilityPolicy::new(Visibility::Allow),
-        );
+        let recs = recommender::recommend(recommender::RecommendationInputs {
+            history: &signals,
+            watchlist: &[],
+            ratings: &[],
+            candidates: &pool,
+            popular: &[],
+            policy: VisibilityPolicy::new(Visibility::Allow),
+        });
         let titles: Vec<&str> = recs.iter().map(|r| r.item.title.as_str()).collect();
         assert_eq!(titles, ["Similar Pick"]);
         assert_eq!(recs[0].reason, "Because you watched Anchor Film");
@@ -1326,7 +1358,7 @@ mod tests {
                 ..history_item("Started Episode")
             },
         ];
-        let items = continue_watching_items(&history, &[]);
+        let items = continue_watching_items(&history, &[] as &[MediaRef]);
         let titles: Vec<&str> = items.iter().map(|m| m.title.as_str()).collect();
         assert_eq!(titles, ["Resumable", "Started Episode"]);
         // Progress rides on the card only when duration is known.

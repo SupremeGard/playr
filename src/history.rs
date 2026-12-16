@@ -61,14 +61,7 @@
 //! `<filename>.corrupt-<unix-secs>.bak` so the next save cannot destroy
 //! the only copy.
 
-#![cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "lookup helpers (last_played/is_watched/latest) reserved for the --continue resume phase; entry ctors used by tests"
-    )
-)]
-
+use std::collections::HashMap;
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -84,7 +77,7 @@ use crate::util::normalize;
 pub(crate) const FORMAT_VERSION: u64 = 1;
 
 /// Whether a history entry is a film or one episode of a series.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub(crate) enum HistoryKind {
     /// A standalone film; `season`/`episode` are normally `None`.
     #[default]
@@ -225,6 +218,7 @@ pub(crate) struct HistoryEntry {
 
 impl HistoryEntry {
     /// A film entry at an explicit timestamp.
+    #[cfg(test)]
     pub(crate) fn movie(title: impl Into<String>, played_at: u64) -> Self {
         Self {
             title: title.into(),
@@ -244,6 +238,7 @@ impl HistoryEntry {
     }
 
     /// An episode entry at an explicit timestamp.
+    #[cfg(test)]
     pub(crate) fn episode(
         title: impl Into<String>,
         season: Option<u32>,
@@ -337,6 +332,13 @@ impl HistoryEntry {
     /// Stored verbatim; callers pass a duration the player reported or
     /// `None`, never a guess.
     #[must_use]
+    #[cfg_attr(
+        not(feature = "vistora"),
+        allow(
+            dead_code,
+            reason = "only the VISTORA GUI playback-facts path (history_service::play_entry_with_facts) calls this builder; CLI-only builds never call it"
+        )
+    )]
     pub(crate) const fn with_duration_secs(mut self, duration_secs: Option<u64>) -> Self {
         self.duration_secs = duration_secs;
         self
@@ -344,6 +346,13 @@ impl HistoryEntry {
 
     /// Builder: attach known completion state (`None` = unknown).
     #[must_use]
+    #[cfg_attr(
+        not(feature = "vistora"),
+        allow(
+            dead_code,
+            reason = "only the VISTORA GUI playback-facts path (history_service::play_entry_with_facts) calls this builder; CLI-only builds never call it"
+        )
+    )]
     pub(crate) const fn with_completed(mut self, completed: Option<bool>) -> Self {
         self.completed = completed;
         self
@@ -354,6 +363,13 @@ impl HistoryEntry {
     /// Stored verbatim; [`History::record`] adds it to any accumulated
     /// total for the dedup key.
     #[must_use]
+    #[cfg_attr(
+        not(feature = "vistora"),
+        allow(
+            dead_code,
+            reason = "only the VISTORA GUI playback-facts path (history_service::play_entry_with_facts) calls this builder; CLI-only builds never call it"
+        )
+    )]
     pub(crate) const fn with_watched_secs(mut self, watched_secs: u64) -> Self {
         self.watched_secs = watched_secs;
         self
@@ -379,8 +395,13 @@ impl HistoryEntry {
 
     /// The key that decides whether two entries are the same viewing:
     /// normalized title, kind, and season/episode exactly as stored.
-    fn dedup_key(&self) -> (String, HistoryKind, Option<u32>, Option<u32>) {
-        (normalize(&self.title), self.kind, self.season, self.episode)
+    fn dedup_key(&self) -> HistoryKey {
+        HistoryKey {
+            title: normalize(&self.title),
+            kind: self.kind,
+            season: self.season,
+            episode: self.episode,
+        }
     }
 
     /// Encode as one JSON object; `None` season/episode are omitted.
@@ -551,22 +572,106 @@ fn optional_string_list_field(object: &Map<String, Value>, key: &str) -> Result<
     }
 }
 
+/// Normalized dedup key for one entry: normalized title, kind, and
+/// season/episode exactly as stored.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct HistoryKey {
+    title: String,
+    kind: HistoryKind,
+    season: Option<u32>,
+    episode: Option<u32>,
+}
+
+/// In-memory lookup accelerators for [`History`]: dedup key → first
+/// entry position, normalized title → latest entry position, and the
+/// overall latest entry position. Maintained on load and incrementally
+/// by [`History::record`]; `indexed_len` lets read paths fall back to a
+/// linear scan if `entries` was mutated directly outside the API.
+#[derive(Debug, Clone, Default)]
+struct HistoryIndex {
+    dedup: HashMap<HistoryKey, usize>,
+    by_title: HashMap<String, usize>,
+    latest: Option<usize>,
+    indexed_len: usize,
+}
+
+impl HistoryIndex {
+    fn rebuild(entries: &[HistoryEntry]) -> Self {
+        let mut index = Self::default();
+        for (position, entry) in entries.iter().enumerate() {
+            let key = entry.dedup_key();
+            let title = key.title.clone();
+            index.dedup.entry(key).or_insert(position);
+            index.note_best(entries, position, &title);
+        }
+        index.indexed_len = entries.len();
+        index
+    }
+
+    /// Refresh the latest-by-title and latest-overall positions after
+    /// `entries[position]` was inserted or replaced. Ties on `played_at`
+    /// go to the later entry position, matching `max_by_key`.
+    fn note_best(&mut self, entries: &[HistoryEntry], position: usize, title: &str) {
+        let played_at = entries[position].played_at;
+        let better_title = self.by_title.get(title).copied().is_none_or(|best| {
+            let best_at = entries[best].played_at;
+            played_at > best_at || (played_at == best_at && position > best)
+        });
+        if better_title {
+            self.by_title.insert(title.to_string(), position);
+        }
+        let better_latest = self.latest.is_none_or(|best| {
+            let best_at = entries[best].played_at;
+            played_at > best_at || (played_at == best_at && position > best)
+        });
+        if better_latest {
+            self.latest = Some(position);
+        }
+    }
+}
+
 /// Every recorded playback, in the order they were first recorded.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Default)]
 pub(crate) struct History {
     /// Recorded entries; see [`History::record`] for the dedup invariant.
     pub entries: Vec<HistoryEntry>,
+    /// Lookup indexes derived from `entries`; never serialized.
+    index: HistoryIndex,
 }
 
+impl PartialEq for History {
+    fn eq(&self, other: &Self) -> bool {
+        self.entries == other.entries
+    }
+}
+
+impl Eq for History {}
+
 impl History {
-    /// Record a playback.
+    fn from_entries(entries: Vec<HistoryEntry>) -> Self {
+        let index = HistoryIndex::rebuild(&entries);
+        Self { entries, index }
+    }
+
+    const fn index_is_current(&self) -> bool {
+        self.index.indexed_len == self.entries.len()
+    }
+
+    fn sync_index(&mut self) {
+        if !self.index_is_current() {
+            self.index = HistoryIndex::rebuild(&self.entries);
+        }
+    }
+
+    /// Record a playback; returns whether the stored entries changed.
     ///
     /// The dedup key is `(normalize(title), kind, season, episode)`. An
     /// entry whose key matches a prior entry replaces it — but only the
     /// entry with the latest `played_at` survives: a re-recorded entry with
     /// an older timestamp (clock skew, an imported file) leaves the stored
-    /// entry untouched (playback facts included), while an equal or newer
-    /// one takes its place and supplies the displayed title.
+    /// entry untouched (playback facts included) and returns `false`, while
+    /// an equal or newer one takes its place and supplies the displayed
+    /// title.
     ///
     /// Playback facts (issue #53) merge on an accepted record: the
     /// incoming entry contributes one play (its `play_count` when it
@@ -579,51 +684,78 @@ impl History {
     /// known `completed = Some(true)` or erases a known duration, while
     /// an explicit `Some(false)` is the latest known state and wins.
     /// Position/resume replacement is unchanged.
-    pub(crate) fn record(&mut self, entry: HistoryEntry) {
+    pub(crate) fn record(&mut self, entry: HistoryEntry) -> bool {
+        self.sync_index();
         let key = entry.dedup_key();
-        if let Some(existing) = self
-            .entries
-            .iter_mut()
-            .find(|prior| prior.dedup_key() == key)
-        {
-            if entry.played_at >= existing.played_at {
-                let play_count = existing.play_count.saturating_add(entry.play_count.max(1));
-                let watched_secs = existing.watched_secs.saturating_add(entry.watched_secs);
-                let duration_secs = entry.duration_secs.or(existing.duration_secs);
-                let completed = entry.completed.or(existing.completed);
-                *existing = entry;
-                existing.play_count = play_count;
-                existing.watched_secs = watched_secs;
-                existing.duration_secs = duration_secs;
-                existing.completed = completed;
+        if let Some(position) = self.index.dedup.get(&key).copied() {
+            if entry.played_at < self.entries[position].played_at {
+                return false;
             }
-        } else {
-            let mut entry = entry;
-            entry.play_count = entry.play_count.max(1);
-            self.entries.push(entry);
+            let existing = &mut self.entries[position];
+            let play_count = existing.play_count.saturating_add(entry.play_count.max(1));
+            let watched_secs = existing.watched_secs.saturating_add(entry.watched_secs);
+            let duration_secs = entry.duration_secs.or(existing.duration_secs);
+            let completed = entry.completed.or(existing.completed);
+            *existing = entry;
+            existing.play_count = play_count;
+            existing.watched_secs = watched_secs;
+            existing.duration_secs = duration_secs;
+            existing.completed = completed;
+            self.index.note_best(&self.entries, position, &key.title);
+            return true;
         }
+        let mut entry = entry;
+        entry.play_count = entry.play_count.max(1);
+        let position = self.entries.len();
+        self.entries.push(entry);
+        self.index.dedup.insert(key.clone(), position);
+        self.index.note_best(&self.entries, position, &key.title);
+        self.index.indexed_len = self.entries.len();
+        true
     }
 
     /// The most recent entry whose normalized title equals `title`'s, or
     /// `None` when nothing matches. Ties on `played_at` go to the entry
     /// recorded last.
-    /// The most recent entry overall (max `played_at`; ties go to the
-    /// entry recorded last), for `--continue`.
-    pub(crate) fn latest(&self) -> Option<&HistoryEntry> {
-        self.entries.iter().max_by_key(|entry| entry.played_at)
-    }
-
     pub(crate) fn last_played(&self, title: &str) -> Option<&HistoryEntry> {
         let needle = normalize(title);
+        if self.index_is_current() {
+            return self
+                .index
+                .by_title
+                .get(&needle)
+                .and_then(|&position| self.entries.get(position));
+        }
         self.entries
             .iter()
             .filter(|entry| normalize(&entry.title) == needle)
             .max_by_key(|entry| entry.played_at)
     }
 
+    /// The most recent entry overall (max `played_at`; ties go to the
+    /// entry recorded last), for `--continue`.
+    pub(crate) fn latest(&self) -> Option<&HistoryEntry> {
+        if self.index_is_current() {
+            return self
+                .index
+                .latest
+                .and_then(|position| self.entries.get(position));
+        }
+        self.entries.iter().max_by_key(|entry| entry.played_at)
+    }
+
     /// Whether exactly this episode of `title` was recorded.
+    #[cfg(test)]
     pub(crate) fn is_watched(&self, title: &str, season: u32, episode: u32) -> bool {
         let needle = normalize(title);
+        if self.index_is_current() {
+            return self.index.dedup.contains_key(&HistoryKey {
+                title: needle,
+                kind: HistoryKind::Episode,
+                season: Some(season),
+                episode: Some(episode),
+            });
+        }
         self.entries.iter().any(|entry| {
             entry.kind == HistoryKind::Episode
                 && normalize(&entry.title) == needle
@@ -682,7 +814,7 @@ impl History {
                 }
             }
         }
-        Self { entries }
+        Self::from_entries(entries)
     }
 
     /// Encode the whole history as a JSON string.
@@ -691,6 +823,7 @@ impl History {
     /// practice; if it somehow did, the empty-object fallback keeps this
     /// total instead of panicking. [`save`] does not use this fallback: it
     /// reports the error.
+    #[cfg(test)]
     pub(crate) fn to_json_str(&self) -> String {
         serde_json::to_string(&self.to_json_value()).unwrap_or_else(|error| {
             debug!(%error, "history: serialization failed");
@@ -702,6 +835,7 @@ impl History {
     ///
     /// Unparseable text loads as an empty history (logged at `debug!`); see
     /// [`History::from_json_value`] for the shape rules. Never panics.
+    #[cfg(test)]
     pub(crate) fn from_json_str(text: &str) -> Self {
         match serde_json::from_str::<Value>(text) {
             Ok(value) => Self::from_json_value(&value),
@@ -1280,6 +1414,169 @@ mod tests {
         assert!(!history.is_watched("Dark", 1, 3));
         assert!(!history.is_watched("Dark", 2, 2));
         assert!(!history.is_watched("Other", 1, 2));
+    }
+
+    #[test]
+    fn lookup_index_tracks_replacement_ties_and_latest() {
+        let mut history = History::default();
+        assert!(history.latest().is_none());
+        assert!(history.last_played("Sintel").is_none());
+        history.record(movie("Sintel", 100));
+        history.record(movie("Other", 100));
+        assert_eq!(
+            history.latest().expect("latest").title,
+            "Other",
+            "played_at ties go to the entry recorded last"
+        );
+
+        // Equal-timestamp replacement updates the displayed title in
+        // place; it stays behind the later-indexed tied entry.
+        assert!(history.record(movie("SINTEL!", 100)));
+        assert_eq!(history.entries.len(), 2);
+        assert_eq!(
+            history.last_played("sintel").expect("sintel").title,
+            "SINTEL!"
+        );
+        assert_eq!(
+            history.latest().expect("latest").title,
+            "Other",
+            "equal-stamp replacement of an earlier entry does not steal latest"
+        );
+
+        // A newer replacement becomes latest and last_played.
+        assert!(history.record(movie("Sintel", 200)));
+        assert_eq!(
+            history.last_played("SINTEL?").expect("sintel").played_at,
+            200
+        );
+        assert_eq!(history.latest().expect("latest").title, "Sintel");
+
+        // An older replacement changes nothing and reports no change.
+        assert!(!history.record(movie("Sintel", 150)));
+        assert_eq!(
+            history.last_played("Sintel").expect("sintel").played_at,
+            200
+        );
+        assert_eq!(history.latest().expect("latest").title, "Sintel");
+    }
+
+    #[test]
+    fn lookup_index_separates_movie_and_episode_keys_and_matches_watched() {
+        let mut history = History::default();
+        history.record(movie("Dark", 100));
+        history.record(episode("Dark", 1, 2, 300));
+        assert_eq!(history.last_played("DARK").expect("dark").played_at, 300);
+        assert!(history.is_watched("dark", 1, 2));
+        assert!(!history.is_watched("dark", 1, 3));
+
+        // Replaying the movie never replaces the episode entry.
+        assert!(history.record(movie("Dark", 400)));
+        assert_eq!(history.entries.len(), 2);
+        let latest = history.last_played("Dark").expect("dark");
+        assert_eq!(latest.kind, HistoryKind::Movie);
+        assert_eq!(latest.played_at, 400);
+        assert!(history.is_watched("Dark", 1, 2));
+
+        // Older episode replay leaves the stored episode untouched.
+        assert!(!history.record(episode("DARK!", 1, 2, 50)));
+        assert!(history.record(episode("Dark", 1, 2, 500)));
+        assert_eq!(history.entries.len(), 2);
+        assert_eq!(history.last_played("Dark").expect("dark").played_at, 500);
+    }
+
+    #[test]
+    fn lookup_index_handles_duplicate_loaded_entries_like_before() {
+        let mut history = History::from_json_str(
+            r#"{"version":1,"entries":[
+                {"title":"Sintel","kind":"movie","played_at":100},
+                {"title":"SINTEL!","kind":"movie","played_at":100},
+                {"title":"Other","kind":"movie","played_at":90}
+            ]}"#,
+        );
+        assert_eq!(history.entries.len(), 3);
+        assert_eq!(
+            history.last_played("sintel").expect("sintel").title,
+            "SINTEL!",
+            "duplicate normalized titles tie-break to the later entry"
+        );
+        assert_eq!(history.latest().expect("latest").title, "SINTEL!");
+
+        // Stale replay is a no-op; equal-stamp replay replaces only the
+        // first duplicate, exactly like the former full-Vec find.
+        assert!(!history.record(movie("sintel", 50)));
+        assert!(history.record(movie("Sintel", 100)));
+        assert_eq!(history.entries.len(), 3);
+        assert_eq!(history.entries[0].title, "Sintel");
+        assert_eq!(history.entries[0].play_count, 1);
+        assert_eq!(
+            history.last_played("sintel").expect("sintel").title,
+            "SINTEL!"
+        );
+        assert_eq!(history.latest().expect("latest").title, "SINTEL!");
+
+        // A newer replacement of the first duplicate becomes best.
+        assert!(history.record(movie("Sintel", 150)));
+        assert_eq!(
+            history.last_played("sintel").expect("sintel").played_at,
+            150
+        );
+        assert_eq!(history.latest().expect("latest").title, "Sintel");
+    }
+
+    #[test]
+    fn lookups_fall_back_safely_when_entries_mutated_directly() {
+        let mut history = History::default();
+        history.entries.push(movie("B", 20));
+        history.entries.push(movie("A", 10));
+        assert_eq!(history.latest().expect("latest").title, "B");
+        assert_eq!(history.last_played("a").expect("a").played_at, 10);
+
+        // Recording after a direct push rebuilds the index first and
+        // still merges with the pushed entry.
+        assert!(history.record(movie("A!", 30)));
+        assert_eq!(history.entries.len(), 2);
+        assert_eq!(history.last_played("A").expect("a").played_at, 30);
+        assert_eq!(history.latest().expect("latest").title, "A!");
+    }
+
+    #[test]
+    fn lookups_normalize_mixed_raw_stem_and_clean_titles() {
+        let mut history = History::default();
+        history.record(movie("Sintel.2010.1080p", 10));
+        assert!(history.last_played("SINTEL!!").is_none());
+        assert_eq!(
+            history
+                .last_played("sintel-2010-1080p")
+                .expect("raw-stem normalized match")
+                .played_at,
+            10
+        );
+
+        history.record(movie("Sintel", 20));
+        assert_eq!(
+            history
+                .last_played("sintel!")
+                .expect("clean match")
+                .played_at,
+            20
+        );
+        // Mixed raw/clean entries stay distinct normalized keys.
+        assert_eq!(
+            history
+                .last_played("sintel 2010 1080p")
+                .expect("raw-stem match")
+                .played_at,
+            10
+        );
+        // An older same-key replay leaves the stored raw title intact.
+        assert!(!history.record(movie("SINTEL 2010 1080p", 5)));
+        assert_eq!(
+            history
+                .last_played("sintel 2010 1080p")
+                .expect("raw-stem match")
+                .title,
+            "Sintel.2010.1080p"
+        );
     }
 
     #[test]
@@ -2392,7 +2689,7 @@ mod tests {
 
         #[test]
         fn json_roundtrip_preserves_entries(entries in prop::collection::vec(entry_strategy(), 0..16)) {
-            let history = History { entries };
+            let history = History::from_entries(entries);
             prop_assert_eq!(History::from_json_value(&history.to_json_value()), history.clone());
             prop_assert_eq!(History::from_json_str(&history.to_json_str()), history);
         }

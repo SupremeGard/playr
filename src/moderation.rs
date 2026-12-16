@@ -299,15 +299,12 @@ pub(crate) fn effective_allow_adult(requested: bool) -> bool {
 /// a blocked title/extra text, or a denylisted source all hide the
 /// row. Mirrors [`check`]'s signature.
 #[must_use]
-#[allow(
-    dead_code,
-    reason = "issue #2 display API; internal paths use is_visible_with_override with a captured flag"
-)]
+#[cfg(test)]
 pub(crate) fn is_visible(title: &str, extra_texts: &[&str], source: Option<&str>) -> bool {
     is_visible_with_override(title, extra_texts, source, admin_override())
 }
 
-/// [`is_visible`] over an explicit override flag (the
+/// `is_visible` over an explicit override flag (the
 /// `resolved_moderation_detail` pattern): `allow_override` must
 /// already be [`admin_override`]-gated by the caller. Lets tests and
 /// call sites that captured the override once stay deterministic.
@@ -326,9 +323,12 @@ pub(crate) fn is_visible_with_override(
 /// the process, so there is nothing to clear. A poisoned lock
 /// recovers the inner map like [`check_inner`] does.
 #[must_use]
-#[allow(
-    dead_code,
-    reason = "consumed by the feature-gated Vistora diagnostics UI (issue #68)"
+#[cfg_attr(
+    not(feature = "vistora"),
+    allow(
+        dead_code,
+        reason = "consumed only by the feature-gated Vistora diagnostics UI; CLI-only builds never call it"
+    )
 )]
 pub(crate) fn verdict_cache_len() -> usize {
     match VERDICT_CACHE.lock() {
@@ -340,9 +340,12 @@ pub(crate) fn verdict_cache_len() -> usize {
 /// One-line moderation status for a Settings UI, e.g.
 /// `"Adult blocking: always on · admin override: off · blocked sources: 11 built-in + 2 configured"`.
 #[must_use]
-#[allow(
-    dead_code,
-    reason = "consumed by the feature-gated Vistora diagnostics/settings UI"
+#[cfg_attr(
+    not(feature = "vistora"),
+    allow(
+        dead_code,
+        reason = "consumed only by the feature-gated Vistora diagnostics/settings UI; CLI-only builds never call it"
+    )
 )]
 pub(crate) fn status_summary() -> String {
     let override_state = if admin_override() { "on" } else { "off" };

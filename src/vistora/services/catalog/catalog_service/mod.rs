@@ -2,7 +2,7 @@
 //!
 //! No I/O and no GPUI: given the items a page already holds and a
 //! [`CatalogFilters`] value describing the user's current controls,
-//! [`CatalogFilters::apply`] returns the filtered, sorted view. Pages own
+//! `CatalogFilters::apply` returns the filtered, sorted view. Pages own
 //! the controls and the resulting ids; this module owns the semantics.
 //!
 //! Semantics worth knowing before wiring controls to it:
@@ -43,7 +43,7 @@
 //!   [`media_watched_keys`] — `title:<normalized title>` (via
 //!   `util::normalize`, mirroring the history resume/watched helpers)
 //!   and, when known, `tmdb:<movie|series|audio>:<id>`. An item with no
-//!   key in the set is unwatched, so [`CatalogFilters::apply`] (empty
+//!   key in the set is unwatched, so `CatalogFilters::apply` (empty
 //!   set) treats every item as unwatched — callers that offer a Watched
 //!   control must use [`CatalogFilters::apply_with_watched`].
 //! - `missing_metadata_only` keeps only items that are missing metadata

@@ -4,10 +4,9 @@ mod listing;
 
 use super::moderation::hit_moderation_detail;
 use super::moderation::log_chosen_source;
-use super::playback::play_inner;
-use super::record::record_history;
-use super::record::record_if_played;
-use super::serve::{magnet, serve_find_with_episode};
+use super::playback::{PlayTarget, play_inner};
+use super::record::PlayHistory;
+use super::serve::{MagnetRequest, ServeFindJob, magnet, serve_find_with_episode};
 use crate::cli::{Cli, FindArgs};
 use crate::engine::SearchContext;
 use crate::error::{Error, Result};
@@ -49,17 +48,18 @@ pub(super) fn find(
     let (search_query, parsed_season, parsed_episode) = crate::release::query_episode(query);
     let season = cli.season.or(parsed_season);
     let episode = cli.episode.or(parsed_episode);
-    find_with_episode(
+    find_with_episode(FindJob {
         cli,
         player,
         ytdlp,
         spec,
         args,
         query,
-        &search_query,
+        search_query: &search_query,
         season,
         episode,
-    )
+        history: None,
+    })
 }
 
 /// Resolve the effective subtitle request for a catalog play: an
@@ -106,22 +106,16 @@ impl CatalogPlay<'_> {
         &self,
         ytdlp: &mut YtDlp,
         hit: &Hit,
-        resume_history: &crate::history::History,
+        history: &mut PlayHistory,
         allow_adult: bool,
     ) -> AttemptOutcome {
         let cli = self.cli;
-        let start_secs = resume_history
-            .last_played(&hit.title)
-            .and_then(|entry| entry.position_secs)
-            .filter(|secs| *secs > 0);
-        // Remembered subtitle preference for this title (same lookup
-        // key as the resume position above): applied when the CLI
-        // gave neither `--sub-lang` nor `--sub-pick`, and carried
-        // forward into the new history entry so the memory survives
-        // episodes that make no explicit choice.
-        let remembered_pref = resume_history
-            .last_played(&hit.title)
-            .and_then(|entry| entry.subtitle_pref.clone());
+        // Remembered resume position and subtitle preference for this
+        // title resolved from one lookup (issue #113): the pref is
+        // applied when the CLI gave neither `--sub-lang` nor
+        // `--sub-pick`, and carried forward into the new history entry
+        // so the memory survives episodes that make no explicit choice.
+        let (start_secs, remembered_pref) = history.remembered(&hit.title);
         let source = match search::best_source(hit, cli.quality) {
             Ok(source) => source,
             Err(error) => {
@@ -143,10 +137,19 @@ impl CatalogPlay<'_> {
         info!(title = %source.title, magnet = is_magnet(&source.url), "catalog match");
 
         if !is_magnet(&source.url) {
-            let result = play_inner(cli, self.player, ytdlp, self.spec, &source.url, start_secs);
+            let result = play_inner(
+                ytdlp,
+                &PlayTarget {
+                    cli,
+                    player: self.player,
+                    spec: self.spec,
+                    target: &source.url,
+                    start_secs,
+                },
+            );
             // A non-magnet play makes no subtitle choice: carry the
             // remembered pref forward unchanged.
-            record_if_played(cli, hit, &result, remembered_pref.clone());
+            history.record_if_played(cli, hit, &result, remembered_pref.clone());
             return AttemptOutcome::Return(result.map(|_position| ()));
         }
         let (effective_sub_lang, effective_sub_pick) = effective_subtitle(
@@ -154,17 +157,17 @@ impl CatalogPlay<'_> {
             cli.sub_pick,
             remembered_pref.as_ref(),
         );
-        match magnet(
+        match magnet(&MagnetRequest {
             cli,
-            self.player,
-            &source.url,
-            self.season,
-            self.episode,
-            cli.torrent_file.as_deref(),
-            effective_sub_lang.as_deref(),
-            effective_sub_pick,
+            player: self.player,
+            target: &source.url,
+            season: self.season,
+            episode: self.episode,
+            file_hint: cli.torrent_file.as_deref(),
+            sub_lang: effective_sub_lang.as_deref(),
+            sub_pick: effective_sub_pick,
             start_secs,
-        ) {
+        }) {
             Ok(outcome) => {
                 if !cli.dry_run {
                     // An explicit choice this play overwrites; when
@@ -172,12 +175,7 @@ impl CatalogPlay<'_> {
                     // automatic play), carry the applied remembered
                     // pref forward so the memory does not die.
                     let stored_pref = outcome.subtitle_pref.or_else(|| remembered_pref.clone());
-                    record_history(
-                        cli.profile.as_deref(),
-                        hit,
-                        outcome.position_secs,
-                        stored_pref,
-                    );
+                    history.record_play(hit, outcome.position_secs, stored_pref);
                 }
                 AttemptOutcome::Return(Ok(()))
             }
@@ -195,11 +193,12 @@ impl CatalogPlay<'_> {
     fn play_archive_fallback(
         &self,
         ytdlp: &mut YtDlp,
-        context: &SearchContext,
-        search_query: &str,
-        resume_history: &crate::history::History,
-        allow_adult: bool,
+        fallback: &mut ArchiveFallbackInputs<'_>,
     ) -> Result<Option<AttemptOutcome>> {
+        let context = fallback.context;
+        let search_query = fallback.search_query;
+        let history = &mut *fallback.history;
+        let allow_adult = fallback.allow_adult;
         if self.cli.no_torrent {
             return Ok(None);
         }
@@ -226,15 +225,18 @@ impl CatalogPlay<'_> {
         }
         log_chosen_source(hit, &source);
         info!(title = %source.title, magnet = is_magnet(&source.url), "catalog match");
-        let start_secs = resume_history
-            .last_played(&hit.title)
-            .and_then(|entry| entry.position_secs)
-            .filter(|secs| *secs > 0);
-        let remembered_pref = resume_history
-            .last_played(&hit.title)
-            .and_then(|entry| entry.subtitle_pref.clone());
-        let result = play_inner(cli, self.player, ytdlp, self.spec, &source.url, start_secs);
-        record_if_played(cli, hit, &result, remembered_pref);
+        let (start_secs, remembered_pref) = history.remembered(&hit.title);
+        let result = play_inner(
+            ytdlp,
+            &PlayTarget {
+                cli,
+                player: self.player,
+                spec: self.spec,
+                target: &source.url,
+                start_secs,
+            },
+        );
+        history.record_if_played(cli, hit, &result, remembered_pref);
         Ok(Some(AttemptOutcome::Return(result.map(|_position| ()))))
     }
 
@@ -243,13 +245,13 @@ impl CatalogPlay<'_> {
     fn play_catalog(
         &self,
         ytdlp: &mut YtDlp,
-        context: &SearchContext,
-        query: &str,
-        search_query: &str,
-        hits: &[Hit],
-        start: usize,
+        search: &CatalogSearch<'_>,
+        history: Option<PlayHistory>,
     ) -> Result<()> {
         let cli = self.cli;
+        let query = search.query;
+        let hits = search.hits;
+        let start = search.start;
         // A torrent hit can be dead in practice — YTS's seed counts are stale,
         // and the embedded engine then waits (up to its 120s metadata
         // timeout) for metadata no peer ever sends. That must not end the
@@ -260,20 +262,25 @@ impl CatalogPlay<'_> {
         // catalog hit whose title was recorded with a position resumes
         // there. `--continue` picks the latest title; this lookup is what
         // attaches the saved position to the chosen hit.
-        let resume_history =
-            crate::history::load(&crate::history::cli_history_path(cli.profile.as_deref()));
+        let mut history = history.unwrap_or_else(|| PlayHistory::load(cli.profile.as_deref()));
         let allow_adult = crate::moderation::effective_allow_adult(cli.allow_adult);
         let mut last_error: Option<Error> = None;
         for hit in &hits[start..] {
-            match self.play_hit(ytdlp, hit, &resume_history, allow_adult) {
+            match self.play_hit(ytdlp, hit, &mut history, allow_adult) {
                 AttemptOutcome::Next(error) => last_error = Some(error),
                 AttemptOutcome::Return(result) => return result,
             }
         }
 
-        if let Some(outcome) =
-            self.play_archive_fallback(ytdlp, context, search_query, &resume_history, allow_adult)?
-        {
+        if let Some(outcome) = self.play_archive_fallback(
+            ytdlp,
+            &mut ArchiveFallbackInputs {
+                context: search.context,
+                search_query: search.search_query,
+                history: &mut history,
+                allow_adult,
+            },
+        )? {
             match outcome {
                 AttemptOutcome::Next(error) => last_error = Some(error),
                 AttemptOutcome::Return(result) => return result,
@@ -284,65 +291,117 @@ impl CatalogPlay<'_> {
     }
 }
 
+/// Inputs for [`CatalogPlay::play_archive_fallback`], bundled so the
+/// fallback helper stays within the argument budget.
+pub(super) struct ArchiveFallbackInputs<'a> {
+    /// Search context used for the archive query.
+    pub(super) context: &'a SearchContext,
+    /// Query text sent to the archive engine.
+    pub(super) search_query: &'a str,
+    /// Loaded history for resume positions, subtitle memory, and saving
+    /// the recorded play through the same in-memory document.
+    pub(super) history: &'a mut PlayHistory,
+    /// Admin-gated adult-filter allowance.
+    pub(super) allow_adult: bool,
+}
+
+/// Inputs for [`CatalogPlay::play_catalog`], bundled so the catalog
+/// loop stays within the argument budget.
+struct CatalogSearch<'a> {
+    context: &'a SearchContext,
+    query: &'a str,
+    search_query: &'a str,
+    hits: &'a [Hit],
+    start: usize,
+}
+
+/// Shared query fields for the find/serve search pipeline.
+pub(super) struct CatalogQuery<'a> {
+    /// Original display/error query text.
+    pub(super) query: &'a str,
+    /// Query text sent to the engines.
+    pub(super) search_query: &'a str,
+    /// Requested season, if any.
+    pub(super) season: Option<u32>,
+    /// Requested episode, if any.
+    pub(super) episode: Option<u32>,
+}
+
 /// Search torrent indexes (unless disabled), falling back to the
 /// Internet Archive, then order requested episodes first.
 pub(super) fn search_hits(
     cli: &Cli,
     context: &SearchContext,
-    query: &str,
-    search_query: &str,
-    season: Option<u32>,
-    episode: Option<u32>,
+    query: &CatalogQuery<'_>,
 ) -> Result<Vec<Hit>> {
     let mut hits = if cli.no_torrent {
         Vec::new()
     } else {
-        crate::engine::search_torrent_group(context, search_query)
+        crate::engine::search_torrent_group(context, query.search_query)
     };
     if hits.is_empty() {
-        hits = crate::engine::search_archive(context, search_query)?;
+        hits = crate::engine::search_archive(context, query.search_query)?;
     }
     // Requested episodes first (stable within each side); with no
     // season requested this is a no-op and movie order is unchanged.
-    prefer_episode(&mut hits, season, episode);
+    prefer_episode(&mut hits, query.season, query.episode);
     if hits.is_empty() {
-        return Err(Error::NoMatch(query.to_string()));
+        return Err(Error::NoMatch(query.query.to_string()));
     }
     Ok(hits)
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "shared search/play pipeline for find and --next; splitting the state would obscure the flow; shrink tracked by the size-budget.toml ratchet (scripts/size-budget.py)"
-)]
-pub(super) fn find_with_episode(
-    cli: &Cli,
-    player: &Player,
-    ytdlp: &YtDlp,
-    spec: &FormatSpec,
-    args: &FindArgs,
-    query: &str,
-    search_query: &str,
-    season: Option<u32>,
-    episode: Option<u32>,
-) -> Result<()> {
+/// Inputs for [`find_with_episode`], bundled so the shared find/play
+/// pipeline stays within the argument budget.
+pub(super) struct FindJob<'a> {
+    /// Parsed CLI options.
+    pub(super) cli: &'a Cli,
+    /// Selected player wrapper.
+    pub(super) player: &'a Player,
+    /// Configured yt-dlp wrapper.
+    pub(super) ytdlp: &'a YtDlp,
+    /// Format selector spec.
+    pub(super) spec: &'a FormatSpec,
+    /// Find subcommand arguments.
+    pub(super) args: &'a FindArgs,
+    /// Original display/error query text.
+    pub(super) query: &'a str,
+    /// Query text sent to the engines.
+    pub(super) search_query: &'a str,
+    /// Requested season, if any.
+    pub(super) season: Option<u32>,
+    /// Requested episode, if any.
+    pub(super) episode: Option<u32>,
+    /// History already loaded by `--next` / `--continue`, reused by
+    /// the play pipeline so the command loads and saves it once.
+    pub(super) history: Option<PlayHistory>,
+}
+
+pub(super) fn find_with_episode(mut job: FindJob<'_>) -> Result<()> {
+    let cli = job.cli;
+    let player = job.player;
+    let args = job.args;
+    let query = job.query;
+    let search_query = job.search_query;
+    let season = job.season;
+    let episode = job.episode;
     if cli.serve || args.serve_find {
-        return serve_find_with_episode(
+        return serve_find_with_episode(&ServeFindJob {
             cli,
-            ytdlp,
-            spec,
+            ytdlp: job.ytdlp,
+            spec: job.spec,
             args,
             query,
             search_query,
             season,
             episode,
-        );
+        });
     }
     // Serve resolution is a sibling pipeline (same search, same
     // fall-through, but the chosen source is served/printed instead
     // of played), entered from either spelling: global --serve with
     // find, or the find-only --serve-find the extension uses.
-    let mut ytdlp = ytdlp.clone();
+    let mut ytdlp = job.ytdlp.clone();
     let context = SearchContext {
         quality: cli.quality,
         limit: SEARCH_LIMIT,
@@ -350,7 +409,13 @@ pub(super) fn find_with_episode(
         episode,
         allow_adult: crate::moderation::effective_allow_adult(cli.allow_adult),
     };
-    let hits = search_hits(cli, &context, query, search_query, season, episode)?;
+    let query_input = CatalogQuery {
+        query,
+        search_query,
+        season,
+        episode,
+    };
+    let hits = search_hits(cli, &context, &query_input)?;
 
     if args.list || args.json {
         print_listing(query, season, episode, &hits, args.json);
@@ -362,11 +427,21 @@ pub(super) fn find_with_episode(
     let catalog = CatalogPlay {
         cli,
         player,
-        spec,
+        spec: job.spec,
         season,
         episode,
     };
-    catalog.play_catalog(&mut ytdlp, &context, query, search_query, &hits, start)
+    catalog.play_catalog(
+        &mut ytdlp,
+        &CatalogSearch {
+            context: &context,
+            query,
+            search_query,
+            hits: &hits,
+            start,
+        },
+        job.history.take(),
+    )
 }
 
 /// Tiered stable ordering for a series request: hits are sorted by

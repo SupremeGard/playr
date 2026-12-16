@@ -15,7 +15,7 @@ use super::media_ref::media_ref_for;
 /// What a local-library scan could not fully cover, for the Library
 /// page to state honestly instead of collapsing every failure into
 /// the empty-library message. Threaded out of the background scan
-/// (see [`list_local_with_report`]); never blocks rendering.
+/// (see `list_local_with_report`); never blocks rendering.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct ScanReport {
     /// Configured folders that are not existing directories.
@@ -32,10 +32,7 @@ pub(crate) struct ScanReport {
 impl ScanReport {
     /// Whether the scan covered everything it was asked to.
     #[must_use]
-    #[cfg_attr(
-        not(test),
-        allow(dead_code, reason = "used only by this module's unit tests")
-    )]
+    #[cfg(test)]
     pub const fn is_clean(&self) -> bool {
         self.missing_dirs.is_empty() && self.unreadable_count == 0 && !self.depth_capped
     }
@@ -109,10 +106,7 @@ pub(crate) fn list_local_with(settings_dirs: &[String]) -> Vec<MediaRef> {
 /// is additive. Filesystem work (resolution + walk): call from a
 /// background executor, never from `render`.
 #[must_use]
-#[cfg_attr(
-    not(test),
-    allow(dead_code, reason = "used only by this module's unit tests")
-)]
+#[cfg(test)]
 pub(crate) fn list_local_with_report(settings_dirs: &[String]) -> (Vec<MediaRef>, ScanReport) {
     let (dirs, missing) = resolved_with(settings_dirs);
     let (files, walk_report) = library::list_with_report(&dirs);
@@ -171,7 +165,7 @@ pub(crate) struct ScanProgress {
 }
 
 /// Outcome of [`list_local_indexed_with_report`]: either the complete
-/// scan (exactly what [`list_local_with_report`] would return, plus
+/// scan (exactly what `list_local_with_report` would return, plus
 /// index reuse) or a cancellation. A cancelled scan carries no items
 /// on purpose — the caller keeps its previous library contents.
 #[derive(Debug, Clone, PartialEq)]
@@ -187,7 +181,7 @@ pub(crate) enum IndexedScanOutcome {
     Cancelled,
 }
 
-/// [`list_local_with_report`] backed by the persistent incremental
+/// `list_local_with_report` backed by the persistent incremental
 /// index ([`super::library_index`], issue #60): unchanged files
 /// (matching canonical path + mtime + size) reuse their cached
 /// snapshot with no `.nfo` reparse and no local-artwork

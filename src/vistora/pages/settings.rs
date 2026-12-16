@@ -39,42 +39,86 @@ mod profiles;
 mod section;
 mod storage;
 
-pub(crate) use pin::render_pin_gate;
+pub(crate) use pin::{PinGateInputs, render_pin_gate};
 pub(crate) use profiles::{ProfileAction, ProfileActionHandler, ProfilesSection};
 pub(crate) use storage::{StorageAction, StorageActionHandler, StorageConfirm, StorageSection};
 
 /// Save / cycle-quality callback (shell owns the settings state).
 pub(crate) type SettingsHandler = Rc<dyn Fn(&mut Window, &mut App)>;
 
+/// Inputs for [`render`], bundled so the Settings page entry point
+/// stays within the argument budget: the persisted settings, six
+/// retained edit inputs, the diagnostics snapshot and section DTOs,
+/// the save/cycle/toggle handlers, the page scroll handle, and the
+/// sidebar page-selection handler.
+pub(crate) struct SettingsRenderInputs<'a> {
+    /// Current persisted settings.
+    pub(crate) settings: &'a UserSettings,
+    /// Retained player-path input.
+    pub(crate) player_input: &'a Entity<InputState>,
+    /// Retained subtitle-language input.
+    pub(crate) subtitle_input: &'a Entity<InputState>,
+    /// Retained library-folders input.
+    pub(crate) library_input: &'a Entity<InputState>,
+    /// Retained yt-dlp-path input.
+    pub(crate) ytdlp_input: &'a Entity<InputState>,
+    /// Retained TMDB-key input.
+    pub(crate) tmdb_input: &'a Entity<InputState>,
+    /// Retained VPN-interface input.
+    pub(crate) vpn_input: &'a Entity<InputState>,
+    /// Live diagnostics snapshot, when available.
+    pub(crate) diagnostics: Option<&'a Diagnostics>,
+    /// Profiles section inputs.
+    pub(crate) profiles: &'a ProfilesSection<'a>,
+    /// Storage section inputs.
+    pub(crate) storage: &'a StorageSection<'a>,
+    /// Save-settings handler.
+    pub(crate) on_save: SettingsHandler,
+    /// Cycle-quality handler.
+    pub(crate) on_cycle_quality: SettingsHandler,
+    /// Cycle-playback-handler.
+    pub(crate) on_cycle_playback: SettingsHandler,
+    /// Toggle-autoplay handler.
+    pub(crate) on_toggle_autoplay: SettingsHandler,
+    /// Cycle-autoplay-countdown handler.
+    pub(crate) on_cycle_autoplay_countdown: SettingsHandler,
+    /// Toggle-hash-duplicates handler.
+    pub(crate) on_toggle_hash_duplicates: SettingsHandler,
+    /// Cycle-subtitle-size handler.
+    pub(crate) on_cycle_subtitle_size: SettingsHandler,
+    /// Subtitle-delay-down handler.
+    pub(crate) on_subtitle_delay_down: SettingsHandler,
+    /// Subtitle-delay-up handler.
+    pub(crate) on_subtitle_delay_up: SettingsHandler,
+    /// Settings page scroll handle.
+    pub(crate) page_scroll: ScrollHandle,
+    /// Sidebar page-selection handler.
+    pub(crate) on_select_page: SelectHandler,
+}
+
 /// Render Settings with editable preferences and diagnostics.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "Settings page wiring in one signature: UserSettings, six retained edit inputs (player/subtitle/library/yt-dlp/TMDB/VPN), diagnostics/profiles/storage sections, the save/cycle/toggle SettingsHandlers for its rows, page_scroll, and select handler; shrink tracked by the size-budget.toml ratchet (scripts/size-budget.py)"
-)]
-pub(crate) fn render(
-    settings: &UserSettings,
-    player_input: &Entity<InputState>,
-    subtitle_input: &Entity<InputState>,
-    library_input: &Entity<InputState>,
-    ytdlp_input: &Entity<InputState>,
-    tmdb_input: &Entity<InputState>,
-    vpn_input: &Entity<InputState>,
-    diagnostics: Option<&Diagnostics>,
-    profiles: &ProfilesSection<'_>,
-    storage: &StorageSection<'_>,
-    on_save: SettingsHandler,
-    on_cycle_quality: SettingsHandler,
-    on_cycle_playback: SettingsHandler,
-    on_toggle_autoplay: SettingsHandler,
-    on_cycle_autoplay_countdown: SettingsHandler,
-    on_toggle_hash_duplicates: SettingsHandler,
-    on_cycle_subtitle_size: SettingsHandler,
-    on_subtitle_delay_down: SettingsHandler,
-    on_subtitle_delay_up: SettingsHandler,
-    page_scroll: ScrollHandle,
-    on_select_page: SelectHandler,
-    cx: &mut App,
-) -> impl IntoElement {
+pub(crate) fn render(inputs: &SettingsRenderInputs<'_>, cx: &mut App) -> impl IntoElement {
+    let settings = inputs.settings;
+    let player_input = inputs.player_input;
+    let subtitle_input = inputs.subtitle_input;
+    let library_input = inputs.library_input;
+    let ytdlp_input = inputs.ytdlp_input;
+    let tmdb_input = inputs.tmdb_input;
+    let vpn_input = inputs.vpn_input;
+    let diagnostics = inputs.diagnostics;
+    let profiles = inputs.profiles;
+    let storage = inputs.storage;
+    let on_save = inputs.on_save.clone();
+    let on_cycle_quality = inputs.on_cycle_quality.clone();
+    let on_cycle_playback = inputs.on_cycle_playback.clone();
+    let on_toggle_autoplay = inputs.on_toggle_autoplay.clone();
+    let on_cycle_autoplay_countdown = inputs.on_cycle_autoplay_countdown.clone();
+    let on_toggle_hash_duplicates = inputs.on_toggle_hash_duplicates.clone();
+    let on_cycle_subtitle_size = inputs.on_cycle_subtitle_size.clone();
+    let on_subtitle_delay_down = inputs.on_subtitle_delay_down.clone();
+    let on_subtitle_delay_up = inputs.on_subtitle_delay_up.clone();
+    let page_scroll = inputs.page_scroll.clone();
+    let on_select_page = inputs.on_select_page.clone();
     // One anchor per frame-pill target row, all bound to the page
     // scroll handle; the anchor form reaches nested rows directly.
     let subtitle_anchor = ScrollAnchor::for_handle(page_scroll.clone());
@@ -82,30 +126,34 @@ pub(crate) fn render(
     let tmdb_anchor = ScrollAnchor::for_handle(page_scroll.clone());
     let mut page = v_flex().gap_4().p_6();
     page = page.child(section::frame_heading_and_panels(
-        settings,
-        on_cycle_quality,
-        subtitle_anchor.clone(),
-        subtitle_input.clone(),
-        library_anchor.clone(),
-        library_input.clone(),
-        tmdb_anchor.clone(),
-        tmdb_input.clone(),
-        on_select_page,
+        section::FrameHeadingInputs {
+            settings,
+            on_cycle_quality,
+            subtitle_anchor: subtitle_anchor.clone(),
+            subtitle_input: subtitle_input.clone(),
+            library_anchor: library_anchor.clone(),
+            library_input: library_input.clone(),
+            tmdb_anchor: tmdb_anchor.clone(),
+            tmdb_input: tmdb_input.clone(),
+            on_select_page,
+        },
         cx,
     ));
     // Profiles (issue #57) decide whose settings this page edits.
     page = page.child(profiles::render_profiles(profiles, cx));
     page = page.child(playback::retained_playback_panel(
-        settings,
-        player_input,
-        subtitle_input,
-        subtitle_anchor,
-        on_cycle_playback,
-        on_toggle_autoplay,
-        on_cycle_autoplay_countdown,
-        on_cycle_subtitle_size,
-        on_subtitle_delay_down,
-        on_subtitle_delay_up,
+        playback::RetainedPlaybackInputs {
+            settings,
+            player_input,
+            subtitle_input,
+            subtitle_anchor,
+            on_cycle_playback,
+            on_toggle_autoplay,
+            on_cycle_autoplay_countdown,
+            on_cycle_subtitle_size,
+            on_subtitle_delay_down,
+            on_subtitle_delay_up,
+        },
         cx,
     ));
     // Retained preferences in code order, Save after Network.

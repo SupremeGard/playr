@@ -1,11 +1,11 @@
 //! Watchlist state (issue #84 slices 8/14/31: extracted from
 //! `VistoraView`; GPUI toggle/reload shell writes stay in app.rs).
 
-use super::components;
-use super::pages;
-use super::services::MediaRef;
-use super::services::history_service::{HistoryItem, progress_fraction};
-use super::services::watchlist_service::WatchlistItem;
+use super::super::components;
+use super::super::pages;
+use super::super::services::MediaRef;
+use super::super::services::history_service::{HistoryItem, progress_fraction};
+use super::super::services::watchlist_service::WatchlistItem;
 
 /// Status line for a watchlist toggle, by post-toggle membership
 /// (#84: the exact shell strings, decided window-free).
@@ -54,6 +54,30 @@ impl WatchlistState {
     pub(crate) fn replace_watchlist(&mut self, items: Vec<WatchlistItem>) {
         self.watchlist = items;
         self.watchlist_rev = self.watchlist_rev.wrapping_add(1);
+    }
+
+    /// Optimistically insert `item` (issue #112): no-op when the id is
+    /// already present; otherwise appends (matching the service's
+    /// file order) and bumps `watchlist_rev`.
+    pub(crate) fn insert_item(&mut self, item: WatchlistItem) -> bool {
+        if self.contains(&item.id) {
+            return false;
+        }
+        self.watchlist.push(item);
+        self.watchlist_rev = self.watchlist_rev.wrapping_add(1);
+        true
+    }
+
+    /// Optimistically remove the entry `id` (issue #112); bumps
+    /// `watchlist_rev` only when an entry was actually removed.
+    pub(crate) fn remove_item(&mut self, id: &str) -> bool {
+        let before = self.watchlist.len();
+        self.watchlist.retain(|item| item.id != id);
+        if self.watchlist.len() == before {
+            return false;
+        }
+        self.watchlist_rev = self.watchlist_rev.wrapping_add(1);
+        true
     }
 
     /// Visible watchlist items for the current tab (issue #82):
@@ -308,6 +332,36 @@ mod tests {
             "replace_watchlist bumps the rev 3 -> 4"
         );
     }
+    #[test]
+    fn watchlist_insert_and_remove_update_state_and_revision_in_place() {
+        let mut state = super::WatchlistState {
+            watchlist: vec![watchlist_enrichment_item("movie-1", "Movie One")],
+            watchlist_rev: 3,
+            watchlist_tab: super::pages::watchlist::WatchlistTab::All,
+            visible_watchlist_cache: std::cell::RefCell::new(None),
+            enriched_cache: std::cell::RefCell::new(None),
+        };
+
+        assert!(
+            !state.insert_item(watchlist_enrichment_item("movie-1", "Movie One")),
+            "duplicate insert is a no-op"
+        );
+        assert_eq!(state.watchlist_rev, 3, "no-op insert leaves rev untouched");
+
+        assert!(state.insert_item(watchlist_enrichment_item("movie-2", "Movie Two")));
+        assert_eq!(state.watchlist.len(), 2, "new item is appended");
+        assert_eq!(state.watchlist[1].id, "movie-2");
+        assert_eq!(state.watchlist_rev, 4, "insert invalidates the cache");
+
+        assert!(state.remove_item("movie-1"));
+        assert_eq!(state.watchlist.len(), 1);
+        assert_eq!(state.watchlist[0].id, "movie-2");
+        assert_eq!(state.watchlist_rev, 5, "remove invalidates the cache");
+
+        assert!(!state.remove_item("missing"));
+        assert_eq!(state.watchlist_rev, 5, "no-op remove leaves rev untouched");
+    }
+
     #[test]
     fn watchlist_contains_and_toggle_message() {
         let state = super::WatchlistState {

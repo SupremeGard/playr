@@ -292,6 +292,26 @@ fn effective_ytdlp_bin(ytdlp_bin: &str) -> &str {
     }
 }
 
+/// Inputs for [`collect_with`], bundled so the diagnostics probe stays
+/// within the argument budget: profile context, configured binaries and
+/// folders, VPN interface, and app-tracked session summaries.
+pub(crate) struct DiagnosticsProbeInputs<'a> {
+    /// Active profile context (or fallback while boot-blocked).
+    pub(crate) ctx: &'a ProfileContext,
+    /// Configured player executable (blank falls back to vlc).
+    pub(crate) player: &'a str,
+    /// Configured yt-dlp binary (blank falls back to yt-dlp).
+    pub(crate) ytdlp_bin: &'a str,
+    /// Configured library folders.
+    pub(crate) library_dirs: &'a [String],
+    /// Configured VPN interface, when any.
+    pub(crate) vpn_iface: Option<&'a str>,
+    /// App-tracked last WebView build outcome.
+    pub(crate) webview_outcome: &'a WebViewBuildOutcome,
+    /// App-tracked live served-session summary, when any.
+    pub(crate) torrent_summary: Option<&'a str>,
+}
+
 /// Probe the environment once, settings-aware, and snapshot it as
 /// [`Diagnostics`].
 ///
@@ -332,15 +352,14 @@ fn effective_ytdlp_bin(ytdlp_bin: &str) -> &str {
 ///   that exist; with `HOME` unset (common on Windows) the list is
 ///   empty unless `PLAYR_LIBRARY` is set.
 #[must_use]
-pub(crate) fn collect_with(
-    ctx: &ProfileContext,
-    player: &str,
-    ytdlp_bin: &str,
-    library_dirs: &[String],
-    vpn_iface: Option<&str>,
-    webview_outcome: &WebViewBuildOutcome,
-    torrent_summary: Option<&str>,
-) -> Diagnostics {
+pub(crate) fn collect_with(inputs: &DiagnosticsProbeInputs<'_>) -> Diagnostics {
+    let ctx = inputs.ctx;
+    let player = inputs.player;
+    let ytdlp_bin = inputs.ytdlp_bin;
+    let library_dirs = inputs.library_dirs;
+    let vpn_iface = inputs.vpn_iface;
+    let webview_outcome = inputs.webview_outcome;
+    let torrent_summary = inputs.torrent_summary;
     let player_bin = effective_player(player);
     let player_present =
         Player::parse(&player_bin).is_ok_and(|player| player.ensure_installed().is_ok());

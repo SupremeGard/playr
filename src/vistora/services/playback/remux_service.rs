@@ -8,19 +8,39 @@
 //! codecs (`ffprobe` when present, otherwise the stream list in
 //! `ffmpeg -i` stderr — `ffmpeg` prints it and exits non-zero; both
 //! are best-effort, no new dependencies), decides copy-remux
-//! eligibility, and runs the remux to a unique temp file under
-//! `std::env::temp_dir()/playr-remux/`.
+//! eligibility, and runs the remux into a unique owner-only per-remux
+//! directory directly under `std::env::temp_dir()`
+//! (`playr-remux-<pid>-<nanos>-<seq>/`).
 //!
 //! Background-thread-safe pure/`std` work only: no `GPUI` types, and
 //! errors are `ServiceError`s (never panics). Scope is deliberately
 //! local files only — magnet-served files are not remuxed here (see
 //! the app shell's next-hit preference / not-embeddable page).
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use super::super::error::{Result, ServiceError};
+use crate::subprocess::{self, Bounds, Capture, tail_chars};
+
+/// Hard deadline for best-effort ffprobe/ffmpeg metadata probes.
+const PROBE_TIMEOUT: Duration = Duration::from_secs(20);
+
+/// Maximum captured output per probe stream.
+const PROBE_CAPTURE_BYTES: usize = 1024 * 1024;
+
+/// Inactivity bound for copy-remuxing a local file: large files can take
+/// minutes, so healthy remuxes are allowed to run as long as ffmpeg keeps
+/// producing progress output.
+const REMUX_INACTIVITY: Duration = Duration::from_secs(300);
+
+/// Retained stderr tail for remux errors (the last 500 characters are
+/// reported, so a bounded tail is enough).
+const ERROR_TAIL_BYTES: usize = 4096;
 
 /// Codecs probed from one media file: the first video stream's codec
 /// and every audio stream's codec, lowercased (`h264`, `aac`, …).
@@ -259,6 +279,31 @@ pub(crate) fn parse_ffprobe_chapters(output: &str) -> Vec<Chapter> {
         .collect()
 }
 
+/// Return a media path safe to pass as an ffmpeg option value: a
+/// leading `-` is resolved to an absolute path (without touching the
+/// filesystem) so it cannot be mistaken for an option.
+fn safe_media_path(path: &Path) -> String {
+    let text = path.to_string_lossy();
+    if !text.starts_with('-') {
+        return text.into_owned();
+    }
+    std::path::absolute(path).map_or_else(
+        |_| format!("./{text}"),
+        |absolute| absolute.to_string_lossy().into_owned(),
+    )
+}
+
+/// Build `ffprobe` argv: option flags, then `--` before the positional
+/// media path (ffprobe supports `--` as end-of-options; verified with
+/// ffprobe 9.1). Pure so the argument boundary is unit-testable.
+fn ffprobe_args(options: &[&str], path: &Path) -> Vec<String> {
+    options
+        .iter()
+        .map(|arg| (*arg).to_string())
+        .chain(["--".to_string(), path.to_string_lossy().into_owned()])
+        .collect()
+}
+
 /// Probe `path`'s chapters with `ffprobe -show_chapters`
 /// (issue #67). Best effort by design: any failure (no `ffprobe`,
 /// unreadable file, no chapters reported) yields an empty vec,
@@ -267,8 +312,9 @@ pub(crate) fn parse_ffprobe_chapters(output: &str) -> Vec<Chapter> {
 /// remote/served streams are never probed this way.
 #[must_use]
 pub(crate) fn probe_chapters(path: &Path) -> Vec<Chapter> {
-    let output = Command::new("ffprobe")
-        .args([
+    let mut command = Command::new("ffprobe");
+    command.args(ffprobe_args(
+        &[
             "-v",
             "error",
             "-show_chapters",
@@ -276,10 +322,15 @@ pub(crate) fn probe_chapters(path: &Path) -> Vec<Chapter> {
             // Wrappers ON (see `parse_ffprobe_chapters`): the
             // `[CHAPTER]` block markers are the flush boundaries.
             "default=noprint_wrappers=0",
-        ])
-        .arg(path)
-        .output();
-    match output {
+        ],
+        path,
+    ));
+    let bounds = Bounds::deadline(
+        PROBE_TIMEOUT,
+        Capture::Head(PROBE_CAPTURE_BYTES),
+        Capture::Discard,
+    );
+    match subprocess::run(&mut command, bounds) {
         Ok(output) => parse_ffprobe_chapters(&String::from_utf8_lossy(&output.stdout)),
         Err(_) => Vec::new(),
     }
@@ -299,18 +350,24 @@ pub(crate) fn probe_chapters(path: &Path) -> Vec<Chapter> {
 /// be run at all, or when no video codec could be determined for
 /// `path`.
 pub(crate) fn probe_codecs(path: &Path) -> Result<CodecProbe> {
-    let ffprobe = Command::new("ffprobe")
-        .args([
+    let mut command = Command::new("ffprobe");
+    command.args(ffprobe_args(
+        &[
             "-v",
             "error",
             "-show_entries",
             "stream=codec_type,codec_name",
             "-of",
             "default=noprint_wrappers=1",
-        ])
-        .arg(path)
-        .output();
-    if let Ok(output) = ffprobe {
+        ],
+        path,
+    ));
+    let bounds = Bounds::deadline(
+        PROBE_TIMEOUT,
+        Capture::Head(PROBE_CAPTURE_BYTES),
+        Capture::Discard,
+    );
+    if let Ok(output) = subprocess::run(&mut command, bounds) {
         let probe = parse_ffprobe_output(&String::from_utf8_lossy(&output.stdout));
         if probe.video.is_some() {
             return Ok(probe);
@@ -322,16 +379,21 @@ pub(crate) fn probe_codecs(path: &Path) -> Result<CodecProbe> {
 
 /// Probe `path` by parsing `ffmpeg -i` stderr (see [`probe_codecs`]).
 fn probe_with_ffmpeg(path: &Path) -> Result<CodecProbe> {
-    let output = Command::new("ffmpeg")
+    let mut command = Command::new("ffmpeg");
+    command
         .args(["-hide_banner", "-i"])
-        .arg(path)
-        .output()
-        .map_err(|error| {
-            ServiceError::External(format!(
-                "could not run ffmpeg/ffprobe to inspect “{}”: {error}",
-                path.display()
-            ))
-        })?;
+        .arg(safe_media_path(path));
+    let bounds = Bounds::deadline(
+        PROBE_TIMEOUT,
+        Capture::Head(PROBE_CAPTURE_BYTES),
+        Capture::Head(PROBE_CAPTURE_BYTES),
+    );
+    let output = subprocess::run(&mut command, bounds).map_err(|error| {
+        ServiceError::External(format!(
+            "could not run ffmpeg/ffprobe to inspect “{}”: {error}",
+            path.display()
+        ))
+    })?;
     let mut text = String::from_utf8_lossy(&output.stderr).into_owned();
     text.push_str(&String::from_utf8_lossy(&output.stdout));
     let probe = parse_ffmpeg_stderr(&text);
@@ -346,22 +408,24 @@ fn probe_with_ffmpeg(path: &Path) -> Result<CodecProbe> {
 
 /// Build the `ffmpeg` argument list for a copy-remux:
 /// `-y -i <input> -map 0:v:0 -map 0:a? -c copy -dn -movflags
-/// +faststart <output>`.
+/// +faststart -- <output>`.
 ///
 /// Pure (no process is spawned): the input is read, the first video
 /// stream and every audio stream are stream-copied (`-c copy`, no
 /// re-encode), subtitle/data streams are dropped (`-dn`, several
 /// subtitle codecs cannot live in `MP4` even copied), and
 /// `+faststart` moves the `moov` atom to the front so the embedded
-/// player can start playback promptly. Arguments are passed as an
-/// argv vector (never through a shell), so paths with spaces or
+/// player can start playback promptly. `--` ends option parsing before
+/// the positional output (ffmpeg supports it; verified with ffmpeg
+/// 9.1), and an option-like input is normalized. Arguments are passed
+/// as an argv vector (never through a shell), so paths with spaces or
 /// quotes need no quoting.
 #[must_use]
 pub(crate) fn build_remux_command(input: &Path, output: &Path) -> Vec<String> {
     vec![
         "-y".to_string(),
         "-i".to_string(),
-        input.to_string_lossy().into_owned(),
+        safe_media_path(input),
         "-map".to_string(),
         "0:v:0".to_string(),
         "-map".to_string(),
@@ -371,16 +435,87 @@ pub(crate) fn build_remux_command(input: &Path, output: &Path) -> Vec<String> {
         "-dn".to_string(),
         "-movflags".to_string(),
         "+faststart".to_string(),
+        "--".to_string(),
         output.to_string_lossy().into_owned(),
     ]
 }
 
-/// Unique-ish temp `MP4` path for remuxing `input`:
-/// `std::env::temp_dir()/playr-remux/<stem>-<pid>-<nanos>.mp4`.
-/// The stem is sanitised to `[A-Za-z0-9._-]`; a missing stem becomes
-/// `video`. Pure apart from reading the clock/process id.
+/// Process-wide sequence for unique remux session directories.
+static REMUX_DIR_COUNTER: AtomicUsize = AtomicUsize::new(0);
+
+/// Directories created by this process via [`create_remux_dir`], so
+/// [`is_remux_output_path`]/[`cleanup_remux_output`] only ever touch
+/// paths belonging to a session directory this process created.
+static TRACKED_REMUX_DIRS: OnceLock<Mutex<HashSet<PathBuf>>> = OnceLock::new();
+
+fn tracked_remux_dirs() -> &'static Mutex<HashSet<PathBuf>> {
+    TRACKED_REMUX_DIRS.get_or_init(|| Mutex::new(HashSet::new()))
+}
+
+/// Pure leaf-name construction for one remux session directory:
+/// `playr-remux-<pid>-<nanos>-<seq>`.
+fn remux_dir_name(pid: u32, nanos: u128, seq: usize) -> String {
+    format!("playr-remux-{pid}-{nanos}-{seq}")
+}
+
+/// Create a fresh unique owner-only (`0700` on Unix) temp directory for
+/// one remux operation directly under `std::env::temp_dir()`, created
+/// exclusively so a pre-planted path or symlink is never reused. The
+/// path is tracked so cleanup only removes this process's own outputs.
+///
+/// # Errors
+///
+/// Returns [`ServiceError::Io`] when the directory cannot be created.
+pub(crate) fn create_remux_dir() -> Result<PathBuf> {
+    let mut last_error: Option<std::io::Error> = None;
+    for _ in 0..16 {
+        let seq = REMUX_DIR_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |duration| duration.as_nanos());
+        let dir = std::env::temp_dir().join(remux_dir_name(std::process::id(), nanos, seq));
+        let mut builder = std::fs::DirBuilder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt as _;
+            builder.mode(0o700);
+        }
+        match builder.create(&dir) {
+            Ok(()) => {
+                tracked_remux_dirs()
+                    .lock()
+                    .expect("remux dir registry lock poisoned")
+                    .insert(dir.clone());
+                return Ok(dir);
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                last_error = Some(error);
+            }
+            Err(error) => {
+                return Err(ServiceError::io_with_context(
+                    format!("could not create remux directory: {error}"),
+                    &error,
+                ));
+            }
+        }
+    }
+    let error = last_error.unwrap_or_else(|| {
+        std::io::Error::new(
+            std::io::ErrorKind::AlreadyExists,
+            "could not allocate a unique remux directory",
+        )
+    });
+    Err(ServiceError::io_with_context(
+        format!("could not create remux directory: {error}"),
+        &error,
+    ))
+}
+
+/// Output `MP4` path for remuxing `input` inside session directory
+/// `dir`: `dir/<stem>.mp4`. The stem is sanitised to `[A-Za-z0-9._-]`;
+/// a missing stem becomes `video`. Pure.
 #[must_use]
-pub(crate) fn remux_output_path(input: &Path) -> PathBuf {
+pub(crate) fn remux_output_path(input: &Path, dir: &Path) -> PathBuf {
     let stem = input
         .file_stem()
         .map(|stem| stem.to_string_lossy().into_owned())
@@ -396,36 +531,54 @@ pub(crate) fn remux_output_path(input: &Path) -> PathBuf {
             }
         })
         .collect();
-    let stamp = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |duration| duration.as_nanos());
-    remux_temp_dir().join(format!("{sanitised}-{}-{stamp}.mp4", std::process::id()))
+    dir.join(format!("{sanitised}.mp4"))
 }
 
-/// Directory holding every remux output this process creates:
-/// `std::env::temp_dir()/playr-remux/`.
-#[must_use]
-pub(crate) fn remux_temp_dir() -> PathBuf {
-    std::env::temp_dir().join("playr-remux")
-}
-
-/// Whether `path` is a direct child of [`remux_temp_dir`] — i.e. a
-/// file [`remux_output_path`] created. Only such paths are ever
-/// deleted by [`cleanup_remux_output`], so files the user owns
-/// elsewhere (or nested below the remux dir) are never touched.
+/// Whether `path` is a direct `MP4` child of a remux session directory
+/// created by this process via [`create_remux_dir`]. Only such paths
+/// are ever deleted by [`cleanup_remux_output`], so files the user owns
+/// elsewhere are never touched.
 #[must_use]
 pub(crate) fn is_remux_output_path(path: &Path) -> bool {
-    path.parent() == Some(remux_temp_dir().as_path())
+    let Some(parent) = path.parent() else {
+        return false;
+    };
+    if !path
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("mp4"))
+    {
+        return false;
+    }
+    tracked_remux_dirs()
+        .lock()
+        .expect("remux dir registry lock poisoned")
+        .contains(parent)
 }
 
-/// Best-effort deletion of a remux output created under
-/// [`remux_temp_dir`] (see [`is_remux_output_path`]); errors —
-/// including an already-deleted file — are ignored. Callers track
-/// the successful output of [`remux_local_file`] and clean it up
-/// when the player session that plays it ends.
+/// Best-effort deletion of a remux output created under a tracked
+/// session directory (see [`is_remux_output_path`]) and of that
+/// now-empty session directory; errors — including already-deleted
+/// entries — are ignored. Callers track the successful output of
+/// [`remux_local_file`] and clean it up when the player session that
+/// plays it ends.
 pub(crate) fn cleanup_remux_output(path: &Path) {
-    if is_remux_output_path(path) {
-        let _ = std::fs::remove_file(path);
+    if !is_remux_output_path(path) {
+        return;
+    }
+    let Some(parent) = path.parent() else {
+        return;
+    };
+    let _ = std::fs::remove_file(path);
+    let removed = match std::fs::remove_dir(parent) {
+        Ok(()) => true,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => true,
+        Err(_) => false,
+    };
+    if removed {
+        tracked_remux_dirs()
+            .lock()
+            .expect("remux dir registry lock poisoned")
+            .remove(parent);
     }
 }
 
@@ -458,43 +611,29 @@ pub(crate) fn remux_local_file(input: &Path) -> Result<PathBuf> {
             input.display()
         )));
     }
-    let output = remux_output_path(input);
-    if let Some(parent) = output.parent() {
-        std::fs::create_dir_all(parent).map_err(|error| {
-            ServiceError::io_with_context(
-                format!("could not create remux directory: {error}"),
-                &error,
-            )
-        })?;
-    }
+    let output_dir = create_remux_dir()?;
+    let output = remux_output_path(input, &output_dir);
     let args = build_remux_command(input, &output);
-    let result = Command::new("ffmpeg")
-        .args(&args)
-        .output()
-        .map_err(|error| {
-            ServiceError::External(format!(
-                "could not run ffmpeg to remux “{}”: {error}",
-                input.display()
-            ))
-        });
-    let output_process = match result {
+    let mut command = Command::new("ffmpeg");
+    command.args(&args);
+    let bounds = Bounds::inactivity(
+        REMUX_INACTIVITY,
+        Capture::Discard,
+        Capture::Tail(ERROR_TAIL_BYTES),
+    );
+    let output_process = match subprocess::run(&mut command, bounds) {
         Ok(output) => output,
         Err(error) => {
-            let _ = std::fs::remove_file(&output);
-            return Err(error);
+            cleanup_remux_output(&output);
+            return Err(ServiceError::External(format!(
+                "could not run ffmpeg to remux “{}”: {error}",
+                input.display()
+            )));
         }
     };
     if !output_process.status.success() {
-        let _ = std::fs::remove_file(&output);
-        let stderr = String::from_utf8_lossy(&output_process.stderr);
-        let tail: String = stderr
-            .chars()
-            .rev()
-            .take(500)
-            .collect::<String>()
-            .chars()
-            .rev()
-            .collect();
+        cleanup_remux_output(&output);
+        let tail = tail_chars(&output_process.stderr, 500);
         let tail = tail.trim();
         return Err(ServiceError::External(if tail.is_empty() {
             format!("ffmpeg remux of “{}” failed", input.display())
@@ -505,7 +644,7 @@ pub(crate) fn remux_local_file(input: &Path) -> Result<PathBuf> {
     match std::fs::metadata(&output) {
         Ok(metadata) if metadata.len() > 0 => Ok(output),
         _ => {
-            let _ = std::fs::remove_file(&output);
+            cleanup_remux_output(&output);
             Err(ServiceError::External(format!(
                 "ffmpeg remux of “{}” produced no output",
                 input.display()
@@ -517,9 +656,9 @@ pub(crate) fn remux_local_file(input: &Path) -> Result<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::{
-        CodecProbe, build_remux_command, cleanup_remux_output, is_copy_remux_eligible,
-        is_remux_output_path, parse_ffmpeg_stderr, parse_ffprobe_output, remux_output_path,
-        remux_temp_dir,
+        CodecProbe, build_remux_command, cleanup_remux_output, create_remux_dir, ffprobe_args,
+        is_copy_remux_eligible, is_remux_output_path, parse_ffmpeg_stderr, parse_ffprobe_output,
+        remux_output_path,
     };
     use std::path::{Path, PathBuf};
 
@@ -748,6 +887,7 @@ codec_name=subrip\ncodec_type=subtitle\n";
                 "-dn".to_string(),
                 "-movflags".to_string(),
                 "+faststart".to_string(),
+                "--".to_string(),
                 "/tmp/playr-remux/My_Movie-clip.mp4".to_string(),
             ]
         );
@@ -756,18 +896,52 @@ codec_name=subrip\ncodec_type=subtitle\n";
     }
 
     #[test]
-    fn remux_output_path_is_temp_mp4_with_sanitised_stem() {
-        let path: PathBuf = remux_output_path(Path::new("/films/My Movie (2020).mkv"));
+    fn ffprobe_args_end_option_parsing_before_media_path() {
+        let args = ffprobe_args(&["-v", "error"], Path::new("-leading.mkv"));
+        assert_eq!(
+            args,
+            vec!["-v", "error", "--", "-leading.mkv"]
+                .into_iter()
+                .map(str::to_string)
+                .collect::<Vec<_>>()
+        );
+        let normal = ffprobe_args(&["-show_entries"], Path::new("/films/clip.mkv"));
+        assert_eq!(
+            normal
+                .get(normal.len().saturating_sub(2))
+                .map(String::as_str),
+            Some("--")
+        );
+        assert_eq!(normal.last().map(String::as_str), Some("/films/clip.mkv"));
+    }
+
+    #[test]
+    fn remux_command_separates_output_and_normalizes_dash_input() {
+        let output = Path::new("/tmp/out.mp4");
+        let args = build_remux_command(Path::new("-leading.mkv"), output);
+        assert_eq!(
+            args.get(args.len().saturating_sub(2)).map(String::as_str),
+            Some("--"),
+            "output must follow `--`: {args:?}"
+        );
+        assert_eq!(args.last().map(String::as_str), Some("/tmp/out.mp4"));
+        let input_at = args.iter().position(|arg| arg == "-i").expect("input flag");
+        let input = &args[input_at + 1];
+        assert!(
+            !input.starts_with('-'),
+            "option-like input must be normalized: {input:?}"
+        );
+    }
+
+    #[test]
+    fn remux_output_path_is_mp4_with_sanitised_stem_inside_session_dir() {
+        let dir = create_remux_dir().expect("remux dir");
+        let path: PathBuf = remux_output_path(Path::new("/films/My Movie (2020).mkv"), &dir);
+        assert_eq!(path.parent(), Some(dir.as_path()));
         assert!(
             path.extension()
                 .and_then(|ext| ext.to_str())
                 .is_some_and(|ext| ext.eq_ignore_ascii_case("mp4"))
-        );
-        assert_eq!(
-            path.parent()
-                .and_then(Path::file_name)
-                .and_then(|name| name.to_str()),
-            Some("playr-remux")
         );
         let file_name = path
             .file_name()
@@ -785,7 +959,7 @@ codec_name=subrip\ncodec_type=subtitle\n";
             "file: {file_name}"
         );
 
-        let fallback = remux_output_path(Path::new("/films/.mkv"));
+        let fallback = remux_output_path(Path::new("/films/.mkv"), &dir);
         let fallback_name = fallback
             .file_name()
             .and_then(|name| name.to_str())
@@ -797,16 +971,18 @@ codec_name=subrip\ncodec_type=subtitle\n";
                 .is_some_and(|ext| ext.eq_ignore_ascii_case("mp4")),
             "file: {fallback_name}"
         );
+        cleanup_remux_output(&path);
+        assert!(!dir.exists(), "session dir removed by cleanup");
     }
 
     #[test]
-    fn cleanup_only_deletes_direct_children_of_remux_temp_dir() {
-        // Paths we create are recognised; everything else is not.
-        let created = remux_output_path(Path::new("/films/clip.mkv"));
+    fn cleanup_only_deletes_children_of_tracked_remux_session_dirs() {
+        let dir = create_remux_dir().expect("remux dir");
+        let created = remux_output_path(Path::new("/films/clip.mkv"), &dir);
         assert!(is_remux_output_path(&created), "{created:?}");
-        assert!(!is_remux_output_path(&remux_temp_dir()));
+        assert!(!is_remux_output_path(&dir), "the dir itself is not output");
         assert!(
-            !is_remux_output_path(&remux_temp_dir().join("nested/clip.mp4")),
+            !is_remux_output_path(&dir.join("nested/clip.mp4")),
             "nested paths must not be treated as our outputs"
         );
         assert!(
@@ -817,22 +993,27 @@ codec_name=subrip\ncodec_type=subtitle\n";
             !is_remux_output_path(Path::new("/films/clip.mp4")),
             "a user file outside the temp dir must not be treated as ours"
         );
+        let untracked = tempfile::tempdir().expect("tempdir");
+        assert!(
+            !is_remux_output_path(&untracked.path().join("clip.mp4")),
+            "an untracked temp dir must not be treated as ours"
+        );
+        cleanup_remux_output(&created);
+        assert!(!dir.exists());
     }
 
     #[test]
-    fn cleanup_removes_created_output_and_spares_other_files() {
-        let dir = remux_temp_dir();
-        std::fs::create_dir_all(&dir).expect("create remux temp dir");
-
-        // A file we created under playr-remux/ is deleted.
-        let owned = remux_output_path(Path::new("/films/cleanup-owned.mkv"));
+    fn cleanup_removes_created_output_and_session_dir_but_spares_other_files() {
+        let dir = create_remux_dir().expect("remux dir");
+        let owned = remux_output_path(Path::new("/films/cleanup-owned.mkv"), &dir);
         std::fs::write(&owned, b"remuxed").expect("write owned remux output");
         assert!(owned.exists());
         cleanup_remux_output(&owned);
         assert!(!owned.exists(), "owned remux output should be removed");
+        assert!(!dir.exists(), "owned remux session dir should be removed");
 
-        // A file outside playr-remux/ is left alone (then removed by
-        // hand so the test leaves nothing behind).
+        // A foreign file is left alone (then removed by hand so the
+        // test leaves nothing behind).
         let stamp = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |duration| duration.as_nanos());
@@ -845,5 +1026,40 @@ codec_name=subrip\ncodec_type=subtitle\n";
         let foreign_survived = foreign.exists();
         let _ = std::fs::remove_file(&foreign);
         assert!(foreign_survived, "foreign file must not be deleted");
+    }
+
+    #[test]
+    fn remux_dirs_are_unique_owner_only_and_removed_on_cleanup() {
+        let dirs = std::thread::scope(|scope| {
+            let handles: Vec<_> = (0..6)
+                .map(|_| scope.spawn(|| create_remux_dir().expect("remux dir")))
+                .collect();
+            handles
+                .into_iter()
+                .map(|handle| handle.join().expect("worker thread"))
+                .collect::<Vec<_>>()
+        });
+        let unique: std::collections::HashSet<PathBuf> = dirs.iter().cloned().collect();
+        assert_eq!(unique.len(), dirs.len(), "session dirs must be unique");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            for dir in &dirs {
+                let mode = std::fs::metadata(dir)
+                    .expect("dir metadata")
+                    .permissions()
+                    .mode();
+                assert_eq!(mode & 0o777, 0o700, "owner-only remux dir");
+            }
+        }
+        for (index, dir) in dirs.iter().enumerate() {
+            let output = remux_output_path(Path::new("/films/clip.mkv"), dir);
+            if index == 0 {
+                std::fs::write(&output, b"partial").expect("write partial output");
+            }
+            cleanup_remux_output(&output);
+            assert!(!dir.exists(), "session dir removed on cleanup: {dir:?}");
+            assert!(!is_remux_output_path(&output));
+        }
     }
 }

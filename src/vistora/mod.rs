@@ -6,25 +6,25 @@
 
 mod accessors;
 mod app;
-mod collections_state;
+mod app_boot;
+mod app_events;
+mod app_handlers;
+mod app_helpers;
+mod app_loading;
+mod app_persistence;
+mod app_playback;
+mod app_player;
+mod app_profiles;
+mod app_render;
 mod components;
-mod details_state;
-mod explore_state;
-mod history_state;
-mod library_state;
 mod navigation;
 mod pages;
-mod palette_state;
+mod persistence;
 mod player_shell;
 mod player_snapshot;
-mod player_ui_state;
-mod profiles_state;
-mod search_state;
 mod services;
-mod settings_form_state;
+mod state;
 mod theme;
-mod trending_state;
-mod watchlist_state;
 
 /// UI-integration-test surface (issue #104): the only paths outside
 /// this crate may name besides [`run`], and only with the
@@ -39,8 +39,8 @@ pub mod test_api {
     pub use super::app::VistoraView;
     pub use super::navigation::{Page, bind_keys};
     pub use super::pages::search::SearchState;
-    pub use super::player_ui_state::PlayerUiState;
     pub use super::services::profile_service::{self, Avatar};
+    pub use super::state::player_ui_state::PlayerUiState;
 
     /// Theme tokens/installer for the UI test. A wrapper module
     /// around the private `theme` module instead of
@@ -74,13 +74,7 @@ use gpui_kit::{AppContext as _, TaskExt as _, WindowOptions, init, open_window};
 /// parsing CLI. Ring is chosen deliberately to unify with librqbit's
 /// reqwest backend and avoid a second crypto stack; an already-installed
 /// provider is fine to keep.
-#[cfg_attr(
-    not(any(test, feature = "vistora-tests")),
-    allow(
-        dead_code,
-        reason = "used by unit tests and the vistora-tests test_api delegate"
-    )
-)]
+#[cfg(any(test, feature = "vistora-tests"))]
 pub(crate) fn ensure_tls_provider_for_test() {
     ensure_tls_provider();
 }

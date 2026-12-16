@@ -2,13 +2,13 @@
 //! from `VistoraView`; GPUI-spawning details/episodes fetch
 //! methods stay in app.rs).
 
-use super::player_shell::{
+use super::super::player_shell::{
     autoplay_episode_coords, autoplay_episode_media_ref, episode_nav_flags_from_list,
     loaded_series_for,
 };
-use super::services::diagnostics_service::Diagnostics;
-use super::services::episode_service::{self, SeriesEpisodes};
-use super::services::{MediaKind, MediaRef};
+use super::super::services::diagnostics_service::Diagnostics;
+use super::super::services::episode_service::{self, SeriesEpisodes};
+use super::super::services::{MediaKind, MediaRef};
 
 /// Episode-list lifecycle for the currently selected series.
 #[derive(Clone)]
@@ -68,8 +68,10 @@ impl DetailsState {
     /// The precomputed episode render data for the Details page
     /// (issue #82): borrowed views of the stored resume map and
     /// thumbnail map, built by the shell before rendering.
-    pub(crate) const fn episode_render_data(&self) -> super::pages::details::EpisodeRenderData<'_> {
-        super::pages::details::EpisodeRenderData {
+    pub(crate) const fn episode_render_data(
+        &self,
+    ) -> super::super::pages::details::EpisodeRenderData<'_> {
+        super::super::pages::details::EpisodeRenderData {
             resume_positions: &self.selected_resume_positions,
             thumbnails: &self.episode_thumbnails,
         }
@@ -140,7 +142,7 @@ impl DetailsState {
     pub(crate) fn apply_episodes_result(
         &mut self,
         title: &str,
-        result: Result<SeriesEpisodes, super::services::error::ServiceError>,
+        result: Result<SeriesEpisodes, super::super::services::error::ServiceError>,
         poster: Option<std::path::PathBuf>,
         thumbnails: std::collections::HashMap<(u32, u32), std::path::PathBuf>,
     ) -> bool {
@@ -206,7 +208,7 @@ impl DetailsState {
     /// label-less plays, target-less series, or when no verified list
     /// for the series is loaded (the background resolve may fill the
     /// flags in after session start — see
-    /// [`super::app::VistoraView::maybe_spawn_episode_nav_flag_resolve`]).
+    /// [`super::super::app::VistoraView::maybe_spawn_episode_nav_flag_resolve`]).
     pub(crate) fn episode_nav_flags(&self, media: &MediaRef) -> (bool, bool) {
         if media.play_target.is_none() {
             return (false, false);

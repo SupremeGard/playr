@@ -40,7 +40,7 @@ pub(crate) struct TmdbTitle {
 /// One page of a TMDB list response (issue #37): the parsed titles plus
 /// the server-reported paging fields. `page`/`total_pages` are TMDB's
 /// 1-based values; when the payload omits them, `page` defaults to 1 and
-/// `total_pages` to that page, so [`TmdbPage::has_next`] is false rather
+/// `total_pages` to that page, so `TmdbPage::has_next` is false rather
 /// than paging blindly. Titles are already adult-filtered at parse time
 /// ([`parse_title`] rejects `adult == true`).
 #[derive(Debug, Clone, PartialEq)]
@@ -57,10 +57,7 @@ pub(crate) struct TmdbPage {
 impl TmdbPage {
     /// Whether a further page exists after this one.
     #[must_use]
-    #[cfg_attr(
-        not(test),
-        allow(dead_code, reason = "used only by this module's unit tests")
-    )]
+    #[cfg(test)]
     pub const fn has_next(&self) -> bool {
         self.page < self.total_pages
     }

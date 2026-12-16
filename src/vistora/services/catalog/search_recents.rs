@@ -6,13 +6,19 @@
 //! [`MAX_RECENTS`]. Written atomically via a sibling temp file + rename,
 //! mirroring `watchlist_service::save`.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
+
+#[cfg(test)]
+use std::path::PathBuf;
 
 use serde_json::Value;
 
 use super::super::ProfileContext;
 use super::super::error::Result;
-use super::super::{guarded_profile_path, load_json_from, profile_scoped_path, save_json_array_to};
+use super::super::{decode_string_array, guarded_profile_path, load_json_from, save_json_array_to};
+
+#[cfg(test)]
+use super::super::profile_scoped_path;
 
 /// Maximum number of recorded queries kept (most recent survive).
 pub(crate) const MAX_RECENTS: usize = 20;
@@ -25,10 +31,7 @@ const FILE_NAME: &str = "vistora-search-recents.json";
 /// `profiles/<slug>/vistora-search-recents.json` for a valid named
 /// profile.
 #[must_use]
-#[cfg_attr(
-    not(test),
-    allow(dead_code, reason = "used only by this module's unit tests")
-)]
+#[cfg(test)]
 pub(crate) fn recents_path_for_profile(
     state_home: Option<&Path>,
     profile: Option<&str>,
@@ -54,21 +57,14 @@ pub(crate) fn list(ctx: &ProfileContext) -> Vec<String> {
 /// cannot destroy the only copy; a missing or otherwise unreadable
 /// file quarantines nothing. Individually bad entries (non-strings,
 /// blanks, case-insensitive duplicates past the first) are
-/// skipped/deduplicated by [`sanitize`] without quarantining.
+/// skipped/deduplicated by [`sanitize`] without quarantining. The accepted
+/// shape for the shared store loader is a JSON array of strings, decoded by
+/// [`decode_string_array`] and then sanitized.
 fn list_from(path: &Path) -> Vec<String> {
-    load_json_from(path, decode_loaded).unwrap_or_default()
-}
-
-/// The accepted shape for the shared store loader: a JSON array of
-/// strings, sanitized by [`sanitize`] (non-string rows skipped).
-fn decode_loaded(value: &Value) -> Option<Vec<String>> {
-    let rows = value.as_array()?;
-    let raw: Vec<String> = rows
-        .iter()
-        .filter_map(Value::as_str)
-        .map(ToString::to_string)
-        .collect();
-    Some(sanitize(&raw))
+    load_json_from(path, |value| {
+        decode_string_array(value).map(|raw| sanitize(&raw))
+    })
+    .unwrap_or_default()
 }
 
 /// Record `query` at the front of `recents` (pure).

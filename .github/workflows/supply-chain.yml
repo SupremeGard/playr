@@ -25,16 +25,19 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
 
-      # Pinned major (@v2); the action image pins cargo-deny 0.22.x
-      # and runs `cargo deny check --all-features` against deny.toml.
+      # Pinned to a full commit SHA (v2.1.5); the action image pins
+      # cargo-deny 0.22.x and runs `cargo deny check --all-features`
+      # against deny.toml.
       # No rust-version override: the image's cargo (1.85) only gathers
       # graph metadata, which was verified to parse this workspace
       # (rust-version 1.100) with `cargo +1.85 metadata --locked
       # --all-features` when this job was introduced.
       - name: cargo-deny (advisories, licenses, bans, sources)
-        uses: EmbarkStudios/cargo-deny-action@v2
+        uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
         with:
           log-level: warn
           arguments: --all-features
@@ -43,12 +46,14 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
 
       - name: Install toolchain
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
       - name: Install cargo-machete (pinned)
         run: cargo install cargo-machete --locked --version 0.10.1

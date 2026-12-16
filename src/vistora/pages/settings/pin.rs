@@ -87,20 +87,37 @@ pub(super) fn profile_pin_panel(
     ));
     panel.child(buttons)
 }
+/// Inputs for [`render_pin_gate`], bundled so the lock-screen entry
+/// point stays within the argument budget: the locked profile label,
+/// optional status message, corrupt/verifying state, retained PIN
+/// field, and the shell-owned unlock handler.
+pub(crate) struct PinGateInputs<'a> {
+    /// Label of the profile whose PIN gate is showing.
+    pub(crate) label: &'a str,
+    /// Optional status/error message under the card.
+    pub(crate) message: Option<&'a str>,
+    /// Whether the stored PIN data is damaged (fail-closed, no input).
+    pub(crate) corrupt: bool,
+    /// Whether a PIN check is in flight.
+    pub(crate) verifying: bool,
+    /// Retained PIN input field.
+    pub(crate) input: &'a Entity<InputState>,
+    /// Unlock-attempt handler.
+    pub(crate) on_unlock: SettingsHandler,
+}
+
 /// Boot PIN gate (issue #58): a full-surface lock screen shown instead of
 /// the shell until the active profile's PIN verifies. Presentational only
 /// — the shell owns the input, the throttle, and every load deferred
 /// behind this gate. A corrupt credential shows no input at all (nothing
 /// can verify against it; it fails closed).
-pub(crate) fn render_pin_gate(
-    label: &str,
-    message: Option<&str>,
-    corrupt: bool,
-    verifying: bool,
-    input: &Entity<InputState>,
-    on_unlock: SettingsHandler,
-    cx: &mut App,
-) -> impl IntoElement {
+pub(crate) fn render_pin_gate(inputs: &PinGateInputs<'_>, cx: &mut App) -> impl IntoElement {
+    let label = inputs.label;
+    let message = inputs.message;
+    let corrupt = inputs.corrupt;
+    let verifying = inputs.verifying;
+    let input = inputs.input;
+    let on_unlock = inputs.on_unlock.clone();
     let mut card = v_flex()
         .gap_3()
         .p_6()

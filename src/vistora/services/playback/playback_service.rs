@@ -422,11 +422,13 @@ pub(crate) fn serve_magnet(
         };
         match start_served_magnet(
             &request.target,
-            request.vpn_iface.as_deref(),
-            request.vpn_policy,
-            None,
-            None,
-            &subtitles,
+            &MagnetServeOptions {
+                vpn_iface: request.vpn_iface.as_deref(),
+                vpn_policy: request.vpn_policy,
+                season: None,
+                episode: None,
+                subtitles: &subtitles,
+            },
             &mut vpn_checked,
         ) {
             // No next hit exists for a directly requested magnet, so
@@ -446,23 +448,30 @@ enum ServeAttemptError {
     Retry(String),
 }
 
+/// Magnet-serving options bundled so [`start_served_magnet`] stays
+/// within the argument budget: VPN gate fields, episode coordinates,
+/// and subtitle options.
+struct MagnetServeOptions<'a> {
+    vpn_iface: Option<&'a str>,
+    vpn_policy: VpnPolicy,
+    season: Option<u32>,
+    episode: Option<u32>,
+    subtitles: &'a crate::embedded::ServeSubtitleOptions<'a>,
+}
+
 /// Parse a magnet, pass the fail-closed VPN gate (once per serve,
 /// tracked by `vpn_checked`), and start serving it. The gate fields
 /// are also plumbed into the embedded options, so the engine
 /// self-enforces the same gate at its entry point (issue #16).
 fn start_served_magnet(
     magnet: &str,
-    vpn_iface: Option<&str>,
-    vpn_policy: VpnPolicy,
-    season: Option<u32>,
-    episode: Option<u32>,
-    subtitles: &crate::embedded::ServeSubtitleOptions<'_>,
+    options: &MagnetServeOptions<'_>,
     vpn_checked: &mut bool,
 ) -> Result<crate::embedded::ServedMagnet, ServeAttemptError> {
     let parsed = crate::embedded::parse_magnet(magnet)
         .map_err(|error| ServeAttemptError::Retry(error.to_string()))?;
     if !*vpn_checked {
-        crate::embedded::ensure_vpn(vpn_iface, vpn_policy)
+        crate::embedded::ensure_vpn(options.vpn_iface, options.vpn_policy)
             .map_err(|error| ServeAttemptError::Fatal(error.to_string()))?;
         *vpn_checked = true;
     }
@@ -470,14 +479,14 @@ fn start_served_magnet(
         magnet,
         &parsed.infohash,
         &crate::embedded::MagnetServeOptions {
-            season,
-            episode,
+            season: options.season,
+            episode: options.episode,
             file_hint: None,
             keep: false,
-            vpn_iface,
-            vpn_policy,
+            vpn_iface: options.vpn_iface,
+            vpn_policy: options.vpn_policy,
         },
-        subtitles,
+        options.subtitles,
     )
     .map_err(|error| match error {
         // The engine self-enforces the gate (issue #16); a VPN drop
@@ -572,10 +581,6 @@ fn hold_served<F: FnOnce(ServeOutcome) + Send>(
 /// remuxed here — a later hit that serves an embeddable file (or an
 /// honest not-embeddable result) is preferred over rewrap tricks on
 /// a partially-streamed torrent file.
-#[expect(
-    clippy::too_many_lines,
-    reason = "one linear resolve-then-serve pipeline over torrent hits with an archive fallback; shrink tracked by the size-budget.toml ratchet (scripts/size-budget.py)"
-)]
 pub(crate) fn serve_title(
     request: ServeTitleRequest,
     on_done: impl FnOnce(ServeOutcome) + Send + 'static,
@@ -599,6 +604,16 @@ pub(crate) fn serve_title(
             include_subtitles: request.include_subtitles,
             sub_lang: request.subtitle_lang.as_deref(),
             sub_pick: request.subtitle_pick,
+        };
+        let mut attempt_config = HitAttemptConfig {
+            quality,
+            season,
+            episode,
+            vpn_iface: request.vpn_iface.as_deref(),
+            vpn_policy: request.vpn_policy,
+            allow_adult: context.allow_adult,
+            subtitles: &subtitles,
+            vpn_checked: &mut vpn_checked,
         };
 
         let mut hits = crate::engine::search_torrent_group(&context, &query);
@@ -624,84 +639,38 @@ pub(crate) fn serve_title(
                 )
             });
         }
-        match try_hits(
+        let mut accepted = try_hits(
             &hits,
-            quality,
-            season,
-            episode,
-            request.vpn_iface.as_deref(),
-            request.vpn_policy,
-            context.allow_adult,
-            &subtitles,
-            &mut vpn_checked,
+            &mut attempt_config,
             &mut fallback_url,
             &mut last_error,
-        ) {
-            Some(AcceptedHit::Served(served)) => {
-                hold_served(title, *served, on_done);
-                return;
-            }
-            Some(AcceptedHit::Direct(url)) => {
-                on_done(ServeOutcome::Serving {
-                    title,
-                    url,
-                    // Direct hits are not torrent-served: no subtitle.
-                    subtitle_path: None,
-                    subtitle_lang: None,
-                    subtitle_error: None,
-                    close: ServeCloseHandle::none(),
-                    live_stats: None,
-                });
-                return;
-            }
-            Some(AcceptedHit::Fatal(error)) => {
-                on_done(ServeOutcome::Failed { title, error });
-                return;
-            }
-            None => {}
-        }
-
-        if had_torrent_hits
+        );
+        if accepted.is_none()
+            && had_torrent_hits
             && let Ok(archive_hits) = crate::engine::search_archive(&context, &query)
         {
-            match try_hits(
+            accepted = try_hits(
                 &archive_hits,
-                quality,
-                season,
-                episode,
-                request.vpn_iface.as_deref(),
-                request.vpn_policy,
-                context.allow_adult,
-                &subtitles,
-                &mut vpn_checked,
+                &mut attempt_config,
                 &mut fallback_url,
                 &mut last_error,
-            ) {
-                Some(AcceptedHit::Served(served)) => {
-                    hold_served(title, *served, on_done);
-                    return;
-                }
-                Some(AcceptedHit::Direct(url)) => {
-                    on_done(ServeOutcome::Serving {
-                        title,
-                        url,
-                        subtitle_path: None,
-                        subtitle_lang: None,
-                        subtitle_error: None,
-                        close: ServeCloseHandle::none(),
-                        live_stats: None,
-                    });
-                    return;
-                }
-                Some(AcceptedHit::Fatal(error)) => {
-                    on_done(ServeOutcome::Failed { title, error });
-                    return;
-                }
-                None => {}
-            }
+            );
         }
-
-        on_done(final_serve_outcome(title, fallback_url, last_error, &query));
+        match accepted {
+            Some(AcceptedHit::Served(served)) => hold_served(title, *served, on_done),
+            Some(AcceptedHit::Direct(url)) => on_done(ServeOutcome::Serving {
+                title,
+                url,
+                // Direct hits are not torrent-served: no subtitle.
+                subtitle_path: None,
+                subtitle_lang: None,
+                subtitle_error: None,
+                close: ServeCloseHandle::none(),
+                live_stats: None,
+            }),
+            Some(AcceptedHit::Fatal(error)) => on_done(ServeOutcome::Failed { title, error }),
+            None => on_done(final_serve_outcome(title, fallback_url, last_error, &query)),
+        }
     });
 }
 
@@ -768,39 +737,33 @@ enum AcceptedHit {
     Fatal(String),
 }
 
+/// Per-serve hit-attempt settings bundled so [`try_hits`] and
+/// [`try_hit`] stay within the argument budget: quality/episode
+/// coordinates, VPN gate fields, moderation flag, subtitle options,
+/// and the shared fail-closed VPN-checked latch.
+struct HitAttemptConfig<'a> {
+    quality: Option<crate::media::Height>,
+    season: Option<u32>,
+    episode: Option<u32>,
+    vpn_iface: Option<&'a str>,
+    vpn_policy: VpnPolicy,
+    allow_adult: bool,
+    subtitles: &'a crate::embedded::ServeSubtitleOptions<'a>,
+    vpn_checked: &'a mut bool,
+}
+
 /// Try `hits` in order: accept the first embeddable served/direct
 /// hit, defer non-embeddable ones (closing served sessions and
 /// remembering the first URL in `fallback_url`), record recoverable
 /// failures in `last_error`, and stop on a fatal error.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "mirrors try_hit parameters plus fallback/error accumulators; shrink tracked by the size-budget.toml ratchet (scripts/size-budget.py)"
-)]
 fn try_hits(
     hits: &[crate::search::Hit],
-    quality: Option<crate::media::Height>,
-    season: Option<u32>,
-    episode: Option<u32>,
-    vpn_iface: Option<&str>,
-    vpn_policy: VpnPolicy,
-    allow_adult: bool,
-    subtitles: &crate::embedded::ServeSubtitleOptions<'_>,
-    vpn_checked: &mut bool,
+    config: &mut HitAttemptConfig<'_>,
     fallback_url: &mut Option<String>,
     last_error: &mut Option<String>,
 ) -> Option<AcceptedHit> {
     for hit in hits {
-        match try_hit(
-            hit,
-            quality,
-            season,
-            episode,
-            vpn_iface,
-            vpn_policy,
-            allow_adult,
-            subtitles,
-            vpn_checked,
-        ) {
+        match try_hit(hit, config) {
             HitOutcome::Served(served) => {
                 let url = served.url().to_owned();
                 match served_disposition(&url) {
@@ -842,29 +805,15 @@ enum HitOutcome {
 /// are gated by the engine filter and the embedded chosen-file gate,
 /// so no extra check happens here; the VPN fatal semantics are
 /// untouched.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "mirrors try_hits parameters plus the admin-gated allow_adult flag; shrink tracked by the size-budget.toml ratchet (scripts/size-budget.py)"
-)]
-fn try_hit(
-    hit: &crate::search::Hit,
-    quality: Option<crate::media::Height>,
-    season: Option<u32>,
-    episode: Option<u32>,
-    vpn_iface: Option<&str>,
-    vpn_policy: VpnPolicy,
-    allow_adult: bool,
-    subtitles: &crate::embedded::ServeSubtitleOptions<'_>,
-    vpn_checked: &mut bool,
-) -> HitOutcome {
+fn try_hit(hit: &crate::search::Hit, config: &mut HitAttemptConfig<'_>) -> HitOutcome {
     use crate::moderation::Verdict;
 
-    let source = match crate::search::best_source(hit, quality) {
+    let source = match crate::search::best_source(hit, config.quality) {
         Ok(source) => source,
         Err(error) => return HitOutcome::Next(error.to_string()),
     };
     if !crate::media::is_magnet(&source.url)
-        && !allow_adult
+        && !config.allow_adult
         && crate::moderation::check_hit(hit) != Verdict::Allow
     {
         return HitOutcome::Next(format!(
@@ -879,12 +828,14 @@ fn try_hit(
     if crate::media::is_magnet(&source.url) {
         match start_served_magnet(
             &source.url,
-            vpn_iface,
-            vpn_policy,
-            season,
-            episode,
-            subtitles,
-            vpn_checked,
+            &MagnetServeOptions {
+                vpn_iface: config.vpn_iface,
+                vpn_policy: config.vpn_policy,
+                season: config.season,
+                episode: config.episode,
+                subtitles: config.subtitles,
+            },
+            config.vpn_checked,
         ) {
             Ok(served) => HitOutcome::Served(Box::new(served)),
             Err(ServeAttemptError::Retry(error)) => HitOutcome::Next(error),

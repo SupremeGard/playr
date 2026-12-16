@@ -4,6 +4,7 @@
 //! strict adult-content gate before a file or subtitle is served.
 
 use crate::error::Result;
+use crate::release::is_pick_preview_name;
 
 /// One file inside a torrent, as [`choose_file`] sees it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -26,121 +27,6 @@ fn is_video(name: &str) -> bool {
             .iter()
             .any(|known| ext.eq_ignore_ascii_case(known))
     })
-}
-
-/// File-name tokens advertising a preview/extra rather than the feature
-/// itself (a torrent's sample or trailer must not win over the film just
-/// because it happens to be the largest video in the pack).
-const PREVIEW_TOKENS: &[&str] = &[
-    "sample", "samples", "trailer", "trailers", "teaser", "teasers", "proof", "proofs", "preview",
-    "previews", "extra", "extras", "bonus", "bonuses", "outtake", "outtakes",
-];
-
-/// Whether `token` (already normalised) is release junk that carries no
-/// title meaning: a year, a resolution, a codec tag, or an `S01E02` /
-/// `1x02`-style episode code. Used only by [`is_preview_name`]'s
-/// title-start guard.
-fn is_release_junk_token(token: &str) -> bool {
-    if token.bytes().all(|byte| byte.is_ascii_digit()) {
-        return true;
-    }
-    if token.len() > 1
-        && token.ends_with('p')
-        && token[..token.len() - 1]
-            .bytes()
-            .all(|byte| byte.is_ascii_digit())
-    {
-        return true;
-    }
-    // Episode codes survive normalisation as e.g. `s01e02`, `s01`, `e02`.
-    let digits_after = |text: &str, prefix_len: usize| {
-        let rest = &text[prefix_len..];
-        !rest.is_empty() && rest.bytes().all(|byte| byte.is_ascii_digit())
-    };
-    if let Some(rest) = token.strip_prefix('s') {
-        if digits_after(token, 1) {
-            return true;
-        }
-        if let Some(episode) = rest.split_once('e') {
-            return !episode.0.is_empty()
-                && episode.0.bytes().all(|byte| byte.is_ascii_digit())
-                && !episode.1.is_empty()
-                && episode.1.bytes().all(|byte| byte.is_ascii_digit());
-        }
-    }
-    if token.starts_with('e') && digits_after(token, 1) {
-        return true;
-    }
-    matches!(
-        token,
-        "480p"
-            | "720p"
-            | "1080p"
-            | "1440p"
-            | "2160p"
-            | "4k"
-            | "uhd"
-            | "bluray"
-            | "blu"
-            | "ray"
-            | "brrip"
-            | "bdrip"
-            | "dvdrip"
-            | "webrip"
-            | "web"
-            | "hdtv"
-            | "x264"
-            | "x265"
-            | "h264"
-            | "h265"
-            | "hevc"
-            | "avc"
-            | "aac"
-            | "ac3"
-            | "dts"
-            | "proper"
-            | "repack"
-            | "internal"
-            | "limited"
-            | "complete"
-    )
-}
-
-/// Whether the *base name* of `name` advertises a preview/extra. Tokens are
-/// matched whole (after [`crate::util::normalize`]) on the file stem only,
-/// never on a directory component. One guard against false positives: when
-/// the sole marker is the first token and at least two further title tokens
-/// follow it, the marker is read as part of the title itself — so
-/// `Trailer Park Boys S01E01.mkv` stays a real episode while
-/// `Trailer.mkv`, `Trailer.2024.1080p.mkv` and `Movie.Trailer.mkv` are
-/// previews. A genuine film literally titled e.g. `Sample People` is still
-/// (mis)classified as a preview; that trade-off is deliberate, as a leading
-/// `Sample`/`Trailer` token on a release file is far more often the suffix
-/// convention moved to the front than a title.
-fn is_preview_name(name: &str) -> bool {
-    let base = name.rsplit(['/', '\\']).next().unwrap_or(name);
-    let stem = base.rsplit_once('.').map_or(base, |(stem, _)| stem);
-    let normalized = crate::util::normalize(stem);
-    let tokens: Vec<&str> = normalized.split_whitespace().collect();
-    let markers: Vec<usize> = tokens
-        .iter()
-        .enumerate()
-        .filter(|(_, token)| PREVIEW_TOKENS.contains(token))
-        .map(|(index, _)| index)
-        .collect();
-    if markers.is_empty() {
-        return false;
-    }
-    if markers == [0] {
-        let title_tokens_after = tokens[1..]
-            .iter()
-            .filter(|token| !is_release_junk_token(token))
-            .count();
-        if title_tokens_after >= 2 {
-            return false;
-        }
-    }
-    true
 }
 
 /// Whether serving the chosen torrent file must be refused by the
@@ -169,28 +55,41 @@ pub(super) fn chosen_file_blocked(
     subtitle_name: Option<&str>,
 ) -> bool {
     chosen_file_blocked_with_override(
-        name,
-        torrent_name,
-        internal_name,
-        trackers,
-        subtitle_name,
+        &ChosenFileGateInputs {
+            name,
+            torrent_name,
+            internal_name,
+            trackers,
+            subtitle_name,
+        },
         crate::moderation::admin_override(),
     )
+}
+
+/// Names and trackers checked by [`chosen_file_blocked_with_override`],
+/// bundled so the gate helper stays within the argument budget.
+struct ChosenFileGateInputs<'a> {
+    name: &'a str,
+    torrent_name: Option<&'a str>,
+    internal_name: Option<&'a str>,
+    trackers: &'a [String],
+    subtitle_name: Option<&'a str>,
 }
 
 /// [`chosen_file_blocked`] over an explicit override flag, so tests
 /// can exercise the admin lift without mutating the process env
 /// (the [`crate::moderation::is_visible_with_override`] pattern).
 fn chosen_file_blocked_with_override(
-    name: &str,
-    torrent_name: Option<&str>,
-    internal_name: Option<&str>,
-    trackers: &[String],
-    subtitle_name: Option<&str>,
+    inputs: &ChosenFileGateInputs<'_>,
     allow_override: bool,
 ) -> bool {
     use crate::moderation::Verdict;
 
+    let name = inputs.name;
+    let torrent_name = inputs.torrent_name;
+    let internal_name = inputs.internal_name;
+    let trackers = inputs.trackers;
+    let subtitle_name = inputs.subtitle_name;
     if allow_override {
         return false;
     }
@@ -238,7 +137,7 @@ pub(crate) enum FileChoiceError {
 /// (2) the requested episode's file when season/episode were asked
 /// for and one matches;
 /// (3) the largest *real-feature* video: preview/extra-named files
-/// (see [`is_preview_name`]) are skipped while any non-preview video
+/// (see [`is_pick_preview_name`]) are skipped while any non-preview video
 /// exists, so a torrent's big sample/trailer cannot beat the film.
 /// No size heuristic is applied beyond "largest within the tier" —
 /// short films are legit and name tokens alone decide the tier;
@@ -304,7 +203,7 @@ pub(crate) fn choose_file(
     let real_features: Vec<usize> = videos
         .iter()
         .copied()
-        .filter(|&index| !is_preview_name(&files[index].name))
+        .filter(|&index| !is_pick_preview_name(&files[index].name))
         .collect();
     if let Some(pick) = largest(&real_features) {
         return Ok(pick);
@@ -414,22 +313,15 @@ mod tests {
         // gate (the `is_visible_with_override` pattern) so no test
         // mutates `PLAYR_MODERATION_ADMIN` in the process env.
         let trackers = vec!["https://pornhub.example/announce".to_string()];
-        assert!(!chosen_file_blocked_with_override(
-            "video.mkv",
-            None,
-            Some("Hot.Porn.Stars.XXX.2023"),
-            &trackers,
-            Some("Hot.Porn.Stars.XXX.2023.srt"),
-            true,
-        ));
-        assert!(chosen_file_blocked_with_override(
-            "video.mkv",
-            None,
-            Some("Hot.Porn.Stars.XXX.2023"),
-            &trackers,
-            Some("Hot.Porn.Stars.XXX.2023.srt"),
-            false,
-        ));
+        let inputs = ChosenFileGateInputs {
+            name: "video.mkv",
+            torrent_name: None,
+            internal_name: Some("Hot.Porn.Stars.XXX.2023"),
+            trackers: &trackers,
+            subtitle_name: Some("Hot.Porn.Stars.XXX.2023.srt"),
+        };
+        assert!(!chosen_file_blocked_with_override(&inputs, true));
+        assert!(chosen_file_blocked_with_override(&inputs, false));
     }
 
     fn file(id: usize, name: &str, len: u64) -> TorrentFile {
@@ -606,19 +498,19 @@ mod tests {
 
     #[test]
     fn is_preview_name_detects_markers_without_nuking_title_start_markers() {
-        assert!(is_preview_name("Movie.2024.sample.mkv"));
-        assert!(is_preview_name("Movie Trailer.mp4"));
-        assert!(is_preview_name("Movie.teaser.mkv"));
-        assert!(is_preview_name("Extras/Bonus Feature.mkv"));
-        assert!(is_preview_name("proof.mkv"));
-        assert!(is_preview_name("Sample.mkv"));
-        assert!(is_preview_name("Trailer.2024.1080p.mkv"));
+        assert!(is_pick_preview_name("Movie.2024.sample.mkv"));
+        assert!(is_pick_preview_name("Movie Trailer.mp4"));
+        assert!(is_pick_preview_name("Movie.teaser.mkv"));
+        assert!(is_pick_preview_name("Extras/Bonus Feature.mkv"));
+        assert!(is_pick_preview_name("proof.mkv"));
+        assert!(is_pick_preview_name("Sample.mkv"));
+        assert!(is_pick_preview_name("Trailer.2024.1080p.mkv"));
         // "Trailer" as the first title word of a series name is a title,
         // not a preview marker.
-        assert!(!is_preview_name("Trailer Park Boys S01E01.mkv"));
-        assert!(!is_preview_name("Trailer Park Boys.mkv"));
-        assert!(!is_preview_name("Movie.2024.1080p.mkv"));
+        assert!(!is_pick_preview_name("Trailer Park Boys S01E01.mkv"));
+        assert!(!is_pick_preview_name("Trailer Park Boys.mkv"));
+        assert!(!is_pick_preview_name("Movie.2024.1080p.mkv"));
         // Whole tokens only: these merely *contain* a marker substring.
-        assert!(!is_preview_name("The Sampler mit.mkv"));
+        assert!(!is_pick_preview_name("The Sampler mit.mkv"));
     }
 }

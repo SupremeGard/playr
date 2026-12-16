@@ -25,21 +25,40 @@ use crate::ytdlp::YtDlp;
 /// Play a magnet link through the embedded torrent engine, behind the
 /// fail-closed VPN gate. Dry-run prints what would happen without
 /// touching the network or requiring a VPN (or a parseable magnet).
-#[expect(
-    clippy::too_many_arguments,
-    reason = "playback choices threaded from the CLI alongside the player and target; shrink tracked by the size-budget.toml ratchet (scripts/size-budget.py)"
-)]
-pub(super) fn magnet(
-    cli: &Cli,
-    player: &Player,
-    target: &str,
-    season: Option<u32>,
-    episode: Option<u32>,
-    file_hint: Option<&str>,
-    sub_lang: Option<&str>,
-    sub_pick: Option<usize>,
-    start_secs: Option<u64>,
-) -> Result<crate::embedded::EmbeddedOutcome> {
+/// Inputs for [`magnet`], bundled so the magnet-play entry point stays
+/// within the argument budget: CLI/player wiring, target, episode and
+/// subtitle choices, and optional resume position.
+pub(super) struct MagnetRequest<'a> {
+    /// Parsed CLI options.
+    pub(super) cli: &'a Cli,
+    /// Selected player wrapper.
+    pub(super) player: &'a Player,
+    /// Magnet URI.
+    pub(super) target: &'a str,
+    /// Requested season, if any.
+    pub(super) season: Option<u32>,
+    /// Requested episode, if any.
+    pub(super) episode: Option<u32>,
+    /// Torrent-file hint, if any.
+    pub(super) file_hint: Option<&'a str>,
+    /// Requested subtitle language, if any.
+    pub(super) sub_lang: Option<&'a str>,
+    /// Requested subtitle pick, if any.
+    pub(super) sub_pick: Option<usize>,
+    /// Resume position in seconds, if any.
+    pub(super) start_secs: Option<u64>,
+}
+
+pub(super) fn magnet(request: &MagnetRequest<'_>) -> Result<crate::embedded::EmbeddedOutcome> {
+    let cli = request.cli;
+    let player = request.player;
+    let target = request.target;
+    let season = request.season;
+    let episode = request.episode;
+    let file_hint = request.file_hint;
+    let sub_lang = request.sub_lang;
+    let sub_pick = request.sub_pick;
+    let start_secs = request.start_secs;
     if cli.print_url || cli.list_formats || cli.download {
         return Err(Error::MagnetFlagsUnsupported);
     }
@@ -250,20 +269,33 @@ fn ensure_serve_supported(cli: &Cli, find_args: Option<&FindArgs>) -> Result<()>
 /// without touching the network or requiring a VPN (mirroring the
 /// magnet play dry-run), including the hint/subtitle-choice suffixes
 /// for parity — subtitles themselves are skipped in real serve mode.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "playback choices threaded from the CLI alongside the signal wait; shrink tracked by the size-budget.toml ratchet (scripts/size-budget.py)"
-)]
-fn serve_magnet_run(
-    cli: &Cli,
-    target: &str,
-    season: Option<u32>,
-    episode: Option<u32>,
-    file_hint: Option<&str>,
-    sub_lang: Option<&str>,
-    sub_pick: Option<usize>,
-    signals: &mut SignalWait,
-) -> Result<()> {
+/// Inputs for [`serve_magnet_run`] and [`serve_magnet`], bundled so
+/// the serve-magnet helpers stay within the argument budget.
+pub(super) struct ServeMagnetRequest<'a> {
+    /// Parsed CLI options.
+    pub(super) cli: &'a Cli,
+    /// Magnet URI.
+    pub(super) target: &'a str,
+    /// Requested season, if any.
+    pub(super) season: Option<u32>,
+    /// Requested episode, if any.
+    pub(super) episode: Option<u32>,
+    /// Torrent-file hint, if any.
+    pub(super) file_hint: Option<&'a str>,
+    /// Requested subtitle language, if any.
+    pub(super) sub_lang: Option<&'a str>,
+    /// Requested subtitle pick, if any.
+    pub(super) sub_pick: Option<usize>,
+}
+
+fn serve_magnet_run(request: &ServeMagnetRequest<'_>, signals: &mut SignalWait) -> Result<()> {
+    let cli = request.cli;
+    let target = request.target;
+    let season = request.season;
+    let episode = request.episode;
+    let file_hint = request.file_hint;
+    let sub_lang = request.sub_lang;
+    let sub_pick = request.sub_pick;
     ensure_serve_supported(cli, None)?;
 
     let parsed = crate::embedded::parse_magnet(target).ok();
@@ -339,20 +371,36 @@ fn serve_magnet_run(
 /// magnet/page hits serve via the embedded engine (see
 /// [`serve_magnet_run`], subtitle download skipped). Usage errors
 /// (conflicting flags, VPN down) are fatal, never fall-through.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "shared search pipeline params mirroring find_with_episode; shrink tracked by the size-budget.toml ratchet (scripts/size-budget.py)"
-)]
-pub(super) fn serve_find_with_episode(
-    cli: &Cli,
-    ytdlp: &YtDlp,
-    spec: &FormatSpec,
-    args: &FindArgs,
-    query: &str,
-    search_query: &str,
-    season: Option<u32>,
-    episode: Option<u32>,
-) -> Result<()> {
+/// Inputs for [`serve_find_with_episode`], bundled so the shared
+/// serve-find pipeline stays within the argument budget.
+pub(super) struct ServeFindJob<'a> {
+    /// Parsed CLI options.
+    pub(super) cli: &'a Cli,
+    /// Configured yt-dlp wrapper.
+    pub(super) ytdlp: &'a YtDlp,
+    /// Format selector spec.
+    pub(super) spec: &'a FormatSpec,
+    /// Find subcommand arguments.
+    pub(super) args: &'a FindArgs,
+    /// Original display/error query text.
+    pub(super) query: &'a str,
+    /// Query text sent to the engines.
+    pub(super) search_query: &'a str,
+    /// Requested season, if any.
+    pub(super) season: Option<u32>,
+    /// Requested episode, if any.
+    pub(super) episode: Option<u32>,
+}
+
+pub(super) fn serve_find_with_episode(job: &ServeFindJob<'_>) -> Result<()> {
+    let cli = job.cli;
+    let ytdlp = job.ytdlp;
+    let spec = job.spec;
+    let args = job.args;
+    let query = job.query;
+    let search_query = job.search_query;
+    let season = job.season;
+    let episode = job.episode;
     ensure_serve_supported(cli, Some(args))?;
 
     // Own a clone so auto-heal can swap in a provisioned yt-dlp, as in
@@ -365,7 +413,16 @@ pub(super) fn serve_find_with_episode(
         episode,
         allow_adult: crate::moderation::effective_allow_adult(cli.allow_adult),
     };
-    let hits = find::search_hits(cli, &context, query, search_query, season, episode)?;
+    let hits = find::search_hits(
+        cli,
+        &context,
+        &find::CatalogQuery {
+            query,
+            search_query,
+            season,
+            episode,
+        },
+    )?;
 
     let start = find::pick_index(&hits, args.pick)?;
     // Registered before the first serve attempt: SIGTERM during a
@@ -391,12 +448,14 @@ pub(super) fn serve_find_with_episode(
     // Archive fallback, mirroring the play pipeline: when every
     // torrent copy failed, serve the Archive's best copy.
     match serve_archive_fallback(
-        cli,
         &mut ytdlp,
-        spec,
-        &context,
-        search_query,
-        allow_adult,
+        &ArchiveServeInputs {
+            cli,
+            spec,
+            context: &context,
+            search_query,
+            allow_adult,
+        },
         &mut signals,
     )? {
         ArchiveServe::Attempted(result) => return result,
@@ -452,13 +511,15 @@ impl ServeFind<'_> {
 
         let result = if is_magnet(&source.url) {
             serve_magnet_run(
-                cli,
-                &source.url,
-                self.season,
-                self.episode,
-                cli.torrent_file.as_deref(),
-                cli.sub_lang.as_deref(),
-                cli.sub_pick,
+                &ServeMagnetRequest {
+                    cli,
+                    target: &source.url,
+                    season: self.season,
+                    episode: self.episode,
+                    file_hint: cli.torrent_file.as_deref(),
+                    sub_lang: cli.sub_lang.as_deref(),
+                    sub_pick: cli.sub_pick,
+                },
                 signals,
             )
         } else {
@@ -483,17 +544,33 @@ enum ArchiveServe {
     Skipped(Option<Error>),
 }
 
+/// Inputs for [`serve_archive_fallback`], bundled so the fallback
+/// helper stays within the argument budget.
+pub(super) struct ArchiveServeInputs<'a> {
+    /// Parsed CLI options.
+    pub(super) cli: &'a Cli,
+    /// Format selector spec.
+    pub(super) spec: &'a FormatSpec,
+    /// Search context for the archive query.
+    pub(super) context: &'a SearchContext,
+    /// Query text sent to the archive engine.
+    pub(super) search_query: &'a str,
+    /// Admin-gated adult-filter allowance.
+    pub(super) allow_adult: bool,
+}
+
 /// Serve the Archive's best copy after every torrent copy failed,
 /// preserving the play pipeline's fall-through rules.
 fn serve_archive_fallback(
-    cli: &Cli,
     ytdlp: &mut YtDlp,
-    spec: &FormatSpec,
-    context: &SearchContext,
-    search_query: &str,
-    allow_adult: bool,
+    inputs: &ArchiveServeInputs<'_>,
     signals: &mut SignalWait,
 ) -> Result<ArchiveServe> {
+    let cli = inputs.cli;
+    let spec = inputs.spec;
+    let context = inputs.context;
+    let search_query = inputs.search_query;
+    let allow_adult = inputs.allow_adult;
     if cli.no_torrent {
         return Ok(ArchiveServe::Skipped(None));
     }
@@ -530,26 +607,9 @@ fn serve_archive_fallback(
 
 /// Serve one magnet target, registering the signal wait before the
 /// serve attempt starts.
-pub(super) fn serve_magnet(
-    cli: &Cli,
-    target: &str,
-    season: Option<u32>,
-    episode: Option<u32>,
-    file_hint: Option<&str>,
-    sub_lang: Option<&str>,
-    sub_pick: Option<usize>,
-) -> Result<()> {
+pub(super) fn serve_magnet(request: &ServeMagnetRequest<'_>) -> Result<()> {
     let mut signals = SignalWait::new()?;
-    serve_magnet_run(
-        cli,
-        target,
-        season,
-        episode,
-        file_hint,
-        sub_lang,
-        sub_pick,
-        &mut signals,
-    )
+    serve_magnet_run(request, &mut signals)
 }
 
 /// Serve a non-magnet target (`playr --serve <direct-or-web>` and

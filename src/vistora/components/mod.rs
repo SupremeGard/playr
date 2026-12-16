@@ -4,6 +4,7 @@
 pub(crate) mod collections;
 pub(crate) mod command_palette;
 pub(crate) mod filter_bar;
+pub(crate) mod page_chrome;
 pub(crate) mod poster_card;
 pub(crate) mod poster_row;
 pub(crate) mod sidebar;

@@ -87,13 +87,7 @@ const MAX_REDIRECTS: u32 = 10;
 /// thousand images — generous headroom for an active library, while
 /// still bounding a cache that would otherwise grow monotonically for
 /// years.
-#[cfg_attr(
-    not(test),
-    allow(
-        dead_code,
-        reason = "the default-cap value; the effective cap is read from settings at sweep time (issue #68)"
-    )
-)]
+#[cfg(test)]
 const CAP_BYTES: u64 = 512 * 1024 * 1024;
 
 /// Artwork-cache cap in bytes for a settings value in MiB (issue
@@ -106,7 +100,7 @@ pub(crate) fn cap_bytes_for_mib(mib: u32) -> u64 {
 }
 
 /// Age floor for eviction: files modified within this window are never
-/// evicted, even when the cache is over [`CAP_BYTES`]. The UI holds
+/// evicted, even when the cache is over `CAP_BYTES`. The UI holds
 /// paths to recently fetched posters, so evicting a fresh file would
 /// force a redundant re-download (and a visible placeholder flicker)
 /// for artwork being displayed right now. The cache may therefore sit

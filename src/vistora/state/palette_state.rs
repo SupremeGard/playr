@@ -5,8 +5,10 @@
 use gpui_kit::component::input::InputState;
 use gpui_kit::{Entity, FocusHandle};
 
-use super::services::command_palette::{self as palette_service, PaletteCommand, PaletteState};
-use super::services::history_service::HistoryItem;
+use super::super::services::command_palette::{
+    self as palette_service, PaletteCommand, PaletteState,
+};
+use super::super::services::history_service::HistoryItem;
 
 /// Palette-shell state (issue #84 slice 11: extracted verbatim
 /// from VistoraView; GPUI-spawning palette focus/open/close and
@@ -190,7 +192,9 @@ mod tests {
                 "Alpha",
                 PaletteCategory::GoTo,
                 "apple fruit",
-                super::palette_service::PaletteAction::GoTo(super::super::navigation::Page::Home),
+                super::palette_service::PaletteAction::GoTo(
+                    super::super::super::navigation::Page::Home,
+                ),
             ),
             palette_test_command(
                 "b-cmd",
@@ -249,7 +253,9 @@ mod tests {
             .expect("go-home command present");
         assert_eq!(
             go_home.action,
-            super::palette_service::PaletteAction::GoTo(super::super::navigation::Page::Home),
+            super::palette_service::PaletteAction::GoTo(
+                super::super::super::navigation::Page::Home
+            ),
             "go-home dispatches the Home page switch"
         );
         assert!(
@@ -335,7 +341,9 @@ mod tests {
                 "Alpha",
                 PaletteCategory::GoTo,
                 "apple",
-                super::palette_service::PaletteAction::GoTo(super::super::navigation::Page::Home),
+                super::palette_service::PaletteAction::GoTo(
+                    super::super::super::navigation::Page::Home,
+                ),
             ),
             palette_test_command(
                 "b-cmd",

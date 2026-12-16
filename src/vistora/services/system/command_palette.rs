@@ -19,13 +19,19 @@ pub(crate) const MAX_RECENT_PLAYS: usize = 5;
 /// The recent-commands state file name, next to the watch history.
 const FILE_NAME: &str = "vistora-command-recents.json";
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
+
+#[cfg(test)]
+use std::path::PathBuf;
 
 use serde_json::Value;
 
 use super::super::ProfileContext;
 use super::super::error::Result;
-use super::super::{guarded_profile_path, load_json_from, profile_scoped_path, save_json_array_to};
+use super::super::{decode_string_array, guarded_profile_path, load_json_from, save_json_array_to};
+
+#[cfg(test)]
+use super::super::profile_scoped_path;
 use crate::vistora::navigation::Page;
 use crate::vistora::services::history_service::HistoryItem;
 
@@ -359,10 +365,7 @@ pub(crate) fn filter_commands<'a>(
 /// profile (`None`, empty, or invalid) and `profiles/<slug>/…` for a valid
 /// named profile. Mirrors `search_recents::recents_path_for_profile`.
 #[must_use]
-#[cfg_attr(
-    not(test),
-    allow(dead_code, reason = "used only by this module's unit tests")
-)]
+#[cfg(test)]
 pub(crate) fn recents_path_for_profile(
     state_home: Option<&Path>,
     profile: Option<&str>,
@@ -382,21 +385,14 @@ pub(crate) fn list(ctx: &ProfileContext) -> Vec<String> {
 
 /// Load recent ids at `path`; an unparseable file is quarantined once via
 /// the shared store loader, individually bad entries are skipped
-/// by [`sanitize`] without quarantining.
+/// by [`sanitize`] without quarantining. The accepted shape for the shared
+/// store loader is a JSON array of strings, decoded by
+/// [`decode_string_array`] and then sanitized.
 fn list_from(path: &Path) -> Vec<String> {
-    load_json_from(path, decode_loaded).unwrap_or_default()
-}
-
-/// The accepted shape for the shared store loader: a JSON array of
-/// strings, sanitized by [`sanitize`] (non-string rows skipped).
-fn decode_loaded(value: &Value) -> Option<Vec<String>> {
-    let rows = value.as_array()?;
-    let raw: Vec<String> = rows
-        .iter()
-        .filter_map(Value::as_str)
-        .map(ToString::to_string)
-        .collect();
-    Some(sanitize(&raw))
+    load_json_from(path, |value| {
+        decode_string_array(value).map(|raw| sanitize(&raw))
+    })
+    .unwrap_or_default()
 }
 
 /// Record `id` at the front of `recents` (pure): trimmed, blank skipped,
@@ -459,7 +455,10 @@ pub(crate) enum PaletteKey {
     /// Activate the selected command.
     #[cfg_attr(
         not(test),
-        allow(dead_code, reason = "used only by this module's unit tests")
+        allow(
+            dead_code,
+            reason = "no production key mapping constructs Enter yet (the shell maps up/down/escape); the reducer's Enter arm and its Activate effect are driven by unit tests"
+        )
     )]
     Enter,
     /// Close without activating (the shell restores prior focus).
@@ -505,10 +504,7 @@ impl PaletteState {
 
     /// The current filter query (empty while closed).
     #[must_use]
-    #[cfg_attr(
-        not(test),
-        allow(dead_code, reason = "used only by this module's unit tests")
-    )]
+    #[cfg(test)]
     pub fn query(&self) -> &str {
         &self.query
     }
@@ -868,6 +864,21 @@ mod tests {
                 .join(FILE_NAME)
         );
         assert_eq!(list(&ctx), ["go-home", "scan-library"]);
+    }
+
+    #[test]
+    fn recents_list_from_skips_bad_entries_without_quarantine() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("vistora-command-recents.json");
+        let text = r#"["go-home", 42, null, {"id": "x"}, ["go-settings"], "  ", "scan-library"]"#;
+        fs::write(&path, text).expect("write recents");
+
+        assert_eq!(list_from(&path), ["go-home", "scan-library"]);
+        assert!(path.exists(), "partially valid file stays in place");
+        assert_eq!(
+            corrupt_backups(dir.path(), "vistora-command-recents.json").len(),
+            0
+        );
     }
 
     #[test]

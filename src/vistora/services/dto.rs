@@ -196,13 +196,7 @@ impl ProfileContext {
     /// production boot captures the root via that same helper and
     /// assembles the session context with [`Self::with_state_root`].
     #[must_use]
-    #[cfg_attr(
-        not(test),
-        allow(
-            dead_code,
-            reason = "compat/test constructor capturing at construction; production boot uses capture_state_root_from_env + with_state_root"
-        )
-    )]
+    #[cfg(test)]
     pub fn from_validated_slug(slug: Option<String>) -> Self {
         Self {
             slug,

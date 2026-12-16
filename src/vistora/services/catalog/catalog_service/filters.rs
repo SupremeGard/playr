@@ -2,6 +2,7 @@ use std::collections::HashSet;
 
 use serde_json::{Value, json};
 
+use super::super::super::decode_string_array;
 use super::super::super::{MediaKind, MediaRef};
 use super::genres::sanitize_genres;
 use super::watched::{media_is_missing_artwork, media_is_missing_metadata, media_is_watched};
@@ -383,6 +384,19 @@ pub(crate) fn sanitize_min_rating(min_rating: Option<f64>) -> Option<f64> {
     }
 }
 
+/// Precomputed match inputs for [`CatalogFilters::includes`], bundled so
+/// the per-item predicate stays within the argument budget.
+struct FilterMatchInputs<'a> {
+    /// Trimmed, lowercased query; empty means no title restriction.
+    needle: &'a str,
+    /// Sanitized, lowercased selected genres.
+    selected_genres: &'a [String],
+    /// Sanitized rating floor, when set.
+    min_rating: Option<f64>,
+    /// Watched-title keys for the watched criterion.
+    watched_keys: &'a HashSet<String>,
+}
+
 impl CatalogFilters {
     /// This filter set with the issue-#61 fields sanitized for
     /// persistence/use: genres trimmed/deduped/bounded (see
@@ -477,13 +491,8 @@ impl CatalogFilters {
         };
         let genres: Vec<String> = object
             .get("genres")
-            .and_then(Value::as_array)
-            .map_or_default(|rows| {
-                rows.iter()
-                    .filter_map(Value::as_str)
-                    .map(ToString::to_string)
-                    .collect()
-            });
+            .and_then(decode_string_array)
+            .unwrap_or_default();
         Self {
             kind,
             year_from: object.get("year_from").and_then(Value::as_i64),
@@ -530,10 +539,7 @@ impl CatalogFilters {
     /// sorts); [`SortOrder::Relevance`] therefore preserves the input
     /// order exactly, filtered or not.
     #[must_use]
-    #[cfg_attr(
-        not(test),
-        allow(dead_code, reason = "used only by this module's unit tests")
-    )]
+    #[cfg(test)]
     pub fn apply(&self, items: &[MediaRef]) -> Vec<MediaRef> {
         self.apply_with_watched(items, &HashSet::new())
     }
@@ -562,11 +568,15 @@ impl CatalogFilters {
             .map(|genre| genre.to_lowercase())
             .collect();
         let min_rating = sanitize_min_rating(self.min_rating);
+        let match_inputs = FilterMatchInputs {
+            needle: &needle,
+            selected_genres: &selected_genres,
+            min_rating,
+            watched_keys,
+        };
         let mut filtered: Vec<MediaRef> = items
             .iter()
-            .filter(|media| {
-                self.includes(media, &needle, &selected_genres, min_rating, watched_keys)
-            })
+            .filter(|media| self.includes(media, &match_inputs))
             .cloned()
             .collect();
         match self.sort {
@@ -645,14 +655,11 @@ impl CatalogFilters {
     /// `needle` is the trimmed, lowercased query (`apply_with_watched`
     /// computes it once); empty means no title restriction.
     /// `selected_genres` are the sanitized, lowercased selected genres.
-    fn includes(
-        &self,
-        media: &MediaRef,
-        needle: &str,
-        selected_genres: &[String],
-        min_rating: Option<f64>,
-        watched_keys: &HashSet<String>,
-    ) -> bool {
+    fn includes(&self, media: &MediaRef, match_inputs: &FilterMatchInputs<'_>) -> bool {
+        let needle = match_inputs.needle;
+        let selected_genres = match_inputs.selected_genres;
+        let min_rating = match_inputs.min_rating;
+        let watched_keys = match_inputs.watched_keys;
         if !needle.is_empty() && !media.title.to_lowercase().contains(needle) {
             return false;
         }

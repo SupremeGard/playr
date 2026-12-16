@@ -17,6 +17,7 @@ use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::{App, IntoElement, ParentElement as _, Styled as _, div};
 
+use crate::vistora::components::page_chrome::{heading_block, stat_card, tracked_entries_sub};
 use crate::vistora::components::states::{LoadState, empty_state_with_icon, loading_state};
 use crate::vistora::services::stats_service::{
     ActivityBucket, StatsSnapshot, format_tracked_duration,
@@ -104,74 +105,6 @@ fn bar_row(label: String, fraction: f32, value: String, cx: &mut App) -> impl In
         )
 }
 
-/// Page heading block (B7d frame): amber eyebrow, 30px title, muted
-/// subtitle — frame strings passed verbatim by the caller.
-fn heading_block(eyebrow: &str, title: &str, subtitle: &str, cx: &mut App) -> impl IntoElement {
-    v_flex()
-        .gap_2()
-        .child(
-            div()
-                .text_xs()
-                .font_semibold()
-                .text_color(cx.theme().primary)
-                .child(eyebrow.to_string()),
-        )
-        .child(
-            div()
-                .text_size(gpui_kit::rems(1.875))
-                .font_semibold()
-                .text_color(cx.theme().foreground)
-                .child(title.to_string()),
-        )
-        .child(
-            div()
-                .text_sm()
-                .text_color(cx.theme().muted_foreground)
-                .child(subtitle.to_string()),
-        )
-}
-
-/// One frame metric card (B7d): caps label, large value, muted sub.
-fn stat_card(label: &str, value: String, sub: String, cx: &mut App) -> impl IntoElement {
-    v_flex()
-        .gap_1()
-        .flex_1()
-        .min_w_0()
-        .p_4()
-        .rounded_lg()
-        .bg(cx.theme().secondary)
-        .border_1()
-        .border_color(cx.theme().border)
-        .child(
-            div()
-                .text_xs()
-                .font_semibold()
-                .text_color(cx.theme().muted_foreground)
-                .child(label.to_string()),
-        )
-        .child(
-            div()
-                .text_size(gpui_kit::rems(1.75))
-                .font_semibold()
-                .text_color(cx.theme().foreground)
-                .child(value),
-        )
-        .child(
-            div()
-                .text_xs()
-                .text_color(cx.theme().muted_foreground)
-                .child(sub),
-        )
-}
-
-/// "Across N tracked entry/entries" sublabel (1-entry singular).
-fn tracked_entries_sub(tracked: usize) -> String {
-    format!(
-        "Across {tracked} tracked entr{}",
-        if tracked == 1 { "y" } else { "ies" }
-    )
-}
-
 /// Panel heading row: semibold title + muted inline note (B7d frame
 /// breakdown panels).
 fn panel_heading(title: &str, note: &str, cx: &mut App) -> impl IntoElement {
@@ -254,52 +187,20 @@ fn activity_rows(buckets: &[ActivityBucket], cx: &mut App) -> impl IntoElement {
     section
 }
 
-/// Render the Statistics page from a computed snapshot.
-#[expect(
-    clippy::too_many_lines,
-    reason = "one render fn lays out every stat section in order, like the other pages; shrink tracked by the size-budget.toml ratchet (scripts/size-budget.py)"
-)]
-pub(crate) fn render(stats: &StatsSnapshot, load: &LoadState, cx: &mut App) -> impl IntoElement {
-    let mut page = v_flex().gap_4().p_6();
-    page = page.child(heading_block(
-        "YOUR ACTIVITY",
-        "Statistics",
-        "A clear view of what you have watched and how you watch it.",
-        cx,
-    ));
-    if *load == LoadState::Loading && stats.total_entries == 0 {
-        return page.child(loading_state("statistics", cx));
-    }
-    if stats.total_entries == 0 {
-        return page.child(empty_state_with_icon(
-            "No statistics yet",
-            "Play something through playr and your tracked watch time, completions and favourite genres will appear here.",
-            IconName::ChartColumn,
-            None,
-            cx,
-        ));
-    }
+fn coverage_panel(stats: &StatsSnapshot, cx: &mut App) -> impl IntoElement {
+    div()
+        .p_4()
+        .rounded_lg()
+        .bg(cx.theme().secondary)
+        .border_1()
+        .border_color(cx.theme().border)
+        .text_sm()
+        .text_color(cx.theme().muted_foreground)
+        .child(coverage_note(stats))
+}
 
-    // Coverage panel (B7d/A23): the coverage note in the frame's
-    // bordered panel; wording per branch from `coverage_note`.
-    page = page.child(
-        div()
-            .p_4()
-            .rounded_lg()
-            .bg(cx.theme().secondary)
-            .border_1()
-            .border_color(cx.theme().border)
-            .text_sm()
-            .text_color(cx.theme().muted_foreground)
-            .child(coverage_note(stats)),
-    );
-
-    // Distinct state (b): history exists but predates tracking. The
-    // computable sections below still render; this box says plainly
-    // why the tracked numbers read 0 / unavailable.
-    if stats.tracked_entries == 0 {
-        page = page.child(
-            v_flex()
+fn untracked_note(cx: &mut App) -> impl IntoElement {
+    v_flex()
                 .gap_1()
                 .p_3()
                 .rounded_lg()
@@ -320,14 +221,10 @@ pub(crate) fn render(stats: &StatsSnapshot, load: &LoadState, cx: &mut App) -> i
                         .child(
                             "These plays were recorded before watch-time and play-count facts existed (or in an external player). Activity, genres and series below come from what those rows do know: when you played, what, and its genres.",
                         ),
-                ),
-        );
-    }
+                )
+}
 
-    // Metric cards (B7d frame, replacing the old Overview rows).
-    // Average completion keeps its honest unavailable state: when no
-    // entry reported a duration the value reads "Not available" at
-    // text_base (a 28px number would fabricate one) — B6 A23.
+fn metric_cards(stats: &StatsSnapshot, cx: &mut App) -> impl IntoElement {
     let completion_card = match stats.avg_completion_pct {
         Some(pct) => stat_card(
             "AVERAGE COMPLETION",
@@ -377,36 +274,35 @@ pub(crate) fn render(stats: &StatsSnapshot, load: &LoadState, cx: &mut App) -> i
             )
             .into_any_element(),
     };
-    page = page.child(
-        h_flex()
-            .items_stretch()
-            .gap_4()
-            .child(stat_card(
-                "TRACKED WATCH TIME",
-                format_tracked_duration(stats.total_watched_secs),
-                "Tracked viewing only".to_string(),
-                cx,
-            ))
-            .child(stat_card(
-                "TRACKED PLAYS",
-                stats.total_plays_tracked.to_string(),
-                tracked_entries_sub(stats.tracked_entries),
-                cx,
-            ))
-            .child(stat_card(
-                "UNIQUE TITLES PLAYED",
-                stats.unique_titles_played.to_string(),
-                format!(
-                    "From {} history entr{}",
-                    stats.total_entries,
-                    if stats.total_entries == 1 { "y" } else { "ies" }
-                ),
-                cx,
-            ))
-            .child(completion_card),
-    );
+    h_flex()
+        .items_stretch()
+        .gap_4()
+        .child(stat_card(
+            "TRACKED WATCH TIME",
+            format_tracked_duration(stats.total_watched_secs),
+            "Tracked viewing only".to_string(),
+            cx,
+        ))
+        .child(stat_card(
+            "TRACKED PLAYS",
+            stats.total_plays_tracked.to_string(),
+            tracked_entries_sub(stats.tracked_entries),
+            cx,
+        ))
+        .child(stat_card(
+            "UNIQUE TITLES PLAYED",
+            stats.unique_titles_played.to_string(),
+            format!(
+                "From {} history entr{}",
+                stats.total_entries,
+                if stats.total_entries == 1 { "y" } else { "ies" }
+            ),
+            cx,
+        ))
+        .child(completion_card)
+}
 
-    // Breakdown pair (B7d/A23): plain rows, no indexes, no bars.
+fn breakdown_pair(stats: &StatsSnapshot, cx: &mut App) -> impl IntoElement {
     let mut watched_panel = v_flex()
         .gap_3()
         .flex_1()
@@ -460,17 +356,14 @@ pub(crate) fn render(stats: &StatsSnapshot, load: &LoadState, cx: &mut App) -> i
                 .child("Older entries count once each."),
         );
     }
-    page = page.child(
-        h_flex()
-            .items_stretch()
-            .gap_4()
-            .child(watched_panel)
-            .child(genres_panel),
-    );
+    h_flex()
+        .items_stretch()
+        .gap_4()
+        .child(watched_panel)
+        .child(genres_panel)
+}
 
-    // Series in progress (B7d frame): amber accent bar inside the
-    // panel's left edge, heading + joined titles (or the honest
-    // empty line). The old explanatory note is not drawn (frame).
+fn series_panel(stats: &StatsSnapshot, cx: &mut App) -> impl IntoElement {
     let series_body = if stats.series_in_progress.is_empty() {
         empty_line("No series with an unfinished episode in your history.", cx).into_any_element()
     } else {
@@ -480,43 +373,41 @@ pub(crate) fn render(stats: &StatsSnapshot, load: &LoadState, cx: &mut App) -> i
             .child(stats.series_in_progress.join(", "))
             .into_any_element()
     };
-    page = page.child(
-        div()
-            .relative()
-            .p_4()
-            .rounded_lg()
-            .bg(cx.theme().secondary)
-            .border_1()
-            .border_color(cx.theme().border)
-            .child(
-                div()
-                    .absolute()
-                    .left_3()
-                    .top_3()
-                    .bottom_3()
-                    .w(gpui_kit::px(3.))
-                    .rounded_full()
-                    .bg(cx.theme().primary),
-            )
-            .child(
-                div().pl_5().child(
-                    v_flex()
-                        .gap_1()
-                        .child(
-                            div()
-                                .text_base()
-                                .font_semibold()
-                                .text_color(cx.theme().foreground)
-                                .child("Series in progress"),
-                        )
-                        .child(series_body),
-                ),
+    div()
+        .relative()
+        .p_4()
+        .rounded_lg()
+        .bg(cx.theme().secondary)
+        .border_1()
+        .border_color(cx.theme().border)
+        .child(
+            div()
+                .absolute()
+                .left_3()
+                .top_3()
+                .bottom_3()
+                .w(gpui_kit::px(3.))
+                .rounded_full()
+                .bg(cx.theme().primary),
+        )
+        .child(
+            div().pl_5().child(
+                v_flex()
+                    .gap_1()
+                    .child(
+                        div()
+                            .text_base()
+                            .font_semibold()
+                            .text_color(cx.theme().foreground)
+                            .child("Series in progress"),
+                    )
+                    .child(series_body),
             ),
-    );
+        )
+}
 
-    // Activity windows (retained below the fold, B6 A23): same bar
-    // rows, each section now in the shared panel chrome.
-    let monthly_section = v_flex()
+fn monthly_section(stats: &StatsSnapshot, cx: &mut App) -> impl IntoElement {
+    v_flex()
         .gap_2()
         .p_4()
         .rounded_lg()
@@ -528,9 +419,10 @@ pub(crate) fn render(stats: &StatsSnapshot, load: &LoadState, cx: &mut App) -> i
             "Entries played per month over the last 12 months.",
             cx,
         ))
-        .child(activity_rows(&stats.monthly_activity, cx));
-    page = page.child(monthly_section);
+        .child(activity_rows(&stats.monthly_activity, cx))
+}
 
+fn yearly_section(stats: &StatsSnapshot, cx: &mut App) -> impl IntoElement {
     let mut yearly_section = v_flex()
         .gap_2()
         .p_4()
@@ -548,8 +440,42 @@ pub(crate) fn render(stats: &StatsSnapshot, load: &LoadState, cx: &mut App) -> i
     } else {
         yearly_section = yearly_section.child(activity_rows(&stats.yearly_activity, cx));
     }
-    page = page.child(yearly_section);
+    yearly_section
+}
 
+/// Render the Statistics page from a computed snapshot.
+pub(crate) fn render(stats: &StatsSnapshot, load: &LoadState, cx: &mut App) -> impl IntoElement {
+    let mut page = v_flex().gap_4().p_6();
+    page = page.child(heading_block(
+        "YOUR ACTIVITY",
+        "Statistics",
+        "A clear view of what you have watched and how you watch it.",
+        cx,
+    ));
+    if *load == LoadState::Loading && stats.total_entries == 0 {
+        return page.child(loading_state("statistics", cx));
+    }
+    if stats.total_entries == 0 {
+        return page.child(empty_state_with_icon(
+            "No statistics yet",
+            "Play something through playr and your tracked watch time, completions and favourite genres will appear here.",
+            IconName::ChartColumn,
+            None,
+            cx,
+        ));
+    }
+    // Coverage panel (B7d/A23): see `coverage_panel`.
+    page = page.child(coverage_panel(stats, cx));
+    // Distinct state (b): history predates tracking; see `untracked_note`.
+    if stats.tracked_entries == 0 {
+        page = page.child(untracked_note(cx));
+    }
+    page = page.child(metric_cards(stats, cx));
+    page = page.child(breakdown_pair(stats, cx));
+    page = page.child(series_panel(stats, cx));
+    // Activity windows (retained below the fold, B6 A23).
+    page = page.child(monthly_section(stats, cx));
+    page = page.child(yearly_section(stats, cx));
     page
 }
 

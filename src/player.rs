@@ -19,7 +19,7 @@ use crate::util::{command_exists, describe};
 
 mod capture;
 
-pub(crate) use capture::PositionWatcher;
+pub(crate) use capture::{PositionWatcher, cleanup_ipc_session_dir, cleanup_ipc_socket};
 use capture::{capture_args, capture_socket_path, ipc_capture_path};
 
 /// Audio handling for a built player command: normal playback, or
@@ -84,6 +84,22 @@ pub struct PlayOptions<'a> {
     pub start_secs: Option<u64>,
     /// Position-capture socket path, when capturing.
     pub ipc_socket: Option<&'a Path>,
+}
+
+/// Options for [`Player::play_with_subtitle`]: target, extra arguments,
+/// audio mode, plan, and an optional external subtitle file.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SubtitlePlayOptions<'a> {
+    /// Media target passed last on the command line.
+    pub target: &'a str,
+    /// Extra player arguments, before the target.
+    pub extra: &'a [String],
+    /// Audio handling (see [`Audio`]).
+    pub audio: Audio,
+    /// Print ([`Plan::Print`]) or launch ([`Plan::Execute`]).
+    pub plan: Plan,
+    /// External subtitle file for `--sub-file`, when given.
+    pub subtitle: Option<&'a Path>,
 }
 
 /// A player command line: executable plus any fixed arguments.
@@ -164,7 +180,8 @@ impl Player {
         subtitle: Option<&Path>,
     ) -> Command {
         let mut command = self.base(audio, subtitle);
-        command.args(extra).arg(target);
+        command.args(extra);
+        push_target(&mut command, &self.bin, target);
         command
     }
 
@@ -180,23 +197,19 @@ impl Player {
         self.build_full(options)
     }
 
-    /// The default capture socket path: `playr-mpv-<pid>.sock` in the
-    /// system temp directory on Unix (mpv IPC socket, or the vlc RC
-    /// socket — the same path semantics apply per player), and the
-    /// named pipe `\\.\pipe\playr-mpv-<pid>` on Windows (mpv's
-    /// `--input-ipc-server` transport there). Callers pass it as
+    /// The default capture socket path (issue #119): a unique
+    /// `playr-mpv-<pid>-<seq>-<entropy>.sock` leaf inside a fresh private
+    /// `0700` per-session directory under `$XDG_RUNTIME_DIR` when valid,
+    /// otherwise under a fresh unique `0700` directory in the system temp
+    /// directory (Unix, mpv IPC socket or vlc RC socket — the same path
+    /// semantics apply per player); and a unique named pipe
+    /// `\\.\pipe\playr-mpv-<pid>-<nanos>-<seq>-<entropy>` on Windows
+    /// (mpv's `--input-ipc-server` transport there). Callers pass it as
     /// `ipc_socket` to [`Player::play_from`] to capture the playback
     /// position.
     #[must_use]
     pub fn default_ipc_socket_path() -> PathBuf {
-        #[cfg(windows)]
-        {
-            PathBuf::from(format!(r"\\.\pipe\playr-mpv-{}", std::process::id()))
-        }
-        #[cfg(not(windows))]
-        {
-            std::env::temp_dir().join(format!("playr-mpv-{}.sock", std::process::id()))
-        }
+        capture::default_ipc_socket_path()
     }
 
     fn build_full(&self, options: BuildOptions<'_>) -> Command {
@@ -207,7 +220,8 @@ impl Player {
         if let Some(socket) = options.ipc_socket {
             command.args(capture_args(&self.bin, socket));
         }
-        command.args(options.extra).arg(options.target);
+        command.args(options.extra);
+        push_target(&mut command, &self.bin, options.target);
         command
     }
 
@@ -257,7 +271,13 @@ impl Player {
     /// and [`Error::PlayerFailed`] when it exits non-zero; other spawn
     /// failures surface as [`Error::Io`].
     pub fn play(&self, target: &str, extra: &[String], audio: Audio, plan: Plan) -> Result<()> {
-        self.play_with_subtitle(target, extra, audio, plan, None)
+        self.play_with_subtitle(SubtitlePlayOptions {
+            target,
+            extra,
+            audio,
+            plan,
+            subtitle: None,
+        })
     }
 
     /// Run the player, resuming at `start_secs` when given (see
@@ -297,7 +317,13 @@ impl Player {
             start_secs: options.start_secs,
             ipc_socket: display_path.as_deref(),
         });
-        self.run(&mut command, options.plan, ipc_path.as_deref())
+        let result = self.run(&mut command, options.plan, ipc_path.as_deref());
+        if (display_path.is_none() || matches!(options.plan, Plan::Print))
+            && let Some(socket) = options.ipc_socket
+        {
+            cleanup_ipc_session_dir(socket);
+        }
+        result
     }
 
     /// Run the player and wait for it to finish, optionally showing
@@ -308,20 +334,13 @@ impl Player {
     /// Returns [`Error::PlayerMissing`] when the executable cannot be spawned
     /// and [`Error::PlayerFailed`] when it exits non-zero; other spawn
     /// failures surface as [`Error::Io`].
-    pub fn play_with_subtitle(
-        &self,
-        target: &str,
-        extra: &[String],
-        audio: Audio,
-        plan: Plan,
-        subtitle: Option<&Path>,
-    ) -> Result<()> {
+    pub fn play_with_subtitle(&self, options: SubtitlePlayOptions<'_>) -> Result<()> {
         self.play_from(PlayOptions {
-            target,
-            extra,
-            audio,
-            plan,
-            subtitle,
+            target: options.target,
+            extra: options.extra,
+            audio: options.audio,
+            plan: options.plan,
+            subtitle: options.subtitle,
             start_secs: None,
             ipc_socket: None,
         })
@@ -373,7 +392,7 @@ impl Player {
         let position = watcher.map(PositionWatcher::finish);
 
         if let Some(socket) = ipc_path {
-            let _ = std::fs::remove_file(socket);
+            cleanup_ipc_socket(socket);
         }
 
         match outcome {
@@ -385,6 +404,29 @@ impl Player {
             }),
         }
     }
+}
+
+/// Append the media target without letting a leading `-` be parsed as a
+/// player option. mpv and VLC accept `--` as end-of-options (verified
+/// mpv 0.42 and VLC 3.0.24); other players have no verified convention,
+/// so an option-like target is normalized to an absolute path.
+fn push_target(command: &mut Command, bin: &str, target: &str) {
+    if is_mpv_bin(bin) || is_vlc_bin(bin) {
+        command.arg("--").arg(target);
+    } else if target.starts_with('-') && target != "-" {
+        command.arg(normalized_target(target));
+    } else {
+        command.arg(target);
+    }
+}
+
+/// Make an option-like target non-option-like without touching the
+/// filesystem: an absolute path when possible, else a `./` prefix.
+fn normalized_target(target: &str) -> String {
+    std::path::absolute(target).map_or_else(
+        |_| format!("./{target}"),
+        |path| path.to_string_lossy().into_owned(),
+    )
 }
 
 /// Whether a binary name is mpv-like (suffix sniff used module-wide).
@@ -640,19 +682,58 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn default_capture_path_is_a_unix_socket_path() {
-        let path = Player::default_ipc_socket_path();
-        let name = path.file_name().expect("file name").to_string_lossy();
-        assert!(name.starts_with("playr-mpv-"), "{name}");
-        assert!(name.ends_with(".sock"), "{name}");
+    fn default_capture_path_uses_private_per_session_directory() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let first = Player::default_ipc_socket_path();
+        let second = Player::default_ipc_socket_path();
+        assert_ne!(first, second, "each endpoint must get a unique path");
+        assert_ne!(
+            first.parent(),
+            second.parent(),
+            "each endpoint must get a private session directory"
+        );
+        let predictable =
+            std::env::temp_dir().join(format!("playr-mpv-{}.sock", std::process::id()));
+        assert_ne!(first, predictable, "pid-only shared temp path must be gone");
+        for path in [&first, &second] {
+            let name = path.file_name().expect("file name").to_string_lossy();
+            assert!(name.starts_with("playr-mpv-"), "{name}");
+            assert!(name.ends_with(".sock"), "{name}");
+            let parent = path.parent().expect("socket parent");
+            assert_ne!(
+                parent,
+                std::env::temp_dir().as_path(),
+                "socket must not sit directly in shared temp"
+            );
+            let metadata = std::fs::symlink_metadata(parent).expect("private dir metadata");
+            assert!(metadata.file_type().is_dir(), "{}", parent.display());
+            assert!(!metadata.file_type().is_symlink(), "{}", parent.display());
+            assert_eq!(
+                metadata.permissions().mode() & 0o777,
+                0o700,
+                "{}",
+                parent.display()
+            );
+        }
+        cleanup_ipc_socket(&first);
+        cleanup_ipc_socket(&second);
+        assert!(
+            std::fs::symlink_metadata(first.parent().expect("parent")).is_err(),
+            "private session directory cleaned up"
+        );
     }
 
     #[cfg(windows)]
     #[test]
-    fn default_capture_path_is_a_windows_named_pipe() {
-        let path = Player::default_ipc_socket_path();
-        let text = path.to_string_lossy();
+    fn default_capture_path_is_a_unique_windows_named_pipe() {
+        let first = Player::default_ipc_socket_path();
+        let second = Player::default_ipc_socket_path();
+        assert_ne!(first, second, "named pipe names must not collide");
+        let text = first.to_string_lossy();
         assert!(text.starts_with(r"\\.\pipe\playr-mpv-"), "{text}");
+        let bare = format!(r"\\.\pipe\playr-mpv-{}", std::process::id());
+        assert_ne!(text, bare, "pid-only pipe name must be gone");
     }
 
     #[test]
@@ -789,5 +870,60 @@ mod tests {
         let args = describe(&player.build("media.m4a", &["--fs".to_string()], Audio::Only));
         assert!(args.contains("--no-video"));
         assert!(args.contains("--fs"));
+    }
+
+    fn command_args(command: &Command) -> Vec<String> {
+        command
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect()
+    }
+
+    #[test]
+    fn targets_follow_end_of_options_separator_or_are_normalized() {
+        let target = "-leading-dash.mkv";
+        for spec in ["mpv", "vlc", "cvlc"] {
+            let player = Player::parse(spec).expect("valid spec");
+            let direct = command_args(&player.build_with_subtitle(
+                target,
+                &["--fs".to_string()],
+                Audio::WithVideo,
+                None,
+            ));
+            assert_eq!(
+                direct
+                    .get(direct.len().saturating_sub(2))
+                    .map(String::as_str),
+                Some("--"),
+                "{spec} direct: {direct:?}"
+            );
+            assert_eq!(direct.last().map(String::as_str), Some(target), "{spec}");
+
+            let full = command_args(&player.build_full(BuildOptions {
+                target,
+                extra: &[],
+                audio: Audio::WithVideo,
+                subtitle: None,
+                start_secs: Some(12),
+                ipc_socket: None,
+            }));
+            assert_eq!(
+                full.get(full.len().saturating_sub(2)).map(String::as_str),
+                Some("--"),
+                "{spec} full: {full:?}"
+            );
+            assert_eq!(full.last().map(String::as_str), Some(target), "{spec}");
+        }
+
+        // Other players have no verified `--` convention: an option-like
+        // target is normalized to an absolute path instead.
+        let other = Player::parse("totem").expect("valid spec");
+        let normalized =
+            command_args(&other.build_with_subtitle(target, &[], Audio::WithVideo, None));
+        let last = normalized.last().expect("target arg");
+        assert!(!last.starts_with('-'), "normalized target: {last}");
+        assert!(Path::new(last).is_absolute(), "normalized target: {last}");
+        let plain = command_args(&other.build("media.mkv", &[], Audio::WithVideo));
+        assert_eq!(plain.last().map(String::as_str), Some("media.mkv"));
     }
 }

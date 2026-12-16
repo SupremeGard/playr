@@ -179,10 +179,7 @@ pub(crate) struct ProfileList {
 impl ProfileList {
     /// The entry for `slug`, if listed.
     #[must_use]
-    #[cfg_attr(
-        not(test),
-        allow(dead_code, reason = "used only by this module's unit tests")
-    )]
+    #[cfg(test)]
     pub fn get(&self, slug: &str) -> Option<&Profile> {
         self.profiles.iter().find(|profile| profile.slug == slug)
     }

@@ -36,6 +36,7 @@ pub(crate) mod moderation;
 pub(crate) mod moderation_provider;
 pub(crate) mod release;
 pub(crate) mod search;
+pub(crate) mod subprocess;
 pub(crate) mod tools;
 pub(crate) mod torrent;
 pub(crate) mod tvmaze;

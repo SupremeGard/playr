@@ -276,15 +276,39 @@ fn meta_row(meta: &[MetaEntry], cx: &mut App) -> impl IntoElement {
 /// below (B7c hero-DETAILS pattern), report as a ghost. Labels are
 /// caps-transformed at this call site; `play_button_label` stays
 /// sentence-case for its own tests.
-fn action_row(
-    media: &MediaRef,
+/// Inputs for the hero action row, bundled so the helper stays
+/// within the argument budget: the media, its watchlist state and
+/// play label, and the play/watchlist/report handlers.
+struct ActionRowInputs<'a> {
+    /// Title being acted on.
+    media: &'a MediaRef,
+    /// Whether the title is currently watchlisted.
     in_watchlist: bool,
-    play_label: &str,
-    on_play: &PlayHandler,
-    on_toggle_watchlist: &WatchlistHandler,
-    on_report: &ReportHandler,
-    cx: &mut App,
-) -> impl IntoElement {
+    /// Sentence-case play label (caps-transformed in the row).
+    play_label: &'a str,
+    /// Play handler.
+    on_play: &'a PlayHandler,
+    /// Watchlist-toggle handler.
+    on_toggle_watchlist: &'a WatchlistHandler,
+    /// Report-adult-content handler.
+    on_report: &'a ReportHandler,
+}
+
+fn action_row(inputs: &ActionRowInputs<'_>, cx: &mut App) -> impl IntoElement {
+    let ActionRowInputs {
+        media,
+        in_watchlist,
+        play_label,
+        on_play,
+        on_toggle_watchlist,
+        on_report,
+    } = inputs;
+    let media = *media;
+    let in_watchlist = *in_watchlist;
+    let play_label = *play_label;
+    let on_play = *on_play;
+    let on_toggle_watchlist = *on_toggle_watchlist;
+    let on_report = *on_report;
     let can_play = media.play_target.is_some();
     let play_media = media.clone();
     let play = on_play.clone();
@@ -328,25 +352,85 @@ fn action_row(
         )
 }
 
+/// Hero inputs shared by the info block and the flush hero wrapper,
+/// bundled so both helpers stay within the argument budget: the
+/// media/meta, watchlist+rating state, play label, and the
+/// play/watchlist/rate/report handlers (the same DTO+handler set
+/// `render` forwards verbatim).
+struct HeroInputs<'a> {
+    /// Title being detailed.
+    media: &'a MediaRef,
+    /// Ordered hero meta entries.
+    meta: &'a [MetaEntry],
+    /// Whether the title is currently watchlisted.
+    in_watchlist: bool,
+    /// Current like/dislike rating, if any.
+    rating: Option<RatingValue>,
+    /// Sentence-case play label (caps-transformed in the row).
+    play_label: &'a str,
+    /// Play handler.
+    on_play: &'a PlayHandler,
+    /// Watchlist-toggle handler.
+    on_toggle_watchlist: &'a WatchlistHandler,
+    /// Like/dislike handler.
+    on_rate: &'a RatingHandler,
+    /// Report-adult-content handler.
+    on_report: &'a ReportHandler,
+}
+
+/// One cast/director people line (label semibold, names at overview
+/// strength on the scrims).
+fn people_row(
+    label: &'static str,
+    people: &[String],
+    foreground: gpui_kit::Hsla,
+    cx: &mut App,
+) -> impl IntoElement {
+    h_flex()
+        .gap_1()
+        .flex_wrap()
+        .child(
+            div()
+                .text_sm()
+                .font_semibold()
+                .text_color(cx.theme().foreground)
+                .child(label),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .text_sm()
+                // Was muted_foreground; on the scrims the people
+                // line takes overview-strength fg.
+                .text_color(foreground.alpha(0.85))
+                .child(people.join(", ")),
+        )
+}
+
 /// Title + meta + overview + cast/director + actions block, anchored
 /// bottom-left over the hero artwork/scrims (B7e flush hero, both the
 /// artwork and no-art branches).
-#[expect(
-    clippy::too_many_arguments,
-    reason = "info_block is the hero bottom-left block: it forwards media/meta, watchlist+rating state, play label, and the play/watchlist/rate/report handlers verbatim from render_hero (same signature); shrink tracked by the size-budget.toml ratchet (scripts/size-budget.py)"
-)]
-fn info_block(
-    media: &MediaRef,
-    meta: &[MetaEntry],
-    in_watchlist: bool,
-    rating: Option<RatingValue>,
-    play_label: &str,
-    on_play: &PlayHandler,
-    on_toggle_watchlist: &WatchlistHandler,
-    on_rate: &RatingHandler,
-    on_report: &ReportHandler,
-    cx: &mut App,
-) -> impl IntoElement {
+fn info_block(inputs: &HeroInputs<'_>, cx: &mut App) -> impl IntoElement {
+    let HeroInputs {
+        media,
+        meta,
+        in_watchlist,
+        rating,
+        play_label,
+        on_play,
+        on_toggle_watchlist,
+        on_rate,
+        on_report,
+    } = inputs;
+    let media = *media;
+    let in_watchlist = *in_watchlist;
+    let rating = *rating;
+    let play_label = *play_label;
+    let on_play = *on_play;
+    let on_toggle_watchlist = *on_toggle_watchlist;
+    let on_rate = *on_rate;
+    let on_report = *on_report;
     let foreground = cx.theme().foreground;
     // B4 title measure: 44px bold (details.svg title font-size="44")
     // = rems(2.75) at the 16px base.
@@ -373,72 +457,35 @@ fn info_block(
     // empty elsewhere, so catalog pages show no director line).
     for (label, people) in [("Cast:", &media.cast), ("Director:", &media.director)] {
         if !people.is_empty() {
-            block = block.child(
-                h_flex()
-                    .gap_1()
-                    .flex_wrap()
-                    .child(
-                        div()
-                            .text_sm()
-                            .font_semibold()
-                            .text_color(cx.theme().foreground)
-                            .child(label),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .text_sm()
-                            // Was muted_foreground; on the scrims the
-                            // people line takes overview-strength fg.
-                            .text_color(foreground.alpha(0.85))
-                            .child(people.join(", ")),
-                    ),
-            );
+            block = block.child(people_row(label, people, foreground, cx));
         }
     }
     block
         .child(action_row(
-            media,
-            in_watchlist,
-            play_label,
-            on_play,
-            on_toggle_watchlist,
-            on_report,
+            &ActionRowInputs {
+                media,
+                in_watchlist,
+                play_label,
+                on_play,
+                on_toggle_watchlist,
+                on_report,
+            },
             cx,
         ))
         .child(rating_row(media, rating, on_rate, cx))
 }
 
-/// Flush full-bleed hero (B4 verdict, B7e): artwork (backdrop
-/// preferred over poster, as before — the poster now fills the hero
-/// instead of sitting in a side panel) or the designed
-/// gradient+watermark no-art fallback, under left/bottom scrims,
-/// with the info block anchored bottom-left. Layout and content are
-/// identical in both branches; only the background layer swaps.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "render_hero shares info_block's exact DTO+handler signature (media/meta, watchlist+rating, play label, play/watchlist/rate/report handlers) because only the background layer swaps between artwork and no-art branches; shrink tracked by the size-budget.toml ratchet (scripts/size-budget.py)"
-)]
-fn render_hero(
-    media: &MediaRef,
-    meta: &[MetaEntry],
-    in_watchlist: bool,
-    rating: Option<RatingValue>,
-    play_label: &str,
-    on_play: &PlayHandler,
-    on_toggle_watchlist: &WatchlistHandler,
-    on_rate: &RatingHandler,
-    on_report: &ReportHandler,
-    cx: &mut App,
-) -> impl IntoElement {
+/// Hero background layer: artwork (backdrop preferred over poster)
+/// covering the hero, or the designed gradient+watermark no-art
+/// fallback. Only this layer swaps between the two branches.
+fn hero_background_layer(media: &MediaRef, cx: &mut App) -> AnyElement {
     let foreground = cx.theme().foreground;
     let artwork = media
         .backdrop_path
         .as_ref()
         .or(media.poster_path.as_ref())
         .cloned();
-    let background_layer = artwork.map_or_else(
+    artwork.map_or_else(
         || {
             // No-artwork fallback (home-noart pattern): diagonal
             // sidebar→secondary gradient (135deg, as the Home hero
@@ -482,7 +529,41 @@ fn render_hero(
                 .object_fit(gpui_kit::ObjectFit::Cover)
                 .into_any_element()
         },
-    );
+    )
+}
+
+/// Hero scrims: left (90deg, HERO_SCRIM .88→.10) then bottom
+/// (180deg, transparent→.52), in their original stacking order.
+fn hero_scrims() -> Vec<AnyElement> {
+    vec![
+        div()
+            .absolute()
+            .inset_0()
+            .bg(gpui_kit::linear_gradient(
+                90.,
+                gpui_kit::linear_color_stop(rgb(HERO_SCRIM).alpha(HERO_SCRIM_LEFT_START_ALPHA), 0.),
+                gpui_kit::linear_color_stop(rgb(HERO_SCRIM).alpha(HERO_SCRIM_LEFT_END_ALPHA), 1.),
+            ))
+            .into_any_element(),
+        div()
+            .absolute()
+            .inset_0()
+            .bg(gpui_kit::linear_gradient(
+                180.,
+                gpui_kit::linear_color_stop(rgb(HERO_SCRIM).alpha(0.), 0.),
+                gpui_kit::linear_color_stop(rgb(HERO_SCRIM).alpha(HERO_SCRIM_BOTTOM_END_ALPHA), 1.),
+            ))
+            .into_any_element(),
+    ]
+}
+
+/// Flush full-bleed hero (B4 verdict, B7e): artwork (backdrop
+/// preferred over poster, as before — the poster now fills the hero
+/// instead of sitting in a side panel) or the designed
+/// gradient+watermark no-art fallback, under left/bottom scrims,
+/// with the info block anchored bottom-left. Layout and content are
+/// identical in both branches; only the background layer swaps.
+fn render_hero(inputs: &HeroInputs<'_>, cx: &mut App) -> impl IntoElement {
     div()
         // B4 hero measure: the details.svg hero rect is 340px tall
         // = rems(21.25) at the 16px base (drawn inset there; the
@@ -505,55 +586,13 @@ fn render_hero(
         .justify_end()
         .min_h(gpui_kit::rems(21.25))
         .overflow_hidden()
-        .child(background_layer)
-        // Left scrim (90deg): HERO_SCRIM .88→.10 (two-stop API; the
-        // frame's .58 mid stop has no GPUI equivalent).
-        .child(
-            div()
-                .absolute()
-                .inset_0()
-                .bg(gpui_kit::linear_gradient(
-                    90.,
-                    gpui_kit::linear_color_stop(
-                        rgb(HERO_SCRIM).alpha(HERO_SCRIM_LEFT_START_ALPHA),
-                        0.,
-                    ),
-                    gpui_kit::linear_color_stop(
-                        rgb(HERO_SCRIM).alpha(HERO_SCRIM_LEFT_END_ALPHA),
-                        1.,
-                    ),
-                )),
-        )
-        // Bottom scrim (180deg): transparent→.52.
-        .child(
-            div()
-                .absolute()
-                .inset_0()
-                .bg(gpui_kit::linear_gradient(
-                    180.,
-                    gpui_kit::linear_color_stop(rgb(HERO_SCRIM).alpha(0.), 0.),
-                    gpui_kit::linear_color_stop(
-                        rgb(HERO_SCRIM).alpha(HERO_SCRIM_BOTTOM_END_ALPHA),
-                        1.,
-                    ),
-                )),
-        )
+        .child(hero_background_layer(inputs.media, cx))
+        .children(hero_scrims())
         .child(
             v_flex()
                 .relative()
                 .p_8()
-                .child(info_block(
-                    media,
-                    meta,
-                    in_watchlist,
-                    rating,
-                    play_label,
-                    on_play,
-                    on_toggle_watchlist,
-                    on_rate,
-                    on_report,
-                    cx,
-                )),
+                .child(info_block(inputs, cx)),
         )
 }
 
@@ -570,44 +609,10 @@ pub(crate) struct EpisodeRenderData<'a> {
     pub(crate) thumbnails: &'a HashMap<(u32, u32), PathBuf>,
 }
 
-/// Render details for `media` (`None` → empty state).
-// DTO + handler params are passed directly (see home.rs rationale).
-// The resume map is the app-built std `HashMap` (history_service), not a
-// caller-chosen hasher, hence the implicit-hasher allowance.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "DTO+handler params passed directly (see home.rs rationale): media/episodes DTOs, resume map, collections and inputs, plus collection/play/watchlist/rate/report handlers; resume_positions is the std HashMap built by history_service::resume_positions_from_items, not a caller-chosen hasher; shrink tracked by the size-budget.toml ratchet (scripts/size-budget.py)"
-)]
-pub(crate) fn render(
-    media: Option<&MediaRef>,
-    in_watchlist: bool,
-    rating: Option<RatingValue>,
-    local_copy: Option<&str>,
-    episodes: Option<&SeriesEpisodes>,
-    episodes_loading: bool,
-    episodes_error: Option<&str>,
-    episode_data: &EpisodeRenderData<'_>,
-    collections: &[Collection],
-    collection_new_name_input: &Entity<InputState>,
-    on_collection: &CollectionActionHandler,
-    on_play: PlayHandler,
-    on_toggle_watchlist: WatchlistHandler,
-    on_rate: RatingHandler,
-    on_report: ReportHandler,
-    cx: &mut App,
-) -> impl IntoElement {
-    let Some(media) = media else {
-        // No hero without a title: the empty state keeps the plain
-        // padded page (B7e flush restructure applies only to `Some`).
-        return v_flex().gap_4().p_6().child(empty_state_with_icon(
-            "No title selected",
-            "Open a movie or series from Home, Explore or Search to see its details here.",
-            IconName::Clapperboard,
-            None,
-            cx,
-        ));
-    };
-
+/// Ordered hero meta entries for `media`, in [`render`]'s build
+/// order (source · year · kind · episode · quality · seeds ·
+/// rating · genres). Pure.
+fn build_meta(media: &MediaRef) -> Vec<MetaEntry> {
     let mut meta = vec![MetaEntry::Text(media.source_label.clone())];
     if let Some(year) = media.year {
         meta.push(MetaEntry::Text(year.to_string()));
@@ -628,31 +633,55 @@ pub(crate) fn render(
     if !media.genres.is_empty() {
         meta.push(MetaEntry::Text(media.genres.join(", ")));
     }
+    meta
+}
 
-    let play_label = play_button_label(resume_position(
-        episode_data.resume_positions,
-        media.episode_label.as_deref(),
-    ));
+/// Inputs for the below-hero details body, bundled so the helper
+/// stays within the argument budget: the media, its local-copy /
+/// episode state, the collections section inputs, and the
+/// collection/play handlers.
+struct DetailsBodyInputs<'a> {
+    /// Title being detailed.
+    media: &'a MediaRef,
+    /// Confirmed local-copy path, when any.
+    local_copy: Option<&'a str>,
+    /// Loaded series episodes, when any.
+    episodes: Option<&'a SeriesEpisodes>,
+    /// Episodes fetch in flight.
+    episodes_loading: bool,
+    /// Episodes fetch failure note, when any.
+    episodes_error: Option<&'a str>,
+    /// Precomputed per-episode resume/thumbnail data.
+    episode_data: &'a EpisodeRenderData<'a>,
+    /// User collections for the membership section.
+    collections: &'a [Collection],
+    /// Retained new-collection name input.
+    collection_new_name_input: &'a Entity<InputState>,
+    /// Collection-action handler.
+    on_collection: &'a CollectionActionHandler,
+    /// Play handler (episode rows).
+    on_play: &'a PlayHandler,
+}
 
-    // Flush hero (B7e, B7c home pattern): the outer column carries
-    // no page padding so the hero spans the full content width;
-    // everything below it sits in one padded inner column.
-    let mut page = v_flex().gap_4();
-    let mut body = v_flex().gap_4().px_6().pb_6();
-
-    page = page.child(render_hero(
+/// Below-hero body (one padded inner column): playable-source and
+/// local-copy notes, the collections section, the episodes section
+/// for series kinds, and the closing provenance note — in the
+/// original order.
+fn details_body(inputs: &DetailsBodyInputs<'_>, cx: &mut App) -> impl IntoElement {
+    let DetailsBodyInputs {
         media,
-        &meta,
-        in_watchlist,
-        rating,
-        &play_label,
-        &on_play,
-        &on_toggle_watchlist,
-        &on_rate,
-        &on_report,
-        cx,
-    ));
-
+        local_copy,
+        episodes,
+        episodes_loading,
+        episodes_error,
+        episode_data,
+        collections,
+        collection_new_name_input,
+        on_collection,
+        on_play,
+    } = inputs;
+    let media = *media;
+    let mut body = v_flex().gap_4().px_6().pb_6();
     if media.play_target.is_none() {
         body = body.child(
             div()
@@ -683,12 +712,14 @@ pub(crate) fn render(
         MediaKind::Series | MediaKind::Season | MediaKind::Episode
     ) {
         body = body.child(render_episodes(
-            media,
-            episodes,
-            episodes_loading,
-            episodes_error,
-            episode_data,
-            &on_play,
+            &EpisodesInputs {
+                media,
+                episodes: *episodes,
+                loading: *episodes_loading,
+                error: *episodes_error,
+                episode_data,
+                on_play,
+            },
             cx,
         ));
     }
@@ -698,7 +729,114 @@ pub(crate) fn render(
             .text_color(cx.theme().muted_foreground)
             .child("Episode lists, watched status and next episode come from your play history and TVMaze."),
     );
-    page.child(body)
+    body
+}
+
+/// Inputs for [`render`], bundled so the page entry point stays
+/// within the argument budget: the selected media and its local-copy,
+/// rating and episode state, the precomputed episode render data, the
+/// collections section inputs, and the shell-owned handlers.
+pub(crate) struct DetailsRenderInputs<'a> {
+    /// Selected title, if any.
+    pub(crate) media: Option<&'a MediaRef>,
+    /// Whether `media` is currently watchlisted.
+    pub(crate) in_watchlist: bool,
+    /// Current like/dislike rating, if any.
+    pub(crate) rating: Option<RatingValue>,
+    /// Confirmed local-copy path, when any.
+    pub(crate) local_copy: Option<&'a str>,
+    /// Loaded series episodes, when any.
+    pub(crate) episodes: Option<&'a SeriesEpisodes>,
+    /// Episodes fetch in flight.
+    pub(crate) episodes_loading: bool,
+    /// Episodes fetch failure note, when any.
+    pub(crate) episodes_error: Option<&'a str>,
+    /// Precomputed per-episode resume/thumbnail data.
+    pub(crate) episode_data: &'a EpisodeRenderData<'a>,
+    /// User collections for the membership section.
+    pub(crate) collections: &'a [Collection],
+    /// Retained new-collection name input.
+    pub(crate) collection_new_name_input: &'a Entity<InputState>,
+    /// Collection-action handler.
+    pub(crate) on_collection: &'a CollectionActionHandler,
+    /// Play handler (episode rows).
+    pub(crate) on_play: PlayHandler,
+    /// Watchlist-toggle handler.
+    pub(crate) on_toggle_watchlist: WatchlistHandler,
+    /// Like/dislike handler.
+    pub(crate) on_rate: RatingHandler,
+    /// Report-adult-content handler.
+    pub(crate) on_report: ReportHandler,
+}
+
+/// Render details for `media` (`None` → empty state).
+pub(crate) fn render(inputs: &DetailsRenderInputs<'_>, cx: &mut App) -> impl IntoElement {
+    let media = inputs.media;
+    let in_watchlist = inputs.in_watchlist;
+    let rating = inputs.rating;
+    let local_copy = inputs.local_copy;
+    let episodes = inputs.episodes;
+    let episodes_loading = inputs.episodes_loading;
+    let episodes_error = inputs.episodes_error;
+    let episode_data = inputs.episode_data;
+    let collections = inputs.collections;
+    let collection_new_name_input = inputs.collection_new_name_input;
+    let on_collection = inputs.on_collection;
+    let on_play = &inputs.on_play;
+    let on_toggle_watchlist = &inputs.on_toggle_watchlist;
+    let on_rate = &inputs.on_rate;
+    let on_report = &inputs.on_report;
+    let Some(media) = media else {
+        // No hero without a title: the empty state keeps the plain
+        // padded page (B7e flush restructure applies only to `Some`).
+        return v_flex().gap_4().p_6().child(empty_state_with_icon(
+            "No title selected",
+            "Open a movie or series from Home, Explore or Search to see its details here.",
+            IconName::Clapperboard,
+            None,
+            cx,
+        ));
+    };
+
+    let meta = build_meta(media);
+    let play_label = play_button_label(resume_position(
+        episode_data.resume_positions,
+        media.episode_label.as_deref(),
+    ));
+
+    // Flush hero (B7e, B7c home pattern): the outer column carries
+    // no page padding so the hero spans the full content width;
+    // everything below it sits in one padded inner column.
+    let page = v_flex().gap_4();
+    let page = page.child(render_hero(
+        &HeroInputs {
+            media,
+            meta: &meta,
+            in_watchlist,
+            rating,
+            play_label: &play_label,
+            on_play,
+            on_toggle_watchlist,
+            on_rate,
+            on_report,
+        },
+        cx,
+    ));
+    page.child(details_body(
+        &DetailsBodyInputs {
+            media,
+            local_copy,
+            episodes,
+            episodes_loading,
+            episodes_error,
+            episode_data,
+            collections,
+            collection_new_name_input,
+            on_collection,
+            on_play,
+        },
+        cx,
+    ))
 }
 
 /// The playable ref for one episode of `media`'s series.
@@ -897,16 +1035,40 @@ fn next_up_label(season: u32, episode: u32, title: Option<&str>) -> String {
     )
 }
 
-/// Seasons/episodes section for series details.
-fn render_episodes(
-    media: &MediaRef,
-    episodes: Option<&SeriesEpisodes>,
+/// Inputs for the seasons/episodes section, bundled so the helper
+/// stays within the argument budget: the series media, its loaded
+/// episodes and fetch state, the per-episode render data, and the
+/// play handler.
+struct EpisodesInputs<'a> {
+    /// Series media (playable-source check for episode Play).
+    media: &'a MediaRef,
+    /// Loaded series episodes, when any.
+    episodes: Option<&'a SeriesEpisodes>,
+    /// Episodes fetch in flight.
     loading: bool,
-    error: Option<&str>,
-    episode_data: &EpisodeRenderData<'_>,
-    on_play: &PlayHandler,
-    cx: &mut App,
-) -> impl IntoElement {
+    /// Episodes fetch failure note, when any.
+    error: Option<&'a str>,
+    /// Precomputed per-episode resume/thumbnail data.
+    episode_data: &'a EpisodeRenderData<'a>,
+    /// Play handler for episode/next-up actions.
+    on_play: &'a PlayHandler,
+}
+
+/// Seasons/episodes section for series details.
+fn render_episodes(inputs: &EpisodesInputs<'_>, cx: &mut App) -> impl IntoElement {
+    let EpisodesInputs {
+        media,
+        episodes,
+        loading,
+        error,
+        episode_data,
+        on_play,
+    } = inputs;
+    let media = *media;
+    let episodes = *episodes;
+    let loading = *loading;
+    let error = *error;
+    let on_play = *on_play;
     let mut section = v_flex().gap_3();
     section = section.child(
         div()

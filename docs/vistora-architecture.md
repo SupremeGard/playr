@@ -107,11 +107,32 @@ src/vistora/
 ├── mod.rs            bootstrap: application(), init, theme, keybindings, window
 ├── theme.rs          VISTORA palette -> Theme::update (the only rgb() site)
 ├── navigation.rs     Page enum, actions!, key contexts
-├── app.rs            VistoraView (22 top-level fields: page/tasks/status + extracted `*_ctl` cluster states; GPUI-spawning methods remain on the shell)
-├── *_state.rs        12 extracted cluster-state modules + player_snapshot.rs
-├── components/       sidebar.rs topbar.rs poster_card.rs poster_row.rs states.rs
-├── pages/            home.rs explore.rs search.rs details.rs
-│                     watchlist.rs history.rs library.rs settings.rs + settings/
+├── app.rs            VistoraView (shell fields + extracted `*_ctl` cluster states), PageHandlers and root Render
+├── app_boot.rs       input/form constructors, controller-state construction and boot sequence (issue #126)
+├── app_events.rs     shell events, keyboard/pointer routing, fullscreen sync, navigation and palette (issue #126)
+├── app_handlers.rs   page/shell handler builders (issue #126)
+├── app_helpers.rs    pure shell helpers (issue #126)
+├── app_loading.rs    search, catalog/library loads, details hydration and collection actions (issue #126)
+├── app_persistence.rs off-thread user-action persistence helpers (issue #112)
+├── app_playback.rs   playback routing, serve/remux/embedded-session lifecycle and external handoff (issue #126)
+├── app_player.rs     player commands, IPC/polling, snapshots, Up-Next and episode navigation (issue #126)
+├── app_profiles.rs   profiles, PIN gate/panel, settings seeding and storage actions (issue #126)
+├── app_render.rs     page-render shell methods (issue #126)
+├── accessors.rs      test-accessor getters (issue #104)
+├── persistence.rs    coalescing off-thread persistence queue (issue #112)
+├── player_snapshot.rs  bridge player snapshot parse/reconcile + gesture dedup
+├── player_shell/     player shell state slices: autoplay, chrome, fallback, fullscreen, prefs, snapshot (issue #99)
+├── state/            13 extracted cluster-state modules (`*_state.rs`, issue #127):
+│                     collections_state.rs details_state.rs explore_state.rs
+│                     history_state.rs home_state.rs library_state.rs
+│                     palette_state.rs player_ui_state.rs profiles_state.rs
+│                     search_state.rs settings_form_state.rs trending_state.rs
+│                     watchlist_state.rs
+├── components/       collections.rs command_palette.rs filter_bar.rs page_chrome.rs
+│                     poster_card.rs poster_row.rs sidebar.rs states.rs topbar.rs
+├── pages/            home.rs explore.rs search.rs details.rs collection.rs
+│                     watchlist.rs history.rs library.rs statistics.rs
+│                     settings.rs + settings/, player.rs + player_*.rs
 └── services/         mod.rs (domain groups + compatibility aliases, issue #105)
     ├── dto.rs             MediaRef/MediaKind/ExternalIds/kind_label_for,
     │                      ProfileContext, profile_scoped_path

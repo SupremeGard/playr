@@ -12,6 +12,8 @@ use std::time::SystemTime;
 
 use tracing::debug;
 
+use crate::release::is_preview_stem;
+
 /// How deep the walk descends; guards against symlink-heavy trees.
 const MAX_DEPTH: usize = 8;
 
@@ -313,15 +315,14 @@ pub(crate) fn list_scanned_with_progress(
             return None;
         }
         if dir.is_dir() {
-            if !walk_scanned(
-                dir,
-                0,
-                &mut files,
-                &mut report,
-                &mut progress,
+            let mut state = ScanWalkState {
+                files: &mut files,
+                report: &mut report,
+                progress: &mut progress,
                 should_cancel,
                 on_progress,
-            ) {
+            };
+            if !walk_scanned(dir, 0, &mut state) {
                 return None;
             }
         } else {
@@ -340,40 +341,48 @@ pub(crate) fn list_scanned_with_progress(
     Some((unique, report))
 }
 
+/// Mutable scan accumulation state threaded through [`walk_scanned`],
+/// bundled so the recursive walk stays within the argument budget.
+struct ScanWalkState<'a> {
+    /// Video files discovered so far.
+    files: &'a mut Vec<ScannedFile>,
+    /// Scan report gaps.
+    report: &'a mut ScanReport,
+    /// Running progress counts.
+    progress: &'a mut ScanProgress,
+    /// Cooperative cancellation probe.
+    should_cancel: &'a dyn Fn() -> bool,
+    /// Progress observer.
+    on_progress: &'a dyn Fn(ScanProgress),
+}
+
 /// Recursive core of [`list_scanned_with_progress`]; `false` means
 /// cancellation was requested and the caller must abandon the scan.
 /// Mirrors [`walk`]'s rules exactly (hidden/depth/unreadable handling
 /// and report notes) and additionally captures per-file metadata.
-fn walk_scanned(
-    dir: &Path,
-    depth: usize,
-    files: &mut Vec<ScannedFile>,
-    report: &mut ScanReport,
-    progress: &mut ScanProgress,
-    should_cancel: &dyn Fn() -> bool,
-    on_progress: &dyn Fn(ScanProgress),
-) -> bool {
-    if should_cancel() {
+fn walk_scanned(dir: &Path, depth: usize, state: &mut ScanWalkState<'_>) -> bool {
+    if (state.should_cancel)() {
         return false;
     }
     if depth > MAX_DEPTH {
-        report.depth_capped = true;
+        state.report.depth_capped = true;
         return true;
     }
     let Ok(entries) = fs::read_dir(dir) else {
         debug!(path = %dir.display(), "library directory not readable; skipping");
-        report.note_unreadable(dir.to_path_buf());
+        state.report.note_unreadable(dir.to_path_buf());
         return true;
     };
-    progress.dirs_seen += 1;
-    on_progress(*progress);
+    state.progress.dirs_seen += 1;
+    let progress = *state.progress;
+    (state.on_progress)(progress);
     for entry in entries {
-        if should_cancel() {
+        if (state.should_cancel)() {
             return false;
         }
         let Ok(entry) = entry else {
             debug!(path = %dir.display(), "unreadable library entry; skipping");
-            report.note_unreadable(dir.to_path_buf());
+            state.report.note_unreadable(dir.to_path_buf());
             continue;
         };
         let name = entry.file_name();
@@ -382,34 +391,27 @@ fn walk_scanned(
         }
         let Ok(kind) = entry.file_type() else {
             debug!(path = %entry.path().display(), "unreadable library file type; skipping");
-            report.note_unreadable(entry.path());
+            state.report.note_unreadable(entry.path());
             continue;
         };
         let path = entry.path();
         if kind.is_dir() {
-            if !walk_scanned(
-                &path,
-                depth + 1,
-                files,
-                report,
-                progress,
-                should_cancel,
-                on_progress,
-            ) {
+            if !walk_scanned(&path, depth + 1, state) {
                 return false;
             }
         } else if kind.is_file() && is_video(&path) {
             let metadata = fs::metadata(&path).ok();
             let modified = metadata.as_ref().and_then(|meta| meta.modified().ok());
             let size = metadata.map(|meta| meta.len());
-            files.push(ScannedFile {
+            state.files.push(ScannedFile {
                 key: dedup_key(&path),
                 path,
                 modified,
                 size,
             });
-            progress.files_seen += 1;
-            on_progress(*progress);
+            state.progress.files_seen += 1;
+            let progress = *state.progress;
+            (state.on_progress)(progress);
         }
     }
     true
@@ -529,97 +531,6 @@ fn is_video(path: &Path) -> bool {
                 .iter()
                 .any(|known| extension.eq_ignore_ascii_case(known))
         })
-}
-
-/// File-stem tokens advertising a trailer/sample/teaser/proof/preview
-/// rather than the film itself. A downloaded `Movie.Trailer.mkv` is not
-/// the film, so [`list`] hides it and [`search`] demotes it.
-const PREVIEW_TOKENS: &[&str] = &[
-    "sample", "samples", "trailer", "trailers", "teaser", "teasers", "proof", "proofs", "preview",
-    "previews",
-];
-
-/// Whether `token` (already normalised) is release junk with no title
-/// meaning (year, resolution, codec, episode code). Used only by
-/// [`is_preview_stem`]'s title-start guard.
-fn is_release_junk_token(token: &str) -> bool {
-    if token.bytes().all(|byte| byte.is_ascii_digit()) {
-        return true;
-    }
-    if token.len() > 1
-        && token.ends_with('p')
-        && token[..token.len() - 1]
-            .bytes()
-            .all(|byte| byte.is_ascii_digit())
-    {
-        return true;
-    }
-    if let Some(rest) = token.strip_prefix('s') {
-        let all_digits =
-            |text: &str| !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit());
-        if all_digits(rest) {
-            return true;
-        }
-        if let Some((season_digits, episode_digits)) = rest.split_once('e') {
-            return all_digits(season_digits) && all_digits(episode_digits);
-        }
-    }
-    token
-        .strip_prefix('e')
-        .is_some_and(|rest| !rest.is_empty() && rest.bytes().all(|byte| byte.is_ascii_digit()))
-        || matches!(
-            token,
-            "4k" | "uhd"
-                | "bluray"
-                | "brrip"
-                | "bdrip"
-                | "dvdrip"
-                | "webrip"
-                | "web"
-                | "hdtv"
-                | "x264"
-                | "x265"
-                | "h264"
-                | "h265"
-                | "hevc"
-                | "aac"
-                | "ac3"
-                | "dts"
-                | "proper"
-                | "repack"
-        )
-}
-
-/// Whether a file stem advertises a preview. Whole tokens only.
-/// Title-start guard: a sole marker in first position followed by at
-/// least two further title tokens reads as part of the title itself, so
-/// `Trailer Park Boys S01E01.mkv` stays a real episode while
-/// `Movie.Trailer.mkv`, `Sample.mkv` and `Trailer.2024.1080p.mkv` are
-/// previews. A genuine film literally titled e.g. `Sample People`
-/// (marker + one title token) is still classified as a preview — a
-/// deliberate, documented trade-off.
-fn is_preview_stem(stem: &str) -> bool {
-    let normalized = crate::util::normalize(stem);
-    let tokens: Vec<&str> = normalized.split_whitespace().collect();
-    let markers: Vec<usize> = tokens
-        .iter()
-        .enumerate()
-        .filter(|(_, token)| PREVIEW_TOKENS.contains(token))
-        .map(|(index, _)| index)
-        .collect();
-    if markers.is_empty() {
-        return false;
-    }
-    if markers == [0] {
-        let title_tokens_after = tokens[1..]
-            .iter()
-            .filter(|token| !is_release_junk_token(token))
-            .count();
-        if title_tokens_after >= 2 {
-            return false;
-        }
-    }
-    true
 }
 
 /// Whether `path`'s stem advertises a preview (see [`is_preview_stem`]).

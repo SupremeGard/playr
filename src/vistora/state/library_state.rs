@@ -5,9 +5,9 @@
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use super::components::states::LoadState;
-use super::services::MediaRef;
-use super::services::library_service;
+use super::super::components::states::LoadState;
+use super::super::services::MediaRef;
+use super::super::services::library_service;
 
 /// Whether a library scan captured at `captured` still owns the
 /// library page. Every `load_library` start bumps `library_generation`

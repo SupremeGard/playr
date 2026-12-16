@@ -48,13 +48,16 @@
 //! explicitly; `playr doctor` only reports.
 
 use std::fs;
-use std::io::Read as _;
+use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use sha2::{Digest, Sha256};
 
 use crate::error::{Error, Result};
-use crate::util::command_exists;
+use crate::subprocess::{self, Bounds, Capture};
+use crate::util::{command_exists, unique_temp_path};
 
 /// Pinned yt-dlp release. SHA-256 values below are from upstream's
 /// `SHA2-256SUMS` asset for this release (downloaded and cross-checked
@@ -471,10 +474,12 @@ pub(crate) fn provisioned_path(tool: Tool, dir: &Path) -> Option<PathBuf> {
 
 /// Lowercase hex SHA-256 of `bytes`.
 #[must_use]
-#[allow(
-    dead_code,
-    reason = "test fixture helper: production code hashes files via sha256_file; \
-              this in-memory form pins the known-answer vectors in tests"
+#[cfg_attr(
+    not(feature = "vistora"),
+    allow(
+        dead_code,
+        reason = "only the feature-gated Vistora artwork cache hashes in-memory bytes in production (artwork_service::local_path_for); CLI-only builds reach this only from tests, which pin the known-answer vectors"
+    )
 )]
 pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
     hex_string(&Sha256::digest(bytes))
@@ -532,24 +537,136 @@ fn install_verified_file(
     copy_installed_file(tool, src, dest)
 }
 
-/// Copy `src` to `dest` via a staging name beside `dest`, chmod
-/// `0o755` on Unix, then rename into place (so `dest` never holds a
-/// partial file).
-fn copy_installed_file(tool: Tool, src: &Path, dest: &Path) -> Result<PathBuf> {
-    let staging = dest.with_file_name(format!(
-        "{}.installing",
-        dest.file_name().map_or_else(
-            || tool.name().to_string(),
-            |n| n.to_string_lossy().into_owned()
-        )
-    ));
-    fs::copy(src, &staging)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        fs::set_permissions(&staging, fs::Permissions::from_mode(0o755))?;
+/// Process-wide sequence for unique provisioning temp paths (issue #111):
+/// every temp file/dir claims the next value so concurrent operations in
+/// this process use distinct leaves even within one clock tick.
+static PROVISION_TEMP_COUNTER: AtomicUsize = AtomicUsize::new(0);
+
+/// Maximum number of entries accepted from an extracted tool archive.
+const MAX_EXTRACTED_ENTRIES: usize = 10_000;
+
+/// Maximum total regular-file bytes accepted from an extracted tool archive.
+const MAX_EXTRACTED_BYTES: u64 = 1024 * 1024 * 1024;
+
+/// Limits applied to the tree unpacked from a tool archive.
+#[derive(Debug, Clone, Copy)]
+struct ExtractLimits {
+    max_entries: usize,
+    max_bytes: u64,
+}
+
+impl Default for ExtractLimits {
+    fn default() -> Self {
+        Self {
+            max_entries: MAX_EXTRACTED_ENTRIES,
+            max_bytes: MAX_EXTRACTED_BYTES,
+        }
     }
-    fs::rename(&staging, dest)?;
+}
+
+/// Fresh unique sibling path for `target` using the shared atomic-write
+/// naming strategy (pid + nanos + counter).
+fn next_provision_temp_path(target: &Path) -> PathBuf {
+    let seq = PROVISION_TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |duration| duration.as_nanos());
+    unique_temp_path(target, std::process::id(), nanos, seq)
+}
+
+/// Create a fresh unique temp file beside `target` with `create_new`
+/// (so a pre-planted symlink or file at a guessed name is never followed
+/// or truncated) and `0600` on Unix. Retries bounded on collision.
+fn create_unique_temp_file(target: &Path) -> std::io::Result<(PathBuf, fs::File)> {
+    let mut last_error: Option<std::io::Error> = None;
+    for _ in 0..16 {
+        let path = next_provision_temp_path(target);
+        let mut options = fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt as _;
+            options.mode(0o600);
+        }
+        match options.open(&path) {
+            Ok(file) => return Ok((path, file)),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                last_error = Some(error);
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    Err(last_error.unwrap_or_else(|| {
+        std::io::Error::new(
+            std::io::ErrorKind::AlreadyExists,
+            "could not allocate a unique provisioning temp file",
+        )
+    }))
+}
+
+/// Create a fresh unique temp directory beside `target` with an exclusive
+/// `mkdir` (`0700` on Unix), retrying bounded on collision.
+fn create_unique_temp_dir(target: &Path) -> std::io::Result<PathBuf> {
+    let mut last_error: Option<std::io::Error> = None;
+    for _ in 0..16 {
+        let path = next_provision_temp_path(target);
+        let mut builder = fs::DirBuilder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt as _;
+            builder.mode(0o700);
+        }
+        match builder.create(&path) {
+            Ok(()) => return Ok(path),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                last_error = Some(error);
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    Err(last_error.unwrap_or_else(|| {
+        std::io::Error::new(
+            std::io::ErrorKind::AlreadyExists,
+            "could not allocate a unique provisioning temp directory",
+        )
+    }))
+}
+
+/// Copy `src` to `dest` via a unique staging name beside `dest` created
+/// with `create_new` (no symlink following), chmod `0o755` on Unix, then
+/// rename into place (so `dest` never holds a partial file).
+fn copy_installed_file(tool: Tool, src: &Path, dest: &Path) -> Result<PathBuf> {
+    let dir = dest
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let file_name = dest.file_name().map_or_else(
+        || tool.name().to_string(),
+        |name| name.to_string_lossy().into_owned(),
+    );
+    let staging_target = dir.join(format!("{file_name}.installing"));
+    let (staging, mut output) = create_unique_temp_file(&staging_target)?;
+    let copy_result = (|| -> std::io::Result<()> {
+        let mut input = fs::File::open(src)?;
+        std::io::copy(&mut input, &mut output)?;
+        output.flush()?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            output.set_permissions(fs::Permissions::from_mode(0o755))?;
+        }
+        Ok(())
+    })();
+    if let Err(error) = copy_result {
+        drop(output);
+        let _ = fs::remove_file(&staging);
+        return Err(Error::Io(error));
+    }
+    drop(output);
+    if let Err(error) = fs::rename(&staging, dest) {
+        let _ = fs::remove_file(&staging);
+        return Err(Error::Io(error));
+    }
     Ok(dest.to_path_buf())
 }
 
@@ -574,13 +691,18 @@ fn tar_extract_flag(file_name: &str, archive_path: &Path) -> &'static str {
 
 /// Full `tar` extraction argv (after the program name) for `archive`
 /// extracted into `dest_dir`: the extension-derived flag (which
-/// carries its own `f`), the archive path, then `-C <dest_dir>`.
-/// Pure: the extension dispatch is unit-tested without invoking `tar`.
+/// carries its own `f` and consumes the archive path immediately after
+/// it), restrictive ownership/permission flags accepted by both GNU tar
+/// and bsdtar (`--no-same-owner`, `--no-same-permissions`; verified
+/// GNU tar 1.35), then `-C <dest_dir>`. Pure: the extension dispatch is
+/// unit-tested without invoking `tar`.
 #[must_use]
 fn tar_extract_args(file_name: &str, archive: &Path, dest_dir: &Path) -> Vec<String> {
     vec![
         tar_extract_flag(file_name, archive).to_string(),
         archive.to_string_lossy().into_owned(),
+        "--no-same-owner".to_string(),
+        "--no-same-permissions".to_string(),
         "-C".to_string(),
         dest_dir.to_string_lossy().into_owned(),
     ]
@@ -611,9 +733,13 @@ fn find_tool_binary(root: &Path, tool: Tool) -> Option<PathBuf> {
         let mut paths: Vec<PathBuf> = entries.flatten().map(|entry| entry.path()).collect();
         paths.sort();
         for path in paths {
-            if path.is_dir() {
+            let Ok(metadata) = fs::symlink_metadata(&path) else {
+                continue;
+            };
+            let file_type = metadata.file_type();
+            if file_type.is_dir() {
                 stack.push(path);
-            } else if path.is_file()
+            } else if file_type.is_file()
                 && path.file_name().is_some_and(|name| {
                     wanted
                         .iter()
@@ -701,19 +827,70 @@ fn install_from_archive_with_spec(
         return Err(Error::ToolChecksumMismatch { tool: tool.name() });
     }
     fs::create_dir_all(dir)?;
-    let extract_tmp = dir.join(format!("{}-extract.tmp", tool.name()));
-    if extract_tmp.exists()
-        && let Err(error) = fs::remove_dir_all(&extract_tmp)
-    {
-        tracing::debug!(path = %extract_tmp.display(), %error, "could not clear stale extract dir");
-    }
-    fs::create_dir_all(&extract_tmp)?;
+    let extract_target = dir.join(format!("{}-extract", tool.name()));
+    let extract_tmp = create_unique_temp_dir(&extract_target)?;
     let result = install_extracted_archive(archive_path, tool, dir, spec, &extract_tmp);
     if let Err(error) = fs::remove_dir_all(&extract_tmp) {
         tracing::debug!(path = %extract_tmp.display(), %error, "could not remove extract dir");
     }
     result
 }
+
+/// Enforce entry-count and total regular-file byte caps on the tree
+/// extracted into `root` before any binary is installed. Symlinks and
+/// special entries are counted but never followed; cap failures surface
+/// as [`Error::ToolDownloadFailed`].
+fn enforce_extract_limits(root: &Path, tool: Tool, limits: ExtractLimits) -> Result<()> {
+    let mut stack = vec![root.to_path_buf()];
+    let mut entries = 0usize;
+    let mut bytes = 0u64;
+    while let Some(dir) = stack.pop() {
+        let read = fs::read_dir(&dir)?;
+        for entry in read {
+            let path = entry?.path();
+            let metadata = fs::symlink_metadata(&path)?;
+            entries += 1;
+            if entries > limits.max_entries {
+                return Err(Error::ToolDownloadFailed {
+                    tool: tool.name(),
+                    detail: format!(
+                        "extracted archive for {} exceeds the {} entry limit",
+                        tool.name(),
+                        limits.max_entries
+                    ),
+                });
+            }
+            if metadata.file_type().is_dir() {
+                stack.push(path);
+            } else if metadata.file_type().is_file() {
+                bytes = bytes.saturating_add(metadata.len());
+                if bytes > limits.max_bytes {
+                    return Err(Error::ToolDownloadFailed {
+                        tool: tool.name(),
+                        detail: format!(
+                            "extracted archive for {} exceeds the {} byte limit",
+                            tool.name(),
+                            limits.max_bytes
+                        ),
+                    });
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Hard deadline for extracting a pinned tool archive with system `tar`.
+const TAR_EXTRACT_TIMEOUT: Duration = Duration::from_secs(300);
+
+/// Captured stderr bound for `tar` extraction error detail.
+const TAR_STDERR_CAPTURE: usize = 64 * 1024;
+
+/// Hard deadline for `<bin> --version` probes.
+const VERSION_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Captured stdout bound for `--version` probes.
+const VERSION_PROBE_STDOUT_CAPTURE: usize = 64 * 1024;
 
 /// Extract `archive_path` into `extract_tmp` and install the binary
 /// found there as `tool` in `dir`. Split out so the caller can
@@ -725,16 +902,19 @@ fn install_extracted_archive(
     spec: &ToolSpec,
     extract_tmp: &Path,
 ) -> Result<PathBuf> {
-    let output = std::process::Command::new("tar")
-        .args(tar_extract_args(&spec.file_name, archive_path, extract_tmp))
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::piped())
-        .output()
-        .map_err(|error| Error::ToolDownloadFailed {
+    let mut command = std::process::Command::new("tar");
+    command.args(tar_extract_args(&spec.file_name, archive_path, extract_tmp));
+    let bounds = Bounds::deadline(
+        TAR_EXTRACT_TIMEOUT,
+        Capture::Discard,
+        Capture::Head(TAR_STDERR_CAPTURE),
+    );
+    let output =
+        subprocess::run(&mut command, bounds).map_err(|error| Error::ToolDownloadFailed {
             tool: tool.name(),
             detail: format!(
                 "failed to run `tar` to extract {}: {error}; \
-                 install `tar` (and {name}, or bsdtar for zip archives) manually for now",
+             install `tar` (and {name}, or bsdtar for zip archives) manually for now",
                 spec.file_name,
                 name = tool.name(),
             ),
@@ -751,6 +931,7 @@ fn install_extracted_archive(
             detail: format!("`tar` failed to extract {}: {detail}", spec.file_name),
         });
     }
+    enforce_extract_limits(extract_tmp, tool, ExtractLimits::default())?;
     let found = find_tool_binary(extract_tmp, tool).ok_or_else(|| Error::ToolDownloadFailed {
         tool: tool.name(),
         detail: format!(
@@ -785,22 +966,32 @@ pub(crate) fn install_from_file(tool: Tool, src: &Path, dir: &Path) -> Result<Pa
     install_verified_file(tool, src, &dest, &spec.sha256)
 }
 
+/// Process-wide shared ureq agent for tool downloads, built once so
+/// repeated force/heal downloads reuse connections. Configured with
+/// the same 300 s global timeout as [`download_bytes`].
+fn download_agent() -> &'static ureq::Agent {
+    static DOWNLOAD_AGENT: std::sync::OnceLock<ureq::Agent> = std::sync::OnceLock::new();
+    DOWNLOAD_AGENT.get_or_init(|| {
+        ureq::Agent::new_with_config(
+            ureq::Agent::config_builder()
+                .timeout_global(Some(Duration::from_secs(300)))
+                .build(),
+        )
+    })
+}
+
 /// Download `url` in full with ureq (300 s global timeout, 512 MiB
 /// cap — the pinned ffmpeg archive is well under that). Shared by the
 /// direct-binary and archive provisioning paths.
 fn download_bytes(tool: Tool, url: &str) -> Result<Vec<u8>> {
-    let agent = ureq::Agent::new_with_config(
-        ureq::Agent::config_builder()
-            .timeout_global(Some(std::time::Duration::from_secs(300)))
-            .build(),
-    );
-    let mut response = agent
-        .get(url)
-        .call()
-        .map_err(|error| Error::ToolDownloadFailed {
-            tool: tool.name(),
-            detail: format!("download of {url} failed: {error}"),
-        })?;
+    let mut response =
+        download_agent()
+            .get(url)
+            .call()
+            .map_err(|error| Error::ToolDownloadFailed {
+                tool: tool.name(),
+                detail: format!("download of {url} failed: {error}"),
+            })?;
     response
         .body_mut()
         .with_config()
@@ -864,20 +1055,14 @@ fn provision_in_force(tool: Tool, dir: &Path, force: bool) -> Result<PathBuf> {
     let spec = spec(tool, platform).ok_or_else(|| no_pinned_build_error(tool, platform))?;
     fs::create_dir_all(dir)?;
     eprintln!("playr: downloading {} …", tool.name());
-    let tmp = dir.join(format!("{}.tmp-download", spec.file_name));
-    let bytes = match download_bytes(tool, &spec.url) {
-        Ok(bytes) => bytes,
-        Err(error) => {
-            let _ = fs::remove_file(&tmp);
-            return Err(error);
-        }
+    let bytes = download_bytes(tool, &spec.url)?;
+    let (tmp, mut file) = create_unique_temp_file(&dir.join(&spec.file_name))?;
+    let write_result = file.write_all(&bytes).and_then(|()| file.flush());
+    drop(file);
+    let installed = match write_result {
+        Ok(()) => install_from_file(tool, &tmp, dir),
+        Err(error) => Err(Error::Io(error)),
     };
-    if let Err(error) = fs::write(&tmp, &bytes) {
-        let _ = fs::remove_file(&tmp);
-        return Err(Error::Io(error));
-    }
-
-    let installed = install_from_file(tool, &tmp, dir);
     let _ = fs::remove_file(&tmp);
     installed
 }
@@ -908,15 +1093,24 @@ pub(crate) fn parse_version_output(text: &str) -> Option<String> {
 }
 
 /// Probe `bin --version`: the first output line when the process runs
-/// and exits successfully, else `None` (missing, unspawnable, or failed).
+/// and exits successfully, else `None` (missing, unspawnable, failed, or
+/// timed out).
 #[must_use]
 pub(crate) fn probe_version(bin: &str) -> Option<String> {
-    let output = std::process::Command::new(bin)
-        .arg("--version")
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null())
-        .output()
-        .ok()?;
+    probe_version_with_timeout(bin, VERSION_PROBE_TIMEOUT)
+}
+
+/// [`probe_version`] with an injectable deadline for fast timeout tests.
+#[must_use]
+fn probe_version_with_timeout(bin: &str, timeout: Duration) -> Option<String> {
+    let mut command = std::process::Command::new(bin);
+    command.arg("--version");
+    let bounds = Bounds::deadline(
+        timeout,
+        Capture::Head(VERSION_PROBE_STDOUT_CAPTURE),
+        Capture::Discard,
+    );
+    let output = subprocess::run(&mut command, bounds).ok()?;
     if !output.status.success() {
         return None;
     }
@@ -948,7 +1142,6 @@ pub(crate) fn auto_download_allowed() -> bool {
 
 #[cfg(test)]
 mod tests {
-    use std::io::Write as _;
     use std::sync::{Mutex, MutexGuard};
 
     use super::*;
@@ -1343,11 +1536,25 @@ mod tests {
         let dest = Path::new("/tmp/extract-out");
         assert_eq!(
             tar_extract_args("ffmpeg.tar.xz", Path::new("/dl/a.zip"), dest),
-            vec!["-xJf", "/dl/a.zip", "-C", "/tmp/extract-out"]
+            vec![
+                "-xJf",
+                "/dl/a.zip",
+                "--no-same-owner",
+                "--no-same-permissions",
+                "-C",
+                "/tmp/extract-out"
+            ]
         );
         assert_eq!(
             tar_extract_args("ffmpeg.zip", Path::new("/dl/a.tar.xz"), dest),
-            vec!["-xJf", "/dl/a.tar.xz", "-C", "/tmp/extract-out"]
+            vec![
+                "-xJf",
+                "/dl/a.tar.xz",
+                "--no-same-owner",
+                "--no-same-permissions",
+                "-C",
+                "/tmp/extract-out"
+            ]
         );
         assert_eq!(
             tar_extract_args(
@@ -1358,6 +1565,8 @@ mod tests {
             vec![
                 "-xf",
                 "/dl/ffmpeg-macos-arm64.zip",
+                "--no-same-owner",
+                "--no-same-permissions",
                 "-C",
                 "/tmp/extract-out"
             ]
@@ -1438,8 +1647,189 @@ mod tests {
             provisioned_path_in(Tool::Ffmpeg, "linux", &tools),
             Some(installed)
         );
-        // The extract temp dir is always cleaned up.
-        assert!(!tools.join("ffmpeg-extract.tmp").exists());
+        // Our unique temp artifacts are always cleaned up.
+        let entries: Vec<String> = fs::read_dir(&tools)
+            .expect("read tools dir")
+            .flatten()
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(entries, vec!["ffmpeg".to_string()]);
+    }
+
+    #[test]
+    fn create_unique_temp_helpers_are_distinct_owner_only_and_exclusive() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let target = dir.path().join("ffmpeg.tar.xz");
+        let created = std::thread::scope(|scope| {
+            let handles: Vec<_> = (0..8)
+                .map(|_| {
+                    let target = &target;
+                    scope.spawn(move || {
+                        let (file, handle) = create_unique_temp_file(target).expect("temp file");
+                        drop(handle);
+                        let subdir = create_unique_temp_dir(target).expect("temp dir");
+                        (file, subdir)
+                    })
+                })
+                .collect();
+            handles
+                .into_iter()
+                .map(|handle| handle.join().expect("worker thread"))
+                .collect::<Vec<_>>()
+        });
+        let files: std::collections::HashSet<PathBuf> =
+            created.iter().map(|(file, _)| file.clone()).collect();
+        let dirs: std::collections::HashSet<PathBuf> =
+            created.iter().map(|(_, subdir)| subdir.clone()).collect();
+        assert_eq!(files.len(), 8, "temp files must be unique");
+        assert_eq!(dirs.len(), 8, "temp dirs must be unique");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            for (file, subdir) in &created {
+                let file_mode = fs::metadata(file)
+                    .expect("file metadata")
+                    .permissions()
+                    .mode();
+                assert_eq!(file_mode & 0o777, 0o600, "temp file mode");
+                let dir_mode = fs::metadata(subdir)
+                    .expect("dir metadata")
+                    .permissions()
+                    .mode();
+                assert_eq!(dir_mode & 0o777, 0o700, "temp dir mode");
+            }
+        }
+        for (file, subdir) in created {
+            let _ = fs::remove_file(file);
+            let _ = fs::remove_dir(subdir);
+        }
+    }
+
+    #[test]
+    fn enforce_extract_limits_caps_entries_and_bytes() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let too_many = dir.path().join("many");
+        fs::create_dir_all(&too_many).expect("mkdir");
+        fs::write(too_many.join("a"), b"a").expect("write a");
+        fs::write(too_many.join("b"), b"b").expect("write b");
+        let error = enforce_extract_limits(
+            &too_many,
+            Tool::Ffmpeg,
+            ExtractLimits {
+                max_entries: 1,
+                max_bytes: 1024,
+            },
+        )
+        .expect_err("entry cap must reject");
+        assert!(
+            matches!(error, Error::ToolDownloadFailed { tool: "ffmpeg", ref detail } if detail.contains("entry limit")),
+            "{error:?}"
+        );
+
+        let too_big = dir.path().join("big");
+        fs::create_dir_all(&too_big).expect("mkdir");
+        fs::write(too_big.join("payload"), b"12345678901").expect("write payload");
+        let error = enforce_extract_limits(
+            &too_big,
+            Tool::Ffmpeg,
+            ExtractLimits {
+                max_entries: 10,
+                max_bytes: 10,
+            },
+        )
+        .expect_err("byte cap must reject");
+        assert!(
+            matches!(error, Error::ToolDownloadFailed { tool: "ffmpeg", ref detail } if detail.contains("byte limit")),
+            "{error:?}"
+        );
+        enforce_extract_limits(
+            &too_big,
+            Tool::Ffmpeg,
+            ExtractLimits {
+                max_entries: 10,
+                max_bytes: 11,
+            },
+        )
+        .expect("exact cap allowed");
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn enforce_extract_limits_does_not_follow_symlinks() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let outside = tempfile::tempdir().expect("tempdir");
+        let big = outside.path().join("big");
+        fs::write(&big, vec![b'x'; 64]).expect("write big");
+        let root = dir.path().join("extract");
+        fs::create_dir_all(&root).expect("mkdir");
+        std::os::unix::fs::symlink(&big, root.join("link")).expect("plant symlink");
+        enforce_extract_limits(
+            &root,
+            Tool::Ffmpeg,
+            ExtractLimits {
+                max_entries: 10,
+                max_bytes: 10,
+            },
+        )
+        .expect("symlink target must not count toward byte cap");
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn install_from_archive_does_not_follow_preplanted_predictable_temp_paths() {
+        use std::os::unix::fs::symlink;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (archive, sha256) = make_ffmpeg_archive(dir.path(), true);
+        let spec = ffmpeg_spec_with_sha256(&sha256);
+        let tools = dir.path().join("tools");
+        fs::create_dir_all(&tools).expect("mkdir tools");
+        let victim = dir.path().join("victim");
+        fs::write(&victim, b"untouched").expect("write victim");
+        // Pre-plant symlinks at the old predictable staging/extract names.
+        let staged = tools.join("ffmpeg.installing");
+        symlink(&victim, &staged).expect("plant staging symlink");
+        let extract = tools.join("ffmpeg-extract.tmp");
+        symlink(dir.path(), &extract).expect("plant extract symlink");
+
+        let installed = install_from_archive_with_spec(&archive, Tool::Ffmpeg, &tools, &spec)
+            .expect("install must not touch pre-planted symlinks");
+        assert_eq!(installed, tools.join("ffmpeg"));
+        assert_eq!(fs::read(&victim).expect("read victim"), b"untouched");
+        assert_eq!(
+            fs::read(&installed).expect("read installed"),
+            fs::read(dir.path().join("src/ffmpeg-test/bin/ffmpeg")).expect("read fixture")
+        );
+        assert!(
+            fs::symlink_metadata(&staged).is_ok(),
+            "a pre-planted staging symlink is not ours to remove"
+        );
+        assert!(
+            fs::symlink_metadata(&extract).is_ok(),
+            "a pre-planted extract symlink is not ours to remove"
+        );
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn install_from_file_does_not_follow_preplanted_installing_symlink() {
+        use std::os::unix::fs::symlink;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let src = dir.path().join("download");
+        fs::write(&src, b"abc").expect("write fixture");
+        let dest_dir = dir.path().join("tools");
+        fs::create_dir_all(&dest_dir).expect("mkdir tools");
+        let dest = dest_dir.join("yt-dlp");
+        let victim = dir.path().join("victim");
+        fs::write(&victim, b"untouched").expect("write victim");
+        let staged = dest_dir.join("yt-dlp.installing");
+        symlink(&victim, &staged).expect("plant staging symlink");
+
+        let installed =
+            install_verified_file(Tool::YtDlp, &src, &dest, &sha256_hex(b"abc")).expect("install");
+        assert_eq!(installed, dest);
+        assert_eq!(fs::read(&dest).expect("read installed"), b"abc");
+        assert_eq!(fs::read(&victim).expect("read victim"), b"untouched");
+        assert!(fs::symlink_metadata(&staged).is_ok());
     }
 
     #[test]
@@ -1474,8 +1864,12 @@ mod tests {
             "{error:?}"
         );
         assert!(!tools.join("ffmpeg").exists());
-        // Cleanup happens on the failure path too.
-        assert!(!tools.join("ffmpeg-extract.tmp").exists());
+        // Cleanup happens on the failure path too: no temp artifacts remain.
+        assert_eq!(
+            fs::read_dir(&tools).expect("read tools dir").count(),
+            0,
+            "failure path must clean up its unique temp dir"
+        );
     }
 
     #[expect(
@@ -1576,6 +1970,19 @@ mod tests {
             find_tool_binary(root, Tool::Ffmpeg).expect("a candidate"),
             root.join("ffmpeg")
         );
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn find_tool_binary_ignores_symlinks() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let outside = tempfile::tempdir().expect("tempdir");
+        let target = outside.path().join("ffmpeg");
+        fs::write(&target, b"real").expect("write real binary");
+        let root = dir.path().join("extract");
+        fs::create_dir_all(&root).expect("mkdir root");
+        std::os::unix::fs::symlink(&target, root.join("ffmpeg")).expect("plant symlink");
+        assert_eq!(find_tool_binary(&root, Tool::Ffmpeg), None);
     }
 
     /// CRC-32 (IEEE) of `data`, as stored in zip local/central headers.
@@ -1702,7 +2109,11 @@ mod tests {
             .permissions()
             .mode();
         assert_eq!(mode & 0o777, 0o755, "installed ffmpeg is executable");
-        assert!(!tools.join("ffmpeg-extract.tmp").exists());
+        assert_eq!(
+            fs::read_dir(&tools).expect("read tools dir").count(),
+            1,
+            "only the installed binary remains"
+        );
     }
 
     #[test]
@@ -1729,6 +2140,51 @@ mod tests {
         assert_eq!(
             parse_version_output("yt-dlp 2024.01.01").as_deref(),
             Some("yt-dlp 2024.01.01")
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn probe_version_kills_a_hung_binary_at_the_timeout() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let bin = dir.path().join("fake-version");
+        fs::write(&bin, "#!/bin/sh\nexec sleep 10\n").expect("write fake version");
+        fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).expect("chmod");
+        let started = std::time::Instant::now();
+        let version = probe_version_with_timeout(
+            bin.to_str().expect("utf8 script path"),
+            Duration::from_millis(150),
+        );
+        assert_eq!(version, None);
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "version probe timeout took {:?}",
+            started.elapsed()
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn probe_version_caps_binary_output_before_the_version_line() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let bin = dir.path().join("fake-version");
+        fs::write(
+            &bin,
+            "#!/bin/sh\nprintf '%70000s' ''\nprintf '\\n2026.12.06\\n'\n",
+        )
+        .expect("write fake version");
+        fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).expect("chmod");
+        assert_eq!(
+            probe_version_with_timeout(
+                bin.to_str().expect("utf8 script path"),
+                Duration::from_secs(5)
+            ),
+            None,
+            "captured stdout is capped before the version line"
         );
     }
 
@@ -1759,5 +2215,13 @@ mod tests {
         let path = dir.path().join("fixture");
         fs::write(&path, b"abc").expect("write fixture");
         assert_eq!(sha256_file(&path).expect("hash"), sha256_hex(b"abc"));
+    }
+
+    #[test]
+    fn download_agent_is_process_wide_singleton() {
+        assert!(
+            std::ptr::eq(download_agent(), download_agent()),
+            "download_agent() must return the same process-wide Agent (connection reuse)"
+        );
     }
 }

@@ -4,15 +4,16 @@
 //! Inherent impls must live in this crate; placement in a sibling
 //! module changes no behaviour.
 
-use gpui_kit::Entity;
 use gpui_kit::component::input::InputState;
+use gpui_kit::{Context, Entity};
 
 use super::app::VistoraView;
 use super::navigation::Page;
 use super::pages::search::SearchState;
-use super::player_ui_state::PlayerUiState;
 use super::services::error::Result;
-use super::services::report_service;
+use super::services::ratings_service::RatingValue;
+use super::services::{MediaKind, MediaRef, report_service};
+use super::state::player_ui_state::PlayerUiState;
 
 impl VistoraView {
     /// Append an adult-content report line (admin review) at the
@@ -116,5 +117,58 @@ impl VistoraView {
     #[must_use]
     pub fn status_text(&self) -> Option<&str> {
         self.status.as_ref().map(|status| status.text.as_str())
+    }
+
+    /// Whether `id` is in the active watchlist controller (issue #112
+    /// optimistic-update test/UI-state access).
+    #[must_use]
+    pub fn watchlist_contains(&self, id: &str) -> bool {
+        self.watchlist_ctl.contains(id)
+    }
+
+    /// Number of queued (not yet in-flight) persistence payloads
+    /// (issue #112 test access).
+    #[must_use]
+    pub fn queued_persist_count(&self) -> usize {
+        self.persistence.pending_count()
+    }
+
+    /// Drive one direct watchlist toggle through the real handler
+    /// (issue #112 blocked-profile test seam).
+    pub fn toggle_watchlist_direct(&mut self, id: &str, cx: &mut Context<Self>) {
+        let media = MediaRef {
+            id: id.to_string(),
+            title: id.to_string(),
+            kind: MediaKind::ExternalRef,
+            source_label: "Stream".to_string(),
+            play_target: Some(id.to_string()),
+            ..MediaRef::default()
+        };
+        self.toggle_watchlist(&media, cx);
+    }
+
+    /// Drive one direct rating press through the real handler
+    /// (issue #112 blocked-profile test seam).
+    pub fn rate_media_direct(&mut self, id: &str, like: bool, cx: &mut Context<Self>) {
+        let media = MediaRef {
+            id: id.to_string(),
+            title: id.to_string(),
+            kind: MediaKind::ExternalRef,
+            source_label: "Stream".to_string(),
+            play_target: Some(id.to_string()),
+            ..MediaRef::default()
+        };
+        let value = if like {
+            RatingValue::Like
+        } else {
+            RatingValue::Dislike
+        };
+        self.rate_media(&media, value, cx);
+    }
+
+    /// Drive the real settings-save handler (issue #112 blocked-profile
+    /// test seam).
+    pub fn save_settings_direct(&mut self, cx: &mut Context<Self>) {
+        self.save_settings(cx);
     }
 }

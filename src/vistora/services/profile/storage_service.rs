@@ -18,9 +18,11 @@ use tracing::debug;
 use super::super::error::{Result, ServiceError};
 
 /// Our known temp subdirectories directly under `std::env::temp_dir()`
-/// (issue #68): the remux outputs, librqbit session dirs, and the
-/// moderation frame grabs. The sweep only ever removes *contents* of
-/// these, never the directories themselves.
+/// (issue #68): legacy shared remux outputs, librqbit session dirs, and
+/// the moderation frame grabs. The sweep only ever removes *contents* of
+/// these, never the directories themselves. New remux sessions use
+/// unique `playr-remux-<pid>-<nanos>-<seq>` root directories (issue #111)
+/// swept as aged root entries.
 pub(crate) const KNOWN_TEMP_SUBDIRS: [&str; 3] =
     ["playr-remux", "playr-torrent", "playr-moderation"];
 
@@ -301,6 +303,16 @@ pub(crate) fn is_merged_download_name(name: &str) -> bool {
     is_three_numeric_parts(inner)
 }
 
+/// Whether `name` is one per-remux session directory leaf:
+/// `playr-remux-<pid>-<nanos>-<seq>` (all-numeric parts). Pure.
+#[must_use]
+pub(crate) fn is_remux_session_dir_name(name: &str) -> bool {
+    let Some(inner) = name.strip_prefix("playr-remux-") else {
+        return false;
+    };
+    is_three_numeric_parts(inner)
+}
+
 /// Exactly three non-empty all-digit `-`-separated parts.
 fn is_three_numeric_parts(inner: &str) -> bool {
     let mut parts = inner.split('-');
@@ -402,7 +414,8 @@ pub(crate) fn sweep_expired_temps_at(
             };
             let player_html = is_player_html_name(&name);
             let merged = is_merged_download_name(&name);
-            if !player_html && !merged {
+            let remux_session = is_remux_session_dir_name(&name);
+            if !player_html && !merged && !remux_session {
                 continue;
             }
             let Ok(metadata) = entry.path().symlink_metadata() else {
@@ -414,6 +427,9 @@ pub(crate) fn sweep_expired_temps_at(
             let file_type = metadata.file_type();
             if player_html && file_type.is_dir() {
                 continue; // HTML files only; a dir wearing the name stays
+            }
+            if remux_session && !file_type.is_dir() {
+                continue; // session dirs only; a file/symlink wearing the name stays
             }
             remove_aged_entry(&entry.path(), file_type.is_dir(), &mut report);
         }
@@ -744,7 +760,7 @@ mod tests {
             10,
             young,
         );
-        // Loose player HTML and merged-download dirs at the root.
+        // Loose player HTML, merged-download and remux-session dirs at the root.
         write_aged(&root.path().join("vistora-player-111-222-3.html"), 10, old);
         write_aged(
             &root.path().join("vistora-player-111-222-4.html"),
@@ -753,13 +769,21 @@ mod tests {
         );
         write_aged(&root.path().join("playr-111-222-3/movie.bin"), 10, old);
         set_dir_modified(&root.path().join("playr-111-222-3"), old);
+        write_aged(&root.path().join("playr-remux-111-222-3/clip.mp4"), 10, old);
+        set_dir_modified(&root.path().join("playr-remux-111-222-3"), old);
+        write_aged(
+            &root.path().join("playr-remux-111-222-4/clip.mp4"),
+            10,
+            young,
+        );
+        set_dir_modified(&root.path().join("playr-remux-111-222-4"), young);
         // Foreign entries are never touched, however old.
         write_aged(&root.path().join("someone-elses-file.txt"), 10, old);
         write_aged(&root.path().join("playr-remux-backup/old.mp4"), 10, old);
         write_aged(&root.path().join("vistora-player-notes.html"), 10, old);
 
         let report = sweep_expired_temps_at(root.path(), now, Duration::from_hours(24));
-        assert_eq!(report.removed_entries, 5, "{report:?}");
+        assert_eq!(report.removed_entries, 6, "{report:?}");
         assert_eq!(report.refused_roots, 0);
         assert!(!root.path().join("playr-remux/old.mp4").exists());
         assert!(root.path().join("playr-remux/new.mp4").exists());
@@ -774,6 +798,8 @@ mod tests {
         assert!(!root.path().join("vistora-player-111-222-3.html").exists());
         assert!(root.path().join("vistora-player-111-222-4.html").exists());
         assert!(!root.path().join("playr-111-222-3").exists());
+        assert!(!root.path().join("playr-remux-111-222-3").exists());
+        assert!(root.path().join("playr-remux-111-222-4/clip.mp4").exists());
         assert!(root.path().join("someone-elses-file.txt").exists());
         assert!(root.path().join("playr-remux-backup/old.mp4").exists());
         assert!(root.path().join("vistora-player-notes.html").exists());
@@ -838,6 +864,14 @@ mod tests {
         assert!(!is_merged_download_name("playr-42-x-7"));
         assert!(!is_merged_download_name("playr-42-1"));
         assert!(!is_merged_download_name("playr-42-1-2-3"));
+        assert!(is_remux_session_dir_name(
+            "playr-remux-42-1700000000000000000-7"
+        ));
+        assert!(!is_remux_session_dir_name("playr-remux"));
+        assert!(!is_remux_session_dir_name("playr-remux-backup-1-2-3"));
+        assert!(!is_remux_session_dir_name("playr-remux-42-x-7"));
+        assert!(!is_remux_session_dir_name("playr-remux-42-1"));
+        assert!(!is_remux_session_dir_name("playr-remux-42-1-2-3"));
     }
 
     #[test]

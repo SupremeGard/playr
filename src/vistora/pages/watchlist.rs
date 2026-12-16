@@ -14,8 +14,9 @@ use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::{App, IntoElement, ParentElement as _, Styled as _, Window, div, rems};
+use gpui_kit::{App, IntoElement, ParentElement as _, Styled as _, Window, div};
 
+use crate::vistora::components::page_chrome::heading_block;
 use crate::vistora::components::poster_card::{
     OpenHandler, PlayHandler, WatchlistHandler, poster_card,
 };
@@ -63,24 +64,41 @@ pub(crate) fn visible_items(items: &[WatchlistItem], tab: WatchlistTab) -> Vec<W
     }
 }
 
+/// Inputs for one tab pill, bundled so the helper stays within the
+/// argument budget: the pill's identity/label, the tab it selects,
+/// the currently selected tab, and the shell-owned change handler.
+struct TabButtonInputs<'a> {
+    /// Element id of the ghost button.
+    id: &'static str,
+    /// Visible pill label.
+    label: &'a str,
+    /// Tab this pill selects.
+    tab: WatchlistTab,
+    /// Currently selected tab (drives the selected surface).
+    current: WatchlistTab,
+    /// Shell-owned tab-change callback.
+    on_set_tab: &'a SetTabHandler,
+}
+
 /// One tab pill (B7d frame mechanism): the selected state is a
 /// primary-tinted wrapper surface around a ghost button with
 /// primary text (instance overrides win at rest; the wrapper keeps
 /// the tint exact instead of flashing the button's hover variant).
-fn tab_button(
-    id: &'static str,
-    label: &str,
-    tab: WatchlistTab,
-    current: WatchlistTab,
-    on_set_tab: &SetTabHandler,
-    cx: &mut App,
-) -> impl IntoElement {
-    let selected = tab == current;
-    let handler = on_set_tab.clone();
-    let mut button = Button::new(id)
+fn tab_button(inputs: &TabButtonInputs<'_>, cx: &mut App) -> impl IntoElement {
+    let TabButtonInputs {
+        id,
+        label,
+        tab,
+        current,
+        on_set_tab,
+    } = inputs;
+    let tab = *tab;
+    let selected = tab == *current;
+    let handler = (*on_set_tab).clone();
+    let mut button = Button::new(*id)
         .ghost()
         .small()
-        .label(label.to_string())
+        .label((*label).to_string())
         .text_color(if selected {
             cx.theme().primary
         } else {
@@ -98,81 +116,126 @@ fn tab_button(
         .child(button)
 }
 
+/// Tab row: All / Movies / Recently added pills for the selected tab.
+fn tabs_row(tab: WatchlistTab, on_set_tab: &SetTabHandler, cx: &mut App) -> impl IntoElement {
+    h_flex().gap_2().children([
+        tab_button(
+            &TabButtonInputs {
+                id: "watchlist-tab-all",
+                label: "All titles",
+                tab: WatchlistTab::All,
+                current: tab,
+                on_set_tab,
+            },
+            cx,
+        )
+        .into_any_element(),
+        tab_button(
+            &TabButtonInputs {
+                id: "watchlist-tab-movies",
+                label: "Movies",
+                tab: WatchlistTab::Movies,
+                current: tab,
+                on_set_tab,
+            },
+            cx,
+        )
+        .into_any_element(),
+        tab_button(
+            &TabButtonInputs {
+                id: "watchlist-tab-recent",
+                label: "Recently added",
+                tab: WatchlistTab::Recent,
+                current: tab,
+                on_set_tab,
+            },
+            cx,
+        )
+        .into_any_element(),
+    ])
+}
+
+/// "SAVED FOR LATER" section header with the saved-title count.
+fn saved_header(count: usize, cx: &mut App) -> impl IntoElement {
+    h_flex()
+        .items_center()
+        .justify_between()
+        .gap_3()
+        .child(
+            div()
+                .text_base()
+                .font_semibold()
+                .text_color(cx.theme().foreground)
+                .child("SAVED FOR LATER"),
+        )
+        .child(
+            div()
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .child(format!(
+                    "{} title{}",
+                    count,
+                    if count == 1 { "" } else { "s" }
+                )),
+        )
+}
+
+/// Trailing hint panel under the saved cards.
+fn hint_panel(cx: &mut App) -> impl IntoElement {
+    div()
+        .p_4()
+        .rounded_lg()
+        .bg(cx.theme().secondary)
+        .border_1()
+        .border_color(cx.theme().border)
+        .text_sm()
+        .text_color(cx.theme().muted_foreground)
+        .child("Keep your next pick close. Add more titles from Explore whenever you find one worth saving.")
+}
+
+/// Inputs for [`render`], bundled so the page entry point stays
+/// within the argument budget: the shell-enriched items for the
+/// selected tab, the tab state/handler, grid columns, the watchlisted
+/// predicate, and the shell-owned card handlers.
+pub(crate) struct WatchlistRenderInputs<'a> {
+    /// Shell-enriched refs in `visible_items` order for `tab`.
+    pub(crate) items: &'a [MediaRef],
+    /// Selected watchlist tab.
+    pub(crate) tab: WatchlistTab,
+    /// Tab-change handler.
+    pub(crate) on_set_tab: &'a SetTabHandler,
+    /// Poster-grid column count.
+    pub(crate) columns: usize,
+    /// Watchlisted predicate for poster cards.
+    pub(crate) watchlisted: &'a dyn Fn(&str) -> bool,
+    /// Open-details handler.
+    pub(crate) on_open: OpenHandler,
+    /// Watchlist-toggle handler.
+    pub(crate) on_toggle_watchlist: WatchlistHandler,
+    /// Play handler.
+    pub(crate) on_play: PlayHandler,
+}
+
 /// Render the watchlist from shell-enriched refs, already in
 /// `visible_items` order for `tab` (the shell applies the pure
 /// filter/sort before enriching, so this page only lays out).
-#[expect(
-    clippy::too_many_arguments,
-    reason = "Watchlist render takes the shell-enriched items for the selected tab (filter/sort already applied by the shell, see doc above) plus tab handler, column count, watchlisted predicate, and open/toggle-watchlist/play handlers directly; shrink tracked by the size-budget.toml ratchet (scripts/size-budget.py)"
-)]
-#[expect(
-    clippy::too_many_lines,
-    reason = "one linear page (heading, tabs, cards, hint); splitting would scatter the tab state; shrink tracked by the size-budget.toml ratchet (scripts/size-budget.py)"
-)]
-pub(crate) fn render(
-    items: &[MediaRef],
-    tab: WatchlistTab,
-    on_set_tab: &SetTabHandler,
-    columns: usize,
-    watchlisted: &dyn Fn(&str) -> bool,
-    on_open: OpenHandler,
-    on_toggle_watchlist: WatchlistHandler,
-    on_play: PlayHandler,
-    cx: &mut App,
-) -> impl IntoElement {
+pub(crate) fn render(inputs: &WatchlistRenderInputs<'_>, cx: &mut App) -> impl IntoElement {
+    let items = inputs.items;
+    let tab = inputs.tab;
+    let on_set_tab = inputs.on_set_tab;
+    let columns = inputs.columns;
+    let watchlisted = inputs.watchlisted;
+    let on_open = inputs.on_open.clone();
+    let on_toggle_watchlist = inputs.on_toggle_watchlist.clone();
+    let on_play = inputs.on_play.clone();
     let mut page = v_flex().gap_4().p_6();
-    page = page.child(
-        v_flex()
-            .gap_2()
-            .child(
-                div()
-                    .text_xs()
-                    .font_semibold()
-                    .text_color(cx.theme().primary)
-                    .child("YOUR COLLECTION"),
-            )
-            .child(
-                div()
-                    .text_size(rems(1.875))
-                    .font_semibold()
-                    .text_color(cx.theme().foreground)
-                    .child("Watchlist"),
-            )
-            .child(
-                div()
-                    .text_sm()
-                    .text_color(cx.theme().muted_foreground)
-                    .child("A focused queue for your next movie night."),
-            ),
-    );
-    page = page.child(
-        h_flex()
-            .gap_2()
-            .child(tab_button(
-                "watchlist-tab-all",
-                "All titles",
-                WatchlistTab::All,
-                tab,
-                on_set_tab,
-                cx,
-            ))
-            .child(tab_button(
-                "watchlist-tab-movies",
-                "Movies",
-                WatchlistTab::Movies,
-                tab,
-                on_set_tab,
-                cx,
-            ))
-            .child(tab_button(
-                "watchlist-tab-recent",
-                "Recently added",
-                WatchlistTab::Recent,
-                tab,
-                on_set_tab,
-                cx,
-            )),
-    );
+    page = page.child(heading_block(
+        "YOUR COLLECTION",
+        "Watchlist",
+        "A focused queue for your next movie night.",
+        cx,
+    ));
+    page = page.child(tabs_row(tab, on_set_tab, cx));
     if items.is_empty() {
         return page.child(empty_state_with_icon(
             "Nothing saved yet",
@@ -182,29 +245,7 @@ pub(crate) fn render(
             cx,
         ));
     }
-    page = page.child(
-        h_flex()
-            .items_center()
-            .justify_between()
-            .gap_3()
-            .child(
-                div()
-                    .text_base()
-                    .font_semibold()
-                    .text_color(cx.theme().foreground)
-                    .child("SAVED FOR LATER"),
-            )
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(format!(
-                        "{} title{}",
-                        items.len(),
-                        if items.len() == 1 { "" } else { "s" }
-                    )),
-            ),
-    );
+    page = page.child(saved_header(items.len(), cx));
     for chunk in items.chunks(columns.max(1)) {
         page = page.child(
             h_flex()
@@ -222,17 +263,7 @@ pub(crate) fn render(
                 })),
         );
     }
-    page = page.child(
-        div()
-            .p_4()
-            .rounded_lg()
-            .bg(cx.theme().secondary)
-            .border_1()
-            .border_color(cx.theme().border)
-            .text_sm()
-            .text_color(cx.theme().muted_foreground)
-            .child("Keep your next pick close. Add more titles from Explore whenever you find one worth saving."),
-    );
+    page = page.child(hint_panel(cx));
     page
 }
 

@@ -22,6 +22,7 @@ use crate::vistora::components::collections::{
 use crate::vistora::components::filter_bar::{
     DeletePresetHandler, FilterBarExtras, SavePresetHandler, SetFiltersHandler, filter_bar,
 };
+use crate::vistora::components::page_chrome::{heading_block, stat_card, tracked_entries_sub};
 use crate::vistora::components::poster_card::{OpenHandler, WatchlistHandler, poster_card};
 use crate::vistora::components::sidebar::SelectHandler;
 use crate::vistora::components::states::{
@@ -316,14 +317,34 @@ fn single_rows(
 /// "Specials" via `episode_service::season_label`, mirroring the
 /// remote grouping) over poster rows in episode order; watched
 /// episodes carry the card's Watched tag. Presentational only.
-fn local_series_section(
-    series: &LocalSeriesGroup,
+/// Inputs for one grouped local series section, bundled so the
+/// helper stays within the argument budget: the series group, the
+/// poster-grid column count, the watchlisted predicate, and the
+/// shell-owned card handlers.
+struct LocalSeriesInputs<'a> {
+    /// Series group (title, counts, seasons/episodes in order).
+    series: &'a LocalSeriesGroup,
+    /// Poster-grid column count.
     columns: usize,
-    watchlisted: &dyn Fn(&str) -> bool,
-    on_open: &OpenHandler,
-    on_toggle_watchlist: &WatchlistHandler,
-    cx: &mut App,
-) -> impl IntoElement {
+    /// Watchlisted predicate for episode cards.
+    watchlisted: &'a dyn Fn(&str) -> bool,
+    /// Open-details handler for episode cards.
+    on_open: &'a OpenHandler,
+    /// Watchlist-toggle handler for episode cards.
+    on_toggle_watchlist: &'a WatchlistHandler,
+}
+
+fn local_series_section(inputs: &LocalSeriesInputs<'_>, cx: &mut App) -> impl IntoElement {
+    let LocalSeriesInputs {
+        series,
+        columns,
+        watchlisted,
+        on_open,
+        on_toggle_watchlist,
+    } = inputs;
+    let columns = *columns;
+    let on_open = *on_open;
+    let on_toggle_watchlist = *on_toggle_watchlist;
     let episode_noun = if series.episode_count == 1 {
         "episode"
     } else {
@@ -376,74 +397,6 @@ fn local_series_section(
         }
     }
     section
-}
-
-/// Page heading block (B7d frame): amber eyebrow, 30px title, muted
-/// subtitle — frame strings passed verbatim by the caller.
-fn heading_block(eyebrow: &str, title: &str, subtitle: &str, cx: &mut App) -> impl IntoElement {
-    v_flex()
-        .gap_2()
-        .child(
-            div()
-                .text_xs()
-                .font_semibold()
-                .text_color(cx.theme().primary)
-                .child(eyebrow.to_string()),
-        )
-        .child(
-            div()
-                .text_size(rems(1.875))
-                .font_semibold()
-                .text_color(cx.theme().foreground)
-                .child(title.to_string()),
-        )
-        .child(
-            div()
-                .text_sm()
-                .text_color(cx.theme().muted_foreground)
-                .child(subtitle.to_string()),
-        )
-}
-
-/// One frame stat card (B7d): caps label, large value, muted sub.
-fn stat_card(label: &str, value: String, sub: String, cx: &mut App) -> impl IntoElement {
-    v_flex()
-        .gap_1()
-        .flex_1()
-        .min_w_0()
-        .p_4()
-        .rounded_lg()
-        .bg(cx.theme().secondary)
-        .border_1()
-        .border_color(cx.theme().border)
-        .child(
-            div()
-                .text_xs()
-                .font_semibold()
-                .text_color(cx.theme().muted_foreground)
-                .child(label.to_string()),
-        )
-        .child(
-            div()
-                .text_size(rems(1.75))
-                .font_semibold()
-                .text_color(cx.theme().foreground)
-                .child(value),
-        )
-        .child(
-            div()
-                .text_xs()
-                .text_color(cx.theme().muted_foreground)
-                .child(sub),
-        )
-}
-
-/// "Across N tracked entry/entries" sublabel (1-entry singular).
-fn tracked_entries_sub(tracked: usize) -> String {
-    format!(
-        "Across {tracked} tracked entr{}",
-        if tracked == 1 { "y" } else { "ies" }
-    )
 }
 
 /// Library highlights (B7d, B6 A23): local items present in history
@@ -632,49 +585,304 @@ fn sources_panel(on_select: &SelectHandler, cx: &mut App) -> impl IntoElement {
         )
 }
 
-/// Render the library page. Issue #61: the shared filter bar (the
-/// shell's persisted Explore/Library filter set) narrows the local
-/// grid — watched/missing/available/local criteria included — via
-/// `CatalogFilters::apply_with_watched` over the local refs.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "Library render's full DTO+handler set from the shell dispatch: directories/items/state/scan report+progress, persisted filter set with watched keys/episodes, presets+input, columns, collections, duplicates view, stats snapshot+history, and select/open/watchlist/collection/rescan handlers; shrink tracked by the size-budget.toml ratchet (scripts/size-budget.py)"
-)]
-#[expect(
-    clippy::too_many_lines,
-    reason = "one render fn for the page; filter wiring (issue #61) should not force a split; shrink tracked by the size-budget.toml ratchet (scripts/size-budget.py)"
-)]
-pub(crate) fn render(
-    directories: &[String],
+/// Inputs for the header actions row, bundled so the helper stays
+/// within the argument budget: the resolved folders line, the
+/// Duplicates-view toggle state/handler, the scanning flag, and the
+/// rescan/cancel-scan handlers.
+struct LibraryActionsInputs<'a> {
+    /// Resolved library folders (empty-state line when none).
+    directories: &'a [String],
+    /// Duplicates view (toggle label + handler ride along).
+    duplicates: &'a DuplicatesView<'a>,
+    /// Whether a scan is currently running (Rescan becomes Cancel).
+    loading: bool,
+    /// Rescan handler (idle label).
+    on_rescan: &'a RescanHandler,
+    /// Cancel-scan handler (loading label).
+    on_cancel_scan: &'a CancelScanHandler,
+}
+
+/// Actions row (B7d): folders line left (flex), Duplicates toggle +
+/// Rescan/Cancel right.
+fn actions_row(inputs: &LibraryActionsInputs<'_>, cx: &mut App) -> impl IntoElement {
+    let LibraryActionsInputs {
+        directories,
+        duplicates,
+        loading,
+        on_rescan,
+        on_cancel_scan,
+    } = inputs;
+    let loading = *loading;
+    let on_rescan = (*on_rescan).clone();
+    let on_cancel_scan = (*on_cancel_scan).clone();
+    let on_toggle_duplicate_view = duplicates.on_toggle_view.clone();
+    h_flex()
+        .items_center()
+        .gap_3()
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .text_sm()
+                .text_color(cx.theme().muted_foreground)
+                .child(if directories.is_empty() {
+                    "No library folders resolved. Set PLAYR_LIBRARY or place films in ~/Videos, ~/Movies or ~/Downloads.".to_string()
+                } else {
+                    format!("Folders: {}", directories.join(", "))
+                }),
+        )
+        .child(
+            Button::new("library-duplicates-toggle")
+                .small()
+                .label(if duplicates.showing {
+                    "Library"
+                } else {
+                    "Duplicates"
+                })
+                .tooltip("List likely-duplicate and variant file groups (grouping only)")
+                .on_click(move |_, window, cx| on_toggle_duplicate_view(window, cx)),
+        )
+        .child(
+            Button::new("library-rescan")
+                .small()
+                // Issue #60: while a scan runs the button becomes its
+                // cancel (cooperative; the walk polls the shell's
+                // token per entry). Idle it rescans.
+                .label(if loading { "Cancel" } else { "Rescan" })
+                .on_click(move |_, window, cx| {
+                    if loading {
+                        on_cancel_scan(window, cx);
+                    } else {
+                        on_rescan(window, cx);
+                    }
+                }),
+        )
+}
+
+/// Summary stat-cards row (B7d): playback snapshot cards above the
+/// scan-dependent states.
+fn summary_cards_row(snapshot: &StatsSnapshot, cx: &mut App) -> impl IntoElement {
+    h_flex()
+        .items_stretch()
+        .gap_4()
+        .child(stat_card(
+            "UNIQUE TITLES PLAYED",
+            snapshot.unique_titles_played.to_string(),
+            "From playback history".to_string(),
+            cx,
+        ))
+        .child(stat_card(
+            "TRACKED PLAYS",
+            snapshot.total_plays_tracked.to_string(),
+            tracked_entries_sub(snapshot.tracked_entries),
+            cx,
+        ))
+        .child(stat_card(
+            "OLDER ENTRIES",
+            snapshot.untracked_entries.to_string(),
+            "External or untracked".to_string(),
+            cx,
+        ))
+}
+
+/// Highlights + sources row (B7d frame): up to two played-local
+/// highlight cards beside the static sources panel.
+fn highlights_and_sources_row(
     items: &[MediaRef],
-    state: &LoadState,
-    scan_report: &ScanReport,
-    scan_progress: &ScanProgress,
-    filters: &CatalogFilters,
-    watched_keys: &HashSet<String>,
-    watched_episodes: &BTreeMap<String, BTreeSet<(u32, u32)>>,
-    presets: &[FilterPreset],
-    preset_name_input: &Entity<InputState>,
-    on_set_filters: &SetFiltersHandler,
-    on_save_preset: &SavePresetHandler,
-    on_delete_preset: &DeletePresetHandler,
-    columns: usize,
-    watchlisted: &dyn Fn(&str) -> bool,
-    collection_summaries: &[CollectionSummary],
-    collection_new_name_input: &Entity<InputState>,
-    on_collection: &CollectionActionHandler,
-    on_open: OpenHandler,
-    on_toggle_watchlist: WatchlistHandler,
-    on_rescan: RescanHandler,
-    on_cancel_scan: CancelScanHandler,
-    duplicates: &DuplicatesView<'_>,
-    snapshot: &StatsSnapshot,
     history: &[HistoryItem],
+    on_open: &OpenHandler,
     on_select: &SelectHandler,
     cx: &mut App,
 ) -> impl IntoElement {
-    let loading = *state == LoadState::Loading;
-    let on_toggle_duplicate_view = duplicates.on_toggle_view.clone();
+    let mut row = h_flex().items_stretch().gap_4();
+    for (media, play_count, progress) in library_highlights(items, history) {
+        row = row.child(highlight_card(media, play_count, progress, on_open, cx));
+    }
+    row.child(sources_panel(on_select, cx))
+}
+
+/// Inputs for the shared filter bar over the local refs, bundled so
+/// the helper stays within the argument budget.
+struct LibraryFilterBarInputs<'a> {
+    /// Local refs the genre cycle draws from.
+    items: &'a [MediaRef],
+    /// Persisted Explore/Library filter set.
+    filters: &'a CatalogFilters,
+    /// Saved presets for the preset row.
+    presets: &'a [FilterPreset],
+    /// Retained preset-name input.
+    preset_name_input: &'a Entity<InputState>,
+    /// Filter-change handler.
+    on_set_filters: &'a SetFiltersHandler,
+    /// Save-preset handler.
+    on_save_preset: &'a SavePresetHandler,
+    /// Delete-preset handler.
+    on_delete_preset: &'a DeletePresetHandler,
+}
+
+/// Shared filter bar (issue #61): the genre cycle offers only genres
+/// the local items actually carry.
+fn library_filter_bar(inputs: &LibraryFilterBarInputs<'_>) -> AnyElement {
+    let genres = available_genres(inputs.items);
+    let bar_extras = FilterBarExtras {
+        available_genres: &genres,
+        presets: inputs.presets,
+        preset_name_input: Some(inputs.preset_name_input),
+        on_save_preset: Some(inputs.on_save_preset),
+        on_delete_preset: Some(inputs.on_delete_preset),
+    };
+    filter_bar(
+        inputs.filters,
+        inputs.on_set_filters,
+        "library",
+        None,
+        &bar_extras,
+    )
+    .into_any_element()
+}
+
+/// Inputs for the grouped local-library body, bundled so the helper
+/// stays within the argument budget: the filtered refs, watched
+/// episode marks, grid column count, predicate, and card handlers.
+struct GroupedLibraryInputs<'a> {
+    /// Filtered local refs in display order.
+    visible: &'a [MediaRef],
+    /// Watched episode marks keyed by series title.
+    watched_episodes: &'a BTreeMap<String, BTreeSet<(u32, u32)>>,
+    /// Poster-grid column count.
+    columns: usize,
+    /// Watchlisted predicate for poster cards.
+    watchlisted: &'a dyn Fn(&str) -> bool,
+    /// Open-details handler.
+    on_open: &'a OpenHandler,
+    /// Watchlist-toggle handler.
+    on_toggle_watchlist: &'a WatchlistHandler,
+}
+
+/// Grouped library body (issue #63): singles flush in flat rows at
+/// their original positions; series with at least two episode files
+/// render as season sections.
+fn grouped_library_body(inputs: &GroupedLibraryInputs<'_>, cx: &mut App) -> Vec<AnyElement> {
+    let GroupedLibraryInputs {
+        visible,
+        watched_episodes,
+        columns,
+        watchlisted,
+        on_open,
+        on_toggle_watchlist,
+    } = inputs;
+    let columns = *columns;
+    let on_open = *on_open;
+    let on_toggle_watchlist = *on_toggle_watchlist;
+    let entries = group_local_library(visible, watched_episodes);
+    let mut body: Vec<AnyElement> = Vec::new();
+    let mut singles: Vec<&MediaRef> = Vec::new();
+    for entry in &entries {
+        match entry {
+            LocalLibraryEntry::Single(media) => singles.push(media),
+            LocalLibraryEntry::Series(series) => {
+                body.extend(single_rows(
+                    &singles,
+                    columns,
+                    watchlisted,
+                    on_open,
+                    on_toggle_watchlist,
+                ));
+                singles.clear();
+                body.push(
+                    local_series_section(
+                        &LocalSeriesInputs {
+                            series,
+                            columns,
+                            watchlisted,
+                            on_open,
+                            on_toggle_watchlist,
+                        },
+                        cx,
+                    )
+                    .into_any_element(),
+                );
+            }
+        }
+    }
+    body.extend(single_rows(
+        &singles,
+        columns,
+        watchlisted,
+        on_open,
+        on_toggle_watchlist,
+    ));
+    body
+}
+
+/// Inputs for [`render`], bundled so the Library page entry point stays
+/// within the argument budget: the folder/scan state and report, the
+/// local refs with persisted filters and watched marks, presets and
+/// retained inputs, grid columns, collection and duplicate-view state,
+/// stats/history, and the shell-owned handlers.
+pub(crate) struct LibraryRenderInputs<'a> {
+    /// Resolved library folders.
+    pub(crate) directories: &'a [String],
+    /// Local library refs.
+    pub(crate) items: &'a [MediaRef],
+    /// Library scan lifecycle.
+    pub(crate) state: &'a LoadState,
+    /// Last scan report.
+    pub(crate) scan_report: &'a ScanReport,
+    /// Running scan progress.
+    pub(crate) scan_progress: &'a ScanProgress,
+    /// Persisted Explore/Library filter set.
+    pub(crate) filters: &'a CatalogFilters,
+    /// Watched-title keys for the filters.
+    pub(crate) watched_keys: &'a HashSet<String>,
+    /// Watched episode marks keyed by series title.
+    pub(crate) watched_episodes: &'a BTreeMap<String, BTreeSet<(u32, u32)>>,
+    /// Saved presets for the filter bar.
+    pub(crate) presets: &'a [FilterPreset],
+    /// Retained preset-name input.
+    pub(crate) preset_name_input: &'a Entity<InputState>,
+    /// Filter-change handler.
+    pub(crate) on_set_filters: &'a SetFiltersHandler,
+    /// Save-preset handler.
+    pub(crate) on_save_preset: &'a SavePresetHandler,
+    /// Delete-preset handler.
+    pub(crate) on_delete_preset: &'a DeletePresetHandler,
+    /// Poster-grid column count.
+    pub(crate) columns: usize,
+    /// Watchlisted predicate for poster cards.
+    pub(crate) watchlisted: &'a dyn Fn(&str) -> bool,
+    /// Collection cards for the Collections section.
+    pub(crate) collection_summaries: &'a [CollectionSummary],
+    /// Retained new-collection name input.
+    pub(crate) collection_new_name_input: &'a Entity<InputState>,
+    /// Collection-action handler.
+    pub(crate) on_collection: &'a CollectionActionHandler,
+    /// Open-details handler.
+    pub(crate) on_open: OpenHandler,
+    /// Watchlist-toggle handler.
+    pub(crate) on_toggle_watchlist: WatchlistHandler,
+    /// Rescan handler.
+    pub(crate) on_rescan: RescanHandler,
+    /// Cancel-scan handler.
+    pub(crate) on_cancel_scan: CancelScanHandler,
+    /// Duplicates view state and handlers.
+    pub(crate) duplicates: &'a DuplicatesView<'a>,
+    /// Shell-computed stats for the summary cards.
+    pub(crate) snapshot: &'a StatsSnapshot,
+    /// History rows for highlight cards.
+    pub(crate) history: &'a [HistoryItem],
+    /// Sidebar page-selection handler.
+    pub(crate) on_select: &'a SelectHandler,
+}
+
+/// Header sections of the Library page, before the scan-dependent
+/// states: heading, actions row, scan-gap line, collections section,
+/// summary cards, and highlights/sources row, in page order.
+fn library_header_sections(
+    inputs: &LibraryRenderInputs<'_>,
+    loading: bool,
+    cx: &mut App,
+) -> gpui_kit::Div {
     let mut page = v_flex().gap_4().p_6();
     page = page.child(heading_block(
         "YOUR MEDIA",
@@ -685,53 +893,20 @@ pub(crate) fn render(
     // Actions row (B7d): folders line left (flex), Duplicates toggle
     // + Rescan/Cancel right — the frame draws no header buttons, so
     // the code features ride this row under the heading block.
-    page = page.child(
-        h_flex()
-            .items_center()
-            .gap_3()
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .text_sm()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(if directories.is_empty() {
-                        "No library folders resolved. Set PLAYR_LIBRARY or place films in ~/Videos, ~/Movies or ~/Downloads.".to_string()
-                    } else {
-                        format!("Folders: {}", directories.join(", "))
-                    }),
-            )
-            .child(
-                Button::new("library-duplicates-toggle")
-                    .small()
-                    .label(if duplicates.showing {
-                        "Library"
-                    } else {
-                        "Duplicates"
-                    })
-                    .tooltip("List likely-duplicate and variant file groups (grouping only)")
-                    .on_click(move |_, window, cx| on_toggle_duplicate_view(window, cx)),
-            )
-            .child(
-                Button::new("library-rescan")
-                    .small()
-                    // Issue #60: while a scan runs the button becomes
-                    // its cancel (cooperative; the walk polls the
-                    // shell's token per entry). Idle it rescans.
-                    .label(if loading { "Cancel" } else { "Rescan" })
-                    .on_click(move |_, window, cx| {
-                        if loading {
-                            on_cancel_scan(window, cx);
-                        } else {
-                            on_rescan(window, cx);
-                        }
-                    }),
-            ),
-    );
+    page = page.child(actions_row(
+        &LibraryActionsInputs {
+            directories: inputs.directories,
+            duplicates: inputs.duplicates,
+            loading,
+            on_rescan: &inputs.on_rescan,
+            on_cancel_scan: &inputs.on_cancel_scan,
+        },
+        cx,
+    ));
     // Scan gaps (missing/unreadable configured folders, depth-cap
     // hits) are stated on their own line, above the grid or the empty
     // state, so a folder problem never reads as an empty library.
-    if let Some(line) = scan_report.summary_line() {
+    if let Some(line) = inputs.scan_report.summary_line() {
         page = page.child(
             div()
                 .text_sm()
@@ -743,62 +918,48 @@ pub(crate) fn render(
     // states below, so it stays reachable while scanning and when the
     // local scan found nothing.
     let collections_section: AnyElement = collections_library_section(
-        collection_summaries,
-        collection_new_name_input,
-        on_collection,
+        inputs.collection_summaries,
+        inputs.collection_new_name_input,
+        inputs.on_collection,
         cx,
     );
     page = page.child(collections_section);
     // B7d summary row: playback stat cards (shell snapshot) under
-    // the collections section, above the scan-dependent states —
-    // the same placement the collections section already takes, so
-    // the loading return below keeps its semantics.
-    page = page.child(
-        h_flex()
-            .items_stretch()
-            .gap_4()
-            .child(stat_card(
-                "UNIQUE TITLES PLAYED",
-                snapshot.unique_titles_played.to_string(),
-                "From playback history".to_string(),
-                cx,
-            ))
-            .child(stat_card(
-                "TRACKED PLAYS",
-                snapshot.total_plays_tracked.to_string(),
-                tracked_entries_sub(snapshot.tracked_entries),
-                cx,
-            ))
-            .child(stat_card(
-                "OLDER ENTRIES",
-                snapshot.untracked_entries.to_string(),
-                "External or untracked".to_string(),
-                cx,
-            )),
-    );
+    // the collections section, above the scan-dependent states.
+    page = page.child(summary_cards_row(inputs.snapshot, cx));
     // Highlights + sources row (B7d frame): up to two played-local
     // highlight cards beside the static sources panel.
-    let mut highlights_row = h_flex().items_stretch().gap_4();
-    for (media, play_count, progress) in library_highlights(items, history) {
-        highlights_row =
-            highlights_row.child(highlight_card(media, play_count, progress, &on_open, cx));
-    }
-    highlights_row = highlights_row.child(sources_panel(on_select, cx));
-    page = page.child(highlights_row);
+    page = page.child(highlights_and_sources_row(
+        inputs.items,
+        inputs.history,
+        &inputs.on_open,
+        inputs.on_select,
+        cx,
+    ));
+    page
+}
+
+/// Render the library page. Issue #61: the shared filter bar (the
+/// shell's persisted Explore/Library filter set) narrows the local
+/// grid — watched/missing/available/local criteria included — via
+/// `CatalogFilters::apply_with_watched` over the local refs.
+pub(crate) fn render(inputs: &LibraryRenderInputs<'_>, cx: &mut App) -> impl IntoElement {
+    let loading = *inputs.state == LoadState::Loading;
+    let mut page = library_header_sections(inputs, loading, cx);
     // Scanning progress (issue #60): the walk reports running counts
     // (files seen / folders entered) which the shell mirrors into
     // `scan_progress`; the page states them verbatim and never
     // invents a total or percentage. On a rescan over an
     // already-loaded grid the existing posters stay visible under
     // this line until the scan lands (or is cancelled, keeping them).
-    if loading && items.is_empty() {
+    if loading && inputs.items.is_empty() {
         return page
             .child(loading_state("local library folders", cx))
             .child(
                 div()
                     .text_sm()
                     .text_color(cx.theme().muted_foreground)
-                    .child(scan_progress_line(scan_progress)),
+                    .child(scan_progress_line(inputs.scan_progress)),
             );
     }
     if loading {
@@ -806,10 +967,10 @@ pub(crate) fn render(
             div()
                 .text_sm()
                 .text_color(cx.theme().muted_foreground)
-                .child(scan_progress_line(scan_progress)),
+                .child(scan_progress_line(inputs.scan_progress)),
         );
     }
-    if items.is_empty() {
+    if inputs.items.is_empty() {
         return page.child(empty_state_with_icon(
             "No local movies found",
             "The folders above are scanned for video files by filename. Add films there, then choose Rescan.",
@@ -821,28 +982,23 @@ pub(crate) fn render(
     // Issue #62: the Duplicates view replaces the filter bar + grid
     // (it groups the whole display-filtered library; the header
     // toggle returns to the grid where filters apply).
-    if duplicates.showing {
-        return page.child(duplicates_section(duplicates, cx));
+    if inputs.duplicates.showing {
+        return page.child(duplicates_section(inputs.duplicates, cx));
     }
-    // Issue #61: filter controls over the local refs. The genre cycle
-    // offers only genres the local items actually carry (NFO metadata
-    // or filename-derived refs without any render no genre button).
-    let genres = available_genres(items);
-    let bar_extras = FilterBarExtras {
-        available_genres: &genres,
-        presets,
-        preset_name_input: Some(preset_name_input),
-        on_save_preset: Some(on_save_preset),
-        on_delete_preset: Some(on_delete_preset),
-    };
-    page = page.child(filter_bar(
-        filters,
-        on_set_filters,
-        "library",
-        None,
-        &bar_extras,
-    ));
-    let visible = filters.apply_with_watched(items, watched_keys);
+    // Issue #61: filter controls over the local refs (see
+    // `library_filter_bar` for the genre-cycle rule).
+    page = page.child(library_filter_bar(&LibraryFilterBarInputs {
+        items: inputs.items,
+        filters: inputs.filters,
+        presets: inputs.presets,
+        preset_name_input: inputs.preset_name_input,
+        on_set_filters: inputs.on_set_filters,
+        on_save_preset: inputs.on_save_preset,
+        on_delete_preset: inputs.on_delete_preset,
+    }));
+    let visible = inputs
+        .filters
+        .apply_with_watched(inputs.items, inputs.watched_keys);
     if visible.is_empty() {
         return page.child(empty_state(
             "Nothing matches these filters",
@@ -850,47 +1006,20 @@ pub(crate) fn render(
             cx,
         ));
     }
-    // Issue #63: series with at least two episode files group into
-    // seasons → episodes sections (watched marks from history via
-    // `watched_episodes`); everything else stays in the flat grid at
-    // its original position. Grouping runs over the filtered refs, so
-    // filters can shrink a series back to flat singles.
-    let entries = group_local_library(&visible, watched_episodes);
-    let mut singles: Vec<&MediaRef> = Vec::new();
-    for entry in &entries {
-        match entry {
-            LocalLibraryEntry::Single(media) => singles.push(media),
-            LocalLibraryEntry::Series(series) => {
-                for row in single_rows(
-                    &singles,
-                    columns,
-                    watchlisted,
-                    &on_open,
-                    &on_toggle_watchlist,
-                ) {
-                    page = page.child(row);
-                }
-                singles.clear();
-                page = page.child(local_series_section(
-                    series,
-                    columns,
-                    watchlisted,
-                    &on_open,
-                    &on_toggle_watchlist,
-                    cx,
-                ));
-            }
-        }
-    }
-    for row in single_rows(
-        &singles,
-        columns,
-        watchlisted,
-        &on_open,
-        &on_toggle_watchlist,
-    ) {
-        page = page.child(row);
-    }
+    // Issue #63 grouping (see `grouped_library_body`): series group
+    // into season sections over the filtered refs; everything else
+    // stays in the flat grid at its original position.
+    page = page.children(grouped_library_body(
+        &GroupedLibraryInputs {
+            visible: &visible,
+            watched_episodes: inputs.watched_episodes,
+            columns: inputs.columns,
+            watchlisted: inputs.watchlisted,
+            on_open: &inputs.on_open,
+            on_toggle_watchlist: &inputs.on_toggle_watchlist,
+        },
+        cx,
+    ));
     page
 }
 

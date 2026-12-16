@@ -244,16 +244,21 @@ pub(crate) fn list_interfaces() -> Vec<String> {
 
         // CREATE_NO_WINDOW: never flash a PowerShell console window.
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        let output = std::process::Command::new("powershell")
+        let mut command = std::process::Command::new("powershell");
+        command
             .args([
                 "-NoProfile",
                 "-NonInteractive",
                 "-Command",
                 "Get-NetAdapter -IncludeHidden | ForEach-Object { \"$($_.Name)|$($_.Status)\" }",
             ])
-            .creation_flags(CREATE_NO_WINDOW)
-            .output();
-        match output {
+            .creation_flags(CREATE_NO_WINDOW);
+        let bounds = crate::subprocess::Bounds::deadline(
+            std::time::Duration::from_secs(10),
+            crate::subprocess::Capture::Head(256 * 1024),
+            crate::subprocess::Capture::Discard,
+        );
+        match crate::subprocess::run(&mut command, bounds) {
             Ok(output) if output.status.success() => {
                 let text = String::from_utf8_lossy(&output.stdout);
                 parse_adapter_names(&text)

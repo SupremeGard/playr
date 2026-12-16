@@ -373,10 +373,7 @@ pub(crate) struct SeasonProgress {
 impl SeasonProgress {
     /// Episodes in this season not yet watched (`total - watched`).
     #[must_use]
-    #[cfg_attr(
-        not(test),
-        allow(dead_code, reason = "used only by this module's unit tests")
-    )]
+    #[cfg(test)]
     pub const fn unwatched(self) -> usize {
         self.total - self.watched
     }
@@ -384,10 +381,7 @@ impl SeasonProgress {
 
 /// Watched/total counts for a whole series: per season plus overall.
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(
-    not(test),
-    allow(dead_code, reason = "used only by this module's unit tests")
-)]
+#[cfg(test)]
 pub(crate) struct SeriesProgress {
     /// Per-season counts, in the series' stored season order.
     pub seasons: Vec<SeasonProgress>,
@@ -401,8 +395,8 @@ pub(crate) struct SeriesProgress {
 ///
 /// Reads the per-episode `watched` flags (already derived from the
 /// caller's watched set when the series was grouped), so this is the
-/// single counting core behind [`series_progress`] and
-/// [`unwatched_count`]. Season `0` (specials) counts like any other
+/// single counting core behind `series_progress` and
+/// `unwatched_count`. Season `0` (specials) counts like any other
 /// season — unlike [`next_unwatched`], no specials deprioritisation
 /// applies; only numbered season-`0` episodes exist at this layer
 /// (TVMaze parsing skips unnumbered specials).
@@ -422,10 +416,7 @@ pub(crate) fn season_progress(season: &SeasonEpisodes) -> SeasonProgress {
 /// Per-season and overall watched/total for `series`. Pure: no network,
 /// no I/O. See [`season_progress`] for the counting and specials rules.
 #[must_use]
-#[cfg_attr(
-    not(test),
-    allow(dead_code, reason = "used only by this module's unit tests")
-)]
+#[cfg(test)]
 pub(crate) fn series_progress(series: &SeriesEpisodes) -> SeriesProgress {
     let seasons: Vec<SeasonProgress> = series.seasons.iter().map(season_progress).collect();
     SeriesProgress {
@@ -443,10 +434,7 @@ pub(crate) fn series_progress(series: &SeriesEpisodes) -> SeriesProgress {
 /// series (or one with every episode watched) counts as `0`. Delegates to
 /// [`season_progress`] so there is exactly one counting implementation.
 #[must_use]
-#[cfg_attr(
-    not(test),
-    allow(dead_code, reason = "used only by this module's unit tests")
-)]
+#[cfg(test)]
 pub(crate) fn unwatched_count(series: &SeriesEpisodes) -> usize {
     series
         .seasons

@@ -288,17 +288,13 @@ fn presets_row(
     row
 }
 
-/// Kind/quality/year/seeds/sort/clear controls reflecting the active
-/// filters, the issue-#61 criteria row, the saved-presets row (when
-/// the page offers presets), plus the optional search-within input
-/// row. Each button dispatches a whole modified [`CatalogFilters`]
-/// clone.
-pub(crate) fn filter_bar(
+/// Primary controls row: kind buttons, quality/year/seeds/sort
+/// cycles (labels and next values derived from the active filters),
+/// and Clear filters — each dispatching a whole modified clone.
+fn primary_controls_row(
+    prefix: &str,
     filters: &CatalogFilters,
     on_set_filters: &SetFiltersHandler,
-    prefix: &str,
-    query_input: Option<&Entity<InputState>>,
-    extras: &FilterBarExtras<'_>,
 ) -> impl IntoElement {
     let quality_label = filters.min_quality.map_or_else(
         || "Quality: Any".to_string(),
@@ -322,71 +318,83 @@ pub(crate) fn filter_bar(
     let next_seeds = SeedPreset::from_filters(filters).map_or(SeedPreset::Any, SeedPreset::next);
     let next_sort_value = next_sort(filters.sort);
     let clear_handler = on_set_filters.clone();
+    h_flex()
+        .gap_2()
+        .child(kind_button(
+            button_id(prefix, "all"),
+            "All",
+            KindFilter::All,
+            filters,
+            on_set_filters,
+        ))
+        .child(kind_button(
+            button_id(prefix, "movies"),
+            "Movies",
+            KindFilter::Movies,
+            filters,
+            on_set_filters,
+        ))
+        .child(kind_button(
+            button_id(prefix, "series"),
+            "TV Series",
+            KindFilter::Series,
+            filters,
+            on_set_filters,
+        ))
+        .child(cycle_button(
+            button_id(prefix, "quality"),
+            quality_label,
+            filters.clone(),
+            move |next| next.min_quality = next_quality,
+            on_set_filters,
+        ))
+        .child(cycle_button(
+            button_id(prefix, "year"),
+            year_label,
+            filters.clone(),
+            move |next| next_year.apply_to(next),
+            on_set_filters,
+        ))
+        .child(cycle_button(
+            button_id(prefix, "seeds"),
+            seeds_label,
+            filters.clone(),
+            move |next| next_seeds.apply_to(next),
+            on_set_filters,
+        ))
+        .child(cycle_button(
+            button_id(prefix, "sort"),
+            sort_label(filters.sort).to_string(),
+            filters.clone(),
+            move |next| next.sort = next_sort_value,
+            on_set_filters,
+        ))
+        .child(
+            Button::new(button_id(prefix, "clear"))
+                .ghost()
+                .small()
+                .label("Clear filters")
+                .on_click(move |_, window, cx| {
+                    clear_handler(CatalogFilters::default(), window, cx);
+                }),
+        )
+}
 
+/// Kind/quality/year/seeds/sort/clear controls reflecting the active
+/// filters, the issue-#61 criteria row, the saved-presets row (when
+/// the page offers presets), plus the optional search-within input
+/// row. Each button dispatches a whole modified [`CatalogFilters`]
+/// clone.
+pub(crate) fn filter_bar(
+    filters: &CatalogFilters,
+    on_set_filters: &SetFiltersHandler,
+    prefix: &str,
+    query_input: Option<&Entity<InputState>>,
+    extras: &FilterBarExtras<'_>,
+) -> impl IntoElement {
     let mut bar = v_flex()
         .gap_2()
-        .child(
-            h_flex()
-                .gap_2()
-                .child(kind_button(
-                    button_id(prefix, "all"),
-                    "All",
-                    KindFilter::All,
-                    filters,
-                    on_set_filters,
-                ))
-                .child(kind_button(
-                    button_id(prefix, "movies"),
-                    "Movies",
-                    KindFilter::Movies,
-                    filters,
-                    on_set_filters,
-                ))
-                .child(kind_button(
-                    button_id(prefix, "series"),
-                    "TV Series",
-                    KindFilter::Series,
-                    filters,
-                    on_set_filters,
-                ))
-                .child(cycle_button(
-                    button_id(prefix, "quality"),
-                    quality_label,
-                    filters.clone(),
-                    move |next| next.min_quality = next_quality,
-                    on_set_filters,
-                ))
-                .child(cycle_button(
-                    button_id(prefix, "year"),
-                    year_label,
-                    filters.clone(),
-                    move |next| next_year.apply_to(next),
-                    on_set_filters,
-                ))
-                .child(cycle_button(
-                    button_id(prefix, "seeds"),
-                    seeds_label,
-                    filters.clone(),
-                    move |next| next_seeds.apply_to(next),
-                    on_set_filters,
-                ))
-                .child(cycle_button(
-                    button_id(prefix, "sort"),
-                    sort_label(filters.sort).to_string(),
-                    filters.clone(),
-                    move |next| next.sort = next_sort_value,
-                    on_set_filters,
-                ))
-                .child(
-                    Button::new(button_id(prefix, "clear"))
-                        .ghost()
-                        .small()
-                        .label("Clear filters")
-                        .on_click(move |_, window, cx| {
-                            clear_handler(CatalogFilters::default(), window, cx);
-                        }),
-                ),
-        )
+        .child(primary_controls_row(prefix, filters, on_set_filters))
         .child(criteria_row(prefix, filters, on_set_filters, extras));
     if !extras.presets.is_empty() || extras.preset_name_input.is_some() {
         bar = bar.child(presets_row(prefix, filters, on_set_filters, extras));

@@ -25,12 +25,12 @@ use super::player_snapshot::{
     IPC_KIND_BACK, IPC_KIND_FULLSCREEN, IPC_KIND_NEXT_EPISODE, IPC_KIND_PREV_EPISODE,
     IPC_KIND_SPEED_CYCLE, debounce_allows, ipc_recent,
 };
-use super::player_ui_state::{PlayerCommand, PlayerUiState};
 use super::services::MediaRef;
 use super::services::diagnostics_service;
 use super::services::history_service;
 use super::services::playback_service;
 use super::services::remux_service;
+use super::state::player_ui_state::{PlayerCommand, PlayerUiState};
 
 pub(crate) use autoplay::{
     AutoplayAttempt, UpNextArm, autoplay_episode_coords, autoplay_episode_media_ref,
@@ -39,6 +39,7 @@ pub(crate) use autoplay::{
 };
 pub(crate) use chrome::ChromePhase;
 pub(crate) use prefs::AudioSeed;
+pub(crate) use snapshot::SnapshotTracker;
 
 /// Whole seconds elapsed since an embedded session started (issue
 /// #53), for the `watched_secs` recorded at `close_player`.
@@ -229,8 +230,8 @@ pub(crate) struct PlayerShellState {
     /// `NotAttempted` until the first integrated play builds one.
     pub(crate) webview_build_outcome: diagnostics_service::WebViewBuildOutcome,
     /// Successful local-remux output currently being played by the
-    /// embedded player, if any. Created under
-    /// `temp_dir()/playr-remux/` by `remux_service::remux_local_file`;
+    /// embedded player, if any. Created inside a unique owner-only
+    /// `playr-remux-*` temp directory by `remux_service::remux_local_file`;
     /// deleted (best-effort) when the session ends — `close_player`,
     /// a superseding play, or quit — via
     /// `remux_service::cleanup_remux_output`, so a remuxed copy
@@ -307,8 +308,9 @@ impl PlayerShellState {
     }
 
     /// Delete the tracked remux output of the current session, if
-    /// any (best-effort; only paths under `temp_dir()/playr-remux/`
-    /// are ever removed — see `remux_service::cleanup_remux_output`).
+    /// any (best-effort; only paths inside a tracked per-remux session
+    /// directory are ever removed — see
+    /// `remux_service::cleanup_remux_output`).
     /// Idempotent: the tracked path is taken, so repeat calls no-op.
     pub(crate) fn cleanup_tracked_remux(&mut self) {
         if let Some(path) = self.remuxed_player_path.take() {
@@ -317,7 +319,7 @@ impl PlayerShellState {
     }
 
     /// Delete the tracked per-play player HTML, if any (best-effort).
-    /// Only paths this view itself created via [`super::app::player_html_path`]
+    /// Only paths this view itself created via [`super::app_helpers::player_html_path`]
     /// are ever tracked, and `take` makes repeat calls no-ops. Called
     /// from `close_player`/`on_quit`; a superseding play deletes the
     /// previous file in `open_embedded_player_url`.
@@ -1425,11 +1427,11 @@ mod tests {
 
     #[test]
     fn player_shell_state_cleanup_tracked_remux_deletes_file_and_clears_path() {
-        let dir = super::remux_service::remux_temp_dir();
-        std::fs::create_dir_all(&dir).expect("create remux temp dir");
-        let path = super::remux_service::remux_output_path(std::path::Path::new(
-            "/films/cleanup-test.mkv",
-        ));
+        let dir = super::remux_service::create_remux_dir().expect("create remux temp dir");
+        let path = super::remux_service::remux_output_path(
+            std::path::Path::new("/films/cleanup-test.mkv"),
+            &dir,
+        );
         std::fs::write(&path, b"remuxed").expect("write tracked remux output");
         assert!(path.exists(), "tracked remux output exists before cleanup");
 
@@ -1438,6 +1440,7 @@ mod tests {
         state.cleanup_tracked_remux();
 
         assert!(!path.exists(), "tracked remux output deleted");
+        assert!(!dir.exists(), "tracked remux session dir deleted");
         assert!(
             state.remuxed_player_path.is_none(),
             "tracked remux path cleared"

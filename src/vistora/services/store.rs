@@ -83,6 +83,20 @@ pub(crate) fn load_json_from<T>(
     }
 }
 
+/// Decode a JSON array of strings, skipping non-string elements; `None`
+/// when `value` is not an array. Shared by string-list stores and nested
+/// string-array fields without imposing a schema on malformed rows.
+#[must_use]
+pub(crate) fn decode_string_array(value: &Value) -> Option<Vec<String>> {
+    let rows = value.as_array()?;
+    Some(
+        rows.iter()
+            .filter_map(Value::as_str)
+            .map(ToString::to_string)
+            .collect(),
+    )
+}
+
 /// The `ctx`-scoped path for a sibling file `file_name` (resolved
 /// through [`ProfileContext::path`]) after the front-door
 /// containment check (issue #51): a symlinked `profiles/<slug>`
@@ -109,13 +123,52 @@ mod tests {
     use crate::util::FileMode;
 
     fn decode_strings(value: &Value) -> Option<Vec<String>> {
-        let rows = value.as_array()?;
-        Some(
-            rows.iter()
-                .filter_map(Value::as_str)
-                .map(ToString::to_string)
-                .collect(),
-        )
+        decode_string_array(value)
+    }
+
+    #[test]
+    fn decode_string_array_keeps_only_strings_and_rejects_non_arrays() {
+        assert_eq!(
+            decode_string_array(&json!([
+                "Dune",
+                42,
+                null,
+                true,
+                {"id": "x"},
+                ["nested"],
+                "  ",
+                "Sintel"
+            ])),
+            Some(vec![
+                "Dune".to_string(),
+                "  ".to_string(),
+                "Sintel".to_string()
+            ]),
+            "non-string elements are skipped; order and whitespace are preserved"
+        );
+        assert_eq!(
+            decode_string_array(&json!(["only", "strings"])),
+            Some(vec!["only".to_string(), "strings".to_string()])
+        );
+        assert_eq!(
+            decode_string_array(&json!([42, null, {"x": 1}])),
+            Some(Vec::new()),
+            "an array with no string elements is still an accepted array"
+        );
+        assert_eq!(decode_string_array(&json!([])), Some(Vec::new()));
+        for non_array in [
+            json!("nope"),
+            json!(42),
+            json!(null),
+            json!(true),
+            json!({"a": "b"}),
+        ] {
+            assert_eq!(
+                decode_string_array(&non_array),
+                None,
+                "non-array value must reject the document: {non_array}"
+            );
+        }
     }
 
     #[test]

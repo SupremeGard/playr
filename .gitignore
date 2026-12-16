@@ -6,3 +6,7 @@
 
 # Figma exports/design sources (owner-managed, not versioned)
 /figma/
+
+# Python bytecode from local helper scripts
+__pycache__/
+*.py[cod]

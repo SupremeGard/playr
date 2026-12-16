@@ -23,6 +23,8 @@ use crate::player::{Audio, Plan, PlayOptions, Player};
 mod start;
 
 #[cfg(feature = "embedded-torrent")]
+use super::range::RangeServer;
+#[cfg(feature = "embedded-torrent")]
 use start::start_embedded;
 
 /// Seconds to wait for a subtitle file before playing without it.
@@ -483,8 +485,9 @@ pub(crate) struct EmbeddedSession {
     /// The managed torrent, retained for live diagnostics stats
     /// (issue #68): `stats()` is a cheap in-memory snapshot.
     torrent: std::sync::Arc<librqbit::ManagedTorrent>,
-    shutdown: std::sync::Arc<std::sync::atomic::AtomicBool>,
-    server: Option<std::thread::JoinHandle<()>>,
+    /// Range-server accept loop and tracked connection workers (issue
+    /// #121); stopping it joins every worker before session teardown.
+    server: Option<RangeServer>,
     /// Owned (never read) so the runtime lives exactly as long as the
     /// session; workers keep running while the caller blocks elsewhere.
     /// Declared last so it drops last, as the local in the original
@@ -570,16 +573,17 @@ impl EmbeddedSession {
         })
     }
 
-    /// Stop the range server and session, then purge the session
-    /// directory unless kept — identical to the cleanup the player
-    /// path ran on player exit.
-    pub(crate) fn close(mut self) {
-        use std::sync::atomic::Ordering;
-
-        self.shutdown.store(true, Ordering::Relaxed);
-        if let Some(server) = self.server.take() {
-            let _ = server.join();
+    fn stop_server(&mut self) {
+        if let Some(mut server) = self.server.take() {
+            server.stop();
         }
+    }
+
+    /// Stop the range server and its workers, stop the session, then
+    /// purge the session directory unless kept — identical to the
+    /// cleanup the player path ran on player exit.
+    pub(crate) fn close(mut self) {
+        self.stop_server();
         let handle = self.handle.clone();
         let session = &self.session;
         handle.block_on(async move {
@@ -590,6 +594,13 @@ impl EmbeddedSession {
         {
             debug!(path = %self.dir.display(), %error, "could not remove torrent session directory");
         }
+    }
+}
+
+#[cfg(feature = "embedded-torrent")]
+impl Drop for EmbeddedSession {
+    fn drop(&mut self) {
+        self.stop_server();
     }
 }
 

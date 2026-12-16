@@ -325,6 +325,128 @@ fn find_year(bytes: &[u8]) -> Option<(u32, usize, usize)> {
     None
 }
 
+/// File-stem tokens advertising a preview (trailer/sample/teaser/etc.)
+/// rather than the feature itself, shared by catalog search and the
+/// local library. The torrent picker additionally treats
+/// [`PICK_EXTRA_PREVIEW_TOKENS`] as preview markers.
+pub(crate) const PREVIEW_TOKENS: &[&str] = &[
+    "sample", "samples", "trailer", "trailers", "teaser", "teasers", "proof", "proofs", "preview",
+    "previews",
+];
+
+/// Additional preview-marker tokens the torrent picker treats as
+/// previews (extras/bonus/outtakes), beyond [`PREVIEW_TOKENS`].
+const PICK_EXTRA_PREVIEW_TOKENS: &[&str] =
+    &["extra", "extras", "bonus", "bonuses", "outtake", "outtakes"];
+
+/// Additional release-junk tokens the torrent picker treats as junk
+/// when applying its title-start guard, beyond [`is_release_junk_token`].
+const PICK_EXTRA_JUNK_TOKENS: &[&str] = &["blu", "ray", "avc", "internal", "limited", "complete"];
+
+/// Whether `token` (already normalised) is release junk that carries no
+/// title meaning: a year, a resolution, a codec tag, or an `S01E02` /
+/// `e02`-style episode code. Used by preview-name classification's
+/// title-start guard; the torrent picker additionally applies its extra
+/// junk set in [`is_pick_preview_name`].
+fn is_release_junk_token(token: &str) -> bool {
+    if token.bytes().all(|byte| byte.is_ascii_digit()) {
+        return true;
+    }
+    if token.len() > 1
+        && token.ends_with('p')
+        && token[..token.len() - 1]
+            .bytes()
+            .all(|byte| byte.is_ascii_digit())
+    {
+        return true;
+    }
+    let all_digits =
+        |text: &str| !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit());
+    if let Some(rest) = token.strip_prefix('s') {
+        if all_digits(rest) {
+            return true;
+        }
+        if let Some((season, episode)) = rest.split_once('e') {
+            return all_digits(season) && all_digits(episode);
+        }
+    }
+    token.strip_prefix('e').is_some_and(all_digits)
+        || matches!(
+            token,
+            "4k" | "uhd"
+                | "bluray"
+                | "brrip"
+                | "bdrip"
+                | "dvdrip"
+                | "webrip"
+                | "web"
+                | "hdtv"
+                | "x264"
+                | "x265"
+                | "h264"
+                | "h265"
+                | "hevc"
+                | "aac"
+                | "ac3"
+                | "dts"
+                | "proper"
+                | "repack"
+        )
+}
+
+/// Shared preview-name classification over a normalised file stem.
+/// Tokens are matched whole after [`crate::util::normalize`]; the
+/// title-start guard reads a sole leading marker followed by at least
+/// two further non-junk title tokens as part of the title itself (so
+/// `Trailer Park Boys S01E01` stays a real episode while `Trailer.mkv`
+/// and `Trailer.2024.1080p.mkv` are previews).
+fn is_preview_stem_with(stem: &str, extra_markers: &[&str], extra_junk: &[&str]) -> bool {
+    let normalized = crate::util::normalize(stem);
+    let tokens: Vec<&str> = normalized.split_whitespace().collect();
+    let markers: Vec<usize> = tokens
+        .iter()
+        .enumerate()
+        .filter(|(_, token)| PREVIEW_TOKENS.contains(token) || extra_markers.contains(token))
+        .map(|(index, _)| index)
+        .collect();
+    if markers.is_empty() {
+        return false;
+    }
+    if markers == [0] {
+        let title_tokens_after = tokens[1..]
+            .iter()
+            .filter(|token| !(is_release_junk_token(token) || extra_junk.contains(token)))
+            .count();
+        if title_tokens_after >= 2 {
+            return false;
+        }
+    }
+    true
+}
+
+/// Whether a file stem advertises a preview under the shared
+/// search/library marker set.
+pub(crate) fn is_preview_stem(stem: &str) -> bool {
+    is_preview_stem_with(stem, &[], &[])
+}
+
+/// Whether a catalog-search file name advertises a preview: the stem is
+/// the name without its final extension, normalised as before.
+pub(crate) fn is_preview_name(name: &str) -> bool {
+    let stem = name.rsplit_once('.').map_or(name, |(stem, _)| stem);
+    is_preview_stem(stem)
+}
+
+/// Whether a torrent file name advertises a preview/extra. Only the
+/// base name (last `/` or `\` component) is stemmed, so directory names
+/// never trigger the classification; markers and title-start junk use
+/// the torrent picker's broader sets.
+pub(crate) fn is_pick_preview_name(name: &str) -> bool {
+    let base = name.rsplit(['/', '\\']).next().unwrap_or(name);
+    let stem = base.rsplit_once('.').map_or(base, |(stem, _)| stem);
+    is_preview_stem_with(stem, PICK_EXTRA_PREVIEW_TOKENS, PICK_EXTRA_JUNK_TOKENS)
+}
+
 /// Release-junk tokens dropped from the clean title.
 const JUNK_TOKENS: &[&str] = &[
     "2160p", "1440p", "1080p", "720p", "480p", "576p", "4k", "uhd", "webrip", "web", "webdl", "dl",
@@ -482,6 +604,99 @@ mod tests {
             query_episode("sintel 2010"),
             ("sintel 2010".to_string(), None, None)
         );
+    }
+
+    #[test]
+    fn release_junk_tokens_cover_years_resolutions_codecs_and_episode_codes() {
+        for junk in [
+            "2024", "1080p", "480p", "4k", "uhd", "bluray", "bdrip", "dvdrip", "webrip", "web",
+            "hdtv", "x264", "x265", "h264", "h265", "hevc", "aac", "ac3", "dts", "proper",
+            "repack", "s01", "s01e02", "e02",
+        ] {
+            assert!(is_release_junk_token(junk), "expected junk token: {junk}");
+        }
+        for title_word in [
+            "trailer", "sample", "complete", "blu", "ray", "avc", "internal", "limited", "extras",
+            "bonus", "outtakes", "reality", "e", "s01x", "s01e02x",
+        ] {
+            assert!(
+                !is_release_junk_token(title_word),
+                "expected title token: {title_word}"
+            );
+        }
+    }
+
+    #[test]
+    fn preview_token_sets_keep_exact_markers_and_title_start_guard() {
+        for marker in [
+            "sample", "samples", "trailer", "trailers", "teaser", "teasers", "proof", "proofs",
+            "preview", "previews",
+        ] {
+            let name = format!("Movie.{marker}.mkv");
+            assert!(is_preview_name(&name), "search marker: {name}");
+            assert!(is_pick_preview_name(&name), "pick marker: {name}");
+            let stem = format!("Movie {marker}");
+            assert!(is_preview_stem(&stem), "library marker: {stem}");
+        }
+        // Only the torrent picker treats extras/bonus/outtakes as previews.
+        for marker in ["extra", "extras", "bonus", "bonuses", "outtake", "outtakes"] {
+            let name = format!("Extras/{marker} Feature.mkv");
+            assert!(is_pick_preview_name(&name), "pick marker: {name}");
+            assert!(
+                !is_preview_name(&format!("Movie.{marker}.mkv")),
+                "search must not treat {marker} as a preview"
+            );
+            assert!(
+                !is_preview_stem(&format!("Movie {marker}")),
+                "library must not treat {marker} as a preview"
+            );
+        }
+        // Title-start exception: a sole leading marker with at least two
+        // title tokens after it belongs to the title.
+        for name in [
+            "Trailer Park Boys S01E01.mkv",
+            "Trailer Park Boys.mkv",
+            "Sintel.2010.mkv",
+        ] {
+            assert!(!is_preview_name(name), "search title: {name}");
+            assert!(!is_pick_preview_name(name), "pick title: {name}");
+        }
+        for stem in [
+            "Trailer Park Boys S01E01",
+            "Trailer Park Boys",
+            "Sintel 2010",
+        ] {
+            assert!(!is_preview_stem(stem), "library title: {stem}");
+        }
+        // A leading marker followed by release junk or only one title
+        // token is still a preview.
+        assert!(is_preview_name("Trailer.2024.1080p.mkv"));
+        assert!(is_pick_preview_name("Trailer.2024.1080p.mkv"));
+        assert!(is_preview_stem("Trailer 2024 1080p"));
+        assert!(is_preview_stem("Sample People"));
+        // Whole tokens only: a marker substring is not a marker.
+        assert!(!is_preview_name("The Sampler mit.mkv"));
+        assert!(!is_pick_preview_name("The Sampler mit.mkv"));
+        assert!(!is_preview_stem("The Sampler mit"));
+    }
+
+    #[test]
+    fn pick_extra_junk_tokens_extend_the_title_start_guard_only() {
+        for extra_junk in ["Blu Ray", "Internal Limited", "Avc Complete"] {
+            let name = format!("Trailer {extra_junk}.mkv");
+            assert!(is_pick_preview_name(&name), "pick: {name}");
+            assert!(!is_preview_name(&name), "search: {name}");
+            let stem = format!("Trailer {extra_junk}");
+            assert!(!is_preview_stem(&stem), "library: {stem}");
+        }
+    }
+
+    #[test]
+    fn preview_extraction_keeps_pick_directory_stripping_and_search_behavior() {
+        // The torrent picker stems only the base name (directories ignored);
+        // catalog search normalises the pre-extension name as before.
+        assert!(!is_pick_preview_name("Sample/Film.mkv"));
+        assert!(is_preview_name("Sample/Film.mkv"));
     }
 
     proptest::proptest! {

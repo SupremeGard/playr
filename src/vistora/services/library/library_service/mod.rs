@@ -32,7 +32,7 @@ pub(crate) use hashing::{
     FileHash, HashCache, HashJobOutcome, HashProgress, HashTarget, duplicate_hash_targets,
     hash_candidate_files,
 };
-pub(crate) use recently_added::recently_added;
+pub(crate) use recently_added::recently_added_top;
 pub(crate) use scan::{
     CancelToken, IndexedScanOutcome, ScanProgress, ScanReport, list_local_indexed_with_report,
     missing_local_file_reason,

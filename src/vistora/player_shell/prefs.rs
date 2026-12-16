@@ -3,7 +3,7 @@
 //! Split move-only from `player_shell_state.rs`: prefs-apply staging, the
 //! stored audio-track seed, and the subtitle/speed/audio cycle controls.
 
-use super::super::player_ui_state::{
+use super::super::state::player_ui_state::{
     next_audio_track, next_speed, next_subtitle_offset, next_subtitle_size,
 };
 use super::PlayerShellState;

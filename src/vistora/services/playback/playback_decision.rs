@@ -286,10 +286,7 @@ pub(crate) enum Decision {
 
 /// A short human label for an [`EmbedPlan`], for UI copy / diagnostics.
 #[must_use]
-#[cfg_attr(
-    not(test),
-    allow(dead_code, reason = "used only by this module's unit tests")
-)]
+#[cfg(test)]
 pub(crate) const fn container_label(plan: EmbedPlan) -> &'static str {
     match plan {
         EmbedPlan::Direct => "browser-playable container",
@@ -474,10 +471,7 @@ impl SourceAssessment {
     /// lexically-embeddable containers are
     /// [`CompatStatus::Unchecked`], never this.
     #[must_use]
-    #[cfg_attr(
-        not(test),
-        allow(dead_code, reason = "used only by this module's unit tests")
-    )]
+    #[cfg(test)]
     pub const fn is_verified_embeddable(&self) -> bool {
         matches!(self.compat, CompatStatus::Embeddable)
     }

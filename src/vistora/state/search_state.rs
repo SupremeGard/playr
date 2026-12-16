@@ -5,12 +5,12 @@
 use gpui_kit::Entity;
 use gpui_kit::component::input::InputState;
 
-use super::pages::search::SearchState;
-use super::services::library_service::clean_title_for_lookup;
-use super::services::query_translation::{self, QueryKind};
-use super::services::search_recents;
-use super::services::{MediaKind, MediaRef};
-use super::services::{
+use super::super::pages::search::SearchState;
+use super::super::services::library_service::clean_title_for_lookup;
+use super::super::services::query_translation::{self, QueryKind};
+use super::super::services::search_recents;
+use super::super::services::{MediaKind, MediaRef};
+use super::super::services::{
     ProfileContext, artwork_service, episode_service, library_service, metadata_service,
     search_service, visibility_service,
 };
@@ -171,7 +171,7 @@ impl ShellSearchState {
         revision: u64,
         query: String,
         kind: String,
-        result: super::services::error::Result<Vec<MediaRef>>,
+        result: super::super::services::error::Result<Vec<MediaRef>>,
     ) -> SearchApplied {
         if self.revision != revision {
             return SearchApplied::Stale;
@@ -214,7 +214,7 @@ pub(crate) fn run_title_search(
     quality_cap: Option<u32>,
     safe_filter: bool,
     settings_dirs: &[String],
-) -> super::services::error::Result<Vec<MediaRef>> {
+) -> super::super::services::error::Result<Vec<MediaRef>> {
     let structured = query_translation::translate(query, &query_translation::genre_vocab());
     let local = library_service::search_local_structured(settings_dirs, &structured, query);
     let catalog =

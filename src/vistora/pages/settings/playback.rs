@@ -9,10 +9,10 @@ use gpui_kit::component::input::InputState;
 use gpui_kit::component::{ActiveTheme as _, Sizable as _};
 use gpui_kit::{App, Entity, IntoElement, ParentElement as _, ScrollAnchor, Styled as _, div};
 
-use crate::vistora::player_ui_state::format_subtitle_offset;
 use crate::vistora::services::settings_service::{
     UserSettings, sanitize_autoplay_countdown_secs, sanitize_subtitle_size,
 };
+use crate::vistora::state::player_ui_state::format_subtitle_offset;
 
 use super::SettingsHandler;
 use super::section;
@@ -109,23 +109,49 @@ pub(crate) fn subtitle_delay_label(secs: f64) -> String {
 /// Retained Playback + Subtitles panel (issue #80 B7f): every code
 /// row in code order with handlers unchanged; the quality row lives
 /// in the frame panel instead (no duplicate here).
-#[expect(
-    clippy::too_many_arguments,
-    reason = "one row per settings handler; grouping would hide the wiring; shrink tracked by the size-budget.toml ratchet (scripts/size-budget.py)"
-)]
+/// Inputs for the retained Playback + Subtitles panel, bundled so
+/// the helper stays within the argument budget: the stored settings
+/// and retained player/subtitle inputs (subtitle anchor included),
+/// plus one shell-owned handler per cycle/toggle/stepper row.
+pub(super) struct RetainedPlaybackInputs<'a> {
+    /// Stored settings driving every row label/value.
+    pub(super) settings: &'a UserSettings,
+    /// Retained default-player input.
+    pub(super) player_input: &'a Entity<InputState>,
+    /// Retained subtitle-language input.
+    pub(super) subtitle_input: &'a Entity<InputState>,
+    /// Scroll anchor for the retained subtitle-language row.
+    pub(super) subtitle_anchor: ScrollAnchor,
+    /// Playback-mode cycle handler.
+    pub(super) on_cycle_playback: SettingsHandler,
+    /// Autoplay-next toggle handler.
+    pub(super) on_toggle_autoplay: SettingsHandler,
+    /// Autoplay-countdown cycle handler.
+    pub(super) on_cycle_autoplay_countdown: SettingsHandler,
+    /// Subtitle-size cycle handler.
+    pub(super) on_cycle_subtitle_size: SettingsHandler,
+    /// Subtitle-delay step-down handler.
+    pub(super) on_subtitle_delay_down: SettingsHandler,
+    /// Subtitle-delay step-up handler.
+    pub(super) on_subtitle_delay_up: SettingsHandler,
+}
+
 pub(super) fn retained_playback_panel(
-    settings: &UserSettings,
-    player_input: &Entity<InputState>,
-    subtitle_input: &Entity<InputState>,
-    subtitle_anchor: ScrollAnchor,
-    on_cycle_playback: SettingsHandler,
-    on_toggle_autoplay: SettingsHandler,
-    on_cycle_autoplay_countdown: SettingsHandler,
-    on_cycle_subtitle_size: SettingsHandler,
-    on_subtitle_delay_down: SettingsHandler,
-    on_subtitle_delay_up: SettingsHandler,
+    inputs: RetainedPlaybackInputs<'_>,
     cx: &mut App,
 ) -> impl IntoElement {
+    let RetainedPlaybackInputs {
+        settings,
+        player_input,
+        subtitle_input,
+        subtitle_anchor,
+        on_cycle_playback,
+        on_toggle_autoplay,
+        on_cycle_autoplay_countdown,
+        on_cycle_subtitle_size,
+        on_subtitle_delay_down,
+        on_subtitle_delay_up,
+    } = inputs;
     section::retained_panel(cx)
         .child(section::section_header(
             section::SECTION_TITLES[1],

@@ -6,18 +6,18 @@ use std::time::Instant;
 use gpui_kit::Entity;
 use gpui_kit::component::input::InputState;
 
-use super::services::ProfileContext;
-use super::services::collections_service::{self, Collection};
-use super::services::command_palette;
-use super::services::error::Result;
-use super::services::profile_service::{
+use super::super::services::ProfileContext;
+use super::super::services::collections_service::{self, Collection};
+use super::super::services::command_palette;
+use super::super::services::error::Result;
+use super::super::services::profile_service::{
     self, Avatar, PinStatus, PinThrottle, PinVerify, Profile, ProfileList,
 };
-use super::services::ratings_service::{self, RatingItem};
-use super::services::search_recents;
-use super::services::settings_service::{self, UserSettings};
-use super::services::visibility_service;
-use super::services::watchlist_service::{self, WatchlistItem};
+use super::super::services::ratings_service::{self, RatingItem};
+use super::super::services::search_recents;
+use super::super::services::settings_service::{self, UserSettings};
+use super::super::services::visibility_service;
+use super::super::services::watchlist_service::{self, WatchlistItem};
 
 /// Boot PIN-gate state (issue #58): which profile is locked, the in-memory
 /// attempt throttle, and the generic surface message. Holds no credential
@@ -155,6 +155,7 @@ pub(crate) struct BootPlan {
 
 /// Classification of a [`BootPlan`] (issue #84): a boot error takes
 /// precedence over the PIN gate, which takes precedence over ready.
+#[cfg(test)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum BootPhase {
     /// Fail-closed boot error (issue #51): nothing loaded.
@@ -168,10 +169,7 @@ pub(crate) enum BootPhase {
 impl BootPlan {
     /// The boot phase: boot error first, then PIN lock, else ready.
     #[must_use]
-    #[allow(
-        dead_code,
-        reason = "pure boot classification for tests and later shell slices; VistoraView::new destructures BootPlan into locals directly"
-    )]
+    #[cfg(test)]
     pub(crate) const fn phase(&self) -> BootPhase {
         if self.profile_boot_error.is_some() {
             BootPhase::BootError
@@ -184,10 +182,7 @@ impl BootPlan {
 
     /// Whether the PIN gate is set (issue #58).
     #[must_use]
-    #[allow(
-        dead_code,
-        reason = "pure boot classification for tests and later shell slices; VistoraView::new destructures BootPlan into locals directly"
-    )]
+    #[cfg(test)]
     pub(crate) const fn pin_locked(&self) -> bool {
         self.pin_gate.is_some()
     }
@@ -204,21 +199,18 @@ impl BootPlan {
     pub(crate) fn backup_dir(&self) -> std::path::PathBuf {
         self.profile_ctx.as_ref().map_or_else(
             || {
-                super::services::state_dir_at(
+                super::super::services::state_dir_at(
                     self.state_root.as_deref(),
                     self.fallback_slug.as_deref(),
                 )
             },
-            super::services::dto::ProfileContext::state_dir,
+            super::super::services::dto::ProfileContext::state_dir,
         )
     }
 
     /// Whether loads are gated: boot-blocked or PIN-locked.
     #[must_use]
-    #[allow(
-        dead_code,
-        reason = "pure boot classification for tests and later shell slices; VistoraView::new destructures BootPlan into locals directly"
-    )]
+    #[cfg(test)]
     pub(crate) const fn gated(&self) -> bool {
         self.profile_boot_error.is_some() || self.pin_locked()
     }
@@ -608,8 +600,8 @@ impl ProfilesState {
 mod tests {
     use std::cell::Cell;
 
-    use super::super::services::StateHomeGuard;
-    use super::super::services::error::ServiceError;
+    use super::super::super::services::StateHomeGuard;
+    use super::super::super::services::error::ServiceError;
     use super::*;
 
     fn profile_with_status(slug: &str, pin_status: PinStatus) -> Profile {

@@ -84,7 +84,9 @@
 //! **not** cached, so a transient outage retries on the next poster
 //! with that URL instead of pinning a failure. The cache is keyed by
 //! URL only, so the threshold of the (single, process-wide) default
-//! moderator applies to every entry.
+//! moderator applies to every entry. It holds at most a fixed number
+//! of entries; inserting a new URL when full evicts the oldest cached
+//! entry, keeping memory bounded in long-running sessions.
 //!
 //! # Frame checks and their honest limits
 //!
@@ -112,7 +114,7 @@
     reason = "moderation provider is opt-in via environment; frame helpers await playback wiring"
 )]
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::net::{Ipv4Addr, Ipv6Addr};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -122,6 +124,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use sha2::{Digest, Sha256};
 use tracing::debug;
 
+use crate::subprocess::{self, Bounds, Capture, tail_chars};
+
 /// Default NSFW score threshold when `PLAYR_NSFW_THRESHOLD` is unset,
 /// blank, unparseable, or non-finite.
 const DEFAULT_THRESHOLD: f64 = 0.5;
@@ -129,8 +133,20 @@ const DEFAULT_THRESHOLD: f64 = 0.5;
 /// Endpoint request timeout.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// Hard deadline for extracting one moderation frame with `ffmpeg`; a hung
+/// extraction fails closed instead of stalling a worker.
+const FRAME_EXTRACTION_TIMEOUT: Duration = Duration::from_secs(20);
+
+/// Retained stderr tail for extraction errors (the last 500 characters are
+/// reported, so a bounded tail is enough).
+const FRAME_ERROR_TAIL_BYTES: usize = 4096;
+
 /// Largest moderation reply body read, in bytes (verdict JSON is tiny).
 const MAX_RESPONSE_BYTES: u64 = 1024 * 1024;
+
+/// Maximum entries retained by the process-wide verdict cache; the
+/// oldest cached entry is evicted when a new URL arrives at the cap.
+const MAX_CACHE_ENTRIES: usize = 4096;
 
 /// Environment variable naming the moderation endpoint URL.
 const ENDPOINT_ENV: &str = "PLAYR_NSFW_ENDPOINT";
@@ -215,6 +231,20 @@ pub(crate) struct HttpModerator {
     threshold: f64,
 }
 
+/// Process-wide shared ureq agent for moderation requests, built once
+/// so its connection pool survives across requests. Mirrors
+/// [`crate::search::shared_agent`] with the moderation timeout.
+fn shared_agent() -> &'static ureq::Agent {
+    static SHARED_AGENT: OnceLock<ureq::Agent> = OnceLock::new();
+    SHARED_AGENT.get_or_init(|| {
+        ureq::Agent::new_with_config(
+            ureq::Agent::config_builder()
+                .timeout_global(Some(REQUEST_TIMEOUT))
+                .build(),
+        )
+    })
+}
+
 impl HttpModerator {
     /// Build a moderator for `endpoint`, trimming whitespace from the
     /// endpoint and key; a blank key becomes `None` and a non-finite
@@ -254,12 +284,7 @@ impl HttpModerator {
     /// derived from a 2xx body are cacheable, transport errors and
     /// non-2xx responses are not (see the module docs).
     fn request_verdict(&self, url: &str) -> (ImageVerdict, bool) {
-        let agent = ureq::Agent::new_with_config(
-            ureq::Agent::config_builder()
-                .timeout_global(Some(REQUEST_TIMEOUT))
-                .build(),
-        );
-        let mut request = agent
+        let mut request = shared_agent()
             .post(&self.endpoint)
             .header("Content-Type", "application/json");
         if let Some(api_key) = &self.api_key {
@@ -419,25 +444,61 @@ fn cache_key(url: &str) -> String {
     hex
 }
 
+/// Bounded verdict cache with FIFO eviction; entries have no TTL (the
+/// module docs explain why a cached body-derived verdict stays valid
+/// for the process lifetime, up to the entry cap).
+struct VerdictCache {
+    entries: HashMap<String, ImageVerdict>,
+    order: VecDeque<String>,
+}
+
+impl VerdictCache {
+    fn new() -> Self {
+        Self {
+            entries: HashMap::new(),
+            order: VecDeque::new(),
+        }
+    }
+
+    fn get(&self, url: &str) -> Option<ImageVerdict> {
+        self.entries.get(&cache_key(url)).copied()
+    }
+
+    fn insert(&mut self, url: &str, verdict: ImageVerdict) {
+        let key = cache_key(url);
+        if let Some(slot) = self.entries.get_mut(&key) {
+            *slot = verdict;
+            return;
+        }
+        if self.entries.len() >= MAX_CACHE_ENTRIES
+            && let Some(oldest) = self.order.pop_front()
+        {
+            self.entries.remove(&oldest);
+        }
+        self.order.push_back(key.clone());
+        self.entries.insert(key, verdict);
+    }
+}
+
 /// Process-wide verdict cache (see the module docs for what is and
 /// is not stored).
-fn verdict_cache() -> &'static Mutex<HashMap<String, ImageVerdict>> {
-    static CACHE: OnceLock<Mutex<HashMap<String, ImageVerdict>>> = OnceLock::new();
-    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+fn verdict_cache() -> &'static Mutex<VerdictCache> {
+    static CACHE: OnceLock<Mutex<VerdictCache>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(VerdictCache::new()))
 }
 
 fn cache_get(url: &str) -> Option<ImageVerdict> {
     let cache = verdict_cache()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    cache.get(&cache_key(url)).copied()
+    cache.get(url)
 }
 
 fn cache_put(url: &str, verdict: ImageVerdict) {
     let mut cache = verdict_cache()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    cache.insert(cache_key(url), verdict);
+    cache.insert(url, verdict);
 }
 
 /// Whether `url` uses the `http` or `https` scheme (case-insensitive).
@@ -658,8 +719,14 @@ pub(crate) fn extract_frame(input: &str, at_secs: f64) -> Result<PathBuf, String
     let Some((program, rest)) = command.split_first() else {
         return Err("empty ffmpeg command".to_string());
     };
-    let output = Command::new(program).args(rest).output();
-    let output = match output {
+    let mut child = Command::new(program);
+    child.args(rest);
+    let bounds = Bounds::deadline(
+        FRAME_EXTRACTION_TIMEOUT,
+        Capture::Discard,
+        Capture::Tail(FRAME_ERROR_TAIL_BYTES),
+    );
+    let output = match subprocess::run(&mut child, bounds) {
         Ok(output) => output,
         Err(error) => {
             let _ = std::fs::remove_file(&out);
@@ -670,15 +737,7 @@ pub(crate) fn extract_frame(input: &str, at_secs: f64) -> Result<PathBuf, String
     };
     if !output.status.success() {
         let _ = std::fs::remove_file(&out);
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        let tail: String = stderr
-            .chars()
-            .rev()
-            .take(500)
-            .collect::<String>()
-            .chars()
-            .rev()
-            .collect();
+        let tail = tail_chars(&output.stderr, 500);
         let tail = tail.trim();
         return Err(if tail.is_empty() {
             format!("ffmpeg frame extraction from “{input}” failed")
@@ -930,6 +989,67 @@ mod tests {
         cache_put(url_a, ImageVerdict::Safe);
         assert_eq!(cache_get(url_a), Some(ImageVerdict::Safe));
         assert_eq!(cache_get(url_b), None);
+    }
+
+    #[test]
+    fn moderation_shared_agent_is_process_wide_singleton() {
+        assert!(
+            std::ptr::eq(shared_agent(), shared_agent()),
+            "shared_agent() must return the same process-wide Agent (connection reuse)"
+        );
+    }
+
+    #[test]
+    fn verdict_cache_evicts_oldest_entry_at_cap() {
+        let mut cache = VerdictCache::new();
+        let oldest = "https://img.example.com/cap-test-0.jpg";
+        for index in 0..MAX_CACHE_ENTRIES {
+            let url = format!("https://img.example.com/cap-test-{index}.jpg");
+            cache.insert(&url, ImageVerdict::Safe);
+        }
+        let newest = format!(
+            "https://img.example.com/cap-test-{}.jpg",
+            MAX_CACHE_ENTRIES - 1
+        );
+        assert_eq!(cache.entries.len(), MAX_CACHE_ENTRIES);
+        assert_eq!(cache.order.len(), MAX_CACHE_ENTRIES);
+        assert_eq!(cache.get(oldest), Some(ImageVerdict::Safe));
+        assert_eq!(cache.get(&newest), Some(ImageVerdict::Safe));
+
+        // Updating an existing entry at the cap must not evict anything.
+        cache.insert(&newest, ImageVerdict::Nsfw);
+        assert_eq!(cache.entries.len(), MAX_CACHE_ENTRIES);
+        assert_eq!(cache.get(&newest), Some(ImageVerdict::Nsfw));
+        assert_eq!(cache.get(oldest), Some(ImageVerdict::Safe));
+
+        // A new entry at the cap evicts the oldest and stays bounded.
+        let overflow = "https://img.example.com/cap-test-overflow.jpg";
+        cache.insert(overflow, ImageVerdict::Nsfw);
+        assert_eq!(
+            cache.entries.len(),
+            MAX_CACHE_ENTRIES,
+            "cache stays bounded"
+        );
+        assert_eq!(
+            cache.order.len(),
+            MAX_CACHE_ENTRIES,
+            "eviction order stays bounded"
+        );
+        assert_eq!(cache.get(oldest), None, "oldest entry evicted first");
+        assert_eq!(cache.get(overflow), Some(ImageVerdict::Nsfw));
+        assert_eq!(
+            cache.get(&newest),
+            Some(ImageVerdict::Nsfw),
+            "newer entries are retained"
+        );
+    }
+
+    #[test]
+    fn ssrf_refused_url_is_never_cached() {
+        let url = "http://127.0.0.1/ssrf-cache-test-114.jpg";
+        let http = HttpModerator::new("https://mod.example.com/check", None, 0.5);
+        assert_eq!(http.verdict_for_url(url), ImageVerdict::Uncertain);
+        assert_eq!(cache_get(url), None, "refused URLs are never cached");
     }
 
     #[test]

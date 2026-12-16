@@ -2,7 +2,8 @@ use std::time::Instant;
 
 use super::super::super::ProfileContext;
 use super::cache::{
-    CacheKey, DETAILS_TTL, api_key, details_cache, get_json, key_fingerprint, with_api_key,
+    CacheKey, CacheRequest, DETAILS_TTL, api_key, details_cache, get_json, key_fingerprint,
+    with_api_key,
 };
 use super::model::{API_BASE, TmdbTitle, normalize_media_type, parse_title};
 
@@ -28,13 +29,15 @@ pub(crate) fn details(ctx: &ProfileContext, media_type: &str, id: i64) -> Option
     // fetch failure — or an unparseable/adult payload — is a loader
     // `None`, so any stale entry is served instead of propagating.
     details_cache().get(
-        CacheKey::Details {
-            media_type: kind,
-            id,
+        CacheRequest {
+            key: CacheKey::Details {
+                media_type: kind,
+                id,
+            },
+            now: Instant::now(),
+            ttl: DETAILS_TTL,
+            fingerprint: key_fingerprint(&key),
         },
-        Instant::now(),
-        DETAILS_TTL,
-        key_fingerprint(&key),
         || get_json(&url).and_then(|value| parse_title(&value, kind)),
     )
 }

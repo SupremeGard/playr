@@ -4,18 +4,17 @@
 //! position capture, and outdated-extractor heal-and-retry live here,
 //! sharing only the parent module's heal decision via `super::`.
 
-use std::fs;
 use std::io::Read as _;
 use std::process::Stdio;
 
 use tracing::debug;
 
 use super::moderation::gate_best_effort_probe;
+use super::playback::PlayTarget;
 use super::setup::heal_outdated;
 use crate::cli::Cli;
 use crate::error::{Error, Result};
-use crate::media::FormatSpec;
-use crate::player::{Audio, Player, PositionWatcher};
+use crate::player::{Audio, Player, PositionWatcher, cleanup_ipc_session_dir, cleanup_ipc_socket};
 use crate::util::describe;
 use crate::ytdlp::{StderrPump, YtDlp};
 
@@ -65,14 +64,14 @@ use crate::ytdlp::{StderrPump, YtDlp};
 /// tied to the VLC 3 `oldrc` interface (gone in VLC 4), so any
 /// failure simply reports no position rather than guessing one
 /// from the wall clock. See `capture_args` in `player.rs`.
-pub(super) fn pipe(
-    cli: &Cli,
-    player: &Player,
-    ytdlp: &mut YtDlp,
-    spec: &FormatSpec,
-    target: &str,
-    start_secs: Option<u64>,
-) -> Result<Option<u64>> {
+pub(super) fn pipe(ytdlp: &mut YtDlp, input: &PlayTarget<'_>) -> Result<Option<u64>> {
+    let PlayTarget {
+        cli,
+        player,
+        spec,
+        target,
+        start_secs,
+    } = *input;
     if cli.dry_run {
         let producer = ytdlp.stream_command(target, spec);
         // Capturable consumers get the capture socket argument even
@@ -86,10 +85,13 @@ pub(super) fn pipe(
             ipc_socket.as_deref(),
         );
         println!("{} | {}", describe(&producer), describe(&consumer));
+        if let Some(socket) = ipc_socket.as_deref() {
+            cleanup_ipc_session_dir(socket);
+        }
         return Ok(None);
     }
 
-    let attempt = pipe_attempt(cli, player, ytdlp, spec, target, start_secs);
+    let attempt = pipe_attempt(ytdlp, input);
 
     // Heal-and-retry-once (see the doc above): only a consumer success
     // whose producer failed with a held-back outdated segment retries;
@@ -105,7 +107,7 @@ pub(super) fn pipe(
             // the pre-probe saw: re-gate its merge-selector probe
             // (the producer's selector) before retrying.
             gate_best_effort_probe(cli, ytdlp.probe_with_selector(target, &spec.merge()))?;
-            let retry = pipe_attempt(cli, player, ytdlp, spec, target, start_secs);
+            let retry = pipe_attempt(ytdlp, input);
             return retry.result;
         }
         // No heal: the held-back segment never reached the terminal
@@ -154,14 +156,35 @@ const fn audio_mode(cli: &Cli) -> Audio {
     }
 }
 
-fn pipe_attempt(
-    cli: &Cli,
-    player: &Player,
-    ytdlp: &YtDlp,
-    spec: &FormatSpec,
-    target: &str,
-    start_secs: Option<u64>,
-) -> PipeAttempt {
+/// Drain the producer's stderr on its own thread, forwarding live
+/// segments through [`StderrPump`] and returning the retained
+/// outdated-extractor segment.
+fn spawn_stderr_pump(
+    mut pipe: std::process::ChildStderr,
+) -> std::thread::JoinHandle<(Vec<u8>, Option<String>)> {
+    std::thread::spawn(move || {
+        let err = std::io::stderr();
+        let mut sink = err.lock();
+        let mut pump = StderrPump::default();
+        let mut chunk = [0u8; 8192];
+        loop {
+            match pipe.read(&mut chunk) {
+                Ok(0) | Err(_) => break,
+                Ok(read) => pump.feed(&chunk[..read], &mut sink),
+            }
+        }
+        pump.finish(&mut sink)
+    })
+}
+
+fn pipe_attempt(ytdlp: &YtDlp, input: &PlayTarget<'_>) -> PipeAttempt {
+    let PlayTarget {
+        cli,
+        player,
+        spec,
+        target,
+        start_secs,
+    } = *input;
     let mut producer = ytdlp.stream_command(target, spec);
     let ipc_socket = (player.is_mpv() || player.is_vlc()).then(Player::default_ipc_socket_path);
     let mut consumer = player.build_stdin_from(
@@ -178,6 +201,9 @@ fn pipe_attempt(
     {
         Ok(child) => child,
         Err(error) => {
+            if let Some(socket) = ipc_socket.as_deref() {
+                cleanup_ipc_session_dir(socket);
+            }
             return PipeAttempt {
                 result: Err(error.into()),
                 producer_failed: false,
@@ -185,21 +211,7 @@ fn pipe_attempt(
             };
         }
     };
-    let stderr_thread = child.stderr.take().map(|mut pipe| {
-        std::thread::spawn(move || {
-            let err = std::io::stderr();
-            let mut sink = err.lock();
-            let mut pump = StderrPump::default();
-            let mut chunk = [0u8; 8192];
-            loop {
-                match pipe.read(&mut chunk) {
-                    Ok(0) | Err(_) => break,
-                    Ok(read) => pump.feed(&chunk[..read], &mut sink),
-                }
-            }
-            pump.finish(&mut sink)
-        })
-    });
+    let stderr_thread = child.stderr.take().map(spawn_stderr_pump);
     // The pump's bounded capture is not needed here (classification is
     // the retained outdated segment alone); keep only that half of
     // `finish()`'s tuple.
@@ -212,6 +224,9 @@ fn pipe_attempt(
 
     let Some(stream) = child.stdout.take() else {
         let producer_failed = child.wait().is_ok_and(|status| !status.success());
+        if let Some(socket) = ipc_socket.as_deref() {
+            cleanup_ipc_session_dir(socket);
+        }
         return PipeAttempt {
             result: Err(Error::YtDlpStreamCapture),
             producer_failed,
@@ -248,7 +263,7 @@ fn pipe_attempt(
             // when playback failed, mirroring `play_from`.
             let position = watcher.map(PositionWatcher::finish);
             if let Some(socket) = ipc_socket.as_deref() {
-                let _ = fs::remove_file(socket);
+                cleanup_ipc_socket(socket);
             }
 
             let result = if status.success() {
@@ -264,7 +279,7 @@ fn pipe_attempt(
         Err(error) => {
             let _ = watcher.map(PositionWatcher::finish);
             if let Some(socket) = ipc_socket.as_deref() {
-                let _ = fs::remove_file(socket);
+                cleanup_ipc_socket(socket);
             }
             let producer_status = child.wait().ok();
             (Err(error.into()), producer_status)

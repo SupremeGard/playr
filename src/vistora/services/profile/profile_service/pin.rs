@@ -103,10 +103,7 @@ impl PinThrottle {
 
     /// Consecutive failures since the last success/restart.
     #[must_use]
-    #[cfg_attr(
-        not(test),
-        allow(dead_code, reason = "used only by this module's unit tests")
-    )]
+    #[cfg(test)]
     pub const fn failures(&self) -> u32 {
         self.failures
     }
@@ -127,10 +124,7 @@ impl PinThrottle {
     }
 
     /// Record a success: the failure count and any backoff reset.
-    #[cfg_attr(
-        not(test),
-        allow(dead_code, reason = "used only by this module's unit tests")
-    )]
+    #[cfg(test)]
     pub const fn record_success(&mut self) {
         self.failures = 0;
         self.blocked_until = None;

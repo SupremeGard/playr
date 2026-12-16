@@ -69,20 +69,39 @@ fn remove_session_dirs(infohash: &str) {
     }
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "loopback fixture case driver; a params struct would obscure the harness; shrink tracked by the size-budget.toml ratchet (scripts/size-budget.py)"
-)]
-fn run_case(
-    player: &Player,
-    magnet: &str,
-    infohash: &str,
+/// Shared loopback test harness bundled so [`run_case`] stays within
+/// the argument budget.
+struct LoopbackCase<'a> {
+    player: &'a Player,
+    magnet: &'a str,
+    infohash: &'a str,
     seeder_addr: SocketAddr,
-    sub_lang: Option<&str>,
+    log: &'a Path,
+    snapshot: &'a Path,
+}
+
+/// Per-case subtitle request bundled so [`run_case`] stays within the
+/// argument budget.
+struct SubtitleRequest<'a> {
+    sub_lang: Option<&'a str>,
     sub_pick: Option<usize>,
-    log: &Path,
-    snapshot: &Path,
+}
+
+fn run_case(
+    harness: &LoopbackCase<'_>,
+    request: &SubtitleRequest<'_>,
 ) -> (Vec<String>, Option<String>, Option<SubtitlePref>) {
+    let LoopbackCase {
+        player,
+        magnet,
+        infohash,
+        seeder_addr,
+        log,
+        snapshot,
+    } = harness;
+    let infohash = *infohash;
+    let magnet = *magnet;
+    let seeder_addr = *seeder_addr;
     // Start each case from a clean slate for this infohash
     // (the fetcher runs with keep=true, so its unique session
     // dir persists until swept here / at fixture end).
@@ -97,8 +116,8 @@ fn run_case(
         season: None,
         episode: None,
         file_hint: None,
-        sub_lang,
-        sub_pick,
+        sub_lang: request.sub_lang,
+        sub_pick: request.sub_pick,
         keep: true,
         start_secs: None,
         // Loopback only, by construction: the only peer is
@@ -125,16 +144,29 @@ fn run_case(
     (argv, handed, outcome.subtitle_pref)
 }
 
-#[test]
-#[expect(
-    clippy::too_many_lines,
-    reason = "the four sequential cases share one seeder and must not run in parallel (fixed session dir); shrink tracked by the size-budget.toml ratchet (scripts/size-budget.py)"
-)]
-fn loopback_torrent_subtitle_selection_hands_the_ranked_winner_to_the_player() {
-    let root = tempfile::tempdir().expect("tempdir");
-    let content_dir = root.path().join("content");
-    std::fs::create_dir_all(&content_dir).expect("content dir");
+/// Loopback seeder kept alive for the whole fixture test.
+struct SeederHarness {
+    runtime: tokio::runtime::Runtime,
+    session: std::sync::Arc<librqbit::Session>,
+    _seeded: std::sync::Arc<librqbit::ManagedTorrent>,
+    addr: SocketAddr,
+    magnet: String,
+    infohash: String,
+}
 
+impl SeederHarness {
+    fn stop(&self) {
+        remove_session_dirs(&self.infohash);
+        self.runtime.block_on(async {
+            self.session.stop().await;
+        });
+    }
+}
+
+/// Write the fixture's tiny video and three distinct subtitle files.
+fn seed_content(root: &Path) -> (PathBuf, String, String, String) {
+    let content_dir = root.join("content");
+    std::fs::create_dir_all(&content_dir).expect("content dir");
     let untagged = marked("UNTAGGED-SUBTITLE-MARKER ", 96);
     let english = marked("ENGLISH-SUBTITLE-MARKER ", 64);
     let french = marked("FRENCH-SUBTITLE-MARKER ", 192);
@@ -142,25 +174,21 @@ fn loopback_torrent_subtitle_selection_hands_the_ranked_winner_to_the_player() {
     std::fs::write(content_dir.join("Movie.srt"), &untagged).expect("write untagged sub");
     std::fs::write(content_dir.join("Movie.en.srt"), &english).expect("write en sub");
     std::fs::write(content_dir.join("Movie.fr.srt"), &french).expect("write fr sub");
+    (content_dir, untagged, english, french)
+}
 
-    let player_dir = root.path().join("player");
-    std::fs::create_dir_all(&player_dir).expect("player dir");
-    let log = root.path().join("player-argv.log");
-    let snapshot = root.path().join("handed-subtitle.srt");
-    let player_path = write_fake_player(&player_dir, &log, &snapshot);
-    let player = Player::parse(&player_path.to_string_lossy()).expect("parse fake player");
-
-    // Seeder on its own multi-thread runtime, kept alive in
-    // this thread for the whole test. The listen port is
-    // probed concretely first: librqbit reports the requested
-    // range port, so an ephemeral `0..1` range would yield 0.
-    let seeder_runtime = tokio::runtime::Builder::new_multi_thread()
+/// Start the loopback seeder on its own multi-thread runtime, kept
+/// alive in this thread for the whole test. The listen port is probed
+/// concretely first: librqbit reports the requested range port, so an
+/// ephemeral `0..1` range would yield 0.
+fn start_seeder(root: &Path, content_dir: &Path) -> SeederHarness {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
         .expect("seeder runtime");
-    let (seeder_session, _seeded, seeder_addr, magnet, infohash) = seeder_runtime.block_on(async {
+    let (session, seeded, addr, magnet, infohash) = runtime.block_on(async {
         let created = librqbit::create_torrent(
-            &content_dir,
+            content_dir,
             librqbit::CreateTorrentOptions {
                 piece_length: Some(16_384),
                 ..Default::default()
@@ -172,7 +200,7 @@ fn loopback_torrent_subtitle_selection_hands_the_ranked_winner_to_the_player() {
         let infohash = created.info_hash().as_string();
         let port = free_port();
         let session = librqbit::Session::new_with_opts(
-            root.path().join("seeder-session"),
+            root.join("seeder-session"),
             librqbit::SessionOptions {
                 persistence: None,
                 disable_dht: true,
@@ -213,6 +241,29 @@ fn loopback_torrent_subtitle_selection_hands_the_ranked_winner_to_the_player() {
         let magnet = format!("magnet:?xt=urn:btih:{infohash}");
         (session, handle, addr, magnet, infohash)
     });
+    SeederHarness {
+        runtime,
+        session,
+        _seeded: seeded,
+        addr,
+        magnet,
+        infohash,
+    }
+}
+
+#[test]
+fn loopback_torrent_subtitle_selection_hands_the_ranked_winner_to_the_player() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let (content_dir, untagged, _english, french) = seed_content(root.path());
+
+    let player_dir = root.path().join("player");
+    std::fs::create_dir_all(&player_dir).expect("player dir");
+    let log = root.path().join("player-argv.log");
+    let snapshot = root.path().join("handed-subtitle.srt");
+    let player_path = write_fake_player(&player_dir, &log, &snapshot);
+    let player = Player::parse(&player_path.to_string_lossy()).expect("parse fake player");
+
+    let seeder = start_seeder(root.path(), &content_dir);
 
     // Prompt hazard: with no `--sub-pick` and >1 candidate the
     // production path prompts on stdin when it is a TTY.
@@ -227,17 +278,22 @@ fn loopback_torrent_subtitle_selection_hands_the_ranked_winner_to_the_player() {
         None
     };
 
+    let harness = LoopbackCase {
+        player: &player,
+        magnet: &seeder.magnet,
+        infohash: &seeder.infohash,
+        seeder_addr: seeder.addr,
+        log: &log,
+        snapshot: &snapshot,
+    };
     // (a) No preference: exact-stem untagged `Movie.srt` is
     // the no-lang tier-1 winner.
     let (argv, handed, pref) = run_case(
-        &player,
-        &magnet,
-        &infohash,
-        seeder_addr,
-        None,
-        auto_pick,
-        &log,
-        &snapshot,
+        &harness,
+        &SubtitleRequest {
+            sub_lang: None,
+            sub_pick: auto_pick,
+        },
     );
     assert!(
         argv.iter().any(|arg| arg == "--sub-file"),
@@ -259,14 +315,11 @@ fn loopback_torrent_subtitle_selection_hands_the_ranked_winner_to_the_player() {
     // `Movie.fr.srt` — contrary to the naive expectation.
     // This pins the documented behaviour; do not "fix" it here.
     let (argv, handed, pref) = run_case(
-        &player,
-        &magnet,
-        &infohash,
-        seeder_addr,
-        Some("fr"),
-        auto_pick,
-        &log,
-        &snapshot,
+        &harness,
+        &SubtitleRequest {
+            sub_lang: Some("fr"),
+            sub_pick: auto_pick,
+        },
     );
     assert!(
         argv.iter().any(|arg| arg == "--sub-file"),
@@ -292,14 +345,11 @@ fn loopback_torrent_subtitle_selection_hands_the_ranked_winner_to_the_player() {
     // (c) `--sub-pick 2`: ranked without a language is
     // [untagged, fr (larger), en], so position 2 is fr.
     let (argv, handed, pref) = run_case(
-        &player,
-        &magnet,
-        &infohash,
-        seeder_addr,
-        None,
-        Some(2),
-        &log,
-        &snapshot,
+        &harness,
+        &SubtitleRequest {
+            sub_lang: None,
+            sub_pick: Some(2),
+        },
     );
     assert!(
         argv.iter().any(|arg| arg == "--sub-file"),
@@ -318,14 +368,11 @@ fn loopback_torrent_subtitle_selection_hands_the_ranked_winner_to_the_player() {
 
     // (d) `--sub-pick 0`: no subtitle at all.
     let (argv, handed, pref) = run_case(
-        &player,
-        &magnet,
-        &infohash,
-        seeder_addr,
-        None,
-        Some(0),
-        &log,
-        &snapshot,
+        &harness,
+        &SubtitleRequest {
+            sub_lang: None,
+            sub_pick: Some(0),
+        },
     );
     assert!(
         !argv.iter().any(|arg| arg == "--sub-file"),
@@ -338,8 +385,109 @@ fn loopback_torrent_subtitle_selection_hands_the_ranked_winner_to_the_player() {
         "case (d) pick 0 must remember the no-subtitles pref"
     );
 
-    remove_session_dirs(&infohash);
-    seeder_runtime.block_on(async {
-        seeder_session.stop().await;
-    });
+    seeder.stop();
+}
+
+#[test]
+fn loopback_range_server_requires_token_serves_ranges_and_close_stops_workers() {
+    use std::io::{Read as _, Write as _};
+    use std::net::TcpStream;
+    use std::time::{Duration, Instant};
+
+    let root = tempfile::tempdir().expect("tempdir");
+    // Distinct single-file content gives this fixture its own infohash,
+    // so its session-dir sweeps cannot race the subtitle fixture above.
+    let content_dir = root.path().join("range-content");
+    std::fs::create_dir_all(&content_dir).expect("range content dir");
+    std::fs::write(content_dir.join("Movie.mkv"), vec![0x5a_u8; 4096]).expect("write range video");
+    let seeder = start_seeder(root.path(), &content_dir);
+    remove_session_dirs(&seeder.infohash);
+
+    let initial_peers = [seeder.addr];
+    let options = MagnetPlayOptions {
+        player_args: &[],
+        audio: crate::player::Audio::WithVideo,
+        season: None,
+        episode: None,
+        file_hint: None,
+        sub_lang: None,
+        sub_pick: None,
+        keep: false,
+        start_secs: None,
+        initial_peers: Some(&initial_peers),
+        disable_dht: true,
+        vpn_iface: None,
+        vpn_policy: VpnPolicy::AllowAbsent,
+    };
+    let session = start_embedded(&seeder.magnet, &seeder.infohash, &options, false, None)
+        .expect("serve loopback session");
+    let url = session.url().to_string();
+    let dir = session.dir.clone();
+    let rest = url.strip_prefix("http://").expect("http url");
+    let (authority, path) = rest.split_once('/').expect("url path");
+    let path = format!("/{path}");
+
+    let mut stream = TcpStream::connect(authority).expect("connect range server");
+    stream
+        .write_all(
+            format!(
+                "GET {path} HTTP/1.1\r\nHost: {authority}\r\nRange: bytes=10-19\r\nConnection: close\r\n\r\n"
+            )
+            .as_bytes(),
+        )
+        .expect("write range request");
+    let mut response = Vec::new();
+    stream
+        .read_to_end(&mut response)
+        .expect("read range response");
+    let head_end = response
+        .windows(4)
+        .position(|window| window == b"\r\n\r\n")
+        .expect("response head terminator")
+        + 4;
+    let head = String::from_utf8_lossy(&response[..head_end]);
+    assert!(
+        head.starts_with("HTTP/1.1 206 Partial Content\r\n"),
+        "{head}"
+    );
+    assert!(head.contains("Content-Length: 10\r\n"), "{head}");
+    assert_eq!(&response[head_end..], &[0x5a_u8; 10]);
+
+    let mut unauthorized = TcpStream::connect(authority).expect("connect unauthorized");
+    unauthorized
+        .write_all(
+            format!("GET /Movie.mkv HTTP/1.1\r\nHost: {authority}\r\nConnection: close\r\n\r\n")
+                .as_bytes(),
+        )
+        .expect("write unauthorized request");
+    let mut denied = Vec::new();
+    unauthorized
+        .read_to_end(&mut denied)
+        .expect("read denied response");
+    assert!(
+        denied.starts_with(b"HTTP/1.1 404 Not Found\r\n"),
+        "unauthenticated request must be refused: {}",
+        String::from_utf8_lossy(&denied)
+    );
+    assert!(!denied.windows(4).any(|window| window == b"ZZZZ"));
+
+    let mut stalled = TcpStream::connect(authority).expect("connect stalled");
+    stalled
+        .write_all(format!("GET {path} HTTP/1.1\r\nHost: {authority}\r\n").as_bytes())
+        .expect("write partial head");
+    std::thread::sleep(Duration::from_millis(50));
+
+    let started = Instant::now();
+    session.close();
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "close should cancel and join stalled worker promptly"
+    );
+    assert!(!dir.exists(), "close should purge the session dir");
+    let raw_addr: std::net::SocketAddr = authority.parse().expect("authority addr");
+    assert!(
+        TcpStream::connect_timeout(&raw_addr, Duration::from_millis(200)).is_err(),
+        "listener must be gone after close"
+    );
+    seeder.stop();
 }

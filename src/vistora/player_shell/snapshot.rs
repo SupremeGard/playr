@@ -11,9 +11,19 @@ use super::super::player_snapshot::{
     ErrorSurface, PlayerSnapshot, error_surface_for, fold_page_activity,
     reconcile_player_snapshot_fields, snapshot_has_no_video, snapshot_is_empty,
 };
-use super::super::player_ui_state::PlayerCommand;
 use super::super::services::playback_decision::FallbackReason;
+use super::super::state::player_ui_state::PlayerCommand;
 use super::PlayerShellState;
+
+/// Mutable stall-tracking counters carried across polls, bundled so
+/// [`PlayerShellState::apply_player_snapshot`] stays within the
+/// argument budget.
+pub(crate) struct SnapshotTracker<'a> {
+    /// Consecutive empty polls.
+    pub(crate) empty_polls: &'a mut u32,
+    /// Whether the previous poll carried an error note.
+    pub(crate) had_error_note: &'a mut bool,
+}
 
 impl PlayerShellState {
     /// Apply one polling snapshot to `self.ui` (see the error state
@@ -39,11 +49,14 @@ impl PlayerShellState {
     pub(crate) fn apply_player_snapshot(
         &mut self,
         snapshot: &PlayerSnapshot,
-        empty_polls: &mut u32,
-        had_error_note: &mut bool,
+        tracker: SnapshotTracker<'_>,
         sync_prefs: bool,
         fallback_offer: bool,
     ) -> Vec<PlayerCommand> {
+        let SnapshotTracker {
+            empty_polls,
+            had_error_note,
+        } = tracker;
         fold_page_activity(&mut self.last_pointer_activity, snapshot.idle_ms);
         // Diagnostic: a changed page-side lastKey proves keydowns
         // reach the WebView page (vs. swallowed before it).
@@ -163,7 +176,7 @@ impl PlayerShellState {
 
 #[cfg(test)]
 mod tests {
-    use crate::vistora::player_ui_state::PlayerUiState;
+    use crate::vistora::state::player_ui_state::PlayerUiState;
 
     use super::super::{player_shell_state_fixture, snapshot_fixture};
     use super::*;
@@ -181,8 +194,15 @@ mod tests {
             ..snapshot_fixture(None, 0, 0.0, -1)
         };
 
-        let commands =
-            state.apply_player_snapshot(&snap, &mut empty_polls, &mut had_error_note, true, true);
+        let commands = state.apply_player_snapshot(
+            &snap,
+            SnapshotTracker {
+                empty_polls: &mut empty_polls,
+                had_error_note: &mut had_error_note,
+            },
+            true,
+            true,
+        );
 
         assert!(commands.is_empty(), "no gesture counters increased");
         assert_eq!(state.ui.position_secs, 12.0);
@@ -211,7 +231,15 @@ mod tests {
             ..snapshot_fixture(None, 0, 0.0, -1)
         };
 
-        state.apply_player_snapshot(&snap, &mut empty_polls, &mut had_error_note, true, true);
+        state.apply_player_snapshot(
+            &snap,
+            SnapshotTracker {
+                empty_polls: &mut empty_polls,
+                had_error_note: &mut had_error_note,
+            },
+            true,
+            true,
+        );
 
         assert!(state.player_completed, "ended latches completion");
         assert!(!state.ui.playing);
@@ -230,7 +258,15 @@ mod tests {
         let mut had_error_note = false;
         let snap = snapshot_fixture(None, 0, 0.0, -1);
 
-        state.apply_player_snapshot(&snap, &mut empty_polls, &mut had_error_note, true, true);
+        state.apply_player_snapshot(
+            &snap,
+            SnapshotTracker {
+                empty_polls: &mut empty_polls,
+                had_error_note: &mut had_error_note,
+            },
+            true,
+            true,
+        );
 
         assert_eq!(empty_polls, 1);
         assert!(!had_error_note);
@@ -245,7 +281,15 @@ mod tests {
         // HTMLMediaElement code 4 (src-not-supported): unsupported.
         let snap = snapshot_fixture(None, 4, 0.0, -1);
 
-        state.apply_player_snapshot(&snap, &mut empty_polls, &mut had_error_note, true, true);
+        state.apply_player_snapshot(
+            &snap,
+            SnapshotTracker {
+                empty_polls: &mut empty_polls,
+                had_error_note: &mut had_error_note,
+            },
+            true,
+            true,
+        );
 
         assert!(!state.ui.can_embed);
         assert_eq!(

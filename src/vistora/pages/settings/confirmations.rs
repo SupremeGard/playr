@@ -88,7 +88,7 @@ pub(super) fn storage_confirm_panel(
         ),
         StorageConfirm::CleanTemps => (
             "Clean expired temps?",
-            "Removes only entries older than 24 hours under playr-remux/, playr-torrent/ and playr-moderation/, plus aged player-HTML and merged-download leftovers in the temp folder. Live sessions (younger than 24 hours) are kept. The same sweep also runs automatically at startup.",
+            "Removes only entries older than 24 hours under playr-remux/, playr-remux-* session dirs, playr-torrent/ and playr-moderation/, plus aged player-HTML and merged-download leftovers in the temp folder. Live sessions (younger than 24 hours) are kept. The same sweep also runs automatically at startup.",
             "Clean expired temps",
             StorageAction::ConfirmCleanTemps,
         ),

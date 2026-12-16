@@ -17,6 +17,7 @@ use tracing::debug;
 
 use crate::error::{Engine, Error, Result};
 use crate::media::Height;
+use crate::release::is_preview_name;
 use crate::util::normalize;
 
 /// Endpoint that returns matching catalog entries.
@@ -373,95 +374,6 @@ fn parse_file(file: &Value) -> Option<Choice> {
             .and_then(|n| u64::try_from(n).ok())
             .unwrap_or(0),
     })
-}
-
-/// File-name tokens advertising a trailer/sample/teaser preview rather
-/// than the feature itself. Archive entries bundle previews next to the
-/// film, and a preview rip can be taller than the feature's own file.
-const PREVIEW_TOKENS: &[&str] = &[
-    "sample", "samples", "trailer", "trailers", "teaser", "teasers", "proof", "proofs", "preview",
-    "previews",
-];
-
-/// Whether `token` (already normalised) is release junk with no title
-/// meaning (year, resolution, codec, episode code). Used only by
-/// [`is_preview_name`]'s title-start guard.
-fn is_release_junk_token(token: &str) -> bool {
-    if token.bytes().all(|byte| byte.is_ascii_digit()) {
-        return true;
-    }
-    if token.len() > 1
-        && token.ends_with('p')
-        && token[..token.len() - 1]
-            .bytes()
-            .all(|byte| byte.is_ascii_digit())
-    {
-        return true;
-    }
-    if let Some(rest) = token.strip_prefix('s') {
-        let all_digits =
-            |text: &str| !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit());
-        if all_digits(rest) {
-            return true;
-        }
-        if let Some((season_digits, episode_digits)) = rest.split_once('e') {
-            return all_digits(season_digits) && all_digits(episode_digits);
-        }
-    }
-    token
-        .strip_prefix('e')
-        .is_some_and(|rest| !rest.is_empty() && rest.bytes().all(|byte| byte.is_ascii_digit()))
-        || matches!(
-            token,
-            "4k" | "uhd"
-                | "bluray"
-                | "brrip"
-                | "bdrip"
-                | "dvdrip"
-                | "webrip"
-                | "web"
-                | "hdtv"
-                | "x264"
-                | "x265"
-                | "h264"
-                | "h265"
-                | "hevc"
-                | "aac"
-                | "ac3"
-                | "dts"
-                | "proper"
-                | "repack"
-        )
-}
-
-/// Whether the file name `name` advertises a preview. Whole tokens only,
-/// matched on the stem. Title-start guard: a sole marker in first
-/// position followed by at least two further title tokens reads as part
-/// of the title (`Trailer Park Boys S01E01`), not as a preview marker,
-/// so a series so named is never skipped in favour of an extra.
-fn is_preview_name(name: &str) -> bool {
-    let stem = name.rsplit_once('.').map_or(name, |(stem, _)| stem);
-    let normalized = normalize(stem);
-    let tokens: Vec<&str> = normalized.split_whitespace().collect();
-    let markers: Vec<usize> = tokens
-        .iter()
-        .enumerate()
-        .filter(|(_, token)| PREVIEW_TOKENS.contains(token))
-        .map(|(index, _)| index)
-        .collect();
-    if markers.is_empty() {
-        return false;
-    }
-    if markers == [0] {
-        let title_tokens_after = tokens[1..]
-            .iter()
-            .filter(|token| !is_release_junk_token(token))
-            .count();
-        if title_tokens_after >= 2 {
-            return false;
-        }
-    }
-    true
 }
 
 /// Pick the tallest file, preferring the largest rip within the same

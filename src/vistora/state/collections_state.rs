@@ -5,13 +5,14 @@
 use gpui_kit::Entity;
 use gpui_kit::component::input::InputState;
 
-use super::app::media_ref_from_snapshot;
-use super::components::collections::CollectionSummary;
-use super::services::MediaRef;
-use super::services::collections_service::{Collection, MoveDirection};
-use super::services::ratings_service::{RatingItem, RatingValue};
-use super::services::visibility_service::{self, VisibilityPolicy};
-use super::services::watchlist_service::WatchlistItem;
+use super::super::app::media_ref_from_snapshot;
+use super::super::components::collections::CollectionSummary;
+use super::super::services::MediaRef;
+use super::super::services::collections_service::{Collection, MoveDirection};
+use super::super::services::error::Result;
+use super::super::services::ratings_service::{self, RatingItem, RatingValue};
+use super::super::services::visibility_service::{self, VisibilityPolicy};
+use super::super::services::watchlist_service::WatchlistItem;
 
 /// Collections/ratings-cluster state (issue #84 slice 9: extracted
 /// verbatim from VistoraView; GPUI-spawning collection/rating
@@ -41,6 +42,9 @@ pub(crate) struct CollectionsState {
     /// after every mutation; empty while PIN-locked or boot-blocked,
     /// and never loaded while `pin_gate.is_some()`.
     pub(crate) ratings: Vec<RatingItem>,
+    /// Bumped at every `ratings` assignment (issue #125): the
+    /// Home-derivations cache key — see `home_state`.
+    pub(crate) ratings_rev: u64,
     /// Collection id open on the Collection page, when any.
     pub(crate) selected_collection: Option<String>,
     /// Retained new-collection name field (Library create row +
@@ -71,6 +75,7 @@ impl CollectionsState {
             summaries_cache: std::cell::RefCell::new(None),
             members_cache: std::cell::RefCell::new(None),
             ratings,
+            ratings_rev: 0,
             selected_collection: None,
             collection_new_name_input,
             collection_rename_input,
@@ -86,9 +91,39 @@ impl CollectionsState {
         self.collections_rev = self.collections_rev.wrapping_add(1);
     }
 
-    /// Replace the ratings (issue #84); no revision is keyed on them.
+    /// Replace the ratings (issue #84) and bump `ratings_rev`
+    /// (issue #125): the Home-derivations cache key, so a ratings
+    /// change invalidates the cached recommendation rows.
     pub(crate) fn apply_ratings(&mut self, ratings: Vec<RatingItem>) {
         self.ratings = ratings;
+        self.ratings_rev = self.ratings_rev.wrapping_add(1);
+    }
+
+    /// Apply one optimistic rating press (issue #112) to the visible
+    /// ratings list and bump `ratings_rev`: clears remove matching
+    /// rows, sets replace matching rows; a newly set row is display-
+    /// filtered fail-closed exactly like a reload.
+    ///
+    /// # Errors
+    /// `ServiceError::Validation` when the rating id is blank/overlong
+    /// or the list is at [`ratings_service::MAX_RATINGS`]; nothing is
+    /// changed in that case.
+    pub(crate) fn apply_rating_change(
+        &mut self,
+        media: &MediaRef,
+        outcome: RatingOutcome,
+        visibility: VisibilityPolicy,
+    ) -> Result<()> {
+        if let Some(value) = outcome.value() {
+            let item = ratings_service::apply_set_in_memory(&mut self.ratings, media, value)?;
+            if !visibility_service::rating_item_is_visible(&item, visibility) {
+                ratings_service::apply_clear_in_memory(&mut self.ratings, media);
+            }
+        } else {
+            ratings_service::apply_clear_in_memory(&mut self.ratings, media);
+        }
+        self.ratings_rev = self.ratings_rev.wrapping_add(1);
+        Ok(())
     }
 
     /// Cached collection summaries for the current revisions, if
@@ -196,6 +231,16 @@ impl RatingOutcome {
     /// Whether this outcome clears instead of setting.
     pub(crate) const fn clears(self) -> bool {
         matches!(self, Self::Clear)
+    }
+
+    /// The like/dislike value to persist, or `None` when clearing
+    /// (issue #112: maps the controller outcome to a mutation).
+    pub(crate) const fn value(self) -> Option<RatingValue> {
+        match self {
+            Self::Clear => None,
+            Self::Like => Some(RatingValue::Like),
+            Self::Dislike => Some(RatingValue::Dislike),
+        }
     }
 
     /// The status line for this outcome (exact shell strings, #84).
@@ -397,11 +442,11 @@ pub(crate) fn collection_summaries(
 
 #[cfg(test)]
 mod tests {
-    use super::super::services::MediaKind;
+    use super::super::super::services::MediaKind;
     use super::*;
 
     #[cfg(feature = "vistora-tests")]
-    use super::super::services::ratings_service::RatingValue;
+    use super::super::super::services::ratings_service::RatingValue;
 
     /// Build a `CollectionsState` with dummy input entities in a
     /// headless GPUI window (the two `Entity<InputState>` fields
@@ -460,6 +505,7 @@ mod tests {
                 episode_label: None,
                 value: RatingValue::Like,
             }],
+            ratings_rev: 7,
             selected_collection: None,
             collection_new_name_input,
             collection_rename_input,
@@ -518,6 +564,70 @@ mod tests {
             state.collections_rev, 3,
             "apply_ratings leaves the collections rev untouched"
         );
+        assert_eq!(
+            state.ratings_rev, 8,
+            "apply_ratings bumps the ratings rev 7 -> 8 (issue #125)"
+        );
+    }
+
+    #[cfg(feature = "vistora-tests")]
+    #[gpui_kit::test]
+    fn collections_apply_rating_change_updates_visible_rows_and_revision(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        let mut state = collections_state_fixture(cx);
+        let policy = VisibilityPolicy::new(
+            super::super::super::services::visibility_service::Visibility::Enforce,
+        );
+        let media = MediaRef {
+            id: "movie-1".to_string(),
+            title: "Movie One".to_string(),
+            kind: MediaKind::Movie,
+            year: Some(2001),
+            play_target: Some("Movie One".to_string()),
+            ..MediaRef::default()
+        };
+        let before_rev = state.ratings_rev;
+        state
+            .apply_rating_change(&media, RatingOutcome::Like, policy)
+            .expect("valid rating");
+        assert!(
+            state
+                .ratings
+                .iter()
+                .any(|item| item.id == "movie-1" && item.value == RatingValue::Like),
+            "optimistic like updates the visible ratings: {:?}",
+            state.ratings
+        );
+        assert_eq!(state.ratings_rev, before_rev + 1);
+
+        let before_rev = state.ratings_rev;
+        state
+            .apply_rating_change(&media, RatingOutcome::Dislike, policy)
+            .expect("switch rating");
+        assert_eq!(
+            state
+                .ratings
+                .iter()
+                .filter(|item| item.id == "movie-1")
+                .count(),
+            1,
+            "switch replaces the matching row"
+        );
+        assert_eq!(
+            state
+                .ratings
+                .iter()
+                .find(|item| item.id == "movie-1")
+                .map(|item| item.value),
+            Some(RatingValue::Dislike)
+        );
+        assert_eq!(state.ratings_rev, before_rev + 1);
+
+        state
+            .apply_rating_change(&media, RatingOutcome::Clear, policy)
+            .expect("clear rating");
+        assert!(!state.ratings.iter().any(|item| item.id == "movie-1"));
     }
 
     #[test]
@@ -594,7 +704,7 @@ mod tests {
 
     #[test]
     fn member_messages_match_the_shell_strings() {
-        use super::super::services::collections_service::MoveDirection;
+        use super::super::super::services::collections_service::MoveDirection;
         assert_eq!(
             member_toggle_message("Sintel", "Favs", true),
             "Added “Sintel” to “Favs”"
@@ -626,12 +736,14 @@ mod tests {
             state.cached_summaries(5, 7, visibility).is_none(),
             "an empty memo misses"
         );
-        let summaries = vec![super::super::components::collections::CollectionSummary {
-            id: "stale".to_string(),
-            name: "Stale".to_string(),
-            poster_path: None,
-            member_count: 0,
-        }];
+        let summaries = vec![
+            super::super::super::components::collections::CollectionSummary {
+                id: "stale".to_string(),
+                name: "Stale".to_string(),
+                poster_path: None,
+                member_count: 0,
+            },
+        ];
         state.remember_summaries(5, 7, visibility, &summaries);
         assert_eq!(
             state.cached_summaries(5, 7, visibility),

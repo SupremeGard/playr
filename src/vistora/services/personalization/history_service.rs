@@ -9,6 +9,8 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
 use super::super::ProfileContext;
+use super::super::error::{Result, ServiceError};
+use super::super::save_json_to;
 use super::super::{MediaKind, MediaRef, kind_label_for};
 use crate::history::{self, HistoryKind};
 use crate::vistora::services::catalog_service::{watched_key_title, watched_key_tmdb};
@@ -108,6 +110,30 @@ fn load_checked(ctx: &ProfileContext) -> Option<history::History> {
     checked_history_path(ctx).map(|path| history::load(&path))
 }
 
+/// Apply a batch of play entries in order with one atomic load/save
+/// (issues #112/#113): coalesced GUI plays share one document rewrite,
+/// duplicate keys merge exactly as sequential [`history::History::record`]
+/// calls, and an unchanged document is not rewritten.
+///
+/// # Errors
+/// `ServiceError::Containment` when profile containment refuses the
+/// path, or the store write errors when the document cannot be written.
+pub(crate) fn apply_plays(ctx: &ProfileContext, entries: &[history::HistoryEntry]) -> Result<()> {
+    let Some(path) = checked_history_path(ctx) else {
+        return Ok(());
+    };
+    history::ensure_profile_containment(&path).map_err(ServiceError::Containment)?;
+    let mut loaded = history::load(&path);
+    let mut changed = false;
+    for entry in entries {
+        changed |= loaded.record(entry.clone());
+    }
+    if !changed {
+        return Ok(());
+    }
+    save_json_to(&path, &loaded.to_json_value(), crate::util::FileMode::User)
+}
+
 /// Episode coordinates for a played title, derived from its
 /// `episode_label` (`S01E02`, `S01`, …) via [`crate::release::parse`].
 ///
@@ -147,42 +173,35 @@ pub(crate) struct PlayFacts {
     pub watched_secs: u64,
 }
 
+/// Metadata for one recorded play, bundled so the record/builder
+/// helpers stay within the argument budget: identity, resume
+/// position, provenance metadata, subtitle preference, and session
+/// playback facts.
+pub(crate) struct PlayMetadata<'a> {
+    /// Title as played (verbatim).
+    pub(crate) title: &'a str,
+    /// Episode label like `S01E02`, when any.
+    pub(crate) episode_label: Option<&'a str>,
+    /// Resume position in seconds.
+    pub(crate) position_secs: u64,
+    /// TMDB id recorded at play time, when known.
+    pub(crate) tmdb_id: Option<&'a str>,
+    /// Genres recorded at play time; empty when unknown.
+    pub(crate) genres: &'a [String],
+    /// Explicit subtitle preference, when any.
+    pub(crate) subtitle_pref: Option<history::SubtitlePref>,
+    /// Session playback facts (#53).
+    pub(crate) facts: PlayFacts,
+}
+
 /// Like [`record_play_with_subtitle_pref`], plus the session's
 /// playback facts (#53, see [`PlayFacts`]).
-#[expect(
-    clippy::too_many_arguments,
-    reason = "mirrors the existing record_play chain's explicit parameters, now plus the threaded ProfileContext; shrink tracked by the size-budget.toml ratchet (scripts/size-budget.py)"
-)]
-pub(crate) fn record_play_with_facts(
-    ctx: &ProfileContext,
-    title: &str,
-    episode_label: Option<&str>,
-    position_secs: u64,
-    tmdb_id: Option<&str>,
-    genres: &[String],
-    subtitle_pref: Option<history::SubtitlePref>,
-    facts: PlayFacts,
-) {
-    let Some(path) = checked_history_path(ctx) else {
-        return;
-    };
-    // Re-validate containment for the write itself (the dir may have
-    // been swapped since the load check; see the TOCTOU note on
-    // `history::check_profile_dir`).
-    if history::ensure_profile_containment(&path).is_err() {
-        return;
+#[cfg(test)]
+pub(crate) fn record_play_with_facts(ctx: &ProfileContext, metadata: &PlayMetadata<'_>) {
+    let entry = play_entry_with_facts(metadata);
+    if let Err(error) = apply_plays(ctx, &[entry]) {
+        tracing::debug!(%error, "could not record watch history play");
     }
-    let mut loaded = history::load(&path);
-    loaded.record(play_entry_with_facts(
-        title,
-        episode_label,
-        position_secs,
-        tmdb_id,
-        genres,
-        subtitle_pref,
-        facts,
-    ));
-    let _ = history::save(&path, &loaded);
 }
 
 /// Pure core of [`record_play_with_metadata`]: the entry one play records.
@@ -211,20 +230,18 @@ fn play_entry(
 
 /// [`play_entry`] plus an explicit subtitle preference (#35) and the
 /// session's playback facts (#53).
-pub(crate) fn play_entry_with_facts(
-    title: &str,
-    episode_label: Option<&str>,
-    position_secs: u64,
-    tmdb_id: Option<&str>,
-    genres: &[String],
-    subtitle_pref: Option<history::SubtitlePref>,
-    facts: PlayFacts,
-) -> history::HistoryEntry {
-    play_entry(title, episode_label, position_secs, tmdb_id, genres)
-        .with_subtitle_pref(subtitle_pref)
-        .with_duration_secs(facts.duration_secs)
-        .with_completed(facts.completed)
-        .with_watched_secs(facts.watched_secs)
+pub(crate) fn play_entry_with_facts(metadata: &PlayMetadata<'_>) -> history::HistoryEntry {
+    play_entry(
+        metadata.title,
+        metadata.episode_label,
+        metadata.position_secs,
+        metadata.tmdb_id,
+        metadata.genres,
+    )
+    .with_subtitle_pref(metadata.subtitle_pref.clone())
+    .with_duration_secs(metadata.facts.duration_secs)
+    .with_completed(metadata.facts.completed)
+    .with_watched_secs(metadata.facts.watched_secs)
 }
 
 /// Load history, most recently played first.
@@ -773,15 +790,15 @@ mod tests {
             completed: Some(true),
             watched_secs: 1234,
         };
-        let entry = play_entry_with_facts(
-            "Dark",
-            Some("S01E02"),
-            1200,
-            Some("1399"),
-            &["Drama".to_string()],
-            None,
+        let entry = play_entry_with_facts(&PlayMetadata {
+            title: "Dark",
+            episode_label: Some("S01E02"),
+            position_secs: 1200,
+            tmdb_id: Some("1399"),
+            genres: &["Drama".to_string()],
+            subtitle_pref: None,
             facts,
-        );
+        });
         assert_eq!(entry.duration_secs, Some(5400));
         assert_eq!(entry.completed, Some(true));
         assert_eq!(entry.watched_secs, 1234);
@@ -791,8 +808,15 @@ mod tests {
 
         // The plain path tracks nothing: facts stay absent/zero and the
         // entry carries no play_count until recorded.
-        let plain =
-            play_entry_with_facts("Sintel", None, 42, None, &[], None, PlayFacts::default());
+        let plain = play_entry_with_facts(&PlayMetadata {
+            title: "Sintel",
+            episode_label: None,
+            position_secs: 42,
+            tmdb_id: None,
+            genres: &[],
+            subtitle_pref: None,
+            facts: PlayFacts::default(),
+        });
         assert_eq!(plain.duration_secs, None);
         assert_eq!(plain.completed, None);
         assert_eq!(plain.watched_secs, 0);
@@ -1234,6 +1258,120 @@ mod tests {
     }
 
     #[test]
+    fn apply_plays_batches_ordered_records_like_sequential_record() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let _state_home = super::super::super::StateHomeGuard::set(dir.path());
+        let alice = ProfileContext::from_validated_slug(Some("alice".to_string()));
+        let first = history::HistoryEntry::movie("Sintel", 100)
+            .with_position(Some(10))
+            .with_subtitle_pref(Some(history::SubtitlePref::Lang("en".to_string())))
+            .with_duration_secs(Some(1000))
+            .with_completed(Some(false))
+            .with_watched_secs(100);
+        let second = history::HistoryEntry::movie("SINTEL!", 200)
+            .with_position(Some(900))
+            .with_subtitle_pref(Some(history::SubtitlePref::Lang("fr".to_string())))
+            .with_duration_secs(None)
+            .with_completed(Some(true))
+            .with_watched_secs(50);
+        let stale = history::HistoryEntry::movie("Sintel", 150).with_position(Some(1));
+
+        apply_plays(&alice, &[first, second, stale]).expect("apply batch");
+
+        let loaded = history::load(&alice.history_path());
+        assert_eq!(loaded.entries.len(), 1);
+        let entry = &loaded.entries[0];
+        assert_eq!(entry.title, "SINTEL!");
+        assert_eq!(entry.played_at, 200);
+        assert_eq!(entry.position_secs, Some(900));
+        assert_eq!(
+            entry.subtitle_pref,
+            Some(history::SubtitlePref::Lang("fr".to_string()))
+        );
+        assert_eq!(entry.play_count, 2, "two accepted plays counted");
+        assert_eq!(entry.watched_secs, 150, "accepted watched seconds sum");
+        assert_eq!(entry.duration_secs, Some(1000), "known duration kept");
+        assert_eq!(entry.completed, Some(true), "latest known completion wins");
+        assert_eq!(
+            history::History::from_json_value(&loaded.to_json_value()),
+            loaded,
+            "batch output stays schema-compatible version 1"
+        );
+    }
+
+    #[test]
+    fn apply_plays_skips_rewrite_when_nothing_changes() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let _state_home = super::super::super::StateHomeGuard::set(dir.path());
+        let alice = ProfileContext::from_validated_slug(Some("alice".to_string()));
+        let path = alice.history_path();
+        let mut seeded = history::History::default();
+        seeded.record(history::HistoryEntry::movie("Sintel", u64::MAX));
+        history::save(&path, &seeded).expect("seed history");
+        let before = std::fs::read(&path).expect("read before");
+        #[cfg(unix)]
+        let inode_before = {
+            use std::os::unix::fs::MetadataExt as _;
+            std::fs::metadata(&path).expect("metadata").ino()
+        };
+
+        apply_plays(&alice, &[history::HistoryEntry::movie("Sintel", 10)])
+            .expect("stale batch is a no-op");
+
+        assert_eq!(std::fs::read(&path).expect("read after"), before);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt as _;
+            assert_eq!(
+                std::fs::metadata(&path).expect("metadata").ino(),
+                inode_before,
+                "unchanged history must not be rewritten"
+            );
+        }
+    }
+
+    #[test]
+    fn apply_plays_quarantines_corrupt_history_before_write() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let _state_home = super::super::super::StateHomeGuard::set(dir.path());
+        let alice = ProfileContext::from_validated_slug(Some("alice".to_string()));
+        let path = alice.history_path();
+        std::fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
+        let garbage: &[u8] = b"\xff\xfe not json {";
+        std::fs::write(&path, garbage).expect("write corrupt history");
+
+        apply_plays(&alice, &[history::HistoryEntry::movie("Sintel", 10)]).expect("apply");
+
+        let backups =
+            super::super::super::corrupt_backups(path.parent().expect("parent"), "history.json");
+        assert_eq!(backups.len(), 1, "corrupt original preserved once");
+        assert_eq!(std::fs::read(&backups[0]).expect("backup bytes"), garbage);
+        let loaded = history::load(&path);
+        assert_eq!(loaded.entries.len(), 1);
+        assert_eq!(loaded.entries[0].title, "Sintel");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn apply_plays_refuses_symlinked_profile_dir() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let outside = tempfile::tempdir().expect("outside");
+        let _state_home = super::super::super::StateHomeGuard::set(dir.path());
+        let profiles = dir.path().join("playr").join("profiles");
+        std::fs::create_dir_all(&profiles).expect("mkdir profiles");
+        std::os::unix::fs::symlink(outside.path(), profiles.join("alice")).expect("symlink");
+        let alice = ProfileContext::from_validated_slug(Some("alice".to_string()));
+
+        apply_plays(&alice, &[history::HistoryEntry::movie("Sintel", 10)])
+            .expect("blocked containment is a no-op");
+
+        assert!(
+            !outside.path().join("history.json").exists(),
+            "nothing may be written through the symlinked profile dir"
+        );
+    }
+
+    #[test]
     fn ctx_record_and_list_round_trip_named_profile_under_temp_state_home() {
         let dir = tempfile::tempdir().expect("tempdir");
         let _state_home = super::super::super::StateHomeGuard::set(dir.path());
@@ -1242,13 +1380,15 @@ mod tests {
 
         record_play_with_facts(
             &alice,
-            "Sintel",
-            None,
-            436,
-            None,
-            &[],
-            None,
-            PlayFacts::default(),
+            &PlayMetadata {
+                title: "Sintel",
+                episode_label: None,
+                position_secs: 436,
+                tmdb_id: None,
+                genres: &[],
+                subtitle_pref: None,
+                facts: PlayFacts::default(),
+            },
         );
         assert!(
             dir.path()
@@ -1282,18 +1422,20 @@ mod tests {
     #[test]
     fn played_entry_with_pref_carries_pref_and_derived_coords() {
         use crate::history::{HistoryKind, SubtitlePref};
-        use crate::vistora::services::history_service::{PlayFacts, play_entry_with_facts};
+        use crate::vistora::services::history_service::{
+            PlayFacts, PlayMetadata, play_entry_with_facts,
+        };
         // Explicit language pref on an episode play: pref lands on
         // the episode entry with the played media's metadata.
-        let entry = play_entry_with_facts(
-            "Dark",
-            Some("S01E02"),
-            1200,
-            Some("1399"),
-            &["Drama".to_string()],
-            Some(SubtitlePref::Lang("en".to_string())),
-            PlayFacts::default(),
-        );
+        let entry = play_entry_with_facts(&PlayMetadata {
+            title: "Dark",
+            episode_label: Some("S01E02"),
+            position_secs: 1200,
+            tmdb_id: Some("1399"),
+            genres: &["Drama".to_string()],
+            subtitle_pref: Some(SubtitlePref::Lang("en".to_string())),
+            facts: PlayFacts::default(),
+        });
         assert_eq!(entry.kind, HistoryKind::Episode);
         assert_eq!((entry.season, entry.episode), (Some(1), Some(2)));
         assert_eq!(entry.position_secs, Some(1200));
@@ -1304,19 +1446,26 @@ mod tests {
             Some(SubtitlePref::Lang("en".to_string()))
         );
         // Explicit-off pref, and the no-pref plain path unchanged.
-        let off = play_entry_with_facts(
-            "Sintel",
-            None,
-            42,
-            None,
-            &[],
-            Some(SubtitlePref::None),
-            PlayFacts::default(),
-        );
+        let off = play_entry_with_facts(&PlayMetadata {
+            title: "Sintel",
+            episode_label: None,
+            position_secs: 42,
+            tmdb_id: None,
+            genres: &[],
+            subtitle_pref: Some(SubtitlePref::None),
+            facts: PlayFacts::default(),
+        });
         assert_eq!(off.kind, HistoryKind::Movie);
         assert_eq!(off.subtitle_pref, Some(SubtitlePref::None));
-        let plain =
-            play_entry_with_facts("Sintel", None, 42, None, &[], None, PlayFacts::default());
+        let plain = play_entry_with_facts(&PlayMetadata {
+            title: "Sintel",
+            episode_label: None,
+            position_secs: 42,
+            tmdb_id: None,
+            genres: &[],
+            subtitle_pref: None,
+            facts: PlayFacts::default(),
+        });
         assert_eq!(plain.subtitle_pref, None);
     }
 }

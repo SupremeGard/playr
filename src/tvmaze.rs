@@ -51,14 +51,6 @@
 //!   `--next` then reports no verified next episode instead of guessing
 //!   (issue #52).
 
-#![cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "next_for_title/episode_title/season_episode_count are reserved for episode-list enrichment; --next uses search_show+episodes+next_after"
-    )
-)]
-
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -282,6 +274,13 @@ pub(crate) fn episode_title(episodes: &[EpisodeInfo], season: u32, episode: u32)
 
 /// How many episodes of `season` are in the list.
 #[must_use]
+#[cfg_attr(
+    not(test),
+    allow(
+        dead_code,
+        reason = "reserved for episode-list enrichment; no production caller yet, unit tests pin the counting"
+    )
+)]
 pub(crate) fn season_episode_count(episodes: &[EpisodeInfo], season: u32) -> usize {
     episodes
         .iter()
@@ -329,6 +328,13 @@ pub(crate) fn episodes_cache_path(show_id: u64, cache_dir: Option<PathBuf>) -> P
 /// state dir, so clears must stay pattern-scoped to
 /// [`is_episode_cache_file_name`].
 #[must_use]
+#[cfg_attr(
+    not(feature = "vistora"),
+    allow(
+        dead_code,
+        reason = "only the feature-gated Vistora storage diagnostics/clear path calls this; CLI-only builds never call it"
+    )
+)]
 pub(crate) fn cache_dir() -> PathBuf {
     default_cache_dir()
 }
@@ -336,6 +342,13 @@ pub(crate) fn cache_dir() -> PathBuf {
 /// Whether `name` is one of this module's episode-cache files:
 /// `tvmaze-episodes-<digits>.json`. Pure.
 #[must_use]
+#[cfg_attr(
+    not(feature = "vistora"),
+    allow(
+        dead_code,
+        reason = "only the feature-gated Vistora storage diagnostics/clear path calls this; CLI-only builds never call it"
+    )
+)]
 pub(crate) fn is_episode_cache_file_name(name: &str) -> bool {
     let Some(inner) = name
         .strip_prefix("tvmaze-episodes-")
@@ -670,6 +683,13 @@ pub(crate) fn episodes(show_id: u64) -> Result<Vec<EpisodeInfo>> {
 ///
 /// Returns [`Error::SearchRequestFailed`] when a request fails and
 /// [`Error::SearchJson`] when a response is not readable JSON.
+#[cfg_attr(
+    not(test),
+    allow(
+        dead_code,
+        reason = "reserved for episode-list enrichment; --next and the Vistora episode service compose search_show+episodes+next_after directly so 'no such show' stays distinguishable from 'series finished'"
+    )
+)]
 pub(crate) fn next_for_title(title: &str, season: u32, episode: u32) -> Result<Option<(u32, u32)>> {
     let Some(show) = search_show(title)? else {
         return Ok(None);

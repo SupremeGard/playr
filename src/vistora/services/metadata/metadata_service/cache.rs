@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
@@ -389,11 +390,11 @@ pub(super) const DETAILS_TTL: Duration = Duration::from_hours(6);
 /// Maximum entries kept per cache (lists and details separately).
 ///
 /// The map is otherwise unbounded by construction (every distinct search
-/// term adds an entry), so this caps growth: inserting into a cache that
-/// already holds more than this many entries clears it wholesale first.
-/// Crude — a clear loses every entry, including fresh ones — but bounded,
-/// simple, and unreachable in normal use (512 distinct searches/details
-/// in one process, each entry holding at most a page of titles).
+/// term adds an entry), so this caps growth. The cap is strict: a cache
+/// never holds more than this many entries. Inserting a new key into a
+/// full cache first prunes expired and fingerprint-mismatched entries,
+/// then evicts least-recently-used entries one at a time until there is
+/// room — it never clears the whole cache (issue #124).
 const CACHE_MAX_ENTRIES: usize = 512;
 
 /// Stable, non-secret fingerprint of a resolved API key (FNV-1a 64-bit
@@ -451,8 +452,114 @@ pub(super) enum CacheKey {
 #[derive(Debug)]
 struct CacheEntry<V> {
     fetched_at: Instant,
+    /// `fetched_at + ttl` at store time; the capacity-pressure prune
+    /// compares `now` against it (the fresh-hit check still uses
+    /// `fetched_at`/`ttl` directly, with saturating arithmetic).
+    expires_at: Instant,
+    /// Last use (fresh hit or stale serve), for LRU eviction. Never moves
+    /// backwards: a caller-supplied `now` earlier than the stored value
+    /// leaves it unchanged.
+    last_used: Instant,
     fingerprint: u64,
-    value: V,
+    /// Shared so the entry, an in-flight fetch's outcome, and any
+    /// followers waiting on that fetch all reference one loaded value
+    /// without cloning it (see the cloning note on [`TtlCache`]).
+    value: Arc<V>,
+}
+
+/// Key of one in-flight fetch: the cache key plus the API-key fingerprint
+/// it is being fetched under, so concurrent misses share a fetch only
+/// when they would serve each other's result.
+type FlightKey = (CacheKey, u64);
+
+/// One in-flight loader call, shared between its leader and the followers
+/// that joined it. The leader sets the outcome exactly once (directly, or
+/// via its [`FlightGuard`] when the loader panics); followers block in
+/// [`Flight::wait`] holding no locks.
+#[derive(Debug)]
+enum FlightOutcome<V> {
+    Pending,
+    /// The leader finished; the inner `None` means its fetch failed.
+    Done(Option<Arc<V>>),
+}
+
+#[derive(Debug)]
+struct Flight<V> {
+    outcome: Mutex<FlightOutcome<V>>,
+    ready: Condvar,
+}
+
+impl<V> Flight<V> {
+    const fn new() -> Self {
+        Self {
+            outcome: Mutex::new(FlightOutcome::Pending),
+            ready: Condvar::new(),
+        }
+    }
+
+    fn wait(&self) -> Option<Arc<V>> {
+        let mut outcome = self
+            .outcome
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        loop {
+            match &*outcome {
+                FlightOutcome::Done(done) => return done.clone(),
+                FlightOutcome::Pending => {}
+            }
+            outcome = self
+                .ready
+                .wait(outcome)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+        }
+    }
+
+    fn complete(&self, result: Option<Arc<V>>) {
+        {
+            let mut outcome = self
+                .outcome
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            *outcome = FlightOutcome::Done(result);
+        }
+        self.ready.notify_all();
+    }
+}
+
+/// Completes a [`Flight`] with a `None` outcome if the leader's loader
+/// panics (or the leader otherwise unwinds) before finishing, so followers
+/// can never wait forever on a flight whose leader is gone.
+struct FlightGuard<'a, V> {
+    cache: &'a TtlCache<V>,
+    flight_key: FlightKey,
+    flight: Arc<Flight<V>>,
+    completed: bool,
+}
+
+impl<'a, V> FlightGuard<'a, V> {
+    const fn new(cache: &'a TtlCache<V>, flight_key: FlightKey, flight: Arc<Flight<V>>) -> Self {
+        Self {
+            cache,
+            flight_key,
+            flight,
+            completed: false,
+        }
+    }
+
+    fn finish(mut self, outcome: Option<Arc<V>>) {
+        self.completed = true;
+        self.cache
+            .finish_flight(&self.flight_key, &self.flight, outcome);
+    }
+}
+
+impl<V> Drop for FlightGuard<'_, V> {
+    fn drop(&mut self) {
+        if !self.completed {
+            self.cache
+                .finish_flight(&self.flight_key, &self.flight, None);
+        }
+    }
 }
 
 /// Process-wide in-memory TTL cache of already-parsed (hence already
@@ -464,31 +571,60 @@ struct CacheEntry<V> {
 /// * fresh hit (`now - fetched_at < ttl`, same key fingerprint): served
 ///   without calling `loader`;
 /// * miss or expired: `loader` runs; `Some` replaces the entry (subject
-///   to the size cap) and is returned, `None` (the fetch/parse failure
-///   shape of [`get_json`]) serves the stale entry when one exists under
-///   the same fingerprint, else propagates `None` so callers keep their
-///   existing empty/`None` behaviour — and caches nothing, so the next
-///   call retries the fetch;
+///   to the strict size cap, below) and is returned, `None` (the
+///   fetch/parse failure shape of [`get_json`]) serves the stale entry
+///   when one exists under the same fingerprint, else propagates `None`
+///   so callers keep their existing empty/`None` behaviour — and caches
+///   nothing, so the next call retries the fetch;
 /// * fingerprint mismatch: treated as no entry for both hit and stale.
 ///
+/// Capacity (issue #124): the cache never holds more than `max_entries`
+/// entries and never clears wholesale. Inserting a *new* key into a full
+/// cache evicts expired and fingerprint-mismatched entries first, then
+/// least-recently-used entries (by `last_used`, refreshed on fresh hits
+/// and stale serves) one at a time until there is room; replacing an
+/// existing key never evicts. Expired entries are deliberately kept
+/// while the cache is under its cap so stale-on-failure keeps working;
+/// they are the first to go only when capacity pressure needs their
+/// slots.
+///
 /// Locking mirrors [`ApiKeyCache`] (a `Mutex` behind `OnceLock`, poison
-/// recovered via `into_inner`) with one deliberate difference: the lock
-/// is *not* held across `loader`. The key cache's load is a quick disk
-/// read, single-flight there; these loaders are 30 s network requests,
-/// and holding the lock across one would block fresh hits for unrelated
-/// keys behind a slow fetch. The cost is that two concurrent misses for
-/// the same key may both fetch (last store wins) — wasted work, never
-/// wrong data. `loader` must not re-enter this cache.
+/// recovered via `into_inner`) with one deliberate difference: no lock
+/// is held across `loader`. These loaders are 30 s network requests, and
+/// holding a lock across one would block fresh hits for unrelated keys
+/// behind a slow fetch. Instead, concurrent misses for the same
+/// `(key, fingerprint)` single-flight (#124): the first caller (the
+/// leader) runs its `loader` unlocked and publishes the outcome on a
+/// shared [`Flight`]; followers block on the flight's `Condvar` holding
+/// no locks, then take the leader's result — or, when the leader's fetch
+/// failed, apply the same stale fallback without running their own
+/// `loader` in this call (the next call retries). Unrelated keys never
+/// wait on a flight. `loader` must not re-enter this cache for the same
+/// key: the leader's own re-entrant call would join its own flight.
+///
+/// Cloning: values are held as `Arc<V>` internally, so storing a loaded
+/// value, publishing it to followers, and serving it to the next caller
+/// share one allocation. `get` still returns an owned `V` (one clone at
+/// the boundary) because every caller needs owned values —
+/// `search`/`search_person` move `page.titles` out, and `details`,
+/// `trending_page` and `popular_page` return owned `TmdbTitle`/
+/// `TmdbPage` from `pub(crate)` APIs — so returning `Arc<V>` would
+/// cascade signature changes through the metadata service for no
+/// reduction in boundary clones on the search path. The remaining clone
+/// per hit is the same one this cache always made.
 #[derive(Debug)]
 pub(super) struct TtlCache<V> {
-    entries: std::sync::Mutex<HashMap<CacheKey, CacheEntry<V>>>,
+    entries: Mutex<HashMap<CacheKey, CacheEntry<V>>>,
+    /// In-flight fetches by `(key, fingerprint)`; see the type docs.
+    flights: Mutex<HashMap<FlightKey, Arc<Flight<V>>>>,
     max_entries: usize,
 }
 
 impl<V> TtlCache<V> {
     fn new(max_entries: usize) -> Self {
         Self {
-            entries: std::sync::Mutex::new(HashMap::new()),
+            entries: Mutex::new(HashMap::new()),
+            flights: Mutex::new(HashMap::new()),
             max_entries,
         }
     }
@@ -499,66 +635,235 @@ impl<V> TtlCache<V> {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
+    fn flights_lock(&self) -> std::sync::MutexGuard<'_, HashMap<FlightKey, Arc<Flight<V>>>> {
+        self.flights
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
     pub(super) fn invalidate(&self) {
         self.lock().clear();
+        // In-flight fetches are left to complete: their waiters already
+        // hold the flight, and a leader finishing after invalidation may
+        // store its result — the same race the pre-single-flight cache
+        // had, bounded by the fingerprint check on every read. Clearing
+        // the flight map would only let a duplicate fetch start.
     }
+
+    /// The fresh entry for `key` under `fingerprint`, refreshing its LRU
+    /// timestamp; `None` on miss, expiry, or fingerprint mismatch (the
+    /// entry is left in place for the stale fallback and for `insert`
+    /// to replace).
+    fn fresh(
+        &self,
+        key: &CacheKey,
+        now: Instant,
+        ttl: Duration,
+        fingerprint: u64,
+    ) -> Option<Arc<V>> {
+        let mut entries = self.lock();
+        let shared = entries.get_mut(key).and_then(|entry| {
+            if entry.fingerprint == fingerprint
+                && now.saturating_duration_since(entry.fetched_at) < ttl
+            {
+                if now > entry.last_used {
+                    entry.last_used = now;
+                }
+                Some(entry.value.clone())
+            } else {
+                None
+            }
+        });
+        drop(entries);
+        shared
+    }
+
+    /// The stale entry for `key` under `fingerprint`, whatever its age,
+    /// refreshing its LRU timestamp.
+    fn stale(&self, key: &CacheKey, now: Instant, fingerprint: u64) -> Option<Arc<V>> {
+        let mut entries = self.lock();
+        let shared = entries.get_mut(key).and_then(|entry| {
+            if entry.fingerprint == fingerprint {
+                if now > entry.last_used {
+                    entry.last_used = now;
+                }
+                Some(entry.value.clone())
+            } else {
+                None
+            }
+        });
+        drop(entries);
+        shared
+    }
+
+    /// Store `entry` for `key` under the strict `max_entries` cap (see
+    /// the type docs for the eviction order). A zero cap stores nothing.
+    fn insert(&self, key: CacheKey, now: Instant, entry: CacheEntry<V>) {
+        if self.max_entries == 0 {
+            return;
+        }
+        let mut entries = self.lock();
+        if !entries.contains_key(&key) && entries.len() >= self.max_entries {
+            let before = entries.len();
+            prune_expired_or_mismatched(&mut entries, now, entry.fingerprint);
+            while entries.len() >= self.max_entries {
+                if !evict_least_recently_used(&mut entries) {
+                    break;
+                }
+            }
+            if entries.len() < before {
+                debug!(
+                    len = entries.len(),
+                    max = self.max_entries,
+                    evicted = before - entries.len(),
+                    "metadata: TMDB cache at cap; evicted expired/LRU entries"
+                );
+            }
+        }
+        entries.insert(key, entry);
+    }
+
+    /// Join the in-flight fetch for `flight_key`, or start one as its
+    /// leader. Returns the flight and whether this caller leads it.
+    fn join_or_start_flight(&self, flight_key: &FlightKey) -> (Arc<Flight<V>>, bool) {
+        let mut flights = self.flights_lock();
+        let existing = flights.get(flight_key).cloned();
+        if let Some(existing) = existing {
+            drop(flights);
+            return (existing, false);
+        }
+        let flight = Arc::new(Flight::new());
+        flights.insert(flight_key.clone(), flight.clone());
+        drop(flights);
+        (flight, true)
+    }
+
+    /// Withdraw `flight` from the in-flight map (if it is still the
+    /// registered flight for its key) and publish its outcome. Removal
+    /// happens first so a caller arriving afterwards either fresh-hits
+    /// the just-stored entry or starts a new flight and retries.
+    fn finish_flight(
+        &self,
+        flight_key: &FlightKey,
+        flight: &Arc<Flight<V>>,
+        outcome: Option<Arc<V>>,
+    ) {
+        {
+            let mut flights = self.flights_lock();
+            if flights
+                .get(flight_key)
+                .is_some_and(|registered| Arc::ptr_eq(registered, flight))
+            {
+                flights.remove(flight_key);
+            }
+        }
+        flight.complete(outcome);
+    }
+}
+
+/// Remove every entry expired at `now` (per its stored `expires_at`) or
+/// carrying a different `fingerprint`. Called only under capacity
+/// pressure (see [`TtlCache::insert`]), so expired entries otherwise
+/// survive to serve the stale fallback.
+fn prune_expired_or_mismatched<V>(
+    entries: &mut HashMap<CacheKey, CacheEntry<V>>,
+    now: Instant,
+    fingerprint: u64,
+) {
+    entries.retain(|_key, entry| entry.fingerprint == fingerprint && now < entry.expires_at);
+}
+
+/// Remove the least-recently-used entry (oldest `last_used`, then oldest
+/// `fetched_at`). Returns `false` when the map is empty.
+fn evict_least_recently_used<V>(entries: &mut HashMap<CacheKey, CacheEntry<V>>) -> bool {
+    let victim = entries
+        .iter()
+        .min_by_key(|(_key, entry)| (entry.last_used, entry.fetched_at))
+        .map(|(key, _entry)| key.clone());
+    victim.is_some_and(|key| entries.remove(&key).is_some())
+}
+
+/// One TTL-cache lookup request, bundled so [`TtlCache::get`] stays
+/// within the argument budget: key, freshness parameters, and the
+/// API-key fingerprint validity tag.
+pub(super) struct CacheRequest {
+    pub(super) key: CacheKey,
+    pub(super) now: Instant,
+    pub(super) ttl: Duration,
+    pub(super) fingerprint: u64,
 }
 
 impl<V: Clone> TtlCache<V> {
     pub(super) fn get(
         &self,
-        key: CacheKey,
-        now: Instant,
-        ttl: Duration,
-        fingerprint: u64,
+        request: CacheRequest,
         loader: impl FnOnce() -> Option<V>,
     ) -> Option<V> {
-        {
-            let entries = self.lock();
-            if let Some(entry) = entries.get(&key)
-                && entry.fingerprint == fingerprint
-                && now.saturating_duration_since(entry.fetched_at) < ttl
-            {
-                return Some(entry.value.clone());
-            }
+        let CacheRequest {
+            key,
+            now,
+            ttl,
+            fingerprint,
+        } = request;
+        if let Some(shared) = self.fresh(&key, now, ttl, fingerprint) {
+            return Some((*shared).clone());
         }
-        // Miss/expired/mismatched: fetch with no lock held (see type docs).
-        if let Some(value) = loader() {
-            {
-                let mut entries = self.lock();
-                if entries.len() > self.max_entries {
-                    debug!(
-                        len = entries.len(),
-                        max = self.max_entries,
-                        "metadata: TMDB cache exceeded cap; clearing all entries"
-                    );
-                    entries.clear();
-                }
-                entries.insert(
-                    key,
-                    CacheEntry {
-                        fetched_at: now,
-                        fingerprint,
-                        value: value.clone(),
-                    },
-                );
+        // Miss/expired/mismatched: single-flight per (key, fingerprint)
+        // with no lock held across `loader` (see type docs).
+        let flight_key = (key.clone(), fingerprint);
+        let (flight, is_leader) = self.join_or_start_flight(&flight_key);
+        if !is_leader {
+            if let Some(shared) = flight.wait() {
+                return Some((*shared).clone());
             }
-            Some(value)
-        } else {
-            // Serve stale (re-read under the lock, so a concurrently
-            // stored fresh entry wins over our older snapshot too).
-            let stale = {
-                let entries = self.lock();
-                entries
-                    .get(&key)
-                    .filter(|entry| entry.fingerprint == fingerprint)
-                    .map(|entry| entry.value.clone())
+            // The leader's fetch failed: stale fallback only; this
+            // caller's loader does not run (the next call retries).
+            return self.stale_or_log(&key, now, fingerprint);
+        }
+        let guard = FlightGuard::new(self, flight_key, flight);
+        // Re-check now that this flight is registered: a previous leader
+        // may have stored a fresh entry and removed its flight between
+        // our first `fresh` check above and `join_or_start_flight`
+        // registering this flight, in which case we would otherwise run
+        // a duplicate fetch despite the fresh entry now existing.
+        // Publish the fresh value so any followers of this flight wake
+        // with it instead of waiting for a fetch that will not happen.
+        if let Some(shared) = self.fresh(&key, now, ttl, fingerprint) {
+            guard.finish(Some(shared.clone()));
+            return Some((*shared).clone());
+        }
+        let shared = loader().map(Arc::new);
+        if let Some(value) = &shared {
+            let entry = CacheEntry {
+                fetched_at: now,
+                // `checked_add` falls back to `now` (already expired)
+                // only at an unreachable `Instant` overflow.
+                expires_at: now.checked_add(ttl).unwrap_or(now),
+                last_used: now,
+                fingerprint,
+                value: value.clone(),
             };
-            if stale.is_some() {
-                debug!("metadata: TMDB fetch failed; serving stale cached result");
-            }
-            stale
+            self.insert(key.clone(), now, entry);
         }
+        let fetched = shared.clone();
+        guard.finish(shared);
+        fetched.map_or_else(
+            || self.stale_or_log(&key, now, fingerprint),
+            |value| Some((*value).clone()),
+        )
+    }
+
+    /// The stale serve for a failed fetch, with the existing debug log.
+    /// Re-reads the entry so a concurrently stored fresh entry (which the
+    /// fingerprint check still applies to) wins too.
+    fn stale_or_log(&self, key: &CacheKey, now: Instant, fingerprint: u64) -> Option<V> {
+        let stale = self
+            .stale(key, now, fingerprint)
+            .map(|shared| (*shared).clone());
+        if stale.is_some() {
+            debug!("metadata: TMDB fetch failed; serving stale cached result");
+        }
+        stale
     }
 }
 
@@ -906,24 +1211,48 @@ mod tests {
         let ttl = Duration::from_mins(15);
         let calls = Cell::new(0_usize);
 
-        let first = cache.get(key.clone(), t0, ttl, 1, || {
-            calls.set(calls.get() + 1);
-            Some(vec![sample_title(1)])
-        });
+        let first = cache.get(
+            CacheRequest {
+                key: key.clone(),
+                now: t0,
+                ttl,
+                fingerprint: 1,
+            },
+            || {
+                calls.set(calls.get() + 1);
+                Some(vec![sample_title(1)])
+            },
+        );
         assert_eq!(first, Some(vec![sample_title(1)]));
         assert_eq!(calls.get(), 1);
 
-        let second = cache.get(key.clone(), t0 + Duration::from_mins(14), ttl, 1, || {
-            calls.set(calls.get() + 1);
-            Some(vec![sample_title(2)])
-        });
+        let second = cache.get(
+            CacheRequest {
+                key: key.clone(),
+                now: t0 + Duration::from_mins(14),
+                ttl,
+                fingerprint: 1,
+            },
+            || {
+                calls.set(calls.get() + 1);
+                Some(vec![sample_title(2)])
+            },
+        );
         assert_eq!(second, Some(vec![sample_title(1)]));
         assert_eq!(calls.get(), 1);
 
-        let third = cache.get(key.clone(), t0 + ttl, ttl, 1, || {
-            calls.set(calls.get() + 1);
-            Some(vec![sample_title(2)])
-        });
+        let third = cache.get(
+            CacheRequest {
+                key: key.clone(),
+                now: t0 + ttl,
+                ttl,
+                fingerprint: 1,
+            },
+            || {
+                calls.set(calls.get() + 1);
+                Some(vec![sample_title(2)])
+            },
+        );
         assert_eq!(third, Some(vec![sample_title(2)]));
         assert_eq!(calls.get(), 2);
     }
@@ -943,17 +1272,27 @@ mod tests {
         let cache: TtlCache<Vec<TmdbTitle>> = TtlCache::new(512);
         let calls = Cell::new(0_usize);
         assert_eq!(
-            cache.get(key.clone(), t0, ttl, 7, || {
-                calls.set(calls.get() + 1);
-                Some(vec![sample_title(1)])
-            }),
+            cache.get(
+                CacheRequest {
+                    key: key.clone(),
+                    now: t0,
+                    ttl,
+                    fingerprint: 7
+                },
+                || {
+                    calls.set(calls.get() + 1);
+                    Some(vec![sample_title(1)])
+                }
+            ),
             Some(vec![sample_title(1)])
         );
         let stale = cache.get(
-            key.clone(),
-            t0 + ttl + Duration::from_secs(5),
-            ttl,
-            7,
+            CacheRequest {
+                key: key.clone(),
+                now: t0 + ttl + Duration::from_secs(5),
+                ttl,
+                fingerprint: 7,
+            },
             || {
                 calls.set(calls.get() + 1);
                 None
@@ -966,10 +1305,18 @@ mod tests {
         let miss_calls = Cell::new(0_usize);
         for expected_calls in 1..=2 {
             assert_eq!(
-                empty_cache.get(key.clone(), t0, ttl, 7, || {
-                    miss_calls.set(miss_calls.get() + 1);
-                    None
-                }),
+                empty_cache.get(
+                    CacheRequest {
+                        key: key.clone(),
+                        now: t0,
+                        ttl,
+                        fingerprint: 7
+                    },
+                    || {
+                        miss_calls.set(miss_calls.get() + 1);
+                        None
+                    }
+                ),
                 None
             );
             assert_eq!(miss_calls.get(), expected_calls);
@@ -991,34 +1338,66 @@ mod tests {
         let calls = Cell::new(0_usize);
 
         assert_eq!(
-            cache.get(key.clone(), t0, ttl, 1, || {
-                calls.set(calls.get() + 1);
-                Some(sample_title(603))
-            }),
+            cache.get(
+                CacheRequest {
+                    key: key.clone(),
+                    now: t0,
+                    ttl,
+                    fingerprint: 1
+                },
+                || {
+                    calls.set(calls.get() + 1);
+                    Some(sample_title(603))
+                }
+            ),
             Some(sample_title(603))
         );
         assert_eq!(
-            cache.get(key.clone(), t0, ttl, 2, || {
-                calls.set(calls.get() + 1);
-                None
-            }),
+            cache.get(
+                CacheRequest {
+                    key: key.clone(),
+                    now: t0,
+                    ttl,
+                    fingerprint: 2
+                },
+                || {
+                    calls.set(calls.get() + 1);
+                    None
+                }
+            ),
             None
         );
         assert_eq!(calls.get(), 2);
         let mut replacement = sample_title(603);
         replacement.title = "Replacement".to_string();
         assert_eq!(
-            cache.get(key.clone(), t0, ttl, 2, || {
-                calls.set(calls.get() + 1);
-                Some(replacement.clone())
-            }),
+            cache.get(
+                CacheRequest {
+                    key: key.clone(),
+                    now: t0,
+                    ttl,
+                    fingerprint: 2
+                },
+                || {
+                    calls.set(calls.get() + 1);
+                    Some(replacement.clone())
+                }
+            ),
             Some(replacement)
         );
         assert_eq!(
-            cache.get(key.clone(), t0, ttl, 1, || {
-                calls.set(calls.get() + 1);
-                None
-            }),
+            cache.get(
+                CacheRequest {
+                    key: key.clone(),
+                    now: t0,
+                    ttl,
+                    fingerprint: 1
+                },
+                || {
+                    calls.set(calls.get() + 1);
+                    None
+                }
+            ),
             None
         );
         assert_eq!(calls.get(), 4);
@@ -1064,20 +1443,36 @@ mod tests {
         ];
         for (index, key) in keys.iter().enumerate() {
             let id = i64::try_from(index).expect("small index");
-            let value = cache.get(key.clone(), t0, ttl, 3, || {
-                calls.set(calls.get() + 1);
-                Some(vec![sample_title(id)])
-            });
+            let value = cache.get(
+                CacheRequest {
+                    key: key.clone(),
+                    now: t0,
+                    ttl,
+                    fingerprint: 3,
+                },
+                || {
+                    calls.set(calls.get() + 1);
+                    Some(vec![sample_title(id)])
+                },
+            );
             assert_eq!(value, Some(vec![sample_title(id)]));
         }
         assert_eq!(calls.get(), keys.len());
         for key in &keys {
             assert!(
                 cache
-                    .get(key.clone(), t0, ttl, 3, || {
-                        calls.set(calls.get() + 1);
-                        None
-                    })
+                    .get(
+                        CacheRequest {
+                            key: key.clone(),
+                            now: t0,
+                            ttl,
+                            fingerprint: 3,
+                        },
+                        || {
+                            calls.set(calls.get() + 1);
+                            None
+                        }
+                    )
                     .is_some()
             );
         }
@@ -1099,64 +1494,607 @@ mod tests {
         let calls = Cell::new(0_usize);
 
         let mut first = cache
-            .get(key.clone(), t0, ttl, 9, || {
-                calls.set(calls.get() + 1);
-                Some(vec![sample_title(1)])
-            })
+            .get(
+                CacheRequest {
+                    key: key.clone(),
+                    now: t0,
+                    ttl,
+                    fingerprint: 9,
+                },
+                || {
+                    calls.set(calls.get() + 1);
+                    Some(vec![sample_title(1)])
+                },
+            )
             .expect("first loads");
         first.push(sample_title(999));
         assert_eq!(
-            cache.get(key.clone(), t0, ttl, 9, || {
-                calls.set(calls.get() + 1);
-                Some(vec![sample_title(2)])
-            }),
+            cache.get(
+                CacheRequest {
+                    key: key.clone(),
+                    now: t0,
+                    ttl,
+                    fingerprint: 9
+                },
+                || {
+                    calls.set(calls.get() + 1);
+                    Some(vec![sample_title(2)])
+                }
+            ),
             Some(vec![sample_title(1)])
         );
         assert_eq!(calls.get(), 1);
 
         cache.invalidate();
         assert_eq!(
-            cache.get(key.clone(), t0, ttl, 9, || {
-                calls.set(calls.get() + 1);
-                Some(vec![sample_title(2)])
-            }),
+            cache.get(
+                CacheRequest {
+                    key: key.clone(),
+                    now: t0,
+                    ttl,
+                    fingerprint: 9
+                },
+                || {
+                    calls.set(calls.get() + 1);
+                    Some(vec![sample_title(2)])
+                }
+            ),
             Some(vec![sample_title(2)])
         );
         assert_eq!(calls.get(), 2);
     }
 
+    fn details_key(id: i64) -> CacheKey {
+        CacheKey::Details {
+            media_type: "movie",
+            id,
+        }
+    }
+
     #[test]
-    fn ttl_cache_cap_clears_all_when_exceeded() {
+    fn ttl_cache_cap_is_exact_and_evicts_only_lru_never_all() {
         use std::cell::Cell;
         use std::time::Duration;
 
         let cache: TtlCache<Vec<TmdbTitle>> = TtlCache::new(2);
         let t0 = Instant::now();
-        let ttl = Duration::from_secs(60);
+        let ttl = Duration::from_mins(15);
         let calls = Cell::new(0_usize);
-        let make_key = |id: i64| CacheKey::Details {
-            media_type: "movie",
-            id,
+        let load = |cache: &TtlCache<Vec<TmdbTitle>>, id: i64, at: Instant| {
+            cache.get(
+                CacheRequest {
+                    key: details_key(id),
+                    now: at,
+                    ttl,
+                    fingerprint: 5,
+                },
+                || {
+                    calls.set(calls.get() + 1);
+                    Some(vec![sample_title(id)])
+                },
+            )
         };
-        for id in 1..=4 {
-            assert!(
-                cache
-                    .get(make_key(id), t0, ttl, 5, || {
+        // Exactly `max_entries` distinct entries are all kept.
+        assert_eq!(
+            load(&cache, 1, t0),
+            Some(vec![sample_title(1)]),
+            "first insert"
+        );
+        assert_eq!(
+            load(&cache, 2, t0 + Duration::from_secs(10)),
+            Some(vec![sample_title(2)]),
+            "second insert fills the cap"
+        );
+        assert_eq!(cache.lock().len(), 2, "cap reached exactly");
+        // Touch id 1 so id 2 becomes the least recently used entry.
+        assert_eq!(
+            load(&cache, 1, t0 + Duration::from_secs(20)),
+            Some(vec![sample_title(1)]),
+            "id 1 fresh hit"
+        );
+        assert_eq!(calls.get(), 2, "fresh hits must not call the loader");
+        // One more distinct entry evicts only id 2 — never a wholesale
+        // clear that would also lose the fresh id 1.
+        assert_eq!(
+            load(&cache, 3, t0 + Duration::from_secs(30)),
+            Some(vec![sample_title(3)]),
+            "insert past the cap"
+        );
+        assert_eq!(cache.lock().len(), 2, "cap stays exactly max_entries");
+        let later = t0 + Duration::from_secs(40);
+        assert_eq!(
+            load(&cache, 1, later),
+            Some(vec![sample_title(1)]),
+            "recently used id 1 survives"
+        );
+        assert_eq!(
+            load(&cache, 3, later),
+            Some(vec![sample_title(3)]),
+            "just-inserted id 3 survives"
+        );
+        assert_eq!(calls.get(), 3, "survivors are fresh hits");
+        assert_eq!(
+            load(&cache, 2, later),
+            Some(vec![sample_title(2)]),
+            "evicted id 2 reloads"
+        );
+        assert_eq!(calls.get(), 4, "only the evicted entry reloads");
+        assert_eq!(cache.lock().len(), 2, "cap still exact after reload");
+    }
+
+    #[test]
+    fn ttl_cache_never_exceeds_cap_over_many_inserts() {
+        use std::cell::Cell;
+        use std::time::Duration;
+
+        let cache: TtlCache<Vec<TmdbTitle>> = TtlCache::new(3);
+        let t0 = Instant::now();
+        let ttl = Duration::from_mins(15);
+        let calls = Cell::new(0_usize);
+        for id in 1..=10_i64 {
+            let at = t0 + Duration::from_secs(u64::try_from(id).expect("small id") * 10);
+            assert_eq!(
+                cache.get(
+                    CacheRequest {
+                        key: details_key(id),
+                        now: at,
+                        ttl,
+                        fingerprint: 5
+                    },
+                    || {
                         calls.set(calls.get() + 1);
                         Some(vec![sample_title(id)])
-                    })
-                    .is_some()
+                    }
+                ),
+                Some(vec![sample_title(id)]),
+                "insert id {id}"
+            );
+            assert!(
+                cache.lock().len() <= 3,
+                "len after inserting id {id} exceeds the cap"
             );
         }
-        let before = calls.get();
+        assert_eq!(cache.lock().len(), 3, "full at exactly the cap");
+        assert_eq!(calls.get(), 10);
+        // The three most recent entries survive: eviction is one-by-one,
+        // so no insert ever cleared the whole cache.
+        let later = t0 + Duration::from_secs(200);
+        for id in 8..=10_i64 {
+            assert_eq!(
+                cache.get(
+                    CacheRequest {
+                        key: details_key(id),
+                        now: later,
+                        ttl,
+                        fingerprint: 5
+                    },
+                    || {
+                        calls.set(calls.get() + 1);
+                        None
+                    }
+                ),
+                Some(vec![sample_title(id)]),
+                "id {id} still cached"
+            );
+        }
+        assert_eq!(calls.get(), 10, "survivors are fresh hits");
+    }
+
+    #[test]
+    fn ttl_cache_insert_at_cap_prunes_expired_and_keeps_fresh() {
+        use std::cell::Cell;
+        use std::time::Duration;
+
+        // Expired entries are kept under the cap for the stale fallback
+        // (covered elsewhere), but under capacity pressure they are
+        // pruned before any fresh entry is considered for eviction.
+        let cache: TtlCache<Vec<TmdbTitle>> = TtlCache::new(3);
+        let t0 = Instant::now();
+        let ttl = Duration::from_secs(60);
+        let calls = Cell::new(0_usize);
+        let load = |cache: &TtlCache<Vec<TmdbTitle>>, id: i64, at: Instant| {
+            cache.get(
+                CacheRequest {
+                    key: details_key(id),
+                    now: at,
+                    ttl,
+                    fingerprint: 5,
+                },
+                || {
+                    calls.set(calls.get() + 1);
+                    Some(vec![sample_title(id)])
+                },
+            )
+        };
+        assert_eq!(load(&cache, 1, t0), Some(vec![sample_title(1)]));
+        assert_eq!(load(&cache, 2, t0), Some(vec![sample_title(2)]));
         assert_eq!(
-            cache.get(make_key(1), t0, ttl, 5, || {
-                calls.set(calls.get() + 1);
-                Some(vec![sample_title(1)])
-            }),
+            load(&cache, 3, t0 + Duration::from_secs(50)),
+            Some(vec![sample_title(3)]),
+            "id 3 fetched later, fills the cap"
+        );
+        assert_eq!(cache.lock().len(), 3);
+        // At t0+61 ids 1 and 2 are expired (61s >= 60s ttl), id 3 is
+        // fresh (11s). Inserting id 4 prunes the expired pair.
+        assert_eq!(
+            load(&cache, 4, t0 + Duration::from_secs(61)),
+            Some(vec![sample_title(4)]),
+            "insert at cap with expired entries present"
+        );
+        assert_eq!(
+            cache.lock().len(),
+            2,
+            "expired ids 1 and 2 pruned, fresh id 3 and new id 4 remain"
+        );
+        let later = t0 + Duration::from_secs(62);
+        assert_eq!(load(&cache, 3, later), Some(vec![sample_title(3)]));
+        assert_eq!(load(&cache, 4, later), Some(vec![sample_title(4)]));
+        assert_eq!(calls.get(), 4, "fresh survivors are hits");
+        assert_eq!(
+            load(&cache, 1, later),
+            Some(vec![sample_title(1)]),
+            "pruned id 1 reloads"
+        );
+        assert_eq!(calls.get(), 5);
+    }
+
+    #[test]
+    fn ttl_cache_insert_at_cap_prunes_mismatched_before_fresh() {
+        use std::cell::Cell;
+        use std::time::Duration;
+
+        let cache: TtlCache<Vec<TmdbTitle>> = TtlCache::new(3);
+        let t0 = Instant::now();
+        let ttl = Duration::from_mins(15);
+        let calls = Cell::new(0_usize);
+        let load = |cache: &TtlCache<Vec<TmdbTitle>>, id: i64, at: Instant, fingerprint: u64| {
+            cache.get(
+                CacheRequest {
+                    key: details_key(id),
+                    now: at,
+                    ttl,
+                    fingerprint,
+                },
+                || {
+                    calls.set(calls.get() + 1);
+                    Some(vec![sample_title(id)])
+                },
+            )
+        };
+        assert_eq!(load(&cache, 1, t0, 1), Some(vec![sample_title(1)]));
+        assert_eq!(
+            load(&cache, 2, t0 + Duration::from_secs(10), 2),
+            Some(vec![sample_title(2)])
+        );
+        assert_eq!(
+            load(&cache, 3, t0 + Duration::from_secs(20), 2),
+            Some(vec![sample_title(3)]),
+            "cap filled under fingerprint 2"
+        );
+        // Inserting under fingerprint 2 at cap prunes only the
+        // fingerprint-1 entry; the fresh fingerprint-2 entries remain.
+        assert_eq!(
+            load(&cache, 4, t0 + Duration::from_secs(30), 2),
+            Some(vec![sample_title(4)])
+        );
+        assert_eq!(cache.lock().len(), 3, "only the mismatched entry went");
+        let later = t0 + Duration::from_secs(40);
+        for id in [2, 3, 4] {
+            assert_eq!(
+                load(&cache, id, later, 2),
+                Some(vec![sample_title(id)]),
+                "id {id} survives as a fresh hit"
+            );
+        }
+        assert_eq!(calls.get(), 4);
+        assert_eq!(
+            load(&cache, 1, later, 1),
+            Some(vec![sample_title(1)]),
+            "pruned fingerprint-1 entry reloads under its own fingerprint"
+        );
+        assert_eq!(calls.get(), 5);
+    }
+
+    #[test]
+    fn ttl_cache_zero_cap_stores_nothing_but_returns_loaded_value() {
+        use std::cell::Cell;
+        use std::time::Duration;
+
+        let cache: TtlCache<Vec<TmdbTitle>> = TtlCache::new(0);
+        let t0 = Instant::now();
+        let ttl = Duration::from_mins(15);
+        let calls = Cell::new(0_usize);
+        for _ in 0..2 {
+            assert_eq!(
+                cache.get(
+                    CacheRequest {
+                        key: details_key(1),
+                        now: t0,
+                        ttl,
+                        fingerprint: 5
+                    },
+                    || {
+                        calls.set(calls.get() + 1);
+                        Some(vec![sample_title(1)])
+                    }
+                ),
+                Some(vec![sample_title(1)]),
+                "loaded value is still returned"
+            );
+            assert_eq!(cache.lock().len(), 0, "zero cap stores nothing");
+        }
+        assert_eq!(calls.get(), 2, "nothing cached: every call loads");
+    }
+
+    fn release_gate() -> Arc<(Mutex<bool>, Condvar)> {
+        Arc::new((Mutex::new(false), Condvar::new()))
+    }
+
+    fn wait_for_release(gate: &Arc<(Mutex<bool>, Condvar)>) {
+        let (lock, released) = &**gate;
+        let mut open = lock.lock().expect("gate lock poisoned");
+        while !*open {
+            let (guard, timeout) = released
+                .wait_timeout(open, Duration::from_secs(5))
+                .expect("gate lock poisoned");
+            open = guard;
+            if timeout.timed_out() {
+                break;
+            }
+        }
+        drop(open);
+    }
+
+    fn open_gate(gate: &Arc<(Mutex<bool>, Condvar)>) {
+        let (lock, released) = &**gate;
+        *lock.lock().expect("gate lock poisoned") = true;
+        released.notify_all();
+    }
+
+    /// Poll until the leader has entered its loader (bounded, so a
+    /// broken flight fails the test instead of hanging it).
+    fn wait_until_loaded(calls: &std::sync::atomic::AtomicUsize) {
+        use std::sync::atomic::Ordering;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while calls.load(Ordering::SeqCst) == 0 {
+            assert!(Instant::now() < deadline, "leader never entered its loader");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    #[test]
+    fn ttl_cache_concurrent_misses_for_one_key_share_one_fetch() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::time::Duration;
+
+        let cache = Arc::new(TtlCache::<Vec<TmdbTitle>>::new(512));
+        let calls = Arc::new(AtomicUsize::new(0));
+        let gate = release_gate();
+        let t0 = Instant::now();
+        let ttl = Duration::from_mins(15);
+        let mut handles = Vec::new();
+        for _ in 0..8 {
+            let cache = cache.clone();
+            let calls = calls.clone();
+            let gate = gate.clone();
+            handles.push(std::thread::spawn(move || {
+                cache.get(
+                    CacheRequest {
+                        key: details_key(7),
+                        now: t0,
+                        ttl,
+                        fingerprint: 5,
+                    },
+                    move || {
+                        calls.fetch_add(1, Ordering::SeqCst);
+                        wait_for_release(&gate);
+                        Some(vec![sample_title(7)])
+                    },
+                )
+            }));
+        }
+        wait_until_loaded(&calls);
+        // Give every follower time to join the flight before releasing
+        // the leader; a thread arriving later still fresh-hits, so the
+        // single-fetch assertion holds either way.
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            1,
+            "only the leader runs its loader while followers wait"
+        );
+        open_gate(&gate);
+        for handle in handles {
+            assert_eq!(
+                handle.join().expect("worker panicked"),
+                Some(vec![sample_title(7)]),
+                "every caller gets the leader's result"
+            );
+        }
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            1,
+            "followers shared the one fetch"
+        );
+    }
+
+    #[test]
+    fn ttl_cache_unrelated_key_is_not_blocked_by_inflight_fetch() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::time::Duration;
+
+        let cache = Arc::new(TtlCache::<Vec<TmdbTitle>>::new(512));
+        let calls = Arc::new(AtomicUsize::new(0));
+        let gate = release_gate();
+        let t0 = Instant::now();
+        let ttl = Duration::from_mins(15);
+        let worker = {
+            let cache = cache.clone();
+            let calls = calls.clone();
+            let gate = gate.clone();
+            std::thread::spawn(move || {
+                cache.get(
+                    CacheRequest {
+                        key: details_key(1),
+                        now: t0,
+                        ttl,
+                        fingerprint: 5,
+                    },
+                    move || {
+                        calls.fetch_add(1, Ordering::SeqCst);
+                        wait_for_release(&gate);
+                        Some(vec![sample_title(1)])
+                    },
+                )
+            })
+        };
+        wait_until_loaded(&calls);
+        // A fetch for an unrelated key completes while id 1 is still in
+        // flight: no lock is held across the leader's loader.
+        let started = Instant::now();
+        let other = cache.get(
+            CacheRequest {
+                key: details_key(2),
+                now: t0,
+                ttl,
+                fingerprint: 5,
+            },
+            || Some(vec![sample_title(2)]),
+        );
+        assert_eq!(other, Some(vec![sample_title(2)]));
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "unrelated key blocked behind the in-flight fetch: {:?}",
+            started.elapsed()
+        );
+        open_gate(&gate);
+        assert_eq!(
+            worker.join().expect("worker panicked"),
             Some(vec![sample_title(1)])
         );
-        assert_eq!(calls.get(), before + 1);
+    }
+
+    #[test]
+    fn ttl_cache_follower_gets_stale_when_leader_fetch_fails() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::time::Duration;
+
+        let cache = Arc::new(TtlCache::<Vec<TmdbTitle>>::new(512));
+        let t0 = Instant::now();
+        let ttl = Duration::from_secs(60);
+        assert_eq!(
+            cache.get(
+                CacheRequest {
+                    key: details_key(9),
+                    now: t0,
+                    ttl,
+                    fingerprint: 5
+                },
+                || { Some(vec![sample_title(9)]) }
+            ),
+            Some(vec![sample_title(9)]),
+            "seed the entry that will go stale"
+        );
+        let calls = Arc::new(AtomicUsize::new(0));
+        let gate = release_gate();
+        let later = t0 + ttl + Duration::from_secs(5);
+        let mut handles = Vec::new();
+        for _ in 0..2 {
+            let cache = cache.clone();
+            let calls = calls.clone();
+            let gate = gate.clone();
+            handles.push(std::thread::spawn(move || {
+                cache.get(
+                    CacheRequest {
+                        key: details_key(9),
+                        now: later,
+                        ttl,
+                        fingerprint: 5,
+                    },
+                    move || {
+                        calls.fetch_add(1, Ordering::SeqCst);
+                        wait_for_release(&gate);
+                        None
+                    },
+                )
+            }));
+        }
+        wait_until_loaded(&calls);
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            1,
+            "one fetch in flight for the expired key"
+        );
+        open_gate(&gate);
+        for handle in handles {
+            assert_eq!(
+                handle.join().expect("worker panicked"),
+                Some(vec![sample_title(9)]),
+                "leader and follower both serve the stale entry"
+            );
+        }
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn ttl_cache_threads_released_together_fetch_once() {
+        // Regression for the leader re-check race in `get`: a thread can
+        // miss its first `fresh` check, then have a previous leader store
+        // a fresh entry and remove its flight before this thread
+        // registers its own flight — becoming a second leader. The
+        // re-check after registration must turn that into a fresh hit so
+        // the loader still runs exactly once. The precise interleaving
+        // has no deterministic seam (there is no hook between the two
+        // checks to stall a thread in), so this releases all threads
+        // from one barrier with an immediate loader to maximize
+        // contention across the window; with the re-check, exactly one
+        // fetch per round holds by construction (followers share the
+        // leader's result, latecomers fresh-hit or re-check-hit).
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::time::Duration;
+
+        const THREADS: usize = 8;
+        for round in 0..25 {
+            let cache = Arc::new(TtlCache::<Vec<TmdbTitle>>::new(512));
+            let calls = Arc::new(AtomicUsize::new(0));
+            let barrier = Arc::new(std::sync::Barrier::new(THREADS));
+            let t0 = Instant::now();
+            let ttl = Duration::from_mins(15);
+            let mut handles = Vec::new();
+            for _ in 0..THREADS {
+                let cache = cache.clone();
+                let calls = calls.clone();
+                let barrier = barrier.clone();
+                handles.push(std::thread::spawn(move || {
+                    barrier.wait();
+                    cache.get(
+                        CacheRequest {
+                            key: details_key(11),
+                            now: t0,
+                            ttl,
+                            fingerprint: 5,
+                        },
+                        move || {
+                            calls.fetch_add(1, Ordering::SeqCst);
+                            Some(vec![sample_title(11)])
+                        },
+                    )
+                }));
+            }
+            for handle in handles {
+                assert_eq!(
+                    handle.join().expect("worker panicked"),
+                    Some(vec![sample_title(11)]),
+                    "round {round}: every thread gets the value"
+                );
+            }
+            assert_eq!(
+                calls.load(Ordering::SeqCst),
+                1,
+                "round {round}: exactly one fetch despite the race window"
+            );
+        }
     }
 
     #[test]

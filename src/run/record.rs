@@ -1,44 +1,94 @@
 //! History recording and `--next` / `--continue` resolution.
 
+use std::path::{Path, PathBuf};
+
 use crate::cli::{Cli, FindArgs};
 use crate::error::{Error, Result};
-use crate::history::SubtitlePref;
+use crate::history::{History, HistoryEntry, HistoryKind, SubtitlePref};
 use crate::media::FormatSpec;
 use crate::player::Player;
 use crate::search::Hit;
 use crate::ytdlp::YtDlp;
 use tracing::debug;
 
-/// Record a successfully played catalog hit in the watch history.
-/// Dry-runs record nothing (nothing was watched), and history failures
-/// are logged only — they must never fail a playback that succeeded.
+/// Loaded history plus its save target for one catalog play command
+/// (issue #113): lookups and the eventual record share the same
+/// in-memory document, so a command loads once and writes at most once.
+pub(super) struct PlayHistory {
+    path: PathBuf,
+    history: History,
+}
+
+impl PlayHistory {
+    pub(super) fn load(profile: Option<&str>) -> Self {
+        Self::load_path(crate::history::cli_history_path(profile))
+    }
+
+    fn load_path(path: PathBuf) -> Self {
+        let history = crate::history::load(&path);
+        Self { path, history }
+    }
+
+    pub(super) fn remembered(&self, title: &str) -> (Option<u64>, Option<SubtitlePref>) {
+        remembered_play(&self.history, title)
+    }
+
+    pub(super) fn record_play(
+        &mut self,
+        hit: &Hit,
+        position_secs: Option<u64>,
+        subtitle_pref: Option<SubtitlePref>,
+    ) {
+        let Self { path, history } = self;
+        record_history(history, path, hit, position_secs, subtitle_pref);
+    }
+
+    pub(super) fn record_if_played(
+        &mut self,
+        cli: &Cli,
+        hit: &Hit,
+        result: &Result<Option<u64>>,
+        subtitle_pref: Option<SubtitlePref>,
+    ) {
+        if let Ok(position) = result
+            && !cli.dry_run
+        {
+            self.record_play(hit, *position, subtitle_pref);
+        }
+    }
+}
+
+/// Resume position (`> 0` only) and remembered subtitle preference
+/// from one [`History::last_played`] lookup (issue #113): `find`
+/// resolves both from the same entry per candidate.
+pub(super) fn remembered_play(
+    history: &History,
+    title: &str,
+) -> (Option<u64>, Option<SubtitlePref>) {
+    let Some(entry) = history.last_played(title) else {
+        return (None, None);
+    };
+    (
+        entry.position_secs.filter(|secs| *secs > 0),
+        entry.subtitle_pref.clone(),
+    )
+}
+
+/// Record a successfully played catalog hit into `history` and persist
+/// it when the stored entries changed. History failures are logged only
+/// — they must never fail a playback that succeeded.
 /// `tmdb_id`/`genres` stay `None`/empty here: a catalog [`Hit`] carries
 /// neither (its source is an Archive identifier or a magnet/page URL —
 /// neither is a TMDB id, and genre data the engines may report is
 /// dropped before a `Hit` exists), so there is no genuine value to
 /// record; never derive one from the title.
-pub(super) fn record_if_played(
-    cli: &Cli,
-    hit: &Hit,
-    result: &Result<Option<u64>>,
-    subtitle_pref: Option<SubtitlePref>,
-) {
-    if let Ok(position) = result
-        && !cli.dry_run
-    {
-        record_history(cli.profile.as_deref(), hit, *position, subtitle_pref);
-    }
-}
 pub(super) fn record_history(
-    cli_profile: Option<&str>,
+    history: &mut History,
+    path: &Path,
     hit: &Hit,
     position_secs: Option<u64>,
     subtitle_pref: Option<SubtitlePref>,
 ) {
-    use crate::history::{HistoryEntry, HistoryKind};
-
-    let path = crate::history::cli_history_path(cli_profile);
-    let mut history = crate::history::load(&path);
     let entry = (if hit.season.is_some() {
         HistoryEntry::now_with_position(
             hit.title.clone(),
@@ -59,8 +109,9 @@ pub(super) fn record_history(
     .with_subtitle_pref(subtitle_pref)
     .with_tmdb_id(None)
     .with_genres(Vec::new());
-    history.record(entry);
-    if let Err(error) = crate::history::save(&path, &history) {
+    if history.record(entry)
+        && let Err(error) = crate::history::save(path, history)
+    {
         debug!(%error, "could not save watch history");
     }
 }
@@ -154,8 +205,9 @@ pub(super) fn continue_next(
     ytdlp: &YtDlp,
     spec: &FormatSpec,
 ) -> Result<()> {
-    let history = crate::history::load(&crate::history::default_history_path());
-    let Some((title, last_season, last_episode)) = last_watched_from_history(&history) else {
+    let history = PlayHistory::load(cli.profile.as_deref());
+    let Some((title, last_season, last_episode)) = last_watched_from_history(&history.history)
+    else {
         return Err(Error::NoWatchHistory);
     };
     let (season, episode) = resolve_next(&title, last_season, last_episode)?;
@@ -167,17 +219,18 @@ pub(super) fn continue_next(
         pick: None,
         serve_find: false,
     };
-    super::find::find_with_episode(
+    super::find::find_with_episode(super::find::FindJob {
         cli,
         player,
         ytdlp,
         spec,
-        &args,
-        &title,
-        &title,
-        Some(season),
-        Some(episode),
-    )
+        args: &args,
+        query: &title,
+        search_query: &title,
+        season: Some(season),
+        episode: Some(episode),
+        history: Some(history),
+    })
 }
 /// The latest title to resume: clean title plus its stored
 /// season/episode, for any entry kind. Movies resume with no
@@ -213,8 +266,8 @@ pub(super) fn continue_latest(
     ytdlp: &YtDlp,
     spec: &FormatSpec,
 ) -> Result<()> {
-    let history = crate::history::load(&crate::history::default_history_path());
-    let Some((title, season, episode)) = latest_from_history(&history) else {
+    let history = PlayHistory::load(cli.profile.as_deref());
+    let Some((title, season, episode)) = latest_from_history(&history.history) else {
         // Shared with `--next`: with no history at all there is nothing
         // to continue from, episode wording notwithstanding.
         return Err(Error::NoWatchHistory);
@@ -227,14 +280,151 @@ pub(super) fn continue_latest(
         pick: None,
         serve_find: false,
     };
-    super::find::find_with_episode(
-        cli, player, ytdlp, spec, &args, &title, &title, season, episode,
-    )
+    super::find::find_with_episode(super::find::FindJob {
+        cli,
+        player,
+        ytdlp,
+        spec,
+        args: &args,
+        query: &title,
+        search_query: &title,
+        season,
+        episode,
+        history: Some(history),
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn catalog_hit(title: &str, season: Option<u32>, episode: Option<u32>) -> Hit {
+        Hit {
+            title: title.to_string(),
+            year: None,
+            downloads: 0,
+            seeds: 0,
+            quality: None,
+            season,
+            episode,
+            episode_end: None,
+            is_pack: false,
+            source_name: None,
+            source: crate::search::HitSource::Archive {
+                identifier: "test".to_string(),
+            },
+        }
+    }
+
+    #[test]
+    fn remembered_play_uses_latest_entry_for_both_position_and_pref() {
+        let mut history = History::default();
+        history.record(
+            HistoryEntry::movie("Sintel", 100)
+                .with_position(Some(42))
+                .with_subtitle_pref(Some(SubtitlePref::Lang("en".to_string()))),
+        );
+        history.record(
+            HistoryEntry::movie("Other", 999)
+                .with_position(Some(90))
+                .with_subtitle_pref(Some(SubtitlePref::None)),
+        );
+        assert_eq!(
+            remembered_play(&history, "sintel"),
+            (Some(42), Some(SubtitlePref::Lang("en".to_string())))
+        );
+        assert_eq!(remembered_play(&history, "Unknown"), (None, None));
+
+        // Position zero is not a resume point, but the pref is still
+        // remembered from the same entry.
+        let mut zero = History::default();
+        zero.record(
+            HistoryEntry::movie("Zero", 10)
+                .with_position(Some(0))
+                .with_subtitle_pref(Some(SubtitlePref::None)),
+        );
+        assert_eq!(
+            remembered_play(&zero, "Zero"),
+            (None, Some(SubtitlePref::None))
+        );
+    }
+
+    #[test]
+    fn record_play_reuses_loaded_history_and_writes_atomically() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("history.json");
+        let mut original = History::default();
+        original.record(HistoryEntry::movie("Sintel", 10));
+        crate::history::save(&path, &original).expect("seed history");
+
+        let mut history = PlayHistory::load_path(path.clone());
+        // Remove the on-disk file: recording must use the document
+        // already loaded by the find pipeline, not re-read the path.
+        std::fs::remove_file(&path).expect("remove seeded file");
+        history.record_play(
+            &catalog_hit("New Film", None, None),
+            Some(77),
+            Some(SubtitlePref::Lang("fr".to_string())),
+        );
+
+        let saved = crate::history::load(&path);
+        assert_eq!(
+            saved.entries.len(),
+            2,
+            "loaded entry survived without a second load: {:?}",
+            saved.entries
+        );
+        assert_eq!(saved.entries[0].title, "Sintel");
+        let new_entry = saved
+            .entries
+            .iter()
+            .find(|entry| entry.title == "New Film")
+            .expect("new entry saved");
+        assert_eq!(new_entry.position_secs, Some(77));
+        assert_eq!(
+            new_entry.subtitle_pref,
+            Some(SubtitlePref::Lang("fr".to_string()))
+        );
+        assert_eq!(new_entry.play_count, 1);
+
+        let mut names: Vec<_> = std::fs::read_dir(dir.path())
+            .expect("read dir")
+            .filter_map(Result::ok)
+            .map(|entry| entry.file_name())
+            .collect();
+        names.sort();
+        assert_eq!(names, vec![std::ffi::OsString::from("history.json")]);
+    }
+
+    #[test]
+    fn record_play_skips_rewrite_when_entry_is_stale() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("history.json");
+        let mut seeded = History::default();
+        seeded.record(HistoryEntry::movie("Sintel", u64::MAX).with_position(Some(5)));
+        crate::history::save(&path, &seeded).expect("seed history");
+        let before = std::fs::read(&path).expect("read before");
+        #[cfg(unix)]
+        let inode_before = {
+            use std::os::unix::fs::MetadataExt as _;
+            std::fs::metadata(&path).expect("metadata").ino()
+        };
+
+        let mut history = PlayHistory::load_path(path.clone());
+        history.record_play(&catalog_hit("Sintel", None, None), Some(99), None);
+
+        assert_eq!(std::fs::read(&path).expect("read after"), before);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt as _;
+            assert_eq!(
+                std::fs::metadata(&path).expect("metadata").ino(),
+                inode_before,
+                "stale record must not rewrite the whole history file"
+            );
+        }
+        assert_eq!(history.remembered("Sintel").0, Some(5));
+    }
 
     #[test]
     fn verified_next_from_list_returns_the_listed_next_episode() {

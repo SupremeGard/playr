@@ -18,13 +18,19 @@
 //! ratings, ids capped at [`MAX_RATING_ID_CHARS`] chars, genres
 //! deduped/capped at [`MAX_RATING_GENRES`]).
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
+
+#[cfg(test)]
+use std::path::PathBuf;
 
 use super::super::MediaRef;
 use super::super::ProfileContext;
 use super::super::error::{Result, ServiceError};
 use super::super::{MediaKind, kind_label_for};
-use super::super::{guarded_profile_path, load_json_from, profile_scoped_path, save_json_array_to};
+use super::super::{decode_string_array, guarded_profile_path, load_json_from, save_json_array_to};
+
+#[cfg(test)]
+use super::super::profile_scoped_path;
 
 /// Ratings file name, beside the history/watchlist files.
 pub(crate) const RATINGS_FILE: &str = "vistora-ratings.json";
@@ -207,10 +213,7 @@ pub(crate) fn rating_for(items: &[RatingItem], media: &MediaRef) -> Option<Ratin
 /// profile (`None`, empty, or invalid) and
 /// `profiles/<slug>/vistora-ratings.json` for a valid named profile.
 #[must_use]
-#[cfg_attr(
-    not(test),
-    allow(dead_code, reason = "used only by this module's unit tests")
-)]
+#[cfg(test)]
 pub(crate) fn ratings_path_for_profile(
     state_home: Option<&Path>,
     profile: Option<&str>,
@@ -260,13 +263,8 @@ fn from_json(value: &serde_json::Value) -> Option<RatingItem> {
         tmdb_id: string("tmdb_id").map(ToString::to_string),
         genres: object
             .get("genres")
-            .and_then(serde_json::Value::as_array)
-            .map_or_else(Vec::new, |rows| {
-                rows.iter()
-                    .filter_map(serde_json::Value::as_str)
-                    .map(ToString::to_string)
-                    .collect()
-            }),
+            .and_then(decode_string_array)
+            .unwrap_or_default(),
         episode_label: string("episode_label").map(ToString::to_string),
         value: RatingValue::from_label(string("value")?)?,
     })
@@ -370,32 +368,108 @@ fn with_mutation_path<T>(ctx: &ProfileContext, f: impl FnOnce(&Path) -> Result<T
     f(&path)
 }
 
-fn set_in(path: &Path, media: &MediaRef, value: RatingValue) -> Result<RatingItem> {
+/// One queued rating mutation (issue #112): captured on the UI thread
+/// and applied to the full persisted list in the background.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum RatingChange {
+    /// Set/replace the rating for `media` with `value`.
+    Set {
+        /// Rated title.
+        media: MediaRef,
+        /// Requested like/dislike value.
+        value: RatingValue,
+    },
+    /// Clear any rating matching `media`.
+    Clear {
+        /// Title whose rating is removed.
+        media: MediaRef,
+    },
+}
+
+fn validated_rating_item(media: &MediaRef, value: RatingValue) -> Result<RatingItem> {
     let mut item = RatingItem::new(media, value);
     item.id = validate_rating_id(&item.id)?;
-    let mut items = list_from(path);
+    Ok(item)
+}
+
+fn remove_matching_item(items: &mut Vec<RatingItem>, item: &RatingItem) {
     // One rating per title: any existing entry matching by id, TMDB
     // id, or normalized title is replaced (like -> dislike switches
     // and re-rates under a different local id collapse to one row).
     items.retain(|existing| {
         !rating_matches(existing, &item.id, item.tmdb_id.as_deref(), &item.title)
     });
+}
+
+fn remove_matching_media(items: &mut Vec<RatingItem>, media: &MediaRef) {
+    let tmdb = tmdb_id_for(media);
+    let id = media.id.trim();
+    items.retain(|existing| !rating_matches(existing, id, tmdb.as_deref(), &media.title));
+}
+
+/// Apply a set mutation to an in-memory rating list using the
+/// service's id validation and match rules (issue #112: the shell's
+/// optimistic update reuses the exact persistence semantics).
+///
+/// # Errors
+/// `ServiceError::Validation` for a blank/overlong id or the
+/// [`MAX_RATINGS`] limit.
+pub(crate) fn apply_set_in_memory(
+    items: &mut Vec<RatingItem>,
+    media: &MediaRef,
+    value: RatingValue,
+) -> Result<RatingItem> {
+    let item = validated_rating_item(media, value)?;
+    remove_matching_item(items, &item);
     if items.len() >= MAX_RATINGS {
         return Err(ServiceError::Validation(format!(
             "You can rate at most {MAX_RATINGS} titles"
         )));
     }
     items.push(item.clone());
+    Ok(item)
+}
+
+/// Apply a clear mutation to an in-memory rating list using the
+/// service's id/TMDB/title match rules (issue #112).
+pub(crate) fn apply_clear_in_memory(items: &mut Vec<RatingItem>, media: &MediaRef) {
+    remove_matching_media(items, media);
+}
+
+#[cfg(test)]
+fn set_in(path: &Path, media: &MediaRef, value: RatingValue) -> Result<RatingItem> {
+    let mut items = list_from(path);
+    let item = apply_set_in_memory(&mut items, media, value)?;
     save_to(path, &items)?;
     Ok(item)
 }
 
+#[cfg(test)]
 fn clear_in(path: &Path, media: &MediaRef) -> Result<()> {
-    let tmdb = tmdb_id_for(media);
-    let id = media.id.trim();
     let mut items = list_from(path);
-    items.retain(|existing| !rating_matches(existing, id, tmdb.as_deref(), &media.title));
+    apply_clear_in_memory(&mut items, media);
     save_to(path, &items)
+}
+
+/// Apply a batch of queued rating mutations in order with one atomic
+/// load/save (issue #112).
+///
+/// # Errors
+/// Those of [`with_mutation_path`], `apply_set_in_memory`'s
+/// validation, or [`save_to`].
+pub(crate) fn apply_changes(ctx: &ProfileContext, changes: &[RatingChange]) -> Result<()> {
+    with_mutation_path(ctx, |path| {
+        let mut items = list_from(path);
+        for change in changes {
+            match change {
+                RatingChange::Set { media, value } => {
+                    apply_set_in_memory(&mut items, media, *value)?;
+                }
+                RatingChange::Clear { media } => apply_clear_in_memory(&mut items, media),
+            }
+        }
+        save_to(path, &items)
+    })
 }
 
 /// Rate `media` like/dislike for this profile and persist immediately.
@@ -408,6 +482,7 @@ fn clear_in(path: &Path, media: &MediaRef) -> Result<()> {
 /// [`MAX_RATINGS`] limit, `ServiceError::Containment` when profile
 /// containment refuses the path, or `ServiceError::Io` /
 /// `ServiceError::Json` when the file cannot be written.
+#[cfg(test)]
 pub(crate) fn set(
     ctx: &ProfileContext,
     media: &MediaRef,
@@ -423,6 +498,7 @@ pub(crate) fn set(
 /// `ServiceError::Containment` when profile containment refuses the
 /// path, or `ServiceError::Io` / `ServiceError::Json` when the file
 /// cannot be written.
+#[cfg(test)]
 pub(crate) fn clear(ctx: &ProfileContext, media: &MediaRef) -> Result<()> {
     with_mutation_path(ctx, |path| clear_in(path, media))
 }
@@ -487,6 +563,81 @@ mod tests {
         clear_in(&path, &fav).expect("clear");
         assert_eq!(list_from(&path), [] as [RatingItem; 0]);
         assert_eq!(rating_for(&list_from(&path), &fav), None);
+    }
+
+    #[test]
+    fn apply_changes_coalesces_batch_and_ends_at_latest_rating() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let _state_home = StateHomeGuard::set(dir.path());
+        let ctx = ProfileContext::from_validated_slug(Some("alice".to_string()));
+        let other = media("other", "Other Film", None, &[]);
+        let fav = media("fav", "Fav Film", Some("42"), &["Drama"]);
+        set(&ctx, &other, RatingValue::Dislike).expect("seed other");
+
+        apply_changes(
+            &ctx,
+            &[
+                RatingChange::Set {
+                    media: fav.clone(),
+                    value: RatingValue::Like,
+                },
+                RatingChange::Set {
+                    media: fav.clone(),
+                    value: RatingValue::Dislike,
+                },
+                RatingChange::Clear {
+                    media: other.clone(),
+                },
+            ],
+        )
+        .expect("apply batch");
+
+        let loaded = list(&ctx);
+        assert_eq!(loaded.len(), 1, "batch ends at latest state: {loaded:?}");
+        assert_eq!(loaded[0].id, "fav");
+        assert_eq!(loaded[0].value, RatingValue::Dislike);
+    }
+
+    #[test]
+    fn apply_changes_preserves_unrelated_and_named_profile_isolation() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let _state_home = StateHomeGuard::set(dir.path());
+        let alice = ProfileContext::from_validated_slug(Some("alice".to_string()));
+        let bob = ProfileContext::from_validated_slug(Some("bob".to_string()));
+        let keep = media("keep", "Keep Film", None, &[]);
+        let shared = media("shared", "Shared Film", None, &[]);
+        set(&alice, &keep, RatingValue::Like).expect("seed alice");
+        save_to(&bob.path(RATINGS_FILE), &[]).expect("seed bob empty");
+
+        apply_changes(
+            &alice,
+            &[RatingChange::Set {
+                media: shared.clone(),
+                value: RatingValue::Dislike,
+            }],
+        )
+        .expect("alice batch");
+        let loaded = list(&alice);
+        assert_eq!(loaded.len(), 2);
+        assert_eq!(rating_for(&loaded, &keep), Some(RatingValue::Like));
+        assert!(list(&bob).is_empty(), "bob's file stays isolated");
+    }
+
+    #[test]
+    fn in_memory_helpers_match_persistence_rules() {
+        let fav = media("fav", "Fav Film", Some("42"), &["Drama"]);
+        let renamed = media("copy", "Fav Film", Some("42"), &[]);
+        let mut items = Vec::new();
+        let saved = apply_set_in_memory(&mut items, &fav, RatingValue::Like).expect("set");
+        assert_eq!(items, vec![saved.clone()]);
+        apply_set_in_memory(&mut items, &renamed, RatingValue::Dislike).expect("replace");
+        assert_eq!(items.len(), 1, "same TMDB id replaces the row");
+        assert_eq!(items[0].id, "copy");
+        apply_clear_in_memory(&mut items, &fav);
+        assert!(items.is_empty(), "clear matches by TMDB id");
+        let blank = media("   ", "No Id", None, &[]);
+        assert!(apply_set_in_memory(&mut items, &blank, RatingValue::Like).is_err());
+        assert!(items.is_empty(), "invalid id changes nothing");
     }
 
     #[test]

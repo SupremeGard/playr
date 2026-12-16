@@ -5,9 +5,9 @@
 use gpui_kit::Entity;
 use gpui_kit::component::input::InputState;
 
-use super::pages::settings::StorageConfirm;
-use super::services::catalog_service::{CatalogFilters, upsert_filter_preset};
-use super::services::settings_service::{self, UserSettings};
+use super::super::pages::settings::StorageConfirm;
+use super::super::services::catalog_service::{CatalogFilters, upsert_filter_preset};
+use super::super::services::settings_service::{self, UserSettings};
 
 /// Settings-form state (issue #84 slice 7: extracted
 /// verbatim from VistoraView; GPUI-spawning settings
@@ -37,6 +37,25 @@ pub(crate) struct SettingsFormState {
     pub(crate) page_scroll: gpui_kit::ScrollHandle,
 }
 
+/// Trimmed settings-form field strings, bundled so [`SettingsFormState::collect_form`]
+/// stays within the argument budget.
+pub(crate) struct SettingsFormFields<'a> {
+    /// Player command line.
+    pub(crate) player: &'a str,
+    /// Subtitle language preference.
+    pub(crate) subtitle: &'a str,
+    /// Semicolon-separated library folders.
+    pub(crate) library_raw: &'a str,
+    /// yt-dlp binary override.
+    pub(crate) ytdlp: &'a str,
+    /// TMDB API key.
+    pub(crate) tmdb: &'a str,
+    /// VPN interface override.
+    pub(crate) vpn: &'a str,
+    /// Artwork-cache cap (MiB) field.
+    pub(crate) artwork_cap_raw: &'a str,
+}
+
 impl SettingsFormState {
     /// Build the settings to persist from the form field strings
     /// (issue #84 slice 17).
@@ -50,20 +69,14 @@ impl SettingsFormState {
     /// as-is. Returns the normalized settings together with whether
     /// the cap failed to parse (an unparseable cap keeps the current
     /// value and is reported in the saved-status line, never silent).
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "one parameter per retained settings-form field, mirroring the shell's entity reads (issue #84 slice 17); shrink tracked by the size-budget.toml ratchet (scripts/size-budget.py)"
-    )]
-    pub(crate) fn collect_form(
-        &self,
-        player: &str,
-        subtitle: &str,
-        library_raw: &str,
-        ytdlp: &str,
-        tmdb: &str,
-        vpn: &str,
-        artwork_cap_raw: &str,
-    ) -> (UserSettings, bool) {
+    pub(crate) fn collect_form(&self, fields: &SettingsFormFields<'_>) -> (UserSettings, bool) {
+        let player = fields.player;
+        let subtitle = fields.subtitle;
+        let library_raw = fields.library_raw;
+        let ytdlp = fields.ytdlp;
+        let tmdb = fields.tmdb;
+        let vpn = fields.vpn;
+        let artwork_cap_raw = fields.artwork_cap_raw;
         // Issue #68: an unparseable cap keeps the current value and
         // is reported in the saved-status line below (never silent).
         let cap_parsed = artwork_cap_raw.parse::<u32>();
@@ -212,7 +225,7 @@ impl SettingsFormState {
     /// an `Err` posts the failure line.
     pub(crate) fn apply_storage_result(
         &mut self,
-        result: &super::services::error::Result<String>,
+        result: &super::super::services::error::Result<String>,
     ) -> bool {
         self.storage_message = Some(match result {
             Ok(message) => message.clone(),
@@ -289,7 +302,7 @@ mod tests {
     use super::*;
 
     #[cfg(feature = "vistora-tests")]
-    use super::super::services::playback_decision::PlaybackMode;
+    use super::super::super::services::playback_decision::PlaybackMode;
 
     /// Build a `SettingsFormState` with dummy input entities in a
     /// headless GPUI window (the eight `Entity<InputState>` fields
@@ -371,8 +384,15 @@ mod tests {
     fn settings_collect_form_maps_field_strings(cx: &mut gpui_kit::TestAppContext) {
         let state = settings_form_state_fixture(cx);
 
-        let (settings, cap_invalid) =
-            state.collect_form("mpv --fs", "en", "a; ;b ;", "yt-dlp", "", "wg0", "1024");
+        let (settings, cap_invalid) = state.collect_form(&SettingsFormFields {
+            player: "mpv --fs",
+            subtitle: "en",
+            library_raw: "a; ;b ;",
+            ytdlp: "yt-dlp",
+            tmdb: "",
+            vpn: "wg0",
+            artwork_cap_raw: "1024",
+        });
 
         assert!(!cap_invalid, "a numeric cap parses cleanly");
         assert_eq!(settings.player, "mpv --fs", "player comes from the field");
@@ -429,7 +449,15 @@ mod tests {
         state.settings.hash_duplicates = true;
         let filters_before = state.settings.catalog_filters.clone();
 
-        let (settings, cap_invalid) = state.collect_form("mpv", "", "", "", "", "", "256");
+        let (settings, cap_invalid) = state.collect_form(&SettingsFormFields {
+            player: "mpv",
+            subtitle: "",
+            library_raw: "",
+            ytdlp: "",
+            tmdb: "",
+            vpn: "",
+            artwork_cap_raw: "256",
+        });
 
         assert!(!cap_invalid, "a numeric cap parses cleanly");
         assert_eq!(
@@ -501,7 +529,15 @@ mod tests {
         state.settings.playback_speed = 99.0;
         state.settings.subtitle_size = 10;
 
-        let (settings, cap_invalid) = state.collect_form("mpv", "", "", "", "", "", "abc");
+        let (settings, cap_invalid) = state.collect_form(&SettingsFormFields {
+            player: "mpv",
+            subtitle: "",
+            library_raw: "",
+            ytdlp: "",
+            tmdb: "",
+            vpn: "",
+            artwork_cap_raw: "abc",
+        });
 
         assert!(cap_invalid, "a non-numeric cap is reported invalid");
         assert_eq!(
@@ -525,7 +561,15 @@ mod tests {
             "normalized clamps the preserved subtitle size to the bridge range"
         );
 
-        let (settings, cap_invalid) = state.collect_form("mpv", "", "", "", "", "", "1");
+        let (settings, cap_invalid) = state.collect_form(&SettingsFormFields {
+            player: "mpv",
+            subtitle: "",
+            library_raw: "",
+            ytdlp: "",
+            tmdb: "",
+            vpn: "",
+            artwork_cap_raw: "1",
+        });
         assert!(!cap_invalid, "a numeric cap parses cleanly");
         assert_eq!(
             settings.artwork_cache_cap_mib, 16,

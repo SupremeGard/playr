@@ -552,10 +552,7 @@ pub(crate) fn current_chapter_index(chapters: &[ChapterUi], position_secs: f64) 
 /// fails the crossing test. This pure fn mirrors the bridge's
 /// `timeupdate` check exactly. Pure.
 #[must_use]
-#[cfg_attr(
-    not(test),
-    allow(dead_code, reason = "used only by this module's unit tests")
-)]
+#[cfg(test)]
 pub(crate) fn ab_loop_target(a: Option<f64>, b: Option<f64>, position_secs: f64) -> Option<f64> {
     let (a, b) = (a?, b?);
     if a.is_finite() && b.is_finite() && position_secs.is_finite() && a < b && position_secs >= b {

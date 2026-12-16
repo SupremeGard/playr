@@ -4,7 +4,12 @@ use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use crate::subprocess::{self, Bounds, Capture};
+
+/// Deadline for the PATH lookup helper subprocess.
+const COMMAND_EXISTS_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Process-wide sequence for unique sibling temp files (issue #51):
 /// every atomic write claims the next value, so successive/concurrent
@@ -253,13 +258,12 @@ pub(crate) fn command_exists(program: &str) -> bool {
             return true;
         }
     }
-    Command::new("sh")
+    let mut command = Command::new("sh");
+    command
         .arg("-c")
-        .arg(format!("command -v -- {}", shell_quote(program)))
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()
-        .is_ok_and(|status| status.success())
+        .arg(format!("command -v -- {}", shell_quote(program)));
+    let bounds = Bounds::deadline(COMMAND_EXISTS_TIMEOUT, Capture::Discard, Capture::Discard);
+    subprocess::run(&mut command, bounds).is_ok_and(|output| output.status.success())
 }
 
 /// Whether `program` (a bare name or a path) is found by searching the

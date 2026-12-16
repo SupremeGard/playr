@@ -15,11 +15,12 @@ use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::scroll::ScrollableElement as _;
-use gpui_kit::{
-    AnyElement, App, IntoElement, ParentElement as _, Styled as _, StyledImage as _, div, rems,
-};
+use gpui_kit::{AnyElement, App, IntoElement, ParentElement as _, Styled as _, div, rems};
 use gpui_kit::{InteractiveElement as _, StatefulInteractiveElement as _};
 
+use crate::vistora::components::page_chrome::{
+    heading_block, portrait_artwork, stat_card, tracked_entries_sub,
+};
 use crate::vistora::components::poster_card::{
     OpenHandler, PlayHandler, WatchlistHandler, cream_button, format_runtime_secs,
     media_from_title, play_button_label, poster_card,
@@ -30,91 +31,6 @@ use crate::vistora::services::history_service::{
 };
 use crate::vistora::services::stats_service::{StatsSnapshot, format_tracked_duration};
 use crate::vistora::services::{MediaKind, MediaRef};
-
-/// Page heading block (B7d frame): amber eyebrow, 30px title, muted
-/// subtitle — frame strings passed verbatim by the caller.
-fn heading_block(eyebrow: &str, title: &str, subtitle: &str, cx: &mut App) -> impl IntoElement {
-    v_flex()
-        .gap_2()
-        .child(
-            div()
-                .text_xs()
-                .font_semibold()
-                .text_color(cx.theme().primary)
-                .child(eyebrow.to_string()),
-        )
-        .child(
-            div()
-                .text_size(rems(1.875))
-                .font_semibold()
-                .text_color(cx.theme().foreground)
-                .child(title.to_string()),
-        )
-        .child(
-            div()
-                .text_sm()
-                .text_color(cx.theme().muted_foreground)
-                .child(subtitle.to_string()),
-        )
-}
-
-/// Portrait artwork for the Continue featured panel (frame
-/// `rems(10)` × `rems(15)`): poster (backdrop fallback) covering the
-/// box, else the A22 typographic fallback.
-fn portrait_artwork(media: &MediaRef, cx: &mut App) -> AnyElement {
-    let layer = media
-        .poster_path
-        .as_ref()
-        .or(media.backdrop_path.as_ref())
-        .map_or_else(
-            || {
-                div()
-                    .absolute()
-                    .inset_0()
-                    .bg(gpui_kit::linear_gradient(
-                        180.,
-                        gpui_kit::linear_color_stop(cx.theme().sidebar, 0.),
-                        gpui_kit::linear_color_stop(cx.theme().secondary, 1.),
-                    ))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .px_3()
-                    .child(
-                        div()
-                            .text_base()
-                            .font_semibold()
-                            .text_center()
-                            .line_clamp(3)
-                            .overflow_hidden()
-                            .text_color(cx.theme().foreground)
-                            .child(media.title.clone()),
-                    )
-                    .into_any_element()
-            },
-            |path| {
-                gpui_kit::img(path.clone())
-                    .absolute()
-                    .inset_0()
-                    .w_full()
-                    .h_full()
-                    .object_fit(gpui_kit::ObjectFit::Cover)
-                    .into_any_element()
-            },
-        );
-    div()
-        .relative()
-        .w(rems(10.))
-        .h(rems(15.))
-        .flex_shrink_0()
-        .rounded_lg()
-        .overflow_hidden()
-        .border_1()
-        .border_color(cx.theme().border)
-        .bg(cx.theme().secondary)
-        .child(layer)
-        .into_any_element()
-}
 
 /// One history row enriched from the pool (the Home
 /// `continue_watching_items` rule): pool facts flow through, history
@@ -140,21 +56,9 @@ fn enriched_media(item: &HistoryItem, pool: &[&MediaRef]) -> MediaRef {
 /// eyebrow, title, enriched meta, overview, and the resume/progress
 /// row plus bar (only when the fraction is known), followed by the
 /// cream RESUME and outline DETAILS actions.
-#[expect(
-    clippy::too_many_lines,
-    reason = "one linear featured panel; splitting would scatter the same theme lookups; shrink tracked by the size-budget.toml ratchet (scripts/size-budget.py)"
-)]
-fn featured_panel(
-    item: &HistoryItem,
-    media: &MediaRef,
-    on_play: &PlayHandler,
-    on_open: &OpenHandler,
-    cx: &mut App,
-) -> impl IntoElement {
-    let play_media = media.clone();
-    let play = on_play.clone();
-    let open_media = media.clone();
-    let open = on_open.clone();
+/// Featured-panel meta facts (year · runtime · genres · rating),
+/// in display order. Pure formatting over the enriched media.
+fn featured_meta(media: &MediaRef) -> Vec<String> {
     let mut meta = Vec::new();
     if let Some(year) = media.year {
         meta.push(year.to_string());
@@ -168,6 +72,97 @@ fn featured_panel(
     if let Some(rating) = media.rating {
         meta.push(format!("{rating:.1}/10"));
     }
+    meta
+}
+
+/// Featured-panel progress row + bar, only when the fraction is
+/// honestly known (position and duration both recorded); never
+/// fabricated.
+fn featured_progress(item: &HistoryItem, media: &MediaRef, cx: &mut App) -> Option<AnyElement> {
+    let fraction = media.progress?.clamp(0.0, 1.0);
+    Some(
+        v_flex()
+            .gap_2()
+            .child(
+                h_flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_3()
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_semibold()
+                            .text_color(cx.theme().foreground)
+                            .child(
+                                format!("Resume at {}", format_position(item.position_secs))
+                                    .to_uppercase(),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(format!("{:.0}% watched", fraction * 100.0).to_uppercase()),
+                    ),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .h_1()
+                    .rounded_full()
+                    .bg(cx.theme().border)
+                    .child(
+                        div()
+                            .h_1()
+                            .rounded_full()
+                            .bg(cx.theme().primary)
+                            .w(gpui_kit::relative(fraction)),
+                    ),
+            )
+            .into_any_element(),
+    )
+}
+
+/// Featured-panel actions: cream RESUME (B6 cream scope:
+/// featured/resume panels, as the Home hero PLAY), label from the
+/// shared `play_button_label` rule, caps-transformed (A16), plus the
+/// outline DETAILS button.
+fn featured_actions(
+    item: &HistoryItem,
+    media: &MediaRef,
+    on_play: &PlayHandler,
+    on_open: &OpenHandler,
+    cx: &mut App,
+) -> impl IntoElement {
+    let play_media = media.clone();
+    let play = on_play.clone();
+    let open_media = media.clone();
+    let open = on_open.clone();
+    let resume_label = play_button_label(item.position_secs).to_uppercase();
+    h_flex()
+        .gap_3()
+        .pt_2()
+        .child(
+            cream_button("continue-featured-play", cx)
+                .icon(IconName::Play)
+                .label(resume_label)
+                .on_click(move |_, window, cx| play(play_media.clone(), window, cx)),
+        )
+        .child(
+            Button::new("continue-featured-details")
+                .outline()
+                .label("DETAILS")
+                .on_click(move |_, window, cx| open(open_media.clone(), window, cx)),
+        )
+}
+
+fn featured_panel(
+    item: &HistoryItem,
+    media: &MediaRef,
+    on_play: &PlayHandler,
+    on_open: &OpenHandler,
+    cx: &mut App,
+) -> impl IntoElement {
     let mut text = v_flex().gap_2().flex_1().min_w_0();
     text = text.child(
         div()
@@ -183,6 +178,7 @@ fn featured_panel(
             .text_color(cx.theme().foreground)
             .child(item.title.clone()),
     );
+    let meta = featured_meta(media);
     if !meta.is_empty() {
         text = text.child(
             div()
@@ -201,68 +197,10 @@ fn featured_panel(
                 .child(media.overview.clone()),
         );
     }
-    // Progress row + bar only when the fraction is honestly known
-    // (position and duration both recorded); never fabricated.
-    if let Some(fraction) = media.progress {
-        let fraction = fraction.clamp(0.0, 1.0);
-        text = text.child(
-            h_flex()
-                .items_center()
-                .justify_between()
-                .gap_3()
-                .child(
-                    div()
-                        .text_xs()
-                        .font_semibold()
-                        .text_color(cx.theme().foreground)
-                        .child(
-                            format!("Resume at {}", format_position(item.position_secs))
-                                .to_uppercase(),
-                        ),
-                )
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(format!("{:.0}% watched", fraction * 100.0).to_uppercase()),
-                ),
-        );
-        text = text.child(
-            div()
-                .w_full()
-                .h_1()
-                .rounded_full()
-                .bg(cx.theme().border)
-                .child(
-                    div()
-                        .h_1()
-                        .rounded_full()
-                        .bg(cx.theme().primary)
-                        .w(gpui_kit::relative(fraction)),
-                ),
-        );
+    if let Some(progress) = featured_progress(item, media, cx) {
+        text = text.child(progress);
     }
-    // Cream RESUME (B6 cream scope: featured/resume panels, as the
-    // Home hero PLAY), label from the shared `play_button_label`
-    // rule, caps-transformed (A16).
-    let resume_label = play_button_label(item.position_secs).to_uppercase();
-    text = text.child(
-        h_flex()
-            .gap_3()
-            .pt_2()
-            .child(
-                cream_button("continue-featured-play", cx)
-                    .icon(IconName::Play)
-                    .label(resume_label)
-                    .on_click(move |_, window, cx| play(play_media.clone(), window, cx)),
-            )
-            .child(
-                Button::new("continue-featured-details")
-                    .outline()
-                    .label("DETAILS")
-                    .on_click(move |_, window, cx| open(open_media.clone(), window, cx)),
-            ),
-    );
+    text = text.child(featured_actions(item, media, on_play, on_open, cx));
     h_flex()
         .items_start()
         .gap_6()
@@ -273,48 +211,6 @@ fn featured_panel(
         .border_color(cx.theme().border)
         .child(portrait_artwork(media, cx))
         .child(text)
-}
-
-/// One History stat card (B7d frame): caps label, large value, muted
-/// sublabel, all bound to the shell-computed snapshot.
-fn stat_card(label: &str, value: String, sub: String, cx: &mut App) -> impl IntoElement {
-    v_flex()
-        .gap_1()
-        .flex_1()
-        .min_w_0()
-        .p_4()
-        .rounded_lg()
-        .bg(cx.theme().secondary)
-        .border_1()
-        .border_color(cx.theme().border)
-        .child(
-            div()
-                .text_xs()
-                .font_semibold()
-                .text_color(cx.theme().muted_foreground)
-                .child(label.to_string()),
-        )
-        .child(
-            div()
-                .text_size(rems(1.75))
-                .font_semibold()
-                .text_color(cx.theme().foreground)
-                .child(value),
-        )
-        .child(
-            div()
-                .text_xs()
-                .text_color(cx.theme().muted_foreground)
-                .child(sub),
-        )
-}
-
-/// "Across N tracked entry/entries" sublabel (1-entry singular).
-fn tracked_entries_sub(tracked: usize) -> String {
-    format!(
-        "Across {tracked} tracked entr{}",
-        if tracked == 1 { "y" } else { "ies" }
-    )
 }
 
 /// Neutral play-count pill (B7d frame tokenisation): background fill,
@@ -398,29 +294,241 @@ fn history_row(
     row
 }
 
+/// Continue-body inputs, bundled so the section helper stays
+/// within the argument budget and [`render`] keeps one signature
+/// for both modes: the in-progress items, the enrichment pool, the
+/// watchlisted predicate, and the shell-owned card handlers.
+struct ContinueBodyInputs<'a> {
+    /// History items to filter to in-progress entries.
+    items: &'a [HistoryItem],
+    /// Display-filtered pool enriching the featured panel/cards.
+    pool: &'a [&'a MediaRef],
+    /// Watchlisted predicate for the remaining poster cards.
+    watchlisted: &'a dyn Fn(&str) -> bool,
+    /// Open-details handler for the remaining cards.
+    on_open: &'a OpenHandler,
+    /// Watchlist-toggle handler for the remaining cards.
+    on_toggle_watchlist: &'a WatchlistHandler,
+    /// Play handler (featured RESUME and remaining cards).
+    on_play: &'a PlayHandler,
+}
+
+/// Continue Watching body sections (featured panel plus the
+/// remaining in-progress scroll row), in page order.
+fn continue_body(inputs: &ContinueBodyInputs<'_>, cx: &mut App) -> Vec<AnyElement> {
+    let ContinueBodyInputs {
+        items,
+        pool,
+        watchlisted,
+        on_open,
+        on_toggle_watchlist,
+        on_play,
+    } = inputs;
+    let on_open = *on_open;
+    let on_toggle_watchlist = *on_toggle_watchlist;
+    let on_play = *on_play;
+    let in_progress: Vec<&HistoryItem> = items.iter().filter(|item| is_in_progress(item)).collect();
+    if in_progress.is_empty() {
+        return vec![
+            empty_state_with_icon(
+                "Nothing to continue",
+                "Titles you play through playr are recorded here with their resume position and next episode.",
+                IconName::Clock,
+                None,
+                cx,
+            )
+            .into_any_element(),
+        ];
+    }
+    let featured = in_progress[0];
+    let featured_media = enriched_media(featured, pool);
+    let mut body =
+        vec![featured_panel(featured, &featured_media, on_play, on_open, cx).into_any_element()];
+    // Remaining in-progress rows (the exact featured row excluded by
+    // position in the in-progress list), as landscape cards in one
+    // horizontal scroll row under the frame heading row.
+    let remaining: Vec<&HistoryItem> = in_progress.iter().skip(1).copied().collect();
+    if !remaining.is_empty() {
+        body.push(
+            h_flex()
+                .items_center()
+                .justify_between()
+                .gap_3()
+                .child(
+                    div()
+                        .text_base()
+                        .font_semibold()
+                        .text_color(cx.theme().foreground)
+                        .child("MORE FROM YOUR HISTORY"),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child("Based on your recent titles"),
+                )
+                .into_any_element(),
+        );
+        body.push(
+            h_flex()
+                .id("continue-more-row")
+                .restrict_scroll_to_axis()
+                .gap_3()
+                .overflow_x_scrollbar()
+                .children(remaining.iter().map(|item| {
+                    let media = enriched_media(item, pool);
+                    poster_card(
+                        media.clone(),
+                        watchlisted(&media.id),
+                        on_open.clone(),
+                        on_toggle_watchlist.clone(),
+                    )
+                    .with_play(on_play.clone())
+                    .into_any_element()
+                }))
+                .into_any_element(),
+        );
+    }
+    body
+}
+
+/// One panel group heading row (title left, muted note right).
+fn group_header(title: &str, note: &str, cx: &mut App) -> impl IntoElement {
+    h_flex()
+        .items_center()
+        .justify_between()
+        .gap_3()
+        .child(
+            div()
+                .text_base()
+                .font_semibold()
+                .text_color(cx.theme().foreground)
+                .child(title.to_string()),
+        )
+        .child(
+            div()
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .child(note.to_string()),
+        )
+}
+
+/// Stat cards bound to the shell snapshot (B7d frame).
+fn stat_cards_row(snapshot: &StatsSnapshot, cx: &mut App) -> impl IntoElement {
+    h_flex()
+        .items_stretch()
+        .gap_4()
+        .child(stat_card(
+            "TRACKED PLAYS",
+            snapshot.total_plays_tracked.to_string(),
+            tracked_entries_sub(snapshot.tracked_entries),
+            cx,
+        ))
+        .child(stat_card(
+            "HISTORY ENTRIES",
+            snapshot.total_entries.to_string(),
+            format!(
+                "{} tracked · {} untracked",
+                snapshot.tracked_entries, snapshot.untracked_entries
+            ),
+            cx,
+        ))
+        .child(stat_card(
+            "WATCH TIME",
+            format_tracked_duration(snapshot.total_watched_secs),
+            "Tracked playback".to_string(),
+            cx,
+        ))
+}
+
+/// History panel: one panel, two honest groups (B6 A23) — tracked
+/// rows carry the play-count pill; older/untracked rows list
+/// individually with Play only.
+fn history_panel(items: &[HistoryItem], on_play: &PlayHandler, cx: &mut App) -> impl IntoElement {
+    let tracked: Vec<&HistoryItem> = items.iter().filter(|item| item.play_count > 0).collect();
+    let untracked: Vec<&HistoryItem> = items.iter().filter(|item| item.play_count == 0).collect();
+    let mut panel = v_flex()
+        .gap_3()
+        .p_5()
+        .rounded_lg()
+        .bg(cx.theme().secondary)
+        .border_1()
+        .border_color(cx.theme().border);
+    if !tracked.is_empty() {
+        panel = panel
+            .child(group_header("RECENT ACTIVITY", "Tracked", cx))
+            .children(
+                tracked
+                    .iter()
+                    .map(|item| history_row(item, true, on_play, cx).into_any_element()),
+            );
+    }
+    if !untracked.is_empty() {
+        if !tracked.is_empty() {
+            panel = panel.child(div().h_1().w_full().bg(cx.theme().border));
+        }
+        panel = panel
+            .child(group_header("OLDER OR EXTERNAL", "Not tracked", cx))
+            .children(
+                untracked
+                    .iter()
+                    .map(|item| history_row(item, false, on_play, cx).into_any_element()),
+            );
+    }
+    panel
+}
+
+/// History body sections: the stat-cards row over the grouped panel.
+fn history_body(
+    items: &[HistoryItem],
+    snapshot: &StatsSnapshot,
+    on_play: &PlayHandler,
+    cx: &mut App,
+) -> Vec<AnyElement> {
+    vec![
+        stat_cards_row(snapshot, cx).into_any_element(),
+        history_panel(items, on_play, cx).into_any_element(),
+    ]
+}
+
+/// Inputs for [`render`], bundled so the page entry point stays
+/// within the argument budget for both History and Continue Watching:
+/// the history slice and load/derived state, the enrichment pool, the
+/// watchlisted predicate, and the shell-owned handlers.
+pub(crate) struct HistoryRenderInputs<'a> {
+    /// History rows from the shell.
+    pub(crate) items: &'a [HistoryItem],
+    /// History load lifecycle.
+    pub(crate) state: &'a LoadState,
+    /// Whether to render the Continue Watching surface.
+    pub(crate) continue_only: bool,
+    /// Display-filtered pool enriching the Continue featured panel/cards.
+    pub(crate) pool: &'a [&'a MediaRef],
+    /// Shell-computed stats binding the History stat cards.
+    pub(crate) snapshot: &'a StatsSnapshot,
+    /// Watchlisted predicate for poster cards.
+    pub(crate) watchlisted: &'a dyn Fn(&str) -> bool,
+    /// Open-details handler.
+    pub(crate) on_open: OpenHandler,
+    /// Watchlist-toggle handler.
+    pub(crate) on_toggle_watchlist: WatchlistHandler,
+    /// Play handler.
+    pub(crate) on_play: PlayHandler,
+}
+
 /// Render History (or Continue Watching when `continue_only`).
 /// `pool` enriches the Continue featured panel/cards; `stats` binds
 /// the History stat cards. Both are computed by the shell.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "one signature for both modes: items+LoadState+continue_only select Continue vs History, pool enriches the Continue featured panel, snapshot binds the History stat cards, plus watchlisted predicate and open/toggle-watchlist/play handlers; shrink tracked by the size-budget.toml ratchet (scripts/size-budget.py)"
-)]
-#[expect(
-    clippy::too_many_lines,
-    reason = "one render fn for both modes (Continue featured/rows, History cards/groups); splitting would bury the mode branch; shrink tracked by the size-budget.toml ratchet (scripts/size-budget.py)"
-)]
-pub(crate) fn render(
-    items: &[HistoryItem],
-    state: &LoadState,
-    continue_only: bool,
-    pool: &[&MediaRef],
-    snapshot: &StatsSnapshot,
-    watchlisted: &dyn Fn(&str) -> bool,
-    on_open: OpenHandler,
-    on_toggle_watchlist: WatchlistHandler,
-    on_play: PlayHandler,
-    cx: &mut App,
-) -> impl IntoElement {
+pub(crate) fn render(inputs: &HistoryRenderInputs<'_>, cx: &mut App) -> impl IntoElement {
+    let items = inputs.items;
+    let state = inputs.state;
+    let continue_only = inputs.continue_only;
+    let pool = inputs.pool;
+    let snapshot = inputs.snapshot;
+    let watchlisted = inputs.watchlisted;
+    let on_open = &inputs.on_open;
+    let on_toggle_watchlist = &inputs.on_toggle_watchlist;
+    let on_play = &inputs.on_play;
     let mut page = v_flex().gap_4().p_6();
     page = page.child(if continue_only {
         heading_block(
@@ -443,70 +551,15 @@ pub(crate) fn render(
         return page.child(loading_state("history", cx));
     }
     if continue_only {
-        let in_progress: Vec<&HistoryItem> =
-            items.iter().filter(|item| is_in_progress(item)).collect();
-        if in_progress.is_empty() {
-            return page.child(empty_state_with_icon(
-                "Nothing to continue",
-                "Titles you play through playr are recorded here with their resume position and next episode.",
-                IconName::Clock,
-                None,
-                cx,
-            ));
-        }
-        let featured = in_progress[0];
-        let featured_media = enriched_media(featured, pool);
-        page = page.child(featured_panel(
-            featured,
-            &featured_media,
-            &on_play,
-            &on_open,
-            cx,
-        ));
-        // Remaining in-progress rows (the exact featured row excluded
-        // by position in the in-progress list), as landscape cards
-        // in one horizontal scroll row under the frame heading row.
-        let remaining: Vec<&HistoryItem> = in_progress.iter().skip(1).copied().collect();
-        if !remaining.is_empty() {
-            page = page.child(
-                h_flex()
-                    .items_center()
-                    .justify_between()
-                    .gap_3()
-                    .child(
-                        div()
-                            .text_base()
-                            .font_semibold()
-                            .text_color(cx.theme().foreground)
-                            .child("MORE FROM YOUR HISTORY"),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground)
-                            .child("Based on your recent titles"),
-                    ),
-            );
-            page = page.child(
-                h_flex()
-                    .id("continue-more-row")
-                    .restrict_scroll_to_axis()
-                    .gap_3()
-                    .overflow_x_scrollbar()
-                    .children(remaining.iter().map(|item| {
-                        let media = enriched_media(item, pool);
-                        poster_card(
-                            media.clone(),
-                            watchlisted(&media.id),
-                            on_open.clone(),
-                            on_toggle_watchlist.clone(),
-                        )
-                        .with_play(on_play.clone())
-                        .into_any_element()
-                    })),
-            );
-        }
-        return page;
+        let inputs = ContinueBodyInputs {
+            items,
+            pool,
+            watchlisted,
+            on_open,
+            on_toggle_watchlist,
+            on_play,
+        };
+        return page.children(continue_body(&inputs, cx));
     }
 
     if items.is_empty() {
@@ -518,105 +571,7 @@ pub(crate) fn render(
             cx,
         ));
     }
-    // Stat cards bound to the shell snapshot (B7d frame).
-    page = page.child(
-        h_flex()
-            .items_stretch()
-            .gap_4()
-            .child(stat_card(
-                "TRACKED PLAYS",
-                snapshot.total_plays_tracked.to_string(),
-                tracked_entries_sub(snapshot.tracked_entries),
-                cx,
-            ))
-            .child(stat_card(
-                "HISTORY ENTRIES",
-                snapshot.total_entries.to_string(),
-                format!(
-                    "{} tracked · {} untracked",
-                    snapshot.tracked_entries, snapshot.untracked_entries
-                ),
-                cx,
-            ))
-            .child(stat_card(
-                "WATCH TIME",
-                format_tracked_duration(snapshot.total_watched_secs),
-                "Tracked playback".to_string(),
-                cx,
-            )),
-    );
-    // One panel, two honest groups (B6 A23): tracked rows carry the
-    // play-count pill; older/untracked rows list individually with
-    // Play only (retained functionality the frame does not draw).
-    // Row sublabels are the honest meta format for every row — the
-    // frame's "Most watched title" is a sample annotation, not data.
-    let tracked: Vec<&HistoryItem> = items.iter().filter(|item| item.play_count > 0).collect();
-    let untracked: Vec<&HistoryItem> = items.iter().filter(|item| item.play_count == 0).collect();
-    let mut panel = v_flex()
-        .gap_3()
-        .p_5()
-        .rounded_lg()
-        .bg(cx.theme().secondary)
-        .border_1()
-        .border_color(cx.theme().border);
-    if !tracked.is_empty() {
-        panel = panel
-            .child(
-                h_flex()
-                    .items_center()
-                    .justify_between()
-                    .gap_3()
-                    .child(
-                        div()
-                            .text_base()
-                            .font_semibold()
-                            .text_color(cx.theme().foreground)
-                            .child("RECENT ACTIVITY"),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground)
-                            .child("Tracked"),
-                    ),
-            )
-            .children(
-                tracked
-                    .iter()
-                    .map(|item| history_row(item, true, &on_play, cx).into_any_element()),
-            );
-    }
-    if !untracked.is_empty() {
-        if !tracked.is_empty() {
-            panel = panel.child(div().h_1().w_full().bg(cx.theme().border));
-        }
-        panel = panel
-            .child(
-                h_flex()
-                    .items_center()
-                    .justify_between()
-                    .gap_3()
-                    .child(
-                        div()
-                            .text_base()
-                            .font_semibold()
-                            .text_color(cx.theme().foreground)
-                            .child("OLDER OR EXTERNAL"),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground)
-                            .child("Not tracked"),
-                    ),
-            )
-            .children(
-                untracked
-                    .iter()
-                    .map(|item| history_row(item, false, &on_play, cx).into_any_element()),
-            );
-    }
-    page = page.child(panel);
+    page = page.children(history_body(items, snapshot, on_play, cx));
     page
 }
 

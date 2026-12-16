@@ -10,12 +10,12 @@ use super::super::app::{
     UpNextDecision, UpNextPending, UpNextTick, up_next_arm_action, up_next_should_play_now,
     up_next_tick,
 };
-use super::super::details_state::EpisodesState;
 use super::super::navigation::Page;
-use super::super::player_ui_state::UpNextCard;
 use super::super::services::episode_service::{self, SeriesEpisodes};
 use super::super::services::settings_service;
 use super::super::services::{MediaKind, MediaRef};
+use super::super::state::details_state::EpisodesState;
+use super::super::state::player_ui_state::UpNextCard;
 use super::{PlayerShellState, serve_generation_is_current};
 
 /// A consumed autoplay-next attempt (#84): the session
@@ -354,7 +354,7 @@ pub(crate) fn loaded_series_for<'a>(
 mod tests {
     use std::time::Duration;
 
-    use crate::vistora::player_ui_state::PlayerUiState;
+    use crate::vistora::state::player_ui_state::PlayerUiState;
 
     use super::super::player_shell_state_fixture;
     use super::*;

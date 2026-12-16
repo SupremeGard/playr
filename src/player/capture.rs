@@ -11,7 +11,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
 #[cfg(any(unix, windows))]
 use tracing::debug;
@@ -20,6 +20,344 @@ use super::{Plan, Player, is_mpv_bin, is_vlc_bin};
 
 /// Sentinel in the watcher's [`AtomicU64`] meaning "no position seen yet".
 const IPC_POSITION_NONE: u64 = u64::MAX;
+
+/// Process-wide sequence for unique IPC endpoint names (issue #119).
+static IPC_ENDPOINT_COUNTER: AtomicUsize = AtomicUsize::new(0);
+/// Prefix shared with the former socket name so logs stay readable.
+const MPV_SOCKET_PREFIX: &str = "playr-mpv-";
+/// Prefix for the private per-session directory holding the IPC socket.
+#[cfg(not(windows))]
+const IPC_SESSION_DIR_PREFIX: &str = "playr-ipc-";
+/// Conservative bound below the Unix `sun_path` limit.
+#[cfg(unix)]
+const MAX_UNIX_SOCKET_PATH_BYTES: usize = 100;
+/// Bounded retries when an unpredictable endpoint name collides.
+#[cfg(unix)]
+const IPC_PATH_ATTEMPTS: usize = 16;
+
+/// Default IPC endpoint path for position capture (issue #119).
+///
+/// On Unix this is a unique `playr-mpv-<...>.sock` leaf inside a fresh
+/// owner-only (`0700`) per-session directory under `$XDG_RUNTIME_DIR`
+/// when that is an absolute, real, current-user-owned directory without
+/// group/other permissions, or else under a fresh unique `0700`
+/// directory in the system temp directory. On Windows it is a unique
+/// `\\.\pipe\playr-mpv-<...>` named pipe with pid, nanos, sequence, and
+/// OS-random entropy rather than a pid-only name.
+#[must_use]
+pub(super) fn default_ipc_socket_path() -> PathBuf {
+    #[cfg(windows)]
+    {
+        let seq = IPC_ENDPOINT_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let nanos = unix_nanos();
+        let entropy = random_hex();
+        let suffix = if entropy.is_empty() {
+            format!("{}-{nanos}-{seq:x}", std::process::id())
+        } else {
+            format!("{}-{nanos}-{seq:x}-{entropy}", std::process::id())
+        };
+        PathBuf::from(format!(r"\\.\pipe\{MPV_SOCKET_PREFIX}{suffix}"))
+    }
+    #[cfg(unix)]
+    {
+        unix_ipc_socket_path()
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let token = ipc_token();
+        std::env::temp_dir()
+            .join(format!("{IPC_SESSION_DIR_PREFIX}{token}"))
+            .join(format!("{MPV_SOCKET_PREFIX}{token}.sock"))
+    }
+}
+
+/// Unix time in nanoseconds, used only in fallback uniqueness suffixes.
+fn unix_nanos() -> u128 {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |duration| duration.as_nanos())
+}
+
+/// Hex-encoded OS-random suffix, or empty when the OS source fails.
+fn random_hex() -> String {
+    use std::fmt::Write as _;
+    const IPC_RANDOM_BYTES: usize = 8;
+    let mut bytes = [0u8; IPC_RANDOM_BYTES];
+    if getrandom::fill(&mut bytes).is_err() {
+        return String::new();
+    }
+    let mut hex = String::with_capacity(IPC_RANDOM_BYTES * 2);
+    for byte in bytes {
+        let _ = write!(hex, "{byte:02x}");
+    }
+    hex
+}
+
+/// Compact unique token for one Unix watcher/session path: pid, sequence,
+/// and OS-random entropy (with nanos fallback if entropy is unavailable).
+fn ipc_token() -> String {
+    let seq = IPC_ENDPOINT_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let pid = std::process::id();
+    let entropy = random_hex();
+    if entropy.is_empty() {
+        format!("{pid}-{seq:x}-{:x}", unix_nanos())
+    } else {
+        format!("{pid}-{seq:x}-{entropy}")
+    }
+}
+
+#[cfg(unix)]
+fn unix_ipc_socket_path() -> PathBuf {
+    let runtime = xdg_runtime_dir();
+    let temp = std::env::temp_dir();
+    let mut last = temp.clone();
+    for attempt in 0..IPC_PATH_ATTEMPTS {
+        let token = ipc_token();
+        if attempt == 0
+            && let Some(base) = runtime.as_deref()
+            && let Some(socket) = try_create_endpoint(base, &token)
+        {
+            return socket;
+        }
+        let dir = temp.join(format!("{IPC_SESSION_DIR_PREFIX}{token}"));
+        let socket = dir.join(format!("{MPV_SOCKET_PREFIX}{token}.sock"));
+        if unix_socket_path_fits(&socket) && create_private_dir_exclusive(&dir).is_ok() {
+            return socket;
+        }
+        last = socket;
+    }
+    last
+}
+
+#[cfg(unix)]
+fn try_create_endpoint(base: &Path, token: &str) -> Option<PathBuf> {
+    let dir = base.join(format!("{IPC_SESSION_DIR_PREFIX}{token}"));
+    let socket = dir.join(format!("{MPV_SOCKET_PREFIX}{token}.sock"));
+    if !unix_socket_path_fits(&socket) {
+        return None;
+    }
+    create_private_dir_exclusive(&dir).ok()?;
+    Some(socket)
+}
+
+#[cfg(unix)]
+fn unix_socket_path_fits(path: &Path) -> bool {
+    use std::os::unix::ffi::OsStrExt as _;
+    path.as_os_str().as_bytes().len() < MAX_UNIX_SOCKET_PATH_BYTES
+}
+
+#[cfg(unix)]
+fn xdg_runtime_dir() -> Option<PathBuf> {
+    use std::os::unix::fs::MetadataExt as _;
+    let raw = std::env::var_os("XDG_RUNTIME_DIR")?;
+    let path = PathBuf::from(raw);
+    if !path.is_absolute() || path.as_os_str().is_empty() {
+        return None;
+    }
+    let metadata = std::fs::symlink_metadata(&path).ok()?;
+    if !metadata.file_type().is_dir()
+        || metadata.uid() != current_uid()
+        || metadata.mode() & 0o077 != 0
+    {
+        return None;
+    }
+    Some(path)
+}
+
+#[cfg(unix)]
+fn create_private_dir_exclusive(dir: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::{DirBuilderExt as _, MetadataExt as _, PermissionsExt as _};
+    let mut builder = std::fs::DirBuilder::new();
+    builder.mode(0o700);
+    builder.create(dir)?;
+    let metadata = match std::fs::symlink_metadata(dir) {
+        Ok(metadata) => metadata,
+        Err(error) => {
+            let _ = std::fs::remove_dir(dir);
+            return Err(error);
+        }
+    };
+    // Low six mode bits cover group/other rwx; they must all be clear.
+    let valid = metadata.file_type().is_dir()
+        && metadata.uid() == current_uid()
+        && metadata.mode().trailing_zeros() >= 6;
+    if !valid {
+        let _ = std::fs::remove_dir(dir);
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "private IPC directory failed ownership/permission validation",
+        ));
+    }
+    if metadata.permissions().mode() & 0o777 != 0o700
+        && let Err(error) = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))
+    {
+        let _ = std::fs::remove_dir(dir);
+        return Err(error);
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+#[expect(
+    unsafe_code,
+    reason = "libc::geteuid is the portable Unix way to obtain the effective uid for socket/directory ownership checks; it has no preconditions"
+)]
+fn current_uid() -> u32 {
+    // SAFETY: geteuid takes no arguments, dereferences no pointers, and cannot fail.
+    unsafe { libc::geteuid() }
+}
+
+/// Remove a stale IPC socket and its empty private session directory.
+///
+/// Only a real Unix socket owned by the current user is removed; symlinks
+/// and other entries are left untouched. The private session directory is
+/// removed only when it is an empty, owned, non-symlink directory with our
+/// prefix directly under the runtime/temp base.
+pub(crate) fn cleanup_ipc_socket(path: &Path) {
+    remove_stale_socket(path);
+    #[cfg(unix)]
+    remove_empty_session_dir(path);
+    #[cfg(not(unix))]
+    let _ = path;
+}
+
+/// Remove the empty private session directory for `path`, leaving any
+/// socket/entry untouched (used after dry-run output).
+pub(crate) fn cleanup_ipc_session_dir(path: &Path) {
+    #[cfg(unix)]
+    remove_empty_session_dir(path);
+    #[cfg(not(unix))]
+    let _ = path;
+}
+
+fn remove_stale_socket(path: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{FileTypeExt as _, MetadataExt as _};
+        match std::fs::symlink_metadata(path) {
+            Ok(metadata) if metadata.file_type().is_symlink() => {
+                debug!(path = %path.display(), "ipc: refusing to remove socket symlink");
+            }
+            Ok(metadata) if metadata.file_type().is_socket() => {
+                if metadata.uid() != current_uid() {
+                    debug!(
+                        path = %path.display(),
+                        "ipc: refusing to remove socket owned by another user"
+                    );
+                    return;
+                }
+                if let Err(error) = std::fs::remove_file(path) {
+                    debug!(path = %path.display(), %error, "ipc: could not remove stale socket");
+                }
+            }
+            Ok(_) => {
+                debug!(path = %path.display(), "ipc: refusing to remove non-socket path");
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => {
+                debug!(path = %path.display(), %error, "ipc: could not inspect stale socket");
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+    }
+}
+
+#[cfg(unix)]
+fn remove_empty_session_dir(path: &Path) {
+    use std::os::unix::fs::MetadataExt as _;
+    let Some(parent) = path.parent() else {
+        return;
+    };
+    let Some(name) = parent.file_name().and_then(std::ffi::OsStr::to_str) else {
+        return;
+    };
+    if !name.starts_with(IPC_SESSION_DIR_PREFIX) {
+        return;
+    }
+    let Some(base) = parent.parent() else {
+        return;
+    };
+    let allowed_base = base == std::env::temp_dir().as_path()
+        || xdg_runtime_dir().is_some_and(|runtime| runtime.as_path() == base);
+    if !allowed_base {
+        return;
+    }
+    let Ok(metadata) = std::fs::symlink_metadata(parent) else {
+        return;
+    };
+    if !metadata.file_type().is_dir() || metadata.uid() != current_uid() {
+        return;
+    }
+    if let Err(error) = std::fs::remove_dir(parent)
+        && error.kind() != std::io::ErrorKind::NotFound
+    {
+        debug!(path = %parent.display(), %error, "ipc: could not remove private session directory");
+    }
+}
+
+/// Validate that `path` is a real socket owned by us before connecting,
+/// and best-effort tighten its mode to `0600`. Refuses symlinks and other
+/// file types so a raced/pre-planted path is never followed.
+#[cfg(unix)]
+fn prepare_socket_for_connect(path: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::{FileTypeExt as _, MetadataExt as _, PermissionsExt as _};
+    let metadata = std::fs::symlink_metadata(path)?;
+    let file_type = metadata.file_type();
+    if file_type.is_symlink() || !file_type.is_socket() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "IPC path is not a Unix socket",
+        ));
+    }
+    if metadata.uid() != current_uid() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "IPC socket is not owned by the current user",
+        ));
+    }
+    if metadata.mode() & 0o777 != 0o600 {
+        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+    }
+    Ok(())
+}
+
+/// Retry connecting until the spawned player creates its listening socket,
+/// the stop flag is set, or the 5s deadline elapses. Refuses symlink and
+/// non-socket paths on every attempt via [`prepare_socket_for_connect`].
+#[cfg(unix)]
+fn connect_unix_socket(
+    socket_path: &Path,
+    stop: &AtomicBool,
+    context: &str,
+) -> Option<std::os::unix::net::UnixStream> {
+    use std::os::unix::net::UnixStream;
+    use std::time::{Duration, Instant};
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        if stop.load(Ordering::Relaxed) {
+            return None;
+        }
+        let result =
+            prepare_socket_for_connect(socket_path).and_then(|()| UnixStream::connect(socket_path));
+        match result {
+            Ok(stream) => return Some(stream),
+            Err(error) => {
+                if Instant::now() >= deadline {
+                    debug!(path = %socket_path.display(), %error, "{context}: connect failed; no position capture");
+                    return None;
+                }
+                if stop.load(Ordering::Relaxed) {
+                    return None;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+    }
+}
 
 /// The player arguments that open its position-capture channel at
 /// `socket`, when the player/platform supports one:
@@ -149,10 +487,10 @@ impl IpcWatcher {
         #[cfg(unix)]
         {
             // A stale socket file would make mpv refuse to create its
-            // IPC server; removed best-effort. (Windows named pipes
-            // live in the pipe namespace and vanish with their name,
-            // so there is nothing to remove there.)
-            let _ = std::fs::remove_file(socket_path);
+            // IPC server; only a real owned socket is removed (symlinks
+            // and other entries are refused). Windows named pipes live
+            // in the pipe namespace and vanish with their name.
+            remove_stale_socket(socket_path);
             Self::start_unix(socket_path.to_path_buf())
         }
         #[cfg(windows)]
@@ -173,29 +511,19 @@ impl IpcWatcher {
     #[cfg(unix)]
     fn start_unix(socket_path: PathBuf) -> Self {
         use std::io::{BufRead, BufReader, Write};
-        use std::os::unix::net::UnixStream;
-        use std::time::{Duration, Instant};
+        use std::time::Duration;
 
         let position = Arc::new(AtomicU64::new(IPC_POSITION_NONE));
         let stop = Arc::new(AtomicBool::new(false));
         let thread_position = Arc::clone(&position);
         let thread_stop = Arc::clone(&stop);
         let handle = std::thread::spawn(move || {
-            let deadline = Instant::now() + Duration::from_secs(5);
-            // Retry until the deadline: a socket file can exist before
-            // its owner starts listening, so a single connect after an
-            // exists-poll can still lose the ECONNREFUSED race.
-            let mut stream = loop {
-                match UnixStream::connect(&socket_path) {
-                    Ok(stream) => break stream,
-                    Err(error) => {
-                        if thread_stop.load(Ordering::Relaxed) || Instant::now() >= deadline {
-                            debug!(path = %socket_path.display(), %error, "mpv IPC: connect failed; no position capture");
-                            return;
-                        }
-                        std::thread::sleep(Duration::from_millis(10));
-                    }
-                }
+            // Retry until a real owned socket appears: a socket file can
+            // exist before its owner starts listening, so a single connect
+            // after an exists-poll can still lose the ECONNREFUSED race.
+            let Some(mut stream) = connect_unix_socket(&socket_path, &thread_stop, "mpv IPC")
+            else {
+                return;
             };
             if let Err(error) = stream.set_read_timeout(Some(Duration::from_millis(200))) {
                 debug!(path = %socket_path.display(), %error, "mpv IPC: set_read_timeout failed; no position capture");
@@ -245,9 +573,9 @@ impl IpcWatcher {
         }
     }
 
-    /// Windows watcher: mpv's `--input-ipc-server` names a pipe
-    /// (`\\.\pipe\playr-mpv-<pid>`), opened read+write like any file
-    /// once mpv has created it. std has no read timeout for `File`,
+    /// Windows watcher: mpv's `--input-ipc-server` names a unique pipe
+    /// (`\\.\pipe\playr-mpv-<pid>-<nanos>-<seq>-<entropy>`), opened
+    /// read+write like any file once mpv has created it. std has no read timeout for `File`,
     /// so the read loop blocks until mpv (the pipe server) closes
     /// the pipe — which happens when playback ends; `finish` detaches
     /// rather than joining (see the struct doc). Unverified on a
@@ -415,8 +743,8 @@ impl VlcRcWatcher {
         #[cfg(unix)]
         {
             // A stale socket file would make vlc refuse to bind its
-            // RC socket; removed best-effort, as for mpv IPC.
-            let _ = std::fs::remove_file(socket_path);
+            // RC socket; only a real owned socket is removed, as for mpv IPC.
+            remove_stale_socket(socket_path);
             Self::start_unix(socket_path.to_path_buf())
         }
         #[cfg(not(unix))]
@@ -433,7 +761,6 @@ impl VlcRcWatcher {
     #[cfg(unix)]
     fn start_unix(socket_path: PathBuf) -> Self {
         use std::io::{BufRead, BufReader, Write};
-        use std::os::unix::net::UnixStream;
         use std::time::{Duration, Instant};
 
         let position = Arc::new(AtomicU64::new(IPC_POSITION_NONE));
@@ -441,21 +768,11 @@ impl VlcRcWatcher {
         let thread_position = Arc::clone(&position);
         let thread_stop = Arc::clone(&stop);
         let handle = std::thread::spawn(move || {
-            let deadline = Instant::now() + Duration::from_secs(5);
-            // Retry until the deadline: a socket file can exist before
-            // its owner starts listening, so a single connect after an
-            // exists-poll can still lose the ECONNREFUSED race.
-            let stream = loop {
-                match UnixStream::connect(&socket_path) {
-                    Ok(stream) => break stream,
-                    Err(error) => {
-                        if thread_stop.load(Ordering::Relaxed) || Instant::now() >= deadline {
-                            debug!(path = %socket_path.display(), %error, "vlc RC: connect failed; no position capture");
-                            return;
-                        }
-                        std::thread::sleep(Duration::from_millis(10));
-                    }
-                }
+            // Retry until a real owned socket appears: a socket file can
+            // exist before its owner starts listening, so a single connect
+            // after an exists-poll can still lose the ECONNREFUSED race.
+            let Some(stream) = connect_unix_socket(&socket_path, &thread_stop, "vlc RC") else {
+                return;
             };
             if let Err(error) = stream.set_read_timeout(Some(Duration::from_millis(200))) {
                 debug!(path = %socket_path.display(), %error, "vlc RC: set_read_timeout failed; no position capture");
@@ -594,8 +911,76 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn cleanup_refuses_symlink_and_non_socket_paths() {
+        use std::os::unix::fs::symlink;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let victim = dir.path().join("victim.txt");
+        std::fs::write(&victim, "keep").expect("write victim");
+        let link = dir.path().join("mpv.sock");
+        symlink(&victim, &link).expect("plant socket symlink");
+        cleanup_ipc_socket(&link);
+        assert_eq!(std::fs::read_to_string(&victim).expect("victim"), "keep");
+        assert!(
+            std::fs::symlink_metadata(&link)
+                .expect("symlink metadata")
+                .file_type()
+                .is_symlink(),
+            "cleanup must not follow or remove an attacker-planted symlink"
+        );
+
+        let regular = dir.path().join("regular.sock");
+        std::fs::write(&regular, "not a socket").expect("write regular file");
+        cleanup_ipc_socket(&regular);
+        assert_eq!(
+            std::fs::read_to_string(&regular).expect("regular file"),
+            "not a socket"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cleanup_removes_stale_owned_socket() {
+        use std::os::unix::net::UnixListener;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let socket = dir.path().join("stale.sock");
+        {
+            let _listener = UnixListener::bind(&socket).expect("bind stale socket");
+        }
+        cleanup_ipc_socket(&socket);
+        assert!(
+            std::fs::symlink_metadata(&socket).is_err(),
+            "stale socket should be removed"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn watcher_refuses_symlink_socket_path() {
+        use std::os::unix::fs::symlink;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let victim = dir.path().join("victim.txt");
+        std::fs::write(&victim, "keep").expect("write victim");
+        let socket = dir.path().join("mpv.sock");
+        symlink(&victim, &socket).expect("plant socket symlink");
+        let watcher = IpcWatcher::start(&socket);
+        assert_eq!(watcher.finish(), None);
+        assert_eq!(std::fs::read_to_string(&victim).expect("victim"), "keep");
+        assert!(
+            std::fs::symlink_metadata(&socket)
+                .expect("symlink metadata")
+                .file_type()
+                .is_symlink()
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn ipc_watcher_captures_time_pos_from_a_fake_mpv_socket() {
         use std::io::{BufRead, BufReader, Write};
+        use std::os::unix::fs::PermissionsExt as _;
         use std::os::unix::net::UnixListener;
 
         let dir = tempfile::tempdir().expect("tempdir");
@@ -603,6 +988,15 @@ mod tests {
         let watcher = IpcWatcher::start(&socket);
         let listener = UnixListener::bind(&socket).expect("bind fake mpv socket");
         let (stream, _) = listener.accept().expect("watcher connects");
+        assert_eq!(
+            std::fs::symlink_metadata(&socket)
+                .expect("socket metadata")
+                .permissions()
+                .mode()
+                & 0o777,
+            0o600,
+            "watcher tightens the socket to owner-only"
+        );
         stream
             .set_read_timeout(Some(std::time::Duration::from_secs(10)))
             .expect("set read timeout");
@@ -653,6 +1047,7 @@ mod tests {
     #[test]
     fn vlc_rc_watcher_captures_get_time_from_a_fake_vlc_socket() {
         use std::io::{BufRead, BufReader, Write};
+        use std::os::unix::fs::PermissionsExt as _;
         use std::os::unix::net::UnixListener;
 
         let dir = tempfile::tempdir().expect("tempdir");
@@ -660,6 +1055,15 @@ mod tests {
         let watcher = VlcRcWatcher::start(&socket);
         let listener = UnixListener::bind(&socket).expect("bind fake vlc socket");
         let (stream, _) = listener.accept().expect("watcher connects");
+        assert_eq!(
+            std::fs::symlink_metadata(&socket)
+                .expect("socket metadata")
+                .permissions()
+                .mode()
+                & 0o777,
+            0o600,
+            "watcher tightens the RC socket to owner-only"
+        );
         stream
             .set_read_timeout(Some(std::time::Duration::from_secs(10)))
             .expect("set read timeout");

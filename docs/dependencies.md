@@ -21,18 +21,19 @@ CI (`.github/workflows/supply-chain.yml`) runs `cargo deny check
 schedule so new RustSec advisories surface between code pushes. The
 policy in `deny.toml`:
 
-- **Advisories**: vulnerabilities and yanked versions fail. The three
-  exceptions that matched the baseline lockfile are listed
+- **Advisories**: vulnerabilities and yanked versions fail. The two
+  exceptions still matching the baseline lockfile (quick-xml 0.37.5
+  via pinned librqbit =8.1.1, RUSTSEC-2026-0194 and -0195) are listed
   individually with a reason, an issue link, and an expiry date
   (2027-06-16); on expiry they fail again until fixed or
-  re-justified. No blanket ignores.
+  re-justified. No blanket ignores. RUSTSEC-2026-0592 (url) is fixed
+  by updating url to 2.5.9 instead of keeping an ignore.
 - **Licenses**: allow-list only, everything else denied by default.
   The list is the set actually present in the baseline lockfile
   (MIT, Apache-2.0 incl. the LLVM-exception form, BSD-2/3-Clause,
   ISC, Unicode-3.0, Zlib, MPL-2.0, 0BSD, BSL-1.0, CC0-1.0,
-  CDLA-Permissive-2.0, OFL-1.1, Ubuntu-font-1.0). Licenses that only
-  appear on the unchosen side of an `OR` (Unlicense, MIT-0, LGPL,
-  GPL) are not allowed.
+  CDLA-Permissive-2.0). Licenses that only appear on the unchosen
+  side of an `OR` (Unlicense, MIT-0, LGPL, GPL) are not allowed.
 - **Bans**: wildcard (`*`) versions denied. Duplicate versions warn
   rather than deny, matching the `multiple_crate_versions = "allow"`
   rationale in `Cargo.toml` (duplicates come from proc-macros and
@@ -50,7 +51,8 @@ Details live next to each entry in `Cargo.toml`; in short:
   declare rustc above the floor in force when chosen; 8.1.1 also keeps
   one crypto backend (rust-tls/ring, no OpenSSL). The lock additionally
   pins a few transitive versions to the newest releases compatible
-  with that original floor.
+  with that original floor; `url` was raised to 2.5.9 under the
+  current MSRV 1.100 for RUSTSEC-2026-0592 (issue #118).
 - `gpui-kit = "=0.13.0"` and `gpui-webview = "=0.13.0"` — pre-release
   GPUI stack; the pair must stay feature-aligned.
 - `argon2 = "=0.6.0"` — profile PIN hashing; chosen for its declared

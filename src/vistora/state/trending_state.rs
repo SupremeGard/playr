@@ -1,8 +1,8 @@
 //! Trending/popular catalog rows (issue #84 slices 11/13: extracted
 //! from `VistoraView`; load_trending spawn stays in app.rs).
 
-use super::components::states::LoadState;
-use super::services::MediaRef;
+use super::super::components::states::LoadState;
+use super::super::services::MediaRef;
 
 /// Trending-catalog state (issue #84 slice 11: extracted verbatim
 /// from VistoraView; GPUI-spawning trending load methods stay on

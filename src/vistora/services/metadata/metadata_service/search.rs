@@ -4,7 +4,7 @@ use tracing::debug;
 
 use super::super::super::ProfileContext;
 use super::cache::{
-    CacheKey, LIST_TTL, api_key, get_json, key_fingerprint, list_cache, with_api_key,
+    CacheKey, CacheRequest, LIST_TTL, api_key, get_json, key_fingerprint, list_cache, with_api_key,
 };
 use super::model::{
     API_BASE, TmdbPage, TmdbTitle, normalize_media_type, normalize_page, parse_page,
@@ -56,14 +56,16 @@ pub(crate) fn search_with_year(
     // instead and `unwrap_or_default` keeps the empty-on-failure contract.
     list_cache()
         .get(
-            CacheKey::Search {
-                media_type: kind,
-                query: query.trim().to_string(),
-                year,
+            CacheRequest {
+                key: CacheKey::Search {
+                    media_type: kind,
+                    query: query.trim().to_string(),
+                    year,
+                },
+                now: Instant::now(),
+                ttl: LIST_TTL,
+                fingerprint: key_fingerprint(&key),
             },
-            Instant::now(),
-            LIST_TTL,
-            key_fingerprint(&key),
             || {
                 get_json(&url).map(|value| TmdbPage {
                     titles: parse_results(&value, kind),
@@ -133,12 +135,14 @@ pub(crate) fn search_person(ctx: &ProfileContext, name: &str) -> Vec<TmdbTitle> 
     let url = person_search_url(name, &key);
     list_cache()
         .get(
-            CacheKey::PersonSearch {
-                query: name.trim().to_string(),
+            CacheRequest {
+                key: CacheKey::PersonSearch {
+                    query: name.trim().to_string(),
+                },
+                now: Instant::now(),
+                ttl: LIST_TTL,
+                fingerprint: key_fingerprint(&key),
             },
-            Instant::now(),
-            LIST_TTL,
-            key_fingerprint(&key),
             || {
                 get_json(&url).map(|value| TmdbPage {
                     titles: parse_person_results(&value),
@@ -194,13 +198,15 @@ pub(crate) fn trending_page(ctx: &ProfileContext, media_type: &str, page: u32) -
     let page = normalize_page(page);
     let url = trending_url(kind, &key, page);
     list_cache().get(
-        CacheKey::Trending {
-            media_type: kind,
-            page,
+        CacheRequest {
+            key: CacheKey::Trending {
+                media_type: kind,
+                page,
+            },
+            now: Instant::now(),
+            ttl: LIST_TTL,
+            fingerprint: key_fingerprint(&key),
         },
-        Instant::now(),
-        LIST_TTL,
-        key_fingerprint(&key),
         || get_json(&url).map(|value| parse_page(&value, kind)),
     )
 }
@@ -246,13 +252,15 @@ pub(crate) fn popular_page(ctx: &ProfileContext, media_type: &str, page: u32) ->
     let page = normalize_page(page);
     let url = popular_url(kind, &key, page);
     list_cache().get(
-        CacheKey::Popular {
-            media_type: kind,
-            page,
+        CacheRequest {
+            key: CacheKey::Popular {
+                media_type: kind,
+                page,
+            },
+            now: Instant::now(),
+            ttl: LIST_TTL,
+            fingerprint: key_fingerprint(&key),
         },
-        Instant::now(),
-        LIST_TTL,
-        key_fingerprint(&key),
         || get_json(&url).map(|value| parse_page(&value, kind)),
     )
 }

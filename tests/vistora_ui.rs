@@ -140,7 +140,7 @@ fn vistora_shell_navigation_and_direct_search(cx: &mut TestAppContext) {
     // Watchlist toggle + settings save (issue #92): bookmark a direct
     // result, verify it on the Watchlist page, toggle it back off; then
     // edit + save the player setting and verify it in a fresh window.
-    watchlist_toggle_flow(cx);
+    watchlist_toggle_flow(cx, state.path());
     settings_save_flow(cx);
 
     // Player commands through the shell (issue #92): PLAY a direct
@@ -295,6 +295,8 @@ fn pin_gate_flow(cx: &mut TestAppContext, state_home: &std::path::Path) {
             "no shell navigation may be visible behind the gate"
         );
 
+        assert_locked_profile_persists_nothing(cx, &view, state_home);
+
         // Wrong PIN: generic refusal, still gated.
         window.input("0000", cx);
         window.press("enter", cx);
@@ -356,6 +358,40 @@ fn pin_gate_flow(cx: &mut TestAppContext, state_home: &std::path::Path) {
     // Reset the canonical profile field for test isolation (no env
     // write: `set_default` persists only the canonical field, issue #85 S9).
     profile_service::set_default(Some(state_home), "").expect("back to default profile");
+}
+
+/// Issue #112: a PIN-locked profile schedules no writes and persists
+/// nothing through the watchlist/rating/settings handlers.
+fn assert_locked_profile_persists_nothing(
+    cx: &mut gpui_kit::App,
+    view: &Entity<VistoraView>,
+    state_home: &std::path::Path,
+) {
+    view.update(cx, |view, cx| {
+        view.toggle_watchlist_direct("blocked-movie", cx);
+        view.rate_media_direct("blocked-movie", true, cx);
+        view.save_settings_direct(cx);
+    });
+    assert!(
+        !view.read(cx).watchlist_contains("blocked-movie"),
+        "locked-profile toggle leaves controller state untouched"
+    );
+    assert_eq!(
+        view.read(cx).queued_persist_count(),
+        0,
+        "locked-profile actions schedule no writes"
+    );
+    let alice_dir = state_home.join("playr").join("profiles").join("alice");
+    for file in [
+        "vistora-watchlist.json",
+        "vistora-ratings.json",
+        "vistora-settings.json",
+    ] {
+        assert!(
+            !alice_dir.join(file).exists(),
+            "locked profile must persist nothing: {file}"
+        );
+    }
 }
 
 /// Palette flow 1 (issue #54): Ctrl+K opens over the current page
@@ -527,7 +563,7 @@ fn open_shell_window(
 /// for direct results) saves the title; the Watchlist page then shows
 /// the bookmark inside its card, and toggling it off again (from
 /// Search) leaves the page empty.
-fn watchlist_toggle_flow(cx: &mut TestAppContext) {
+fn watchlist_toggle_flow(cx: &mut TestAppContext, state_home: &std::path::Path) {
     const QUERY: &str = "https://example.com/movie.mp4";
 
     let (handle, view) = open_shell_window(cx);
@@ -563,16 +599,21 @@ fn watchlist_toggle_flow(cx: &mut TestAppContext) {
         ));
     });
 
-    // Toggle ON from the result card. Phases are drained separately
-    // (pin_gate_flow pattern): the toggle persists synchronously, but
-    // the Watchlist page's enrichment lands on later frames.
+    // Toggle ON from the result card. Issue #112: the controller state
+    // updates immediately on the UI thread while the coalesced write
+    // lands off-thread when the executor runs.
     cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
         assert_id_visible(window, &bookmark_id, "result bookmark should be visible");
         window.click(bookmark_id.clone(), cx);
+        assert!(
+            view.read(cx).watchlist_contains(QUERY),
+            "optimistic watchlist state must update before the background write"
+        );
     })
     .expect("update_window failed");
     cx.run_until_parked();
+    assert_watchlist_file(state_home, QUERY, true);
     cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
         window.click(watchlist_id.clone(), cx);
@@ -607,12 +648,17 @@ fn watchlist_toggle_flow(cx: &mut TestAppContext) {
             "result bookmark should still be visible after navigating away and back",
         );
         window.click(bookmark_id.clone(), cx);
+        assert!(
+            !view.read(cx).watchlist_contains(QUERY),
+            "optimistic removal updates the controller immediately"
+        );
         window.render_frame(cx);
         window.click(watchlist_id, cx);
         assert_eq!(view.read(cx).page(), Page::Watchlist);
     })
     .expect("update_window failed");
     cx.run_until_parked();
+    assert_watchlist_file(state_home, QUERY, false);
     cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
         assert!(
@@ -633,6 +679,18 @@ fn watchlist_toggle_flow(cx: &mut TestAppContext) {
     })
     .expect("update_window failed");
     cx.run_until_parked();
+}
+
+/// Assert the default profile's off-thread watchlist file contains (or
+/// no longer contains) `query` (issue #112).
+fn assert_watchlist_file(state_home: &std::path::Path, query: &str, present: bool) {
+    let path = state_home.join("playr").join("vistora-watchlist.json");
+    let text = std::fs::read_to_string(&path).expect("watchlist file should be persisted");
+    assert_eq!(
+        text.contains(query),
+        present,
+        "watchlist file mismatch (present={present}): {text}"
+    );
 }
 
 /// Assert `id` has a visible snapshot in the last frame.

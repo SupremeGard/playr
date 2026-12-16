@@ -26,7 +26,10 @@
 //! Deleting a collection only rewrites this file — media files and other
 //! profiles' collections are never touched.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
+
+#[cfg(test)]
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -36,7 +39,10 @@ use super::super::ProfileContext;
 use super::super::error::{Result, ServiceError};
 use super::super::watchlist_service::WatchlistItem;
 use super::super::{MediaKind, MediaRef, kind_label_for};
-use super::super::{guarded_profile_path, load_json_from, profile_scoped_path, save_json_array_to};
+use super::super::{guarded_profile_path, load_json_from, save_json_array_to};
+
+#[cfg(test)]
+use super::super::profile_scoped_path;
 
 /// Collections file name, beside the history/watchlist files.
 pub(crate) const COLLECTIONS_FILE: &str = "vistora-collections.json";
@@ -343,10 +349,7 @@ fn now_unix_secs() -> Option<u64> {
 /// the default profile (`None`, empty, or invalid) and
 /// `profiles/<slug>/vistora-collections.json` for a valid named profile.
 #[must_use]
-#[cfg_attr(
-    not(test),
-    allow(dead_code, reason = "used only by this module's unit tests")
-)]
+#[cfg(test)]
 pub(crate) fn collections_path_for_profile(
     state_home: Option<&Path>,
     profile: Option<&str>,
@@ -620,10 +623,7 @@ fn delete_in(path: &Path, id: &str) -> Result<()> {
     save_to(path, &collections)
 }
 
-#[cfg_attr(
-    not(test),
-    allow(dead_code, reason = "used only by this module's unit tests")
-)]
+#[cfg(test)]
 fn add_member_in(path: &Path, id: &str, media: &MediaRef) -> Result<Collection> {
     let mut collections = list_from(path);
     let updated = {

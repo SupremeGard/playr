@@ -308,22 +308,48 @@ fn frame_subtitle_pill_label(subtitle_input: &Entity<InputState>, cx: &mut App) 
 /// cycle), scroll-and-focus retained edit rows (subtitles/library/
 /// TMDB), or navigate (history). No Resume row (B6 A1) and no
 /// APPEARANCE panel (A2/A3) — no such settings exist.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "one pill per retained row; the wiring is the point of this helper; shrink tracked by the size-budget.toml ratchet (scripts/size-budget.py)"
-)]
+/// Inputs for the frame heading + PLAYBACK/LIBRARY summary panels,
+/// bundled so the helper stays within the argument budget: the
+/// stored settings (for the quality pill label), the quality-cycle
+/// handler, the subtitle/library/TMDB retained rows each as an
+/// anchor + input pair (their pills scroll-and-focus those rows),
+/// and the page-select handler for the history pill.
+pub(super) struct FrameHeadingInputs<'a> {
+    /// Stored settings (quality cap drives the pill label).
+    pub(super) settings: &'a UserSettings,
+    /// Quality-cycle handler (the pill's 1:1 retained mapping).
+    pub(super) on_cycle_quality: SettingsHandler,
+    /// Scroll anchor for the retained subtitle-language row.
+    pub(super) subtitle_anchor: ScrollAnchor,
+    /// Retained subtitle-language input.
+    pub(super) subtitle_input: Entity<InputState>,
+    /// Scroll anchor for the retained library-folders row.
+    pub(super) library_anchor: ScrollAnchor,
+    /// Retained library-folders input.
+    pub(super) library_input: Entity<InputState>,
+    /// Scroll anchor for the retained TMDB-key row.
+    pub(super) tmdb_anchor: ScrollAnchor,
+    /// Retained TMDB-key input.
+    pub(super) tmdb_input: Entity<InputState>,
+    /// Page-select handler (history pill navigates to History).
+    pub(super) on_select_page: SelectHandler,
+}
+
 pub(super) fn frame_heading_and_panels(
-    settings: &UserSettings,
-    on_cycle_quality: SettingsHandler,
-    subtitle_anchor: ScrollAnchor,
-    subtitle_input: Entity<InputState>,
-    library_anchor: ScrollAnchor,
-    library_input: Entity<InputState>,
-    tmdb_anchor: ScrollAnchor,
-    tmdb_input: Entity<InputState>,
-    on_select_page: SelectHandler,
+    inputs: FrameHeadingInputs<'_>,
     cx: &mut App,
 ) -> impl IntoElement {
+    let FrameHeadingInputs {
+        settings,
+        on_cycle_quality,
+        subtitle_anchor,
+        subtitle_input,
+        library_anchor,
+        library_input,
+        tmdb_anchor,
+        tmdb_input,
+        on_select_page,
+    } = inputs;
     let quality_label = frame_quality_label(settings);
     let subtitle_pill_label = frame_subtitle_pill_label(&subtitle_input, cx);
     let quality_on_click = on_cycle_quality.clone();

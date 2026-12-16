@@ -1,7 +1,7 @@
-# cargo-deny policy for playr (issue #108).
+# cargo-deny policy for playr (issue #108; refreshed in #118).
 #
-# Baseline is the committed Cargo.lock (1061 packages, all features;
-# 1131 before #88 removed the egui subtree).
+# Baseline is the checked graph for the committed Cargo.lock (1061
+# packages, all features).
 # This file gates *new* dependencies; it does not upgrade anything.
 # Exact pins documented in Cargo.toml (librqbit, gpui-kit, argon2, ...)
 # stay as they are — see docs/dependencies.md for the upgrade process.
@@ -20,21 +20,18 @@ yanked = "deny"
 unmaintained = "workspace"
 unsound = "workspace"
 # Entries: { id = "RUSTSEC-...", reason = "... (issue #NNN)", expiry = "YYYY-MM-DD" }
-# The three ignores below are the complete set of vulnerability
-# advisories matching the baseline lockfile when this gate landed
-# (2026-12-16; `cargo deny check` otherwise reported exactly these).
-# Each expires 2027-06-16: on expiry the advisory fails CI again
-# until it is fixed or the exception is re-justified in a new issue.
+# The two ignores below are the complete remaining set of vulnerability
+# advisories matching the baseline lockfile (quick-xml via pinned
+# librqbit; refreshed in #118 after updating url to 2.5.9 for
+# RUSTSEC-2026-0592). Each expires 2027-06-16: on expiry the advisory
+# fails CI again until it is fixed or the exception is re-justified in
+# a new issue.
 ignore = [
     # quick-xml 0.37.5 arrives via librqbit-upnp 1.0.0, which requires
     # quick-xml ^0.37.1; the fix (>= 0.41.0) needs a librqbit upgrade
     # past the pinned =8.1.1, which is out of scope for #108.
     { id = "RUSTSEC-2026-0194", reason = "quick-xml 0.37.5 via pinned librqbit =8.1.1 (librqbit-upnp requires ^0.37.1); fix needs >=0.41.0, tracked in https://github.com/SupremeGard/playr/issues/108", expiry = "2027-06-16" },
     { id = "RUSTSEC-2026-0195", reason = "quick-xml 0.37.5 via pinned librqbit =8.1.1 (librqbit-upnp requires ^0.37.1); fix needs >=0.41.0, tracked in https://github.com/SupremeGard/playr/issues/108", expiry = "2027-06-16" },
-    # url 2.5.4 is lock-pinned (see Cargo.toml: newest release under
-    # the former 1.85 MSRV floor). The >= 2.5.9 fix must land as its
-    # own targeted, MSRV-verified update, not in the #108 baseline.
-    { id = "RUSTSEC-2026-0592", reason = "url 2.5.4 lock-pinned per Cargo.toml MSRV history; >=2.5.9 fix tracked in https://github.com/SupremeGard/playr/issues/108", expiry = "2027-06-16" },
 ]
 
 [licenses]
@@ -54,8 +51,7 @@ allow = [
     # lockfile (enumerated from `cargo metadata --all-features`):
     # 0BSD (enum-iterator), BSL-1.0 (clipboard-win, error-code, xxhash-rust),
     # CC0-1.0 (hexf-parse, notify, tiny-keccak),
-    # CDLA-Permissive-2.0 (webpki-roots data),
-    # OFL-1.1 + Ubuntu-font-1.0 (epaint_default_fonts font data).
+    # CDLA-Permissive-2.0 (webpki-roots data).
     # NCSA is deliberately absent: its only lockfile crate is
     # libfuzzer-sys (via rav1e's fuzz target), which cargo-deny's
     # pruned graph does not reach. If it ever enters the checked
@@ -64,8 +60,6 @@ allow = [
     "BSL-1.0",
     "CC0-1.0",
     "CDLA-Permissive-2.0",
-    "OFL-1.1",
-    "Ubuntu-font-1.0",
 ]
 # Anything not listed above is denied by default. Licenses that only
 # appear on the non-chosen side of an "OR" in the current lockfile

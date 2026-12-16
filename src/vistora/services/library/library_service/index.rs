@@ -26,7 +26,7 @@
 //! (this file's only writes are itself and its `.corrupt-*.bak`
 //! sibling). Individually malformed entries are skipped without
 //! quarantining the whole file. The front doors take a validated
-//! [`ProfileContext`] (valid by construction) and apply the
+//! `ProfileContext` (valid by construction) and apply the
 //! containment guard: a symlinked `profiles/<slug>` loads/saves
 //! nothing. The env mirror remains on the `index_path` helpers
 //! until its deletion slice. Callers treat a save error as "serve
@@ -38,10 +38,13 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 
+#[cfg(test)]
 use super::super::super::ProfileContext;
 use super::super::super::error::Result;
+#[cfg(test)]
+use super::super::super::guarded_profile_path;
 use super::super::super::{
-    ExternalIds, MediaKind, MediaRef, guarded_profile_path, load_json_from, profile_scoped_path,
+    ExternalIds, MediaKind, MediaRef, decode_string_array, load_json_from, profile_scoped_path,
     save_json_to,
 };
 use crate::history;
@@ -279,10 +282,7 @@ pub(crate) fn index_path_for_profile(state_home: Option<&Path>, profile: Option<
 /// construction (boot-validated), so no env-profile check is
 /// needed; the containment guard still applies.
 #[must_use]
-#[cfg_attr(
-    not(test),
-    allow(dead_code, reason = "used only by this module's unit tests")
-)]
+#[cfg(test)]
 pub(crate) fn load(ctx: &ProfileContext) -> LibraryIndex {
     let Ok(path) = guarded_profile_path(ctx, INDEX_FILE_NAME) else {
         return LibraryIndex::default();
@@ -365,16 +365,9 @@ fn entry_from_json(value: &Value) -> Option<(String, IndexEntry)> {
     // String-list fields (issue #63): absent degrades to empty;
     // a present non-array invalidates only this entry.
     let string_list = |key: &str| -> Option<Vec<String>> {
-        match object.get(key) {
-            Some(Value::Array(rows)) => Some(
-                rows.iter()
-                    .filter_map(Value::as_str)
-                    .map(ToString::to_string)
-                    .collect(),
-            ),
-            Some(_) => None,
-            None => Some(Vec::new()),
-        }
+        object
+            .get(key)
+            .map_or_else(|| Some(Vec::new()), decode_string_array)
     };
     let genres = string_list("genres")?;
     let cast = string_list("cast")?;
@@ -446,10 +439,7 @@ fn entry_to_json(path: &str, entry: &IndexEntry) -> Value {
 /// the path, or `ServiceError::Io` / `ServiceError::Json` when the
 /// file cannot be written. Callers serving a scan must log and
 /// continue with uncached results rather than fail the scan.
-#[cfg_attr(
-    not(test),
-    allow(dead_code, reason = "used only by this module's unit tests")
-)]
+#[cfg(test)]
 pub(crate) fn save(ctx: &ProfileContext, entries: &BTreeMap<String, IndexEntry>) -> Result<()> {
     save_guarded_to(&ctx.path(INDEX_FILE_NAME), entries)
 }

@@ -40,15 +40,14 @@ use gpui_kit::component::Sizable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::InputState;
 use gpui_kit::component::{ActiveTheme as _, Selectable as _};
-use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, Entity, IntoElement, ParentElement as _, Styled as _, StyledImage as _,
-    Window, div, rems,
+    AnyElement, App, Entity, IntoElement, ParentElement as _, Styled as _, Window, div, rems,
 };
 
 use crate::vistora::components::filter_bar::{
     DeletePresetHandler, FilterBarExtras, SavePresetHandler, SetFiltersHandler, filter_bar,
 };
+use crate::vistora::components::page_chrome::{heading_block, portrait_artwork};
 use crate::vistora::components::poster_card::{
     OpenHandler, PlayHandler, WatchlistHandler, media_from_title, poster_card,
 };
@@ -122,92 +121,6 @@ fn source_tabs(source: ExploreSource, on_set_source: &SetSourceHandler) -> impl 
         row = row.child(button.on_click(move |_, window, cx| handler(tab, window, cx)));
     }
     row
-}
-
-/// Page heading block (B7d frame): amber eyebrow, 30px title, muted
-/// subtitle. `eyebrow`/`subtitle` are the frame strings verbatim.
-fn heading_block(eyebrow: &str, title: &str, subtitle: &str, cx: &mut App) -> impl IntoElement {
-    v_flex()
-        .gap_2()
-        .child(
-            div()
-                .text_xs()
-                .font_semibold()
-                .text_color(cx.theme().primary)
-                .child(eyebrow.to_string()),
-        )
-        .child(
-            div()
-                .text_size(rems(1.875))
-                .font_semibold()
-                .text_color(cx.theme().foreground)
-                .child(title.to_string()),
-        )
-        .child(
-            div()
-                .text_sm()
-                .text_color(cx.theme().muted_foreground)
-                .child(subtitle.to_string()),
-        )
-}
-
-/// Portrait artwork for the featured panel (frame 160×240 at
-/// `rems(10)` × `rems(15)`): cached poster (backdrop as fallback)
-/// covering the box, else the A22 typographic fallback — gradient
-/// with the centred title.
-fn portrait_artwork(media: &MediaRef, cx: &mut App) -> AnyElement {
-    let layer = media
-        .poster_path
-        .as_ref()
-        .or(media.backdrop_path.as_ref())
-        .map_or_else(
-            || {
-                div()
-                    .absolute()
-                    .inset_0()
-                    .bg(gpui_kit::linear_gradient(
-                        180.,
-                        gpui_kit::linear_color_stop(cx.theme().sidebar, 0.),
-                        gpui_kit::linear_color_stop(cx.theme().secondary, 1.),
-                    ))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .px_3()
-                    .child(
-                        div()
-                            .text_base()
-                            .font_semibold()
-                            .text_center()
-                            .line_clamp(3)
-                            .overflow_hidden()
-                            .text_color(cx.theme().foreground)
-                            .child(media.title.clone()),
-                    )
-                    .into_any_element()
-            },
-            |path| {
-                gpui_kit::img(path.clone())
-                    .absolute()
-                    .inset_0()
-                    .w_full()
-                    .h_full()
-                    .object_fit(gpui_kit::ObjectFit::Cover)
-                    .into_any_element()
-            },
-        );
-    div()
-        .relative()
-        .w(rems(10.))
-        .h(rems(15.))
-        .flex_shrink_0()
-        .rounded_lg()
-        .overflow_hidden()
-        .border_1()
-        .border_color(cx.theme().border)
-        .bg(cx.theme().secondary)
-        .child(layer)
-        .into_any_element()
 }
 
 /// Featured library panel (B7d, B6 A21): only when a history row with
@@ -488,90 +401,133 @@ fn grid_rows(
         .collect()
 }
 
+/// Remote-body inputs, bundled so the section helpers stay within
+/// the argument budget: the remote source, client-side filters and
+/// watched keys, grid column count, watchlisted predicate, card
+/// handlers, the accumulated remote pages/lifecycle, and the
+/// load-more handler.
+struct RemoteBodyInputs<'a> {
+    /// Trending vs Popular (drives the loading list name).
+    source: ExploreSource,
+    /// Client-side filters over the loaded pages.
+    filters: &'a CatalogFilters,
+    /// Watched-title keys for the filters.
+    watched_keys: &'a HashSet<String>,
+    /// Poster-grid column count.
+    columns: usize,
+    /// Watchlisted predicate for poster cards.
+    watchlisted: &'a dyn Fn(&str) -> bool,
+    /// Open-details handler.
+    on_open: &'a OpenHandler,
+    /// Watchlist-toggle handler.
+    on_toggle_watchlist: &'a WatchlistHandler,
+    /// Accumulated remote pages plus fetch lifecycle.
+    remote: &'a RemoteExplore<'a>,
+    /// Load-more / retry handler (footer).
+    on_load_more: &'a LoadMoreHandler,
+}
+
+/// Remote early states: no TMDB key, or the initial page still
+/// loading with nothing accumulated. `Some` short-circuits the body
+/// (no catalog rows, no footer), exactly as the inline branches did.
+fn remote_early_state(inputs: &RemoteBodyInputs<'_>, cx: &mut App) -> Option<AnyElement> {
+    let remote = inputs.remote;
+    if !remote.has_key {
+        return Some(
+            empty_state_with_icon(
+                "TMDB is not configured",
+                "Add a TMDB API key in Settings to browse trending and popular titles. Your local library is still available in the Library tab.",
+                IconName::Compass,
+                None,
+                cx,
+            )
+            .into_any_element(),
+        );
+    }
+    if *remote.state == LoadState::Loading && remote.catalog.is_empty() {
+        let list_name = if inputs.source == ExploreSource::Trending {
+            "trending titles"
+        } else {
+            "popular titles"
+        };
+        return Some(loading_state(list_name, cx).into_any_element());
+    }
+    None
+}
+
+/// Remote catalog section: the empty/error states, or the
+/// client-filtered grid plus any next-page error note.
+fn remote_catalog(inputs: &RemoteBodyInputs<'_>, cx: &mut App) -> Vec<AnyElement> {
+    let remote = inputs.remote;
+    if remote.catalog.is_empty() {
+        return vec![if let Some(error) = remote.load_error {
+            error_state(error, cx).into_any_element()
+        } else {
+            empty_state(
+                "No titles loaded",
+                "TMDB returned no titles for this list. Try Load more, or switch source.",
+                cx,
+            )
+            .into_any_element()
+        }];
+    }
+    let visible = inputs
+        .filters
+        .apply_with_watched(remote.catalog.items(), inputs.watched_keys);
+    let mut body: Vec<AnyElement> = if visible.is_empty() {
+        vec![
+            empty_state(
+                "Nothing matches these filters in the loaded results",
+                "Filters apply to loaded pages only. Load more pages, or loosen the filters.",
+                cx,
+            )
+            .into_any_element(),
+        ]
+    } else {
+        grid_rows(
+            &visible,
+            inputs.columns,
+            inputs.watchlisted,
+            inputs.on_open,
+            inputs.on_toggle_watchlist,
+        )
+    };
+    if let Some(error) = remote.load_error {
+        body.push(
+            div()
+                .text_sm()
+                .text_color(cx.theme().muted_foreground)
+                .child(format!("Couldn’t load the next page: {error}"))
+                .into_any_element(),
+        );
+    }
+    body
+}
+
 /// Remote (Trending/Popular) body + footer, as one nested flex column:
 /// honest no-key / loading / error / empty states, the accumulated
 /// grid filtered client-side, and the Load more (or Retry) footer
 /// pinned by `total_pages`.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "remote (Trending/Popular) body takes its source/filters/watched set/column count, watchlisted predicate, open+toggle handlers, the accumulated RemoteExplore state, and the load-more handler directly; the client-side filtered grid and footer are one nested flex column; shrink tracked by the size-budget.toml ratchet (scripts/size-budget.py)"
-)]
-fn remote_body(
-    source: ExploreSource,
-    filters: &CatalogFilters,
-    watched_keys: &HashSet<String>,
-    columns: usize,
-    watchlisted: &dyn Fn(&str) -> bool,
-    on_open: &OpenHandler,
-    on_toggle_watchlist: &WatchlistHandler,
-    remote: &RemoteExplore<'_>,
-    on_load_more: &LoadMoreHandler,
-    cx: &mut App,
-) -> impl IntoElement {
+fn remote_body(inputs: &RemoteBodyInputs<'_>, cx: &mut App) -> impl IntoElement {
+    let remote = inputs.remote;
     let mut page = v_flex().gap_4();
-    let list_name = if source == ExploreSource::Trending {
-        "trending titles"
-    } else {
-        "popular titles"
-    };
-    if !remote.has_key {
-        page = page.child(empty_state_with_icon(
-            "TMDB is not configured",
-            "Add a TMDB API key in Settings to browse trending and popular titles. Your local library is still available in the Library tab.",
-            IconName::Compass,
-            None,
-            cx,
-        ));
-        return page;
+    if let Some(early) = remote_early_state(inputs, cx) {
+        return page.child(early);
     }
-    if *remote.state == LoadState::Loading && remote.catalog.is_empty() {
-        page = page.child(loading_state(list_name, cx));
-        return page;
-    }
-    if remote.catalog.is_empty() {
-        if let Some(error) = remote.load_error {
-            page = page.child(error_state(error, cx));
-        } else {
-            page = page.child(empty_state(
-                "No titles loaded",
-                "TMDB returned no titles for this list. Try Load more, or switch source.",
-                cx,
-            ));
-        }
-    } else {
-        let visible = filters.apply_with_watched(remote.catalog.items(), watched_keys);
-        if visible.is_empty() {
-            page = page.child(empty_state(
-                "Nothing matches these filters in the loaded results",
-                "Filters apply to loaded pages only. Load more pages, or loosen the filters.",
-                cx,
-            ));
-        } else {
-            for row in grid_rows(&visible, columns, watchlisted, on_open, on_toggle_watchlist) {
-                page = page.child(row);
-            }
-        }
-        if let Some(error) = remote.load_error {
-            page = page.child(
-                div()
-                    .text_sm()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(format!("Couldn’t load the next page: {error}")),
-            );
-        }
-    }
+    page = page.children(remote_catalog(inputs, cx));
     // Footer: Load more while the server reports another page (or as
     // the retry after a failed fetch, including a failed first page);
     // an explicit end-of-list note once `total_pages` is exhausted.
-    if remote.has_key && remote.loading_more {
+    // (`has_key` is guaranteed here: the no-key early state returned.)
+    if remote.loading_more {
         page = page.child(
             div()
                 .text_sm()
                 .text_color(cx.theme().muted_foreground)
                 .child("Loading more…"),
         );
-    } else if remote.has_key && (remote.catalog.has_next() || remote.load_error.is_some()) {
-        let handler = on_load_more.clone();
+    } else if remote.catalog.has_next() || remote.load_error.is_some() {
+        let handler = (*inputs.on_load_more).clone();
         let label = if remote.load_error.is_some() {
             "Retry"
         } else {
@@ -583,7 +539,7 @@ fn remote_body(
                 .label(label)
                 .on_click(move |_, window, cx| handler(window, cx)),
         );
-    } else if remote.has_key && !remote.catalog.is_empty() {
+    } else if !remote.catalog.is_empty() {
         let total = remote
             .catalog
             .total_pages()
@@ -601,6 +557,248 @@ fn remote_body(
     page
 }
 
+/// Source tabs + Filters toggle row (B7d, B6 A21): the toggle keeps
+/// a visible selected state while the inline filter bar is shown.
+fn source_tabs_row(
+    source: ExploreSource,
+    on_set_source: &SetSourceHandler,
+    filters_visible: bool,
+    on_toggle_filters: &ToggleFiltersHandler,
+) -> impl IntoElement {
+    let toggle = on_toggle_filters.clone();
+    h_flex()
+        .items_center()
+        .gap_2()
+        .child(source_tabs(source, on_set_source))
+        .child(div().flex_1())
+        .child(
+            Button::new("explore-filters-toggle")
+                .small()
+                .selected(filters_visible)
+                .label("FILTERS")
+                .tooltip(if filters_visible {
+                    "Hide filters"
+                } else {
+                    "Show filters"
+                })
+                .accessibility_label(if filters_visible {
+                    "Hide filters"
+                } else {
+                    "Show filters"
+                })
+                .on_click(move |_, window, cx| toggle(window, cx)),
+        )
+}
+
+/// Inputs for the inline filter bar, bundled so the helper stays
+/// within the argument budget: the source's current items (for the
+/// genre cycle), the filter/preset state, the retained
+/// search-within input, and the shell-owned handlers.
+struct ExploreFilterBarInputs<'a> {
+    /// Items the current source shows (genre-cycle source).
+    genre_items: &'a [MediaRef],
+    /// Persisted filter set.
+    filters: &'a CatalogFilters,
+    /// Saved presets for the preset row.
+    presets: &'a [FilterPreset],
+    /// Retained preset-name input.
+    preset_name_input: &'a Entity<InputState>,
+    /// Save-preset handler.
+    on_save_preset: &'a SavePresetHandler,
+    /// Delete-preset handler.
+    on_delete_preset: &'a DeletePresetHandler,
+    /// Retained search-within input.
+    query_input: &'a Entity<InputState>,
+    /// Filter-change handler.
+    on_set_filters: &'a SetFiltersHandler,
+}
+
+/// Inline filter bar (issue #61), or `None` while hidden. The genre
+/// cycle offers only genres present in the items this source
+/// currently shows (loaded pages when remote).
+fn explore_filter_bar(
+    inputs: &ExploreFilterBarInputs<'_>,
+    filters_visible: bool,
+) -> Option<AnyElement> {
+    if !filters_visible {
+        return None;
+    }
+    let genres = available_genres(inputs.genre_items);
+    let bar_extras = FilterBarExtras {
+        available_genres: &genres,
+        presets: inputs.presets,
+        preset_name_input: Some(inputs.preset_name_input),
+        on_save_preset: Some(inputs.on_save_preset),
+        on_delete_preset: Some(inputs.on_delete_preset),
+    };
+    Some(
+        filter_bar(
+            inputs.filters,
+            inputs.on_set_filters,
+            "explore",
+            Some(inputs.query_input),
+            &bar_extras,
+        )
+        .into_any_element(),
+    )
+}
+
+/// Library-source body inputs, bundled so the section helper stays
+/// within the argument budget: the library/remote DTO slices, the
+/// filter/watched state, grid columns, predicate, and handlers.
+struct ExploreLibraryInputs<'a> {
+    /// Local library refs.
+    library: &'a [MediaRef],
+    /// Library scan lifecycle (initial-loading state).
+    library_state: &'a LoadState,
+    /// Client-side filter set.
+    filters: &'a CatalogFilters,
+    /// Watched-title keys for the filters.
+    watched_keys: &'a HashSet<String>,
+    /// Poster-grid column count.
+    columns: usize,
+    /// Watchlisted predicate.
+    watchlisted: &'a dyn Fn(&str) -> bool,
+    /// Open-details handler.
+    on_open: &'a OpenHandler,
+    /// Watchlist-toggle handler.
+    on_toggle_watchlist: &'a WatchlistHandler,
+    /// History for the featured resume panel.
+    history: &'a [HistoryItem],
+    /// Most-watched titles for the popular panel.
+    popular: &'a [MostWatchedTitle],
+    /// Play handler (featured panel).
+    on_play: &'a PlayHandler,
+    /// Filter-change handler (genre panel chips).
+    on_set_filters: &'a SetFiltersHandler,
+}
+
+/// Library-source body sections, in page order: filtering note,
+/// featured resume panel (when matched), genre/popular pair, then
+/// the loading/empty/filtered-grid states.
+fn library_body(inputs: &ExploreLibraryInputs<'_>, cx: &mut App) -> Vec<AnyElement> {
+    let ExploreLibraryInputs {
+        library,
+        library_state,
+        filters,
+        watched_keys,
+        columns,
+        watchlisted,
+        on_open,
+        on_toggle_watchlist,
+        history,
+        popular,
+        on_play,
+        on_set_filters,
+    } = inputs;
+    let columns = *columns;
+    let library_state = *library_state;
+    let mut body = vec![
+        div()
+            .text_xs()
+            .text_color(cx.theme().muted_foreground)
+            .child("Filtering your local library. Local files carry filename metadata only, so year/quality filters match titles the catalog has described, and seed floors exclude local files (0 seeds).")
+            .into_any_element(),
+    ];
+    // B7d Library-only panels: featured resume (omitted when no
+    // positioned library match exists) + genre/popular pair.
+    if let Some(featured) = featured_panel(history, library, on_play, on_open, cx) {
+        body.push(featured);
+    }
+    body.push(
+        h_flex()
+            .items_stretch()
+            .gap_4()
+            .child(genre_panel(filters, library, on_set_filters, cx))
+            .child(popular_panel(popular, on_open, cx))
+            .into_any_element(),
+    );
+    let visible = filters.apply_with_watched(library, watched_keys);
+    if *library_state == LoadState::Loading && library.is_empty() {
+        body.push(loading_state("your library", cx).into_any_element());
+    } else if library.is_empty() {
+        body.push(
+            empty_state(
+                "Your library is empty",
+                "Configure folders in Local Library, or search the catalog from the search bar.",
+                cx,
+            )
+            .into_any_element(),
+        );
+    } else if visible.is_empty() {
+        body.push(
+            empty_state(
+                "Nothing matches these filters",
+                "Local files are recognised as movies with unknown year/quality. Loosen the filters, or search the catalog for described titles.",
+                cx,
+            )
+            .into_any_element(),
+        );
+    } else {
+        body.extend(grid_rows(
+            &visible,
+            columns,
+            watchlisted,
+            on_open,
+            on_toggle_watchlist,
+        ));
+    }
+    body
+}
+
+/// Inputs for [`render`], bundled so the Explore page entry point stays
+/// within the argument budget: the library/remote sources, persisted
+/// filter and preset state, retained inputs, history/popular featured
+/// data, grid columns, watchlisted predicate, and shell handlers.
+pub(crate) struct ExploreRenderInputs<'a> {
+    /// Local library refs (Library source only).
+    pub(crate) library: &'a [MediaRef],
+    /// Library scan lifecycle.
+    pub(crate) library_state: &'a LoadState,
+    /// Persisted Explore/Library filter set.
+    pub(crate) filters: CatalogFilters,
+    /// Watched-title keys for the filters.
+    pub(crate) watched_keys: &'a HashSet<String>,
+    /// Saved presets for the filter bar.
+    pub(crate) presets: &'a [FilterPreset],
+    /// Retained preset-name input.
+    pub(crate) preset_name_input: &'a Entity<InputState>,
+    /// Save-preset handler.
+    pub(crate) on_save_preset: &'a SavePresetHandler,
+    /// Delete-preset handler.
+    pub(crate) on_delete_preset: &'a DeletePresetHandler,
+    /// Poster-grid column count.
+    pub(crate) columns: usize,
+    /// Watchlisted predicate for poster cards.
+    pub(crate) watchlisted: &'a dyn Fn(&str) -> bool,
+    /// Open-details handler.
+    pub(crate) on_open: OpenHandler,
+    /// Watchlist-toggle handler.
+    pub(crate) on_toggle_watchlist: WatchlistHandler,
+    /// Retained search-within input.
+    pub(crate) query_input: &'a Entity<InputState>,
+    /// Filter-change handler.
+    pub(crate) on_set_filters: SetFiltersHandler,
+    /// Selected explore source.
+    pub(crate) source: ExploreSource,
+    /// Accumulated remote pages plus fetch lifecycle.
+    pub(crate) remote: &'a RemoteExplore<'a>,
+    /// Source-tab change handler.
+    pub(crate) on_set_source: SetSourceHandler,
+    /// Load-more / retry handler.
+    pub(crate) on_load_more: LoadMoreHandler,
+    /// History for the featured resume panel.
+    pub(crate) history: &'a [HistoryItem],
+    /// Most-watched titles for the popular panel.
+    pub(crate) popular: &'a [MostWatchedTitle],
+    /// Whether the inline filter bar is visible.
+    pub(crate) filters_visible: bool,
+    /// Filters-visibility toggle handler.
+    pub(crate) on_toggle_filters: &'a ToggleFiltersHandler,
+    /// Play handler (featured panel).
+    pub(crate) on_play: PlayHandler,
+}
+
 /// Render Explore. `library`/`library_state` are used only by the
 /// Library source (unchanged behaviour); remote sources render over
 /// `remote`'s accumulated pages instead. `library_state` mirrors the
@@ -608,41 +806,7 @@ fn remote_body(
 /// has loaded yet) the page shows a loading state instead of claiming
 /// the library is empty. `query_input` is the retained search-within
 /// field owned by the shell.
-// DTO + handler (+ column count) params passed directly, as on other pages.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "Explore render passes its DTO+handler (+column count) set directly as on other pages (see comment above): library/remote sources, filter and preset state/handlers, retained query input, history/popular featured data, and open/play/toggle handlers from the shell dispatch; shrink tracked by the size-budget.toml ratchet (scripts/size-budget.py)"
-)]
-#[expect(
-    clippy::too_many_lines,
-    reason = "one render fn (heading, tabs, filter bar, Library panels, grid); splitting would bury the source branch; shrink tracked by the size-budget.toml ratchet (scripts/size-budget.py)"
-)]
-pub(crate) fn render(
-    library: &[MediaRef],
-    library_state: &LoadState,
-    filters: CatalogFilters,
-    watched_keys: &HashSet<String>,
-    presets: &[FilterPreset],
-    preset_name_input: &Entity<InputState>,
-    on_save_preset: &SavePresetHandler,
-    on_delete_preset: &DeletePresetHandler,
-    columns: usize,
-    watchlisted: &dyn Fn(&str) -> bool,
-    on_open: OpenHandler,
-    on_toggle_watchlist: WatchlistHandler,
-    query_input: &Entity<InputState>,
-    on_set_filters: SetFiltersHandler,
-    source: ExploreSource,
-    remote: &RemoteExplore<'_>,
-    on_set_source: SetSourceHandler,
-    on_load_more: LoadMoreHandler,
-    history: &[HistoryItem],
-    popular: &[MostWatchedTitle],
-    filters_visible: bool,
-    on_toggle_filters: &ToggleFiltersHandler,
-    on_play: PlayHandler,
-    cx: &mut App,
-) -> impl IntoElement {
+pub(crate) fn render(inputs: &ExploreRenderInputs<'_>, cx: &mut App) -> impl IntoElement {
     let mut page = v_flex().gap_4().p_6();
     page = page.child(heading_block(
         "DISCOVER",
@@ -650,61 +814,36 @@ pub(crate) fn render(
         "Browse your local library with a little more room to breathe.",
         cx,
     ));
-
-    // Source tabs + the B7d Filters toggle (B6 A21: toggles the
-    // inline filter bar below; the button keeps a visible selected
-    // state while the bar is shown).
-    let toggle = on_toggle_filters.clone();
-    page = page.child(
-        h_flex()
-            .items_center()
-            .gap_2()
-            .child(source_tabs(source, &on_set_source))
-            .child(div().flex_1())
-            .child(
-                Button::new("explore-filters-toggle")
-                    .small()
-                    .selected(filters_visible)
-                    .label("FILTERS")
-                    .tooltip(if filters_visible {
-                        "Hide filters"
-                    } else {
-                        "Show filters"
-                    })
-                    .accessibility_label(if filters_visible {
-                        "Hide filters"
-                    } else {
-                        "Show filters"
-                    })
-                    .on_click(move |_, window, cx| toggle(window, cx)),
-            ),
-    );
-    // Issue #61: the genre cycle offers only genres present in the
-    // items this source currently shows (loaded pages when remote).
-    let genre_items: &[MediaRef] = if source.is_remote() {
-        remote.catalog.items()
+    // Source tabs + the B7d Filters toggle (B6 A21).
+    page = page.child(source_tabs_row(
+        inputs.source,
+        &inputs.on_set_source,
+        inputs.filters_visible,
+        inputs.on_toggle_filters,
+    ));
+    // Issue #61 genre cycle: genres present in the items this source
+    // currently shows (loaded pages when remote, library otherwise).
+    let genre_items: &[MediaRef] = if inputs.source.is_remote() {
+        inputs.remote.catalog.items()
     } else {
-        library
+        inputs.library
     };
-    let genres = available_genres(genre_items);
-    let bar_extras = FilterBarExtras {
-        available_genres: &genres,
-        presets,
-        preset_name_input: Some(preset_name_input),
-        on_save_preset: Some(on_save_preset),
-        on_delete_preset: Some(on_delete_preset),
-    };
-    if filters_visible {
-        page = page.child(filter_bar(
-            &filters,
-            &on_set_filters,
-            "explore",
-            Some(query_input),
-            &bar_extras,
-        ));
+    if let Some(bar) = explore_filter_bar(
+        &ExploreFilterBarInputs {
+            genre_items,
+            filters: &inputs.filters,
+            presets: inputs.presets,
+            preset_name_input: inputs.preset_name_input,
+            on_save_preset: inputs.on_save_preset,
+            on_delete_preset: inputs.on_delete_preset,
+            query_input: inputs.query_input,
+            on_set_filters: &inputs.on_set_filters,
+        },
+        inputs.filters_visible,
+    ) {
+        page = page.child(bar);
     }
-
-    if source.is_remote() {
+    if inputs.source.is_remote() {
         page = page.child(
             div()
                 .text_xs()
@@ -712,63 +851,37 @@ pub(crate) fn render(
                 .child("Filtering loaded results only: all filters above and the sort apply client-side to the TMDB pages loaded so far. Use Load more for the next page."),
         );
         page = page.child(remote_body(
-            source,
-            &filters,
-            watched_keys,
-            columns,
-            watchlisted,
-            &on_open,
-            &on_toggle_watchlist,
-            remote,
-            &on_load_more,
+            &RemoteBodyInputs {
+                source: inputs.source,
+                filters: &inputs.filters,
+                watched_keys: inputs.watched_keys,
+                columns: inputs.columns,
+                watchlisted: inputs.watchlisted,
+                on_open: &inputs.on_open,
+                on_toggle_watchlist: &inputs.on_toggle_watchlist,
+                remote: inputs.remote,
+                on_load_more: &inputs.on_load_more,
+            },
             cx,
         ));
     } else {
-        page = page.child(
-            div()
-                .text_xs()
-                .text_color(cx.theme().muted_foreground)
-                .child("Filtering your local library. Local files carry filename metadata only, so year/quality filters match titles the catalog has described, and seed floors exclude local files (0 seeds)."),
-        );
-        // B7d Library-only panels: featured resume (omitted when no
-        // positioned library match exists) + genre/popular pair.
-        page = page.when_some(
-            featured_panel(history, library, &on_play, &on_open, cx),
-            gpui_kit::ParentElement::child,
-        );
-        page = page.child(
-            h_flex()
-                .items_stretch()
-                .gap_4()
-                .child(genre_panel(&filters, library, &on_set_filters, cx))
-                .child(popular_panel(popular, &on_open, cx)),
-        );
-        let visible = filters.apply_with_watched(library, watched_keys);
-        if *library_state == LoadState::Loading && library.is_empty() {
-            page = page.child(loading_state("your library", cx));
-        } else if library.is_empty() {
-            page = page.child(empty_state(
-                "Your library is empty",
-                "Configure folders in Local Library, or search the catalog from the search bar.",
-                cx,
-            ));
-        } else if visible.is_empty() {
-            page = page.child(empty_state(
-                "Nothing matches these filters",
-                "Local files are recognised as movies with unknown year/quality. Loosen the filters, or search the catalog for described titles.",
-                cx,
-            ));
-        } else {
-            for row in grid_rows(
-                &visible,
-                columns,
-                watchlisted,
-                &on_open,
-                &on_toggle_watchlist,
-            ) {
-                page = page.child(row);
-            }
-        }
+        page = page.children(library_body(
+            &ExploreLibraryInputs {
+                library: inputs.library,
+                library_state: inputs.library_state,
+                filters: &inputs.filters,
+                watched_keys: inputs.watched_keys,
+                columns: inputs.columns,
+                watchlisted: inputs.watchlisted,
+                on_open: &inputs.on_open,
+                on_toggle_watchlist: &inputs.on_toggle_watchlist,
+                history: inputs.history,
+                popular: inputs.popular,
+                on_play: &inputs.on_play,
+                on_set_filters: &inputs.on_set_filters,
+            },
+            cx,
+        ));
     }
     page
 }

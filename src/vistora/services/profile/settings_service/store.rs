@@ -8,7 +8,7 @@ use super::super::super::catalog_service::{
 };
 use super::super::super::error::{Result, ServiceError};
 use super::super::super::playback_decision::PlaybackMode;
-use super::super::super::{ProfileContext, save_json_to};
+use super::super::super::{ProfileContext, decode_string_array, save_json_to};
 use super::model::UserSettings;
 use super::paths::{SETTINGS_FILE, canonical_settings_path, settings_path_for_profile};
 use super::sanitize::{
@@ -298,30 +298,46 @@ pub(crate) fn to_json_value(settings: &UserSettings) -> Value {
 /// `playback_mode` and no legacy key) the default
 /// (`IntegratedFallback`) applies. The returned `embedded_player` is
 /// always derived from the resolved mode.
+/// Resolve the authoritative playback mode from a settings JSON object:
+/// a parseable `playback_mode` wins; else migrate the legacy
+/// `embedded_player` boolean; else the default.
+fn resolve_playback_mode(object: &serde_json::Map<String, Value>) -> PlaybackMode {
+    let legacy_embedded = object.get("embedded_player").and_then(Value::as_bool);
+    object
+        .get("playback_mode")
+        .and_then(Value::as_str)
+        .and_then(PlaybackMode::parse)
+        .unwrap_or_else(|| match legacy_embedded {
+            Some(true) => PlaybackMode::IntegratedFallback,
+            Some(false) => PlaybackMode::AlwaysExternal,
+            None => PlaybackMode::default(),
+        })
+}
+
+/// Parse `library_dirs` from a settings JSON object: non-string or blank
+/// entries are skipped individually.
+fn parse_library_dirs(object: &serde_json::Map<String, Value>) -> Vec<String> {
+    object
+        .get("library_dirs")
+        .and_then(decode_string_array)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|dir| dir.trim().to_string())
+        .filter(|dir| !dir.is_empty())
+        .collect()
+}
+
 #[must_use]
 #[expect(
     clippy::cast_possible_truncation,
     reason = "speed/volume prefs are f32 by design; the f64 JSON number is clamped right after"
-)]
-#[expect(
-    clippy::too_many_lines,
-    reason = "one field-migration line per settings key; splitting would scatter the per-field fallbacks; shrink tracked by the size-budget.toml ratchet (scripts/size-budget.py)"
 )]
 pub(crate) fn from_json_value(value: &Value) -> UserSettings {
     let Some(object) = value.as_object() else {
         return UserSettings::default();
     };
     let string = |key: &str| object.get(key).and_then(Value::as_str);
-    // Playback mode: parseable `playback_mode` wins; else migrate the
-    // legacy `embedded_player` boolean; else the default.
-    let legacy_embedded = object.get("embedded_player").and_then(Value::as_bool);
-    let playback_mode = string("playback_mode")
-        .and_then(PlaybackMode::parse)
-        .unwrap_or_else(|| match legacy_embedded {
-            Some(true) => PlaybackMode::IntegratedFallback,
-            Some(false) => PlaybackMode::AlwaysExternal,
-            None => PlaybackMode::default(),
-        });
+    let playback_mode = resolve_playback_mode(object);
     let optional = |key: &str| {
         string(key)
             .map(str::trim)
@@ -339,17 +355,7 @@ pub(crate) fn from_json_value(value: &Value) -> UserSettings {
             .and_then(|pixels| u32::try_from(pixels).ok())
             .and_then(valid_quality_cap),
         subtitle_lang: optional("subtitle_lang"),
-        library_dirs: object
-            .get("library_dirs")
-            .and_then(Value::as_array)
-            .map_or_default(|rows| {
-                rows.iter()
-                    .filter_map(Value::as_str)
-                    .map(str::trim)
-                    .filter(|dir| !dir.is_empty())
-                    .map(ToString::to_string)
-                    .collect()
-            }),
+        library_dirs: parse_library_dirs(object),
         ytdlp_bin: optional("ytdlp_bin"),
         tmdb_api_key: optional("tmdb_api_key"),
         vpn_iface: optional("vpn_iface"),

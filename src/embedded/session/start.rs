@@ -11,7 +11,7 @@ use tracing::debug;
 
 use super::super::magnet::parse_magnet;
 use super::super::pick::{FileChoiceError, TorrentFile, choose_file, chosen_file_blocked};
-use super::super::range::{CHUNK_BYTES, serve_connection};
+use super::super::range::{CHUNK_BYTES, RangeAuth, RangeServer, RangeServerConfig, ServedFile};
 use super::super::subtitle;
 use super::super::subtitle_pick::{
     SubtitleChoiceSource, derive_subtitle_pref, pick_from_ranked, prompt_for_subtitle_pick,
@@ -48,7 +48,6 @@ pub(super) fn start_embedded(
 ) -> Result<EmbeddedSession> {
     use std::io::IsTerminal as _;
     use std::sync::Arc;
-    use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::Duration;
 
     let MagnetPlayOptions {
@@ -347,46 +346,25 @@ pub(super) fn start_embedded(
     })?;
 
     let listener = std::net::TcpListener::bind("127.0.0.1:0").map_err(Error::Io)?;
-    listener.set_nonblocking(true).map_err(Error::Io)?;
     let port = listener.local_addr().map_err(Error::Io)?.port();
     let filename = PathBuf::from(&chosen.name).file_name().map_or_else(
         || "media".to_string(),
         |name| name.to_string_lossy().into_owned(),
     );
-    let url = format!(
-        "http://127.0.0.1:{port}/{}",
-        crate::search::percent_encode(&filename, false)
-    );
+    let auth = RangeAuth::for_loopback_port(port)?;
+    let url = auth.url(&filename);
     eprintln!("playr: streaming \"{filename}\" from the embedded torrent engine");
 
-    let shutdown = Arc::new(AtomicBool::new(false));
-    let server = {
-        let shutdown = Arc::clone(&shutdown);
-        let handle = handle.clone();
-        let torrent = Arc::clone(&torrent);
-        let file_id = chosen.id;
-        let file_len = chosen.len;
-        std::thread::spawn(move || {
-            while !shutdown.load(Ordering::Relaxed) {
-                match listener.accept() {
-                    Ok((stream, _)) => {
-                        let handle = handle.clone();
-                        let torrent = Arc::clone(&torrent);
-                        std::thread::spawn(move || {
-                            serve_connection(stream, &handle, &torrent, file_id, file_len);
-                        });
-                    }
-                    Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                        std::thread::sleep(Duration::from_millis(50));
-                    }
-                    Err(e) => {
-                        debug!(%e, "torrent range server accept failed");
-                        break;
-                    }
-                }
-            }
-        })
-    };
+    let server = RangeServer::spawn(
+        listener,
+        RangeServerConfig {
+            handle: handle.clone(),
+            torrent: Arc::clone(&torrent),
+            file: ServedFile::new(chosen.id, chosen.len),
+            auth: Arc::new(auth),
+        },
+    )
+    .map_err(Error::Io)?;
 
     Ok(EmbeddedSession {
         url,
@@ -400,7 +378,6 @@ pub(super) fn start_embedded(
         handle,
         session,
         torrent,
-        shutdown,
         server: Some(server),
     })
 }

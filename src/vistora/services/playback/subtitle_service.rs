@@ -94,10 +94,7 @@ pub(crate) fn convert_file_to_webvtt(path: &Path) -> Result<PathBuf> {
 /// engine's canonical parser (`embedded::subtitle::subtitle_lang_tag`,
 /// re-exported `pub(crate)` from `embedded.rs` for this caller).
 #[must_use]
-#[cfg_attr(
-    not(test),
-    allow(dead_code, reason = "used only by this module's unit tests")
-)]
+#[cfg(test)]
 pub(crate) fn subtitle_lang_tag_for(name: &str) -> Option<String> {
     crate::embedded::subtitle::subtitle_lang_tag(name)
 }

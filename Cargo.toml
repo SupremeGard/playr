@@ -43,10 +43,11 @@ required-features = ["vistora-tests"]
 # MSRV floor and retained unchanged after the raise to 1.100 in 1.9.0 —
 # see CHANGELOG): the 9.x line (and its transitive atoi 3 / newest
 # url/icu/uuid pins) declares rustc > 1.85, while 8.1.1 builds on 1.85 —
-# Cargo.lock additionally pins a few transitive versions (url,
-# encoding_rs, idna_adapter, darling, serde_with, uuid, parking_lot,
+# Cargo.lock additionally pins a few transitive versions
+# (encoding_rs, idna_adapter, darling, serde_with, uuid, parking_lot,
 # atoi, leaky-bucket) to the newest releases compatible with that
-# original 1.85 floor. Minimal features: no http-api server/client
+# original 1.85 floor; url is at 2.5.9 after the MSRV 1.100 raise
+# (RUSTSEC-2026-0592, issue #118). Minimal features: no http-api server/client
 # and no postgres; rust-tls gives HTTPS tracker announces without
 # linking OpenSSL. tokio is declared explicitly because the range
 # server bridges its async FileStream API via a runtime Handle.
@@ -100,6 +101,9 @@ gpui-kit = { version = "=0.13.0", optional = true }
 # must stay aligned with gpui-kit above.
 gpui-webview = { version = "=0.13.0", optional = true }
 wry = { version = "0.57.3", optional = true }
+# Per-session capability tokens for the loopback embedded range server
+# (issue #110): OS CSPRNG, already present transitively in Cargo.lock.
+getrandom = "0.4.4"
 # Profile PIN hashing (issue #58, Vistora only): RustCrypto Argon2id.
 # Pinned =0.6.0 (declares rust-version 1.85 in its registry metadata,
 # below this crate's 1.100 MSRV; verified with

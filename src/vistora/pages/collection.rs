@@ -84,17 +84,40 @@ fn delete_panel(
         )
 }
 
+/// Inputs for one member tile, bundled so the helper stays within
+/// the argument budget: the collection and member being tiled, the
+/// watchlisted predicate, and the shell-owned card/action handlers.
+struct MemberTileInputs<'a> {
+    /// Collection whose stored order decides Up/Down enablement.
+    collection: &'a Collection,
+    /// Member media being tiled.
+    member: &'a MediaRef,
+    /// Watchlisted predicate for the poster card toggle.
+    watchlisted: &'a dyn Fn(&str) -> bool,
+    /// Open-details handler for the poster card.
+    on_open: &'a OpenHandler,
+    /// Watchlist-toggle handler for the poster card.
+    on_toggle_watchlist: &'a WatchlistHandler,
+    /// Collection-action handler for Up/Down/Remove.
+    on_action: &'a CollectionActionHandler,
+}
+
 /// One member tile: its poster card plus Up/Down/Remove controls.
 /// Up/Down disable at the stored-order edges (the shell's move is a
 /// persisted no-op there, so nothing here can imply a move happened).
-fn member_tile(
-    collection: &Collection,
-    member: &MediaRef,
-    watchlisted: &dyn Fn(&str) -> bool,
-    on_open: OpenHandler,
-    on_toggle_watchlist: WatchlistHandler,
-    on_action: &CollectionActionHandler,
-) -> impl IntoElement {
+fn member_tile(inputs: &MemberTileInputs<'_>) -> impl IntoElement {
+    let MemberTileInputs {
+        collection,
+        member,
+        watchlisted,
+        on_open,
+        on_toggle_watchlist,
+        on_action,
+    } = inputs;
+    let (collection, member) = (*collection, *member);
+    let on_open = (*on_open).clone();
+    let on_toggle_watchlist = (*on_toggle_watchlist).clone();
+    let on_action = *on_action;
     let stored_index = collection.member_index(&member.id);
     let at_top = stored_index == Some(0);
     let at_bottom = stored_index.is_some_and(|index| index + 1 >= collection.members.len());
@@ -265,41 +288,27 @@ fn delete_section(
         .into_any_element()
 }
 
-/// Render the selected collection's detail view (`None` → not-found
-/// state with the way back; the shell clears the selection on delete,
-/// so this is only the stale-id surface).
-#[expect(
-    clippy::too_many_arguments,
-    reason = "collection detail render takes the collection/members DTOs, rename/delete targets, rename input, watchlisted predicate, and open/watchlist-toggle/CollectionAction handlers directly from its single shell call site (app.rs page dispatch); shrink tracked by the size-budget.toml ratchet (scripts/size-budget.py)"
-)]
-pub(crate) fn render(
+/// Back-to-library row above the header stack.
+fn back_row(on_action: &CollectionActionHandler) -> impl IntoElement {
+    let back = on_action.clone();
+    h_flex().child(
+        Button::new("collection-back")
+            .ghost()
+            .small()
+            .label("BACK TO LIBRARY")
+            .on_click(move |_, window, cx| {
+                back(CollectionAction::BackToLibrary, window, cx);
+            }),
+    )
+}
+
+/// Header stack: eyebrow, title (with the not-found fallback), and
+/// the member count when a collection is selected.
+fn header_block(
     collection: Option<&Collection>,
-    members: &[MediaRef],
-    rename_target: Option<&str>,
-    delete_target: Option<&str>,
-    rename_input: &Entity<InputState>,
-    watchlisted: &dyn Fn(&str) -> bool,
-    on_open: OpenHandler,
-    on_toggle_watchlist: WatchlistHandler,
-    on_action: &CollectionActionHandler,
+    member_count: usize,
     cx: &mut App,
 ) -> impl IntoElement {
-    let back = on_action.clone();
-    let mut page = v_flex().gap_4().p_6();
-    // B4 header stack (B7e): Back on its own row, then the amber
-    // eyebrow + title + count stack. The not-found branch keeps the
-    // same stack with the "Collection" fallback title and no count.
-    page = page.child(
-        h_flex().child(
-            Button::new("collection-back")
-                .ghost()
-                .small()
-                .label("BACK TO LIBRARY")
-                .on_click(move |_, window, cx| {
-                    back(CollectionAction::BackToLibrary, window, cx);
-                }),
-        ),
-    );
     let mut header = v_flex()
         .gap_1()
         .child(
@@ -325,10 +334,56 @@ pub(crate) fn render(
             div()
                 .text_sm()
                 .text_color(cx.theme().muted_foreground)
-                .child(member_count_label(members.len())),
+                .child(member_count_label(member_count)),
         );
     }
-    page = page.child(header);
+    header
+}
+
+/// Inputs for [`render`], bundled so the page entry point stays
+/// within the argument budget: the selected collection's resolved
+/// members and pending rename/delete state, the retained rename
+/// input, the watchlisted predicate, and the shell-owned handlers.
+pub(crate) struct CollectionRenderInputs<'a> {
+    /// Selected collection, if the id still resolves.
+    pub(crate) collection: Option<&'a Collection>,
+    /// Visible resolved members in curated order.
+    pub(crate) members: &'a [MediaRef],
+    /// Pending rename target id, if any.
+    pub(crate) rename_target: Option<&'a str>,
+    /// Pending delete-confirmation target id, if any.
+    pub(crate) delete_target: Option<&'a str>,
+    /// Retained rename field.
+    pub(crate) rename_input: &'a Entity<InputState>,
+    /// Watchlisted predicate for member cards.
+    pub(crate) watchlisted: &'a dyn Fn(&str) -> bool,
+    /// Open-details handler for member cards.
+    pub(crate) on_open: OpenHandler,
+    /// Watchlist-toggle handler for member cards.
+    pub(crate) on_toggle_watchlist: WatchlistHandler,
+    /// Collection-action handler.
+    pub(crate) on_action: &'a CollectionActionHandler,
+}
+
+/// Render the selected collection's detail view (`None` → not-found
+/// state with the way back; the shell clears the selection on delete,
+/// so this is only the stale-id surface).
+pub(crate) fn render(inputs: &CollectionRenderInputs<'_>, cx: &mut App) -> impl IntoElement {
+    let collection = inputs.collection;
+    let members = inputs.members;
+    let rename_target = inputs.rename_target;
+    let delete_target = inputs.delete_target;
+    let rename_input = inputs.rename_input;
+    let watchlisted = inputs.watchlisted;
+    let on_open = &inputs.on_open;
+    let on_toggle_watchlist = &inputs.on_toggle_watchlist;
+    let on_action = inputs.on_action;
+    let mut page = v_flex().gap_4().p_6();
+    // B4 header stack (B7e): Back on its own row, then the amber
+    // eyebrow + title + count stack. The not-found branch keeps the
+    // same stack with the "Collection" fallback title and no count.
+    page = page.child(back_row(on_action));
+    page = page.child(header_block(collection, members.len(), cx));
     let Some(collection) = collection else {
         return page.child(empty_state(
             "Collection not found",
@@ -379,14 +434,14 @@ pub(crate) fn render(
             .gap_3()
             .flex_wrap()
             .children(members.iter().map(|member| {
-                member_tile(
+                member_tile(&MemberTileInputs {
                     collection,
                     member,
                     watchlisted,
-                    on_open.clone(),
-                    on_toggle_watchlist.clone(),
+                    on_open,
+                    on_toggle_watchlist,
                     on_action,
-                )
+                })
                 .into_any_element()
             })),
     )

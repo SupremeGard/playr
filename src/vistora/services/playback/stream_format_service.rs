@@ -4,7 +4,7 @@
 //! every function here is safe on the UI thread and trivially unit-testable.
 //! The integrator still decides *where* a classified target is played:
 //!
-//! * [`EmbedCapability::Embeddable`] — load [`build_embed_html`] output in
+//! * [`EmbedCapability::Embeddable`] — load `build_embed_html` output in
 //!   the embedded web view and drive it through the `window.__vistora`
 //!   bridge.
 //! * [`EmbedCapability::ExternalOnly`] — hand the target to the external
@@ -57,7 +57,7 @@ pub(crate) enum EmbedCapability {
 }
 
 /// Extensions a browser `<video>`/`<audio>` element can play, assuming
-/// common codecs. `.m3u8` is included because [`build_embed_html`]
+/// common codecs. `.m3u8` is included because `build_embed_html`
 /// injects `hls.js` for it (native `HLS` also works in `Safari`).
 const EMBEDDABLE_EXTENSIONS: &[&str] = &[
     "aac", "flac", "m3u8", "m4a", "m4v", "mov", "mp3", "mp4", "oga", "ogg", "ogv", "opus", "wav",
@@ -115,7 +115,7 @@ const HLS_CDN_URL: &str = "https://cdnjs.cloudflare.com/ajax/libs/hls.js/1.5.13/
 /// The message body is exactly this string, with no payload. The host
 /// owns what fullscreen means (enter/exit) and must handle the message
 /// from its `IPC` handler; the page itself cannot enter OS fullscreen
-/// reliably. See [`build_embed_html`] for the full interaction contract.
+/// reliably. See `build_embed_html` for the full interaction contract.
 pub(crate) const IPC_FULLSCREEN: &str = "vistora-fullscreen";
 
 /// `IPC` message body posted by the embedded page (via `window.ipc.postMessage`,
@@ -124,7 +124,7 @@ pub(crate) const IPC_FULLSCREEN: &str = "vistora-fullscreen";
 ///
 /// The message body is exactly this string, with no payload. Mirroring
 /// the `GPUI` `Esc` behaviour, the host should exit fullscreen first if
-/// fullscreen, and otherwise leave the player. See [`build_embed_html`]
+/// fullscreen, and otherwise leave the player. See `build_embed_html`
 /// for the full interaction contract.
 pub(crate) const IPC_BACK: &str = "vistora-back";
 
@@ -254,7 +254,7 @@ pub(crate) fn known_container_token(target: &str) -> Option<String> {
 
 /// Whether `container` names a container a browser can play natively
 /// (or, for `.m3u8`, with the `hls.js` bootstrap from
-/// [`build_embed_html`]).
+/// `build_embed_html`).
 ///
 /// `container` may be a bare extension (`"mp4"`, `".MP4"`), a full path
 /// or URL (its extension is used, query and fragment stripped), or a
@@ -263,10 +263,7 @@ pub(crate) fn known_container_token(target: &str) -> Option<String> {
 /// judgement only; exotic codecs inside a playable container (for
 /// example `HEVC` in `.mov`) can still fail in a given browser.
 #[must_use]
-#[cfg_attr(
-    not(test),
-    allow(dead_code, reason = "used only by this module's unit tests")
-)]
+#[cfg(test)]
 pub(crate) fn is_browser_playable_container(container: &str) -> bool {
     container_extension(container).is_some_and(|ext| EMBEDDABLE_EXTENSIONS.contains(&ext.as_str()))
 }
@@ -274,7 +271,7 @@ pub(crate) fn is_browser_playable_container(container: &str) -> bool {
 /// The `MIME` type for a target's container, if it is a common one.
 ///
 /// `url` may equally be a local path or a bare extension/`MIME` type;
-/// the same normalisation as [`is_browser_playable_container`] applies.
+/// the same normalisation as `is_browser_playable_container` applies.
 /// Returns `None` for extensionless targets, web pages, magnets, and
 /// unrecognised extensions. External-only containers (for example
 /// `.mkv`) still map to their well-known type.
@@ -337,17 +334,14 @@ fn clamp_subtitle_size_percent(percent: u32) -> u32 {
     percent.clamp(50, 300)
 }
 
-/// [`build_embed_html`] without a subtitle track (unchanged output).
+/// `build_embed_html` without a subtitle track (unchanged output).
 #[must_use]
-#[cfg_attr(
-    not(test),
-    allow(dead_code, reason = "used only by this module's unit tests")
-)]
+#[cfg(test)]
 pub(crate) fn build_embed_html(title: &str, source_url: &str, mime: Option<&str>) -> String {
     build_embed_html_with_subtitles(title, source_url, mime, None)
 }
 
-/// Like [`build_embed_html`], plus an optional subtitle `<track>`:
+/// Like `build_embed_html`, plus an optional subtitle `<track>`:
 /// when `subtitle` is present the page gains a
 /// `<track kind="subtitles" … default>` inside the `<video>`, a
 /// `::cue` style rule (id `wx-sub-style`, seeded at the track's size
@@ -365,7 +359,7 @@ pub(crate) fn build_embed_html(title: &str, source_url: &str, mime: Option<&str>
 /// verifiable headlessly; manual GUI verification is a residual.
 ///
 /// `title`/`source_url`/`mime` are escaped exactly as in
-/// [`build_embed_html`]; the track's `src`/`srclang`/`label` are
+/// `build_embed_html`; the track's `src`/`srclang`/`label` are
 /// attribute-escaped the same way.
 #[must_use]
 pub(crate) fn build_embed_html_with_subtitles(

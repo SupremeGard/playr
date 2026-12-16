@@ -169,68 +169,96 @@ pub(crate) struct StatsSnapshot {
 ///   activity metrics).
 #[must_use]
 #[expect(
-    clippy::too_many_lines,
     clippy::cast_possible_truncation,
-    clippy::cast_sign_loss,
-    clippy::cast_precision_loss,
-    reason = "single-pass aggregation; the month offset is range-checked before indexing and percents are display-grade f64; shrink tracked by the size-budget.toml ratchet (scripts/size-budget.py)"
+    reason = "MONTHLY_WINDOW is a small positive constant"
 )]
 pub(crate) fn compute(history: &[HistoryItem], now_secs: u64) -> StatsSnapshot {
-    let mut snapshot = StatsSnapshot {
-        total_entries: history.len(),
-        ..StatsSnapshot::default()
-    };
-
     // Monthly skeleton: the 12 calendar months ending at now's month.
     let (now_year, now_month) = month_key(now_secs);
     let window_start = month_add(now_year, now_month, -(MONTHLY_WINDOW - 1));
     let monthly_keys: Vec<(i64, u32)> = (0..MONTHLY_WINDOW)
         .map(|offset| month_add(window_start.0, window_start.1, offset))
         .collect();
-    let mut monthly_counts = vec![0_u64; MONTHLY_WINDOW as usize];
-    let mut yearly_counts: BTreeMap<i64, u64> = BTreeMap::new();
-
-    // genre key (trimmed, lowercased) -> (first-seen display, count)
-    let mut genre_counts: HashMap<String, (String, u64)> = HashMap::new();
-    // normalized series title -> aggregation (BTreeMap: sorted output)
-    let mut series: BTreeMap<String, SeriesAgg> = BTreeMap::new();
-    // normalized title -> aggregation for most-watched
-    let mut most_watched: BTreeMap<String, MostWatchedAgg> = BTreeMap::new();
-    let mut unique_titles: HashSet<String> = HashSet::new();
-    let mut completion_sum = 0.0_f64;
-    let mut completion_entries = 0_u64;
-
+    let mut accumulator = ComputeAccumulator {
+        snapshot: StatsSnapshot {
+            total_entries: history.len(),
+            ..StatsSnapshot::default()
+        },
+        window_start,
+        monthly_keys,
+        monthly_counts: vec![0_u64; MONTHLY_WINDOW as usize],
+        yearly_counts: BTreeMap::new(),
+        // genre key (trimmed, lowercased) -> (first-seen display, count)
+        genre_counts: HashMap::new(),
+        // normalized series title -> aggregation (BTreeMap: sorted output)
+        series: BTreeMap::new(),
+        // normalized title -> aggregation for most-watched
+        most_watched: BTreeMap::new(),
+        unique_titles: HashSet::new(),
+        completion_sum: 0.0_f64,
+        completion_entries: 0_u64,
+    };
     for item in history {
-        snapshot.total_watched_secs = snapshot
+        accumulator.accumulate(item, now_secs);
+    }
+    accumulator.finish()
+}
+
+/// Mutable aggregation state while scanning [`compute`].
+struct ComputeAccumulator {
+    snapshot: StatsSnapshot,
+    window_start: (i64, u32),
+    monthly_keys: Vec<(i64, u32)>,
+    monthly_counts: Vec<u64>,
+    yearly_counts: BTreeMap<i64, u64>,
+    genre_counts: HashMap<String, (String, u64)>,
+    series: BTreeMap<String, SeriesAgg>,
+    most_watched: BTreeMap<String, MostWatchedAgg>,
+    unique_titles: HashSet<String>,
+    completion_sum: f64,
+    completion_entries: u64,
+}
+
+impl ComputeAccumulator {
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::cast_precision_loss,
+        reason = "single-pass aggregation; the month offset is range-checked before indexing and percents are display-grade f64"
+    )]
+    fn accumulate(&mut self, item: &HistoryItem, now_secs: u64) {
+        self.snapshot.total_watched_secs = self
+            .snapshot
             .total_watched_secs
             .saturating_add(item.watched_secs);
         if item.play_count > 0 {
-            snapshot.tracked_entries += 1;
-            snapshot.total_plays_tracked = snapshot
+            self.snapshot.tracked_entries += 1;
+            self.snapshot.total_plays_tracked = self
+                .snapshot
                 .total_plays_tracked
                 .saturating_add(u64::from(item.play_count));
         } else {
-            snapshot.untracked_entries += 1;
+            self.snapshot.untracked_entries += 1;
         }
 
         let completed = history_item_is_completed(item);
         if completed {
             if item.kind == MediaKind::Episode {
-                snapshot.episodes_completed += 1;
+                self.snapshot.episodes_completed += 1;
             } else {
-                snapshot.movies_completed += 1;
+                self.snapshot.movies_completed += 1;
             }
         }
 
         if let Some(duration) = item.duration_secs.filter(|duration| *duration > 0) {
             let watched = item.watched_secs.min(duration);
-            completion_sum += watched as f64 / duration as f64 * 100.0;
-            completion_entries += 1;
+            self.completion_sum += watched as f64 / duration as f64 * 100.0;
+            self.completion_entries += 1;
         }
 
         let normalized_title = crate::util::normalize(&item.title);
         if !normalized_title.is_empty() {
-            unique_titles.insert(normalized_title.clone());
+            self.unique_titles.insert(normalized_title.clone());
         }
 
         // Genres: distinct per entry (case-insensitive), weighted by
@@ -246,7 +274,8 @@ pub(crate) fn compute(history: &[HistoryItem], now_secs: u64) -> StatsSnapshot {
             if !seen_genres.insert(key.clone()) {
                 continue;
             }
-            let entry = genre_counts
+            let entry = self
+                .genre_counts
                 .entry(key)
                 .or_insert_with(|| (trimmed.to_string(), 0));
             entry.1 = entry.1.saturating_add(weight);
@@ -256,21 +285,21 @@ pub(crate) fn compute(history: &[HistoryItem], now_secs: u64) -> StatsSnapshot {
         // rows have no honest bucket.
         if item.played_at <= now_secs {
             let (year, month, _) = civil_from_unix_secs(item.played_at);
-            let year_count = yearly_counts.entry(year).or_insert(0);
+            let year_count = self.yearly_counts.entry(year).or_insert(0);
             *year_count = year_count.saturating_add(1);
-            let offset = months_between(window_start, (year, month));
+            let offset = months_between(self.window_start, (year, month));
             if (0..MONTHLY_WINDOW).contains(&offset) {
-                let bucket = &mut monthly_counts[offset as usize];
+                let bucket = &mut self.monthly_counts[offset as usize];
                 *bucket = bucket.saturating_add(1);
             }
         }
 
         if normalized_title.is_empty() {
-            continue;
+            return;
         }
 
         if item.kind == MediaKind::Episode {
-            let agg = series.entry(normalized_title.clone()).or_default();
+            let agg = self.series.entry(normalized_title.clone()).or_default();
             if item.played_at > agg.display_played_at
                 || (item.played_at == agg.display_played_at && item.title < agg.display_title)
             {
@@ -283,7 +312,7 @@ pub(crate) fn compute(history: &[HistoryItem], now_secs: u64) -> StatsSnapshot {
         }
 
         if item.play_count > 0 {
-            let agg = most_watched.entry(normalized_title).or_default();
+            let agg = self.most_watched.entry(normalized_title).or_default();
             agg.plays = agg.plays.saturating_add(u64::from(item.play_count));
             if item.play_count > agg.best_play_count
                 || (item.play_count == agg.best_play_count && item.title < agg.display_title)
@@ -294,58 +323,65 @@ pub(crate) fn compute(history: &[HistoryItem], now_secs: u64) -> StatsSnapshot {
         }
     }
 
-    snapshot.unique_titles_played = unique_titles.len();
-    snapshot.series_in_progress = series
-        .into_values()
-        .filter(|agg| agg.in_progress)
-        .map(|agg| agg.display_title)
-        .collect();
+    #[expect(clippy::cast_precision_loss, reason = "percents are display-grade f64")]
+    fn finish(self) -> StatsSnapshot {
+        let mut snapshot = self.snapshot;
+        snapshot.unique_titles_played = self.unique_titles.len();
+        snapshot.series_in_progress = self
+            .series
+            .into_values()
+            .filter(|agg| agg.in_progress)
+            .map(|agg| agg.display_title)
+            .collect();
 
-    let mut genres: Vec<(String, u64)> = genre_counts.into_values().collect();
-    genres.sort_by(|left, right| right.1.cmp(&left.1).then_with(|| left.0.cmp(&right.0)));
-    genres.truncate(TOP_CAP);
-    snapshot.top_genres = genres;
+        let mut genres: Vec<(String, u64)> = self.genre_counts.into_values().collect();
+        genres.sort_by(|left, right| right.1.cmp(&left.1).then_with(|| left.0.cmp(&right.0)));
+        genres.truncate(TOP_CAP);
+        snapshot.top_genres = genres;
 
-    snapshot.monthly_activity = monthly_keys
-        .into_iter()
-        .zip(monthly_counts)
-        .map(|((year, month), count)| ActivityBucket {
-            label: format!("{year:04}-{month:02}"),
-            count,
-        })
-        .collect();
-    snapshot.yearly_activity = yearly_counts
-        .into_iter()
-        .map(|(year, count)| ActivityBucket {
-            label: format!("{year:04}"),
-            count,
-        })
-        .collect();
+        snapshot.monthly_activity = self
+            .monthly_keys
+            .into_iter()
+            .zip(self.monthly_counts)
+            .map(|((year, month), count)| ActivityBucket {
+                label: format!("{year:04}-{month:02}"),
+                count,
+            })
+            .collect();
+        snapshot.yearly_activity = self
+            .yearly_counts
+            .into_iter()
+            .map(|(year, count)| ActivityBucket {
+                label: format!("{year:04}"),
+                count,
+            })
+            .collect();
 
-    snapshot.avg_completion_pct = if completion_entries > 0 {
-        Some(completion_sum / completion_entries as f64)
-    } else {
-        None
-    };
+        snapshot.avg_completion_pct = if self.completion_entries > 0 {
+            Some(self.completion_sum / self.completion_entries as f64)
+        } else {
+            None
+        };
 
-    let mut ranked: Vec<(String, MostWatchedAgg)> = most_watched.into_iter().collect();
-    ranked.sort_by(|left, right| {
-        right
-            .1
-            .plays
-            .cmp(&left.1.plays)
-            .then_with(|| left.0.cmp(&right.0))
-    });
-    ranked.truncate(TOP_CAP);
-    snapshot.most_watched = ranked
-        .into_iter()
-        .map(|(_, agg)| MostWatchedTitle {
-            title: agg.display_title,
-            play_count: u32::try_from(agg.plays).unwrap_or(u32::MAX),
-        })
-        .collect();
+        let mut ranked: Vec<(String, MostWatchedAgg)> = self.most_watched.into_iter().collect();
+        ranked.sort_by(|left, right| {
+            right
+                .1
+                .plays
+                .cmp(&left.1.plays)
+                .then_with(|| left.0.cmp(&right.0))
+        });
+        ranked.truncate(TOP_CAP);
+        snapshot.most_watched = ranked
+            .into_iter()
+            .map(|(_, agg)| MostWatchedTitle {
+                title: agg.display_title,
+                play_count: u32::try_from(agg.plays).unwrap_or(u32::MAX),
+            })
+            .collect();
 
-    snapshot
+        snapshot
+    }
 }
 
 /// Per-series aggregation while scanning (see [`compute`]).

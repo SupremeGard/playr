@@ -154,12 +154,46 @@ fn to_json(item: &WatchlistItem) -> Value {
 
 /// Whether `id` is watchlisted in `ctx`'s profile.
 #[must_use]
-#[cfg_attr(
-    not(test),
-    allow(dead_code, reason = "used only by this module's unit tests")
-)]
+#[cfg(test)]
 pub(crate) fn contains(ctx: &ProfileContext, id: &str) -> bool {
     list(ctx).iter().any(|item| item.id == id)
+}
+
+/// One queued watchlist mutation (issue #112): `Add` carries the
+/// snapshot captured on the UI thread; `Remove` names the id.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum WatchlistChange {
+    Add(WatchlistItem),
+    Remove(String),
+}
+
+fn apply_changes_to_items(items: &mut Vec<WatchlistItem>, changes: &[WatchlistChange]) {
+    for change in changes {
+        match change {
+            WatchlistChange::Add(item) => {
+                if !items.iter().any(|existing| existing.id == item.id) {
+                    items.push(item.clone());
+                }
+            }
+            WatchlistChange::Remove(id) => {
+                items.retain(|existing| existing.id != id.as_str());
+            }
+        }
+    }
+}
+
+/// Apply a batch of queued watchlist mutations in order with one
+/// atomic load/save (issue #112). The full persisted list — including
+/// rows hidden from display by moderation — is preserved: each change
+/// only touches its own id.
+///
+/// # Errors
+/// Those of [`list`]'s containment guard and [`save_to`].
+pub(crate) fn apply_changes(ctx: &ProfileContext, changes: &[WatchlistChange]) -> Result<()> {
+    let path = guarded_profile_path(ctx, FILE_NAME)?;
+    let mut items = list_from(&path);
+    apply_changes_to_items(&mut items, changes);
+    save_to(&path, &items)
 }
 
 /// Add `media` (no-op when already saved). Committed to disk immediately.
@@ -168,13 +202,9 @@ pub(crate) fn contains(ctx: &ProfileContext, id: &str) -> bool {
 /// `ServiceError::Containment` when profile containment refuses the
 /// path, or `ServiceError::Io` / `ServiceError::Json` when the file
 /// cannot be written.
+#[cfg(test)]
 pub(crate) fn add(ctx: &ProfileContext, media: &MediaRef) -> Result<()> {
-    let mut items = list(ctx);
-    if items.iter().any(|item| item.id == media.id) {
-        return Ok(());
-    }
-    items.push(WatchlistItem::from(media));
-    save(ctx, &items)
+    apply_changes(ctx, &[WatchlistChange::Add(WatchlistItem::from(media))])
 }
 
 /// Remove the entry with `id`.
@@ -183,14 +213,9 @@ pub(crate) fn add(ctx: &ProfileContext, media: &MediaRef) -> Result<()> {
 /// `ServiceError::Containment` when profile containment refuses the
 /// path, or `ServiceError::Io` / `ServiceError::Json` when the file
 /// cannot be written.
+#[cfg(test)]
 pub(crate) fn remove(ctx: &ProfileContext, id: &str) -> Result<()> {
-    let mut items = list(ctx);
-    items.retain(|item| item.id != id);
-    save(ctx, &items)
-}
-
-fn save(ctx: &ProfileContext, items: &[WatchlistItem]) -> Result<()> {
-    save_to(&ctx.path(FILE_NAME), items)
+    apply_changes(ctx, &[WatchlistChange::Remove(id.to_string())])
 }
 
 /// Write `items` to `path` atomically (unique O_EXCL temp + rename,
@@ -325,6 +350,73 @@ mod tests {
         remove(&ctx, "sintel").expect("remove ctx");
         assert!(!contains(&ctx, "sintel"));
         assert_eq!(list(&ctx), [] as [WatchlistItem; 0]);
+    }
+
+    #[test]
+    fn apply_changes_preserves_unrelated_rows_and_ends_at_latest_intent() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let _state_home = StateHomeGuard::set(dir.path());
+        let ctx = ProfileContext::from_validated_slug(Some("alice".to_string()));
+        let existing = WatchlistItem {
+            id: "hidden".to_string(),
+            title: "Hidden Existing".to_string(),
+            kind_label: "movie".to_string(),
+            kind: MediaKind::Movie,
+            year: Some(2000),
+            play_target: None,
+            added_at: 1,
+        };
+        let alice = MediaRef {
+            id: "alice".to_string(),
+            title: "Alice".to_string(),
+            kind: MediaKind::Movie,
+            ..MediaRef::default()
+        };
+        let bob = MediaRef {
+            id: "bob".to_string(),
+            title: "Bob".to_string(),
+            kind: MediaKind::Movie,
+            ..MediaRef::default()
+        };
+        save_to(&ctx.path(FILE_NAME), std::slice::from_ref(&existing)).expect("seed");
+        let bob_item = WatchlistItem::from(&bob);
+        apply_changes(
+            &ctx,
+            &[
+                WatchlistChange::Add(WatchlistItem::from(&alice)),
+                WatchlistChange::Add(bob_item.clone()),
+                WatchlistChange::Remove("alice".to_string()),
+            ],
+        )
+        .expect("apply batch");
+        let loaded = list(&ctx);
+        assert_eq!(
+            loaded,
+            vec![existing, bob_item],
+            "unrelated hidden row is preserved and add+remove ends at the latest intent"
+        );
+    }
+
+    #[test]
+    fn apply_changes_keeps_named_profiles_isolated() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let _state_home = StateHomeGuard::set(dir.path());
+        let alice_ctx = ProfileContext::from_validated_slug(Some("alice".to_string()));
+        let bob_ctx = ProfileContext::from_validated_slug(Some("bob".to_string()));
+        let media = MediaRef {
+            id: "shared-id".to_string(),
+            title: "Shared".to_string(),
+            kind: MediaKind::Movie,
+            ..MediaRef::default()
+        };
+        apply_changes(
+            &alice_ctx,
+            &[WatchlistChange::Add(WatchlistItem::from(&media))],
+        )
+        .expect("alice add");
+        assert!(contains(&alice_ctx, "shared-id"));
+        assert!(!contains(&bob_ctx, "shared-id"));
+        assert_eq!(list(&bob_ctx), [] as [WatchlistItem; 0]);
     }
 
     #[cfg(unix)]

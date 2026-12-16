@@ -36,10 +36,14 @@ You are a senior Rust engineer working in a single-crate repo: `playr` (CLI/libr
 - Vistora uses GPUI via `gpui-kit =0.13.0` (pinned, pre-release) and an embedded WebView player (wry). Linux forces X11/XWayland.
 - Layout: pages are presentational; backend work lives in `src/vistora/services/*`; decisions are pure functions.
 - Key files:
-  - `src/vistora/app.rs` (about 7.8k lines, shrinking as #84 slices land; do NOT make it bigger)
-  - `src/vistora/pages/*`, `src/vistora/components/*`, `src/vistora/theme.rs`
-  - `src/vistora/services/{history_service,search_recents,stats_service,artwork_service,metadata_service}.rs`,
-    `src/vistora/services/library_service/` (folder module; its `index.rs` is re-exported as `services::library_index`)
+  - `src/vistora/app.rs` (`VistoraView` shell; production size is ratcheted in `size-budget.toml` under #126 — keep changes minimal and move logic into helpers/services; do NOT make it bigger)
+  - `src/vistora/pages/*`, `src/vistora/components/*`, `src/vistora/theme.rs`,
+    `src/vistora/state/` (extracted `*_state.rs` cluster controllers)
+  - Services are grouped into capability folders under `src/vistora/services/` (`catalog/`, `library/`, `metadata/`, `personalization/`, `playback/`, `profile/`, `system/`), with compatibility aliases in `services/mod.rs`; key paths include:
+    - `src/vistora/services/personalization/{history_service,stats_service,watchlist_service,collections_service}.rs`
+    - `src/vistora/services/catalog/search_recents.rs`
+    - `src/vistora/services/metadata/artwork_service.rs` and `src/vistora/services/metadata/metadata_service/` (folder module)
+    - `src/vistora/services/library/library_service/` (folder module; its `index.rs` is re-exported as `services::library_index`)
   - `src/release.rs` (`release::parse`)
 - JSON state is hand-built via `from_json_value` and sanitizers, written atomically (O_EXCL temp + rename). Corrupt files are quarantined.
 
