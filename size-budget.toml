@@ -6,7 +6,7 @@
 
 [[file]]
 path = "src/vistora/app.rs"
-max_lines = 5308
+max_lines = 5259
 issue = 84
 
 [[file]]
@@ -150,7 +150,7 @@ issue = 84
 [[function]]
 path = "src/vistora/app.rs"
 name = "handle_collection_action"
-max_lines = 121
+max_lines = 116
 issue = 84
 
 [[function]]

@@ -23,7 +23,8 @@ use gpui_kit::{
 use gpui_kit::{InteractiveElement as _, StatefulInteractiveElement as _};
 
 use super::collections_state::{
-    CollectionSummariesCache, CollectionsState, collection_summaries, resolve_collection_members,
+    CollectionsState, collection_summaries, member_moved_message, member_removed_message,
+    member_toggle_message, pool_index, rating_outcome, resolve_collection_members,
 };
 use super::components;
 use super::components::collections::CollectionSummary;
@@ -87,7 +88,7 @@ use super::settings_form_state::{
     SettingsFormState, store_subtitle_delay_pref, store_subtitle_size_pref,
 };
 use super::trending_state::TrendingState;
-use super::watchlist_state::WatchlistState;
+use super::watchlist_state::{WatchlistState, watchlist_toggle_message};
 
 /// Process-wide sequence for embedded-player HTML files: every play
 /// claims the next value (mirrors `artwork_service::TEMP_COUNTER`), so
@@ -313,11 +314,6 @@ pub struct VistoraView {
     /// focus/open/close and command-execution methods stay on the
     /// shell for now).
     pub(crate) palette_ctl: PaletteShellState,
-    /// Tracked scroll handle for the `page-scroll` container
-    /// (issue #80 B7f): cloned into the Settings render so its frame
-    /// pills can scroll retained rows into view via `ScrollAnchor`.
-    page_scroll: gpui_kit::ScrollHandle,
-
     /// Details-cluster state (issue #84 slice 11: extracted
     /// verbatim from this view; GPUI-spawning details/episodes
     /// fetch methods stay on the shell for now).
@@ -1155,7 +1151,6 @@ impl VistoraView {
                 palette_prior_focus: None,
                 notifications_open: false,
             },
-            page_scroll: gpui_kit::ScrollHandle::new(),
             details_ctl: DetailsState {
                 selected: None,
                 selected_resume_positions: std::collections::HashMap::new(),
@@ -1202,6 +1197,7 @@ impl VistoraView {
                 settings_backup_path: settings_inputs.backup_path,
                 storage_confirm: None,
                 storage_message: None,
+                page_scroll: gpui_kit::ScrollHandle::new(),
             },
             player_ctl: PlayerShellState {
                 ui: PlayerUiState::default(),
@@ -2134,12 +2130,7 @@ impl VistoraView {
         let Some(ctx) = self.profile_ctx().cloned() else {
             return;
         };
-        let result = if self
-            .watchlist_ctl
-            .watchlist
-            .iter()
-            .any(|item| item.id == media.id)
-        {
+        let result = if self.watchlist_ctl.contains(&media.id) {
             watchlist_service::remove(&ctx, &media.id)
         } else {
             watchlist_service::add(&ctx, media)
@@ -2151,18 +2142,8 @@ impl VistoraView {
                         watchlist_service::list(&ctx),
                         self.profiles_ctl.visibility,
                     ));
-                self.set_status(
-                    if self
-                        .watchlist_ctl
-                        .watchlist
-                        .iter()
-                        .any(|i| i.id == media.id)
-                    {
-                        format!("Saved “{}” to your watchlist", media.title)
-                    } else {
-                        format!("Removed “{}” from your watchlist", media.title)
-                    },
-                );
+                let present_after = self.watchlist_ctl.contains(&media.id);
+                self.set_status(watchlist_toggle_message(&media.title, present_after));
             }
             Err(error) => {
                 self.set_status_error(format!("Couldn’t update watchlist: {error}"));
@@ -2200,7 +2181,8 @@ impl VistoraView {
             return;
         };
         let current = ratings_service::rating_for(&self.collections_ctl.ratings, media);
-        let result: super::services::error::Result<()> = if current == Some(value) {
+        let outcome = rating_outcome(current, value);
+        let result: super::services::error::Result<()> = if outcome.clears() {
             ratings_service::clear(&ctx, media)
         } else {
             ratings_service::set(&ctx, media, value).map(|_| ())
@@ -2208,16 +2190,7 @@ impl VistoraView {
         match result {
             Ok(()) => {
                 self.reload_ratings(&ctx);
-                self.set_status(if current == Some(value) {
-                    format!("Removed your rating for “{}”", media.title)
-                } else if value == RatingValue::Like {
-                    format!(
-                        "Liked “{}” — similar titles will be recommended",
-                        media.title
-                    )
-                } else {
-                    format!("Marked “{}” as not recommended", media.title)
-                });
+                self.set_status(outcome.message(&media.title));
             }
             Err(error) => {
                 self.set_status_error(format!("Couldn’t update your rating: {error}"));
@@ -2228,26 +2201,21 @@ impl VistoraView {
 
     /// Id → pool-ref index over every already display-filtered vec
     /// the shell holds (issue #59), first pool wins (library first:
-    /// local artwork precedence). Built per render only by callers
-    /// that need collection resolution.
+    /// local artwork precedence). Thin shell dispatcher over the
+    /// collections controller's `pool_index` (#84); built per render
+    /// only by callers that need collection resolution.
     fn collection_pool_index(&self) -> std::collections::HashMap<&str, &MediaRef> {
-        let mut index = std::collections::HashMap::new();
-        for pool in [
-            &self.library_ctl.library,
-            &self.trending_ctl.trending_movies,
-            &self.trending_ctl.trending_tv,
-            &self.trending_ctl.popular_movies,
-            &self.trending_ctl.popular_tv,
-            &self.search_ctl.results,
-        ] {
-            for media in pool {
-                index.entry(media.id.as_str()).or_insert(media);
-            }
-        }
-        for media in self.explore_ctl.explore_catalog.items() {
-            index.entry(media.id.as_str()).or_insert(media);
-        }
-        index
+        pool_index(
+            &[
+                &self.library_ctl.library,
+                &self.trending_ctl.trending_movies,
+                &self.trending_ctl.trending_tv,
+                &self.trending_ctl.popular_movies,
+                &self.trending_ctl.popular_tv,
+                &self.search_ctl.results,
+            ],
+            self.explore_ctl.explore_catalog.items(),
+        )
     }
 
     /// Home/Library collection cards for the current state (issue
@@ -2258,21 +2226,13 @@ impl VistoraView {
         if self.collections_ctl.collections.is_empty() {
             return Vec::new();
         }
-        if let Some(hit) = self
-            .collections_ctl
-            .summaries_cache
-            .borrow()
-            .as_ref()
-            .filter(|cache| {
-                cache.is_current(
-                    self.collections_ctl.collections_rev,
-                    self.watchlist_ctl.watchlist_rev,
-                    self.library_ctl.pool_rev,
-                    visibility,
-                )
-            })
+        let (watchlist_rev, pool_rev) =
+            (self.watchlist_ctl.watchlist_rev, self.library_ctl.pool_rev);
+        if let Some(hit) =
+            self.collections_ctl
+                .cached_summaries(watchlist_rev, pool_rev, visibility)
         {
-            return hit.summaries.clone();
+            return hit;
         }
         let summaries = collection_summaries(
             &self.collections_ctl.collections,
@@ -2280,13 +2240,8 @@ impl VistoraView {
             &self.watchlist_ctl.watchlist,
             visibility,
         );
-        *self.collections_ctl.summaries_cache.borrow_mut() = Some(CollectionSummariesCache {
-            collections_rev: self.collections_ctl.collections_rev,
-            watchlist_rev: self.watchlist_ctl.watchlist_rev,
-            pool_rev: self.library_ctl.pool_rev,
-            visibility,
-            summaries: summaries.clone(),
-        });
+        self.collections_ctl
+            .remember_summaries(watchlist_rev, pool_rev, visibility, &summaries);
         summaries
     }
 
@@ -2314,7 +2269,6 @@ impl VistoraView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        use collections_service::MoveDirection;
         use components::collections::CollectionAction;
         if self.profiles_ctl.pin_locked() {
             self.set_status("Unlock the profile PIN first");
@@ -2344,11 +2298,11 @@ impl VistoraView {
                     Ok(collection) => {
                         let added = collection.contains_member(&media.id);
                         self.reload_collections(&ctx);
-                        self.set_status(if added {
-                            format!("Added “{}” to “{}”", media.title, collection.name)
-                        } else {
-                            format!("Removed “{}” from “{}”", media.title, collection.name)
-                        });
+                        self.set_status(member_toggle_message(
+                            &media.title,
+                            &collection.name,
+                            added,
+                        ));
                     }
                     Err(message) => self.set_status_error(message.to_string()),
                 }
@@ -2407,7 +2361,7 @@ impl VistoraView {
                 match collections_service::remove_member(&ctx, &collection_id, &member_id) {
                     Ok(collection) => {
                         self.reload_collections(&ctx);
-                        self.set_status(format!("Removed “{title}” from “{}”", collection.name));
+                        self.set_status(member_removed_message(&title, &collection.name));
                     }
                     Err(message) => self.set_status_error(message.to_string()),
                 }
@@ -2423,11 +2377,7 @@ impl VistoraView {
                 {
                     Ok(collection) => {
                         self.reload_collections(&ctx);
-                        let verb = match direction {
-                            MoveDirection::Up => "up",
-                            MoveDirection::Down => "down",
-                        };
-                        self.set_status(format!("Moved “{title}” {verb} in “{}”", collection.name));
+                        self.set_status(member_moved_message(&title, direction, &collection.name));
                     }
                     Err(message) => self.set_status_error(message.to_string()),
                 }
@@ -2505,9 +2455,7 @@ impl VistoraView {
         collection_id: &str,
         cx: &mut Context<Self>,
     ) {
-        if self.collections_ctl.collection_delete_target.as_deref() == Some(collection_id) {
-            let name = collection_name_lookup(&self.collections_ctl.collections, collection_id)
-                .unwrap_or_default();
+        if let Some(confirmation) = self.collections_ctl.delete_confirmation(collection_id) {
             match collections_service::delete(ctx, collection_id) {
                 Ok(()) => {
                     self.collections_ctl.collection_delete_target = None;
@@ -2516,13 +2464,12 @@ impl VistoraView {
                     {
                         self.collections_ctl.collection_rename_target = None;
                     }
-                    let was_selected =
-                        self.collections_ctl.selected_collection.as_deref() == Some(collection_id);
                     self.reload_collections(ctx);
                     self.set_status(format!(
-                        "Deleted collection “{name}” — its titles were not deleted"
+                        "Deleted collection “{}” — its titles were not deleted",
+                        confirmation.name
                     ));
-                    if was_selected {
+                    if confirmation.was_selected {
                         self.collections_ctl.selected_collection = None;
                         self.navigate_to_page(Page::Library, cx);
                     }
@@ -5310,7 +5257,7 @@ impl VistoraView {
             handlers.cycle_subtitle_size.clone(),
             handlers.subtitle_delay_down.clone(),
             handlers.subtitle_delay_up.clone(),
-            self.page_scroll.clone(),
+            self.settings_ctl.page_scroll.clone(),
             handlers.select_page.clone(),
             cx,
         )
@@ -6981,7 +6928,7 @@ impl Render for VistoraView {
                                 .min_w_0()
                                 .min_h_0()
                                 .overflow_scroll()
-                                .track_scroll(&self.page_scroll)
+                                .track_scroll(&self.settings_ctl.page_scroll)
                                 .child(content),
                         ),
                 )
