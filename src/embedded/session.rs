@@ -93,7 +93,7 @@ fn restrict_dir_perms(dir: &std::path::Path) {
 /// What a magnet play produced that the caller may persist: the
 /// playback position reported by the player (for `--continue`
 /// resume) and the remembered explicit subtitle preference derived
-/// for this play (see [`derive_subtitle_pref`]), when the user's
+/// for this play (see [`super::subtitle_pick::derive_subtitle_pref`]), when the user's
 /// choice is generalizable to later plays of the same title.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct EmbeddedOutcome {

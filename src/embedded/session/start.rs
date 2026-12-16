@@ -13,11 +13,11 @@ use super::super::magnet::parse_magnet;
 use super::super::pick::{choose_file, chosen_file_blocked, FileChoiceError, TorrentFile};
 use super::super::range::{serve_connection, CHUNK_BYTES};
 use super::super::subtitle;
-use super::super::vpn::ensure_vpn;
-use super::super::{
+use super::super::subtitle_pick::{
     derive_subtitle_pref, pick_from_ranked, prompt_for_subtitle_pick, serve_subtitle_index,
     SubtitleChoiceSource,
 };
+use super::super::vpn::ensure_vpn;
 use super::{
     restrict_dir_perms, session_dir, EmbeddedSession, MagnetPlayOptions, MAX_SUBTITLE_BYTES,
     METADATA_TIMEOUT_SECS, SUBTITLE_TIMEOUT_SECS,
