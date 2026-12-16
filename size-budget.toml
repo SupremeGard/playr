@@ -476,15 +476,14 @@ max_args = 11
 issue = 109
 
 [[function]]
-path = "src/vistora/services/recommender.rs"
+path = "src/vistora/services/recommender/rank.rs"
 name = "categorize"
 max_args = 6
 issue = 98
 
 [[function]]
-path = "src/vistora/services/recommender.rs"
+path = "src/vistora/services/recommender/rank.rs"
 name = "recommend"
-max_lines = 173
 max_args = 6
 issue = 98
 

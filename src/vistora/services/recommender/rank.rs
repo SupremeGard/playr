@@ -1,108 +1,12 @@
-//! Local, explainable recommender (issues #30, #65): a pure function
-//! over data the Home page already holds. No ML dependency, no
-//! network, nothing leaves the machine — inputs are in-memory signals
-//! and candidate [`MediaRef`]s, outputs are ranked with plain-English
-//! reasons.
-//!
-//! # Input contract (moderation guard lives here too, issue #65)
-//!
-//! `recommend` takes a mandatory `policy`
-//! ([`VisibilityPolicy`](super::visibility_service::VisibilityPolicy),
-//! the typed display-moderation policy whose env-derived override
-//! the shell captures) applied to **every** candidate before any
-//! scoring — including Continue-Your-Series episodes — so a
-//! judgement-blocked title in a raw pool can never be recommended
-//! even with perfect genre overlap. The policy is fail-closed:
-//! candidates failing it are dropped. Home passes the same policy
-//! the shell uses for every other row; the pools Home hands over
-//! are already display-filtered upstream, making this defense in
-//! depth rather than the only line. Watched/watchlisted/liked
-//! titles are excluded by the recommender itself (by id, TMDB id,
-//! or normalized title), and disliked titles are always excluded
-//! the same way.
-//!
-//! # Scoring (deterministic, documented)
-//!
-//! - `weighted_profile_overlap`: sum over positive signals of shared
-//!   genres (deduped per signal, trimmed + case-insensitive) against
-//!   the candidate's *effective* genres (see dislikes below). History
-//!   signals weigh by rewatch count: `weight = min(play_count, 3)`,
-//!   with `play_count == 0` (legacy untracked entries) weighing 1.
-//!   Episode history signals group by series (normalized title) and
-//!   count **once** per series, with the group's max weight, unioned
-//!   genres, and most recent `played_at`. Watchlist and liked signals
-//!   weigh 1 each.
-//! - `anchor_overlap`: the largest single (effective) history-signal
-//!   overlap; that signal's title is the "because you watched"
-//!   anchor. Anchor ties break by overlap desc, weight desc,
-//!   `played_at` desc, title asc.
-//! - `score = weighted_profile_overlap * 10 + anchor_overlap * 5 +
-//!   same_kind_bonus` (3 when any history signal's kind family
-//!   matches the candidate's), plus a flat `CONTINUE_BONUS` (50) for
-//!   Continue-Your-Series picks. Year proximity is not scored.
-//! - Recency is a **tie-break only** (no decay): within a category,
-//!   sort is `(score desc, recency desc, title asc, id asc)` where a
-//!   candidate's recency is the max `played_at` among the effective
-//!   history signals sharing a genre with it (the series' latest
-//!   episode for Continue picks; 0 when none).
-//!
-//! Dislikes (issue #65): a disliked *title* is hard-excluded always.
-//! A disliked title's *genres* contribute zero: the candidate's
-//! effective genres are its genres minus every disliked genre, so a
-//! candidate whose only overlap was a disliked genre drops, while a
-//! candidate also matching a liked/watched genre survives on that
-//! evidence alone. Continue-Your-Series picks are exempt from the
-//! genre rule (series affinity is their evidence, not genre
-//! overlap) but never from `policy`, dislike-title, watched-episode,
-//! or watchlist exclusion.
-//!
-//! Candidates with zero (effective) genre overlap are dropped — no
-//! fake rows from kind alone — except Continue-Your-Series episodes
-//! (below). No history, watchlist, or liked evidence therefore
-//! yields an empty result, honestly; dislikes alone likewise.
-//!
-//! # Series affinity (issue #65)
-//!
-//! A pool candidate that is a parsed episode (`SxxExx` label) of a
-//! series with episode history, whose own episode is not in the
-//! history, lands in `ContinueYourSeries` — pool-resident unwatched
-//! episodes only, no new network. With no such episode in the pools
-//! the row is simply absent. A series-level watchlist save blocks
-//! its episodes from this row; an episode-level save blocks only
-//! that episode.
-//!
-//! # Categories (first match wins; output grouped in this order)
-//!
-//! 1. `ContinueYourSeries` — unwatched pool episode of a watched
-//!    series (above).
-//! 2. `BecauseYouWatched` — history anchor overlap ≥ 2, or a single
-//!    shared genre that is the candidate's only (unweighted)
-//!    evidence. Reason: "Because you watched {anchor}".
-//! 3. `SimilarToYourFavorites` — any liked-title genre overlap
-//!    (explicit likes are strong anchors). Reason: "Because you
-//!    liked {anchor}". Absent when the user has no likes.
-//! 4. `PopularInYourGenres` — candidate is in the popular pool and
-//!    shares the profile's top (weighted, dislike-free) genre.
-//! 5. `RecommendedForYou` — any remaining profile match. When a
-//!    watchlist signal is the candidate's anchor (no history anchor
-//!    shares a genre), the reason is "Because you saved {title}";
-//!    otherwise "Because you like {top shared genre}".
-//!
-//! Within a group, sort is `(score desc, recency desc, title asc,
-//! id asc)`, capped per category. There is deliberately **no
-//! Hidden Gems row** (issue #65): Home's pools carry no honest
-//! popularity signal — TMDB refs have a community rating but no
-//! vote count/popularity, library refs have neither, and `seeds`
-//! exists only on torrent refs that never reach these pools — so
-//! "low popularity" cannot be defined without faking it.
-
 use std::collections::{HashMap, HashSet};
 
-use super::history_service::HistoryItem;
-use super::ratings_service::{RatingItem, RatingValue};
-use super::visibility_service::VisibilityPolicy;
-use super::watchlist_service::WatchlistItem;
-use super::{kind_label_for, MediaKind, MediaRef};
+use super::super::ratings_service::RatingValue;
+use super::super::visibility_service::VisibilityPolicy;
+use super::super::{MediaKind, MediaRef};
+use super::ids::media_tmdb_id;
+use super::signals::{
+    RatingSignal, Recommendation, RecommendationCategory, WatchedSignal, WatchlistSignal,
+};
 
 /// Maximum recommendations kept per category.
 pub const MAX_PER_CATEGORY: usize = 10;
@@ -117,232 +21,16 @@ const CONTINUE_BONUS: i64 = 50;
 /// Rewatch weight cap: `play_count` above this weighs the same.
 const MAX_SIGNAL_WEIGHT: u32 = 3;
 
-/// One watched title's recommendation signal: what the recommender
-/// knows about one history entry. Defined here (not reusing
-/// [`HistoryItem`]) because the recommender needs the `tmdb_id` /
-/// `genres` that issue #29 stores on raw history entries but the
-/// `HistoryItem` DTO does not yet carry across.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct WatchedSignal {
-    /// Title as played (the clean series title for episodes).
-    pub title: String,
-    /// TMDB id of the played media, when the playing path knew it.
-    pub tmdb_id: Option<String>,
-    /// Genre names of the played media (empty when unknown).
-    pub genres: Vec<String>,
-    /// Structured kind of the played media; `Generic` (the
-    /// default) and `LocalAudio` mean unknown, so consumers fall
-    /// back to `kind_label` where a label-only distinction is needed.
-    pub kind: MediaKind,
-    /// `movie` / `episode` / `series`, as recorded. Legacy
-    /// fallback shim, consulted only for a `Generic`/`LocalAudio`
-    /// kind (see `kind_family`); episode gates key on `kind`, not
-    /// this label.
-    pub kind_label: String,
-    /// Recorded plays of this title (#53); `0` = legacy untracked,
-    /// which weighs 1 (see module docs).
-    pub play_count: u32,
-    /// When it was played, in Unix seconds (recency tie-break only).
-    pub played_at: u64,
-    /// `SxxExx` for episode signals, when known (series grouping /
-    /// watched-episode keys, issue #65).
-    pub episode_label: Option<String>,
-}
-
-impl WatchedSignal {
-    /// Signal from a candidate-shaped media (full genres/tmdb/kind) —
-    /// e.g. Home enriching a history title it can match in its pool.
-    /// Play count / recency stay at their untracked defaults; callers
-    /// enriching a real history signal keep the originals.
-    #[must_use]
-    pub fn from_media(media: &MediaRef) -> Self {
-        Self {
-            title: media.title.clone(),
-            tmdb_id: media_tmdb_id(media),
-            genres: media.genres.clone(),
-            kind: media.kind,
-            kind_label: kind_label_for(media.kind).to_string(),
-            play_count: 0,
-            played_at: 0,
-            episode_label: media.episode_label.clone(),
-        }
-    }
-
-    /// Signal from a [`HistoryItem`] DTO, carrying the tmdb_id/genres
-    /// recorded at play time (#29, surfaced on the DTO by
-    /// `history_service`) plus the playback facts (#53) and the
-    /// episode label; older entries contribute title/kind only.
-    #[must_use]
-    pub fn from_history_item(item: &HistoryItem) -> Self {
-        Self {
-            title: item.title.clone(),
-            tmdb_id: item.tmdb_id.clone(),
-            genres: item.genres.clone(),
-            kind: item.kind,
-            kind_label: item.kind_label.clone(),
-            play_count: item.play_count,
-            played_at: item.played_at,
-            episode_label: item.episode_label.clone(),
-        }
-    }
-}
-
-/// One watchlisted title's recommendation signal.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct WatchlistSignal {
-    /// Stable id (path, magnet, `tmdb-{movie|tv}-{id}`, …).
-    pub id: String,
-    /// Display title.
-    pub title: String,
-    /// TMDB id, when derivable from the id.
-    pub tmdb_id: Option<String>,
-    /// Genre names (empty: persisted watchlist rows store none today;
-    /// Home enriches from pool refs by tmdb-id/id/title, issue #65).
-    pub genres: Vec<String>,
-    /// `SxxExx` when the saved ref was a single episode; `None` for a
-    /// whole-title save (which blocks its episodes from
-    /// Continue-Your-Series, see module docs).
-    pub episode_label: Option<String>,
-}
-
-impl WatchlistSignal {
-    /// Signal from a [`MediaRef`] being watchlisted (full evidence).
-    #[must_use]
-    pub fn from_media(media: &MediaRef) -> Self {
-        Self {
-            id: media.id.clone(),
-            title: media.title.clone(),
-            tmdb_id: media_tmdb_id(media),
-            genres: media.genres.clone(),
-            episode_label: media.episode_label.clone(),
-        }
-    }
-
-    /// Signal from a persisted [`WatchlistItem`]: id/title verbatim,
-    /// TMDB id parsed from a `tmdb-{kind}-{id}` id when present,
-    /// genres empty (the persisted row stores none).
-    #[must_use]
-    pub fn from_watchlist_item(item: &WatchlistItem) -> Self {
-        Self {
-            tmdb_id: tmdb_id_from_id(&item.id),
-            id: item.id.clone(),
-            title: item.title.clone(),
-            genres: Vec::new(),
-            episode_label: None,
-        }
-    }
-}
-
-/// One liked/disliked title's recommendation signal (issue #65).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RatingSignal {
-    /// Stable id (path, magnet, `tmdb-{movie|tv}-{id}`, …).
-    pub id: String,
-    /// Display title.
-    pub title: String,
-    /// TMDB id, when the rated media knew one.
-    pub tmdb_id: Option<String>,
-    /// Genre names captured at rating time (like/dislike evidence).
-    pub genres: Vec<String>,
-    /// `movie` / `episode` / `series`, as recorded.
-    pub kind_label: String,
-    /// `SxxExx` when the rated ref was a single episode.
-    pub episode_label: Option<String>,
-    /// Like or dislike.
-    pub value: RatingValue,
-}
-
-impl RatingSignal {
-    /// Signal from a [`MediaRef`] being rated (full evidence).
-    #[must_use]
-    pub fn from_media(media: &MediaRef, value: RatingValue) -> Self {
-        Self {
-            id: media.id.clone(),
-            title: media.title.clone(),
-            tmdb_id: media_tmdb_id(media),
-            genres: media.genres.clone(),
-            kind_label: kind_label_for(media.kind).to_string(),
-            episode_label: media.episode_label.clone(),
-            value,
-        }
-    }
-
-    /// Signal from a persisted [`RatingItem`] (evidence captured at
-    /// rating time; Home may enrich an empty genre list from a pool
-    /// ref, issue #65).
-    #[must_use]
-    pub fn from_rating_item(item: &RatingItem) -> Self {
-        Self {
-            id: item.id.clone(),
-            title: item.title.clone(),
-            tmdb_id: item.tmdb_id.clone(),
-            genres: item.genres.clone(),
-            kind_label: item.kind_label.clone(),
-            episode_label: item.episode_label.clone(),
-            value: item.value,
-        }
-    }
-}
-
-/// Which honest category a recommendation belongs to.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum RecommendationCategory {
-    /// Unwatched pool episode of a series with episode history (#65).
-    ContinueYourSeries,
-    /// A specific watched title explains this pick.
-    BecauseYouWatched,
-    /// An explicitly liked title explains this pick (#65).
-    SimilarToYourFavorites,
-    /// Broad genre-profile match (history and/or watchlist).
-    RecommendedForYou,
-    /// Shares the profile's top genre and sits in the popular pool.
-    /// Carries that genre's display name.
-    PopularInYourGenres(String),
-}
-
-impl RecommendationCategory {
-    /// Row heading for Home. Anchor-carrying rows
-    /// (BecauseYouWatched / SimilarToYourFavorites) get their anchor
-    /// from the first pick's reason at render time; this is the
-    /// honest generic fallback when no reason is present.
-    #[must_use]
-    pub fn heading(&self) -> String {
-        match self {
-            Self::ContinueYourSeries => "Continue your series".to_string(),
-            Self::BecauseYouWatched => "Because you watched".to_string(),
-            Self::SimilarToYourFavorites => "Similar to your favorites".to_string(),
-            Self::RecommendedForYou => "Recommended for you".to_string(),
-            Self::PopularInYourGenres(genre) => format!("Popular in {genre}"),
-        }
-    }
-}
-
-/// One ranked, explained recommendation.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Recommendation {
-    /// The candidate media (cloned from the input pool).
-    pub item: MediaRef,
-    /// Plain-English explanation generated from the contributing
-    /// genres/anchor (see module docs).
-    pub reason: String,
-    /// Category this pick was assigned to.
-    pub category: RecommendationCategory,
-    /// Deterministic score (see module docs); higher is better.
-    pub score: i64,
-}
-
 /// Recommend from watched, watchlist, and rating signals over
 /// candidate pools. Pure and deterministic: same inputs, same
 /// output, always. `policy` is mandatory (see module docs): every
 /// candidate failing it is dropped before scoring, however strong
 /// its genre overlap. `popular` flags the subset of candidates from
 /// the popular pool (for `PopularInYourGenres`); it need not be
-/// disjoint from `candidates`.
+/// disjoint from `candidates`. Each candidate flows through the
+/// five scoring stages ([`candidate_pool`], [`score_watched`],
+/// [`score_watchlist`], [`score_ratings`], [`merge_categories`]).
 #[must_use]
-#[allow(
-    clippy::too_many_lines,
-    reason = "one linear candidate pipeline (guard, continue, exclusion, scoring); splitting would scatter the shared effective-genre state"
-)]
 pub fn recommend(
     history: &[WatchedSignal],
     watchlist: &[WatchlistSignal],
@@ -362,29 +50,118 @@ pub fn recommend(
     if history.is_empty() && watchlist.is_empty() && liked.is_empty() {
         return Vec::new();
     }
-
     let disliked_genres: HashSet<String> = disliked
         .iter()
         .flat_map(|signal| genre_keys(&signal.genres))
         .collect();
-    let effective_history = effective_history_signals(history);
-    let popular_keys: HashSet<String> = popular.iter().flat_map(candidate_keys).collect();
-    let top_profile_genre = {
-        let mut signals: Vec<(&Vec<String>, usize)> = effective_history
-            .iter()
-            .map(|entry| (&entry.genres, entry.weight))
-            .collect();
-        signals.extend(watchlist.iter().map(|signal| (&signal.genres, 1)));
-        signals.extend(liked.iter().map(|signal| (&signal.genres, 1)));
-        top_genre(signals.into_iter(), &disliked_genres)
-    };
-    let watchlist_keys: Vec<HashSet<String>> =
-        watchlist.iter().map(|s| genre_keys(&s.genres)).collect();
-    let liked_keys: Vec<HashSet<String>> = liked.iter().map(|s| genre_keys(&s.genres)).collect();
+    let ctx = ScoringContext::new(history, watchlist, liked, popular, &disliked_genres);
+    let pool = candidate_pool(candidates, *policy, &disliked, &disliked_genres);
+    let scored: Vec<(Recommendation, u64)> = pool
+        .iter()
+        .filter_map(|prepared| {
+            let scores = CandidateScores {
+                watched: score_watched(&ctx, prepared),
+                watchlist: score_watchlist(&ctx, prepared),
+                ratings: score_ratings(&ctx, prepared),
+            };
+            merge_categories(prepared, &scores, &ctx)
+        })
+        .collect();
+    rank_and_cap(scored)
+}
 
+/// Shared scoring state for one [`recommend`] call: the effective
+/// (series-grouped) history, per-family genre key sets, and the
+/// profile's top genre. Built once per call so every scoring stage
+/// reads the same snapshot.
+struct ScoringContext<'a> {
+    history: &'a [WatchedSignal],
+    watchlist: &'a [WatchlistSignal],
+    liked: Vec<&'a RatingSignal>,
+    effective_history: Vec<EffectiveSignal>,
+    watchlist_keys: Vec<HashSet<String>>,
+    liked_keys: Vec<HashSet<String>>,
+    popular_keys: HashSet<String>,
+    top_profile_genre: Option<(String, String)>,
+}
+
+impl<'a> ScoringContext<'a> {
+    fn new(
+        history: &'a [WatchedSignal],
+        watchlist: &'a [WatchlistSignal],
+        liked: Vec<&'a RatingSignal>,
+        popular: &[MediaRef],
+        disliked_genres: &HashSet<String>,
+    ) -> Self {
+        let effective_history = effective_history_signals(history);
+        let top_profile_genre = {
+            let mut signals: Vec<(&Vec<String>, usize)> = effective_history
+                .iter()
+                .map(|entry| (&entry.genres, entry.weight))
+                .collect();
+            signals.extend(watchlist.iter().map(|signal| (&signal.genres, 1)));
+            signals.extend(liked.iter().map(|signal| (&signal.genres, 1)));
+            top_genre(signals.into_iter(), disliked_genres)
+        };
+        Self {
+            history,
+            watchlist,
+            liked_keys: liked.iter().map(|s| genre_keys(&s.genres)).collect(),
+            liked,
+            watchlist_keys: watchlist.iter().map(|s| genre_keys(&s.genres)).collect(),
+            popular_keys: popular.iter().flat_map(candidate_keys).collect(),
+            effective_history,
+            top_profile_genre,
+        }
+    }
+}
+
+/// One candidate that survived [`candidate_pool`], with its identity
+/// keys and effective (dislike-free) genres.
+struct PreparedCandidate<'a> {
+    media: &'a MediaRef,
+    media_tmdb: Option<String>,
+    keys: Vec<String>,
+    candidate_genres: HashSet<String>,
+}
+
+/// The watched-history contribution to one candidate's score.
+struct WatchedScore<'a> {
+    weighted: usize,
+    unweighted: usize,
+    anchor: Option<(usize, &'a str)>,
+    same_kind: bool,
+    recency: u64,
+}
+
+/// One signal family's contribution: its total genre overlap and its
+/// best single anchor (watchlist/liked weigh 1 per shared genre).
+struct AnchorScore<'a> {
+    overlap: usize,
+    anchor: Option<(usize, &'a str)>,
+}
+
+/// The three scoring stages' contributions for one candidate, before
+/// [`merge_categories`] combines them.
+struct CandidateScores<'a> {
+    watched: WatchedScore<'a>,
+    watchlist: AnchorScore<'a>,
+    ratings: AnchorScore<'a>,
+}
+
+/// Stage 1: the candidate pool. Applies the visibility policy,
+/// pool dedup, and disliked-title exclusion, and computes each
+/// survivor's effective genres (its genres minus every disliked
+/// genre). A disliked candidate's keys are still marked seen, as
+/// before, so a later duplicate of it stays deduped.
+fn candidate_pool<'a>(
+    candidates: &'a [MediaRef],
+    policy: VisibilityPolicy,
+    disliked: &[&RatingSignal],
+    disliked_genres: &HashSet<String>,
+) -> Vec<PreparedCandidate<'a>> {
     let mut seen: HashSet<String> = HashSet::new();
-    let mut scored: Vec<(Recommendation, u64)> = Vec::new();
-
+    let mut pool: Vec<PreparedCandidate<'a>> = Vec::new();
     for media in candidates {
         // Issue #65 self-moderation guard: before dedup, exclusion,
         // or scoring, however perfect the genre overlap.
@@ -396,9 +173,8 @@ pub fn recommend(
             continue;
         }
         seen.extend(keys.iter().cloned());
-
         let media_tmdb = media_tmdb_id(media);
-        if is_disliked_title(media, media_tmdb.as_deref(), &disliked) {
+        if is_disliked_title(media, media_tmdb.as_deref(), disliked) {
             continue;
         }
         // Disliked genres contribute zero (module docs).
@@ -406,129 +182,196 @@ pub fn recommend(
             .into_iter()
             .filter(|genre| !disliked_genres.contains(genre))
             .collect();
-
-        // Continue-Your-Series stands before the title exclusions
-        // and the zero-overlap drop: series affinity is its evidence.
-        if let Some(coords) = candidate_episode_coords(media) {
-            if is_continue_episode(history, media, coords)
-                && !watchlist_blocks_continue(media, media_tmdb.as_deref(), coords, watchlist)
-            {
-                let weighted = weighted_overlap(
-                    &effective_history,
-                    &watchlist_keys,
-                    &liked_keys,
-                    &candidate_genres,
-                );
-                let anchor_overlap = best_anchor(&effective_history, &candidate_genres)
-                    .map_or(0, |(overlap, _)| overlap);
-                let candidate_family = kind_family(media.kind, "");
-                let same_kind = candidate_family.is_some()
-                    && effective_history
-                        .iter()
-                        .any(|entry| entry.family == candidate_family);
-                #[allow(
-                    clippy::cast_possible_wrap,
-                    reason = "weighted and anchor_overlap are shared-genre counts over the in-memory signals (per-signal weight capped, intersections bounded by the candidate genre set), far below i64::MAX; the cast only widens usize counts into the i64 score"
-                )]
-                let score = CONTINUE_BONUS
-                    + (weighted as i64) * 10
-                    + (anchor_overlap as i64) * 5
-                    + if same_kind { SAME_KIND_BONUS } else { 0 };
-                scored.push((
-                    Recommendation {
-                        item: media.clone(),
-                        reason: format!("Continue watching {}", media.title),
-                        category: RecommendationCategory::ContinueYourSeries,
-                        score,
-                    },
-                    continue_recency(history, media),
-                ));
-                continue;
-            }
-        }
-
-        if is_excluded(media, media_tmdb.as_deref(), history, watchlist, &liked) {
-            continue;
-        }
-        if candidate_genres.is_empty() {
-            continue;
-        }
-        let weighted = weighted_overlap(
-            &effective_history,
-            &watchlist_keys,
-            &liked_keys,
-            &candidate_genres,
-        );
-        if weighted == 0 {
-            continue;
-        }
-        let unweighted = unweighted_overlap(
-            &effective_history,
-            &watchlist_keys,
-            &liked_keys,
-            &candidate_genres,
-        );
-        let anchor = best_anchor(&effective_history, &candidate_genres);
-        let anchor_overlap = anchor.map_or(0, |(overlap, _)| overlap);
-        let liked_anchor = best_signal_anchor(
-            liked.iter().map(|signal| signal.title.as_str()),
-            &liked_keys,
-            &candidate_genres,
-        );
-        let watchlist_anchor = best_signal_anchor(
-            watchlist.iter().map(|signal| signal.title.as_str()),
-            &watchlist_keys,
-            &candidate_genres,
-        );
-        let candidate_family = kind_family(media.kind, "");
-        let same_kind = candidate_family.is_some()
-            && effective_history
-                .iter()
-                .any(|entry| entry.family == candidate_family);
-        #[allow(
-            clippy::cast_possible_wrap,
-            reason = "weighted and anchor_overlap are genre-overlap counts over the in-memory history/watchlist/liked signals, bounded by candidate genre count times signal count and far below i64::MAX; usize-to-i64 widening for the ranking score"
-        )]
-        let score = (weighted as i64) * 10
-            + (anchor_overlap as i64) * 5
-            + if same_kind { SAME_KIND_BONUS } else { 0 };
-
-        let in_popular = candidate_keys(media)
-            .iter()
-            .any(|key| popular_keys.contains(key));
-        let shares_top_genre = top_profile_genre
-            .as_ref()
-            .is_some_and(|(key, _)| candidate_genres.contains(key));
-        let popular_top_display = if in_popular && shares_top_genre {
-            top_profile_genre
-                .as_ref()
-                .map(|(_, display)| display.clone())
-        } else {
-            None
-        };
-        let shared_genre =
-            top_shared_genre(&effective_history, watchlist, &liked, &candidate_genres);
-
-        let (category, reason) = categorize(
-            anchor,
-            liked_anchor,
-            watchlist_anchor,
-            unweighted,
-            popular_top_display,
-            shared_genre,
-        );
-        scored.push((
-            Recommendation {
-                item: media.clone(),
-                reason,
-                category,
-                score,
-            },
-            candidate_recency(&effective_history, &candidate_genres),
-        ));
+        pool.push(PreparedCandidate {
+            media,
+            media_tmdb,
+            keys,
+            candidate_genres,
+        });
     }
+    pool
+}
 
-    rank_and_cap(scored)
+/// Stage 2: watched-history scoring for one prepared candidate —
+/// rewatch-weighted and unweighted overlap, the best history anchor,
+/// the same-kind-family flag, and the recency tie-break stamp.
+fn score_watched<'c>(
+    ctx: &'c ScoringContext<'_>,
+    prepared: &PreparedCandidate<'_>,
+) -> WatchedScore<'c> {
+    let candidate_family = kind_family(prepared.media.kind, "");
+    let same_kind = candidate_family.is_some()
+        && ctx
+            .effective_history
+            .iter()
+            .any(|entry| entry.family == candidate_family);
+    WatchedScore {
+        weighted: ctx
+            .effective_history
+            .iter()
+            .map(|entry| {
+                entry.weight
+                    * entry
+                        .genre_set
+                        .intersection(&prepared.candidate_genres)
+                        .count()
+            })
+            .sum(),
+        unweighted: ctx
+            .effective_history
+            .iter()
+            .map(|entry| {
+                entry
+                    .genre_set
+                    .intersection(&prepared.candidate_genres)
+                    .count()
+            })
+            .sum(),
+        anchor: best_anchor(&ctx.effective_history, &prepared.candidate_genres),
+        same_kind,
+        recency: candidate_recency(&ctx.effective_history, &prepared.candidate_genres),
+    }
+}
+
+/// Stage 3: watchlist scoring for one prepared candidate — total
+/// overlap at weight 1 plus the best saved-title anchor.
+fn score_watchlist<'c>(
+    ctx: &'c ScoringContext<'_>,
+    prepared: &PreparedCandidate<'_>,
+) -> AnchorScore<'c> {
+    AnchorScore {
+        overlap: overlap_sum(&ctx.watchlist_keys, &prepared.candidate_genres),
+        anchor: best_signal_anchor(
+            ctx.watchlist.iter().map(|signal| signal.title.as_str()),
+            &ctx.watchlist_keys,
+            &prepared.candidate_genres,
+        ),
+    }
+}
+
+/// Stage 4: ratings scoring for one prepared candidate — liked-title
+/// overlap at weight 1 plus the best liked-title anchor. (Disliked
+/// titles/genres were already applied by [`candidate_pool`].)
+fn score_ratings<'c>(
+    ctx: &'c ScoringContext<'_>,
+    prepared: &PreparedCandidate<'_>,
+) -> AnchorScore<'c> {
+    AnchorScore {
+        overlap: overlap_sum(&ctx.liked_keys, &prepared.candidate_genres),
+        anchor: best_signal_anchor(
+            ctx.liked.iter().map(|signal| signal.title.as_str()),
+            &ctx.liked_keys,
+            &prepared.candidate_genres,
+        ),
+    }
+}
+
+/// The ranking score shared by both merge branches: `base` (the flat
+/// Continue-Your-Series bonus, or 0) plus the weighted genre overlap
+/// and the single-anchor overlap, plus the same-kind bonus.
+#[allow(
+    clippy::cast_possible_wrap,
+    reason = "weighted and anchor_overlap are genre-overlap counts over the in-memory history/watchlist/liked signals (per-signal weight capped, intersections bounded by the candidate genre set), far below i64::MAX; the cast only widens usize counts into the i64 score"
+)]
+const fn ranking_score(weighted: usize, anchor_overlap: usize, same_kind: bool, base: i64) -> i64 {
+    base + (weighted as i64) * 10
+        + (anchor_overlap as i64) * 5
+        + if same_kind { SAME_KIND_BONUS } else { 0 }
+}
+
+/// Stage 5: merge one candidate's three stage scores into its ranked
+/// recommendation (or `None` when it is excluded or scores zero).
+/// Continue-Your-Series episodes are resolved first, before the
+/// title exclusions and the zero-overlap drop, exactly as the
+/// pre-split pipeline did; every other candidate is scored as
+/// `weighted * 10 + anchor_overlap * 5 + same_kind_bonus` and
+/// assigned its category by [`categorize`].
+fn merge_categories(
+    prepared: &PreparedCandidate<'_>,
+    scores: &CandidateScores<'_>,
+    ctx: &ScoringContext<'_>,
+) -> Option<(Recommendation, u64)> {
+    let media = prepared.media;
+    let weighted = scores.watched.weighted + scores.watchlist.overlap + scores.ratings.overlap;
+    let anchor_overlap = scores.watched.anchor.map_or(0, |(overlap, _)| overlap);
+    if let Some(coords) = candidate_episode_coords(media) {
+        if is_continue_episode(ctx.history, media, coords)
+            && !watchlist_blocks_continue(
+                media,
+                prepared.media_tmdb.as_deref(),
+                coords,
+                ctx.watchlist,
+            )
+        {
+            let score = ranking_score(
+                weighted,
+                anchor_overlap,
+                scores.watched.same_kind,
+                CONTINUE_BONUS,
+            );
+            return Some((
+                Recommendation {
+                    item: media.clone(),
+                    reason: format!("Continue watching {}", media.title),
+                    category: RecommendationCategory::ContinueYourSeries,
+                    score,
+                },
+                continue_recency(ctx.history, media),
+            ));
+        }
+    }
+    if is_excluded(
+        media,
+        prepared.media_tmdb.as_deref(),
+        ctx.history,
+        ctx.watchlist,
+        &ctx.liked,
+    ) {
+        return None;
+    }
+    if prepared.candidate_genres.is_empty() || weighted == 0 {
+        return None;
+    }
+    let unweighted = scores.watched.unweighted + scores.watchlist.overlap + scores.ratings.overlap;
+    let score = ranking_score(weighted, anchor_overlap, scores.watched.same_kind, 0);
+    let in_popular = prepared
+        .keys
+        .iter()
+        .any(|key| ctx.popular_keys.contains(key));
+    let shares_top_genre = ctx
+        .top_profile_genre
+        .as_ref()
+        .is_some_and(|(key, _)| prepared.candidate_genres.contains(key));
+    let popular_top_display = if in_popular && shares_top_genre {
+        ctx.top_profile_genre
+            .as_ref()
+            .map(|(_, display)| display.clone())
+    } else {
+        None
+    };
+    let shared_genre = top_shared_genre(
+        &ctx.effective_history,
+        ctx.watchlist,
+        &ctx.liked,
+        &prepared.candidate_genres,
+    );
+    let (category, reason) = categorize(
+        scores.watched.anchor,
+        scores.ratings.anchor,
+        scores.watchlist.anchor,
+        unweighted,
+        popular_top_display,
+        shared_genre,
+    );
+    Some((
+        Recommendation {
+            item: media.clone(),
+            reason,
+            category,
+            score,
+        },
+        scores.watched.recency,
+    ))
 }
 
 /// One history signal after series grouping (issue #65): episode
@@ -649,39 +492,6 @@ fn overlap_sum(key_sets: &[HashSet<String>], candidate_genres: &HashSet<String>)
         .iter()
         .map(|set| set.intersection(candidate_genres).count())
         .sum()
-}
-
-/// Weighted profile overlap (module docs): effective history entries
-/// by rewatch weight, watchlist + liked at weight 1.
-fn weighted_overlap(
-    effective: &[EffectiveSignal],
-    watchlist_keys: &[HashSet<String>],
-    liked_keys: &[HashSet<String>],
-    candidate_genres: &HashSet<String>,
-) -> usize {
-    let history_total: usize = effective
-        .iter()
-        .map(|entry| entry.weight * entry.genre_set.intersection(candidate_genres).count())
-        .sum();
-    history_total
-        + overlap_sum(watchlist_keys, candidate_genres)
-        + overlap_sum(liked_keys, candidate_genres)
-}
-
-/// Unweighted total (sole-evidence check for BecauseYouWatched).
-fn unweighted_overlap(
-    effective: &[EffectiveSignal],
-    watchlist_keys: &[HashSet<String>],
-    liked_keys: &[HashSet<String>],
-    candidate_genres: &HashSet<String>,
-) -> usize {
-    let history_total: usize = effective
-        .iter()
-        .map(|entry| entry.genre_set.intersection(candidate_genres).count())
-        .sum();
-    history_total
-        + overlap_sum(watchlist_keys, candidate_genres)
-        + overlap_sum(liked_keys, candidate_genres)
 }
 
 /// Candidate recency: max `played_at` among effective history
@@ -973,33 +783,6 @@ fn top_shared_genre(
     .map(|(_, display)| display)
 }
 
-/// The candidate's TMDB id: structured [`super::ExternalIds::tmdb`]
-/// when present, else parsed from a legacy `tmdb-{movie|tv}-{id}` id.
-#[must_use]
-pub fn media_tmdb_id(media: &MediaRef) -> Option<String> {
-    media
-        .external_ids
-        .tmdb
-        .clone()
-        .filter(|id| !id.trim().is_empty())
-        .or_else(|| tmdb_id_from_id(&media.id))
-}
-
-/// Parse the numeric id out of a legacy `tmdb-movie-42` / `tmdb-tv-1399`
-/// media id; `None` for any other id shape.
-#[must_use]
-pub fn tmdb_id_from_id(id: &str) -> Option<String> {
-    let rest = id
-        .strip_prefix("tmdb-movie-")
-        .or_else(|| id.strip_prefix("tmdb-tv-"))?;
-    let rest = rest.trim();
-    if !rest.is_empty() && rest.chars().all(|c| c.is_ascii_digit()) {
-        Some(rest.to_string())
-    } else {
-        None
-    }
-}
-
 /// Kind family for the same-kind bonus: `Some(true)` movie-ish,
 /// `Some(false)` series-ish, `None` unknown (no bonus either way).
 /// Candidate-side callers pass `""` (the structured arms ignore the
@@ -1099,10 +882,11 @@ fn is_excluded(
 
 #[cfg(test)]
 mod tests {
+    use super::super::super::ratings_service::RatingValue;
+    use super::super::super::visibility_service::VisibilityPolicy;
+    use super::super::super::{kind_label_for, ExternalIds, MediaKind, MediaRef};
+    use super::super::signals::Recommendation;
     use super::*;
-    use crate::vistora::services::kind_label_for;
-    use crate::vistora::services::visibility_service::VisibilityPolicy;
-    use crate::vistora::services::ExternalIds;
 
     fn genre_vec(names: &[&str]) -> Vec<String> {
         names.iter().map(ToString::to_string).collect()
@@ -1142,6 +926,50 @@ mod tests {
 
     fn titles(recs: &[Recommendation]) -> Vec<&str> {
         recs.iter().map(|rec| rec.item.title.as_str()).collect()
+    }
+
+    fn watched65(
+        title: &str,
+        kind: MediaKind,
+        genres: &[&str],
+        play_count: u32,
+        played_at: u64,
+        episode_label: Option<&str>,
+    ) -> WatchedSignal {
+        WatchedSignal {
+            title: title.to_string(),
+            tmdb_id: None,
+            genres: genre_vec(genres),
+            kind,
+            kind_label: history_kind_label(kind).to_string(),
+            play_count,
+            played_at,
+            episode_label: episode_label.map(ToString::to_string),
+        }
+    }
+
+    fn rating65(title: &str, genres: &[&str], value: RatingValue) -> RatingSignal {
+        RatingSignal {
+            id: format!("rate-{title}"),
+            title: title.to_string(),
+            tmdb_id: None,
+            genres: genre_vec(genres),
+            kind_label: "movie".to_string(),
+            episode_label: None,
+            value,
+        }
+    }
+
+    fn episode_candidate(
+        series: &str,
+        episode_label: &str,
+        genres: &[&str],
+        id_suffix: &str,
+    ) -> MediaRef {
+        let mut media = candidate(series, MediaKind::Episode, genres);
+        media.id = format!("ep-{id_suffix}");
+        media.episode_label = Some(episode_label.to_string());
+        media
     }
 
     #[test]
@@ -1516,113 +1344,6 @@ mod tests {
             .unwrap()
             .score;
         assert_eq!(generic_score - series_score, 0);
-    }
-
-    #[test]
-    fn tmdb_id_parses_from_legacy_ids_only() {
-        assert_eq!(tmdb_id_from_id("tmdb-movie-42").as_deref(), Some("42"));
-        assert_eq!(tmdb_id_from_id("tmdb-tv-1399").as_deref(), Some("1399"));
-        assert_eq!(tmdb_id_from_id("tmdb-movie-"), None);
-        assert_eq!(tmdb_id_from_id("tmdb-movie-42x"), None);
-        assert_eq!(tmdb_id_from_id("/movies/Sintel.mkv"), None);
-    }
-
-    #[test]
-    fn history_item_signal_carries_tmdb_id_and_genres() {
-        let item = HistoryItem {
-            title: "Sintel".to_string(),
-            kind_label: "movie".to_string(),
-            kind: MediaKind::Movie,
-            episode_label: None,
-            position_secs: Some(12),
-            played_at: 100,
-            tmdb_id: Some("508".to_string()),
-            genres: vec!["Animation".to_string(), "Fantasy".to_string()],
-            duration_secs: None,
-            completed: None,
-            watched_secs: 0,
-            play_count: 0,
-        };
-        let signal = WatchedSignal::from_history_item(&item);
-        assert_eq!(signal.title, "Sintel");
-        assert_eq!(signal.kind, item.kind);
-        assert_eq!(signal.kind_label, "movie");
-        assert_eq!(signal.tmdb_id.as_deref(), Some("508"));
-        assert_eq!(signal.genres, ["Animation", "Fantasy"]);
-    }
-
-    #[test]
-    fn media_signal_carries_structured_kind() {
-        let media = episode_candidate("Dark", "S01E03", &["Drama"], "3");
-        let signal = WatchedSignal::from_media(&media);
-        assert_eq!(signal.kind, MediaKind::Episode);
-        assert_eq!(signal.kind, media.kind);
-        assert_eq!(signal.kind_label, "series");
-        assert_eq!(signal.episode_label.as_deref(), Some("S01E03"));
-    }
-
-    #[test]
-    fn watchlist_item_signal_parses_tmdb_from_its_id() {
-        let item = WatchlistItem {
-            id: "tmdb-tv-1399".to_string(),
-            title: "Dark".to_string(),
-            kind_label: "series".to_string(),
-            kind: MediaKind::Series,
-            year: Some(2017),
-            play_target: Some("Dark".to_string()),
-            added_at: 0,
-        };
-        let signal = WatchlistSignal::from_watchlist_item(&item);
-        assert_eq!(signal.tmdb_id.as_deref(), Some("1399"));
-        assert_eq!(signal.title, "Dark");
-    }
-
-    // ---- Issue #65: ratings, weighting, series, moderation guard ----
-
-    use crate::vistora::services::ratings_service::{RatingItem, RatingValue};
-
-    fn watched65(
-        title: &str,
-        kind: MediaKind,
-        genres: &[&str],
-        play_count: u32,
-        played_at: u64,
-        episode_label: Option<&str>,
-    ) -> WatchedSignal {
-        WatchedSignal {
-            title: title.to_string(),
-            tmdb_id: None,
-            genres: genre_vec(genres),
-            kind,
-            kind_label: history_kind_label(kind).to_string(),
-            play_count,
-            played_at,
-            episode_label: episode_label.map(ToString::to_string),
-        }
-    }
-
-    fn rating65(title: &str, genres: &[&str], value: RatingValue) -> RatingSignal {
-        RatingSignal {
-            id: format!("rate-{title}"),
-            title: title.to_string(),
-            tmdb_id: None,
-            genres: genre_vec(genres),
-            kind_label: "movie".to_string(),
-            episode_label: None,
-            value,
-        }
-    }
-
-    fn episode_candidate(
-        series: &str,
-        episode_label: &str,
-        genres: &[&str],
-        id_suffix: &str,
-    ) -> MediaRef {
-        let mut media = candidate(series, MediaKind::Episode, genres);
-        media.id = format!("ep-{id_suffix}");
-        media.episode_label = Some(episode_label.to_string());
-        media
     }
 
     #[test]
@@ -2162,45 +1883,142 @@ mod tests {
     }
 
     #[test]
-    fn rating_item_signal_carries_tmdb_genres_and_value() {
-        let item = RatingItem {
-            id: "tmdb-movie-42".to_string(),
-            title: "Fav".to_string(),
-            kind_label: "movie".to_string(),
-            kind: MediaKind::Movie,
-            year: Some(2001),
-            play_target: Some("Fav".to_string()),
-            tmdb_id: Some("42".to_string()),
-            genres: vec!["Drama".to_string()],
-            episode_label: None,
-            value: RatingValue::Like,
-        };
-        let signal = RatingSignal::from_rating_item(&item);
-        assert_eq!(signal.tmdb_id.as_deref(), Some("42"));
-        assert_eq!(signal.genres, ["Drama"]);
-        assert_eq!(signal.value, RatingValue::Like);
+    fn candidate_pool_drops_policy_blocked_disliked_and_duplicate_candidates() {
+        let disliked_signal = rating65("Disliked Drama", &["Drama"], RatingValue::Dislike);
+        let disliked: Vec<&RatingSignal> = vec![&disliked_signal];
+        let disliked_genres = genre_keys(&disliked_signal.genres);
+        let blocked = candidate("Hot.Porn.Stars.XXX.2023", MediaKind::Movie, &["Drama"]);
+        let dup = candidate("Keeper", MediaKind::Movie, &["Drama", "Comedy"]);
+        let other = candidate("Disliked Drama", MediaKind::Movie, &["Drama"]);
+        let candidates = [blocked, dup.clone(), dup, other];
+        let pool = candidate_pool(
+            &candidates,
+            VisibilityPolicy::new(false),
+            &disliked,
+            &disliked_genres,
+        );
+        assert_eq!(pool.len(), 1, "only the keeper survives");
+        assert_eq!(pool[0].media.title, "Keeper");
+        // Disliked genres are removed from the effective genres.
+        assert!(!pool[0].candidate_genres.contains("drama"));
+        assert!(pool[0].candidate_genres.contains("comedy"));
     }
 
     #[test]
-    fn history_item_signal_carries_play_count_recency_and_episode() {
-        let item = HistoryItem {
-            title: "Dark".to_string(),
-            kind_label: "episode".to_string(),
-            kind: MediaKind::Episode,
-            episode_label: Some("S01E02".to_string()),
-            position_secs: Some(12),
-            played_at: 777,
-            tmdb_id: Some("1399".to_string()),
-            genres: vec!["Drama".to_string()],
-            duration_secs: None,
-            completed: Some(true),
-            watched_secs: 100,
-            play_count: 4,
+    fn score_watched_weights_anchor_and_same_kind() {
+        let history = vec![watched65(
+            "Anchor",
+            MediaKind::Movie,
+            &["Drama", "Thriller"],
+            2,
+            50,
+            None,
+        )];
+        let prepared_pool = {
+            let cand = candidate("Pick", MediaKind::Movie, &["Drama", "Thriller"]);
+            candidate_pool(
+                std::slice::from_ref(&cand),
+                VisibilityPolicy::new(true),
+                &[],
+                &HashSet::new(),
+            )
+            .pop()
+            .expect("prepared")
+            .media
+            .clone()
         };
-        let signal = WatchedSignal::from_history_item(&item);
-        assert_eq!(signal.kind, item.kind);
-        assert_eq!(signal.play_count, 4);
-        assert_eq!(signal.played_at, 777);
-        assert_eq!(signal.episode_label.as_deref(), Some("S01E02"));
+        let cand = prepared_pool;
+        let pool = candidate_pool(
+            std::slice::from_ref(&cand),
+            VisibilityPolicy::new(true),
+            &[],
+            &HashSet::new(),
+        );
+        let ctx = ScoringContext::new(&history, &[], Vec::new(), &[], &HashSet::new());
+        let score = score_watched(&ctx, &pool[0]);
+        assert_eq!(score.weighted, 4, "weight 2 x 2 shared genres");
+        assert_eq!(score.unweighted, 2);
+        assert_eq!(score.anchor, Some((2, "Anchor")));
+        assert!(score.same_kind);
+        assert_eq!(score.recency, 50);
+    }
+
+    #[test]
+    fn score_watchlist_and_score_ratings_count_overlap_and_anchor() {
+        let watchlist = vec![WatchlistSignal {
+            id: "w1".to_string(),
+            title: "Saved Drama".to_string(),
+            tmdb_id: None,
+            genres: genre_vec(&["Drama"]),
+            episode_label: None,
+        }];
+        let liked_signal = rating65("Liked Drama", &["Drama", "Thriller"], RatingValue::Like);
+        let liked = vec![&liked_signal];
+        let cand = candidate("Pick", MediaKind::Movie, &["Drama", "Thriller"]);
+        let pool = candidate_pool(
+            std::slice::from_ref(&cand),
+            VisibilityPolicy::new(true),
+            &[],
+            &HashSet::new(),
+        );
+        let ctx = ScoringContext::new(&[], &watchlist, liked, &[], &HashSet::new());
+        let watchlist_score = score_watchlist(&ctx, &pool[0]);
+        assert_eq!(watchlist_score.overlap, 1);
+        assert_eq!(watchlist_score.anchor, Some((1, "Saved Drama")));
+        let ratings_score = score_ratings(&ctx, &pool[0]);
+        assert_eq!(ratings_score.overlap, 2);
+        assert_eq!(ratings_score.anchor, Some((2, "Liked Drama")));
+    }
+
+    #[test]
+    fn merge_categories_continue_episode_precedes_exclusion() {
+        let history = vec![watched65(
+            "Some Series",
+            MediaKind::Episode,
+            &["Drama"],
+            0,
+            10,
+            Some("S01E01"),
+        )];
+        let cand = episode_candidate("Some Series", "S01E02", &["Comedy"], "next");
+        let pool = candidate_pool(
+            std::slice::from_ref(&cand),
+            VisibilityPolicy::new(true),
+            &[],
+            &HashSet::new(),
+        );
+        let ctx = ScoringContext::new(&history, &[], Vec::new(), &[], &HashSet::new());
+        let scores = CandidateScores {
+            watched: score_watched(&ctx, &pool[0]),
+            watchlist: score_watchlist(&ctx, &pool[0]),
+            ratings: score_ratings(&ctx, &pool[0]),
+        };
+        let merged = merge_categories(&pool[0], &scores, &ctx).expect("continue pick");
+        assert_eq!(
+            merged.0.category,
+            RecommendationCategory::ContinueYourSeries
+        );
+        assert_eq!(merged.0.reason, "Continue watching Some Series");
+        assert!(merged.0.score >= 50, "continue bonus: {}", merged.0.score);
+        assert_eq!(merged.1, 10);
+    }
+
+    #[test]
+    fn merge_categories_drops_zero_overlap_candidate() {
+        let history = vec![watched("Anchor", MediaKind::Movie, &["Drama"])];
+        let cand = candidate("Comedy Pick", MediaKind::Movie, &["Comedy"]);
+        let pool = candidate_pool(
+            std::slice::from_ref(&cand),
+            VisibilityPolicy::new(true),
+            &[],
+            &HashSet::new(),
+        );
+        let ctx = ScoringContext::new(&history, &[], Vec::new(), &[], &HashSet::new());
+        let scores = CandidateScores {
+            watched: score_watched(&ctx, &pool[0]),
+            watchlist: score_watchlist(&ctx, &pool[0]),
+            ratings: score_ratings(&ctx, &pool[0]),
+        };
+        assert!(merge_categories(&pool[0], &scores, &ctx).is_none());
     }
 }

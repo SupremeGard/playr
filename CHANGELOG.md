@@ -73,6 +73,14 @@ Cargo's 0.x semantics: a minor bump may break the library API.
   `paths`, `store`); every `services::settings_service::*` path is
   unchanged and no persisted JSON key or default changed. No
   behaviour change.
+- Split `services/recommender.rs` (2,206 lines) into a
+  `services/recommender/` folder module (`signals`, `rank`, `ids`)
+  and split `recommend()` into named scoring stages
+  (`candidate_pool`, `score_watched`, `score_watchlist`,
+  `score_ratings`, `merge_categories`), each unit-testable without
+  GPUI; ranking order and scores are unchanged (the 34 existing
+  recommender tests still pass, plus 5 new stage tests). No
+  behaviour change.
 
 ### Added
 
