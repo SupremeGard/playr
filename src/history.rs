@@ -764,7 +764,13 @@ pub(crate) fn parse_profile_value(value: Option<&str>) -> Option<String> {
 /// [`parse_profile_value`]/[`env_profile`] behaviour is deliberately
 /// kept for the core/CLI path helpers, whose semantics existing installs
 /// rely on; no CLI caller switches to the strict resolver here.
-#[cfg_attr(not(feature = "vistora"), allow(dead_code))]
+#[cfg_attr(
+    not(feature = "vistora"),
+    allow(
+        dead_code,
+        reason = "only the VISTORA GUI path uses this; CLI-only builds never call it"
+    )
+)]
 pub(crate) fn resolve_profile_strict(value: Option<&str>) -> Result<Option<String>, String> {
     let Some(raw) = value else {
         return Ok(None);
@@ -785,7 +791,13 @@ pub(crate) fn resolve_profile_strict(value: Option<&str>) -> Result<Option<Strin
 /// (our state layout is `.../playr/profiles/<slug>/<file>`; taking the last
 /// match keeps a state home that itself contains a `profiles` component
 /// from shadowing the real one). Pure path arithmetic — no I/O.
-#[cfg_attr(not(feature = "vistora"), allow(dead_code))]
+#[cfg_attr(
+    not(feature = "vistora"),
+    allow(
+        dead_code,
+        reason = "only the VISTORA GUI path uses this; CLI-only builds never call it"
+    )
+)]
 fn profiles_ancestor(path: &Path) -> Option<(PathBuf, String)> {
     use std::path::Component;
     let mut found: Option<(PathBuf, String)> = None;
@@ -817,7 +829,13 @@ fn profiles_ancestor(path: &Path) -> Option<(PathBuf, String)> {
 /// component between this check and the subsequent open/rename.
 /// Re-checking after creation (in [`ensure_profile_dir`]) narrows but
 /// does not close that window; it is documented rather than claimed away.
-#[cfg_attr(not(feature = "vistora"), allow(dead_code))]
+#[cfg_attr(
+    not(feature = "vistora"),
+    allow(
+        dead_code,
+        reason = "only the VISTORA GUI path uses this; CLI-only builds never call it"
+    )
+)]
 pub(crate) fn check_profile_dir(profiles_root: &Path, slug: &str) -> Result<PathBuf, String> {
     if !valid_profile_slug(slug) {
         return Err(format!("invalid profile slug {slug:?}"));
@@ -863,7 +881,13 @@ pub(crate) fn check_profile_dir(profiles_root: &Path, slug: &str) -> Result<Path
 /// after creation so a component swapped in during creation is caught
 /// before the caller uses the path. See the TOCTOU note on
 /// [`check_profile_dir`].
-#[cfg_attr(not(feature = "vistora"), allow(dead_code))]
+#[cfg_attr(
+    not(feature = "vistora"),
+    allow(
+        dead_code,
+        reason = "only the VISTORA GUI path uses this; CLI-only builds never call it"
+    )
+)]
 pub(crate) fn ensure_profile_dir(profiles_root: &Path, slug: &str) -> Result<PathBuf, String> {
     let profile_dir = check_profile_dir(profiles_root, slug)?;
     fs::create_dir_all(&profile_dir)
@@ -878,7 +902,13 @@ pub(crate) fn ensure_profile_dir(profiles_root: &Path, slug: &str) -> Result<Pat
 /// WRITE paths (`save`, backup import) route through the ensure
 /// variant below since issue #74; reads keep the tolerant behaviour
 /// the CLI has always had.
-#[cfg_attr(not(feature = "vistora"), allow(dead_code))]
+#[cfg_attr(
+    not(feature = "vistora"),
+    allow(
+        dead_code,
+        reason = "only the VISTORA GUI path uses this; CLI-only builds never call it"
+    )
+)]
 pub(crate) fn validate_profile_containment(path: &Path) -> Result<(), String> {
     match profiles_ancestor(path) {
         Some((root, slug)) => check_profile_dir(&root, &slug).map(|_| ()),
@@ -890,7 +920,13 @@ pub(crate) fn validate_profile_containment(path: &Path) -> Result<(), String> {
 /// `path` before writing (creates `profiles/<slug>` when missing, after
 /// the symlink checks in [`check_profile_dir`]; no-op for the default
 /// profile).
-#[cfg_attr(not(feature = "vistora"), allow(dead_code))]
+#[cfg_attr(
+    not(feature = "vistora"),
+    allow(
+        dead_code,
+        reason = "only the VISTORA GUI path uses this; CLI-only builds never call it"
+    )
+)]
 pub(crate) fn ensure_profile_containment(path: &Path) -> Result<(), String> {
     match profiles_ancestor(path) {
         Some((root, slug)) => ensure_profile_dir(&root, &slug).map(|_| ()),

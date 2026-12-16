@@ -308,9 +308,9 @@ fn frame_subtitle_pill_label(subtitle_input: &Entity<InputState>, cx: &mut App) 
 /// cycle), scroll-and-focus retained edit rows (subtitles/library/
 /// TMDB), or navigate (history). No Resume row (B6 A1) and no
 /// APPEARANCE panel (A2/A3) — no such settings exist.
-#[allow(
+#[expect(
     clippy::too_many_arguments,
-    reason = "one pill per retained row; the wiring is the point of this helper"
+    reason = "one pill per retained row; the wiring is the point of this helper; shrink tracked by the size-budget.toml ratchet (scripts/size-budget.py)"
 )]
 pub(super) fn frame_heading_and_panels(
     settings: &UserSettings,

@@ -39,10 +39,6 @@ use crate::player::Player;
     clippy::too_many_lines,
     reason = "one linear setup flow: session setup, metadata wait, file/subtitle choice, range server"
 )]
-#[allow(
-    clippy::too_many_arguments,
-    reason = "playback choices threaded from the CLI alongside the shared setup switches"
-)]
 pub(super) fn start_embedded(
     magnet: &str,
     infohash: &str,

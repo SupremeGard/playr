@@ -311,9 +311,9 @@ pub(super) fn search_hits(
     Ok(hits)
 }
 
-#[allow(
+#[expect(
     clippy::too_many_arguments,
-    reason = "shared search/play pipeline for find and --next; splitting the state would obscure the flow"
+    reason = "shared search/play pipeline for find and --next; splitting the state would obscure the flow; shrink tracked by the size-budget.toml ratchet (scripts/size-budget.py)"
 )]
 pub(super) fn find_with_episode(
     cli: &Cli,

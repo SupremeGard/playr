@@ -299,13 +299,13 @@ pub(crate) fn to_json_value(settings: &UserSettings) -> Value {
 /// (`IntegratedFallback`) applies. The returned `embedded_player` is
 /// always derived from the resolved mode.
 #[must_use]
-#[allow(
+#[expect(
     clippy::cast_possible_truncation,
     reason = "speed/volume prefs are f32 by design; the f64 JSON number is clamped right after"
 )]
-#[allow(
+#[expect(
     clippy::too_many_lines,
-    reason = "one field-migration line per settings key; splitting would scatter the per-field fallbacks"
+    reason = "one field-migration line per settings key; splitting would scatter the per-field fallbacks; shrink tracked by the size-budget.toml ratchet (scripts/size-budget.py)"
 )]
 pub(crate) fn from_json_value(value: &Value) -> UserSettings {
     let Some(object) = value.as_object() else {

@@ -12,10 +12,6 @@ use super::services::catalog_service::{CatalogFilters, ExploreSource, PagedCatal
 /// verbatim from VistoraView; GPUI-spawning fetch/filter methods stay
 /// on the shell for now).
 #[derive(Debug)]
-#[allow(
-    clippy::struct_field_names,
-    reason = "field names extracted verbatim from VistoraView (issue #84 slice 5)"
-)]
 pub(crate) struct ExploreState {
     /// Explore search-within field; its text mirrors
     /// `catalog_filters.query` (subscription writes in, the filter

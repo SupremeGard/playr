@@ -200,7 +200,7 @@ impl ChapterBlock {
 /// sorting). No chapters in the output yields an empty vec — the
 /// caller then shows no chapter UI at all (never faked).
 #[must_use]
-#[allow(
+#[expect(
     clippy::float_cmp,
     reason = "identical start_time text parses to identical f64 bits; duplicate detection is exact by design"
 )]

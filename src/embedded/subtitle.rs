@@ -321,14 +321,14 @@ fn human_bytes(len: u64) -> String {
     if len < 1024 {
         format!("{len} B")
     } else if len < 1024 * 1024 {
-        #[allow(
+        #[expect(
             clippy::cast_precision_loss,
             reason = "len < 1 MiB in this branch (guard above), far below f64's 2^53 exact-integer range, so the u64 to f64 cast is exact; only the /1024 display division is fractional"
         )]
         let kib = len as f64 / 1024.0;
         format!("{kib:.1} KiB")
     } else {
-        #[allow(
+        #[expect(
             clippy::cast_precision_loss,
             reason = "display-only size in the subtitle picker, formatted to one decimal; cast precision loss needs len > 2^53 bytes (~9 PiB), far beyond any real subtitle/torrent file size"
         )]

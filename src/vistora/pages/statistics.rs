@@ -53,7 +53,7 @@ fn coverage_note(stats: &StatsSnapshot) -> String {
 /// Bar fill fraction for `value` against the section max, clamped to
 /// `0.0..=1.0`; a zero max (nothing played in the window) draws
 /// empty tracks instead of dividing by zero.
-#[allow(
+#[expect(
     clippy::cast_precision_loss,
     reason = "bar widths are display-grade; counts are small entry tallies"
 )]
@@ -255,9 +255,9 @@ fn activity_rows(buckets: &[ActivityBucket], cx: &mut App) -> impl IntoElement {
 }
 
 /// Render the Statistics page from a computed snapshot.
-#[allow(
+#[expect(
     clippy::too_many_lines,
-    reason = "one render fn lays out every stat section in order, like the other pages"
+    reason = "one render fn lays out every stat section in order, like the other pages; shrink tracked by the size-budget.toml ratchet (scripts/size-budget.py)"
 )]
 pub(crate) fn render(stats: &StatsSnapshot, load: &LoadState, cx: &mut App) -> impl IntoElement {
     let mut page = v_flex().gap_4().p_6();

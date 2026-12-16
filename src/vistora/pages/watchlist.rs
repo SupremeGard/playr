@@ -101,13 +101,13 @@ fn tab_button(
 /// Render the watchlist from shell-enriched refs, already in
 /// `visible_items` order for `tab` (the shell applies the pure
 /// filter/sort before enriching, so this page only lays out).
-#[allow(
+#[expect(
     clippy::too_many_arguments,
-    reason = "Watchlist render takes the shell-enriched items for the selected tab (filter/sort already applied by the shell, see doc above) plus tab handler, column count, watchlisted predicate, and open/toggle-watchlist/play handlers directly"
+    reason = "Watchlist render takes the shell-enriched items for the selected tab (filter/sort already applied by the shell, see doc above) plus tab handler, column count, watchlisted predicate, and open/toggle-watchlist/play handlers directly; shrink tracked by the size-budget.toml ratchet (scripts/size-budget.py)"
 )]
-#[allow(
+#[expect(
     clippy::too_many_lines,
-    reason = "one linear page (heading, tabs, cards, hint); splitting would scatter the tab state"
+    reason = "one linear page (heading, tabs, cards, hint); splitting would scatter the tab state; shrink tracked by the size-budget.toml ratchet (scripts/size-budget.py)"
 )]
 pub(crate) fn render(
     items: &[MediaRef],

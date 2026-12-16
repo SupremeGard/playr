@@ -25,9 +25,9 @@ use crate::ytdlp::YtDlp;
 /// Play a magnet link through the embedded torrent engine, behind the
 /// fail-closed VPN gate. Dry-run prints what would happen without
 /// touching the network or requiring a VPN (or a parseable magnet).
-#[allow(
+#[expect(
     clippy::too_many_arguments,
-    reason = "playback choices threaded from the CLI alongside the player and target"
+    reason = "playback choices threaded from the CLI alongside the player and target; shrink tracked by the size-budget.toml ratchet (scripts/size-budget.py)"
 )]
 pub(super) fn magnet(
     cli: &Cli,
@@ -250,9 +250,9 @@ fn ensure_serve_supported(cli: &Cli, find_args: Option<&FindArgs>) -> Result<()>
 /// without touching the network or requiring a VPN (mirroring the
 /// magnet play dry-run), including the hint/subtitle-choice suffixes
 /// for parity — subtitles themselves are skipped in real serve mode.
-#[allow(
+#[expect(
     clippy::too_many_arguments,
-    reason = "playback choices threaded from the CLI alongside the signal wait"
+    reason = "playback choices threaded from the CLI alongside the signal wait; shrink tracked by the size-budget.toml ratchet (scripts/size-budget.py)"
 )]
 fn serve_magnet_run(
     cli: &Cli,
@@ -339,9 +339,9 @@ fn serve_magnet_run(
 /// magnet/page hits serve via the embedded engine (see
 /// [`serve_magnet_run`], subtitle download skipped). Usage errors
 /// (conflicting flags, VPN down) are fatal, never fall-through.
-#[allow(
+#[expect(
     clippy::too_many_arguments,
-    reason = "shared search pipeline params mirroring find_with_episode"
+    reason = "shared search pipeline params mirroring find_with_episode; shrink tracked by the size-budget.toml ratchet (scripts/size-budget.py)"
 )]
 pub(super) fn serve_find_with_episode(
     cli: &Cli,

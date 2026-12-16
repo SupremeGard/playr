@@ -6,7 +6,7 @@
 
 [[file]]
 path = "src/vistora/app.rs"
-max_lines = 5253
+max_lines = 5249
 issue = 84
 
 [[file]]

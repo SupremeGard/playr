@@ -8,7 +8,7 @@ use super::services::MediaRef;
 /// from VistoraView; GPUI-spawning trending load methods stay on
 /// the shell for now).
 #[derive(Debug)]
-#[allow(
+#[expect(
     clippy::struct_field_names,
     reason = "field names extracted verbatim from VistoraView (issue #84 slice 11)"
 )]

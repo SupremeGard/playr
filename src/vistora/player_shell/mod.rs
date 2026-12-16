@@ -68,11 +68,7 @@ pub(crate) fn known_duration_secs(duration_secs: f64) -> Option<u64> {
 /// verbatim from VistoraView; GPUI-spawning
 /// playback/polling/IPC methods stay on the shell for now).
 #[derive(Debug)]
-#[allow(
-    clippy::struct_field_names,
-    reason = "field names extracted verbatim from VistoraView (issue #84 slice 6)"
-)]
-#[allow(
+#[expect(
     clippy::struct_excessive_bools,
     reason = "independent playback-session flags, not interrelated states"
 )]
@@ -966,9 +962,9 @@ mod tests {
     }
 
     #[test]
-    #[allow(
+    #[expect(
         clippy::too_many_lines,
-        reason = "reset inventory test enumerates every owned and excluded field verbatim"
+        reason = "reset inventory test enumerates every owned and excluded field verbatim; shrink tracked by the size-budget.toml ratchet (scripts/size-budget.py)"
     )]
     fn player_shell_state_reset_session_clears_owned_fields_and_preserves_excluded() {
         use crate::vistora::navigation::Page;

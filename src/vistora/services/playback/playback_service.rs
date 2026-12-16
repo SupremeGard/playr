@@ -85,7 +85,7 @@ impl PlayRequest {
 /// (effectively the beginning) also get nothing; fractional seconds
 /// truncate, matching the whole-second args both players accept.
 #[must_use]
-#[allow(
+#[expect(
     clippy::cast_possible_truncation,
     clippy::cast_sign_loss,
     reason = "secs is finite and > 1.0 here; whole-second resume args truncate fractions by design"
@@ -254,19 +254,11 @@ impl ServeCloseHandle {
 /// snapshot for diagnostics. `None` inside the cell means the
 /// engine reported no stats yet; `None` for the whole cell means
 /// the play is not torrent-served (direct/archive hit).
-#[allow(
-    private_interfaces,
-    reason = "vistora services are crate-internal (the vistora module itself is pub(crate)); the cell type stays crate-visible like ServedMagnet"
-)]
 pub(crate) type LiveStatsCell =
     std::sync::Arc<std::sync::Mutex<Option<crate::embedded::LiveTorrentStats>>>;
 
 /// Outcome of a [`serve_magnet`] request, reported through its callback.
 #[derive(Debug)]
-#[allow(
-    private_interfaces,
-    reason = "see LiveStatsCell: vistora services are crate-internal despite the pub chain"
-)]
 #[allow(
     dead_code,
     reason = "title payloads are asserted by unit tests and retained for diagnostics; no production reader since issue #104"
@@ -580,9 +572,9 @@ fn hold_served<F: FnOnce(ServeOutcome) + Send>(
 /// remuxed here — a later hit that serves an embeddable file (or an
 /// honest not-embeddable result) is preferred over rewrap tricks on
 /// a partially-streamed torrent file.
-#[allow(
+#[expect(
     clippy::too_many_lines,
-    reason = "one linear resolve-then-serve pipeline over torrent hits with an archive fallback"
+    reason = "one linear resolve-then-serve pipeline over torrent hits with an archive fallback; shrink tracked by the size-budget.toml ratchet (scripts/size-budget.py)"
 )]
 pub(crate) fn serve_title(
     request: ServeTitleRequest,
@@ -780,9 +772,9 @@ enum AcceptedHit {
 /// hit, defer non-embeddable ones (closing served sessions and
 /// remembering the first URL in `fallback_url`), record recoverable
 /// failures in `last_error`, and stop on a fatal error.
-#[allow(
+#[expect(
     clippy::too_many_arguments,
-    reason = "mirrors try_hit parameters plus fallback/error accumulators"
+    reason = "mirrors try_hit parameters plus fallback/error accumulators; shrink tracked by the size-budget.toml ratchet (scripts/size-budget.py)"
 )]
 fn try_hits(
     hits: &[crate::search::Hit],
@@ -850,9 +842,9 @@ enum HitOutcome {
 /// are gated by the engine filter and the embedded chosen-file gate,
 /// so no extra check happens here; the VPN fatal semantics are
 /// untouched.
-#[allow(
+#[expect(
     clippy::too_many_arguments,
-    reason = "mirrors try_hits parameters plus the admin-gated allow_adult flag"
+    reason = "mirrors try_hits parameters plus the admin-gated allow_adult flag; shrink tracked by the size-budget.toml ratchet (scripts/size-budget.py)"
 )]
 fn try_hit(
     hit: &crate::search::Hit,

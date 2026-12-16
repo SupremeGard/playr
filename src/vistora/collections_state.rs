@@ -230,10 +230,6 @@ pub(crate) const fn rating_outcome(
 /// #84: moved from the shell's `collection_pool_index`): first
 /// pool wins (callers pass the library first for local-artwork
 /// precedence), explore items last.
-#[allow(
-    clippy::implicit_hasher,
-    reason = "same standard HashMap the summaries/members resolvers consume"
-)]
 pub(crate) fn pool_index<'a>(
     pools: &[&'a [MediaRef]],
     explore_items: &'a [MediaRef],
@@ -342,10 +338,6 @@ impl CollectionMembersCache {
 /// never shown raw): a pool hit that fails the re-check does NOT fall
 /// back to its snapshot, so blocked art/text can never leak through
 /// the fallback path.
-#[allow(
-    clippy::implicit_hasher,
-    reason = "pool_index is the standard HashMap built by the shell collection_pool_index (app.rs); no caller chooses a hasher"
-)]
 pub(crate) fn resolve_collection_members(
     collection: &Collection,
     pool_index: &std::collections::HashMap<&str, &MediaRef>,
@@ -378,10 +370,6 @@ pub(crate) fn resolve_collection_members(
 /// its first *visible* member's cached artwork (poster, else
 /// backdrop — `None` when the first member has none, never borrowed
 /// from a later member), and the visible member count.
-#[allow(
-    clippy::implicit_hasher,
-    reason = "forwards the same shell-built standard HashMap pool_index from collection_pool_index into resolve_collection_members; no caller chooses a hasher"
-)]
 pub(crate) fn collection_summaries(
     collections: &[Collection],
     pool_index: &std::collections::HashMap<&str, &MediaRef>,

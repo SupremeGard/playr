@@ -149,9 +149,9 @@ pub(crate) struct PlayFacts {
 
 /// Like [`record_play_with_subtitle_pref`], plus the session's
 /// playback facts (#53, see [`PlayFacts`]).
-#[allow(
+#[expect(
     clippy::too_many_arguments,
-    reason = "mirrors the existing record_play chain's explicit parameters, now plus the threaded ProfileContext"
+    reason = "mirrors the existing record_play chain's explicit parameters, now plus the threaded ProfileContext; shrink tracked by the size-budget.toml ratchet (scripts/size-budget.py)"
 )]
 pub(crate) fn record_play_with_facts(
     ctx: &ProfileContext,
@@ -211,10 +211,6 @@ fn play_entry(
 
 /// [`play_entry`] plus an explicit subtitle preference (#35) and the
 /// session's playback facts (#53).
-#[allow(
-    clippy::too_many_arguments,
-    reason = "mirrors the existing record_play chain's explicit parameters"
-)]
 pub(crate) fn play_entry_with_facts(
     title: &str,
     episode_label: Option<&str>,
@@ -552,12 +548,12 @@ pub(crate) fn progress_fraction(
     if duration == 0 {
         return None;
     }
-    #[allow(
+    #[expect(
         clippy::cast_precision_loss,
         reason = "u64 playback position/duration seconds convert to f64 for the display resume fraction; any precision loss is irrelevant after clamping to 0.0..=1.0 on the next line"
     )]
     let fraction = position as f64 / duration as f64;
-    #[allow(
+    #[expect(
         clippy::cast_possible_truncation,
         reason = "fraction is clamped to 0.0..=1.0 immediately before the f64-to-f32 cast, so truncation cannot overflow; only overlay display precision is lost"
     )]

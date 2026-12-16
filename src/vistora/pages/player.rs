@@ -197,7 +197,7 @@ fn seek_bar_with_id(
 /// probed chapter start strictly inside the track. No chapters
 /// (the common case) renders exactly the pre-#67 track. The mini
 /// seek bar shares this track, so it shows the same ticks.
-#[allow(
+#[expect(
     clippy::cast_possible_truncation,
     reason = "tick position is a relative-width fraction; precision is irrelevant"
 )]

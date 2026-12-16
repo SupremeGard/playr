@@ -260,11 +260,8 @@ fn title_score(query: &str, haystack: &str) -> Option<u32> {
     {
         Some(300)
     } else if let Some(index) = haystack.find(query) {
-        #[allow(
-            clippy::cast_possible_truncation,
-            reason = "index.min(50) caps the byte offset at 50 before the u32 cast, so truncation is impossible; the penalty only nudges the substring tier (200) down by hit position"
-        )]
-        let penalty = index.min(50) as u32;
+        // Capped at 50 before conversion, so it always fits in u32.
+        let penalty = u32::try_from(index.min(50)).unwrap_or(50);
         Some(200 - penalty)
     } else if is_subsequence(query, haystack) {
         Some(100)
@@ -282,11 +279,8 @@ fn keyword_score(query: &str, haystack: &str) -> Option<u32> {
     {
         Some(120)
     } else if let Some(index) = haystack.find(query) {
-        #[allow(
-            clippy::cast_possible_truncation,
-            reason = "index.min(50) caps the byte offset at 50 before the u32 cast, so truncation is impossible; the penalty nudges the keyword substring tier (80) down by hit position, staying below every title tier"
-        )]
-        let penalty = index.min(50) as u32;
+        // Capped at 50 before conversion, so it always fits in u32.
+        let penalty = u32::try_from(index.min(50)).unwrap_or(50);
         Some(80 - penalty)
     } else if is_subsequence(query, haystack) {
         Some(40)

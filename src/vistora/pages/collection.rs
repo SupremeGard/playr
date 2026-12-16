@@ -268,9 +268,9 @@ fn delete_section(
 /// Render the selected collection's detail view (`None` → not-found
 /// state with the way back; the shell clears the selection on delete,
 /// so this is only the stale-id surface).
-#[allow(
+#[expect(
     clippy::too_many_arguments,
-    reason = "collection detail render takes the collection/members DTOs, rename/delete targets, rename input, watchlisted predicate, and open/watchlist-toggle/CollectionAction handlers directly from its single shell call site (app.rs page dispatch)"
+    reason = "collection detail render takes the collection/members DTOs, rename/delete targets, rename input, watchlisted predicate, and open/watchlist-toggle/CollectionAction handlers directly from its single shell call site (app.rs page dispatch); shrink tracked by the size-budget.toml ratchet (scripts/size-budget.py)"
 )]
 pub(crate) fn render(
     collection: Option<&Collection>,

@@ -13,10 +13,6 @@ use super::services::settings_service::{self, UserSettings};
 /// verbatim from VistoraView; GPUI-spawning settings
 /// save/storage methods stay on the shell for now).
 #[derive(Debug)]
-#[allow(
-    clippy::struct_field_names,
-    reason = "field names extracted verbatim from VistoraView (issue #84 slice 7)"
-)]
 pub(crate) struct SettingsFormState {
     pub(crate) settings: UserSettings,
     pub(crate) settings_player: Entity<InputState>,
@@ -54,9 +50,9 @@ impl SettingsFormState {
     /// as-is. Returns the normalized settings together with whether
     /// the cap failed to parse (an unparseable cap keeps the current
     /// value and is reported in the saved-status line, never silent).
-    #[allow(
+    #[expect(
         clippy::too_many_arguments,
-        reason = "one parameter per retained settings-form field, mirroring the shell's entity reads (issue #84 slice 17)"
+        reason = "one parameter per retained settings-form field, mirroring the shell's entity reads (issue #84 slice 17); shrink tracked by the size-budget.toml ratchet (scripts/size-budget.py)"
     )]
     pub(crate) fn collect_form(
         &self,

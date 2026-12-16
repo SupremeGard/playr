@@ -10,7 +10,7 @@ use super::services::stats_service;
 /// History-cluster state (issue #84 slice 11: extracted verbatim
 /// from VistoraView; GPUI-spawning history load / stats methods stay
 /// on the shell for now).
-#[allow(
+#[expect(
     clippy::struct_field_names,
     reason = "field names extracted verbatim from VistoraView (issue #84 slice 11)"
 )]

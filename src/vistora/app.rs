@@ -982,9 +982,9 @@ impl VistoraView {
     }
 
     /// Build the shell and kick off the initial background loads.
-    #[allow(
+    #[expect(
         clippy::too_many_lines,
-        reason = "one linear shell construction: retained search/palette/preset/PIN inputs and subscriptions, boot via ProfilesState::boot_plan, and initial loads deferred behind the PIN gate; splitting would scatter the entity wiring"
+        reason = "one linear shell construction: retained search/palette/preset/PIN inputs and subscriptions, boot via ProfilesState::boot_plan, and initial loads deferred behind the PIN gate; splitting would scatter the entity wiring; shrink tracked by the size-budget.toml ratchet (scripts/size-budget.py)"
     )]
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let search = cx.new(|cx| {
@@ -2248,9 +2248,9 @@ impl VistoraView {
     /// cards, the Details add/remove rows, or the Collection page.
     /// PIN- and boot-guards mirror `toggle_watchlist`: while locked
     /// or boot-blocked, nothing loads or persists.
-    #[allow(
+    #[expect(
         clippy::too_many_lines,
-        reason = "one match arm per CollectionAction; collections_ctl prefix (issue #84 slice 9) pushed it over the limit"
+        reason = "one match arm per CollectionAction; collections_ctl prefix (issue #84 slice 9) pushed it over the limit; shrink tracked by the size-budget.toml ratchet (scripts/size-budget.py)"
     )]
     fn handle_collection_action(
         &mut self,
@@ -2494,10 +2494,6 @@ impl VistoraView {
     /// explicit choice) or for web-page targets (below). Everything
     /// else that the integrated player cannot play becomes an
     /// explicit fallback offer — never a silent external launch.
-    #[allow(
-        clippy::too_many_lines,
-        reason = "one linear play dispatch: gates, then external/serve/embedded routing"
-    )]
     fn play_media(&mut self, media: &MediaRef, window: &mut Window, cx: &mut Context<Self>) {
         if self.profiles_ctl.pin_locked() {
             cx.notify();
@@ -2964,9 +2960,9 @@ impl VistoraView {
     /// Common serve machinery: close any live session, bump the
     /// generation, run `start` to produce an outcome on the channel,
     /// then play/fail from it when it arrives.
-    #[allow(
+    #[expect(
         clippy::too_many_lines,
-        reason = "one linear serve-outcome dispatch (playing/external/failure presentations)"
+        reason = "one linear serve-outcome dispatch (playing/external/failure presentations); shrink tracked by the size-budget.toml ratchet (scripts/size-budget.py)"
     )]
     fn begin_serve(
         &mut self,
@@ -3249,10 +3245,10 @@ impl VistoraView {
     /// optionally with a subtitle track (torrent-serve plays) and/or
     /// a non-fatal subtitle failure note (shown in the control bar
     /// and status while playback continues without subtitles).
-    #[allow(
+    #[expect(
         clippy::too_many_arguments,
         clippy::too_many_lines,
-        reason = "the subtitle track/lang/note triple is threaded verbatim from the serve outcome; one linear session-start tail"
+        reason = "the subtitle track/lang/note triple is threaded verbatim from the serve outcome; one linear session-start tail; shrink tracked by the size-budget.toml ratchet (scripts/size-budget.py)"
     )]
     fn open_embedded_player_url(
         &mut self,
@@ -3767,9 +3763,9 @@ impl VistoraView {
     }
 
     /// Apply a player-page command to the WebView and optimistic UI state.
-    #[allow(
+    #[expect(
         clippy::too_many_lines,
-        reason = "one match over every PlayerCommand variant, each arm a few lines"
+        reason = "one match over every PlayerCommand variant, each arm a few lines; shrink tracked by the size-budget.toml ratchet (scripts/size-budget.py)"
     )]
     fn handle_player_command(
         &mut self,
@@ -5426,9 +5422,9 @@ impl VistoraView {
         .into_any_element()
     }
 
-    #[allow(
+    #[expect(
         clippy::too_many_lines,
-        reason = "one match arm per page; mechanical arg additions (#60) should not force a split"
+        reason = "one match arm per page; mechanical arg additions (#60) should not force a split; shrink tracked by the size-budget.toml ratchet (scripts/size-budget.py)"
     )]
     fn render_page(
         &self,
@@ -5793,9 +5789,9 @@ impl VistoraView {
     }
 
     /// Build every page/shell callback from the view's entity handle.
-    #[allow(
+    #[expect(
         clippy::too_many_lines,
-        reason = "one linear callback-construction pass over every sidebar/topbar/poster/search/scan/duplicates/settings handler, each cloning the entity and forwarding to its view method before PageHandlers is assembled"
+        reason = "one linear callback-construction pass over every sidebar/topbar/poster/search/scan/duplicates/settings handler, each cloning the entity and forwarding to its view method before PageHandlers is assembled; shrink tracked by the size-budget.toml ratchet (scripts/size-budget.py)"
     )]
     fn build_handlers(
         entity: &Entity<Self>,
@@ -6780,9 +6776,9 @@ struct PageHandlers {
 }
 
 impl Render for VistoraView {
-    #[allow(
+    #[expect(
         clippy::too_many_lines,
-        reason = "one shell render; mechanical wiring additions (issue #61) should not force a split"
+        reason = "one shell render; mechanical wiring additions (issue #61) should not force a split; shrink tracked by the size-budget.toml ratchet (scripts/size-budget.py)"
     )]
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let entity = cx.entity().clone();

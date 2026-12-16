@@ -145,10 +145,6 @@ struct PipeAttempt {
 /// pump; only the first such segment is retained (for the heal check
 /// and any later one-time print in [`pipe`]) — it survives however
 /// much progress follows, unlike a bounded whole-stderr capture.
-#[allow(
-    clippy::too_many_lines,
-    reason = "single producer/consumer attempt: spawn, stderr drain, watcher and cleanup must stay sequenced together"
-)]
 /// Map the `--audio` CLI flag onto the player's audio mode.
 const fn audio_mode(cli: &Cli) -> Audio {
     if cli.audio {
