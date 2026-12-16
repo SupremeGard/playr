@@ -16,7 +16,7 @@ use tracing::debug;
 use crate::error::Error;
 use crate::error::Result;
 use crate::history::SubtitlePref;
-use crate::player::Player;
+use crate::player::{Audio, Plan, PlayOptions, Player};
 
 #[cfg(feature = "embedded-torrent")]
 mod start;
@@ -280,7 +280,7 @@ pub(crate) fn serve_magnet(
     {
         let play_opts = MagnetPlayOptions {
             player_args: &[],
-            audio: false,
+            audio: Audio::WithVideo,
             season: opts.season,
             episode: opts.episode,
             file_hint: opts.file_hint,
@@ -363,7 +363,7 @@ pub(crate) fn serve_magnet_subtitled(
     {
         let play_opts = MagnetPlayOptions {
             player_args: &[],
-            audio: false,
+            audio: Audio::WithVideo,
             season: opts.season,
             episode: opts.episode,
             file_hint: opts.file_hint,
@@ -395,7 +395,7 @@ pub(crate) struct MagnetPlayOptions<'a> {
     /// Extra arguments appended to the player command.
     pub player_args: &'a [String],
     /// Play only the audio track.
-    pub audio: bool,
+    pub audio: Audio,
     /// Requested season, when picking a file from a pack.
     pub season: Option<u32>,
     /// Requested episode, when picking a file from a pack.
@@ -604,15 +604,15 @@ fn play_embedded(
     // Capture the pref before `close()` consumes the session.
     let subtitle_pref = started.subtitle_pref.clone();
     let ipc_socket = Player::default_ipc_socket_path();
-    let result = player.play_from(
-        &started.url,
-        opts.player_args,
-        opts.audio,
-        false,
-        started.subtitle_path.as_deref(),
-        opts.start_secs,
-        Some(&ipc_socket),
-    );
+    let result = player.play_from(PlayOptions {
+        target: &started.url,
+        extra: opts.player_args,
+        audio: opts.audio,
+        plan: Plan::Execute,
+        subtitle: started.subtitle_path.as_deref(),
+        start_secs: opts.start_secs,
+        ipc_socket: Some(&ipc_socket),
+    });
     started.close();
     result.map(|position_secs| EmbeddedOutcome {
         position_secs,

@@ -97,7 +97,7 @@ fn run_case(
     let initial_peers = [seeder_addr];
     let opts = MagnetPlayOptions {
         player_args: &[],
-        audio: false,
+        audio: crate::player::Audio::WithVideo,
         season: None,
         episode: None,
         file_hint: None,

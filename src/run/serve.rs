@@ -17,7 +17,7 @@ use crate::cli::{Cli, FindArgs};
 use crate::engine::SearchContext;
 use crate::error::{Error, Result};
 use crate::media::{is_magnet, FormatSpec};
-use crate::player::Player;
+use crate::player::{Audio, BuildOptions, Player};
 use crate::search::{self, Hit};
 use crate::util::describe;
 use crate::ytdlp::YtDlp;
@@ -70,7 +70,18 @@ pub(super) fn magnet(
         let url = format!("http://127.0.0.1:0/{file}");
         println!(
             "{}",
-            describe(&player.build_from(&url, &cli.player_args, cli.audio, None, start_secs))
+            describe(&player.build_from(BuildOptions {
+                target: &url,
+                extra: &cli.player_args,
+                audio: if cli.audio {
+                    Audio::Only
+                } else {
+                    Audio::WithVideo
+                },
+                subtitle: None,
+                start_secs,
+                ipc_socket: None,
+            }))
         );
         return Ok(crate::embedded::EmbeddedOutcome {
             position_secs: None,
@@ -86,7 +97,11 @@ pub(super) fn magnet(
         &parsed.infohash,
         &crate::embedded::MagnetPlayOptions {
             player_args: &cli.player_args,
-            audio: cli.audio,
+            audio: if cli.audio {
+                Audio::Only
+            } else {
+                Audio::WithVideo
+            },
             season,
             episode,
             file_hint,

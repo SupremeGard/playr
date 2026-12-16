@@ -16,7 +16,7 @@ use std::sync::Arc;
 #[cfg(any(unix, windows))]
 use tracing::debug;
 
-use super::{is_mpv_bin, is_vlc_bin, Player};
+use super::{is_mpv_bin, is_vlc_bin, Plan, Player};
 
 /// Sentinel in the watcher's [`AtomicU64`] meaning "no position seen yet".
 const IPC_POSITION_NONE: u64 = u64::MAX;
@@ -76,10 +76,10 @@ pub(super) fn capture_socket_path(bin: &str, ipc_socket: Option<&Path>) -> Optio
 /// capture arguments still print; see [`Player::play_from`]).
 pub(super) fn ipc_capture_path(
     bin: &str,
-    dry_run: bool,
+    plan: Plan,
     ipc_socket: Option<&Path>,
 ) -> Option<PathBuf> {
-    if dry_run {
+    if matches!(plan, Plan::Print) {
         None
     } else {
         capture_socket_path(bin, ipc_socket)

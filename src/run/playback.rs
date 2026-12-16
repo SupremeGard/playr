@@ -3,7 +3,7 @@
 use crate::cli::Cli;
 use crate::error::{Error, Result};
 use crate::media::{is_direct_media, is_existing_path, is_local_host, is_url, FormatSpec};
-use crate::player::Player;
+use crate::player::{Audio, Plan, PlayOptions, Player};
 use crate::ytdlp::{Probe, YtDlp};
 use std::fs;
 use std::path::PathBuf;
@@ -126,15 +126,23 @@ pub(super) fn play_inner(
                 player.ensure_installed()?;
             }
             let ipc_socket = Player::default_ipc_socket_path();
-            player.play_from(
-                &url,
-                &cli.player_args,
-                cli.audio,
-                cli.dry_run,
-                None,
+            player.play_from(PlayOptions {
+                target: &url,
+                extra: &cli.player_args,
+                audio: if cli.audio {
+                    Audio::Only
+                } else {
+                    Audio::WithVideo
+                },
+                plan: if cli.dry_run {
+                    Plan::Print
+                } else {
+                    Plan::Execute
+                },
+                subtitle: None,
                 start_secs,
-                Some(&ipc_socket),
-            )
+                ipc_socket: Some(&ipc_socket),
+            })
         }
         Source::Merge => {
             if cli.print_url {
@@ -303,15 +311,23 @@ pub(super) fn play_merged(
     debug!(path = %media.display(), "merged download ready");
 
     let ipc_socket = Player::default_ipc_socket_path();
-    let result = player.play_from(
-        &media.to_string_lossy(),
-        &cli.player_args,
-        cli.audio,
-        cli.dry_run,
-        None,
+    let result = player.play_from(PlayOptions {
+        target: &media.to_string_lossy(),
+        extra: &cli.player_args,
+        audio: if cli.audio {
+            Audio::Only
+        } else {
+            Audio::WithVideo
+        },
+        plan: if cli.dry_run {
+            Plan::Print
+        } else {
+            Plan::Execute
+        },
+        subtitle: None,
         start_secs,
-        Some(&ipc_socket),
-    );
+        ipc_socket: Some(&ipc_socket),
+    });
 
     if !cli.keep && !cli.dry_run {
         if let Err(error) = fs::remove_dir_all(&dir) {
