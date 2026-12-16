@@ -54,7 +54,65 @@ pub(crate) enum FetchApplied {
     Failed,
 }
 
+/// What a "load more" press should fetch (#84: the decision moved
+/// from the shell's `load_more_explore`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LoadMorePlan {
+    /// Nothing loaded yet (or a retry of page 1): first-page fetch.
+    FirstPage,
+    /// Fetch this TMDB page as a load-more append.
+    Next(u32),
+}
+
+/// Gate outcome for [`ExploreState::begin_remote_fetch`] (#84).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FetchGate {
+    /// The current source is local: silent no-op.
+    NotRemote,
+    /// Remote but no TMDB key (or no profile ctx): the no-key
+    /// outcome was already stated; the shell notifies.
+    NoKey,
+    /// Fetch begun: the generation to capture and whether the
+    /// catalog was reset (pool-revision bump signal).
+    Begin { generation: u64, reset: bool },
+}
+
 impl ExploreState {
+    /// Decide a "load more" press (#84: moved from the shell).
+    /// `has_key` is the shell's TMDB-key check over its profile
+    /// ctx (no ctx reads as no key). `None` — running fetch,
+    /// off-remote, no key, or last page without a prior error to
+    /// retry — fetches nothing.
+    pub(crate) fn load_more_plan(&self, has_key: bool) -> Option<LoadMorePlan> {
+        if !self.can_load_more() || !has_key {
+            return None;
+        }
+        if self.explore_catalog.is_empty() {
+            return Some(LoadMorePlan::FirstPage);
+        }
+        if !self.explore_catalog.has_next() && self.explore_load_error.is_none() {
+            return None;
+        }
+        Some(LoadMorePlan::Next(self.next_page()))
+    }
+
+    /// Gate and begin one remote fetch (#84: the remote/key
+    /// preamble moved from the shell's `start_explore_fetch`).
+    /// The no-key arm states the outcome via
+    /// [`Self::note_no_api_key`]; `Begin` carries the
+    /// [`Self::begin_fetch`] result.
+    pub(crate) fn begin_remote_fetch(&mut self, has_key: bool, load_more: bool) -> FetchGate {
+        if !self.explore_source.is_remote() {
+            return FetchGate::NotRemote;
+        }
+        if !has_key {
+            self.note_no_api_key();
+            return FetchGate::NoKey;
+        }
+        let (generation, reset) = self.begin_fetch(load_more);
+        FetchGate::Begin { generation, reset }
+    }
+
     /// Begin a remote Explore fetch (issue #37): bump the generation
     /// (stale completions become no-ops) and state the loading side.
     /// A first-page fetch (`load_more == false`) resets the
@@ -214,6 +272,85 @@ mod tests {
             explore_generation: 0,
             search_filters: super::CatalogFilters::default(),
         }
+    }
+
+    #[cfg(feature = "vistora-tests")]
+    #[gpui_kit::test]
+    fn explore_load_more_plan_and_begin_remote_fetch_gates(cx: &mut gpui_kit::TestAppContext) {
+        let mut state = explore_state_fixture(cx);
+        // Local source: no load-more plan, fetch gate refuses silently.
+        assert_eq!(
+            state.load_more_plan(true),
+            None,
+            "the local Library source never load-mores"
+        );
+        assert_eq!(
+            state.begin_remote_fetch(true, false),
+            super::FetchGate::NotRemote,
+            "a local-source fetch is a silent no-op"
+        );
+        assert_eq!(state.explore_generation, 0, "a refused fetch bumps nothing");
+
+        state.explore_source = super::ExploreSource::Trending;
+        // No key: refused (and the no-key outcome is stated).
+        assert_eq!(
+            state.load_more_plan(false),
+            None,
+            "no TMDB key refuses load-more"
+        );
+        assert_eq!(
+            state.begin_remote_fetch(false, false),
+            super::FetchGate::NoKey,
+            "a remote fetch without a key states the no-key outcome"
+        );
+        assert_eq!(
+            state.explore_remote_state,
+            super::LoadState::Ready,
+            "the no-key outcome leaves the page ready"
+        );
+
+        // Empty catalog with a key: first-page retry plan.
+        assert_eq!(
+            state.load_more_plan(true),
+            Some(super::LoadMorePlan::FirstPage),
+            "an empty remote catalog plans a first-page fetch"
+        );
+        match state.begin_remote_fetch(true, false) {
+            super::FetchGate::Begin { generation, reset } => {
+                assert_eq!((generation, reset), (1, true), "first page begins + resets");
+            }
+            other => panic!("expected Begin, got {other:?}"),
+        }
+
+        // Loaded page 1 of 3: next-page plan; load-more begin keeps items.
+        state.apply_fetch_outcome(1, Ok((vec![explore_test_media("a", "A")], 3, 1)));
+        assert_eq!(
+            state.load_more_plan(true),
+            Some(super::LoadMorePlan::Next(2)),
+            "a loaded catalog plans the next page"
+        );
+        match state.begin_remote_fetch(true, true) {
+            super::FetchGate::Begin { generation, reset } => {
+                assert_eq!(
+                    (generation, reset),
+                    (2, false),
+                    "load-more begins without a reset"
+                );
+            }
+            other => panic!("expected Begin, got {other:?}"),
+        }
+        assert!(
+            state.explore_loading_more,
+            "load-more begin marks the in-flight flag"
+        );
+
+        // Last page loaded, no error to retry: no plan.
+        state.apply_fetch_outcome(2, Ok((vec![explore_test_media("b", "B")], 2, 2)));
+        assert_eq!(
+            state.load_more_plan(true),
+            None,
+            "the last page without an error plans nothing"
+        );
     }
 
     #[cfg(feature = "vistora-tests")]

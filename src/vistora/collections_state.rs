@@ -8,8 +8,8 @@ use gpui_kit::component::input::InputState;
 use super::app::media_ref_from_snapshot;
 use super::components::collections::CollectionSummary;
 use super::services::MediaRef;
-use super::services::collections_service::Collection;
-use super::services::ratings_service::RatingItem;
+use super::services::collections_service::{Collection, MoveDirection};
+use super::services::ratings_service::{RatingItem, RatingValue};
 use super::services::visibility_service::{self, VisibilityPolicy};
 use super::services::watchlist_service::WatchlistItem;
 
@@ -61,6 +61,169 @@ impl CollectionsState {
     pub(crate) fn apply_ratings(&mut self, ratings: Vec<RatingItem>) {
         self.ratings = ratings;
     }
+
+    /// Cached collection summaries for the current revisions, if
+    /// the memo is current (#84: moved from the shell's
+    /// `collection_summaries_now` cache read).
+    pub(crate) fn cached_summaries(
+        &self,
+        watchlist_rev: u64,
+        pool_rev: u64,
+        visibility: VisibilityPolicy,
+    ) -> Option<Vec<CollectionSummary>> {
+        self.summaries_cache
+            .borrow()
+            .as_ref()
+            .filter(|cache| {
+                cache.is_current(self.collections_rev, watchlist_rev, pool_rev, visibility)
+            })
+            .map(|hit| hit.summaries.clone())
+    }
+
+    /// Memoize freshly computed summaries under the current
+    /// revisions (#84: the cache write from `collection_summaries_now`).
+    pub(crate) fn remember_summaries(
+        &self,
+        watchlist_rev: u64,
+        pool_rev: u64,
+        visibility: VisibilityPolicy,
+        summaries: &[CollectionSummary],
+    ) {
+        *self.summaries_cache.borrow_mut() = Some(CollectionSummariesCache {
+            collections_rev: self.collections_rev,
+            watchlist_rev,
+            pool_rev,
+            visibility,
+            summaries: summaries.to_vec(),
+        });
+    }
+
+    /// Plan a delete confirmation (#84: the pending-target guard
+    /// moved from the shell's `confirm_collection_delete`): `Some`
+    /// only when `collection_id` is the BeginDelete target,
+    /// carrying the display name and whether it is the open
+    /// collection. Read-only; the shell clears targets after a
+    /// successful delete.
+    pub(crate) fn delete_confirmation(&self, collection_id: &str) -> Option<DeleteConfirmation> {
+        if self.collection_delete_target.as_deref() != Some(collection_id) {
+            return None;
+        }
+        Some(DeleteConfirmation {
+            name: self
+                .collections
+                .iter()
+                .find(|collection| collection.id == collection_id)
+                .map_or_else(String::new, |collection| collection.name.clone()),
+            was_selected: self.selected_collection.as_deref() == Some(collection_id),
+        })
+    }
+}
+
+/// A confirmed delete's display facts (#84).
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct DeleteConfirmation {
+    pub(crate) name: String,
+    pub(crate) was_selected: bool,
+}
+
+/// What rating `media` with `requested` does (#84: the
+/// clear-vs-set decision moved from the shell's `rate_media`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RatingOutcome {
+    /// The active value was pressed again: clear the rating.
+    Clear,
+    /// Set a like.
+    Like,
+    /// Set a dislike.
+    Dislike,
+}
+
+impl RatingOutcome {
+    /// Whether this outcome clears instead of setting.
+    pub(crate) const fn clears(self) -> bool {
+        matches!(self, Self::Clear)
+    }
+
+    /// The status line for this outcome (exact shell strings, #84).
+    #[must_use]
+    pub(crate) fn message(self, title: &str) -> String {
+        match self {
+            Self::Clear => format!("Removed your rating for “{title}”"),
+            Self::Like => {
+                format!("Liked “{title}” — similar titles will be recommended")
+            }
+            Self::Dislike => format!("Marked “{title}” as not recommended"),
+        }
+    }
+}
+
+/// Decide a rating press (#84): pressing the active value again
+/// clears it; anything else sets the requested value.
+#[must_use]
+pub(crate) const fn rating_outcome(
+    current: Option<RatingValue>,
+    requested: RatingValue,
+) -> RatingOutcome {
+    match (current, requested) {
+        (Some(RatingValue::Like), RatingValue::Like)
+        | (Some(RatingValue::Dislike), RatingValue::Dislike) => RatingOutcome::Clear,
+        (_, RatingValue::Like) => RatingOutcome::Like,
+        (_, RatingValue::Dislike) => RatingOutcome::Dislike,
+    }
+}
+
+/// Id → pool-ref index over already display-filtered pools (#59,
+/// #84: moved from the shell's `collection_pool_index`): first
+/// pool wins (callers pass the library first for local-artwork
+/// precedence), explore items last.
+#[allow(
+    clippy::implicit_hasher,
+    reason = "same standard HashMap the summaries/members resolvers consume"
+)]
+pub(crate) fn pool_index<'a>(
+    pools: &[&'a [MediaRef]],
+    explore_items: &'a [MediaRef],
+) -> std::collections::HashMap<&'a str, &'a MediaRef> {
+    let mut index = std::collections::HashMap::new();
+    for pool in pools {
+        for media in *pool {
+            index.entry(media.id.as_str()).or_insert(media);
+        }
+    }
+    for media in explore_items {
+        index.entry(media.id.as_str()).or_insert(media);
+    }
+    index
+}
+
+/// Status line for a member toggle (#84).
+#[must_use]
+pub(crate) fn member_toggle_message(title: &str, collection_name: &str, added: bool) -> String {
+    if added {
+        format!("Added “{title}” to “{collection_name}”")
+    } else {
+        format!("Removed “{title}” from “{collection_name}”")
+    }
+}
+
+/// Status line for a member removal (#84).
+#[must_use]
+pub(crate) fn member_removed_message(title: &str, collection_name: &str) -> String {
+    format!("Removed “{title}” from “{collection_name}”")
+}
+
+/// Status line for a member move (#84).
+#[must_use]
+pub(crate) fn member_moved_message(
+    title: &str,
+    direction: MoveDirection,
+    collection_name: &str,
+) -> String {
+    let verb = match direction {
+        MoveDirection::Up => "up",
+        MoveDirection::Down => "down",
+    };
+    format!("Moved “{title}” {verb} in “{collection_name}”")
 }
 
 /// Memoized collection summaries for `collection_summaries_now`
@@ -285,6 +448,161 @@ mod tests {
         assert_eq!(
             state.collections_rev, 3,
             "apply_ratings leaves the collections rev untouched"
+        );
+    }
+
+    #[test]
+    fn rating_outcome_clears_on_repeat_and_sets_otherwise() {
+        use super::RatingOutcome;
+        assert_eq!(
+            rating_outcome(Some(RatingValue::Like), RatingValue::Like),
+            RatingOutcome::Clear,
+            "re-pressing like clears"
+        );
+        assert_eq!(
+            rating_outcome(Some(RatingValue::Dislike), RatingValue::Dislike),
+            RatingOutcome::Clear,
+            "re-pressing dislike clears"
+        );
+        assert_eq!(
+            rating_outcome(Some(RatingValue::Dislike), RatingValue::Like),
+            RatingOutcome::Like,
+            "the other value replaces"
+        );
+        assert_eq!(
+            rating_outcome(None, RatingValue::Dislike),
+            RatingOutcome::Dislike,
+            "no current rating sets"
+        );
+        assert!(RatingOutcome::Clear.clears(), "Clear reports clears()");
+        assert!(!RatingOutcome::Like.clears(), "Like does not clear");
+        assert_eq!(
+            RatingOutcome::Clear.message("Sintel"),
+            "Removed your rating for “Sintel”"
+        );
+        assert_eq!(
+            RatingOutcome::Like.message("Sintel"),
+            "Liked “Sintel” — similar titles will be recommended"
+        );
+        assert_eq!(
+            RatingOutcome::Dislike.message("Sintel"),
+            "Marked “Sintel” as not recommended"
+        );
+    }
+
+    #[test]
+    fn pool_index_first_pool_wins_and_explore_last() {
+        let local = super::MediaRef {
+            id: "x".to_string(),
+            title: "Local".to_string(),
+            ..super::MediaRef::default()
+        };
+        let catalog = super::MediaRef {
+            id: "x".to_string(),
+            title: "Catalog".to_string(),
+            ..super::MediaRef::default()
+        };
+        let explore_only = super::MediaRef {
+            id: "y".to_string(),
+            title: "Explore".to_string(),
+            ..super::MediaRef::default()
+        };
+        let local_pool = [local.clone()];
+        let catalog_pool = [catalog];
+        let explore_pool = [explore_only.clone()];
+        let index = pool_index(&[&local_pool, &catalog_pool], &explore_pool);
+        assert_eq!(
+            index.get("x").map(|media| media.title.as_str()),
+            Some("Local"),
+            "the first pool wins a duplicate id"
+        );
+        assert_eq!(
+            index.get("y").map(|media| media.title.as_str()),
+            Some("Explore"),
+            "explore-only ids still index"
+        );
+    }
+
+    #[test]
+    fn member_messages_match_the_shell_strings() {
+        use super::super::services::collections_service::MoveDirection;
+        assert_eq!(
+            member_toggle_message("Sintel", "Favs", true),
+            "Added “Sintel” to “Favs”"
+        );
+        assert_eq!(
+            member_toggle_message("Sintel", "Favs", false),
+            "Removed “Sintel” from “Favs”"
+        );
+        assert_eq!(
+            member_removed_message("Sintel", "Favs"),
+            "Removed “Sintel” from “Favs”"
+        );
+        assert_eq!(
+            member_moved_message("Sintel", MoveDirection::Up, "Favs"),
+            "Moved “Sintel” up in “Favs”"
+        );
+        assert_eq!(
+            member_moved_message("Sintel", MoveDirection::Down, "Favs"),
+            "Moved “Sintel” down in “Favs”"
+        );
+    }
+
+    #[cfg(feature = "vistora-tests")]
+    #[gpui_kit::test]
+    fn collections_summaries_cache_and_delete_confirmation(cx: &mut gpui_kit::TestAppContext) {
+        let mut state = collections_state_fixture(cx);
+        let visibility = VisibilityPolicy::new(visibility_service::Visibility::Enforce);
+        assert!(
+            state.cached_summaries(5, 7, visibility).is_none(),
+            "an empty memo misses"
+        );
+        let summaries = vec![super::super::components::collections::CollectionSummary {
+            id: "stale".to_string(),
+            name: "Stale".to_string(),
+            poster_path: None,
+            member_count: 0,
+        }];
+        state.remember_summaries(5, 7, visibility, &summaries);
+        assert_eq!(
+            state.cached_summaries(5, 7, visibility),
+            Some(summaries.clone()),
+            "remembered summaries hit under the same keys"
+        );
+        assert!(
+            state.cached_summaries(6, 7, visibility).is_none(),
+            "a watchlist rev bump misses"
+        );
+        assert!(
+            state.cached_summaries(5, 8, visibility).is_none(),
+            "a pool rev bump misses"
+        );
+
+        // Delete confirmation: only the pending target confirms.
+        assert!(
+            state.delete_confirmation("stale").is_none(),
+            "no pending target confirms nothing"
+        );
+        state.collection_delete_target = Some("stale".to_string());
+        let confirmation = state
+            .delete_confirmation("stale")
+            .expect("the pending target confirms");
+        assert_eq!(confirmation.name, "Stale", "confirmation carries the name");
+        assert!(
+            !confirmation.was_selected,
+            "the fixture collection is not selected"
+        );
+        assert!(
+            state.delete_confirmation("other").is_none(),
+            "a different id does not confirm"
+        );
+        state.selected_collection = Some("stale".to_string());
+        assert!(
+            state
+                .delete_confirmation("stale")
+                .expect("still the pending target")
+                .was_selected,
+            "the open collection reports was_selected"
         );
     }
 

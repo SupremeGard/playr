@@ -35,6 +35,10 @@ pub(crate) struct SettingsFormState {
     pub(crate) storage_confirm: Option<StorageConfirm>,
     /// Last storage-operation result line (issue #68).
     pub(crate) storage_message: Option<String>,
+    /// Tracked scroll handle for the `page-scroll` container
+    /// (issue #80 B7f; #84: moved from a standalone `VistoraView`
+    /// field — the Settings page it anchors into is this form).
+    pub(crate) page_scroll: gpui_kit::ScrollHandle,
 }
 
 impl SettingsFormState {
@@ -362,6 +366,7 @@ mod tests {
             settings_backup_path,
             storage_confirm: None,
             storage_message: None,
+            page_scroll: gpui_kit::ScrollHandle::new(),
         }
     }
 

@@ -39,13 +39,13 @@ impl VistoraView {
     /// Whether the notifications popover is open (test/UI-state access).
     #[must_use]
     pub const fn notifications_is_open(&self) -> bool {
-        self.notifications_open
+        self.palette_ctl.notifications_open
     }
 
     /// Whether the boot PIN gate is up (issue #58; test/UI-state access).
     #[must_use]
     pub const fn pin_gate_is_active(&self) -> bool {
-        self.profiles_ctl.pin_gate.is_some()
+        self.profiles_ctl.pin_locked()
     }
 
     /// The PIN gate's surface message, if any (issue #58; never carries
@@ -92,7 +92,7 @@ impl VistoraView {
     /// rendering reads the same field).
     #[must_use]
     pub const fn player_state(&self) -> &PlayerUiState {
-        &self.player_state
+        &self.player_ctl.ui
     }
 
     /// Title of the media bound to the live player session, if any

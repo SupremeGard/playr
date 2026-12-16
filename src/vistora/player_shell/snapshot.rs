@@ -11,12 +11,12 @@ use super::super::player_snapshot::{
     ErrorSurface, PlayerSnapshot, error_surface_for, fold_page_activity,
     reconcile_player_snapshot_fields, snapshot_has_no_video, snapshot_is_empty,
 };
-use super::super::player_ui_state::{PlayerCommand, PlayerUiState};
+use super::super::player_ui_state::PlayerCommand;
 use super::super::services::playback_decision::FallbackReason;
 use super::PlayerShellState;
 
 impl PlayerShellState {
-    /// Apply one polling snapshot to `ui` (see the error state
+    /// Apply one polling snapshot to `self.ui` (see the error state
     /// machine documented on `VistoraView::start_player_polling`).
     /// `empty_polls`/`had_error_note` are the polling closure's stall
     /// tracking, passed in because Retry clears `error_note` from
@@ -35,10 +35,9 @@ impl PlayerShellState {
     /// a reload-reset decrease simply re-baselines without firing.
     ///
     /// Moved verbatim from `VistoraView` (issue #84); playback-session
-    /// fields are unqualified here and the UI fields go through `ui`.
+    /// fields are unqualified here and the UI fields go through `self.ui`.
     pub(crate) fn apply_player_snapshot(
         &mut self,
-        ui: &mut PlayerUiState,
         snapshot: &PlayerSnapshot,
         empty_polls: &mut u32,
         had_error_note: &mut bool,
@@ -64,22 +63,22 @@ impl PlayerShellState {
         // Retry clears `error_note`; detect the transition and
         // restart the stall count so the retry gets a full threshold
         // before re-flagging.
-        if *had_error_note && ui.error_note.is_none() && ui.can_embed {
+        if *had_error_note && self.ui.error_note.is_none() && self.ui.can_embed {
             *empty_polls = 0;
         }
         if let Some(t) = snapshot.position {
-            ui.position_secs = t;
+            self.ui.position_secs = t;
         }
         if let Some(d) = snapshot.duration
             && d > 0.0
         {
-            ui.duration_secs = d;
+            self.ui.duration_secs = d;
         }
         // Page-authoritative volume/muted/ended/rate (like position/
         // duration above): page `m` mute + natural end reach the UI
         // within one poll; `ended` latches `player_completed`.
         reconcile_player_snapshot_fields(
-            ui,
+            &mut self.ui,
             snapshot,
             &mut self.player_completed,
             &mut self.player_rate,
@@ -88,10 +87,10 @@ impl PlayerShellState {
         // Latched unsupported failure: position/duration above are the
         // only fields still applied. Skip everything else so the
         // latched notes are not overwritten every tick.
-        let latched_unsupported = !ui.can_embed;
+        let latched_unsupported = !self.ui.can_embed;
         if !latched_unsupported {
             if let Some(paused) = snapshot.paused {
-                ui.playing = !paused;
+                self.ui.playing = !paused;
             }
             if snapshot.error_code != 0 {
                 *empty_polls = 0;
@@ -100,11 +99,12 @@ impl PlayerShellState {
                         // Genuine unsupported media: latch the failure
                         // page. The external offer (and button) exists
                         // only in IntegratedFallback mode.
-                        ui.latch_embed_failure(fallback_offer, note, Some(reason));
+                        self.ui
+                            .latch_embed_failure(fallback_offer, note, Some(reason));
                     }
                     ErrorSurface::Temporary { note } => {
-                        ui.error_note = Some(note);
-                        ui.buffering = false;
+                        self.ui.error_note = Some(note);
+                        self.ui.buffering = false;
                     }
                     ErrorSurface::None => {}
                 }
@@ -121,7 +121,7 @@ impl PlayerShellState {
                 // unsupported-failure page as a decoder error. Audio
                 // files legitimately have no video track and skip this.
                 *empty_polls = 0;
-                ui.latch_embed_failure(
+                self.ui.latch_embed_failure(
                     fallback_offer,
                     "The integrated player is playing audio but no video                      track could be decoded."
                         .to_string(),
@@ -135,40 +135,42 @@ impl PlayerShellState {
             ) {
                 *empty_polls = empty_polls.saturating_add(1);
                 if stall_should_flag(*empty_polls) {
-                    ui.error_note = Some(
+                    self.ui.error_note = Some(
                         "Still loading — the integrated player hasn't \
                          received any media yet."
                             .to_string(),
                     );
-                    ui.buffering = false;
-                } else if ui.error_note.is_none()
+                    self.ui.buffering = false;
+                } else if self.ui.error_note.is_none()
                     && let (Some(t), Some(buffered)) = (snapshot.position, snapshot.buffered)
                 {
-                    ui.buffering = buffered < t + 2.0;
+                    self.ui.buffering = buffered < t + 2.0;
                 }
             } else {
                 // Media has arrived: reset the stall count and clear
                 // any temporary-failure note.
                 *empty_polls = 0;
-                ui.error_note = None;
+                self.ui.error_note = None;
                 if let (Some(t), Some(buffered)) = (snapshot.position, snapshot.buffered) {
-                    ui.buffering = buffered < t + 2.0;
+                    self.ui.buffering = buffered < t + 2.0;
                 }
             }
         }
-        *had_error_note = ui.error_note.is_some();
+        *had_error_note = self.ui.error_note.is_some();
         pending
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use crate::vistora::player_ui_state::PlayerUiState;
+
     use super::super::{player_shell_state_fixture, snapshot_fixture};
     use super::*;
     #[test]
     fn player_shell_state_apply_snapshot_applies_position_and_duration_to_ui() {
         let mut state = player_shell_state_fixture();
-        let mut ui = PlayerUiState::default();
+        state.ui = PlayerUiState::default();
         let mut empty_polls = 0;
         let mut had_error_note = false;
         let snap = PlayerSnapshot {
@@ -179,19 +181,13 @@ mod tests {
             ..snapshot_fixture(None, 0, 0.0, -1)
         };
 
-        let commands = state.apply_player_snapshot(
-            &mut ui,
-            &snap,
-            &mut empty_polls,
-            &mut had_error_note,
-            true,
-            true,
-        );
+        let commands =
+            state.apply_player_snapshot(&snap, &mut empty_polls, &mut had_error_note, true, true);
 
         assert!(commands.is_empty(), "no gesture counters increased");
-        assert_eq!(ui.position_secs, 12.0);
-        assert_eq!(ui.duration_secs, 100.0);
-        assert!(ui.playing);
+        assert_eq!(state.ui.position_secs, 12.0);
+        assert_eq!(state.ui.duration_secs, 100.0);
+        assert!(state.ui.playing);
         assert_eq!(empty_polls, 0);
         assert!(!had_error_note);
     }
@@ -199,7 +195,7 @@ mod tests {
     #[test]
     fn player_shell_state_apply_snapshot_ended_latches_completed() {
         let mut state = player_shell_state_fixture();
-        let mut ui = PlayerUiState {
+        state.ui = PlayerUiState {
             playing: true,
             buffering: true,
             ..PlayerUiState::default()
@@ -215,37 +211,26 @@ mod tests {
             ..snapshot_fixture(None, 0, 0.0, -1)
         };
 
-        state.apply_player_snapshot(
-            &mut ui,
-            &snap,
-            &mut empty_polls,
-            &mut had_error_note,
-            true,
-            true,
-        );
+        state.apply_player_snapshot(&snap, &mut empty_polls, &mut had_error_note, true, true);
 
         assert!(state.player_completed, "ended latches completion");
-        assert!(!ui.playing);
-        assert!(!ui.buffering);
-        assert!(ui.can_embed, "ended is completion, not a failure latch");
+        assert!(!state.ui.playing);
+        assert!(!state.ui.buffering);
+        assert!(
+            state.ui.can_embed,
+            "ended is completion, not a failure latch"
+        );
     }
 
     #[test]
     fn player_shell_state_apply_snapshot_empty_increments_empty_polls() {
         let mut state = player_shell_state_fixture();
-        let mut ui = PlayerUiState::default();
+        state.ui = PlayerUiState::default();
         let mut empty_polls = 0;
         let mut had_error_note = false;
         let snap = snapshot_fixture(None, 0, 0.0, -1);
 
-        state.apply_player_snapshot(
-            &mut ui,
-            &snap,
-            &mut empty_polls,
-            &mut had_error_note,
-            true,
-            true,
-        );
+        state.apply_player_snapshot(&snap, &mut empty_polls, &mut had_error_note, true, true);
 
         assert_eq!(empty_polls, 1);
         assert!(!had_error_note);
@@ -254,29 +239,22 @@ mod tests {
     #[test]
     fn player_shell_state_apply_snapshot_unsupported_error_latches_embed_failure() {
         let mut state = player_shell_state_fixture();
-        let mut ui = PlayerUiState::default();
+        state.ui = PlayerUiState::default();
         let mut empty_polls = 3;
         let mut had_error_note = false;
         // HTMLMediaElement code 4 (src-not-supported): unsupported.
         let snap = snapshot_fixture(None, 4, 0.0, -1);
 
-        state.apply_player_snapshot(
-            &mut ui,
-            &snap,
-            &mut empty_polls,
-            &mut had_error_note,
-            true,
-            true,
-        );
+        state.apply_player_snapshot(&snap, &mut empty_polls, &mut had_error_note, true, true);
 
-        assert!(!ui.can_embed);
+        assert!(!state.ui.can_embed);
         assert_eq!(
-            ui.embed_note.as_deref(),
+            state.ui.embed_note.as_deref(),
             Some("The integrated player can't play this file.")
         );
-        assert!(ui.external_allowed, "fallback offer was passed in");
-        assert!(ui.fallback_reason.is_some());
-        assert_eq!(ui.error_note, None);
+        assert!(state.ui.external_allowed, "fallback offer was passed in");
+        assert!(state.ui.fallback_reason.is_some());
+        assert_eq!(state.ui.error_note, None);
         assert_eq!(empty_polls, 0);
     }
 }

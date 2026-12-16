@@ -35,6 +35,54 @@ pub(crate) struct ShellSearchState {
     pub(crate) recent: Vec<String>,
 }
 
+/// Search display labels for a direct (non-title) target kind, or
+/// `None` for a plain title search (issue #76: exhaustive match, no
+/// unreachable arm; moved from `app.rs`, issue #84).
+pub(crate) const fn direct_search_label(
+    kind: library_service::TargetKind,
+) -> Option<(&'static str, MediaKind)> {
+    match kind {
+        library_service::TargetKind::Magnet | library_service::TargetKind::DirectMedia => {
+            Some(("Stream", MediaKind::ExternalRef))
+        }
+        library_service::TargetKind::LocalFile => Some(("Local Library", MediaKind::LocalVideo)),
+        library_service::TargetKind::WebPage => Some(("Stream", MediaKind::Generic)),
+        library_service::TargetKind::Title => None,
+    }
+}
+
+/// What one submitted search should run (#84: the trim/classify
+/// preamble moved from the shell's `submit_search`).
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum SearchSubmitPlan {
+    /// Blank after trimming: the submit is a no-op.
+    Empty,
+    /// A direct target (magnet/file/page): one synthetic hit, no
+    /// catalog engines.
+    Direct {
+        query: String,
+        label: &'static str,
+        kind: MediaKind,
+    },
+    /// A plain title search over the trimmed query.
+    Title { query: String },
+}
+
+/// Plan one search submit (#84): trim, then classify. Pure and
+/// window-free; the shell records recents, bumps the revision, and
+/// spawns (or applies the direct result) from this plan.
+#[must_use]
+pub(crate) fn plan_search_submit(raw: &str) -> SearchSubmitPlan {
+    let query = raw.trim().to_string();
+    if query.is_empty() {
+        return SearchSubmitPlan::Empty;
+    }
+    match direct_search_label(library_service::classify(&query)) {
+        Some((label, kind)) => SearchSubmitPlan::Direct { query, label, kind },
+        None => SearchSubmitPlan::Title { query },
+    }
+}
+
 /// Outcome of [`ShellSearchState::apply_search_result`] (issue #84).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SearchApplied {
@@ -362,6 +410,34 @@ pub(crate) fn visible_indexed_outcome(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn plan_search_submit_trims_classifies_and_empties() {
+        use super::{MediaKind, SearchSubmitPlan};
+        assert_eq!(
+            super::plan_search_submit("   "),
+            SearchSubmitPlan::Empty,
+            "a blank submit plans nothing"
+        );
+        assert_eq!(
+            super::plan_search_submit("  sintel 2020  "),
+            SearchSubmitPlan::Title {
+                query: "sintel 2020".to_string()
+            },
+            "a plain title trims and plans a title search"
+        );
+        assert_eq!(
+            super::plan_search_submit(
+                "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567"
+            ),
+            SearchSubmitPlan::Direct {
+                query: "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567".to_string(),
+                label: "Stream",
+                kind: MediaKind::ExternalRef,
+            },
+            "a magnet plans a direct stream hit without touching catalog engines"
+        );
+    }
 
     #[cfg(feature = "vistora-tests")]
     fn explore_test_media(id: &str, title: &str) -> MediaRef {

@@ -28,9 +28,23 @@ pub(crate) struct PaletteShellState {
     /// Focus handle captured when the palette opened, restored on close
     /// (Esc) or on commands that stay on the current page.
     pub(crate) palette_prior_focus: Option<FocusHandle>,
+    /// Notifications popover visibility (issue #80 B7b, B6 A17;
+    /// #84: moved from a standalone `VistoraView` field — the
+    /// popover shares the palette's overlay/key handling).
+    pub(crate) notifications_open: bool,
 }
 
 impl PaletteShellState {
+    /// Close the notifications popover (#84).
+    pub(crate) const fn close_notifications(&mut self) {
+        self.notifications_open = false;
+    }
+
+    /// Toggle the notifications popover (#84).
+    pub(crate) const fn toggle_notifications(&mut self) {
+        self.notifications_open = !self.notifications_open;
+    }
+
     /// Visible palette command ids for `query` against the built list and
     /// the recent-commands order (pure scoring lives in the service).
     pub(crate) fn visible_ids(&self, query: &str) -> Vec<String> {
@@ -125,6 +139,7 @@ mod tests {
                 palette_commands: Vec::new(),
                 recent_commands: Vec::new(),
                 palette_prior_focus: None,
+                notifications_open: false,
             },
             focus,
         )
@@ -145,6 +160,22 @@ mod tests {
             keywords: keywords.to_string(),
             action,
         }
+    }
+
+    #[cfg(feature = "vistora-tests")]
+    #[gpui_kit::test]
+    fn palette_notifications_toggle_and_close(cx: &mut gpui_kit::TestAppContext) {
+        let (mut state, _focus) = palette_state_fixture(cx);
+        assert!(!state.notifications_open, "popover starts closed");
+        state.toggle_notifications();
+        assert!(state.notifications_open, "toggle opens the popover");
+        state.toggle_notifications();
+        assert!(!state.notifications_open, "a second toggle closes it");
+        state.notifications_open = true;
+        state.close_notifications();
+        assert!(!state.notifications_open, "close always closes");
+        state.close_notifications();
+        assert!(!state.notifications_open, "close is idempotent");
     }
 
     #[cfg(feature = "vistora-tests")]

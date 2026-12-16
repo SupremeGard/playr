@@ -7,6 +7,17 @@ use super::services::MediaRef;
 use super::services::history_service::{HistoryItem, progress_fraction};
 use super::services::watchlist_service::WatchlistItem;
 
+/// Status line for a watchlist toggle, by post-toggle membership
+/// (#84: the exact shell strings, decided window-free).
+#[must_use]
+pub(crate) fn watchlist_toggle_message(title: &str, present_after: bool) -> String {
+    if present_after {
+        format!("Saved “{title}” to your watchlist")
+    } else {
+        format!("Removed “{title}” from your watchlist")
+    }
+}
+
 /// Watchlist-cluster state (issue #84 slice 8: extracted
 /// verbatim from VistoraView; GPUI-spawning watchlist
 /// toggle/reload methods stay on the shell for now).
@@ -32,6 +43,12 @@ pub(crate) struct WatchlistState {
 }
 
 impl WatchlistState {
+    /// Whether `id` is currently watchlisted (#84: the membership
+    /// probe repeated in the shell's toggle).
+    pub(crate) fn contains(&self, id: &str) -> bool {
+        self.watchlist.iter().any(|item| item.id == id)
+    }
+
     /// Replace the watchlist and bump `watchlist_rev` (issue #84): the
     /// visible-items cache key, so every reload invalidates it.
     pub(crate) fn replace_watchlist(&mut self, items: Vec<WatchlistItem>) {
@@ -288,6 +305,30 @@ mod tests {
             "replace_watchlist bumps the rev 3 -> 4"
         );
     }
+    #[test]
+    fn watchlist_contains_and_toggle_message() {
+        let state = super::WatchlistState {
+            watchlist: vec![watchlist_enrichment_item("movie-1", "Movie One")],
+            watchlist_rev: 3,
+            watchlist_tab: super::pages::watchlist::WatchlistTab::All,
+            visible_watchlist_cache: std::cell::RefCell::new(None),
+            enriched_cache: std::cell::RefCell::new(None),
+        };
+        assert!(state.contains("movie-1"), "a listed id is contained");
+        assert!(
+            !state.contains("movie-2"),
+            "an unlisted id is not contained"
+        );
+        assert_eq!(
+            super::watchlist_toggle_message("Sintel", true),
+            "Saved “Sintel” to your watchlist"
+        );
+        assert_eq!(
+            super::watchlist_toggle_message("Sintel", false),
+            "Removed “Sintel” from your watchlist"
+        );
+    }
+
     #[test]
     fn watchlist_visible_watchlist_filters_by_tab_and_caches_by_rev_and_tab() {
         let mut state = super::WatchlistState {

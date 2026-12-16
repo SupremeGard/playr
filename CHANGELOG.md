@@ -34,6 +34,14 @@ Cargo's 0.x semantics: a minor bump may break the library API.
 
 ### Changed
 
+- Continued decomposing the Vistora shell (`app.rs`, issue #84) into
+  domain controllers in slice-sized, behaviour-preserving steps: the
+  player controller now owns its pure UI state alongside the session
+  state and carries the autoplay-attempt gate and seeded-prefs apply
+  as window-free transitions (later slices apply the same pattern to
+  library, search/explore, settings/profile, and
+  collections/ratings/watchlist orchestration). No element ids,
+  labels, keybindings, IPC, or task/generation semantics changed.
 - Vistora now resolves all profile-scoped state from an explicit
   boot-captured context instead of process-global environment
   variables (issue #85, finishing slice): `ProfileContext` carries

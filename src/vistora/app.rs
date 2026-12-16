@@ -23,15 +23,16 @@ use gpui_kit::{
 use gpui_kit::{InteractiveElement as _, StatefulInteractiveElement as _};
 
 use super::collections_state::{
-    CollectionSummariesCache, CollectionsState, collection_summaries, resolve_collection_members,
+    CollectionsState, collection_summaries, member_moved_message, member_removed_message,
+    member_toggle_message, pool_index, rating_outcome, resolve_collection_members,
 };
 use super::components;
 use super::components::collections::CollectionSummary;
 use super::components::states::LoadState;
 use super::details_state::{DetailsState, EpisodesState, LoadedNeighbour};
-use super::explore_state::{ExploreState, FetchApplied};
+use super::explore_state::{ExploreState, FetchApplied, FetchGate, LoadMorePlan};
 use super::history_state::HistoryState;
-use super::library_state::{LibraryState, ScanApplied, duplicate_hash_generation_is_current};
+use super::library_state::{HashStart, HashStartGate, LibraryState, ScanApplied};
 use super::navigation::{
     FocusPalette, FocusSearch, Page, PlayerBack, PlayerCycleSpeed, PlayerFullscreen, PlayerMute,
     PlayerNextEpisode, PlayerPrevEpisode, PlayerSeekBack, PlayerSeekForward, PlayerToggle,
@@ -41,7 +42,7 @@ use super::pages;
 use super::pages::search::SearchState;
 use super::palette_state::PaletteShellState;
 use super::player_shell::{
-    AudioSeed, ChromePhase, PlayerShellState, UpNextArm, autoplay_episode_coords,
+    AudioSeed, AutoplayAttempt, ChromePhase, PlayerShellState, UpNextArm, autoplay_episode_coords,
     autoplay_episode_media_ref, autoplay_generation_consumed, loaded_series_for,
     serve_generation_is_current, should_autoplay_next_episode,
 };
@@ -51,9 +52,10 @@ use super::player_ui_state::{
     next_subtitle_offset, next_subtitle_size, percent_seek_target, reduce_seek_drag,
     seek_controls_enabled, volume_after_step,
 };
-use super::profiles_state::{BootPlan, ProfilesState};
+use super::profiles_state::{BootPlan, PinPanelOp, PinSubmitGate, ProfilesState};
 use super::search_state::{
-    SearchApplied, ShellSearchState, run_title_search, visible_indexed_outcome,
+    SearchApplied, SearchSubmitPlan, ShellSearchState, plan_search_submit, run_title_search,
+    visible_indexed_outcome,
 };
 use super::services::catalog_service::{
     CatalogFilters, ExploreSource, PagedCatalog, remove_filter_preset,
@@ -70,7 +72,7 @@ use super::services::playback_decision::{
     CompatStatus, Decision, FallbackReason, PlaybackMode, assess, decide,
 };
 use super::services::playback_service::{PlayRequest, PlaybackEvent};
-use super::services::profile_service::{self, Avatar, PinStatus, PinVerify, Profile};
+use super::services::profile_service::{self, Avatar, PinVerify, Profile};
 use super::services::ratings_service::{self, RatingValue};
 use super::services::remux_service;
 use super::services::search_recents;
@@ -86,7 +88,7 @@ use super::settings_form_state::{
     SettingsFormState, store_subtitle_delay_pref, store_subtitle_size_pref,
 };
 use super::trending_state::TrendingState;
-use super::watchlist_state::WatchlistState;
+use super::watchlist_state::{WatchlistState, watchlist_toggle_message};
 
 /// Process-wide sequence for embedded-player HTML files: every play
 /// claims the next value (mirrors `artwork_service::TEMP_COUNTER`), so
@@ -211,18 +213,6 @@ fn not_embeddable_note(target: &str, detail: Option<&str>) -> String {
         )
 }
 
-/// Search display labels for a direct (non-title) target kind, or
-/// `None` for a plain title search (issue #76: exhaustive match, no
-/// unreachable arm).
-const fn direct_search_label(kind: TargetKind) -> Option<(&'static str, MediaKind)> {
-    match kind {
-        TargetKind::Magnet | TargetKind::DirectMedia => Some(("Stream", MediaKind::ExternalRef)),
-        TargetKind::LocalFile => Some(("Local Library", MediaKind::LocalVideo)),
-        TargetKind::WebPage => Some(("Stream", MediaKind::Generic)),
-        TargetKind::Title => None,
-    }
-}
-
 /// Mark every ref with `id` in `items` unavailable (issue #60): used
 /// when a play-time existence recheck finds a local file gone, so
 /// the row that just failed to play stops presenting as playable.
@@ -314,12 +304,6 @@ pub struct VistoraView {
     /// from this view; only the state lives in `LibraryState`, the
     /// GPUI-spawning load/scan methods stay on the shell for now).
     library_ctl: LibraryState,
-    /// Bumped at every pool mutation (`library`, the trending/popular
-    /// catalog vecs, `search_ctl.results`, `explore_catalog`); the
-    /// pool-cache key for collection summaries and the enriched
-    /// watchlist — see `summaries_cache` / `enriched_cache`.
-    pool_rev: u64,
-
     /// Search submit + recents state (issue #84 slice 4: extracted
     /// from this view; only the state lives in `ShellSearchState`, the
     /// submit/debounce GPUI methods stay on the shell for now).
@@ -330,16 +314,6 @@ pub struct VistoraView {
     /// focus/open/close and command-execution methods stay on the
     /// shell for now).
     pub(crate) palette_ctl: PaletteShellState,
-    /// Notifications popover visibility (issue #80 B7b, B6 A17): honest
-    /// empty-state panel under the header; no notification backend
-    /// exists yet. Closed by the bell toggle, any page navigation,
-    /// opening the palette, or Esc off the Player page.
-    pub(crate) notifications_open: bool,
-    /// Tracked scroll handle for the `page-scroll` container
-    /// (issue #80 B7f): cloned into the Settings render so its frame
-    /// pills can scroll retained rows into view via `ScrollAnchor`.
-    page_scroll: gpui_kit::ScrollHandle,
-
     /// Details-cluster state (issue #84 slice 11: extracted
     /// verbatim from this view; GPUI-spawning details/episodes
     /// fetch methods stay on the shell for now).
@@ -356,7 +330,6 @@ pub struct VistoraView {
     /// verbatim from this view; GPUI-spawning settings
     /// save/storage methods stay on the shell for now).
     settings_ctl: SettingsFormState,
-    pub(crate) player_state: PlayerUiState,
     /// Playback-session state (issue #84 slice 6: extracted
     /// from this view; only the state lives in
     /// `PlayerShellState`, the GPUI-spawning
@@ -376,10 +349,6 @@ pub struct VistoraView {
     /// verbatim from this view; GPUI-spawning profile/PIN
     /// methods stay on the shell for now).
     pub(crate) profiles_ctl: ProfilesState,
-    /// Display-moderation policy captured once at construction
-    /// (issue #83): every list/play gate in the shell reads
-    /// this copy instead of re-reading the environment.
-    visibility: visibility_service::VisibilityPolicy,
 }
 
 /// Consecutive empty player polls (at ~700ms each) after which a
@@ -892,12 +861,6 @@ fn apply_seek_drag(ui: &mut PlayerUiState, event: SeekDragEvent) -> Option<f64> 
 }
 
 impl VistoraView {
-    /// Bump the pool revision (issue #82): call at every pool
-    /// mutation so the summaries/enriched caches recompute.
-    const fn bump_pool_rev(&mut self) {
-        self.pool_rev = self.pool_rev.wrapping_add(1);
-    }
-
     /// Set an informational status-line message (theme primary).
     fn set_status(&mut self, text: impl Into<String>) {
         self.status = Some(StatusMessage::info(text));
@@ -1171,8 +1134,8 @@ impl VistoraView {
                 duplicate_hash_cancel: None,
                 duplicate_hash_message: None,
                 duplicate_hash_playback_blocked: std::sync::Arc::new(AtomicBool::new(false)),
+                pool_rev: 0,
             },
-            pool_rev: 0,
             search_ctl: ShellSearchState {
                 input: search,
                 state: SearchState::Idle,
@@ -1186,9 +1149,8 @@ impl VistoraView {
                 palette_commands: Vec::new(),
                 recent_commands: initial_recent_commands,
                 palette_prior_focus: None,
+                notifications_open: false,
             },
-            notifications_open: false,
-            page_scroll: gpui_kit::ScrollHandle::new(),
             details_ctl: DetailsState {
                 selected: None,
                 selected_resume_positions: std::collections::HashMap::new(),
@@ -1235,9 +1197,10 @@ impl VistoraView {
                 settings_backup_path: settings_inputs.backup_path,
                 storage_confirm: None,
                 storage_message: None,
+                page_scroll: gpui_kit::ScrollHandle::new(),
             },
-            player_state: PlayerUiState::default(),
             player_ctl: PlayerShellState {
+                ui: PlayerUiState::default(),
                 player_completed: false,
                 player_session_started_at: None,
                 autoplay_consumed_generation: None,
@@ -1318,8 +1281,8 @@ impl VistoraView {
                 profile_pin_new: profile_inputs.pin_new,
                 profile_pin_confirm: profile_inputs.pin_confirm,
                 profile_pin_target: None,
+                visibility,
             },
-            visibility,
         };
         // Issue #61: seed the search-within field from the restored
         // filter set's query (`set_value` emits no `Change`, so the
@@ -1367,10 +1330,10 @@ impl VistoraView {
     }
 
     fn load_trending(&mut self, cx: &mut Context<Self>) {
-        if self.profiles_ctl.pin_gate.is_some() {
+        if self.profiles_ctl.pin_locked() {
             return; // issue #58: locked profiles load nothing
         }
-        let visibility = self.visibility;
+        let visibility = self.profiles_ctl.visibility;
         // Boot-blocked (no ctx) mirrors `load_library`: fall back to
         // the default-profile ctx at the boot-captured root so the
         // TMDB key read uses the same paths (issue #85).
@@ -1408,7 +1371,7 @@ impl VistoraView {
             let _ = this.update(cx, |view, cx| {
                 view.trending_ctl
                     .apply_trending(movies, tv, popular_movies, popular_tv);
-                view.bump_pool_rev();
+                view.library_ctl.bump_pool_rev();
                 cx.notify();
             });
         });
@@ -1434,24 +1397,20 @@ impl VistoraView {
     fn load_more_explore(&mut self, cx: &mut Context<Self>) {
         // No ctx (boot-blocked) reads as "no key": TMDB sections stay
         // hidden on the boot-blocked surface (explore is unreachable
-        // there in practice).
+        // there in practice). The plan decision lives on the
+        // controller (#84); this shell only starts the fetch.
         let has_key = self
             .profile_ctx()
             .is_some_and(metadata_service::has_api_key);
-        if !self.explore_ctl.can_load_more() || !has_key {
-            return;
+        match self.explore_ctl.load_more_plan(has_key) {
+            Some(LoadMorePlan::FirstPage) => {
+                self.start_explore_fetch(1, false, cx);
+            }
+            Some(LoadMorePlan::Next(page)) => {
+                self.start_explore_fetch(page, true, cx);
+            }
+            None => {}
         }
-        if self.explore_ctl.explore_catalog.is_empty() {
-            self.start_explore_fetch(1, false, cx);
-            return;
-        }
-        if !self.explore_ctl.explore_catalog.has_next()
-            && self.explore_ctl.explore_load_error.is_none()
-        {
-            return;
-        }
-        let page = self.explore_ctl.next_page();
-        self.start_explore_fetch(page, true, cx);
     }
 
     /// Start one remote Explore fetch for `page` of the current source
@@ -1464,28 +1423,29 @@ impl VistoraView {
     /// rejected at TMDB parse time and re-checked here via
     /// `visibility_service::tmdb_title_is_visible` before accumulation (same as Home).
     fn start_explore_fetch(&mut self, page: u32, load_more: bool, cx: &mut Context<Self>) {
-        if !self.explore_ctl.explore_source.is_remote() {
-            return;
-        }
-        // No ctx (boot-blocked) reads as "no key" (see
-        // `load_more_explore`): the no-key branch hides TMDB sections.
-        let Some(ctx) = self.profile_ctx().cloned() else {
-            self.explore_ctl.note_no_api_key();
-            cx.notify();
-            return;
+        // The remote/key gate lives on the controller (#84). No
+        // ctx (boot-blocked) reads as "no key" (see
+        // `load_more_explore`): the no-key branch hides TMDB
+        // sections; `Begin` therefore implies a ctx exists.
+        let ctx = self.profile_ctx().cloned();
+        let has_key = ctx.as_ref().is_some_and(metadata_service::has_api_key);
+        let (generation, reset) = match self.explore_ctl.begin_remote_fetch(has_key, load_more) {
+            FetchGate::NotRemote => return,
+            FetchGate::NoKey => {
+                cx.notify();
+                return;
+            }
+            FetchGate::Begin { generation, reset } => (generation, reset),
         };
-        if !metadata_service::has_api_key(&ctx) {
-            self.explore_ctl.note_no_api_key();
-            cx.notify();
-            return;
-        }
-        let (generation, reset) = self.explore_ctl.begin_fetch(load_more);
         if reset {
-            self.bump_pool_rev();
+            self.library_ctl.bump_pool_rev();
         }
+        let Some(ctx) = ctx else {
+            return; // unreachable: Begin implies has_key implies a ctx
+        };
         let source = self.explore_ctl.explore_source;
         let media_types = source.tmdb_media_types(self.explore_ctl.catalog_filters.kind);
-        let visibility = self.visibility;
+        let visibility = self.profiles_ctl.visibility;
         let task = cx.spawn(async move |this, cx| {
             let result = cx
                 .background_spawn(async move {
@@ -1527,7 +1487,7 @@ impl VistoraView {
             let _ = this.update(cx, |view, cx| {
                 match view.explore_ctl.apply_fetch_outcome(generation, result) {
                     FetchApplied::Stale => return,
-                    FetchApplied::Complete => view.bump_pool_rev(),
+                    FetchApplied::Complete => view.library_ctl.bump_pool_rev(),
                     FetchApplied::Failed => {}
                 }
                 cx.notify();
@@ -1537,7 +1497,7 @@ impl VistoraView {
     }
 
     fn load_diagnostics(&mut self, cx: &mut Context<Self>) {
-        if self.profiles_ctl.pin_gate.is_some() {
+        if self.profiles_ctl.pin_locked() {
             return; // issue #58: locked profiles load nothing
         }
         let player = self.settings_ctl.settings.player.clone();
@@ -1595,7 +1555,7 @@ impl VistoraView {
     }
 
     fn load_history(&mut self, cx: &mut Context<Self>) {
-        if self.profiles_ctl.profile_boot_error.is_some() || self.profiles_ctl.pin_gate.is_some() {
+        if self.profiles_ctl.writes_blocked() {
             // Issue #51: a blocked boot loads no profile history.
             // Issue #58: a PIN-locked profile loads none either.
             self.history_ctl.history_state = LoadState::Ready;
@@ -1606,7 +1566,7 @@ impl VistoraView {
         let Some(ctx) = self.profile_ctx().cloned() else {
             return;
         };
-        let visibility = self.visibility;
+        let visibility = self.profiles_ctl.visibility;
         let task = cx.spawn(async move |this, cx| {
             let items = cx
                 .background_spawn(async move {
@@ -1635,7 +1595,7 @@ impl VistoraView {
     }
 
     fn load_library(&mut self, cx: &mut Context<Self>) {
-        if self.profiles_ctl.pin_gate.is_some() {
+        if self.profiles_ctl.pin_locked() {
             // Issue #58: a PIN-locked profile loads nothing (the gate
             // surface replaces the shell, so this is defense in depth).
             // This guard also covers the library index: no index file
@@ -1648,7 +1608,7 @@ impl VistoraView {
         // task and the page's scanning state identically.
         let (generation, cancel) = self.library_ctl.begin_scan();
         let settings_dirs = self.settings_ctl.settings.library_dirs.clone();
-        let visibility = self.visibility;
+        let visibility = self.profiles_ctl.visibility;
         // Boot-blocked runs the library load with the tolerant
         // default profile as today; `ctx` is `None` only there
         // (valid named/boot-resolved profiles carry their slug
@@ -1676,8 +1636,7 @@ impl VistoraView {
                             let snapshot = *poll_progress
                                 .lock()
                                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-                            if snapshot != view.library_ctl.library_scan_progress {
-                                view.library_ctl.library_scan_progress = snapshot;
+                            if view.library_ctl.note_scan_progress(snapshot) {
                                 cx.notify();
                             }
                             true
@@ -1718,7 +1677,7 @@ impl VistoraView {
                     .apply_scan_outcome(generation, dirs, outcome)
                 {
                     ScanApplied::Stale => return,
-                    ScanApplied::Complete => view.bump_pool_rev(),
+                    ScanApplied::Complete => view.library_ctl.bump_pool_rev(),
                     ScanApplied::Cancelled => {
                         view.set_status("Library scan cancelled — showing the previous results.");
                     }
@@ -1742,7 +1701,7 @@ impl VistoraView {
     /// (issue #62), like the filter-set persistence: behind the PIN
     /// gate / boot block this writes nothing at all.
     fn persist_hash_duplicates_setting(&mut self) {
-        if self.profiles_ctl.pin_gate.is_some() || self.profiles_ctl.profile_boot_error.is_some() {
+        if self.profiles_ctl.writes_blocked() {
             return;
         }
         self.save_player_settings_quiet();
@@ -1751,7 +1710,7 @@ impl VistoraView {
     /// Toggle the Library page between the poster grid and the
     /// Duplicates view (issue #62). Session-only view state.
     fn toggle_duplicate_view(&mut self, cx: &mut Context<Self>) {
-        if self.profiles_ctl.pin_gate.is_some() {
+        if self.profiles_ctl.pin_locked() {
             return;
         }
         self.library_ctl.toggle_duplicate_view();
@@ -1765,7 +1724,7 @@ impl VistoraView {
     /// bumps the job generation (stale completions become no-ops),
     /// and cancels any running job.
     fn toggle_hash_duplicates(&mut self, cx: &mut Context<Self>) {
-        if self.profiles_ctl.pin_gate.is_some() || self.profiles_ctl.profile_boot_error.is_some() {
+        if self.profiles_ctl.writes_blocked() {
             return;
         }
         self.settings_ctl.settings.hash_duplicates = !self.settings_ctl.settings.hash_duplicates;
@@ -1808,33 +1767,20 @@ impl VistoraView {
     /// members without a validated hash — streaming SHA-256 on the
     /// background executor with progress mirrored like a scan.
     fn start_duplicate_hashing(&mut self, cx: &mut Context<Self>) {
-        if self.profiles_ctl.pin_gate.is_some() || self.profiles_ctl.profile_boot_error.is_some() {
-            return;
-        }
-        if !self.settings_ctl.settings.hash_duplicates || self.library_ctl.duplicate_hash_running {
-            return;
-        }
-        if self.player_ctl.player_webview.is_some() {
-            self.library_ctl.duplicate_hash_message = Some(
-                "Hashing will not run while playback is active \u{2014} stop playback, then choose Hash candidates."
-                    .to_string(),
-            );
-            cx.notify();
-            return;
-        }
-        if self.library_ctl.library_state == LoadState::Loading {
-            self.library_ctl.duplicate_hash_message =
-                Some("Wait for the library scan to finish, then hash candidates.".to_string());
-            cx.notify();
-            return;
-        }
-        let targets = self.library_ctl.hash_targets();
-        if targets.is_empty() {
-            self.library_ctl.duplicate_hash_message =
-                Some("No same-size duplicate candidates to hash.".to_string());
-            cx.notify();
-            return;
-        }
+        // The refusal chain lives on the controller (#84); the
+        // shell only states a message refusal and notifies.
+        let targets = match self.library_ctl.hash_start(HashStartGate {
+            locked: self.profiles_ctl.pin_locked() || self.profiles_ctl.boot_blocked(),
+            opted_in: self.settings_ctl.settings.hash_duplicates,
+            playback_active: self.player_ctl.player_webview.is_some(),
+        }) {
+            HashStart::RefusedSilently => return,
+            HashStart::RefusedWithMessage => {
+                cx.notify();
+                return;
+            }
+            HashStart::Ready(targets) => targets,
+        };
         let total = targets.len();
         let (generation, cancel) = self.library_ctl.begin_hashing(total);
         let shared_progress = std::sync::Arc::new(std::sync::Mutex::new(
@@ -1883,18 +1829,13 @@ impl VistoraView {
                     .await;
                 let keep_polling = this
                     .update(cx, |view, cx| {
-                        if !duplicate_hash_generation_is_current(
-                            generation,
-                            view.library_ctl.duplicate_hash_generation,
-                        ) || !view.library_ctl.duplicate_hash_running
-                        {
+                        if !view.library_ctl.hash_poll_active(generation) {
                             return false;
                         }
                         let snapshot = *shared_progress
                             .lock()
                             .unwrap_or_else(std::sync::PoisonError::into_inner);
-                        if snapshot != view.library_ctl.duplicate_hash_progress {
-                            view.library_ctl.duplicate_hash_progress = snapshot;
+                        if view.library_ctl.note_hash_progress(snapshot) {
                             cx.notify();
                         }
                         true
@@ -1916,7 +1857,7 @@ impl VistoraView {
     /// still updates): a search must never fail because its history
     /// could not be written.
     fn record_recent_search(&mut self, query: &str, explicit: bool) {
-        if self.profiles_ctl.profile_boot_error.is_some() || self.profiles_ctl.pin_gate.is_some() {
+        if self.profiles_ctl.writes_blocked() {
             return; // issue #51/#58: blocked/locked boot persists no recents
         }
         if !self.search_ctl.record_explicit(query, explicit) {
@@ -1935,7 +1876,7 @@ impl VistoraView {
     /// blocked/locked-boot guard as recording: nothing persists while
     /// the profile is booting blocked or PIN-locked.
     fn clear_recent_searches(&mut self, cx: &mut Context<Self>) {
-        if self.profiles_ctl.profile_boot_error.is_some() || self.profiles_ctl.pin_gate.is_some() {
+        if self.profiles_ctl.writes_blocked() {
             return; // issue #51/#58: blocked/locked boot persists no recents
         }
         if !self.search_ctl.clear_recents() {
@@ -1962,7 +1903,7 @@ impl VistoraView {
         let query = raw.trim().to_string();
         if query.is_empty() {
             self.search_ctl.reset_to_idle();
-            self.bump_pool_rev();
+            self.library_ctl.bump_pool_rev();
             cx.notify();
             return;
         }
@@ -1988,34 +1929,40 @@ impl VistoraView {
     /// the recents list; debounced auto-searches pass `false`
     /// (issue #64).
     fn submit_search(&mut self, raw: &str, explicit: bool, cx: &mut Context<Self>) {
-        if self.profiles_ctl.pin_gate.is_some() {
+        if self.profiles_ctl.pin_locked() {
             return; // issue #58: the gate surface owns the shell while locked
         }
-        let query = raw.trim().to_string();
-        if query.is_empty() {
-            return;
-        }
+        // Trim/classify plan lives on the search controller (#84).
+        // Direct targets never touch the catalog engines (mirrors
+        // run.rs); Empty is a no-op submit.
+        let query = match plan_search_submit(raw) {
+            SearchSubmitPlan::Empty => return,
+            SearchSubmitPlan::Direct {
+                query,
+                label,
+                kind: media_kind,
+            } => {
+                self.record_recent_search(&query, explicit);
+                self.search_ctl.bump_revision();
+                self.search_ctl
+                    .apply_direct_result(query, label, media_kind);
+                self.library_ctl.bump_pool_rev();
+                // Issue #34: a live session keeps playing in the
+                // mini-player while browsing the results.
+                if navigation_away_should_close_player(
+                    self.player_ctl.player_webview.is_some(),
+                    Page::Search,
+                ) {
+                    self.close_player(cx);
+                }
+                self.page = Page::Search;
+                cx.notify();
+                return;
+            }
+            SearchSubmitPlan::Title { query } => query,
+        };
         self.record_recent_search(&query, explicit);
         let revision = self.search_ctl.bump_revision();
-
-        // Direct targets never touch the catalog engines (mirrors run.rs).
-        let kind = library_service::classify(&query);
-        if let Some((label, media_kind)) = direct_search_label(kind) {
-            self.search_ctl
-                .apply_direct_result(query, label, media_kind);
-            self.bump_pool_rev();
-            // Issue #34: a live session keeps playing in the
-            // mini-player while browsing the results.
-            if navigation_away_should_close_player(
-                self.player_ctl.player_webview.is_some(),
-                Page::Search,
-            ) {
-                self.close_player(cx);
-            }
-            self.page = Page::Search;
-            cx.notify();
-            return;
-        }
 
         // `ctx` is `None` only while boot-blocked, where the search
         // surface is unreachable; refuse before entering `Loading`
@@ -2024,7 +1971,7 @@ impl VistoraView {
             return;
         };
         self.search_ctl.begin_loading(query.clone());
-        self.bump_pool_rev();
+        self.library_ctl.bump_pool_rev();
         if navigation_away_should_close_player(
             self.player_ctl.player_webview.is_some(),
             Page::Search,
@@ -2036,7 +1983,7 @@ impl VistoraView {
 
         let quality_cap = self.settings_ctl.settings.quality_cap;
         let settings_dirs = self.settings_ctl.settings.library_dirs.clone();
-        let safe_filter = self.visibility.safe_filter();
+        let safe_filter = self.profiles_ctl.visibility.safe_filter();
         let task = cx.spawn(async move |this, cx| {
             let query_for_search = query.clone();
             let result = cx
@@ -2057,7 +2004,7 @@ impl VistoraView {
                     .apply_search_result(revision, query, kind, result)
                 {
                     SearchApplied::Stale => return,
-                    SearchApplied::Ready => view.bump_pool_rev(),
+                    SearchApplied::Ready => view.library_ctl.bump_pool_rev(),
                     SearchApplied::Failed => {}
                 }
                 cx.notify();
@@ -2171,7 +2118,7 @@ impl VistoraView {
     }
 
     fn toggle_watchlist(&mut self, media: &MediaRef, cx: &mut Context<Self>) {
-        if self.profiles_ctl.pin_gate.is_some() {
+        if self.profiles_ctl.pin_locked() {
             cx.notify();
             return; // issue #58: locked profiles persist nothing
         }
@@ -2183,12 +2130,7 @@ impl VistoraView {
         let Some(ctx) = self.profile_ctx().cloned() else {
             return;
         };
-        let result = if self
-            .watchlist_ctl
-            .watchlist
-            .iter()
-            .any(|item| item.id == media.id)
-        {
+        let result = if self.watchlist_ctl.contains(&media.id) {
             watchlist_service::remove(&ctx, &media.id)
         } else {
             watchlist_service::add(&ctx, media)
@@ -2198,20 +2140,10 @@ impl VistoraView {
                 self.watchlist_ctl
                     .replace_watchlist(visibility_service::visible_watchlist_items(
                         watchlist_service::list(&ctx),
-                        self.visibility,
+                        self.profiles_ctl.visibility,
                     ));
-                self.set_status(
-                    if self
-                        .watchlist_ctl
-                        .watchlist
-                        .iter()
-                        .any(|i| i.id == media.id)
-                    {
-                        format!("Saved “{}” to your watchlist", media.title)
-                    } else {
-                        format!("Removed “{}” from your watchlist", media.title)
-                    },
-                );
+                let present_after = self.watchlist_ctl.contains(&media.id);
+                self.set_status(watchlist_toggle_message(&media.title, present_after));
             }
             Err(error) => {
                 self.set_status_error(format!("Couldn’t update watchlist: {error}"));
@@ -2226,7 +2158,7 @@ impl VistoraView {
         self.collections_ctl
             .apply_ratings(visibility_service::visible_rating_items(
                 ratings_service::list(ctx),
-                self.visibility,
+                self.profiles_ctl.visibility,
             ));
     }
 
@@ -2235,7 +2167,7 @@ impl VistoraView {
     /// boot-guards mirror `toggle_watchlist`: while locked or
     /// boot-blocked, nothing loads or persists.
     fn rate_media(&mut self, media: &MediaRef, value: RatingValue, cx: &mut Context<Self>) {
-        if self.profiles_ctl.pin_gate.is_some() {
+        if self.profiles_ctl.pin_locked() {
             self.set_status("Unlock the profile PIN first");
             cx.notify();
             return; // issue #58: locked profiles persist nothing
@@ -2249,7 +2181,8 @@ impl VistoraView {
             return;
         };
         let current = ratings_service::rating_for(&self.collections_ctl.ratings, media);
-        let result: super::services::error::Result<()> = if current == Some(value) {
+        let outcome = rating_outcome(current, value);
+        let result: super::services::error::Result<()> = if outcome.clears() {
             ratings_service::clear(&ctx, media)
         } else {
             ratings_service::set(&ctx, media, value).map(|_| ())
@@ -2257,16 +2190,7 @@ impl VistoraView {
         match result {
             Ok(()) => {
                 self.reload_ratings(&ctx);
-                self.set_status(if current == Some(value) {
-                    format!("Removed your rating for “{}”", media.title)
-                } else if value == RatingValue::Like {
-                    format!(
-                        "Liked “{}” — similar titles will be recommended",
-                        media.title
-                    )
-                } else {
-                    format!("Marked “{}” as not recommended", media.title)
-                });
+                self.set_status(outcome.message(&media.title));
             }
             Err(error) => {
                 self.set_status_error(format!("Couldn’t update your rating: {error}"));
@@ -2277,51 +2201,38 @@ impl VistoraView {
 
     /// Id → pool-ref index over every already display-filtered vec
     /// the shell holds (issue #59), first pool wins (library first:
-    /// local artwork precedence). Built per render only by callers
-    /// that need collection resolution.
+    /// local artwork precedence). Thin shell dispatcher over the
+    /// collections controller's `pool_index` (#84); built per render
+    /// only by callers that need collection resolution.
     fn collection_pool_index(&self) -> std::collections::HashMap<&str, &MediaRef> {
-        let mut index = std::collections::HashMap::new();
-        for pool in [
-            &self.library_ctl.library,
-            &self.trending_ctl.trending_movies,
-            &self.trending_ctl.trending_tv,
-            &self.trending_ctl.popular_movies,
-            &self.trending_ctl.popular_tv,
-            &self.search_ctl.results,
-        ] {
-            for media in pool {
-                index.entry(media.id.as_str()).or_insert(media);
-            }
-        }
-        for media in self.explore_ctl.explore_catalog.items() {
-            index.entry(media.id.as_str()).or_insert(media);
-        }
-        index
+        pool_index(
+            &[
+                &self.library_ctl.library,
+                &self.trending_ctl.trending_movies,
+                &self.trending_ctl.trending_tv,
+                &self.trending_ctl.popular_movies,
+                &self.trending_ctl.popular_tv,
+                &self.search_ctl.results,
+            ],
+            self.explore_ctl.explore_catalog.items(),
+        )
     }
 
     /// Home/Library collection cards for the current state (issue
     /// #59); empty without touching the pools when there are no
     /// collections. Callers invoke it lazily only on Home/Library arms (#82).
     fn collection_summaries_now(&self) -> Vec<CollectionSummary> {
-        let visibility = self.visibility;
+        let visibility = self.profiles_ctl.visibility;
         if self.collections_ctl.collections.is_empty() {
             return Vec::new();
         }
-        if let Some(hit) = self
-            .collections_ctl
-            .summaries_cache
-            .borrow()
-            .as_ref()
-            .filter(|cache| {
-                cache.is_current(
-                    self.collections_ctl.collections_rev,
-                    self.watchlist_ctl.watchlist_rev,
-                    self.pool_rev,
-                    visibility,
-                )
-            })
+        let (watchlist_rev, pool_rev) =
+            (self.watchlist_ctl.watchlist_rev, self.library_ctl.pool_rev);
+        if let Some(hit) =
+            self.collections_ctl
+                .cached_summaries(watchlist_rev, pool_rev, visibility)
         {
-            return hit.summaries.clone();
+            return hit;
         }
         let summaries = collection_summaries(
             &self.collections_ctl.collections,
@@ -2329,13 +2240,8 @@ impl VistoraView {
             &self.watchlist_ctl.watchlist,
             visibility,
         );
-        *self.collections_ctl.summaries_cache.borrow_mut() = Some(CollectionSummariesCache {
-            collections_rev: self.collections_ctl.collections_rev,
-            watchlist_rev: self.watchlist_ctl.watchlist_rev,
-            pool_rev: self.pool_rev,
-            visibility,
-            summaries: summaries.clone(),
-        });
+        self.collections_ctl
+            .remember_summaries(watchlist_rev, pool_rev, visibility, &summaries);
         summaries
     }
 
@@ -2344,7 +2250,7 @@ impl VistoraView {
     fn reload_collections(&mut self, ctx: &ProfileContext) {
         let collections = visibility_service::visible_collections(
             collections_service::list(ctx),
-            self.visibility,
+            self.profiles_ctl.visibility,
         );
         self.collections_ctl.replace_collections(collections);
     }
@@ -2363,9 +2269,8 @@ impl VistoraView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        use collections_service::MoveDirection;
         use components::collections::CollectionAction;
-        if self.profiles_ctl.pin_gate.is_some() {
+        if self.profiles_ctl.pin_locked() {
             self.set_status("Unlock the profile PIN first");
             cx.notify();
             return; // issue #58: locked profiles persist nothing
@@ -2393,11 +2298,11 @@ impl VistoraView {
                     Ok(collection) => {
                         let added = collection.contains_member(&media.id);
                         self.reload_collections(&ctx);
-                        self.set_status(if added {
-                            format!("Added “{}” to “{}”", media.title, collection.name)
-                        } else {
-                            format!("Removed “{}” from “{}”", media.title, collection.name)
-                        });
+                        self.set_status(member_toggle_message(
+                            &media.title,
+                            &collection.name,
+                            added,
+                        ));
                     }
                     Err(message) => self.set_status_error(message.to_string()),
                 }
@@ -2456,7 +2361,7 @@ impl VistoraView {
                 match collections_service::remove_member(&ctx, &collection_id, &member_id) {
                     Ok(collection) => {
                         self.reload_collections(&ctx);
-                        self.set_status(format!("Removed “{title}” from “{}”", collection.name));
+                        self.set_status(member_removed_message(&title, &collection.name));
                     }
                     Err(message) => self.set_status_error(message.to_string()),
                 }
@@ -2472,11 +2377,7 @@ impl VistoraView {
                 {
                     Ok(collection) => {
                         self.reload_collections(&ctx);
-                        let verb = match direction {
-                            MoveDirection::Up => "up",
-                            MoveDirection::Down => "down",
-                        };
-                        self.set_status(format!("Moved “{title}” {verb} in “{}”", collection.name));
+                        self.set_status(member_moved_message(&title, direction, &collection.name));
                     }
                     Err(message) => self.set_status_error(message.to_string()),
                 }
@@ -2554,9 +2455,7 @@ impl VistoraView {
         collection_id: &str,
         cx: &mut Context<Self>,
     ) {
-        if self.collections_ctl.collection_delete_target.as_deref() == Some(collection_id) {
-            let name = collection_name_lookup(&self.collections_ctl.collections, collection_id)
-                .unwrap_or_default();
+        if let Some(confirmation) = self.collections_ctl.delete_confirmation(collection_id) {
             match collections_service::delete(ctx, collection_id) {
                 Ok(()) => {
                     self.collections_ctl.collection_delete_target = None;
@@ -2565,13 +2464,12 @@ impl VistoraView {
                     {
                         self.collections_ctl.collection_rename_target = None;
                     }
-                    let was_selected =
-                        self.collections_ctl.selected_collection.as_deref() == Some(collection_id);
                     self.reload_collections(ctx);
                     self.set_status(format!(
-                        "Deleted collection “{name}” — its titles were not deleted"
+                        "Deleted collection “{}” — its titles were not deleted",
+                        confirmation.name
                     ));
-                    if was_selected {
+                    if confirmation.was_selected {
                         self.collections_ctl.selected_collection = None;
                         self.navigate_to_page(Page::Library, cx);
                     }
@@ -2581,6 +2479,20 @@ impl VistoraView {
         } else {
             self.set_status("Choose “Delete collection” first");
         }
+    }
+
+    /// Whether the moderation play-path gate refuses `media`
+    /// (issue #83, #84: extracted so `play_media` stays in budget):
+    /// only an `Allow` verdict passes (blocked and uncertain both
+    /// refuse), and the safe filter can only be lifted by the admin
+    /// env override — never by a user setting. For Title targets
+    /// the target text is the title itself.
+    fn play_path_blocked(&self, media: &MediaRef, target: &str) -> bool {
+        !self.profiles_ctl.visibility.play_path_allowed(
+            &media.title,
+            target,
+            Some(&media.source_label),
+        )
     }
 
     /// Playback Manager entry point: route one Play request by mode
@@ -2598,7 +2510,7 @@ impl VistoraView {
         reason = "one linear play dispatch: gates, then external/serve/embedded routing"
     )]
     fn play_media(&mut self, media: &MediaRef, window: &mut Window, cx: &mut Context<Self>) {
-        if self.profiles_ctl.pin_gate.is_some() {
+        if self.profiles_ctl.pin_locked() {
             cx.notify();
             return; // issue #58: nothing plays from a locked profile
         }
@@ -2617,10 +2529,7 @@ impl VistoraView {
         // refuse), and the safe filter can only be lifted by the admin
         // env override — never by a user setting. For Title targets
         // the target text is the title itself.
-        if !self
-            .visibility
-            .play_path_allowed(&media.title, &target, Some(&media.source_label))
-        {
+        if self.play_path_blocked(media, &target) {
             self.set_status_error(format!("Blocked by adult-content filter: {}", media.title));
             cx.notify();
             return;
@@ -2638,7 +2547,7 @@ impl VistoraView {
                 let selected = std::slice::from_mut(selected);
                 mark_unavailable_by_id(selected, &media.id);
             }
-            self.bump_pool_rev();
+            self.library_ctl.bump_pool_rev();
             self.set_status_error(reason);
             cx.notify();
             return;
@@ -2797,7 +2706,7 @@ impl VistoraView {
         let subtitle_lang = self.settings_ctl.settings.subtitle_lang.clone();
         // The safe filter is no longer user-disableable: only the
         // admin env override lifts it (settings are ignored here).
-        let allow_adult = self.visibility.allow_adult();
+        let allow_adult = self.profiles_ctl.visibility.allow_adult();
         self.begin_serve(
             media,
             cx,
@@ -2844,7 +2753,7 @@ impl VistoraView {
         self.player_ctl.present_not_embeddable(media, speed);
         self.library_ctl.set_duplicate_hash_playback_blocked(false);
         self.player_ctl.cleanup_tracked_remux();
-        self.player_state = PlayerUiState {
+        self.player_ctl.ui = PlayerUiState {
             title: media.title.clone(),
             can_embed: false,
             embed_note: Some(note.clone()),
@@ -2947,7 +2856,7 @@ impl VistoraView {
             seeded_player_prefs(&self.settings_ctl.settings);
         let (has_next_episode, has_prev_episode) = self.details_ctl.episode_nav_flags(media);
         self.player_ctl.player_rate = speed;
-        self.player_state = PlayerUiState {
+        self.player_ctl.ui = PlayerUiState {
             title: media.title.clone(),
             buffering: true,
             subtitle_offset_secs: subtitle_delay,
@@ -3022,8 +2931,8 @@ impl VistoraView {
                         // (issue #67) when the session actually
                         // opened; a failed build already presented
                         // the failure page with a reset state.
-                        if view.player_state.can_embed {
-                            view.player_state.chapters = chapter_uis(chapters);
+                        if view.player_ctl.ui.can_embed {
+                            view.player_ctl.ui.chapters = chapter_uis(chapters);
                         }
                     }
                     Err(error) => {
@@ -3337,8 +3246,8 @@ impl VistoraView {
                     // player is already playing it; leave it alone —
                     // except for attaching any probed chapters
                     // (issue #67; empty = no chapter UI, unchanged).
-                    if view.player_state.can_embed {
-                        view.player_state.chapters = chapter_uis(chapters);
+                    if view.player_ctl.ui.can_embed {
+                        view.player_ctl.ui.chapters = chapter_uis(chapters);
                         cx.notify();
                     }
                 }
@@ -3461,7 +3370,7 @@ impl VistoraView {
         let (volume, muted, speed, audio_track, subtitle_size, subtitle_delay) =
             seeded_player_prefs(&self.settings_ctl.settings);
         let (has_next_episode, has_prev_episode) = self.details_ctl.episode_nav_flags(media);
-        self.player_state = PlayerUiState {
+        self.player_ctl.ui = PlayerUiState {
             title: media.title.clone(),
             can_embed: true,
             external_allowed: self.settings_ctl.settings.playback_mode
@@ -3563,7 +3472,6 @@ impl VistoraView {
         self.library_ctl.set_duplicate_hash_playback_blocked(false);
         self.player_ctl.cleanup_tracked_remux();
         self.player_ctl.cleanup_tracked_player_html();
-        self.player_state = PlayerUiState::default();
     }
 
     /// Record this embedded session's history row + playback facts
@@ -3585,19 +3493,13 @@ impl VistoraView {
     }
 
     fn record_facts_inner(&mut self, cx: &mut Context<Self>, superseding: bool) {
-        if self.profiles_ctl.profile_boot_error.is_some() {
+        if self.profiles_ctl.boot_blocked() {
             return;
         }
-        if !self
-            .player_ctl
-            .is_recordable(&self.player_state, superseding)
-        {
+        if !self.player_ctl.is_recordable(superseding) {
             return;
         }
-        let Some(facts) = self
-            .player_ctl
-            .session_facts(&self.player_state, Instant::now())
-        else {
+        let Some(facts) = self.player_ctl.session_facts(Instant::now()) else {
             return;
         };
         // `ctx` is `None` only while boot-blocked, already returned
@@ -3630,7 +3532,7 @@ impl VistoraView {
     /// Save the in-memory settings, logging (never surfacing) a
     /// failure: playback-pref persistence must not interrupt play.
     fn save_player_settings_quiet(&self) {
-        if self.profiles_ctl.profile_boot_error.is_some() {
+        if self.profiles_ctl.boot_blocked() {
             return; // issue #51: blocked boot writes no settings
         }
         let Some(ctx) = self.profile_ctx().cloned() else {
@@ -3657,7 +3559,7 @@ impl VistoraView {
         if self.player_ctl.player_media.is_none() {
             return;
         }
-        let (volume, muted) = (self.player_state.volume, self.player_state.muted);
+        let (volume, muted) = (self.player_ctl.ui.volume, self.player_ctl.ui.muted);
         self.settings_ctl.apply_volume_muted(volume, muted);
         self.save_player_settings_quiet();
     }
@@ -3697,7 +3599,7 @@ impl VistoraView {
     /// boot-blocked this writes nothing at all (issue #58/#51):
     /// no filter state persists behind the gate.
     fn persist_catalog_filters(&mut self) {
-        if self.profiles_ctl.pin_gate.is_some() || self.profiles_ctl.profile_boot_error.is_some() {
+        if self.profiles_ctl.writes_blocked() {
             return;
         }
         self.settings_ctl
@@ -3708,7 +3610,7 @@ impl VistoraView {
     /// Save `filters` as a named preset in settings (issue #61),
     /// guarded exactly like [`persist_catalog_filters`](Self::persist_catalog_filters).
     fn persist_filter_preset(&mut self, name: &str, filters: CatalogFilters) {
-        if self.profiles_ctl.pin_gate.is_some() || self.profiles_ctl.profile_boot_error.is_some() {
+        if self.profiles_ctl.writes_blocked() {
             return;
         }
         if self.settings_ctl.apply_filter_preset(name, filters) {
@@ -3719,7 +3621,7 @@ impl VistoraView {
     /// Delete a named preset from settings (issue #61), guarded
     /// exactly like [`persist_catalog_filters`](Self::persist_catalog_filters).
     fn remove_filter_preset_by_name(&mut self, name: &str) {
-        if self.profiles_ctl.pin_gate.is_some() || self.profiles_ctl.profile_boot_error.is_some() {
+        if self.profiles_ctl.writes_blocked() {
             return;
         }
         if remove_filter_preset(&mut self.settings_ctl.settings.filter_presets, name) {
@@ -3787,7 +3689,6 @@ impl VistoraView {
                 // while browsing too.
                 if let Ok((next, prev)) = resolved
                     && view.player_ctl.apply_episode_nav_flags(
-                        &mut view.player_state,
                         generation,
                         &title,
                         (season, episode),
@@ -3899,7 +3800,7 @@ impl VistoraView {
         }
         match command {
             PlayerCommand::TogglePlay => {
-                let to_play = self.player_state.toggle_play();
+                let to_play = self.player_ctl.ui.toggle_play();
                 self.eval_player_js(
                     cx,
                     if to_play {
@@ -3911,47 +3812,45 @@ impl VistoraView {
             }
             PlayerCommand::SeekTo(secs) => {
                 self.eval_player_js(cx, &format!("window.__vistora?.seek({secs:.3})"));
-                self.player_state.seek_to(secs);
+                self.player_ctl.ui.seek_to(secs);
             }
             PlayerCommand::SeekDrag(event) => {
-                if let Some(secs) = apply_seek_drag(&mut self.player_state, event) {
+                if let Some(secs) = apply_seek_drag(&mut self.player_ctl.ui, event) {
                     self.eval_player_js(cx, &format!("window.__vistora?.seek({secs:.3})"));
                 }
             }
             PlayerCommand::SetVolume(volume) => {
                 self.eval_player_js(cx, &format!("window.__vistora?.setVolume({volume:.3})"));
-                self.player_state.apply_volume(volume);
+                self.player_ctl.ui.apply_volume(volume);
             }
             PlayerCommand::ToggleMute => {
                 self.eval_player_js(cx, "window.__vistora?.toggleMute()");
-                self.player_state.toggle_mute();
+                self.player_ctl.ui.toggle_mute();
             }
             PlayerCommand::ToggleSubtitles => {
-                let enabled = self.player_ctl.toggle_subtitles(&mut self.player_state);
+                let enabled = self.player_ctl.toggle_subtitles();
                 self.eval_player_js(cx, &format!("window.__vistora?.setSubtitles({enabled})"));
             }
             PlayerCommand::AdjustSubtitleOffset(delta) => {
-                let next = self
-                    .player_ctl
-                    .adjust_subtitle_offset(&mut self.player_state, delta);
+                let next = self.player_ctl.adjust_subtitle_offset(delta);
                 self.eval_player_js(cx, &format!("window.__vistora?.setSubOffset({next:.3})"));
                 // Persist the delay default immediately (issue #55).
                 self.persist_subtitle_delay(next);
             }
             PlayerCommand::CycleSubtitleSize => {
-                let next = self.player_ctl.cycle_subtitle_size(&mut self.player_state);
+                let next = self.player_ctl.cycle_subtitle_size();
                 self.eval_player_js(cx, &format!("window.__vistora?.setSubSize({next})"));
                 // Persist the size default immediately (issue #55).
                 self.persist_subtitle_size(next);
             }
             PlayerCommand::CycleSpeed => {
-                let next = self.player_ctl.cycle_speed(&mut self.player_state);
+                let next = self.player_ctl.cycle_speed();
                 self.eval_player_js(cx, &format!("window.__vistora?.setSpeed({next:.3})"));
                 // Speed persists immediately on cycle (issue #36).
                 self.persist_playback_speed(next);
             }
             PlayerCommand::CycleAudioTrack => {
-                if let Some(index) = self.player_ctl.cycle_audio_track(&mut self.player_state) {
+                if let Some(index) = self.player_ctl.cycle_audio_track() {
                     self.eval_player_js(
                         cx,
                         &format!("window.__vistora?.selectAudioTrack({index})"),
@@ -3966,7 +3865,7 @@ impl VistoraView {
                 // Issue #67: flips only when probed chapters exist;
                 // the button itself renders only then, so this is
                 // belt-and-braces for stale command deliveries.
-                self.player_state.toggle_chapter_list();
+                self.player_ctl.ui.toggle_chapter_list();
             }
             PlayerCommand::SetLoopA | PlayerCommand::SetLoopB => {
                 // Issue #67: markers validate against the current
@@ -3976,12 +3875,12 @@ impl VistoraView {
                 // A rejected set re-evals the unchanged markers —
                 // harmless and keeps bridge/host from drifting.
                 let is_b = matches!(command, PlayerCommand::SetLoopB);
-                let (a, b) = self.player_state.set_loop_marker(is_b);
+                let (a, b) = self.player_ctl.ui.set_loop_marker(is_b);
                 let js = ab_loop_js(a, b);
                 self.eval_player_js(cx, &js);
             }
             PlayerCommand::ClearLoop => {
-                self.player_state.clear_loop();
+                self.player_ctl.ui.clear_loop();
                 let js = ab_loop_js(None, None);
                 self.eval_player_js(cx, &js);
             }
@@ -3993,14 +3892,14 @@ impl VistoraView {
                 // only when the shell verified that neighbour —
                 // never a guessed ±1. Resolution itself stays
                 // verified-list-only inside `navigate_episode`.
-                if self.player_state.has_next_episode {
+                if self.player_ctl.ui.has_next_episode {
                     self.navigate_episode(true, window, cx);
                 } else if let Some(media) = &self.player_ctl.player_media {
                     self.set_status(format!("No next episode listed for “{}”", media.title));
                 }
             }
             PlayerCommand::PrevEpisode => {
-                if self.player_state.has_prev_episode {
+                if self.player_ctl.ui.has_prev_episode {
                     self.navigate_episode(false, window, cx);
                 } else if let Some(media) = &self.player_ctl.player_media {
                     self.set_status(format!("No previous episode listed for “{}”", media.title));
@@ -4050,7 +3949,7 @@ impl VistoraView {
                 // #67), then only exits fullscreen; it never leaves
                 // the player (that is the Back button's job). Outside
                 // fullscreen/card this is a deliberate no-op.
-                if self.player_ctl.up_next_pending.is_some() || self.player_state.up_next.is_some()
+                if self.player_ctl.up_next_pending.is_some() || self.player_ctl.ui.up_next.is_some()
                 {
                     self.clear_up_next();
                 } else if self.player_ctl.player_fullscreen {
@@ -4064,7 +3963,7 @@ impl VistoraView {
                 // cleared note and resets itself — resetting it here
                 // is not possible (and not needed once media flows,
                 // since any non-empty snapshot resets it too).
-                self.player_state.clear_error_for_retry();
+                self.player_ctl.ui.clear_error_for_retry();
                 self.eval_player_js(cx, "window.__vistora?.play()");
             }
             PlayerCommand::OpenExternal => {
@@ -4075,7 +3974,7 @@ impl VistoraView {
                 // into a later fresh play).
                 let media = self.player_ctl.player_media.clone();
                 self.player_ctl
-                    .stash_fallback_position(media.is_some(), self.player_state.position_secs);
+                    .stash_fallback_position(media.is_some(), self.player_ctl.ui.position_secs);
                 // Tear the integrated session down for *every*
                 // session kind (served, local/direct, remuxed, and a
                 // latched runtime failure over a live WebView), not
@@ -4270,26 +4169,8 @@ impl VistoraView {
         // reconciles normally, clearing the stage.
         let prefs_just_applied = self.player_ctl.prefs_apply_pending();
         if prefs_just_applied {
-            let volume = self.player_state.volume;
-            let muted = self.player_state.muted;
-            let speed = self.player_state.speed;
-            let subtitle_size = self.player_state.subtitle_size_percent;
-            let subtitle_delay = self.player_state.subtitle_offset_secs;
-            self.eval_player_js(cx, &format!("window.__vistora?.setVolume({volume:.3})"));
-            self.eval_player_js(cx, &format!("window.__vistora?.setSpeed({speed:.3})"));
-            // Seeded subtitle defaults (issue #55); bridge calls are
-            // safe no-ops when no subtitle track is present.
-            self.eval_player_js(
-                cx,
-                &format!("window.__vistora?.setSubSize({subtitle_size})"),
-            );
-            self.eval_player_js(
-                cx,
-                &format!("window.__vistora?.setSubOffset({subtitle_delay:.3})"),
-            );
-            if muted {
-                // The fresh element starts unmuted; one toggle lands it.
-                self.eval_player_js(cx, "window.__vistora?.toggleMute()");
+            for js in self.player_ctl.prefs_apply_js() {
+                self.eval_player_js(cx, &js);
             }
             self.player_ctl.mark_prefs_applied();
         }
@@ -4297,7 +4178,6 @@ impl VistoraView {
         // returns counter-fallback commands for the
         // caller (which has one) to execute.
         let pending = self.player_ctl.apply_player_snapshot(
-            &mut self.player_state,
             snapshot,
             empty_polls,
             had_error_note,
@@ -4319,7 +4199,7 @@ impl VistoraView {
             .consume_audio_seed(snapshot.audio_count, self.settings_ctl.settings.audio_track)
         {
             self.eval_player_js(cx, &format!("window.__vistora?.selectAudioTrack({index})"));
-            self.player_state.audio_active = Some(index);
+            self.player_ctl.ui.audio_active = Some(index);
         }
         for command in pending {
             self.handle_player_command(command, window, cx);
@@ -4362,7 +4242,7 @@ impl VistoraView {
         // resume seek is a bridge call on the same single session, so
         // it applies identically from the mini-player strip.
         if self.player_ctl.player_webview.is_some()
-            && self.player_state.can_embed
+            && self.player_ctl.ui.can_embed
             && !self.player_ctl.player_completed
             && serve_generation_is_current(generation_before, self.player_ctl.serve_generation)
             && let Some(pos) = self.player_ctl.take_resume_seek(snapshot.duration)
@@ -4376,7 +4256,7 @@ impl VistoraView {
     /// Drop any armed Up-Next countdown and its card (issue #67).
     /// Idempotent; called on cancel/Esc, every new play, and close.
     fn clear_up_next(&mut self) {
-        self.player_ctl.clear_up_next(&mut self.player_state);
+        self.player_ctl.clear_up_next();
     }
 
     /// Start (or count down to) a verified next episode (issue #67).
@@ -4398,7 +4278,6 @@ impl VistoraView {
         cx: &mut Context<Self>,
     ) {
         match self.player_ctl.arm_up_next(
-            &mut self.player_state,
             &next_media,
             generation,
             self.settings_ctl.settings.autoplay_next_episode,
@@ -4415,7 +4294,7 @@ impl VistoraView {
     /// normal `play_media` path (moderation/PIN gates included).
     /// Stale-generation pendings are dropped, never played.
     fn fire_up_next(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(media) = self.player_ctl.fire_up_next(&mut self.player_state) {
+        if let Some(media) = self.player_ctl.fire_up_next() {
             self.play_media(&media, window, cx);
         }
     }
@@ -4427,10 +4306,7 @@ impl VistoraView {
     /// whose consumed-marker keeps it from re-arming while a
     /// countdown is pending for this generation.
     fn tick_up_next(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(media) = self
-            .player_ctl
-            .tick_up_next(&mut self.player_state, Instant::now())
-        {
+        if let Some(media) = self.player_ctl.tick_up_next(Instant::now()) {
             self.play_media(&media, window, cx);
         }
     }
@@ -4475,40 +4351,25 @@ impl VistoraView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.settings_ctl.settings.autoplay_next_episode || !completed_transition {
-            return;
-        }
-        if self.page != Page::Player
-            || autoplay_generation_consumed(
-                self.player_ctl.autoplay_consumed_generation,
-                self.player_ctl.serve_generation,
-            )
-        {
-            return;
-        }
-        let Some(media) = self.player_ctl.player_media.clone() else {
-            return;
-        };
-        let Some(coords) = autoplay_episode_coords(&media) else {
-            return;
-        };
-        // Same playable-source gate as the details Next-up row: the
-        // series ref must carry a confirmed `play_target`.
-        if media.play_target.is_none() {
-            return;
-        }
-        // Commit to exactly one attempt for this completion/session
+        // Gate + one-attempt consume live on the controller (#84):
+        // exactly one attempt per completion/session, committed
         // before any resolution or play, so neither re-polled
         // `ended=true` snapshots nor a stale background completion
         // can start a second one.
-        let generation = self.player_ctl.serve_generation;
-        if !self.player_ctl.consume_autoplay_attempt(generation) {
+        let Some(attempt): Option<AutoplayAttempt> = self.player_ctl.begin_autoplay_attempt(
+            self.settings_ctl.settings.autoplay_next_episode,
+            completed_transition,
+            self.page,
+        ) else {
             return;
-        }
+        };
+        let generation = attempt.generation;
+        let media = &attempt.media;
+        let coords = attempt.coords;
 
         // Fast path: the verified list for this series is already
         // loaded (details page state) — resolve purely, no network.
-        match self.details_ctl.loaded_neighbour(&media, true) {
+        match self.details_ctl.loaded_neighbour(media, true) {
             LoadedNeighbour::Neighbour(next_media) => {
                 self.start_up_next(*next_media, generation, window, cx);
                 return;
@@ -4718,7 +4579,7 @@ impl VistoraView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let target = (self.player_state.position_secs - 10.0).max(0.0);
+        let target = (self.player_ctl.ui.position_secs - 10.0).max(0.0);
         self.handle_player_command(PlayerCommand::SeekTo(target), window, cx);
     }
 
@@ -4728,9 +4589,9 @@ impl VistoraView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let mut target = self.player_state.position_secs + 10.0;
-        if self.player_state.duration_secs > 0.0 {
-            target = target.min(self.player_state.duration_secs);
+        let mut target = self.player_ctl.ui.position_secs + 10.0;
+        if self.player_ctl.ui.duration_secs > 0.0 {
+            target = target.min(self.player_ctl.ui.duration_secs);
         }
         self.handle_player_command(PlayerCommand::SeekTo(target), window, cx);
     }
@@ -4764,7 +4625,7 @@ impl VistoraView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let target = volume_after_step(self.player_state.volume, 0.1);
+        let target = volume_after_step(self.player_ctl.ui.volume, 0.1);
         self.handle_player_command(PlayerCommand::SetVolume(target), window, cx);
     }
 
@@ -4775,7 +4636,7 @@ impl VistoraView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let target = volume_after_step(self.player_state.volume, -0.1);
+        let target = volume_after_step(self.player_ctl.ui.volume, -0.1);
         self.handle_player_command(PlayerCommand::SetVolume(target), window, cx);
     }
 
@@ -4827,7 +4688,7 @@ impl VistoraView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.profiles_ctl.pin_gate.is_some()
+        if self.profiles_ctl.pin_locked()
             || self.palette_ctl.palette.is_open()
             || !matches!(self.page, Page::Player)
         {
@@ -4843,7 +4704,7 @@ impl VistoraView {
         if !matches!(window.focused(cx), Some(handle) if handle == self.focus) {
             return;
         }
-        let Some(target) = percent_seek_target(digit, self.player_state.duration_secs) else {
+        let Some(target) = percent_seek_target(digit, self.player_ctl.ui.duration_secs) else {
             return;
         };
         self.handle_player_command(PlayerCommand::SeekTo(target), window, cx);
@@ -4941,11 +4802,11 @@ impl VistoraView {
         let fullscreen_player = self.page == Page::Player && self.player_ctl.player_fullscreen;
         let desired = chrome_visible(
             fullscreen_player,
-            self.player_state.playing,
-            self.player_state.can_embed,
+            self.player_ctl.ui.playing,
+            self.player_ctl.ui.can_embed,
             self.player_ctl.last_pointer_activity.elapsed(),
         );
-        self.player_state.chrome_progress = self.player_ctl.sync_chrome(desired, Instant::now());
+        self.player_ctl.ui.chrome_progress = self.player_ctl.sync_chrome(desired, Instant::now());
         fullscreen_player
     }
 
@@ -4959,7 +4820,7 @@ impl VistoraView {
     /// Search keeps a live session in the mini-player (issue #34); only a
     /// session with no WebView to mini-mount is closed, exactly as before.
     fn focus_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.profiles_ctl.pin_gate.is_some() {
+        if self.profiles_ctl.pin_locked() {
             return; // issue #58: no shell surface is reachable while locked
         }
         if navigation_away_should_close_player(
@@ -4978,7 +4839,7 @@ impl VistoraView {
     /// (issue #34): with a live WebView session the session stays mounted
     /// as the mini-player; without one, navigation closes it as before.
     fn navigate_to_page(&mut self, page: Page, cx: &mut Context<Self>) {
-        if self.profiles_ctl.pin_gate.is_some() {
+        if self.profiles_ctl.pin_locked() {
             return; // issue #58: sidebar/palette navigation stays locked
         }
         if navigation_away_should_close_player(self.player_ctl.player_webview.is_some(), page) {
@@ -4987,7 +4848,7 @@ impl VistoraView {
         self.page = page;
         // Any navigation (sidebar, palette Go-to, header gear/pill)
         // closes the notifications popover (issue #80 B7b).
-        self.notifications_open = false;
+        self.palette_ctl.close_notifications();
         cx.notify();
     }
 
@@ -5006,13 +4867,13 @@ impl VistoraView {
     /// the filter field, and focus it. The panel renders as a row in the
     /// root column (see `Render`), outside every WebView rect.
     fn open_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.profiles_ctl.pin_gate.is_some() || self.palette_ctl.palette.is_open() {
+        if self.profiles_ctl.pin_locked() || self.palette_ctl.palette.is_open() {
             return; // issue #58: the palette cannot open over the gate
         }
         self.palette_ctl.rebuild_commands(&self.history_ctl.history);
         let visible = self.palette_ctl.visible_ids("");
         // Opening the palette closes the notifications popover (B7b).
-        self.notifications_open = false;
+        self.palette_ctl.close_notifications();
         self.palette_ctl.palette_prior_focus = window.focused(cx);
         self.palette_ctl.palette.open(visible);
         self.palette_ctl.palette_input.update(cx, |state, cx| {
@@ -5074,11 +4935,11 @@ impl VistoraView {
             // Notifications popover (issue #80 B7b): Esc closes it —
             // except on the Player page, where `PlayerBack` owns
             // Escape in `PLAYER_CONTEXT` and must not be stolen from.
-            if self.notifications_open
+            if self.palette_ctl.notifications_open
                 && event.keystroke.key == "escape"
                 && !matches!(self.page, Page::Player)
             {
-                self.notifications_open = false;
+                self.palette_ctl.close_notifications();
                 cx.notify();
                 cx.stop_propagation();
             }
@@ -5126,7 +4987,7 @@ impl VistoraView {
     /// Record a run command id in the bounded recents (best-effort save,
     /// mirroring `record_recent_search`).
     fn record_recent_command(&mut self, id: &str) {
-        if self.profiles_ctl.profile_boot_error.is_some() {
+        if self.profiles_ctl.boot_blocked() {
             return; // issue #51: blocked boot persists no recents
         }
         if !self.palette_ctl.record_recent(id) {
@@ -5396,7 +5257,7 @@ impl VistoraView {
             handlers.cycle_subtitle_size.clone(),
             handlers.subtitle_delay_down.clone(),
             handlers.subtitle_delay_up.clone(),
-            self.page_scroll.clone(),
+            self.settings_ctl.page_scroll.clone(),
             handlers.select_page.clone(),
             cx,
         )
@@ -5408,7 +5269,7 @@ impl VistoraView {
             || div().into_any_element(),
             |webview| webview.clone().into_any_element(),
         );
-        pages::player::render(&self.player_state, video_slot, handlers.player.clone(), cx)
+        pages::player::render(&self.player_ctl.ui, video_slot, handlers.player.clone(), cx)
             .into_any_element()
     }
 
@@ -5430,7 +5291,7 @@ impl VistoraView {
             .as_ref()
             .and_then(|media| media.poster_path.clone());
         pages::player::render_mini(
-            &self.player_state,
+            &self.player_ctl.ui,
             poster_path.as_deref(),
             video_slot,
             handlers.player.clone(),
@@ -5547,7 +5408,7 @@ impl VistoraView {
                 collection,
                 &self.collection_pool_index(),
                 &self.watchlist_ctl.watchlist,
-                self.visibility,
+                self.profiles_ctl.visibility,
             )
         });
         pages::collection::render(
@@ -5596,7 +5457,7 @@ impl VistoraView {
         };
         // Issue #65: the recommender's self-moderation guard gets
         // the same display policy every other row uses.
-        let visibility_policy = self.visibility;
+        let visibility_policy = self.profiles_ctl.visibility;
         match self.page {
             Page::Home => {
                 // Issue #80 B7g: Home's metrics strip reads the same
@@ -5670,7 +5531,7 @@ impl VistoraView {
                 let enriched = self.watchlist_ctl.enriched_watchlist(
                     &self.history_ctl.history,
                     self.history_ctl.history_rev,
-                    self.pool_rev,
+                    self.library_ctl.pool_rev,
                     &pool,
                 );
                 pages::watchlist::render(
@@ -5960,7 +5821,7 @@ impl VistoraView {
             let entity = entity.clone();
             Rc::new(move |_window, cx| {
                 entity.update(cx, |view, cx| {
-                    view.notifications_open = !view.notifications_open;
+                    view.palette_ctl.toggle_notifications();
                     cx.notify();
                 });
             })
@@ -6297,40 +6158,25 @@ impl VistoraView {
     /// runs synchronously on this explicit user action — the throttle
     /// above is what keeps repeated hashing off the UI thread.
     fn submit_pin_gate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        {
-            let Some(gate) = &self.profiles_ctl.pin_gate else {
+        // Busy/throttle/ready gating lives on the PIN gate (#84);
+        // the shell owns reading + clearing the guess field.
+        let slug = {
+            let Some(gate) = &mut self.profiles_ctl.pin_gate else {
                 return;
             };
-            if gate.corrupt || gate.verifying {
-                return; // nothing can verify against a corrupt block; one
-                // verification at a time (issue #58 follow-up)
+            match gate.begin_submit(Instant::now()) {
+                PinSubmitGate::Busy => return,
+                PinSubmitGate::Throttled => {
+                    // Never leave a refused guess sitting in the field.
+                    Self::clear_input(&self.profiles_ctl.pin_gate_input.clone(), window, cx);
+                    cx.notify();
+                    return;
+                }
+                PinSubmitGate::Ready(slug) => slug,
             }
-        }
-        let now = Instant::now();
-        if self
-            .profiles_ctl
-            .pin_gate
-            .as_mut()
-            .is_some_and(|gate| gate.throttled_message(now).is_some())
-        {
-            // Never leave a refused guess sitting in the field.
-            Self::clear_input(&self.profiles_ctl.pin_gate_input.clone(), window, cx);
-            cx.notify();
-            return;
-        }
-        let Some(slug) = self
-            .profiles_ctl
-            .pin_gate
-            .as_ref()
-            .map(|gate| gate.slug.clone())
-        else {
-            return;
         };
         let pin = Self::raw_input_value(&self.profiles_ctl.pin_gate_input.clone(), cx);
         Self::clear_input(&self.profiles_ctl.pin_gate_input.clone(), window, cx);
-        if let Some(gate) = &mut self.profiles_ctl.pin_gate {
-            gate.begin_verifying();
-        }
         cx.notify();
         // Verify off the UI thread (issue #58 follow-up): Argon2id
         // costs ~10^2 ms by design and must not hitch the GPUI thread.
@@ -6420,21 +6266,21 @@ impl VistoraView {
             self.watchlist_ctl
                 .replace_watchlist(visibility_service::visible_watchlist_items(
                     watchlist_service::list(&ctx),
-                    self.visibility,
+                    self.profiles_ctl.visibility,
                 ));
             // Issue #65: ratings load only now that the PIN gate is
             // cleared (the gate was taken above), like the watchlist.
             self.collections_ctl
                 .apply_ratings(visibility_service::visible_rating_items(
                     ratings_service::list(&ctx),
-                    self.visibility,
+                    self.profiles_ctl.visibility,
                 ));
             // Issue #59: collections load only now that the PIN gate is
             // cleared (the gate was taken above), like the watchlist.
             self.collections_ctl
                 .replace_collections(visibility_service::visible_collections(
                     collections_service::list(&ctx),
-                    self.visibility,
+                    self.profiles_ctl.visibility,
                 ));
         }
         self.load_history(cx);
@@ -6493,22 +6339,17 @@ impl VistoraView {
             cx.notify();
             return;
         }
-        let status = self
-            .profiles_ctl
-            .profiles
-            .iter()
-            .find(|profile| profile.slug == slug)
-            .map(|profile| profile.pin_status);
+        // Set/change selection lives on the controller (#84);
+        // unprotected sets, corrupt resets — both `set_pin`, still
+        // guarded inside the service.
         let root = self.profiles_ctl.state_root.as_deref();
-        let result = match status {
-            Some(PinStatus::Protected) => {
+        let result = match self.profiles_ctl.pin_panel_op(&slug) {
+            PinPanelOp::Change => {
                 let current =
                     Self::raw_input_value(&self.profiles_ctl.profile_pin_current.clone(), cx);
                 profile_service::change_pin(root, &slug, &current, &new_pin)
             }
-            // Unprotected sets, corrupt resets — both are `set_pin`;
-            // a stale status is still guarded inside the service.
-            _ => profile_service::set_pin(self.profiles_ctl.state_root.as_deref(), &slug, &new_pin),
+            PinPanelOp::Set => profile_service::set_pin(root, &slug, &new_pin),
         };
         let cleared = result.is_ok();
         self.finish_pin_panel_op(result, "PIN updated for");
@@ -6549,7 +6390,7 @@ impl VistoraView {
             cx.notify();
             return;
         }
-        if self.profiles_ctl.pin_gate.is_some() {
+        if self.profiles_ctl.pin_locked() {
             // Issue #58: the gate surface replaces the shell while
             // locked, so profile actions are unreachable — defense in
             // depth, mirroring the boot-error refusal above.
@@ -6604,7 +6445,7 @@ impl VistoraView {
             cx.notify();
             return;
         }
-        if self.profiles_ctl.pin_gate.is_some() {
+        if self.profiles_ctl.pin_locked() {
             self.settings_ctl.storage_message = Some("Unlock the profile PIN first".to_string());
             cx.notify();
             return;
@@ -6730,7 +6571,7 @@ impl VistoraView {
                         view.watchlist_ctl.replace_watchlist(
                             visibility_service::visible_watchlist_items(
                                 watchlist_service::list(&ctx),
-                                view.visibility,
+                                view.profiles_ctl.visibility,
                             ),
                         );
                     }
@@ -6833,7 +6674,7 @@ impl VistoraView {
             cx.notify();
             return;
         }
-        if self.profiles_ctl.pin_gate.is_some() {
+        if self.profiles_ctl.pin_locked() {
             self.set_status("Unlock the profile PIN first");
             cx.notify();
             return; // issue #58: a locked profile writes nothing
@@ -6956,7 +6797,7 @@ impl Render for VistoraView {
         // Issue #58 PIN gate: while locked, the gate surface below is the
         // only child — header/sidebar/content/mini-player are all
         // suppressed, and the page content is not even built.
-        let pin_gate_active = self.profiles_ctl.pin_gate.is_some();
+        let pin_gate_active = self.profiles_ctl.pin_locked();
         let show_mini_player = !pin_gate_active
             && mini_player_should_show(self.player_ctl.player_webview.is_some(), self.page);
         let status_to_show = if fullscreen_player || pin_gate_active {
@@ -7035,7 +6876,7 @@ impl Render for VistoraView {
             .when_some(pin_gate_element, gpui_kit::ParentElement::child)
             // Notifications popover row (issue #80 B7b): right-aligned
             // panel directly under the header, before the palette row.
-            .when(!pin_gate_active && self.notifications_open, |this| {
+            .when(!pin_gate_active && self.palette_ctl.notifications_open, |this| {
                 this.child(Self::render_notifications_panel(cx))
             })
             // Command palette panel (issue #54): a full-width layout
@@ -7087,7 +6928,7 @@ impl Render for VistoraView {
                                 .min_w_0()
                                 .min_h_0()
                                 .overflow_scroll()
-                                .track_scroll(&self.page_scroll)
+                                .track_scroll(&self.settings_ctl.page_scroll)
                                 .child(content),
                         ),
                 )
@@ -7126,27 +6967,27 @@ mod tests {
         use super::super::services::library_service::TargetKind;
 
         assert_eq!(
-            super::direct_search_label(TargetKind::Magnet),
+            crate::vistora::search_state::direct_search_label(TargetKind::Magnet),
             Some(("Stream", MediaKind::ExternalRef)),
             "magnet direct hits are unstructured external refs"
         );
         assert_eq!(
-            super::direct_search_label(TargetKind::LocalFile),
+            crate::vistora::search_state::direct_search_label(TargetKind::LocalFile),
             Some(("Local Library", MediaKind::LocalVideo)),
             "local-file direct hits are local videos"
         );
         assert_eq!(
-            super::direct_search_label(TargetKind::DirectMedia),
+            crate::vistora::search_state::direct_search_label(TargetKind::DirectMedia),
             Some(("Stream", MediaKind::ExternalRef)),
             "direct-media hits are unstructured external refs"
         );
         assert_eq!(
-            super::direct_search_label(TargetKind::WebPage),
+            crate::vistora::search_state::direct_search_label(TargetKind::WebPage),
             Some(("Stream", MediaKind::Generic)),
             "web-page direct hits carry no structured kind"
         );
         assert_eq!(
-            super::direct_search_label(TargetKind::Title),
+            crate::vistora::search_state::direct_search_label(TargetKind::Title),
             None,
             "plain title searches are not direct targets"
         );
