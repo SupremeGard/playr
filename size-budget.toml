@@ -6,7 +6,7 @@
 
 [[file]]
 path = "src/vistora/app.rs"
-max_lines = 5259
+max_lines = 5253
 issue = 84
 
 [[file]]
@@ -168,7 +168,7 @@ issue = 84
 [[function]]
 path = "src/vistora/app.rs"
 name = "new"
-max_lines = 309
+max_lines = 293
 issue = 84
 
 [[function]]
@@ -187,7 +187,7 @@ issue = 84
 [[function]]
 path = "src/vistora/app.rs"
 name = "render_page"
-max_lines = 198
+max_lines = 197
 issue = 84
 
 [[function]]

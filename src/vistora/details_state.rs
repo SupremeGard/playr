@@ -30,6 +30,11 @@ pub(crate) struct DetailsState {
     /// read-only during rendering (issue #82) — rendering must not
     /// load history from disk.
     pub(crate) selected_resume_positions: std::collections::HashMap<String, u64>,
+    /// Cached episode stills for the loaded series, keyed by
+    /// `(season, episode)`: resolved once at episodes-load
+    /// completion (issue #82) so rendering never stats the artwork
+    /// cache. Episodes without a cache hit are absent.
+    pub(crate) episode_thumbnails: std::collections::HashMap<(u32, u32), std::path::PathBuf>,
     pub(crate) local_copy: Option<String>,
     pub(crate) episodes_state: EpisodesState,
     pub(crate) diagnostics: Option<Diagnostics>,
@@ -47,6 +52,29 @@ pub(crate) enum LoadedNeighbour {
 }
 
 impl DetailsState {
+    /// Empty details state (the shell's boot construction): no
+    /// selection, no resume map or thumbnails, episodes idle.
+    pub(crate) fn new() -> Self {
+        Self {
+            selected: None,
+            selected_resume_positions: std::collections::HashMap::new(),
+            episode_thumbnails: std::collections::HashMap::new(),
+            local_copy: None,
+            episodes_state: EpisodesState::Idle,
+            diagnostics: None,
+        }
+    }
+
+    /// The precomputed episode render data for the Details page
+    /// (issue #82): borrowed views of the stored resume map and
+    /// thumbnail map, built by the shell before rendering.
+    pub(crate) const fn episode_render_data(&self) -> super::pages::details::EpisodeRenderData<'_> {
+        super::pages::details::EpisodeRenderData {
+            resume_positions: &self.selected_resume_positions,
+            thumbnails: &self.episode_thumbnails,
+        }
+    }
+
     /// Open `media` on the details page (issue #84): install it as
     /// the selection with its precomputed resume positions, clear any
     /// stale local copy, and start the episodes load only for a
@@ -58,6 +86,7 @@ impl DetailsState {
     ) {
         self.selected = Some(media.clone());
         self.selected_resume_positions = resume_positions;
+        self.episode_thumbnails.clear();
         self.local_copy = None;
         self.episodes_state = if matches!(
             media.kind,
@@ -104,7 +133,8 @@ impl DetailsState {
 
     /// Apply a finished episodes load for the selected title
     /// (issue #84): fill a missing poster from `poster`, then store
-    /// the loaded list or the failure message. Returns whether the
+    /// the loaded list (with its pre-resolved episode thumbnails,
+    /// issue #82) or the failure message. Returns whether the
     /// title still matches the selection; a mismatch leaves the
     /// state untouched.
     pub(crate) fn apply_episodes_result(
@@ -112,6 +142,7 @@ impl DetailsState {
         title: &str,
         result: Result<SeriesEpisodes, super::services::error::ServiceError>,
         poster: Option<std::path::PathBuf>,
+        thumbnails: std::collections::HashMap<(u32, u32), std::path::PathBuf>,
     ) -> bool {
         if self
             .selected
@@ -125,8 +156,14 @@ impl DetailsState {
                 selected.poster_path = poster;
             }
             self.episodes_state = match result {
-                Ok(series) => EpisodesState::Ready(series),
-                Err(error) => EpisodesState::Failed(error.to_string()),
+                Ok(series) => {
+                    self.episode_thumbnails = thumbnails;
+                    EpisodesState::Ready(series)
+                }
+                Err(error) => {
+                    self.episode_thumbnails.clear();
+                    EpisodesState::Failed(error.to_string())
+                }
             };
             true
         } else {
@@ -206,6 +243,7 @@ mod tests {
         super::DetailsState {
             selected,
             selected_resume_positions: std::collections::HashMap::new(),
+            episode_thumbnails: std::collections::HashMap::new(),
             local_copy: Some("stale".to_string()),
             episodes_state: super::EpisodesState::Idle,
             diagnostics: None,
@@ -281,6 +319,65 @@ mod tests {
         assert!(
             matches!(state.episodes_state, super::EpisodesState::Idle),
             "open leaves episodes idle for a movie"
+        );
+    }
+    #[test]
+    fn details_open_serves_resume_positions_without_loading_the_history_file() {
+        use crate::vistora::services::history_service::{HistoryItem, resume_positions_from_items};
+        use crate::vistora::services::{ProfileContext, corrupt_backups};
+
+        // (issue #82) The Details render path must never invoke the
+        // history loader: seed a corrupt history file where the loader
+        // would quarantine it, then drive the exact preparation the
+        // shell runs before rendering (pure map from the in-memory
+        // snapshot + open). The file must stay byte-identical with no
+        // quarantine backup, and the opened state must serve the
+        // precomputed map.
+        let dir = tempfile::tempdir().expect("tempdir");
+        let ctx = ProfileContext::with_state_root(None, Some(dir.path().to_path_buf()));
+        let history_path = ctx.history_path();
+        let history_dir = history_path.parent().expect("history parent");
+        std::fs::create_dir_all(history_dir).expect("history dir");
+        let garbage = b"corrupt history {{{";
+        std::fs::write(&history_path, garbage).expect("seed corrupt history");
+
+        let items = vec![HistoryItem {
+            title: "Film".to_string(),
+            kind: MediaKind::Movie,
+            episode_label: None,
+            position_secs: Some(42),
+            played_at: 100,
+            tmdb_id: None,
+            genres: Vec::new(),
+            duration_secs: Some(600),
+            completed: None,
+            watched_secs: 0,
+            play_count: 1,
+        }];
+        let resume_positions = resume_positions_from_items(&items, "Film");
+        let mut state = details_state_fixture(None);
+        let media = MediaRef {
+            id: "tmdb-movie-1".to_string(),
+            title: "Film".to_string(),
+            kind: MediaKind::Movie,
+            ..MediaRef::default()
+        };
+
+        state.open(&media, resume_positions);
+
+        assert_eq!(
+            state.selected_resume_positions.get(""),
+            Some(&42),
+            "the opened details state serves the precomputed resume map"
+        );
+        assert_eq!(
+            std::fs::read(&history_path).expect("read seeded history"),
+            garbage,
+            "preparing details must not load (and thus quarantine) the history file"
+        );
+        assert!(
+            corrupt_backups(history_dir, "history.json").is_empty(),
+            "no quarantine backup may appear from the details data path"
         );
     }
     #[test]
@@ -417,6 +514,10 @@ mod tests {
                 "Dark",
                 Ok(series),
                 Some(std::path::PathBuf::from("/tmp/poster.jpg")),
+                std::collections::HashMap::from([(
+                    (1, 2),
+                    std::path::PathBuf::from("/tmp/thumb-1-2.jpg")
+                )]),
             ),
             "episodes result for the selected title applies"
         );
@@ -433,6 +534,11 @@ mod tests {
         assert!(
             matches!(&state.episodes_state, super::EpisodesState::Ready(ready) if ready == &expected),
             "episodes result stores the loaded series"
+        );
+        assert_eq!(
+            state.episode_thumbnails.get(&(1, 2)),
+            Some(&std::path::PathBuf::from("/tmp/thumb-1-2.jpg")),
+            "the pre-resolved thumbnails are stored for render"
         );
     }
     #[test]
@@ -452,6 +558,7 @@ mod tests {
                     "boom".to_string(),
                 )),
                 None,
+                std::collections::HashMap::new(),
             ),
             "episodes failure for the selected title applies"
         );
@@ -481,6 +588,7 @@ mod tests {
                 "Other",
                 Ok(series),
                 Some(std::path::PathBuf::from("/tmp/poster.jpg")),
+                std::collections::HashMap::new(),
             ),
             "episodes result for another title does not apply"
         );

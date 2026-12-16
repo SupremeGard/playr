@@ -23,8 +23,9 @@ use gpui_kit::{
 use gpui_kit::{InteractiveElement as _, StatefulInteractiveElement as _};
 
 use super::collections_state::{
-    CollectionsState, collection_summaries, member_moved_message, member_removed_message,
-    member_toggle_message, pool_index, rating_outcome, resolve_collection_members,
+    CollectionMembersKey, CollectionsState, collection_summaries, member_moved_message,
+    member_removed_message, member_toggle_message, pool_index, rating_outcome,
+    resolve_collection_members,
 };
 use super::components;
 use super::components::collections::CollectionSummary;
@@ -1103,16 +1104,11 @@ impl VistoraView {
                 pin_gate_subscription,
             ],
             tasks: Vec::new(),
-            history_ctl: HistoryState {
-                history: Vec::new(),
-                history_rev: 0,
-                stats_cache: std::cell::RefCell::new(None),
-                history_state: if profile_boot_error.is_some() || pin_gate.is_some() {
-                    LoadState::Ready
-                } else {
-                    LoadState::Loading
-                },
-            },
+            history_ctl: HistoryState::new(if profile_boot_error.is_some() || pin_gate.is_some() {
+                LoadState::Ready
+            } else {
+                LoadState::Loading
+            }),
             library_ctl: LibraryState {
                 library: Vec::new(),
                 library_dirs: Vec::new(),
@@ -1151,13 +1147,7 @@ impl VistoraView {
                 palette_prior_focus: None,
                 notifications_open: false,
             },
-            details_ctl: DetailsState {
-                selected: None,
-                selected_resume_positions: std::collections::HashMap::new(),
-                local_copy: None,
-                episodes_state: EpisodesState::Idle,
-                diagnostics: None,
-            },
+            details_ctl: DetailsState::new(),
             trending_ctl: TrendingState {
                 trending_movies: Vec::new(),
                 trending_state: if pin_gate.is_some() {
@@ -1248,17 +1238,12 @@ impl VistoraView {
                 visible_watchlist_cache: std::cell::RefCell::new(None),
                 enriched_cache: std::cell::RefCell::new(None),
             },
-            collections_ctl: CollectionsState {
-                collections: initial_collections,
-                collections_rev: 0,
-                summaries_cache: std::cell::RefCell::new(None),
-                ratings: initial_ratings,
-                selected_collection: None,
-                collection_new_name_input: collection_new_name,
-                collection_rename_input: collection_rename,
-                collection_rename_target: None,
-                collection_delete_target: None,
-            },
+            collections_ctl: CollectionsState::new(
+                initial_collections,
+                initial_ratings,
+                collection_new_name,
+                collection_rename,
+            ),
             status: profile_boot_error.clone().map(StatusMessage::error),
             profiles_ctl: ProfilesState {
                 current_profile,
@@ -2067,7 +2052,7 @@ impl VistoraView {
                 let title = media.title.clone();
                 let task = cx.spawn(async move |this, cx| {
                     let bg_title = title.clone();
-                    let (result, poster) = cx
+                    let (result, poster, thumbnails) = cx
                         .background_spawn(async move {
                             let watched = history_service::watched_episodes(&ctx, &bg_title);
                             match episode_service::load_episodes(&ctx, &bg_title, &watched) {
@@ -2076,16 +2061,20 @@ impl VistoraView {
                                         .poster_url
                                         .as_deref()
                                         .and_then(|url| artwork_service::fetch(&ctx, url));
-                                    (Ok(series), poster)
+                                    // Issue #82: resolve cached stills
+                                    // here (background), never in render.
+                                    let thumbnails =
+                                        episode_service::cached_episode_thumbnails(&series);
+                                    (Ok(series), poster, thumbnails)
                                 }
-                                Err(error) => (Err(error), None),
+                                Err(error) => (Err(error), None, std::collections::HashMap::new()),
                             }
                         })
                         .await;
                     let _ = this.update(cx, |view, cx| {
                         if view
                             .details_ctl
-                            .apply_episodes_result(&title, result, poster)
+                            .apply_episodes_result(&title, result, poster, thumbnails)
                         {
                             cx.notify();
                         }
@@ -5324,7 +5313,7 @@ impl VistoraView {
         watchlisted: &dyn Fn(&str) -> bool,
         cx: &mut App,
     ) -> gpui_kit::AnyElement {
-        let watched_keys = history_service::completed_watched_keys(&self.history_ctl.history);
+        let watched_keys = self.history_ctl.watched_keys();
         let stats = self.history_ctl.stats_now();
         pages::explore::render(
             &self.library_ctl.library,
@@ -5371,7 +5360,7 @@ impl VistoraView {
         watchlisted: &dyn Fn(&str) -> bool,
         cx: &mut App,
     ) -> gpui_kit::AnyElement {
-        let watched_keys = history_service::completed_watched_keys(&self.history_ctl.history);
+        let watched_keys = self.history_ctl.watched_keys();
         pages::search::render(
             &self.search_ctl.state,
             &self.search_ctl.results,
@@ -5403,13 +5392,24 @@ impl VistoraView {
         let collection = self.collections_ctl.collections.iter().find(|collection| {
             self.collections_ctl.selected_collection.as_deref() == Some(collection.id.as_str())
         });
-        let members = collection.map_or_else(Vec::new, |collection| {
-            resolve_collection_members(
-                collection,
-                &self.collection_pool_index(),
-                &self.watchlist_ctl.watchlist,
-                self.profiles_ctl.visibility,
-            )
+        // Issue #82: resolved members are memoized per
+        // (collections/watchlist/pool revs, visibility, selection);
+        // the pool index is built only on a cache miss.
+        let key = CollectionMembersKey {
+            watchlist_rev: self.watchlist_ctl.watchlist_rev,
+            pool_rev: self.library_ctl.pool_rev,
+            visibility: self.profiles_ctl.visibility,
+            selected_collection: self.collections_ctl.selected_collection.clone(),
+        };
+        let members = self.collections_ctl.members_or_compute(&key, || {
+            collection.map_or_else(Vec::new, |collection| {
+                resolve_collection_members(
+                    collection,
+                    &self.collection_pool_index(),
+                    &self.watchlist_ctl.watchlist,
+                    key.visibility,
+                )
+            })
         });
         pages::collection::render(
             collection,
@@ -5514,7 +5514,7 @@ impl VistoraView {
                     EpisodesState::Failed(message) => Some(message.as_str()),
                     _ => None,
                 },
-                &self.details_ctl.selected_resume_positions,
+                &self.details_ctl.episode_render_data(),
                 &self.collections_ctl.collections,
                 &self.collections_ctl.collection_new_name_input,
                 &handlers.collection_action,
@@ -5527,12 +5527,13 @@ impl VistoraView {
             .into_any_element(),
             Page::Collection => self.render_collection_page(handlers, &watchlisted, cx),
             Page::Watchlist => {
-                let pool = self.enrichment_refs();
-                let enriched = self.watchlist_ctl.enriched_watchlist(
+                // Issue #82: the enrichment pool is collected only
+                // on a cache miss (see `enriched_or_compute`).
+                let enriched = self.watchlist_ctl.enriched_or_compute(
                     &self.history_ctl.history,
                     self.history_ctl.history_rev,
                     self.library_ctl.pool_rev,
-                    &pool,
+                    || self.enrichment_refs(),
                 );
                 pages::watchlist::render(
                     &enriched,
@@ -5617,8 +5618,8 @@ impl VistoraView {
                     &self.library_ctl.library_scan_report,
                     &self.library_ctl.library_scan_progress,
                     &self.explore_ctl.catalog_filters,
-                    &history_service::completed_watched_keys(&self.history_ctl.history),
-                    &history_service::completed_episode_coords(&self.history_ctl.history),
+                    &self.history_ctl.watched_keys(),
+                    &self.history_ctl.completed_episode_coords(),
                     &self.settings_ctl.settings.filter_presets,
                     &self.explore_ctl.filter_preset_name,
                     &handlers.set_filters,

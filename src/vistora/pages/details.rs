@@ -25,7 +25,6 @@ use crate::vistora::components::poster_card::{
     PlayHandler, WatchlistHandler, cream_button, episode_resume_label, play_button_label,
 };
 use crate::vistora::components::states::{empty_state_with_icon, loading_state};
-use crate::vistora::services::artwork_service;
 use crate::vistora::services::collections_service::Collection;
 use crate::vistora::services::episode_service::{
     EpisodeView, SeasonProgress, SeriesEpisodes, next_unwatched, season_label, season_progress,
@@ -558,6 +557,19 @@ fn render_hero(
         )
 }
 
+/// Precomputed per-episode render data (issue #82): resume
+/// positions by label and cached stills by `(season, episode)`,
+/// both built by the shell before rendering so the page only
+/// does map lookups. Bundled so the render signatures stay
+/// within their argument budget.
+#[derive(Clone, Copy)]
+pub(crate) struct EpisodeRenderData<'a> {
+    /// Resume positions keyed by `SxxExx` label (`""` for movies).
+    pub(crate) resume_positions: &'a HashMap<String, u64>,
+    /// Cached episode stills keyed by `(season, episode)`.
+    pub(crate) thumbnails: &'a HashMap<(u32, u32), PathBuf>,
+}
+
 /// Render details for `media` (`None` → empty state).
 // DTO + handler params are passed directly (see home.rs rationale).
 // The resume map is the app-built std `HashMap` (history_service), not a
@@ -575,7 +587,7 @@ pub(crate) fn render(
     episodes: Option<&SeriesEpisodes>,
     episodes_loading: bool,
     episodes_error: Option<&str>,
-    resume_positions: &HashMap<String, u64>,
+    episode_data: &EpisodeRenderData<'_>,
     collections: &[Collection],
     collection_new_name_input: &Entity<InputState>,
     on_collection: &CollectionActionHandler,
@@ -619,7 +631,7 @@ pub(crate) fn render(
     }
 
     let play_label = play_button_label(resume_position(
-        resume_positions,
+        episode_data.resume_positions,
         media.episode_label.as_deref(),
     ));
 
@@ -676,7 +688,7 @@ pub(crate) fn render(
             episodes,
             episodes_loading,
             episodes_error,
-            resume_positions,
+            episode_data,
             &on_play,
             cx,
         ));
@@ -707,18 +719,20 @@ fn episode_media_ref(media: &MediaRef, season: u32, episode: u32) -> MediaRef {
     ep_media
 }
 
-/// Local thumbnail path for an episode row, resolved through the
-/// artwork disk cache (issue #24): `artwork_service::cached` returns
-/// the file only when the still was previously downloaded by
-/// `artwork_service::fetch` — the moderated pipeline (SSRF guard, then
-/// the NSFW verdict when a moderator is configured, before any bytes
-/// are cached) — so a blocked or never-fetched still yields `None`
-/// here. The remote URL is never handed to an image element, and
-/// `cached` is a filesystem stat, safe to call during render (unlike
-/// the blocking `fetch`). `None` (no URL, or no cache hit) renders
-/// the designed gradient+initial tile (B7e/B4) in the same slot.
-fn episode_thumbnail_path(episode: &EpisodeView) -> Option<PathBuf> {
-    episode.image.as_deref().and_then(artwork_service::cached)
+/// Local thumbnail path for an episode row, from the map
+/// pre-resolved at episodes-load completion (issue #82;
+/// `episode_service::cached_episode_thumbnails`): only stills the
+/// moderated `artwork_service::fetch` pipeline previously cached
+/// (SSRF guard, then the NSFW verdict when configured) are present,
+/// so a blocked or never-fetched still yields `None` here. The
+/// remote URL is never handed to an image element, and render does
+/// no filesystem stat. `None` renders the designed
+/// gradient+initial tile (B7e/B4) in the same slot.
+fn episode_thumbnail_path(
+    episode: &EpisodeView,
+    thumbnails: &HashMap<(u32, u32), PathBuf>,
+) -> Option<PathBuf> {
+    thumbnails.get(&(episode.season, episode.episode)).cloned()
 }
 
 /// Episode tile, always rendered (B7e/B4 choice 5): B4 measure
@@ -728,8 +742,13 @@ fn episode_thumbnail_path(episode: &EpisodeView) -> Option<PathBuf> {
 /// gradient with the centred series initial at 35% foreground
 /// (details-series.svg tiles: 20px bold "D" at opacity 0.35).
 /// Never a remote URL, never a bare empty slot.
-fn episode_tile(media: &MediaRef, episode: &EpisodeView, cx: &mut App) -> AnyElement {
-    episode_thumbnail_path(episode).map_or_else(
+fn episode_tile(
+    media: &MediaRef,
+    episode: &EpisodeView,
+    thumbnails: &HashMap<(u32, u32), PathBuf>,
+    cx: &mut App,
+) -> AnyElement {
+    episode_thumbnail_path(episode, thumbnails).map_or_else(
         || {
             let initial = media
                 .title
@@ -790,7 +809,7 @@ fn episode_tile(media: &MediaRef, episode: &EpisodeView, cx: &mut App) -> AnyEle
 fn render_episode_row(
     media: &MediaRef,
     episode: &EpisodeView,
-    resume_positions: &HashMap<String, u64>,
+    episode_data: &EpisodeRenderData<'_>,
     on_play: &PlayHandler,
     cx: &mut App,
 ) -> impl IntoElement {
@@ -806,7 +825,7 @@ fn render_episode_row(
         .px_3()
         .py_2()
         .hover(|this| this.bg(cx.theme().secondary));
-    row = row.child(episode_tile(media, episode, cx));
+    row = row.child(episode_tile(media, episode, episode_data.thumbnails, cx));
     row = row
         .child(
             div()
@@ -829,7 +848,7 @@ fn render_episode_row(
                 .child(title.clone()),
         );
     let resume_label = episode_resume_label(resume_position(
-        resume_positions,
+        episode_data.resume_positions,
         Some(&format!("S{:02}E{:02}", episode.season, episode.episode)),
     ));
     if !resume_label.is_empty() {
@@ -885,7 +904,7 @@ fn render_episodes(
     episodes: Option<&SeriesEpisodes>,
     loading: bool,
     error: Option<&str>,
-    resume_positions: &HashMap<String, u64>,
+    episode_data: &EpisodeRenderData<'_>,
     on_play: &PlayHandler,
     cx: &mut App,
 ) -> impl IntoElement {
@@ -968,7 +987,7 @@ fn render_episodes(
             section = section.child(render_episode_row(
                 media,
                 episode,
-                resume_positions,
+                episode_data,
                 on_play,
                 cx,
             ));
@@ -1026,34 +1045,51 @@ mod tests {
     }
 
     #[test]
-    fn episode_thumbnail_path_is_none_without_image_or_cache_hit() {
-        // No artwork URL: the row renders honestly without a thumbnail.
-        assert_eq!(episode_thumbnail_path(&episode_view(None)), None);
-        // A URL never fetched through artwork_service has no cached file:
-        // the seam must not invent a path (and render must never point an
-        // img element at the raw remote URL, bypassing moderation).
+    fn episode_thumbnail_path_is_none_without_a_precomputed_entry() {
+        // No pre-resolved entry (no image, or the still was never
+        // fetched through the moderated pipeline): the row renders
+        // honestly without a thumbnail, and render never stats the
+        // artwork cache (issue #82) nor points an img element at the
+        // raw remote URL, bypassing moderation.
+        let thumbnails: HashMap<(u32, u32), PathBuf> = HashMap::new();
         assert_eq!(
-            episode_thumbnail_path(&episode_view(Some(
-                "https://img.example.com/issue24-details-test/never-fetched.jpg"
-            ))),
+            episode_thumbnail_path(&episode_view(None), &thumbnails),
+            None
+        );
+        assert_eq!(
+            episode_thumbnail_path(
+                &episode_view(Some(
+                    "https://img.example.com/issue24-details-test/never-fetched.jpg"
+                )),
+                &thumbnails,
+            ),
             None
         );
     }
 
     #[test]
-    fn episode_thumbnail_path_resolves_cached_artwork_file() {
-        // Seed the artwork cache exactly where `artwork_service::fetch`
-        // would write (local_path_for), then remove it: the seam returns
-        // that local path, never the remote URL.
-        let url = "https://img.example.com/issue24-details-test/cached-thumb.jpg";
-        let path = crate::vistora::services::artwork_service::local_path_for(url);
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent).expect("artwork cache dir");
-        }
-        std::fs::write(&path, b"fake-jpeg-bytes").expect("seed artwork cache");
-        let resolved = episode_thumbnail_path(&episode_view(Some(url)));
-        let _ = std::fs::remove_file(&path);
-        assert_eq!(resolved, Some(path));
+    fn episode_thumbnail_path_resolves_the_precomputed_entry_by_coords() {
+        // The load-time resolution itself (`cached_episode_thumbnails`
+        // against the seeded artwork cache) is covered in
+        // episode_service; here the render seam is a pure map lookup
+        // by (season, episode).
+        let path = PathBuf::from("/artwork/cached-thumb.jpg");
+        let thumbnails = HashMap::from([((1, 2), path.clone())]);
+        assert_eq!(
+            episode_thumbnail_path(
+                &episode_view(Some("https://img.example.com/x.jpg")),
+                &thumbnails
+            ),
+            Some(path.clone()),
+            "the episode's own coords resolve its precomputed still"
+        );
+        let mut other = episode_view(Some("https://img.example.com/x.jpg"));
+        other.episode = 3;
+        assert_eq!(
+            episode_thumbnail_path(&other, &thumbnails),
+            None,
+            "different coords do not borrow another episode's still"
+        );
     }
 
     #[test]

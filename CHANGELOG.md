@@ -34,6 +34,15 @@ Cargo's 0.x semantics: a minor bump may break the library API.
 
 ### Changed
 
+- Vistora render paths no longer do filesystem I/O or per-frame
+  recomputation (issue #82): Details resume positions are cached in
+  `details_state` (a regression test proves rendering never loads or
+  quarantines the history file), completed watched-key sets and the
+  watchlist enrichment pool are collected only on cache misses keyed
+  by history/pool revisions, collection page members are cached by
+  revision key, and episode thumbnails are pre-resolved when episodes
+  load instead of stat-ing artwork files during render. Displayed
+  values are unchanged.
 - Continued decomposing the Vistora shell (`app.rs`, issue #84) into
   domain controllers in slice-sized, behaviour-preserving steps: the
   player controller now owns its pure UI state alongside the session
