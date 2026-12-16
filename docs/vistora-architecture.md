@@ -66,47 +66,40 @@ src/vistora/
 ├── components/       sidebar.rs topbar.rs poster_card.rs poster_row.rs states.rs
 ├── pages/            home.rs explore.rs search.rs details.rs
 │                     watchlist.rs history.rs library.rs settings.rs + settings/
-└── services/         mod.rs (shared DTOs + profile context: MediaRef/MediaKind/
-    │                   ExternalIds, ProfileContext, profile_scoped_path, save_json_to)
-    ├── artwork_service.rs     artwork disk cache (poster/backdrop by URL hash)
-    ├── catalog_service.rs     pure catalog filtering/sorting over MediaRef lists
-    ├── collections_service.rs manual collections, per-profile JSON beside the watchlist
-    ├── command_palette.rs     pure command-palette model + per-profile recent ids
-    ├── diagnostics_service.rs environment diagnostics over the backend probes
-    ├── episode_service.rs     TV episode lists for details, over tvmaze
-    ├── error.rs               error::ServiceError / error::Result (typed service errors)
-    ├── history_service.rs     history reads/writes + derivations over history.rs
-    ├── library_service/       local-library reads over library.rs (folder module)
-    │   ├── mod.rs             re-exports (directories, scan, search, series, ...)
-    │   ├── index.rs           persistent incremental index; re-exported as
-    │   │                      services::library_index
-    │   └── directories.rs, duplicates.rs, duplicate_types.rs, hashing.rs,
-    │       media_ref.rs, nfo.rs, recently_added.rs, scan.rs, search.rs, series.rs
-    ├── metadata_service.rs    TMDB client; no fake data when no key is configured
-    ├── playback_decision.rs   pure playback decisions (decide())
-    ├── playback_service.rs    typed PlayRequest/PlaybackEvent; play via run()
-    ├── profile_service.rs     profile metadata manager (slug-keyed, PIN handling)
-    ├── query_translation.rs   pure natural-language -> structured query translation
-    ├── ratings_service.rs     per-profile like/dislike ratings JSON
-    ├── recommender.rs         pure, local explainable recommender
-    ├── remux_service.rs       ffprobe + copy-remux of local media for the embedded player
-    ├── report_service.rs      adult-content reports (append-only log for admin review)
-    ├── search_recents.rs      bounded recent searches, per-profile JSON
-    ├── search_service.rs      catalog search over engine (torrent group, then archive)
-    ├── settings_service.rs    persistent VISTORA-only user settings JSON
-    ├── stats_service.rs       pure statistics aggregation over history rows
-    ├── storage_service.rs     cache clearing, expired-temp sweep, backup/restore wrappers
-    ├── stream_format_service.rs stream classification + embedded-player HTML/JS bridge
-    ├── subtitle_service.rs    subtitle conversion to WebVTT + preference derivation
-    ├── visibility_service.rs  display-moderation visibility predicates, one per DTO
-    └── watchlist_service.rs   persistent per-profile JSON watchlist (VISTORA-only)
+└── services/         mod.rs (domain groups + compatibility aliases, issue #105)
+    ├── dto.rs             MediaRef/MediaKind/ExternalIds/kind_label_for,
+    │                      ProfileContext, profile_scoped_path
+    ├── store.rs           save_json_to (atomic JSON writes + containment)
+    ├── test_support.rs    #[cfg(test)] StateHomeGuard, corrupt_backups, env lock
+    ├── catalog/           mod.rs + catalog_service/ (folder module: filters,
+    │                      genres, presets, source, watched), query_translation.rs,
+    │                      search_recents.rs, search_service.rs
+    ├── library/           mod.rs + episode_service.rs, library_service/ (folder
+    │                      module: directories, duplicates, duplicate_types,
+    │                      hashing, index, media_ref, nfo, recently_added, scan,
+    │                      search, series; its index.rs is re-exported as
+    │                      services::library_index)
+    ├── metadata/          mod.rs + artwork_service.rs, metadata_service/
+    │                      (folder module: cache, details, model, poster, search)
+    ├── personalization/   mod.rs + collections_service.rs, history_service.rs,
+    │                      recommender/ (folder module: ids, rank, signals),
+    │                      stats_service.rs, watchlist_service.rs
+    ├── playback/          mod.rs + playback_decision.rs, playback_service.rs,
+    │                      ratings_service.rs, remux_service.rs,
+    │                      stream_format_service.rs, subtitle_service.rs
+    ├── profile/           mod.rs + profile_service/ (folder module: model, pin,
+    │                      store), settings_service/ (folder module: model, paths,
+    │                      sanitize, store), storage_service.rs
+    └── system/            mod.rs + command_palette.rs, diagnostics_service.rs,
+                           error.rs (error::ServiceError / error::Result),
+                           report_service.rs, visibility_service.rs
 ```
 
 Rules enforced by construction:
 
 - UI components receive DTOs (`HistoryItem`, `LibraryItem`, `SearchHitView`,
   `WatchlistItem`); backend types (`Hit`, `HistoryEntry`) never leak into
-  render code. The shared primary DTO is `MediaRef` in `services/mod.rs`,
+  render code. The shared primary DTO is `MediaRef` in `services/dto.rs`,
   with structured `MediaKind` + `ExternalIds` as its kind/identity signal;
   sibling persisted DTOs keep a derived `kind_label` string via
   `kind_label_for`. There is no global service instance: callers invoke
