@@ -26,7 +26,7 @@ use crate::history;
 /// themselves are the legitimate default profile.
 ///
 /// # Errors
-/// `ServiceError::Message` or `ServiceError::Containment` — and no
+/// `ServiceError::Validation` or `ServiceError::Containment` — and no
 /// settings are loaded at all — when an
 /// explicitly-set profile is invalid (non-blank `$PLAYR_PROFILE`, or a
 /// non-blank/invalid/wrong-typed `profile` field in the canonical
@@ -63,7 +63,7 @@ pub(crate) fn load_for_boot() -> Result<UserSettings> {
 /// selection discernible — the corrupt-file quarantine/default rules
 /// in [`load_from`] still apply to the default load), missing, `null`,
 /// or blank; `Ok(Some(slug))` for a valid slug;
-/// `Err(ServiceError::Message(..))` for any other
+/// `Err(ServiceError::Validation(..))` for any other
 /// present value (invalid slug string or wrong-typed field).
 fn raw_canonical_profile(canonical: &Path) -> Result<Option<String>> {
     let Ok(text) = fs::read_to_string(canonical) else {
@@ -78,12 +78,12 @@ fn raw_canonical_profile(canonical: &Path) -> Result<Option<String>> {
     match object.get("profile") {
         None | Some(Value::Null) => Ok(None),
         Some(Value::String(raw)) => history::resolve_profile_strict(Some(raw)).map_err(|bad| {
-            ServiceError::Message(format!(
+            ServiceError::Validation(format!(
                 "invalid profile {bad:?} in {} (expected a lowercase slug or \"\")",
                 canonical.display()
             ))
         }),
-        Some(other) => Err(ServiceError::Message(format!(
+        Some(other) => Err(ServiceError::Validation(format!(
             "invalid profile value {other} in {} (expected a lowercase slug or \"\")",
             canonical.display()
         ))),
@@ -104,7 +104,7 @@ pub(super) fn load_for_boot_from(
     profile_path: &dyn Fn(&str) -> PathBuf,
 ) -> Result<UserSettings> {
     if let Some(slug) = history::resolve_profile_strict(env_raw).map_err(|bad| {
-        ServiceError::Message(format!(
+        ServiceError::Validation(format!(
             "invalid profile {bad:?} in ${} (expected a valid slug); refusing to load the default profile",
             history::PROFILE_ENV
         ))
@@ -188,7 +188,7 @@ fn load_from(path: &Path) -> UserSettings {
 /// `ServiceError::InvalidProfile` when `settings.profile` does not
 /// match `ctx`'s slug (a mismatched save would write one profile's
 /// settings into another profile's file, or the default profile's
-/// file), `ServiceError::Message` when validation fails, or
+/// file), `ServiceError::Validation` when validation fails, or
 /// `ServiceError::Containment` / `ServiceError::Io` /
 /// `ServiceError::Json` when the file cannot be written.
 pub(crate) fn save(ctx: &ProfileContext, settings: &UserSettings) -> Result<()> {
@@ -216,7 +216,7 @@ pub(crate) fn save(ctx: &ProfileContext, settings: &UserSettings) -> Result<()> 
 /// effect of the rename replacing it. See [`save`] for the rationale.
 ///
 /// # Errors
-/// `ServiceError::Message` when validation fails,
+/// `ServiceError::Validation` when validation fails,
 /// `ServiceError::Containment` when profile containment refuses the
 /// path, or `ServiceError::Io` / `ServiceError::Json` when the file
 /// cannot be written.

@@ -493,7 +493,7 @@ mod tests {
         let profile_list = profile_list_fixture();
 
         let plan = ProfilesState::boot_plan_with(
-            Err(ServiceError::Message("boot failed sentinel".to_string())),
+            Err(ServiceError::External("boot failed sentinel".to_string())),
             boot_profile.clone(),
             profile_list.clone(),
             visibility_service::VisibilityPolicy::new(visibility_service::Visibility::Enforce),
@@ -797,7 +797,7 @@ mod tests {
         gate.verifying = true;
 
         gate.apply_failure_outcome(&Err(
-            crate::vistora::services::error::ServiceError::Message("boom".to_string()),
+            crate::vistora::services::error::ServiceError::External("boom".to_string()),
         ));
 
         assert!(!gate.verifying, "an error ends verification");

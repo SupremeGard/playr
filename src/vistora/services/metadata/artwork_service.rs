@@ -190,7 +190,9 @@ pub(crate) fn local_path_for(url: &str) -> PathBuf {
 }
 
 /// The cached file for `url` when one exists and is non-empty; `None`
-/// otherwise (missing, unreadable, or a zero-byte leftover).
+/// otherwise (missing, unreadable, or a zero-byte leftover). `None` is
+/// the normal cache-miss answer — the caller's cue to [`fetch`] — not
+/// a failure to report (see [`fetch`]'s `Option` audit).
 #[must_use]
 pub(crate) fn cached(url: &str) -> Option<PathBuf> {
     let path = local_path_for(url);
@@ -224,6 +226,14 @@ pub(crate) fn cached(url: &str) -> Option<PathBuf> {
 /// moderation layer). A cache hit was guard- and verdict-checked when
 /// it was written and is returned as-is, without re-judging the URL
 /// or re-downloading.
+///
+/// `Option` is deliberate here (issue #86 audit): absence is the
+/// normal case — a title may have no artwork URL, the cache may miss,
+/// the device may be offline, or the SSRF/moderation guard may refuse
+/// the URL — and every caller treats all of those alike (render the
+/// placeholder). No caller can act differently on a typed cause
+/// without new UI, so each failure branch logs at `debug!` instead of
+/// surfacing an error; failures are degraded, never silent.
 pub(crate) fn fetch(ctx: &ProfileContext, url: &str) -> Option<PathBuf> {
     if url.trim().is_empty() {
         debug!("artwork: refusing to fetch an empty URL");

@@ -34,6 +34,23 @@ Cargo's 0.x semantics: a minor bump may break the library API.
 
 ### Changed
 
+- Finished the typed service-error migration in Vistora (issue #86):
+  the remaining `ServiceError::Message` strings in the ratings,
+  collections, subtitle, remux, profile, settings, storage, report,
+  search, and episode services now return classified variants —
+  `Validation` for caller-correctable input/state rule violations,
+  `NotFound` for unknown collections/members/shows, `Containment` for
+  refused roots and profile-delete containment, `Io` (with context,
+  kind preserved) for filesystem failures, and `External` for
+  subprocess (ffmpeg), network-service (TVMaze/archive),
+  crypto-library, and other unmodelled core failures — and the
+  transitional `Message` variant is removed. Every error's Display
+  text is byte-identical to the string it replaces, so UI messages
+  are unchanged; tests that matched on the old variant now match on
+  the new variant plus the same message text. Artwork
+  `fetch`/`cached` and the TVMaze poster lookup keep returning
+  `Option` (documented in their rustdoc): absence is the normal case
+  there and no caller can act on a typed cause.
 - Deduplicated the profile-scoped JSON store boilerplate across the
   Vistora services (issue #89): watchlist, collections, ratings,
   search recents, command-palette recents, and the library index now

@@ -254,17 +254,17 @@ impl UserSettings {
     /// absent; call `normalized` (or `save`, which does) to drop them.
     ///
     /// # Errors
-    /// `ServiceError::Message` describing the first offending field.
+    /// `ServiceError::Validation` describing the first offending field.
     pub fn validate(&self) -> Result<()> {
         if self.player.trim().is_empty() {
-            return Err(ServiceError::Message(
+            return Err(ServiceError::Validation(
                 "player must not be empty".to_string(),
             ));
         }
         if let Some(pixels) = self.quality_cap
             && valid_quality_cap(pixels).is_none()
         {
-            return Err(ServiceError::Message(format!(
+            return Err(ServiceError::Validation(format!(
                 "quality_cap must be within {}..={} vertical pixels (got {pixels})",
                 Height::MIN,
                 Height::MAX
@@ -272,7 +272,7 @@ impl UserSettings {
         }
         let profile = self.profile.trim();
         if !profile.is_empty() && !history::valid_profile_slug(profile) {
-            return Err(ServiceError::Message(format!(
+            return Err(ServiceError::Validation(format!(
                 "profile must be empty or a valid slug (lowercase letters, digits, dashes; got {:?})",
                 self.profile
             )));

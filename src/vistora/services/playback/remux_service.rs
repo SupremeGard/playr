@@ -295,8 +295,9 @@ pub(crate) fn probe_chapters(path: &Path) -> Vec<Chapter> {
 ///
 /// # Errors
 ///
-/// Returns `ServiceError::Message` when `ffmpeg` cannot be run at
-/// all, or when no video codec could be determined for `path`.
+/// Returns `ServiceError::External` when `ffmpeg`/`ffprobe` cannot
+/// be run at all, or when no video codec could be determined for
+/// `path`.
 pub(crate) fn probe_codecs(path: &Path) -> Result<CodecProbe> {
     let ffprobe = Command::new("ffprobe")
         .args([
@@ -326,7 +327,7 @@ fn probe_with_ffmpeg(path: &Path) -> Result<CodecProbe> {
         .arg(path)
         .output()
         .map_err(|error| {
-            ServiceError::Message(format!(
+            ServiceError::External(format!(
                 "could not run ffmpeg/ffprobe to inspect “{}”: {error}",
                 path.display()
             ))
@@ -335,7 +336,7 @@ fn probe_with_ffmpeg(path: &Path) -> Result<CodecProbe> {
     text.push_str(&String::from_utf8_lossy(&output.stdout));
     let probe = parse_ffmpeg_stderr(&text);
     if probe.video.is_none() {
-        return Err(ServiceError::Message(format!(
+        return Err(ServiceError::External(format!(
             "could not determine video codec of “{}”",
             path.display()
         )));
@@ -438,9 +439,10 @@ pub(crate) fn cleanup_remux_output(path: &Path) {
 ///
 /// # Errors
 ///
-/// Returns `ServiceError::Message` when probing fails, the file is
-/// not copy-remux eligible, the remux directory cannot be created,
-/// `ffmpeg` cannot be run or exits non-zero, or no output is
+/// Returns `ServiceError::Validation` when the file is not
+/// copy-remux eligible, `ServiceError::Io` when the remux directory
+/// cannot be created, and `ServiceError::External` when probing
+/// fails, `ffmpeg` cannot be run or exits non-zero, or no output is
 /// produced.
 pub(crate) fn remux_local_file(input: &Path) -> Result<PathBuf> {
     let probe = probe_codecs(input)?;
@@ -451,7 +453,7 @@ pub(crate) fn remux_local_file(input: &Path) -> Result<PathBuf> {
         } else {
             probe.audio.join(", ")
         };
-        return Err(ServiceError::Message(format!(
+        return Err(ServiceError::Validation(format!(
             "“{}” uses {video} video / {audio} audio, which can't be copy-remuxed into the built-in player",
             input.display()
         )));
@@ -459,7 +461,10 @@ pub(crate) fn remux_local_file(input: &Path) -> Result<PathBuf> {
     let output = remux_output_path(input);
     if let Some(parent) = output.parent() {
         std::fs::create_dir_all(parent).map_err(|error| {
-            ServiceError::Message(format!("could not create remux directory: {error}"))
+            ServiceError::io_with_context(
+                format!("could not create remux directory: {error}"),
+                &error,
+            )
         })?;
     }
     let args = build_remux_command(input, &output);
@@ -467,7 +472,7 @@ pub(crate) fn remux_local_file(input: &Path) -> Result<PathBuf> {
         .args(&args)
         .output()
         .map_err(|error| {
-            ServiceError::Message(format!(
+            ServiceError::External(format!(
                 "could not run ffmpeg to remux “{}”: {error}",
                 input.display()
             ))
@@ -491,7 +496,7 @@ pub(crate) fn remux_local_file(input: &Path) -> Result<PathBuf> {
             .rev()
             .collect();
         let tail = tail.trim();
-        return Err(ServiceError::Message(if tail.is_empty() {
+        return Err(ServiceError::External(if tail.is_empty() {
             format!("ffmpeg remux of “{}” failed", input.display())
         } else {
             format!("ffmpeg remux of “{}” failed: {tail}", input.display())
@@ -501,7 +506,7 @@ pub(crate) fn remux_local_file(input: &Path) -> Result<PathBuf> {
         Ok(metadata) if metadata.len() > 0 => Ok(output),
         _ => {
             let _ = std::fs::remove_file(&output);
-            Err(ServiceError::Message(format!(
+            Err(ServiceError::External(format!(
                 "ffmpeg remux of “{}” produced no output",
                 input.display()
             )))

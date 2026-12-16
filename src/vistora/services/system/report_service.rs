@@ -53,12 +53,12 @@ fn report_line(title: &str, source: &str) -> String {
 /// directories and the file when needed.
 ///
 /// # Errors
-/// `ServiceError::Message` when the title is blank after trimming,
+/// `ServiceError::Validation` when the title is blank after trimming,
 /// or `ServiceError::Io` when the directory/file cannot be created
 /// or written.
 pub(crate) fn append_report(path: &Path, title: &str, source: &str) -> Result<()> {
     if title.trim().is_empty() {
-        return Err(ServiceError::Message(
+        return Err(ServiceError::Validation(
             "cannot report an untitled entry".to_string(),
         ));
     }
@@ -76,7 +76,7 @@ pub(crate) fn append_report(path: &Path, title: &str, source: &str) -> Result<()
 /// admin review, appended to [`reports_path`].
 ///
 /// # Errors
-/// `ServiceError::Message` when the title is blank, or
+/// `ServiceError::Validation` when the title is blank, or
 /// `ServiceError::Io` when the reports file cannot be written.
 pub(crate) fn report_title(title: &str, source: &str) -> Result<()> {
     append_report(&reports_path(), title, source)

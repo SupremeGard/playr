@@ -179,19 +179,22 @@ pub(crate) fn matching_files_stats(dir: &Path, keep: fn(&str) -> bool) -> Option
 /// non-directory root is refused with `Err` and nothing is touched.
 ///
 /// # Errors
-/// `ServiceError::Message` when the root exists but is a symlink or
-/// not a directory (fail-closed containment), or when the directory
-/// cannot be listed (with its context preserved).
+/// `ServiceError::Containment` when the root exists but is a symlink
+/// or not a directory (fail-closed containment), or
+/// `ServiceError::Io` when the directory cannot be listed (with its
+/// context preserved).
 pub(crate) fn clear_matching(dir: &Path, keep: fn(&str) -> bool) -> Result<ClearReport> {
     match check_root(dir) {
         RootCheck::RealDir => {}
         RootCheck::Missing => return Ok(ClearReport::default()),
         RootCheck::Refused(reason) => {
-            return Err(ServiceError::Message(format!("refusing to clear {reason}")));
+            return Err(ServiceError::Containment(format!(
+                "refusing to clear {reason}"
+            )));
         }
     }
     let entries = fs::read_dir(dir).map_err(|error| {
-        ServiceError::Message(format!("cannot list {}: {error}", dir.display()))
+        ServiceError::io_with_context(format!("cannot list {}: {error}", dir.display()), &error)
     })?;
     let mut report = ClearReport::default();
     for entry in entries.flatten() {
@@ -235,7 +238,7 @@ pub(crate) fn clear_matching(dir: &Path, keep: fn(&str) -> bool) -> Result<Clear
 /// sweep's containment rule.
 ///
 /// # Errors
-/// `ServiceError::Message` when the cache root is a
+/// `ServiceError::Containment` when the cache root is a
 /// symlink/not a directory (see [`clear_matching`]).
 pub(crate) fn clear_artwork_cache() -> Result<ClearReport> {
     clear_artwork_cache_in(&super::super::artwork_service::cache_dir())
@@ -244,7 +247,7 @@ pub(crate) fn clear_artwork_cache() -> Result<ClearReport> {
 /// [`clear_artwork_cache`] over an explicit dir (the test seam).
 ///
 /// # Errors
-/// `ServiceError::Message` when the root is a symlink/not a
+/// `ServiceError::Containment` when the root is a symlink/not a
 /// directory (see [`clear_matching`]).
 pub(crate) fn clear_artwork_cache_in(dir: &Path) -> Result<ClearReport> {
     clear_matching(
@@ -259,7 +262,7 @@ pub(crate) fn clear_artwork_cache_in(dir: &Path) -> Result<ClearReport> {
 /// keeps history/settings/watchlist (recoverable state) untouchable.
 ///
 /// # Errors
-/// `ServiceError::Message` when the cache root is a
+/// `ServiceError::Containment` when the cache root is a
 /// symlink/not a directory (see [`clear_matching`]).
 pub(crate) fn clear_tvmaze_cache() -> Result<ClearReport> {
     clear_tvmaze_cache_in(&crate::tvmaze::cache_dir())
@@ -268,7 +271,7 @@ pub(crate) fn clear_tvmaze_cache() -> Result<ClearReport> {
 /// [`clear_tvmaze_cache`] over an explicit dir (the test seam).
 ///
 /// # Errors
-/// `ServiceError::Message` when the root is a symlink/not a
+/// `ServiceError::Containment` when the root is a symlink/not a
 /// directory (see [`clear_matching`]).
 pub(crate) fn clear_tvmaze_cache_in(dir: &Path) -> Result<ClearReport> {
     clear_matching(dir, crate::tvmaze::is_episode_cache_file_name)
@@ -454,16 +457,36 @@ fn count_phrase(count: Option<usize>, one: &str, many: &str) -> String {
     )
 }
 
+/// Map a core backup failure onto the service error: the core `Io`
+/// cause stays typed, a rejected backup file is a
+/// `ServiceError::Validation`, and any other core failure (none are
+/// modelled here) is `ServiceError::External` — in every case the
+/// core Display text is preserved verbatim.
+fn from_backup_error(error: crate::error::Error) -> ServiceError {
+    match error {
+        crate::error::Error::Io(inner) => ServiceError::Io(inner),
+        other => {
+            let text = other.to_string();
+            if matches!(other, crate::error::Error::BackupInvalid { .. }) {
+                ServiceError::Validation(text)
+            } else {
+                ServiceError::External(text)
+            }
+        }
+    }
+}
+
 /// Export the active-profile state in `state_dir` to `destination`
 /// via the core backup writer (atomic; `tmdb_api_key` and PIN
 /// material stripped by construction — see `crate::backup`).
 /// Returns the user-facing result line.
 ///
 /// # Errors
-/// `ServiceError::Message` holding the core export failure's text.
+/// The core export failure mapped by `from_backup_error` (`Io` stays
+/// typed; its text is preserved verbatim).
 pub(crate) fn export_to(state_dir: &Path, destination: &Path) -> Result<String> {
-    let summary = crate::backup::export_backup(state_dir, destination)
-        .map_err(|error| ServiceError::Message(error.to_string()))?;
+    let summary =
+        crate::backup::export_backup(state_dir, destination).map_err(from_backup_error)?;
     Ok(format!(
         "Backup written to {} (history: {}, watchlist: {}, settings: {} fields, search recents: {})",
         destination.display(),
@@ -484,15 +507,16 @@ pub(crate) fn export_to(state_dir: &Path, destination: &Path) -> Result<String> 
 /// user-facing result line.
 ///
 /// # Errors
-/// `ServiceError::Message` holding the core import failure's text
-/// (corrupt envelope, unreadable source, containment refusal).
+/// The core import failure mapped by `from_backup_error` (corrupt
+/// envelope, unreadable source, containment refusal); its text is
+/// preserved verbatim.
 pub(crate) fn import_from(
     state_dir: &Path,
     source: &Path,
     mode: crate::backup::ImportMode,
 ) -> Result<String> {
-    let summary = crate::backup::import_backup(state_dir, source, mode)
-        .map_err(|error| ServiceError::Message(error.to_string()))?;
+    let summary =
+        crate::backup::import_backup(state_dir, source, mode).map_err(from_backup_error)?;
     Ok(format!(
         "Restored backup (history: {}, watchlist: {}, settings: {} fields, search recents: {})",
         count_phrase(summary.history_entries, "entry", "entries"),
@@ -639,7 +663,7 @@ mod tests {
             std::os::unix::fs::symlink(dir.path(), &link).expect("link root");
             let error = clear_matching(&link, keep_jpg).expect_err("symlinked root refused");
             assert!(
-                matches!(&error, ServiceError::Message(text) if text.contains("symlink")),
+                matches!(&error, ServiceError::Containment(text) if text.contains("symlink")),
                 "{error}"
             );
         }

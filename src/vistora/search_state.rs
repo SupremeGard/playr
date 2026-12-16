@@ -582,7 +582,7 @@ mod tests {
             1,
             "dune".to_string(),
             "Title search".to_string(),
-            Err(crate::vistora::services::error::ServiceError::Message(
+            Err(crate::vistora::services::error::ServiceError::External(
                 "boom".to_string(),
             )),
         );

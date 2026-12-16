@@ -115,7 +115,7 @@ mod tests {
         let error = load_for_boot_from(&canonical, Some("../x"), &profiles_root, &profile_path)
             .expect_err("invalid explicit env slug must fail closed");
         assert!(
-            matches!(&error, ServiceError::Message(text) if text.contains("../x")),
+            matches!(&error, ServiceError::Validation(text) if text.contains("../x")),
             "error names the bad slug: {error}"
         );
 
@@ -157,7 +157,7 @@ mod tests {
             let error = load_for_boot_from(&canonical, None, &profiles_root, &profile_path)
                 .expect_err("invalid canonical profile must fail closed");
             assert!(
-                matches!(&error, ServiceError::Message(text) if text.contains("invalid profile")),
+                matches!(&error, ServiceError::Validation(text) if text.contains("invalid profile")),
                 "{raw}: {error}"
             );
         }

@@ -175,20 +175,23 @@ impl PinCredential {
 
 /// Validate a *new* PIN against the issue #58 policy. Error strings are
 /// fixed text: they never echo the PIN.
+///
+/// # Errors
+/// `ServiceError::Validation` when the PIN violates the policy.
 pub(super) fn validate_new_pin(pin: &str) -> Result<()> {
     let chars = pin.chars().count();
     if chars < PIN_MIN_CHARS {
-        return Err(ServiceError::Message(format!(
+        return Err(ServiceError::Validation(format!(
             "PIN must be at least {PIN_MIN_CHARS} characters"
         )));
     }
     if chars > PIN_MAX_CHARS {
-        return Err(ServiceError::Message(format!(
+        return Err(ServiceError::Validation(format!(
             "PIN must be at most {PIN_MAX_CHARS} characters"
         )));
     }
     if pin.chars().any(char::is_control) {
-        return Err(ServiceError::Message(
+        return Err(ServiceError::Validation(
             "PIN must not contain control characters".to_string(),
         ));
     }
@@ -199,13 +202,17 @@ pub(super) fn validate_new_pin(pin: &str) -> Result<()> {
 /// returning the PHC string (`$argon2id$v=19$m=…,t=…,p=…$salt$hash`).
 /// The PIN itself is never stored or logged; KDF errors collapse to a
 /// fixed string so no credential material can surface in a message.
+///
+/// # Errors
+/// `ServiceError::Validation` when the PIN violates the policy, or
+/// `ServiceError::External` when the KDF library fails.
 pub(super) fn hash_pin(pin: &str) -> Result<String> {
     use argon2::password_hash::PasswordHasher as _;
     validate_new_pin(pin)?;
     argon2::Argon2::default()
         .hash_password(pin.as_bytes())
         .map(|hash| hash.to_string())
-        .map_err(|_| ServiceError::Message("could not hash the PIN".to_string()))
+        .map_err(|_| ServiceError::External("could not hash the PIN".to_string()))
 }
 
 /// Whether `phc` is a usable stored credential: an Argon2id PHC string

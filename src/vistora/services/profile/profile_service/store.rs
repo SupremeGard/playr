@@ -44,10 +44,13 @@ pub(crate) fn profiles_root() -> PathBuf {
 
 /// Validate a service slug argument: `Ok("")` for the default profile,
 /// `Ok(slug)` for a valid slug, `Err(..)` for an explicit invalid value.
+///
+/// # Errors
+/// `ServiceError::Validation` for an explicit invalid slug.
 fn resolve_slug(slug: &str) -> Result<String> {
     history::resolve_profile_strict(Some(slug))
         .map(Option::unwrap_or_default)
-        .map_err(|bad| ServiceError::Message(format!("invalid profile slug {bad:?}")))
+        .map_err(|bad| ServiceError::Validation(format!("invalid profile slug {bad:?}")))
 }
 
 /// Metadata path for `slug`: beside the canonical settings for the default
@@ -259,7 +262,7 @@ pub(super) fn create_in(
 ) -> Result<Profile> {
     let slug = resolve_slug(slug)?;
     if slug.is_empty() {
-        return Err(ServiceError::Message(
+        return Err(ServiceError::Validation(
             "the default profile always exists and cannot be created".to_string(),
         ));
     }
@@ -267,7 +270,7 @@ pub(super) fn create_in(
         history::check_profile_dir(profiles_root, &slug).map_err(ServiceError::Containment)?;
     let metadata_path = metadata_path_in(canonical_settings, profiles_root, &slug)?;
     if profile_dir.exists() || metadata_path.exists() {
-        return Err(ServiceError::Message(format!(
+        return Err(ServiceError::Validation(format!(
             "profile {slug:?} already exists"
         )));
     }
@@ -391,7 +394,7 @@ pub(super) fn set_pin_in(
     let metadata_path = metadata_path_in(canonical_settings, profiles_root, &slug)?;
     let mut metadata = read_metadata(&metadata_path);
     if matches!(metadata.pin, PinCredential::Valid(_)) {
-        return Err(ServiceError::Message(
+        return Err(ServiceError::Validation(
             "profile already has a PIN; enter the current PIN to change it".to_string(),
         ));
     }
@@ -469,7 +472,7 @@ fn remove_pin_in(
 pub(super) fn delete_in(canonical_settings: &Path, profiles_root: &Path, slug: &str) -> Result<()> {
     let slug = resolve_slug(slug)?;
     if slug.is_empty() {
-        return Err(ServiceError::Message(
+        return Err(ServiceError::Validation(
             "refusing to delete the default profile: its files are the canonical install"
                 .to_string(),
         ));
@@ -483,26 +486,29 @@ pub(super) fn delete_in(canonical_settings: &Path, profiles_root: &Path, slug: &
         )));
     }
     let canonical_root = fs::canonicalize(profiles_root).map_err(|error| {
-        ServiceError::Message(format!(
-            "cannot resolve {}: {error}",
-            profiles_root.display()
-        ))
+        ServiceError::io_with_context(
+            format!("cannot resolve {}: {error}", profiles_root.display()),
+            &error,
+        )
     })?;
     let canonical_dir = fs::canonicalize(&profile_dir).map_err(|error| {
-        ServiceError::Message(format!("cannot resolve {}: {error}", profile_dir.display()))
+        ServiceError::io_with_context(
+            format!("cannot resolve {}: {error}", profile_dir.display()),
+            &error,
+        )
     })?;
     if canonical_dir.parent() != Some(canonical_root.as_path()) {
-        return Err(ServiceError::Message(format!(
+        return Err(ServiceError::Containment(format!(
             "refusing to delete {}: not a direct child of {}",
             profile_dir.display(),
             profiles_root.display()
         )));
     }
     fs::remove_dir_all(&canonical_dir).map_err(|error| {
-        ServiceError::Message(format!(
-            "cannot delete {}: {error}",
-            canonical_dir.display()
-        ))
+        ServiceError::io_with_context(
+            format!("cannot delete {}: {error}", canonical_dir.display()),
+            &error,
+        )
     })
 }
 
@@ -557,10 +563,10 @@ fn read_settings_object(canonical_settings: &Path) -> Result<serde_json::Map<Str
             history::quarantine_corrupt(canonical_settings);
             Ok(serde_json::Map::new())
         }
-        Err(error) => Err(ServiceError::Message(format!(
-            "cannot read {}: {error}",
-            canonical_settings.display()
-        ))),
+        Err(error) => Err(ServiceError::io_with_context(
+            format!("cannot read {}: {error}", canonical_settings.display()),
+            &error,
+        )),
     }
 }
 
