@@ -8,6 +8,12 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
+// Intended public surface (issue #104): `cli`, `error`, `media`,
+// `player`, `util`, the `run` and `Error`/`Result` re-exports below,
+// and — only with `--features vistora` — `vistora::run` (plus the
+// `#[doc(hidden)]` `vistora::test_api` under `vistora-tests`).
+// Everything else is crate-internal wiring; do not widen a module
+// without reviewing `cargo doc --no-deps --features vistora`.
 pub mod cli;
 pub mod error;
 pub mod media;
@@ -16,9 +22,9 @@ pub mod util;
 
 // Search engines, the local-library walk and the yt-dlp wrapper are part of
 // the binary's wiring, not a supported external API.
-pub mod backup;
+pub(crate) mod backup;
 pub(crate) mod content_filter;
-pub mod embedded;
+pub(crate) mod embedded;
 pub(crate) mod engine;
 pub(crate) mod history;
 pub(crate) mod knaben;

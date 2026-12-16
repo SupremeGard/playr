@@ -201,7 +201,13 @@ pub(crate) fn list(dirs: &[PathBuf]) -> Vec<PathBuf> {
 /// `missing_dirs` (pass the unfiltered configured folders — see
 /// [`directories_with_missing`] — to surface resolver-filtered ones).
 #[must_use]
-#[cfg_attr(not(feature = "vistora"), allow(dead_code))]
+#[cfg_attr(
+    not(all(feature = "vistora", test)),
+    allow(
+        dead_code,
+        reason = "only vistora unit tests reach it after issue #104"
+    )
+)]
 pub(crate) fn list_with_report(dirs: &[PathBuf]) -> (Vec<PathBuf>, ScanReport) {
     let (mut files, report) = collect_with_report(dirs);
     files.retain(|path| !is_preview_path(path));
