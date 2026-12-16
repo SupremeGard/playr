@@ -11,7 +11,7 @@ issue = 84
 
 [[file]]
 path = "src/vistora/pages/player.rs"
-max_lines = 1560
+max_lines = 1039
 issue = 99
 
 [[file]]
@@ -403,21 +403,21 @@ max_args = 6
 issue = 109
 
 [[function]]
-path = "src/vistora/player_shell_state.rs"
+path = "src/vistora/player_shell/autoplay.rs"
 name = "apply_episode_nav_flags"
 max_args = 6
 issue = 99
 
 [[function]]
-path = "src/vistora/player_shell_state.rs"
-name = "apply_player_snapshot"
-max_args = 7
+path = "src/vistora/player_shell/autoplay.rs"
+name = "arm_up_next"
+max_args = 6
 issue = 99
 
 [[function]]
-path = "src/vistora/player_shell_state.rs"
-name = "arm_up_next"
-max_args = 6
+path = "src/vistora/player_shell/snapshot.rs"
+name = "apply_player_snapshot"
+max_args = 7
 issue = 99
 
 [[function]]
