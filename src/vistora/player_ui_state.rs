@@ -89,7 +89,7 @@ pub(crate) enum PlayerCommand {
 /// Rendered as a layout row (never over the native video surface);
 /// `None` in [`PlayerUiState`] means no card.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct UpNextCard {
+pub struct UpNextCard {
     /// Clean series title of the next episode.
     pub title: String,
     /// `SxxExx` label of the next episode, when known.
@@ -121,7 +121,7 @@ pub(crate) fn up_next_label(card: &UpNextCard) -> String {
 /// [`PlayerUiState`] means no chapter UI at all (remote/served
 /// streams, chapter-less files, failed probes) — never faked.
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) struct ChapterUi {
+pub struct ChapterUi {
     /// Chapter start time in seconds.
     pub start_secs: f64,
     /// Chapter title (`Chapter N` fallback applied by the parser).
@@ -134,7 +134,7 @@ pub(crate) struct ChapterUi {
     reason = "independent transport/UI flags (can_embed/external_allowed, playing, muted, buffering, subtitle available+enabled, has_next/prev_episode, show_chapters), not a state machine"
 )]
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) struct PlayerUiState {
+pub struct PlayerUiState {
     /// Title shown in the control bar.
     pub title: String,
     /// Whether the format can play in the embedded surface at all.
@@ -658,7 +658,7 @@ fn seek_target_for_fraction(frac: f32, duration_secs: f64) -> Option<f64> {
 /// One in-flight seek-bar drag: the fraction sought on press and, once
 /// the pointer moves, the fraction currently being previewed.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct SeekDragState {
+pub struct SeekDragState {
     /// Fraction (clamped to `0.0..=1.0`) already sought on mouse-down.
     pub down_fraction: f32,
     /// Fraction being previewed, or `None` until the first move.

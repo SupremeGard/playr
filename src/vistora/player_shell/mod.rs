@@ -796,6 +796,56 @@ mod tests {
     }
 
     #[test]
+    fn player_ctl_session_facts_movie_records_no_episode_label_or_completion() {
+        // Issue #92: the movie counterpart of the episode facts test
+        // above — a film session (no episode label, ended latch never
+        // fired) records no episode/completion, but does record a
+        // known duration and the elapsed watched time.
+        let now = Instant::now();
+        let mut state = player_shell_state_fixture();
+        let media = MediaRef {
+            title: "Sintel".to_string(),
+            genres: vec!["Fantasy".to_string()],
+            ..MediaRef::default()
+        };
+        state.player_media = Some(media);
+        state.player_session_started_at = Some(
+            now.checked_sub(Duration::from_secs(45))
+                .expect("45 seconds before now is representable"),
+        );
+
+        let ui = PlayerUiState {
+            position_secs: 125.5,
+            duration_secs: 3661.9,
+            ..PlayerUiState::default()
+        };
+        let facts = state
+            .session_facts(&ui, now)
+            .expect("media present yields facts");
+        assert_eq!(facts.title, "Sintel", "movie title cloned from the media");
+        assert_eq!(
+            facts.episode_label, None,
+            "a movie has no episode label to record"
+        );
+        assert_eq!(facts.tmdb_id, None, "no tmdb id on the fixture media");
+        assert_eq!(facts.genres, ["Fantasy".to_string()], "genres cloned");
+        assert_eq!(
+            facts.subtitle_pref, None,
+            "no explicit subtitle intent this session records no preference"
+        );
+        assert_eq!(facts.position, 125, "position floors to whole seconds");
+        assert_eq!(
+            facts.facts,
+            super::history_service::PlayFacts {
+                duration_secs: Some(3661),
+                completed: None,
+                watched_secs: 45,
+            },
+            "known duration floors, unlatched completion stays absent, watched is elapsed"
+        );
+    }
+
+    #[test]
     fn player_ctl_is_recordable_matrix() {
         let mut state = player_shell_state_fixture();
         let ui = PlayerUiState {

@@ -277,8 +277,8 @@ enum StatusKind {
 
 /// A status-line message with its severity.
 #[derive(Clone, Debug)]
-struct StatusMessage {
-    text: String,
+pub(crate) struct StatusMessage {
+    pub(crate) text: String,
     kind: StatusKind,
 }
 
@@ -357,13 +357,13 @@ pub struct VistoraView {
     /// verbatim from this view; GPUI-spawning settings
     /// save/storage methods stay on the shell for now).
     settings_ctl: SettingsFormState,
-    player_state: PlayerUiState,
+    pub(crate) player_state: PlayerUiState,
     /// Playback-session state (issue #84 slice 6: extracted
     /// from this view; only the state lives in
     /// `PlayerShellState`, the GPUI-spawning
     /// playback/polling/IPC methods stay on the shell for
     /// now).
-    player_ctl: PlayerShellState,
+    pub(crate) player_ctl: PlayerShellState,
     /// Watchlist-cluster state (issue #84 slice 8: extracted
     /// verbatim from this view; GPUI-spawning watchlist
     /// toggle/reload methods stay on the shell for now).
@@ -372,7 +372,7 @@ pub struct VistoraView {
     /// verbatim from this view; GPUI-spawning collection/rating
     /// methods stay on the shell for now).
     collections_ctl: CollectionsState,
-    status: Option<StatusMessage>,
+    pub(crate) status: Option<StatusMessage>,
     /// Profiles/PIN-cluster state (issue #84 slice 10: extracted
     /// verbatim from this view; GPUI-spawning profile/PIN
     /// methods stay on the shell for now).

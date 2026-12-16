@@ -10,6 +10,7 @@ use gpui_kit::component::input::InputState;
 use super::app::VistoraView;
 use super::navigation::Page;
 use super::pages::search::SearchState;
+use super::player_ui_state::PlayerUiState;
 
 #[cfg_attr(
     not(feature = "vistora-tests"),
@@ -75,5 +76,35 @@ impl VistoraView {
     #[must_use]
     pub const fn search_state(&self) -> &SearchState {
         &self.search_ctl.state
+    }
+
+    /// Current player transport/UI state (issue #92 shell-flow tests;
+    /// rendering reads the same field).
+    #[must_use]
+    pub const fn player_state(&self) -> &PlayerUiState {
+        &self.player_state
+    }
+
+    /// Title of the media bound to the live player session, if any
+    /// (issue #92; session identity observable without a WebView).
+    #[must_use]
+    pub fn player_media_title(&self) -> Option<&str> {
+        self.player_ctl
+            .player_media
+            .as_ref()
+            .map(|media| media.title.as_str())
+    }
+
+    /// Whether the player window is in OS fullscreen (issue #92).
+    #[must_use]
+    pub const fn player_is_fullscreen(&self) -> bool {
+        self.player_ctl.player_fullscreen
+    }
+
+    /// The status strip's current text, if any (issue #92; e.g. the
+    /// episode-navigation refusal for unverified neighbours).
+    #[must_use]
+    pub fn status_text(&self) -> Option<&str> {
+        self.status.as_ref().map(|status| status.text.as_str())
     }
 }
