@@ -1103,16 +1103,11 @@ impl VistoraView {
                 pin_gate_subscription,
             ],
             tasks: Vec::new(),
-            history_ctl: HistoryState {
-                history: Vec::new(),
-                history_rev: 0,
-                stats_cache: std::cell::RefCell::new(None),
-                history_state: if profile_boot_error.is_some() || pin_gate.is_some() {
-                    LoadState::Ready
-                } else {
-                    LoadState::Loading
-                },
-            },
+            history_ctl: HistoryState::new(if profile_boot_error.is_some() || pin_gate.is_some() {
+                LoadState::Ready
+            } else {
+                LoadState::Loading
+            }),
             library_ctl: LibraryState {
                 library: Vec::new(),
                 library_dirs: Vec::new(),
@@ -5324,7 +5319,7 @@ impl VistoraView {
         watchlisted: &dyn Fn(&str) -> bool,
         cx: &mut App,
     ) -> gpui_kit::AnyElement {
-        let watched_keys = history_service::completed_watched_keys(&self.history_ctl.history);
+        let watched_keys = self.history_ctl.watched_keys();
         let stats = self.history_ctl.stats_now();
         pages::explore::render(
             &self.library_ctl.library,
@@ -5371,7 +5366,7 @@ impl VistoraView {
         watchlisted: &dyn Fn(&str) -> bool,
         cx: &mut App,
     ) -> gpui_kit::AnyElement {
-        let watched_keys = history_service::completed_watched_keys(&self.history_ctl.history);
+        let watched_keys = self.history_ctl.watched_keys();
         pages::search::render(
             &self.search_ctl.state,
             &self.search_ctl.results,
@@ -5617,8 +5612,8 @@ impl VistoraView {
                     &self.library_ctl.library_scan_report,
                     &self.library_ctl.library_scan_progress,
                     &self.explore_ctl.catalog_filters,
-                    &history_service::completed_watched_keys(&self.history_ctl.history),
-                    &history_service::completed_episode_coords(&self.history_ctl.history),
+                    &self.history_ctl.watched_keys(),
+                    &self.history_ctl.completed_episode_coords(),
                     &self.settings_ctl.settings.filter_presets,
                     &self.explore_ctl.filter_preset_name,
                     &handlers.set_filters,
