@@ -84,22 +84,22 @@ pub(crate) struct NextEpisode {
 ///
 /// # Errors
 ///
-/// * `ServiceError::Message("No TVMaze match for ...")` when TVMaze has
-///   no valid show for `title` (a blank title included) — kept distinct
-///   from transport/JSON failures, which propagate as `ServiceError::Message`
-///   holding their text so the details page can tell "unknown show"
-///   apart from "could not reach TVMaze".
-/// * The propagated TVMaze error text (as `ServiceError::Message`) when
-///   the search request or the episode fetch fails.
+/// * `ServiceError::NotFound("No TVMaze match for ...")` when TVMaze
+///   has no valid show for `title` (a blank title included) — kept
+///   distinct from transport/JSON failures, which propagate as
+///   `ServiceError::External` holding their text so the details page
+///   can tell "unknown show" apart from "could not reach TVMaze".
+/// * The propagated TVMaze error text (as `ServiceError::External`)
+///   when the search request or the episode fetch fails.
 pub(crate) fn load_episodes(
     ctx: &ProfileContext,
     title: &str,
     watched: &[(u32, u32)],
 ) -> Result<SeriesEpisodes> {
     let show = search_show(title)
-        .map_err(|error| ServiceError::Message(error.to_string()))?
-        .ok_or_else(|| ServiceError::Message(format!("No TVMaze match for \"{title}\"")))?;
-    let infos = episodes(show.id).map_err(|error| ServiceError::Message(error.to_string()))?;
+        .map_err(|error| ServiceError::External(error.to_string()))?
+        .ok_or_else(|| ServiceError::NotFound(format!("No TVMaze match for \"{title}\"")))?;
+    let infos = episodes(show.id).map_err(|error| ServiceError::External(error.to_string()))?;
     warm_episode_artwork(ctx, &infos);
     Ok(SeriesEpisodes {
         show_name: show.name,
@@ -136,6 +136,14 @@ fn warm_episode_artwork(ctx: &ProfileContext, infos: &[EpisodeInfo]) {
 ///
 /// Blocking network work — call from a background executor. `None` when
 /// TVMaze has no match or the show has no artwork.
+///
+/// `Option` is deliberate here (issue #86 audit): this is one step of
+/// a poster-enrichment fallback chain (TMDB, then this, then
+/// Wikipedia), so no match, no artwork, and a transport failure all
+/// mean the same thing to the only caller — try the next source.
+/// There is no user action that distinguishes them, and the
+/// sibling loaders above propagate the same failure as a typed
+/// `ServiceError::External` for callers that can act on it.
 #[must_use]
 pub(crate) fn show_poster_url(title: &str) -> Option<String> {
     search_show(title)
@@ -164,11 +172,11 @@ pub(crate) fn show_poster_url(title: &str) -> Option<String> {
 ///
 /// # Errors
 ///
-/// * `ServiceError::Message("No TVMaze match for ...")` when TVMaze has
-///   no valid show for `title`, distinguished from transport failures
-///   as in [`load_episodes`].
-/// * The propagated TVMaze error text (as `ServiceError::Message`) when
-///   the search request or the episode fetch fails.
+/// * `ServiceError::NotFound("No TVMaze match for ...")` when TVMaze
+///   has no valid show for `title`, distinguished from transport
+///   failures as in [`load_episodes`].
+/// * The propagated TVMaze error text (as `ServiceError::External`)
+///   when the search request or the episode fetch fails.
 pub(crate) fn next_episode(
     _ctx: &ProfileContext,
     title: &str,
@@ -176,9 +184,9 @@ pub(crate) fn next_episode(
     episode: u32,
 ) -> Result<Option<(u32, u32)>> {
     let show = search_show(title)
-        .map_err(|error| ServiceError::Message(error.to_string()))?
-        .ok_or_else(|| ServiceError::Message(format!("No TVMaze match for \"{title}\"")))?;
-    let infos = episodes(show.id).map_err(|error| ServiceError::Message(error.to_string()))?;
+        .map_err(|error| ServiceError::External(error.to_string()))?
+        .ok_or_else(|| ServiceError::NotFound(format!("No TVMaze match for \"{title}\"")))?;
+    let infos = episodes(show.id).map_err(|error| ServiceError::External(error.to_string()))?;
     Ok(next_after(&infos, season, episode))
 }
 
@@ -198,11 +206,11 @@ pub(crate) type NeighborEpisodes = (Option<(u32, u32)>, Option<(u32, u32)>);
 ///
 /// # Errors
 ///
-/// * `ServiceError::Message("No TVMaze match for ...")` when TVMaze has
-///   no valid show for `title` (a blank title included), as in
+/// * `ServiceError::NotFound("No TVMaze match for ...")` when TVMaze
+///   has no valid show for `title` (a blank title included), as in
 ///   [`next_episode`].
-/// * The propagated TVMaze error text (as `ServiceError::Message`) when
-///   the search request or the episode fetch fails.
+/// * The propagated TVMaze error text (as `ServiceError::External`)
+///   when the search request or the episode fetch fails.
 pub(crate) fn episode_neighbors(
     _ctx: &ProfileContext,
     title: &str,
@@ -210,9 +218,9 @@ pub(crate) fn episode_neighbors(
     episode: u32,
 ) -> Result<NeighborEpisodes> {
     let show = search_show(title)
-        .map_err(|error| ServiceError::Message(error.to_string()))?
-        .ok_or_else(|| ServiceError::Message(format!("No TVMaze match for \"{title}\"")))?;
-    let infos = episodes(show.id).map_err(|error| ServiceError::Message(error.to_string()))?;
+        .map_err(|error| ServiceError::External(error.to_string()))?
+        .ok_or_else(|| ServiceError::NotFound(format!("No TVMaze match for \"{title}\"")))?;
+    let infos = episodes(show.id).map_err(|error| ServiceError::External(error.to_string()))?;
     let next = next_after(&infos, season, episode);
     let prev = infos
         .iter()

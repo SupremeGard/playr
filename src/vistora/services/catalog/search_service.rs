@@ -23,6 +23,11 @@ const LIMIT: usize = 24;
 
 /// Shared engine run: torrent group, archive only when it came back
 /// empty, then the episode-tier sort (a no-op without a season).
+///
+/// # Errors
+/// Propagates the archive engine's error as `ServiceError::External`
+/// (its text preserved verbatim) when the archive was the only
+/// engine that could run.
 fn search_catalog_with(
     query: &str,
     season: Option<u32>,
@@ -40,7 +45,7 @@ fn search_catalog_with(
     let mut hits = search_torrent_group(&context, query);
     if hits.is_empty() {
         hits = search_archive(&context, query)
-            .map_err(|error| ServiceError::Message(error.to_string()))?;
+            .map_err(|error| ServiceError::External(error.to_string()))?;
     }
     prefer_episode_hits(&mut hits, season, episode);
     Ok(hits.iter().map(to_media_ref).collect())
@@ -56,9 +61,8 @@ fn search_catalog_with(
 /// those constraints compose afterwards via the Search page filters.
 ///
 /// # Errors
-/// Propagates the archive engine's error (as `ServiceError::Message`)
-/// when it was the only engine that could run (same contract as
-/// [`search_catalog`]).
+/// Propagates the archive engine's error (as `ServiceError::External`)
+/// when it was the only engine that could run.
 pub(crate) fn search_catalog_structured(
     query: &StructuredQuery,
     raw: &str,
