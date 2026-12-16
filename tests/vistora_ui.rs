@@ -138,6 +138,11 @@ fn vistora_shell_navigation_and_direct_search(cx: &mut TestAppContext) {
     // edit + save the player setting and verify it in a fresh window.
     watchlist_toggle_flow(cx);
     settings_save_flow(cx);
+
+    // Player commands through the shell (issue #92): PLAY a direct
+    // result, drive the Player-page keyboard transport, prove the
+    // Esc/fullscreen and unverified-next gates, then Back to origin.
+    player_command_flow(cx);
 }
 
 /// Sidebar toggle + notifications popover (issue #80 B7b): the header
@@ -787,6 +792,291 @@ fn scroll_until_visible(
             .map(|s| format!("{:?} visible={}", s.bounds(), s.visible()))
             .collect::<Vec<_>>()
     );
+}
+
+/// Player-command flow (issue #92): submit a direct result and press
+/// its PLAY button (`build_handlers`' play handler → `play_media`).
+/// The headless test platform cannot build a native `WebView`, so the
+/// play lands on the explicit fallback presentation (`can_embed`
+/// is `false`, never a silent external launch); that is the state the
+/// Player-page keyboard bindings and the Back button still drive
+/// through `handle_player_command`. Covers, through the real shell:
+/// fresh-boot defaults, toggle-play (`k`), ±10s seek (arrows),
+/// volume steps (arrows) + mute (`m`), speed cycle (`,`), fullscreen
+/// (`f`), Esc-exits-fullscreen-without-leaving, the unverified-next
+/// refusal status (`n`), and Back returning to the Search origin
+/// while closing the session.
+fn player_command_flow(cx: &mut TestAppContext) {
+    const QUERY: &str = "https://example.com/shell-player.mp4";
+
+    let (handle, view) = open_shell_window(cx);
+
+    // Fresh-window boot (issue #92): default profile boots ungated at
+    // Home with every overlay closed and search Idle.
+    cx.update(|cx| {
+        let state = view.read(cx);
+        assert_eq!(
+            state.page(),
+            Page::Home,
+            "fresh shell must boot to Home, got {:?}",
+            state.page()
+        );
+        assert!(
+            !state.pin_gate_is_active(),
+            "default profile must boot without the PIN gate"
+        );
+        assert!(
+            matches!(state.search_state(), SearchState::Idle),
+            "fresh search must be Idle, got {:?}",
+            state.search_state()
+        );
+        assert!(!state.palette_is_open(), "palette must start closed");
+        assert!(
+            !state.notifications_is_open(),
+            "notifications must start closed"
+        );
+        assert!(
+            state.player_media_title().is_none(),
+            "no player session may exist at boot"
+        );
+    });
+
+    // Direct submit, then PLAY from the result card.
+    let search_id = sidebar_id("search");
+    // The Search grid renders its own Play button under the card
+    // (`search-play-{id}` in `render_result_cell`), below the fold.
+    let play_id = gpui_kit::ElementId::from(format!("search-play-{QUERY}"));
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click(search_id, cx);
+        assert_eq!(view.read(cx).page(), Page::Search);
+        window.render_frame(cx);
+        window.click("search-input", cx);
+        window.input(QUERY, cx);
+        window.press("enter", cx);
+    })
+    .expect("update_window failed");
+    cx.run_until_parked();
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        // The PLAY button sits in the card caption below the artwork,
+        // under the fold at this window size: scroll it into view.
+        scroll_until_visible(window, cx, &play_id);
+        window.click(play_id, cx);
+    })
+    .expect("update_window failed");
+    cx.run_until_parked();
+
+    cx.update(|cx| {
+        let state = view.read(cx);
+        assert_eq!(
+            state.page(),
+            Page::Player,
+            "PLAY should present the player page"
+        );
+        assert!(
+            !state.player_state().can_embed,
+            "the headless test platform builds no native WebView, so play \
+             must land on the fallback presentation, never launch externally"
+        );
+        assert_eq!(
+            state.player_state().title,
+            QUERY,
+            "player title should be the played direct target"
+        );
+        assert_eq!(
+            state.player_media_title(),
+            Some(QUERY),
+            "the session media should be bound to the played target"
+        );
+        assert!(
+            !state.player_is_fullscreen(),
+            "a fresh presentation must not start fullscreen"
+        );
+    });
+
+    player_transport_keys_flow(cx, handle, &view);
+    player_escape_gate_and_back_flow(cx, handle, &view);
+}
+
+/// Keyboard transport (issue #92): toggle/seek/volume/mute/speed
+/// through the Player-page key bindings on the fallback presentation.
+fn player_transport_keys_flow(
+    cx: &mut TestAppContext,
+    handle: WindowHandle<gpui_kit::base::Root>,
+    view: &Entity<VistoraView>,
+) {
+    // Keyboard transport through the Player-page bindings. Those
+    // bindings live on the shell ROOT focus handle, but focus is
+    // still in the header search field from the submit (a pointer
+    // press on the page would reclaim root focus in the real app,
+    // but the harness cannot click a non-observed div, and the
+    // disabled transport buttons swallow mouse-down). Tab through
+    // focusables until the focused handle owns no snapshot endpoint
+    // — the root handle, whose element carries no id — which is
+    // self-calibrating against focus-order changes.
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        let focused_endpoint_count = |window: &gpui_kit::Window| {
+            window
+                .elements()
+                .iter()
+                .filter(|e| e.focused() == Some(true))
+                .count()
+        };
+        let mut root_focused = false;
+        for _ in 0..80 {
+            window.press("tab", cx);
+            if window.focused(cx).is_some() && focused_endpoint_count(window) == 0 {
+                root_focused = true;
+                break;
+            }
+        }
+        assert!(
+            root_focused,
+            "tabbing should reach the root focus handle (no snapshot endpoint focused)"
+        );
+
+        window.press("k", cx);
+        assert!(
+            view.read(cx).player_state().playing,
+            "k should toggle play on through the shell handler"
+        );
+        window.press("k", cx);
+        assert!(
+            !view.read(cx).player_state().playing,
+            "a second k should toggle play back off"
+        );
+
+        window.press("right", cx);
+        window.press("right", cx);
+        assert_eq!(
+            view.read(cx).player_state().position_secs,
+            20.0,
+            "two seek-forward presses should advance 20s with unknown duration"
+        );
+        window.press("left", cx);
+        assert_eq!(
+            view.read(cx).player_state().position_secs,
+            10.0,
+            "seek-back should step back 10s"
+        );
+
+        window.press("down", cx);
+        let volume = view.read(cx).player_state().volume;
+        assert!(
+            (volume - 0.9).abs() < 1e-6,
+            "volume-down from full should land at 0.9, got {volume}"
+        );
+        window.press("down", cx);
+        window.press("up", cx);
+        let volume = view.read(cx).player_state().volume;
+        assert!(
+            (volume - 0.9).abs() < 1e-6,
+            "down then up should return to 0.9, got {volume}"
+        );
+
+        window.press("m", cx);
+        assert!(
+            view.read(cx).player_state().muted,
+            "m should mute through the shell handler"
+        );
+        window.press("m", cx);
+        assert!(
+            !view.read(cx).player_state().muted,
+            "a second m should unmute"
+        );
+
+        window.press(",", cx);
+        assert_eq!(
+            view.read(cx).player_state().speed,
+            1.25,
+            "comma should cycle speed 1.0 -> 1.25"
+        );
+    })
+    .expect("update_window failed");
+    cx.run_until_parked();
+}
+
+/// Esc/fullscreen semantics, the unverified-episode gate, and Back
+/// to the origin page with session teardown (issue #92).
+fn player_escape_gate_and_back_flow(
+    cx: &mut TestAppContext,
+    handle: WindowHandle<gpui_kit::base::Root>,
+    view: &Entity<VistoraView>,
+) {
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        // Esc semantics: exit fullscreen, never leave the player.
+        window.press("f", cx);
+        assert!(
+            view.read(cx).player_is_fullscreen(),
+            "f should enter fullscreen through the shell handler"
+        );
+        window.press("escape", cx);
+        assert!(
+            !view.read(cx).player_is_fullscreen(),
+            "escape should exit fullscreen"
+        );
+        assert_eq!(
+            view.read(cx).page(),
+            Page::Player,
+            "escape must never leave the player (that is Back's job)"
+        );
+
+        // Unverified neighbour: `n` refuses with a status, never guesses.
+        window.press("n", cx);
+        let status = view.read(cx).status_text().unwrap_or_default().to_string();
+        assert!(
+            status.contains("No next episode listed"),
+            "unverified next episode should refuse via status, got: {status:?}"
+        );
+        assert_eq!(
+            view.read(cx).page(),
+            Page::Player,
+            "a refused episode navigation must stay on the player"
+        );
+    })
+    .expect("update_window failed");
+    cx.run_until_parked();
+
+    // Back (button path through `build_player_handlers`): the Escape
+    // above stamped the shared Back/Escape debounce slot, so wait it
+    // out (600ms) before the Back press — a duplicate delivery inside
+    // the window is dropped by design, not a lost click.
+    std::thread::sleep(std::time::Duration::from_millis(700));
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click("player-back", cx);
+    })
+    .expect("update_window failed");
+    cx.run_until_parked();
+    cx.update(|cx| {
+        let state = view.read(cx);
+        assert_eq!(
+            state.page(),
+            Page::Search,
+            "Back should return to the page playback started from"
+        );
+        assert!(
+            state.player_media_title().is_none(),
+            "Back must close/clear the player session media"
+        );
+        assert_eq!(
+            state.player_state().title,
+            "",
+            "Back must reset the player presentation state"
+        );
+        assert!(
+            !state.player_state().playing,
+            "a reset player must not report playing"
+        );
+        assert_eq!(
+            state.player_state().position_secs,
+            0.0,
+            "a reset player must report position 0"
+        );
+    });
 }
 
 /// Settings-save flow (issue #92): replace the player field's default

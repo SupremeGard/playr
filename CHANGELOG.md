@@ -34,6 +34,13 @@ Cargo's 0.x semantics: a minor bump may break the library API.
 
 ### Changed
 
+- Added headless shell-flow coverage for the Vistora player
+  (issue #92): the UI integration test now PLAYs a direct result
+  through the real `build_handlers`/`play_media` path and drives
+  play/pause, seek, volume, mute, speed, fullscreen, Esc, episode
+  gating and Back-to-origin through the shell, plus a unit test for
+  movie-kind playback-facts recording. Test-only change; no
+  behaviour, output, or persisted-format change.
 - Migrated the crate from edition 2021 to edition 2024 (issue #107):
   `edition` is now `"2024"` in both `Cargo.toml` and `rustfmt.toml`
   (rustfmt's edition-2024 formatting is accepted verbatim). The MSRV
