@@ -24,7 +24,7 @@ pub(crate) use catalog::catalog_service;
 pub(crate) use catalog::query_translation;
 pub(crate) use catalog::search_recents;
 pub(crate) use catalog::search_service;
-pub use dto::ProfileContext;
+pub(crate) use dto::ProfileContext;
 pub(crate) use dto::{kind_label_for, profile_scoped_path, ExternalIds, MediaKind, MediaRef};
 pub(crate) use library::episode_service;
 pub(crate) use library::library_service;
