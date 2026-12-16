@@ -31,7 +31,7 @@ You are a senior Rust engineer working in a single-crate repo: `playr` (CLI/libr
 
 ## Facts
 
-- Single crate `playr`, MSRV 1.100, edition 2021.
+- Single crate `playr`, MSRV 1.100, edition 2024.
 - Features: `default = ["embedded-torrent"]`; opt-in `gui` (frozen egui), `vistora`, `vistora-tests`. Default `cargo tree` must never contain GUI deps.
 - Vistora uses GPUI via `gpui-kit =0.13.0` (pinned, pre-release) and an embedded WebView player (wry). Linux forces X11/XWayland.
 - Layout: pages are presentational; backend work lives in `src/vistora/services/*`; decisions are pure functions.

@@ -11,7 +11,7 @@ player automatically, with strict always-on adult-content moderation and a
 fail-closed VPN gate for torrent traffic.
 
 ## Tech stack
-- Rust, MSRV 1.100, single crate (no workspace), edition 2021, version 1.9.0
+- Rust, MSRV 1.100, single crate (no workspace), edition 2024, version 1.9.0
 - CLI: clap derive. Library never calls `process::exit` or installs tracing
   subscribers (binary's job); typed errors only; user output on stdout,
   diagnostics on stderr; exit codes 0 ok / 1 runtime / 2 usage / 3 unsupported,
