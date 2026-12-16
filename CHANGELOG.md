@@ -90,6 +90,11 @@ Cargo's 0.x semantics: a minor bump may break the library API.
   `services/profile_service/` folder module (`model`, `pin`,
   `store`); every public `services::profile_service::*` path is
   unchanged. No behaviour change.
+- Split `services/metadata_service.rs` (2,423 lines) into a
+  `services/metadata_service/` folder module (`model`, `cache`,
+  `search`, `details`, `poster`); every
+  `services::metadata_service::*` path is unchanged. No behaviour
+  change.
 
 ### Added
 

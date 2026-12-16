@@ -446,7 +446,7 @@ max_args = 7
 issue = 98
 
 [[function]]
-path = "src/vistora/services/metadata_service.rs"
+path = "src/vistora/services/metadata_service/cache.rs"
 name = "get"
 max_args = 6
 issue = 98
