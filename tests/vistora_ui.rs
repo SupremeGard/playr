@@ -6,10 +6,8 @@
 
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{px, size, AppContext as _, Entity, TestAppContext, WindowHandle};
-use playr::vistora::app::VistoraView;
-use playr::vistora::navigation::{bind_keys, Page};
-use playr::vistora::pages::search::SearchState;
-use playr::vistora::theme;
+use playr::vistora::test_api::theme;
+use playr::vistora::test_api::{bind_keys, Page, SearchState, VistoraView};
 
 #[gpui_kit::test]
 fn vistora_shell_navigation_and_direct_search(cx: &mut TestAppContext) {
@@ -240,7 +238,7 @@ fn search_idle_duplicate_input(cx: &mut TestAppContext) {
 /// the gate — wrong PIN refused, immediate retry throttled, correct PIN
 /// after the backoff unlocks into the normal shell.
 fn pin_gate_flow(cx: &mut TestAppContext) {
-    use playr::vistora::services::profile_service::{self, Avatar};
+    use playr::vistora::test_api::profile_service::{self, Avatar};
 
     profile_service::create("alice", "Alice", Avatar::Orbit).expect("create alice");
     profile_service::set_pin("alice", "2468").expect("set alice PIN");

@@ -301,8 +301,8 @@ impl StatusMessage {
 /// Retained tasks (search/load/playback). Dropping a `Task` cancels it, so
 /// they live here for the view's lifetime.
 pub struct VistoraView {
-    page: Page,
-    collapsed: bool,
+    pub(crate) page: Page,
+    pub(crate) collapsed: bool,
     focus: FocusHandle,
     _subscriptions: Vec<Subscription>,
     tasks: Vec<Task<()>>,
@@ -324,18 +324,18 @@ pub struct VistoraView {
     /// Search submit + recents state (issue #84 slice 4: extracted
     /// from this view; only the state lives in `ShellSearchState`, the
     /// submit/debounce GPUI methods stay on the shell for now).
-    search_ctl: ShellSearchState,
+    pub(crate) search_ctl: ShellSearchState,
 
     /// Palette-shell state (issue #84 slice 11: extracted
     /// verbatim from this view; GPUI-spawning palette
     /// focus/open/close and command-execution methods stay on the
     /// shell for now).
-    palette_ctl: PaletteShellState,
+    pub(crate) palette_ctl: PaletteShellState,
     /// Notifications popover visibility (issue #80 B7b, B6 A17): honest
     /// empty-state panel under the header; no notification backend
     /// exists yet. Closed by the bell toggle, any page navigation,
     /// opening the palette, or Esc off the Player page.
-    notifications_open: bool,
+    pub(crate) notifications_open: bool,
     /// Tracked scroll handle for the `page-scroll` container
     /// (issue #80 B7f): cloned into the Settings render so its frame
     /// pills can scroll retained rows into view via `ScrollAnchor`.
@@ -376,7 +376,7 @@ pub struct VistoraView {
     /// Profiles/PIN-cluster state (issue #84 slice 10: extracted
     /// verbatim from this view; GPUI-spawning profile/PIN
     /// methods stay on the shell for now).
-    profiles_ctl: ProfilesState,
+    pub(crate) profiles_ctl: ProfilesState,
 }
 
 /// Consecutive empty player polls (at ~700ms each) after which a
@@ -5221,40 +5221,6 @@ impl VistoraView {
         }
     }
 
-    /// Whether the command palette is open (test/UI-state access).
-    #[must_use]
-    pub const fn palette_is_open(&self) -> bool {
-        self.palette_ctl.palette.is_open()
-    }
-
-    /// Whether the notifications popover is open (test/UI-state access).
-    #[must_use]
-    pub const fn notifications_is_open(&self) -> bool {
-        self.notifications_open
-    }
-
-    /// Whether the boot PIN gate is up (issue #58; test/UI-state access).
-    #[must_use]
-    pub const fn pin_gate_is_active(&self) -> bool {
-        self.profiles_ctl.pin_gate.is_some()
-    }
-
-    /// The PIN gate's surface message, if any (issue #58; never carries
-    /// PIN material — wrong guesses and corrupt blocks are generic).
-    #[must_use]
-    pub fn pin_gate_message(&self) -> Option<&str> {
-        self.profiles_ctl
-            .pin_gate
-            .as_ref()
-            .and_then(|gate| gate.message.as_deref())
-    }
-
-    /// The retained palette filter input (test access; rendering uses it).
-    #[must_use]
-    pub fn palette_input(&self) -> Entity<InputState> {
-        self.palette_ctl.palette_input.clone()
-    }
-
     /// Row-click handler for the palette panel, built from the shell's
     /// entity handle like every other page callback (see `build_handlers`).
     fn build_palette_run_handler(
@@ -5670,7 +5636,7 @@ impl VistoraView {
                     &watchlisted,
                     &self.watchlist_ctl.watchlist,
                     &self.collections_ctl.ratings,
-                    &visibility_policy,
+                    visibility_policy,
                     &collection_summaries,
                     &handlers.collection_action,
                     handlers.open.clone(),
@@ -6920,35 +6886,11 @@ impl VistoraView {
         cx.notify();
     }
 
-    /// Current page (test/UI-state access; rendering uses the field).
-    #[must_use]
-    pub const fn page(&self) -> Page {
-        self.page
-    }
-
-    /// Whether the sidebar is collapsed to icons.
-    #[must_use]
-    pub const fn collapsed(&self) -> bool {
-        self.collapsed
-    }
-
     /// The boot-resolved explicit profile context (issue #85), or
     /// `None` while boot-blocked (no profile state may load/write).
     #[must_use]
     pub const fn profile_ctx(&self) -> Option<&ProfileContext> {
         self.profiles_ctl.profile_ctx.as_ref()
-    }
-
-    /// The retained search input state (top bar owns rendering).
-    #[must_use]
-    pub fn search_input(&self) -> Entity<InputState> {
-        self.search_ctl.input.clone()
-    }
-
-    /// Current search lifecycle state.
-    #[must_use]
-    pub const fn search_state(&self) -> &SearchState {
-        &self.search_ctl.state
     }
 
     fn watchlisted(&self, id: &str) -> bool {

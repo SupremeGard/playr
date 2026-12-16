@@ -82,9 +82,6 @@ pub const HERO_SCRIM_BOTTOM_END_ALPHA: f32 = 0.52;
 )]
 pub const PLAYER_BAR_SCRIM: u32 = 0x050506;
 
-/// Alpha at the bottom of the player bar scrim (frame: 0 → 0.98).
-pub const PLAYER_BAR_SCRIM_BOTTOM_ALPHA: f32 = 0.98;
-
 /// Apply the VISTORA dark theme. Call once, right after `gpui_kit::init`.
 ///
 /// Palette values are `RRGGBB` hex by definition — grouping digits would
