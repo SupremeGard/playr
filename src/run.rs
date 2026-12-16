@@ -27,11 +27,9 @@ use crate::util::describe;
 use crate::ytdlp::{Probe, YtDlp};
 
 mod doctor;
+mod find;
 mod history_cmd;
 mod pipe;
-
-/// How many catalog matches `find` considers before picking one.
-const SEARCH_LIMIT: usize = 10;
 
 /// Where playback will come from.
 #[derive(Debug)]
@@ -104,7 +102,7 @@ pub fn run(cli: &Cli) -> Result<()> {
     }
 
     if let Some(CliCommand::Find(args)) = &cli.command {
-        return find(cli, &player, &ytdlp, &spec, args);
+        return find::find(cli, &player, &ytdlp, &spec, args);
     }
 
     let target = cli.target.as_deref().ok_or(Error::NothingToPlay)?;
@@ -160,7 +158,7 @@ pub fn run(cli: &Cli) -> Result<()> {
             pick: None,
             serve_find: false,
         };
-        return find(cli, &player, &ytdlp, &spec, &args);
+        return find::find(cli, &player, &ytdlp, &spec, &args);
     }
 
     if cli.serve {
@@ -636,267 +634,6 @@ fn serve_magnet_run(
     Ok(())
 }
 
-/// Search by title, then play the chosen match.
-///
-/// The torrent indexes (YTS, then 1337x Movies) are the main search
-/// engines: when they find anything, their hits are the matches. Only when
-/// neither has the title (or `--no-torrent` was given, or both are
-/// unreachable) does the search fall back to the Internet Archive. A
-/// torrent match resolves to a magnet link and is played through the
-/// embedded torrent engine like any other magnet; an archive match
-/// plays its direct file URL.
-fn find(
-    cli: &Cli,
-    player: &Player,
-    ytdlp: &YtDlp,
-    spec: &FormatSpec,
-    args: &FindArgs,
-) -> Result<()> {
-    let query = args.query.join(" ");
-    let query = query.trim();
-
-    // Season/episode come from --season/--episode when given, else from
-    // an S/E token in the query text itself ("breaking bad s01e02"). In
-    // the token case the marker is stripped from the text engines see;
-    // a plain title (the movie path) is passed through untouched.
-    let (search_query, parsed_season, parsed_episode) = crate::release::query_episode(query);
-    let season = cli.season.or(parsed_season);
-    let episode = cli.episode.or(parsed_episode);
-    find_with_episode(
-        cli,
-        player,
-        ytdlp,
-        spec,
-        args,
-        query,
-        &search_query,
-        season,
-        episode,
-    )
-}
-
-/// Resolve the effective subtitle request for a catalog play: an
-/// explicit CLI `--sub-lang` or `--sub-pick` (either one given) wins
-/// unchanged; only when both are absent does the remembered
-/// preference for the title apply — a remembered language becomes
-/// `sub_lang`, a remembered explicit no-subtitles choice becomes
-/// `sub_pick = Some(0)`, and no memory leaves both unset.
-fn effective_subtitle(
-    cli_sub_lang: Option<&str>,
-    cli_sub_pick: Option<usize>,
-    remembered: Option<&SubtitlePref>,
-) -> (Option<String>, Option<usize>) {
-    if cli_sub_lang.is_some() || cli_sub_pick.is_some() {
-        return (cli_sub_lang.map(ToOwned::to_owned), cli_sub_pick);
-    }
-    match remembered {
-        Some(SubtitlePref::Lang(lang)) => (Some(lang.clone()), None),
-        Some(SubtitlePref::None) => (None, Some(0)),
-        None => (None, None),
-    }
-}
-
-#[allow(
-    clippy::too_many_arguments,
-    reason = "shared search/play pipeline for find and --next; splitting the state would obscure the flow"
-)]
-#[expect(
-    clippy::too_many_lines,
-    reason = "serve delegation plus one linear search/play/fall-through pipeline (see serve_find_with_episode)"
-)]
-fn find_with_episode(
-    cli: &Cli,
-    player: &Player,
-    ytdlp: &YtDlp,
-    spec: &FormatSpec,
-    args: &FindArgs,
-    query: &str,
-    search_query: &str,
-    season: Option<u32>,
-    episode: Option<u32>,
-) -> Result<()> {
-    // Serve resolution is a sibling pipeline (same search, same
-    // fall-through, but the chosen source is served/printed instead
-    // of played), entered from either spelling: global --serve with
-    // find, or the find-only --serve-find the extension uses.
-    if cli.serve || args.serve_find {
-        return serve_find_with_episode(
-            cli,
-            ytdlp,
-            spec,
-            args,
-            query,
-            search_query,
-            season,
-            episode,
-        );
-    }
-    // Own a clone so auto-heal can swap in a provisioned yt-dlp (see
-    // `ensure_ytdlp`) while this pipeline holds only a shared reference.
-    let mut ytdlp = ytdlp.clone();
-    let context = SearchContext {
-        quality: cli.quality,
-        limit: SEARCH_LIMIT,
-        season,
-        episode,
-        allow_adult: crate::moderation::effective_allow_adult(cli.allow_adult),
-    };
-    let mut hits = if cli.no_torrent {
-        Vec::new()
-    } else {
-        crate::engine::search_torrent_group(&context, search_query)
-    };
-    if hits.is_empty() {
-        hits = crate::engine::search_archive(&context, search_query)?;
-    }
-    // Requested episodes first (stable within each side); with no
-    // season requested this is a no-op and movie order is unchanged.
-    prefer_episode(&mut hits, season, episode);
-    if hits.is_empty() {
-        return Err(Error::NoMatch(query.to_string()));
-    }
-
-    if args.list || args.json {
-        print_listing(query, season, episode, &hits, args.json);
-        return Ok(());
-    }
-
-    let start = pick_index(&hits, args.pick)?;
-
-    // A torrent hit can be dead in practice — YTS's seed counts are stale,
-    // and the embedded engine then waits (up to its 120s metadata
-    // timeout) for metadata no peer ever sends. That must not end the
-    // search: try the chosen match, then each following one, and
-    // finally the Archive's best copy. A VPN-down error is fatal
-    // instead (see `Error::is_usage`): no copy can work without a VPN.
-    // Resume positions keyed by the exact (normalized) hit title: a
-    // catalog hit whose title was recorded with a position resumes
-    // there. `--continue` picks the latest title; this lookup is what
-    // attaches the saved position to the chosen hit.
-    let resume_history =
-        crate::history::load(&crate::history::cli_history_path(cli.profile.as_deref()));
-    let allow_adult = crate::moderation::effective_allow_adult(cli.allow_adult);
-    let mut last_error: Option<Error> = None;
-    for hit in &hits[start..] {
-        let start_secs = resume_history
-            .last_played(&hit.title)
-            .and_then(|entry| entry.position_secs)
-            .filter(|secs| *secs > 0);
-        // Remembered subtitle preference for this title (same lookup
-        // key as the resume position above): applied when the CLI
-        // gave neither `--sub-lang` nor `--sub-pick`, and carried
-        // forward into the new history entry so the memory survives
-        // episodes that make no explicit choice.
-        let remembered_pref = resume_history
-            .last_played(&hit.title)
-            .and_then(|entry| entry.subtitle_pref.clone());
-        let source = match search::best_source(hit, cli.quality) {
-            Ok(source) => source,
-            Err(error) => {
-                eprintln!("playr: skipping \"{}\": {error}", hit.describe());
-                last_error = Some(error);
-                continue;
-            }
-        };
-        // Playback gate for the chosen hit (defense in depth over the
-        // engine filter): a blocked/uncertain hit is a failed copy —
-        // log it and fall through to the next match, never fatal here.
-        if let Some(detail) = hit_moderation_detail(allow_adult, hit, &source.url) {
-            eprintln!(
-                "playr: skipping \"{}\": blocked by adult-content filter: {detail}",
-                hit.describe()
-            );
-            last_error = Some(Error::ModerationBlocked { detail });
-            continue;
-        }
-        log_chosen_source(hit, &source);
-        info!(title = %source.title, magnet = is_magnet(&source.url), "catalog match");
-
-        if !is_magnet(&source.url) {
-            let result = play_inner(cli, player, &mut ytdlp, spec, &source.url, start_secs);
-            // A non-magnet play makes no subtitle choice: carry the
-            // remembered pref forward unchanged.
-            record_if_played(cli, hit, &result, remembered_pref.clone());
-            return result.map(|_position| ());
-        }
-        let (effective_sub_lang, effective_sub_pick) = effective_subtitle(
-            cli.sub_lang.as_deref(),
-            cli.sub_pick,
-            remembered_pref.as_ref(),
-        );
-        match magnet(
-            cli,
-            player,
-            &source.url,
-            season,
-            episode,
-            cli.torrent_file.as_deref(),
-            effective_sub_lang.as_deref(),
-            effective_sub_pick,
-            start_secs,
-        ) {
-            Ok(outcome) => {
-                if !cli.dry_run {
-                    // An explicit choice this play overwrites; when
-                    // embedded derived nothing new (e.g. a tagless
-                    // automatic play), carry the applied remembered
-                    // pref forward so the memory does not die.
-                    let stored_pref = outcome.subtitle_pref.or_else(|| remembered_pref.clone());
-                    record_history(
-                        cli.profile.as_deref(),
-                        hit,
-                        outcome.position_secs,
-                        stored_pref,
-                    );
-                }
-                return Ok(());
-            }
-            // Usage errors (e.g. --print-url on a magnet) are the caller's
-            // mistake, not this copy's; retrying another copy cannot help.
-            Err(error) if error.is_usage() => return Err(error),
-            Err(error) => {
-                eprintln!("playr: that copy failed ({error}); trying the next match");
-                last_error = Some(error);
-            }
-        }
-    }
-
-    if !cli.no_torrent {
-        let archive_hits = match crate::engine::search_archive(&context, search_query) {
-            Ok(hits) => hits,
-            Err(error) => {
-                debug!(%error, "archive fallback search failed; reporting last torrent error");
-                Vec::new()
-            }
-        };
-        if let Some(hit) = archive_hits.first() {
-            let source = search::best_source(hit, cli.quality)?;
-            if let Some(detail) = hit_moderation_detail(allow_adult, hit, &source.url) {
-                eprintln!(
-                    "playr: skipping \"{}\": blocked by adult-content filter: {detail}",
-                    hit.describe()
-                );
-                last_error = Some(Error::ModerationBlocked { detail });
-            } else {
-                log_chosen_source(hit, &source);
-                info!(title = %source.title, magnet = is_magnet(&source.url), "catalog match");
-                let start_secs = resume_history
-                    .last_played(&hit.title)
-                    .and_then(|entry| entry.position_secs)
-                    .filter(|secs| *secs > 0);
-                let remembered_pref = resume_history
-                    .last_played(&hit.title)
-                    .and_then(|entry| entry.subtitle_pref.clone());
-                let result = play_inner(cli, player, &mut ytdlp, spec, &source.url, start_secs);
-                record_if_played(cli, hit, &result, remembered_pref);
-                return result.map(|_position| ());
-            }
-        }
-    }
-
-    Err(last_error.unwrap_or_else(|| Error::NoMatch(query.to_string())))
-}
-
 /// Serve resolution for `--serve-find` (and global `--serve` with
 /// `find`): search exactly like [`find_with_episode`], then serve the
 /// picked match instead of playing it. Dead-copy fall-through mirrors
@@ -930,7 +667,7 @@ fn serve_find_with_episode(
     let mut ytdlp = ytdlp.clone();
     let context = SearchContext {
         quality: cli.quality,
-        limit: SEARCH_LIMIT,
+        limit: find::SEARCH_LIMIT,
         season,
         episode,
         allow_adult: crate::moderation::effective_allow_adult(cli.allow_adult),
@@ -943,12 +680,12 @@ fn serve_find_with_episode(
     if hits.is_empty() {
         hits = crate::engine::search_archive(&context, search_query)?;
     }
-    prefer_episode(&mut hits, season, episode);
+    find::prefer_episode(&mut hits, season, episode);
     if hits.is_empty() {
         return Err(Error::NoMatch(query.to_string()));
     }
 
-    let start = pick_index(&hits, args.pick)?;
+    let start = find::pick_index(&hits, args.pick)?;
     // Registered before the first serve attempt: SIGTERM during a
     // (possibly long) metadata wait is queued, not lost.
     let mut signals = SignalWait::new()?;
@@ -1033,157 +770,6 @@ fn serve_find_with_episode(
     }
 
     Err(last_error.unwrap_or_else(|| Error::NoMatch(query.to_string())))
-}
-
-/// Print the matches for `--list` (text lines) or `--json` (one
-/// compact JSON object). Best-effort TVMaze episode-title enrichment:
-/// one show search per distinct clean title and one episode fetch per
-/// show, cached for the length of this listing. Any failure leaves
-/// the line exactly as it was (see `list_line`).
-fn print_listing(query: &str, season: Option<u32>, episode: Option<u32>, hits: &[Hit], json: bool) {
-    let mut shows: std::collections::HashMap<String, Option<crate::tvmaze::ShowRef>> =
-        std::collections::HashMap::new();
-    let mut episodes_by_id: std::collections::HashMap<u64, Vec<crate::tvmaze::EpisodeInfo>> =
-        std::collections::HashMap::new();
-    if json {
-        let enriched: Vec<(Hit, Option<String>)> = hits
-            .iter()
-            .map(|hit| {
-                let episode_title = episode_title_for_hit(hit, &mut shows, &mut episodes_by_id);
-                (hit.clone(), episode_title)
-            })
-            .collect();
-        println!("{}", hits_json(query, season, episode, &enriched));
-        return;
-    }
-    for (index, hit) in hits.iter().enumerate() {
-        let episode_title = episode_title_for_hit(hit, &mut shows, &mut episodes_by_id);
-        println!("{}", list_line(index + 1, hit, episode_title.as_deref()));
-    }
-}
-
-/// One `--list` line: the hit's description, plus its TVMaze episode
-/// title in quotes when one resolved. Unresolved hits (movies, packs,
-/// TVMaze misses or failures) keep the plain format unchanged.
-fn list_line(index: usize, hit: &Hit, episode_title: Option<&str>) -> String {
-    episode_title.map_or_else(
-        || format!("{index:>2}. {}", hit.describe()),
-        |title| format!("{index:>2}. {} — \"{title}\"", hit.describe()),
-    )
-}
-
-/// One compact JSON object for `find --list --json`: the effective
-/// query/season/episode plus every match in ranked order. `hits`
-/// pairs each hit with its already-resolved TVMaze episode title, so
-/// this stays a pure builder with no I/O. Unused source fields are
-/// null; archive hits report the engine as `Archive`.
-fn hits_json(
-    query: &str,
-    season: Option<u32>,
-    episode: Option<u32>,
-    hits: &[(Hit, Option<String>)],
-) -> String {
-    use crate::search::HitSource;
-
-    let matches: Vec<serde_json::Value> = hits
-        .iter()
-        .enumerate()
-        .map(|(index, (hit, episode_title))| {
-            let (source, engine, magnet, page_url, identifier) = match &hit.source {
-                HitSource::Magnet { magnet, engine } => (
-                    "magnet",
-                    engine.to_string(),
-                    Some(magnet.clone()),
-                    None,
-                    None,
-                ),
-                HitSource::Page { url, engine } => {
-                    ("page", engine.to_string(), None, Some(url.clone()), None)
-                }
-                HitSource::Archive { identifier } => (
-                    "archive",
-                    "Archive".to_string(),
-                    None,
-                    None,
-                    Some(identifier.clone()),
-                ),
-            };
-            serde_json::json!({
-                "index": i64::try_from(index + 1).unwrap_or(i64::MAX),
-                "title": hit.title,
-                "describe": hit.describe(),
-                "episode_title": episode_title,
-                "year": hit.year,
-                "season": hit.season,
-                "episode": hit.episode,
-                "episode_end": hit.episode_end,
-                "is_pack": hit.is_pack,
-                "quality": hit.quality,
-                "seeds": hit.seeds,
-                "downloads": hit.downloads,
-                "source": source,
-                "engine": engine,
-                "magnet": magnet,
-                "page_url": page_url,
-                "identifier": identifier,
-            })
-        })
-        .collect();
-    serde_json::json!({
-        "query": query,
-        "season": season,
-        "episode": episode,
-        "matches": matches,
-    })
-    .to_string()
-}
-
-/// The clean series title for a hit, for TVMaze lookups: the release
-/// name's parsed clean title, falling back to the raw hit title.
-fn clean_title_from_hit(hit: &Hit) -> String {
-    let parsed = crate::release::parse(&hit.title);
-    if parsed.clean_title.is_empty() {
-        hit.title.clone()
-    } else {
-        parsed.clean_title
-    }
-}
-
-/// Resolve a hit's episode title via TVMaze, best-effort: only hits
-/// carrying both a season and an episode are looked up. `shows` caches
-/// one search per distinct clean title and `episodes_by_id` one fetch
-/// per show id (failures are cached as misses, logged at `debug!`, so
-/// a listing never fails or stalls on TVMaze).
-fn episode_title_for_hit(
-    hit: &Hit,
-    shows: &mut std::collections::HashMap<String, Option<crate::tvmaze::ShowRef>>,
-    episodes_by_id: &mut std::collections::HashMap<u64, Vec<crate::tvmaze::EpisodeInfo>>,
-) -> Option<String> {
-    let (season, episode) = (hit.season?, hit.episode?);
-    let clean = clean_title_from_hit(hit);
-    if clean.trim().is_empty() {
-        return None;
-    }
-    let show = shows
-        .entry(clean.clone())
-        .or_insert_with(|| match crate::tvmaze::search_show(&clean) {
-            Ok(found) => found,
-            Err(error) => {
-                debug!(%error, title = %clean, "tvmaze lookup failed; listing without episode title");
-                None
-            }
-        })
-        .clone()?;
-    let episodes = episodes_by_id.entry(show.id).or_insert_with(|| {
-        match crate::tvmaze::episodes(show.id) {
-            Ok(fetched) => fetched,
-            Err(error) => {
-                debug!(%error, show_id = show.id, "tvmaze episode list failed; listing without episode title");
-                Vec::new()
-            }
-        }
-    });
-    crate::tvmaze::episode_title(episodes, season, episode).map(str::to_string)
 }
 
 /// Record a successfully played catalog hit in the watch history.
@@ -1342,7 +928,7 @@ fn continue_next(cli: &Cli, player: &Player, ytdlp: &YtDlp, spec: &FormatSpec) -
         pick: None,
         serve_find: false,
     };
-    find_with_episode(
+    find::find_with_episode(
         cli,
         player,
         ytdlp,
@@ -1399,105 +985,9 @@ fn continue_latest(cli: &Cli, player: &Player, ytdlp: &YtDlp, spec: &FormatSpec)
         pick: None,
         serve_find: false,
     };
-    find_with_episode(
+    find::find_with_episode(
         cli, player, ytdlp, spec, &args, &title, &title, season, episode,
     )
-}
-
-/// Tiered stable ordering for a series request: hits are sorted by
-/// tier with a stable sort, so ranking within each tier is preserved
-/// exactly. No season requested: order untouched (movie path).
-///
-/// With an episode requested (`s`/`e`):
-/// 0. exact episode: season == s && episode == e (no range end)
-/// 1. episode range: season == s && start <= e <= end
-/// 2. matching-season pack: is_pack && season == s && episode.is_none()
-/// 3. covering pack (see the note in `episode_tier`)
-/// 4. rest
-///
-/// Season only: season == s first (today's behaviour), then covering
-/// packs, then rest.
-fn prefer_episode(hits: &mut [Hit], season: Option<u32>, episode: Option<u32>) {
-    let Some(season) = season else {
-        return;
-    };
-    hits.sort_by_key(|hit| episode_tier(hit, season, episode));
-}
-
-/// Tier for one hit under a requested season (and episode, when given);
-/// lower sorts first. See [`prefer_episode`].
-fn episode_tier(hit: &Hit, season: u32, episode: Option<u32>) -> u8 {
-    // Tier 3 (covering pack): a pack whose encoded range covers the
-    // wanted season. Ambiguity, accepted: the release parser does not
-    // actually store a season range here — `S01-S05` parses as a bare
-    // `S01` (season = Some(1), episode = None, episode_end = None,
-    // is_pack = true, indistinguishable from a plain S01 pack), and
-    // `episode_end` otherwise carries an *episode* range end
-    // (`S01E02-E03`) on non-pack hits. So this tier only fires for hits
-    // whose `episode_end` was encoded as a season-range end (season =
-    // range start, `<=` the wanted season so an `S01-S05` pack counts
-    // for season 1 too, end >= wanted season); real `S01-S05` titles
-    // land in tier 2 when the wanted season is their start season and
-    // in the rest otherwise. Best-effort ordering only.
-    let covering_pack = hit.is_pack
-        && hit.episode.is_none()
-        && matches!(hit.season, Some(start) if start <= season)
-        && hit.episode_end.is_some_and(|end| end >= season);
-    episode.map_or_else(
-        || {
-            if hit.season == Some(season) {
-                0
-            } else if covering_pack {
-                1
-            } else {
-                2
-            }
-        },
-        |wanted| {
-            if hit.season == Some(season)
-                && hit.episode == Some(wanted)
-                && hit.episode_end.is_none()
-            {
-                0
-            } else if hit.season == Some(season)
-                && matches!(
-                    (hit.episode, hit.episode_end),
-                    (Some(start), Some(end)) if (start..=end).contains(&wanted)
-                )
-            {
-                1
-            } else if covering_pack {
-                // Checked before tier 2 so a covering pack that also
-                // starts at the wanted season ranks below a plain
-                // matching-season pack regardless of input order.
-                3
-            } else if hit.is_pack && hit.season == Some(season) && hit.episode.is_none() {
-                2
-            } else {
-                4
-            }
-        },
-    )
-}
-
-fn pick_index(hits: &[Hit], wanted: Option<u32>) -> Result<usize> {
-    let Some(number) = wanted else {
-        return Ok(0);
-    };
-
-    let index = usize::try_from(number)
-        .ok()
-        .and_then(|n| n.checked_sub(1))
-        .ok_or(Error::InvalidPick { pick: number })?;
-
-    if hits.get(index).is_some() {
-        Ok(index)
-    } else {
-        Err(Error::PickOutOfRange {
-            pick: number,
-            available: hits.len(),
-        })
-    }
 }
 
 /// Minimal percent-decoding for moderation texts: `%XX` hex byte
@@ -2394,117 +1884,6 @@ mod tests {
     }
 
     #[test]
-    fn episode_preference_is_a_stable_partition() {
-        use crate::search::HitSource;
-        let hit = |season: Option<u32>, episode: Option<u32>, end: Option<u32>| Hit {
-            title: format!("show-{season:?}-{episode:?}-{end:?}"),
-            year: None,
-            downloads: 0,
-            seeds: 0,
-            quality: None,
-            season,
-            episode,
-            episode_end: end,
-            is_pack: false,
-            source_name: None,
-            source: HitSource::Archive {
-                identifier: "x".to_string(),
-            },
-        };
-        let mut hits = vec![
-            hit(Some(1), Some(2), None),
-            hit(Some(1), Some(3), None),
-            hit(None, None, None),
-            hit(Some(1), Some(3), Some(4)),
-        ];
-        prefer_episode(&mut hits, Some(1), Some(3));
-        // E03 hits first in their original relative order (the range
-        // 3-4 matches episode 3 too), then everything else as ranked.
-        assert_eq!(hits[0].episode, Some(3));
-        assert_eq!(hits[0].episode_end, None);
-        assert_eq!(hits[1].episode_end, Some(4));
-        assert_eq!(hits[2].episode, Some(2));
-        assert_eq!(hits[3].season, None);
-
-        // No season requested: untouched. Season only: whole season first.
-        let mut hits = vec![hit(None, None, None), hit(Some(2), Some(1), None)];
-        prefer_episode(&mut hits, None, None);
-        assert_eq!(hits[0].season, None);
-        prefer_episode(&mut hits, Some(2), None);
-        assert_eq!(hits[0].season, Some(2));
-    }
-
-    #[test]
-    fn episode_preference_surfaces_episode_hits_over_packs_in_tiers() {
-        use crate::search::HitSource;
-        let hit = |title: &str,
-                   season: Option<u32>,
-                   episode: Option<u32>,
-                   end: Option<u32>,
-                   is_pack: bool| Hit {
-            title: title.to_string(),
-            year: None,
-            downloads: 0,
-            seeds: 0,
-            quality: None,
-            season,
-            episode,
-            episode_end: end,
-            is_pack,
-            source_name: None,
-            source: HitSource::Archive {
-                identifier: "x".to_string(),
-            },
-        };
-        // Ranked (wrong-season pack first) as a pack-dominated search
-        // returns them. The S01-S05 hit uses the tier-3 encoding
-        // (season = range start, episode_end = range end); see the
-        // covering-pack note in `episode_tier` for how the release
-        // parser actually encodes that title today.
-        let fixture = || {
-            vec![
-                hit("S05 pack", Some(5), None, None, true),
-                hit("S01 pack", Some(1), None, None, true),
-                hit("S01E02 exact", Some(1), Some(2), None, false),
-                hit("S01E02-E03 range", Some(1), Some(2), Some(3), false),
-                hit("S01-S05 pack", Some(1), None, Some(5), true),
-                hit("movie", None, None, None, false),
-            ]
-        };
-        let titles = |hits: &[Hit]| hits.iter().map(|hit| hit.title.clone()).collect::<Vec<_>>();
-
-        let mut hits = fixture();
-        prefer_episode(&mut hits, Some(1), Some(2));
-        assert_eq!(
-            titles(&hits),
-            [
-                "S01E02 exact",
-                "S01E02-E03 range",
-                "S01 pack",
-                "S01-S05 pack",
-                "S05 pack",
-                "movie",
-            ]
-        );
-
-        // Season only: every season-matching hit first, in original
-        // relative order, then the rest as ranked.
-        let mut hits = fixture();
-        prefer_episode(&mut hits, Some(1), None);
-        assert_eq!(
-            titles(&hits),
-            [
-                "S01 pack",
-                "S01E02 exact",
-                "S01E02-E03 range",
-                "S01-S05 pack",
-                "S05 pack",
-                "movie",
-            ]
-        );
-    }
-
-    #[test]
     fn verified_next_from_list_returns_the_listed_next_episode() {
         use crate::tvmaze::EpisodeInfo;
 
@@ -2637,174 +2016,6 @@ mod tests {
         assert_eq!(
             latest_from_history(&history),
             Some(("Sintel".to_string(), None, None))
-        );
-    }
-
-    #[test]
-    fn list_line_appends_episode_title_only_when_resolved() {
-        use crate::search::HitSource;
-        let hit = |title: &str, season: Option<u32>, episode: Option<u32>| Hit {
-            title: title.to_string(),
-            year: None,
-            downloads: 0,
-            seeds: 42,
-            quality: Some(1080),
-            season,
-            episode,
-            episode_end: None,
-            is_pack: false,
-            source_name: None,
-            source: HitSource::Archive {
-                identifier: "x".to_string(),
-            },
-        };
-        let episode_hit = hit("Breaking Bad S01E02 1080p WEBRip", Some(1), Some(2));
-        // Resolved: title suffix after the unchanged description.
-        assert_eq!(
-            list_line(1, &episode_hit, Some("Cat's in the Bag…")),
-            " 1. Breaking Bad S01E02 1080p WEBRip — \"Cat's in the Bag…\""
-        );
-        // Unresolved episode hit and movie hit: exact plain format.
-        assert_eq!(
-            list_line(1, &episode_hit, None),
-            " 1. Breaking Bad S01E02 1080p WEBRip"
-        );
-        let movie = hit("Sintel (2010)", None, None);
-        assert_eq!(list_line(2, &movie, None), " 2. Sintel (2010)");
-        // TVMaze lookups key on the clean series title.
-        assert_eq!(clean_title_from_hit(&episode_hit), "Breaking Bad");
-        assert_eq!(clean_title_from_hit(&movie), "Sintel");
-    }
-
-    #[test]
-    fn hits_json_maps_every_hit_source() {
-        use crate::error::Engine;
-        use crate::search::HitSource;
-
-        let base = |title: &str| Hit {
-            title: title.to_string(),
-            year: Some(2010),
-            downloads: 7,
-            seeds: 42,
-            quality: Some(1080),
-            season: Some(1),
-            episode: Some(2),
-            episode_end: Some(3),
-            is_pack: true,
-            source_name: None,
-            source: HitSource::Archive {
-                identifier: "unused".to_string(),
-            },
-        };
-        let mut magnet_hit = base("Magnet Film");
-        magnet_hit.source = HitSource::Magnet {
-            magnet: "magnet:?xt=urn:btih:abc".to_string(),
-            engine: Engine::Knaben,
-        };
-        let mut page_hit = base("Page Film");
-        page_hit.source = HitSource::Page {
-            url: "https://1337x.example/page".to_string(),
-            engine: Engine::X1337,
-        };
-        let mut archive_hit = base("Sintel");
-        archive_hit.source = HitSource::Archive {
-            identifier: "sintel".to_string(),
-        };
-
-        let text = hits_json(
-            "sintel",
-            Some(2),
-            Some(5),
-            &[
-                (magnet_hit, Some("Episode Title".to_string())),
-                (page_hit, None),
-                (archive_hit, None),
-            ],
-        );
-        let value: serde_json::Value =
-            serde_json::from_str(&text).expect("hits_json emits valid JSON");
-        // Effective season/episode pass through untouched (they differ
-        // from the per-hit values on purpose).
-        assert_eq!(value["query"], "sintel");
-        assert_eq!(value["season"], 2);
-        assert_eq!(value["episode"], 5);
-
-        let matches = value["matches"].as_array().expect("matches array");
-        assert_eq!(matches.len(), 3);
-
-        let magnet = &matches[0];
-        assert_eq!(magnet["index"], 1);
-        assert_eq!(magnet["title"], "Magnet Film");
-        assert_eq!(magnet["episode_title"], "Episode Title");
-        assert_eq!(magnet["year"], 2010);
-        assert_eq!(magnet["season"], 1);
-        assert_eq!(magnet["episode"], 2);
-        assert_eq!(magnet["episode_end"], 3);
-        assert_eq!(magnet["is_pack"], true);
-        assert_eq!(magnet["quality"], 1080);
-        assert_eq!(magnet["seeds"], 42);
-        assert_eq!(magnet["downloads"], 7);
-        assert_eq!(magnet["source"], "magnet");
-        assert_eq!(magnet["engine"], "Knaben");
-        assert_eq!(magnet["magnet"], "magnet:?xt=urn:btih:abc");
-        assert!(magnet["page_url"].is_null());
-        assert!(magnet["identifier"].is_null());
-
-        let page = &matches[1];
-        assert_eq!(page["index"], 2);
-        assert_eq!(page["source"], "page");
-        assert_eq!(page["engine"], "1337x");
-        assert_eq!(page["page_url"], "https://1337x.example/page");
-        assert!(page["magnet"].is_null());
-        assert!(page["identifier"].is_null());
-        assert!(page["episode_title"].is_null());
-
-        let archive = &matches[2];
-        assert_eq!(archive["index"], 3);
-        assert_eq!(archive["source"], "archive");
-        assert_eq!(archive["engine"], "Archive");
-        assert_eq!(archive["identifier"], "sintel");
-        assert!(archive["magnet"].is_null());
-        assert!(archive["page_url"].is_null());
-    }
-
-    #[test]
-    fn hits_json_emits_nulls_for_absent_optionals() {
-        use crate::search::HitSource;
-
-        let hit = Hit {
-            title: "Sintel".to_string(),
-            year: None,
-            downloads: 0,
-            seeds: 0,
-            quality: None,
-            season: None,
-            episode: None,
-            episode_end: None,
-            is_pack: false,
-            source_name: None,
-            source: HitSource::Archive {
-                identifier: "sintel".to_string(),
-            },
-        };
-        let text = hits_json("Sintel", None, None, &[(hit, None)]);
-        let value: serde_json::Value =
-            serde_json::from_str(&text).expect("hits_json emits valid JSON");
-        assert!(value["season"].is_null());
-        assert!(value["episode"].is_null());
-        let match_value = &value["matches"][0];
-        assert!(match_value["episode_title"].is_null());
-        assert!(match_value["year"].is_null());
-        assert!(match_value["season"].is_null());
-        assert!(match_value["episode"].is_null());
-        assert!(match_value["episode_end"].is_null());
-        assert!(match_value["quality"].is_null());
-        assert_eq!(match_value["is_pack"], false);
-        assert_eq!(match_value["seeds"], 0);
-        assert_eq!(match_value["downloads"], 0);
-        assert_eq!(
-            match_value["describe"], match_value["title"],
-            "an archive hit's describe carries no engine tags"
         );
     }
 
@@ -3442,65 +2653,6 @@ mod tests {
         assert!(
             leaf.starts_with(&format!("playr-{}-", std::process::id())),
             "{leaf}"
-        );
-    }
-
-    #[test]
-    fn effective_subtitle_prefers_explicit_cli_lang_over_memory() {
-        let remembered = SubtitlePref::Lang("en".to_string());
-        assert_eq!(
-            effective_subtitle(Some("fr"), None, Some(&remembered)),
-            (Some("fr".to_string()), None)
-        );
-    }
-
-    #[test]
-    fn effective_subtitle_prefers_explicit_cli_pick_over_memory() {
-        let remembered = SubtitlePref::Lang("en".to_string());
-        assert_eq!(
-            effective_subtitle(None, Some(2), Some(&remembered)),
-            (None, Some(2))
-        );
-        // An explicit pick of 0 (no subtitles) also beats a
-        // remembered language.
-        assert_eq!(
-            effective_subtitle(None, Some(0), Some(&remembered)),
-            (None, Some(0))
-        );
-    }
-
-    #[test]
-    fn effective_subtitle_applies_remembered_lang_only_when_cli_is_silent() {
-        let remembered = SubtitlePref::Lang("en".to_string());
-        assert_eq!(
-            effective_subtitle(None, None, Some(&remembered)),
-            (Some("en".to_string()), None)
-        );
-    }
-
-    #[test]
-    fn effective_subtitle_applies_remembered_none_as_pick_zero() {
-        assert_eq!(
-            effective_subtitle(None, None, Some(&SubtitlePref::None)),
-            (None, Some(0))
-        );
-    }
-
-    #[test]
-    fn effective_subtitle_without_memory_or_cli_is_unchanged() {
-        assert_eq!(effective_subtitle(None, None, None), (None, None));
-    }
-
-    #[test]
-    fn effective_subtitle_explicit_lang_wins_over_remembered_none() {
-        assert_eq!(
-            effective_subtitle(Some("fr"), None, Some(&SubtitlePref::None)),
-            (Some("fr".to_string()), None)
-        );
-        // Both CLI values given: returned unchanged, memory ignored.
-        assert_eq!(
-            effective_subtitle(Some("fr"), Some(2), Some(&SubtitlePref::None)),
-            (Some("fr".to_string()), Some(2))
         );
     }
 }
