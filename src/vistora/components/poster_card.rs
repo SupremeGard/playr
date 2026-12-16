@@ -21,11 +21,11 @@ use crate::vistora::services::{MediaKind, MediaRef};
 use crate::vistora::theme::{CREAM_BUTTON, CREAM_BUTTON_FOREGROUND};
 
 /// Open-details callback.
-pub type OpenHandler = Rc<dyn Fn(MediaRef, &mut Window, &mut gpui_kit::App)>;
+pub(crate) type OpenHandler = Rc<dyn Fn(MediaRef, &mut Window, &mut gpui_kit::App)>;
 /// Toggle-watchlist callback.
-pub type WatchlistHandler = Rc<dyn Fn(MediaRef, &mut Window, &mut gpui_kit::App)>;
+pub(crate) type WatchlistHandler = Rc<dyn Fn(MediaRef, &mut Window, &mut gpui_kit::App)>;
 /// Quick-play callback (resume without opening Details).
-pub type PlayHandler = Rc<dyn Fn(MediaRef, &mut Window, &mut gpui_kit::App)>;
+pub(crate) type PlayHandler = Rc<dyn Fn(MediaRef, &mut Window, &mut gpui_kit::App)>;
 
 /// Cream play/resume button (issue #80 B7a verified pattern, shared by
 /// the Home hero, Continue featured panel, and Details play actions):
@@ -56,7 +56,7 @@ const POSTER_CARD_GROUP: &str = "poster-card";
 
 /// A single media poster card.
 #[derive(IntoElement)]
-pub struct PosterCard {
+pub(crate) struct PosterCard {
     media: MediaRef,
     in_watchlist: bool,
     on_open: OpenHandler,
@@ -400,7 +400,7 @@ pub(crate) fn format_runtime_secs(runtime_secs: u64) -> String {
 
 /// Convenience constructor used by rows/pages.
 #[must_use]
-pub fn poster_card(
+pub(crate) fn poster_card(
     media: MediaRef,
     in_watchlist: bool,
     on_open: OpenHandler,
@@ -411,7 +411,7 @@ pub fn poster_card(
 
 /// Convert a history/watchlist row into a card reference (title playback).
 #[must_use]
-pub fn media_from_title(title: &str, source_label: &str) -> MediaRef {
+pub(crate) fn media_from_title(title: &str, source_label: &str) -> MediaRef {
     MediaRef {
         id: title.to_string(),
         title: title.to_string(),

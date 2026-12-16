@@ -259,7 +259,7 @@ fn activity_rows(buckets: &[ActivityBucket], cx: &mut App) -> impl IntoElement {
     clippy::too_many_lines,
     reason = "one render fn lays out every stat section in order, like the other pages"
 )]
-pub fn render(stats: &StatsSnapshot, load_state: &LoadState, cx: &mut App) -> impl IntoElement {
+pub(crate) fn render(stats: &StatsSnapshot, load: &LoadState, cx: &mut App) -> impl IntoElement {
     let mut page = v_flex().gap_4().p_6();
     page = page.child(heading_block(
         "YOUR ACTIVITY",
@@ -267,7 +267,7 @@ pub fn render(stats: &StatsSnapshot, load_state: &LoadState, cx: &mut App) -> im
         "A clear view of what you have watched and how you watch it.",
         cx,
     ));
-    if *load_state == LoadState::Loading && stats.total_entries == 0 {
+    if *load == LoadState::Loading && stats.total_entries == 0 {
         return page.child(loading_state("statistics", cx));
     }
     if stats.total_entries == 0 {

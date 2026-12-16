@@ -25,7 +25,7 @@ use gpui_kit::{div, px, AnyElement, App, IntoElement, Styled as _, Window};
 use crate::vistora::navigation::Page;
 
 /// Navigation callback shared by every item (owned by the shell view).
-pub type SelectHandler = Rc<dyn Fn(Page, &mut Window, &mut App)>;
+pub(crate) type SelectHandler = Rc<dyn Fn(Page, &mut Window, &mut App)>;
 
 /// Frame sidebar width (issue #80 B2/B6): the crate reads the expanded
 /// width only as an absolute pixel length (`sidebar_expanded_width`,
@@ -35,7 +35,7 @@ const EXPANDED_WIDTH_PX: f32 = 148.;
 /// Render the sidebar for `current`: one flat menu in `Page::SIDEBAR`
 /// order (no `SidebarGroup` headings, no wordmark header — both moved
 /// out by the B7b frame-stacking restructure).
-pub fn render(
+pub(crate) fn render(
     current: Page,
     collapsed: bool,
     on_select: SelectHandler,

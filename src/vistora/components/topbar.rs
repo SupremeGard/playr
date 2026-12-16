@@ -35,7 +35,7 @@ use crate::vistora::services::profile_service::Profile;
 use crate::vistora::theme::avatar_color;
 
 /// Notifications-popover toggle callback (owned by the shell view).
-pub type NotificationsHandler = Rc<dyn Fn(&mut Window, &mut App)>;
+pub(crate) type NotificationsHandler = Rc<dyn Fn(&mut Window, &mut App)>;
 
 /// One app-drawn caption button (Windows/Linux only; macOS keeps its
 /// traffic lights — the crate never touches those). Mirrors the crate
@@ -174,7 +174,7 @@ fn profile_pill(profile: &Profile, on_select: SelectHandler, cx: &mut App) -> Bu
 /// Render the header row. `profile` is the active profile's metadata;
 /// `on_select` navigates (gear and profile pill both go to Settings);
 /// `on_notifications` toggles the shell-owned notifications popover.
-pub fn render_header(
+pub(crate) fn render_header(
     search: &Entity<InputState>,
     profile: &Profile,
     on_select: SelectHandler,

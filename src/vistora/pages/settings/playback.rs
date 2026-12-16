@@ -73,7 +73,7 @@ fn subtitle_delay_row(
 }
 /// Generic On/Off toggle label (issues #55/#62).
 #[must_use]
-pub const fn on_off_label(enabled: bool) -> &'static str {
+pub(crate) const fn on_off_label(enabled: bool) -> &'static str {
     if enabled {
         "On"
     } else {
@@ -83,14 +83,14 @@ pub const fn on_off_label(enabled: bool) -> &'static str {
 
 /// Autoplay-next toggle label (issue #55).
 #[must_use]
-pub const fn autoplay_next_label(enabled: bool) -> &'static str {
+pub(crate) const fn autoplay_next_label(enabled: bool) -> &'static str {
     on_off_label(enabled)
 }
 
 /// Autoplay-next countdown label (issue #67): sanitized seconds,
 /// with `0` named honestly as the immediate legacy behaviour.
 #[must_use]
-pub fn autoplay_countdown_label(secs: u32) -> String {
+pub(crate) fn autoplay_countdown_label(secs: u32) -> String {
     let secs = sanitize_autoplay_countdown_secs(secs);
     if secs == 0 {
         "Immediate (0s)".to_string()
@@ -101,14 +101,14 @@ pub fn autoplay_countdown_label(secs: u32) -> String {
 
 /// Subtitle-size default label (issue #55), sanitized to `50..=300%`.
 #[must_use]
-pub fn subtitle_size_label(size: u32) -> String {
+pub(crate) fn subtitle_size_label(size: u32) -> String {
     format!("{}%", sanitize_subtitle_size(size))
 }
 
 /// Subtitle-delay default label (issue #55): snapped/clamped like
 /// the player UI (`0.0s`, `+0.5s`, `-1.0s`).
 #[must_use]
-pub fn subtitle_delay_label(secs: f64) -> String {
+pub(crate) fn subtitle_delay_label(secs: f64) -> String {
     format_subtitle_offset(secs)
 }
 /// Retained Playback + Subtitles panel (issue #80 B7f): every code

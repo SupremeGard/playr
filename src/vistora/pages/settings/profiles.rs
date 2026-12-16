@@ -26,7 +26,7 @@ pub(super) const PROFILES_HELP: &str = "Each profile keeps its own watch history
 /// reads its retained inputs and calls `profile_service` — this page never
 /// touches profile state or the filesystem.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ProfileAction {
+pub(crate) enum ProfileAction {
     /// Read the create inputs and create a profile.
     Create,
     /// Cycle the avatar choice for the next created profile.
@@ -57,11 +57,11 @@ pub enum ProfileAction {
     RemovePin,
 }
 /// Profile action callback (shell owns state and filesystem).
-pub type ProfileActionHandler = Rc<dyn Fn(ProfileAction, &mut Window, &mut App)>;
+pub(crate) type ProfileActionHandler = Rc<dyn Fn(ProfileAction, &mut Window, &mut App)>;
 
 /// Everything the Profiles section renders, bundled so the page signature
 /// stays readable (issue #57). All state is owned by the shell.
-pub struct ProfilesSection<'a> {
+pub(crate) struct ProfilesSection<'a> {
     /// Listed profiles, default first.
     pub profiles: &'a [Profile],
     /// Active profile slug (`""` for the default profile).

@@ -1,11 +1,11 @@
 //! Reusable VISTORA components. Value-like (`RenderOnce`/functions over
 //! DTOs); retained state (search input, scroll) lives in the owning view.
 
-pub mod collections;
-pub mod command_palette;
-pub mod filter_bar;
-pub mod poster_card;
-pub mod poster_row;
-pub mod sidebar;
-pub mod states;
-pub mod topbar;
+pub(crate) mod collections;
+pub(crate) mod command_palette;
+pub(crate) mod filter_bar;
+pub(crate) mod poster_card;
+pub(crate) mod poster_row;
+pub(crate) mod sidebar;
+pub(crate) mod states;
+pub(crate) mod topbar;

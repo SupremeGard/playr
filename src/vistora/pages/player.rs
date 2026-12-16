@@ -62,9 +62,9 @@ use crate::vistora::player_ui_state::{
 use crate::vistora::theme::PLAYER_BAR_SCRIM;
 
 /// Key context the shell binds player actions under (see module docs).
-pub const PLAYER_CONTEXT: &str = "VistoraPlayer";
+pub(crate) const PLAYER_CONTEXT: &str = "VistoraPlayer";
 /// Callback invoked for every [`PlayerCommand`] (owned by the shell).
-pub type PlayerHandler = Rc<dyn Fn(PlayerCommand, &mut Window, &mut App)>;
+pub(crate) type PlayerHandler = Rc<dyn Fn(PlayerCommand, &mut Window, &mut App)>;
 /// Fraction of the painted track at window x `x`, from the bounds slot
 /// captured at prepaint; `None` before the first paint.
 fn track_fraction(slot: &Rc<RefCell<Option<Bounds<Pixels>>>>, x: Pixels) -> Option<f32> {
@@ -968,7 +968,7 @@ fn right_controls(
 /// Render the embedded player: full-height video area (Back overlay,
 /// buffering spinner, or the not-embeddable empty state) over the transport
 /// bar. `video_slot` is the integrator's surface element, used as given.
-pub fn render(
+pub(crate) fn render(
     state: &PlayerUiState,
     video_slot: AnyElement,
     on_command: PlayerHandler,
@@ -1094,7 +1094,7 @@ const MINI_VIDEO_HEIGHT: f32 = 180.0;
 /// duplicated in its bar. Fullscreen is deliberately not offered
 /// here: the shell's OS-fullscreen layout is Player-page-only, so
 /// Expand (then Fullscreen there) is the path.
-pub fn render_mini(
+pub(crate) fn render_mini(
     state: &PlayerUiState,
     poster_path: Option<&std::path::Path>,
     video_slot: AnyElement,

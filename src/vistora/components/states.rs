@@ -9,7 +9,7 @@ use gpui_kit::component::{ActiveTheme as _, Icon};
 use gpui_kit::{div, AnyElement, App, IntoElement, ParentElement as _, Styled as _};
 
 /// Genuine loading indicator with the operation named.
-pub fn loading_state(what: &str, cx: &mut App) -> impl IntoElement {
+pub(crate) fn loading_state(what: &str, cx: &mut App) -> impl IntoElement {
     v_flex()
         .gap_3()
         .p_6()
@@ -27,7 +27,7 @@ pub fn loading_state(what: &str, cx: &mut App) -> impl IntoElement {
 /// the section title, a restrained caption, and neutral placeholder
 /// slabs. Slabs are visibly inert (no poster shapes implying data) and
 /// disappear once real rows arrive, so nothing is faked.
-pub fn skeleton_row(title: &str, count: usize, cx: &mut App) -> impl IntoElement {
+pub(crate) fn skeleton_row(title: &str, count: usize, cx: &mut App) -> impl IntoElement {
     let slab_bg = cx.theme().border;
     v_flex()
         .gap_3()
@@ -106,14 +106,14 @@ fn empty_panel(
 }
 
 /// Empty collection with the next useful action named.
-pub fn empty_state(title: &str, body: &str, cx: &mut App) -> impl IntoElement {
+pub(crate) fn empty_state(title: &str, body: &str, cx: &mut App) -> impl IntoElement {
     empty_panel(title, body, None, None, cx)
 }
 
 /// Empty collection with a muted object icon above the title and an
 /// optional action (e.g. a navigation button) below the body, inside
 /// the same panel chrome as [`empty_state`].
-pub fn empty_state_with_icon(
+pub(crate) fn empty_state_with_icon(
     title: &str,
     body: &str,
     icon: IconName,
@@ -124,7 +124,7 @@ pub fn empty_state_with_icon(
 }
 
 /// Recoverable error: what happened, and that retrying is safe.
-pub fn error_state(message: &str, cx: &mut App) -> impl IntoElement {
+pub(crate) fn error_state(message: &str, cx: &mut App) -> impl IntoElement {
     v_flex()
         .gap_2()
         .p_6()
@@ -151,7 +151,7 @@ pub fn error_state(message: &str, cx: &mut App) -> impl IntoElement {
 
 /// History load lifecycle.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum LoadState {
+pub(crate) enum LoadState {
     /// Still loading.
     Loading,
     /// Loaded (possibly empty).

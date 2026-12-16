@@ -27,7 +27,7 @@ pub(super) const STORAGE_HELP: &str = "Poster and backdrop artwork is cached in 
 /// Destructive actions are two-step: a `Begin*` shows the confirm
 /// panel, the matching `Confirm*` runs it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum StorageAction {
+pub(crate) enum StorageAction {
     /// Show the artwork-cache clear confirmation.
     BeginClearArtwork,
     /// Clear the artwork cache (confirmed).
@@ -54,7 +54,7 @@ pub enum StorageAction {
 /// Pending destructive-action confirmation shown by the Storage
 /// section (issue #68), mirroring the collection two-step delete.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum StorageConfirm {
+pub(crate) enum StorageConfirm {
     /// Artwork-cache clear awaiting confirmation.
     ClearArtwork,
     /// TVMaze-cache clear awaiting confirmation.
@@ -66,12 +66,12 @@ pub enum StorageConfirm {
 }
 
 /// Storage action callback (shell owns state and filesystem).
-pub type StorageActionHandler = Rc<dyn Fn(StorageAction, &mut Window, &mut App)>;
+pub(crate) type StorageActionHandler = Rc<dyn Fn(StorageAction, &mut Window, &mut App)>;
 
 /// Everything the Storage section renders, bundled like
 /// [`super::profiles::ProfilesSection`] (issue #68). All state is owned
 /// by the shell.
-pub struct StorageSection<'a> {
+pub(crate) struct StorageSection<'a> {
     /// Retained artwork-cap (MiB) field, saved with the settings form.
     pub cap_input: &'a Entity<InputState>,
     /// Retained backup destination/source path field (prefilled with

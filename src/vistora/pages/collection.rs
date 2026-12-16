@@ -272,7 +272,7 @@ fn delete_section(
     clippy::too_many_arguments,
     reason = "collection detail render takes the collection/members DTOs, rename/delete targets, rename input, watchlisted predicate, and open/watchlist-toggle/CollectionAction handlers directly from its single shell call site (app.rs page dispatch)"
 )]
-pub fn render(
+pub(crate) fn render(
     collection: Option<&Collection>,
     members: &[MediaRef],
     rename_target: Option<&str>,

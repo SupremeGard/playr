@@ -23,14 +23,10 @@ use crate::vistora::components::states::empty_state_with_icon;
 use crate::vistora::services::watchlist_service::WatchlistItem;
 use crate::vistora::services::{MediaKind, MediaRef};
 
-/// Remove-from-watchlist callback (kept for the shell's handler
-/// surface; the page itself removes via the card bookmark toggle).
-pub type RemoveHandler = Rc<dyn Fn(String, &mut Window, &mut App)>;
-
 /// Watchlist tab filter (B6 A20): the shell owns the session-only
 /// value; this page renders it and reports changes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum WatchlistTab {
+pub(crate) enum WatchlistTab {
     /// Stored insertion order.
     #[default]
     All,
@@ -41,7 +37,7 @@ pub enum WatchlistTab {
 }
 
 /// Tab-change callback (shell owns the [`WatchlistTab`] state).
-pub type SetTabHandler = Rc<dyn Fn(WatchlistTab, &mut Window, &mut App)>;
+pub(crate) type SetTabHandler = Rc<dyn Fn(WatchlistTab, &mut Window, &mut App)>;
 
 /// The saved items one tab shows. Pure (A20 rules): All keeps stored
 /// order; Movies keeps the structured [`MediaKind::Movie`] kind
@@ -51,7 +47,7 @@ pub type SetTabHandler = Rc<dyn Fn(WatchlistTab, &mut Window, &mut App)>;
 /// descending, stable for ties and for the `0` defaults of pre-B7d
 /// entries.
 #[must_use]
-pub fn visible_items(items: &[WatchlistItem], tab: WatchlistTab) -> Vec<WatchlistItem> {
+pub(crate) fn visible_items(items: &[WatchlistItem], tab: WatchlistTab) -> Vec<WatchlistItem> {
     match tab {
         WatchlistTab::All => items.to_vec(),
         WatchlistTab::Movies => items
@@ -113,7 +109,7 @@ fn tab_button(
     clippy::too_many_lines,
     reason = "one linear page (heading, tabs, cards, hint); splitting would scatter the tab state"
 )]
-pub fn render(
+pub(crate) fn render(
     items: &[MediaRef],
     tab: WatchlistTab,
     on_set_tab: &SetTabHandler,

@@ -45,13 +45,13 @@ use crate::vistora::services::catalog_service::{
 };
 
 /// Filter-change callback (shell owns the `CatalogFilters` state).
-pub type SetFiltersHandler = Rc<dyn Fn(CatalogFilters, &mut Window, &mut App)>;
+pub(crate) type SetFiltersHandler = Rc<dyn Fn(CatalogFilters, &mut Window, &mut App)>;
 
 /// Save-preset callback (shell persists the named snapshot; issue #61).
-pub type SavePresetHandler = Rc<dyn Fn(String, CatalogFilters, &mut Window, &mut App)>;
+pub(crate) type SavePresetHandler = Rc<dyn Fn(String, CatalogFilters, &mut Window, &mut App)>;
 
 /// Delete-preset callback (shell removes the named snapshot; issue #61).
-pub type DeletePresetHandler = Rc<dyn Fn(&str, &mut Window, &mut App)>;
+pub(crate) type DeletePresetHandler = Rc<dyn Fn(&str, &mut Window, &mut App)>;
 
 /// Page-supplied extras for the bar (issue #61): the genres present in
 /// the page's current items, the saved presets, and — only on pages
@@ -59,7 +59,7 @@ pub type DeletePresetHandler = Rc<dyn Fn(&str, &mut Window, &mut App)>;
 /// retained preset-name field plus save/delete callbacks. Search
 /// passes empty presets and no input/handlers, so no preset row
 /// renders there.
-pub struct FilterBarExtras<'a> {
+pub(crate) struct FilterBarExtras<'a> {
     /// Genres present in the page's current (unfiltered) items.
     pub available_genres: &'a [String],
     /// Saved filter presets, most recently saved first.
@@ -293,7 +293,7 @@ fn presets_row(
 /// the page offers presets), plus the optional search-within input
 /// row. Each button dispatches a whole modified [`CatalogFilters`]
 /// clone.
-pub fn filter_bar(
+pub(crate) fn filter_bar(
     filters: &CatalogFilters,
     on_set_filters: &SetFiltersHandler,
     prefix: &str,
