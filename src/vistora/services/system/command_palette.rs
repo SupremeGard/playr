@@ -24,9 +24,9 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
-use super::error::Result;
-use super::ProfileContext;
-use super::{profile_scoped_path, save_json_to};
+use super::super::error::Result;
+use super::super::ProfileContext;
+use super::super::{profile_scoped_path, save_json_to};
 use crate::history;
 use crate::vistora::navigation::Page;
 use crate::vistora::services::history_service::HistoryItem;
@@ -626,7 +626,7 @@ impl PaletteState {
 mod tests {
     use std::fs;
 
-    use super::super::{corrupt_backups, StateHomeGuard, STATE_HOME_ENV_LOCK};
+    use super::super::super::{corrupt_backups, StateHomeGuard, STATE_HOME_ENV_LOCK};
     use super::*;
     use crate::vistora::navigation::Page;
     use crate::vistora::services::history_service::HistoryItem;

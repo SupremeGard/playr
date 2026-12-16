@@ -13,12 +13,12 @@
 //! [`Visibility`] mode — lifts the denylisted/blank directions when
 //! it allows.
 
-use super::collections_service::Collection;
-use super::history_service::HistoryItem;
-use super::metadata_service::TmdbTitle;
-use super::ratings_service::RatingItem;
-use super::watchlist_service::WatchlistItem;
-use super::MediaRef;
+use super::super::collections_service::Collection;
+use super::super::history_service::HistoryItem;
+use super::super::metadata_service::TmdbTitle;
+use super::super::ratings_service::RatingItem;
+use super::super::watchlist_service::WatchlistItem;
+use super::super::MediaRef;
 
 /// Whether display moderation is enforced or the admin override
 /// lifts it: the semantic replacement for a bare `visibility.allows_override()`
@@ -244,7 +244,7 @@ pub(crate) fn visible_collections(
 
 #[cfg(test)]
 mod tests {
-    use super::super::MediaKind;
+    use super::super::super::MediaKind;
     use super::*;
 
     fn media_ref(title: &str, source_label: &str, overview: &str) -> MediaRef {

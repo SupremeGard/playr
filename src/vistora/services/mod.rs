@@ -6,14 +6,12 @@
 //! background executor and stay responsive.
 
 pub(crate) mod catalog;
-pub(crate) mod command_palette;
-pub(crate) mod diagnostics_service;
-pub(crate) mod error;
 pub(crate) mod library;
 pub(crate) mod metadata;
 pub(crate) mod personalization;
 pub(crate) mod playback;
 pub(crate) mod profile;
+pub(crate) mod system;
 #[cfg_attr(
     not(test),
     allow(
@@ -22,8 +20,6 @@ pub(crate) mod profile;
     )
 )]
 pub(crate) use library::library_service::index as library_index;
-pub(crate) mod report_service;
-pub(crate) mod visibility_service;
 
 pub(crate) use catalog::catalog_service;
 pub(crate) use catalog::query_translation;
@@ -47,6 +43,11 @@ pub(crate) use playback::subtitle_service;
 pub use profile::profile_service;
 pub(crate) use profile::settings_service;
 pub(crate) use profile::storage_service;
+pub(crate) use system::command_palette;
+pub(crate) use system::diagnostics_service;
+pub(crate) use system::error;
+pub(crate) use system::report_service;
+pub(crate) use system::visibility_service;
 pub(crate) mod dto;
 pub(crate) mod store;
 #[cfg(test)]

@@ -9,7 +9,7 @@
 
 use std::path::Path;
 
-use super::ProfileContext;
+use super::super::ProfileContext;
 use crate::embedded;
 use crate::player::Player;
 use crate::tools;
@@ -191,7 +191,7 @@ pub(crate) fn torrent_live_summary(
             |pct| {
                 format!(
                     "{pct}% ({})",
-                    super::storage_service::format_bytes(progress_bytes)
+                    super::super::storage_service::format_bytes(progress_bytes)
                 )
             },
         );
@@ -213,7 +213,7 @@ pub(crate) fn torrent_live_summary(
 /// the shared storage walker (issue #68), which additionally
 /// refuses a symlinked root.
 fn dir_total_bytes(dir: &Path) -> Option<u64> {
-    super::storage_service::dir_stats(dir).map(|(bytes, _files)| bytes)
+    super::super::storage_service::dir_stats(dir).map(|(bytes, _files)| bytes)
 }
 
 /// Adult-content blocking status line for display.
@@ -351,7 +351,7 @@ pub(crate) fn collect_with(
     let vpn_interfaces = embedded::list_interfaces();
     let vpn_connected = embedded::vpn_present(&vpn_interfaces, vpn_iface);
 
-    let tvmaze_stats = super::storage_service::matching_files_stats(
+    let tvmaze_stats = super::super::storage_service::matching_files_stats(
         &crate::tvmaze::cache_dir(),
         crate::tvmaze::is_episode_cache_file_name,
     );
@@ -367,12 +367,12 @@ pub(crate) fn collect_with(
         vpn_connected,
         vpn_interface: vpn_iface.map(ToString::to_string),
         history_file: ctx.history_path().display().to_string(),
-        library_dirs: super::library_service::directories_with(library_dirs)
+        library_dirs: super::super::library_service::directories_with(library_dirs)
             .iter()
             .map(|path| path.display().to_string())
             .collect(),
         moderation_status: adult_blocking_status(),
-        artwork_cache_bytes: dir_total_bytes(&super::artwork_service::cache_dir()),
+        artwork_cache_bytes: dir_total_bytes(&super::super::artwork_service::cache_dir()),
         webview_status: webview_status_line(webview_outcome, std::env::consts::OS),
         torrent_compiled_in: cfg!(feature = "embedded-torrent"),
         torrent_status: torrent_status_line(cfg!(feature = "embedded-torrent"), torrent_summary),
@@ -380,7 +380,7 @@ pub(crate) fn collect_with(
         tvmaze_cache_files: tvmaze_stats.map(|(_bytes, files)| files),
         tools_cache_bytes: dir_total_bytes(&crate::tools::default_tools_dir()),
         verdict_cache_entries: crate::moderation::verdict_cache_len(),
-        watchlist_file: super::watchlist_service::watchlist_path_for_profile(ctx.slug())
+        watchlist_file: super::super::watchlist_service::watchlist_path_for_profile(ctx.slug())
             .display()
             .to_string(),
     }

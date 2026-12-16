@@ -16,7 +16,7 @@ use std::fs::OpenOptions;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
-use super::error::{Result, ServiceError};
+use super::super::error::{Result, ServiceError};
 use crate::history;
 
 /// The reports file for this process, next to the canonical watch
