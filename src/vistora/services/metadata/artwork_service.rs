@@ -120,13 +120,23 @@ const MIN_EVICTION_AGE: Duration = Duration::from_hours(24);
 /// `<temp_dir>/playr/artwork` (mirrors the `history::history_path`
 /// fallback style). Per the XDG spec a relative `XDG_CACHE_HOME` is
 /// invalid and ignored.
+///
+/// Resolved once per process on first use and immutable thereafter
+/// (issue #85): this runs on render and background paths alike, so a
+/// per-call env read could flip the cache mid-session if the vars
+/// were mutated concurrently.
 #[must_use]
 pub(crate) fn cache_dir() -> PathBuf {
-    resolve_cache_dir(
-        env::var_os("XDG_CACHE_HOME").map(PathBuf::from),
-        env::var_os("HOME").map(PathBuf::from),
-        &env::temp_dir(),
-    )
+    static CACHE_DIR: OnceLock<PathBuf> = OnceLock::new();
+    CACHE_DIR
+        .get_or_init(|| {
+            resolve_cache_dir(
+                env::var_os("XDG_CACHE_HOME").map(PathBuf::from),
+                env::var_os("HOME").map(PathBuf::from),
+                &env::temp_dir(),
+            )
+        })
+        .clone()
 }
 
 /// Pure cache-directory resolution behind [`cache_dir`], split out so the

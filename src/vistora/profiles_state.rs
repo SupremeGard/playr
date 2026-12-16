@@ -193,7 +193,7 @@ impl BootPlan {
                     self.fallback_slug.as_deref(),
                 )
             },
-            |ctx| ctx.state_dir(),
+            super::services::dto::ProfileContext::state_dir,
         )
     }
 

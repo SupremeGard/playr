@@ -73,7 +73,6 @@ use super::services::playback_service::{PlayRequest, PlaybackEvent};
 use super::services::profile_service::{self, Avatar, PinStatus, PinVerify, Profile};
 use super::services::ratings_service::{self, RatingValue};
 use super::services::remux_service;
-use super::services::report_service;
 use super::services::search_recents;
 use super::services::settings_service::{self, UserSettings};
 use super::services::storage_service;
