@@ -22,7 +22,7 @@ spawning (yt-dlp/player/ffmpeg) and filesystem walks all block the caller.
 | `library.rs` | `directories()` (`--library`/`PLAYR_LIBRARY`/`~/Videos|Movies|Downloads`), filename scoring walk | filesystem |
 | `history.rs` | JSON dedup history, `latest()`, resume positions, subtitle prefs | filesystem (tiny) |
 | `tvmaze.rs` | show/episode metadata, season rollover for `--next`, 7-day disk cache | network (cached) |
-| `embedded.rs` | librqbit magnet playback over a localhost range server; **VPN fail-closed gate `ensure_vpn`** | network+process, owns a tokio runtime |
+| `embedded.rs` + `embedded/` submodules | librqbit magnet playback over a localhost range server; **VPN fail-closed gate `ensure_vpn`** (split into magnet/VPN/pick/range/session/subtitle-pick modules) | network+process, owns a tokio runtime |
 | `player.rs` | `Player::parse/build*/play*` (VLC/mpv), mpv-IPC position capture | process (blocks until exit) |
 | `ytdlp.rs` / `tools.rs` | yt-dlp probe/fetch/download; managed checksum-verified tool copies | process+network |
 | `run.rs` | CLI orchestration (`run(cli)`), the only sanctioned playback path today | everything |

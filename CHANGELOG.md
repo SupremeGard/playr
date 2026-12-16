@@ -128,6 +128,13 @@ Cargo's 0.x semantics: a minor bump may break the library API.
   get chapter ticks, a chapter list, and prev/next-chapter buttons;
   and A–B loop markers work on any embedded stream.
 
+### Changed
+
+- Split `src/embedded.rs` into focused submodules under `src/embedded/`
+  (`magnet.rs`, `vpn.rs`, `pick.rs`, `range.rs`, `session.rs`,
+  `subtitle_pick.rs`, plus `subtitle.rs`), keeping the
+  `crate::embedded::*` re-exports and behaviour unchanged.
+
 ## [1.9.0] - 2026-12-13
 
 ### Added

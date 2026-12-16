@@ -463,6 +463,7 @@ src/
 ├── release.rs   release-name parser: clean title, year, season/episode, quality
 ├── search.rs    title search fallback: archive.org query, ranking, best file / magnet resolution
 ├── embedded.rs  magnet playback: librqbit session, VPN gate, localhost range server, subtitles
+│                (split into embedded/{magnet,vpn,pick,range,session,subtitle_pick,subtitle}.rs)
 ├── tools.rs     managed yt-dlp copies: pinned releases, checksum-verified provisioning
 ├── history.rs   watch history: JSON state, dedup, next-episode derivation
 ├── tvmaze.rs    TVMaze episode metadata: season rollover for --next
