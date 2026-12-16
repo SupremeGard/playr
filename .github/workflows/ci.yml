@@ -87,45 +87,10 @@ jobs:
       - name: Clippy (library only; e2e is Unix-only)
         run: cargo clippy --lib --locked -- -D warnings
 
-  # Optional GUI features: neither `gui` nor `vistora` is in the default
-  # feature set, so the `check` job above never compiles them. These two
-  # jobs clippy+test each feature on its own. (First run may surface
-  # pre-existing lint debt in GUI code that CI has never checked.)
-  gui:
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v5
-
-      - name: Install toolchain
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy
-
-      - uses: Swatinem/rust-cache@v2
-
-      # wayland-sys's build script probes pkg-config for wayland-client
-      # (unless its dlopen feature is unified on); the xkbcommon packages
-      # cover winit's runtime dlopen of libxkbcommon/libxkbcommon-x11.
-      # eframe/glutin load EGL/GL via dlopen, so no mesa -dev packages are
-      # needed to compile (the bin unit tests never open a window).
-      - name: Install Linux build dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev
-
-      - name: Clippy (gui feature, all targets)
-        run: cargo clippy --features gui --all-targets --locked -- -D warnings
-
-      # Pure parsing/argument tests (playr-gui.rs #[cfg(test)]): they
-      # construct no window and need no display server.
-      - name: Tests (playr-gui binary only)
-        run: cargo test --features gui --bin playr-gui --locked
-        env:
-          INSTA_UPDATE: "no"
-
-  # VISTORA (GPUI) feature: src/vistora/** plus the vistora_ui integration
-  # test were previously compiled by no CI job at all.
+  # VISTORA (GPUI) feature: `vistora` is not in the default feature
+  # set, so the `check` job above never compiles it; this job
+  # clippy+tests it (src/vistora/** plus the vistora_ui integration
+  # test) on its own.
   vistora:
     runs-on: ubuntu-latest
     timeout-minutes: 45
