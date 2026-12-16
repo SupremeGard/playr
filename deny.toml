@@ -1,0 +1,89 @@
+# cargo-deny policy for playr (issue #108).
+#
+# Baseline is the committed Cargo.lock (1131 packages, all features).
+# This file gates *new* dependencies; it does not upgrade anything.
+# Exact pins documented in Cargo.toml (librqbit, gpui-kit, argon2, ...)
+# stay as they are — see docs/dependencies.md for the upgrade process.
+#
+# Exceptions must be narrow (one advisory / one crate), carry a reason
+# citing an issue, and have an expiry date. Blanket ignores are not
+# accepted here.
+
+[advisories]
+# Vulnerability advisories always fail (there is no "warn" level for
+# them in cargo-deny >= 0.18). Yanked versions fail too; to keep a
+# yanked crate that has no replacement, add a dated ignore below.
+yanked = "deny"
+# Unmaintained/unsound advisories fail for direct dependencies;
+# transitive-only hits are reported via the ignore list process.
+unmaintained = "workspace"
+unsound = "workspace"
+# Entries: { id = "RUSTSEC-...", reason = "... (issue #NNN)", expiry = "YYYY-MM-DD" }
+# The three ignores below are the complete set of vulnerability
+# advisories matching the baseline lockfile when this gate landed
+# (2026-12-16; `cargo deny check` otherwise reported exactly these).
+# Each expires 2027-06-16: on expiry the advisory fails CI again
+# until it is fixed or the exception is re-justified in a new issue.
+ignore = [
+    # quick-xml 0.37.5 arrives via librqbit-upnp 1.0.0, which requires
+    # quick-xml ^0.37.1; the fix (>= 0.41.0) needs a librqbit upgrade
+    # past the pinned =8.1.1, which is out of scope for #108.
+    { id = "RUSTSEC-2026-0194", reason = "quick-xml 0.37.5 via pinned librqbit =8.1.1 (librqbit-upnp requires ^0.37.1); fix needs >=0.41.0, tracked in https://github.com/SupremeGard/playr/issues/108", expiry = "2027-06-16" },
+    { id = "RUSTSEC-2026-0195", reason = "quick-xml 0.37.5 via pinned librqbit =8.1.1 (librqbit-upnp requires ^0.37.1); fix needs >=0.41.0, tracked in https://github.com/SupremeGard/playr/issues/108", expiry = "2027-06-16" },
+    # url 2.5.4 is lock-pinned (see Cargo.toml: newest release under
+    # the former 1.85 MSRV floor). The >= 2.5.9 fix must land as its
+    # own targeted, MSRV-verified update, not in the #108 baseline.
+    { id = "RUSTSEC-2026-0592", reason = "url 2.5.4 lock-pinned per Cargo.toml MSRV history; >=2.5.9 fix tracked in https://github.com/SupremeGard/playr/issues/108", expiry = "2027-06-16" },
+]
+
+[licenses]
+confidence-threshold = 0.8
+allow = [
+    # Core set already in the tree when this policy was written.
+    "MIT",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "Unicode-3.0",
+    "Zlib",
+    "MPL-2.0",
+    # Also present as the sole or AND-required license in the current
+    # lockfile (enumerated from `cargo metadata --all-features`):
+    # 0BSD (enum-iterator), BSL-1.0 (clipboard-win, error-code, xxhash-rust),
+    # CC0-1.0 (hexf-parse, notify, tiny-keccak),
+    # CDLA-Permissive-2.0 (webpki-roots data),
+    # OFL-1.1 + Ubuntu-font-1.0 (epaint_default_fonts font data).
+    # NCSA is deliberately absent: its only lockfile crate is
+    # libfuzzer-sys (via rav1e's fuzz target), which cargo-deny's
+    # pruned graph does not reach. If it ever enters the checked
+    # graph, add a crate-scoped `exceptions` entry for it then.
+    "0BSD",
+    "BSL-1.0",
+    "CC0-1.0",
+    "CDLA-Permissive-2.0",
+    "OFL-1.1",
+    "Ubuntu-font-1.0",
+]
+# Anything not listed above is denied by default. Licenses that only
+# appear on the non-chosen side of an "OR" in the current lockfile
+# (Unlicense, MIT-0, LGPL-2.1-or-later, GPL-2.0-only) are deliberately
+# NOT allowed here.
+
+[bans]
+# Duplicate versions are warned, not denied: Cargo.toml already allows
+# clippy's multiple_crate_versions because duplicates come from
+# proc-macros (syn/thiserror-impl) and platform crates (windows-*,
+# getrandom, hashbrown), not from direct dependencies. `cargo tree
+# --duplicates` is the triage tool; promote a specific crate to
+# deny-multiple-versions here when it becomes fixable.
+multiple-versions = "warn"
+wildcards = "deny"
+
+[sources]
+# crates.io only: every package in Cargo.lock currently resolves to
+# registry+https://github.com/rust-lang/crates.io-index.
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]

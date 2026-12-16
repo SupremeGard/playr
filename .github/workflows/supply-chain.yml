@@ -1,0 +1,61 @@
+name: supply-chain
+
+# Issue #108: supply-chain gates, separate from ci.yml so the weekly
+# advisory scan runs without code pushes and ci.yml jobs stay untouched.
+# Policy lives in deny.toml (cargo-deny); see docs/dependencies.md.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    # Weekly advisory scan (Mondays 06:00 UTC) so new RustSec
+    # advisories surface between code pushes.
+    - cron: "0 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  deny:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+
+      # Pinned major (@v2); the action image pins cargo-deny 0.22.x
+      # and runs `cargo deny check --all-features` against deny.toml.
+      # No rust-version override: the image's cargo (1.85) only gathers
+      # graph metadata, which was verified to parse this workspace
+      # (rust-version 1.100) with `cargo +1.85 metadata --locked
+      # --all-features` when this job was introduced.
+      - name: cargo-deny (advisories, licenses, bans, sources)
+        uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          log-level: warn
+          arguments: --all-features
+
+  machete:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Install cargo-machete (pinned)
+        run: cargo install cargo-machete --locked --version 0.10.1
+
+      # Blocking from day one: at introduction (2026-12-16) cargo
+      # machete 0.10.1 reported no unused dependencies on this tree.
+      # A future finding means a dependency is genuinely unused (or a
+      # macro-only use machete cannot see) — triage it in the PR.
+      - name: Unused dependencies (cargo-machete)
+        run: cargo machete

@@ -422,6 +422,9 @@ cargo clippy --all-targets -- -D warnings
 cargo test
 RUSTDOCFLAGS="-D warnings" cargo doc --no-deps
 python3 scripts/size-budget.py
+cargo deny check        # advisories, licenses, bans, sources (deny.toml)
+cargo machete           # unused direct dependencies
+cargo tree --duplicates # duplicate-version triage
 ```
 
 `python3 scripts/size-budget.py` enforces the checked-in size-budget ratchet
@@ -432,6 +435,21 @@ under 2 seconds without building Rust. Run
 split lands (existing issue numbers are preserved); entries that shrink below
 budget are reported as stale so they can be deleted. The tiny stdlib parser
 self-tests run with `python3 scripts/test_size_budget.py`.
+
+The supply-chain gates (`cargo install cargo-deny cargo-machete` to get the
+tools) check the committed `Cargo.lock` against `deny.toml`: RustSec
+advisories denied, licenses allow-listed as enumerated from the
+lockfile when the policy was introduced (everything else denied by
+default), wildcard
+versions and non-crates.io sources denied, and duplicate crate versions
+warned (they come from proc-macros and platform crates — see the
+`multiple_crate_versions` rationale in `Cargo.toml`). CI runs both tools in
+`.github/workflows/supply-chain.yml` on push and pull requests, plus a
+weekly scheduled `cargo deny` run so new advisories surface without a code
+push. `cargo machete` is blocking: it reported no unused dependencies when
+introduced. The exact version pins in `Cargo.toml`, the dated advisory
+exceptions in `deny.toml`, and how to propose a dependency upgrade are
+documented in [docs/dependencies.md](docs/dependencies.md).
 
 The test suite (run counts at time of writing, @`c0fe946`) is about 414
 default library tests in `src/` (excluding `src/vistora/` and `src/bin/`;
