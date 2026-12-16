@@ -49,6 +49,13 @@ Cargo's 0.x semantics: a minor bump may break the library API.
   `media_ref`, `nfo`, `index`); `library_index` is re-exported from there
   and every `services::library_service::*` path is unchanged. No behaviour
   change.
+- Split `tests/cli.rs` (3,119 lines, 94 end-to-end tests) into one
+  integration-test binary with a harness root (`tests/cli.rs`, now
+  module declarations only) and area modules under `tests/cli/`
+  (`common`, `classify`, `play`, `find`, `download`, `serve`,
+  `history`, `setup_doctor`, `moderation`, `library`). Test-only
+  change: the same 94 tests keep their names (now under their area
+  module), no snapshots moved or changed, and no behaviour change.
 
 ### Added
 
