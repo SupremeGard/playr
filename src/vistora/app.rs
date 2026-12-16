@@ -38,11 +38,6 @@ use super::navigation::{
     PlayerVolumeDown, PlayerVolumeUp, Quit, ToggleSidebar,
 };
 use super::pages;
-use super::pages::player::{
-    ab_loop_js, next_subtitle_offset, next_subtitle_size, percent_seek_target, reduce_seek_drag,
-    seek_controls_enabled, volume_after_step, ChapterUi, PlayerCommand, PlayerUiState,
-    SeekDragEvent, SeekDragOutcome,
-};
 use super::pages::search::SearchState;
 use super::palette_state::PaletteShellState;
 use super::player_shell_state::{
@@ -51,6 +46,11 @@ use super::player_shell_state::{
     ChromePhase, PlayerShellState, UpNextArm,
 };
 use super::player_snapshot::{parse_player_snapshot, PlayerSnapshot};
+use super::player_ui_state::{
+    ab_loop_js, next_subtitle_offset, next_subtitle_size, percent_seek_target, reduce_seek_drag,
+    seek_controls_enabled, volume_after_step, ChapterUi, PlayerCommand, PlayerUiState,
+    SeekDragEvent, SeekDragOutcome,
+};
 use super::profiles_state::{BootPlan, ProfilesState};
 use super::search_state::{
     run_title_search, visible_indexed_outcome, SearchApplied, ShellSearchState,
@@ -7491,7 +7491,7 @@ mod tests {
         use super::{apply_seek_drag, SeekDragEvent};
         // Disabled (unknown duration): any drag is dropped.
         let mut ui = PlayerUiState {
-            seek_drag: Some(crate::vistora::pages::player::SeekDragState {
+            seek_drag: Some(crate::vistora::player_ui_state::SeekDragState {
                 down_fraction: 0.25,
                 preview_fraction: Some(0.5),
             }),

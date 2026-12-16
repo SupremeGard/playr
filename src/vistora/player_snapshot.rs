@@ -4,7 +4,7 @@
 
 use std::time::{Duration, Instant};
 
-use super::pages::player::{clamp_speed, PlayerUiState};
+use super::player_ui_state::{clamp_speed, PlayerUiState};
 use super::services::playback_decision::{self, FallbackReason, MediaErrorKind};
 
 /// The activity instant implied by a JS-reported idle duration:

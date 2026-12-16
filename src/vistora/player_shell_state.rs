@@ -14,15 +14,15 @@ use super::app::{
 };
 use super::details_state::EpisodesState;
 use super::navigation::Page;
-use super::pages::player::{
-    next_audio_track, next_speed, next_subtitle_offset, next_subtitle_size, PlayerCommand,
-    PlayerUiState, UpNextCard,
-};
 use super::player_snapshot::{
     command_should_fire, debounce_allows, error_surface_for, fold_page_activity, ipc_recent,
     reconcile_player_snapshot_fields, snapshot_has_no_video, snapshot_is_empty, ErrorSurface,
     PlayerSnapshot, IPC_KIND_BACK, IPC_KIND_FULLSCREEN, IPC_KIND_NEXT_EPISODE,
     IPC_KIND_PREV_EPISODE, IPC_KIND_SPEED_CYCLE,
+};
+use super::player_ui_state::{
+    next_audio_track, next_speed, next_subtitle_offset, next_subtitle_size, PlayerCommand,
+    PlayerUiState, UpNextCard,
 };
 use super::services::diagnostics_service;
 use super::services::episode_service::{self, SeriesEpisodes};

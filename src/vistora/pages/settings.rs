@@ -36,7 +36,7 @@ use gpui_kit::{
 
 use crate::vistora::components::sidebar::SelectHandler;
 use crate::vistora::navigation::Page;
-use crate::vistora::pages::player::format_subtitle_offset;
+use crate::vistora::player_ui_state::format_subtitle_offset;
 use crate::vistora::services::artwork_service;
 use crate::vistora::services::diagnostics_service::{adult_blocking_status, Diagnostics};
 use crate::vistora::services::profile_service::{Avatar, PinStatus, Profile};

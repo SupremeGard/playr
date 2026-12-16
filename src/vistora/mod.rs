@@ -16,6 +16,7 @@ pub mod pages;
 pub mod palette_state;
 pub mod player_shell_state;
 pub mod player_snapshot;
+pub mod player_ui_state;
 pub mod profiles_state;
 pub mod search_state;
 pub mod services;
