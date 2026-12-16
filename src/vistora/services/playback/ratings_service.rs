@@ -11,9 +11,9 @@
 //! evidence even when no loaded pool ref matches it later; Home may
 //! still enrich an empty genre list from a pool ref.
 //!
-//! Persistence mirrors `watchlist_service` (issue #51): atomic writes
-//! via `util::atomic_write_unique`, corrupt-file quarantine via
-//! `history::quarantine_corrupt`, profile-symlink containment on
+//! Persistence mirrors `watchlist_service` (issue #51) via the shared
+//! store helpers (`services::store`): atomic writes, corrupt-file
+//! quarantine, profile-symlink containment on
 //! every save, and the bounds below (at most [`MAX_RATINGS`]
 //! ratings, ids capped at [`MAX_RATING_ID_CHARS`] chars, genres
 //! deduped/capped at [`MAX_RATING_GENRES`]).
@@ -24,8 +24,7 @@ use super::super::MediaRef;
 use super::super::ProfileContext;
 use super::super::error::{Result, ServiceError};
 use super::super::{MediaKind, kind_label_for};
-use super::super::{profile_scoped_path, save_json_to};
-use crate::history;
+use super::super::{guarded_profile_path, load_json_from, profile_scoped_path, save_json_array_to};
 
 /// Ratings file name, beside the history/watchlist files.
 pub(crate) const RATINGS_FILE: &str = "vistora-ratings.json";
@@ -220,38 +219,28 @@ pub(crate) fn ratings_path_for_profile(profile: Option<&str>) -> PathBuf {
 /// (issue #51 front-door guard, mirroring `watchlist_service::list`).
 #[must_use]
 pub(crate) fn list(ctx: &ProfileContext) -> Vec<RatingItem> {
-    let path = ctx.path(RATINGS_FILE);
-    if crate::history::validate_profile_containment(&path).is_err() {
+    let Ok(path) = guarded_profile_path(ctx, RATINGS_FILE) else {
         return Vec::new();
-    }
+    };
     list_from(&path)
 }
 
 /// Load the ratings at `path`; see [`list`] for the fallback rules.
 ///
 /// A file that exists but is unparseable (invalid UTF-8/JSON or a
-/// non-array top level) is quarantined once via
-/// `history::quarantine_corrupt`; individually bad entries are
-/// skipped/sanitized by [`sanitize_loaded`] without quarantining.
+/// non-array top level) is quarantined once via the shared store
+/// loader; individually bad entries are skipped/sanitized by
+/// [`sanitize_loaded`] without quarantining.
 fn list_from(path: &Path) -> Vec<RatingItem> {
-    use std::fs;
-    match fs::read_to_string(path) {
-        Ok(text) => {
-            if let Ok(serde_json::Value::Array(rows)) =
-                serde_json::from_str::<serde_json::Value>(&text)
-            {
-                sanitize_loaded(rows.iter().filter_map(from_json).collect())
-            } else {
-                crate::history::quarantine_corrupt(path);
-                Vec::new()
-            }
-        }
-        Err(error) if error.kind() == std::io::ErrorKind::InvalidData => {
-            crate::history::quarantine_corrupt(path);
-            Vec::new()
-        }
-        Err(_) => Vec::new(),
-    }
+    load_json_from(path, decode_loaded).unwrap_or_default()
+}
+
+/// The accepted shape for the shared store loader: a JSON array
+/// whose well-formed rows decode via [`from_json`] and are then
+/// bounded by [`sanitize_loaded`].
+fn decode_loaded(value: &serde_json::Value) -> Option<Vec<RatingItem>> {
+    let rows = value.as_array()?;
+    Some(sanitize_loaded(rows.iter().filter_map(from_json).collect()))
 }
 
 fn from_json(value: &serde_json::Value) -> Option<RatingItem> {
@@ -367,19 +356,14 @@ fn validate_rating_id(raw: &str) -> Result<String> {
 /// issue #51); a symlinked `profiles/<slug>` ancestor of `path` is
 /// rejected before any directory creation or write.
 fn save_to(path: &Path, items: &[RatingItem]) -> Result<()> {
-    save_json_to(
-        path,
-        &serde_json::Value::Array(items.iter().map(to_json).collect()),
-        crate::util::FileMode::User,
-    )
+    save_json_array_to(path, items.iter().map(to_json))
 }
 
 /// The fail-closed mutation gate (issue #51, mirroring the collections
 /// save refusal): a failed containment check refuses before any
 /// load-modify-write.
 fn with_mutation_path<T>(ctx: &ProfileContext, f: impl FnOnce(&Path) -> Result<T>) -> Result<T> {
-    let path = ctx.path(RATINGS_FILE);
-    history::validate_profile_containment(&path).map_err(ServiceError::Containment)?;
+    let path = guarded_profile_path(ctx, RATINGS_FILE)?;
     f(&path)
 }
 

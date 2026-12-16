@@ -4,7 +4,6 @@
 //! (`<state-home>/playr/vistora-watchlist.json`), written atomically via a
 //! sibling temp file + rename, mirroring `history::save`.
 
-use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -14,8 +13,7 @@ use super::super::MediaRef;
 use super::super::ProfileContext;
 use super::super::error::Result;
 use super::super::{MediaKind, kind_label_for};
-use super::super::{profile_scoped_path, save_json_to};
-use crate::history;
+use super::super::{guarded_profile_path, load_json_from, profile_scoped_path, save_json_array_to};
 
 /// Watchlist file name, beside the history/ratings files.
 const FILE_NAME: &str = "vistora-watchlist.json";
@@ -89,40 +87,33 @@ pub(crate) fn watchlist_path_for_profile(profile: Option<&str>) -> PathBuf {
 /// Load the watchlist for `ctx`'s profile; a missing/corrupt file
 /// loads as empty.
 ///
-/// A file that exists but is unparseable (invalid UTF-8/JSON or a
-/// non-array top level) is quarantined once via
-/// `history::quarantine_corrupt` before the empty list is returned, so
-/// the next save cannot destroy the only copy; a missing or otherwise
-/// unreadable file quarantines nothing.
+/// Issue #51 front-door guard (in the shared store loader): a
+/// symlinked profile dir loads nothing (never the default profile's
+/// watchlist through the tolerant path helpers); `save` surfaces
+/// the matching error. A file that exists but is unparseable
+/// (invalid UTF-8/JSON or a non-array top level) is quarantined
+/// once before the empty list is returned, so the next save cannot
+/// destroy the only copy; a missing or otherwise unreadable file
+/// quarantines nothing.
 #[must_use]
 pub(crate) fn list(ctx: &ProfileContext) -> Vec<WatchlistItem> {
-    // Issue #51 front-door guard: a symlinked profile dir loads
-    // nothing (never the default profile's watchlist through the
-    // tolerant path helpers); `save` surfaces the matching error.
-    let path = ctx.path(FILE_NAME);
-    if history::validate_profile_containment(&path).is_err() {
+    let Ok(path) = guarded_profile_path(ctx, FILE_NAME) else {
         return Vec::new();
-    }
+    };
     list_from(&path)
 }
 
 /// Load the watchlist at `path`; see [`list`] for the fallback rules.
 fn list_from(path: &Path) -> Vec<WatchlistItem> {
-    match fs::read_to_string(path) {
-        Ok(text) => {
-            if let Ok(Value::Array(rows)) = serde_json::from_str::<Value>(&text) {
-                rows.iter().filter_map(from_json).collect()
-            } else {
-                history::quarantine_corrupt(path);
-                Vec::new()
-            }
-        }
-        Err(error) if error.kind() == std::io::ErrorKind::InvalidData => {
-            history::quarantine_corrupt(path);
-            Vec::new()
-        }
-        Err(_) => Vec::new(),
-    }
+    load_json_from(path, decode_loaded).unwrap_or_default()
+}
+
+/// The accepted shape for [`load_json_from`]: a JSON array whose
+/// well-formed rows decode via [`from_json`] (bad rows are skipped
+/// without quarantining the file).
+fn decode_loaded(value: &Value) -> Option<Vec<WatchlistItem>> {
+    let rows = value.as_array()?;
+    Some(rows.iter().filter_map(from_json).collect())
 }
 
 fn from_json(value: &Value) -> Option<WatchlistItem> {
@@ -204,15 +195,7 @@ fn save(ctx: &ProfileContext, items: &[WatchlistItem]) -> Result<()> {
 /// `profiles/<slug>` ancestor of `path` is rejected before any
 /// directory creation or write.
 fn save_to(path: &Path, items: &[WatchlistItem]) -> Result<()> {
-    // Building the value is pure, so building it before the shared
-    // containment check in `save_json_to` (issue #51: reject a
-    // symlinked `profiles/<slug>` ancestor before creating or
-    // writing anything under it) changes nothing observable.
-    save_json_to(
-        path,
-        &Value::Array(items.iter().map(to_json).collect()),
-        crate::util::FileMode::User,
-    )
+    save_json_array_to(path, items.iter().map(to_json))
 }
 
 #[cfg(test)]
@@ -222,6 +205,7 @@ mod tests {
     use super::super::super::error::ServiceError;
     use super::super::super::{STATE_HOME_ENV_LOCK, StateHomeGuard, corrupt_backups};
     use super::*;
+    use crate::history;
 
     #[test]
     fn list_from_quarantines_garbage_file_once_and_returns_empty() {

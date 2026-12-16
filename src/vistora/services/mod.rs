@@ -52,7 +52,7 @@ pub(crate) use playback::subtitle_service;
 pub use profile::profile_service;
 pub(crate) use profile::settings_service;
 pub(crate) use profile::storage_service;
-pub(crate) use store::save_json_to;
+pub(crate) use store::{guarded_profile_path, load_json_from, save_json_array_to, save_json_to};
 pub(crate) use system::command_palette;
 pub(crate) use system::diagnostics_service;
 pub(crate) use system::error;

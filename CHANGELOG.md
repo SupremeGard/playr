@@ -34,6 +34,18 @@ Cargo's 0.x semantics: a minor bump may break the library API.
 
 ### Changed
 
+- Deduplicated the profile-scoped JSON store boilerplate across the
+  Vistora services (issue #89): watchlist, collections, ratings,
+  search recents, command-palette recents, and the library index now
+  load/save through the shared `services::store` helpers
+  (`load_json_from`, `guarded_profile_path`, `save_json_array_to`
+  alongside the existing `save_json_to`), which own path
+  containment, atomic writes, and corrupt-file quarantine. Each
+  service keeps only its JSON shape/decode and sanitizers: public
+  APIs, file names, on-disk JSON, and corruption behaviour
+  (exists-but-unparseable quarantined once to `.corrupt-<unix>.bak`,
+  missing/unreadable loads empty) are unchanged. Internal refactor;
+  no persisted format change.
 - Finished the `MediaKind` migration in Vistora (issue #90): runtime
   logic (watchlist tabs, history resume grouping, recommender
   same-kind scoring and episode gates, Home enrichment) now matches

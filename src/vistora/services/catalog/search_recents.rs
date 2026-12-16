@@ -6,15 +6,13 @@
 //! [`MAX_RECENTS`]. Written atomically via a sibling temp file + rename,
 //! mirroring `watchlist_service::save`.
 
-use std::fs;
 use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
 use super::super::ProfileContext;
 use super::super::error::Result;
-use super::super::{profile_scoped_path, save_json_to};
-use crate::history;
+use super::super::{guarded_profile_path, load_json_from, profile_scoped_path, save_json_array_to};
 
 /// Maximum number of recorded queries kept (most recent survive).
 pub(crate) const MAX_RECENTS: usize = 20;
@@ -39,43 +37,35 @@ pub(crate) fn recents_path_for_profile(profile: Option<&str>) -> PathBuf {
 /// missing/corrupt file loads as empty.
 #[must_use]
 pub(crate) fn list(ctx: &ProfileContext) -> Vec<String> {
-    let path = ctx.path(FILE_NAME);
-    if history::validate_profile_containment(&path).is_err() {
+    let Ok(path) = guarded_profile_path(ctx, FILE_NAME) else {
         return Vec::new();
-    }
+    };
     list_from(&path)
 }
 
 /// Load the recorded queries at `path`; see [`list`] for the fallback rules.
 ///
 /// A file that exists but is unparseable (invalid UTF-8/JSON or a
-/// non-array top level) is quarantined once via
-/// [`history::quarantine_corrupt`] before the empty list is returned, so
-/// the next [`save`] cannot destroy the only copy; a missing or otherwise
-/// unreadable file quarantines nothing. Individually bad entries
-/// (non-strings, blanks, case-insensitive duplicates past the first) are
+/// non-array top level) is quarantined once via the shared store
+/// loader before the empty list is returned, so the next [`save`]
+/// cannot destroy the only copy; a missing or otherwise unreadable
+/// file quarantines nothing. Individually bad entries (non-strings,
+/// blanks, case-insensitive duplicates past the first) are
 /// skipped/deduplicated by [`sanitize`] without quarantining.
 fn list_from(path: &Path) -> Vec<String> {
-    match fs::read_to_string(path) {
-        Ok(text) => {
-            if let Ok(Value::Array(rows)) = serde_json::from_str::<Value>(&text) {
-                let raw: Vec<String> = rows
-                    .iter()
-                    .filter_map(Value::as_str)
-                    .map(ToString::to_string)
-                    .collect();
-                sanitize(&raw)
-            } else {
-                history::quarantine_corrupt(path);
-                Vec::new()
-            }
-        }
-        Err(error) if error.kind() == std::io::ErrorKind::InvalidData => {
-            history::quarantine_corrupt(path);
-            Vec::new()
-        }
-        Err(_) => Vec::new(),
-    }
+    load_json_from(path, decode_loaded).unwrap_or_default()
+}
+
+/// The accepted shape for the shared store loader: a JSON array of
+/// strings, sanitized by [`sanitize`] (non-string rows skipped).
+fn decode_loaded(value: &Value) -> Option<Vec<String>> {
+    let rows = value.as_array()?;
+    let raw: Vec<String> = rows
+        .iter()
+        .filter_map(Value::as_str)
+        .map(ToString::to_string)
+        .collect();
+    Some(sanitize(&raw))
 }
 
 /// Record `query` at the front of `recents` (pure).
@@ -147,24 +137,18 @@ fn same_query(left: &str, right: &str) -> bool {
 /// # Errors
 /// `ServiceError::Containment` when profile containment refuses the
 /// path, or `ServiceError::Io` / `ServiceError::Json` when the file
-/// cannot be written (via `save_json_to`).
+/// cannot be written (via `save_json_array_to`).
 pub(crate) fn save(ctx: &ProfileContext, recents: &[String]) -> Result<()> {
     save_to(&ctx.path(FILE_NAME), recents)
 }
 
 /// Write `recents` to `path` atomically; the seam [`save`] delegates to.
 fn save_to(path: &Path, recents: &[String]) -> Result<()> {
-    // Sanitizing is pure, so building the value before the shared
-    // containment check in `save_json_to` (issue #51: reject a
+    // Sanitizing is pure, so building the rows before the shared
+    // containment check in `save_json_array_to` (issue #51: reject a
     // symlinked `profiles/<slug>` ancestor before creating or
     // writing anything under it) changes nothing observable.
-    let value = Value::Array(
-        sanitize(recents)
-            .into_iter()
-            .map(Value::String)
-            .collect::<Vec<_>>(),
-    );
-    save_json_to(path, &value, crate::util::FileMode::User)
+    save_json_array_to(path, sanitize(recents).into_iter().map(Value::String))
 }
 
 #[cfg(test)]
