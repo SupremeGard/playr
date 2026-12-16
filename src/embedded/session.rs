@@ -79,6 +79,13 @@ pub(crate) fn session_dir(infohash: &str) -> PathBuf {
 /// window is negligible. Assumes a sticky-bit `/tmp` as usual (other
 /// users cannot delete/rename our entries; the mode stops them reading
 /// inside). Non-Unix: no-op.
+#[cfg_attr(
+    not(unix),
+    expect(
+        clippy::missing_const_for_fn,
+        reason = "the Unix body calls std::fs::set_permissions and so cannot be const; only the non-Unix no-op body is const-eligible"
+    )
+)]
 fn restrict_dir_perms(dir: &std::path::Path) {
     #[cfg(unix)]
     {

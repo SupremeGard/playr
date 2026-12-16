@@ -130,6 +130,13 @@ fn numbered_tunnel(iface: &str, prefix: &str) -> bool {
 /// Parse a Linux sysfs `flags` value (`0x1003\n`) and report whether
 /// `IFF_UP` (0x1) is set. Returns `None` for empty, non-hex, or
 /// overflowing input so callers can fail closed.
+#[cfg_attr(
+    not(any(target_os = "linux", test)),
+    allow(
+        dead_code,
+        reason = "only the Linux sysfs enumeration path (and unit tests) call this; the Windows enumeration path does not"
+    )
+)]
 fn parse_flags_up(flags: &str) -> Option<bool> {
     let trimmed = flags.trim();
     let hex = trimmed
@@ -149,6 +156,13 @@ fn parse_flags_up(flags: &str) -> Option<bool> {
 /// value (`unknown` is common for tunnels, also blank/missing) falls
 /// back to the `IFF_UP` flags bit. Both missing or unparseable fails
 /// closed (`false`).
+#[cfg_attr(
+    not(any(target_os = "linux", test)),
+    allow(
+        dead_code,
+        reason = "only the Linux sysfs enumeration path (and unit tests) call this; the Windows enumeration path does not"
+    )
+)]
 fn iface_up_from(flags: Option<&str>, operstate: Option<&str>) -> bool {
     if let Some(operstate) = operstate {
         let operstate = operstate.trim();
