@@ -1147,13 +1147,7 @@ impl VistoraView {
                 palette_prior_focus: None,
                 notifications_open: false,
             },
-            details_ctl: DetailsState {
-                selected: None,
-                selected_resume_positions: std::collections::HashMap::new(),
-                local_copy: None,
-                episodes_state: EpisodesState::Idle,
-                diagnostics: None,
-            },
+            details_ctl: DetailsState::new(),
             trending_ctl: TrendingState {
                 trending_movies: Vec::new(),
                 trending_state: if pin_gate.is_some() {
@@ -2058,7 +2052,7 @@ impl VistoraView {
                 let title = media.title.clone();
                 let task = cx.spawn(async move |this, cx| {
                     let bg_title = title.clone();
-                    let (result, poster) = cx
+                    let (result, poster, thumbnails) = cx
                         .background_spawn(async move {
                             let watched = history_service::watched_episodes(&ctx, &bg_title);
                             match episode_service::load_episodes(&ctx, &bg_title, &watched) {
@@ -2067,16 +2061,20 @@ impl VistoraView {
                                         .poster_url
                                         .as_deref()
                                         .and_then(|url| artwork_service::fetch(&ctx, url));
-                                    (Ok(series), poster)
+                                    // Issue #82: resolve cached stills
+                                    // here (background), never in render.
+                                    let thumbnails =
+                                        episode_service::cached_episode_thumbnails(&series);
+                                    (Ok(series), poster, thumbnails)
                                 }
-                                Err(error) => (Err(error), None),
+                                Err(error) => (Err(error), None, std::collections::HashMap::new()),
                             }
                         })
                         .await;
                     let _ = this.update(cx, |view, cx| {
                         if view
                             .details_ctl
-                            .apply_episodes_result(&title, result, poster)
+                            .apply_episodes_result(&title, result, poster, thumbnails)
                         {
                             cx.notify();
                         }
@@ -5516,7 +5514,7 @@ impl VistoraView {
                     EpisodesState::Failed(message) => Some(message.as_str()),
                     _ => None,
                 },
-                &self.details_ctl.selected_resume_positions,
+                &self.details_ctl.episode_render_data(),
                 &self.collections_ctl.collections,
                 &self.collections_ctl.collection_new_name_input,
                 &handlers.collection_action,
