@@ -410,7 +410,7 @@ max_args = 7
 issue = 99
 
 [[function]]
-path = "src/vistora/services/catalog_service.rs"
+path = "src/vistora/services/catalog_service/filters.rs"
 name = "includes"
 max_args = 6
 issue = 98

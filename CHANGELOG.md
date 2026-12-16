@@ -81,6 +81,11 @@ Cargo's 0.x semantics: a minor bump may break the library API.
   GPUI; ranking order and scores are unchanged (the 34 existing
   recommender tests still pass, plus 5 new stage tests). No
   behaviour change.
+- Split `services/catalog_service.rs` (2,711 lines) into a
+  `services/catalog_service/` folder module (`filters`, `genres`,
+  `watched`, `presets`, `source`); every
+  `services::catalog_service::*` path is unchanged. No behaviour
+  change.
 
 ### Added
 
