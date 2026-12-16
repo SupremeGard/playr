@@ -20,7 +20,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use super::error::{Result, ServiceError};
+use super::super::error::{Result, ServiceError};
 
 /// Codecs probed from one media file: the first video stream's codec
 /// and every audio stream's codec, lowercased (`h264`, `aac`, …).

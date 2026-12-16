@@ -44,13 +44,13 @@
 //! is treated as an unsupported container (`"unknown format"`), offered
 //! as a fallback only where the mode allows one.
 //!
-//! [`CodecProbe`]: super::remux_service::CodecProbe
-//! [`EmbedPlan`]: super::stream_format_service::EmbedPlan
+//! [`CodecProbe`]: super::super::remux_service::CodecProbe
+//! [`EmbedPlan`]: super::super::stream_format_service::EmbedPlan
 
 use std::fmt;
 
-use super::remux_service::{is_copy_remux_eligible, CodecProbe};
-use super::stream_format_service::{embed_plan, known_container_token, EmbedPlan};
+use super::super::remux_service::{is_copy_remux_eligible, CodecProbe};
+use super::super::stream_format_service::{embed_plan, known_container_token, EmbedPlan};
 
 /// How the user wants media played back: integrated web-view player
 /// only, integrated with an external-player fallback offer, or always

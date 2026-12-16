@@ -20,7 +20,7 @@
 
 use std::path::{Path, PathBuf};
 
-use super::error::{Result, ServiceError};
+use super::super::error::{Result, ServiceError};
 use crate::history::SubtitlePref;
 
 /// Convert subtitle `content` (named `source_name`, whose extension

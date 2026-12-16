@@ -20,7 +20,7 @@ use std::thread;
 use crate::cli::Cli;
 use crate::embedded::VpnPolicy;
 
-use super::playback_decision::{assess, CompatStatus};
+use super::super::playback_decision::{assess, CompatStatus};
 
 /// A typed playback request leaving the UI.
 #[derive(Debug, Clone, PartialEq)]
@@ -507,7 +507,7 @@ fn served_subtitle_outcome(
 ) -> (Option<std::path::PathBuf>, Option<String>, Option<String>) {
     let lang = served.subtitle_lang().map(ToOwned::to_owned);
     match served.subtitle_path() {
-        Some(path) => match super::subtitle_service::convert_file_to_webvtt(path) {
+        Some(path) => match super::super::subtitle_service::convert_file_to_webvtt(path) {
             Ok(vtt) => (Some(vtt), lang, None),
             Err(error) => {
                 tracing::warn!("subtitle conversion failed for {}: {error}", path.display());

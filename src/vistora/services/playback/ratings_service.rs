@@ -20,11 +20,11 @@
 
 use std::path::{Path, PathBuf};
 
-use super::error::{Result, ServiceError};
-use super::MediaRef;
-use super::ProfileContext;
-use super::{kind_label_for, MediaKind};
-use super::{profile_scoped_path, save_json_to};
+use super::super::error::{Result, ServiceError};
+use super::super::MediaRef;
+use super::super::ProfileContext;
+use super::super::{kind_label_for, MediaKind};
+use super::super::{profile_scoped_path, save_json_to};
 use crate::history;
 
 /// Ratings file name, beside the history/watchlist files.
@@ -435,7 +435,7 @@ pub(crate) fn clear(ctx: &ProfileContext, media: &MediaRef) -> Result<()> {
 mod tests {
     use std::fs;
 
-    use super::super::{corrupt_backups, StateHomeGuard, STATE_HOME_ENV_LOCK};
+    use super::super::super::{corrupt_backups, StateHomeGuard, STATE_HOME_ENV_LOCK};
     use super::*;
     use crate::vistora::services::ExternalIds;
 

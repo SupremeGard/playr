@@ -13,6 +13,7 @@ pub(crate) mod error;
 pub(crate) mod history_service;
 pub(crate) mod library;
 pub(crate) mod metadata;
+pub(crate) mod playback;
 #[cfg_attr(
     not(test),
     allow(
@@ -21,18 +22,12 @@ pub(crate) mod metadata;
     )
 )]
 pub(crate) use library::library_service::index as library_index;
-pub(crate) mod playback_decision;
-pub(crate) mod playback_service;
 pub mod profile_service;
-pub(crate) mod ratings_service;
 pub(crate) mod recommender;
-pub(crate) mod remux_service;
 pub(crate) mod report_service;
 pub(crate) mod settings_service;
 pub(crate) mod stats_service;
 pub(crate) mod storage_service;
-pub(crate) mod stream_format_service;
-pub(crate) mod subtitle_service;
 pub(crate) mod visibility_service;
 pub(crate) mod watchlist_service;
 
@@ -44,6 +39,12 @@ pub(crate) use library::episode_service;
 pub(crate) use library::library_service;
 pub(crate) use metadata::artwork_service;
 pub(crate) use metadata::metadata_service;
+pub(crate) use playback::playback_decision;
+pub(crate) use playback::playback_service;
+pub(crate) use playback::ratings_service;
+pub(crate) use playback::remux_service;
+pub(crate) use playback::stream_format_service;
+pub(crate) use playback::subtitle_service;
 pub(crate) mod dto;
 pub(crate) mod store;
 #[cfg(test)]
