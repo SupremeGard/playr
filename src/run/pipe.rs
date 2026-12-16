@@ -10,8 +10,8 @@ use std::process::Stdio;
 
 use tracing::debug;
 
-use super::heal_outdated;
 use super::moderation::gate_best_effort_probe;
+use super::setup::heal_outdated;
 use crate::cli::Cli;
 use crate::error::{Error, Result};
 use crate::media::FormatSpec;

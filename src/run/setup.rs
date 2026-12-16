@@ -174,6 +174,26 @@ pub(super) fn display_name(path: &std::path::Path) -> String {
     file
 }
 
+/// Heal an outdated-extractor failure once: when
+/// [`should_heal_outdated`] holds, force-provision the pinned managed
+/// yt-dlp and swap it into `ytdlp`, returning `true` so the caller
+/// retries its operation exactly once. Returns `false` (no download,
+/// `ytdlp` untouched) when healing is not allowed. Shared by the
+/// merged-fetch, `--download`, `--list-formats` and `--pipe` paths.
+///
+/// # Errors
+///
+/// Propagates a provisioning failure from
+/// [`crate::tools::provision_force`].
+pub(super) fn heal_outdated(cli: &Cli, ytdlp: &mut YtDlp, detail: &str) -> Result<bool> {
+    if !should_heal_outdated(cli, ytdlp, detail) {
+        return Ok(false);
+    }
+    let path = crate::tools::provision_force(crate::tools::Tool::YtDlp)?;
+    *ytdlp = ytdlp.with_bin(path.to_string_lossy().into_owned());
+    Ok(true)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

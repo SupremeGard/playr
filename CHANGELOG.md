@@ -32,6 +32,14 @@ Cargo's 0.x semantics: a minor bump may break the library API.
   now release-clean-title based, while never crossing different
   release years).
 
+### Changed
+
+- Split `src/run.rs` (4,273 lines) into a `src/run/` module tree
+  (`setup`, `doctor`, `history_cmd`, `find`, `serve`, `record`,
+  `moderation`, `playback`, `temp`, plus the existing `pipe`);
+  `src/run.rs` is now dispatch-only and `crate::run::run` is unchanged.
+  No behaviour change.
+
 ### Added
 
 - History now records playback facts alongside the resume position:

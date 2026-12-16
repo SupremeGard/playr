@@ -458,7 +458,8 @@ src/
 ├── tvmaze.rs    TVMaze episode metadata: season rollover for --next
 ├── library.rs   local film folders: walk, filename matching
 ├── util.rs      quoting, normalization, command rendering, error lines
-├── run.rs       orchestration: decide the source, then play it
+├── run.rs       orchestration dispatch: decide the source, then play it
+│                (setup/doctor/history/find/serve/record/moderation/playback/temp live in run/ submodules)
 ├── vistora/     VISTORA GPUI front-end (--features vistora): app shell,
 │                components, pages, and the service layer over the modules above
 └── bin/

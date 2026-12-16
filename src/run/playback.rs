@@ -9,7 +9,9 @@ use std::fs;
 use std::path::PathBuf;
 use tracing::debug;
 
-use super::{create_temp_dir, heal_outdated, temp_dir};
+use super::setup::heal_outdated;
+use super::temp::create_temp_dir;
+use super::temp::temp_dir;
 
 /// Where playback will come from.
 #[derive(Debug)]
