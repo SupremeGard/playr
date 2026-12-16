@@ -4,7 +4,7 @@
 //! stored audio-track seed, and the subtitle/speed/audio cycle controls.
 
 use super::super::player_ui_state::{
-    PlayerUiState, next_audio_track, next_speed, next_subtitle_offset, next_subtitle_size,
+    next_audio_track, next_speed, next_subtitle_offset, next_subtitle_size,
 };
 use super::PlayerShellState;
 
@@ -74,11 +74,35 @@ impl PlayerShellState {
         seeded_audio_track(configured, count).map_or(AudioSeed::Cleared, AudioSeed::Applied)
     }
 
+    /// Bridge JS applying the seeded prefs to a fresh player page
+    /// (#84: the stage-1 apply moved verbatim from the shell's
+    /// polled-snapshot handler). Order is load-bearing: volume,
+    /// speed, subtitle size, subtitle offset, then the mute toggle
+    /// (the fresh element starts unmuted, so one toggle lands it).
+    /// Bridge calls are safe no-ops when no subtitle track exists.
+    pub(crate) fn prefs_apply_js(&self) -> Vec<String> {
+        let volume = self.ui.volume;
+        let muted = self.ui.muted;
+        let speed = self.ui.speed;
+        let subtitle_size = self.ui.subtitle_size_percent;
+        let subtitle_delay = self.ui.subtitle_offset_secs;
+        let mut js = vec![
+            format!("window.__vistora?.setVolume({volume:.3})"),
+            format!("window.__vistora?.setSpeed({speed:.3})"),
+            format!("window.__vistora?.setSubSize({subtitle_size})"),
+            format!("window.__vistora?.setSubOffset({subtitle_delay:.3})"),
+        ];
+        if muted {
+            js.push("window.__vistora?.toggleMute()".to_string());
+        }
+        js
+    }
+
     /// Toggle subtitles (#84 slice 28): flip the enabled flag, mark
     /// the subtitle pref explicit, and return the new state.
-    pub(crate) const fn toggle_subtitles(&mut self, ui: &mut PlayerUiState) -> bool {
-        let enabled = !ui.subtitles_enabled;
-        ui.subtitles_enabled = enabled;
+    pub(crate) const fn toggle_subtitles(&mut self) -> bool {
+        let enabled = !self.ui.subtitles_enabled;
+        self.ui.subtitles_enabled = enabled;
         self.player_subtitle_explicit = true;
         enabled
     }
@@ -86,9 +110,9 @@ impl PlayerShellState {
     /// Shift the subtitle offset by `delta` (#84 slice 28): clamp via
     /// [`next_subtitle_offset`], mark the pref explicit, and return
     /// the new offset.
-    pub(crate) fn adjust_subtitle_offset(&mut self, ui: &mut PlayerUiState, delta: f64) -> f64 {
-        let next = next_subtitle_offset(ui.subtitle_offset_secs, delta);
-        ui.subtitle_offset_secs = next;
+    pub(crate) fn adjust_subtitle_offset(&mut self, delta: f64) -> f64 {
+        let next = next_subtitle_offset(self.ui.subtitle_offset_secs, delta);
+        self.ui.subtitle_offset_secs = next;
         self.player_subtitle_explicit = true;
         next
     }
@@ -96,9 +120,9 @@ impl PlayerShellState {
     /// Cycle the subtitle size (#84 slice 28): advance via
     /// [`next_subtitle_size`], mark the pref explicit, and return
     /// the new size percent.
-    pub(crate) const fn cycle_subtitle_size(&mut self, ui: &mut PlayerUiState) -> u32 {
-        let next = next_subtitle_size(ui.subtitle_size_percent);
-        ui.subtitle_size_percent = next;
+    pub(crate) const fn cycle_subtitle_size(&mut self) -> u32 {
+        let next = next_subtitle_size(self.ui.subtitle_size_percent);
+        self.ui.subtitle_size_percent = next;
         self.player_subtitle_explicit = true;
         next
     }
@@ -106,9 +130,9 @@ impl PlayerShellState {
     /// Cycle playback speed (#84 slice 28): advance via
     /// [`next_speed`], mirror it into [`Self::player_rate`], and
     /// return the new speed.
-    pub(crate) fn cycle_speed(&mut self, ui: &mut PlayerUiState) -> f32 {
-        let next = next_speed(ui.speed);
-        ui.speed = next;
+    pub(crate) fn cycle_speed(&mut self) -> f32 {
+        let next = next_speed(self.ui.speed);
+        self.ui.speed = next;
         self.player_rate = next;
         next
     }
@@ -116,9 +140,9 @@ impl PlayerShellState {
     /// Cycle to the next audio track (#84 slice 28): `None` when
     /// there is nothing to cycle; otherwise record the new active
     /// track, supersede any pending seed, and return its index.
-    pub(crate) fn cycle_audio_track(&mut self, ui: &mut PlayerUiState) -> Option<usize> {
-        let index = next_audio_track(ui.audio_track_count, ui.audio_active)?;
-        ui.audio_active = Some(index);
+    pub(crate) fn cycle_audio_track(&mut self) -> Option<usize> {
+        let index = next_audio_track(self.ui.audio_track_count, self.ui.audio_active)?;
+        self.ui.audio_active = Some(index);
         self.player_audio_track_seed_pending = false;
         Some(index)
     }
@@ -126,59 +150,60 @@ impl PlayerShellState {
 
 #[cfg(test)]
 mod tests {
+    use super::super::PlayerUiState;
     use super::super::player_shell_state_fixture;
     use super::*;
     #[test]
     fn player_ctl_toggle_subtitles_flips_and_marks_explicit() {
         let mut ctl = player_shell_state_fixture();
-        let mut ui = PlayerUiState {
+        ctl.ui = PlayerUiState {
             subtitles_enabled: true,
             ..PlayerUiState::default()
         };
-        assert!(!ctl.toggle_subtitles(&mut ui));
-        assert!(!ui.subtitles_enabled);
+        assert!(!ctl.toggle_subtitles());
+        assert!(!ctl.ui.subtitles_enabled);
         assert!(ctl.player_subtitle_explicit);
-        assert!(ctl.toggle_subtitles(&mut ui));
-        assert!(ui.subtitles_enabled);
+        assert!(ctl.toggle_subtitles());
+        assert!(ctl.ui.subtitles_enabled);
         assert!(ctl.player_subtitle_explicit);
     }
 
     #[test]
     fn player_ctl_adjust_subtitle_offset_clamps_via_oracle_and_marks_explicit() {
         let mut ctl = player_shell_state_fixture();
-        let mut ui = PlayerUiState {
+        ctl.ui = PlayerUiState {
             subtitle_offset_secs: 9.5,
             ..PlayerUiState::default()
         };
         let expected = super::next_subtitle_offset(9.5, 5.0);
-        assert_eq!(ctl.adjust_subtitle_offset(&mut ui, 5.0), expected);
-        assert_eq!(ui.subtitle_offset_secs, expected);
-        assert_eq!(ui.subtitle_offset_secs, 10.0);
+        assert_eq!(ctl.adjust_subtitle_offset(5.0), expected);
+        assert_eq!(ctl.ui.subtitle_offset_secs, expected);
+        assert_eq!(ctl.ui.subtitle_offset_secs, 10.0);
         assert!(ctl.player_subtitle_explicit);
     }
 
     #[test]
     fn player_ctl_cycle_subtitle_size_advances_and_marks_explicit() {
         let mut ctl = player_shell_state_fixture();
-        let mut ui = PlayerUiState {
+        ctl.ui = PlayerUiState {
             subtitle_size_percent: 100,
             ..PlayerUiState::default()
         };
-        assert_eq!(ctl.cycle_subtitle_size(&mut ui), 125);
-        assert_eq!(ui.subtitle_size_percent, 125);
+        assert_eq!(ctl.cycle_subtitle_size(), 125);
+        assert_eq!(ctl.ui.subtitle_size_percent, 125);
         assert!(ctl.player_subtitle_explicit);
     }
 
     #[test]
     fn player_ctl_cycle_speed_sets_ui_and_ctl_rate_equal() {
         let mut ctl = player_shell_state_fixture();
-        let mut ui = PlayerUiState {
+        ctl.ui = PlayerUiState {
             speed: 1.0,
             ..PlayerUiState::default()
         };
-        let next = ctl.cycle_speed(&mut ui);
+        let next = ctl.cycle_speed();
         assert_eq!(next, 1.25);
-        assert_eq!(ui.speed, next);
+        assert_eq!(ctl.ui.speed, next);
         assert_eq!(ctl.player_rate, next);
     }
 
@@ -186,22 +211,22 @@ mod tests {
     fn player_ctl_cycle_audio_track_noop_without_tracks_and_advances_with_them() {
         let mut ctl = player_shell_state_fixture();
         ctl.player_audio_track_seed_pending = true;
-        let mut ui = PlayerUiState {
+        ctl.ui = PlayerUiState {
             audio_track_count: -1,
             audio_active: None,
             ..PlayerUiState::default()
         };
-        assert_eq!(ctl.cycle_audio_track(&mut ui), None);
-        assert_eq!(ui.audio_active, None);
+        assert_eq!(ctl.cycle_audio_track(), None);
+        assert_eq!(ctl.ui.audio_active, None);
         assert!(ctl.player_audio_track_seed_pending);
-        ui.audio_track_count = 0;
-        assert_eq!(ctl.cycle_audio_track(&mut ui), None);
-        assert_eq!(ui.audio_active, None);
+        ctl.ui.audio_track_count = 0;
+        assert_eq!(ctl.cycle_audio_track(), None);
+        assert_eq!(ctl.ui.audio_active, None);
         assert!(ctl.player_audio_track_seed_pending);
-        ui.audio_track_count = 3;
-        ui.audio_active = Some(0);
-        assert_eq!(ctl.cycle_audio_track(&mut ui), Some(1));
-        assert_eq!(ui.audio_active, Some(1));
+        ctl.ui.audio_track_count = 3;
+        ctl.ui.audio_active = Some(0);
+        assert_eq!(ctl.cycle_audio_track(), Some(1));
+        assert_eq!(ctl.ui.audio_active, Some(1));
         assert!(!ctl.player_audio_track_seed_pending);
     }
 
@@ -282,6 +307,38 @@ mod tests {
             super::AudioSeed::Cleared
         );
         assert!(!state.player_audio_track_seed_pending);
+    }
+
+    #[test]
+    fn player_ctl_prefs_apply_js_formats_seeded_prefs_in_order() {
+        let mut ctl = player_shell_state_fixture();
+        ctl.ui = PlayerUiState {
+            volume: 0.8,
+            muted: false,
+            speed: 1.5,
+            subtitle_size_percent: 125,
+            subtitle_offset_secs: 0.5,
+            ..PlayerUiState::default()
+        };
+        assert_eq!(
+            ctl.prefs_apply_js(),
+            vec![
+                "window.__vistora?.setVolume(0.800)".to_string(),
+                "window.__vistora?.setSpeed(1.500)".to_string(),
+                "window.__vistora?.setSubSize(125)".to_string(),
+                "window.__vistora?.setSubOffset(0.500)".to_string(),
+            ],
+            "unmuted seeded prefs apply without a mute toggle"
+        );
+
+        ctl.ui.muted = true;
+        let js = ctl.prefs_apply_js();
+        assert_eq!(js.len(), 5, "muted adds exactly one toggle");
+        assert_eq!(
+            js.last().map(String::as_str),
+            Some("window.__vistora?.toggleMute()"),
+            "the mute toggle lands last (fresh page starts unmuted)"
+        );
     }
 
     #[test]

@@ -6,7 +6,7 @@
 
 [[file]]
 path = "src/vistora/app.rs"
-max_lines = 5405
+max_lines = 5360
 issue = 84
 
 [[file]]
@@ -156,7 +156,7 @@ issue = 84
 [[function]]
 path = "src/vistora/app.rs"
 name = "handle_player_command"
-max_lines = 159
+max_lines = 157
 issue = 84
 
 [[function]]
@@ -368,21 +368,9 @@ max_args = 6
 issue = 109
 
 [[function]]
-path = "src/vistora/player_shell/autoplay.rs"
-name = "apply_episode_nav_flags"
-max_args = 6
-issue = 99
-
-[[function]]
-path = "src/vistora/player_shell/autoplay.rs"
-name = "arm_up_next"
-max_args = 6
-issue = 99
-
-[[function]]
 path = "src/vistora/player_shell/snapshot.rs"
 name = "apply_player_snapshot"
-max_args = 7
+max_args = 6
 issue = 99
 
 [[function]]

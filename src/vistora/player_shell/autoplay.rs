@@ -11,11 +11,24 @@ use super::super::app::{
     up_next_tick,
 };
 use super::super::details_state::EpisodesState;
-use super::super::player_ui_state::{PlayerUiState, UpNextCard};
+use super::super::navigation::Page;
+use super::super::player_ui_state::UpNextCard;
 use super::super::services::episode_service::{self, SeriesEpisodes};
 use super::super::services::settings_service;
 use super::super::services::{MediaKind, MediaRef};
 use super::{PlayerShellState, serve_generation_is_current};
+
+/// A consumed autoplay-next attempt (#84): the session
+/// `generation` the attempt was consumed for, the live series
+/// `media`, and its `(season, episode)` `coords`. The shell
+/// resolves the verified next episode against these and routes
+/// the result through `start_up_next` (generation-guarded).
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct AutoplayAttempt {
+    pub(crate) generation: u64,
+    pub(crate) media: MediaRef,
+    pub(crate) coords: (u32, u32),
+}
 
 /// Outcome of [`PlayerShellState::arm_up_next`] (issue #84).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -46,6 +59,48 @@ impl PlayerShellState {
         true
     }
 
+    /// Begin this session's one autoplay-next attempt (#84: the
+    /// gate + consume preamble moved from the shell's
+    /// `maybe_autoplay_next_episode`). `None` — without consuming
+    /// the attempt — when autoplay is disabled, this poll is not
+    /// the completion transition, the shell is not on the Player
+    /// page, the generation was already consumed, there is no live
+    /// media/episode coords, or the series has no playable source.
+    /// On success the attempt is consumed *before* any resolution
+    /// or play, exactly as the shell did inline.
+    pub(crate) fn begin_autoplay_attempt(
+        &mut self,
+        autoplay_enabled: bool,
+        completed_transition: bool,
+        current_page: Page,
+    ) -> Option<AutoplayAttempt> {
+        if !autoplay_enabled || !completed_transition {
+            return None;
+        }
+        if current_page != Page::Player
+            || autoplay_generation_consumed(
+                self.autoplay_consumed_generation,
+                self.serve_generation,
+            )
+        {
+            return None;
+        }
+        let media = self.player_media.clone()?;
+        let coords = autoplay_episode_coords(&media)?;
+        // Same playable-source gate as the details Next-up row: the
+        // series ref must carry a confirmed `play_target`.
+        media.play_target.as_ref()?;
+        let generation = self.serve_generation;
+        if !self.consume_autoplay_attempt(generation) {
+            return None;
+        }
+        Some(AutoplayAttempt {
+            generation,
+            media,
+            coords,
+        })
+    }
+
     /// Current media for an episode-navigation completion (#84
     /// slice 42): `Some` clone only when `generation` is still
     /// current and the live media still matches `title`/`coords`;
@@ -66,14 +121,13 @@ impl PlayerShellState {
         Some(current.clone())
     }
 
-    /// Apply resolved `(has_next, has_prev)` flags to `ui` (#84
+    /// Apply resolved `(has_next, has_prev)` flags to `self.ui` (#84
     /// slice 42): only when [`Self::nav_completion_media`] matches
     /// the live session, so a stale completion never flags buttons
     /// for a newer play. Returns whether the flags applied, for the
     /// shell's notify decision.
     pub(crate) fn apply_episode_nav_flags(
         &mut self,
-        ui: &mut PlayerUiState,
         generation: u64,
         title: &str,
         coords: (u32, u32),
@@ -85,16 +139,16 @@ impl PlayerShellState {
         {
             return false;
         }
-        ui.has_next_episode = flags.0;
-        ui.has_prev_episode = flags.1;
+        self.ui.has_next_episode = flags.0;
+        self.ui.has_prev_episode = flags.1;
         true
     }
 
     /// Drop any armed Up-Next countdown and its card (issue #67).
     /// Idempotent; called on cancel/Esc, every new play, and close.
-    pub(crate) fn clear_up_next(&mut self, ui: &mut PlayerUiState) {
+    pub(crate) fn clear_up_next(&mut self) {
         self.up_next_pending = None;
-        ui.up_next = None;
+        self.ui.up_next = None;
     }
 
     /// Start (or count down to) a verified next episode (issue #84:
@@ -113,7 +167,6 @@ impl PlayerShellState {
     /// (`ended=false`) cancels via the tick.
     pub(crate) fn arm_up_next(
         &mut self,
-        ui: &mut PlayerUiState,
         next_media: &MediaRef,
         generation: u64,
         autoplay_enabled: bool,
@@ -132,7 +185,7 @@ impl PlayerShellState {
             UpNextDecision::None => UpNextArm::None,
             UpNextDecision::PlayNow => {
                 self.player_completed = false;
-                self.clear_up_next(ui);
+                self.clear_up_next();
                 UpNextArm::PlayNow
             }
             UpNextDecision::Countdown => {
@@ -142,7 +195,7 @@ impl PlayerShellState {
                     Instant::now(),
                     countdown_secs,
                 ));
-                ui.up_next = Some(UpNextCard {
+                self.ui.up_next = Some(UpNextCard {
                     title: next_media.title.clone(),
                     episode_label: next_media.episode_label.clone(),
                     remaining_secs: countdown_secs,
@@ -158,9 +211,9 @@ impl PlayerShellState {
     /// (moderation/PIN gates included). Stale-generation pendings
     /// are dropped, never played. Moved from the shell (issue #84);
     /// shared by the tick's Fire path and the Play-now command.
-    pub(crate) fn fire_up_next(&mut self, ui: &mut PlayerUiState) -> Option<MediaRef> {
+    pub(crate) fn fire_up_next(&mut self) -> Option<MediaRef> {
         let pending = self.up_next_pending.take()?;
-        ui.up_next = None;
+        self.ui.up_next = None;
         if !up_next_should_play_now(&pending, self.serve_generation) {
             return None;
         }
@@ -174,11 +227,7 @@ impl PlayerShellState {
     /// routes a `Some(media)` return through `play_media`; stale
     /// pendings are dropped silently, as the shell's `fire_up_next`
     /// did.
-    pub(crate) fn tick_up_next(
-        &mut self,
-        ui: &mut PlayerUiState,
-        now: Instant,
-    ) -> Option<MediaRef> {
+    pub(crate) fn tick_up_next(&mut self, now: Instant) -> Option<MediaRef> {
         match up_next_tick(
             self.up_next_pending.as_ref(),
             self.serve_generation,
@@ -187,16 +236,16 @@ impl PlayerShellState {
         ) {
             UpNextTick::None => None,
             UpNextTick::Cancel => {
-                self.clear_up_next(ui);
+                self.clear_up_next();
                 None
             }
             UpNextTick::Remaining(secs) => {
-                if let Some(card) = &mut ui.up_next {
+                if let Some(card) = &mut self.ui.up_next {
                     card.remaining_secs = secs;
                 }
                 None
             }
-            UpNextTick::Fire => self.fire_up_next(ui),
+            UpNextTick::Fire => self.fire_up_next(),
         }
     }
 }
@@ -305,6 +354,8 @@ pub(crate) fn loaded_series_for<'a>(
 mod tests {
     use std::time::Duration;
 
+    use crate::vistora::player_ui_state::PlayerUiState;
+
     use super::super::player_shell_state_fixture;
     use super::*;
     fn player_ui_with_up_next_card(episode_label: &str) -> PlayerUiState {
@@ -358,18 +409,18 @@ mod tests {
             Instant::now(),
             5,
         ));
-        let mut ui = player_ui_with_up_next_card("S01E02");
+        state.ui = player_ui_with_up_next_card("S01E02");
         let media = autoplay_series_ref(Some("S01E03"));
         assert!(
             media.play_target.is_some(),
             "fixture media carries a playable source"
         );
         // Raw countdown 0 (sanitize keeps 0) is the legacy play-now.
-        let outcome = state.arm_up_next(&mut ui, &media, 0, true, 0);
+        let outcome = state.arm_up_next(&media, 0, true, 0);
         assert_eq!(outcome, UpNextArm::PlayNow);
         assert!(!state.player_completed, "play-now consumes the latch");
         assert!(state.up_next_pending.is_none(), "pending cleared");
-        assert!(ui.up_next.is_none(), "card cleared");
+        assert!(state.ui.up_next.is_none(), "card cleared");
     }
 
     #[test]
@@ -377,11 +428,11 @@ mod tests {
         use super::UpNextArm;
         let mut state = player_shell_state_fixture();
         state.player_completed = true;
-        let mut ui = PlayerUiState::default();
+        state.ui = PlayerUiState::default();
         let media = autoplay_series_ref(Some("S01E03"));
         // `sanitize_autoplay_countdown_secs` clamps to `0..=30`, so
         // raw 5 stays 5.
-        let outcome = state.arm_up_next(&mut ui, &media, 7, true, 5);
+        let outcome = state.arm_up_next(&media, 7, true, 5);
         assert_eq!(outcome, UpNextArm::Countdown);
         assert!(
             state.player_completed,
@@ -393,7 +444,7 @@ mod tests {
             .expect("countdown arms a pending play");
         assert_eq!(pending.generation, 7, "pending keeps the armed generation");
         assert_eq!(pending.media, media, "pending keeps the armed media");
-        let card = ui.up_next.as_ref().expect("countdown shows the card");
+        let card = state.ui.up_next.as_ref().expect("countdown shows the card");
         assert_eq!(card.title, "Dark");
         assert_eq!(card.episode_label.as_deref(), Some("S01E03"));
         assert_eq!(card.remaining_secs, 5);
@@ -410,10 +461,10 @@ mod tests {
             Instant::now(),
             5,
         ));
-        let mut ui = player_ui_with_up_next_card("S01E02");
-        let card_before = ui.up_next.clone();
+        state.ui = player_ui_with_up_next_card("S01E02");
+        let card_before = state.ui.up_next.clone();
         let media = autoplay_series_ref(Some("S01E03"));
-        let outcome = state.arm_up_next(&mut ui, &media, 3, false, 5);
+        let outcome = state.arm_up_next(&media, 3, false, 5);
         assert_eq!(outcome, UpNextArm::None);
         assert!(
             state.player_completed,
@@ -425,7 +476,10 @@ mod tests {
             .expect("autoplay-off arm keeps the existing pending");
         assert_eq!(pending.generation, 3);
         assert_eq!(pending.media.episode_label.as_deref(), Some("S01E02"));
-        assert_eq!(ui.up_next, card_before, "autoplay-off arm keeps the card");
+        assert_eq!(
+            state.ui.up_next, card_before,
+            "autoplay-off arm keeps the card"
+        );
     }
 
     #[test]
@@ -440,17 +494,16 @@ mod tests {
             now,
             5,
         ));
-        let mut ui = player_ui_with_up_next_card("S01E03");
-        assert_eq!(
-            state.tick_up_next(&mut ui, now + Duration::from_secs(1)),
-            None
-        );
+        state.ui = player_ui_with_up_next_card("S01E03");
+        assert_eq!(state.tick_up_next(now + Duration::from_secs(1)), None);
         assert!(
             state.up_next_pending.is_some(),
             "still counting, pending kept"
         );
         assert_eq!(
-            ui.up_next
+            state
+                .ui
+                .up_next
                 .as_ref()
                 .expect("card kept while counting")
                 .remaining_secs,
@@ -474,12 +527,12 @@ mod tests {
             now,
             5,
         ));
-        let mut ui = player_ui_with_up_next_card("S01E03");
+        state.ui = player_ui_with_up_next_card("S01E03");
         // A newer session superseded the armed generation.
         state.serve_generation = 1;
-        assert_eq!(state.tick_up_next(&mut ui, now), None);
+        assert_eq!(state.tick_up_next(now), None);
         assert!(state.up_next_pending.is_none(), "stale pending dropped");
-        assert!(ui.up_next.is_none(), "stale card dropped");
+        assert!(state.ui.up_next.is_none(), "stale card dropped");
     }
 
     #[test]
@@ -494,13 +547,13 @@ mod tests {
             now,
             5,
         ));
-        let mut ui = player_ui_with_up_next_card("S01E03");
+        state.ui = player_ui_with_up_next_card("S01E03");
         let fired = state
-            .tick_up_next(&mut ui, now + Duration::from_secs(10))
+            .tick_up_next(now + Duration::from_secs(10))
             .expect("deadline passed, armed play fires");
         assert_eq!(fired, autoplay_series_ref(Some("S01E03")));
         assert!(state.up_next_pending.is_none(), "fired pending taken");
-        assert!(ui.up_next.is_none(), "fired card cleared");
+        assert!(state.ui.up_next.is_none(), "fired card cleared");
         assert!(!state.player_completed, "fire consumes the latch");
     }
 
@@ -515,13 +568,86 @@ mod tests {
             Instant::now(),
             5,
         ));
-        let mut ui = player_ui_with_up_next_card("S01E03");
-        assert_eq!(state.fire_up_next(&mut ui), None);
+        state.ui = player_ui_with_up_next_card("S01E03");
+        assert_eq!(state.fire_up_next(), None);
         assert!(state.up_next_pending.is_none(), "stale pending taken");
-        assert!(ui.up_next.is_none(), "stale card cleared");
+        assert!(state.ui.up_next.is_none(), "stale card cleared");
         assert!(
             state.player_completed,
             "stale fire leaves the completion latch unchanged"
+        );
+    }
+
+    #[test]
+    fn begin_autoplay_attempt_gates_without_consuming_and_consumes_once() {
+        use crate::vistora::navigation::Page;
+        let mut state = player_shell_state_fixture();
+        state.serve_generation = 3;
+        state.player_media = Some(autoplay_series_ref(Some("S01E02")));
+
+        // Disabled setting, non-transition poll, wrong page: no
+        // attempt, and nothing consumed.
+        assert!(
+            state
+                .begin_autoplay_attempt(false, true, Page::Player)
+                .is_none(),
+            "autoplay setting off never begins"
+        );
+        assert!(
+            state
+                .begin_autoplay_attempt(true, false, Page::Player)
+                .is_none(),
+            "a re-polled latched ended is not a transition"
+        );
+        assert!(
+            state
+                .begin_autoplay_attempt(true, true, Page::Home)
+                .is_none(),
+            "mini-player completion never begins an attempt"
+        );
+        assert_eq!(
+            state.autoplay_consumed_generation, None,
+            "refused gates consume nothing"
+        );
+
+        // Unplayable series (no play_target): no attempt, no consume.
+        state.player_media = Some(MediaRef {
+            play_target: None,
+            ..autoplay_series_ref(Some("S01E02"))
+        });
+        assert!(
+            state
+                .begin_autoplay_attempt(true, true, Page::Player)
+                .is_none(),
+            "no playable source never begins"
+        );
+        assert_eq!(
+            state.autoplay_consumed_generation, None,
+            "unplayable refusal consumes nothing"
+        );
+
+        // Success: consumed for the live generation, media + coords
+        // captured; a second begin for the same generation refuses.
+        state.player_media = Some(autoplay_series_ref(Some("S01E02")));
+        let attempt = state
+            .begin_autoplay_attempt(true, true, Page::Player)
+            .expect("all gates pass begins the attempt");
+        assert_eq!(attempt.generation, 3, "attempt carries the live generation");
+        assert_eq!(attempt.coords, (1, 2), "attempt carries the episode coords");
+        assert_eq!(
+            attempt.media.title, "Dark",
+            "attempt carries the live media"
+        );
+        assert_eq!(
+            state.autoplay_consumed_generation,
+            Some(3),
+            "begin consumes the generation before resolution"
+        );
+        assert!(
+            state
+                .begin_autoplay_attempt(true, true, Page::Player)
+                .is_none(),
+            "one attempt per session generation"
         );
     }
 
@@ -614,7 +740,7 @@ mod tests {
         let mut ctl = player_shell_state_fixture();
         ctl.serve_generation = 7;
         ctl.player_media = Some(autoplay_series_ref(Some("S01E02")));
-        let mut ui = PlayerUiState {
+        ctl.ui = PlayerUiState {
             has_next_episode: false,
             has_prev_episode: true,
             ..PlayerUiState::default()
@@ -625,11 +751,11 @@ mod tests {
             (7, "Dark", (1, 3), "coords mismatch"),
         ] {
             assert!(
-                !ctl.apply_episode_nav_flags(&mut ui, generation, title, coords, (true, false)),
+                !ctl.apply_episode_nav_flags(generation, title, coords, (true, false)),
                 "{why} does not apply"
             );
             assert_eq!(
-                (ui.has_next_episode, ui.has_prev_episode),
+                (ctl.ui.has_next_episode, ctl.ui.has_prev_episode),
                 (false, true),
                 "{why} leaves the ui flags unchanged"
             );
@@ -637,30 +763,30 @@ mod tests {
         // No current media at all also never applies.
         ctl.player_media = None;
         assert!(
-            !ctl.apply_episode_nav_flags(&mut ui, 7, "Dark", (1, 2), (true, false)),
+            !ctl.apply_episode_nav_flags(7, "Dark", (1, 2), (true, false)),
             "no current media does not apply"
         );
         assert_eq!(
-            (ui.has_next_episode, ui.has_prev_episode),
+            (ctl.ui.has_next_episode, ctl.ui.has_prev_episode),
             (false, true),
             "no current media leaves the ui flags unchanged"
         );
         ctl.player_media = Some(autoplay_series_ref(Some("S01E02")));
         assert!(
-            ctl.apply_episode_nav_flags(&mut ui, 7, "Dark", (1, 2), (true, false)),
+            ctl.apply_episode_nav_flags(7, "Dark", (1, 2), (true, false)),
             "matching generation, title and coords applies"
         );
         assert_eq!(
-            (ui.has_next_episode, ui.has_prev_episode),
+            (ctl.ui.has_next_episode, ctl.ui.has_prev_episode),
             (true, false),
             "flags are written verbatim on a match"
         );
         assert!(
-            ctl.apply_episode_nav_flags(&mut ui, 7, "Dark", (1, 2), (false, true)),
+            ctl.apply_episode_nav_flags(7, "Dark", (1, 2), (false, true)),
             "a second match applies again"
         );
         assert_eq!(
-            (ui.has_next_episode, ui.has_prev_episode),
+            (ctl.ui.has_next_episode, ctl.ui.has_prev_episode),
             (false, true),
             "flags are replaced, not OR-ed, on each apply"
         );

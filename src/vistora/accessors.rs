@@ -92,7 +92,7 @@ impl VistoraView {
     /// rendering reads the same field).
     #[must_use]
     pub const fn player_state(&self) -> &PlayerUiState {
-        &self.player_state
+        &self.player_ctl.ui
     }
 
     /// Title of the media bound to the live player session, if any

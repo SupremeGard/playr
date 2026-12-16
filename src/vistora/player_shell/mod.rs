@@ -33,8 +33,9 @@ use super::services::playback_service;
 use super::services::remux_service;
 
 pub(crate) use autoplay::{
-    UpNextArm, autoplay_episode_coords, autoplay_episode_media_ref, autoplay_generation_consumed,
-    episode_nav_flags_from_list, loaded_series_for, should_autoplay_next_episode,
+    AutoplayAttempt, UpNextArm, autoplay_episode_coords, autoplay_episode_media_ref,
+    autoplay_generation_consumed, episode_nav_flags_from_list, loaded_series_for,
+    should_autoplay_next_episode,
 };
 pub(crate) use chrome::ChromePhase;
 pub(crate) use prefs::AudioSeed;
@@ -261,6 +262,10 @@ pub(crate) struct PlayerShellState {
     /// closes, and on quit. Background completions capturing an old
     /// value are stale no-ops.
     pub(crate) serve_generation: u64,
+    /// Pure transport/UI state for the current session (issue #84
+    /// follow-up slice: owned by this controller instead of a
+    /// separate `VistoraView` field; `player_ui_state` stays pure).
+    pub(crate) ui: PlayerUiState,
 }
 
 /// Snapshot of one embedded session's recordable facts (#84 slice 30), extracted before the background record spawn.
@@ -301,6 +306,7 @@ impl PlayerShellState {
         self.player_prefs_apply_stage = 0;
         self.player_audio_track_seed_pending = false;
         self.player_rate = rate;
+        self.ui = PlayerUiState::default();
         served
     }
 
@@ -537,18 +543,21 @@ impl PlayerShellState {
     /// sessions never reach the recording hook, so no completion is
     /// ever inferred from process exit), and watched time from the
     /// session start instant (`0` when unavailable).
-    pub(crate) fn session_facts(&self, ui: &PlayerUiState, now: Instant) -> Option<SessionFacts> {
+    pub(crate) fn session_facts(&self, now: Instant) -> Option<SessionFacts> {
         let media = self.player_media.as_ref()?;
         // Explicit subtitle intent this session (toggle/delay/size
         // touches only; an auto-chosen track records nothing).
         let subtitle_pref = super::services::subtitle_service::explicit_subtitle_pref(
             self.player_subtitle_explicit,
-            ui.subtitles_enabled,
+            self.ui.subtitles_enabled,
             self.player_subtitle_lang.as_deref(),
         );
-        let position =
-            Duration::try_from_secs_f64(ui.position_secs.clamp(0.0, Duration::MAX.as_secs_f64()))
-                .map_or(0, |duration| duration.as_secs());
+        let position = Duration::try_from_secs_f64(
+            self.ui
+                .position_secs
+                .clamp(0.0, Duration::MAX.as_secs_f64()),
+        )
+        .map_or(0, |duration| duration.as_secs());
         Some(SessionFacts {
             title: media.title.clone(),
             episode_label: media.episode_label.clone(),
@@ -557,7 +566,7 @@ impl PlayerShellState {
             subtitle_pref,
             position,
             facts: history_service::PlayFacts {
-                duration_secs: known_duration_secs(ui.duration_secs),
+                duration_secs: known_duration_secs(self.ui.duration_secs),
                 completed: self.player_completed.then_some(true),
                 watched_secs: watched_secs_since(self.player_session_started_at, now),
             },
@@ -568,19 +577,19 @@ impl PlayerShellState {
     /// superseding plays additionally require a session start, via
     /// [`should_record_outgoing_facts`]; closes use
     /// [`close_player_should_record_history`].
-    pub(crate) fn is_recordable(&self, ui: &PlayerUiState, superseding: bool) -> bool {
+    pub(crate) fn is_recordable(&self, superseding: bool) -> bool {
         if superseding {
             should_record_outgoing_facts(
                 self.player_session_started_at.is_some(),
                 self.served_player.is_some(),
                 self.player_webview.is_some(),
-                ui.position_secs,
+                self.ui.position_secs,
             )
         } else {
             close_player_should_record_history(
                 self.served_player.is_some(),
                 self.player_webview.is_some(),
-                ui.position_secs,
+                self.ui.position_secs,
             )
         }
     }
@@ -687,6 +696,7 @@ pub(crate) fn player_shell_state_fixture() -> PlayerShellState {
         player_subtitle_lang: None,
         player_subtitle_explicit: false,
         serve_generation: 0,
+        ui: PlayerUiState::default(),
     }
 }
 
@@ -731,9 +741,8 @@ mod tests {
 
         let now = Instant::now();
         let mut state = player_shell_state_fixture();
-        let ui = PlayerUiState::default();
         assert!(
-            state.session_facts(&ui, now).is_none(),
+            state.session_facts(now).is_none(),
             "no media means no facts to record"
         );
 
@@ -753,14 +762,14 @@ mod tests {
                 .expect("ninety seconds before now is representable"),
         );
 
-        let ui = PlayerUiState {
+        state.ui = PlayerUiState {
             position_secs: 65.5,
             duration_secs: 0.0,
             subtitles_enabled: true,
             ..PlayerUiState::default()
         };
         let facts = state
-            .session_facts(&ui, now)
+            .session_facts(now)
             .expect("media present yields facts");
         assert_eq!(facts.title, "Dark", "title cloned from the media");
         assert_eq!(
@@ -814,13 +823,13 @@ mod tests {
                 .expect("45 seconds before now is representable"),
         );
 
-        let ui = PlayerUiState {
+        state.ui = PlayerUiState {
             position_secs: 125.5,
             duration_secs: 3661.9,
             ..PlayerUiState::default()
         };
         let facts = state
-            .session_facts(&ui, now)
+            .session_facts(now)
             .expect("media present yields facts");
         assert_eq!(facts.title, "Sintel", "movie title cloned from the media");
         assert_eq!(
@@ -848,12 +857,8 @@ mod tests {
     #[test]
     fn player_ctl_is_recordable_matrix() {
         let mut state = player_shell_state_fixture();
-        let ui = PlayerUiState {
+        state.ui = PlayerUiState {
             position_secs: 120.0,
-            ..PlayerUiState::default()
-        };
-        let ui_zero = PlayerUiState {
-            position_secs: 0.0,
             ..PlayerUiState::default()
         };
         // Close with neither a served handle nor a WebView is an
@@ -862,40 +867,42 @@ mod tests {
         // fixture (an Entity needs a context) and is covered by the
         // `close_player_should_record_history` tests above.
         assert!(
-            !state.is_recordable(&ui, false),
+            !state.is_recordable(false),
             "close with neither served nor webview records nothing"
         );
         assert!(
-            !state.is_recordable(&ui, true),
+            !state.is_recordable(true),
             "superseding without a session start records nothing"
         );
 
         state.served_player = Some(super::playback_service::ServeCloseHandle::none());
+        state.ui.position_secs = 0.0;
         assert!(
-            state.is_recordable(&ui_zero, false),
+            state.is_recordable(false),
             "close with a served session records even at position 0"
         );
         assert!(
-            !state.is_recordable(&ui_zero, true),
+            !state.is_recordable(true),
             "superseding a served session still needs the session start"
         );
         state.player_session_started_at = Some(Instant::now());
         assert!(
-            state.is_recordable(&ui_zero, true),
+            state.is_recordable(true),
             "superseding requires (and is satisfied by) start plus served"
         );
+        state.ui.position_secs = 120.0;
         assert!(
-            state.is_recordable(&ui, true),
+            state.is_recordable(true),
             "superseding served session with a position records"
         );
 
         state.served_player = None;
         assert!(
-            !state.is_recordable(&ui, true),
+            !state.is_recordable(true),
             "superseding with a start but neither served nor webview records nothing"
         );
         assert!(
-            !state.is_recordable(&ui, false),
+            !state.is_recordable(false),
             "close with neither served nor webview records nothing"
         );
     }
