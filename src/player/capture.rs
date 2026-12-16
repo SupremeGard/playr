@@ -121,9 +121,9 @@ pub(crate) fn parse_time_pos_event(line: &str) -> Option<u64> {
 /// Reusable mpv IPC position watcher, shared by [`Player::play_from`]
 /// and the `--pipe` path in `run`.
 ///
-/// [`IpcWatcher::start`] spawns a thread that polls up to 5s for the
-/// IPC endpoint to appear (mpv creates it shortly after spawn),
-/// connects, sends `observe_property` for `time-pos`, then reads JSON
+/// [`IpcWatcher::start`] spawns a thread that retries connecting for
+/// up to 5s (mpv creates the IPC endpoint shortly after spawn),
+/// sends `observe_property` for `time-pos`, then reads JSON
 /// lines storing each parsed position into a shared atomic. On Unix
 /// the endpoint is a socket file and reads carry a 200ms timeout, so
 /// [`IpcWatcher::finish`] (called once playback ends) stops and joins
