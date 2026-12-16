@@ -16,9 +16,9 @@
 //! the file as `member_ids` for readability (on load the `members`
 //! objects win; a hand-written file with only `member_ids` still loads).
 //!
-//! Persistence mirrors `watchlist_service` (issue #51): atomic writes via
-//! `util::atomic_write_unique`, corrupt-file quarantine via
-//! `history::quarantine_corrupt`, and profile-symlink containment on
+//! Persistence mirrors `watchlist_service` (issue #51) via the shared
+//! store helpers (`services::store`): atomic writes, corrupt-file
+//! quarantine, and profile-symlink containment on
 //! every save (the threaded [`ProfileContext`] is valid by
 //! construction). Bounds mirror the other small stores: at most
 //! [`MAX_COLLECTIONS`] collections per profile, [`MAX_MEMBERS_PER_COLLECTION`]
@@ -26,7 +26,6 @@
 //! Deleting a collection only rewrites this file — media files and other
 //! profiles' collections are never touched.
 
-use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -37,8 +36,7 @@ use super::super::ProfileContext;
 use super::super::error::{Result, ServiceError};
 use super::super::watchlist_service::WatchlistItem;
 use super::super::{MediaKind, MediaRef, kind_label_for};
-use super::super::{profile_scoped_path, save_json_to};
-use crate::history;
+use super::super::{guarded_profile_path, load_json_from, profile_scoped_path, save_json_array_to};
 
 /// Collections file name, beside the history/watchlist files.
 pub(crate) const COLLECTIONS_FILE: &str = "vistora-collections.json";
@@ -358,35 +356,28 @@ pub(crate) fn collections_path_for_profile(profile: Option<&str>) -> PathBuf {
 /// `watchlist_service::list`).
 #[must_use]
 pub(crate) fn list(ctx: &ProfileContext) -> Vec<Collection> {
-    let path = ctx.path(COLLECTIONS_FILE);
-    if history::validate_profile_containment(&path).is_err() {
+    let Ok(path) = guarded_profile_path(ctx, COLLECTIONS_FILE) else {
         return Vec::new();
-    }
+    };
     list_from(&path)
 }
 
 /// Load the collections at `path`; see [`list`] for the fallback rules.
 ///
 /// A file that exists but is unparseable (invalid UTF-8/JSON or a
-/// non-array top level) is quarantined once via
-/// [`history::quarantine_corrupt`]; individually bad entries are
-/// skipped/sanitized by [`sanitize_loaded`] without quarantining.
+/// non-array top level) is quarantined once via the shared store
+/// loader; individually bad entries are skipped/sanitized by
+/// [`sanitize_loaded`] without quarantining.
 fn list_from(path: &Path) -> Vec<Collection> {
-    match fs::read_to_string(path) {
-        Ok(text) => {
-            if let Ok(Value::Array(rows)) = serde_json::from_str::<Value>(&text) {
-                sanitize_loaded(rows.iter().filter_map(from_json).collect())
-            } else {
-                history::quarantine_corrupt(path);
-                Vec::new()
-            }
-        }
-        Err(error) if error.kind() == std::io::ErrorKind::InvalidData => {
-            history::quarantine_corrupt(path);
-            Vec::new()
-        }
-        Err(_) => Vec::new(),
-    }
+    load_json_from(path, decode_loaded).unwrap_or_default()
+}
+
+/// The accepted shape for the shared store loader: a JSON array
+/// whose well-formed rows decode via [`from_json`] and are then
+/// bounded by [`sanitize_loaded`].
+fn decode_loaded(value: &Value) -> Option<Vec<Collection>> {
+    let rows = value.as_array()?;
+    Some(sanitize_loaded(rows.iter().filter_map(from_json).collect()))
 }
 
 /// Bound and sanitize freshly parsed collections: blank/duplicate
@@ -552,19 +543,14 @@ fn to_json(collection: &Collection) -> Value {
 /// rename, issue #51); a symlinked `profiles/<slug>` ancestor of
 /// `path` is rejected before any directory creation or write.
 fn save_to(path: &Path, collections: &[Collection]) -> Result<()> {
-    save_json_to(
-        path,
-        &Value::Array(collections.iter().map(to_json).collect()),
-        crate::util::FileMode::User,
-    )
+    save_json_array_to(path, collections.iter().map(to_json))
 }
 
 /// The fail-closed mutation gate (issue #51): the threaded `ctx` is
 /// valid by construction, and a failed containment check still
 /// refuses before any load-modify-write.
 fn with_mutation_path<T>(ctx: &ProfileContext, f: impl FnOnce(&Path) -> Result<T>) -> Result<T> {
-    let path = ctx.path(COLLECTIONS_FILE);
-    history::validate_profile_containment(&path).map_err(ServiceError::Containment)?;
+    let path = guarded_profile_path(ctx, COLLECTIONS_FILE)?;
     f(&path)
 }
 
