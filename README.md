@@ -470,7 +470,7 @@ src/
 ├── library.rs   local film folders: walk, filename matching
 ├── util.rs      quoting, normalization, command rendering, error lines
 ├── run.rs       orchestration dispatch: decide the source, then play it
-│                (setup/doctor/history/find/serve/record/moderation/playback/temp live in run/ submodules)
+│                (setup/doctor/history/find/serve/record/moderation/playback/pipe/temp live in run/ submodules)
 ├── vistora/     VISTORA GPUI front-end (--features vistora): app shell,
 │                components, pages, and the service layer over the modules above
 └── bin/
