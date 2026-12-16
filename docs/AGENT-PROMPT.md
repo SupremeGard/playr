@@ -90,6 +90,7 @@ The goal is code that is still easy to read, change and trust in 3 years. Prefer
 - Inject time, randomness, paths and network behind small seams (parameters or traits) so tests are deterministic.
 - New code goes into **new, focused modules**, not into `app.rs`. If you must touch `app.rs`, keep the change minimal and move logic out into a service or helper.
 - Targets for new code: functions under about 50 lines, files under about 500 lines, no deep nesting (use early returns, `let ... else`, `?`).
+- Verify with `python3 scripts/size-budget.py`: the checked-in ratchet in `size-budget.toml` fails on files over 1,000 production lines, functions over 100 lines, or more than 5 arguments. Ratchet entries down with `--update` as splits land; do not raise allowlist maxima.
 - No speculative abstraction. Do not add a trait, generic or config option until there are two real users.
 - No dead code, commented-out code, or `TODO` without an issue number.
 
