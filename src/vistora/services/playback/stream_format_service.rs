@@ -288,158 +288,32 @@ pub(crate) fn mime_for(url: &str) -> Option<&'static str> {
 }
 
 /// Build a complete standalone `HTML` document embedding one stream in
-/// a black, full-viewport `<video id="v" playsinline
-/// preload="metadata">` element, plus the `window.__vistora` bridge the
-/// `Rust` side drives through `JavaScript` evaluation in the web view:
+/// a black, full-viewport `<video id="v" playsinline preload="metadata">`
+/// (deliberately no native `controls` — the host UI owns transport and polls
+/// the bridge), plus the `window.__vistora` bridge the host drives via JS
+/// evaluation: `play()`/`pause()`, `seek(t)` clamped to `[0, duration]`,
+/// `setVolume(v)`, `toggleMute()`, `setSpeed(r)` clamped `0.25..=4.0`,
+/// `setLoop(a, b)`/`clearLoop()`, `selectAudioTrack(i)`, subtitle controls,
+/// `ready()`, and `state()` (`t`/`d`/`paused`/`buffered`/`error`/
+/// `errorMessage` plus `vol`, `muted`, `ended`, `rate`, audio/video track
+/// counts, loop markers, and command counters). Non-finite numeric input is
+/// ignored/clamped per member; `0`/`-1`/`null` sentinels mark unknown values.
 ///
-/// * `play()`, `pause()` — transport controls (`play()` swallows the
-///   promise rejection a `getUserMedia`-less autoplay/`NotAllowedError`
-///   would otherwise surface as an unhandled rejection).
-/// * `seek(t)` — seek to `t` seconds, clamped to `[0, duration]` when
-///   the duration is known; non-finite input is ignored.
-/// * `setVolume(v)` — set volume, clamped to `[0, 1]`.
-/// * `toggleMute()` — flip the muted flag.
-/// * `setSpeed(r)` — set `playbackRate`, clamped to `0.25..=4.0`
-///   (non-finite input ignored).
-/// * `setLoop(a, b)` / `clearLoop()` — A–B loop (issue #67): a
-///   `timeupdate` listener seeks back to A when playback reaches
-///   B (only for a valid `a < b` range; invalid B clears bridge-
-///   side, mirroring the host's marker validation). `state()`
-///   reports `loopA`/`loopB` (`null` when unset).
-/// * `selectAudioTrack(i)` — enable audio track `i` (and disable the
-///   others) when the engine exposes `el.audioTracks`; a safe no-op
-///   otherwise. `state()` reports `ac` (audio-track count, `-1` when
-///   unsupported — WebKitGTK may not expose `audioTracks` at all) and
-///   `aa` (active/enabled index, `-1` when none/unsupported).
-/// * `setSubtitles(enabled)` / `setSubOffset(sec)` /
-///   `setSubSize(pct)` — subtitle track mode, cue-time offset
-///   (clamped `±10s`), and `::cue` size (clamped `50..=300%`);
-///   no-ops when no track is present (see
-///   [`build_embed_html_with_subtitles`]).
-/// * `ready()` — whether metadata has loaded (`readyState >= 1`).
-/// * `state()` — `{ t, d, paused, buffered, error, errorMessage }`:
-///   current time, duration (`0` while unknown/`NaN`), paused flag,
-///   buffered-ahead end in seconds (`0` when nothing is buffered),
-///   the media error code (`0` when `el.error` is null), and its
-///   message (`''` when null), plus `vol` (element volume, `0..=1`),
-///   `muted`, `ended`, and `rate` (`playbackRate`) so page-side
-///   mute/seek/ending reconcile into the host UI, plus `esc`/`fs`
-///   command counters and
-///   `lastKey` (see "Command counters (polling fallback)" below),
-///   `vw` (video width) and `vt`
-///   (video-track count, `-1` when
-///   unsupported) — `vt == 0` with playback advancing means audio is
-///   playing but no video track was decoded. The error fields are
-///   how the host distinguishes genuinely unplayable media (for
-///   example an unsupported codec) from a temporary
-///   network/loading failure.
-///
-/// Mouse and keyboard interaction is handled by the page itself,
-/// because the native web-view surface owns focus and events over the
-/// video while it is playing: `GPUI` keybindings and clicks never
-/// reach the host app during playback. The bridge therefore owns:
-///
-/// * Single click on the video toggles play/pause *locally* in the
-///   page. The first click arms a `pendingClick` debounce timer
-///   (`260ms`); only when it expires does the toggle happen, with the
-///   same `el.play()` promise-catch semantics as the `play()` bridge
-///   member. The toggle is page-local — the host `UI` learns about it
-///   on its next state poll (within ~`700ms`) and reconciles its
-///   transport icons from `state()`/dataset.
-/// * Double-click must not double-toggle: a second click within the
-///   debounce window cancels the pending timer (`clearTimeout`) and
-///   posts [`IPC_FULLSCREEN`] to the host (exactly one post per
-///   double-click gesture; the `dblclick` listener likewise clears a
-///   still-pending timer and posts, as a fallback for environments
-///   where the second `click` is not delivered). The host toggles
-///   fullscreen in response.
-/// * Keyboard, via a capture-phase `window` `keydown` listener that
-///   ignores events whose target is an `input`, `textarea`, or
-///   `contentEditable` element (so embedded page fields keep working),
-///   and refreshes `lastActivity` like the existing activity listener
-///   (which also covers `keydown`):
-///   `Esc` → `preventDefault()` + post [`IPC_BACK`] (the host exits
-///   fullscreen first, then leaves the player, mirroring `GPUI`
-///   `Esc`); `f`/`F` with no `ctrl`/`meta`/`alt` → post
-///   [`IPC_FULLSCREEN`]; `Space` → `preventDefault()` + local
-///   play/pause toggle; `ArrowLeft`/`ArrowRight` → local seek of
-///   `currentTime ∓/+ 10s`, clamped to `[0, duration]` when the
-///   duration is finite (same clamp as the `seek(t)` bridge member);
-///   `m`/`M` → local `toggleMute` (`el.muted` flip + `sync()`);
-///   `ArrowUp`/`ArrowDown` → local volume `±0.1` (unmuting, like the
-///   host `SetVolume` handler); digits `1`-`9` → local seek to that
-///   tenth of the duration (only when finite/positive);
-///   `</>`/`,`/`.` (no ctrl/meta/alt) → post [`IPC_SPEED_CYCLE`]
-///   (the host's `CycleSpeed`, persisted shell-side), `n`/`N` →
-///   [`IPC_NEXT_EPISODE`], `p`/`P` → [`IPC_PREV_EPISODE`] (issue
-///   #67; the host gates episodes on its verified-neighbour flags).
-///   Volume/digit seeks stay page-local like `ArrowLeft`/`Space`
-///   (no IPC, no counter — the host reconciles `vol`/`t`/`d` by
-///   polling, and the two focus surfaces are exclusive), while the
-///   three host-owned gestures also bump `spd`/`nxt`/`prv` counters
-///   so the polling fallback fires them exactly once (deduped
-///   against the `IPC` fast path host-side).
-///
-/// `IPC` posts go through a guarded `postToHost(msg)` helper that calls
-/// `window.ipc.postMessage(msg)` when the host's `with_ipc_handler`
-/// (`wry`; `WebKitGTK` and `WebView2`) provided it, and silently no-ops
-/// otherwise (for example when the generated `HTML` is opened in a
-/// plain browser). Message bodies are exactly [`IPC_FULLSCREEN`] /
-/// [`IPC_BACK`] with no payload; routing them (fullscreen toggle,
-/// back/exit-player) is the host's responsibility. Local actions
-/// (play/pause toggle, seek, mute) never post: the host observes them
-/// through its normal `state()`/dataset polling.
-///
-/// Command counters (polling fallback): `IPC` delivery from the page
-/// is best-effort — `WebKitGTK`/`GTK` may not deliver a keydown to page
-/// `JavaScript` reliably, and `window.ipc.postMessage` can silently
-/// no-op — so the `Esc`/fullscreen gestures also bump plain-number
-/// counters that the host reads back through its existing `state()`
-/// poll, which is known to reach the host. `state()` therefore
-/// additionally returns `esc`, `fs`, and `lastKey`: `esc` increments
-/// by one every time the `Esc` branch runs (in addition to its
-/// [`IPC_BACK`] post), and `fs` increments by one every time a
-/// fullscreen toggle is triggered from the page — a double-click
-/// gesture that posts [`IPC_FULLSCREEN`] (either the second-click
-/// debounce-cancel post or the `dblclick` fallback post, which are
-/// mutually exclusive per gesture) and the `f`/`F` key branch.
-/// Click-toggle, seek, and mute stay page-local and have no counters.
-/// The host polls `state()`, compares `esc`/`fs` against the counts
-/// it has already acted on (deduplicated against the `IPC` fast path,
-/// so a gesture delivered both ways fires only once), and fires any
-/// missing command itself. Both counters start at `0` on a fresh page
-/// load and reset to `0` on every page reload, so the host must
-/// re-baseline its seen counts on (re)load — a value going backwards
-/// means the page reloaded, not that commands were un-fired.
-/// `lastKey` is the `event.key` of the most recent `keydown` the page
-/// received (`''` before any, and unchanged by keys ignored because
-/// their target is a form field/`contentEditable` element) — a
-/// diagnostic for the host logs showing whether keydowns arrive at
-/// all, and as what.
-///
-/// The video element also mirrors progress onto dataset attributes for
-/// polling without a return-value channel: `data-wx-ready`,
-/// `data-wx-time`, `data-wx-duration`, `data-wx-paused`,
-/// `data-wx-buffered`, `data-wx-error`, and `data-wx-error-message`
-/// (readable in `JavaScript` as `dataset.wxReady` etc.), refreshed on
-/// `loadedmetadata`, `timeupdate`, `play`, `pause`, `seeked`, `error`,
-/// and related events. The `error` listener is registered in capture
-/// phase on the video element, because an error on a child `<source>`
-/// element does not bubble in all browsers. There are deliberately no
-/// native `controls`: the host `UI` owns transport and polls the
-/// bridge/dataset.
-///
-/// `title` fills the document `<title>` and `source_url` the stream
-/// `src`; `mime`, when non-empty after trimming, becomes the
-/// `<source type="…">` hint. Both are escaped for their contexts
-/// (title as `HTML` text, URL as an attribute and, for `HLS`, as a
-/// `JavaScript` string literal that cannot break out of its `<script>`
-/// block), so hostile titles/URLs cannot inject markup. For `.m3u8`
-/// sources (by extension, or by an `HLS` `mime`) the `hls.js` `CDN`
-/// script and its `loadSource`/`attachMedia` bootstrap are included,
-/// with native `HLS` as the fallback where `hls.js` is unavailable; no
-/// `<source>` element is emitted then, because `hls.js` must own the
-/// element's `src`.
+/// The page owns mouse/keyboard handling because the native WebView surface
+/// owns focus over the video during playback (GPUI never sees those events):
+/// click toggles play/pause page-locally after a 260 ms debounce, double-click
+/// posts [`IPC_FULLSCREEN`] exactly once, and the capture-phase `keydown`
+/// listener maps Esc/`f`/Space/arrows/`m`/digits locally or via IPC posts
+/// exactly as documented in `docs/vistora-architecture.md` ("Embedded
+/// HTML/JS bridge contract").
+/// Full contract — members and clamps, `state()` fields, click/keyboard
+/// semantics, guarded `postToHost` IPC, polling command counters (which
+/// reset on page reload, so the host re-baselines seen counts), `data-wx-*`
+/// dataset mirroring, escaping, and HLS handling — lives there. Invariants
+/// that must not regress: `title`/`source_url` are escaped for context (a
+/// hostile title/URL cannot inject markup or break out of `<script>`), local
+/// actions never post IPC (the host observes them by polling), and for
+/// `.m3u8` sources no `<source>` element is emitted (hls.js must own `src`).
 /// One subtitle `<track>` for [`build_embed_html_with_subtitles`].
 /// `src` is a ready-to-use URL (the shell builds `file:///` URLs for
 /// on-disk WebVTT exactly like local video sources); it is

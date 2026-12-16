@@ -360,43 +360,33 @@ impl ProfilesState {
         plan
     }
 
-    /// Pure boot core (issue #84): the fail-closed middle formerly
-    /// inline in `VistoraView::new`, over injected boot inputs so
-    /// tests need no environment.
+    /// Pure boot core (issue #84): the fail-closed boot middle over injected
+    /// inputs, so tests need no environment.
     ///
-    /// Sequencing (issues #32/#51, moved verbatim): the boot result
-    /// resolves the `ProfileContext` from `settings.profile` and the
-    /// boot-captured `state_root` exactly once (issue #85: no env
-    /// write, no env read) threaded into every service below, so all
-    /// resolutions agree without reading the process env mid-session. An explicitly invalid profile (env
-    /// or canonical settings) or a symlinked `profiles/<slug>`
-    /// fails closed: `profile_boot_error` carries the message
-    /// (surfaced via the shell's `status`), no profile state loads,
-    /// and every profile save path refuses for the rest of the boot
-    /// — history is never silently recorded into the default
-    /// profile. The legitimate profile-less default (nothing
-    /// explicit set) boots normally.
+    /// The `ProfileContext` resolves once from `settings.profile` and the
+    /// boot-captured `state_root` (no env read/write after boot, #85) and is
+    /// threaded into every service, so resolutions agree. An explicitly
+    /// invalid profile (env or canonical settings) or a symlinked
+    /// `profiles/<slug>` fails closed: `profile_boot_error` is surfaced via
+    /// the shell status, no profile state loads, every profile save refuses
+    /// for the rest of the boot, and history is never silently recorded into
+    /// the default profile. The legitimate profile-less default boots
+    /// normally.
     ///
-    /// PIN gate (issue #58, layered on the fail-closed boot,
-    /// guarded first by the absence of a boot error): when the
-    /// boot-selected profile requires a PIN (protected, or a
-    /// corrupt credential block — both fail closed), the gate
-    /// replaces the shell and *nothing* of that profile loads: the
-    /// settings just loaded are discarded for a blank default
-    /// carrying only the slug (the real settings reload on unlock
-    /// in `VistoraView::finish_pin_unlock`), recents/watchlist stay
-    /// empty, and the history/library/diagnostics/trending loads
-    /// stay deferred until a correct PIN. A boot error takes
-    /// precedence and never shows a gate. Switching to a protected
-    /// profile persists the selection and restarts, so it lands
-    /// here too.
-    ///
-    /// The five initial loads are gated the same way (boot-blocked
-    /// or PIN-locked loads nothing, and a missing context loads
-    /// nothing): search recents, recent commands, the visible
-    /// watchlist, and — following the watchlist's boot rules
-    /// (issues #59/#65) — visible collections and ratings, whose
-    /// real loads happen on PIN unlock instead.
+    /// PIN gate (#58, layered on the fail-closed boot and guarded first by
+    /// the absence of a boot error — a boot error takes precedence and never
+    /// shows a gate): when the boot-selected profile requires a PIN
+    /// (protected, or a corrupt credential block — both fail closed),
+    /// *nothing* of that profile loads. The just-loaded settings are
+    /// discarded for a blank default carrying only the slug (real settings
+    /// reload on unlock in `VistoraView::finish_pin_unlock`),
+    /// recents/watchlist stay empty, and the history/library/diagnostics/
+    /// trending loads are deferred until a correct PIN; switching to a
+    /// protected profile persists the selection and restarts, so it lands
+    /// here too. The five initial loads (search recents, recent commands,
+    /// visible watchlist, visible collections, ratings) are gated the same
+    /// way (boot-blocked or PIN-locked loads nothing, and a missing context
+    /// loads nothing).
     pub(crate) fn boot_plan_with(
         boot: Result<UserSettings>,
         boot_profile: Profile,

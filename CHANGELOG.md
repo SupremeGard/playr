@@ -34,6 +34,13 @@ Cargo's 0.x semantics: a minor bump may break the library API.
 
 ### Changed
 
+- Code-review hygiene (issue #93): clippy suppressions converted from
+  `#[allow]` to reasoned `#[expect]` where the lint verifiably fires,
+  stale suppressions removed (24 attributes), and three casts fixed in
+  code instead of suppressed; long design-journal comment blocks in the
+  player page, the shell view struct, and the embedded HTML bridge were
+  condensed to current invariants with the durable rationale moved to
+  `docs/vistora-architecture.md`. No behaviour changes.
 - Vistora render paths no longer do filesystem I/O or per-frame
   recomputation (issue #82): Details resume positions are cached in
   `details_state` (a regression test proves rendering never loads or

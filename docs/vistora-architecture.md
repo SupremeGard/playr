@@ -312,6 +312,105 @@ Stream classification and the embed HTML/JS bridge live in
 `stream_format_service`; the player page shell is `pages/player.rs`;
 the WebView entity is owned by the app shell state.
 
+### Player page invariants (`pages/player.rs`)
+
+- Seek is a custom drag track, not gpui-kit 0.13.0 `Slider`:
+  `Slider::new(&Entity<SliderState>)` has no range/value/on_change
+  builder, and the retained entity's mutators (`&mut Window` + owner
+  `Context`) and change events (`subscribe_in`) cannot be driven from
+  `render`, which gets only `&mut App`. The one active drag is the
+  shell-owned `PlayerUiState::seek_drag` slot (#87), forwarded as
+  `PlayerCommand::SeekDrag`. A hit-area div captures bounds at
+  prepaint; press seeks (`SeekTo`), dragging with the left button
+  held previews fill + time label only, release commits one `SeekTo`,
+  leave/release-outside cancels; pure `reduce_seek_drag` decides and
+  the shell clears the slot on release/cancel. A future shell-owned
+  `SliderState` could replace the track without changing
+  `PlayerCommand`.
+- Precise/volume controls are keyboard-focusable −10s/+10s `Button`s
+  (`SeekTo`) and volume buttons only (mute, −/+) (`SetVolume`).
+- The video area uses the theme `background` token (there is no black
+  token, so the Back overlay and buffering label keep contrast in
+  both themes); the control bar sits on solid `PLAYER_BAR_SCRIM`
+  with `border_t`.
+- Shortcuts (#67): ↑/↓ volume, `</>` speed, `n`/`p` episodes, digits
+  1–9 seek — wired in shell GPUI actions/digit keydown and the bridge
+  JS keydown (host-owned gestures deduped; see below). There is no
+  `?` overlay: the native surface would occlude it, so keys are named
+  in tooltips.
+- Keyboard layering: the root context is palette-while-open, else
+  `PLAYER_CONTEXT` on this page. Esc (`PlayerCommand::Escape` via
+  `PlayerBack`) dismisses Up-Next, else exits fullscreen only, never
+  leaves the player (leaving is Back's job); a notifications-popover
+  Esc must not steal it here.
+
+### Embedded HTML/JS bridge contract (`stream_format_service`)
+
+`build_embed_html` emits a standalone page with one full-viewport
+`<video id="v" playsinline preload="metadata">` (deliberately no
+native `controls` — the host UI owns transport) plus a
+`window.__vistora` bridge driven by the host via JS evaluation:
+
+- Members: `play()` (promise rejection swallowed, so autoplay
+  `NotAllowedError` never surfaces as an unhandled rejection),
+  `pause()`, `seek(t)` (clamped to `[0, duration]` when known;
+  non-finite ignored), `setVolume(v)` (`[0, 1]`), `toggleMute()`,
+  `setSpeed(r)` (`0.25..=4.0`, non-finite ignored), `setLoop(a, b)` /
+  `clearLoop()` (A–B loop #67; `timeupdate` seeks back at B for a
+  valid `a < b`, invalid B clears bridge-side mirroring host marker
+  validation), `selectAudioTrack(i)` (engine `audioTracks` when
+  exposed, safe no-op otherwise), `setSubtitles` / `setSubOffset`
+  (clamped ±10s) / `setSubSize` (clamped 50..=300%), `ready()`
+  (`readyState >= 1`), and `state()` — `{t, d, paused, buffered,
+  error, errorMessage}` (`d` 0 while unknown/NaN, error fields let
+  the host tell genuinely unplayable media from a loading failure)
+  plus `vol`, `muted`, `ended`, `rate`, `ac`/`aa` (audio tracks,
+  `-1` when unsupported), `vw`, `vt` (`-1` unsupported; `vt == 0`
+  with advancing playback means audio-only decode), `loopA`/`loopB`
+  (`null` unset), and command counters `esc`/`fs`/`spd`/`nxt`/`prv`
+  and `lastKey` (below).
+- The page owns mouse/keyboard handling because the native WebView
+  surface owns focus and events over the video during playback —
+  GPUI keybindings/clicks never reach the host then. Single click
+  toggles play/pause page-locally after a 260 ms `pendingClick`
+  debounce (host learns via its ~700 ms state poll); a second click
+  in the window cancels the timer and posts `IPC_FULLSCREEN` exactly
+  once (the `dblclick` listener is a fallback for environments that
+  don't deliver the second `click`). The capture-phase `keydown`
+  listener ignores form-field/`contentEditable` targets and maps:
+  Esc → `IPC_BACK` (host exits fullscreen, then leaves), `f`/`F`
+  (no ctrl/meta/alt) → `IPC_FULLSCREEN`, Space → local toggle,
+  ←/→ → local seek ∓/+10s, `m` → local mute, ↑/↓ → local volume
+  ±0.1, digits 1–9 → local seek to that tenth, `</>`/`,`/`.` →
+  `IPC_SPEED_CYCLE`, `n`/`p` → `IPC_NEXT_EPISODE`/`IPC_PREV_EPISODE`
+  (host gates episodes on verified-neighbour flags and persists speed).
+- IPC posts go through guarded `postToHost` (`window.ipc` when wry's
+  `with_ipc_handler` provided it, silent no-op otherwise — e.g. the
+  page opened in a plain browser). Bodies are exactly the IPC
+  constants with no payload; routing is the host's job. Local actions
+  never post; the host observes them by polling.
+- Command counters are the polling fallback: IPC delivery is
+  best-effort (WebKitGTK keydown delivery is unreliable and
+  `postMessage` can silently no-op), while the `state()` poll is
+  known to reach the host. `esc`/`fs` (and `spd`/`nxt`/`prv` for the
+  host-owned keys) increment per gesture alongside the IPC post; the
+  host dedups against the IPC fast path so a gesture delivered both
+  ways fires once. Counters start at 0 on (re)load, so the host
+  re-baselines on reload — a backwards value means reload, not
+  un-fired commands. `lastKey` is the last received `event.key`
+  (`''` initially) for diagnostics.
+- Progress is mirrored to `data-wx-*` dataset attributes (ready,
+  time, duration, paused, buffered, error, error-message), refreshed
+  on `loadedmetadata`/`timeupdate`/`play`/`pause`/`seeked`/`error`;
+  the error listener is capture-phase because `<source>` errors
+  don't bubble everywhere.
+- `title` and `source_url` are escaped for their contexts (title as
+  HTML text; URL as an attribute and, for HLS, as a JS string literal
+  that cannot break out of its `<script>` block), so hostile
+  titles/URLs cannot inject markup. For `.m3u8` (by extension or HLS
+  `mime`) the hls.js CDN bootstrap owns the element (native HLS as
+  fallback) and no `<source>` element is emitted.
+
 ## Implementation plan (phases)
 
 1. ✅ Inspect + this document.
