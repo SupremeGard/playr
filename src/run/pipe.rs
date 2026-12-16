@@ -15,7 +15,7 @@ use super::setup::heal_outdated;
 use crate::cli::Cli;
 use crate::error::{Error, Result};
 use crate::media::FormatSpec;
-use crate::player::{Player, PositionWatcher};
+use crate::player::{Audio, Player, PositionWatcher};
 use crate::util::describe;
 use crate::ytdlp::{StderrPump, YtDlp};
 
@@ -81,7 +81,7 @@ pub(super) fn pipe(
         let ipc_socket = (player.is_mpv() || player.is_vlc()).then(Player::default_ipc_socket_path);
         let consumer = player.build_stdin_from(
             &cli.player_args,
-            cli.audio,
+            audio_mode(cli),
             start_secs,
             ipc_socket.as_deref(),
         );
@@ -148,6 +148,15 @@ struct PipeAttempt {
     clippy::too_many_lines,
     reason = "single producer/consumer attempt: spawn, stderr drain, watcher and cleanup must stay sequenced together"
 )]
+/// Map the `--audio` CLI flag onto the player's audio mode.
+const fn audio_mode(cli: &Cli) -> Audio {
+    if cli.audio {
+        Audio::Only
+    } else {
+        Audio::WithVideo
+    }
+}
+
 fn pipe_attempt(
     cli: &Cli,
     player: &Player,
@@ -160,7 +169,7 @@ fn pipe_attempt(
     let ipc_socket = (player.is_mpv() || player.is_vlc()).then(Player::default_ipc_socket_path);
     let mut consumer = player.build_stdin_from(
         &cli.player_args,
-        cli.audio,
+        audio_mode(cli),
         start_secs,
         ipc_socket.as_deref(),
     );

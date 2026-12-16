@@ -8,6 +8,20 @@
 use crate::error::{Error, Result};
 use tracing::warn;
 
+/// Whether torrent traffic requires a VPN interface or may proceed
+/// without one: the semantic replacement for an `allow_no_vpn`
+/// boolean. Fail-closed by construction — [`VpnPolicy::Required`] is
+/// the default, and only an explicit [`VpnPolicy::AllowAbsent`]
+/// bypasses the gate (with a warning).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum VpnPolicy {
+    /// Fail-closed: refuse unless a matching VPN interface is up.
+    #[default]
+    Required,
+    /// Explicit opt-in (`--allow-no-vpn`): proceed with no VPN check.
+    AllowAbsent,
+}
+
 /// Interfaces that count as "a VPN is up" when no name is configured.
 const DEFAULT_VPN_IFACES: &[&str] = &["tun0", "tun1", "wg0", "wg1", "tailscale0"];
 
@@ -294,28 +308,24 @@ fn parse_adapter_names(output: &str) -> Vec<String> {
 ///
 /// Returns [`Error::TorrentVpnDown`] (a usage error: no copy can work,
 /// so `find` treats it as fatal rather than trying the next hit).
-pub(crate) fn ensure_vpn(wanted: Option<&str>, allow_no_vpn: bool) -> Result<()> {
+pub(crate) fn ensure_vpn(wanted: Option<&str>, policy: VpnPolicy) -> Result<()> {
     #[cfg(target_os = "linux")]
     {
-        ensure_vpn_linux_at(std::path::Path::new("/sys/class/net"), wanted, allow_no_vpn)
+        ensure_vpn_linux_at(std::path::Path::new("/sys/class/net"), wanted, policy)
     }
     #[cfg(not(target_os = "linux"))]
     {
-        ensure_vpn_with_present(
-            wanted,
-            allow_no_vpn,
-            vpn_present(&list_interfaces(), wanted),
-        )
+        ensure_vpn_with_present(wanted, policy, vpn_present(&list_interfaces(), wanted))
     }
 }
 
 /// The VPN gate decision given whether a matching interface is
-/// present: the explicit `allow_no_vpn` opt-in bypasses (with a
-/// warning), a present interface passes, and anything else fails
+/// present: the explicit [`VpnPolicy::AllowAbsent`] opt-in bypasses
+/// (with a warning), a present interface passes, and anything else fails
 /// closed with [`Error::TorrentVpnDown`]. Split from [`ensure_vpn`]
 /// so the engine entry points and their tests share one decision.
-fn ensure_vpn_with_present(wanted: Option<&str>, allow_no_vpn: bool, present: bool) -> Result<()> {
-    if allow_no_vpn {
+fn ensure_vpn_with_present(wanted: Option<&str>, policy: VpnPolicy, present: bool) -> Result<()> {
+    if matches!(policy, VpnPolicy::AllowAbsent) {
         warn!("--allow-no-vpn given: starting torrent traffic without a VPN interface check");
         return Ok(());
     }
@@ -339,9 +349,9 @@ fn ensure_vpn_with_present(wanted: Option<&str>, allow_no_vpn: bool, present: bo
 fn ensure_vpn_linux_at(
     root: &std::path::Path,
     wanted: Option<&str>,
-    allow_no_vpn: bool,
+    policy: VpnPolicy,
 ) -> Result<()> {
-    ensure_vpn_with_present(wanted, allow_no_vpn, vpn_present_linux_at(root, wanted))
+    ensure_vpn_with_present(wanted, policy, vpn_present_linux_at(root, wanted))
 }
 
 #[cfg(test)]
@@ -618,13 +628,13 @@ mod tests {
         let root = tempfile::tempdir().expect("tempdir");
         write_fake_iface(root.path(), "tun0", Some("0x90\n"), Some("down\n"));
         write_fake_iface(root.path(), "eth0", Some("0x1003\n"), Some("up\n"));
-        let err = ensure_vpn_linux_at(root.path(), None, false)
+        let err = ensure_vpn_linux_at(root.path(), None, VpnPolicy::Required)
             .expect_err("no up VPN iface must fail the gate");
         assert!(
             matches!(err, Error::TorrentVpnDown { .. }),
             "expected TorrentVpnDown, got {err:?}"
         );
-        let err = ensure_vpn_linux_at(root.path(), Some("tun0"), false)
+        let err = ensure_vpn_linux_at(root.path(), Some("tun0"), VpnPolicy::Required)
             .expect_err("a pinned down iface must fail the gate");
         assert!(
             matches!(err, Error::TorrentVpnDown { ref wanted } if wanted == "tun0"),
@@ -638,12 +648,13 @@ mod tests {
         write_fake_iface(root.path(), "tun0", Some("0x90\n"), Some("down\n"));
         // Same down/absent tunnel, explicit opt-in: the loopback test
         // fixtures rely on this bypass (issue #16).
-        ensure_vpn_linux_at(root.path(), None, true).expect("allow_no_vpn bypasses the gate");
-        ensure_vpn_linux_at(root.path(), Some("tun0"), true)
-            .expect("allow_no_vpn bypasses even a pinned iface");
+        ensure_vpn_linux_at(root.path(), None, VpnPolicy::AllowAbsent)
+            .expect("AllowAbsent bypasses the gate");
+        ensure_vpn_linux_at(root.path(), Some("tun0"), VpnPolicy::AllowAbsent)
+            .expect("AllowAbsent bypasses even a pinned iface");
         // And an up pinned iface passes without the bypass.
         write_fake_iface(root.path(), "wg0", Some("0x1003\n"), Some("up\n"));
-        ensure_vpn_linux_at(root.path(), Some("wg0"), false)
+        ensure_vpn_linux_at(root.path(), Some("wg0"), VpnPolicy::Required)
             .expect("an up pinned iface passes the gate");
     }
 }

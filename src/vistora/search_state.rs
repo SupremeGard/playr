@@ -213,7 +213,14 @@ pub(crate) fn run_title_search(
     // `!admin_override()`, so `!safe_filter` is the admin lift; engine
     // hits it pre-filtered cover the catalog, this covers the local
     // copies and TMDB rows (blank/denylisted/tainted rows included).
-    visibility_service::retain_visible_media_refs(&mut hits, !safe_filter);
+    visibility_service::retain_visible_media_refs(
+        &mut hits,
+        visibility_service::VisibilityPolicy::new(if safe_filter {
+            visibility_service::Visibility::Enforce
+        } else {
+            visibility_service::Visibility::Allow
+        }),
+    );
     enrich_posters(ctx, &mut hits, 24);
     Ok(hits)
 }
@@ -337,11 +344,11 @@ pub(crate) fn lookup_remote_poster(
 pub(crate) fn visible_indexed_outcome(
     ctx: &ProfileContext,
     outcome: library_service::IndexedScanOutcome,
-    allow_override: bool,
+    visibility: visibility_service::VisibilityPolicy,
 ) -> library_service::IndexedScanOutcome {
     match outcome {
         library_service::IndexedScanOutcome::Complete(mut items, scan_report, mut sizes) => {
-            visibility_service::retain_visible_media_refs(&mut items, allow_override);
+            visibility_service::retain_visible_media_refs(&mut items, visibility);
             enrich_posters(ctx, &mut items, 16);
             let visible_ids: std::collections::HashSet<&str> =
                 items.iter().map(|item| item.id.as_str()).collect();

@@ -178,8 +178,9 @@ impl ProfileContext {
 
 /// Write `value` to `path` atomically as pretty JSON plus a trailing
 /// newline: profile containment first, then parent creation, then a
-/// unique sibling temp file renamed over `path`. `owner_only` creates
-/// the file `0600` on unix (settings); profile stores pass `false`.
+/// unique sibling temp file renamed over `path`. `mode` creates
+/// the file `0600` on unix for [`crate::util::FileMode::OwnerOnly`]
+/// (settings); profile stores pass [`crate::util::FileMode::User`].
 ///
 /// # Errors
 /// `ServiceError::Containment` when profile containment refuses the
@@ -188,7 +189,7 @@ impl ProfileContext {
 pub(crate) fn save_json_to(
     path: &Path,
     value: &serde_json::Value,
-    owner_only: bool,
+    mode: crate::util::FileMode,
 ) -> error::Result<()> {
     crate::history::ensure_profile_containment(path).map_err(error::ServiceError::Containment)?;
     if let Some(parent) = path.parent() {
@@ -197,7 +198,7 @@ pub(crate) fn save_json_to(
         }
     }
     let text = serde_json::to_string_pretty(value)?;
-    crate::util::atomic_write_unique(path, format!("{text}\n").as_bytes(), owner_only)?;
+    crate::util::atomic_write_unique(path, format!("{text}\n").as_bytes(), mode)?;
     Ok(())
 }
 

@@ -22,6 +22,70 @@ mod capture;
 pub(crate) use capture::PositionWatcher;
 use capture::{capture_args, capture_socket_path, ipc_capture_path};
 
+/// Audio handling for a built player command: normal playback, or
+/// audio-only (`mpv` gets `--no-video`; every other player is
+/// unchanged). Replaces a bare boolean flag so call sites read as
+/// intentions at the CLI boundary (`--audio` maps to [`Audio::Only`]).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Audio {
+    /// Play with video (the default).
+    #[default]
+    WithVideo,
+    /// Play only the audio track.
+    Only,
+}
+
+/// Whether a play run launches the player or only prints the command
+/// it would launch: the semantic replacement for a dry-run boolean.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Plan {
+    /// Print the command and do not launch the player.
+    Print,
+    /// Launch the player (the default).
+    #[default]
+    Execute,
+}
+
+/// Options for [`Player::build_from`]: the target plus the optional
+/// subtitle, resume position, and position-capture socket.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct BuildOptions<'a> {
+    /// Media target passed last on the command line.
+    pub target: &'a str,
+    /// Extra player arguments, before the target.
+    pub extra: &'a [String],
+    /// Audio handling (see [`Audio`]).
+    pub audio: Audio,
+    /// External subtitle file for `--sub-file`, when given.
+    pub subtitle: Option<&'a Path>,
+    /// Resume position in seconds, when given.
+    pub start_secs: Option<u64>,
+    /// Position-capture socket path, when capturing.
+    pub ipc_socket: Option<&'a Path>,
+}
+
+/// Options for [`Player::play_from`]: the build options plus whether
+/// to print or execute ([`Plan`]).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PlayOptions<'a> {
+    /// Media target passed last on the command line.
+    pub target: &'a str,
+    /// Extra player arguments, before the target.
+    pub extra: &'a [String],
+    /// Audio handling (see [`Audio`]).
+    pub audio: Audio,
+    /// Print ([`Plan::Print`]) or launch ([`Plan::Execute`]).
+    pub plan: Plan,
+    /// External subtitle file for `--sub-file`, when given.
+    pub subtitle: Option<&'a Path>,
+    /// Resume position in seconds, when given.
+    pub start_secs: Option<u64>,
+    /// Position-capture socket path, when capturing.
+    pub ipc_socket: Option<&'a Path>,
+}
+
 /// A player command line: executable plus any fixed arguments.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Player {
@@ -84,7 +148,7 @@ impl Player {
 
     /// Build the command for a concrete target.
     #[must_use]
-    pub fn build(&self, target: &str, extra: &[String], audio: bool) -> Command {
+    pub fn build(&self, target: &str, extra: &[String], audio: Audio) -> Command {
         self.build_with_subtitle(target, extra, audio, None)
     }
 
@@ -96,7 +160,7 @@ impl Player {
         &self,
         target: &str,
         extra: &[String],
-        audio: bool,
+        audio: Audio,
         subtitle: Option<&Path>,
     ) -> Command {
         let mut command = self.base(audio, subtitle);
@@ -105,20 +169,15 @@ impl Player {
     }
 
     /// Build the command for a concrete target, optionally resuming at
-    /// `start_secs` (seconds). Resume argument rules by player binary
-    /// (suffix sniff, as elsewhere): `mpv` gets `--start=<secs>`, `vlc`
-    /// gets `--start-time=<secs>`, any other player gets no resume
-    /// argument. `Some(0)` and `None` both mean "from the beginning".
+    /// `start_secs` (seconds) and/or capturing the playback position
+    /// at `ipc_socket` (see [`BuildOptions`]). Resume argument rules
+    /// by player binary (suffix sniff, as elsewhere): `mpv` gets
+    /// `--start=<secs>`, `vlc` gets `--start-time=<secs>`, any other
+    /// player gets no resume argument. `Some(0)` and `None` both mean
+    /// "from the beginning".
     #[must_use]
-    pub fn build_from(
-        &self,
-        target: &str,
-        extra: &[String],
-        audio: bool,
-        subtitle: Option<&Path>,
-        start_secs: Option<u64>,
-    ) -> Command {
-        self.build_full(target, extra, audio, subtitle, start_secs, None)
+    pub fn build_from(&self, options: BuildOptions<'_>) -> Command {
+        self.build_full(options)
     }
 
     /// The default capture socket path: `playr-mpv-<pid>.sock` in the
@@ -140,29 +199,21 @@ impl Player {
         }
     }
 
-    fn build_full(
-        &self,
-        target: &str,
-        extra: &[String],
-        audio: bool,
-        subtitle: Option<&Path>,
-        start_secs: Option<u64>,
-        ipc_socket: Option<&Path>,
-    ) -> Command {
-        let mut command = self.base(audio, subtitle);
-        if let Some(arg) = start_arg(&self.bin, start_secs) {
+    fn build_full(&self, options: BuildOptions<'_>) -> Command {
+        let mut command = self.base(options.audio, options.subtitle);
+        if let Some(arg) = start_arg(&self.bin, options.start_secs) {
             command.arg(arg);
         }
-        if let Some(socket) = ipc_socket {
+        if let Some(socket) = options.ipc_socket {
             command.args(capture_args(&self.bin, socket));
         }
-        command.args(extra).arg(target);
+        command.args(options.extra).arg(options.target);
         command
     }
 
     /// Build the command that reads the media from stdin, for `--pipe`.
     #[must_use]
-    pub fn build_stdin(&self, extra: &[String], audio: bool) -> Command {
+    pub fn build_stdin(&self, extra: &[String], audio: Audio) -> Command {
         self.build_stdin_from(extra, audio, None, None)
     }
 
@@ -182,7 +233,7 @@ impl Player {
     pub fn build_stdin_from(
         &self,
         extra: &[String],
-        audio: bool,
+        audio: Audio,
         start_secs: Option<u64>,
         ipc_socket: Option<&Path>,
     ) -> Command {
@@ -197,15 +248,16 @@ impl Player {
         command
     }
 
-    /// Run the player and wait for it to finish.
+    /// Run the player and wait for it to finish, or only print the
+    /// command when `plan` is [`Plan::Print`].
     ///
     /// # Errors
     ///
     /// Returns [`Error::PlayerMissing`] when the executable cannot be spawned
     /// and [`Error::PlayerFailed`] when it exits non-zero; other spawn
     /// failures surface as [`Error::Io`].
-    pub fn play(&self, target: &str, extra: &[String], audio: bool, dry_run: bool) -> Result<()> {
-        self.play_with_subtitle(target, extra, audio, dry_run, None)
+    pub fn play(&self, target: &str, extra: &[String], audio: Audio, plan: Plan) -> Result<()> {
+        self.play_with_subtitle(target, extra, audio, plan, None)
     }
 
     /// Run the player, resuming at `start_secs` when given (see
@@ -219,45 +271,33 @@ impl Player {
     /// `ipc_socket: Some(path)` (see
     /// [`Player::default_ipc_socket_path`]) with such a player and a
     /// watcher thread observes the position while it plays. The
-    /// capture arguments are shown even in a dry run (so the printed
-    /// command is what a real run would do, as in `run::pipe`), but
-    /// no watcher starts there. Any other player, no socket, a dry
-    /// run, or an unsupported platform (vlc capture off Unix) yields
-    /// `Ok(None)` for the position. Playback failures are errors as
-    /// usual (the position is then discarded).
+    /// capture arguments are shown even for [`Plan::Print`] (so the
+    /// printed command is what a real run would do, as in `run::pipe`),
+    /// but no watcher starts there. Any other player, no socket,
+    /// a print plan, or an unsupported platform (vlc capture off
+    /// Unix) yields `Ok(None)` for the position. Playback failures
+    /// are errors as usual (the position is then discarded).
     ///
     /// # Errors
     ///
     /// Returns [`Error::PlayerMissing`] when the executable cannot be spawned
     /// and [`Error::PlayerFailed`] when it exits non-zero; other spawn
     /// failures surface as [`Error::Io`].
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "mirrors the existing play_* signatures plus resume/IPC options; grouping would hide the simple call sites"
-    )]
-    pub fn play_from(
-        &self,
-        target: &str,
-        extra: &[String],
-        audio: bool,
-        dry_run: bool,
-        subtitle: Option<&Path>,
-        start_secs: Option<u64>,
-        ipc_socket: Option<&Path>,
-    ) -> Result<Option<u64>> {
-        let ipc_path = ipc_capture_path(&self.bin, dry_run, ipc_socket);
-        // The printed (dry-run) command shows the capture arguments a
-        // real run would pass; the watcher path stays dry-run-gated.
-        let display_path = capture_socket_path(&self.bin, ipc_socket);
-        let mut command = self.build_full(
-            target,
-            extra,
-            audio,
-            subtitle,
-            start_secs,
-            display_path.as_deref(),
-        );
-        self.run(&mut command, dry_run, ipc_path.as_deref())
+    pub fn play_from(&self, options: PlayOptions<'_>) -> Result<Option<u64>> {
+        let ipc_path = ipc_capture_path(&self.bin, options.plan, options.ipc_socket);
+        // The printed (Plan::Print) command shows the capture
+        // arguments a real run would pass; the watcher path stays
+        // print-gated via ipc_capture_path above.
+        let display_path = capture_socket_path(&self.bin, options.ipc_socket);
+        let mut command = self.build_full(BuildOptions {
+            target: options.target,
+            extra: options.extra,
+            audio: options.audio,
+            subtitle: options.subtitle,
+            start_secs: options.start_secs,
+            ipc_socket: display_path.as_deref(),
+        });
+        self.run(&mut command, options.plan, ipc_path.as_deref())
     }
 
     /// Run the player and wait for it to finish, optionally showing
@@ -272,15 +312,23 @@ impl Player {
         &self,
         target: &str,
         extra: &[String],
-        audio: bool,
-        dry_run: bool,
+        audio: Audio,
+        plan: Plan,
         subtitle: Option<&Path>,
     ) -> Result<()> {
-        self.play_from(target, extra, audio, dry_run, subtitle, None, None)
-            .map(|_position| ())
+        self.play_from(PlayOptions {
+            target,
+            extra,
+            audio,
+            plan,
+            subtitle,
+            start_secs: None,
+            ipc_socket: None,
+        })
+        .map(|_position| ())
     }
 
-    fn base(&self, audio: bool, subtitle: Option<&Path>) -> Command {
+    fn base(&self, audio: Audio, subtitle: Option<&Path>) -> Command {
         let mut command = Command::new(&self.bin);
         command.args(&self.args);
 
@@ -289,7 +337,7 @@ impl Player {
         if self.is_vlc() {
             command.arg("--play-and-exit");
         }
-        if self.is_mpv() && audio {
+        if self.is_mpv() && matches!(audio, Audio::Only) {
             command.arg("--no-video");
         }
         if let Some(subtitle) = subtitle {
@@ -301,10 +349,10 @@ impl Player {
     fn run(
         &self,
         command: &mut Command,
-        dry_run: bool,
+        plan: Plan,
         ipc_path: Option<&Path>,
     ) -> Result<Option<u64>> {
-        if dry_run {
+        if matches!(plan, Plan::Print) {
             println!("{}", describe(command));
             return Ok(None);
         }
@@ -430,7 +478,7 @@ mod tests {
     #[test]
     fn adds_vlc_play_and_exit() {
         let player = Player::parse("vlc").expect("valid spec");
-        let args = describe(&player.build("media.mp4", &[], false));
+        let args = describe(&player.build("media.mp4", &[], Audio::WithVideo));
         assert!(args.contains("--play-and-exit"));
         assert!(args.ends_with("media.mp4"));
     }
@@ -440,11 +488,15 @@ mod tests {
         let subtitle = Path::new("/tmp/session/subtitle.srt");
         for spec in ["vlc", "mpv"] {
             let player = Player::parse(spec).expect("valid spec");
-            let with_sub =
-                describe(&player.build_with_subtitle("media.mkv", &[], false, Some(subtitle)));
+            let with_sub = describe(&player.build_with_subtitle(
+                "media.mkv",
+                &[],
+                Audio::WithVideo,
+                Some(subtitle),
+            ));
             assert!(with_sub.contains("--sub-file"), "{spec}: {with_sub}");
             assert!(with_sub.contains("subtitle.srt"), "{spec}: {with_sub}");
-            let without = describe(&player.build("media.mkv", &[], false));
+            let without = describe(&player.build("media.mkv", &[], Audio::WithVideo));
             assert!(!without.contains("--sub-file"), "{spec}: {without}");
         }
     }
@@ -452,28 +504,63 @@ mod tests {
     #[test]
     fn resume_arg_differs_by_player() {
         let mpv = Player::parse("mpv").expect("valid spec");
-        let args = describe(&mpv.build_from("media.mkv", &[], false, None, Some(3723)));
+        let args = describe(&mpv.build_from(BuildOptions {
+            target: "media.mkv",
+            extra: &[],
+            audio: Audio::WithVideo,
+            subtitle: None,
+            start_secs: Some(3723),
+            ipc_socket: None,
+        }));
         assert!(args.contains("--start=3723"), "{args}");
 
         let vlc = Player::parse("vlc").expect("valid spec");
-        let args = describe(&vlc.build_from("media.mkv", &[], false, None, Some(3723)));
+        let args = describe(&vlc.build_from(BuildOptions {
+            target: "media.mkv",
+            extra: &[],
+            audio: Audio::WithVideo,
+            subtitle: None,
+            start_secs: Some(3723),
+            ipc_socket: None,
+        }));
         assert!(args.contains("--start-time=3723"), "{args}");
 
         // cvlc matches the vlc suffix sniff.
         let cvlc = Player::parse("cvlc").expect("valid spec");
-        let args = describe(&cvlc.build_from("media.mkv", &[], false, None, Some(9)));
+        let args = describe(&cvlc.build_from(BuildOptions {
+            target: "media.mkv",
+            extra: &[],
+            audio: Audio::WithVideo,
+            subtitle: None,
+            start_secs: Some(9),
+            ipc_socket: None,
+        }));
         assert!(args.contains("--start-time=9"), "{args}");
 
         // Other players: no resume argument at all.
         let other = Player::parse("totem").expect("valid spec");
-        let args = describe(&other.build_from("media.mkv", &[], false, None, Some(3723)));
+        let args = describe(&other.build_from(BuildOptions {
+            target: "media.mkv",
+            extra: &[],
+            audio: Audio::WithVideo,
+            subtitle: None,
+            start_secs: Some(3723),
+            ipc_socket: None,
+        }));
         assert!(!args.contains("--start"), "{args}");
 
         // None and zero both mean "from the beginning".
         for start in [None, Some(0)] {
             for spec in ["mpv", "vlc"] {
                 let player = Player::parse(spec).expect("valid spec");
-                let args = describe(&player.build_from("media.mkv", &[], false, None, start));
+                let args = describe(&player.build_from(BuildOptions {
+                    target: "media.mkv",
+                    extra: &[],
+                    audio: Audio::WithVideo,
+                    subtitle: None,
+                    start_secs: start,
+                    ipc_socket: None,
+                }));
                 assert!(!args.contains("--start"), "{spec} {start:?}: {args}");
             }
         }
@@ -484,7 +571,14 @@ mod tests {
         // Direct-play builder: same capture arguments as --pipe.
         let socket = Path::new("/tmp/playr-test-capture.sock");
         let vlc = Player::parse("vlc").expect("valid spec");
-        let args = describe(&vlc.build_full("media.mkv", &[], false, None, None, Some(socket)));
+        let args = describe(&vlc.build_full(BuildOptions {
+            target: "media.mkv",
+            extra: &[],
+            audio: Audio::WithVideo,
+            subtitle: None,
+            start_secs: None,
+            ipc_socket: Some(socket),
+        }));
         assert_eq!(
             args.contains(&format!("--rc-unix={}", socket.display())),
             cfg!(unix),
@@ -499,7 +593,14 @@ mod tests {
         assert!(args.ends_with("media.mkv"), "vlc: {args}");
 
         let mpv = Player::parse("mpv").expect("valid spec");
-        let args = describe(&mpv.build_full("media.mkv", &[], false, None, None, Some(socket)));
+        let args = describe(&mpv.build_full(BuildOptions {
+            target: "media.mkv",
+            extra: &[],
+            audio: Audio::WithVideo,
+            subtitle: None,
+            start_secs: None,
+            ipc_socket: Some(socket),
+        }));
         assert_eq!(
             args.contains(&format!("--input-ipc-server={}", socket.display())),
             cfg!(any(unix, windows)),
@@ -509,14 +610,28 @@ mod tests {
 
         // Other players never get capture arguments.
         let other = Player::parse("totem").expect("valid spec");
-        let args = describe(&other.build_full("media.mkv", &[], false, None, None, Some(socket)));
+        let args = describe(&other.build_full(BuildOptions {
+            target: "media.mkv",
+            extra: &[],
+            audio: Audio::WithVideo,
+            subtitle: None,
+            start_secs: None,
+            ipc_socket: Some(socket),
+        }));
         assert!(!args.contains("--rc-unix"), "totem: {args}");
         assert!(!args.contains("--input-ipc-server"), "totem: {args}");
 
         // No socket: no capture arguments for anyone.
         for spec in ["vlc", "mpv"] {
             let player = Player::parse(spec).expect("valid spec");
-            let args = describe(&player.build_full("media.mkv", &[], false, None, None, None));
+            let args = describe(&player.build_full(BuildOptions {
+                target: "media.mkv",
+                extra: &[],
+                audio: Audio::WithVideo,
+                subtitle: None,
+                start_secs: None,
+                ipc_socket: None,
+            }));
             assert!(!args.contains("--rc-unix"), "{spec}: {args}");
             assert!(!args.contains("--input-ipc-server"), "{spec}: {args}");
         }
@@ -549,7 +664,8 @@ mod tests {
         // informative — see run::pipe), stdin target `-` always last.
         let mpv = Player::parse("mpv").expect("valid spec");
         for (start, expect_resume) in [(None, false), (Some(0), false), (Some(3723), true)] {
-            let with_ipc = describe(&mpv.build_stdin_from(&[], false, start, Some(socket)));
+            let with_ipc =
+                describe(&mpv.build_stdin_from(&[], Audio::WithVideo, start, Some(socket)));
             assert_eq!(
                 with_ipc.contains("--start=3723"),
                 expect_resume,
@@ -564,7 +680,7 @@ mod tests {
             );
             assert!(with_ipc.ends_with('-'), "mpv {start:?}: {with_ipc}");
 
-            let without_ipc = describe(&mpv.build_stdin_from(&[], false, start, None));
+            let without_ipc = describe(&mpv.build_stdin_from(&[], Audio::WithVideo, start, None));
             assert_eq!(
                 without_ipc.contains("--start=3723"),
                 expect_resume,
@@ -584,7 +700,8 @@ mod tests {
             let player = Player::parse(spec).expect("valid spec");
             for (start, expect_resume) in [(None, false), (Some(0), false), (Some(3723), true)] {
                 for ipc in [Some(socket), None] {
-                    let args = describe(&player.build_stdin_from(&[], false, start, ipc));
+                    let args =
+                        describe(&player.build_stdin_from(&[], Audio::WithVideo, start, ipc));
                     assert_eq!(
                         args.contains("--start-time=3723"),
                         expect_resume,
@@ -619,7 +736,8 @@ mod tests {
         // Other players: no resume and no IPC argument at all.
         let other = Player::parse("totem").expect("valid spec");
         for start in [None, Some(0), Some(3723)] {
-            let args = describe(&other.build_stdin_from(&[], false, start, Some(socket)));
+            let args =
+                describe(&other.build_stdin_from(&[], Audio::WithVideo, start, Some(socket)));
             assert!(!args.contains("--start"), "totem {start:?}: {args}");
             assert!(
                 !args.contains("--input-ipc-server"),
@@ -632,8 +750,8 @@ mod tests {
         for spec in ["mpv", "vlc", "totem"] {
             let player = Player::parse(spec).expect("valid spec");
             assert_eq!(
-                describe(&player.build_stdin(&[], false)),
-                describe(&player.build_stdin_from(&[], false, None, None)),
+                describe(&player.build_stdin(&[], Audio::WithVideo)),
+                describe(&player.build_stdin_from(&[], Audio::WithVideo, None, None)),
                 "{spec}"
             );
         }
@@ -661,7 +779,7 @@ mod tests {
     #[test]
     fn audio_disables_mpv_video() {
         let player = Player::parse("mpv").expect("valid spec");
-        let args = describe(&player.build("media.m4a", &["--fs".to_string()], true));
+        let args = describe(&player.build("media.m4a", &["--fs".to_string()], Audio::Only));
         assert!(args.contains("--no-video"));
         assert!(args.contains("--fs"));
     }

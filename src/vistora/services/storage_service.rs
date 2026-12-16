@@ -469,7 +469,8 @@ pub fn export_to(state_dir: &Path, destination: &Path) -> Result<String> {
 }
 
 /// Restore the backup at `source` into `state_dir` via the core
-/// importer. The GUI always passes `force = true` *after* its
+/// importer. The GUI always passes
+/// [`crate::backup::ImportMode::Overwrite`] *after* its
 /// two-step confirmation panel; sections absent from the backup
 /// leave current files untouched (core semantics). Returns the
 /// user-facing result line.
@@ -477,8 +478,12 @@ pub fn export_to(state_dir: &Path, destination: &Path) -> Result<String> {
 /// # Errors
 /// `ServiceError::Message` holding the core import failure's text
 /// (corrupt envelope, unreadable source, containment refusal).
-pub fn import_from(state_dir: &Path, source: &Path, force: bool) -> Result<String> {
-    let summary = crate::backup::import_backup(state_dir, source, force)
+pub fn import_from(
+    state_dir: &Path,
+    source: &Path,
+    mode: crate::backup::ImportMode,
+) -> Result<String> {
+    let summary = crate::backup::import_backup(state_dir, source, mode)
         .map_err(|error| ServiceError::Message(error.to_string()))?;
     Ok(format!(
         "Restored backup (history: {}, watchlist: {}, settings: {} fields, search recents: {})",
@@ -848,7 +853,12 @@ mod tests {
         assert!(!exported.contains("SUPER-SECRET"), "{exported}");
         assert!(!exported.contains("FAKEPHC"), "{exported}");
 
-        let message = import_from(dst.path(), &destination, true).expect("import");
+        let message = import_from(
+            dst.path(),
+            &destination,
+            crate::backup::ImportMode::Overwrite,
+        )
+        .expect("import");
         assert!(message.contains("history: 1 entry"), "{message}");
         let restored =
             fs::read_to_string(dst.path().join("vistora-settings.json")).expect("settings");

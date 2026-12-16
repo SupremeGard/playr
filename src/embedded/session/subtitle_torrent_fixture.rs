@@ -97,7 +97,7 @@ fn run_case(
     let initial_peers = [seeder_addr];
     let opts = MagnetPlayOptions {
         player_args: &[],
-        audio: false,
+        audio: crate::player::Audio::WithVideo,
         season: None,
         episode: None,
         file_hint: None,
@@ -114,7 +114,7 @@ fn run_case(
         // engine now self-enforces the VPN gate (issue #16),
         // and this fixture has no VPN by construction.
         vpn_iface: None,
-        allow_no_vpn: true,
+        vpn_policy: VpnPolicy::AllowAbsent,
     };
     let outcome = play_embedded(player, magnet, infohash, &opts).expect("loopback playback");
 

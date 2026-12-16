@@ -446,7 +446,11 @@ pub(crate) fn rank(hits: &mut [Hit], query: &str) {
     // is unchanged, and the sort is stable for full ties.
     hits.sort_by_cached_key(|hit| {
         (
-            std::cmp::Reverse(crate::util::title_score(&hit.title, &needle, true)),
+            std::cmp::Reverse(crate::util::title_score(
+                &hit.title,
+                &needle,
+                crate::util::PreviewPolicy::Reject,
+            )),
             std::cmp::Reverse(hit.quality.unwrap_or(0)),
             std::cmp::Reverse(hit.seeds),
             hit.title.clone(),

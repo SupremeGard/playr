@@ -174,7 +174,7 @@ fn save_to(path: &Path, recents: &[String]) -> Result<()> {
             .map(Value::String)
             .collect::<Vec<_>>(),
     );
-    save_json_to(path, &value, false)
+    save_json_to(path, &value, crate::util::FileMode::User)
 }
 
 #[cfg(test)]

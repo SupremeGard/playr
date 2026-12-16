@@ -367,7 +367,7 @@ fn save_to(path: &Path, items: &[RatingItem]) -> Result<()> {
     save_json_to(
         path,
         &serde_json::Value::Array(items.iter().map(to_json).collect()),
-        false,
+        crate::util::FileMode::User,
     )
 }
 

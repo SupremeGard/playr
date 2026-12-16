@@ -59,7 +59,15 @@ pub(super) fn backup(args: &BackupArgs) -> Result<()> {
             );
         }
         BackupAction::Import(import) => {
-            let summary = crate::backup::import_backup(&state_dir, &import.path, import.force)?;
+            let summary = crate::backup::import_backup(
+                &state_dir,
+                &import.path,
+                if import.force {
+                    crate::backup::ImportMode::Overwrite
+                } else {
+                    crate::backup::ImportMode::RefuseExisting
+                },
+            )?;
             println!(
                 "{}",
                 restored_line(

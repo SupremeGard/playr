@@ -52,24 +52,6 @@ issue = 109
 
 [[function]]
 path = "src/player.rs"
-name = "build_from"
-max_args = 6
-issue = 109
-
-[[function]]
-path = "src/player.rs"
-name = "build_full"
-max_args = 7
-issue = 109
-
-[[function]]
-path = "src/player.rs"
-name = "play_from"
-max_args = 8
-issue = 109
-
-[[function]]
-path = "src/player.rs"
 name = "play_with_subtitle"
 max_args = 6
 issue = 109
@@ -211,7 +193,7 @@ issue = 84
 [[function]]
 path = "src/vistora/app.rs"
 name = "render_page"
-max_lines = 199
+max_lines = 198
 issue = 84
 
 [[function]]

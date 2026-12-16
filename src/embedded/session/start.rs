@@ -65,7 +65,7 @@ pub(super) fn start_embedded(
         initial_peers,
         disable_dht,
         vpn_iface,
-        allow_no_vpn,
+        vpn_policy,
         ..
     } = *opts;
 
@@ -75,7 +75,7 @@ pub(super) fn start_embedded(
     // the VPN down by forgetting its own pre-check. Production
     // callers already checked; this re-check is a cheap interface
     // read (name + up-state) and is load-bearing for future callers.
-    ensure_vpn(vpn_iface, allow_no_vpn)?;
+    ensure_vpn(vpn_iface, vpn_policy)?;
 
     if let Some(player) = player {
         player.ensure_installed()?;

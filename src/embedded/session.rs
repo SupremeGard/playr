@@ -12,11 +12,12 @@ use std::time::{SystemTime, UNIX_EPOCH};
 #[cfg(feature = "embedded-torrent")]
 use tracing::debug;
 
+use super::vpn::VpnPolicy;
 #[cfg(not(feature = "embedded-torrent"))]
 use crate::error::Error;
 use crate::error::Result;
 use crate::history::SubtitlePref;
-use crate::player::Player;
+use crate::player::{Audio, Plan, PlayOptions, Player};
 
 #[cfg(feature = "embedded-torrent")]
 mod start;
@@ -108,7 +109,7 @@ pub(crate) struct EmbeddedOutcome {
 /// Play a magnet with the embedded engine and block until the player
 /// exits. The caller has already validated the magnet; dry-run never
 /// reaches here. The VPN gate is self-enforced in `start_embedded`
-/// from `opts` (`vpn_iface`/`allow_no_vpn`), before any torrent is
+/// from `opts` (`vpn_iface`/`vpn_policy`), before any torrent is
 /// added (issue #16) — a caller-side pre-check is welcome but not
 /// load-bearing.
 ///
@@ -116,7 +117,7 @@ pub(crate) struct EmbeddedOutcome {
 ///
 /// Returns [`Error::EmbeddedTorrentDisabled`] without the
 /// `embedded-torrent` feature, [`Error::TorrentVpnDown`] when no VPN
-/// interface is up and `allow_no_vpn` is false,
+/// interface is up and the policy is `Required`,
 /// [`Error::TorrentMetadataTimeout`] when
 /// no peer serves the metadata in time, [`Error::TorrentNoPlayableFile`]
 /// when the torrent carries no video file,
@@ -165,9 +166,9 @@ pub(crate) struct MagnetServeOptions<'a> {
     /// Exact VPN interface name (`--vpn-iface`) for the fail-closed
     /// VPN gate, as in [`MagnetPlayOptions`].
     pub vpn_iface: Option<&'a str>,
-    /// Bypass the fail-closed VPN gate (`--allow-no-vpn`), as in
+    /// VPN gate policy (`--allow-no-vpn`), as in
     /// [`MagnetPlayOptions`].
-    pub allow_no_vpn: bool,
+    pub vpn_policy: VpnPolicy,
 }
 
 /// A live embedded serve session: the localhost range server is
@@ -280,7 +281,7 @@ pub(crate) fn serve_magnet(
     {
         let play_opts = MagnetPlayOptions {
             player_args: &[],
-            audio: false,
+            audio: Audio::WithVideo,
             season: opts.season,
             episode: opts.episode,
             file_hint: opts.file_hint,
@@ -291,7 +292,7 @@ pub(crate) fn serve_magnet(
             initial_peers: None,
             disable_dht: false,
             vpn_iface: opts.vpn_iface,
-            allow_no_vpn: opts.allow_no_vpn,
+            vpn_policy: opts.vpn_policy,
         };
         start_embedded(magnet, infohash, &play_opts, false, None)
     }
@@ -363,7 +364,7 @@ pub(crate) fn serve_magnet_subtitled(
     {
         let play_opts = MagnetPlayOptions {
             player_args: &[],
-            audio: false,
+            audio: Audio::WithVideo,
             season: opts.season,
             episode: opts.episode,
             file_hint: opts.file_hint,
@@ -374,7 +375,7 @@ pub(crate) fn serve_magnet_subtitled(
             initial_peers: None,
             disable_dht: false,
             vpn_iface: opts.vpn_iface,
-            allow_no_vpn: opts.allow_no_vpn,
+            vpn_policy: opts.vpn_policy,
         };
         start_embedded(magnet, infohash, &play_opts, subs.include_subtitles, None)
     }
@@ -386,16 +387,12 @@ pub(crate) fn serve_magnet_subtitled(
 }
 
 /// Playback choices threaded from the CLI into [`play_magnet`].
-#[expect(
-    clippy::struct_excessive_bools,
-    reason = "independent playback switches threaded verbatim from the CLI; grouping them would hide the mapping"
-)]
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct MagnetPlayOptions<'a> {
     /// Extra arguments appended to the player command.
     pub player_args: &'a [String],
     /// Play only the audio track.
-    pub audio: bool,
+    pub audio: Audio,
     /// Requested season, when picking a file from a pack.
     pub season: Option<u32>,
     /// Requested episode, when picking a file from a pack.
@@ -427,12 +424,12 @@ pub(crate) struct MagnetPlayOptions<'a> {
     /// VPN gate enforced in `start_embedded` (issue #16); `None`
     /// accepts any usual tunnel/desktop-VPN interface.
     pub vpn_iface: Option<&'a str>,
-    /// Bypass the fail-closed VPN gate (`--allow-no-vpn`).
+    /// VPN gate policy (`--allow-no-vpn`).
     ///
-    /// Production passes the CLI flag verbatim (the GUI never sets
-    /// it); loopback tests set this explicitly, mirroring
-    /// `disable_dht`.
-    pub allow_no_vpn: bool,
+    /// Production maps the CLI flag at the boundary (the GUI never
+    /// bypasses); loopback tests set [`VpnPolicy::AllowAbsent`]
+    /// explicitly, mirroring `disable_dht`.
+    pub vpn_policy: VpnPolicy,
 }
 
 /// A started embedded session: torrent added, file chosen, range
@@ -604,15 +601,15 @@ fn play_embedded(
     // Capture the pref before `close()` consumes the session.
     let subtitle_pref = started.subtitle_pref.clone();
     let ipc_socket = Player::default_ipc_socket_path();
-    let result = player.play_from(
-        &started.url,
-        opts.player_args,
-        opts.audio,
-        false,
-        started.subtitle_path.as_deref(),
-        opts.start_secs,
-        Some(&ipc_socket),
-    );
+    let result = player.play_from(PlayOptions {
+        target: &started.url,
+        extra: opts.player_args,
+        audio: opts.audio,
+        plan: Plan::Execute,
+        subtitle: started.subtitle_path.as_deref(),
+        start_secs: opts.start_secs,
+        ipc_socket: Some(&ipc_socket),
+    });
     started.close();
     result.map(|position_secs| EmbeddedOutcome {
         position_secs,

@@ -1379,7 +1379,7 @@ impl VistoraView {
         if self.profiles_ctl.pin_gate.is_some() {
             return; // issue #58: locked profiles load nothing
         }
-        let allow_override = crate::moderation::admin_override();
+        let visibility = visibility_service::VisibilityPolicy::from_env();
         // Boot-blocked (no ctx) mirrors `load_library`: fall back to
         // the default-profile ctx so the tolerant core resolution
         // still drives the TMDB key read.
@@ -1397,7 +1397,7 @@ impl VistoraView {
                         titles
                             .into_iter()
                             .filter(|title| {
-                                visibility_service::tmdb_title_is_visible(title, allow_override)
+                                visibility_service::tmdb_title_is_visible(title, visibility)
                             })
                             .take(12)
                             .map(|title| {
@@ -1497,7 +1497,7 @@ impl VistoraView {
         }
         let source = self.explore_ctl.explore_source;
         let media_types = source.tmdb_media_types(self.explore_ctl.catalog_filters.kind);
-        let allow_override = crate::moderation::admin_override();
+        let visibility = visibility_service::VisibilityPolicy::from_env();
         let task = cx.spawn(async move |this, cx| {
             let result = cx
                 .background_spawn(async move {
@@ -1518,10 +1518,7 @@ impl VistoraView {
                             any_ok = true;
                             total_pages = total_pages.max(fetched.total_pages);
                             for title in fetched.titles {
-                                if !visibility_service::tmdb_title_is_visible(
-                                    &title,
-                                    allow_override,
-                                ) {
+                                if !visibility_service::tmdb_title_is_visible(&title, visibility) {
                                     continue;
                                 }
                                 let poster = title
@@ -1624,14 +1621,14 @@ impl VistoraView {
         let Some(ctx) = self.profile_ctx().cloned() else {
             return;
         };
-        let allow_override = crate::moderation::admin_override();
+        let visibility = visibility_service::VisibilityPolicy::from_env();
         let task = cx.spawn(async move |this, cx| {
             let items = cx
                 .background_spawn(async move {
                     let mut items = history_service::list_recent(&ctx);
                     // Hide (do not delete) adult titles already in
                     // history so they don't resurface on Home.
-                    visibility_service::retain_visible_history_items(&mut items, allow_override);
+                    visibility_service::retain_visible_history_items(&mut items, visibility);
                     items
                 })
                 .await;
@@ -1666,7 +1663,7 @@ impl VistoraView {
         // task and the page's scanning state identically.
         let (generation, cancel) = self.library_ctl.begin_scan();
         let settings_dirs = self.settings_ctl.settings.library_dirs.clone();
-        let allow_override = crate::moderation::admin_override();
+        let visibility = visibility_service::VisibilityPolicy::from_env();
         // Boot-blocked runs the library load with the tolerant
         // default profile as today; `ctx` is `None` only there
         // (valid named/boot-resolved profiles carry their slug
@@ -1727,7 +1724,7 @@ impl VistoraView {
                         },
                     );
                     // Adult file names stay out of the library page.
-                    let outcome = visible_indexed_outcome(&ctx, outcome, allow_override);
+                    let outcome = visible_indexed_outcome(&ctx, outcome, visibility);
                     (dirs, outcome)
                 })
                 .await;
@@ -2215,7 +2212,7 @@ impl VistoraView {
                 self.watchlist_ctl
                     .replace_watchlist(visibility_service::visible_watchlist_items(
                         watchlist_service::list(&ctx),
-                        crate::moderation::admin_override(),
+                        visibility_service::VisibilityPolicy::from_env(),
                     ));
                 self.set_status(
                     if self
@@ -2243,7 +2240,7 @@ impl VistoraView {
         self.collections_ctl
             .apply_ratings(visibility_service::visible_rating_items(
                 ratings_service::list(ctx),
-                crate::moderation::admin_override(),
+                visibility_service::VisibilityPolicy::from_env(),
             ));
     }
 
@@ -2320,7 +2317,7 @@ impl VistoraView {
     /// #59); empty without touching the pools when there are no
     /// collections. Callers invoke it lazily only on Home/Library arms (#82).
     fn collection_summaries_now(&self) -> Vec<CollectionSummary> {
-        let allow_override = crate::moderation::admin_override();
+        let visibility = visibility_service::VisibilityPolicy::from_env();
         if self.collections_ctl.collections.is_empty() {
             return Vec::new();
         }
@@ -2334,7 +2331,7 @@ impl VistoraView {
                     self.collections_ctl.collections_rev,
                     self.watchlist_ctl.watchlist_rev,
                     self.pool_rev,
-                    allow_override,
+                    visibility,
                 )
             })
         {
@@ -2344,13 +2341,13 @@ impl VistoraView {
             &self.collections_ctl.collections,
             &self.collection_pool_index(),
             &self.watchlist_ctl.watchlist,
-            allow_override,
+            visibility,
         );
         *self.collections_ctl.summaries_cache.borrow_mut() = Some(CollectionSummariesCache {
             collections_rev: self.collections_ctl.collections_rev,
             watchlist_rev: self.watchlist_ctl.watchlist_rev,
             pool_rev: self.pool_rev,
-            allow_override,
+            visibility,
             summaries: summaries.clone(),
         });
         summaries
@@ -2361,7 +2358,7 @@ impl VistoraView {
     fn reload_collections(&mut self, ctx: &ProfileContext) {
         let collections = visibility_service::visible_collections(
             collections_service::list(ctx),
-            crate::moderation::admin_override(),
+            visibility_service::VisibilityPolicy::from_env(),
         );
         self.collections_ctl.replace_collections(collections);
     }
@@ -5600,7 +5597,7 @@ impl VistoraView {
                 collection,
                 &self.collection_pool_index(),
                 &self.watchlist_ctl.watchlist,
-                crate::moderation::admin_override(),
+                visibility_service::VisibilityPolicy::from_env(),
             )
         });
         pages::collection::render(
@@ -5649,8 +5646,7 @@ impl VistoraView {
         };
         // Issue #65: the recommender's self-moderation guard gets
         // the same display policy every other row uses.
-        let allow_override = crate::moderation::admin_override();
-        let visibility_policy = visibility_service::VisibilityPolicy::new(allow_override);
+        let visibility_policy = visibility_service::VisibilityPolicy::from_env();
         match self.page {
             Page::Home => {
                 // Issue #80 B7g: Home's metrics strip reads the same
@@ -6470,21 +6466,21 @@ impl VistoraView {
             self.watchlist_ctl
                 .replace_watchlist(visibility_service::visible_watchlist_items(
                     watchlist_service::list(&ctx),
-                    crate::moderation::admin_override(),
+                    visibility_service::VisibilityPolicy::from_env(),
                 ));
             // Issue #65: ratings load only now that the PIN gate is
             // cleared (the gate was taken above), like the watchlist.
             self.collections_ctl
                 .apply_ratings(visibility_service::visible_rating_items(
                     ratings_service::list(&ctx),
-                    crate::moderation::admin_override(),
+                    visibility_service::VisibilityPolicy::from_env(),
                 ));
             // Issue #59: collections load only now that the PIN gate is
             // cleared (the gate was taken above), like the watchlist.
             self.collections_ctl
                 .replace_collections(visibility_service::visible_collections(
                     collections_service::list(&ctx),
-                    crate::moderation::admin_override(),
+                    visibility_service::VisibilityPolicy::from_env(),
                 ));
         }
         self.load_history(cx);
@@ -6717,7 +6713,11 @@ impl VistoraView {
                 let state_dir = crate::backup::default_state_dir_for_profile(ctx.slug());
                 let source = self.backup_path_from_input(&ctx, cx);
                 self.spawn_storage_op(cx, true, move || {
-                    storage_service::import_from(&state_dir, &source, true)
+                    storage_service::import_from(
+                        &state_dir,
+                        &source,
+                        crate::backup::ImportMode::Overwrite,
+                    )
                 });
             }
         }
@@ -6776,7 +6776,7 @@ impl VistoraView {
                         view.watchlist_ctl.replace_watchlist(
                             visibility_service::visible_watchlist_items(
                                 watchlist_service::list(&ctx),
-                                crate::moderation::admin_override(),
+                                visibility_service::VisibilityPolicy::from_env(),
                             ),
                         );
                     }

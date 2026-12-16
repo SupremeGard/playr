@@ -534,7 +534,7 @@ fn write_episode_cache(
 
     // Unique O_EXCL sibling temp (pid+nanos+seq, issue #71), renamed
     // over `path` by the shared helper; the temp is cleaned on failure.
-    crate::util::atomic_write_unique(path, text.as_bytes(), false)
+    crate::util::atomic_write_unique(path, text.as_bytes(), crate::util::FileMode::User)
 }
 
 /// TVMaze API base URL: `$PLAYR_TVMAZE_API` when set and non-blank, else the

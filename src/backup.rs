@@ -70,6 +70,20 @@ pub(crate) struct ImportSummary {
     pub search_recents: Option<usize>,
 }
 
+/// Whether an import may replace existing state files: the semantic
+/// replacement for a `force` boolean. [`ImportMode::RefuseExisting`]
+/// is the fail-closed default; only an explicit
+/// [`ImportMode::Overwrite`] replaces files that already exist.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ImportMode {
+    /// Refuse when a state file the import would replace exists.
+    #[default]
+    RefuseExisting,
+    /// Replace existing state files (after the GUI confirmation /
+    /// `--force` acknowledgement at the boundary).
+    Overwrite,
+}
+
 /// Envelope `"app"` tag.
 const BACKUP_APP: &str = "playr";
 /// Envelope format version written and accepted.
@@ -224,7 +238,8 @@ fn write_atomic(path: &Path, text: &str) -> Result<()> {
     // Unique O_EXCL sibling temp (pid+nanos+seq, issue #71 — the same
     // helper every other state writer uses), 0600 at creation because a
     // backup carries private history/settings, renamed over `path`.
-    crate::util::atomic_write_unique(path, text.as_bytes(), true).map_err(Error::Io)
+    crate::util::atomic_write_unique(path, text.as_bytes(), crate::util::FileMode::OwnerOnly)
+        .map_err(Error::Io)
 }
 
 /// Unix seconds now, saturating to `0` before the epoch.
@@ -288,9 +303,10 @@ pub(crate) fn export_backup(state_dir: &Path, destination: &Path) -> Result<Expo
 /// Import the backup envelope at `source` into `state_dir`.
 ///
 /// The envelope (app tag, version, and every present section's shape)
-/// is validated before anything is touched. Without `force`, the
-/// import refuses when any state file it would replace already exists.
-/// With `force`, each present section replaces its state file
+/// is validated before anything is touched. With
+/// [`ImportMode::RefuseExisting`], the import refuses when any state
+/// file it would replace already exists. With
+/// [`ImportMode::Overwrite`], each present section replaces its state file
 /// atomically; absent/`null` sections leave the current file untouched,
 /// and `.bak` quarantine files are never touched.
 ///
@@ -299,7 +315,11 @@ pub(crate) fn export_backup(state_dir: &Path, destination: &Path) -> Result<Expo
 /// [`crate::Error::BackupInvalid`] for a corrupt/invalid envelope or a
 /// refused no-force overwrite; [`crate::Error::Io`] for read/write
 /// failures.
-pub(crate) fn import_backup(state_dir: &Path, source: &Path, force: bool) -> Result<ImportSummary> {
+pub(crate) fn import_backup(
+    state_dir: &Path,
+    source: &Path,
+    mode: ImportMode,
+) -> Result<ImportSummary> {
     let text = fs::read_to_string(source).map_err(Error::Io)?;
     let envelope: Value = serde_json::from_str(&text).map_err(|source_error| {
         invalid(format!("cannot parse {}: {source_error}", source.display()))
@@ -307,9 +327,9 @@ pub(crate) fn import_backup(state_dir: &Path, source: &Path, force: bool) -> Res
     let sections = validated_sections(&envelope)?;
 
     // Destructive-replace guard, checked before anything is written:
-    // without --force, refuse when any state file this import would
-    // replace already exists.
-    if !force {
+    // under RefuseExisting, refuse when any state file this import
+    // would replace already exists.
+    if matches!(mode, ImportMode::RefuseExisting) {
         for (file, present) in section_files(&sections) {
             if present && state_dir.join(file).exists() {
                 return Err(invalid(format!(
@@ -577,7 +597,8 @@ mod tests {
         assert_eq!(envelope["version"], json!(1));
         assert!(envelope["created_at"].as_u64().is_some(), "{envelope}");
 
-        let summary = import_backup(dst.path(), &backup_path, false).expect("import");
+        let summary =
+            import_backup(dst.path(), &backup_path, ImportMode::RefuseExisting).expect("import");
         assert_eq!(summary.history_entries, Some(2));
         assert_eq!(summary.watchlist_items, Some(2));
         assert_eq!(summary.settings_fields, Some(1));
@@ -627,7 +648,7 @@ mod tests {
         assert!(exported.contains("\"duration_secs\": 5400"), "{exported}");
         assert!(exported.contains("\"play_count\": 3"), "{exported}");
 
-        import_backup(dst.path(), &backup_path, false).expect("import");
+        import_backup(dst.path(), &backup_path, ImportMode::RefuseExisting).expect("import");
         assert_eq!(
             read_json(dst.path(), HISTORY_FILE),
             read_json(src.path(), HISTORY_FILE)
@@ -663,7 +684,8 @@ mod tests {
         let dst = tempfile::tempdir().expect("tempdir");
         write(dst.path(), HISTORY_FILE, r#"{"version":1,"entries":[]}"#);
         let backup = write(dst.path(), "backup.json", "{not json");
-        let error = import_backup(dst.path(), &backup, true).expect_err("must refuse");
+        let error =
+            import_backup(dst.path(), &backup, ImportMode::Overwrite).expect_err("must refuse");
         assert!(matches!(error, Error::BackupInvalid { .. }), "{error:?}");
         assert!(error.is_usage(), "{error:?}");
         assert_eq!(
@@ -693,7 +715,7 @@ mod tests {
         ] {
             let dst = tempfile::tempdir().expect("tempdir");
             let backup = write(dst.path(), "backup.json", &envelope.to_string());
-            let error = import_backup(dst.path(), &backup, true).expect_err(label);
+            let error = import_backup(dst.path(), &backup, ImportMode::Overwrite).expect_err(label);
             assert!(
                 matches!(error, Error::BackupInvalid { .. }),
                 "{label}: {error:?}"
@@ -725,7 +747,7 @@ mod tests {
         for (label, envelope) in bad_sections {
             let dst = tempfile::tempdir().expect("tempdir");
             let backup = write(dst.path(), "backup.json", &envelope.to_string());
-            let error = import_backup(dst.path(), &backup, true).expect_err(label);
+            let error = import_backup(dst.path(), &backup, ImportMode::Overwrite).expect_err(label);
             assert!(
                 matches!(error, Error::BackupInvalid { .. }),
                 "{label}: {error:?}"
@@ -746,7 +768,8 @@ mod tests {
             "backup.json",
             &json!({ "app": "playr", "version": 1, "settings": [] }).to_string(),
         );
-        let error = import_backup(dst.path(), &backup, true).expect_err("settings shape");
+        let error =
+            import_backup(dst.path(), &backup, ImportMode::Overwrite).expect_err("settings shape");
         assert!(matches!(error, Error::BackupInvalid { .. }), "{error:?}");
         assert!(!dst.path().join(SETTINGS_FILE).exists());
     }
@@ -768,7 +791,7 @@ mod tests {
         })
         .to_string();
         let backup = write(dst.path(), "backup.json", &backup_text);
-        let summary = import_backup(dst.path(), &backup, true).expect("import");
+        let summary = import_backup(dst.path(), &backup, ImportMode::Overwrite).expect("import");
         assert_eq!(summary.history_entries, Some(1));
         assert_eq!(summary.watchlist_items, None);
         assert_eq!(summary.settings_fields, None);
@@ -792,7 +815,8 @@ mod tests {
         })
         .to_string();
         let backup = write(dst.path(), "backup.json", &backup_text);
-        let error = import_backup(dst.path(), &backup, false).expect_err("must refuse");
+        let error = import_backup(dst.path(), &backup, ImportMode::RefuseExisting)
+            .expect_err("must refuse");
         assert!(matches!(error, Error::BackupInvalid { .. }), "{error:?}");
         assert_eq!(read(dst.path(), HISTORY_FILE), before);
     }
@@ -818,7 +842,7 @@ mod tests {
             })
             .to_string(),
         );
-        let error = import_backup(&state_dir, &backup, true)
+        let error = import_backup(&state_dir, &backup, ImportMode::Overwrite)
             .expect_err("symlinked profile state dir must be refused");
         assert!(matches!(error, Error::Io(_)), "unexpected error: {error:?}");
         assert!(
@@ -842,7 +866,7 @@ mod tests {
             })
             .to_string(),
         );
-        import_backup(dst.path(), &backup, true).expect("import");
+        import_backup(dst.path(), &backup, ImportMode::Overwrite).expect("import");
         assert_eq!(read(dst.path(), bak_name), "quarantined junk");
         assert_eq!(
             read_json(dst.path(), HISTORY_FILE)["entries"][0]["title"],
@@ -905,7 +929,7 @@ mod tests {
             })
             .to_string(),
         );
-        import_backup(import_dir.path(), &smuggled, false).expect("import");
+        import_backup(import_dir.path(), &smuggled, ImportMode::RefuseExisting).expect("import");
         let imported =
             fs::read_to_string(import_dir.path().join(SETTINGS_FILE)).expect("read settings");
         assert!(
