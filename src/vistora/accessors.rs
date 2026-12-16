@@ -11,6 +11,16 @@ use super::app::VistoraView;
 use super::navigation::Page;
 use super::pages::search::SearchState;
 use super::player_ui_state::PlayerUiState;
+use super::services::error::Result;
+use super::services::report_service;
+
+impl VistoraView {
+    /// Append an adult-content report line (admin review) at the
+    /// boot-captured root (issue #85).
+    pub(crate) fn report_title(&self, title: &str, source: &str) -> Result<()> {
+        report_service::report_title(self.profiles_ctl.state_root.as_deref(), title, source)
+    }
+}
 
 #[cfg_attr(
     not(feature = "vistora-tests"),

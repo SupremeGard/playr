@@ -347,8 +347,11 @@ fn now_unix_secs() -> Option<u64> {
     not(test),
     allow(dead_code, reason = "used only by this module's unit tests")
 )]
-pub(crate) fn collections_path_for_profile(profile: Option<&str>) -> PathBuf {
-    profile_scoped_path(COLLECTIONS_FILE, profile)
+pub(crate) fn collections_path_for_profile(
+    state_home: Option<&Path>,
+    profile: Option<&str>,
+) -> PathBuf {
+    profile_scoped_path(state_home, COLLECTIONS_FILE, profile)
 }
 
 /// Load the collections for `ctx`'s profile; a missing/corrupt file
@@ -781,7 +784,7 @@ pub(crate) fn toggle_member(
 mod tests {
     use std::fs;
 
-    use super::super::super::{STATE_HOME_ENV_LOCK, StateHomeGuard, corrupt_backups};
+    use super::super::super::{StateHomeGuard, corrupt_backups};
     use super::*;
 
     fn media(id: &str, title: &str) -> MediaRef {
@@ -1214,31 +1217,25 @@ mod tests {
 
     #[test]
     fn collections_path_for_profile_keeps_default_canonical_and_nests_named() {
-        // Hold the state-home lock so a concurrent temp-state test
-        // cannot flip `$XDG_STATE_HOME` between the calls below.
-        let _state_lock = STATE_HOME_ENV_LOCK
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // Explicit carried root (issue #85): exact joins, no env lock needed.
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = Some(dir.path());
+        let canonical_dir = dir.path().join("playr");
         assert_eq!(
-            collections_path_for_profile(None),
-            crate::history::canonical_history_path()
-                .parent()
-                .expect("parent")
-                .join("vistora-collections.json")
+            collections_path_for_profile(root, None),
+            canonical_dir.join("vistora-collections.json")
         );
         assert_eq!(
-            collections_path_for_profile(Some("../x")),
-            collections_path_for_profile(None)
+            collections_path_for_profile(root, Some("../x")),
+            collections_path_for_profile(root, None)
         );
         assert_eq!(
-            collections_path_for_profile(Some("")),
-            collections_path_for_profile(None)
+            collections_path_for_profile(root, Some("")),
+            collections_path_for_profile(root, None)
         );
         assert_eq!(
-            collections_path_for_profile(Some("alice")),
-            crate::history::canonical_history_path()
-                .parent()
-                .expect("parent")
+            collections_path_for_profile(root, Some("alice")),
+            canonical_dir
                 .join("profiles")
                 .join("alice")
                 .join("vistora-collections.json")

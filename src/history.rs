@@ -1002,7 +1002,12 @@ pub(crate) fn cli_history_path(cli_profile: Option<&str>) -> PathBuf {
     })
 }
 
-fn resolve_state_home() -> Option<PathBuf> {
+/// Resolve this process's state home from the environment
+/// (`$XDG_STATE_HOME`, else `$HOME/.local/state`): the single
+/// env-reading helper the Vistora boot boundary calls once to capture
+/// the root into its explicit `ProfileContext` (issue #85). The CLI
+/// core keeps calling it per-path as before.
+pub(crate) fn resolve_state_home() -> Option<PathBuf> {
     if let Some(state_home) = env::var_os("XDG_STATE_HOME") {
         let state_home = PathBuf::from(state_home);
         // Per the XDG spec a relative value is invalid and ignored.

@@ -126,9 +126,26 @@ fn api_key_cache() -> &'static ApiKeyCache {
     API_KEY_CACHE.get_or_init(ApiKeyCache::default)
 }
 
+/// The `TMDB_API_KEY` / `PLAYR_TMDB_API_KEY` env values, captured
+/// once per process on first resolution (issue #85): production code
+/// never mutates these variables, so a per-call read could only race
+/// a hypothetical concurrent mutation; the snapshot is immutable
+/// thereafter (mirroring the key cache itself).
+fn env_api_keys() -> &'static (Option<String>, Option<String>) {
+    static ENV_KEYS: std::sync::OnceLock<(Option<String>, Option<String>)> =
+        std::sync::OnceLock::new();
+    ENV_KEYS.get_or_init(|| {
+        (
+            std::env::var("TMDB_API_KEY").ok(),
+            std::env::var("PLAYR_TMDB_API_KEY").ok(),
+        )
+    })
+}
+
 /// Drop the cached resolved TMDB key so the next [`api_key`] re-reads
-/// the settings file and environment. Called by
-/// `settings_service::save` after a successful persist.
+/// the settings file. Called by `settings_service::save` after a
+/// successful persist. (The env fallback values themselves are the
+/// once-per-process snapshot in [`env_api_keys`].)
 ///
 /// Caveat (mirroring the `OnceLock` note in `crate::moderation`):
 /// hand-edits to `vistora-settings.json` and environment changes are
@@ -150,9 +167,8 @@ pub(crate) fn invalidate_api_key_cache() {
 /// back to `PLAYR_TMDB_API_KEY`.
 fn load_resolved_api_key(ctx: &ProfileContext) -> Option<String> {
     let configured = crate::vistora::services::settings_service::load(ctx).tmdb_api_key;
-    let env_tmdb = std::env::var("TMDB_API_KEY").ok();
-    let env_playr = std::env::var("PLAYR_TMDB_API_KEY").ok();
-    resolve_api_key_from(configured.as_ref(), env_tmdb, env_playr)
+    let (env_tmdb, env_playr) = env_api_keys();
+    resolve_api_key_from(configured.as_ref(), env_tmdb.clone(), env_playr.clone())
 }
 
 /// TMDB API key for `ctx`'s profile: the cached resolved key (see

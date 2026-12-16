@@ -36,12 +36,6 @@ pub(crate) fn profiles_root_for(canonical_settings: &Path) -> PathBuf {
     settings_dir(canonical_settings).join(PROFILES_DIR)
 }
 
-/// The profiles root for this process.
-#[must_use]
-pub(crate) fn profiles_root() -> PathBuf {
-    profiles_root_for(&settings_service::canonical_settings_path())
-}
-
 /// Validate a service slug argument: `Ok("")` for the default profile,
 /// `Ok(slug)` for a valid slug, `Err(..)` for an explicit invalid value.
 ///
@@ -570,154 +564,143 @@ fn read_settings_object(canonical_settings: &Path) -> Result<serde_json::Map<Str
     }
 }
 
-/// List profiles for this process.
-#[must_use]
-pub(crate) fn list() -> ProfileList {
-    list_in(
-        &settings_service::canonical_settings_path(),
-        &profiles_root(),
-    )
+/// The `(canonical_settings, profiles_root)` pair under the carried
+/// state home `state_home` (issue #85) every wrapper below resolves
+/// its paths from — boot-captured, never a per-call env read. The
+/// target slug is a separate argument: profile operations routinely
+/// act on a profile other than the boot-selected one.
+fn canonical_and_root(state_home: Option<&Path>) -> (PathBuf, PathBuf) {
+    let canonical = settings_service::canonical_settings_path(state_home);
+    let root = profiles_root_for(&canonical);
+    (canonical, root)
 }
 
-/// Load one profile's metadata for this process.
+/// List profiles under the carried state home `state_home`.
+#[must_use]
+pub(crate) fn list(state_home: Option<&Path>) -> ProfileList {
+    let (canonical, root) = canonical_and_root(state_home);
+    list_in(&canonical, &root)
+}
+
+/// Load one profile's metadata under `state_home`.
 ///
 /// # Errors
 /// An invalid slug or a symlinked `profiles/<slug>`.
-pub(crate) fn load(slug: &str) -> Result<Profile> {
-    load_in(
-        &settings_service::canonical_settings_path(),
-        &profiles_root(),
-        slug,
-    )
+pub(crate) fn load(state_home: Option<&Path>, slug: &str) -> Result<Profile> {
+    let (canonical, root) = canonical_and_root(state_home);
+    load_in(&canonical, &root, slug)
 }
 
-/// Create a named profile for this process.
+/// Create a named profile under `state_home`.
 ///
 /// # Errors
 /// Invalid/duplicate slug or a path-containment failure.
-pub fn create(slug: &str, display_name: &str, avatar: Avatar) -> Result<Profile> {
-    create_in(
-        &settings_service::canonical_settings_path(),
-        &profiles_root(),
-        slug,
-        display_name,
-        avatar,
-    )
+pub fn create(
+    state_home: Option<&Path>,
+    slug: &str,
+    display_name: &str,
+    avatar: Avatar,
+) -> Result<Profile> {
+    let (canonical, root) = canonical_and_root(state_home);
+    create_in(&canonical, &root, slug, display_name, avatar)
 }
 
-/// Rename a profile's display name for this process.
+/// Rename a profile's display name under `state_home`.
 ///
 /// # Errors
 /// Invalid slug, missing named profile, or a path-containment failure.
-pub(crate) fn rename_display(slug: &str, display_name: &str) -> Result<Profile> {
-    rename_in(
-        &settings_service::canonical_settings_path(),
-        &profiles_root(),
-        slug,
-        display_name,
-    )
+pub(crate) fn rename_display(
+    state_home: Option<&Path>,
+    slug: &str,
+    display_name: &str,
+) -> Result<Profile> {
+    let (canonical, root) = canonical_and_root(state_home);
+    rename_in(&canonical, &root, slug, display_name)
 }
 
-/// Delete one named profile's directory for this process.
+/// Delete one named profile's directory under `state_home`.
 ///
 /// # Errors
 /// The default profile, an invalid/missing slug, or a containment failure.
-pub(crate) fn delete(slug: &str) -> Result<()> {
-    delete_in(
-        &settings_service::canonical_settings_path(),
-        &profiles_root(),
-        slug,
-    )
+pub(crate) fn delete(state_home: Option<&Path>, slug: &str) -> Result<()> {
+    let (canonical, root) = canonical_and_root(state_home);
+    delete_in(&canonical, &root, slug)
 }
 
-/// Persist an avatar choice for one profile for this process.
+/// Persist an avatar choice for one profile under `state_home`.
 ///
 /// # Errors
 /// Invalid/missing slug (named) or a containment failure.
-pub(crate) fn set_avatar(slug: &str, avatar: Avatar) -> Result<Profile> {
-    set_avatar_in(
-        &settings_service::canonical_settings_path(),
-        &profiles_root(),
-        slug,
-        avatar,
-    )
+pub(crate) fn set_avatar(state_home: Option<&Path>, slug: &str, avatar: Avatar) -> Result<Profile> {
+    let (canonical, root) = canonical_and_root(state_home);
+    set_avatar_in(&canonical, &root, slug, avatar)
 }
 
-/// Verify `pin` for a profile of this process (issue #58).
+/// Verify `pin` for a profile under `state_home` (issue #58).
 ///
 /// # Errors
 /// An invalid slug or a containment failure. A wrong PIN is
 /// [`PinVerify::Incorrect`], never an `Err` carrying credential material.
-pub(crate) fn verify_pin(slug: &str, pin: &str) -> Result<PinVerify> {
-    verify_pin_in(
-        &settings_service::canonical_settings_path(),
-        &profiles_root(),
-        slug,
-        pin,
-    )
+pub(crate) fn verify_pin(state_home: Option<&Path>, slug: &str, pin: &str) -> Result<PinVerify> {
+    let (canonical, root) = canonical_and_root(state_home);
+    verify_pin_in(&canonical, &root, slug, pin)
 }
 
-/// Set (or reset a corrupt) PIN for a profile of this process (issue #58).
-/// The PIN is hashed with Argon2id before anything reaches disk.
+/// Set (or reset a corrupt) PIN for a profile under `state_home`
+/// (issue #58). The PIN is hashed with Argon2id before anything
+/// reaches disk.
 ///
 /// # Errors
 /// Invalid/missing slug (named), an already-protected profile, a PIN
 /// policy violation, or a write failure.
-pub fn set_pin(slug: &str, pin: &str) -> Result<Profile> {
-    set_pin_in(
-        &settings_service::canonical_settings_path(),
-        &profiles_root(),
-        slug,
-        pin,
-    )
+pub fn set_pin(state_home: Option<&Path>, slug: &str, pin: &str) -> Result<Profile> {
+    let (canonical, root) = canonical_and_root(state_home);
+    set_pin_in(&canonical, &root, slug, pin)
 }
 
-/// Change a profile's PIN, requiring the current one (issue #58).
+/// Change a profile's PIN under `state_home`, requiring the current one (issue #58).
 ///
 /// # Errors
 /// Invalid/missing slug (named), `ServiceError::IncorrectPin` (whose
 /// Display is always [`PIN_INCORRECT_MESSAGE`]) for a wrong current PIN,
 /// a new-PIN policy violation, or a write failure.
-pub(crate) fn change_pin(slug: &str, current_pin: &str, new_pin: &str) -> Result<Profile> {
-    change_pin_in(
-        &settings_service::canonical_settings_path(),
-        &profiles_root(),
-        slug,
-        current_pin,
-        new_pin,
-    )
+pub(crate) fn change_pin(
+    state_home: Option<&Path>,
+    slug: &str,
+    current_pin: &str,
+    new_pin: &str,
+) -> Result<Profile> {
+    let (canonical, root) = canonical_and_root(state_home);
+    change_pin_in(&canonical, &root, slug, current_pin, new_pin)
 }
 
-/// Remove a profile's PIN, requiring the current one (issue #58).
+/// Remove a profile's PIN under `state_home`, requiring the current one (issue #58).
 ///
 /// # Errors
 /// Invalid/missing slug (named), `ServiceError::IncorrectPin` (whose
 /// Display is always [`PIN_INCORRECT_MESSAGE`]) for a wrong current PIN,
 /// or a write failure.
-pub(crate) fn remove_pin(slug: &str, current_pin: &str) -> Result<Profile> {
-    remove_pin_in(
-        &settings_service::canonical_settings_path(),
-        &profiles_root(),
-        slug,
-        current_pin,
-    )
+pub(crate) fn remove_pin(
+    state_home: Option<&Path>,
+    slug: &str,
+    current_pin: &str,
+) -> Result<Profile> {
+    let (canonical, root) = canonical_and_root(state_home);
+    remove_pin_in(&canonical, &root, slug, current_pin)
 }
 
-/// Persist `slug` as the canonical settings `profile` field (the
-/// boot-time selection). Called on an explicit switch only; existing
-/// settings values are preserved. No env write: boot re-resolves via
-/// `load_for_boot` (env > canonical), and this process's
-/// `ProfileContext` is boot-resolved — a switch restarts anyway
-/// (issue #85 S9).
+/// Persist `slug` as the canonical settings `profile` field under
+/// `state_home` (the boot-time selection). Called on an explicit
+/// switch only; existing settings values are preserved. No env
+/// write: boot re-resolves via `load_for_boot` (env > canonical),
+/// and this process's `ProfileContext` is boot-resolved — a switch
+/// restarts anyway (issue #85 S9).
 ///
 /// # Errors
 /// Invalid slug, missing named profile, or a write failure.
-pub fn set_default(slug: &str) -> Result<()> {
-    set_default_in(
-        &settings_service::canonical_settings_path(),
-        &profiles_root(),
-        slug,
-    )
+pub fn set_default(state_home: Option<&Path>, slug: &str) -> Result<()> {
+    let (canonical, root) = canonical_and_root(state_home);
+    set_default_in(&canonical, &root, slug)
 }
 
 #[cfg(test)]

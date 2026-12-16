@@ -25,7 +25,9 @@ pub(crate) use catalog::query_translation;
 pub(crate) use catalog::search_recents;
 pub(crate) use catalog::search_service;
 pub(crate) use dto::ProfileContext;
-pub(crate) use dto::{ExternalIds, MediaKind, MediaRef, kind_label_for, profile_scoped_path};
+pub(crate) use dto::{
+    ExternalIds, MediaKind, MediaRef, kind_label_for, profile_scoped_path, state_dir_at,
+};
 pub(crate) use library::episode_service;
 pub(crate) use library::library_service;
 #[cfg_attr(
@@ -59,4 +61,4 @@ pub(crate) use system::error;
 pub(crate) use system::report_service;
 pub(crate) use system::visibility_service;
 #[cfg(test)]
-pub(crate) use test_support::{STATE_HOME_ENV_LOCK, StateHomeGuard, corrupt_backups};
+pub(crate) use test_support::{StateHomeGuard, corrupt_backups};

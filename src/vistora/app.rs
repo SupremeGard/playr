@@ -73,7 +73,6 @@ use super::services::playback_service::{PlayRequest, PlaybackEvent};
 use super::services::profile_service::{self, Avatar, PinStatus, PinVerify, Profile};
 use super::services::ratings_service::{self, RatingValue};
 use super::services::remux_service;
-use super::services::report_service;
 use super::services::search_recents;
 use super::services::settings_service::{self, UserSettings};
 use super::services::storage_service;
@@ -928,15 +927,15 @@ impl VistoraView {
     }
 
     /// Retained Settings form fields, seeded from the loaded settings.
-    /// `backup_profile` is the profile the backup-path prefill resolves
-    /// against (issue #85 S7): the boot-resolved `ProfileContext` slug,
-    /// or — only on boot error, when there is no ctx — the tolerant
-    /// env selection, preserving the pre-boot-error prefill exactly.
+    /// `backup_dir` is the state directory the backup-path prefill
+    /// resolves against (issue #85): the boot-resolved profile's dir,
+    /// or — only on boot error, when there is no ctx — the boot-captured
+    /// tolerant fallback dir, preserving the prefill exactly.
     fn new_settings_inputs(
         window: &mut Window,
         cx: &mut Context<Self>,
         settings: &UserSettings,
-        backup_profile: Option<&str>,
+        backup_dir: &std::path::Path,
     ) -> SettingsInputs {
         let player =
             cx.new(|cx| InputState::new(window, cx).default_value(settings.player.clone()));
@@ -964,11 +963,9 @@ impl VistoraView {
         });
         let backup_path = cx.new(|cx| {
             InputState::new(window, cx).default_value(
-                storage_service::default_backup_path(
-                    &crate::backup::default_state_dir_for_profile(backup_profile),
-                )
-                .display()
-                .to_string(),
+                storage_service::default_backup_path(backup_dir)
+                    .display()
+                    .to_string(),
             )
         });
         SettingsInputs {
@@ -1107,6 +1104,9 @@ impl VistoraView {
         // be deleted/switched away from, but the chip falls back to
         // the default entry.
         let visibility = visibility_service::VisibilityPolicy::from_env();
+        let boot_plan = ProfilesState::boot_plan(visibility);
+        let backup_dir = boot_plan.backup_dir();
+        let state_root = boot_plan.state_root.clone();
         let BootPlan {
             settings,
             profile_boot_error,
@@ -1119,27 +1119,13 @@ impl VistoraView {
             initial_watchlist,
             initial_collections,
             initial_ratings,
-        } = ProfilesState::boot_plan(visibility);
+            ..
+        } = boot_plan;
         let collection_new_name =
             cx.new(|cx| InputState::new(window, cx).placeholder("New collection name"));
         let collection_rename =
             cx.new(|cx| InputState::new(window, cx).placeholder("Collection name"));
-        // Issue #85 S7: the backup-path prefill resolves through the
-        // boot-resolved profile threaded above (still a local here,
-        // before it moves into `ProfilesState`), not the env mirror.
-        // Boot error (`profile_ctx` is `None`) falls back to the
-        // tolerant env selection, preserving today's prefill exactly:
-        // an invalid env folds to the default profile, and a valid
-        // env slug whose boot failed for containment/canonical-file
-        // reasons still prefills that profile's dir — the storage
-        // actions themselves stay refused by the boot-error guard.
-        let backup_profile = profile_ctx
-            .as_ref()
-            .map_or_else(crate::history::env_profile, |ctx| {
-                ctx.slug().map(str::to_owned)
-            });
-        let settings_inputs =
-            Self::new_settings_inputs(window, cx, &settings, backup_profile.as_deref());
+        let settings_inputs = Self::new_settings_inputs(window, cx, &settings, &backup_dir);
         let profile_inputs = Self::new_profile_inputs(window, cx);
 
         let mut view = Self {
@@ -1325,6 +1311,7 @@ impl VistoraView {
                 profile_message: None,
                 profile_boot_error,
                 profile_ctx,
+                state_root,
                 pin_gate,
                 pin_gate_input,
                 profile_pin_current: profile_inputs.pin_current,
@@ -1385,12 +1372,9 @@ impl VistoraView {
         }
         let visibility = self.visibility;
         // Boot-blocked (no ctx) mirrors `load_library`: fall back to
-        // the default-profile ctx so the tolerant core resolution
-        // still drives the TMDB key read.
-        let ctx = self
-            .profile_ctx()
-            .cloned()
-            .unwrap_or_else(|| ProfileContext::from_validated_slug(None));
+        // the default-profile ctx at the boot-captured root so the
+        // TMDB key read uses the same paths (issue #85).
+        let ctx = self.profiles_ctl.profile_ctx_or_fallback();
         let task = cx.spawn(async move |this, cx| {
             let (movies, tv, popular_movies, popular_tv) = cx
                 .background_spawn(async move {
@@ -1585,12 +1569,9 @@ impl VistoraView {
         });
         // Display-only fallback: diagnostics also loads while
         // boot-blocked (only the PIN gate blocks it above), where no
-        // ctx exists yet; the default-profile ctx mirrors the
-        // tolerant core resolution for the paths shown.
-        let ctx = self
-            .profile_ctx()
-            .cloned()
-            .unwrap_or_else(|| ProfileContext::from_validated_slug(None));
+        // ctx exists yet; the default-profile ctx at the
+        // boot-captured root mirrors the paths shown (issue #85).
+        let ctx = self.profiles_ctl.profile_ctx_or_fallback();
         let task = cx.spawn(async move |this, cx| {
             let diag = cx
                 .background_spawn(async move {
@@ -1672,10 +1653,7 @@ impl VistoraView {
         // default profile as today; `ctx` is `None` only there
         // (valid named/boot-resolved profiles carry their slug
         // through), so fall back to the default-profile ctx.
-        let ctx = self
-            .profile_ctx()
-            .cloned()
-            .unwrap_or_else(|| ProfileContext::from_validated_slug(None));
+        let ctx = self.profiles_ctl.profile_ctx_or_fallback();
         // Issue #60: the walk writes counts into this progress cell
         // from the background executor; a bounded polling task (below)
         // mirrors them into view state, exiting as soon as the scan
@@ -6010,7 +5988,7 @@ impl VistoraView {
             let entity = entity.clone();
             Rc::new(move |media, _window, cx| {
                 entity.update(cx, |view, cx| {
-                    match report_service::report_title(&media.title, &media.source_label) {
+                    match view.report_title(&media.title, &media.source_label) {
                         Ok(()) => {
                             view.set_status(format!("Reported “{}” for admin review", media.title));
                         }
@@ -6298,7 +6276,7 @@ impl VistoraView {
 
     /// Refresh the profile list from disk after a mutation (#57).
     fn refresh_profiles(&mut self) {
-        let list = profile_service::list();
+        let list = profile_service::list(self.profiles_ctl.state_root.as_deref());
         self.profiles_ctl.apply_profile_list(list);
     }
 
@@ -6359,9 +6337,12 @@ impl VistoraView {
         // The throttle was already consulted above, so refused
         // attempts never reach the hasher; completion records the
         // outcome (failure backoff starts at completion time).
+        let state_root = self.profiles_ctl.state_root.clone();
         let task = cx.spawn(async move |this, cx| {
             let result = cx
-                .background_spawn(async move { profile_service::verify_pin(&slug, &pin) })
+                .background_spawn(async move {
+                    profile_service::verify_pin(state_root.as_deref(), &slug, &pin)
+                })
                 .await;
             let _ = this.update_in(cx, |view, window, cx| {
                 view.complete_pin_gate(result, window, cx);
@@ -6402,12 +6383,13 @@ impl VistoraView {
         let Some(gate) = self.profiles_ctl.take_pin_gate() else {
             return;
         };
-        match settings_service::load_for_boot() {
+        match settings_service::load_for_boot(self.profiles_ctl.state_root.as_deref()) {
             Ok(loaded) => {
                 self.settings_ctl.settings = loaded;
-                self.profiles_ctl.profile_ctx = Some(ProfileContext::from_validated_slug(
-                    crate::history::parse_profile_value(Some(&self.settings_ctl.settings.profile)),
-                ));
+                let slug =
+                    crate::history::parse_profile_value(Some(&self.settings_ctl.settings.profile));
+                let root = self.profiles_ctl.state_root.clone();
+                self.profiles_ctl.profile_ctx = Some(ProfileContext::with_state_root(slug, root));
                 self.seed_settings_inputs(window, cx);
                 // Issue #61: only now (gate cleared) does the persisted
                 // filter set load into the view; re-seed the
@@ -6517,15 +6499,16 @@ impl VistoraView {
             .iter()
             .find(|profile| profile.slug == slug)
             .map(|profile| profile.pin_status);
+        let root = self.profiles_ctl.state_root.as_deref();
         let result = match status {
             Some(PinStatus::Protected) => {
                 let current =
                     Self::raw_input_value(&self.profiles_ctl.profile_pin_current.clone(), cx);
-                profile_service::change_pin(&slug, &current, &new_pin)
+                profile_service::change_pin(root, &slug, &current, &new_pin)
             }
             // Unprotected sets, corrupt resets — both are `set_pin`;
             // a stale status is still guarded inside the service.
-            _ => profile_service::set_pin(&slug, &new_pin),
+            _ => profile_service::set_pin(self.profiles_ctl.state_root.as_deref(), &slug, &new_pin),
         };
         let cleared = result.is_ok();
         self.finish_pin_panel_op(result, "PIN updated for");
@@ -6540,7 +6523,8 @@ impl VistoraView {
             return;
         };
         let current = Self::raw_input_value(&self.profiles_ctl.profile_pin_current.clone(), cx);
-        let result = profile_service::remove_pin(&slug, &current);
+        let result =
+            profile_service::remove_pin(self.profiles_ctl.state_root.as_deref(), &slug, &current);
         let cleared = result.is_ok();
         self.finish_pin_panel_op(result, "PIN removed for");
         if cleared {
@@ -6573,6 +6557,7 @@ impl VistoraView {
             cx.notify();
             return;
         }
+        let root = self.profiles_ctl.state_root.as_deref();
         match action {
             ProfileAction::Create => self.create_profile_from_inputs(window, cx),
             ProfileAction::NextAvatar => self.profiles_ctl.cycle_new_avatar(),
@@ -6590,7 +6575,7 @@ impl VistoraView {
             }
             ProfileAction::ApplyPin => self.apply_profile_pin(window, cx),
             ProfileAction::RemovePin => self.remove_profile_pin(window, cx),
-            ProfileAction::Switch(slug) => match profile_service::set_default(&slug) {
+            ProfileAction::Switch(slug) => match profile_service::set_default(root, &slug) {
                 Ok(()) => {
                     cx.restart();
                     return;
@@ -6675,14 +6660,14 @@ impl VistoraView {
                 });
             }
             StorageAction::ExportBackup => {
-                let state_dir = crate::backup::default_state_dir_for_profile(ctx.slug());
+                let state_dir = ctx.state_dir();
                 let destination = self.backup_path_from_input(&ctx, cx);
                 self.spawn_storage_op(cx, false, move || {
                     storage_service::export_to(&state_dir, &destination)
                 });
             }
             StorageAction::ConfirmImport => {
-                let state_dir = crate::backup::default_state_dir_for_profile(ctx.slug());
+                let state_dir = ctx.state_dir();
                 let source = self.backup_path_from_input(&ctx, cx);
                 self.spawn_storage_op(cx, true, move || {
                     storage_service::import_from(
@@ -6704,10 +6689,7 @@ impl VistoraView {
         cx: &mut Context<Self>,
     ) -> std::path::PathBuf {
         let input = Self::input_value(&self.settings_ctl.settings_backup_path.clone(), cx);
-        storage_service::resolve_backup_path(
-            &input,
-            &crate::backup::default_state_dir_for_profile(ctx.slug()),
-        )
+        storage_service::resolve_backup_path(&input, &ctx.state_dir())
     }
 
     /// Run one confirmed storage operation on the background
@@ -6774,7 +6756,8 @@ impl VistoraView {
     fn create_profile_from_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let slug = Self::input_value(&self.profiles_ctl.profile_new_slug.clone(), cx);
         let name = Self::input_value(&self.profiles_ctl.profile_new_name.clone(), cx);
-        match profile_service::create(&slug, &name, self.profiles_ctl.profile_new_avatar) {
+        let root = self.profiles_ctl.state_root.as_deref();
+        match profile_service::create(root, &slug, &name, self.profiles_ctl.profile_new_avatar) {
             Ok(profile) => {
                 Self::clear_input(&self.profiles_ctl.profile_new_slug.clone(), window, cx);
                 Self::clear_input(&self.profiles_ctl.profile_new_name.clone(), window, cx);
@@ -6791,7 +6774,8 @@ impl VistoraView {
             return;
         };
         let name = Self::input_value(&self.profiles_ctl.profile_rename_input.clone(), cx);
-        match profile_service::rename_display(&slug, &name) {
+        match profile_service::rename_display(self.profiles_ctl.state_root.as_deref(), &slug, &name)
+        {
             Ok(_profile) => {
                 self.profiles_ctl.complete_rename(&slug);
                 Self::clear_input(&self.profiles_ctl.profile_rename_input.clone(), window, cx);
@@ -6810,7 +6794,7 @@ impl VistoraView {
             self.profiles_ctl.refuse_delete_mismatch(&slug);
             return;
         }
-        match profile_service::delete(&slug) {
+        match profile_service::delete(self.profiles_ctl.state_root.as_deref(), &slug) {
             Ok(()) => {
                 self.profiles_ctl.complete_delete(&slug);
                 Self::clear_input(&self.profiles_ctl.profile_delete_input.clone(), window, cx);
@@ -6828,7 +6812,11 @@ impl VistoraView {
             .find(|profile| profile.slug == slug)
             .map(|profile| profile.avatar);
         if let Some(current) = current {
-            match profile_service::set_avatar(slug, current.next()) {
+            match profile_service::set_avatar(
+                self.profiles_ctl.state_root.as_deref(),
+                slug,
+                current.next(),
+            ) {
                 Ok(_) => {
                     self.refresh_profiles();
                     self.profiles_ctl.profile_message = None;

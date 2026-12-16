@@ -382,9 +382,12 @@ pub(crate) fn collect_with(
         tvmaze_cache_files: tvmaze_stats.map(|(_bytes, files)| files),
         tools_cache_bytes: dir_total_bytes(&crate::tools::default_tools_dir()),
         verdict_cache_entries: crate::moderation::verdict_cache_len(),
-        watchlist_file: super::super::watchlist_service::watchlist_path_for_profile(ctx.slug())
-            .display()
-            .to_string(),
+        watchlist_file: super::super::watchlist_service::watchlist_path_for_profile(
+            ctx.state_root(),
+            ctx.slug(),
+        )
+        .display()
+        .to_string(),
     }
 }
 

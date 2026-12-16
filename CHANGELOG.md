@@ -34,6 +34,22 @@ Cargo's 0.x semantics: a minor bump may break the library API.
 
 ### Changed
 
+- Vistora now resolves all profile-scoped state from an explicit
+  boot-captured context instead of process-global environment
+  variables (issue #85, finishing slice): `ProfileContext` carries
+  the state root resolved once at boot, and settings/profile/report/
+  diagnostics/library paths, profile operations, and the PIN-unlock
+  reload all thread that root explicitly — no per-call
+  `$XDG_STATE_HOME`/`$PLAYR_PROFILE` reads remain in services after
+  boot (the env is read only at the boot boundary, plus the
+  documented one-time `WEBKIT_DISABLE_DMABUF_RENDERER` set before
+  launch). The TMDB env-key fallback and the artwork cache directory
+  are likewise captured once per process instead of on every
+  resolution/render. Resolved paths are byte-identical for the same
+  inputs (default-profile paths especially), invalid explicit
+  profiles still fail closed at boot, playback args still take UI
+  settings over `PLAYR_SUB_*`/`PLAYR_YTDLP` exactly as before, and
+  CLI behaviour is unchanged.
 - Finished the typed service-error migration in Vistora (issue #86):
   the remaining `ServiceError::Message` strings in the ratings,
   collections, subtitle, remux, profile, settings, storage, report,

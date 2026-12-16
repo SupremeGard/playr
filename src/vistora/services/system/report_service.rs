@@ -17,16 +17,14 @@ use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
 use super::super::error::{Result, ServiceError};
-use crate::history;
+use super::super::state_dir_at;
 
-/// The reports file for this process, next to the canonical watch
-/// history (admin-review file: global across profiles, #32).
+/// The reports file under the carried state home `state_home`, next
+/// to the canonical watch history (admin-review file: global across
+/// profiles, #32). Pure: the caller supplies the boot-captured root.
 #[must_use]
-pub(crate) fn reports_path() -> PathBuf {
-    history::canonical_history_path().parent().map_or_else(
-        || PathBuf::from("moderation-reports.txt"),
-        |dir| dir.join("moderation-reports.txt"),
-    )
+pub(crate) fn reports_path(state_home: Option<&Path>) -> PathBuf {
+    state_dir_at(state_home, None).join("moderation-reports.txt")
 }
 
 /// One report line: title and source on a single line (tab-separated),
@@ -73,13 +71,13 @@ pub(crate) fn append_report(path: &Path, title: &str, source: &str) -> Result<()
 }
 
 /// Record `title` (from `source`) as an adult-content report for
-/// admin review, appended to [`reports_path`].
+/// admin review, appended to [`reports_path`] under `state_home`.
 ///
 /// # Errors
 /// `ServiceError::Validation` when the title is blank, or
 /// `ServiceError::Io` when the reports file cannot be written.
-pub(crate) fn report_title(title: &str, source: &str) -> Result<()> {
-    append_report(&reports_path(), title, source)
+pub(crate) fn report_title(state_home: Option<&Path>, title: &str, source: &str) -> Result<()> {
+    append_report(&reports_path(state_home), title, source)
 }
 
 #[cfg(test)]

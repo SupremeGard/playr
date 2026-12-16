@@ -15,9 +15,13 @@ use playr::vistora::test_api::{Page, SearchState, VistoraView, bind_keys};
 )]
 #[gpui_kit::test]
 fn vistora_shell_navigation_and_direct_search(cx: &mut TestAppContext) {
-    // Isolate user state before constructing the view (history + library
-    // resolve paths from the environment at call time). One sequential
-    // test: env vars are process-global.
+    // Isolate user state before constructing the view. Boot boundary
+    // exception (issue #85): this binary's single sequential test sets
+    // the state home in the env once, before construction; the shell
+    // captures it into its explicit `ProfileContext` state root at
+    // boot and never re-reads env for profile/state paths afterwards.
+    // (`PLAYR_LIBRARY` is read by the shared core library fallback.)
+    // One sequential test: env vars are process-global.
     let state = tempfile::tempdir().expect("state tempdir");
     // SAFETY: the only test in this binary; both variables are set once
     // before the view is constructed and never mutated again.
@@ -125,7 +129,7 @@ fn vistora_shell_navigation_and_direct_search(cx: &mut TestAppContext) {
 
     // PIN gate (issue #58): a protected profile boots locked, wrong PINs
     // are generically refused and throttled, the correct PIN unlocks.
-    pin_gate_flow(cx);
+    pin_gate_flow(cx, state.path());
 
     // Search Idle duplicate input (issue #80 B7d, B6 A21 spike (a)):
     // the page field and the header field render the SAME shell
@@ -250,12 +254,13 @@ fn search_idle_duplicate_input(cx: &mut TestAppContext) {
 /// create a PIN-protected profile, boot a fresh shell on it, and drive
 /// the gate — wrong PIN refused, immediate retry throttled, correct PIN
 /// after the backoff unlocks into the normal shell.
-fn pin_gate_flow(cx: &mut TestAppContext) {
+fn pin_gate_flow(cx: &mut TestAppContext, state_home: &std::path::Path) {
     use playr::vistora::test_api::profile_service::{self, Avatar};
 
-    profile_service::create("alice", "Alice", Avatar::Orbit).expect("create alice");
-    profile_service::set_pin("alice", "2468").expect("set alice PIN");
-    profile_service::set_default("alice").expect("select alice");
+    profile_service::create(Some(state_home), "alice", "Alice", Avatar::Orbit)
+        .expect("create alice");
+    profile_service::set_pin(Some(state_home), "alice", "2468").expect("set alice PIN");
+    profile_service::set_default(Some(state_home), "alice").expect("select alice");
 
     let mut content: Option<Entity<VistoraView>> = None;
     let handle = cx.open_window(size(px(1280.), px(800.)), |window, cx| {
@@ -350,7 +355,7 @@ fn pin_gate_flow(cx: &mut TestAppContext) {
 
     // Reset the canonical profile field for test isolation (no env
     // write: `set_default` persists only the canonical field, issue #85 S9).
-    profile_service::set_default("").expect("back to default profile");
+    profile_service::set_default(Some(state_home), "").expect("back to default profile");
 }
 
 /// Palette flow 1 (issue #54): Ctrl+K opens over the current page
