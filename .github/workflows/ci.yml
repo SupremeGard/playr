@@ -32,6 +32,13 @@ jobs:
       - name: Clippy
         run: cargo clippy --all-targets --locked -- -D warnings
 
+      # Always run so the size-budget result is summarized even if an earlier
+      # gate fails; the script writes a small markdown summary to
+      # $GITHUB_STEP_SUMMARY and exits non-zero on a regression.
+      - name: Size budget
+        if: always()
+        run: python3 scripts/size-budget.py
+
       - name: Tests
         run: cargo test --locked
         env:
