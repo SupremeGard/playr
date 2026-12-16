@@ -176,38 +176,38 @@ pub struct ProfileContext {
 }
 
 impl ProfileContext {
-    /// The single env-reading helper behind the boot constructors:
+    /// The single env-reading helper behind the boot capture:
     /// resolve `$XDG_STATE_HOME` (else `$HOME/.local/state`) exactly
-    /// once, at construction. Production captures it at boot
+    /// once. Production captures it at boot
     /// (`ProfilesState::boot_plan`); nothing re-reads it afterwards.
     #[must_use]
     pub(crate) fn capture_state_root_from_env() -> Option<PathBuf> {
         crate::history::resolve_state_home()
     }
 
-    /// Boot constructor: wrap an already-validated slug (from strict
-    /// boot resolution: valid env slug, canonical settings
-    /// `profile`, or `None` for the default profile) and capture
-    /// the state root from the environment once. This is the
-    /// production boot boundary — invalid slugs are refused at boot
-    /// (`load_for_boot`, fail-closed), never folded here.
+    /// Wrap an already-validated slug (from strict boot resolution:
+    /// valid env slug, canonical settings `profile`, or `None` for
+    /// the default profile — invalid slugs are refused at boot
+    /// (`load_for_boot`, fail-closed), never folded here) and
+    /// capture the state root from the environment once, via
+    /// [`Self::capture_state_root_from_env`]. Kept for the many
+    /// existing call sites (tests construct under `StateHomeGuard`,
+    /// so the captured root is the test's temp state home);
+    /// production boot captures the root via that same helper and
+    /// assembles the session context with [`Self::with_state_root`].
     #[must_use]
-    pub fn from_env(slug: Option<String>) -> Self {
+    #[cfg_attr(
+        not(test),
+        allow(
+            dead_code,
+            reason = "compat/test constructor capturing at construction; production boot uses capture_state_root_from_env + with_state_root"
+        )
+    )]
+    pub fn from_validated_slug(slug: Option<String>) -> Self {
         Self {
             slug,
             state_root: Self::capture_state_root_from_env(),
         }
-    }
-
-    /// Wrap an already-validated slug, capturing the state root via
-    /// the same single helper as [`Self::from_env`]. Kept for the
-    /// many existing call sites (tests construct under
-    /// `StateHomeGuard`, so the captured root is the test's temp
-    /// state home; production boot uses [`Self::from_env`] /
-    /// [`Self::with_state_root`] with the boot-captured root).
-    #[must_use]
-    pub fn from_validated_slug(slug: Option<String>) -> Self {
-        Self::from_env(slug)
     }
 
     /// Wrap an already-validated slug with an explicitly carried
