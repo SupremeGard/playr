@@ -34,6 +34,13 @@ Cargo's 0.x semantics: a minor bump may break the library API.
 
 ### Changed
 
+- Regrouped `src/vistora/services/` by domain (issue #105, move-only):
+  the flat service bucket now lives under `catalog/`, `library/`,
+  `metadata/`, `playback/`, `profile/`, `personalization/` and
+  `system/`, and `services/mod.rs`'s DTOs, JSON persistence helper and
+  test utilities moved to `dto.rs`, `store.rs` and `test_support.rs`.
+  Every pre-existing `services::<name>` path still resolves through
+  compatibility aliases in `services/mod.rs`; no behaviour changed.
 - Deliberately narrowed the library's public API (issue #104,
   breaking): the whole `vistora` module tree is now private — only
   `playr::vistora::run()` remains public, plus the `#[doc(hidden)]`
