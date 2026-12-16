@@ -48,9 +48,6 @@ pub enum ServiceError {
     /// verbatim, with the failure kind in the variant name.
     #[error("{0}")]
     External(String),
-    /// Transitional carry-over for not-yet-classified service strings (#86).
-    #[error("{0}")]
-    Message(String),
 }
 
 impl ServiceError {

@@ -448,7 +448,7 @@ mod tests {
         assert!(
             state.apply_episodes_result(
                 "Dark",
-                Err(crate::vistora::services::error::ServiceError::Message(
+                Err(crate::vistora::services::error::ServiceError::External(
                     "boom".to_string(),
                 )),
                 None,

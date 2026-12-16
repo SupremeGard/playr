@@ -652,7 +652,7 @@ mod tests {
         let mut state = settings_form_state_fixture(cx);
 
         let succeeded = state.apply_storage_result(&Err(
-            crate::vistora::services::error::ServiceError::Message("boom".to_string()),
+            crate::vistora::services::error::ServiceError::External("boom".to_string()),
         ));
 
         assert!(!succeeded, "an Err result reports failure");
