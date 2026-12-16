@@ -9,7 +9,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
 use super::super::ProfileContext;
-use super::super::{MediaKind, MediaRef, kind_label_for};
+use super::super::{MediaKind, MediaRef};
 use crate::history::{self, HistoryKind};
 use crate::vistora::services::catalog_service::{watched_key_title, watched_key_tmdb};
 
@@ -514,9 +514,10 @@ pub(crate) fn format_position(position_secs: Option<u64>) -> String {
 /// kind compatibility. History rows carry no year, so no year check is
 /// possible here; a non-unique title simply keeps its monogram rather
 /// than borrowing a possibly-wrong poster. No network call happens here.
-/// Kinds compare through [`kind_label_for`] on both structured kinds
-/// (issue #90 slice 2), so an `Episode` history row matches a
-/// `Series`/`Season`/`Episode` pool ref and a `Movie` row a `Movie` one.
+/// Kinds compare through [`MediaKind::shares_bucket`] on both
+/// structured kinds (issue #90), so an `Episode` history row matches
+/// a `Series`/`Season`/`Episode` pool ref and a `Movie` row a
+/// `Movie`/`LocalVideo`/`ExternalRef` one.
 pub(crate) fn hero_match<'a, B: Borrow<MediaRef>>(
     latest: &HistoryItem,
     pool: &'a [B],
@@ -525,11 +526,9 @@ pub(crate) fn hero_match<'a, B: Borrow<MediaRef>>(
     if wanted.is_empty() {
         return None;
     }
-    let wanted_kind = kind_label_for(latest.kind);
     pool.iter().find_map(|media| {
         let media: &MediaRef = media.borrow();
-        (crate::util::normalize(&media.title) == wanted
-            && kind_label_for(media.kind) == wanted_kind)
+        (crate::util::normalize(&media.title) == wanted && latest.kind.shares_bucket(media.kind))
             .then_some(media)
     })
 }
