@@ -34,6 +34,15 @@ Cargo's 0.x semantics: a minor bump may break the library API.
 
 ### Changed
 
+- Deliberately narrowed the library's public API (issue #104,
+  breaking): the whole `vistora` module tree is now private — only
+  `playr::vistora::run()` remains public, plus the `#[doc(hidden)]`
+  `playr::vistora::test_api` surface under the `vistora-tests`
+  feature for the UI integration test — and `backup`/`embedded`
+  (including `ImportMode` and `VpnPolicy`) are `pub(crate)`. Internal
+  items moved to `pub(crate)`, and a small number of dead service
+  wrappers with no in-crate caller were removed. No behaviour or
+  GPUI wiring changed; `src/bin/vistora.rs` is untouched.
 - Replaced bare `bool` mode flags in shared signatures with small
   semantic enums (issue #102), with no behaviour change: visibility
   moderation now threads `Visibility::{Enforce, Allow}` (fail-closed

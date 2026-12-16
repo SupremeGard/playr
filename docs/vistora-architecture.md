@@ -7,8 +7,13 @@ reused unchanged, how the GPUI app is layered on top, and what to watch.
 ## Current architecture (playr backend, unchanged)
 
 Flat capability modules in `src/` behind a thin `lib.rs` seam. Only
-`cli`, `error`, `media`, `player`, `util` and `run::run` are `pub`; every
-engine module is `pub(crate)`. The library never calls `process::exit` and
+`cli`, `error`, `media`, `player`, `util`, the `run`/`Error`/`Result`
+re-exports and — with `--features vistora` — `vistora::run` are `pub`;
+every engine module (including `backup` and `embedded`) is `pub(crate)`,
+and the whole VISTORA tree beneath `vistora::run` is private (the
+`#[doc(hidden)]` `vistora::test_api` module, only under the
+`vistora-tests` feature, is the only other reachable surface). The
+library never calls `process::exit` and
 never installs a `tracing` subscriber (`main.rs` owns that). Errors are one
 `thiserror` enum with documented exit codes. Everything is synchronous and
 blocking — there is not one `async fn` in the crate; network (ureq), process
