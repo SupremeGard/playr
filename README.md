@@ -421,7 +421,17 @@ cargo fmt --all -- --check
 cargo clippy --all-targets -- -D warnings
 cargo test
 RUSTDOCFLAGS="-D warnings" cargo doc --no-deps
+python3 scripts/size-budget.py
 ```
+
+`python3 scripts/size-budget.py` enforces the checked-in size-budget ratchet
+in `size-budget.toml`: production files ≤ 1,000 lines, production functions
+≤ 100 lines and ≤ 5 arguments. It has no third-party dependencies and runs in
+under 2 seconds without building Rust. Run
+`python3 scripts/size-budget.py --update` to regenerate the baseline after a
+split lands (existing issue numbers are preserved); entries that shrink below
+budget are reported as stale so they can be deleted. The tiny stdlib parser
+self-tests run with `python3 scripts/test_size_budget.py`.
 
 The test suite (run counts at time of writing, @`c0fe946`) is about 414
 default library tests in `src/` (excluding `src/vistora/` and `src/bin/`;

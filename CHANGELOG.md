@@ -34,6 +34,10 @@ Cargo's 0.x semantics: a minor bump may break the library API.
 
 ### Added
 
+- File/function size-budget ratchet: `scripts/size-budget.py` and
+  `size-budget.toml` enforce the checked-in production-line and argument
+  baselines (with per-entry issue numbers) in CI and locally. No new
+  dependencies.
 - History now records playback facts alongside the resume position:
   duration, completion state, accumulated watched time, and play count
   (additive format; older history files load unchanged, and unknown
