@@ -19,11 +19,6 @@ path = "src/vistora/pages/settings.rs"
 max_lines = 1359
 issue = 100
 
-[[file]]
-path = "tests/cli.rs"
-max_lines = 2642
-issue = 101
-
 [[function]]
 path = "src/embedded/pick.rs"
 name = "chosen_file_blocked_with_override"
