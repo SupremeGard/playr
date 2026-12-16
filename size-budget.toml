@@ -392,79 +392,79 @@ max_args = 7
 issue = 99
 
 [[function]]
-path = "src/vistora/services/catalog_service/filters.rs"
+path = "src/vistora/services/catalog/catalog_service/filters.rs"
 name = "includes"
 max_args = 6
 issue = 98
 
 [[function]]
-path = "src/vistora/services/diagnostics_service.rs"
+path = "src/vistora/services/system/diagnostics_service.rs"
 name = "collect_with"
 max_args = 7
 issue = 109
 
 [[function]]
-path = "src/vistora/services/history_service.rs"
+path = "src/vistora/services/personalization/history_service.rs"
 name = "play_entry_with_facts"
 max_args = 7
 issue = 98
 
 [[function]]
-path = "src/vistora/services/history_service.rs"
+path = "src/vistora/services/personalization/history_service.rs"
 name = "record_play_with_facts"
 max_args = 8
 issue = 98
 
 [[function]]
-path = "src/vistora/services/metadata_service/cache.rs"
+path = "src/vistora/services/metadata/metadata_service/cache.rs"
 name = "get"
 max_args = 6
 issue = 98
 
 [[function]]
-path = "src/vistora/services/playback_service.rs"
+path = "src/vistora/services/playback/playback_service.rs"
 name = "serve_title"
 max_lines = 122
 issue = 109
 
 [[function]]
-path = "src/vistora/services/playback_service.rs"
+path = "src/vistora/services/playback/playback_service.rs"
 name = "start_served_magnet"
 max_args = 7
 issue = 109
 
 [[function]]
-path = "src/vistora/services/playback_service.rs"
+path = "src/vistora/services/playback/playback_service.rs"
 name = "try_hit"
 max_args = 9
 issue = 109
 
 [[function]]
-path = "src/vistora/services/playback_service.rs"
+path = "src/vistora/services/playback/playback_service.rs"
 name = "try_hits"
 max_args = 11
 issue = 109
 
 [[function]]
-path = "src/vistora/services/recommender/rank.rs"
+path = "src/vistora/services/personalization/recommender/rank.rs"
 name = "categorize"
 max_args = 6
 issue = 98
 
 [[function]]
-path = "src/vistora/services/recommender/rank.rs"
+path = "src/vistora/services/personalization/recommender/rank.rs"
 name = "recommend"
 max_args = 6
 issue = 98
 
 [[function]]
-path = "src/vistora/services/settings_service/store.rs"
+path = "src/vistora/services/profile/settings_service/store.rs"
 name = "from_json_value"
 max_lines = 108
 issue = 98
 
 [[function]]
-path = "src/vistora/services/stats_service.rs"
+path = "src/vistora/services/personalization/stats_service.rs"
 name = "compute"
 max_lines = 147
 issue = 98
