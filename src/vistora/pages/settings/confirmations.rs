@@ -6,11 +6,12 @@ use std::rc::Rc;
 
 use gpui_kit::base::{h_flex, StyledExt as _};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::input::Input;
 use gpui_kit::component::{ActiveTheme as _, Sizable as _};
 use gpui_kit::{div, App, IntoElement, ParentElement as _, Styled as _};
 
+use super::profiles::{ProfileAction, ProfileActionHandler, ProfilesSection};
 use super::storage::{storage_button, StorageAction, StorageConfirm, StorageSection};
-use super::{ProfileAction, ProfileActionHandler};
 
 /// Variant for [`action_button`]: the commit action of a panel is
 /// primary, ordinary dismissals are ghost, and an irreversible
@@ -118,6 +119,75 @@ pub(super) fn storage_confirm_panel(
                     "storage-confirm-cancel",
                     "Cancel",
                     StorageAction::CancelConfirm,
+                    &section.on_action,
+                )),
+        )
+}
+
+/// Rename display-name panel for the pending target.
+pub(super) fn profile_rename_panel(
+    section: &ProfilesSection<'_>,
+    target: &str,
+    cx: &mut App,
+) -> impl IntoElement {
+    let label = section
+        .profiles
+        .iter()
+        .find(|profile| profile.slug == target)
+        .map_or_else(|| target.to_string(), |profile| profile.label().to_string());
+    profile_panel_shell(format!("Rename display name for {label}"), cx)
+        .child(Input::new(section.rename_input).id("profile-rename-name"))
+        .child(
+            h_flex()
+                .gap_2()
+                .child(action_button(
+                    "profile-rename-save",
+                    "Save name",
+                    ActionButtonKind::Primary,
+                    ProfileAction::ApplyRename,
+                    &section.on_action,
+                ))
+                .child(action_button(
+                    "profile-rename-cancel",
+                    "Cancel",
+                    ActionButtonKind::Ghost,
+                    ProfileAction::CancelRename,
+                    &section.on_action,
+                )),
+        )
+}
+
+/// Typed-confirmation delete panel for the pending target.
+pub(super) fn profile_delete_panel(
+    section: &ProfilesSection<'_>,
+    target: &str,
+    cx: &mut App,
+) -> impl IntoElement {
+    profile_panel_shell(format!("Delete profile \u{201c}{target}\u{201d} permanently?"), cx)
+        .child(
+            div()
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .child(format!(
+                    "This removes only profiles/{target}/ (history, watchlist, recents, settings, metadata). Type {target} to confirm."
+                )),
+        )
+        .child(Input::new(section.delete_input).id("profile-delete-confirm"))
+        .child(
+            h_flex()
+                .gap_2()
+                .child(action_button(
+                    "profile-delete-confirm-button",
+                    "Delete permanently",
+                    ActionButtonKind::Danger,
+                    ProfileAction::ConfirmDelete,
+                    &section.on_action,
+                ))
+                .child(action_button(
+                    "profile-delete-cancel",
+                    "Cancel",
+                    ActionButtonKind::Ghost,
+                    ProfileAction::CancelDelete,
                     &section.on_action,
                 )),
         )
