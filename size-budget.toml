@@ -392,7 +392,7 @@ max_args = 7
 issue = 99
 
 [[function]]
-path = "src/vistora/services/catalog_service.rs"
+path = "src/vistora/services/catalog_service/filters.rs"
 name = "includes"
 max_args = 6
 issue = 98
@@ -428,7 +428,7 @@ max_args = 7
 issue = 98
 
 [[function]]
-path = "src/vistora/services/metadata_service.rs"
+path = "src/vistora/services/metadata_service/cache.rs"
 name = "get"
 max_args = 6
 issue = 98
@@ -458,20 +458,19 @@ max_args = 11
 issue = 109
 
 [[function]]
-path = "src/vistora/services/recommender.rs"
+path = "src/vistora/services/recommender/rank.rs"
 name = "categorize"
 max_args = 6
 issue = 98
 
 [[function]]
-path = "src/vistora/services/recommender.rs"
+path = "src/vistora/services/recommender/rank.rs"
 name = "recommend"
-max_lines = 173
 max_args = 6
 issue = 98
 
 [[function]]
-path = "src/vistora/services/settings_service.rs"
+path = "src/vistora/services/settings_service/store.rs"
 name = "from_json_value"
 max_lines = 108
 issue = 98

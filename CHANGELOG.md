@@ -79,6 +79,33 @@ Cargo's 0.x semantics: a minor bump may break the library API.
   `confirmations`, `profiles`, `pin`, `playback`, `general`);
   `src/vistora/pages/settings.rs` is now dispatch-only and every
   `pages::settings::*` path is unchanged. No behaviour change.
+- Split `services/settings_service.rs` (2,192 lines) into a
+  `services/settings_service/` folder module (`model`, `sanitize`,
+  `paths`, `store`); every `services::settings_service::*` path is
+  unchanged and no persisted JSON key or default changed. No
+  behaviour change.
+- Split `services/recommender.rs` (2,206 lines) into a
+  `services/recommender/` folder module (`signals`, `rank`, `ids`)
+  and split `recommend()` into named scoring stages
+  (`candidate_pool`, `score_watched`, `score_watchlist`,
+  `score_ratings`, `merge_categories`), each unit-testable without
+  GPUI; ranking order and scores are unchanged (the 34 existing
+  recommender tests still pass, plus 5 new stage tests). No
+  behaviour change.
+- Split `services/catalog_service.rs` (2,711 lines) into a
+  `services/catalog_service/` folder module (`filters`, `genres`,
+  `watched`, `presets`, `source`); every
+  `services::catalog_service::*` path is unchanged. No behaviour
+  change.
+- Split `services/profile_service.rs` (1,844 lines) into a
+  `services/profile_service/` folder module (`model`, `pin`,
+  `store`); every public `services::profile_service::*` path is
+  unchanged. No behaviour change.
+- Split `services/metadata_service.rs` (2,423 lines) into a
+  `services/metadata_service/` folder module (`model`, `cache`,
+  `search`, `details`, `poster`); every
+  `services::metadata_service::*` path is unchanged. No behaviour
+  change.
 
 ### Added
 
