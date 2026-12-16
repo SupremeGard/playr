@@ -199,7 +199,7 @@ fn score_watched<'c>(
     ctx: &'c ScoringContext<'_>,
     prepared: &PreparedCandidate<'_>,
 ) -> WatchedScore<'c> {
-    let candidate_family = kind_family(prepared.media.kind, "");
+    let candidate_family = kind_family(prepared.media.kind);
     let same_kind = candidate_family.is_some()
         && ctx
             .effective_history
@@ -395,7 +395,7 @@ fn effective_history_signals(history: &[WatchedSignal]) -> Vec<EffectiveSignal> 
     let mut series_index: HashMap<String, usize> = HashMap::new();
     for signal in history {
         let weight = signal_weight(signal);
-        let family = kind_family(signal.kind, &signal.kind_label);
+        let family = kind_family(signal.kind);
         if signal.kind == MediaKind::Episode {
             let series_key = crate::util::normalize(&signal.title);
             if let Some(&index) = series_index.get(&series_key) {
@@ -779,18 +779,13 @@ fn top_shared_genre(
 
 /// Kind family for the same-kind bonus: `Some(true)` movie-ish,
 /// `Some(false)` series-ish, `None` unknown (no bonus either way).
-/// Candidate-side callers pass `""` (the structured arms ignore the
-/// label, so a `Generic`/`LocalAudio` candidate now yields `None`);
-/// the label fallback serves `Generic`/`LocalAudio` [`WatchedSignal`]s only.
-fn kind_family(kind: MediaKind, kind_label: &str) -> Option<bool> {
+/// Structured kinds only: a `Generic`/`LocalAudio` signal or
+/// candidate has no family and earns no bonus.
+const fn kind_family(kind: MediaKind) -> Option<bool> {
     match kind {
         MediaKind::Movie | MediaKind::LocalVideo | MediaKind::ExternalRef => Some(true),
         MediaKind::Series | MediaKind::Season | MediaKind::Episode => Some(false),
-        MediaKind::LocalAudio | MediaKind::Generic => match kind_label {
-            "movie" => Some(true),
-            "series" | "episode" => Some(false),
-            _ => None,
-        },
+        MediaKind::LocalAudio | MediaKind::Generic => None,
     }
 }
 
@@ -822,7 +817,7 @@ fn candidate_keys(media: &MediaRef) -> Vec<String> {
         keys.push(format!(
             "title:{}:{:?}{episode_suffix}",
             crate::util::normalize(&media.title),
-            kind_family(media.kind, "")
+            kind_family(media.kind)
         ));
     }
     keys
@@ -878,21 +873,12 @@ fn is_excluded(
 mod tests {
     use super::super::super::super::ratings_service::RatingValue;
     use super::super::super::super::visibility_service::{Visibility, VisibilityPolicy};
-    use super::super::super::super::{ExternalIds, MediaKind, MediaRef, kind_label_for};
+    use super::super::super::super::{ExternalIds, MediaKind, MediaRef};
     use super::super::signals::Recommendation;
     use super::*;
 
     fn genre_vec(names: &[&str]) -> Vec<String> {
         names.iter().map(ToString::to_string).collect()
-    }
-
-    fn history_kind_label(kind: MediaKind) -> &'static str {
-        match kind {
-            MediaKind::Episode => "episode",
-            MediaKind::Movie => "movie",
-            MediaKind::Series => "series",
-            other => kind_label_for(other),
-        }
     }
 
     fn watched(title: &str, kind: MediaKind, genres: &[&str]) -> WatchedSignal {
@@ -901,7 +887,6 @@ mod tests {
             tmdb_id: None,
             genres: genre_vec(genres),
             kind,
-            kind_label: history_kind_label(kind).to_string(),
             play_count: 0,
             played_at: 0,
             episode_label: None,
@@ -935,7 +920,6 @@ mod tests {
             tmdb_id: None,
             genres: genre_vec(genres),
             kind,
-            kind_label: history_kind_label(kind).to_string(),
             play_count,
             played_at,
             episode_label: episode_label.map(ToString::to_string),
@@ -948,7 +932,7 @@ mod tests {
             title: title.to_string(),
             tmdb_id: None,
             genres: genre_vec(genres),
-            kind_label: "movie".to_string(),
+            kind: MediaKind::Movie,
             episode_label: None,
             value,
         }
@@ -1259,47 +1243,13 @@ mod tests {
             .score;
         assert_eq!(movie_score - series_score, SAME_KIND_BONUS);
 
-        // A Generic-kind signal falls back to its label: "movie"
-        // still earns the bonus against a Movie candidate, while an
-        // unrecognised label earns none either way.
-        for (label, expected_diff) in [("movie", SAME_KIND_BONUS), ("podcast", 0)] {
-            let mut generic = watched("Generic Anchor", MediaKind::Generic, &["Drama"]);
-            generic.kind_label = label.to_string();
-            let recs = recommend(
-                &[generic],
-                &[],
-                &[],
-                &[
-                    candidate("Series Drama", MediaKind::Series, &["Drama"]),
-                    candidate("Movie Drama", MediaKind::Movie, &["Drama"]),
-                ],
-                &[],
-                VisibilityPolicy::new(Visibility::Allow),
-            );
-            let movie_score = recs
-                .iter()
-                .find(|r| r.item.title == "Movie Drama")
-                .unwrap()
-                .score;
-            let series_score = recs
-                .iter()
-                .find(|r| r.item.title == "Series Drama")
-                .unwrap()
-                .score;
-            assert_eq!(
-                movie_score - series_score,
-                expected_diff,
-                "generic label {label}: {recs:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn contradictory_series_label_on_movie_signal_does_not_override_structured_kind() {
-        let mut signal = watched("Anchor", MediaKind::Movie, &["Drama"]);
-        signal.kind_label = "series".to_string();
+        // A Generic-kind signal has no family: no same-kind bonus
+        // against either a Movie or a Series candidate (the label
+        // fallback for Generic signals is gone; real producers set
+        // the structured kind on every signal).
+        let generic = watched("Generic Anchor", MediaKind::Generic, &["Drama"]);
         let recs = recommend(
-            &[signal],
+            &[generic],
             &[],
             &[],
             &[
@@ -1321,43 +1271,36 @@ mod tests {
             .score;
         assert_eq!(
             movie_score - series_score,
-            SAME_KIND_BONUS,
-            "structured Movie kind must win over a contradictory \"series\" label: {recs:?}"
+            0,
+            "generic signal earns no same-kind bonus: {recs:?}"
         );
     }
 
     #[test]
-    fn generic_kind_episode_and_series_labels_fall_back_to_series_family() {
-        for label in ["episode", "series"] {
-            let mut generic = watched("Generic Anchor", MediaKind::Generic, &["Drama"]);
-            generic.kind_label = label.to_string();
-            let recs = recommend(
-                &[generic],
-                &[],
-                &[],
-                &[
-                    candidate("Movie Drama", MediaKind::Movie, &["Drama"]),
-                    candidate("Series Drama", MediaKind::Series, &["Drama"]),
-                ],
-                &[],
-                VisibilityPolicy::new(Visibility::Allow),
-            );
-            let movie_score = recs
-                .iter()
-                .find(|r| r.item.title == "Movie Drama")
-                .unwrap()
-                .score;
-            let series_score = recs
-                .iter()
-                .find(|r| r.item.title == "Series Drama")
-                .unwrap()
-                .score;
-            assert_eq!(
-                series_score - movie_score,
-                SAME_KIND_BONUS,
-                "generic label {label}: {recs:?}"
-            );
-        }
+    fn generic_signal_earns_no_same_kind_bonus_against_series_either() {
+        let generic = watched("Generic Anchor", MediaKind::Generic, &["Drama"]);
+        let recs = recommend(
+            &[generic],
+            &[],
+            &[],
+            &[
+                candidate("Movie Drama", MediaKind::Movie, &["Drama"]),
+                candidate("Series Drama", MediaKind::Series, &["Drama"]),
+            ],
+            &[],
+            VisibilityPolicy::new(Visibility::Allow),
+        );
+        let movie_score = recs
+            .iter()
+            .find(|r| r.item.title == "Movie Drama")
+            .unwrap()
+            .score;
+        let series_score = recs
+            .iter()
+            .find(|r| r.item.title == "Series Drama")
+            .unwrap()
+            .score;
+        assert_eq!(series_score - movie_score, 0, "generic signal: {recs:?}");
     }
 
     #[test]
@@ -1365,8 +1308,7 @@ mod tests {
         let history = vec![watched("Anchor", MediaKind::Movie, &["Drama"])];
         // Candidate-side `kind_family` is structured-only: a Generic
         // candidate has no family, so it earns no same-kind bonus
-        // even at equal genre overlap (the label fallback serves
-        // Generic watched signals only).
+        // even at equal genre overlap.
         let generic = candidate("Generic Drama", MediaKind::Generic, &["Drama"]);
         assert_eq!(generic.kind, MediaKind::Generic);
         let series = candidate("Series Drama", MediaKind::Series, &["Drama"]);
@@ -1498,7 +1440,7 @@ mod tests {
 
     #[test]
     fn episode_history_counts_once_per_series_for_the_genre_profile() {
-        let mut history = vec![
+        let history = vec![
             watched65(
                 "Dark",
                 MediaKind::Episode,
@@ -1532,11 +1474,6 @@ mod tests {
                 None,
             ),
         ];
-        // Labels deliberately diverge from the structured kind
-        // ("series" on Episode signals): grouping keys on `kind`.
-        for entry in history.iter_mut().filter(|entry| entry.title == "Dark") {
-            entry.kind_label = "series".to_string();
-        }
         let pool = vec![
             candidate("DramaPick", MediaKind::Movie, &["Drama"]),
             candidate(
@@ -1573,7 +1510,7 @@ mod tests {
 
     #[test]
     fn continue_your_series_row_holds_only_unwatched_pool_episodes() {
-        let mut history = vec![
+        let history = vec![
             watched65(
                 "Dark",
                 MediaKind::Episode,
@@ -1591,11 +1528,6 @@ mod tests {
                 Some("S01E01"),
             ),
         ];
-        // Labels deliberately diverge from the structured kind
-        // ("series" on Episode signals): continue gates key on `kind`.
-        for entry in &mut history {
-            entry.kind_label = "series".to_string();
-        }
         let next_ep = episode_candidate("Dark", "S01E03", &[], "3");
         let watched_ep = episode_candidate("Dark", "S01E02", &["Drama"], "2");
         let whole_series = candidate("Dark", MediaKind::Series, &["Drama"]);
@@ -1651,8 +1583,8 @@ mod tests {
     }
 
     #[test]
-    fn episode_kind_with_series_label_continues_and_recency_matches() {
-        let mut zebra = watched65(
+    fn episode_kind_continues_and_recency_matches() {
+        let zebra = watched65(
             "Zebra",
             MediaKind::Episode,
             &["Drama"],
@@ -1660,7 +1592,6 @@ mod tests {
             300,
             Some("S01E02"),
         );
-        zebra.kind_label = "series".to_string();
         let alpha = watched65(
             "Alpha",
             MediaKind::Episode,
@@ -1669,10 +1600,10 @@ mod tests {
             100,
             Some("S01E02"),
         );
-        // The recency gate keys on `kind` too, not the label.
+        // The recency gate keys on `kind`.
         assert_eq!(
             continue_recency(
-                &[zebra.clone()],
+                std::slice::from_ref(&zebra),
                 &candidate("Zebra", MediaKind::Series, &[])
             ),
             300
@@ -1694,15 +1625,14 @@ mod tests {
             recs.iter()
                 .all(|r| r.category == RecommendationCategory::ContinueYourSeries)
         );
-        // Equal scores: Zebra's divergently-labelled episode history
-        // still supplies the winning recency, despite sorting later
-        // by title.
+        // Equal scores: Zebra's episode history still supplies the
+        // winning recency, despite sorting later by title.
         assert_eq!(titles(&recs), ["Zebra", "Alpha"]);
     }
 
     #[test]
-    fn series_kind_with_episode_label_neither_continues_nor_groups() {
-        let mut series = watched65(
+    fn series_kind_neither_continues_nor_groups() {
+        let series = watched65(
             "Dark",
             MediaKind::Series,
             &["Drama"],
@@ -1710,10 +1640,9 @@ mod tests {
             200,
             Some("S01E02"),
         );
-        series.kind_label = "episode".to_string();
         assert_eq!(
             continue_recency(
-                &[series.clone()],
+                std::slice::from_ref(&series),
                 &candidate("Dark", MediaKind::Series, &[])
             ),
             0
@@ -1721,7 +1650,7 @@ mod tests {
         // No Continue row (and the genre-less episode candidate is
         // otherwise dropped): a Series signal is not episode history.
         let recs = recommend(
-            &[series.clone()],
+            std::slice::from_ref(&series),
             &[],
             &[],
             &[episode_candidate("Dark", "S01E03", &[], "3")],
