@@ -21,7 +21,7 @@
 //! Failure rules mirror the watchlist/history state files: writes are
 //! atomic (`util::atomic_write_unique`); a corrupt file (bad UTF-8/
 //! JSON, wrong top-level shape, unknown future `version`) is
-//! quarantined once via `history::quarantine_corrupt` and the index
+//! quarantined once via the shared store loader and the index
 //! rebuilds empty — never a panic, and user media is never touched
 //! (this file's only writes are itself and its `.corrupt-*.bak`
 //! sibling). Individually malformed entries are skipped without
@@ -33,7 +33,6 @@
 //! uncached results", never as a failed scan.
 
 use std::collections::BTreeMap;
-use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -41,7 +40,10 @@ use serde_json::{Value, json};
 
 use super::super::super::ProfileContext;
 use super::super::super::error::Result;
-use super::super::super::{ExternalIds, MediaKind, MediaRef, profile_scoped_path, save_json_to};
+use super::super::super::{
+    ExternalIds, MediaKind, MediaRef, guarded_profile_path, load_json_from, profile_scoped_path,
+    save_json_to,
+};
 use crate::history;
 
 /// On-disk format version written as `"version"` in the JSON. A file
@@ -282,13 +284,17 @@ pub(crate) fn index_path_for_profile(profile: Option<&str>) -> PathBuf {
     allow(dead_code, reason = "used only by this module's unit tests")
 )]
 pub(crate) fn load(ctx: &ProfileContext) -> LibraryIndex {
-    load_guarded_from(&ctx.path(INDEX_FILE_NAME))
+    let Ok(path) = guarded_profile_path(ctx, INDEX_FILE_NAME) else {
+        return LibraryIndex::default();
+    };
+    load_from(&path)
 }
 
 /// [`load_from`] behind the front-door guard (issue #51 shape): a
-/// failed containment check loads nothing. Production callers pass
-/// `ctx`-derived paths (see [`load`]), whose profile is valid by
-/// construction; seam tests pass explicit temp paths.
+/// failed containment check loads nothing. Scan callers pass
+/// `ctx`-derived paths, whose profile is valid by construction;
+/// seam tests pass explicit temp paths. ([`load`] reaches the same
+/// guard through the shared store's `guarded_profile_path`.)
 #[must_use]
 pub(crate) fn load_guarded_from(path: &Path) -> LibraryIndex {
     if history::validate_profile_containment(path).is_err() {
@@ -299,27 +305,23 @@ pub(crate) fn load_guarded_from(path: &Path) -> LibraryIndex {
 
 /// Load the index at `path`; see [`load`] for the fallback rules.
 /// A file that exists but is unparseable is quarantined once via
-/// `history::quarantine_corrupt` before the empty index is
-/// returned; a missing or otherwise unreadable file (other than
-/// invalid UTF-8, which proves corruption) quarantines nothing.
+/// the shared store loader before the empty index is returned;
+/// a missing or otherwise unreadable file (other than invalid
+/// UTF-8, which proves corruption) quarantines nothing.
 #[must_use]
 pub(crate) fn load_from(path: &Path) -> LibraryIndex {
-    match fs::read_to_string(path) {
-        Ok(text) => match serde_json::from_str::<Value>(&text) {
-            Ok(value) if has_supported_shape(&value) => LibraryIndex {
-                entries: supported_entries(&value),
-            },
-            _ => {
-                history::quarantine_corrupt(path);
-                LibraryIndex::default()
-            }
-        },
-        Err(error) if error.kind() == std::io::ErrorKind::InvalidData => {
-            history::quarantine_corrupt(path);
-            LibraryIndex::default()
-        }
-        Err(_) => LibraryIndex::default(),
-    }
+    load_json_from(path, decode_loaded).unwrap_or_default()
+}
+
+/// The accepted shape for the shared store loader: a document
+/// [`has_supported_shape`] accepts (current `version`, array
+/// `entries`); anything else — wrong version included — decodes
+/// to `None` and is quarantined + rebuilt empty exactly as
+/// before. Well-formed entries survive via [`supported_entries`].
+fn decode_loaded(value: &Value) -> Option<LibraryIndex> {
+    has_supported_shape(value).then(|| LibraryIndex {
+        entries: supported_entries(value),
+    })
 }
 
 /// Whether `value` has the top-level shape [`load_from`] accepts: an
