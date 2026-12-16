@@ -68,6 +68,11 @@ Cargo's 0.x semantics: a minor bump may break the library API.
   `confirmations`, `profiles`, `pin`, `playback`, `general`);
   `src/vistora/pages/settings.rs` is now dispatch-only and every
   `pages::settings::*` path is unchanged. No behaviour change.
+- Split `services/settings_service.rs` (2,192 lines) into a
+  `services/settings_service/` folder module (`model`, `sanitize`,
+  `paths`, `store`); every `services::settings_service::*` path is
+  unchanged and no persisted JSON key or default changed. No
+  behaviour change.
 
 ### Added
 

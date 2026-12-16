@@ -489,7 +489,7 @@ max_args = 6
 issue = 98
 
 [[function]]
-path = "src/vistora/services/settings_service.rs"
+path = "src/vistora/services/settings_service/store.rs"
 name = "from_json_value"
 max_lines = 108
 issue = 98
