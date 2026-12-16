@@ -241,12 +241,14 @@ pub(crate) struct ProfilesState {
 
 impl ProfilesState {
     /// Resolve the fail-closed boot plan from the real environment
-    /// (issue #84): load the boot settings, the boot profile (with
+    /// (issues #84/#83): load the boot settings, the boot profile (with
     /// the metadata-less fallback), and the profile list, then defer
     /// every decision to [`Self::boot_plan_with`]. This wrapper
     /// derives no `ProfileContext` itself — that happens exactly
-    /// once inside `boot_plan_with`.
-    pub(crate) fn boot_plan() -> BootPlan {
+    /// once inside `boot_plan_with`. The display-moderation policy
+    /// is the shell's captured copy, so boot never re-reads the
+    /// environment (issue #83).
+    pub(crate) fn boot_plan(visibility: visibility_service::VisibilityPolicy) -> BootPlan {
         let boot = settings_service::load_for_boot();
         let slug = boot
             .as_ref()
@@ -254,12 +256,7 @@ impl ProfilesState {
             .map_or_else(String::new, |settings| settings.profile.clone());
         let boot_profile = profile_service::load(&slug).unwrap_or_else(|_| Profile::new(&slug));
         let profile_list = profile_service::list();
-        Self::boot_plan_with(
-            boot,
-            boot_profile,
-            profile_list,
-            visibility_service::VisibilityPolicy::from_env(),
-        )
+        Self::boot_plan_with(boot, boot_profile, profile_list, visibility)
     }
 
     /// Pure boot core (issue #84): the fail-closed middle formerly

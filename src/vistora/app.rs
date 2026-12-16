@@ -377,6 +377,10 @@ pub struct VistoraView {
     /// verbatim from this view; GPUI-spawning profile/PIN
     /// methods stay on the shell for now).
     pub(crate) profiles_ctl: ProfilesState,
+    /// Display-moderation policy captured once at construction
+    /// (issue #83): every list/play gate in the shell reads
+    /// this copy instead of re-reading the environment.
+    visibility: visibility_service::VisibilityPolicy,
 }
 
 /// Consecutive empty player polls (at ~700ms each) after which a
@@ -1102,6 +1106,7 @@ impl VistoraView {
         // a boot error still lists profiles so a bad selection can
         // be deleted/switched away from, but the chip falls back to
         // the default entry.
+        let visibility = visibility_service::VisibilityPolicy::from_env();
         let BootPlan {
             settings,
             profile_boot_error,
@@ -1114,8 +1119,7 @@ impl VistoraView {
             initial_watchlist,
             initial_collections,
             initial_ratings,
-        } = ProfilesState::boot_plan();
-        let pin_locked = pin_gate.is_some();
+        } = ProfilesState::boot_plan(visibility);
         let collection_new_name =
             cx.new(|cx| InputState::new(window, cx).placeholder("New collection name"));
         let collection_rename =
@@ -1154,7 +1158,7 @@ impl VistoraView {
                 history: Vec::new(),
                 history_rev: 0,
                 stats_cache: std::cell::RefCell::new(None),
-                history_state: if profile_boot_error.is_some() || pin_locked {
+                history_state: if profile_boot_error.is_some() || pin_gate.is_some() {
                     LoadState::Ready
                 } else {
                     LoadState::Loading
@@ -1163,7 +1167,7 @@ impl VistoraView {
             library_ctl: LibraryState {
                 library: Vec::new(),
                 library_dirs: Vec::new(),
-                library_state: if pin_locked {
+                library_state: if pin_gate.is_some() {
                     LoadState::Ready
                 } else {
                     LoadState::Loading
@@ -1208,7 +1212,7 @@ impl VistoraView {
             },
             trending_ctl: TrendingState {
                 trending_movies: Vec::new(),
-                trending_state: if pin_locked {
+                trending_state: if pin_gate.is_some() {
                     LoadState::Ready
                 } else {
                     LoadState::Loading
@@ -1328,14 +1332,14 @@ impl VistoraView {
                 profile_pin_confirm: profile_inputs.pin_confirm,
                 profile_pin_target: None,
             },
+            visibility,
         };
         // Issue #61: seed the search-within field from the restored
         // filter set's query (`set_value` emits no `Change`, so the
         // subscription does not echo it back).
         let boot_query = view.explore_ctl.catalog_filters.query.clone();
         if !boot_query.is_empty() {
-            let explore_query = view.explore_ctl.explore_query.clone();
-            explore_query.update(cx, |state, cx| {
+            view.explore_ctl.explore_query.update(cx, |state, cx| {
                 state.set_value(boot_query, window, cx);
             });
         }
@@ -1379,7 +1383,7 @@ impl VistoraView {
         if self.profiles_ctl.pin_gate.is_some() {
             return; // issue #58: locked profiles load nothing
         }
-        let visibility = visibility_service::VisibilityPolicy::from_env();
+        let visibility = self.visibility;
         // Boot-blocked (no ctx) mirrors `load_library`: fall back to
         // the default-profile ctx so the tolerant core resolution
         // still drives the TMDB key read.
@@ -1497,7 +1501,7 @@ impl VistoraView {
         }
         let source = self.explore_ctl.explore_source;
         let media_types = source.tmdb_media_types(self.explore_ctl.catalog_filters.kind);
-        let visibility = visibility_service::VisibilityPolicy::from_env();
+        let visibility = self.visibility;
         let task = cx.spawn(async move |this, cx| {
             let result = cx
                 .background_spawn(async move {
@@ -1621,7 +1625,7 @@ impl VistoraView {
         let Some(ctx) = self.profile_ctx().cloned() else {
             return;
         };
-        let visibility = visibility_service::VisibilityPolicy::from_env();
+        let visibility = self.visibility;
         let task = cx.spawn(async move |this, cx| {
             let items = cx
                 .background_spawn(async move {
@@ -1663,7 +1667,7 @@ impl VistoraView {
         // task and the page's scanning state identically.
         let (generation, cancel) = self.library_ctl.begin_scan();
         let settings_dirs = self.settings_ctl.settings.library_dirs.clone();
-        let visibility = visibility_service::VisibilityPolicy::from_env();
+        let visibility = self.visibility;
         // Boot-blocked runs the library load with the tolerant
         // default profile as today; `ctx` is `None` only there
         // (valid named/boot-resolved profiles carry their slug
@@ -2054,7 +2058,7 @@ impl VistoraView {
 
         let quality_cap = self.settings_ctl.settings.quality_cap;
         let settings_dirs = self.settings_ctl.settings.library_dirs.clone();
-        let safe_filter = !crate::moderation::admin_override();
+        let safe_filter = self.visibility.safe_filter();
         let task = cx.spawn(async move |this, cx| {
             let query_for_search = query.clone();
             let result = cx
@@ -2216,7 +2220,7 @@ impl VistoraView {
                 self.watchlist_ctl
                     .replace_watchlist(visibility_service::visible_watchlist_items(
                         watchlist_service::list(&ctx),
-                        visibility_service::VisibilityPolicy::from_env(),
+                        self.visibility,
                     ));
                 self.set_status(
                     if self
@@ -2244,7 +2248,7 @@ impl VistoraView {
         self.collections_ctl
             .apply_ratings(visibility_service::visible_rating_items(
                 ratings_service::list(ctx),
-                visibility_service::VisibilityPolicy::from_env(),
+                self.visibility,
             ));
     }
 
@@ -2321,7 +2325,7 @@ impl VistoraView {
     /// #59); empty without touching the pools when there are no
     /// collections. Callers invoke it lazily only on Home/Library arms (#82).
     fn collection_summaries_now(&self) -> Vec<CollectionSummary> {
-        let visibility = visibility_service::VisibilityPolicy::from_env();
+        let visibility = self.visibility;
         if self.collections_ctl.collections.is_empty() {
             return Vec::new();
         }
@@ -2362,7 +2366,7 @@ impl VistoraView {
     fn reload_collections(&mut self, ctx: &ProfileContext) {
         let collections = visibility_service::visible_collections(
             collections_service::list(ctx),
-            visibility_service::VisibilityPolicy::from_env(),
+            self.visibility,
         );
         self.collections_ctl.replace_collections(collections);
     }
@@ -2635,11 +2639,10 @@ impl VistoraView {
         // refuse), and the safe filter can only be lifted by the admin
         // env override — never by a user setting. For Title targets
         // the target text is the title itself.
-        if !visibility_service::VisibilityPolicy::from_env().play_path_allowed(
-            &media.title,
-            &target,
-            Some(&media.source_label),
-        ) {
+        if !self
+            .visibility
+            .play_path_allowed(&media.title, &target, Some(&media.source_label))
+        {
             self.set_status_error(format!("Blocked by adult-content filter: {}", media.title));
             cx.notify();
             return;
@@ -2816,7 +2819,7 @@ impl VistoraView {
         let subtitle_lang = self.settings_ctl.settings.subtitle_lang.clone();
         // The safe filter is no longer user-disableable: only the
         // admin env override lifts it (settings are ignored here).
-        let allow_adult = crate::moderation::admin_override();
+        let allow_adult = self.visibility.allow_adult();
         self.begin_serve(
             media,
             cx,
@@ -5566,7 +5569,7 @@ impl VistoraView {
                 collection,
                 &self.collection_pool_index(),
                 &self.watchlist_ctl.watchlist,
-                visibility_service::VisibilityPolicy::from_env(),
+                self.visibility,
             )
         });
         pages::collection::render(
@@ -5615,7 +5618,7 @@ impl VistoraView {
         };
         // Issue #65: the recommender's self-moderation guard gets
         // the same display policy every other row uses.
-        let visibility_policy = visibility_service::VisibilityPolicy::from_env();
+        let visibility_policy = self.visibility;
         match self.page {
             Page::Home => {
                 // Issue #80 B7g: Home's metrics strip reads the same
@@ -6435,21 +6438,21 @@ impl VistoraView {
             self.watchlist_ctl
                 .replace_watchlist(visibility_service::visible_watchlist_items(
                     watchlist_service::list(&ctx),
-                    visibility_service::VisibilityPolicy::from_env(),
+                    self.visibility,
                 ));
             // Issue #65: ratings load only now that the PIN gate is
             // cleared (the gate was taken above), like the watchlist.
             self.collections_ctl
                 .apply_ratings(visibility_service::visible_rating_items(
                     ratings_service::list(&ctx),
-                    visibility_service::VisibilityPolicy::from_env(),
+                    self.visibility,
                 ));
             // Issue #59: collections load only now that the PIN gate is
             // cleared (the gate was taken above), like the watchlist.
             self.collections_ctl
                 .replace_collections(visibility_service::visible_collections(
                     collections_service::list(&ctx),
-                    visibility_service::VisibilityPolicy::from_env(),
+                    self.visibility,
                 ));
         }
         self.load_history(cx);
@@ -6745,7 +6748,7 @@ impl VistoraView {
                         view.watchlist_ctl.replace_watchlist(
                             visibility_service::visible_watchlist_items(
                                 watchlist_service::list(&ctx),
-                                visibility_service::VisibilityPolicy::from_env(),
+                                view.visibility,
                             ),
                         );
                     }

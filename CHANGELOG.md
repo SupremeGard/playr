@@ -34,6 +34,16 @@ Cargo's 0.x semantics: a minor bump may break the library API.
 
 ### Changed
 
+- Captured the display-moderation policy once in the Vistora shell
+  (issue #83 finishing slice): `VistoraView` now holds the
+  `VisibilityPolicy` taken from the environment at construction and
+  threads it through boot (`ProfilesState::boot_plan`) and every
+  list/play gate, replacing the per-call `from_env()` re-reads and
+  the two direct `crate::moderation::admin_override()` derives in
+  `app.rs` (now the service's `safe_filter()`/`allow_adult()`
+  derivations of the captured mode). No verdict changed: the env
+  override is process-static, moderation stays fail-closed, and
+  existing visibility tests keep their expectations.
 - Moved the shared play-button label helpers (`play_button_label` and
   its `episode_resume_label` dependency, with their tests) from the
   Details page into `components::poster_card` (issue #91). The History
