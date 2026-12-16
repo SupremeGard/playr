@@ -601,9 +601,6 @@ fn history_signals(history: &[HistoryItem], pool: &[MediaRef]) -> Vec<WatchedSig
                 if signal.kind == MediaKind::Generic {
                     signal.kind = enriched.kind;
                 }
-                if signal.kind_label.is_empty() {
-                    signal.kind_label = enriched.kind_label;
-                }
             }
             signal
         })
@@ -1008,7 +1005,6 @@ mod tests {
     fn history_item(title: &str) -> HistoryItem {
         HistoryItem {
             title: title.to_string(),
-            kind_label: "movie".to_string(),
             kind: MediaKind::Movie,
             episode_label: None,
             position_secs: None,
@@ -1047,11 +1043,9 @@ mod tests {
         assert_eq!(signals[0].tmdb_id, None);
 
         // A Generic-kind history signal adopts the pool ref's
-        // structured kind, and an empty label is filled from it so
-        // the signal stays coherent.
+        // structured kind.
         let mut generic = history_item("Series Anchor");
         generic.kind = MediaKind::Generic;
-        generic.kind_label = String::new();
         let pool = vec![MediaRef {
             id: "cand-Series Anchor".to_string(),
             title: "Series Anchor".to_string(),
@@ -1061,11 +1055,9 @@ mod tests {
         }];
         let signals = history_signals(&[generic], &pool);
         assert_eq!(signals[0].kind, MediaKind::Series);
-        assert_eq!(signals[0].kind_label, "series");
         // A structured kind already on the signal is not overwritten.
         let signals = history_signals(&[history_item("Series Anchor")], &pool);
         assert_eq!(signals[0].kind, MediaKind::Movie);
-        assert_eq!(signals[0].kind_label, "movie");
     }
 
     #[test]
@@ -1330,7 +1322,6 @@ mod tests {
             completed_item("Finished"),
             in_progress_item("Untouched", None, Some(600)),
             HistoryItem {
-                kind_label: "episode".to_string(),
                 kind: MediaKind::Episode,
                 ..history_item("Started Episode")
             },

@@ -70,15 +70,24 @@ pub(crate) struct CollectionMember {
     pub id: String,
     /// Display title captured when the member was added.
     pub title: String,
-    /// `movie` or `series`, as the source labelled it.
+    /// Serialization mirror only (boundary-owned, issue #90): the
+    /// exact `kind_label` spelling written to disk by `to_json` and
+    /// restored by `from_json`; producers derive it from `kind` via
+    /// `kind_label_for`. Runtime code must never read this field —
+    /// match on `kind` instead. It is retained rather than derived
+    /// solely from `kind` on save because [`MediaKind`] cannot
+    /// losslessly represent every spelling found in existing files
+    /// (`"episode"` in this store, unknown labels such as
+    /// `"podcast"`): deriving on save would rewrite those spellings
+    /// and, after reload, their structured kind.
     pub kind_label: String,
     /// Structured kind (issue #90): producers set it from the
     /// `MediaRef` structured kind; loaded from the legacy
     /// `kind_label` via [`MediaKind::from_legacy_label`],
     /// [`MediaKind::Generic`] when unrecognised/empty (lossy on
     /// reload: `LocalVideo`/`ExternalRef` → `Movie`,
-    /// `Season`/`Episode` → `Series`). `kind_label` remains the only
-    /// persisted/display string.
+    /// `Season`/`Episode` → `Series`). This is the runtime kind;
+    /// `kind_label` above is only its persisted spelling mirror.
     pub kind: MediaKind,
     /// Release year, when known.
     pub year: Option<i64>,
@@ -1084,7 +1093,9 @@ mod tests {
 
         // The structured kind is in-memory only: persisted JSON carries
         // just the verbatim kind_label, never a "kind" key.
-        for member in members {
+        // Byte-for-byte: every loaded spelling is re-emitted
+        // unchanged on save, including "podcast".
+        for (member, expected_spelling) in members.iter().zip(["series", "podcast", ""]) {
             let json = member_to_json(member);
             let object = json.as_object().expect("member object");
             assert!(
@@ -1094,8 +1105,14 @@ mod tests {
             );
             assert_eq!(
                 object.get("kind_label"),
-                Some(&Value::String(member.kind_label.clone())),
+                Some(&Value::String(expected_spelling.to_string())),
                 "member {} label verbatim",
+                member.id
+            );
+            assert_eq!(
+                member_from_json(&json).expect("round-trip parses").kind,
+                member.kind,
+                "member {} kind round-trips",
                 member.id
             );
         }

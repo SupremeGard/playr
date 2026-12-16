@@ -27,15 +27,24 @@ pub(crate) struct WatchlistItem {
     pub id: String,
     /// Display title.
     pub title: String,
-    /// `movie` or `series`.
+    /// Serialization mirror only (boundary-owned, issue #90): the
+    /// exact `kind_label` spelling written to disk by `to_json` and
+    /// restored by `from_json`; producers derive it from `kind` via
+    /// `kind_label_for`. Runtime code must never read this field —
+    /// match on `kind` instead. It is retained rather than derived
+    /// solely from `kind` on save because [`MediaKind`] cannot
+    /// losslessly represent every spelling found in existing files
+    /// (`"episode"` in this store, unknown labels such as
+    /// `"podcast"`): deriving on save would rewrite those spellings
+    /// and, after reload, their structured kind.
     pub kind_label: String,
     /// Structured kind (issue #90): producers set it from the
     /// `MediaRef`/`CollectionMember` structured kind; loaded from the
     /// legacy `kind_label` via [`MediaKind::from_legacy_label`],
     /// [`MediaKind::Generic`] when unrecognised/empty (lossy on
     /// reload: `LocalVideo`/`ExternalRef` → `Movie`,
-    /// `Season`/`Episode` → `Series`). `kind_label` remains the
-    /// persisted/display string this slice.
+    /// `Season`/`Episode` → `Series`). This is the runtime kind;
+    /// `kind_label` above is only its persisted spelling mirror.
     pub kind: MediaKind,
     /// Release year, when known.
     pub year: Option<i64>,
@@ -466,11 +475,38 @@ mod tests {
         assert_eq!(unknown.kind, MediaKind::Generic);
         assert_eq!(unknown.kind_label, "podcast");
 
+        // The "episode" spelling (never producer-emitted for this
+        // store) loads as Episode structured kind.
+        let episode = from_json(&json!({
+            "id": "c", "title": "Episode One", "kind_label": "episode",
+            "year": null, "play_target": null,
+        }))
+        .expect("episode-label entry parses");
+        assert_eq!(episode.kind, MediaKind::Episode);
+
         let saved = to_json(&series);
         assert!(
             saved.get("kind").is_none(),
             "to_json still writes only kind_label: {saved}"
         );
         assert_eq!(saved["kind_label"], "series");
+        // Byte-for-byte: spellings MediaKind cannot reproduce
+        // ("podcast", "episode") survive a save unchanged — this is
+        // why the serialization mirror field exists.
+        assert_eq!(to_json(&unknown)["kind_label"], "podcast");
+        assert_eq!(to_json(&episode)["kind_label"], "episode");
+        // And each round-trips back to the same structured kind.
+        assert_eq!(
+            from_json(&to_json(&unknown))
+                .expect("podcast round-trips")
+                .kind,
+            MediaKind::Generic
+        );
+        assert_eq!(
+            from_json(&to_json(&episode))
+                .expect("episode round-trips")
+                .kind,
+            MediaKind::Episode
+        );
     }
 }

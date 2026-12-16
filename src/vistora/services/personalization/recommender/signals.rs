@@ -1,7 +1,7 @@
 use super::super::super::history_service::HistoryItem;
 use super::super::super::ratings_service::{RatingItem, RatingValue};
 use super::super::super::watchlist_service::WatchlistItem;
-use super::super::super::{MediaKind, MediaRef, kind_label_for};
+use super::super::super::{MediaKind, MediaRef};
 use super::ids::{media_tmdb_id, tmdb_id_from_id};
 
 /// One watched title's recommendation signal: what the recommender
@@ -18,14 +18,9 @@ pub(crate) struct WatchedSignal {
     /// Genre names of the played media (empty when unknown).
     pub genres: Vec<String>,
     /// Structured kind of the played media; `Generic` (the
-    /// default) and `LocalAudio` mean unknown, so consumers fall
-    /// back to `kind_label` where a label-only distinction is needed.
+    /// default) and `LocalAudio` mean unknown (no kind family, see
+    /// `kind_family`).
     pub kind: MediaKind,
-    /// `movie` / `episode` / `series`, as recorded. Legacy
-    /// fallback shim, consulted only for a `Generic`/`LocalAudio`
-    /// kind (see `kind_family`); episode gates key on `kind`, not
-    /// this label.
-    pub kind_label: String,
     /// Recorded plays of this title (#53); `0` = legacy untracked,
     /// which weighs 1 (see module docs).
     pub play_count: u32,
@@ -48,7 +43,6 @@ impl WatchedSignal {
             tmdb_id: media_tmdb_id(media),
             genres: media.genres.clone(),
             kind: media.kind,
-            kind_label: kind_label_for(media.kind).to_string(),
             play_count: 0,
             played_at: 0,
             episode_label: media.episode_label.clone(),
@@ -66,7 +60,6 @@ impl WatchedSignal {
             tmdb_id: item.tmdb_id.clone(),
             genres: item.genres.clone(),
             kind: item.kind,
-            kind_label: item.kind_label.clone(),
             play_count: item.play_count,
             played_at: item.played_at,
             episode_label: item.episode_label.clone(),
@@ -119,8 +112,8 @@ pub(crate) struct RatingSignal {
     pub tmdb_id: Option<String>,
     /// Genre names captured at rating time (like/dislike evidence).
     pub genres: Vec<String>,
-    /// `movie` / `episode` / `series`, as recorded.
-    pub kind_label: String,
+    /// Structured kind of the rated media, as recorded.
+    pub kind: MediaKind,
     /// `SxxExx` when the rated ref was a single episode.
     pub episode_label: Option<String>,
     /// Like or dislike.
@@ -138,7 +131,7 @@ impl RatingSignal {
             title: item.title.clone(),
             tmdb_id: item.tmdb_id.clone(),
             genres: item.genres.clone(),
-            kind_label: item.kind_label.clone(),
+            kind: item.kind,
             episode_label: item.episode_label.clone(),
             value: item.value,
         }
@@ -229,7 +222,6 @@ mod tests {
     fn history_item_signal_carries_tmdb_id_and_genres() {
         let item = HistoryItem {
             title: "Sintel".to_string(),
-            kind_label: "movie".to_string(),
             kind: MediaKind::Movie,
             episode_label: None,
             position_secs: Some(12),
@@ -244,7 +236,6 @@ mod tests {
         let signal = WatchedSignal::from_history_item(&item);
         assert_eq!(signal.title, "Sintel");
         assert_eq!(signal.kind, item.kind);
-        assert_eq!(signal.kind_label, "movie");
         assert_eq!(signal.tmdb_id.as_deref(), Some("508"));
         assert_eq!(signal.genres, ["Animation", "Fantasy"]);
     }
@@ -255,7 +246,6 @@ mod tests {
         let signal = WatchedSignal::from_media(&media);
         assert_eq!(signal.kind, MediaKind::Episode);
         assert_eq!(signal.kind, media.kind);
-        assert_eq!(signal.kind_label, "series");
         assert_eq!(signal.episode_label.as_deref(), Some("S01E03"));
     }
 
@@ -294,6 +284,7 @@ mod tests {
             value: RatingValue::Like,
         };
         let signal = RatingSignal::from_rating_item(&item);
+        assert_eq!(signal.kind, MediaKind::Movie);
         assert_eq!(signal.tmdb_id.as_deref(), Some("42"));
         assert_eq!(signal.genres, ["Drama"]);
         assert_eq!(signal.value, RatingValue::Like);
@@ -303,7 +294,6 @@ mod tests {
     fn history_item_signal_carries_play_count_recency_and_episode() {
         let item = HistoryItem {
             title: "Dark".to_string(),
-            kind_label: "episode".to_string(),
             kind: MediaKind::Episode,
             episode_label: Some("S01E02".to_string()),
             position_secs: Some(12),

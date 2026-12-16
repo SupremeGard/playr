@@ -357,7 +357,7 @@ fn history_row(
     }
     let play_media = media.clone();
     let play = on_play.clone();
-    let mut meta = vec![item.kind_label.clone()];
+    let mut meta = vec![item.kind_text().to_string()];
     if let Some(episode) = &item.episode_label {
         meta.push(episode.clone());
     }
@@ -627,7 +627,6 @@ mod tests {
     fn item(position: Option<u64>, completed: Option<bool>, kind: &str) -> HistoryItem {
         HistoryItem {
             title: "Title".to_string(),
-            kind_label: kind.to_string(),
             kind: MediaKind::from_legacy_label(kind).unwrap_or(MediaKind::Generic),
             episode_label: None,
             position_secs: position,

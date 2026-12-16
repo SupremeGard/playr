@@ -2,15 +2,20 @@
 //! identity signal, the boot-validated profile context, and the
 //! primary `MediaRef` every page renders.
 //!
-//! Sibling persisted DTOs keep their own `kind_label` strings, derived
-//! from [`MediaKind`] via [`kind_label_for`] by their converters.
+//! Sibling persisted DTOs (watchlist, ratings, collections) keep a
+//! serialization-only `kind_label` mirror at their storage boundary
+//! (producers derive it from [`MediaKind`] via [`kind_label_for`]);
+//! runtime code matches on [`MediaKind`] everywhere, and
+//! non-persisted DTOs (history, recommender signals) carry no
+//! label string at all.
 
 use std::path::PathBuf;
 use std::time::SystemTime;
 
 /// Structured kind of a [`MediaRef`]: the primary kind signal.
-/// Sibling persisted DTOs keep their own `kind_label` strings,
-/// derived from this enum via [`kind_label_for`] by their converters.
+/// Persisted sibling DTOs keep only a serialization-mirror
+/// `kind_label`, derived from this enum via [`kind_label_for`] by
+/// their producers and converters.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) enum MediaKind {
     /// A feature film from a structured catalogue (e.g. TMDB `movie`).
@@ -35,7 +40,43 @@ pub(crate) enum MediaKind {
     ExternalRef,
 }
 
+/// Legacy bucket a [`MediaKind`] falls into: the grouping
+/// [`kind_label_for`] spells out and kind-compatibility checks
+/// compare. Internal to the serialization boundary helpers below.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum KindBucket {
+    Movie,
+    Series,
+    Audio,
+    Unknown,
+}
+
 impl MediaKind {
+    /// The legacy bucket this kind belongs to (see [`KindBucket`]).
+    const fn bucket(self) -> KindBucket {
+        match self {
+            Self::Movie | Self::LocalVideo | Self::ExternalRef => KindBucket::Movie,
+            Self::Series | Self::Season | Self::Episode => KindBucket::Series,
+            Self::LocalAudio => KindBucket::Audio,
+            Self::Generic => KindBucket::Unknown,
+        }
+    }
+
+    /// Whether this kind and `other` share a legacy bucket:
+    /// movie-ish kinds together, series-ish kinds together, and
+    /// `LocalAudio`/`Generic` only with themselves. The structured
+    /// replacement for comparing [`kind_label_for`] strings.
+    #[must_use]
+    pub const fn shares_bucket(self, other: Self) -> bool {
+        matches!(
+            (self.bucket(), other.bucket()),
+            (KindBucket::Movie, KindBucket::Movie)
+                | (KindBucket::Series, KindBucket::Series)
+                | (KindBucket::Audio, KindBucket::Audio)
+                | (KindBucket::Unknown, KindBucket::Unknown)
+        )
+    }
+
     /// Map a legacy `kind_label` string back to the canonical structured
     /// kind (issue #90 slice 1). Inverse of [`kind_label_for`] at its
     /// canonical representatives only: `"movie"` -> [`MediaKind::Movie`],
@@ -81,11 +122,11 @@ pub(crate) struct ExternalIds {
 /// label (`""`). This is the canonical kind→bucket/display mapping.
 #[must_use]
 pub(crate) const fn kind_label_for(kind: MediaKind) -> &'static str {
-    match kind {
-        MediaKind::Movie | MediaKind::LocalVideo | MediaKind::ExternalRef => "movie",
-        MediaKind::Series | MediaKind::Season | MediaKind::Episode => "series",
-        MediaKind::LocalAudio => "audio",
-        MediaKind::Generic => "",
+    match kind.bucket() {
+        KindBucket::Movie => "movie",
+        KindBucket::Series => "series",
+        KindBucket::Audio => "audio",
+        KindBucket::Unknown => "",
     }
 }
 
@@ -352,6 +393,26 @@ mod tests {
         assert_eq!(media.kind, MediaKind::Movie);
         assert_eq!(media.external_ids.tmdb.as_deref(), Some("42"));
         assert_eq!(media.id, "tmdb-movie-42");
+    }
+
+    #[test]
+    fn shares_bucket_groups_kinds_by_their_legacy_bucket() {
+        // Movie bucket: Movie/LocalVideo/ExternalRef together, and
+        // never with a series-ish kind.
+        assert!(MediaKind::Movie.shares_bucket(MediaKind::LocalVideo));
+        assert!(MediaKind::Movie.shares_bucket(MediaKind::ExternalRef));
+        assert!(!MediaKind::Movie.shares_bucket(MediaKind::Series));
+        assert!(!MediaKind::LocalVideo.shares_bucket(MediaKind::Episode));
+        // Series bucket: Series/Season/Episode together.
+        assert!(MediaKind::Series.shares_bucket(MediaKind::Season));
+        assert!(MediaKind::Series.shares_bucket(MediaKind::Episode));
+        assert!(MediaKind::Season.shares_bucket(MediaKind::Episode));
+        // Audio and unknown kinds share only with themselves.
+        assert!(MediaKind::LocalAudio.shares_bucket(MediaKind::LocalAudio));
+        assert!(!MediaKind::LocalAudio.shares_bucket(MediaKind::Generic));
+        assert!(!MediaKind::LocalAudio.shares_bucket(MediaKind::Movie));
+        assert!(MediaKind::Generic.shares_bucket(MediaKind::Generic));
+        assert!(!MediaKind::Generic.shares_bucket(MediaKind::Movie));
     }
 
     #[test]

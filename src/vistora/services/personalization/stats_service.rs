@@ -480,7 +480,6 @@ mod tests {
     fn item(title: &str, kind: &str, played_at: u64) -> HistoryItem {
         HistoryItem {
             title: title.to_string(),
-            kind_label: kind.to_string(),
             kind: MediaKind::from_legacy_label(kind).unwrap_or(MediaKind::Generic),
             episode_label: None,
             position_secs: None,

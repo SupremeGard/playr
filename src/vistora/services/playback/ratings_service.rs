@@ -74,15 +74,24 @@ pub(crate) struct RatingItem {
     pub id: String,
     /// Display title captured when the rating was made.
     pub title: String,
-    /// `movie` or `series`, as the source labelled it.
+    /// Serialization mirror only (boundary-owned, issue #90): the
+    /// exact `kind_label` spelling written to disk by `to_json` and
+    /// restored by `from_json`; producers derive it from `kind` via
+    /// `kind_label_for`. Runtime code must never read this field —
+    /// match on `kind` instead. It is retained rather than derived
+    /// solely from `kind` on save because [`MediaKind`] cannot
+    /// losslessly represent every spelling found in existing files
+    /// (`"episode"` in this store, unknown labels such as
+    /// `"podcast"`): deriving on save would rewrite those spellings
+    /// and, after reload, their structured kind.
     pub kind_label: String,
     /// Structured kind (issue #90): producers set it from the
     /// `MediaRef::kind` structured kind; loaded from the legacy
     /// `kind_label` via [`MediaKind::from_legacy_label`],
     /// [`MediaKind::Generic`] when unrecognised/empty (lossy on
     /// reload: `LocalVideo`/`ExternalRef` → `Movie`,
-    /// `Season`/`Episode` → `Series`). `kind_label` remains the only
-    /// persisted/display string.
+    /// `Season`/`Episode` → `Series`). This is the runtime kind;
+    /// `kind_label` above is only its persisted spelling mirror.
     pub kind: MediaKind,
     /// Release year, when known.
     pub year: Option<i64>,
@@ -584,7 +593,10 @@ mod tests {
         assert_eq!(loaded[2].kind_label, "podcast");
         assert_eq!(loaded[3].kind, MediaKind::Generic);
         assert_eq!(loaded[3].kind_label, "");
-        for item in &loaded {
+        // Byte-for-byte: every loaded spelling is re-emitted
+        // unchanged on save, including ones MediaKind cannot
+        // reproduce ("episode", "podcast").
+        for (item, expected_spelling) in loaded.iter().zip(["series", "episode", "podcast", ""]) {
             let json = to_json(item);
             assert!(
                 json.get("kind").is_none(),
@@ -592,7 +604,16 @@ mod tests {
             );
             assert_eq!(
                 json.get("kind_label").and_then(serde_json::Value::as_str),
-                Some(item.kind_label.as_str())
+                Some(expected_spelling),
+                "item {} spelling preserved byte-for-byte",
+                item.id
+            );
+            // Save -> load round-trip preserves the structured kind.
+            assert_eq!(
+                from_json(&json).expect("round-trip parses").kind,
+                item.kind,
+                "item {} kind round-trips",
+                item.id
             );
         }
     }

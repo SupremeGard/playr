@@ -915,7 +915,6 @@ mod tests {
     fn row(title: &str, play_count: u32, played_at: u64, duration: Option<u64>) -> HistoryItem {
         HistoryItem {
             title: title.to_string(),
-            kind_label: "movie".to_string(),
             kind: MediaKind::Movie,
             episode_label: None,
             position_secs: duration.map(|d| d / 2),
