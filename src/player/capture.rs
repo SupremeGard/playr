@@ -182,29 +182,34 @@ impl IpcWatcher {
         let thread_stop = Arc::clone(&stop);
         let handle = std::thread::spawn(move || {
             let deadline = Instant::now() + Duration::from_secs(5);
-            while !thread_stop.load(Ordering::Relaxed) && Instant::now() < deadline {
-                if socket_path.exists() {
-                    break;
-                }
-                std::thread::sleep(Duration::from_millis(10));
-            }
-            if thread_stop.load(Ordering::Relaxed) {
-                return;
-            }
-            let mut stream = match UnixStream::connect(&socket_path) {
-                Ok(stream) => stream,
-                Err(error) => {
-                    debug!(path = %socket_path.display(), %error, "mpv IPC: connect failed; no position capture");
-                    return;
+            // Retry until the deadline: a socket file can exist before
+            // its owner starts listening, so a single connect after an
+            // exists-poll can still lose the ECONNREFUSED race.
+            let mut stream = loop {
+                match UnixStream::connect(&socket_path) {
+                    Ok(stream) => break stream,
+                    Err(error) => {
+                        if thread_stop.load(Ordering::Relaxed) || Instant::now() >= deadline {
+                            debug!(path = %socket_path.display(), %error, "mpv IPC: connect failed; no position capture");
+                            return;
+                        }
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
                 }
             };
-            let _ = stream.set_read_timeout(Some(Duration::from_millis(200)));
-            let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
+            if let Err(error) = stream.set_read_timeout(Some(Duration::from_millis(200))) {
+                debug!(path = %socket_path.display(), %error, "mpv IPC: set_read_timeout failed; no position capture");
+                return;
+            }
+            if let Err(error) = stream.set_write_timeout(Some(Duration::from_secs(2))) {
+                debug!(path = %socket_path.display(), %error, "mpv IPC: set_write_timeout failed; no position capture");
+                return;
+            }
             if let Err(error) = writeln!(
                 stream,
                 "{{\"command\":[\"observe_property\",1,\"time-pos\"]}}"
             ) {
-                debug!(%error, "mpv IPC: could not observe time-pos");
+                debug!(path = %socket_path.display(), %error, "mpv IPC: could not observe time-pos");
                 return;
             }
             let mut reader = BufReader::new(stream);
@@ -227,7 +232,7 @@ impl IpcWatcher {
                             std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
                         ) => {}
                     Err(error) => {
-                        debug!(%error, "mpv IPC: read failed; stopping capture");
+                        debug!(path = %socket_path.display(), %error, "mpv IPC: read failed; stopping capture");
                         break;
                     }
                 }
@@ -262,8 +267,13 @@ impl IpcWatcher {
         let thread_stop = Arc::clone(&stop);
         let handle = std::thread::spawn(move || {
             let deadline = Instant::now() + Duration::from_secs(5);
+            let mut last_error: Option<std::io::Error> = None;
             let mut file = loop {
-                if thread_stop.load(Ordering::Relaxed) || Instant::now() >= deadline {
+                if thread_stop.load(Ordering::Relaxed) {
+                    return;
+                }
+                if Instant::now() >= deadline {
+                    debug!(path = %socket_path.display(), error = ?last_error, "mpv IPC (windows): open failed; no position capture");
                     return;
                 }
                 match std::fs::OpenOptions::new()
@@ -272,14 +282,17 @@ impl IpcWatcher {
                     .open(&socket_path)
                 {
                     Ok(file) => break file,
-                    Err(_) => std::thread::sleep(Duration::from_millis(10)),
+                    Err(error) => {
+                        last_error = Some(error);
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
                 }
             };
             if let Err(error) = writeln!(
                 file,
                 "{{\"command\":[\"observe_property\",1,\"time-pos\"]}}"
             ) {
-                debug!(%error, "mpv IPC (windows): could not observe time-pos");
+                debug!(path = %socket_path.display(), %error, "mpv IPC (windows): could not observe time-pos");
                 return;
             }
             let mut reader = BufReader::new(file);
@@ -298,7 +311,7 @@ impl IpcWatcher {
                         }
                     }
                     Err(error) => {
-                        debug!(%error, "mpv IPC (windows): read failed; stopping capture");
+                        debug!(path = %socket_path.display(), %error, "mpv IPC (windows): read failed; stopping capture");
                         break;
                     }
                 }
@@ -429,28 +442,33 @@ impl VlcRcWatcher {
         let thread_stop = Arc::clone(&stop);
         let handle = std::thread::spawn(move || {
             let deadline = Instant::now() + Duration::from_secs(5);
-            while !thread_stop.load(Ordering::Relaxed) && Instant::now() < deadline {
-                if socket_path.exists() {
-                    break;
-                }
-                std::thread::sleep(Duration::from_millis(10));
-            }
-            if thread_stop.load(Ordering::Relaxed) {
-                return;
-            }
-            let stream = match UnixStream::connect(&socket_path) {
-                Ok(stream) => stream,
-                Err(error) => {
-                    debug!(path = %socket_path.display(), %error, "vlc RC: connect failed; no position capture");
-                    return;
+            // Retry until the deadline: a socket file can exist before
+            // its owner starts listening, so a single connect after an
+            // exists-poll can still lose the ECONNREFUSED race.
+            let stream = loop {
+                match UnixStream::connect(&socket_path) {
+                    Ok(stream) => break stream,
+                    Err(error) => {
+                        if thread_stop.load(Ordering::Relaxed) || Instant::now() >= deadline {
+                            debug!(path = %socket_path.display(), %error, "vlc RC: connect failed; no position capture");
+                            return;
+                        }
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
                 }
             };
-            let _ = stream.set_read_timeout(Some(Duration::from_millis(200)));
-            let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
+            if let Err(error) = stream.set_read_timeout(Some(Duration::from_millis(200))) {
+                debug!(path = %socket_path.display(), %error, "vlc RC: set_read_timeout failed; no position capture");
+                return;
+            }
+            if let Err(error) = stream.set_write_timeout(Some(Duration::from_secs(2))) {
+                debug!(path = %socket_path.display(), %error, "vlc RC: set_write_timeout failed; no position capture");
+                return;
+            }
             let mut writer = match stream.try_clone() {
                 Ok(writer) => writer,
                 Err(error) => {
-                    debug!(%error, "vlc RC: could not clone socket; no position capture");
+                    debug!(path = %socket_path.display(), %error, "vlc RC: could not clone socket; no position capture");
                     return;
                 }
             };
@@ -466,7 +484,7 @@ impl VlcRcWatcher {
                 }
                 let poll_start = Instant::now();
                 if let Err(error) = writeln!(writer, "get_time") {
-                    debug!(%error, "vlc RC: get_time write failed; stopping capture");
+                    debug!(path = %socket_path.display(), %error, "vlc RC: get_time write failed; stopping capture");
                     break;
                 }
                 let reply_deadline = poll_start + Duration::from_millis(900);
@@ -486,7 +504,7 @@ impl VlcRcWatcher {
                                 std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
                             ) => {}
                         Err(error) => {
-                            debug!(%error, "vlc RC: read failed; stopping capture");
+                            debug!(path = %socket_path.display(), %error, "vlc RC: read failed; stopping capture");
                             break 'poll;
                         }
                     }
@@ -585,6 +603,9 @@ mod tests {
         let watcher = IpcWatcher::start(&socket);
         let listener = UnixListener::bind(&socket).expect("bind fake mpv socket");
         let (stream, _) = listener.accept().expect("watcher connects");
+        stream
+            .set_read_timeout(Some(std::time::Duration::from_secs(10)))
+            .expect("set read timeout");
         let mut reader = BufReader::new(stream.try_clone().expect("clone stream"));
         let mut request = String::new();
         reader.read_line(&mut request).expect("observe request");
@@ -639,6 +660,9 @@ mod tests {
         let watcher = VlcRcWatcher::start(&socket);
         let listener = UnixListener::bind(&socket).expect("bind fake vlc socket");
         let (stream, _) = listener.accept().expect("watcher connects");
+        stream
+            .set_read_timeout(Some(std::time::Duration::from_secs(10)))
+            .expect("set read timeout");
         let mut reader = BufReader::new(stream.try_clone().expect("clone stream"));
         let mut writer = stream;
         // First poll: unsolicited status lines precede the integer.
