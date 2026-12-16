@@ -11,10 +11,9 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use tracing::{debug, info};
+use tracing::debug;
 
 use crate::cli::{Cli, Command as CliCommand, FindArgs};
-use crate::engine::SearchContext;
 use crate::error::{Error, Result};
 use crate::history::SubtitlePref;
 use crate::library;
@@ -22,14 +21,14 @@ use crate::media::{
     is_direct_media, is_existing_path, is_local_host, is_magnet, is_url, FormatSpec,
 };
 use crate::player::Player;
-use crate::search::{self, Hit};
-use crate::util::describe;
+use crate::search::Hit;
 use crate::ytdlp::{Probe, YtDlp};
 
 mod doctor;
 mod find;
 mod history_cmd;
 mod pipe;
+mod serve;
 
 /// Where playback will come from.
 #[derive(Debug)]
@@ -109,7 +108,7 @@ pub fn run(cli: &Cli) -> Result<()> {
 
     if is_magnet(target) {
         if cli.serve {
-            return serve_magnet_run(
+            return serve::serve_magnet(
                 cli,
                 target,
                 cli.season,
@@ -117,10 +116,9 @@ pub fn run(cli: &Cli) -> Result<()> {
                 cli.torrent_file.as_deref(),
                 cli.sub_lang.as_deref(),
                 cli.sub_pick,
-                &mut SignalWait::new()?,
             );
         }
-        return magnet(
+        return serve::magnet(
             cli,
             &player,
             target,
@@ -145,7 +143,7 @@ pub fn run(cli: &Cli) -> Result<()> {
                 let path_text = path.to_string_lossy().into_owned();
                 ensure_target_allowed(cli, &path_text)?;
                 if cli.serve {
-                    return serve_direct_run(cli, &ytdlp, &spec, &path_text);
+                    return serve::serve_direct_run(cli, &ytdlp, &spec, &path_text);
                 }
                 return play(cli, &player, &ytdlp, &spec, &path_text);
             }
@@ -162,7 +160,7 @@ pub fn run(cli: &Cli) -> Result<()> {
     }
 
     if cli.serve {
-        return serve_direct_run(cli, &ytdlp, &spec, target);
+        return serve::serve_direct_run(cli, &ytdlp, &spec, target);
     }
 
     play(cli, &player, &ytdlp, &spec, target)
@@ -364,412 +362,6 @@ fn display_name(path: &std::path::Path) -> String {
         }
     }
     file
-}
-
-/// Play a magnet link through the embedded torrent engine, behind the
-/// fail-closed VPN gate. Dry-run prints what would happen without
-/// touching the network or requiring a VPN (or a parseable magnet).
-#[allow(
-    clippy::too_many_arguments,
-    reason = "playback choices threaded from the CLI alongside the player and target"
-)]
-fn magnet(
-    cli: &Cli,
-    player: &Player,
-    target: &str,
-    season: Option<u32>,
-    episode: Option<u32>,
-    file_hint: Option<&str>,
-    sub_lang: Option<&str>,
-    sub_pick: Option<usize>,
-    start_secs: Option<u64>,
-) -> Result<crate::embedded::EmbeddedOutcome> {
-    if cli.print_url || cli.list_formats || cli.download {
-        return Err(Error::MagnetFlagsUnsupported);
-    }
-
-    let parsed = crate::embedded::parse_magnet(target).ok();
-
-    if cli.dry_run {
-        let name = parsed
-            .as_ref()
-            .and_then(|parsed| parsed.name.clone())
-            .unwrap_or_else(|| "magnet link".to_string());
-        let file = if name == "magnet link" {
-            "file".to_string()
-        } else {
-            crate::search::percent_encode(&name.replace('/', " "), false)
-        };
-        let hint_suffix =
-            file_hint.map_or_else(String::new, |hint| format!(" file matching \"{hint}\""));
-        let sub_suffix = sub_lang.map_or_else(String::new, |lang| format!(" subtitles: {lang}"));
-        let sub_pick_suffix = match sub_pick {
-            Some(0) => " no subtitles".to_string(),
-            Some(n) => format!(" subtitle #{n}"),
-            None => String::new(),
-        };
-        println!(
-            "embedded torrent (librqbit): magnet \"{name}\"{hint_suffix}{sub_suffix}{sub_pick_suffix}"
-        );
-        let url = format!("http://127.0.0.1:0/{file}");
-        println!(
-            "{}",
-            describe(&player.build_from(&url, &cli.player_args, cli.audio, None, start_secs))
-        );
-        return Ok(crate::embedded::EmbeddedOutcome {
-            position_secs: None,
-            subtitle_pref: None,
-        });
-    }
-
-    let parsed = crate::embedded::parse_magnet(target)?;
-    crate::embedded::ensure_vpn(cli.vpn_iface.as_deref(), cli.allow_no_vpn)?;
-    crate::embedded::play_magnet(
-        player,
-        target,
-        &parsed.infohash,
-        &crate::embedded::MagnetPlayOptions {
-            player_args: &cli.player_args,
-            audio: cli.audio,
-            season,
-            episode,
-            file_hint,
-            sub_lang,
-            sub_pick,
-            keep: cli.keep,
-            start_secs,
-            initial_peers: None,
-            disable_dht: false,
-            vpn_iface: cli.vpn_iface.as_deref(),
-            allow_no_vpn: cli.allow_no_vpn,
-        },
-    )
-}
-
-/// The two stdout lines of the serve protocol (consumed by external
-/// players such as the VLC Lua extension): line 1 is the playable URL
-/// (or, for a merged stream, the local file path), line 2 is
-/// `PID <pid>` of this process — the pid to SIGTERM for cleanup.
-/// Nothing else is ever written to stdout in serve mode, and the
-/// lines are printed only once the URL is actually live, so a reader
-/// never receives a dead URL.
-fn serve_lines(target: &str, pid: u32) -> String {
-    format!("{target}\nPID {pid}\n")
-}
-
-/// Print [`serve_lines`] for this process and flush, so a reader on a
-/// pipe (`io.popen` in the extension) sees them immediately.
-///
-/// # Errors
-///
-/// [`Error::Io`] when writing/flushing stdout fails.
-fn print_serve_lines(target: &str) -> Result<()> {
-    use std::io::Write as _;
-
-    let mut stdout = std::io::stdout().lock();
-    stdout
-        .write_all(serve_lines(target, std::process::id()).as_bytes())
-        .map_err(Error::Io)?;
-    stdout.flush().map_err(Error::Io)
-}
-
-/// Blocking SIGTERM/SIGINT wait for serve modes, via signal-hook's
-/// iterator API (a blocking read on a self-pipe). This runs on the
-/// caller's ordinary thread — never `block_on` — so the embedded
-/// engine's multi-threaded runtime (whose workers are independent of
-/// this thread) is unaffected while we wait. Registered before the
-/// serve attempt starts, so a signal arriving during setup is queued
-/// by the pipe and honoured as soon as the wait begins instead of
-/// killing the process without cleanup.
-///
-/// Windows: signal-hook's `iterator` module is Unix-only
-/// (`#[cfg(all(not(windows), feature = "iterator"))]`), so the
-/// Windows variant instead registers the same signals via
-/// `signal_hook::flag` into a shared `AtomicBool` and `wait()`
-/// polls that flag. The flag is still set during setup, so a signal
-/// arriving early is honoured as soon as the wait begins; the only
-/// trade-off is up to one poll interval of shutdown latency.
-struct SignalWait {
-    #[cfg(not(windows))]
-    signals: signal_hook::iterator::Signals,
-    #[cfg(windows)]
-    terminated: std::sync::Arc<std::sync::atomic::AtomicBool>,
-}
-
-#[cfg(not(windows))]
-impl SignalWait {
-    fn new() -> Result<Self> {
-        signal_hook::iterator::Signals::new([
-            signal_hook::consts::SIGTERM,
-            signal_hook::consts::SIGINT,
-        ])
-        .map(|signals| Self { signals })
-        .map_err(Error::Io)
-    }
-
-    fn wait(&mut self) {
-        // `forever()` blocks until the next registered signal arrives.
-        if let Some(_signal) = self.signals.forever().next() {}
-    }
-}
-
-#[cfg(windows)]
-impl SignalWait {
-    fn new() -> Result<Self> {
-        use std::sync::atomic::AtomicBool;
-        use std::sync::Arc;
-
-        let terminated = Arc::new(AtomicBool::new(false));
-        signal_hook::flag::register(signal_hook::consts::SIGTERM, Arc::clone(&terminated))
-            .map_err(Error::Io)?;
-        signal_hook::flag::register(signal_hook::consts::SIGINT, Arc::clone(&terminated))
-            .map_err(Error::Io)?;
-        Ok(Self { terminated })
-    }
-
-    fn wait(&mut self) {
-        use std::sync::atomic::Ordering;
-        use std::time::Duration;
-
-        // Poll the flag the signal handlers set; a short sleep
-        // between loads keeps this off the CPU while still
-        // honouring a signal promptly.
-        while !self.terminated.load(Ordering::SeqCst) {
-            std::thread::sleep(Duration::from_millis(50));
-        }
-    }
-}
-
-/// Flags that cannot be combined with a serve mode. Choices (all
-/// [`Error::MagnetFlagsUnsupported`], the existing usage variant):
-/// `--download`/`--print-url`/`--list-formats`/`--pipe` contradict
-/// "serve a live URL instead"; `find --list`/`--json` contradict
-/// "resolve one pick". `--audio`/`--player` are simply ignored in
-/// serve mode (no player launches), as are `--sub-lang`/`--sub-pick`
-/// for magnets (no subtitle is downloaded without a player).
-///
-/// # Errors
-///
-/// [`Error::MagnetFlagsUnsupported`] on any conflict above.
-fn ensure_serve_supported(cli: &Cli, find_args: Option<&FindArgs>) -> Result<()> {
-    let listing = find_args.is_some_and(|args| args.list || args.json);
-    if cli.download || cli.print_url || cli.list_formats || cli.pipe || listing {
-        return Err(Error::MagnetFlagsUnsupported);
-    }
-    Ok(())
-}
-
-/// Serve a magnet (`playr --serve <magnet>` and the magnet arm of
-/// serve-find): same parsing and fail-closed VPN gate as [`magnet`],
-/// then start the embedded range server *without* launching a player
-/// or downloading subtitles, print the URL + PID lines, block until
-/// SIGTERM/SIGINT, and run the session cleanup (directory purge
-/// unless --keep). Dry-run prints the would-be serve plan and exits
-/// without touching the network or requiring a VPN (mirroring the
-/// magnet play dry-run), including the hint/subtitle-choice suffixes
-/// for parity — subtitles themselves are skipped in real serve mode.
-#[allow(
-    clippy::too_many_arguments,
-    reason = "playback choices threaded from the CLI alongside the signal wait"
-)]
-fn serve_magnet_run(
-    cli: &Cli,
-    target: &str,
-    season: Option<u32>,
-    episode: Option<u32>,
-    file_hint: Option<&str>,
-    sub_lang: Option<&str>,
-    sub_pick: Option<usize>,
-    signals: &mut SignalWait,
-) -> Result<()> {
-    ensure_serve_supported(cli, None)?;
-
-    let parsed = crate::embedded::parse_magnet(target).ok();
-
-    if cli.dry_run {
-        let name = parsed
-            .as_ref()
-            .and_then(|parsed| parsed.name.clone())
-            .unwrap_or_else(|| "magnet link".to_string());
-        let file = if name == "magnet link" {
-            "file".to_string()
-        } else {
-            crate::search::percent_encode(&name.replace('/', " "), false)
-        };
-        let hint_suffix =
-            file_hint.map_or_else(String::new, |hint| format!(" file matching \"{hint}\""));
-        let sub_suffix = sub_lang.map_or_else(String::new, |lang| format!(" subtitles: {lang}"));
-        let sub_pick_suffix = match sub_pick {
-            Some(0) => " no subtitles".to_string(),
-            Some(n) => format!(" subtitle #{n}"),
-            None => String::new(),
-        };
-        println!(
-            "embedded torrent (librqbit): magnet \"{name}\"{hint_suffix}{sub_suffix}{sub_pick_suffix} (serve mode: subtitle download skipped)"
-        );
-        println!("serve http://127.0.0.1:0/{file} and wait for SIGTERM/SIGINT");
-        return Ok(());
-    }
-
-    let parsed = crate::embedded::parse_magnet(target)?;
-    crate::embedded::ensure_vpn(cli.vpn_iface.as_deref(), cli.allow_no_vpn)?;
-    let served = crate::embedded::serve_magnet(
-        target,
-        &parsed.infohash,
-        &crate::embedded::MagnetServeOptions {
-            season,
-            episode,
-            file_hint,
-            keep: cli.keep,
-            vpn_iface: cli.vpn_iface.as_deref(),
-            allow_no_vpn: cli.allow_no_vpn,
-        },
-    )?;
-    // The server is live before anything reaches stdout: a caller
-    // (serve-find) that gets an error above never printed a URL, so
-    // it can fall through to the next match.
-    print_serve_lines(served.url())?;
-    signals.wait();
-    served.close();
-    Ok(())
-}
-
-/// Serve resolution for `--serve-find` (and global `--serve` with
-/// `find`): search exactly like [`find_with_episode`], then serve the
-/// picked match instead of playing it. Dead-copy fall-through mirrors
-/// the play pipeline and happens *before* any URL reaches stdout —
-/// [`serve_magnet_run`] prints only once its server is live, and a
-/// failed merged fetch prints nothing — so the extension never
-/// receives a dead URL. Direct/archive hits print URL + PID and exit
-/// immediately (nothing is served); merged-needed web hits download
-/// to a temp file, print its path + PID, and block until signal;
-/// magnet/page hits serve via the embedded engine (see
-/// [`serve_magnet_run`], subtitle download skipped). Usage errors
-/// (conflicting flags, VPN down) are fatal, never fall-through.
-#[allow(
-    clippy::too_many_arguments,
-    reason = "shared search pipeline params mirroring find_with_episode"
-)]
-fn serve_find_with_episode(
-    cli: &Cli,
-    ytdlp: &YtDlp,
-    spec: &FormatSpec,
-    args: &FindArgs,
-    query: &str,
-    search_query: &str,
-    season: Option<u32>,
-    episode: Option<u32>,
-) -> Result<()> {
-    ensure_serve_supported(cli, Some(args))?;
-
-    // Own a clone so auto-heal can swap in a provisioned yt-dlp, as in
-    // the play pipeline.
-    let mut ytdlp = ytdlp.clone();
-    let context = SearchContext {
-        quality: cli.quality,
-        limit: find::SEARCH_LIMIT,
-        season,
-        episode,
-        allow_adult: crate::moderation::effective_allow_adult(cli.allow_adult),
-    };
-    let mut hits = if cli.no_torrent {
-        Vec::new()
-    } else {
-        crate::engine::search_torrent_group(&context, search_query)
-    };
-    if hits.is_empty() {
-        hits = crate::engine::search_archive(&context, search_query)?;
-    }
-    find::prefer_episode(&mut hits, season, episode);
-    if hits.is_empty() {
-        return Err(Error::NoMatch(query.to_string()));
-    }
-
-    let start = find::pick_index(&hits, args.pick)?;
-    // Registered before the first serve attempt: SIGTERM during a
-    // (possibly long) metadata wait is queued, not lost.
-    let mut signals = SignalWait::new()?;
-    let allow_adult = crate::moderation::effective_allow_adult(cli.allow_adult);
-    let mut last_error: Option<Error> = None;
-    for hit in &hits[start..] {
-        let source = match search::best_source(hit, cli.quality) {
-            Ok(source) => source,
-            Err(error) => {
-                eprintln!("playr: skipping \"{}\": {error}", hit.describe());
-                last_error = Some(error);
-                continue;
-            }
-        };
-        // Same chosen-hit gate as the play pipeline: blocked copies
-        // fall through to the next match before any URL is printed.
-        if let Some(detail) = hit_moderation_detail(allow_adult, hit, &source.url) {
-            eprintln!(
-                "playr: skipping \"{}\": blocked by adult-content filter: {detail}",
-                hit.describe()
-            );
-            last_error = Some(Error::ModerationBlocked { detail });
-            continue;
-        }
-        log_chosen_source(hit, &source);
-        info!(title = %source.title, magnet = is_magnet(&source.url), "catalog match (serve)");
-
-        let result = if is_magnet(&source.url) {
-            serve_magnet_run(
-                cli,
-                &source.url,
-                season,
-                episode,
-                cli.torrent_file.as_deref(),
-                cli.sub_lang.as_deref(),
-                cli.sub_pick,
-                &mut signals,
-            )
-        } else {
-            serve_direct_run_with_signals(cli, &mut ytdlp, spec, &source.url, &mut signals)
-        };
-        match result {
-            Ok(()) => return Ok(()),
-            Err(error) if error.is_usage() => return Err(error),
-            Err(error) => {
-                eprintln!("playr: that copy failed ({error}); trying the next match");
-                last_error = Some(error);
-            }
-        }
-    }
-
-    // Archive fallback, mirroring the play pipeline: when every
-    // torrent copy failed, serve the Archive's best copy.
-    if !cli.no_torrent {
-        let archive_hits = match crate::engine::search_archive(&context, search_query) {
-            Ok(hits) => hits,
-            Err(error) => {
-                debug!(%error, "archive fallback search failed; reporting last torrent error");
-                Vec::new()
-            }
-        };
-        if let Some(hit) = archive_hits.first() {
-            let source = search::best_source(hit, cli.quality)?;
-            if let Some(detail) = hit_moderation_detail(allow_adult, hit, &source.url) {
-                eprintln!(
-                    "playr: skipping \"{}\": blocked by adult-content filter: {detail}",
-                    hit.describe()
-                );
-                last_error = Some(Error::ModerationBlocked { detail });
-            } else {
-                log_chosen_source(hit, &source);
-                info!(title = %source.title, magnet = is_magnet(&source.url), "catalog match (serve)");
-                return serve_direct_run_with_signals(
-                    cli,
-                    &mut ytdlp,
-                    spec,
-                    &source.url,
-                    &mut signals,
-                );
-            }
-        }
-    }
-
-    Err(last_error.unwrap_or_else(|| Error::NoMatch(query.to_string())))
 }
 
 /// Record a successfully played catalog hit in the watch history.
@@ -1622,64 +1214,6 @@ fn decide(cli: &Cli, ytdlp: &mut YtDlp, spec: &FormatSpec, target: &str) -> Resu
         Err(error) => {
             debug!(%error, "no single URL; downloading and merging instead");
             Ok(Source::Merge)
-        }
-    }
-}
-
-/// Serve a non-magnet target (`playr --serve <direct-or-web>` and
-/// the direct/archive arm of serve-find): resolve exactly like the
-/// play path's [`decide`] (direct media/local files skip yt-dlp; a
-/// web page may probe to a direct URL or fall back to merging), then
-/// print the URL + PID lines and exit immediately for a direct
-/// source, or fetch the merged temp file, print its path + PID,
-/// block until SIGTERM/SIGINT, and remove the temp dir (unless
-/// --keep) for a merge source. No player is launched (or even
-/// required) in either case. Dry-run prints what would be served
-/// and exits without fetching or waiting.
-fn serve_direct_run(cli: &Cli, ytdlp: &YtDlp, spec: &FormatSpec, target: &str) -> Result<()> {
-    let mut ytdlp = ytdlp.clone();
-    let mut signals = SignalWait::new()?;
-    serve_direct_run_with_signals(cli, &mut ytdlp, spec, target, &mut signals)
-}
-
-fn serve_direct_run_with_signals(
-    cli: &Cli,
-    ytdlp: &mut YtDlp,
-    spec: &FormatSpec,
-    target: &str,
-    signals: &mut SignalWait,
-) -> Result<()> {
-    ensure_serve_supported(cli, None)?;
-
-    if cli.dry_run {
-        return match decide(cli, ytdlp, spec, target)? {
-            Source::Direct(url) => {
-                println!("serve {url} (nothing to serve; would print URL + PID and exit)");
-                Ok(())
-            }
-            Source::Merge => {
-                println!(
-                    "serve merged download of {target} (would fetch to a temp file, print its path + PID, and wait for SIGTERM/SIGINT)"
-                );
-                Ok(())
-            }
-        };
-    }
-
-    match decide(cli, ytdlp, spec, target)? {
-        Source::Direct(url) => print_serve_lines(&url),
-        Source::Merge => {
-            let dir = temp_dir();
-            create_temp_dir(&dir)?;
-            let media = fetch_merged(cli, ytdlp, spec, target, &dir)?;
-            print_serve_lines(&media.to_string_lossy())?;
-            signals.wait();
-            if !cli.keep {
-                if let Err(error) = fs::remove_dir_all(&dir) {
-                    debug!(path = %dir.display(), %error, "could not remove temporary directory");
-                }
-            }
-            Ok(())
         }
     }
 }
@@ -2578,57 +2112,6 @@ mod tests {
             );
             assert!(!error.is_usage(), "{target} must not be a usage error");
         }
-    }
-
-    #[test]
-    fn serve_lines_are_url_then_pid() {
-        // The extension's line protocol, byte for byte.
-        assert_eq!(
-            serve_lines("http://127.0.0.1:1234/a%20b.mkv", 4242),
-            "http://127.0.0.1:1234/a%20b.mkv\nPID 4242\n"
-        );
-        assert_eq!(
-            serve_lines("/tmp/playr-1/merged.mkv", 7),
-            "/tmp/playr-1/merged.mkv\nPID 7\n"
-        );
-    }
-
-    #[test]
-    fn serve_conflicts_are_usage_errors() {
-        use clap::Parser;
-
-        // Plain --serve: supported.
-        let plain = Cli::parse_from(["playr", "--serve", "https://cdn.example.com/a.mp4"]);
-        assert!(ensure_serve_supported(&plain, None).is_ok());
-
-        // Each contradicting global flag is a usage error.
-        for extra in [
-            ["--download"],
-            ["--print-url"],
-            ["--list-formats"],
-            ["--pipe"],
-        ] {
-            let mut argv: Vec<&str> = vec!["playr", "--serve"];
-            argv.extend(extra);
-            argv.push("https://cdn.example.com/a.mp4");
-            let cli = Cli::parse_from(argv);
-            let error = ensure_serve_supported(&cli, None).expect_err("conflict must fail");
-            assert!(error.is_usage(), "{extra:?} must be usage: {error:?}");
-            assert!(matches!(error, Error::MagnetFlagsUnsupported));
-        }
-
-        // find --list/--json conflict with serve-find; a bare pick does not.
-        let cli = Cli::parse_from(["playr", "find", "sintel", "--serve-find", "--pick", "2"]);
-        let Some(CliCommand::Find(find_args)) = &cli.command else {
-            panic!("expected the find subcommand");
-        };
-        assert!(ensure_serve_supported(&cli, Some(find_args)).is_ok());
-        let listing = Cli::parse_from(["playr", "find", "sintel", "--serve-find", "--list"]);
-        let Some(CliCommand::Find(list_args)) = &listing.command else {
-            panic!("expected the find subcommand");
-        };
-        let error = ensure_serve_supported(&listing, Some(list_args)).expect_err("must fail");
-        assert!(matches!(error, Error::MagnetFlagsUnsupported));
     }
 
     #[test]

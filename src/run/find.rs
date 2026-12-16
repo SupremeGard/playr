@@ -2,9 +2,9 @@
 
 mod listing;
 
+use super::serve::{magnet, serve_find_with_episode};
 use super::{
-    hit_moderation_detail, log_chosen_source, magnet, play_inner, record_history, record_if_played,
-    serve_find_with_episode,
+    hit_moderation_detail, log_chosen_source, play_inner, record_history, record_if_played,
 };
 use crate::cli::{Cli, FindArgs};
 use crate::engine::SearchContext;
@@ -284,7 +284,7 @@ impl CatalogPlay<'_> {
 
 /// Search torrent indexes (unless disabled), falling back to the
 /// Internet Archive, then order requested episodes first.
-fn search_hits(
+pub(super) fn search_hits(
     cli: &Cli,
     context: &SearchContext,
     query: &str,
