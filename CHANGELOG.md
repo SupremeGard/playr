@@ -63,6 +63,11 @@ Cargo's 0.x semantics: a minor bump may break the library API.
   `player_shell/` folder module (`fullscreen`, `chrome`, `snapshot`,
   `fallback`, `autoplay`, `prefs`). No element ids, keyboard bindings,
   playback IPC, or snapshot schema changed; no behaviour change.
+- Split `src/vistora/pages/settings.rs` (1,817 lines) into a
+  `src/vistora/pages/settings/` module tree (`section`, `storage`,
+  `confirmations`, `profiles`, `pin`, `playback`, `general`);
+  `src/vistora/pages/settings.rs` is now dispatch-only and every
+  `pages::settings::*` path is unchanged. No behaviour change.
 
 ### Added
 

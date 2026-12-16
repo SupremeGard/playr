@@ -60,7 +60,7 @@ src/vistora/
 ├── *_state.rs        12 extracted cluster-state modules + player_snapshot.rs
 ├── components/       sidebar.rs topbar.rs poster_card.rs poster_row.rs states.rs
 ├── pages/            home.rs explore.rs search.rs details.rs
-│                     watchlist.rs history.rs library.rs settings.rs
+│                     watchlist.rs history.rs library.rs settings.rs + settings/
 └── services/         mod.rs (shared DTOs + profile context: MediaRef/MediaKind/
     │                   ExternalIds, ProfileContext, profile_scoped_path, save_json_to)
     ├── artwork_service.rs     artwork disk cache (poster/backdrop by URL hash)
