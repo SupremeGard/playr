@@ -2,10 +2,12 @@
 
 mod listing;
 
+use super::moderation::hit_moderation_detail;
+use super::moderation::log_chosen_source;
+use super::play_inner;
 use super::record::record_history;
 use super::record::record_if_played;
 use super::serve::{magnet, serve_find_with_episode};
-use super::{hit_moderation_detail, log_chosen_source, play_inner};
 use crate::cli::{Cli, FindArgs};
 use crate::engine::SearchContext;
 use crate::error::{Error, Result};

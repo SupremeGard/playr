@@ -6,10 +6,9 @@ use std::fs;
 use tracing::{debug, info};
 
 use super::find;
-use super::{
-    create_temp_dir, decide, fetch_merged, hit_moderation_detail, log_chosen_source, temp_dir,
-    Source,
-};
+use super::moderation::hit_moderation_detail;
+use super::moderation::log_chosen_source;
+use super::{create_temp_dir, decide, fetch_merged, temp_dir, Source};
 use crate::cli::{Cli, FindArgs};
 use crate::engine::SearchContext;
 use crate::error::{Error, Result};
