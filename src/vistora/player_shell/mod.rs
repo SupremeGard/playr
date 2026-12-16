@@ -3,9 +3,9 @@
 //! dispatch stays on the shell in app.rs).
 //!
 //! Issue #99 split the former single `player_shell_state.rs` into this
-//! folder module: [`fullscreen`], [`chrome`], [`snapshot`], [`fallback`],
-//! [`autoplay`], and [`prefs`] hold move-only slices; this module keeps
-//! [`PlayerShellState`] itself and the session-lifecycle methods.
+//! folder module: `fullscreen`, `chrome`, `snapshot`, `fallback`,
+//! `autoplay`, and `prefs` hold move-only slices; this module keeps
+//! `PlayerShellState` itself and the session-lifecycle methods.
 
 mod autoplay;
 mod chrome;
