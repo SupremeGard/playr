@@ -35,7 +35,7 @@ pub(crate) struct HistoryState {
 impl HistoryState {
     /// Empty history at revision 0 with cold caches, in the given
     /// load state (the shell's boot construction).
-    pub(crate) fn new(history_state: LoadState) -> Self {
+    pub(crate) const fn new(history_state: LoadState) -> Self {
         Self {
             history: Vec::new(),
             history_rev: 0,

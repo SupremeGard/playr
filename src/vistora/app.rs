@@ -23,8 +23,9 @@ use gpui_kit::{
 use gpui_kit::{InteractiveElement as _, StatefulInteractiveElement as _};
 
 use super::collections_state::{
-    CollectionsState, collection_summaries, member_moved_message, member_removed_message,
-    member_toggle_message, pool_index, rating_outcome, resolve_collection_members,
+    CollectionMembersKey, CollectionsState, collection_summaries, member_moved_message,
+    member_removed_message, member_toggle_message, pool_index, rating_outcome,
+    resolve_collection_members,
 };
 use super::components;
 use super::components::collections::CollectionSummary;
@@ -1243,17 +1244,12 @@ impl VistoraView {
                 visible_watchlist_cache: std::cell::RefCell::new(None),
                 enriched_cache: std::cell::RefCell::new(None),
             },
-            collections_ctl: CollectionsState {
-                collections: initial_collections,
-                collections_rev: 0,
-                summaries_cache: std::cell::RefCell::new(None),
-                ratings: initial_ratings,
-                selected_collection: None,
-                collection_new_name_input: collection_new_name,
-                collection_rename_input: collection_rename,
-                collection_rename_target: None,
-                collection_delete_target: None,
-            },
+            collections_ctl: CollectionsState::new(
+                initial_collections,
+                initial_ratings,
+                collection_new_name,
+                collection_rename,
+            ),
             status: profile_boot_error.clone().map(StatusMessage::error),
             profiles_ctl: ProfilesState {
                 current_profile,
@@ -5398,13 +5394,24 @@ impl VistoraView {
         let collection = self.collections_ctl.collections.iter().find(|collection| {
             self.collections_ctl.selected_collection.as_deref() == Some(collection.id.as_str())
         });
-        let members = collection.map_or_else(Vec::new, |collection| {
-            resolve_collection_members(
-                collection,
-                &self.collection_pool_index(),
-                &self.watchlist_ctl.watchlist,
-                self.profiles_ctl.visibility,
-            )
+        // Issue #82: resolved members are memoized per
+        // (collections/watchlist/pool revs, visibility, selection);
+        // the pool index is built only on a cache miss.
+        let key = CollectionMembersKey {
+            watchlist_rev: self.watchlist_ctl.watchlist_rev,
+            pool_rev: self.library_ctl.pool_rev,
+            visibility: self.profiles_ctl.visibility,
+            selected_collection: self.collections_ctl.selected_collection.clone(),
+        };
+        let members = self.collections_ctl.members_or_compute(&key, || {
+            collection.map_or_else(Vec::new, |collection| {
+                resolve_collection_members(
+                    collection,
+                    &self.collection_pool_index(),
+                    &self.watchlist_ctl.watchlist,
+                    key.visibility,
+                )
+            })
         });
         pages::collection::render(
             collection,

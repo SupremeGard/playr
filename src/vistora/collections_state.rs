@@ -30,6 +30,12 @@ pub(crate) struct CollectionsState {
     /// calls it several times per frame, but the cards only change
     /// when collections, the watchlist, or a pool changes.
     pub(crate) summaries_cache: std::cell::RefCell<Option<CollectionSummariesCache>>,
+    /// Memoizes the Collection page's resolved members per
+    /// `(collections_rev, watchlist_rev, pool_rev, visibility,
+    /// selected_collection)` (issue #82): render resolved them
+    /// through a freshly built pool index every frame, but they
+    /// only change when one of those inputs changes.
+    pub(crate) members_cache: std::cell::RefCell<Option<CollectionMembersCache>>,
     /// Like/dislike ratings (issue #65) for the active profile,
     /// loaded like the watchlist (visible titles only) and refreshed
     /// after every mutation; empty while PIN-locked or boot-blocked,
@@ -50,6 +56,29 @@ pub(crate) struct CollectionsState {
 }
 
 impl CollectionsState {
+    /// Boot construction (issue #84): the shell's initial
+    /// collections/ratings plus the two retained name inputs;
+    /// caches cold, nothing selected or pending.
+    pub(crate) const fn new(
+        collections: Vec<Collection>,
+        ratings: Vec<RatingItem>,
+        collection_new_name_input: Entity<InputState>,
+        collection_rename_input: Entity<InputState>,
+    ) -> Self {
+        Self {
+            collections,
+            collections_rev: 0,
+            summaries_cache: std::cell::RefCell::new(None),
+            members_cache: std::cell::RefCell::new(None),
+            ratings,
+            selected_collection: None,
+            collection_new_name_input,
+            collection_rename_input,
+            collection_rename_target: None,
+            collection_delete_target: None,
+        }
+    }
+
     /// Replace the collections and bump `collections_rev` (issue
     /// #84): the summaries-cache key, so every reload invalidates it.
     pub(crate) fn replace_collections(&mut self, collections: Vec<Collection>) {
@@ -96,6 +125,31 @@ impl CollectionsState {
             visibility,
             summaries: summaries.to_vec(),
         });
+    }
+
+    /// Resolved Collection-page members for `key`: the memo on a
+    /// hit, otherwise `compute()` (the shell's pool-index
+    /// resolution) memoized under the same key (issue #82).
+    pub(crate) fn members_or_compute(
+        &self,
+        key: &CollectionMembersKey,
+        compute: impl FnOnce() -> Vec<MediaRef>,
+    ) -> Vec<MediaRef> {
+        if let Some(hit) = self
+            .members_cache
+            .borrow()
+            .as_ref()
+            .filter(|cache| cache.is_current(self.collections_rev, key))
+        {
+            return hit.members.clone();
+        }
+        let members = compute();
+        *self.members_cache.borrow_mut() = Some(CollectionMembersCache {
+            collections_rev: self.collections_rev,
+            key: key.clone(),
+            members: members.clone(),
+        });
+        members
     }
 
     /// Plan a delete confirmation (#84: the pending-target guard
@@ -252,6 +306,32 @@ impl CollectionSummariesCache {
     }
 }
 
+/// Cache key for [`CollectionsState::members_or_compute`]
+/// (issue #82): the watchlist/pool revisions, display policy, and
+/// Collection-page selection the members were resolved for.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct CollectionMembersKey {
+    pub(crate) watchlist_rev: u64,
+    pub(crate) pool_rev: u64,
+    pub(crate) visibility: VisibilityPolicy,
+    pub(crate) selected_collection: Option<String>,
+}
+
+/// Memoized resolved Collection-page members (issue #82):
+/// current only for the `collections_rev` and key it was
+/// computed in.
+pub(crate) struct CollectionMembersCache {
+    pub(crate) collections_rev: u64,
+    pub(crate) key: CollectionMembersKey,
+    pub(crate) members: Vec<MediaRef>,
+}
+
+impl CollectionMembersCache {
+    pub(crate) fn is_current(&self, collections_rev: u64, key: &CollectionMembersKey) -> bool {
+        self.collections_rev == collections_rev && self.key == *key
+    }
+}
+
 /// Resolve a collection's curated members to display refs (issue
 /// #59), in stored order. Resolution runs only through already
 /// display-filtered pools (the shell's loaded library/catalog/search
@@ -379,6 +459,7 @@ mod tests {
             }],
             collections_rev: 3,
             summaries_cache: std::cell::RefCell::new(None),
+            members_cache: std::cell::RefCell::new(None),
             ratings: vec![RatingItem {
                 id: "stale-1".to_string(),
                 title: "Stale One".to_string(),
@@ -668,6 +749,133 @@ mod tests {
                 VisibilityPolicy::new(visibility_service::Visibility::Allow)
             ),
             "any other key must miss"
+        );
+    }
+
+    #[cfg(feature = "vistora-tests")]
+    #[gpui_kit::test]
+    fn collections_members_or_compute_caches_by_key(cx: &mut gpui_kit::TestAppContext) {
+        use std::cell::Cell;
+
+        let state = collections_state_fixture(cx);
+        let enforce = VisibilityPolicy::new(visibility_service::Visibility::Enforce);
+        let key = |selected: Option<&str>| CollectionMembersKey {
+            watchlist_rev: 5,
+            pool_rev: 7,
+            visibility: enforce,
+            selected_collection: selected.map(str::to_string),
+        };
+        let members = vec![MediaRef {
+            id: "movie-1".to_string(),
+            title: "Movie One".to_string(),
+            ..MediaRef::default()
+        }];
+
+        // Empty memo: compute runs once and is memoized.
+        let computes = Cell::new(0);
+        let first = state.members_or_compute(&key(Some("stale")), || {
+            computes.set(computes.get() + 1);
+            members.clone()
+        });
+        assert_eq!(first, members, "a miss returns the computed members");
+        assert_eq!(computes.get(), 1, "an empty memo computes once");
+
+        // Same key: hit, compute does not run again.
+        let second = state.members_or_compute(&key(Some("stale")), || {
+            computes.set(computes.get() + 1);
+            Vec::new()
+        });
+        assert_eq!(second, members, "the same key hits the memo");
+        assert_eq!(computes.get(), 1, "a hit does not recompute");
+
+        // Every key component changing misses and recomputes.
+        for changed in [
+            CollectionMembersKey {
+                watchlist_rev: 6,
+                ..key(Some("stale"))
+            },
+            CollectionMembersKey {
+                pool_rev: 8,
+                ..key(Some("stale"))
+            },
+            CollectionMembersKey {
+                visibility: VisibilityPolicy::new(visibility_service::Visibility::Allow),
+                ..key(Some("stale"))
+            },
+            key(Some("other")),
+            key(None),
+        ] {
+            let before = computes.get();
+            let _ = state.members_or_compute(&changed, || {
+                computes.set(computes.get() + 1);
+                Vec::new()
+            });
+            assert_eq!(
+                computes.get(),
+                before + 1,
+                "changed key {changed:?} must recompute"
+            );
+        }
+    }
+
+    #[test]
+    fn collection_members_cache_is_current_only_for_the_same_key() {
+        let enforce = VisibilityPolicy::new(visibility_service::Visibility::Enforce);
+        let base = CollectionMembersKey {
+            watchlist_rev: 5,
+            pool_rev: 7,
+            visibility: enforce,
+            selected_collection: Some("c1".to_string()),
+        };
+        let cache = CollectionMembersCache {
+            collections_rev: 3,
+            key: base.clone(),
+            members: Vec::new(),
+        };
+        assert!(
+            cache.is_current(3, &base),
+            "same collections rev + key hits"
+        );
+        assert!(!cache.is_current(4, &base), "collections reload must miss");
+        assert!(
+            !cache.is_current(
+                3,
+                &CollectionMembersKey {
+                    watchlist_rev: 6,
+                    ..base.clone()
+                }
+            ),
+            "watchlist reload must miss"
+        );
+        assert!(
+            !cache.is_current(
+                3,
+                &CollectionMembersKey {
+                    pool_rev: 8,
+                    ..base.clone()
+                }
+            ),
+            "pool change must miss"
+        );
+        assert!(
+            !cache.is_current(
+                3,
+                &CollectionMembersKey {
+                    visibility: VisibilityPolicy::new(visibility_service::Visibility::Allow),
+                    ..base.clone()
+                }
+            ),
+            "admin override change must miss"
+        );
+        assert!(
+            !cache.is_current(
+                3,
+                &CollectionMembersKey {
+                    selected_collection: Some("c2".to_string()),
+                    ..base
+                }
+            ),
+            "selection change must miss"
         );
     }
 
