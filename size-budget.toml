@@ -180,12 +180,6 @@ issue = 84
 
 [[function]]
 path = "src/vistora/app.rs"
-name = "play_media"
-max_lines = 101
-issue = 84
-
-[[function]]
-path = "src/vistora/app.rs"
 name = "render"
 max_lines = 116
 issue = 84
