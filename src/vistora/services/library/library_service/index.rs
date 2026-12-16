@@ -727,6 +727,11 @@ mod tests {
 
     #[test]
     fn index_path_for_profile_keeps_default_canonical_and_nests_named() {
+        // Hold the state-home env lock: canonical_history_path() reads
+        // $XDG_STATE_HOME and parallel StateHomeGuard tests mutate it;
+        // both sides of each assert derive from the same locked env.
+        let dir = tempfile::tempdir().expect("tempdir");
+        let _state_home = super::super::super::super::StateHomeGuard::set(dir.path());
         assert_eq!(
             super::index_path_for_profile(None),
             history::canonical_history_path()
