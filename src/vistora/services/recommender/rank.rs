@@ -9,7 +9,7 @@ use super::signals::{
 };
 
 /// Maximum recommendations kept per category.
-pub const MAX_PER_CATEGORY: usize = 10;
+pub(crate) const MAX_PER_CATEGORY: usize = 10;
 
 /// Same-kind-family bonus added to a candidate's score.
 const SAME_KIND_BONUS: i64 = 3;
@@ -31,13 +31,13 @@ const MAX_SIGNAL_WEIGHT: u32 = 3;
 /// five scoring stages (`candidate_pool`, `score_watched`,
 /// `score_watchlist`, `score_ratings`, `merge_categories`).
 #[must_use]
-pub fn recommend(
+pub(crate) fn recommend(
     history: &[WatchedSignal],
     watchlist: &[WatchlistSignal],
     ratings: &[RatingSignal],
     candidates: &[MediaRef],
     popular: &[MediaRef],
-    policy: &VisibilityPolicy,
+    policy: VisibilityPolicy,
 ) -> Vec<Recommendation> {
     let liked: Vec<&RatingSignal> = ratings
         .iter()
@@ -55,7 +55,7 @@ pub fn recommend(
         .flat_map(|signal| genre_keys(&signal.genres))
         .collect();
     let ctx = ScoringContext::new(history, watchlist, liked, popular, &disliked_genres);
-    let pool = candidate_pool(candidates, *policy, &disliked, &disliked_genres);
+    let pool = candidate_pool(candidates, policy, &disliked, &disliked_genres);
     let scored: Vec<(Recommendation, u64)> = pool
         .iter()
         .filter_map(|prepared| {
@@ -989,7 +989,7 @@ mod tests {
             &[],
             &pool,
             &[],
-            &VisibilityPolicy::new(Visibility::Allow),
+            VisibilityPolicy::new(Visibility::Allow),
         );
         assert_eq!(titles(&recs), ["Strong Match", "Weak Match"]);
         let strong = recs
@@ -1016,7 +1016,7 @@ mod tests {
             &[],
             &[dup, other],
             &[],
-            &VisibilityPolicy::new(Visibility::Allow),
+            VisibilityPolicy::new(Visibility::Allow),
         );
         assert_eq!(titles(&recs), ["Other Drama"]);
     }
@@ -1032,7 +1032,7 @@ mod tests {
             &[],
             &[dup, other],
             &[],
-            &VisibilityPolicy::new(Visibility::Allow),
+            VisibilityPolicy::new(Visibility::Allow),
         );
         assert_eq!(titles(&recs), ["Other Drama"]);
     }
@@ -1065,7 +1065,7 @@ mod tests {
             &[],
             &[saved_by_id, saved_by_title, keeper],
             &[],
-            &VisibilityPolicy::new(Visibility::Allow),
+            VisibilityPolicy::new(Visibility::Allow),
         );
         assert_eq!(titles(&recs), ["Keeper"]);
     }
@@ -1080,7 +1080,7 @@ mod tests {
             &[],
             &[first.clone(), first],
             &[],
-            &VisibilityPolicy::new(Visibility::Allow),
+            VisibilityPolicy::new(Visibility::Allow),
         );
         assert_eq!(titles(&recs), ["Same Film"]);
     }
@@ -1103,7 +1103,7 @@ mod tests {
             &[],
             &pool,
             &[],
-            &VisibilityPolicy::new(Visibility::Allow),
+            VisibilityPolicy::new(Visibility::Allow),
         );
         assert_eq!(recs.len(), 1);
         assert_eq!(recs[0].category, RecommendationCategory::BecauseYouWatched);
@@ -1127,7 +1127,7 @@ mod tests {
             &[],
             &pool,
             &[],
-            &VisibilityPolicy::new(Visibility::Allow),
+            VisibilityPolicy::new(Visibility::Allow),
         );
         assert_eq!(recs.len(), 1);
         assert_eq!(recs[0].category, RecommendationCategory::RecommendedForYou);
@@ -1149,7 +1149,7 @@ mod tests {
             &[],
             &popular_pool,
             &[popular_pick],
-            &VisibilityPolicy::new(Visibility::Allow),
+            VisibilityPolicy::new(Visibility::Allow),
         );
         assert_eq!(recs.len(), 1);
         assert_eq!(
@@ -1169,7 +1169,7 @@ mod tests {
                 &[],
                 &pool,
                 &[],
-                &VisibilityPolicy::new(Visibility::Allow)
+                VisibilityPolicy::new(Visibility::Allow)
             )
             .len(),
             0
@@ -1183,7 +1183,7 @@ mod tests {
                 &[],
                 &pool,
                 &[],
-                &VisibilityPolicy::new(Visibility::Allow)
+                VisibilityPolicy::new(Visibility::Allow)
             )
             .len(),
             0
@@ -1206,7 +1206,7 @@ mod tests {
             &[],
             &pool,
             &[],
-            &VisibilityPolicy::new(Visibility::Allow),
+            VisibilityPolicy::new(Visibility::Allow),
         );
         assert_eq!(titles(&recs), ["Drama Pick"]);
         assert_eq!(recs[0].category, RecommendationCategory::RecommendedForYou);
@@ -1225,7 +1225,7 @@ mod tests {
             &[],
             &pool,
             &[],
-            &VisibilityPolicy::new(Visibility::Allow),
+            VisibilityPolicy::new(Visibility::Allow),
         );
         let second = recommend(
             &history,
@@ -1233,7 +1233,7 @@ mod tests {
             &[],
             &pool,
             &[],
-            &VisibilityPolicy::new(Visibility::Allow),
+            VisibilityPolicy::new(Visibility::Allow),
         );
         assert_eq!(first, second);
         assert_eq!(titles(&first), ["Alpha Drama", "Zulu Drama"]);
@@ -1251,7 +1251,7 @@ mod tests {
             &[],
             &[series, movie],
             &[],
-            &VisibilityPolicy::new(Visibility::Allow),
+            VisibilityPolicy::new(Visibility::Allow),
         );
         let movie_score = recs
             .iter()
@@ -1280,7 +1280,7 @@ mod tests {
                     candidate("Movie Drama", MediaKind::Movie, &["Drama"]),
                 ],
                 &[],
-                &VisibilityPolicy::new(Visibility::Allow),
+                VisibilityPolicy::new(Visibility::Allow),
             );
             let movie_score = recs
                 .iter()
@@ -1313,7 +1313,7 @@ mod tests {
                 candidate("Movie Drama", MediaKind::Movie, &["Drama"]),
             ],
             &[],
-            &VisibilityPolicy::new(Visibility::Allow),
+            VisibilityPolicy::new(Visibility::Allow),
         );
         let movie_score = recs
             .iter()
@@ -1346,7 +1346,7 @@ mod tests {
                     candidate("Series Drama", MediaKind::Series, &["Drama"]),
                 ],
                 &[],
-                &VisibilityPolicy::new(Visibility::Allow),
+                VisibilityPolicy::new(Visibility::Allow),
             );
             let movie_score = recs
                 .iter()
@@ -1382,7 +1382,7 @@ mod tests {
             &[],
             &[series, generic],
             &[],
-            &VisibilityPolicy::new(Visibility::Allow),
+            VisibilityPolicy::new(Visibility::Allow),
         );
         let generic_score = recs
             .iter()
@@ -1417,7 +1417,7 @@ mod tests {
             &[],
             &[blocked, allowed],
             &[],
-            &VisibilityPolicy::new(Visibility::Enforce),
+            VisibilityPolicy::new(Visibility::Enforce),
         );
         assert_eq!(titles(&recs), ["Allowed Drama"]);
         // A pool whose only candidate is denylisted yields the
@@ -1432,7 +1432,7 @@ mod tests {
                 &["Drama"],
             )],
             &[],
-            &VisibilityPolicy::new(Visibility::Enforce),
+            VisibilityPolicy::new(Visibility::Enforce),
         );
         assert_eq!(recs, [] as [Recommendation; 0]);
     }
@@ -1455,7 +1455,7 @@ mod tests {
             &[],
             &pool,
             &[],
-            &VisibilityPolicy::new(Visibility::Allow),
+            VisibilityPolicy::new(Visibility::Allow),
         );
         assert_eq!(titles(&recs), ["ComedyPick", "DramaPick"]);
         assert_eq!(recs[0].score, recs[1].score);
@@ -1472,7 +1472,7 @@ mod tests {
             &[],
             &pool,
             &[],
-            &VisibilityPolicy::new(Visibility::Allow),
+            VisibilityPolicy::new(Visibility::Allow),
         );
         assert_eq!(titles(&recs), ["DramaPick", "ComedyPick"]);
         assert!(recs[0].score > recs[1].score);
@@ -1496,7 +1496,7 @@ mod tests {
             &[],
             &pool,
             &[],
-            &VisibilityPolicy::new(Visibility::Allow),
+            VisibilityPolicy::new(Visibility::Allow),
         );
         assert_eq!(recs[0].score, recs[1].score);
         assert_eq!(titles(&recs), ["Zebra Comedy", "Aardvark Drama"]);
@@ -1557,7 +1557,7 @@ mod tests {
             &[],
             &pool,
             &[],
-            &VisibilityPolicy::new(Visibility::Allow),
+            VisibilityPolicy::new(Visibility::Allow),
         );
         // Counting episodes once, the two-genre Solo pick outranks the
         // single-genre Drama pick; counting thrice would flip this.
@@ -1612,7 +1612,7 @@ mod tests {
             &[],
             &[watched_ep, whole_series, other, next_ep],
             &[],
-            &VisibilityPolicy::new(Visibility::Allow),
+            VisibilityPolicy::new(Visibility::Allow),
         );
         let continue_recs: Vec<&Recommendation> = recs
             .iter()
@@ -1647,7 +1647,7 @@ mod tests {
             &[],
             &pool,
             &[],
-            &VisibilityPolicy::new(Visibility::Allow),
+            VisibilityPolicy::new(Visibility::Allow),
         );
         assert!(recs
             .iter()
@@ -1692,7 +1692,7 @@ mod tests {
             &[],
             &pool,
             &[],
-            &VisibilityPolicy::new(Visibility::Allow),
+            VisibilityPolicy::new(Visibility::Allow),
         );
         assert!(recs
             .iter()
@@ -1729,7 +1729,7 @@ mod tests {
             &[],
             &[episode_candidate("Dark", "S01E03", &[], "3")],
             &[],
-            &VisibilityPolicy::new(Visibility::Allow),
+            VisibilityPolicy::new(Visibility::Allow),
         );
         assert!(recs.is_empty(), "{recs:?}");
 
@@ -1759,7 +1759,7 @@ mod tests {
             &[],
             &pool,
             &[],
-            &VisibilityPolicy::new(Visibility::Allow),
+            VisibilityPolicy::new(Visibility::Allow),
         );
         let drama_score = recs
             .iter()
@@ -1786,7 +1786,7 @@ mod tests {
             &ratings,
             &[fav_itself, pick, comedy],
             &[],
-            &VisibilityPolicy::new(Visibility::Allow),
+            VisibilityPolicy::new(Visibility::Allow),
         );
         assert_eq!(titles(&recs), ["Drama Pick"]);
         assert_eq!(
@@ -1822,7 +1822,7 @@ mod tests {
             &ratings,
             &pool,
             &[],
-            &VisibilityPolicy::new(Visibility::Allow),
+            VisibilityPolicy::new(Visibility::Allow),
         );
         assert_eq!(titles(&recs), ["Keeper Drama"]);
     }
@@ -1851,7 +1851,7 @@ mod tests {
             &ratings,
             &pool,
             &[],
-            &VisibilityPolicy::new(Visibility::Allow),
+            VisibilityPolicy::new(Visibility::Allow),
         );
         let names = titles(&recs);
         assert!(!names.contains(&"ComedyOnly"), "{names:?}");
@@ -1883,7 +1883,7 @@ mod tests {
             &[],
             &[dup, keeper],
             &[],
-            &VisibilityPolicy::new(Visibility::Allow),
+            VisibilityPolicy::new(Visibility::Allow),
         );
         assert_eq!(titles(&recs), ["Keeper"]);
     }
@@ -1904,7 +1904,7 @@ mod tests {
             &[],
             &pool,
             &[],
-            &VisibilityPolicy::new(Visibility::Allow),
+            VisibilityPolicy::new(Visibility::Allow),
         );
         assert_eq!(titles(&recs), ["Drama Pick"]);
         assert_eq!(recs[0].category, RecommendationCategory::RecommendedForYou);
@@ -1956,7 +1956,7 @@ mod tests {
             &ratings,
             &pool,
             &[],
-            &VisibilityPolicy::new(Visibility::Allow),
+            VisibilityPolicy::new(Visibility::Allow),
         );
         let second = recommend(
             &history,
@@ -1964,7 +1964,7 @@ mod tests {
             &ratings,
             &pool,
             &[],
-            &VisibilityPolicy::new(Visibility::Allow),
+            VisibilityPolicy::new(Visibility::Allow),
         );
         assert_eq!(first, second);
         assert!(!titles(&first).contains(&"Horror Pick"));

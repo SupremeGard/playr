@@ -45,14 +45,14 @@ mod model;
 mod pin;
 mod store;
 
-pub use model::{
-    Avatar, Profile, ProfileList, DEFAULT_PROFILE_SLUG, PROFILES_DIR, PROFILE_METADATA_FILE,
-};
-pub use pin::{
-    pin_backoff_delay, PinStatus, PinThrottle, PinVerify, PIN_INCORRECT_MESSAGE, PIN_MAX_CHARS,
-    PIN_MIN_CHARS,
-};
-pub use store::{
-    change_pin, create, delete, list, load, profiles_root, remove_pin, rename_display,
-    sanitize_display_name, set_avatar, set_default, set_pin, verify_pin,
+// Only the slice the UI integration test names (via
+// `vistora::test_api::profile_service`) stays `pub`; every other
+// re-export is crate-internal after issue #104 privatised VISTORA.
+pub use model::{Avatar, Profile};
+pub use store::{create, set_default, set_pin};
+
+pub(crate) use model::ProfileList;
+pub(crate) use pin::{PinStatus, PinThrottle, PinVerify, PIN_INCORRECT_MESSAGE};
+pub(crate) use store::{
+    change_pin, delete, list, load, remove_pin, rename_display, set_avatar, verify_pin,
 };

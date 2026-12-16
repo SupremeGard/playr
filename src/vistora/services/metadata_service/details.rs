@@ -17,7 +17,7 @@ use super::model::{normalize_media_type, parse_title, TmdbTitle, API_BASE};
 /// type is unusable, the payload has no usable (non-adult) title, or the
 /// request fails with nothing cached.
 #[must_use]
-pub fn details(ctx: &ProfileContext, media_type: &str, id: i64) -> Option<TmdbTitle> {
+pub(crate) fn details(ctx: &ProfileContext, media_type: &str, id: i64) -> Option<TmdbTitle> {
     let kind = normalize_media_type(media_type)?;
     let key = api_key(ctx)?;
     // The `?` here means `with_api_key` appends with `&`, keeping exactly

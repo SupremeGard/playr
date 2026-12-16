@@ -21,20 +21,6 @@ use super::{ExternalIds, MediaKind, MediaRef};
 /// Hits kept per search (mirrors `run::SEARCH_LIMIT` headroom for the UI).
 const LIMIT: usize = 24;
 
-/// Search the catalog engines for `query`, best matches first.
-///
-/// # Errors
-/// Propagates the archive engine's error (as `ServiceError::Message`)
-/// when it was the only engine that could run (torrent engines instead
-/// log-and-skip, exactly as on the CLI).
-pub fn search_catalog(
-    query: &str,
-    quality_cap: Option<u32>,
-    allow_adult: bool,
-) -> Result<Vec<MediaRef>> {
-    search_catalog_with(query, None, None, quality_cap, allow_adult)
-}
-
 /// Shared engine run: torrent group, archive only when it came back
 /// empty, then the episode-tier sort (a no-op without a season).
 fn search_catalog_with(
@@ -73,7 +59,7 @@ fn search_catalog_with(
 /// Propagates the archive engine's error (as `ServiceError::Message`)
 /// when it was the only engine that could run (same contract as
 /// [`search_catalog`]).
-pub fn search_catalog_structured(
+pub(crate) fn search_catalog_structured(
     query: &StructuredQuery,
     raw: &str,
     quality_cap: Option<u32>,

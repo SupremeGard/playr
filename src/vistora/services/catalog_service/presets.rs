@@ -4,15 +4,15 @@ use super::filters::CatalogFilters;
 
 /// Maximum named filter presets kept (issue #61), most recently saved
 /// surviving — mirroring the search-recents bound.
-pub const MAX_FILTER_PRESETS: usize = 10;
+pub(crate) const MAX_FILTER_PRESETS: usize = 10;
 
 /// Maximum preset-name length in chars (issue #61).
-pub const MAX_FILTER_PRESET_NAME_CHARS: usize = 40;
+pub(crate) const MAX_FILTER_PRESET_NAME_CHARS: usize = 40;
 
 /// A named snapshot of a [`CatalogFilters`] set (issue #61), persisted
 /// per-profile in settings alongside the active filter set.
 #[derive(Debug, Clone, PartialEq)]
-pub struct FilterPreset {
+pub(crate) struct FilterPreset {
     /// Sanitized display name (see [`sanitize_filter_preset_name`]).
     pub name: String,
     /// The saved filter set (normalized on save/load).
@@ -48,7 +48,7 @@ impl FilterPreset {
 /// [`MAX_FILTER_PRESET_NAME_CHARS`] chars, or `None` when blank after
 /// trimming. Pure.
 #[must_use]
-pub fn sanitize_filter_preset_name(name: &str) -> Option<String> {
+pub(crate) fn sanitize_filter_preset_name(name: &str) -> Option<String> {
     let trimmed = name.trim();
     if trimmed.is_empty() {
         return None;
@@ -66,7 +66,7 @@ pub fn sanitize_filter_preset_name(name: &str) -> Option<String> {
 /// recent, by [`upsert_filter_preset`] ordering — wins), filters
 /// normalized, bounded to [`MAX_FILTER_PRESETS`]. Pure.
 #[must_use]
-pub fn sanitize_filter_presets(presets: &[FilterPreset]) -> Vec<FilterPreset> {
+pub(crate) fn sanitize_filter_presets(presets: &[FilterPreset]) -> Vec<FilterPreset> {
     let mut out: Vec<FilterPreset> = Vec::new();
     for preset in presets {
         let Some(name) = sanitize_filter_preset_name(&preset.name) else {
@@ -95,7 +95,7 @@ pub fn sanitize_filter_presets(presets: &[FilterPreset]) -> Vec<FilterPreset> {
 /// latest casing wins — and the saved preset moves to the front,
 /// mirroring `search_recents::record`. The list is bounded to
 /// [`MAX_FILTER_PRESETS`]. Returns whether the list changed.
-pub fn upsert_filter_preset(
+pub(crate) fn upsert_filter_preset(
     presets: &mut Vec<FilterPreset>,
     name: &str,
     filters: CatalogFilters,
@@ -120,7 +120,7 @@ pub fn upsert_filter_preset(
 
 /// Remove the preset named `name` (case-insensitive, issue #61, pure).
 /// Returns whether the list changed.
-pub fn remove_filter_preset(presets: &mut Vec<FilterPreset>, name: &str) -> bool {
+pub(crate) fn remove_filter_preset(presets: &mut Vec<FilterPreset>, name: &str) -> bool {
     let Some(name) = sanitize_filter_preset_name(name) else {
         return false;
     };
@@ -133,7 +133,7 @@ pub fn remove_filter_preset(presets: &mut Vec<FilterPreset>, name: &str) -> bool
 /// Presets as a JSON array for persistence (sanitized form; see
 /// [`filter_presets_from_json_value`]).
 #[must_use]
-pub fn filter_presets_to_json_value(presets: &[FilterPreset]) -> Value {
+pub(crate) fn filter_presets_to_json_value(presets: &[FilterPreset]) -> Value {
     Value::Array(
         sanitize_filter_presets(presets)
             .iter()
@@ -146,7 +146,7 @@ pub fn filter_presets_to_json_value(presets: &[FilterPreset]) -> Value {
 /// none; entries without a usable name are skipped individually and
 /// the rest are sanitized (see [`sanitize_filter_presets`]).
 #[must_use]
-pub fn filter_presets_from_json_value(value: &Value) -> Vec<FilterPreset> {
+pub(crate) fn filter_presets_from_json_value(value: &Value) -> Vec<FilterPreset> {
     let Some(rows) = value.as_array() else {
         return Vec::new();
     };

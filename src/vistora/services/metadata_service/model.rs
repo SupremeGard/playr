@@ -14,7 +14,7 @@ const MAX_CAST_NAMES: usize = 10;
 
 /// One TMDB movie or TV title as the UI sees it.
 #[derive(Debug, Clone, PartialEq)]
-pub struct TmdbTitle {
+pub(crate) struct TmdbTitle {
     /// TMDB id (unique within `media_type`).
     pub id: i64,
     /// `movie` or `tv` (the `series` alias is normalised to `tv`).
@@ -44,7 +44,7 @@ pub struct TmdbTitle {
 /// than paging blindly. Titles are already adult-filtered at parse time
 /// ([`parse_title`] rejects `adult == true`).
 #[derive(Debug, Clone, PartialEq)]
-pub struct TmdbPage {
+pub(crate) struct TmdbPage {
     /// Parsed (non-adult) titles on this page, in server order.
     pub titles: Vec<TmdbTitle>,
     /// 1-based page number this payload reports (1 when absent).
@@ -57,6 +57,10 @@ pub struct TmdbPage {
 impl TmdbPage {
     /// Whether a further page exists after this one.
     #[must_use]
+    #[cfg_attr(
+        not(test),
+        allow(dead_code, reason = "used only by this module's unit tests")
+    )]
     pub const fn has_next(&self) -> bool {
         self.page < self.total_pages
     }
@@ -203,7 +207,7 @@ fn parse_cast(value: &Value) -> Vec<String> {
 /// ids from `genre_ids` or a details payload's `genres[].id`, and cast
 /// names from a details payload's `credits.cast[]` (empty when absent).
 #[must_use]
-pub fn parse_title(value: &Value, media_type: &str) -> Option<TmdbTitle> {
+pub(crate) fn parse_title(value: &Value, media_type: &str) -> Option<TmdbTitle> {
     // Strict moderation: TMDB's own adult flag is authoritative here.
     if value.get("adult").and_then(Value::as_bool) == Some(true) {
         return None;
@@ -329,7 +333,7 @@ pub(super) fn parse_results(value: &Value, media_type: &str) -> Vec<TmdbTitle> {
 /// fallback, so an id valid in either catalogue resolves. Unknown ids —
 /// including an unrecognised `media_type` with an unknown id — are `None`.
 #[must_use]
-pub fn genre_name(id: i64, media_type: &str) -> Option<&'static str> {
+pub(crate) fn genre_name(id: i64, media_type: &str) -> Option<&'static str> {
     let kind = normalize_media_type(media_type);
     match (kind, id) {
         // Ids whose TMDB name exists only in one catalogue.

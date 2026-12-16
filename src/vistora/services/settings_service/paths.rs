@@ -1,28 +1,16 @@
 use std::path::PathBuf;
 
 use super::super::profile_scoped_path;
-use crate::history;
 
 /// Settings file name, beside the history file.
 pub(super) const SETTINGS_FILE: &str = "vistora-settings.json";
-
-/// The settings file for this process, next to the watch history.
-///
-/// Profile-aware through `history::default_history_path`: with
-/// `$PLAYR_PROFILE` selecting a named profile this is that profile's
-/// file under `profiles/<slug>/`; otherwise the exact canonical
-/// default-profile sibling path.
-#[must_use]
-pub fn settings_path() -> PathBuf {
-    profile_scoped_path(SETTINGS_FILE, history::env_profile().as_deref())
-}
 
 /// The canonical (default-profile) settings file, next to the canonical
 /// history path and ignoring any profile selection: the file existing
 /// default-profile installs have always used, and the boot-time profile
 /// selector ([`super::store::load_for_boot`] reads its `profile` field first).
 #[must_use]
-pub fn canonical_settings_path() -> PathBuf {
+pub(crate) fn canonical_settings_path() -> PathBuf {
     profile_scoped_path(SETTINGS_FILE, None)
 }
 
@@ -31,7 +19,7 @@ pub fn canonical_settings_path() -> PathBuf {
 /// `profiles/<slug>/vistora-settings.json` beside the canonical
 /// settings file for a valid named profile.
 #[must_use]
-pub fn settings_path_for_profile(profile: Option<&str>) -> PathBuf {
+pub(crate) fn settings_path_for_profile(profile: Option<&str>) -> PathBuf {
     profile_scoped_path(SETTINGS_FILE, profile)
 }
 

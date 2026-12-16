@@ -16,7 +16,7 @@ use super::scan::CancelToken;
 /// match that member's scan stamp exactly; a touched/resized file
 /// makes the entry stale and it is ignored (and pruned).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct FileHash {
+pub(crate) struct FileHash {
     /// File path the hash was computed for (the member's path string).
     pub path: String,
     /// Lowercase hex SHA-256 of the full file contents.
@@ -31,12 +31,12 @@ pub struct FileHash {
 /// Deliberately NOT persisted in the library index for this slice —
 /// hashes recompute on demand after a restart, and stale entries are
 /// dropped by [`prune_stale_hashes`] whenever a scan completes.
-pub type HashCache = BTreeMap<String, FileHash>;
+pub(crate) type HashCache = BTreeMap<String, FileHash>;
 
 /// One file an opt-in hashing job should read (issue #62): a group
 /// member plus the scan stamp its hash must validate against.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct HashTarget {
+pub(crate) struct HashTarget {
     /// File path to read.
     pub path: String,
     /// Expected size from the scan/index stamp, when known.
@@ -51,7 +51,10 @@ pub struct HashTarget {
 /// exact duplicate), with a known scan size, and without an already
 /// validated hash. Deterministic path order; pure.
 #[must_use]
-pub fn duplicate_hash_targets(groups: &[DuplicateGroup], hashes: &HashCache) -> Vec<HashTarget> {
+pub(crate) fn duplicate_hash_targets(
+    groups: &[DuplicateGroup],
+    hashes: &HashCache,
+) -> Vec<HashTarget> {
     let mut targets: Vec<HashTarget> = Vec::new();
     let mut seen: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
     for group in groups {
@@ -92,7 +95,7 @@ pub fn duplicate_hash_targets(groups: &[DuplicateGroup], hashes: &HashCache) -> 
 /// here (the candidate list is fixed at job start), unlike a scan
 /// walk.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct HashProgress {
+pub(crate) struct HashProgress {
     /// Targets processed so far (hashed, skipped, or failed).
     pub completed: usize,
     /// Targets in this job.
@@ -104,7 +107,7 @@ pub struct HashProgress {
 /// valid for the stamp it was read under, and grouping revalidates
 /// before attaching any of them.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct HashJobOutcome {
+pub(crate) struct HashJobOutcome {
     /// Validated hashes for the files finished before the job ended.
     pub hashes: Vec<FileHash>,
     /// Targets processed (hashed or failed) before the job ended.
@@ -196,7 +199,7 @@ fn hash_one_file(
 /// target files are opened for reading only, never modified.
 /// Filesystem work: call from a background executor only.
 #[must_use]
-pub fn hash_candidate_files(
+pub(crate) fn hash_candidate_files(
     targets: &[HashTarget],
     cancel: &CancelToken,
     should_abort: &(dyn Fn() -> bool + Send + Sync),

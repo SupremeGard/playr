@@ -5,34 +5,41 @@
 //! subprocesses) runs behind these functions so views can dispatch it to a
 //! background executor and stay responsive.
 
-pub mod artwork_service;
-pub mod catalog_service;
-pub mod collections_service;
-pub mod command_palette;
-pub mod diagnostics_service;
-pub mod episode_service;
-pub mod error;
-pub mod history_service;
-pub mod library_service;
-pub use library_service::index as library_index;
-pub mod metadata_service;
-pub mod playback_decision;
-pub mod playback_service;
+pub(crate) mod artwork_service;
+pub(crate) mod catalog_service;
+pub(crate) mod collections_service;
+pub(crate) mod command_palette;
+pub(crate) mod diagnostics_service;
+pub(crate) mod episode_service;
+pub(crate) mod error;
+pub(crate) mod history_service;
+pub(crate) mod library_service;
+#[cfg_attr(
+    not(test),
+    allow(
+        unused_imports,
+        reason = "unit tests name the index as services::library_index"
+    )
+)]
+pub(crate) use library_service::index as library_index;
+pub(crate) mod metadata_service;
+pub(crate) mod playback_decision;
+pub(crate) mod playback_service;
 pub mod profile_service;
-pub mod query_translation;
-pub mod ratings_service;
-pub mod recommender;
-pub mod remux_service;
-pub mod report_service;
-pub mod search_recents;
-pub mod search_service;
-pub mod settings_service;
-pub mod stats_service;
-pub mod storage_service;
-pub mod stream_format_service;
-pub mod subtitle_service;
-pub mod visibility_service;
-pub mod watchlist_service;
+pub(crate) mod query_translation;
+pub(crate) mod ratings_service;
+pub(crate) mod recommender;
+pub(crate) mod remux_service;
+pub(crate) mod report_service;
+pub(crate) mod search_recents;
+pub(crate) mod search_service;
+pub(crate) mod settings_service;
+pub(crate) mod stats_service;
+pub(crate) mod storage_service;
+pub(crate) mod stream_format_service;
+pub(crate) mod subtitle_service;
+pub(crate) mod visibility_service;
+pub(crate) mod watchlist_service;
 
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
@@ -41,7 +48,7 @@ use std::time::SystemTime;
 /// Sibling persisted DTOs keep their own `kind_label` strings,
 /// derived from this enum via [`kind_label_for`] by their converters.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum MediaKind {
+pub(crate) enum MediaKind {
     /// A feature film from a structured catalogue (e.g. TMDB `movie`).
     Movie,
     /// A TV series as a whole.
@@ -89,7 +96,7 @@ impl MediaKind {
 /// Structured external identifiers for a [`MediaRef`], when the source
 /// knows them. All `None` by default; populated additively per producer.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct ExternalIds {
+pub(crate) struct ExternalIds {
     /// Bare TMDB numeric id as a string (e.g. `"1399"` for a TV show);
     /// the `tmdb-{movie|tv}-{id}` string remains in [`MediaRef::id`] for
     /// legacy consumers.
@@ -109,7 +116,7 @@ pub struct ExternalIds {
 /// in the `movie` bucket, and unknown kinds carried no recognised
 /// label (`""`). This is the canonical kind→bucket/display mapping.
 #[must_use]
-pub const fn kind_label_for(kind: MediaKind) -> &'static str {
+pub(crate) const fn kind_label_for(kind: MediaKind) -> &'static str {
     match kind {
         MediaKind::Movie | MediaKind::LocalVideo | MediaKind::ExternalRef => "movie",
         MediaKind::Series | MediaKind::Season | MediaKind::Episode => "series",
@@ -265,7 +272,7 @@ pub(crate) fn corrupt_backups(dir: &Path, file_name: &str) -> Vec<PathBuf> {
 
 /// One playable-or-discoverable title as the UI sees it.
 #[derive(Debug, Clone, PartialEq)]
-pub struct MediaRef {
+pub(crate) struct MediaRef {
     /// Stable identity for element ids and watchlist keys (never a row index).
     pub id: String,
     /// Display title.

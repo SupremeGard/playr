@@ -55,7 +55,7 @@ pub(crate) fn clean_title_for_lookup(title: &str) -> String {
 
 /// Count groups by classification (issue #62). Pure.
 #[must_use]
-pub fn duplicate_summary(groups: &[DuplicateGroup]) -> DuplicateSummary {
+pub(crate) fn duplicate_summary(groups: &[DuplicateGroup]) -> DuplicateSummary {
     let mut summary = DuplicateSummary {
         groups: groups.len(),
         ..DuplicateSummary::default()
@@ -170,7 +170,7 @@ struct MemberDraft {
 /// path over the already moderation-filtered library vec. Grouping
 /// only — no file is ever modified.
 #[must_use]
-pub fn group_duplicates(
+pub(crate) fn group_duplicates(
     items: &[MediaRef],
     sizes: &BTreeMap<String, u64>,
     hashes: &HashCache,
@@ -336,7 +336,7 @@ fn build_duplicate_group(
 /// matches a current library member, or whose file is gone from the
 /// library (issue #62). Called when a scan completes so the
 /// in-memory cache stays bounded by the live library. Pure.
-pub fn prune_stale_hashes(
+pub(crate) fn prune_stale_hashes(
     hashes: &mut HashCache,
     items: &[MediaRef],
     sizes: &BTreeMap<String, u64>,

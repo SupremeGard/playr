@@ -26,7 +26,7 @@ use super::MediaRef;
 /// unreadable `true`. Fail-closed by construction: [`Visibility::Enforce`]
 /// is the default.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Visibility {
+pub(crate) enum Visibility {
     /// Fail-closed: denylisted, blank, and tainted rows are hidden.
     #[default]
     Enforce,
@@ -40,7 +40,7 @@ pub enum Visibility {
 /// explicitly in tests; the mode is never persisted and user
 /// settings cannot set it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct VisibilityPolicy {
+pub(crate) struct VisibilityPolicy {
     mode: Visibility,
 }
 
@@ -65,14 +65,14 @@ impl VisibilityPolicy {
     }
 
     /// Whether a [`MediaRef`] row may be shown under this policy.
-    pub fn media_ref_is_visible(&self, media: &MediaRef) -> bool {
-        media_ref_is_visible(media, *self)
+    pub fn media_ref_is_visible(self, media: &MediaRef) -> bool {
+        media_ref_is_visible(media, self)
     }
 
     /// Play-path gate (#83): override lifts; otherwise only an
     /// `Allow` verdict passes (blocked and uncertain both refuse).
     /// `target` is an extra text alongside title/source.
-    pub fn play_path_allowed(&self, title: &str, target: &str, source: Option<&str>) -> bool {
+    pub fn play_path_allowed(self, title: &str, target: &str, source: Option<&str>) -> bool {
         self.allows_override()
             || crate::moderation::check(title, &[target], source)
                 == crate::moderation::Verdict::Allow
@@ -83,7 +83,7 @@ impl VisibilityPolicy {
 /// with overview/genres/cast, the play target and the poster path as
 /// extra texts (all already on the row). `visibility` must be the
 /// captured display policy (see [`VisibilityPolicy::from_env`]).
-pub fn media_ref_is_visible(media: &MediaRef, visibility: VisibilityPolicy) -> bool {
+pub(crate) fn media_ref_is_visible(media: &MediaRef, visibility: VisibilityPolicy) -> bool {
     let genres = media.genres.join(" ");
     let poster = media
         .poster_path
@@ -109,14 +109,14 @@ pub fn media_ref_is_visible(media: &MediaRef, visibility: VisibilityPolicy) -> b
 }
 
 /// Drop every [`MediaRef`] row failing [`media_ref_is_visible`].
-pub fn retain_visible_media_refs(items: &mut Vec<MediaRef>, visibility: VisibilityPolicy) {
+pub(crate) fn retain_visible_media_refs(items: &mut Vec<MediaRef>, visibility: VisibilityPolicy) {
     items.retain(|item| media_ref_is_visible(item, visibility));
 }
 
 /// Whether a TMDB trending/search row may be shown: title, with the
 /// overview and cast as extra texts. `visibility` must be the
 /// captured display policy (see [`VisibilityPolicy::from_env`]).
-pub fn tmdb_title_is_visible(title: &TmdbTitle, visibility: VisibilityPolicy) -> bool {
+pub(crate) fn tmdb_title_is_visible(title: &TmdbTitle, visibility: VisibilityPolicy) -> bool {
     let mut extras: Vec<&str> = vec![title.overview.as_str()];
     extras.extend(title.cast.iter().map(String::as_str));
     if let Some(poster) = title.poster_url.as_deref() {
@@ -132,7 +132,7 @@ pub fn tmdb_title_is_visible(title: &TmdbTitle, visibility: VisibilityPolicy) ->
 
 /// Whether a history row may be shown: title only (history stores no
 /// source), with the episode label as an extra text when present.
-pub fn history_item_is_visible(item: &HistoryItem, visibility: VisibilityPolicy) -> bool {
+pub(crate) fn history_item_is_visible(item: &HistoryItem, visibility: VisibilityPolicy) -> bool {
     let extras: &[&str] = match item.episode_label.as_deref() {
         Some(label) => &[label],
         None => &[],
@@ -147,13 +147,19 @@ pub fn history_item_is_visible(item: &HistoryItem, visibility: VisibilityPolicy)
 
 /// Drop every history row failing [`history_item_is_visible`]
 /// (display-only: the history file keeps its rows).
-pub fn retain_visible_history_items(items: &mut Vec<HistoryItem>, visibility: VisibilityPolicy) {
+pub(crate) fn retain_visible_history_items(
+    items: &mut Vec<HistoryItem>,
+    visibility: VisibilityPolicy,
+) {
     items.retain(|item| history_item_is_visible(item, visibility));
 }
 
 /// Whether a watchlist row may be shown: title, with the stored play
 /// target as an extra text when present (no source label is stored).
-pub fn watchlist_item_is_visible(item: &WatchlistItem, visibility: VisibilityPolicy) -> bool {
+pub(crate) fn watchlist_item_is_visible(
+    item: &WatchlistItem,
+    visibility: VisibilityPolicy,
+) -> bool {
     let extras: Vec<&str> = item.play_target.iter().map(String::as_str).collect();
     crate::moderation::is_visible_with_override(
         &item.title,
@@ -165,7 +171,7 @@ pub fn watchlist_item_is_visible(item: &WatchlistItem, visibility: VisibilityPol
 
 /// Drop every watchlist row failing [`watchlist_item_is_visible`]
 /// (display-only: the watchlist file keeps its entries).
-pub fn retain_visible_watchlist_items(
+pub(crate) fn retain_visible_watchlist_items(
     items: &mut Vec<WatchlistItem>,
     visibility: VisibilityPolicy,
 ) {
@@ -174,7 +180,7 @@ pub fn retain_visible_watchlist_items(
 
 /// The watchlist rows to display from a freshly loaded vec; entries
 /// filtered out here stay on disk untouched.
-pub fn visible_watchlist_items(
+pub(crate) fn visible_watchlist_items(
     mut items: Vec<WatchlistItem>,
     visibility: VisibilityPolicy,
 ) -> Vec<WatchlistItem> {
@@ -185,7 +191,7 @@ pub fn visible_watchlist_items(
 /// Whether a rating row may be shown (and its title used as a
 /// recommendation anchor, issue #65): title, with the stored play
 /// target as an extra text when present — the watchlist predicate.
-pub fn rating_item_is_visible(item: &RatingItem, visibility: VisibilityPolicy) -> bool {
+pub(crate) fn rating_item_is_visible(item: &RatingItem, visibility: VisibilityPolicy) -> bool {
     let extras: Vec<&str> = item.play_target.iter().map(String::as_str).collect();
     crate::moderation::is_visible_with_override(
         &item.title,
@@ -197,13 +203,16 @@ pub fn rating_item_is_visible(item: &RatingItem, visibility: VisibilityPolicy) -
 
 /// Drop every rating row failing [`rating_item_is_visible`]
 /// (display-only: the ratings file keeps its entries).
-pub fn retain_visible_rating_items(items: &mut Vec<RatingItem>, visibility: VisibilityPolicy) {
+pub(crate) fn retain_visible_rating_items(
+    items: &mut Vec<RatingItem>,
+    visibility: VisibilityPolicy,
+) {
     items.retain(|item| rating_item_is_visible(item, visibility));
 }
 
 /// The rating rows to display from a freshly loaded vec; entries
 /// filtered out here stay on disk untouched.
-pub fn visible_rating_items(
+pub(crate) fn visible_rating_items(
     mut items: Vec<RatingItem>,
     visibility: VisibilityPolicy,
 ) -> Vec<RatingItem> {
@@ -214,7 +223,7 @@ pub fn visible_rating_items(
 /// Whether a collection's own name may be shown (issue #59): user
 /// labels get the same display filtering as every other title text,
 /// on the name alone (members are filtered individually at resolve).
-pub fn collection_is_visible(collection: &Collection, visibility: VisibilityPolicy) -> bool {
+pub(crate) fn collection_is_visible(collection: &Collection, visibility: VisibilityPolicy) -> bool {
     crate::moderation::is_visible_with_override(
         &collection.name,
         &[],
@@ -225,7 +234,7 @@ pub fn collection_is_visible(collection: &Collection, visibility: VisibilityPoli
 
 /// Drop every collection whose name fails [`collection_is_visible`]
 /// (display-only: the collections file keeps its entries).
-pub fn visible_collections(
+pub(crate) fn visible_collections(
     mut collections: Vec<Collection>,
     visibility: VisibilityPolicy,
 ) -> Vec<Collection> {

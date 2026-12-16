@@ -4,18 +4,11 @@ use std::path::PathBuf;
 
 use crate::library;
 
-/// Default library folders (explicit flags > `PLAYR_LIBRARY` > defaults),
-/// resolved exactly as the CLI resolves them.
-#[must_use]
-pub fn directories() -> Vec<PathBuf> {
-    library::directories(&[])
-}
-
 /// Library folders with VISTORA settings applied: non-empty settings dirs
 /// win (filtered to existing directories by the backend resolver);
 /// otherwise the CLI resolution (env/defaults) applies.
 #[must_use]
-pub fn directories_with(settings_dirs: &[String]) -> Vec<PathBuf> {
+pub(crate) fn directories_with(settings_dirs: &[String]) -> Vec<PathBuf> {
     resolved_with(settings_dirs).0
 }
 

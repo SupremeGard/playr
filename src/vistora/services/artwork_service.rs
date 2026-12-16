@@ -121,7 +121,7 @@ const MIN_EVICTION_AGE: Duration = Duration::from_hours(24);
 /// fallback style). Per the XDG spec a relative `XDG_CACHE_HOME` is
 /// invalid and ignored.
 #[must_use]
-pub fn cache_dir() -> PathBuf {
+pub(crate) fn cache_dir() -> PathBuf {
     resolve_cache_dir(
         env::var_os("XDG_CACHE_HOME").map(PathBuf::from),
         env::var_os("HOME").map(PathBuf::from),
@@ -184,7 +184,7 @@ fn extension_for(url: &str) -> &'static str {
 /// twice with the same URL always yields the same path, and it never
 /// touches the filesystem.
 #[must_use]
-pub fn local_path_for(url: &str) -> PathBuf {
+pub(crate) fn local_path_for(url: &str) -> PathBuf {
     let file_name = format!("{}.{}", sha256_hex(url.as_bytes()), extension_for(url));
     cache_dir().join(file_name)
 }
@@ -192,7 +192,7 @@ pub fn local_path_for(url: &str) -> PathBuf {
 /// The cached file for `url` when one exists and is non-empty; `None`
 /// otherwise (missing, unreadable, or a zero-byte leftover).
 #[must_use]
-pub fn cached(url: &str) -> Option<PathBuf> {
+pub(crate) fn cached(url: &str) -> Option<PathBuf> {
     let path = local_path_for(url);
     match fs::metadata(&path) {
         Ok(metadata) if metadata.is_file() && metadata.len() > 0 => Some(path),
@@ -224,7 +224,7 @@ pub fn cached(url: &str) -> Option<PathBuf> {
 /// moderation layer). A cache hit was guard- and verdict-checked when
 /// it was written and is returned as-is, without re-judging the URL
 /// or re-downloading.
-pub fn fetch(ctx: &ProfileContext, url: &str) -> Option<PathBuf> {
+pub(crate) fn fetch(ctx: &ProfileContext, url: &str) -> Option<PathBuf> {
     if url.trim().is_empty() {
         debug!("artwork: refusing to fetch an empty URL");
         return None;
@@ -306,13 +306,6 @@ fn moderation_blocks(url: &str) -> bool {
             true
         }
     }
-}
-
-/// Convenience alias for [`fetch`] for poster/backdrop URLs: the cached
-/// path if present, otherwise a fresh download. Same blocking contract
-/// as [`fetch`] — call from a background executor.
-pub fn poster_path(ctx: &ProfileContext, url: &str) -> Option<PathBuf> {
-    fetch(ctx, url)
 }
 
 /// GET `url` as bytes with ureq (30 s global timeout via the shared

@@ -46,7 +46,7 @@ use crate::history;
 /// `ProfileContext` from the returned `profile` (no env write,
 /// issue #85 S9); sibling services (history/watchlist/recents)
 /// resolve the same profile by threading that ctx.
-pub fn load_for_boot() -> Result<UserSettings> {
+pub(crate) fn load_for_boot() -> Result<UserSettings> {
     let canonical = canonical_settings_path();
     let profiles_root = canonical
         .parent()
@@ -141,7 +141,7 @@ pub(super) fn load_for_boot_from(
 /// default is returned, so the next [`save`] cannot destroy the only
 /// copy; a missing or otherwise unreadable file quarantines nothing.
 #[must_use]
-pub fn load(ctx: &ProfileContext) -> UserSettings {
+pub(crate) fn load(ctx: &ProfileContext) -> UserSettings {
     let path = ctx.path(SETTINGS_FILE);
     if history::validate_profile_containment(&path).is_err() {
         return UserSettings::default();
@@ -191,7 +191,7 @@ fn load_from(path: &Path) -> UserSettings {
 /// file), `ServiceError::Message` when validation fails, or
 /// `ServiceError::Containment` / `ServiceError::Io` /
 /// `ServiceError::Json` when the file cannot be written.
-pub fn save(ctx: &ProfileContext, settings: &UserSettings) -> Result<()> {
+pub(crate) fn save(ctx: &ProfileContext, settings: &UserSettings) -> Result<()> {
     if crate::history::parse_profile_value(Some(&settings.profile)).as_deref() != ctx.slug() {
         return Err(ServiceError::InvalidProfile {
             env: history::PROFILE_ENV,
@@ -245,7 +245,7 @@ fn save_to(path: &Path, settings: &UserSettings) -> Result<()> {
 /// the normalized form) are written, so older builds reading the file
 /// behave sanely.
 #[must_use]
-pub fn to_json_value(settings: &UserSettings) -> Value {
+pub(crate) fn to_json_value(settings: &UserSettings) -> Value {
     let settings = settings.normalized();
     json!({
         "player": settings.player,
@@ -300,7 +300,7 @@ pub fn to_json_value(settings: &UserSettings) -> Value {
     clippy::too_many_lines,
     reason = "one field-migration line per settings key; splitting would scatter the per-field fallbacks"
 )]
-pub fn from_json_value(value: &Value) -> UserSettings {
+pub(crate) fn from_json_value(value: &Value) -> UserSettings {
     let Some(object) = value.as_object() else {
         return UserSettings::default();
     };

@@ -17,7 +17,7 @@ use crate::media::Height;
     clippy::struct_excessive_bools,
     reason = "independent persisted toggles (embedded mirror, legacy safe_filter, autoplay, muted, hash_duplicates)"
 )]
-pub struct UserSettings {
+pub(crate) struct UserSettings {
     /// Player command; may contain arguments, e.g. `mpv --fs`.
     pub player: String,
     /// Quality cap in vertical pixels (144..=4320), when set.

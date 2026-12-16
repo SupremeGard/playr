@@ -14,7 +14,7 @@ use super::filters::KindFilter;
 /// `is_visible` retention), so everything accumulated here is
 /// display-visible by construction.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum ExploreSource {
+pub(crate) enum ExploreSource {
     /// Local library (default; existing behaviour, byte-identical).
     #[default]
     Library,
@@ -92,7 +92,7 @@ pub(crate) fn effective_id(media: &MediaRef) -> String {
 /// An empty fetched page exhausts the list even if `total_pages`
 /// claimed more pages exist, so a shifting tail cannot page forever.
 #[derive(Debug, Clone, PartialEq, Default)]
-pub struct PagedCatalog {
+pub(crate) struct PagedCatalog {
     items: Vec<MediaRef>,
     page: u32,
     total_pages: Option<u32>,

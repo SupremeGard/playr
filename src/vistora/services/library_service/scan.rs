@@ -17,7 +17,7 @@ use super::media_ref::media_ref_for;
 /// the empty-library message. Threaded out of the background scan
 /// (see [`list_local_with_report`]); never blocks rendering.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct ScanReport {
+pub(crate) struct ScanReport {
     /// Configured folders that are not existing directories.
     pub missing_dirs: Vec<PathBuf>,
     /// First few unreadable directories/entries skipped, in walk order
@@ -32,6 +32,10 @@ pub struct ScanReport {
 impl ScanReport {
     /// Whether the scan covered everything it was asked to.
     #[must_use]
+    #[cfg_attr(
+        not(test),
+        allow(dead_code, reason = "used only by this module's unit tests")
+    )]
     pub const fn is_clean(&self) -> bool {
         self.missing_dirs.is_empty() && self.unreadable_count == 0 && !self.depth_capped
     }
@@ -90,15 +94,9 @@ impl ScanReport {
     }
 }
 
-/// Every local video file in the default folders, as media references.
-#[must_use]
-pub fn list_local() -> Vec<MediaRef> {
-    list_local_with(&[])
-}
-
 /// [`list_local`] with VISTORA settings folders applied.
 #[must_use]
-pub fn list_local_with(settings_dirs: &[String]) -> Vec<MediaRef> {
+pub(crate) fn list_local_with(settings_dirs: &[String]) -> Vec<MediaRef> {
     library::list(&directories_with(settings_dirs))
         .iter()
         .map(|path| media_ref_for(path))
@@ -111,7 +109,11 @@ pub fn list_local_with(settings_dirs: &[String]) -> Vec<MediaRef> {
 /// is additive. Filesystem work (resolution + walk): call from a
 /// background executor, never from `render`.
 #[must_use]
-pub fn list_local_with_report(settings_dirs: &[String]) -> (Vec<MediaRef>, ScanReport) {
+#[cfg_attr(
+    not(test),
+    allow(dead_code, reason = "used only by this module's unit tests")
+)]
+pub(crate) fn list_local_with_report(settings_dirs: &[String]) -> (Vec<MediaRef>, ScanReport) {
     let (dirs, missing) = resolved_with(settings_dirs);
     let (files, walk_report) = library::list_with_report(&dirs);
     let items = files.iter().map(|path| media_ref_for(path)).collect();
@@ -133,7 +135,7 @@ pub fn list_local_with_report(settings_dirs: &[String]) -> (Vec<MediaRef>, ScanR
 /// cancelling stops the walk promptly with no partial results.
 /// Cheap and lock-free; safe to call from the UI thread.
 #[derive(Debug, Clone, Default)]
-pub struct CancelToken {
+pub(crate) struct CancelToken {
     cancelled: Arc<AtomicBool>,
 }
 
@@ -161,7 +163,7 @@ impl CancelToken {
 /// mid-walk, so the UI presents these as counts seen, never a
 /// percentage.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct ScanProgress {
+pub(crate) struct ScanProgress {
     /// Video files encountered so far (before preview/dedup filters).
     pub files_seen: usize,
     /// Directories entered so far.
@@ -173,7 +175,7 @@ pub struct ScanProgress {
 /// index reuse) or a cancellation. A cancelled scan carries no items
 /// on purpose — the caller keeps its previous library contents.
 #[derive(Debug, Clone, PartialEq)]
-pub enum IndexedScanOutcome {
+pub(crate) enum IndexedScanOutcome {
     /// The walk completed; items, the gap report and the per-file
     /// sizes (issue #62) are final. Sizes are keyed by the same string
     /// as each item's `id` (the walk spelling of its path), captured
@@ -209,7 +211,7 @@ pub enum IndexedScanOutcome {
 /// The CLI never calls this: `list`/`search` semantics are unchanged
 /// and do not depend on the index file.
 #[must_use]
-pub fn list_local_indexed_with_report(
+pub(crate) fn list_local_indexed_with_report(
     ctx: &ProfileContext,
     settings_dirs: &[String],
     cancel: &CancelToken,
@@ -340,7 +342,7 @@ fn list_local_indexed_at(
 /// rows carry `"<title> s01e02"`) deliberately do not qualify: the
 /// backend resolves those by title and reports its own errors.
 #[must_use]
-pub fn missing_local_file_reason(media: &MediaRef) -> Option<String> {
+pub(crate) fn missing_local_file_reason(media: &MediaRef) -> Option<String> {
     let target = media.play_target.as_deref()?;
     if !is_local_file_target(media, target) {
         return None;

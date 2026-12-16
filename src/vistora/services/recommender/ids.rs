@@ -3,7 +3,7 @@ use super::super::MediaRef;
 /// The candidate's TMDB id: structured [`super::super::ExternalIds::tmdb`]
 /// when present, else parsed from a legacy `tmdb-{movie|tv}-{id}` id.
 #[must_use]
-pub fn media_tmdb_id(media: &MediaRef) -> Option<String> {
+pub(crate) fn media_tmdb_id(media: &MediaRef) -> Option<String> {
     media
         .external_ids
         .tmdb
@@ -15,7 +15,7 @@ pub fn media_tmdb_id(media: &MediaRef) -> Option<String> {
 /// Parse the numeric id out of a legacy `tmdb-movie-42` / `tmdb-tv-1399`
 /// media id; `None` for any other id shape.
 #[must_use]
-pub fn tmdb_id_from_id(id: &str) -> Option<String> {
+pub(crate) fn tmdb_id_from_id(id: &str) -> Option<String> {
     let rest = id
         .strip_prefix("tmdb-movie-")
         .or_else(|| id.strip_prefix("tmdb-tv-"))?;

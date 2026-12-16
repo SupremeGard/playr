@@ -10,7 +10,7 @@ use super::duplicates::local_path;
 /// One episode inside a [`LocalSeriesGroup`] (issue #63): the local
 /// ref plus its parsed coordinates and watched mark.
 #[derive(Debug, Clone, PartialEq)]
-pub struct LocalEpisodeRef {
+pub(crate) struct LocalEpisodeRef {
     /// The local library ref for this episode file (cloned; grouping
     /// never mutates the caller's refs).
     pub media: MediaRef,
@@ -26,7 +26,7 @@ pub struct LocalEpisodeRef {
 
 /// All local episodes of one season, ascending by episode number.
 #[derive(Debug, Clone, PartialEq)]
-pub struct LocalSeasonGroup {
+pub(crate) struct LocalSeasonGroup {
     /// Season number. Season `0` is specials and sorts first.
     pub season: u32,
     /// Episodes of this season, ascending by episode number.
@@ -36,7 +36,7 @@ pub struct LocalSeasonGroup {
 /// A local series found by grouping (issue #63): one series title's
 /// episode files, seasons ascending, episodes ascending within.
 #[derive(Debug, Clone, PartialEq)]
-pub struct LocalSeriesGroup {
+pub(crate) struct LocalSeriesGroup {
     /// Display series title (filename clean title, season-folder
     /// series folder, or the first member's ref title — see
     /// `series_display_title`).
@@ -53,7 +53,7 @@ pub struct LocalSeriesGroup {
 /// ref rendered flat (movies, season packs, lone episodes) or a whole
 /// local series rendered as seasons of episodes.
 #[derive(Debug, Clone, PartialEq)]
-pub enum LocalLibraryEntry {
+pub(crate) enum LocalLibraryEntry {
     /// A ref that stays flat, exactly as the ungrouped grid showed it
     /// (boxed: refs are large, see the Series arm).
     Single(Box<MediaRef>),
@@ -134,7 +134,7 @@ fn series_display_title(media: &MediaRef) -> String {
 /// first-appearance order: a series appears where its first member
 /// sat in `items`. Pure: reads only the refs and map passed in.
 #[must_use]
-pub fn group_local_library(
+pub(crate) fn group_local_library(
     items: &[MediaRef],
     watched_episodes: &BTreeMap<String, BTreeSet<(u32, u32)>>,
 ) -> Vec<LocalLibraryEntry> {

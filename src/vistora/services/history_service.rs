@@ -15,7 +15,7 @@ use crate::vistora::services::catalog_service::{watched_key_title, watched_key_t
 
 /// One history row as the UI renders it.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct HistoryItem {
+pub(crate) struct HistoryItem {
     /// Title as played.
     pub title: String,
     /// `movie` or `episode`.
@@ -81,17 +81,6 @@ impl HistoryItem {
     }
 }
 
-/// The history file the CLI also uses (`history::default_history_path`).
-///
-/// Env-based and CLI-adjacent: Vistora's GUI load/record paths do not
-/// use this — they take a [`ProfileContext`] and resolve
-/// [`ProfileContext::history_path`] through [`checked_history_path`].
-/// Kept unchanged for CLI-adjacent callers/tests.
-#[must_use]
-pub fn history_path() -> PathBuf {
-    history::default_history_path()
-}
-
 /// [`ProfileContext::history_path`] gated by the issue #51 fail-closed
 /// symlink-containment check: `None` when the profile dir fails
 /// containment, so Vistora load/record paths never read or write
@@ -131,61 +120,6 @@ fn kind_season_episode(episode_label: Option<&str>) -> (HistoryKind, Option<u32>
     }
 }
 
-/// Record an embedded-player watch for `title`.
-///
-/// `episode_label` is the played media's own `SxxExx` label when known
-/// (see `kind_season_episode`); `title` is stored verbatim — for
-/// episodes callers pass the clean series title, matching the CLI's
-/// episode entries, so the core dedup key `(normalized title, kind,
-/// season, episode)` keeps movies and episodes of the same title apart
-/// and [`watched_episodes`]/[`resume_position_secs`] find the entry.
-///
-/// `subtitle_pref` is deliberately not set: GUI recording has never
-/// recorded an explicit subtitle choice (the integrated player has no
-/// subtitle-choice surface yet); that remains a residual gap, unchanged
-/// by this slice. Save failures are ignored, matching the CLI's
-/// non-fatal history handling.
-///
-/// This is the metadata-free entry point: it records no `tmdb_id` /
-/// `genres`. Callers that played a media carrying them (a `MediaRef`'s
-/// `external_ids.tmdb` / `genres`) should use
-/// [`record_play_with_metadata`] instead.
-pub fn record_play(
-    ctx: &ProfileContext,
-    title: &str,
-    episode_label: Option<&str>,
-    position_secs: u64,
-) {
-    record_play_with_metadata(ctx, title, episode_label, position_secs, None, &[]);
-}
-
-/// Like [`record_play`], plus the played media's TMDB id and genres.
-///
-/// `tmdb_id` is the played `MediaRef`'s `external_ids.tmdb` (a string
-/// such as `"1399"`, or `None` when the source knew none) and `genres`
-/// its genre names (empty when unknown). Both are stored additively on
-/// the history entry (format version 1, not part of the dedup key), so a
-/// later metadata-aware play enriches the entry a plain play would have
-/// recorded without changing which entry it dedups against.
-pub fn record_play_with_metadata(
-    ctx: &ProfileContext,
-    title: &str,
-    episode_label: Option<&str>,
-    position_secs: u64,
-    tmdb_id: Option<&str>,
-    genres: &[String],
-) {
-    record_play_with_subtitle_pref(
-        ctx,
-        title,
-        episode_label,
-        position_secs,
-        tmdb_id,
-        genres,
-        None,
-    );
-}
-
 /// Playback facts a session knows about itself at record time (#53).
 ///
 /// Every field is honest-or-absent: `duration_secs` is `Some` only when
@@ -203,32 +137,6 @@ pub(crate) struct PlayFacts {
     pub completed: Option<bool>,
     /// Measured watched seconds this session; `0` = untracked.
     pub watched_secs: u64,
-}
-
-/// Like [`record_play_with_metadata`], plus an explicit subtitle
-/// preference (#35): `Some` only when the user explicitly chose a
-/// subtitle state during the play (toggle/delay/size touch), so
-/// automatic choices record nothing — mirroring
-/// `derive_subtitle_pref`'s explicit-intent rule.
-pub(crate) fn record_play_with_subtitle_pref(
-    ctx: &ProfileContext,
-    title: &str,
-    episode_label: Option<&str>,
-    position_secs: u64,
-    tmdb_id: Option<&str>,
-    genres: &[String],
-    subtitle_pref: Option<history::SubtitlePref>,
-) {
-    record_play_with_facts(
-        ctx,
-        title,
-        episode_label,
-        position_secs,
-        tmdb_id,
-        genres,
-        subtitle_pref,
-        PlayFacts::default(),
-    );
 }
 
 /// Like [`record_play_with_subtitle_pref`], plus the session's
@@ -317,7 +225,7 @@ pub(crate) fn play_entry_with_facts(
 
 /// Load history, most recently played first.
 #[must_use]
-pub fn list_recent(ctx: &ProfileContext) -> Vec<HistoryItem> {
+pub(crate) fn list_recent(ctx: &ProfileContext) -> Vec<HistoryItem> {
     let Some(loaded) = load_checked(ctx) else {
         return Vec::new();
     };
@@ -331,7 +239,7 @@ pub fn list_recent(ctx: &ProfileContext) -> Vec<HistoryItem> {
 /// Reads numeric coordinates straight from the history core (never parses
 /// the `SxxExx` display label), for the episode service's watched marking.
 #[must_use]
-pub fn watched_episodes(ctx: &ProfileContext, title: &str) -> Vec<(u32, u32)> {
+pub(crate) fn watched_episodes(ctx: &ProfileContext, title: &str) -> Vec<(u32, u32)> {
     let Some(loaded) = load_checked(ctx) else {
         return Vec::new();
     };
@@ -352,12 +260,6 @@ fn watched_from_entries(entries: &[history::HistoryEntry], title: &str) -> Vec<(
     pairs
 }
 
-/// The greatest watched `(season, episode)` for `title`, when any.
-#[must_use]
-pub fn greatest_watched(ctx: &ProfileContext, title: &str) -> Option<(u32, u32)> {
-    watched_episodes(ctx, title).into_iter().max()
-}
-
 /// Saved resume position for `title` (and `episode_label` like "S01E02"
 /// when present), in seconds.
 ///
@@ -371,7 +273,7 @@ pub fn greatest_watched(ctx: &ProfileContext, title: &str) -> Option<(u32, u32)>
 /// the caller additionally guards against a position near the end of the
 /// media once the duration is known.
 #[must_use]
-pub fn resume_position_secs(
+pub(crate) fn resume_position_secs(
     ctx: &ProfileContext,
     title: &str,
     episode_label: Option<&str>,
@@ -461,7 +363,10 @@ fn resume_from_entries(
 /// shadows older ones). Episode items contribute a label only when
 /// their `episode_label` parses to both a season and an episode.
 #[must_use]
-pub fn resume_positions_from_items(items: &[HistoryItem], title: &str) -> HashMap<String, u64> {
+pub(crate) fn resume_positions_from_items(
+    items: &[HistoryItem],
+    title: &str,
+) -> HashMap<String, u64> {
     let mut best: HashMap<String, (u64, u64)> = HashMap::new();
     for item in items {
         if !titles_match_for_resume(&item.title, title) {
@@ -505,7 +410,7 @@ pub fn resume_positions_from_items(items: &[HistoryItem], title: &str) -> HashMa
 /// definition, documented here where the facts live. Unknown facts
 /// (legacy entries, external players) are never guessed as completed.
 #[must_use]
-pub fn history_item_is_completed(item: &HistoryItem) -> bool {
+pub(crate) fn history_item_is_completed(item: &HistoryItem) -> bool {
     if item.completed == Some(true) {
         return true;
     }
@@ -526,7 +431,7 @@ pub fn history_item_is_completed(item: &HistoryItem) -> bool {
 /// title/series: one completed episode marks its series title watched.
 /// Pure — callers pass the already-loaded history snapshot.
 #[must_use]
-pub fn completed_watched_keys(items: &[HistoryItem]) -> HashSet<String> {
+pub(crate) fn completed_watched_keys(items: &[HistoryItem]) -> HashSet<String> {
     let mut keys = HashSet::new();
     for item in items {
         if !history_item_is_completed(item) {
@@ -561,7 +466,7 @@ pub fn completed_watched_keys(items: &[HistoryItem]) -> HashSet<String> {
 /// keys are `util::normalize`d titles, matching the resume/watched
 /// helpers. Pure — callers pass the already-loaded history snapshot.
 #[must_use]
-pub fn completed_episode_coords(
+pub(crate) fn completed_episode_coords(
     items: &[HistoryItem],
 ) -> std::collections::BTreeMap<String, std::collections::BTreeSet<(u32, u32)>> {
     let mut coords: std::collections::BTreeMap<String, std::collections::BTreeSet<(u32, u32)>> =
@@ -588,7 +493,7 @@ pub fn completed_episode_coords(
 /// zero-padded, issue #80 B7a) or `1:23:04` at/above an hour
 /// (hours unpadded, minutes/seconds zero-padded); empty when unknown.
 #[must_use]
-pub fn format_position(position_secs: Option<u64>) -> String {
+pub(crate) fn format_position(position_secs: Option<u64>) -> String {
     let Some(mut secs) = position_secs else {
         return String::new();
     };
@@ -612,7 +517,7 @@ pub fn format_position(position_secs: Option<u64>) -> String {
 /// Kinds compare through [`kind_label_for`] on both structured kinds
 /// (issue #90 slice 2), so an `Episode` history row matches a
 /// `Series`/`Season`/`Episode` pool ref and a `Movie` row a `Movie` one.
-pub fn hero_match<'a, B: Borrow<MediaRef>>(
+pub(crate) fn hero_match<'a, B: Borrow<MediaRef>>(
     latest: &HistoryItem,
     pool: &'a [B],
 ) -> Option<&'a MediaRef> {
@@ -631,7 +536,10 @@ pub fn hero_match<'a, B: Borrow<MediaRef>>(
 
 /// Resume fraction for a card overlay, only when both numbers are
 /// known (#56). Position beyond a known duration clamps to 1.0.
-pub fn progress_fraction(position_secs: Option<u64>, duration_secs: Option<u64>) -> Option<f32> {
+pub(crate) fn progress_fraction(
+    position_secs: Option<u64>,
+    duration_secs: Option<u64>,
+) -> Option<f32> {
     let position = position_secs?;
     let duration = duration_secs?;
     if duration == 0 {
@@ -656,7 +564,7 @@ pub fn progress_fraction(position_secs: Option<u64>, duration_secs: Option<u64>)
 /// title never nags for attention. Unknown completion (`None`) keeps
 /// the row resumable rather than hiding real progress.
 #[must_use]
-pub fn is_in_progress(item: &HistoryItem) -> bool {
+pub(crate) fn is_in_progress(item: &HistoryItem) -> bool {
     if item.completed == Some(true) {
         return false;
     }

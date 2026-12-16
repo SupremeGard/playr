@@ -46,7 +46,7 @@ use crate::history::SubtitlePref;
 /// the format is unsupported/invalid or no usable cue survives
 /// parsing. Callers surface the reason and play without subtitles; a
 /// subtitle failure must never fail playback.
-pub fn convert_to_webvtt(content: &str, source_name: &str) -> Result<String> {
+pub(crate) fn convert_to_webvtt(content: &str, source_name: &str) -> Result<String> {
     let normalized = normalize_lines(content);
     match extension_of(source_name).as_str() {
         "vtt" => webvtt_passthrough(&normalized),
@@ -65,7 +65,7 @@ pub fn convert_to_webvtt(content: &str, source_name: &str) -> Result<String> {
 ///
 /// Propagates read/parse/write failures as `ServiceError::Message`
 /// (read/write, with their context preserved) or the conversion error.
-pub fn convert_file_to_webvtt(path: &Path) -> Result<PathBuf> {
+pub(crate) fn convert_file_to_webvtt(path: &Path) -> Result<PathBuf> {
     let bytes = std::fs::read(path).map_err(|error| {
         ServiceError::Message(format!(
             "could not read subtitle {}: {error}",
@@ -94,7 +94,11 @@ pub fn convert_file_to_webvtt(path: &Path) -> Result<PathBuf> {
 /// engine's canonical parser (`embedded::subtitle::subtitle_lang_tag`,
 /// re-exported `pub(crate)` from `embedded.rs` for this caller).
 #[must_use]
-pub fn subtitle_lang_tag_for(name: &str) -> Option<String> {
+#[cfg_attr(
+    not(test),
+    allow(dead_code, reason = "used only by this module's unit tests")
+)]
+pub(crate) fn subtitle_lang_tag_for(name: &str) -> Option<String> {
     crate::embedded::subtitle::subtitle_lang_tag(name)
 }
 

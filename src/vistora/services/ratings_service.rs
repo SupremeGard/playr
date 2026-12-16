@@ -28,17 +28,17 @@ use super::{profile_scoped_path, save_json_to};
 use crate::history;
 
 /// Ratings file name, beside the history/watchlist files.
-pub const RATINGS_FILE: &str = "vistora-ratings.json";
+pub(crate) const RATINGS_FILE: &str = "vistora-ratings.json";
 /// Maximum ratings kept per profile.
-pub const MAX_RATINGS: usize = 1000;
+pub(crate) const MAX_RATINGS: usize = 1000;
 /// Sanity bound for a rating id.
-pub const MAX_RATING_ID_CHARS: usize = 4096;
+pub(crate) const MAX_RATING_ID_CHARS: usize = 4096;
 /// Maximum genres stored per rating.
-pub const MAX_RATING_GENRES: usize = 32;
+pub(crate) const MAX_RATING_GENRES: usize = 32;
 
 /// One explicit rating value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RatingValue {
+pub(crate) enum RatingValue {
     /// Explicit positive rating ("like").
     Like,
     /// Explicit negative rating ("dislike" / don't recommend).
@@ -69,7 +69,7 @@ impl RatingValue {
 
 /// One rated title.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RatingItem {
+pub(crate) struct RatingItem {
     /// Stable id (path, magnet, `tmdb-{movie|tv}-{id}`, …).
     pub id: String,
     /// Display title captured when the rating was made.
@@ -187,7 +187,7 @@ fn rating_matches(item: &RatingItem, id: &str, tmdb_id: Option<&str>, title: &st
 
 /// The rating for `media`, when one matches by id, TMDB id, or title.
 #[must_use]
-pub fn rating_for(items: &[RatingItem], media: &MediaRef) -> Option<RatingValue> {
+pub(crate) fn rating_for(items: &[RatingItem], media: &MediaRef) -> Option<RatingValue> {
     let tmdb = tmdb_id_for(media);
     items
         .iter()
@@ -195,28 +195,22 @@ pub fn rating_for(items: &[RatingItem], media: &MediaRef) -> Option<RatingValue>
         .map(|item| item.value)
 }
 
-/// The ratings file for this process (profile-aware through
-/// `history::default_history_path`, like the watchlist path).
-#[must_use]
-pub fn ratings_path() -> PathBuf {
-    // `default_history_path` resolves its profile through
-    // `env_profile`; mirror that here so a valid named profile keeps
-    // its nested path.
-    profile_scoped_path(RATINGS_FILE, history::env_profile().as_deref())
-}
-
 /// The ratings file for `profile`: canonical sibling for the default
 /// profile (`None`, empty, or invalid) and
 /// `profiles/<slug>/vistora-ratings.json` for a valid named profile.
 #[must_use]
-pub fn ratings_path_for_profile(profile: Option<&str>) -> PathBuf {
+#[cfg_attr(
+    not(test),
+    allow(dead_code, reason = "used only by this module's unit tests")
+)]
+pub(crate) fn ratings_path_for_profile(profile: Option<&str>) -> PathBuf {
     profile_scoped_path(RATINGS_FILE, profile)
 }
 
 /// Load `ctx`'s ratings; a missing/corrupt file loads as empty
 /// (issue #51 front-door guard, mirroring `watchlist_service::list`).
 #[must_use]
-pub fn list(ctx: &ProfileContext) -> Vec<RatingItem> {
+pub(crate) fn list(ctx: &ProfileContext) -> Vec<RatingItem> {
     let path = ctx.path(RATINGS_FILE);
     if crate::history::validate_profile_containment(&path).is_err() {
         return Vec::new();
@@ -418,7 +412,11 @@ fn clear_in(path: &Path, media: &MediaRef) -> Result<()> {
 /// [`MAX_RATINGS`] limit, `ServiceError::Containment` when profile
 /// containment refuses the path, or `ServiceError::Io` /
 /// `ServiceError::Json` when the file cannot be written.
-pub fn set(ctx: &ProfileContext, media: &MediaRef, value: RatingValue) -> Result<RatingItem> {
+pub(crate) fn set(
+    ctx: &ProfileContext,
+    media: &MediaRef,
+    value: RatingValue,
+) -> Result<RatingItem> {
     with_mutation_path(ctx, |path| set_in(path, media, value))
 }
 
@@ -429,7 +427,7 @@ pub fn set(ctx: &ProfileContext, media: &MediaRef, value: RatingValue) -> Result
 /// `ServiceError::Containment` when profile containment refuses the
 /// path, or `ServiceError::Io` / `ServiceError::Json` when the file
 /// cannot be written.
-pub fn clear(ctx: &ProfileContext, media: &MediaRef) -> Result<()> {
+pub(crate) fn clear(ctx: &ProfileContext, media: &MediaRef) -> Result<()> {
     with_mutation_path(ctx, |path| clear_in(path, media))
 }
 

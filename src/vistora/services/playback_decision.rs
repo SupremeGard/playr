@@ -60,7 +60,7 @@ use super::stream_format_service::{embed_plan, known_container_token, EmbedPlan}
 /// [`PlaybackMode::as_str`] (`"integrated_only"`,
 /// `"integrated_fallback"`, `"always_external"`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum PlaybackMode {
+pub(crate) enum PlaybackMode {
     /// Never use an external player. Unsupported media shows an error
     /// page without an external button ([`Decision::IntegratedFailed`]).
     IntegratedOnly,
@@ -75,7 +75,7 @@ pub enum PlaybackMode {
 impl PlaybackMode {
     /// The persisted `snake_case` string form of this mode.
     #[must_use]
-    pub const fn as_str(&self) -> &'static str {
+    pub const fn as_str(self) -> &'static str {
         match self {
             Self::IntegratedOnly => "integrated_only",
             Self::IntegratedFallback => "integrated_fallback",
@@ -105,7 +105,7 @@ impl PlaybackMode {
 
     /// The human-readable label shown in the settings UI.
     #[must_use]
-    pub const fn label(&self) -> &'static str {
+    pub const fn label(self) -> &'static str {
         match self {
             Self::IntegratedOnly => "Integrated player only",
             Self::IntegratedFallback => "Integrated player + VLC fallback",
@@ -131,7 +131,7 @@ impl PlaybackMode {
     /// [`PlaybackMode::IntegratedOnly`] must never offer it and
     /// [`PlaybackMode::AlwaysExternal`] goes straight external instead.
     #[must_use]
-    pub const fn allows_fallback_offer(&self) -> bool {
+    pub const fn allows_fallback_offer(self) -> bool {
         matches!(self, Self::IntegratedFallback)
     }
 }
@@ -140,7 +140,7 @@ impl PlaybackMode {
 /// failure UI. The `String` payloads are container or codec tokens as
 /// reported by the classifier/probe (e.g. `"mkv"`, `"hevc"`, `"dts"`).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum FallbackReason {
+pub(crate) enum FallbackReason {
     /// The container/extension cannot be played by the integrated
     /// player, e.g. `"mkv"` (or `"unknown format"` / `"this
     /// container"` when no token is available).
@@ -219,7 +219,7 @@ impl fmt::Display for FallbackReason {
 
 /// Classification of a web-view media playback error.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum MediaErrorKind {
+pub(crate) enum MediaErrorKind {
     /// Playback was aborted (`MEDIA_ERR_ABORTED`): treat as a
     /// temporary failure, not as unsupported media.
     Aborted,
@@ -241,7 +241,7 @@ pub enum MediaErrorKind {
 /// `MEDIA_ERR_DECODE`, `4` = `MEDIA_ERR_SRC_NOT_SUPPORTED`. Anything
 /// else maps to [`MediaErrorKind::Unknown`].
 #[must_use]
-pub const fn classify_webview_error(code: i64) -> MediaErrorKind {
+pub(crate) const fn classify_webview_error(code: i64) -> MediaErrorKind {
     match code {
         1 => MediaErrorKind::Aborted,
         2 => MediaErrorKind::TemporaryNetwork,
@@ -255,7 +255,7 @@ pub const fn classify_webview_error(code: i64) -> MediaErrorKind {
 /// of mode, plan, probe, and runtime error maps to exactly one
 /// decision, and [`decide`] never panics on weird probe values.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Decision {
+pub(crate) enum Decision {
     /// Play directly in the integrated web view.
     PlayIntegrated,
     /// Copy-remux the local file (`H.264`/`AAC`) first, then play the
@@ -286,7 +286,11 @@ pub enum Decision {
 
 /// A short human label for an [`EmbedPlan`], for UI copy / diagnostics.
 #[must_use]
-pub const fn container_label(plan: &EmbedPlan) -> &'static str {
+#[cfg_attr(
+    not(test),
+    allow(dead_code, reason = "used only by this module's unit tests")
+)]
+pub(crate) const fn container_label(plan: EmbedPlan) -> &'static str {
     match plan {
         EmbedPlan::Direct => "browser-playable container",
         EmbedPlan::RemuxCandidate => "remux candidate container",
@@ -317,7 +321,7 @@ pub const fn container_label(plan: &EmbedPlan) -> &'static str {
 /// behave as their canonical forms instead of panicking or spuriously
 /// failing. The reason payload preserves the trimmed original token.
 #[must_use]
-pub fn reason_for_probe(probe: &CodecProbe) -> Option<FallbackReason> {
+pub(crate) fn reason_for_probe(probe: &CodecProbe) -> Option<FallbackReason> {
     if is_copy_remux_eligible(probe) {
         return None;
     }
@@ -372,7 +376,7 @@ const BROWSER_AUDIO_CODECS: &[&str] = &["aac", "mp3", "opus", "vorbis", "flac", 
 /// such codec is reported; one supported stream is enough (the
 /// player picks it).
 #[must_use]
-pub fn reason_for_browser_decode(probe: &CodecProbe) -> Option<FallbackReason> {
+pub(crate) fn reason_for_browser_decode(probe: &CodecProbe) -> Option<FallbackReason> {
     let video = probe
         .video
         .as_deref()
@@ -409,7 +413,7 @@ pub fn reason_for_browser_decode(probe: &CodecProbe) -> Option<FallbackReason> {
 /// compatibility verdicts: a lexically embeddable container is never
 /// reported as verified without a codec probe behind it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CompatStatus {
+pub(crate) enum CompatStatus {
     /// The container is lexically embeddable but no codec probe was
     /// supplied, so its codecs are unverified. Callers still attempt
     /// integrated playback (runtime detection remains the backstop),
@@ -440,7 +444,7 @@ pub enum CompatStatus {
 /// is impossible) the reason. Produced by [`assess`]; see its docs
 /// for the precedence rules.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SourceAssessment {
+pub(crate) struct SourceAssessment {
     /// Lowercased container token from the target's extension
     /// (`"mp4"`, `"mkv"`, …) when the container is known, else `None`.
     pub container: Option<String>,
@@ -470,6 +474,10 @@ impl SourceAssessment {
     /// lexically-embeddable containers are
     /// [`CompatStatus::Unchecked`], never this.
     #[must_use]
+    #[cfg_attr(
+        not(test),
+        allow(dead_code, reason = "used only by this module's unit tests")
+    )]
     pub const fn is_verified_embeddable(&self) -> bool {
         matches!(self.compat, CompatStatus::Embeddable)
     }
@@ -516,7 +524,7 @@ impl SourceAssessment {
 /// cycle (putting `assess` there would make the lexical module
 /// depend on the decision module that depends on it).
 #[must_use]
-pub fn assess(target: &str, probe: Option<&CodecProbe>) -> SourceAssessment {
+pub(crate) fn assess(target: &str, probe: Option<&CodecProbe>) -> SourceAssessment {
     let plan = embed_plan(target);
     let container = known_container_token(target);
     let (compat, reason) = match plan {
@@ -590,7 +598,7 @@ fn fallback_or_failed(mode: PlaybackMode, reason: FallbackReason) -> Decision {
 ///    [`EmbedPlan::RemuxCandidate`] consults the probe per
 ///    [`reason_for_probe`] (`None` probe → attempt the remux).
 #[must_use]
-pub fn decide(
+pub(crate) fn decide(
     mode: PlaybackMode,
     plan: EmbedPlan,
     probe: Option<&CodecProbe>,
@@ -978,12 +986,12 @@ mod tests {
     #[test]
     fn container_label_covers_every_plan() {
         for plan in PLANS {
-            let label = container_label(&plan);
+            let label = container_label(plan);
             assert!(!label.trim().is_empty(), "label for {plan:?}");
         }
-        assert_eq!(container_label(&EmbedPlan::Unknown), "unknown format");
+        assert_eq!(container_label(EmbedPlan::Unknown), "unknown format");
         assert_eq!(
-            container_label(&EmbedPlan::ExternalOnly),
+            container_label(EmbedPlan::ExternalOnly),
             "unsupported container"
         );
     }

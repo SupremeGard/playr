@@ -17,38 +17,28 @@ use super::{profile_scoped_path, save_json_to};
 use crate::history;
 
 /// Maximum number of recorded queries kept (most recent survive).
-pub const MAX_RECENTS: usize = 20;
+pub(crate) const MAX_RECENTS: usize = 20;
 
 /// The recents state file name, next to the watch history.
 const FILE_NAME: &str = "vistora-search-recents.json";
-
-/// The recents file for this process, next to the watch history.
-///
-/// Profile-aware through `crate::history::default_history_path`: a
-/// named `$PLAYR_PROFILE` profile keeps its recents under
-/// `profiles/<slug>/`; the default profile keeps the exact canonical
-/// sibling path (issue #32).
-#[must_use]
-pub fn recents_path() -> PathBuf {
-    // `default_history_path` resolves its profile through
-    // `env_profile`; mirror that here so a valid named profile keeps
-    // its nested path.
-    profile_scoped_path(FILE_NAME, history::env_profile().as_deref())
-}
 
 /// The recents file for `profile`: the canonical sibling path for the
 /// default profile (`None`, empty, or invalid) and
 /// `profiles/<slug>/vistora-search-recents.json` for a valid named
 /// profile.
 #[must_use]
-pub fn recents_path_for_profile(profile: Option<&str>) -> PathBuf {
+#[cfg_attr(
+    not(test),
+    allow(dead_code, reason = "used only by this module's unit tests")
+)]
+pub(crate) fn recents_path_for_profile(profile: Option<&str>) -> PathBuf {
     profile_scoped_path(FILE_NAME, profile)
 }
 
 /// Load the recorded queries for `ctx`'s profile, most recent first; a
 /// missing/corrupt file loads as empty.
 #[must_use]
-pub fn list(ctx: &ProfileContext) -> Vec<String> {
+pub(crate) fn list(ctx: &ProfileContext) -> Vec<String> {
     let path = ctx.path(FILE_NAME);
     if history::validate_profile_containment(&path).is_err() {
         return Vec::new();
@@ -94,7 +84,7 @@ fn list_from(path: &Path) -> Vec<String> {
 /// case-insensitive: an existing entry for the same query is removed and
 /// the latest casing wins. The list is bounded to [`MAX_RECENTS`].
 /// Returns whether the list changed.
-pub fn record(recents: &mut Vec<String>, query: &str) -> bool {
+pub(crate) fn record(recents: &mut Vec<String>, query: &str) -> bool {
     let trimmed = query.trim();
     if trimmed.is_empty() {
         return false;
@@ -112,13 +102,13 @@ pub fn record(recents: &mut Vec<String>, query: &str) -> bool {
 /// callers pass `explicit = false` for the debounce path and `true`
 /// for Enter / button / recent-click submits. Returns whether the
 /// list changed (mirrors [`record`]).
-pub fn record_explicit(recents: &mut Vec<String>, query: &str, explicit: bool) -> bool {
+pub(crate) fn record_explicit(recents: &mut Vec<String>, query: &str, explicit: bool) -> bool {
     explicit && record(recents, query)
 }
 
 /// Drop every recorded query (issue #64: the Search page's
 /// clear-recents action). Returns whether anything was dropped.
-pub fn clear(recents: &mut Vec<String>) -> bool {
+pub(crate) fn clear(recents: &mut Vec<String>) -> bool {
     if recents.is_empty() {
         return false;
     }
@@ -158,7 +148,7 @@ fn same_query(left: &str, right: &str) -> bool {
 /// `ServiceError::Containment` when profile containment refuses the
 /// path, or `ServiceError::Io` / `ServiceError::Json` when the file
 /// cannot be written (via `save_json_to`).
-pub fn save(ctx: &ProfileContext, recents: &[String]) -> Result<()> {
+pub(crate) fn save(ctx: &ProfileContext, recents: &[String]) -> Result<()> {
     save_to(&ctx.path(FILE_NAME), recents)
 }
 

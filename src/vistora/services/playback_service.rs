@@ -24,7 +24,7 @@ use super::playback_decision::{assess, CompatStatus};
 
 /// A typed playback request leaving the UI.
 #[derive(Debug, Clone, PartialEq)]
-pub struct PlayRequest {
+pub(crate) struct PlayRequest {
     /// What `run()` should play: a path, URL, magnet or plain title.
     pub target: String,
     /// Display title for status/history messaging.
@@ -90,7 +90,7 @@ impl PlayRequest {
     clippy::cast_sign_loss,
     reason = "secs is finite and > 1.0 here; whole-second resume args truncate fractions by design"
 )]
-pub fn start_args(player: &str, secs: f64) -> Vec<String> {
+pub(crate) fn start_args(player: &str, secs: f64) -> Vec<String> {
     if !secs.is_finite() || secs <= 1.0 {
         return Vec::new();
     }
@@ -107,7 +107,11 @@ pub fn start_args(player: &str, secs: f64) -> Vec<String> {
 
 /// Typed playback lifecycle events the shell can surface (toast/status).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum PlaybackEvent {
+#[allow(
+    dead_code,
+    reason = "Started/title payloads are retained for status surfacing; no in-crate reader since issue #104"
+)]
+pub(crate) enum PlaybackEvent {
     /// Playback was handed to the backend thread.
     Started {
         /// Title that was requested.
@@ -126,7 +130,7 @@ pub enum PlaybackEvent {
 /// a magnet and serve the chosen file locally, without launching a
 /// player (see [`serve_magnet`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ServeRequest {
+pub(crate) struct ServeRequest {
     /// The magnet link to serve.
     pub target: String,
     /// Display title for status/history messaging.
@@ -170,7 +174,7 @@ impl ServeRequest {
 /// title like `run::find`, then serve the first workable match
 /// without launching a player (see [`serve_title`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ServeTitleRequest {
+pub(crate) struct ServeTitleRequest {
     /// The bare title (or episode query) to resolve.
     pub target: String,
     /// Display title for status/history messaging.
@@ -221,7 +225,7 @@ impl ServeTitleRequest {
 /// down: the sender drop makes the serve thread's `recv()` return, and
 /// it closes the session before exiting.
 #[derive(Debug)]
-pub struct ServeCloseHandle {
+pub(crate) struct ServeCloseHandle {
     /// Signals the serve thread to close the session; `None` once
     /// [`ServeCloseHandle::close`] has taken it.
     tx: Option<std::sync::mpsc::Sender<()>>,
@@ -254,7 +258,7 @@ impl ServeCloseHandle {
     private_interfaces,
     reason = "vistora services are crate-internal (the vistora module itself is pub(crate)); the cell type stays crate-visible like ServedMagnet"
 )]
-pub type LiveStatsCell =
+pub(crate) type LiveStatsCell =
     std::sync::Arc<std::sync::Mutex<Option<crate::embedded::LiveTorrentStats>>>;
 
 /// Outcome of a [`serve_magnet`] request, reported through its callback.
@@ -263,7 +267,11 @@ pub type LiveStatsCell =
     private_interfaces,
     reason = "see LiveStatsCell: vistora services are crate-internal despite the pub chain"
 )]
-pub enum ServeOutcome {
+#[allow(
+    dead_code,
+    reason = "title payloads are asserted by unit tests and retained for diagnostics; no production reader since issue #104"
+)]
+pub(crate) enum ServeOutcome {
     /// The engine is serving the file at `url`; keep `close` alive for
     /// as long as the URL should stay live, then close or drop it.
     Serving {
@@ -379,7 +387,7 @@ fn cli_for_request(request: &PlayRequest) -> Cli {
 /// parsing happens and ambient `PLAYR_*` environment variables cannot
 /// leak into GUI plays through parsing. CLI plays are unchanged and
 /// still go through real parsing in `main`.
-pub fn play(request: PlayRequest, on_done: impl FnOnce(PlaybackEvent) + Send + 'static) {
+pub(crate) fn play(request: PlayRequest, on_done: impl FnOnce(PlaybackEvent) + Send + 'static) {
     thread::spawn(move || {
         let title = request.title.clone();
         let cli = cli_for_request(&request);
@@ -408,7 +416,10 @@ pub fn play(request: PlayRequest, on_done: impl FnOnce(PlaybackEvent) + Send + '
 /// handle is closed or dropped. The VPN gate is fail-closed unless
 /// the request opts in with `VpnPolicy::AllowAbsent`, matching the external
 /// magnet path (the UI never opts in).
-pub fn serve_magnet(request: ServeRequest, on_done: impl FnOnce(ServeOutcome) + Send + 'static) {
+pub(crate) fn serve_magnet(
+    request: ServeRequest,
+    on_done: impl FnOnce(ServeOutcome) + Send + 'static,
+) {
     thread::spawn(move || {
         let title = request.title.clone();
         let mut vpn_checked = false;
@@ -573,7 +584,7 @@ fn hold_served<F: FnOnce(ServeOutcome) + Send>(
     clippy::too_many_lines,
     reason = "one linear resolve-then-serve pipeline over torrent hits with an archive fallback"
 )]
-pub fn serve_title(
+pub(crate) fn serve_title(
     request: ServeTitleRequest,
     on_done: impl FnOnce(ServeOutcome) + Send + 'static,
 ) {

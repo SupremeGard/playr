@@ -43,7 +43,7 @@ const MONTHLY_WINDOW: i64 = 12;
 /// the number of history *entries* played then (entries, not
 /// `play_count`-weighted plays — see [`compute`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ActivityBucket {
+pub(crate) struct ActivityBucket {
     /// `YYYY-MM` on monthly buckets, `YYYY` on yearly ones (UTC).
     pub label: String,
     /// Entries whose `played_at` falls in the bucket.
@@ -53,7 +53,7 @@ pub struct ActivityBucket {
 /// One most-watched title: display title plus its summed tracked
 /// `play_count` (see [`compute`] for the grouping rule).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct MostWatchedTitle {
+pub(crate) struct MostWatchedTitle {
     /// Title as recorded (from the row with the largest play count).
     pub title: String,
     /// Summed tracked plays across grouped rows.
@@ -65,7 +65,7 @@ pub struct MostWatchedTitle {
 /// untracked history so the UI labels coverage rather than faking
 /// totals over rows that recorded no facts.
 #[derive(Debug, Clone, Default, PartialEq)]
-pub struct StatsSnapshot {
+pub(crate) struct StatsSnapshot {
     /// Sum of `watched_secs` over all entries (untracked entries
     /// contribute their recorded `0`). Labelled "tracked watch time"
     /// in the UI: legacy/external plays were never timed.
@@ -175,7 +175,7 @@ pub struct StatsSnapshot {
     clippy::cast_precision_loss,
     reason = "single-pass aggregation; the month offset is range-checked before indexing and percents are display-grade f64"
 )]
-pub fn compute(history: &[HistoryItem], now_secs: u64) -> StatsSnapshot {
+pub(crate) fn compute(history: &[HistoryItem], now_secs: u64) -> StatsSnapshot {
     let mut snapshot = StatsSnapshot {
         total_entries: history.len(),
         ..StatsSnapshot::default()
@@ -396,7 +396,7 @@ fn months_between(from: (i64, u32), to: (i64, u32)) -> i64 {
 /// floored (`3723` → `"1 h 2 m"`, `3600` → `"1 h"`, `125` → `"2 m"`,
 /// `45` → `"45 s"`, `0` → `"0 s"`).
 #[must_use]
-pub fn format_tracked_duration(secs: u64) -> String {
+pub(crate) fn format_tracked_duration(secs: u64) -> String {
     let hours = secs / 3600;
     let minutes = (secs % 3600) / 60;
     if hours > 0 {

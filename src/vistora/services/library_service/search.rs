@@ -7,15 +7,9 @@ use super::directories::directories_with;
 use super::media_ref::media_ref_for;
 use super::scan::list_local_with;
 
-/// Best local copy for a title query, per `library::search` scoring.
-#[must_use]
-pub fn find_local(query: &str) -> Option<MediaRef> {
-    find_local_with(&[], query)
-}
-
 /// [`find_local`] with VISTORA settings folders applied.
 #[must_use]
-pub fn find_local_with(settings_dirs: &[String], query: &str) -> Option<MediaRef> {
+pub(crate) fn find_local_with(settings_dirs: &[String], query: &str) -> Option<MediaRef> {
     let path = library::search(&directories_with(settings_dirs), query)?;
     Some(media_ref_for(&path))
 }
@@ -29,7 +23,7 @@ pub fn find_local_with(settings_dirs: &[String], query: &str) -> Option<MediaRef
 /// local_passes`); episode requests tier-order instead of filtering.
 /// Capped at 24 hits (see `LOCAL_SEARCH_LIMIT`).
 #[must_use]
-pub fn search_local_structured(
+pub(crate) fn search_local_structured(
     settings_dirs: &[String],
     query: &crate::vistora::services::query_translation::StructuredQuery,
     raw: &str,
@@ -75,7 +69,7 @@ const LOCAL_SEARCH_LIMIT: usize = 24;
 /// carry a single episode, so the CLI's range/covering-pack tiers
 /// (1/3) cannot occur here. Pure.
 #[must_use]
-pub fn local_episode_tier(
+pub(crate) fn local_episode_tier(
     media: &MediaRef,
     query: &crate::vistora::services::query_translation::StructuredQuery,
 ) -> u8 {
@@ -107,7 +101,7 @@ pub fn local_episode_tier(
 /// Classify a raw search-box target the way the CLI would classify it.
 /// Pure except for one path-existence probe; safe on the UI thread.
 #[must_use]
-pub fn classify(target: &str) -> TargetKind {
+pub(crate) fn classify(target: &str) -> TargetKind {
     if media::is_magnet(target) {
         TargetKind::Magnet
     } else if media::is_existing_path(target) {
@@ -123,7 +117,7 @@ pub fn classify(target: &str) -> TargetKind {
 
 /// What a search-box string means, mirroring `run.rs`'s decision order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TargetKind {
+pub(crate) enum TargetKind {
     /// A `magnet:` URI (embedded engine, behind the VPN gate).
     Magnet,
     /// An existing local file.

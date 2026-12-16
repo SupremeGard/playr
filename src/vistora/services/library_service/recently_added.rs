@@ -13,7 +13,7 @@ use crate::vistora::services::MediaRef;
 /// mutate `items` — the caller's path-sorted order (Explore/Library)
 /// is unchanged.
 #[must_use]
-pub fn recently_added(items: &[MediaRef]) -> Vec<&MediaRef> {
+pub(crate) fn recently_added(items: &[MediaRef]) -> Vec<&MediaRef> {
     fn path_key(media: &MediaRef) -> &str {
         // For local refs both the play target and the id are the file
         // path; prefer the play target, fall back to the id.

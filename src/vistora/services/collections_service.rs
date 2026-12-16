@@ -41,20 +41,20 @@ use super::{profile_scoped_path, save_json_to};
 use crate::history;
 
 /// Collections file name, beside the history/watchlist files.
-pub const COLLECTIONS_FILE: &str = "vistora-collections.json";
+pub(crate) const COLLECTIONS_FILE: &str = "vistora-collections.json";
 
 /// Maximum number of collections kept per profile (the store is one small
 /// JSON file; 100 named lists is far beyond a watchlist-scale library).
-pub const MAX_COLLECTIONS: usize = 100;
+pub(crate) const MAX_COLLECTIONS: usize = 100;
 /// Maximum members in one collection.
-pub const MAX_MEMBERS_PER_COLLECTION: usize = 1000;
+pub(crate) const MAX_MEMBERS_PER_COLLECTION: usize = 1000;
 /// Maximum collection-name length, in characters, after trimming and
 /// whitespace-folding.
-pub const MAX_COLLECTION_NAME_CHARS: usize = 80;
+pub(crate) const MAX_COLLECTION_NAME_CHARS: usize = 80;
 /// Sanity bound for a member id (`MediaRef.id`: a path, title key, TMDB
 /// key, or magnet URI — all far below this; keeps a hand-edited file
 /// from growing without bound on load).
-pub const MAX_MEMBER_ID_CHARS: usize = 4096;
+pub(crate) const MAX_MEMBER_ID_CHARS: usize = 4096;
 
 /// Process-wide sequence for generated collection ids (mirrors the
 /// player-HTML/remux unique-name counters): id + pid + nanos + sequence
@@ -65,7 +65,7 @@ static COLLECTION_ID_COUNTER: AtomicUsize = AtomicUsize::new(0);
 /// [`MediaRef::id`] key) plus the display snapshot captured at add time,
 /// mirroring [`WatchlistItem`] field for field.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CollectionMember {
+pub(crate) struct CollectionMember {
     /// Stable media id (path, magnet, TMDB key, or title key).
     pub id: String,
     /// Display title captured when the member was added.
@@ -129,7 +129,7 @@ impl From<&CollectionMember> for WatchlistItem {
 
 /// One named, ordered collection.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Collection {
+pub(crate) struct Collection {
     /// Stable generated id (`collection-<pid>-<nanos>-<seq>`).
     pub id: String,
     /// Display name (trimmed/folded, ≤ [`MAX_COLLECTION_NAME_CHARS`]).
@@ -142,7 +142,7 @@ pub struct Collection {
 
 /// Direction for one reorder step.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum MoveDirection {
+pub(crate) enum MoveDirection {
     /// Swap with the previous member.
     Up,
     /// Swap with the next member.
@@ -277,7 +277,7 @@ impl Collection {
 /// # Errors
 /// `ServiceError::Message` when the normalized name is empty or longer
 /// than [`MAX_COLLECTION_NAME_CHARS`] characters.
-pub fn sanitize_collection_name(raw: &str) -> Result<String> {
+pub(crate) fn sanitize_collection_name(raw: &str) -> Result<String> {
     let name = normalize_name(raw);
     if name.is_empty() {
         return Err(ServiceError::Message(
@@ -332,25 +332,15 @@ fn now_unix_secs() -> Option<u64> {
         .map(|elapsed| elapsed.as_secs())
 }
 
-/// The collections file for this process.
-///
-/// Profile-aware through `history::default_history_path`: a named
-/// `$PLAYR_PROFILE` profile keeps its collections under
-/// `profiles/<slug>/`; the default profile keeps the exact canonical
-/// sibling path (issue #32).
-#[must_use]
-pub fn collections_path() -> PathBuf {
-    // `default_history_path` resolves its profile through
-    // `env_profile`; mirror that here so a valid named profile keeps
-    // its nested path.
-    profile_scoped_path(COLLECTIONS_FILE, history::env_profile().as_deref())
-}
-
 /// The collections file for `profile`: the canonical sibling path for
 /// the default profile (`None`, empty, or invalid) and
 /// `profiles/<slug>/vistora-collections.json` for a valid named profile.
 #[must_use]
-pub fn collections_path_for_profile(profile: Option<&str>) -> PathBuf {
+#[cfg_attr(
+    not(test),
+    allow(dead_code, reason = "used only by this module's unit tests")
+)]
+pub(crate) fn collections_path_for_profile(profile: Option<&str>) -> PathBuf {
     profile_scoped_path(COLLECTIONS_FILE, profile)
 }
 
@@ -358,7 +348,7 @@ pub fn collections_path_for_profile(profile: Option<&str>) -> PathBuf {
 /// loads as empty (issue #51 front-door guards, mirroring
 /// `watchlist_service::list`).
 #[must_use]
-pub fn list(ctx: &ProfileContext) -> Vec<Collection> {
+pub(crate) fn list(ctx: &ProfileContext) -> Vec<Collection> {
     let path = ctx.path(COLLECTIONS_FILE);
     if history::validate_profile_containment(&path).is_err() {
         return Vec::new();
@@ -632,6 +622,10 @@ fn delete_in(path: &Path, id: &str) -> Result<()> {
     save_to(path, &collections)
 }
 
+#[cfg_attr(
+    not(test),
+    allow(dead_code, reason = "used only by this module's unit tests")
+)]
 fn add_member_in(path: &Path, id: &str, media: &MediaRef) -> Result<Collection> {
     let mut collections = list_from(path);
     let updated = {
@@ -699,7 +693,7 @@ fn toggle_member_in(path: &Path, id: &str, media: &MediaRef) -> Result<Collectio
 /// [`MAX_COLLECTIONS`] limit, `ServiceError::Containment` when
 /// profile containment refuses the path, or `ServiceError::Io` /
 /// `ServiceError::Json` when the file cannot be written.
-pub fn create(ctx: &ProfileContext, name: &str) -> Result<Collection> {
+pub(crate) fn create(ctx: &ProfileContext, name: &str) -> Result<Collection> {
     with_mutation_path(ctx, |path| create_in(path, name))
 }
 
@@ -709,7 +703,7 @@ pub fn create(ctx: &ProfileContext, name: &str) -> Result<Collection> {
 /// # Errors
 /// As [`create`], plus the `ServiceError::Message` member-validation
 /// errors of [`Collection::add_member`].
-pub fn create_with_member(
+pub(crate) fn create_with_member(
     ctx: &ProfileContext,
     name: &str,
     media: &MediaRef,
@@ -724,7 +718,7 @@ pub fn create_with_member(
 /// `ServiceError::Containment` when profile containment refuses the
 /// path, or `ServiceError::Io` / `ServiceError::Json` when the file
 /// cannot be written.
-pub fn rename(ctx: &ProfileContext, id: &str, name: &str) -> Result<Collection> {
+pub(crate) fn rename(ctx: &ProfileContext, id: &str, name: &str) -> Result<Collection> {
     with_mutation_path(ctx, |path| rename_in(path, id, name))
 }
 
@@ -736,20 +730,8 @@ pub fn rename(ctx: &ProfileContext, id: &str, name: &str) -> Result<Collection> 
 /// `ServiceError::Containment` when profile containment refuses the
 /// path, or `ServiceError::Io` / `ServiceError::Json` when the file
 /// cannot be written.
-pub fn delete(ctx: &ProfileContext, id: &str) -> Result<()> {
+pub(crate) fn delete(ctx: &ProfileContext, id: &str) -> Result<()> {
     with_mutation_path(ctx, |path| delete_in(path, id))
-}
-
-/// Append `media` to the collection `id` and persist.
-///
-/// # Errors
-/// `ServiceError::Message` for an unknown collection, duplicate
-/// membership, or member-limit/validation errors,
-/// `ServiceError::Containment` when profile containment refuses the
-/// path, or `ServiceError::Io` / `ServiceError::Json` when the file
-/// cannot be written.
-pub fn add_member(ctx: &ProfileContext, id: &str, media: &MediaRef) -> Result<Collection> {
-    with_mutation_path(ctx, |path| add_member_in(path, id, media))
 }
 
 /// Remove `member_id` from the collection `id` and persist.
@@ -759,7 +741,7 @@ pub fn add_member(ctx: &ProfileContext, id: &str, media: &MediaRef) -> Result<Co
 /// `ServiceError::Containment` when profile containment refuses the
 /// path, or `ServiceError::Io` / `ServiceError::Json` when the file
 /// cannot be written.
-pub fn remove_member(ctx: &ProfileContext, id: &str, member_id: &str) -> Result<Collection> {
+pub(crate) fn remove_member(ctx: &ProfileContext, id: &str, member_id: &str) -> Result<Collection> {
     with_mutation_path(ctx, |path| remove_member_in(path, id, member_id))
 }
 
@@ -772,7 +754,7 @@ pub fn remove_member(ctx: &ProfileContext, id: &str, member_id: &str) -> Result<
 /// `ServiceError::Containment` when profile containment refuses the
 /// path, or `ServiceError::Io` / `ServiceError::Json` when the file
 /// cannot be written.
-pub fn move_member(
+pub(crate) fn move_member(
     ctx: &ProfileContext,
     id: &str,
     member_id: &str,
@@ -790,7 +772,11 @@ pub fn move_member(
 /// `ServiceError::Containment` when profile containment refuses the
 /// path, or `ServiceError::Io` / `ServiceError::Json` when the file
 /// cannot be written.
-pub fn toggle_member(ctx: &ProfileContext, id: &str, media: &MediaRef) -> Result<Collection> {
+pub(crate) fn toggle_member(
+    ctx: &ProfileContext,
+    id: &str,
+    media: &MediaRef,
+) -> Result<Collection> {
     with_mutation_path(ctx, |path| toggle_member_in(path, id, media))
 }
 

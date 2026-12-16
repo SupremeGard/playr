@@ -22,7 +22,7 @@ use crate::history;
 /// The reports file for this process, next to the canonical watch
 /// history (admin-review file: global across profiles, #32).
 #[must_use]
-pub fn reports_path() -> PathBuf {
+pub(crate) fn reports_path() -> PathBuf {
     history::canonical_history_path().parent().map_or_else(
         || PathBuf::from("moderation-reports.txt"),
         |dir| dir.join("moderation-reports.txt"),
@@ -56,7 +56,7 @@ fn report_line(title: &str, source: &str) -> String {
 /// `ServiceError::Message` when the title is blank after trimming,
 /// or `ServiceError::Io` when the directory/file cannot be created
 /// or written.
-pub fn append_report(path: &Path, title: &str, source: &str) -> Result<()> {
+pub(crate) fn append_report(path: &Path, title: &str, source: &str) -> Result<()> {
     if title.trim().is_empty() {
         return Err(ServiceError::Message(
             "cannot report an untitled entry".to_string(),
@@ -78,7 +78,7 @@ pub fn append_report(path: &Path, title: &str, source: &str) -> Result<()> {
 /// # Errors
 /// `ServiceError::Message` when the title is blank, or
 /// `ServiceError::Io` when the reports file cannot be written.
-pub fn report_title(title: &str, source: &str) -> Result<()> {
+pub(crate) fn report_title(title: &str, source: &str) -> Result<()> {
     append_report(&reports_path(), title, source)
 }
 
