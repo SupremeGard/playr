@@ -127,12 +127,12 @@ pub(crate) const X1337_DETAIL: &str = r#"<div class="detail magnet"><a href="mag
 
 pub(crate) const KNABEN_BREAKING_BAD: &str = r#"{"hits":[{"title":"Breaking Bad S01E02 1080p WEBRip","hash":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","magnetUrl":"magnet:?xt=urn:btih:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&dn=Breaking+Bad","seeders":42,"date":"2013-11-02T10:00:00+00:00"},{"title":"Breaking Bad S01E03 720p","hash":"BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB","magnetUrl":null,"seeders":7}]}"#;
 
-/// A fixture server where Knaben answers and YTS/1337x have nothing.
 pub(crate) const TVMAZE_SHOW: &str =
     r#"[{"score":0.9,"show":{"id":1396,"name":"Breaking Bad","premiered":"2008-01-20"}}]"#;
 
 pub(crate) const TVMAZE_EPISODES: &str = r#"[{"id":1,"name":"Pilot","season":1,"number":1},{"id":2,"name":"Cat's in the Bag…","season":1,"number":2},{"id":3,"name":"…And the Bag's in the River","season":1,"number":3}]"#;
 
+/// A fixture server where Knaben answers and YTS/1337x have nothing.
 pub(crate) fn knaben_server(_dir: &Path) -> String {
     fixture_server(vec![
         ("v2/search", KNABEN_BREAKING_BAD.to_string()),

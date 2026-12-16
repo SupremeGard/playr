@@ -2,7 +2,6 @@
 //! plans, mode-conflict errors, and SIGTERM cleanup.
 
 use super::common::{fake_catalog, logging_player, playr, script, SINTEL_FILES, TWO_MATCHES};
-use assert_cmd::Command;
 use predicates::prelude::*;
 use std::path::PathBuf;
 

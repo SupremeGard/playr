@@ -3,7 +3,6 @@
 //! text/JSON doctor reports.
 
 use super::common::{binary_server, find_on_path, logging_player, playr, script};
-use assert_cmd::Command;
 use predicates::prelude::*;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;

@@ -3,7 +3,6 @@
 //! outdated heal-and-retry path shared with `--pipe`.
 
 use super::common::{binary_server, find_on_path, playr, script};
-use assert_cmd::Command;
 use predicates::prelude::*;
 use std::fs;
 use std::path::{Path, PathBuf};
