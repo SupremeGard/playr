@@ -1160,6 +1160,26 @@ mod tests {
     }
 
     #[test]
+    fn two_titles_cannot_share_drag_state() {
+        // #87: drag state lives in each PlayerUiState's own slot, never
+        // a title-keyed global, so one title's drag cannot leak into
+        // (or be mutated through) another title's player.
+        let mut a = PlayerUiState::new("Film A");
+        let mut b = PlayerUiState::new("Film B");
+        let outcome = reduce_seek_drag(&mut a.seek_drag, SeekDragEvent::Down(Some(0.5)), 120.0);
+        assert_eq!(outcome, SeekDragOutcome::Seek(60.0));
+        assert!(a.seek_drag.is_some());
+        assert_eq!(b.seek_drag, None);
+        let a_drag = a.seek_drag;
+        assert_eq!(
+            reduce_seek_drag(&mut b.seek_drag, SeekDragEvent::Move(Some(0.75)), 120.0),
+            SeekDragOutcome::None
+        );
+        assert_eq!(b.seek_drag, None);
+        assert_eq!(a.seek_drag, a_drag);
+    }
+
+    #[test]
     fn drag_down_seeks_immediately_and_starts_the_drag() {
         let mut active = None;
         let outcome = reduce_seek_drag(&mut active, SeekDragEvent::Down(Some(0.5)), 120.0);
