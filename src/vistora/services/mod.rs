@@ -10,10 +10,9 @@ pub(crate) mod catalog;
 pub(crate) mod collections_service;
 pub(crate) mod command_palette;
 pub(crate) mod diagnostics_service;
-pub(crate) mod episode_service;
 pub(crate) mod error;
 pub(crate) mod history_service;
-pub(crate) mod library_service;
+pub(crate) mod library;
 #[cfg_attr(
     not(test),
     allow(
@@ -21,7 +20,7 @@ pub(crate) mod library_service;
         reason = "unit tests name the index as services::library_index"
     )
 )]
-pub(crate) use library_service::index as library_index;
+pub(crate) use library::library_service::index as library_index;
 pub(crate) mod metadata_service;
 pub(crate) mod playback_decision;
 pub(crate) mod playback_service;
@@ -42,6 +41,8 @@ pub(crate) use catalog::catalog_service;
 pub(crate) use catalog::query_translation;
 pub(crate) use catalog::search_recents;
 pub(crate) use catalog::search_service;
+pub(crate) use library::episode_service;
+pub(crate) use library::library_service;
 pub(crate) mod dto;
 pub(crate) mod store;
 #[cfg(test)]
