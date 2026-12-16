@@ -52,6 +52,22 @@ impl PinGateState {
         Some(secs)
     }
 
+    /// Gate one PIN submit (#84: the busy/throttle preamble moved
+    /// from the shell's `submit_pin_gate`). `Ready` marks the
+    /// verification in flight (clearing any stale message) exactly
+    /// as the shell did after reading the guess; `Throttled`
+    /// states the wait via [`Self::throttled_message`].
+    pub(crate) fn begin_submit(&mut self, now: Instant) -> PinSubmitGate {
+        if self.corrupt || self.verifying {
+            return PinSubmitGate::Busy;
+        }
+        if self.throttled_message(now).is_some() {
+            return PinSubmitGate::Throttled;
+        }
+        self.begin_verifying();
+        PinSubmitGate::Ready(self.slug.clone())
+    }
+
     /// Mark a background verification in flight and clear any stale
     /// gate message (issue #58).
     pub(crate) fn begin_verifying(&mut self) {
@@ -275,6 +291,32 @@ pub(crate) struct ProfilesState {
     pub(crate) profile_pin_confirm: Entity<InputState>,
     /// Pending PIN-panel target slug.
     pub(crate) profile_pin_target: Option<String>,
+    /// Display-moderation policy captured once at boot (issue #83;
+    /// #84: moved from a standalone `VistoraView` field — every
+    /// load/filter path already threads profile state).
+    pub(crate) visibility: visibility_service::VisibilityPolicy,
+}
+
+/// Outcome of [`PinGateState::begin_submit`] (#84).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum PinSubmitGate {
+    /// Corrupt gate or a verification already in flight: silent.
+    Busy,
+    /// Throttle backoff running (message stated): the shell clears
+    /// the refused guess and notifies.
+    Throttled,
+    /// Submit approved: verifying is marked and the slug is the
+    /// gated profile to verify against.
+    Ready(String),
+}
+
+/// Which service operation the Settings PIN panel needs (#84).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PinPanelOp {
+    /// Set (unprotected) or reset (corrupt): both are `set_pin`.
+    Set,
+    /// Change for a protected profile (current PIN required).
+    Change,
 }
 
 impl ProfilesState {
@@ -432,6 +474,40 @@ impl ProfilesState {
 
     /// Apply a freshly listed profile set (issue #84): replace the
     /// listed profiles and the ignored-entry count.
+    /// Whether the boot PIN gate is up (#84: the repeated
+    /// `pin_gate.is_some()` guard, named once).
+    pub(crate) const fn pin_locked(&self) -> bool {
+        self.pin_gate.is_some()
+    }
+
+    /// Whether boot failed closed (#84).
+    pub(crate) const fn boot_blocked(&self) -> bool {
+        self.profile_boot_error.is_some()
+    }
+
+    /// Whether profile state may neither load nor persist: PIN
+    /// locked or boot-blocked (#84: the repeated combined guard).
+    pub(crate) const fn writes_blocked(&self) -> bool {
+        self.pin_locked() || self.boot_blocked()
+    }
+
+    /// Which PIN-panel operation `slug` needs (#84: the status
+    /// lookup moved from the shell's `apply_profile_pin`).
+    /// Protected profiles change (current PIN required); every
+    /// other status — unprotected, corrupt, or a stale/unknown
+    /// slug — sets/resets, guarded again inside the service.
+    pub(crate) fn pin_panel_op(&self, slug: &str) -> PinPanelOp {
+        match self
+            .profiles
+            .iter()
+            .find(|profile| profile.slug == slug)
+            .map(|profile| profile.pin_status)
+        {
+            Some(PinStatus::Protected) => PinPanelOp::Change,
+            _ => PinPanelOp::Set,
+        }
+    }
+
     pub(crate) fn apply_profile_list(&mut self, list: profile_service::ProfileList) {
         self.profiles = list.profiles;
         self.profiles_ignored = list.ignored_entries;
@@ -823,6 +899,41 @@ mod tests {
     }
 
     #[test]
+    fn pin_gate_begin_submit_busy_throttled_then_ready() {
+        let now = Instant::now();
+        // Corrupt and verifying gates refuse silently (no message).
+        let mut gate = pin_gate_fixture();
+        gate.corrupt = true;
+        assert_eq!(gate.begin_submit(now), PinSubmitGate::Busy);
+        let mut gate = pin_gate_fixture();
+        gate.verifying = true;
+        assert_eq!(gate.begin_submit(now), PinSubmitGate::Busy);
+
+        // Throttled: refused with the wait stated, not verifying.
+        let mut gate = pin_gate_fixture();
+        gate.throttle.record_failure(now);
+        assert_eq!(gate.begin_submit(now), PinSubmitGate::Throttled);
+        assert!(!gate.verifying, "a throttled submit never verifies");
+        assert!(gate.message.is_some(), "the wait is stated");
+
+        // Ready: verifying marked, stale message cleared, slug out.
+        let mut gate = pin_gate_fixture();
+        gate.message = Some("stale".to_string());
+        assert_eq!(
+            gate.begin_submit(now),
+            PinSubmitGate::Ready("alice".to_string()),
+            "a ready submit hands back the gated slug"
+        );
+        assert!(gate.verifying, "a ready submit marks verifying");
+        assert_eq!(gate.message, None, "a ready submit clears stale messages");
+        assert_eq!(
+            gate.begin_submit(now),
+            PinSubmitGate::Busy,
+            "a second submit while verifying is busy"
+        );
+    }
+
+    #[test]
     fn pin_gate_begin_verifying_sets_flag_and_clears_message() {
         let mut gate = pin_gate_fixture();
         gate.message = Some("stale".to_string());
@@ -971,7 +1082,49 @@ mod tests {
             profile_pin_new,
             profile_pin_confirm,
             profile_pin_target: None,
+            visibility: super::visibility_service::VisibilityPolicy::new(
+                super::visibility_service::Visibility::Enforce,
+            ),
         }
+    }
+
+    #[cfg(feature = "vistora-tests")]
+    #[gpui_kit::test]
+    fn profiles_guards_and_pin_panel_op(cx: &mut gpui_kit::TestAppContext) {
+        let mut state = profiles_state_fixture(cx);
+        assert!(!state.pin_locked(), "no gate: not locked");
+        assert!(!state.boot_blocked(), "no boot error: not blocked");
+        assert!(!state.writes_blocked(), "ready state writes freely");
+
+        state.pin_gate = Some(pin_gate_fixture());
+        assert!(state.pin_locked(), "a gate up means locked");
+        assert!(state.writes_blocked(), "locked blocks writes");
+
+        state.pin_gate = None;
+        state.profile_boot_error = Some("blocked".to_string());
+        assert!(!state.pin_locked(), "boot error alone is not a lock");
+        assert!(state.boot_blocked(), "boot error means blocked");
+        assert!(state.writes_blocked(), "boot-blocked blocks writes");
+
+        // PIN panel op: protected changes; everything else sets.
+        let mut protected = super::Profile::new("alice");
+        protected.pin_status = super::PinStatus::Protected;
+        state.profiles = vec![protected, super::Profile::new("bob")];
+        assert_eq!(
+            state.pin_panel_op("alice"),
+            super::PinPanelOp::Change,
+            "a protected profile needs a change (current PIN)"
+        );
+        assert_eq!(
+            state.pin_panel_op("bob"),
+            super::PinPanelOp::Set,
+            "an unprotected profile sets"
+        );
+        assert_eq!(
+            state.pin_panel_op("ghost"),
+            super::PinPanelOp::Set,
+            "an unknown slug sets (the service re-guards)"
+        );
     }
 
     #[cfg(feature = "vistora-tests")]

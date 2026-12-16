@@ -51,7 +51,7 @@ use super::player_ui_state::{
     next_subtitle_offset, next_subtitle_size, percent_seek_target, reduce_seek_drag,
     seek_controls_enabled, volume_after_step,
 };
-use super::profiles_state::{BootPlan, ProfilesState};
+use super::profiles_state::{BootPlan, PinPanelOp, PinSubmitGate, ProfilesState};
 use super::search_state::{
     SearchApplied, SearchSubmitPlan, ShellSearchState, plan_search_submit, run_title_search,
     visible_indexed_outcome,
@@ -71,7 +71,7 @@ use super::services::playback_decision::{
     CompatStatus, Decision, FallbackReason, PlaybackMode, assess, decide,
 };
 use super::services::playback_service::{PlayRequest, PlaybackEvent};
-use super::services::profile_service::{self, Avatar, PinStatus, PinVerify, Profile};
+use super::services::profile_service::{self, Avatar, PinVerify, Profile};
 use super::services::ratings_service::{self, RatingValue};
 use super::services::remux_service;
 use super::services::search_recents;
@@ -353,10 +353,6 @@ pub struct VistoraView {
     /// verbatim from this view; GPUI-spawning profile/PIN
     /// methods stay on the shell for now).
     pub(crate) profiles_ctl: ProfilesState,
-    /// Display-moderation policy captured once at construction
-    /// (issue #83): every list/play gate in the shell reads
-    /// this copy instead of re-reading the environment.
-    visibility: visibility_service::VisibilityPolicy,
 }
 
 /// Consecutive empty player polls (at ~700ms each) after which a
@@ -1289,8 +1285,8 @@ impl VistoraView {
                 profile_pin_new: profile_inputs.pin_new,
                 profile_pin_confirm: profile_inputs.pin_confirm,
                 profile_pin_target: None,
+                visibility,
             },
-            visibility,
         };
         // Issue #61: seed the search-within field from the restored
         // filter set's query (`set_value` emits no `Change`, so the
@@ -1338,10 +1334,10 @@ impl VistoraView {
     }
 
     fn load_trending(&mut self, cx: &mut Context<Self>) {
-        if self.profiles_ctl.pin_gate.is_some() {
+        if self.profiles_ctl.pin_locked() {
             return; // issue #58: locked profiles load nothing
         }
-        let visibility = self.visibility;
+        let visibility = self.profiles_ctl.visibility;
         // Boot-blocked (no ctx) mirrors `load_library`: fall back to
         // the default-profile ctx at the boot-captured root so the
         // TMDB key read uses the same paths (issue #85).
@@ -1453,7 +1449,7 @@ impl VistoraView {
         };
         let source = self.explore_ctl.explore_source;
         let media_types = source.tmdb_media_types(self.explore_ctl.catalog_filters.kind);
-        let visibility = self.visibility;
+        let visibility = self.profiles_ctl.visibility;
         let task = cx.spawn(async move |this, cx| {
             let result = cx
                 .background_spawn(async move {
@@ -1505,7 +1501,7 @@ impl VistoraView {
     }
 
     fn load_diagnostics(&mut self, cx: &mut Context<Self>) {
-        if self.profiles_ctl.pin_gate.is_some() {
+        if self.profiles_ctl.pin_locked() {
             return; // issue #58: locked profiles load nothing
         }
         let player = self.settings_ctl.settings.player.clone();
@@ -1563,7 +1559,7 @@ impl VistoraView {
     }
 
     fn load_history(&mut self, cx: &mut Context<Self>) {
-        if self.profiles_ctl.profile_boot_error.is_some() || self.profiles_ctl.pin_gate.is_some() {
+        if self.profiles_ctl.writes_blocked() {
             // Issue #51: a blocked boot loads no profile history.
             // Issue #58: a PIN-locked profile loads none either.
             self.history_ctl.history_state = LoadState::Ready;
@@ -1574,7 +1570,7 @@ impl VistoraView {
         let Some(ctx) = self.profile_ctx().cloned() else {
             return;
         };
-        let visibility = self.visibility;
+        let visibility = self.profiles_ctl.visibility;
         let task = cx.spawn(async move |this, cx| {
             let items = cx
                 .background_spawn(async move {
@@ -1603,7 +1599,7 @@ impl VistoraView {
     }
 
     fn load_library(&mut self, cx: &mut Context<Self>) {
-        if self.profiles_ctl.pin_gate.is_some() {
+        if self.profiles_ctl.pin_locked() {
             // Issue #58: a PIN-locked profile loads nothing (the gate
             // surface replaces the shell, so this is defense in depth).
             // This guard also covers the library index: no index file
@@ -1616,7 +1612,7 @@ impl VistoraView {
         // task and the page's scanning state identically.
         let (generation, cancel) = self.library_ctl.begin_scan();
         let settings_dirs = self.settings_ctl.settings.library_dirs.clone();
-        let visibility = self.visibility;
+        let visibility = self.profiles_ctl.visibility;
         // Boot-blocked runs the library load with the tolerant
         // default profile as today; `ctx` is `None` only there
         // (valid named/boot-resolved profiles carry their slug
@@ -1709,7 +1705,7 @@ impl VistoraView {
     /// (issue #62), like the filter-set persistence: behind the PIN
     /// gate / boot block this writes nothing at all.
     fn persist_hash_duplicates_setting(&mut self) {
-        if self.profiles_ctl.pin_gate.is_some() || self.profiles_ctl.profile_boot_error.is_some() {
+        if self.profiles_ctl.writes_blocked() {
             return;
         }
         self.save_player_settings_quiet();
@@ -1718,7 +1714,7 @@ impl VistoraView {
     /// Toggle the Library page between the poster grid and the
     /// Duplicates view (issue #62). Session-only view state.
     fn toggle_duplicate_view(&mut self, cx: &mut Context<Self>) {
-        if self.profiles_ctl.pin_gate.is_some() {
+        if self.profiles_ctl.pin_locked() {
             return;
         }
         self.library_ctl.toggle_duplicate_view();
@@ -1732,7 +1728,7 @@ impl VistoraView {
     /// bumps the job generation (stale completions become no-ops),
     /// and cancels any running job.
     fn toggle_hash_duplicates(&mut self, cx: &mut Context<Self>) {
-        if self.profiles_ctl.pin_gate.is_some() || self.profiles_ctl.profile_boot_error.is_some() {
+        if self.profiles_ctl.writes_blocked() {
             return;
         }
         self.settings_ctl.settings.hash_duplicates = !self.settings_ctl.settings.hash_duplicates;
@@ -1778,8 +1774,7 @@ impl VistoraView {
         // The refusal chain lives on the controller (#84); the
         // shell only states a message refusal and notifies.
         let targets = match self.library_ctl.hash_start(HashStartGate {
-            locked: self.profiles_ctl.pin_gate.is_some()
-                || self.profiles_ctl.profile_boot_error.is_some(),
+            locked: self.profiles_ctl.pin_locked() || self.profiles_ctl.boot_blocked(),
             opted_in: self.settings_ctl.settings.hash_duplicates,
             playback_active: self.player_ctl.player_webview.is_some(),
         }) {
@@ -1866,7 +1861,7 @@ impl VistoraView {
     /// still updates): a search must never fail because its history
     /// could not be written.
     fn record_recent_search(&mut self, query: &str, explicit: bool) {
-        if self.profiles_ctl.profile_boot_error.is_some() || self.profiles_ctl.pin_gate.is_some() {
+        if self.profiles_ctl.writes_blocked() {
             return; // issue #51/#58: blocked/locked boot persists no recents
         }
         if !self.search_ctl.record_explicit(query, explicit) {
@@ -1885,7 +1880,7 @@ impl VistoraView {
     /// blocked/locked-boot guard as recording: nothing persists while
     /// the profile is booting blocked or PIN-locked.
     fn clear_recent_searches(&mut self, cx: &mut Context<Self>) {
-        if self.profiles_ctl.profile_boot_error.is_some() || self.profiles_ctl.pin_gate.is_some() {
+        if self.profiles_ctl.writes_blocked() {
             return; // issue #51/#58: blocked/locked boot persists no recents
         }
         if !self.search_ctl.clear_recents() {
@@ -1938,7 +1933,7 @@ impl VistoraView {
     /// the recents list; debounced auto-searches pass `false`
     /// (issue #64).
     fn submit_search(&mut self, raw: &str, explicit: bool, cx: &mut Context<Self>) {
-        if self.profiles_ctl.pin_gate.is_some() {
+        if self.profiles_ctl.pin_locked() {
             return; // issue #58: the gate surface owns the shell while locked
         }
         // Trim/classify plan lives on the search controller (#84).
@@ -1992,7 +1987,7 @@ impl VistoraView {
 
         let quality_cap = self.settings_ctl.settings.quality_cap;
         let settings_dirs = self.settings_ctl.settings.library_dirs.clone();
-        let safe_filter = self.visibility.safe_filter();
+        let safe_filter = self.profiles_ctl.visibility.safe_filter();
         let task = cx.spawn(async move |this, cx| {
             let query_for_search = query.clone();
             let result = cx
@@ -2127,7 +2122,7 @@ impl VistoraView {
     }
 
     fn toggle_watchlist(&mut self, media: &MediaRef, cx: &mut Context<Self>) {
-        if self.profiles_ctl.pin_gate.is_some() {
+        if self.profiles_ctl.pin_locked() {
             cx.notify();
             return; // issue #58: locked profiles persist nothing
         }
@@ -2154,7 +2149,7 @@ impl VistoraView {
                 self.watchlist_ctl
                     .replace_watchlist(visibility_service::visible_watchlist_items(
                         watchlist_service::list(&ctx),
-                        self.visibility,
+                        self.profiles_ctl.visibility,
                     ));
                 self.set_status(
                     if self
@@ -2182,7 +2177,7 @@ impl VistoraView {
         self.collections_ctl
             .apply_ratings(visibility_service::visible_rating_items(
                 ratings_service::list(ctx),
-                self.visibility,
+                self.profiles_ctl.visibility,
             ));
     }
 
@@ -2191,7 +2186,7 @@ impl VistoraView {
     /// boot-guards mirror `toggle_watchlist`: while locked or
     /// boot-blocked, nothing loads or persists.
     fn rate_media(&mut self, media: &MediaRef, value: RatingValue, cx: &mut Context<Self>) {
-        if self.profiles_ctl.pin_gate.is_some() {
+        if self.profiles_ctl.pin_locked() {
             self.set_status("Unlock the profile PIN first");
             cx.notify();
             return; // issue #58: locked profiles persist nothing
@@ -2259,7 +2254,7 @@ impl VistoraView {
     /// #59); empty without touching the pools when there are no
     /// collections. Callers invoke it lazily only on Home/Library arms (#82).
     fn collection_summaries_now(&self) -> Vec<CollectionSummary> {
-        let visibility = self.visibility;
+        let visibility = self.profiles_ctl.visibility;
         if self.collections_ctl.collections.is_empty() {
             return Vec::new();
         }
@@ -2300,7 +2295,7 @@ impl VistoraView {
     fn reload_collections(&mut self, ctx: &ProfileContext) {
         let collections = visibility_service::visible_collections(
             collections_service::list(ctx),
-            self.visibility,
+            self.profiles_ctl.visibility,
         );
         self.collections_ctl.replace_collections(collections);
     }
@@ -2321,7 +2316,7 @@ impl VistoraView {
     ) {
         use collections_service::MoveDirection;
         use components::collections::CollectionAction;
-        if self.profiles_ctl.pin_gate.is_some() {
+        if self.profiles_ctl.pin_locked() {
             self.set_status("Unlock the profile PIN first");
             cx.notify();
             return; // issue #58: locked profiles persist nothing
@@ -2539,6 +2534,20 @@ impl VistoraView {
         }
     }
 
+    /// Whether the moderation play-path gate refuses `media`
+    /// (issue #83, #84: extracted so `play_media` stays in budget):
+    /// only an `Allow` verdict passes (blocked and uncertain both
+    /// refuse), and the safe filter can only be lifted by the admin
+    /// env override — never by a user setting. For Title targets
+    /// the target text is the title itself.
+    fn play_path_blocked(&self, media: &MediaRef, target: &str) -> bool {
+        !self.profiles_ctl.visibility.play_path_allowed(
+            &media.title,
+            target,
+            Some(&media.source_label),
+        )
+    }
+
     /// Playback Manager entry point: route one Play request by mode
     /// (`settings.playback_mode`, Track B; the legacy
     /// `embedded_player` bool is only its mirror now) and target kind,
@@ -2554,7 +2563,7 @@ impl VistoraView {
         reason = "one linear play dispatch: gates, then external/serve/embedded routing"
     )]
     fn play_media(&mut self, media: &MediaRef, window: &mut Window, cx: &mut Context<Self>) {
-        if self.profiles_ctl.pin_gate.is_some() {
+        if self.profiles_ctl.pin_locked() {
             cx.notify();
             return; // issue #58: nothing plays from a locked profile
         }
@@ -2573,10 +2582,7 @@ impl VistoraView {
         // refuse), and the safe filter can only be lifted by the admin
         // env override — never by a user setting. For Title targets
         // the target text is the title itself.
-        if !self
-            .visibility
-            .play_path_allowed(&media.title, &target, Some(&media.source_label))
-        {
+        if self.play_path_blocked(media, &target) {
             self.set_status_error(format!("Blocked by adult-content filter: {}", media.title));
             cx.notify();
             return;
@@ -2753,7 +2759,7 @@ impl VistoraView {
         let subtitle_lang = self.settings_ctl.settings.subtitle_lang.clone();
         // The safe filter is no longer user-disableable: only the
         // admin env override lifts it (settings are ignored here).
-        let allow_adult = self.visibility.allow_adult();
+        let allow_adult = self.profiles_ctl.visibility.allow_adult();
         self.begin_serve(
             media,
             cx,
@@ -3540,7 +3546,7 @@ impl VistoraView {
     }
 
     fn record_facts_inner(&mut self, cx: &mut Context<Self>, superseding: bool) {
-        if self.profiles_ctl.profile_boot_error.is_some() {
+        if self.profiles_ctl.boot_blocked() {
             return;
         }
         if !self.player_ctl.is_recordable(superseding) {
@@ -3579,7 +3585,7 @@ impl VistoraView {
     /// Save the in-memory settings, logging (never surfacing) a
     /// failure: playback-pref persistence must not interrupt play.
     fn save_player_settings_quiet(&self) {
-        if self.profiles_ctl.profile_boot_error.is_some() {
+        if self.profiles_ctl.boot_blocked() {
             return; // issue #51: blocked boot writes no settings
         }
         let Some(ctx) = self.profile_ctx().cloned() else {
@@ -3646,7 +3652,7 @@ impl VistoraView {
     /// boot-blocked this writes nothing at all (issue #58/#51):
     /// no filter state persists behind the gate.
     fn persist_catalog_filters(&mut self) {
-        if self.profiles_ctl.pin_gate.is_some() || self.profiles_ctl.profile_boot_error.is_some() {
+        if self.profiles_ctl.writes_blocked() {
             return;
         }
         self.settings_ctl
@@ -3657,7 +3663,7 @@ impl VistoraView {
     /// Save `filters` as a named preset in settings (issue #61),
     /// guarded exactly like [`persist_catalog_filters`](Self::persist_catalog_filters).
     fn persist_filter_preset(&mut self, name: &str, filters: CatalogFilters) {
-        if self.profiles_ctl.pin_gate.is_some() || self.profiles_ctl.profile_boot_error.is_some() {
+        if self.profiles_ctl.writes_blocked() {
             return;
         }
         if self.settings_ctl.apply_filter_preset(name, filters) {
@@ -3668,7 +3674,7 @@ impl VistoraView {
     /// Delete a named preset from settings (issue #61), guarded
     /// exactly like [`persist_catalog_filters`](Self::persist_catalog_filters).
     fn remove_filter_preset_by_name(&mut self, name: &str) {
-        if self.profiles_ctl.pin_gate.is_some() || self.profiles_ctl.profile_boot_error.is_some() {
+        if self.profiles_ctl.writes_blocked() {
             return;
         }
         if remove_filter_preset(&mut self.settings_ctl.settings.filter_presets, name) {
@@ -4735,7 +4741,7 @@ impl VistoraView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.profiles_ctl.pin_gate.is_some()
+        if self.profiles_ctl.pin_locked()
             || self.palette_ctl.palette.is_open()
             || !matches!(self.page, Page::Player)
         {
@@ -4867,7 +4873,7 @@ impl VistoraView {
     /// Search keeps a live session in the mini-player (issue #34); only a
     /// session with no WebView to mini-mount is closed, exactly as before.
     fn focus_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.profiles_ctl.pin_gate.is_some() {
+        if self.profiles_ctl.pin_locked() {
             return; // issue #58: no shell surface is reachable while locked
         }
         if navigation_away_should_close_player(
@@ -4886,7 +4892,7 @@ impl VistoraView {
     /// (issue #34): with a live WebView session the session stays mounted
     /// as the mini-player; without one, navigation closes it as before.
     fn navigate_to_page(&mut self, page: Page, cx: &mut Context<Self>) {
-        if self.profiles_ctl.pin_gate.is_some() {
+        if self.profiles_ctl.pin_locked() {
             return; // issue #58: sidebar/palette navigation stays locked
         }
         if navigation_away_should_close_player(self.player_ctl.player_webview.is_some(), page) {
@@ -4914,7 +4920,7 @@ impl VistoraView {
     /// the filter field, and focus it. The panel renders as a row in the
     /// root column (see `Render`), outside every WebView rect.
     fn open_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.profiles_ctl.pin_gate.is_some() || self.palette_ctl.palette.is_open() {
+        if self.profiles_ctl.pin_locked() || self.palette_ctl.palette.is_open() {
             return; // issue #58: the palette cannot open over the gate
         }
         self.palette_ctl.rebuild_commands(&self.history_ctl.history);
@@ -5034,7 +5040,7 @@ impl VistoraView {
     /// Record a run command id in the bounded recents (best-effort save,
     /// mirroring `record_recent_search`).
     fn record_recent_command(&mut self, id: &str) {
-        if self.profiles_ctl.profile_boot_error.is_some() {
+        if self.profiles_ctl.boot_blocked() {
             return; // issue #51: blocked boot persists no recents
         }
         if !self.palette_ctl.record_recent(id) {
@@ -5455,7 +5461,7 @@ impl VistoraView {
                 collection,
                 &self.collection_pool_index(),
                 &self.watchlist_ctl.watchlist,
-                self.visibility,
+                self.profiles_ctl.visibility,
             )
         });
         pages::collection::render(
@@ -5504,7 +5510,7 @@ impl VistoraView {
         };
         // Issue #65: the recommender's self-moderation guard gets
         // the same display policy every other row uses.
-        let visibility_policy = self.visibility;
+        let visibility_policy = self.profiles_ctl.visibility;
         match self.page {
             Page::Home => {
                 // Issue #80 B7g: Home's metrics strip reads the same
@@ -6205,40 +6211,25 @@ impl VistoraView {
     /// runs synchronously on this explicit user action — the throttle
     /// above is what keeps repeated hashing off the UI thread.
     fn submit_pin_gate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        {
-            let Some(gate) = &self.profiles_ctl.pin_gate else {
+        // Busy/throttle/ready gating lives on the PIN gate (#84);
+        // the shell owns reading + clearing the guess field.
+        let slug = {
+            let Some(gate) = &mut self.profiles_ctl.pin_gate else {
                 return;
             };
-            if gate.corrupt || gate.verifying {
-                return; // nothing can verify against a corrupt block; one
-                // verification at a time (issue #58 follow-up)
+            match gate.begin_submit(Instant::now()) {
+                PinSubmitGate::Busy => return,
+                PinSubmitGate::Throttled => {
+                    // Never leave a refused guess sitting in the field.
+                    Self::clear_input(&self.profiles_ctl.pin_gate_input.clone(), window, cx);
+                    cx.notify();
+                    return;
+                }
+                PinSubmitGate::Ready(slug) => slug,
             }
-        }
-        let now = Instant::now();
-        if self
-            .profiles_ctl
-            .pin_gate
-            .as_mut()
-            .is_some_and(|gate| gate.throttled_message(now).is_some())
-        {
-            // Never leave a refused guess sitting in the field.
-            Self::clear_input(&self.profiles_ctl.pin_gate_input.clone(), window, cx);
-            cx.notify();
-            return;
-        }
-        let Some(slug) = self
-            .profiles_ctl
-            .pin_gate
-            .as_ref()
-            .map(|gate| gate.slug.clone())
-        else {
-            return;
         };
         let pin = Self::raw_input_value(&self.profiles_ctl.pin_gate_input.clone(), cx);
         Self::clear_input(&self.profiles_ctl.pin_gate_input.clone(), window, cx);
-        if let Some(gate) = &mut self.profiles_ctl.pin_gate {
-            gate.begin_verifying();
-        }
         cx.notify();
         // Verify off the UI thread (issue #58 follow-up): Argon2id
         // costs ~10^2 ms by design and must not hitch the GPUI thread.
@@ -6328,21 +6319,21 @@ impl VistoraView {
             self.watchlist_ctl
                 .replace_watchlist(visibility_service::visible_watchlist_items(
                     watchlist_service::list(&ctx),
-                    self.visibility,
+                    self.profiles_ctl.visibility,
                 ));
             // Issue #65: ratings load only now that the PIN gate is
             // cleared (the gate was taken above), like the watchlist.
             self.collections_ctl
                 .apply_ratings(visibility_service::visible_rating_items(
                     ratings_service::list(&ctx),
-                    self.visibility,
+                    self.profiles_ctl.visibility,
                 ));
             // Issue #59: collections load only now that the PIN gate is
             // cleared (the gate was taken above), like the watchlist.
             self.collections_ctl
                 .replace_collections(visibility_service::visible_collections(
                     collections_service::list(&ctx),
-                    self.visibility,
+                    self.profiles_ctl.visibility,
                 ));
         }
         self.load_history(cx);
@@ -6401,22 +6392,17 @@ impl VistoraView {
             cx.notify();
             return;
         }
-        let status = self
-            .profiles_ctl
-            .profiles
-            .iter()
-            .find(|profile| profile.slug == slug)
-            .map(|profile| profile.pin_status);
+        // Set/change selection lives on the controller (#84);
+        // unprotected sets, corrupt resets — both `set_pin`, still
+        // guarded inside the service.
         let root = self.profiles_ctl.state_root.as_deref();
-        let result = match status {
-            Some(PinStatus::Protected) => {
+        let result = match self.profiles_ctl.pin_panel_op(&slug) {
+            PinPanelOp::Change => {
                 let current =
                     Self::raw_input_value(&self.profiles_ctl.profile_pin_current.clone(), cx);
                 profile_service::change_pin(root, &slug, &current, &new_pin)
             }
-            // Unprotected sets, corrupt resets — both are `set_pin`;
-            // a stale status is still guarded inside the service.
-            _ => profile_service::set_pin(self.profiles_ctl.state_root.as_deref(), &slug, &new_pin),
+            PinPanelOp::Set => profile_service::set_pin(root, &slug, &new_pin),
         };
         let cleared = result.is_ok();
         self.finish_pin_panel_op(result, "PIN updated for");
@@ -6457,7 +6443,7 @@ impl VistoraView {
             cx.notify();
             return;
         }
-        if self.profiles_ctl.pin_gate.is_some() {
+        if self.profiles_ctl.pin_locked() {
             // Issue #58: the gate surface replaces the shell while
             // locked, so profile actions are unreachable — defense in
             // depth, mirroring the boot-error refusal above.
@@ -6512,7 +6498,7 @@ impl VistoraView {
             cx.notify();
             return;
         }
-        if self.profiles_ctl.pin_gate.is_some() {
+        if self.profiles_ctl.pin_locked() {
             self.settings_ctl.storage_message = Some("Unlock the profile PIN first".to_string());
             cx.notify();
             return;
@@ -6638,7 +6624,7 @@ impl VistoraView {
                         view.watchlist_ctl.replace_watchlist(
                             visibility_service::visible_watchlist_items(
                                 watchlist_service::list(&ctx),
-                                view.visibility,
+                                view.profiles_ctl.visibility,
                             ),
                         );
                     }
@@ -6741,7 +6727,7 @@ impl VistoraView {
             cx.notify();
             return;
         }
-        if self.profiles_ctl.pin_gate.is_some() {
+        if self.profiles_ctl.pin_locked() {
             self.set_status("Unlock the profile PIN first");
             cx.notify();
             return; // issue #58: a locked profile writes nothing
@@ -6864,7 +6850,7 @@ impl Render for VistoraView {
         // Issue #58 PIN gate: while locked, the gate surface below is the
         // only child — header/sidebar/content/mini-player are all
         // suppressed, and the page content is not even built.
-        let pin_gate_active = self.profiles_ctl.pin_gate.is_some();
+        let pin_gate_active = self.profiles_ctl.pin_locked();
         let show_mini_player = !pin_gate_active
             && mini_player_should_show(self.player_ctl.player_webview.is_some(), self.page);
         let status_to_show = if fullscreen_player || pin_gate_active {
