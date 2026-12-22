@@ -74,7 +74,7 @@ pub(super) fn play_inner(ytdlp: &mut YtDlp, input: &PlayTarget<'_>) -> Result<Op
         }
         let dir = cli.to.clone().unwrap_or_else(|| PathBuf::from("."));
         if !cli.dry_run {
-            fs::create_dir_all(&dir).map_err(|source| Error::TempDir {
+            fs::create_dir_all(&dir).map_err(|source| Error::Directory {
                 path: dir.clone(),
                 source,
             })?;

@@ -394,6 +394,16 @@ pub enum Error {
         source: std::io::Error,
     },
 
+    /// A non-temporary directory needed for state, downloads, or cache could not be created.
+    #[error("directory {path}: {source}")]
+    Directory {
+        /// Directory involved.
+        path: PathBuf,
+        /// Underlying I/O error.
+        #[source]
+        source: std::io::Error,
+    },
+
     /// A backup file is corrupt, has the wrong app/version, has a
     /// malformed section, or an import would overwrite an existing
     /// state file without `--force`. Nothing was written. This is a
@@ -483,6 +493,7 @@ impl Error {
             | Self::ToolDownloadFailed { .. }
             | Self::ToolChecksumMismatch { .. }
             | Self::TempDir { .. }
+            | Self::Directory { .. }
             | Self::StateInUse { .. }
             | Self::Io(_) => ErrorClass::Runtime,
         }

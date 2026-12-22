@@ -134,7 +134,7 @@ pub fn save(path: &Path, history: &History) -> Result<()> {
     if let Some(parent) = path.parent()
         && !parent.as_os_str().is_empty()
     {
-        fs::create_dir_all(parent).map_err(|source| Error::TempDir {
+        fs::create_dir_all(parent).map_err(|source| Error::Directory {
             path: parent.to_path_buf(),
             source,
         })?;

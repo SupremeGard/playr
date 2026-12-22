@@ -123,7 +123,7 @@ pub(super) fn create_runtime_and_dir(
         })?;
     let handle = runtime.handle().clone();
     let dir = session_dir(infohash);
-    std::fs::create_dir_all(&dir).map_err(|source| Error::TempDir {
+    std::fs::create_dir_all(&dir).map_err(|source| Error::Directory {
         path: dir.clone(),
         source,
     })?;

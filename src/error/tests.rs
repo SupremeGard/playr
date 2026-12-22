@@ -158,6 +158,10 @@ mod classification {
                 path: std::path::PathBuf::from("/tmp/x"),
                 source: std::io::Error::other("x"),
             },
+            Error::Directory {
+                path: std::path::PathBuf::from("/tmp/x"),
+                source: std::io::Error::other("x"),
+            },
             Error::StateInUse {
                 path: std::path::PathBuf::from("/tmp/x"),
             },
@@ -366,6 +370,17 @@ mod structured_variants {
             ExitCode::from(EXIT_USAGE)
         );
     }
+}
+
+#[test]
+fn directory_errors_report_path_and_runtime_failure() {
+    let error = Error::Directory {
+        path: std::path::PathBuf::from("/tmp/playr/state"),
+        source: std::io::Error::new(std::io::ErrorKind::PermissionDenied, "denied"),
+    };
+    assert_eq!(error.to_string(), "directory /tmp/playr/state: denied");
+    assert_eq!(error.exit_code(), ExitCode::from(EXIT_FAILURE));
+    assert!(!error.is_usage());
 }
 
 #[test]
