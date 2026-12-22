@@ -1,15 +1,26 @@
-//! Direct-play tests: player argv, yt-dlp argument forwarding,
-//! find-initiated plays (`find_plays_*`), and pipe-to-mpv
-//! capture. Tests whose main assertion is a listing or recorded
-//! history live in `find`/`history` instead.
-
 use super::common::{
-    SINTEL_FILES, TWO_MATCHES, X1337_DETAIL, X1337_LISTING, YTS_EMPTY, YTS_SINTEL, fake_catalog,
-    fake_search_server, logging_player, playr, script,
+    SINTEL_FILES, TWO_MATCHES, YTS_EMPTY, YTS_SINTEL, fake_catalog, fake_search_server,
+    fixture_server, logging_player, playr, playr_temp_dirs, script, script_file,
 };
 use predicates::prelude::*;
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+
+const MERGE_FETCH_SUCCESS: &str = "prev=\"\"\n\
+for a in \"$@\"; do if [ \"$prev\" = \"-o\" ]; then tmpl=\"$a\"; fi; prev=\"$a\"; done\n\
+out=$(printf %s \"$tmpl\" | sed 's/%(ext)s/mkv/')\n\
+printf x > \"$out\"\n\
+printf %s \"$out\"";
+
+fn merge_probe_script(dir: &Path, fetch_body: &str) -> PathBuf {
+    script(
+        dir,
+        "fake-ytdlp",
+        &format!(
+            "for a in \"$@\"; do if [ \"$a\" = \"-g\" ]; then echo https://cdn.example.com/v.mp4; echo https://cdn.example.com/a.m4a; exit 0; fi; done\n{fetch_body}"
+        ),
+    )
+}
 
 #[test]
 fn single_url_is_handed_to_the_player() {
@@ -219,7 +230,6 @@ fn find_plays_the_best_quality_file() {
             format!("{server_base}/advancedsearch.php"),
         )
         .env("PLAYR_ARCHIVE_METADATA", format!("{server_base}/metadata"))
-        .env("PLAYR_X1337_BASE", &server_base)
         .arg("--player")
         .arg(&player)
         .args(["find", "Sintel"])
@@ -237,10 +247,8 @@ fn find_plays_the_best_quality_file() {
 #[test]
 fn find_plays_a_yts_match_through_the_embedded_engine() {
     let dir = tempfile::tempdir().expect("tempdir");
-    let server_base = fake_search_server(dir.path(), YTS_SINTEL, "", "");
+    let server_base = fake_search_server(dir.path(), YTS_SINTEL);
 
-    // Dry-run: the best-ranked (1080p) YTS variant's magnet is handed
-    // to the embedded engine, which would serve it over localhost.
     playr()
         .env("PLAYR_KNABEN_URL", format!("{server_base}/v2/search"))
         .env(
@@ -252,7 +260,6 @@ fn find_plays_a_yts_match_through_the_embedded_engine() {
             format!("{server_base}/advancedsearch.php"),
         )
         .env("PLAYR_ARCHIVE_METADATA", format!("{server_base}/metadata"))
-        .env("PLAYR_X1337_BASE", &server_base)
         .arg("-n")
         .args(["find", "Sintel"])
         .assert()
@@ -263,11 +270,14 @@ fn find_plays_a_yts_match_through_the_embedded_engine() {
 }
 
 #[test]
-fn find_plays_a_1337x_match_through_the_embedded_engine() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    // YTS has nothing, so the 1337x Movies category search supplies the hit;
-    // its magnet is read from the detail page once chosen.
-    let server_base = fake_search_server(dir.path(), YTS_EMPTY, X1337_LISTING, X1337_DETAIL);
+fn find_plays_a_knaben_hash_only_match_through_the_embedded_engine() {
+    const KNABEN_SINTEL: &str = r#"{"hits":[{"title":"Sintel 2010 1080p BluRay x264","hash":"CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC","seeders":1234}]}"#;
+    let server_base = fixture_server(vec![
+        ("v2/search", KNABEN_SINTEL.to_string()),
+        ("list_movies", YTS_EMPTY.to_string()),
+        ("advancedsearch.php", TWO_MATCHES.to_string()),
+        ("/metadata/", SINTEL_FILES.to_string()),
+    ]);
 
     playr()
         .env("PLAYR_KNABEN_URL", format!("{server_base}/v2/search"))
@@ -280,14 +290,11 @@ fn find_plays_a_1337x_match_through_the_embedded_engine() {
             format!("{server_base}/advancedsearch.php"),
         )
         .env("PLAYR_ARCHIVE_METADATA", format!("{server_base}/metadata"))
-        .env("PLAYR_X1337_BASE", &server_base)
         .args(["find", "Sintel", "--list"])
         .assert()
         .success()
-        .stdout(predicate::str::contains("[1080p · 1337x · 1234 seeds]"));
+        .stdout(predicate::str::contains("[1080p · Knaben · 1234 seeds]"));
 
-    // Dry-run proves the detail-page magnet (entities decoded, dn
-    // "Sintel 2010") reached the embedded engine.
     playr()
         .env("PLAYR_KNABEN_URL", format!("{server_base}/v2/search"))
         .env(
@@ -299,7 +306,6 @@ fn find_plays_a_1337x_match_through_the_embedded_engine() {
             format!("{server_base}/advancedsearch.php"),
         )
         .env("PLAYR_ARCHIVE_METADATA", format!("{server_base}/metadata"))
-        .env("PLAYR_X1337_BASE", &server_base)
         .arg("-n")
         .args(["find", "Sintel"])
         .assert()
@@ -322,12 +328,8 @@ fn continue_with_pipe_and_mpv_prints_the_ipc_server_arg_in_dry_run() {
     .expect("seed history");
     let server_base = fake_catalog(dir.path(), TWO_MATCHES, SINTEL_FILES);
     let ytdlp = script(dir.path(), "fake-ytdlp", "printf 'media-bytes\\n'\nexit 0");
-    // Named *mpv so the bin-suffix sniff treats it as mpv.
     let player = script(dir.path(), "fake-mpv", "exit 0");
 
-    // Dry-run never starts the watcher, but the printed consumer
-    // still shows --start=3723 and --input-ipc-server=<socket> so the
-    // command a real run would execute is fully visible.
     playr()
         .env("XDG_STATE_HOME", &state)
         .env("PLAYR_KNABEN_URL", format!("{server_base}/v2/search"))
@@ -340,7 +342,6 @@ fn continue_with_pipe_and_mpv_prints_the_ipc_server_arg_in_dry_run() {
             format!("{server_base}/advancedsearch.php"),
         )
         .env("PLAYR_ARCHIVE_METADATA", format!("{server_base}/metadata"))
-        .env("PLAYR_X1337_BASE", &server_base)
         .arg("--ytdlp-bin")
         .arg(&ytdlp)
         .arg("--player")
@@ -357,11 +358,6 @@ fn continue_with_pipe_and_mpv_prints_the_ipc_server_arg_in_dry_run() {
         .stdout(predicate::str::contains("fake-mpv"));
 }
 
-/// A real (non-dry-run) `--pipe --continue` run against a python
-/// fake-mpv that speaks the IPC protocol: it receives
-/// `--start=3723`, reports final `time-pos` 4000 over the socket,
-/// and the run records 4000 (not the seeded 3723) in history.
-
 #[test]
 fn pipe_with_mpv_captures_the_final_position_into_history() {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -376,12 +372,9 @@ fn pipe_with_mpv_captures_the_final_position_into_history() {
     let server_base = fake_catalog(dir.path(), TWO_MATCHES, SINTEL_FILES);
     let ytdlp = script(dir.path(), "fake-ytdlp", "printf 'media-bytes\\n'\nexit 0");
 
-    // Python fake-mpv: log argv, serve the IPC socket like mpv would
-    // (read the observe_property request, emit time-pos events),
-    // drain stdin, then exit 0.
-    let player = dir.path().join("fake-mpv");
-    fs::write(
-        &player,
+    let player = script_file(
+        dir.path(),
+        "fake-mpv",
         r#"#!/usr/bin/env python3
 import os, socket, sys, threading, time
 with open(os.environ["PLAYR_TEST_LOG"], "a") as log:
@@ -400,9 +393,7 @@ threading.Thread(target=serve, daemon=True).start()
 sys.stdin.buffer.read()
 time.sleep(0.5)
 "#,
-    )
-    .expect("write fake-mpv");
-    fs::set_permissions(&player, fs::Permissions::from_mode(0o755)).expect("chmod fake-mpv");
+    );
     let log = dir.path().join("player.log");
 
     playr()
@@ -418,7 +409,6 @@ time.sleep(0.5)
             format!("{server_base}/advancedsearch.php"),
         )
         .env("PLAYR_ARCHIVE_METADATA", format!("{server_base}/metadata"))
-        .env("PLAYR_X1337_BASE", &server_base)
         .arg("--ytdlp-bin")
         .arg(&ytdlp)
         .arg("--player")
@@ -436,4 +426,185 @@ time.sleep(0.5)
         history.contains("\"position_secs\": 4000"),
         "captured position recorded: {history}"
     );
+}
+
+#[test]
+fn download_dry_run_does_not_create_to_dir_or_run_ytdlp() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let marker = dir.path().join("ytdlp-called");
+    let ytdlp = script(
+        dir.path(),
+        "fake-ytdlp",
+        &format!("touch '{}'\nexit 1", marker.display()),
+    );
+    let out = dir.path().join("nested").join("out");
+
+    playr()
+        .env("XDG_DATA_HOME", dir.path().join("data"))
+        .arg("--ytdlp-bin")
+        .arg(&ytdlp)
+        .arg("--download")
+        .arg("--dry-run")
+        .arg("--to")
+        .arg(&out)
+        .arg("https://example.com/watch/1")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("fake-ytdlp"));
+
+    assert!(
+        !out.exists(),
+        "download dry-run must not create --to directory: {}",
+        out.display()
+    );
+    assert!(!marker.exists(), "download dry-run must not execute yt-dlp");
+}
+
+#[test]
+fn merge_dry_run_prints_plan_without_fetching_or_creating_temp_dirs() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let tmp = dir.path().join("tmp");
+    fs::create_dir_all(&tmp).expect("create temp root");
+    let fetched = dir.path().join("fetch-called");
+    let ytdlp = merge_probe_script(
+        dir.path(),
+        &format!("touch '{}'\nexit 0", fetched.display()),
+    );
+
+    playr()
+        .env("TMPDIR", &tmp)
+        .arg("--ytdlp-bin")
+        .arg(&ytdlp)
+        .arg("--player")
+        .arg("definitely-not-a-player")
+        .arg("--dry-run")
+        .arg("https://example.com/watch/1")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains(
+            "play merged download of https://example.com/watch/1 (would fetch to a temp file and play it)",
+        ));
+
+    assert!(!fetched.exists(), "merge dry-run must not run yt-dlp fetch");
+    let leftovers = playr_temp_dirs(&tmp);
+    assert!(
+        leftovers.is_empty(),
+        "merge dry-run must not create playr temp dirs: {leftovers:?}"
+    );
+}
+
+#[test]
+fn merge_pipe_dry_run_prints_producer_and_consumer_without_fetching() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let tmp = dir.path().join("tmp");
+    fs::create_dir_all(&tmp).expect("create temp root");
+    let fetched = dir.path().join("fetch-called");
+    let ytdlp = merge_probe_script(
+        dir.path(),
+        &format!("touch '{}'\nexit 0", fetched.display()),
+    );
+    let player = script(dir.path(), "fake-player", "exit 0");
+
+    playr()
+        .env("TMPDIR", &tmp)
+        .arg("--ytdlp-bin")
+        .arg(&ytdlp)
+        .arg("--player")
+        .arg(&player)
+        .arg("--dry-run")
+        .arg("--pipe")
+        .arg("https://example.com/watch/1")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains(" | "))
+        .stdout(predicate::str::contains("fake-ytdlp"))
+        .stdout(predicate::str::contains("fake-player"));
+
+    assert!(!fetched.exists(), "pipe dry-run must not run yt-dlp fetch");
+    let leftovers = playr_temp_dirs(&tmp);
+    assert!(
+        leftovers.is_empty(),
+        "pipe dry-run must not create playr temp dirs: {leftovers:?}"
+    );
+}
+
+#[test]
+fn merge_fetch_failure_cleans_up_temp_dir() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let tmp = dir.path().join("tmp");
+    fs::create_dir_all(&tmp).expect("create temp root");
+    let fetched = dir.path().join("fetch-called");
+    let ytdlp = merge_probe_script(
+        dir.path(),
+        &format!(
+            "touch '{}'\necho 'ERROR: merge fetch failed' >&2\nexit 1",
+            fetched.display()
+        ),
+    );
+    let player = logging_player(dir.path());
+
+    playr()
+        .env("TMPDIR", &tmp)
+        .env("PLAYR_TEST_LOG", dir.path().join("player.log"))
+        .arg("--ytdlp-bin")
+        .arg(&ytdlp)
+        .arg("--player")
+        .arg(&player)
+        .arg("https://example.com/watch/1")
+        .assert()
+        .code(1)
+        .stderr(predicate::str::contains("yt-dlp failed"));
+
+    assert!(fetched.exists(), "merge fetch must have been attempted");
+    let leftovers = playr_temp_dirs(&tmp);
+    assert!(
+        leftovers.is_empty(),
+        "failed merge fetch must clean up playr temp dirs: {leftovers:?}"
+    );
+}
+
+#[test]
+fn merge_play_cleans_temp_dir_on_success_unless_kept() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let ytdlp = merge_probe_script(dir.path(), MERGE_FETCH_SUCCESS);
+    let player = script(dir.path(), "fake-player", "exit 0");
+    let clean_tmp = dir.path().join("tmp-clean");
+    fs::create_dir_all(&clean_tmp).expect("create clean temp root");
+
+    playr()
+        .env("TMPDIR", &clean_tmp)
+        .arg("--ytdlp-bin")
+        .arg(&ytdlp)
+        .arg("--player")
+        .arg(&player)
+        .arg("https://example.com/watch/1")
+        .assert()
+        .success();
+    let leftovers = playr_temp_dirs(&clean_tmp);
+    assert!(
+        leftovers.is_empty(),
+        "successful merge play must clean up playr temp dirs: {leftovers:?}"
+    );
+
+    let keep_tmp = dir.path().join("tmp-keep");
+    fs::create_dir_all(&keep_tmp).expect("create keep temp root");
+    playr()
+        .env("TMPDIR", &keep_tmp)
+        .arg("--ytdlp-bin")
+        .arg(&ytdlp)
+        .arg("--player")
+        .arg(&player)
+        .arg("--keep")
+        .arg("https://example.com/watch/1")
+        .assert()
+        .success();
+    let kept = playr_temp_dirs(&keep_tmp);
+    assert_eq!(kept.len(), 1, "one kept merged temp dir: {kept:?}");
+    let kept_dir = keep_tmp.join(&kept[0]);
+    assert!(
+        kept_dir.join("media.mkv").is_file(),
+        "kept merged media remains: {}",
+        kept_dir.display()
+    );
+    fs::remove_dir_all(&kept_dir).expect("remove kept merged temp dir");
 }

@@ -10,3 +10,7 @@
 # Python bytecode from local helper scripts
 __pycache__/
 *.py[cod]
+
+# Local QA/download scratch files
+/*.pid
+/download-timeline.log

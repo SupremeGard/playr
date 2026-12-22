@@ -1,0 +1,187 @@
+use gpui_kit::test::TestWindowExt as _;
+use gpui_kit::{AppContext as _, Entity, TestAppContext, WindowHandle};
+use playr_vistora::test_api::{Page, SearchState, VistoraView};
+
+use crate::support::{assert_id_visible, click_expect_page, click_id, open_shell_window_sized};
+
+pub(super) fn desktop_shell_navigation_flow(
+    cx: &mut TestAppContext,
+    handle: WindowHandle<gpui_kit::base::Root>,
+    view: &Entity<VistoraView>,
+) {
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(view.read(cx).page(), Page::Home);
+        let old_sidebar_settings = gpui_kit::ElementId::NamedChild(
+            std::sync::Arc::new(gpui_kit::ElementId::from("settings")),
+            "0".into(),
+        );
+        assert!(
+            window
+                .find_all(old_sidebar_settings)
+                .iter()
+                .all(|snapshot| !snapshot.visible()),
+            "the old desktop sidebar must not render"
+        );
+        for nav_id in [
+            "header-nav-home",
+            "header-nav-movies",
+            "header-nav-tv-shows",
+            "header-nav-my-list",
+        ] {
+            assert_id_visible(window, &nav_id.into(), "desktop header nav link");
+        }
+        for (id, page) in [
+            ("header-nav-movies", Page::Explore),
+            ("header-nav-tv-shows", Page::TvShows),
+            ("header-nav-my-list", Page::Watchlist),
+            ("header-nav-home", Page::Home),
+        ] {
+            click_expect_page(window, view, cx, id, page);
+        }
+        click_id(window, cx, "header-profile-menu");
+        assert!(view.read(cx).profile_menu_is_open(), "avatar opens menu");
+        window.render_frame(cx);
+        assert_id_visible(window, &"profile-menu-panel".into(), "profile menu panel");
+        click_expect_page(window, view, cx, "profile-menu-settings", Page::Settings);
+        assert!(
+            !view.read(cx).profile_menu_is_open(),
+            "navigating closes the profile menu"
+        );
+        click_expect_page(window, view, cx, "settings-frame-history", Page::History);
+        click_id(window, cx, "header-profile-menu");
+        click_expect_page(window, view, cx, "profile-menu-settings", Page::Settings);
+    })
+    .expect("update_window failed");
+}
+
+pub(super) fn inline_search_flow(
+    cx: &mut TestAppContext,
+    handle: WindowHandle<gpui_kit::base::Root>,
+    view: &Entity<VistoraView>,
+) {
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click("search-input", cx);
+        assert_eq!(window.find("search-input").focused(), Some(true));
+        window.render_frame(cx);
+        assert_id_visible(window, &"search-panel".into(), "search dropdown");
+        window.press("enter", cx);
+        assert_eq!(view.read(cx).page(), Page::Settings);
+        window.press("escape", cx);
+        assert_eq!(window.find("search-input").focused(), Some(false));
+        window.render_frame(cx);
+        assert!(
+            window.find_all("search-panel").is_empty(),
+            "escape closes dropdown"
+        );
+        window.press("/", cx);
+        assert_eq!(window.find("search-input").focused(), Some(true));
+        window.press("escape", cx);
+        window.render_frame(cx);
+        window.click("search-input", cx);
+        window.render_frame(cx);
+        window.input("https://example.com/movie.mp4", cx);
+        window.render_frame(cx);
+        assert_id_visible(window, &"search-panel-play-link".into(), "play link");
+        assert_eq!(
+            view.read(cx).search_input().read(cx).value(),
+            "https://example.com/movie.mp4"
+        );
+        window.press("enter", cx);
+    })
+    .expect("update_window failed");
+    cx.run_until_parked();
+    cx.update(|cx| {
+        let state = view.read(cx);
+        assert_eq!(state.page(), Page::Player, "direct link plays top result");
+        assert!(matches!(
+            state.search_state(),
+            SearchState::Ready { query, .. } if query == "https://example.com/movie.mp4"
+        ));
+        assert_eq!(
+            state.player_media_title(),
+            Some("https://example.com/movie.mp4")
+        );
+    });
+}
+
+pub(super) fn narrow_shell_flow(cx: &mut TestAppContext) {
+    let (handle, view) = open_shell_window_sized(cx, 390., 800.);
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(view.read(cx).page(), Page::Home);
+        assert!(
+            window
+                .find_all("header-nav-home")
+                .iter()
+                .all(|snapshot| !snapshot.visible()),
+            "desktop header nav links must be hidden at 390px"
+        );
+        for tab_id in [
+            "bottom-nav-home",
+            "bottom-nav-movies",
+            "bottom-nav-tv-shows",
+            "bottom-nav-my-list",
+        ] {
+            assert_id_visible(window, &tab_id.into(), "narrow bottom tab visible");
+        }
+        assert_id_visible(window, &"search-input".into(), "narrow search mounted");
+        click_expect_page(window, &view, cx, "bottom-nav-movies", Page::Explore);
+        click_expect_page(window, &view, cx, "bottom-nav-tv-shows", Page::TvShows);
+        click_expect_page(window, &view, cx, "bottom-nav-home", Page::Home);
+        click_id(window, cx, "header-profile-menu");
+        assert!(view.read(cx).profile_menu_is_open());
+        window.render_frame(cx);
+        assert_id_visible(window, &"profile-menu-panel".into(), "narrow avatar menu");
+        window.press("escape", cx);
+        assert!(!view.read(cx).profile_menu_is_open());
+    })
+    .expect("update_window failed");
+    cx.run_until_parked();
+}
+
+pub(super) fn sidebar_and_notifications_flow(
+    cx: &mut TestAppContext,
+    handle: WindowHandle<gpui_kit::base::Root>,
+    view: &Entity<VistoraView>,
+) {
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        if view.read(cx).page() != Page::Home {
+            click_id(window, cx, "header-nav-home");
+        }
+        assert_eq!(view.read(cx).page(), Page::Home);
+
+        click_id(window, cx, "header-profile-menu");
+        assert!(view.read(cx).profile_menu_is_open());
+        window.press("escape", cx);
+        assert!(
+            !view.read(cx).profile_menu_is_open(),
+            "escape should close the avatar menu"
+        );
+
+        click_id(window, cx, "header-profile-menu");
+        click_id(window, cx, "header-notifications");
+        assert!(
+            view.read(cx).notifications_is_open(),
+            "menu item should open the notifications panel"
+        );
+        assert!(
+            !view.read(cx).profile_menu_is_open(),
+            "opening notifications should close the avatar menu"
+        );
+        window.render_frame(cx);
+        assert_id_visible(
+            window,
+            &gpui_kit::ElementId::from("notifications-panel"),
+            "notifications panel should be visible while open",
+        );
+        window.press("escape", cx);
+        assert!(
+            !view.read(cx).notifications_is_open(),
+            "escape should close the notifications panel"
+        );
+    })
+    .expect("update_window failed");
+}

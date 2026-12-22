@@ -14,6 +14,7 @@ use crate::library;
 use crate::media::{FormatSpec, is_magnet};
 use crate::player::Player;
 
+mod catalog;
 mod doctor;
 mod find;
 mod history_cmd;
@@ -33,10 +34,6 @@ mod temp;
 /// unresolved stream, search, player, download, or I/O); call
 /// [`Error::exit_code`] for the documented process exit code.
 pub fn run(cli: &Cli) -> Result<()> {
-    // Setup/doctor/history/backup run before player parsing etc.: all are
-    // diagnostics/inspection about the environment, not playback, so an
-    // empty --player must not keep `doctor` from reporting (it is meant
-    // to exit 0 always) or `history` from printing.
     match &cli.command {
         Some(CliCommand::Setup) => return setup::setup(cli),
         Some(CliCommand::Doctor(args)) => {
@@ -51,15 +48,6 @@ pub fn run(cli: &Cli) -> Result<()> {
         _ => {}
     }
 
-    // Strict playback gate for direct targets (file / URL / magnet,
-    // including --serve, --download, --print-url and --pipe spellings
-    // of those targets): runs before any player launch, yt-dlp
-    // resolution, VPN check, or torrent traffic. Bare titles and the
-    // find subcommand have no direct target here — the engine filter
-    // already ran there and the find/serve loops gate each chosen hit
-    // (see `hit_moderation_detail`); a library-matched local path is
-    // gated at its call site below. `--allow-adult` only counts when
-    // the admin env override is set (`effective_allow_adult`).
     if let Some(target) = cli.target.as_deref() {
         moderation::ensure_target_allowed(cli, target)?;
     }
@@ -71,9 +59,6 @@ pub fn run(cli: &Cli) -> Result<()> {
         quality: cli.quality,
     };
 
-    // Serve mode has no defined interaction with the history-driven
-    // --next/--continue flows (the extension drives those by spawning
-    // detached play flows itself): refuse rather than guess.
     if cli.serve && (cli.next || cli.continue_playback) {
         return Err(Error::MagnetFlagsUnsupported);
     }
@@ -127,8 +112,6 @@ pub fn run(cli: &Cli) -> Result<()> {
                     "playr: matched \"{}\" (library)",
                     setup::display_name(&path)
                 );
-                // A bare title skipped the early gate; the matched
-                // local file must pass it before any play/serve.
                 let path_text = path.to_string_lossy().into_owned();
                 moderation::ensure_target_allowed(cli, &path_text)?;
                 if cli.serve {

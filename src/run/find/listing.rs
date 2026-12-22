@@ -1,13 +1,6 @@
-//! Listing and JSON formatting for `playr find`.
-
 use crate::search::Hit;
 use tracing::debug;
 
-/// Print the matches for `--list` (text lines) or `--json` (one
-/// compact JSON object). Best-effort TVMaze episode-title enrichment:
-/// one show search per distinct clean title and one episode fetch per
-/// show, cached for the length of this listing. Any failure leaves
-/// the line exactly as it was (see `list_line`).
 pub(in crate::run) fn print_listing(
     query: &str,
     season: Option<u32>,
@@ -36,9 +29,6 @@ pub(in crate::run) fn print_listing(
     }
 }
 
-/// One `--list` line: the hit's description, plus its TVMaze episode
-/// title in quotes when one resolved. Unresolved hits (movies, packs,
-/// TVMaze misses or failures) keep the plain format unchanged.
 fn list_line(index: usize, hit: &Hit, episode_title: Option<&str>) -> String {
     episode_title.map_or_else(
         || format!("{index:>2}. {}", hit.describe()),
@@ -46,11 +36,6 @@ fn list_line(index: usize, hit: &Hit, episode_title: Option<&str>) -> String {
     )
 }
 
-/// One compact JSON object for `find --list --json`: the effective
-/// query/season/episode plus every match in ranked order. `hits`
-/// pairs each hit with its already-resolved TVMaze episode title, so
-/// this stays a pure builder with no I/O. Unused source fields are
-/// null; archive hits report the engine as `Archive`.
 fn hits_json(
     query: &str,
     season: Option<u32>,
@@ -63,21 +48,13 @@ fn hits_json(
         .iter()
         .enumerate()
         .map(|(index, (hit, episode_title))| {
-            let (source, engine, magnet, page_url, identifier) = match &hit.source {
-                HitSource::Magnet { magnet, engine } => (
-                    "magnet",
-                    engine.to_string(),
-                    Some(magnet.clone()),
-                    None,
-                    None,
-                ),
-                HitSource::Page { url, engine } => {
-                    ("page", engine.to_string(), None, Some(url.clone()), None)
+            let (source, engine, magnet, identifier) = match &hit.source {
+                HitSource::Magnet { magnet, engine } => {
+                    ("magnet", engine.to_string(), Some(magnet.clone()), None)
                 }
                 HitSource::Archive { identifier } => (
                     "archive",
                     "Archive".to_string(),
-                    None,
                     None,
                     Some(identifier.clone()),
                 ),
@@ -98,7 +75,7 @@ fn hits_json(
                 "source": source,
                 "engine": engine,
                 "magnet": magnet,
-                "page_url": page_url,
+                "page_url": null,
                 "identifier": identifier,
             })
         })
@@ -112,8 +89,6 @@ fn hits_json(
     .to_string()
 }
 
-/// The clean series title for a hit, for TVMaze lookups: the release
-/// name's parsed clean title, falling back to the raw hit title.
 fn clean_title_from_hit(hit: &Hit) -> String {
     let parsed = crate::release::parse(&hit.title);
     if parsed.clean_title.is_empty() {
@@ -123,11 +98,6 @@ fn clean_title_from_hit(hit: &Hit) -> String {
     }
 }
 
-/// Resolve a hit's episode title via TVMaze, best-effort: only hits
-/// carrying both a season and an episode are looked up. `shows` caches
-/// one search per distinct clean title and `episodes_by_id` one fetch
-/// per show id (failures are cached as misses, logged at `debug!`, so
-/// a listing never fails or stalls on TVMaze).
 fn episode_title_for_hit(
     hit: &Hit,
     shows: &mut std::collections::HashMap<String, Option<crate::tvmaze::ShowRef>>,
@@ -183,19 +153,16 @@ mod tests {
             },
         };
         let episode_hit = hit("Breaking Bad S01E02 1080p WEBRip", Some(1), Some(2));
-        // Resolved: title suffix after the unchanged description.
         assert_eq!(
             list_line(1, &episode_hit, Some("Cat's in the Bag…")),
             " 1. Breaking Bad S01E02 1080p WEBRip — \"Cat's in the Bag…\""
         );
-        // Unresolved episode hit and movie hit: exact plain format.
         assert_eq!(
             list_line(1, &episode_hit, None),
             " 1. Breaking Bad S01E02 1080p WEBRip"
         );
         let movie = hit("Sintel (2010)", None, None);
         assert_eq!(list_line(2, &movie, None), " 2. Sintel (2010)");
-        // TVMaze lookups key on the clean series title.
         assert_eq!(clean_title_from_hit(&episode_hit), "Breaking Bad");
         assert_eq!(clean_title_from_hit(&movie), "Sintel");
     }
@@ -225,11 +192,6 @@ mod tests {
             magnet: "magnet:?xt=urn:btih:abc".to_string(),
             engine: Engine::Knaben,
         };
-        let mut page_hit = base("Page Film");
-        page_hit.source = HitSource::Page {
-            url: "https://1337x.example/page".to_string(),
-            engine: Engine::X1337,
-        };
         let mut archive_hit = base("Sintel");
         archive_hit.source = HitSource::Archive {
             identifier: "sintel".to_string(),
@@ -241,20 +203,17 @@ mod tests {
             Some(5),
             &[
                 (magnet_hit, Some("Episode Title".to_string())),
-                (page_hit, None),
                 (archive_hit, None),
             ],
         );
         let value: serde_json::Value =
             serde_json::from_str(&text).expect("hits_json emits valid JSON");
-        // Effective season/episode pass through untouched (they differ
-        // from the per-hit values on purpose).
         assert_eq!(value["query"], "sintel");
         assert_eq!(value["season"], 2);
         assert_eq!(value["episode"], 5);
 
         let matches = value["matches"].as_array().expect("matches array");
-        assert_eq!(matches.len(), 3);
+        assert_eq!(matches.len(), 2);
 
         let magnet = &matches[0];
         assert_eq!(magnet["index"], 1);
@@ -274,22 +233,14 @@ mod tests {
         assert!(magnet["page_url"].is_null());
         assert!(magnet["identifier"].is_null());
 
-        let page = &matches[1];
-        assert_eq!(page["index"], 2);
-        assert_eq!(page["source"], "page");
-        assert_eq!(page["engine"], "1337x");
-        assert_eq!(page["page_url"], "https://1337x.example/page");
-        assert!(page["magnet"].is_null());
-        assert!(page["identifier"].is_null());
-        assert!(page["episode_title"].is_null());
-
-        let archive = &matches[2];
-        assert_eq!(archive["index"], 3);
+        let archive = &matches[1];
+        assert_eq!(archive["index"], 2);
         assert_eq!(archive["source"], "archive");
         assert_eq!(archive["engine"], "Archive");
         assert_eq!(archive["identifier"], "sintel");
         assert!(archive["magnet"].is_null());
         assert!(archive["page_url"].is_null());
+        assert!(archive["episode_title"].is_null());
     }
 
     #[test]
@@ -326,6 +277,7 @@ mod tests {
         assert_eq!(match_value["is_pack"], false);
         assert_eq!(match_value["seeds"], 0);
         assert_eq!(match_value["downloads"], 0);
+        assert!(match_value["page_url"].is_null());
         assert_eq!(
             match_value["describe"], match_value["title"],
             "an archive hit's describe carries no engine tags"

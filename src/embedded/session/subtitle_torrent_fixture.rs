@@ -1,19 +1,27 @@
-//! Loopback end-to-end subtitle-selection fixture: a real
-//! librqbit-seeded torrent (one tiny video plus three distinct
-//! subtitle files) is fetched through [`super::play_embedded`]
-//! with a fake player capturing `--sub-file`, so the assertions
-//! compare the *contents* the player was handed, not just argv.
-//!
-//! This lives inside `mod tests` (not `tests/`) because it needs
-//! the crate-private `play_embedded`/`MagnetPlayOptions`. All four
-//! cases run sequentially in one test purely to share one seeder
-//! and fake player; each case's session directory is unique
-//! (`session_dir(infohash)` appends pid/nanos/counter, issue #17),
-//! so cases no longer collide there.
 use super::*;
 use std::io::IsTerminal as _;
-use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
+
+fn write_executable_script(path: &Path, body: &str) {
+    use std::io::Write as _;
+
+    let mut writer = std::process::Command::new("/bin/sh")
+        .args(["-c", "cat > \"$1\" && chmod 755 \"$1\"", "sh"])
+        .arg(path)
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .expect("spawn script writer");
+    {
+        let mut stdin = writer.stdin.take().expect("script writer stdin");
+        stdin
+            .write_all(body.as_bytes())
+            .expect("write fixture script");
+    }
+    assert!(
+        writer.wait().expect("wait script writer").success(),
+        "script writer failed"
+    );
+}
 
 fn free_port() -> u16 {
     std::net::TcpListener::bind("127.0.0.1:0")
@@ -33,8 +41,6 @@ fn marked(marker: &str, len: usize) -> String {
 }
 
 fn write_fake_player(dir: &Path, log: &Path, snapshot: &Path) -> PathBuf {
-    // Named `fake-player`: ending in neither `mpv` nor `vlc`,
-    // so Player adds no capture/resume arguments of its own.
     let path = dir.join("fake-player");
     let script = format!(
         "#!/bin/sh\nprintf '%s\\n' \"$@\" >> '{}'\n\
@@ -46,15 +52,10 @@ fn write_fake_player(dir: &Path, log: &Path, snapshot: &Path) -> PathBuf {
         log.display(),
         snapshot.display()
     );
-    std::fs::write(&path, script).expect("write fake player");
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
-        .expect("chmod fake player");
+    write_executable_script(&path, &script);
     path
 }
 
-/// Remove every session dir for `infohash` under
-/// `<temp>/playr-torrent/` (leaves are `<infohash>-<unique>`,
-/// since issue #17's unpredictable naming).
 fn remove_session_dirs(infohash: &str) {
     let root = std::env::temp_dir().join("playr-torrent");
     let prefix = format!("{infohash}-");
@@ -69,8 +70,6 @@ fn remove_session_dirs(infohash: &str) {
     }
 }
 
-/// Shared loopback test harness bundled so [`run_case`] stays within
-/// the argument budget.
 struct LoopbackCase<'a> {
     player: &'a Player,
     magnet: &'a str,
@@ -80,8 +79,6 @@ struct LoopbackCase<'a> {
     snapshot: &'a Path,
 }
 
-/// Per-case subtitle request bundled so [`run_case`] stays within the
-/// argument budget.
 struct SubtitleRequest<'a> {
     sub_lang: Option<&'a str>,
     sub_pick: Option<usize>,
@@ -102,9 +99,6 @@ fn run_case(
     let infohash = *infohash;
     let magnet = *magnet;
     let seeder_addr = *seeder_addr;
-    // Start each case from a clean slate for this infohash
-    // (the fetcher runs with keep=true, so its unique session
-    // dir persists until swept here / at fixture end).
     remove_session_dirs(infohash);
     let _ = std::fs::remove_file(log);
     let _ = std::fs::remove_file(snapshot);
@@ -120,18 +114,14 @@ fn run_case(
         sub_pick: request.sub_pick,
         keep: true,
         start_secs: None,
-        // Loopback only, by construction: the only peer is
-        // the seeder and DHT is off, and the magnet carries
-        // no tracker (`tr=`) parameters.
         initial_peers: Some(&initial_peers),
         disable_dht: true,
-        // Loopback only, as with `disable_dht` above: the
-        // engine now self-enforces the VPN gate (issue #16),
-        // and this fixture has no VPN by construction.
+        download_limit_bps: None,
+        upload_limit_bps: None,
         vpn_iface: None,
         vpn_policy: VpnPolicy::AllowAbsent,
     };
-    let outcome = play_embedded(player, magnet, infohash, &opts).expect("loopback playback");
+    let outcome = play_magnet(player, magnet, infohash, &opts).expect("loopback playback");
 
     let argv: Vec<String> = std::fs::read_to_string(log)
         .unwrap_or_default()
@@ -144,7 +134,6 @@ fn run_case(
     (argv, handed, outcome.subtitle_pref)
 }
 
-/// Loopback seeder kept alive for the whole fixture test.
 struct SeederHarness {
     runtime: tokio::runtime::Runtime,
     session: std::sync::Arc<librqbit::Session>,
@@ -163,7 +152,6 @@ impl SeederHarness {
     }
 }
 
-/// Write the fixture's tiny video and three distinct subtitle files.
 fn seed_content(root: &Path) -> (PathBuf, String, String, String) {
     let content_dir = root.join("content");
     std::fs::create_dir_all(&content_dir).expect("content dir");
@@ -177,10 +165,6 @@ fn seed_content(root: &Path) -> (PathBuf, String, String, String) {
     (content_dir, untagged, english, french)
 }
 
-/// Start the loopback seeder on its own multi-thread runtime, kept
-/// alive in this thread for the whole test. The listen port is probed
-/// concretely first: librqbit reports the requested range port, so an
-/// ephemeral `0..1` range would yield 0.
 fn start_seeder(root: &Path, content_dir: &Path) -> SeederHarness {
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -212,10 +196,6 @@ fn start_seeder(root: &Path, content_dir: &Path) -> SeederHarness {
         )
         .await
         .expect("seeder session");
-        // output_folder is the content dir itself:
-        // librqbit joins output_folder/relative_filename
-        // with no torrent-name prefix, so a wrong folder
-        // would hash empty placeholders instead of pieces.
         let handle = session
             .add_torrent(
                 librqbit::AddTorrent::TorrentFileBytes(torrent_bytes),
@@ -237,7 +217,6 @@ fn start_seeder(root: &Path, content_dir: &Path) -> SeederHarness {
             [127, 0, 0, 1],
             session.tcp_listen_port().expect("seeder listen port"),
         ));
-        // No `tr=` trackers: the seeder is the only peer.
         let magnet = format!("magnet:?xt=urn:btih:{infohash}");
         (session, handle, addr, magnet, infohash)
     });
@@ -265,13 +244,6 @@ fn loopback_torrent_subtitle_selection_hands_the_ranked_winner_to_the_player() {
 
     let seeder = start_seeder(root.path(), &content_dir);
 
-    // Prompt hazard: with no `--sub-pick` and >1 candidate the
-    // production path prompts on stdin when it is a TTY.
-    // Under `cargo test` in CI/harness runs stdin is not a
-    // TTY, so `None` exercises the automatic path. If stdin
-    // *is* a TTY (interactive run), `Some(1)` is equivalent:
-    // it picks ranked[0], the automatic winner / prompt
-    // default, without waiting for input.
     let auto_pick = if std::io::stdin().is_terminal() {
         Some(1)
     } else {
@@ -286,8 +258,6 @@ fn loopback_torrent_subtitle_selection_hands_the_ranked_winner_to_the_player() {
         log: &log,
         snapshot: &snapshot,
     };
-    // (a) No preference: exact-stem untagged `Movie.srt` is
-    // the no-lang tier-1 winner.
     let (argv, handed, pref) = run_case(
         &harness,
         &SubtitleRequest {
@@ -304,16 +274,8 @@ fn loopback_torrent_subtitle_selection_hands_the_ranked_winner_to_the_player() {
         Some(untagged.as_str()),
         "case (a) no preference should hand the untagged Movie.srt to the player"
     );
-    // No explicit choice (automatic, or the TTY-guarded
-    // explicit pick 1 of the untagged winner): no memory.
     assert_eq!(pref, None, "case (a) must record no subtitle pref");
 
-    // (b) `--sub-lang fr`: per the tier table in
-    // `subtitle::ranked_subtitle_candidates`, tier 2 (exact
-    // stem, untagged) outranks tier 3 (stem-key + requested
-    // `fr` tag), so the untagged `Movie.srt` still wins over
-    // `Movie.fr.srt` — contrary to the naive expectation.
-    // This pins the documented behaviour; do not "fix" it here.
     let (argv, handed, pref) = run_case(
         &harness,
         &SubtitleRequest {
@@ -330,11 +292,6 @@ fn loopback_torrent_subtitle_selection_hands_the_ranked_winner_to_the_player() {
         Some(untagged.as_str()),
         "case (b) tier 2 (untagged exact) beats tier 3 (fr tag): untagged Movie.srt expected"
     );
-    // `--sub-lang fr` with no pick records the requested
-    // language even though the untagged file won. (On a TTY
-    // `auto_pick` substitutes an explicit pick 1 for the
-    // prompt, which instead records the untagged choice:
-    // no memory.)
     let expected_pref_b = if auto_pick.is_some() {
         None
     } else {
@@ -342,8 +299,6 @@ fn loopback_torrent_subtitle_selection_hands_the_ranked_winner_to_the_player() {
     };
     assert_eq!(pref, expected_pref_b, "case (b) recorded pref");
 
-    // (c) `--sub-pick 2`: ranked without a language is
-    // [untagged, fr (larger), en], so position 2 is fr.
     let (argv, handed, pref) = run_case(
         &harness,
         &SubtitleRequest {
@@ -366,7 +321,6 @@ fn loopback_torrent_subtitle_selection_hands_the_ranked_winner_to_the_player() {
         "case (c) pick 2 must remember the fr tag"
     );
 
-    // (d) `--sub-pick 0`: no subtitle at all.
     let (argv, handed, pref) = run_case(
         &harness,
         &SubtitleRequest {
@@ -395,8 +349,6 @@ fn loopback_range_server_requires_token_serves_ranges_and_close_stops_workers() 
     use std::time::{Duration, Instant};
 
     let root = tempfile::tempdir().expect("tempdir");
-    // Distinct single-file content gives this fixture its own infohash,
-    // so its session-dir sweeps cannot race the subtitle fixture above.
     let content_dir = root.path().join("range-content");
     std::fs::create_dir_all(&content_dir).expect("range content dir");
     std::fs::write(content_dir.join("Movie.mkv"), vec![0x5a_u8; 4096]).expect("write range video");
@@ -416,6 +368,8 @@ fn loopback_range_server_requires_token_serves_ranges_and_close_stops_workers() 
         start_secs: None,
         initial_peers: Some(&initial_peers),
         disable_dht: true,
+        download_limit_bps: None,
+        upload_limit_bps: None,
         vpn_iface: None,
         vpn_policy: VpnPolicy::AllowAbsent,
     };

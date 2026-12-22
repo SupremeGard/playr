@@ -1,6 +1,3 @@
-//! Local-library tests: a local file match plays before any
-//! catalog search is attempted.
-
 use super::common::{logging_player, playr};
 use predicates::prelude::*;
 use std::fs;

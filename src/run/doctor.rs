@@ -1,17 +1,8 @@
-//! `playr doctor` diagnostic collection and text/JSON rendering.
-
 use super::setup::ytdlp_kind;
 use crate::cli::{Cli, DoctorArgs};
 use crate::player::Player;
 
-/// `playr doctor`: print one diagnostic line per environment piece and
-/// always exit 0 (a diagnostic, never a failure).
 pub(super) fn doctor(cli: &Cli, args: &DoctorArgs) {
-    // Collect every check once, then render: `--json` and the legacy
-    // text lines are two views of the same [`DoctorReport`], so they
-    // can never disagree (and no probe runs twice). Failures degrade
-    // to `found: false` / `null` exactly as the text lines degrade to
-    // `not found` / `MISSING` — never an error out of doctor.
     let report = collect_doctor(cli);
     if args.json {
         println!("{}", doctor_json(&report));
@@ -20,9 +11,6 @@ pub(super) fn doctor(cli: &Cli, args: &DoctorArgs) {
     }
 }
 
-/// The collected `playr doctor` checks, before rendering. Text
-/// ([`doctor_text`]) and JSON ([`doctor_json`]) are pure views of
-/// this, so the schema is testable without system probes.
 #[derive(Debug)]
 struct DoctorReport {
     playr_version: &'static str,
@@ -42,8 +30,6 @@ struct DoctorPlayer {
 
 #[derive(Debug)]
 struct DoctorYtDlp {
-    /// Resolved bin; `Some` exactly when found (the version probe
-    /// succeeded — see [`collect_doctor`]).
     bin: Option<String>,
     kind: Option<&'static str>,
     version: Option<String>,
@@ -51,27 +37,21 @@ struct DoctorYtDlp {
 
 #[derive(Debug)]
 struct DoctorFfmpeg {
-    /// Bin/path string; `Some` exactly when found (system or managed).
     bin: Option<String>,
     kind: Option<&'static str>,
-    /// Raw first-line probe string, unparsed.
     version: Option<String>,
 }
 
 #[derive(Debug)]
 struct DoctorVpn {
     present: bool,
-    /// Configured-or-first-match interface name. `None` both when
-    /// absent and when present-but-unnamed (the text renderer keeps
-    /// the legacy `present` literal for the latter — see
-    /// [`doctor_text`]).
     interface: Option<String>,
-    /// `cli.vpn_iface` verbatim.
     configured: Option<String>,
-    /// Every interface `list_interfaces` returned (Up adapters on
-    /// Windows), so users can pick an exact `--vpn-iface` name for
-    /// desktop VPNs whose adapter names the defaults do not cover.
     interfaces: Vec<String>,
+    egress_interfaces: Vec<String>,
+    failure: Option<String>,
+    interface_up: bool,
+    probe_failed: bool,
 }
 
 #[derive(Debug)]
@@ -80,22 +60,7 @@ struct DoctorHistory {
     exists: bool,
 }
 
-/// Probe every doctor check once. Each tool's `found` semantics are
-/// exactly the legacy text lines': the player needs only a parseable
-/// command plus PATH presence, while yt-dlp counts as present only
-/// when its `--version` probe answers (a bare existence check would
-/// report a broken binary as healthy).
-///
-/// Note: `list_interfaces` enumerates up interfaces under
-/// `/sys/class/net` on Linux and Up adapters via PowerShell on
-/// Windows; other platforms return an empty list, which JSON
-/// exposes honestly (`present: false`).
 fn collect_doctor(cli: &Cli) -> DoctorReport {
-    // Player: the parsed bin plus PATH presence (no version probe).
-    // Probing `player --version` is deliberately not done: players
-    // take many unrelated flags (`mpv --fs`, VLC's GUI switches), so
-    // there is no safe universal version invocation — hence the JSON
-    // `version` is always null in v1.
     let player = Player::parse(&cli.player).map_or_else(
         |_| DoctorPlayer {
             bin: cli.player.clone(),
@@ -107,7 +72,6 @@ fn collect_doctor(cli: &Cli) -> DoctorReport {
         },
     );
 
-    // yt-dlp: found keys off the version probe, not existence.
     let resolved = crate::tools::resolve_ytdlp_bin(&cli.ytdlp_bin);
     let ytdlp = crate::tools::probe_version(&resolved).map_or_else(
         || DoctorYtDlp {
@@ -146,20 +110,7 @@ fn collect_doctor(cli: &Cli) -> DoctorReport {
     };
 
     let ifaces = crate::embedded::list_interfaces();
-    let vpn_present = crate::embedded::vpn_present(&ifaces, cli.vpn_iface.as_deref());
-    let vpn_interface = vpn_present
-        .then(|| {
-            ifaces
-                .iter()
-                .find(|iface| {
-                    crate::embedded::vpn_present(
-                        std::slice::from_ref(*iface),
-                        cli.vpn_iface.as_deref(),
-                    )
-                })
-                .cloned()
-        })
-        .flatten();
+    let vpn_status = crate::embedded::vpn_gate_status(cli.vpn_iface.as_deref());
 
     let history_path = crate::history::default_history_path();
 
@@ -169,10 +120,14 @@ fn collect_doctor(cli: &Cli) -> DoctorReport {
         ytdlp,
         ffmpeg,
         vpn: DoctorVpn {
-            present: vpn_present,
-            interface: vpn_interface,
+            present: vpn_status.connected,
+            interface: vpn_status.matched_interface,
             configured: cli.vpn_iface.clone(),
             interfaces: ifaces,
+            egress_interfaces: vpn_status.egress_interfaces,
+            failure: vpn_status.failure,
+            interface_up: vpn_status.interface_up,
+            probe_failed: vpn_status.probe_failed,
         },
         history: DoctorHistory {
             exists: history_path.is_file(),
@@ -182,10 +137,6 @@ fn collect_doctor(cli: &Cli) -> DoctorReport {
     }
 }
 
-/// The legacy five-line text rendering of a [`DoctorReport`], byte
-/// for byte what doctor printed before `--json` existed. Pure: no
-/// probing (collected versions are reused, including ffmpeg's —
-/// [`version_suffix`] remains for `setup`).
 fn doctor_text(report: &DoctorReport) -> String {
     let mut lines = Vec::with_capacity(5);
 
@@ -221,13 +172,26 @@ fn doctor_text(report: &DoctorReport) -> String {
     }
 
     if report.vpn.present {
-        // Legacy quirk preserved: present-but-unnamed renders the
-        // literal `present` as the name (`present (present)`),
-        // while JSON reports `interface: null` for the same state.
-        let name = report.vpn.interface.as_deref().unwrap_or("present");
-        lines.push(format!("vpn interface: present ({name})"));
+        match report.vpn.interface.as_deref() {
+            Some(name) => lines.push(format!("vpn route: protected via {name}")),
+            None => lines.push("vpn route: protected".to_string()),
+        }
+    } else if report.vpn.probe_failed {
+        let failure = report
+            .vpn
+            .failure
+            .as_deref()
+            .unwrap_or("VPN route check failed");
+        lines.push(format!("vpn route: route check failed ({failure})"));
+    } else if report.vpn.interface_up {
+        let failure = report
+            .vpn
+            .failure
+            .as_deref()
+            .unwrap_or("active route is not using the VPN interface");
+        lines.push(format!("vpn route: not protected ({failure})"));
     } else {
-        lines.push("vpn interface: not present".to_string());
+        lines.push("vpn route: not present".to_string());
     }
 
     lines.push(format!("history: {}", report.history.path));
@@ -237,10 +201,6 @@ fn doctor_text(report: &DoctorReport) -> String {
     text
 }
 
-/// One compact JSON object for `playr doctor --json`, mirroring
-/// [`history_json`]'s style: absent values are explicit `null`s (not
-/// omitted keys) for a stable schema. `player.version` is always
-/// null in v1 (see [`collect_doctor`]).
 fn doctor_json(report: &DoctorReport) -> String {
     serde_json::json!({
         "playr_version": report.playr_version,
@@ -266,6 +226,9 @@ fn doctor_json(report: &DoctorReport) -> String {
             "interface": report.vpn.interface,
             "configured": report.vpn.configured,
             "interfaces": report.vpn.interfaces,
+            "egress_interfaces": report.vpn.egress_interfaces,
+            "failure": report.vpn.failure,
+            "probe_failed": report.vpn.probe_failed,
         },
         "history": {
             "path": report.history.path,
@@ -282,7 +245,6 @@ fn doctor_json(report: &DoctorReport) -> String {
 mod tests {
     use super::*;
 
-    /// A report with every tool present, for the pure renderers.
     fn doctor_report() -> DoctorReport {
         DoctorReport {
             playr_version: "1.9.0",
@@ -305,6 +267,10 @@ mod tests {
                 interface: Some("wg0".to_string()),
                 configured: Some("wg0".to_string()),
                 interfaces: vec!["wg0".to_string(), "eth0".to_string()],
+                egress_interfaces: vec!["wg0".to_string()],
+                failure: None,
+                interface_up: true,
+                probe_failed: false,
             },
             history: DoctorHistory {
                 path: "/tmp/history.json".to_string(),
@@ -323,7 +289,6 @@ mod tests {
         assert_eq!(value["playr_version"], "1.9.0");
         assert_eq!(value["player"]["bin"], "vlc");
         assert_eq!(value["player"]["found"], true);
-        // The player is never version-probed in v1.
         assert!(value["player"]["version"].is_null());
         assert_eq!(value["ytdlp"]["bin"], "yt-dlp");
         assert_eq!(value["ytdlp"]["kind"], "system");
@@ -340,6 +305,12 @@ mod tests {
             value["vpn"]["interfaces"],
             serde_json::json!(["wg0", "eth0"])
         );
+        assert_eq!(
+            value["vpn"]["egress_interfaces"],
+            serde_json::json!(["wg0"])
+        );
+        assert!(value["vpn"]["failure"].is_null());
+        assert_eq!(value["vpn"]["probe_failed"], false);
         assert_eq!(value["history"]["path"], "/tmp/history.json");
         assert_eq!(value["history"]["exists"], true);
         assert_eq!(
@@ -361,12 +332,15 @@ mod tests {
             kind: None,
             version: None,
         };
-        // Present-but-unnamed VPN: present, but no interface name.
         report.vpn = DoctorVpn {
             present: true,
             interface: None,
             configured: None,
             interfaces: Vec::new(),
+            egress_interfaces: Vec::new(),
+            failure: None,
+            interface_up: true,
+            probe_failed: false,
         };
         report.history.exists = false;
 
@@ -385,6 +359,8 @@ mod tests {
         assert_eq!(value["vpn"]["present"], true);
         assert!(value["vpn"]["interface"].is_null());
         assert!(value["vpn"]["configured"].is_null());
+        assert_eq!(value["vpn"]["egress_interfaces"], serde_json::json!([]));
+        assert!(value["vpn"]["failure"].is_null());
         assert_eq!(value["history"]["exists"], false);
     }
 
@@ -394,8 +370,6 @@ mod tests {
         report.ffmpeg = DoctorFfmpeg {
             bin: Some("/tools/ffmpeg".to_string()),
             kind: Some("managed"),
-            // A system ffmpeg whose probe fails keeps bin/kind with a
-            // null version; the managed path carries its raw probe.
             version: None,
         };
         let value: serde_json::Value =
@@ -407,20 +381,20 @@ mod tests {
     }
 
     #[test]
-    fn doctor_text_renders_the_legacy_five_lines() {
+    fn doctor_text_renders_the_five_tool_lines() {
         let text = doctor_text(&doctor_report());
         assert_eq!(
             text,
             "player: vlc (found)\n\
              yt-dlp: yt-dlp (system) 2026.12.06\n\
              ffmpeg: ffmpeg (system) ffmpeg version 7.1\n\
-             vpn interface: present (wg0)\n\
+             vpn route: protected via wg0\n\
              history: /tmp/history.json\n"
         );
     }
 
     #[test]
-    fn doctor_text_missing_tools_and_present_but_unnamed_vpn() {
+    fn doctor_text_reports_unprotected_route_and_missing_vpn() {
         let mut report = doctor_report();
         report.player.found = false;
         report.ytdlp = DoctorYtDlp {
@@ -434,25 +408,58 @@ mod tests {
             version: None,
         };
         report.vpn = DoctorVpn {
-            present: true,
+            present: false,
             interface: None,
             configured: None,
-            interfaces: Vec::new(),
+            interfaces: vec!["eth0".to_string(), "tun0".to_string()],
+            egress_interfaces: vec!["eth0".to_string()],
+            failure: Some("IPv4 route for 1.1.1.1 uses eth0".to_string()),
+            interface_up: true,
+            probe_failed: false,
         };
 
-        // Missing lines keep their legacy wording; a probe-less
-        // ffmpeg has no trailing version suffix; the unnamed VPN
-        // keeps the legacy `present (present)` literal.
         assert_eq!(
             doctor_text(&report),
             "player: vlc (not found)\n\
              yt-dlp: MISSING (run `playr setup` to install one)\n\
              ffmpeg: ffmpeg (system)\n\
-             vpn interface: present (present)\n\
+             vpn route: not protected (IPv4 route for 1.1.1.1 uses eth0)\n\
              history: /tmp/history.json\n"
         );
 
-        report.vpn.present = false;
-        assert!(doctor_text(&report).contains("vpn interface: not present\n"));
+        report.vpn.interface_up = false;
+        assert!(doctor_text(&report).contains("vpn route: not present\n"));
+    }
+
+    #[test]
+    fn doctor_reports_vpn_probe_failure_instead_of_missing_vpn() {
+        let mut report = doctor_report();
+        report.vpn = DoctorVpn {
+            present: false,
+            interface: None,
+            configured: None,
+            interfaces: Vec::new(),
+            egress_interfaces: Vec::new(),
+            failure: Some("could not read /proc/net/route: permission denied".to_string()),
+            interface_up: false,
+            probe_failed: true,
+        };
+
+        let text = doctor_text(&report);
+        assert!(
+            text.contains(
+                "vpn route: route check failed (could not read /proc/net/route: permission denied)"
+            ),
+            "{text}"
+        );
+        assert!(!text.contains("vpn route: not present"), "{text}");
+        let value: serde_json::Value =
+            serde_json::from_str(&doctor_json(&report)).expect("doctor_json emits valid JSON");
+        assert_eq!(value["vpn"]["present"], false);
+        assert_eq!(value["vpn"]["probe_failed"], true);
+        assert_eq!(
+            value["vpn"]["failure"],
+            "could not read /proc/net/route: permission denied"
+        );
     }
 }

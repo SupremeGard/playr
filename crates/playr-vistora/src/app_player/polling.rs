@@ -1,0 +1,171 @@
+use std::time::Duration;
+
+use gpui_kit::{Context, Window};
+
+use super::super::app::VistoraView;
+use super::super::player_backend::{
+    PlayerPrefsApply, PlayerStateDecode, PlayerStateDecodeRequest, PlayerStatePollResult,
+    PlayerStateResponse,
+};
+use super::super::player_shell::{AudioSeed, SnapshotTracker, serve_generation_is_current};
+#[cfg(feature = "vistora-tests")]
+use super::super::player_snapshot::PlayerSnapshot;
+
+const PLAYER_POLL_INTERVAL: Duration = Duration::from_millis(700);
+const POLL_RESPONSE_WAIT_SLICES: u8 = 35;
+const POLL_RESPONSE_WAIT_SLICE: Duration = Duration::from_millis(20);
+
+impl VistoraView {
+    pub(crate) fn start_player_polling(&mut self, cx: &mut Context<Self>) {
+        if self.player_ctl.player_polling {
+            return;
+        }
+        self.player_ctl.player_polling = true;
+        let session = self.player_ctl.embedded_session_generation;
+        let task = cx.spawn(async move |this, cx| {
+            let mut started = false;
+            let mut empty_polls: u32 = 0;
+            let mut had_error_note = false;
+            loop {
+                cx.background_executor().timer(PLAYER_POLL_INTERVAL).await;
+                let request = this
+                    .update_in(cx, |view, window, cx| {
+                        if !view.player_ctl.embedded_session_is_current(session) {
+                            return None;
+                        }
+                        if !view.player_ctl.backend.is_mounted() {
+                            view.player_ctl.player_polling = false;
+                            return None;
+                        }
+                        if !started {
+                            view.player_ctl.backend.play(cx);
+                        }
+                        let fill = view.player_viewport_fill(window);
+                        view.player_ctl.backend.request_state(fill, cx)
+                    })
+                    .unwrap_or_default();
+                let Some(request) = request else {
+                    break;
+                };
+                started = true;
+                let mut received = None;
+                for _ in 0..POLL_RESPONSE_WAIT_SLICES {
+                    match request.try_recv() {
+                        PlayerStatePollResult::Response(payload) => {
+                            received = Some(payload);
+                            break;
+                        }
+                        PlayerStatePollResult::Empty => {
+                            cx.background_executor()
+                                .timer(POLL_RESPONSE_WAIT_SLICE)
+                                .await;
+                        }
+                        PlayerStatePollResult::Disconnected => break,
+                    }
+                }
+                let _ = this.update_in(cx, |view, window, cx| {
+                    view.apply_polled_player_response(
+                        PlayerStateResponse::Poll(received),
+                        SnapshotTracker {
+                            session,
+                            empty_polls: &mut empty_polls,
+                            had_error_note: &mut had_error_note,
+                        },
+                        window,
+                        cx,
+                    );
+                });
+            }
+        });
+        self.player_ctl.player_poll_task = Some(task);
+    }
+
+    #[cfg(feature = "vistora-tests")]
+    pub(crate) fn handle_polled_player_snapshot(
+        &mut self,
+        snapshot: &PlayerSnapshot,
+        tracker: SnapshotTracker<'_>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.apply_polled_player_response(
+            PlayerStateResponse::Snapshot(Box::new(snapshot.clone())),
+            tracker,
+            window,
+            cx,
+        );
+    }
+
+    fn apply_polled_player_response(
+        &mut self,
+        response: PlayerStateResponse,
+        tracker: SnapshotTracker<'_>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let PlayerStateDecode::Snapshot(snapshot) =
+            self.player_ctl
+                .backend
+                .decode_state(PlayerStateDecodeRequest {
+                    session_current: self.player_ctl.embedded_session_is_current(tracker.session),
+                    response,
+                })
+        else {
+            return;
+        };
+        let snapshot = snapshot.as_ref();
+        let progressive_awaiting = self.player_ctl.backend.progressive_awaiting_media();
+        let generation_before = self.player_ctl.serve_generation;
+        let was_completed = self.player_ctl.player_completed;
+        let prefs_just_applied = self.player_ctl.prefs_apply_pending();
+        if prefs_just_applied {
+            let prefs = PlayerPrefsApply::from_ui(&self.player_ctl.ui);
+            self.player_ctl.backend.apply_prefs(&prefs, cx);
+            self.player_ctl.mark_prefs_applied();
+        }
+        let pending = self.player_ctl.apply_player_snapshot(
+            snapshot,
+            tracker,
+            !prefs_just_applied,
+            self.settings_ctl
+                .settings
+                .playback_mode
+                .allows_fallback_offer(),
+        );
+        self.player_ctl
+            .clear_prefs_stage_after_snapshot(prefs_just_applied);
+        if let AudioSeed::Applied(index) = self
+            .player_ctl
+            .consume_audio_seed(snapshot.audio_count, self.settings_ctl.settings.audio_track)
+        {
+            self.player_ctl.backend.select_audio_track(index, cx);
+            self.player_ctl.ui.audio_active = Some(index);
+        }
+        for command in pending {
+            self.handle_player_command(command, window, cx);
+        }
+        self.player_ctl.clear_autoplay_marker_if_not_completed();
+        self.maybe_autoplay_next_episode(
+            !was_completed && self.player_ctl.player_completed,
+            window,
+            cx,
+        );
+        self.tick_up_next(window, cx);
+        if self.player_ctl.backend.is_mounted()
+            && self.player_ctl.ui.can_embed
+            && !self.player_ctl.player_completed
+            && serve_generation_is_current(generation_before, self.player_ctl.serve_generation)
+            && let Some(pos) = self.player_ctl.take_resume_seek(snapshot.duration)
+        {
+            if self.player_ctl.backend.has_progressive_timeline() {
+                self.seek_progressive_stream(pos, cx);
+            } else {
+                self.player_ctl.backend.resume_playback(pos, cx);
+            }
+        }
+        if progressive_awaiting && self.player_ctl.ui.can_embed {
+            self.player_ctl.ui.buffering = true;
+        }
+        cx.notify();
+    }
+}

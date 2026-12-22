@@ -1,20 +1,8 @@
-//! `playr history` and `playr backup` subcommands and their formatting.
-
 use crate::cli::{BackupAction, BackupArgs, HistoryArgs};
 use crate::error::Result;
 
-/// `playr history`: print the watch history, most recent first.
-///
-/// [`crate::history::load`] reads a missing or corrupt file as an empty
-/// history, so an empty history prints `{"entries":[]}` (JSON) or
-/// `no watch history` (text) rather than failing. Entries failing
-/// display moderation are omitted from both forms (see
-/// [`visible_history_entries`]); the history file is not modified.
 pub(super) fn history(args: &HistoryArgs) {
     let history = crate::history::load(&crate::history::default_history_path());
-    // Display-only moderation: hidden entries stay in the history
-    // file untouched; both the text and `--json` paths print only the
-    // visible subset (fail-closed, admin override is the only lift).
     let visible = visible_history_entries(&history.entries, crate::moderation::admin_override());
     if args.json {
         println!("{}", history_json(&visible));
@@ -27,36 +15,14 @@ pub(super) fn history(args: &HistoryArgs) {
     }
 }
 
-/// `playr backup export|import`: back up (or restore) the state files
-/// next to the history file — history, watchlist, settings (API keys
-/// stripped), and search recents — via [`crate::backup`]. The state
-/// directory is the history file's parent, exactly where the VISTORA
-/// services resolve their files, so this works in the default CLI
-/// build without the `vistora` feature.
 pub(super) fn backup(args: &BackupArgs) -> Result<()> {
+    let state_root = crate::history::resolve_state_home();
+    let _state_lock = crate::state_lock::StateLockGuard::try_acquire(state_root.as_deref())?;
     let state_dir = crate::backup::default_state_dir();
     match &args.action {
         BackupAction::Export(export) => {
             let summary = crate::backup::export_backup(&state_dir, &export.path)?;
-            println!("backup written to {}", summary.destination.display());
-            println!(
-                "history: {}",
-                count_text(summary.history_entries, "entries")
-            );
-            println!(
-                "watchlist: {}",
-                count_text(summary.watchlist_items, "items")
-            );
-            match summary.settings_fields {
-                Some(fields) => {
-                    println!("settings: {fields} fields (api keys stripped)");
-                }
-                None => println!("settings: not included"),
-            }
-            println!(
-                "search_recents: {}",
-                count_text(summary.search_recents, "recents")
-            );
+            print_export_summary(&summary);
         }
         BackupAction::Import(import) => {
             let summary = crate::backup::import_backup(
@@ -68,50 +34,111 @@ pub(super) fn backup(args: &BackupArgs) -> Result<()> {
                     crate::backup::ImportMode::RefuseExisting
                 },
             )?;
-            println!(
-                "{}",
-                restored_line(
-                    crate::backup::HISTORY_FILE,
-                    summary.history_entries,
-                    "entries"
-                )
-            );
-            println!(
-                "{}",
-                restored_line(
-                    crate::backup::WATCHLIST_FILE,
-                    summary.watchlist_items,
-                    "items"
-                )
-            );
-            println!(
-                "{}",
-                restored_line(
-                    crate::backup::SETTINGS_FILE,
-                    summary.settings_fields,
-                    "fields"
-                )
-            );
-            println!(
-                "{}",
-                restored_line(
-                    crate::backup::SEARCH_RECENTS_FILE,
-                    summary.search_recents,
-                    "recents"
-                )
-            );
+            print_import_summary(&summary);
         }
     }
     Ok(())
 }
 
-/// `{n} {noun}` for a present section count, `not included` otherwise.
+fn print_export_summary(summary: &crate::backup::ExportSummary) {
+    println!("backup written to {}", summary.destination.display());
+    println!(
+        "history: {}",
+        count_text(summary.history_entries, "entries")
+    );
+    println!(
+        "watchlist: {}",
+        count_text(summary.watchlist_items, "items")
+    );
+    match summary.settings_fields {
+        Some(fields) => {
+            println!("settings: {fields} fields (api keys stripped)");
+        }
+        None => println!("settings: not included"),
+    }
+    println!(
+        "search_recents: {}",
+        count_text(summary.search_recents, "recents")
+    );
+    println!(
+        "collections: {}",
+        count_text(summary.collections, "collections")
+    );
+    println!("ratings: {}", count_text(summary.ratings, "ratings"));
+    println!(
+        "command_recents: {}",
+        count_text(summary.command_recents, "recents")
+    );
+    println!("profile: {}", count_text(summary.profile_fields, "fields"));
+}
+
+fn print_import_summary(summary: &crate::backup::ImportSummary) {
+    println!(
+        "{}",
+        restored_line(
+            crate::backup::HISTORY_FILE,
+            summary.history_entries,
+            "entries"
+        )
+    );
+    println!(
+        "{}",
+        restored_line(
+            crate::backup::WATCHLIST_FILE,
+            summary.watchlist_items,
+            "items"
+        )
+    );
+    println!(
+        "{}",
+        restored_line(
+            crate::backup::SETTINGS_FILE,
+            summary.settings_fields,
+            "fields"
+        )
+    );
+    println!(
+        "{}",
+        restored_line(
+            crate::backup::SEARCH_RECENTS_FILE,
+            summary.search_recents,
+            "recents"
+        )
+    );
+    println!(
+        "{}",
+        restored_line(
+            crate::backup::COLLECTIONS_FILE,
+            summary.collections,
+            "collections"
+        )
+    );
+    println!(
+        "{}",
+        restored_line(crate::backup::RATINGS_FILE, summary.ratings, "ratings")
+    );
+    println!(
+        "{}",
+        restored_line(
+            crate::backup::COMMAND_RECENTS_FILE,
+            summary.command_recents,
+            "recents"
+        )
+    );
+    println!(
+        "{}",
+        restored_line(
+            crate::backup::PROFILE_FILE,
+            summary.profile_fields,
+            "fields"
+        )
+    );
+}
+
 fn count_text(count: Option<usize>, noun: &str) -> String {
     count.map_or_else(|| "not included".to_string(), |n| format!("{n} {noun}"))
 }
 
-/// One import summary line: `restored <file> ({n} {noun})` for a
-/// restored section, `skipped <file> (not in backup)` otherwise.
 fn restored_line(file: &str, count: Option<usize>, noun: &str) -> String {
     count.map_or_else(
         || format!("skipped {file} (not in backup)"),
@@ -119,11 +146,6 @@ fn restored_line(file: &str, count: Option<usize>, noun: &str) -> String {
     )
 }
 
-/// The [`crate::history::HistoryEntry`] rows `playr history` may show:
-/// those passing [`crate::moderation::is_visible_with_override`] for
-/// their title alone (history stores no source or extra texts).
-/// `allow_override` must already be [`crate::moderation::admin_override`]-gated
-/// by the caller.
 fn visible_history_entries(
     entries: &[crate::history::HistoryEntry],
     allow_override: bool,
@@ -137,8 +159,6 @@ fn visible_history_entries(
         .collect()
 }
 
-/// History entries in display order: `played_at` descending, with ties
-/// broken by later on-disk order first (the order `entries` is stored in).
 fn sorted_history_entries(
     entries: &[crate::history::HistoryEntry],
 ) -> Vec<&crate::history::HistoryEntry> {
@@ -154,8 +174,6 @@ fn sorted_history_entries(
     indexed.into_iter().map(|(_, entry)| entry).collect()
 }
 
-/// One text line for `playr history`:
-/// `{n}. {title}[ S{season:02}E{episode:02}] · resume {h:mm:ss|none} · played {played_at}`.
 fn history_line(n: usize, entry: &crate::history::HistoryEntry) -> String {
     use crate::history::HistoryKind;
 
@@ -175,7 +193,6 @@ fn history_line(n: usize, entry: &crate::history::HistoryEntry) -> String {
     )
 }
 
-/// A resume position as `h:mm:ss`, or `none` when none was recorded.
 fn format_resume(position_secs: Option<u64>) -> String {
     position_secs.map_or_else(
         || "none".to_string(),
@@ -183,10 +200,6 @@ fn format_resume(position_secs: Option<u64>) -> String {
     )
 }
 
-/// One compact JSON object for `playr history --json`:
-/// `{"entries":[...]}` most recent first (see [`sorted_history_entries`]).
-/// Unlike the on-disk format, absent season/episode/position are explicit
-/// `null`s here for parser simplicity.
 fn history_json(entries: &[crate::history::HistoryEntry]) -> String {
     use crate::history::HistoryKind;
 
@@ -218,7 +231,6 @@ mod tests {
     fn history_json_orders_most_recent_first_ties_later_on_disk_first_and_nulls_are_explicit() {
         use crate::history::HistoryEntry;
 
-        // Arrange: on-disk order is Sintel, Dark, Other, Tie Episode.
         let entries = vec![
             HistoryEntry::movie("Sintel", 100),
             HistoryEntry::episode("Dark", Some(1), Some(2), 300).with_position(Some(3723)),
@@ -226,14 +238,11 @@ mod tests {
             HistoryEntry::episode("Tie Show", Some(2), Some(1), 200),
         ];
 
-        // Act
         let text = history_json(&entries);
         let value: serde_json::Value =
             serde_json::from_str(&text).expect("history_json emits valid JSON");
         let listed = value["entries"].as_array().expect("entries array");
 
-        // Assert: played_at descending; the 200 tie puts the later
-        // on-disk entry ("Tie Show") before "Other Film".
         let titles: Vec<&str> = listed
             .iter()
             .map(|entry| entry["title"].as_str().expect("title"))
@@ -260,7 +269,6 @@ mod tests {
         assert!(sintel["position_secs"].is_null());
         assert_eq!(sintel["played_at"], 100);
 
-        // Empty history is exactly the documented empty shape.
         assert_eq!(history_json(&[]), "{\"entries\":[]}");
     }
 
@@ -275,13 +283,10 @@ mod tests {
             HistoryEntry::episode("Dark", Some(1), Some(2), 200),
         ];
 
-        // The display filter the `history` command applies before both
-        // the text loop and `history_json` (history file untouched).
         let visible = visible_history_entries(&entries, false);
         let titles: Vec<&str> = visible.iter().map(|entry| entry.title.as_str()).collect();
         assert_eq!(titles, ["Sintel", "Dark"]);
 
-        // JSON path over the filtered entries excludes hidden rows.
         let text = history_json(&visible);
         let value: serde_json::Value =
             serde_json::from_str(&text).expect("history_json emits valid JSON");
@@ -292,14 +297,12 @@ mod tests {
             .collect();
         assert_eq!(json_titles, ["Dark", "Sintel"]);
 
-        // Text path over the filtered entries applies the same filter.
         let text_titles: Vec<&str> = sorted_history_entries(&visible)
             .iter()
             .map(|entry| entry.title.as_str())
             .collect();
         assert_eq!(text_titles, ["Dark", "Sintel"]);
 
-        // Admin override lifts every direction.
         let visible = visible_history_entries(&entries, true);
         assert_eq!(visible.len(), 4);
     }
@@ -308,7 +311,6 @@ mod tests {
     fn history_line_formats_episode_suffix_resume_and_played_at() {
         use crate::history::HistoryEntry;
 
-        // Arrange / Assert (independently computed expectations).
         let movie = HistoryEntry::movie("Sintel", 100).with_position(Some(3723));
         assert_eq!(
             history_line(1, &movie),

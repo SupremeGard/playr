@@ -1,0 +1,297 @@
+use super::super::{PlayerLoopAction, PlayerPrefsApply};
+
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum BridgeScript {
+    Play,
+    Pause,
+    Seek(f64),
+    SetVolume(f32),
+    ToggleMute,
+    SetSubtitles(bool),
+    SetSubtitleOffset(f64),
+    SetSubtitleSize(u32),
+    SetSpeed(f32),
+    SelectAudioTrack(usize),
+    Loop {
+        a: Option<f64>,
+        b: Option<f64>,
+    },
+    SetViewportFill(u32),
+    PollState {
+        fill: u32,
+    },
+    LoadSource {
+        url: String,
+        autoplay: bool,
+        source_token: u64,
+    },
+}
+
+impl BridgeScript {
+    pub(super) fn render(&self) -> String {
+        match self {
+            Self::Play => "window.__vistora?.play()".to_string(),
+            Self::Pause => "window.__vistora?.pause()".to_string(),
+            Self::Seek(secs) => format!("window.__vistora?.seek({secs:.3})"),
+            Self::SetVolume(volume) => format!("window.__vistora?.setVolume({volume:.3})"),
+            Self::ToggleMute => "window.__vistora?.toggleMute()".to_string(),
+            Self::SetSubtitles(enabled) => {
+                format!("window.__vistora?.setSubtitles({enabled})")
+            }
+            Self::SetSubtitleOffset(secs) => {
+                format!("window.__vistora?.setSubOffset({secs:.3})")
+            }
+            Self::SetSubtitleSize(percent) => {
+                format!("window.__vistora?.setSubSize({percent})")
+            }
+            Self::SetSpeed(speed) => format!("window.__vistora?.setSpeed({speed:.3})"),
+            Self::SelectAudioTrack(index) => {
+                format!("window.__vistora?.selectAudioTrack({index})")
+            }
+            Self::Loop { a, b } => render_loop(*a, *b),
+            Self::SetViewportFill(height) => {
+                format!("window.__vistora?.setViewportFill({height})")
+            }
+            Self::PollState { fill } => format!(
+                "window.__vistora?.setViewportFill({fill}); JSON.stringify(window.__vistora ? window.__vistora.state() : {{}})"
+            ),
+            Self::LoadSource {
+                url,
+                autoplay,
+                source_token,
+            } => {
+                let json_url = serde_json::to_string(url).unwrap_or_else(|_| String::from("\"\""));
+                let autoplay = if *autoplay { "true" } else { "false" };
+                format!("window.__vistora?.loadSource({json_url},{autoplay},{source_token})")
+            }
+        }
+    }
+}
+
+fn render_loop(a: Option<f64>, b: Option<f64>) -> String {
+    let usable = |marker: Option<f64>| marker.filter(|value| value.is_finite());
+    match (usable(a), usable(b)) {
+        (None, None) => "window.__vistora?.clearLoop()".to_string(),
+        (Some(start), end) => format!(
+            "window.__vistora?.setLoop({start:.3},{})",
+            end.map_or_else(|| "null".to_string(), |value| format!("{value:.3}"))
+        ),
+        (None, Some(end)) => format!("window.__vistora?.setLoop(null,{end:.3})"),
+    }
+}
+
+pub(super) const fn loop_script(action: PlayerLoopAction) -> BridgeScript {
+    match action {
+        PlayerLoopAction::Clear => BridgeScript::Loop { a: None, b: None },
+        PlayerLoopAction::Set { a, b } => BridgeScript::Loop { a, b },
+    }
+}
+
+pub(super) fn prefs_apply_scripts(prefs: &PlayerPrefsApply) -> Vec<BridgeScript> {
+    let mut scripts = vec![
+        BridgeScript::SetVolume(prefs.volume),
+        BridgeScript::SetSpeed(prefs.speed),
+        BridgeScript::SetSubtitleSize(prefs.subtitle_size_percent),
+        BridgeScript::SetSubtitleOffset(prefs.subtitle_offset_secs),
+    ];
+    if prefs.muted {
+        scripts.push(BridgeScript::ToggleMute);
+    }
+    scripts
+}
+
+pub(super) const fn resume_playback_scripts(position_secs: f64) -> [BridgeScript; 2] {
+    [BridgeScript::Seek(position_secs), BridgeScript::Play]
+}
+
+pub(super) fn load_source_script(url: &str, autoplay: bool, source_token: u64) -> BridgeScript {
+    BridgeScript::LoadSource {
+        url: url.to_string(),
+        autoplay,
+        source_token,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn transport_scripts_match_bridge_contract() {
+        assert_eq!(BridgeScript::Play.render(), "window.__vistora?.play()");
+        assert_eq!(BridgeScript::Pause.render(), "window.__vistora?.pause()");
+        assert_eq!(
+            BridgeScript::Seek(12.3456).render(),
+            "window.__vistora?.seek(12.346)"
+        );
+        assert_eq!(
+            BridgeScript::SetVolume(0.8).render(),
+            "window.__vistora?.setVolume(0.800)"
+        );
+        assert_eq!(
+            BridgeScript::ToggleMute.render(),
+            "window.__vistora?.toggleMute()"
+        );
+        assert_eq!(
+            BridgeScript::SetSubtitles(true).render(),
+            "window.__vistora?.setSubtitles(true)"
+        );
+        assert_eq!(
+            BridgeScript::SetSubtitles(false).render(),
+            "window.__vistora?.setSubtitles(false)"
+        );
+        assert_eq!(
+            BridgeScript::SetSubtitleOffset(-0.25).render(),
+            "window.__vistora?.setSubOffset(-0.250)"
+        );
+        assert_eq!(
+            BridgeScript::SetSubtitleSize(125).render(),
+            "window.__vistora?.setSubSize(125)"
+        );
+        assert_eq!(
+            BridgeScript::SetSpeed(1.5).render(),
+            "window.__vistora?.setSpeed(1.500)"
+        );
+        assert_eq!(
+            BridgeScript::SelectAudioTrack(2).render(),
+            "window.__vistora?.selectAudioTrack(2)"
+        );
+        assert_eq!(
+            BridgeScript::SetViewportFill(1080).render(),
+            "window.__vistora?.setViewportFill(1080)"
+        );
+        assert_eq!(
+            BridgeScript::SetViewportFill(0).render(),
+            "window.__vistora?.setViewportFill(0)"
+        );
+    }
+
+    #[test]
+    fn loop_scripts_set_clear_and_drop_unusable_markers() {
+        assert_eq!(
+            BridgeScript::Loop {
+                a: Some(10.0),
+                b: Some(20.0),
+            }
+            .render(),
+            "window.__vistora?.setLoop(10.000,20.000)"
+        );
+        assert_eq!(
+            BridgeScript::Loop {
+                a: Some(10.0),
+                b: None,
+            }
+            .render(),
+            "window.__vistora?.setLoop(10.000,null)"
+        );
+        assert_eq!(
+            BridgeScript::Loop {
+                a: None,
+                b: Some(20.0),
+            }
+            .render(),
+            "window.__vistora?.setLoop(null,20.000)"
+        );
+        assert_eq!(
+            BridgeScript::Loop { a: None, b: None }.render(),
+            "window.__vistora?.clearLoop()"
+        );
+        assert_eq!(
+            BridgeScript::Loop {
+                a: Some(f64::NAN),
+                b: Some(f64::INFINITY),
+            }
+            .render(),
+            "window.__vistora?.clearLoop()"
+        );
+        assert_eq!(
+            PlayerLoopAction::from_markers(Some(f64::NAN), None),
+            PlayerLoopAction::Clear
+        );
+        assert_eq!(
+            PlayerLoopAction::from_markers(Some(10.0), None),
+            PlayerLoopAction::Set {
+                a: Some(10.0),
+                b: None,
+            }
+        );
+        assert_eq!(
+            loop_script(PlayerLoopAction::Clear).render(),
+            "window.__vistora?.clearLoop()"
+        );
+    }
+
+    #[test]
+    fn prefs_batch_scripts_preserve_order_and_mute_last() {
+        let prefs = PlayerPrefsApply {
+            volume: 0.8,
+            muted: false,
+            speed: 1.5,
+            subtitle_size_percent: 125,
+            subtitle_offset_secs: 0.5,
+        };
+        assert_eq!(
+            prefs_apply_scripts(&prefs)
+                .iter()
+                .map(BridgeScript::render)
+                .collect::<Vec<_>>(),
+            vec![
+                "window.__vistora?.setVolume(0.800)".to_string(),
+                "window.__vistora?.setSpeed(1.500)".to_string(),
+                "window.__vistora?.setSubSize(125)".to_string(),
+                "window.__vistora?.setSubOffset(0.500)".to_string(),
+            ],
+            "unmuted seeded prefs apply without a mute toggle"
+        );
+
+        let muted = PlayerPrefsApply {
+            muted: true,
+            ..prefs
+        };
+        let scripts: Vec<String> = prefs_apply_scripts(&muted)
+            .iter()
+            .map(BridgeScript::render)
+            .collect();
+        assert_eq!(scripts.len(), 5, "muted adds exactly one toggle");
+        assert_eq!(
+            scripts.last().map(String::as_str),
+            Some("window.__vistora?.toggleMute()"),
+            "the mute toggle lands last (fresh page starts unmuted)"
+        );
+    }
+
+    #[test]
+    fn poll_and_resume_scripts_match_bridge_contract() {
+        assert_eq!(
+            BridgeScript::PollState { fill: 720 }.render(),
+            "window.__vistora?.setViewportFill(720); JSON.stringify(window.__vistora ? window.__vistora.state() : {})"
+        );
+        assert_eq!(
+            resume_playback_scripts(12.5)
+                .iter()
+                .map(BridgeScript::render)
+                .collect::<Vec<_>>(),
+            vec![
+                "window.__vistora?.seek(12.500)".to_string(),
+                "window.__vistora?.play()".to_string(),
+            ],
+            "resume seeks to the saved position and then plays"
+        );
+    }
+
+    #[test]
+    fn progressive_load_source_escapes_url_and_keeps_token() {
+        assert_eq!(
+            load_source_script("http://127.0.0.1:1/a.mp4", true, 3).render(),
+            r#"window.__vistora?.loadSource("http://127.0.0.1:1/a.mp4",true,3)"#
+        );
+        assert_eq!(
+            load_source_script("http://127.0.0.1:1/a.mp4", false, 0).render(),
+            r#"window.__vistora?.loadSource("http://127.0.0.1:1/a.mp4",false,0)"#
+        );
+        assert_eq!(
+            load_source_script("http://host/path?x=\"q\"&y=\\z\nnext", true, 9).render(),
+            r#"window.__vistora?.loadSource("http://host/path?x=\"q\"&y=\\z\nnext",true,9)"#
+        );
+    }
+}

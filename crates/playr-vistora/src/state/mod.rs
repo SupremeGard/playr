@@ -1,0 +1,16 @@
+pub(crate) mod collections_state;
+pub(crate) mod details_state;
+pub(crate) mod explore_state;
+pub(crate) mod history_state;
+pub(crate) mod home_state;
+pub(crate) mod library_state;
+pub(crate) mod load_state;
+pub(crate) mod navigation_state;
+pub(crate) mod palette_state;
+pub(crate) mod player_ui_state;
+pub(crate) mod profiles_state;
+pub(crate) mod search_state;
+pub(crate) mod settings_form_state;
+pub(crate) mod trending_state;
+pub(crate) mod ui_copy;
+pub(crate) mod watchlist_state;

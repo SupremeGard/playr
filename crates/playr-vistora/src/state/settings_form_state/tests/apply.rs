@@ -1,0 +1,207 @@
+use super::*;
+
+#[cfg(feature = "vistora-tests")]
+#[gpui_kit::test]
+fn settings_apply_volume_muted_sanitizes_and_sets_muted(cx: &mut gpui_kit::TestAppContext) {
+    let mut state = settings_form_state_fixture(cx);
+
+    state.apply_volume_muted(2.0, true);
+    assert_eq!(
+        state.settings.player_volume, 1.0,
+        "volume above 1.0 clamps to 1.0"
+    );
+    assert!(state.settings.player_muted, "muted is stored verbatim");
+
+    state.apply_volume_muted(f32::NAN, false);
+    assert_eq!(
+        state.settings.player_volume, 1.0,
+        "non-finite volume falls back to the 1.0 default"
+    );
+    assert!(!state.settings.player_muted, "unmuted is stored verbatim");
+
+    state.apply_volume_muted(-1.0, false);
+    assert_eq!(
+        state.settings.player_volume, 0.0,
+        "negative volume clamps to 0.0"
+    );
+}
+
+#[cfg(feature = "vistora-tests")]
+#[gpui_kit::test]
+fn settings_apply_playback_speed_sanitizes(cx: &mut gpui_kit::TestAppContext) {
+    let mut state = settings_form_state_fixture(cx);
+
+    state.apply_playback_speed(99.0);
+    assert_eq!(
+        state.settings.playback_speed, 4.0,
+        "speed above the bridge range clamps to 4.0"
+    );
+    state.apply_playback_speed(0.0);
+    assert_eq!(
+        state.settings.playback_speed, 0.25,
+        "speed below the bridge range clamps to 0.25"
+    );
+    state.apply_playback_speed(f32::NAN);
+    assert_eq!(
+        state.settings.playback_speed, 1.0,
+        "non-finite speed falls back to the 1.0 default"
+    );
+    state.apply_playback_speed(1.5);
+    assert_eq!(
+        state.settings.playback_speed, 1.5,
+        "an in-range speed is stored verbatim"
+    );
+}
+
+#[cfg(feature = "vistora-tests")]
+#[gpui_kit::test]
+fn settings_apply_subtitle_and_audio_prefs_store_sanitized(cx: &mut gpui_kit::TestAppContext) {
+    let mut state = settings_form_state_fixture(cx);
+
+    state.apply_subtitle_size_pref(999);
+    assert_eq!(
+        state.settings.subtitle_size, 300,
+        "subtitle size clamps to the 300 ceiling"
+    );
+    state.apply_subtitle_size_pref(10);
+    assert_eq!(
+        state.settings.subtitle_size, 50,
+        "subtitle size clamps to the 50 floor"
+    );
+
+    state.apply_subtitle_delay_pref(0.26);
+    assert_eq!(
+        state.settings.subtitle_delay_secs, 0.5,
+        "subtitle delay snaps to the 0.5s grid"
+    );
+    state.apply_subtitle_delay_pref(-99.0);
+    assert_eq!(
+        state.settings.subtitle_delay_secs, -10.0,
+        "subtitle delay clamps to -10.0"
+    );
+
+    state.apply_audio_track_pref(2);
+    assert_eq!(
+        state.settings.audio_track,
+        Some(2),
+        "the chosen audio track index is stored"
+    );
+}
+
+#[cfg(feature = "vistora-tests")]
+#[gpui_kit::test]
+fn settings_apply_catalog_filters_normalizes(cx: &mut gpui_kit::TestAppContext) {
+    let mut state = settings_form_state_fixture(cx);
+    let filters = super::CatalogFilters {
+        genres: vec![
+            " Drama ".to_string(),
+            " ".to_string(),
+            "drama".to_string(),
+            "Comedy".to_string(),
+        ],
+        min_rating: Some(99.0),
+        min_seeds: -5,
+        query: " dark ".to_string(),
+        ..super::CatalogFilters::default()
+    };
+
+    state.apply_catalog_filters(&filters);
+
+    assert_eq!(
+        state.settings.catalog_filters.genres,
+        ["Drama".to_string(), "Comedy".to_string()],
+        "genres are trimmed, blank-dropped, and case-insensitively deduped"
+    );
+    assert_eq!(
+        state.settings.catalog_filters.min_rating,
+        Some(10.0),
+        "min_rating clamps to 10.0"
+    );
+    assert_eq!(
+        state.settings.catalog_filters.min_seeds, 0,
+        "a negative min_seeds floor raises to 0"
+    );
+    assert_eq!(
+        state.settings.catalog_filters.query, " dark ",
+        "the query is preserved verbatim by normalization"
+    );
+}
+
+#[cfg(feature = "vistora-tests")]
+#[gpui_kit::test]
+fn settings_apply_filter_preset_upserts_and_reports_change(cx: &mut gpui_kit::TestAppContext) {
+    let mut state = settings_form_state_fixture(cx);
+    let drama = super::CatalogFilters {
+        genres: vec![" Drama ".to_string()],
+        ..super::CatalogFilters::default()
+    };
+
+    assert!(
+        state.apply_filter_preset("  Movie Night ", drama),
+        "a new preset reports a change"
+    );
+    assert_eq!(
+        state.settings.filter_presets.len(),
+        1,
+        "the new preset is stored"
+    );
+    assert_eq!(
+        state.settings.filter_presets[0].name, "Movie Night",
+        "the preset name is trimmed"
+    );
+    assert_eq!(
+        state.settings.filter_presets[0].filters.genres,
+        ["Drama".to_string()],
+        "the preset filters are normalized on save"
+    );
+
+    let comedy = super::CatalogFilters {
+        genres: vec!["Comedy".to_string()],
+        ..super::CatalogFilters::default()
+    };
+    assert!(
+        state.apply_filter_preset("movie night", comedy.clone()),
+        "re-saving under a differently cased same name reports a change"
+    );
+    assert_eq!(
+        state.settings.filter_presets.len(),
+        1,
+        "a case-insensitive duplicate replaces, latest casing wins"
+    );
+    assert_eq!(
+        state.settings.filter_presets[0].name, "movie night",
+        "the latest casing is kept"
+    );
+
+    assert!(
+        !state.apply_filter_preset("movie night", comedy),
+        "re-saving the identical preset reports no change"
+    );
+    assert!(
+        !state.apply_filter_preset("   ", super::CatalogFilters::default()),
+        "a blank name changes nothing"
+    );
+    assert_eq!(
+        state.settings.filter_presets.len(),
+        1,
+        "blank and unchanged saves leave the list alone"
+    );
+}
+
+#[test]
+fn player_change_store_helpers_sanitize_into_settings() {
+    use crate::services::settings_service::UserSettings;
+    let mut settings = UserSettings::default();
+    store_audio_track_pref(&mut settings, 4);
+    assert_eq!(settings.audio_track, Some(4));
+    store_subtitle_size_pref(&mut settings, 0);
+    assert_eq!(settings.subtitle_size, 50);
+    store_subtitle_size_pref(&mut settings, 999);
+    assert_eq!(settings.subtitle_size, 300);
+    store_subtitle_delay_pref(&mut settings, 0.26);
+    assert_eq!(settings.subtitle_delay_secs, 0.5);
+    store_subtitle_delay_pref(&mut settings, f64::INFINITY);
+    assert_eq!(settings.subtitle_delay_secs, 0.0);
+    store_subtitle_delay_pref(&mut settings, -99.0);
+    assert_eq!(settings.subtitle_delay_secs, -10.0);
+}

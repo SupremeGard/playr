@@ -1,0 +1,307 @@
+use super::*;
+
+#[test]
+fn embed_html_has_video_bridge_and_dataset() {
+    let html = build_embed_html(
+        "Sintel",
+        "https://cdn.example.com/sintel.mp4?token=1&sig=2",
+        Some("video/mp4"),
+    );
+    assert!(html.starts_with("<!DOCTYPE html>"));
+    assert!(html.contains("background:#000"), "black background: {html}");
+    assert!(html.contains("<video id=\"v\""), "video id: {html}");
+    assert!(html.contains("playsinline"), "playsinline: {html}");
+    assert!(html.contains("preload=\"metadata\""), "preload: {html}");
+    assert!(
+        html.contains(
+            "<source src=\"https://cdn.example.com/sintel.mp4?token=1&amp;sig=2\" \
+                 type=\"video/mp4\">"
+        ),
+        "source element: {html}"
+    );
+    assert!(html.contains("window.__vistora"), "bridge: {html}");
+    for member in [
+        "play()",
+        "pause()",
+        "loadSource(url, autoplay, token)",
+        "seek(t)",
+        "setVolume(v)",
+        "toggleMute()",
+        "ready()",
+        "state()",
+    ] {
+        assert!(html.contains(member), "bridge member {member}: {html}");
+    }
+    assert!(html.contains("t: el.currentTime"), "state t: {html}");
+    assert!(html.contains("d: isFinite(el.duration)"), "state d: {html}");
+    assert!(html.contains("paused: el.paused"), "state paused: {html}");
+    assert!(
+        html.contains("buffered: bufferedEnd()"),
+        "state buffered: {html}"
+    );
+    assert!(html.contains("error: el.error"), "state error: {html}");
+    assert!(
+        html.contains("errorMessage: el.error"),
+        "state errorMessage: {html}"
+    );
+    assert!(html.contains("vw: el.videoWidth"), "state vw: {html}");
+    assert!(
+        html.contains("idle: Date.now() - lastActivity"),
+        "state idle: {html}"
+    );
+    assert!(html.contains("vt: (el.videoTracks"), "state vt: {html}");
+    assert!(html.contains("vol: el.volume"), "state vol: {html}");
+    assert!(html.contains("muted: el.muted"), "state muted: {html}");
+    assert!(html.contains("ended: el.ended"), "state ended: {html}");
+    assert!(html.contains("rate: el.playbackRate"), "state rate: {html}");
+    assert!(
+        html.contains("st: sourceToken"),
+        "state source token: {html}"
+    );
+    assert!(
+        html.contains("rs: el.readyState"),
+        "state readyState: {html}"
+    );
+    assert!(
+        html.contains("sourceToken = Number(token) || 0"),
+        "loadSource switches and tags source: {html}"
+    );
+    assert!(
+        html.contains("el.load()"),
+        "loadSource reloads the element: {html}"
+    );
+    for attribute in [
+        "data-wx-ready=",
+        "data-wx-time=",
+        "data-wx-duration=",
+        "data-wx-paused=",
+        "data-wx-error=\"0\"",
+        "data-wx-error-message=",
+        "wxReady",
+        "wxTime",
+        "wxDuration",
+        "wxPaused",
+        "wxBuffered",
+        "wxError",
+        "wxErrorMessage",
+    ] {
+        assert!(html.contains(attribute), "dataset {attribute}: {html}");
+    }
+    assert!(html.contains("addEventListener"), "listeners: {html}");
+    assert!(
+        html.contains("addEventListener('error', sync, true)"),
+        "capture error listener: {html}"
+    );
+    assert!(html.contains("'timeupdate'"), "timeupdate listener: {html}");
+    assert!(
+        html.contains("'loadedmetadata'"),
+        "metadata listener: {html}"
+    );
+}
+
+#[test]
+fn embed_html_omits_type_hint_without_mime() {
+    let html = build_embed_html("T", "https://cdn.example.com/a.webm", None);
+    assert!(html.contains("<source src=\"https://cdn.example.com/a.webm\">"));
+    assert!(!html.contains("type=\"video"), "no type hint: {html}");
+
+    let blank = build_embed_html("T", "https://cdn.example.com/a.webm", Some("  "));
+    assert!(
+        !blank.contains("type=\"video"),
+        "blank mime omitted: {blank}"
+    );
+}
+
+#[test]
+fn embed_html_includes_hls_only_for_m3u8() {
+    let banner = "/*! hls.js 1.5.13 | Apache-2.0 | https://github.com/video-dev/hls.js */";
+    let hls = build_embed_html(
+        "Live",
+        "https://cdn.example.com/live.m3u8?sig=1",
+        Some("application/vnd.apple.mpegurl"),
+    );
+    assert!(
+        hls.contains("<script>/*! hls.js 1.5.13"),
+        "inline hls.js banner missing"
+    );
+    assert!(hls.contains(banner), "hls.js version banner missing");
+    assert!(
+        hls.contains("r||self).Hls=i()}"),
+        "inline hls.js bundle missing"
+    );
+    assert!(
+        !hls.contains("<script src="),
+        "external script tag present on HLS page"
+    );
+    assert!(
+        !hls.contains("cdnjs.cloudflare.com"),
+        "cdnjs reference present on HLS page"
+    );
+    assert!(hls.contains("window.Hls"), "Hls bootstrap missing");
+    assert!(hls.contains("loadSource(sourceUrl)"), "loadSource missing");
+    assert!(hls.contains("attachMedia(el)"), "attachMedia missing");
+    assert!(
+        hls.contains("canPlayType('application/vnd.apple.mpegurl')"),
+        "native fallback missing"
+    );
+    assert!(!hls.contains("<source"), "no <source> under hls.js");
+
+    let by_mime = build_embed_html(
+        "Live",
+        "https://cdn.example.com/live",
+        Some("application/vnd.apple.mpegurl"),
+    );
+    assert!(
+        by_mime.contains(banner),
+        "hls by mime missing inline bundle"
+    );
+    assert!(
+        !by_mime.contains("<script src="),
+        "hls by mime has external script tag"
+    );
+    assert!(!by_mime.contains("<source"), "hls by mime has no source");
+
+    for (url, mime) in [
+        ("https://cdn.example.com/a.mp4", Some("video/mp4")),
+        ("https://cdn.example.com/a.webm", None),
+        ("https://cdn.example.com/a.mkv", Some("video/x-matroska")),
+    ] {
+        let html = build_embed_html("T", url, mime);
+        assert!(!html.contains(banner), "no hls.js bundle for {url}");
+        assert!(!html.contains("window.Hls"), "no Hls for {url}");
+        assert!(
+            !html.contains("loadSource(sourceUrl)"),
+            "no HLS bootstrap for {url}"
+        );
+        assert!(
+            !html.contains("<script src="),
+            "no external script for {url}"
+        );
+    }
+}
+
+#[test]
+fn embed_html_escapes_title_and_url_markup() {
+    let html = build_embed_html(
+        "\"><script>alert(1)</script>",
+        "https://cdn.example.com/a.mp4?q=\"x>&y=<z>",
+        Some("video/mp4"),
+    );
+    assert!(
+        html.contains("&lt;script&gt;alert(1)&lt;/script&gt;"),
+        "escaped title: {html}"
+    );
+    assert!(
+        !html.contains("<script>alert(1)</script>"),
+        "title breakout: {html}"
+    );
+    assert!(!html.contains("\"><script>"), "attr breakout: {html}");
+    assert!(
+        html.contains("a.mp4?q=&quot;x&gt;&amp;y=&lt;z&gt;"),
+        "escaped src attr: {html}"
+    );
+}
+
+#[test]
+fn embed_html_escapes_js_string_for_hls() {
+    let url = "https://cdn.example.com/live.m3u8?x=\"</script><script>alert(1)</script>";
+    let html = build_embed_html("T", url, None);
+    let has_bundle = html.contains("<script>/*! hls.js 1.5.13");
+    let has_escaped_close = html.contains("\\u003c/script\\u003e");
+    let has_escaped_quote = html.contains("\\\"");
+    let has_breakout = html.contains("</script><script>alert(1)");
+    assert!(has_bundle, "inline hls.js bundle missing");
+    assert!(has_escaped_close, "source URL `<` not escaped in JS string");
+    assert!(
+        has_escaped_quote,
+        "source URL quote not escaped in JS string"
+    );
+    assert!(!has_breakout, "source URL broke out of inline script");
+}
+
+#[test]
+fn embed_html_tolerates_empty_source() {
+    let html = build_embed_html("T", "   ", None);
+    assert!(!html.contains("<source"), "no source element: {html}");
+    assert!(
+        html.contains("window.__vistora"),
+        "bridge still present: {html}"
+    );
+}
+
+#[test]
+fn embed_html_bridge_exposes_speed_and_audio_track_api() {
+    let html = build_embed_html("Sintel", "https://cdn.example.com/sintel.mp4", None);
+    for member in ["setSpeed(r)", "selectAudioTrack(i)", "el.playbackRate"] {
+        assert!(html.contains(member), "bridge member {member}: {html}");
+    }
+    assert!(
+        html.contains("Math.min(Math.max(n, 0.25), 4)"),
+        "speed clamp: {html}"
+    );
+    assert!(
+        html.contains("typeof el.audioTracks !== 'undefined'"),
+        "audioTracks feature-detect: {html}"
+    );
+    assert!(html.contains("ac:"), "state audio count: {html}");
+    assert!(html.contains("aa:"), "state audio active: {html}");
+    assert!(html.contains("enabled"), "enabled flags: {html}");
+    assert!(
+        html.contains("typeof el.audioTracks === 'undefined'"),
+        "selectAudioTrack guard: {html}"
+    );
+    let hls = build_embed_html("Live", "https://cdn.example.com/live.m3u8", None);
+    assert!(hls.contains("setSpeed(r)"), "hls setSpeed missing");
+    assert!(hls.contains("ac:"), "hls audio count missing");
+}
+
+#[test]
+fn embed_html_fullscreen_viewport_fill_css_and_bridge() {
+    let html = build_embed_html(
+        "Sintel",
+        "https://cdn.example.com/sintel.mp4",
+        Some("video/mp4"),
+    );
+    assert!(
+        html.contains("video{display:block;width:100%;height:100%;background:#000;outline:none}"),
+        "video outline suppressed: {html}"
+    );
+    for needle in [
+        "html.wx-fs-fill,html.wx-fs-fill body{overflow:hidden}",
+        "html.wx-fs-fill video{position:fixed;left:0;top:0;width:100vw;height:var(--wx-fs-height,100vh);max-height:none}",
+    ] {
+        assert!(html.contains(needle), "missing fill CSS {needle}: {html}");
+    }
+    for needle in [
+        "setViewportFill(height)",
+        "classList.add('wx-fs-fill')",
+        "style.setProperty('--wx-fs-height'",
+        "classList.remove('wx-fs-fill')",
+        "style.removeProperty('--wx-fs-height')",
+    ] {
+        assert!(
+            html.contains(needle),
+            "missing bridge fill code {needle}: {html}"
+        );
+    }
+    let hls = build_embed_html("Live", "https://cdn.example.com/live.m3u8", None);
+    assert!(
+        hls.contains("setViewportFill(height)"),
+        "hls setViewportFill missing"
+    );
+    assert!(hls.contains("wx-fs-fill"), "hls fill CSS missing");
+}
+
+#[test]
+fn escapers_cover_quotes_controls_and_script_breakout() {
+    assert_eq!(
+        escape_html_text("<a href=\"x\">&'</a>"),
+        "&lt;a href=&quot;x&quot;&gt;&amp;&#39;&lt;/a&gt;"
+    );
+    assert_eq!(escape_html_attr("a\nb\tc\rd"), "a&#10;b&#9;c&#13;d");
+    assert_eq!(
+        escape_js_string("a\"b\\c</script>\n\t&"),
+        "a\\\"b\\\\c\\u003c/script\\u003e\\n\\t\\u0026"
+    );
+    assert_eq!(escape_js_string("\u{2028}\u{0001}"), "\\u2028\\u0001");
+}

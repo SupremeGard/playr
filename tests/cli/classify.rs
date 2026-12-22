@@ -1,7 +1,3 @@
-//! CLI surface and target-classification tests: help/version,
-//! usage errors, bare-title and `--no-search` handling, magnet
-//! dry-run plans, and episode tokens detected in titles.
-
 use super::common::{
     SINTEL_FILES, TWO_MATCHES, assert_cli_snapshot, fake_catalog, knaben_server, logging_player,
     playr, stdout_of,
@@ -41,8 +37,6 @@ fn out_of_range_quality_is_a_usage_error() {
 
 #[test]
 fn verbose_flag_is_accepted() {
-    // Also a regression test: dry-run must not require the (default vlc)
-    // player to be installed, which CI runners do not have.
     playr()
         .arg("-v")
         .arg("-n")
@@ -71,7 +65,6 @@ fn a_bare_title_is_searched_and_played() {
             format!("{server_base}/advancedsearch.php"),
         )
         .env("PLAYR_ARCHIVE_METADATA", format!("{server_base}/metadata"))
-        .env("PLAYR_X1337_BASE", &server_base)
         .arg("--no-library")
         .arg("--player")
         .arg(&player)
@@ -110,8 +103,6 @@ fn no_search_keeps_bare_words_as_file_targets() {
 
 #[test]
 fn magnet_dry_run_prints_the_embedded_plan_without_a_vpn() {
-    // Dry-run needs neither a VPN nor the network: it prints the
-    // embedded-engine plan and the player command it would run.
     let dir = tempfile::tempdir().expect("tempdir");
     let player = logging_player(dir.path());
 
@@ -132,8 +123,6 @@ fn magnet_dry_run_prints_the_embedded_plan_without_a_vpn() {
 
 #[test]
 fn magnet_dry_run_mentions_the_torrent_file_hint() {
-    // --torrent-file is threaded into the embedded plan printed by
-    // dry-run; offline, with no VPN or network needed.
     let dir = tempfile::tempdir().expect("tempdir");
     let player = logging_player(dir.path());
 
@@ -154,8 +143,6 @@ fn magnet_dry_run_mentions_the_torrent_file_hint() {
 
 #[test]
 fn magnet_dry_run_mentions_the_sub_lang_flag_and_env() {
-    // --sub-lang is threaded into the embedded dry-run plan; offline,
-    // with no VPN or network needed.
     let dir = tempfile::tempdir().expect("tempdir");
     let player = logging_player(dir.path());
 
@@ -172,7 +159,6 @@ fn magnet_dry_run_mentions_the_sub_lang_flag_and_env() {
             "magnet \"Sintel\" subtitles: pt-BR",
         ));
 
-    // The env form reaches the same plan line.
     playr()
         .env("PLAYR_SUB_LANG", "en")
         .arg("--player")
@@ -183,7 +169,6 @@ fn magnet_dry_run_mentions_the_sub_lang_flag_and_env() {
         .success()
         .stdout(predicate::str::contains("magnet \"Sintel\" subtitles: en"));
 
-    // Unset: no subtitles segment (existing dry-run lines unchanged).
     playr()
         .env_remove("PLAYR_SUB_LANG")
         .arg("--player")
@@ -198,8 +183,6 @@ fn magnet_dry_run_mentions_the_sub_lang_flag_and_env() {
 
 #[test]
 fn magnet_dry_run_mentions_the_sub_pick_number_none_and_combination_with_sub_lang() {
-    // --sub-pick is threaded into the embedded dry-run plan after the
-    // --sub-lang segment; offline, with no VPN or network needed.
     let dir = tempfile::tempdir().expect("tempdir");
     let player = logging_player(dir.path());
 
@@ -225,7 +208,6 @@ fn magnet_dry_run_mentions_the_sub_pick_number_none_and_combination_with_sub_lan
         .success()
         .stdout(predicate::str::contains("magnet \"Sintel\" subtitle #2"));
 
-    // Both segments may appear: --sub-lang first, then the pick.
     playr()
         .arg("--player")
         .arg(&player)
@@ -268,7 +250,6 @@ fn episode_token_in_the_query_is_detected_and_stripped() {
             format!("{server_base}/advancedsearch.php"),
         )
         .env("PLAYR_ARCHIVE_METADATA", format!("{server_base}/metadata"))
-        .env("PLAYR_X1337_BASE", &server_base)
         .env("PLAYR_TVMAZE_API", &server_base)
         .env("PLAYR_TVMAZE_CACHE_DIR", dir.path().join("tvmaze-cache"))
         .args(["find", "breaking bad s01e03", "--list"])

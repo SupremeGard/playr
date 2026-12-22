@@ -1,511 +1,331 @@
-# playr
+# playr + VISTORA
 
-Open a web page, a stream URL, or a media file in VLC — or name a film and let
-`playr` find it. Web pages are resolved to a real stream with `yt-dlp`; direct
-links and local files go straight to the player; a plain title is looked up in
-your local film folders first, then in the torrent engines — the Knaben
-meta-search (many trackers, series included), YTS and 1337x Movies (played
-as magnets through the embedded torrent engine) — then in the
-Internet Archive film collection, and the best match is played. Magnet links are played by the embedded
-`librqbit` engine, which refuses to start torrent traffic unless a VPN
-interface is present (fail-closed; see `--vpn-iface` / `--allow-no-vpn`).
+playr resolves a web page, stream URL, magnet link, local media file, or film title to something a player can open. It ships as a small command-line tool and Rust library, with an embedded torrent engine behind a fail-closed VPN gate.
+
+VISTORA is the optional GPUI desktop media center in the `playr-vistora` workspace member. It provides a library, discovery and metadata, profiles with optional PINs, and integrated playback with WebView or an opt-in Linux native libmpv backend.
 
 ```console
 $ playr "https://www.youtube.com/watch?v=aqz-KE-bpKQ"
 $ playr ~/Videos/film.mkv
-$ playr "night of the living dead"     # local library, then Knaben / YTS / 1337x, then Archive
-$ playr "magnet:?xt=urn:btih:..."      # embedded torrent engine, behind the VPN gate
+$ playr "night of the living dead"
+$ playr "magnet:?xt=urn:btih:..."
 $ playr -p "mpv --fs" https://youtu.be/aqz-KE-bpKQ
+
+$ cargo run -p playr-vistora --bin vistora
 ```
 
-`playr` is a small wrapper: it does not bypass DRM, and it only works on sites
-`yt-dlp` already supports, direct `.mp4`/`.m3u8` links, local files, titles
-your own folders, the Knaben meta-search and the YTS and 1337x Movies
-torrent indexes (via the embedded torrent engine), or
-the Internet Archive film collection actually hold.
+Version 1.9.0. Rust edition 2024, MSRV 1.100. MIT licensed.
 
----
+## Features
 
-## 1. Requirements
+- **Resolution:** `yt-dlp` for web pages, direct media URLs, local files, bare-title search across local folders, Knaben (including 1337x and other trackers), YTS, and the Internet Archive.
+- **Playback:** VLC by default or any compatible player (`mpv`, custom command), URL/pipe/serve modes, resume positions, next verified episode via TVMaze, and VLC Lua extension support.
+- **Embedded torrents:** `librqbit` playback and serve modes, metadata-only size probing, subtitle selection, and a fail-closed VPN gate. BEP-52 v2-only magnets are not supported.
+- **Safety:** always-on adult-content moderation, fixed 30 GiB per-file remote video limit, loopback capability tokens, profile containment, secret stripping in backups, and no telemetry or accounts.
+- **VISTORA:** responsive GPUI shell, Home/Movies/TV shows/Search/My list/History/Statistics/Local library/Settings/Player pages, TMDB and TVMaze metadata, artwork cache, collections, ratings, watchlist, library scanning and duplicate grouping.
+- **VISTORA playback:** embedded WebView player with complete remux and progressive fragmented-MP4 streaming (NVENC when available, CPU fallback), local sidecar subtitles, chapters, A-B loop, speed, audio tracks, and explicit external-player fallback. An opt-in Linux `native-player` feature uses libmpv with hardware decode and a true GPU zero-copy Wayland subsurface, plus GPU-written texture and CPU software fallbacks on X11 or when disabled.
+- **Profiles and state:** multiple profiles with optional Argon2id PINs, durable owner-only writes, corrupt-state quarantine, and versioned backup export/import.
 
-| Tool | Needed for | Install (Arch / Omarchy) |
-| ---- | ---------- | ------------------------ |
-| Rust 1.100+ | building | `omarchy pkg add rustup` then `rustup default stable` |
-| `yt-dlp` | any web page | `omarchy pkg add yt-dlp`, or `playr setup` (managed copy) |
-| `ffmpeg` | streams that need merging | `omarchy pkg add ffmpeg`, or `playr setup` (managed copy: Linux/Windows/macOS) |
-| `vlc` (default player) | playback | `omarchy pkg add vlc` |
-| `mpv` (optional) | lighter player, better `--pipe` | `omarchy pkg add mpv` |
+## Requirements
 
-Check what you have:
+| Requirement | Used for |
+| --- | --- |
+| Rust 1.100+ | Building `playr` and `playr-vistora`. |
+| `yt-dlp` | Resolving web pages. `playr setup` can provision a pinned, checksum-verified copy when allowed. |
+| `ffmpeg` and `ffprobe` | Merging streams, probes, VISTORA remux/progressive streaming, fixture tests. `playr setup` can provision a managed copy where supported. |
+| `vlc` (default) or `mpv` | External playback. VLC position capture uses VLC 3 oldrc; mpv uses IPC. |
+| Linux GUI libraries | Building VISTORA on Linux: `libfontconfig-dev`, `libwayland-dev`, `libwebkit2gtk-4.1-dev`, `libxkbcommon-x11-dev`, `libx11-xcb-dev`, `libvulkan1`. Add `xvfb` for headless tests. |
+| `libmpv-dev` | Building VISTORA with `--features native-player` on Linux. Runtime needs `libmpv2` on Debian/Ubuntu or `mpv-libs` on Fedora. |
+| NVIDIA driver and `nvidia-smi` (optional) | NVENC H.264 encoding in VISTORA progressive streaming. Without it, VISTORA uses CPU `libx264`. |
 
-```bash
-rustc --version && yt-dlp --version && ffmpeg -version | head -1 && vlc --version | head -1
-```
+VISTORA uses pinned `gpui-kit =0.13.0`, `gpui-webview =0.13.0`, and `wry =0.57.4`. On Linux the WebView player requires an X11 window, so a Wayland session uses XWayland when `DISPLAY` is available. Setting `PLAYR_VISTORA_WAYLAND=1` selects native Wayland and disables the integrated WebView player. Native-player launches use platform-default windowing when `PLAYR_VISTORA_NATIVE_PLAYER` is truthy, so they prefer Wayland and fall back to X11.
 
-## 2. Install
+## Installation
 
-From this directory:
+### CLI and library
 
 ```bash
 cargo install --path .
 ```
 
-That puts `playr` in `~/.cargo/bin`, which is already on your `PATH`, and makes
-future updates a rerun of the same command.
-
-Or install a prebuilt binary (Linux/macOS; checksum-verified) with:
+Or use the checksum-verified release installer on Linux and macOS:
 
 ```bash
 curl -fsSL https://github.com/SupremeGard/playr/releases/latest/download/install.sh | sh
 ```
 
-Verify:
+The installer supports Linux `x86_64` and `aarch64` musl and macOS `aarch64`. Windows builds `x86_64-pc-windows-msvc`; download the `.exe` or build with Cargo. See `scripts/install.sh` for `PLAYR_VERSION`, `PLAYR_INSTALL_BASE_URL`, and `PLAYR_INSTALL_DIR`.
+
+### VISTORA
 
 ```bash
-command -v playr
-playr --version
+cargo run -p playr-vistora --bin vistora
+cargo install --path crates/playr-vistora
+cargo build --release -p playr-vistora --locked
 ```
 
-<details>
-<summary>Alternatives</summary>
-
-Copy the binary somewhere you control:
+Linux per-user install:
 
 ```bash
-cargo build --release
-install -Dm755 target/release/playr ~/.local/bin/playr
+mkdir -p ~/.local/bin ~/.local/share/applications \
+         ~/.local/share/icons/hicolor/scalable/apps
+cp target/release/vistora ~/.local/bin/
+cp packaging/vistora.desktop ~/.local/share/applications/
+cp packaging/playr.svg ~/.local/share/icons/hicolor/scalable/apps/playr.svg
 ```
 
-On this machine `~/.local/bin` comes **after** `/usr/bin` in `PATH`. That is
-harmless here (nothing else is called `playr`), but `command -v playr` is the
-honest check. For every user on the machine:
+Optional native-player build on Linux:
 
 ```bash
-sudo install -Dm755 target/release/playr /usr/local/bin/playr
+cargo build --release -p playr-vistora --features native-player --locked
+PLAYR_VISTORA_NATIVE_PLAYER=1 target/release/vistora
 ```
 
-Uninstall:
+See `packaging/README.md` and `docs/PACKAGING.md` for release archives, system package names, and license notes.
 
-```bash
-cargo uninstall playr          # for cargo install
-rm ~/.local/bin/playr          # for the manual copy
-```
-</details>
-
-## 3. Quick start
-
-```bash
-playr https://www.youtube.com/watch?v=ID   # VLC, best available quality
-playr ~/Videos/film.mkv                    # local file
-playr https://cdn.example.com/live.m3u8    # direct HLS stream, yt-dlp skipped
-
-playr "night of the living dead"           # local library first, then Knaben / YTS / 1337x
-playr "DC League of Super-Pets"            # your own copy, if it is in ~/Videos
-playr find "sintel" --list                 # show the matches (Knaben, YTS, 1337x, Archive)
-playr find "breaking bad" --season 1 --episode 2 --list   # a specific series episode
-playr find "sintel" --pick 2 -q 720        # a specific match, capped at 720p
-playr "magnet:?xt=urn:btih:..."            # embedded torrent engine serves it to the player
-```
-
-A bare argument that is not a URL, not an existing file, and has no media
-extension is treated as a title. Local folders are checked first, so a file you
-already own wins over a catalog search. Prefix a path with `./` or pass `--no-search`
-when a word really is a file name.
-
-Watch what `playr` would do without doing it:
-
-```bash
-playr -n https://www.youtube.com/watch?v=ID
-```
-
-## 4. Options
+## CLI usage
 
 ```text
 playr [OPTIONS] [URL_OR_FILE|TITLE] [-- <player args>...] [COMMAND]
 playr find [OPTIONS] <TITLE>... [-- <player args>...]
+playr setup
+playr doctor [--json]
 playr history [--json]
+playr backup export <PATH>
+playr backup import <PATH> [--force]
 ```
+
+Common commands:
+
+```bash
+playr https://example.com/live.m3u8
+playr ~/Videos/film.mkv
+playr "sintel" -q 720
+playr find "sintel" --list --json
+playr find "breaking bad" --season 1 --episode 2 --pick 1
+playr --next
+playr --continue
+playr "magnet:?xt=urn:btih:..."
+playr setup
+playr doctor --json
+playr history --json
+playr backup export ~/playr-backup.json
+playr --serve URL
+playr -n https://example.com/page
+```
+
+A bare argument that is not a URL, existing file, or recognized media extension is treated as a title. Prefix a path with `./` or pass `--no-search` when a word is a filename.
+
+### Options
 
 | Option | Meaning |
-| ------ | ------- |
-| `-p, --player <CMD>` | Player command, default `vlc`. May embed arguments: `-p "mpv --fs"` |
-| `-q, --quality <HEIGHT>` | Cap resolution, `144`–`4320` (e.g. `720`, `1080`) |
-| `-a, --audio` | Play only the audio track |
-| `-d, --download` | Save instead of playing |
-| `--to <DIR>` | Destination directory for `--download` (default: `.`) |
-| `--print-url` | Print the resolved stream URL and exit |
-| `-F, --list-formats` | Show `yt-dlp`'s formats for the target |
-| `--pipe` | Stream into the player's stdin instead of a URL or temp file |
-| `--no-ytdlp` | Treat the target as direct media; never call `yt-dlp` |
-| `--keep` | Keep the temporary merged file after playback |
-| `-n, --dry-run` | Print the commands instead of running them |
-| `-v, --verbose` | Explain resolution decisions; repeat for more detail |
-| `--cookies <BROWSER>` | Shortcut for `--ytdlp-arg=--cookies-from-browser --ytdlp-arg=<BROWSER>` |
-| `--ytdlp-arg <ARG>` | Repeatable: one extra argument for every `yt-dlp` call |
-| `--ytdlp-bin <PATH>` | Use a different `yt-dlp` binary (default: `yt-dlp`) |
-| `find <TITLE>...` | Search Knaben, YTS and 1337x Movies (main engines), then the Internet Archive, and play the best match |
-| `--season <N>` | Series season to prefer (`1`–`99`); matching episodes rank first |
-| `--episode <N>` | Series episode to prefer (`1`–`999`, requires `--season`); an `S01E02` token in the title works too |
-| `--next` | Continue the most recently watched series at its next *verified* episode (last watched from watch history in `$XDG_STATE_HOME/playr/history.json`, successor from the TVMaze episode list; fails with "no verified next episode" instead of guessing when TVMaze is unreachable, unknown, or empty) |
-| `--continue` | Resume the most recently played title at its saved position (mpv positions are captured via IPC; VLC/mpv both accept resume args) |
-| `--torrent-file <TEXT>` | For magnet playback: only play the torrent file whose path contains TEXT (case-insensitive) |
-| `--sub-lang <CODE>` | Preferred subtitle language for torrent playback (e.g. `en`, `pt-BR`; env `PLAYR_SUB_LANG`). An explicit choice is remembered per title (see Limitations) |
-| `--sub-pick <N>` | Play the Nth subtitle in a torrent (`1` = best match, `0` = none; env `PLAYR_SUB_PICK`). Without it, a TTY prompt offers the choice when several subtitles exist; an explicit choice is remembered per title |
-| `setup` | Ensure working `yt-dlp` and `ffmpeg`: report system/managed copies, or download the pinned managed ones (checksum-verified) |
-| `doctor` | Print a capability report: player, yt-dlp, ffmpeg, VPN interface, history path |
-| `history [--json]` | List watch history, most recent first (title, `SxxExx` for episodes, resume position, played-at time); `--json` prints one object with an `entries` array instead. Empty history prints an empty result and exits 0 |
-| `--no-torrent` | Skip Knaben, YTS and 1337x; search only the Internet Archive film collection |
-| `--list` | With `find`: list the matches and exit |
-| `--json` | With `find`: print the matches as one JSON object (implies `--list`) |
-| `--pick <N>` | With `find`: play the Nth match (`1` is best) |
-| `--no-search` | Never treat a bare word as a title; play it as a file or URL |
-| `--no-library` | Skip local film folders and search only the catalog engines |
-| `--library <DIR>` | Scan this folder for local films; repeat for several (default: `~/Videos`, `~/Movies`, `~/Downloads`, or `$PLAYR_LIBRARY`) |
-| `--vpn-iface <NAME>` | VPN interface magnet links require (default: any of `tun0`, `tun1`, `wg0`, `wg1`, `tailscale0` in `/sys/class/net`) |
-| `--allow-no-vpn` | Bypass the VPN gate for magnet links (traffic is then not VPN-protected) |
+| --- | --- |
+| `-p, --player <CMD>` | Player command, default `vlc`; may include arguments, for example `-p "mpv --fs"`. |
+| `-q, --quality <HEIGHT>` | Resolution cap from `144` to `4320`, for example `720` or `1080`. |
+| `--season <N>`, `--episode <N>` | Series preference; `--episode` requires `--season`. `S01E02` tokens also work. |
+| `--next` | Play the next verified episode from TVMaze; fails closed when unavailable. |
+| `--continue` | Resume the most recent title at its saved position. |
+| `-a, --audio` | Audio-only playback where supported. |
+| `-d, --download` | Download with `yt-dlp` instead of playing. Magnet links are not supported. |
+| `--to <DIR>` | Destination directory for `--download`. |
+| `--print-url` | Print the resolved stream URL and exit. Exits 2 if separate streams need merging. |
+| `--serve` | Serve the target and print the URL on line 1 and `PID <n>` on line 2. |
+| `-F, --list-formats` | Show `yt-dlp` formats for the target. |
+| `--pipe` | Pipe media to the player's stdin; seeking is unavailable. |
+| `--no-ytdlp` | Treat the target as direct media. |
+| `--no-search` | Do not treat a bare word as a title. |
+| `--no-library` | Skip local film folders. |
+| `--no-torrent` | Skip Knaben and YTS; search Internet Archive only. |
+| `--allow-adult` | Effective only with operator `PLAYR_MODERATION_ADMIN=1`. Moderation stays strict otherwise. |
+| `--library <DIR>` | Scan this folder for local films; repeatable. |
+| `--keep` | Keep temporary merged, remux, or torrent session folders. |
+| `-n, --dry-run` | Print commands without running them. |
+| `-v, --verbose` | Increase log verbosity; `PLAYR_LOG` overrides the filter. |
+| `--ytdlp-arg <ARG>` | Repeatable extra argument for every `yt-dlp` call. |
+| `--cookies <BROWSER>` | Shortcut for passing browser cookies to `yt-dlp`. |
+| `--ytdlp-bin <PATH>` | `yt-dlp` executable path; env `PLAYR_YTDLP`. |
+| `--vpn-iface <NAME>` | Require this VPN interface for magnet traffic; env `PLAYR_VPN_IFACE`. |
+| `--allow-no-vpn` | Explicit warned bypass for magnet traffic; not exposed in VISTORA. |
+| `--torrent-file <TEXT>` | Prefer the torrent video whose relative path contains `TEXT`. |
+| `--sub-lang <CODE>` | Preferred torrent subtitle language. |
+| `--sub-pick <N>` | Pick the Nth ranked torrent subtitle; `0` disables subtitles. |
+| `-- <player args>...` | Extra arguments appended to the player command. |
 
-The target must come **before** `--`; everything after `--` is appended to the
-player command. `--player` can also carry its arguments directly:
+### Subcommands
 
-```bash
-playr https://youtu.be/ID -- --fs --start=1:30
-playr -p "mpv --fs" https://youtu.be/ID
-```
+| Command | Purpose |
+| --- | --- |
+| `find [--list] [--json] [--pick N] [--serve-find]` | Search Knaben and YTS, then Internet Archive, rank matches, and play or serve the chosen result. |
+| `setup` | Ensure `yt-dlp` and report or provision managed tools. |
+| `doctor [--json]` | Print player, tool, VPN, history, and feature diagnostics; always exits 0. |
+| `history [--json]` | List watch history, newest first. |
+| `backup export <PATH>` | Write a versioned v1 backup with secrets stripped. |
+| `backup import <PATH> [--force]` | Validate and restore a backup; requires `--force` to overwrite existing files. |
 
-## 5. Common tasks
-
-```bash
-# Name a film instead of pasting a link
-playr "night of the living dead"
-playr "sintel" -q 720                       # same, capped
-playr find "sintel" --list                  # see the candidates first
-playr find "sintel" --pick 3                # play the third candidate
-playr find "breaking bad" --season 1 --episode 2 --list   # specific episode first
-playr "breaking bad s01e02"                   # same, token in the title
-
-# Cap quality, or take just the audio
-playr -q 720 https://www.youtube.com/watch?v=ID
-playr -a https://www.youtube.com/watch?v=ID
-
-# Save into a folder (filename comes from yt-dlp's template)
-playr -d --to ~/Videos https://www.youtube.com/watch?v=ID
-
-# Play in mpv instead of VLC
-playr -p mpv https://www.youtube.com/watch?v=ID
-
-# Private, age-restricted, or members-only content: use your browser cookies
-playr --cookies chrome URL
-
-# A stream served by a local app (a torrent streamer, Jellyfin, `python3 -m http.server`):
-# no yt-dlp round trip, detected automatically
-playr http://127.0.0.1:3347/api/v1/torrent/<id>/stream/<index>
-
-# A proxy, or a cookie file
-playr --ytdlp-arg=--proxy --ytdlp-arg=socks5://127.0.0.1:1080 URL
-playr --ytdlp-arg=--cookies --ytdlp-arg=/path/cookies.txt URL
-
-# No temp file, playback starts immediately (mpv recommended)
-playr --pipe -p mpv URL
-```
-
-Environment variables:
-
-| Variable | Meaning |
-| -------- | ------- |
-| `PLAYR_YTDLP` | Default for `--ytdlp-bin` |
-| `PLAYR_VPN_IFACE` | Default for `--vpn-iface` |
-| `PLAYR_LIBRARY` | Colon-separated folders to scan instead of the defaults |
-| `PLAYR_SUB_LANG` | Default for `--sub-lang` |
-| `PLAYR_SUB_PICK` | Default for `--sub-pick` |
-| `PLAYR_LOG` | Log filter, e.g. `playr=debug`; overrides `-v` |
-| `PLAYR_NO_AUTO_DOWNLOAD` | Set to disable automatic managed `yt-dlp`/`ffmpeg` downloads |
-| `PLAYR_BLOCKED_SOURCES` | Colon-separated extra blocked sources for the adult-content filter |
-| `PLAYR_MODERATION_ADMIN` | `1` lets `--allow-adult` take effect (admin override; adult blocking otherwise stays on) |
-| `PLAYR_NSFW_ENDPOINT`, `PLAYR_NSFW_API_KEY`, `PLAYR_NSFW_THRESHOLD` | Optional NSFW image-moderation endpoint, API-key header, and score threshold (default `0.5`) |
-| `PLAYR_VISTORA_WAYLAND` | `1` forces Vistora's native Wayland window (integrated player then unavailable) |
-| `TMDB_API_KEY`, `PLAYR_TMDB_API_KEY` | Vistora TMDB key from the environment (a saved Settings value wins) |
-
-Further internal/test-only `PLAYR_*` overrides (engine endpoints, managed-tool
-download URLs/checksums) are documented at their use sites in the source.
-
-## 6. How it works
-
-1. A local path, a URL on this machine (`localhost`, `127.0.0.1`, `[::1]`), or
-   a URL ending in a known media extension (`.mp4`, `.m3u8`, `.mp3`, …) goes
-   straight to the player.
-2. Otherwise `yt-dlp -g` is asked for the best **progressive** stream — one file
-   with both video and audio — which the player can open and seek in.
-3. If only separate streams exist (normal on YouTube above 360p), `playr`
-   downloads and muxes them with ffmpeg into a temporary directory, plays the
-   result, then deletes it. If a capped selection is refused by the site, it
-   retries once at best available quality.
-4. `--pipe` streams the muxed output into the player's stdin instead, which
-   needs no temp file but cannot seek.
-5. A bare title is first matched against filenames in the local library
-   (`~/Videos`, `~/Movies`, `~/Downloads`, or `--library`). Matching is on the
-   filename and its folder, so a file inside `Film Name (2022)/video.mkv` still
-   matches. If nothing local matches, the title goes to the main search
-   engines. Knaben (`api.knaben.org/v2/search`) aggregates many trackers —
-   series included — and returns a magnet (or an infohash to build one from);
-   its hits come first in fetch order, then YTS (`yts.pw/api/v2/list_movies.json`) returns one hit per
-   torrent variant; the magnet is built from the infohash with YTS's public
-   trackers. 1337x Movies (`1337x.to/sort-category-search/<title>/Movies/seeders/desc/1/`,
-   the search behind `1337x.to/cat/Movies/`) returns listing rows sorted by
-   seeders; the magnet is read from the chosen row's detail page. Matches are
-   ranked by title relevance (a trailer never beats the film), then height,
-   then seed count, honouring `--quality` (seed count alone would surface
-   heavily seeded DVDRips over HD copies of older films). A torrent match is handed to
-   the embedded torrent engine as a magnet link, exactly like a magnet typed on the command
-   line, so the VPN gate still applies. A copy nobody serves any more (stale
-   seed counts are common) makes the engine wait (up to 120s) for metadata that never
-   arrives; `playr` then moves on to the next match, and finally to the
-   Archive copy, instead of failing. `--list` shows hits as
-   `Title (year) [1080p · YTS · 120 seeds]`; `--pick N` counts across engines.
-   For series, `--season`/`--episode` (or an `S01E02` token in the title)
-   move hits for that episode ahead of the rest, and `--list` shows the
-   parsed `SxxExx` when the release name does not already spell it out.
-   Only when neither torrent engine has the title — or with `--no-torrent` —
-   does the search fall back to `archive.org/advancedsearch.php`: matches are
-   ranked by title relevance, then popularity; `playr` fetches the entry's
-   metadata and picks the tallest video file (largest file at that height),
-   honouring `--quality`, and hands that direct URL to the player. Archive
-   searches are limited to curated collections (`feature_films`, `prelinger`,
-   `open-film-trust`, and similar). User-upload buckets are skipped because a
-   self-declared public-domain mark there cannot be verified. A torrent
-   engine that is down or refuses the request is skipped, never fatal: the
-   next engine is tried. 1337x commonly answers HTTP clients with a Cloudflare
-   challenge (`403`, `cf-mitigated: challenge`); fetches are direct-only, so a
-   challenged 1337x is skipped for that search and Knaben (covering many of
-   the same trackers), YTS and the Archive still run.
-6. A `magnet:` target is added to the embedded `librqbit` session, which
-   waits for the torrent metadata (120s), picks the requested episode's
-   file or else the largest video file, and serves it to the player over a
-   localhost HTTP range server (`FileStream` seeks backing `Range:`
-   requests). The session directory under `$TMPDIR/playr-torrent/` is
-   deleted when the player exits (keep it with `--keep`). Before any
-   torrent is added, a VPN interface must be present in `/sys/class/net`
-   (`--vpn-iface <NAME>` to require a specific one, `--allow-no-vpn` to
-   bypass); without one, `playr` refuses to start torrent traffic.
-
-## 7. GUI
-
-**In-VLC search:** `packaging/vlc/playr.lua` is a VLC
-3.0.x Lua extension that adds a native search dialog inside VLC
-itself (View menu → “playr search”): query, quality/season/episode
-fields, results list, Play, Next episode, Continue, and a history
-panel, with playback inside the same VLC. Install it with
-`packaging/vlc/install.sh` (see `packaging/vlc/README.md`); it
-talks to the `playr` binary on PATH (or `$PLAYR_BIN`).
-
-### VISTORA (`vistora`, GPUI)
-
-`vistora` is a native GPUI desktop media center over the same backend:
-sidebar navigation (Home, Explore, Search, Watchlist, Continue Watching,
-History, Local Library, Settings), cinematic Home rows fed by your real
-watch history and local library, TMDB trending/popular rows and artwork
-when a TMDB API key is configured (Settings or `TMDB_API_KEY` env),
-TVMaze episode lists with watched status, and settings (player,
-quality, subtitle language, library folders, yt-dlp binary, TMDB API
-key) persisted next to the history file as
-`vistora-settings.json`. Playback goes through the `playr` pipeline
-above (yt-dlp resolution, embedded torrent engine behind its VPN
-gate) — there is no built-in video decoder, but browser-playable
-streams (direct/local MP4/WebM/MOV/HLS, and magnet streams the torrent
-engine serves as those containers) play in Vistora's embedded WebView
-player; the Playback setting (Settings) chooses between integrated
-only, integrated with an external-player fallback offered only when
-the integrated player genuinely cannot play the media, and always
-external. Local H.264/AAC `.mkv` files are copy-remuxed to MP4 for
-integrated playback; other `.mkv` files and web-page targets use the
-external player.
-
-Build and run it (Rust 1.100+, GPUI platform libraries; see
-<https://gpui-kit.com/docs/installation.md>):
-
-```bash
-cargo run --features vistora --bin vistora
-# or, installing the binary:
-cargo install --path . --features vistora
-```
-
-On Linux the embedded WebView player requires an X11 window, so when
-`DISPLAY` is available (XWayland on Wayland sessions) Vistora starts
-its window through X11 automatically. Set `PLAYR_VISTORA_WAYLAND=1`
-to force the native Wayland window instead — the integrated player
-is then unavailable and playback offers the external player.
-
-The `vistora` feature is opt-in and non-default, so the `playr` binary,
-its MSRV (1.100) build, and release artifacts are unchanged.
-`cargo test --features vistora-tests --test vistora_ui` runs the UI
-integration test (headless window: navigation, search submit, sidebar
-toggle). See `docs/vistora-architecture.md` for the layered design
-(GPUI shell → services → backend) and known platform caveats.
-
-## 8. Troubleshooting
-
-| Symptom | Cause and fix |
-| ------- | ------------- |
-| `yt-dlp is not installed` on a web page | Run `playr setup` once (or let playr auto-provision on that play; opt out with `PLAYR_NO_AUTO_DOWNLOAD=1`). |
-| `could not resolve a stream` (exit 3) | `yt-dlp` has no extractor for that site, or the page has no media. Only supported sites, direct media URLs, and local files work. |
-| `HTTP Error 403` mid-download | The site refused a specific rendition. `playr` retries without the quality cap automatically; if it persists, update: `omarchy update`. |
-| `The web client only works when logged-in` | Pass cookies: `playr --cookies chrome URL`. |
-| Nothing plays, no error | Rerun with `-n` to see the commands, then `-v` for the reason. |
-| `player not found: vlc` | `omarchy pkg add vlc`, or use `-p mpv`. |
-| `--pipe` + VLC says `no moov before mdat` | Piped MP4 is not seekable for VLC. Use `-p mpv` with `--pipe`, or drop `--pipe`. |
-| Video plays without sound | Install `ffmpeg`; some sites serve audio and video separately and merging needs it. |
-| Wrong player opens | `--player` wins over everything; check `command -v vlc` resolves to the binary you expect. |
-| VLC decodes on the iGPU (`Using Intel iHD driver`) | On NVIDIA hybrid laptops VLC prefers VA-API. Force the dGPU: add `[avcodec]` / `avcodec-hw=vdpau_avcodec` to `~/.config/vlc/vlcrc` (VLC 3.0 also accepts `--avcodec-hw=vdpau`). Confirm with `nvidia-smi pmon`. |
-| `--print-url` exits 2 | That stream needs video+audio merging, so it has no single URL. Use playback or `-d` instead. |
-| `no playable match for "…"` (exit 3) | Neither your library, Knaben, YTS, 1337x Movies, nor the curated Archive catalog has a film under those words. Try fewer words, check spelling, or pass a file/URL. |
-| Magnet plays the wrong language or quality | The embedded engine picks the requested episode's file, else the largest video file; there is no per-file picker yet. |
-| `VPN is not connected: no … interface found` (exit 2) | Connect your VPN first (the name must match `--vpn-iface`, or be one of `tun0`/`tun1`/`wg0`/`wg1`/`tailscale0`); or pass `--allow-no-vpn` to proceed unprotected. |
-| `invalid magnet link: …` | The magnet could not be parsed offline (e.g. a truncated infohash); copy the full link. |
-| `--sub-pick N: only X subtitle(s) found` (exit 2) | The torrent has fewer than N subtitle files. Omit `--sub-pick` (a TTY will prompt) or pick a number in range; `0` plays without subtitles. |
-| `torrent failed: timed out waiting for torrent metadata` | That copy is dead (nobody serves its metadata); `find` moves to the next match automatically. |
-| Local film not found | Check it is under a scanned folder or pass `--library /path`; only video extensions are indexed. |
-| `search failed: …` with a network error | archive.org is unreachable (torrent engines are tried first and skipped silently on failure; rerun with `-vv` to see which). Playing URLs and files still works offline. |
-| Wrong film was picked | `playr find "title" --list`, then `--pick <N>`. |
-| A bare word is searched when it is a file | Put `./` in front of the path or add `--no-search`. |
-
-## 9. Exit codes
+### Exit codes
 
 | Code | Meaning |
-| ---- | ------- |
-| `0` | Success |
-| `1` | Player, download, or I/O failure |
-| `2` | Usage error (also what `clap` returns) |
-| `3` | No `yt-dlp` extractor for the target, no media, or no local/catalog match |
+| --- | --- |
+| `0` | Success, including `doctor` and empty `history`. |
+| `1` | Runtime failure: player, download, I/O, torrent, metadata timeout, size limit, disk space, or tool failure. |
+| `2` | Usage error: incompatible flags, invalid values, missing history for `--next`/`--continue`, VPN gate down, invalid backup, and similar. |
+| `3` | Unsupported target, no playable match, series finished, no verified next episode, or moderation block. |
 
-## 10. Development
+## VISTORA
+
+VISTORA is the GPUI desktop application over the same `playr` backend. Its architecture and design notes live in `docs/vistora-architecture.md`.
+
+- **Shell:** header navigation, inline search with instant local matches, command palette (`Ctrl/Cmd+K`), avatar menu, responsive phone/tablet/desktop layouts, bundled Fraunces and Manrope fonts, and theme tokens in `theme.rs`.
+- **Pages:** Home, Movies, TV shows, Search, My list, Continue Watching, History, Statistics, Local Library, Settings, Details, Collection, and Player.
+- **Metadata:** local NFO and sibling artwork, TMDB metadata and artwork cache, TVMaze episode metadata, and optional API keys.
+- **Library:** incremental profile-scoped index, missing-folder reporting, series grouping, sidecar subtitle indexing, collections, and opt-in in-memory duplicate hashing. Duplicate grouping never moves or deletes files.
+- **Profiles:** multiple profiles with optional PINs hashed with Argon2id, profile-scoped state, and profile switching.
+- **Player:** seeks, volume and mute parity with WebView, speed, A-B loop, chapters, audio tracks, subtitles and offset/size, fullscreen, mini-player, up-next/autoplay, and explicit external fallback.
+
+### Playback backends
+
+- **WebView (default everywhere):** generated local HTML page with a host-owned transport UI. Direct playable media plays in the WebView; `.m3u8` uses the bundled `hls.js 1.5.13` asset (Apache-2.0). MKV, TS, and M2TS go through complete faststart remux or progressive fragmented-MP4 streaming. Remote and torrent H.264 uses progressive copy; AV1, VP9, and HEVC use CPU decode with optional NVENC H.264 encode. Unsupported codecs fall back to bounded complete transcode or explicit external-player offer.
+- **Linux native player (opt-in):** `--features native-player` links system libmpv through hand-written FFI. `PLAYR_VISTORA_NATIVE_PLAYER=1` selects it. On Wayland the default `auto` presentation uses libmpv's OpenGL renderer through EGL into a desynchronized sub-surface below the GPUI window, with hardware decode (`hwdec=auto-safe`, usually VAAPI or NVDEC) and no CPU frame copies. On X11 or when GPU setup fails it falls back to SW `bgr0` rendering, Vec-backed aligned buffers, and a `WgpuDynamicTexture` staging/blit path. `PLAYR_VISTORA_PRESENTATION=auto|software|gpu` overrides selection. WebView remains the default.
+
+Playback modes are `Integrated only`, `Integrated + fallback` (default, never auto-launches an external player except external-only web targets), and `Always external`. Local direct and remuxed files select a matching or untagged same-stem `.srt` sidecar and materialize it as a managed WebVTT temp that is cleaned on close.
+
+### Security and persistence
+
+- Moderation is always on; blocked and uncertain verdicts refuse.
+- Magnet traffic requires a matching VPN interface by default. The gate is fail-closed, and served torrent sessions recheck periodically.
+- The fixed remote video limit is 30 GiB per selected file with no override. Local files and loopback torrent streams are exempt.
+- Artwork downloads use an SSRF guard. Loopback proxy servers use 256-bit capability tokens.
+- State writes are atomic and durable where supported. Corrupt JSON is quarantined as `.corrupt-<unix>.bak`. Settings are owner-only `0600` on Unix.
+
+## Configuration
+
+User-facing environment variables:
+
+| Variable | Meaning |
+| --- | --- |
+| `PLAYR_LOG` | Tracing filter, for example `playr=debug`. VISTORA defaults to `playr=warn`. |
+| `PLAYR_YTDLP` | Default `yt-dlp` executable. |
+| `PLAYR_VPN_IFACE` | Default VPN interface pin. |
+| `PLAYR_LIBRARY` | Colon-separated local library folders. VISTORA settings override it when set. |
+| `PLAYR_SUB_LANG`, `PLAYR_SUB_PICK` | Default torrent subtitle language and pick. |
+| `PLAYR_NO_AUTO_DOWNLOAD` | Non-empty value disables automatic managed tool downloads. |
+| `PLAYR_BLOCKED_SOURCES` | Colon-separated extra moderation blocked tokens. |
+| `PLAYR_MODERATION_ADMIN` | `1` enables the operator-only `--allow-adult` override. |
+| `PLAYR_NSFW_ENDPOINT`, `PLAYR_NSFW_API_KEY`, `PLAYR_NSFW_THRESHOLD` | Optional URL-based image moderation endpoint, key, and threshold. Failures fail closed. |
+| `PLAYR_PROFILE` | Profile slug for CLI state and VISTORA boot. |
+| `PLAYR_VISTORA_NATIVE_PLAYER` | Truthy `1`/`true`/`yes` selects native libmpv when the Linux `native-player` feature is present. |
+| `PLAYR_VISTORA_PRESENTATION` | Native-player presentation mode: `auto` (default, Wayland GPU when available), `software` (force SW render path), or `gpu` (request Wayland GPU presentation; falls back if unavailable). |
+| `PLAYR_VISTORA_WAYLAND` | Forces platform-default native Wayland windowing for VISTORA; WebView integrated playback then falls back to external offer. |
+| `TMDB_API_KEY`, `PLAYR_TMDB_API_KEY` | TMDB API key fallback. Saved Settings take precedence. |
+| `VISTORA_REDUCE_MOTION` | Truthy value disables rotating hero motion. |
+| `PLAYR_BIN` | VLC Lua extension selects this `playr` binary instead of `playr` on `PATH`. |
+
+State lives under `$XDG_STATE_HOME/playr/` or `~/.local/state/playr/`, with named profiles under `profiles/<slug>/`:
+
+- `history.json`: shared CLI and VISTORA watch history, resume positions, subtitle preferences.
+- `vistora-settings.json`: VISTORA settings, owner-only on Unix.
+- `profile.json`: profile metadata and optional PIN hash.
+- `vistora-watchlist.json`, `vistora-collections.json`, `vistora-ratings.json`, `vistora-search-recents.json`, `vistora-command-recents.json`, `vistora-library-index.json`: profile state.
+- `blocked-sources.txt`, `moderation-reports.txt`: global moderation state.
+- Managed tools live under `$XDG_DATA_HOME/playr/tools/`; artwork cache under `$XDG_CACHE_HOME/playr/artwork/`; temporary remux, torrent, and embed assets live under the system temp directory and are cleaned on close or superseded sessions.
+
+Internal and test-only environment overrides are implementation seams, not end-user API. See the source and tests for those names.
+
+## Architecture and repository layout
+
+`playr` is the default root package. It exposes a narrow library surface (`cli`, `error`, `media`, `player`, `util`, `backend`, `run`) and keeps engine modules private under `src/`. `playr-vistora` is an opt-in workspace member that links the root library in-process through `playr::backend` and owns all GPUI, WebView, and profile UI code under `crates/playr-vistora/src/`.
+
+```text
+src/                         root playr library and CLI
+  embedded/                  torrent sessions, range serving, VPN gate, subtitles
+  run/                       command orchestration, record, find, serve, playback
+  search/                    Knaben, YTS, Archive, HTTP helpers
+  moderation*.rs             strict content moderation and provider
+  history/, state_lock.rs    watch history and cross-process state lock
+crates/playr-vistora/        VISTORA GPUI application
+  src/player_backend/        WebView and Linux native libmpv backends
+  src/services/              library, metadata, playback, profiles, storage
+  src/pages/, components/    screens and reusable UI
+  tests/                     headless UI integration suites
+scripts/                     install, architecture, size budget, packaging, playback probes
+packaging/                   desktop entry, metainfo, icon, VLC extension, release docs
+licenses/, docs/             license texts and reference documentation
+```
+
+Key references:
+
+- `docs/vistora-architecture.md`: architecture, module ownership, invariants.
+- `docs/libmpv-gpui-spike.md`: native-player design, GPU texture path, proof history.
+- `docs/PACKAGING.md` and `packaging/README.md`: release channels, archives, verification.
+- `docs/dependencies.md`: pinned dependencies and supply-chain policy.
+- `docs/sync-design.md`: proposed state sync design.
+- `docs/maintainability-plan.md`: loop history and measured-state verification log.
+- `docs/best-of-two-plan.md`: forward roadmap and open decisions.
+
+## Development and verification
+
+Run the standard checks from the repository root:
 
 ```bash
 cargo fmt --all -- --check
-cargo clippy --all-targets -- -D warnings
-cargo test
-RUSTDOCFLAGS="-D warnings" cargo doc --no-deps
+cargo clippy --locked --all-targets -- -D warnings
+cargo clippy --locked --no-default-features --lib -- -D warnings
+cargo clippy --locked --features frontend-api --all-targets -- -D warnings
+cargo clippy -p playr-vistora --locked --all-targets -- -D warnings
+cargo clippy -p playr-vistora --features vistora-tests --all-targets --locked -- -D warnings
+cargo clippy -p playr-vistora --features native-player --all-targets --locked -- -D warnings
+
+cargo test --locked --quiet
+cargo test --locked --no-default-features --lib --quiet
+cargo test --locked --features frontend-api --lib --quiet
+cargo test -p playr-vistora --locked --lib --quiet
+cargo test -p playr-vistora --features vistora-tests --lib --locked --quiet
+cargo test -p playr-vistora --features native-player --locked --lib --quiet
+DISPLAY=:0 cargo test -p playr-vistora --features vistora-tests --test vistora_ui --locked --quiet
+DISPLAY=:0 cargo test -p playr-vistora --features vistora-tests --test vistora_redesign_ui --locked --quiet
+DISPLAY=:0 cargo test -p playr-vistora --features vistora-tests --test vistora_player_fallback --locked --quiet
+DISPLAY=:0 cargo test -p playr-vistora --features vistora-tests --test vistora_embedded_open --locked --quiet
+
+RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --locked
+RUSTDOCFLAGS="-D warnings" cargo doc -p playr-vistora --no-deps --locked
+
+python3 scripts/check_architecture.py
+python3 scripts/test_check_architecture.py
 python3 scripts/size-budget.py
-cargo deny check        # advisories, licenses, bans, sources (deny.toml)
-cargo machete           # unused direct dependencies
-cargo tree --duplicates # duplicate-version triage
+python3 scripts/test_size_budget.py
+python3 scripts/test_packaging.py
+python3 scripts/test_playback_tools.py
 ```
 
-`python3 scripts/size-budget.py` enforces the checked-in size-budget ratchet
-in `size-budget.toml`: production files ≤ 1,000 lines, production functions
-≤ 100 lines and ≤ 5 arguments. It has no third-party dependencies and runs in
-under 2 seconds without building Rust. Run
-`python3 scripts/size-budget.py --update` to regenerate the baseline after a
-split lands (existing issue numbers are preserved); entries that shrink below
-budget are reported as stale so they can be deleted. The tiny stdlib parser
-self-tests run with `python3 scripts/test_size_budget.py`.
+CI runs Linux checks, MSRV checks, Windows library tests, Linux VISTORA feature combinations, and headless UI suites under Xvfb. The separate `vistora-package` workflow builds release archives. The latest full matrix counts and real-window evidence are recorded in `docs/maintainability-plan.md`.
 
-The supply-chain gates (`cargo install cargo-deny cargo-machete` to get the
-tools) check the committed `Cargo.lock` against `deny.toml`: RustSec
-advisories denied, licenses allow-listed as enumerated from the
-lockfile when the policy was introduced (everything else denied by
-default), wildcard
-versions and non-crates.io sources denied, and duplicate crate versions
-warned (they come from proc-macros and platform crates — see the
-`multiple_crate_versions` rationale in `Cargo.toml`). CI runs both tools in
-`.github/workflows/supply-chain.yml` on push and pull requests, plus a
-weekly scheduled `cargo deny` run so new advisories surface without a code
-push. `cargo machete` is blocking: it reported no unused dependencies when
-introduced. The exact version pins in `Cargo.toml`, the dated advisory
-exceptions in `deny.toml`, and how to propose a dependency upgrade are
-documented in [docs/dependencies.md](docs/dependencies.md).
+Playback benchmark helpers:
 
-The test suite (run counts at time of writing, @`c0fe946`) is about 414
-default library tests in `src/` (excluding `src/vistora/` and `src/bin/`;
-including proptest properties for the parsers and normalisation), 94
-end-to-end tests in `tests/cli.rs` that run the real binary against fake
-`yt-dlp` and player shell scripts plus a loopback fixture HTTP server, and
-6 doctests — about 514 tests in the default (no extra features) harness, so
-nothing touches the network. Feature-gated tests are not in that count:
-1,265 Vistora library tests (1 ignored) compile only under
-`--features vistora`. CI
-(`.github/workflows/ci.yml`) runs the same commands, the rustdoc build,
-an MSRV (Rust 1.100) check, and a release build.
-
-Project layout:
-
-```text
-src/
-├── main.rs      process entry: parse, init logging, map errors to exit codes
-├── lib.rs       crate docs, module tree, exit-code constants
-├── cli.rs       clap derive definitions only
-├── error.rs     one thiserror enum + documented exit codes
-├── media.rs     target classification, format selectors
-├── ytdlp.rs     yt-dlp subprocess: probe, fetch, download, formats
-├── player.rs    player subprocess: build, run, stdin piping
-├── engine.rs    search-engine trait + ordered registry (Knaben, torrent group, archive)
-├── torrent.rs   title search: YTS API + 1337x Movies listing, magnet building
-├── knaben.rs    Knaben meta-search API client (many trackers, series included)
-├── release.rs   release-name parser: clean title, year, season/episode, quality
-├── search.rs    title search fallback: archive.org query, ranking, best file / magnet resolution
-├── embedded.rs  magnet playback: librqbit session, VPN gate, localhost range server, subtitles
-│                (split into embedded/{magnet,vpn,pick,range,session,subtitle_pick,subtitle}.rs)
-├── tools.rs     managed yt-dlp copies: pinned releases, checksum-verified provisioning
-├── history.rs   watch history: JSON state, dedup, next-episode derivation
-├── tvmaze.rs    TVMaze episode metadata: season rollover for --next
-├── library.rs   local film folders: walk, filename matching
-├── util.rs      quoting, normalization, command rendering, error lines
-├── run.rs       orchestration dispatch: decide the source, then play it
-│                (setup/doctor/history/find/serve/record/moderation/playback/pipe/temp live in run/ submodules)
-├── vistora/     VISTORA GPUI front-end (--features vistora): app shell,
-│                components, pages, and the service layer over the modules above
-└── bin/
-    └── vistora.rs    VISTORA binary shim (--features vistora)
-tests/
-├── cli.rs       end-to-end tests with fake subprocesses
-└── vistora_ui.rs  VISTORA UI integration tests (--features vistora-tests)
+```bash
+python3 scripts/make_playback_fixture.py --out-dir /tmp/vistora-fixtures
+python3 scripts/av_sync_probe.py --x 296 --y 300 --duration 8 --out probe.json
+python3 scripts/thread_sample.py --pid <app-pid> --duration 5 --out threads.json
 ```
 
-Rules the code follows: the library never calls `process::exit` and never
-installs a `tracing` subscriber (that is `main.rs`'s job); errors are
-typed so callers can match on them; diagnostics go to stderr via `tracing` while
-user output stays on stdout; subprocess access is confined to the wrappers
-(`ytdlp`, `player`; search HTTP is in-process via `ureq` in
-`search`/`torrent`/`knaben`,
-and the `sh -c command -v` probe in `util`); torrent traffic runs
-in-process through `embedded` (`librqbit`).
+## Packaging and releases
 
-## 11. Limitations
+- **playr CLI:** `.github/workflows/release.yml` builds Linux x86_64/aarch64 musl, macOS arm64, and Windows x86_64 binaries with SHA-256 sidecars. Tag pushes publish a GitHub Release; manual runs default to dry run.
+- **VISTORA:** `.github/workflows/vistora-package.yml` builds default WebView archives for Linux x86_64, macOS arm64, and Windows x86_64, plus an optional `vistora-native-<version>-linux-x86_64.tar.gz` linked against system libmpv. Every archive includes `LICENSE`, `THIRD_PARTY_NOTICES.md`, and `licenses/` texts and is checked by `scripts/verify-vistora-archive.py`.
+- Default WebView archives do not link or bundle libmpv. Linux packages use system libmpv for the native channel. macOS and Windows native-player builds are not available; WebView remains their default.
 
-- No DRM support, by design, and no extractors for unlicensed hosts.
-- Only sites `yt-dlp` supports. A page whose player is plain JavaScript has
-  nothing to hand to a player.
-- Local library matching is filename-based only. It does not read metadata,
-  subtitles or hashes, so a badly named file will not be found.
-- Magnet links are played by the embedded torrent engine behind a fail-closed
-  VPN gate (`--vpn-iface` / `--allow-no-vpn`); a subtitle file from the
-  torrent is downloaded and passed to the player when one is present
-  (chosen interactively on a TTY, or with `--sub-pick`), and
-  v2-only (BEP-52) magnets are not supported. An explicit subtitle
-  choice (a `--sub-lang`, a `--sub-pick`, or the TTY picker's answer)
-  is remembered per title in watch history and re-applied on later
-  plays of that title — including `--next` — unless you pass
-  `--sub-lang`/`--sub-pick` again; choosing `0`/none once makes
-  future plays of that title subtitle-free until you choose again.
-  Plays that make no explicit choice never overwrite the memory.
-- Title search covers your local library, the Knaben meta-search and the
-  YTS and 1337x Movies torrent indexes (main engines, via magnet links
-  through the embedded engine and its VPN
-  gate), and — as a fallback, or with `--no-torrent` — the Internet Archive's
-  curated film collection (public domain, Creative Commons, openly licensed;
-  user-upload buckets are skipped because their licensing cannot be
-  verified). It is not a search over Netflix, Prime, or Disney+. If a title
-  is missing everywhere, `playr` says so rather than guessing.
-- 1337x puts its pages behind a Cloudflare challenge that often refuses
-  HTTP requests outright (HTTP 403); fetches are direct-only, so a
-  challenged 1337x is skipped for that search and Knaben, YTS (then the
-  Archive) still run. YTS mirrors also move domains; the client uses
-  `yts.pw`.
-- "Best quality" is engine-specific: the tallest video file an Archive
-  entry advertises, or the highest `--quality`-capped torrent variant (seed
-  count breaks ties between variants of the same height) — never a re-encode.
-- `--pipe` cannot seek.
-- The player command is split on whitespace, so arguments containing spaces
-  cannot be passed through `--player`; use a wrapper script instead.
+Known packaging limits: VISTORA artifacts are unsigned bare `.tar.gz` or `.zip` files with no `.deb`, `.rpm`, `.app`, `.dmg`, installer, or MSIX yet. `THIRD_PARTY_NOTICES.md` includes a generated transitive crate notice table checked by CI. Full license text files for every transitive SPDX family and release-specific libmpv/FFmpeg license review remain open. See `docs/PACKAGING.md` and `licenses/`.
+
+## Known limitations
+
+- **No DRM support.** Only sources `yt-dlp` supports, direct media URLs, local files, and catalog matches.
+- **VPN gate scope:** the gate checks interface names and active routes, but player sessions are checked at startup, and `--allow-no-vpn` leaves magnet traffic unprotected. BEP-52 v2-only magnets are unsupported.
+- **Remote size policy:** the 30 GiB cap is enforced from advertised sizes and metadata probes; unknown-size direct `.mp4` playback and remote length changes after preflight remain edge cases.
+- **VISTORA WebView:** Linux requires X11/XWayland for the WebView player; unsupported containers and codecs rely on explicit external-player fallback. Progressive HDR and 4K software decode can be CPU-heavy and may start with a brief black frame while first fragments arrive. Some pages outside the redesigned shell keep legacy styling.
+- **VISTORA native player:** Linux only and opt-in. Wayland uses EGL/libmpv OpenGL zero-copy surface presentation with hardware decode; EGL/libwayland-egl must be installed and full GPU setup failures fall back to software at creation. X11-only desktops still use the SW texture path and show the large-window latency residual. macOS and Windows native backends need platform-specific presentation work and real hardware proof. On a narrow tiled window the full command palette can cover or squeeze the video area.
+- **Profiles:** PINs lock the UI only; JSON state is not encrypted and filesystem access can bypass the lock. Throttling is in memory. TMDB keys are stored in owner-only settings.
+- **Playback pipeline:** VLC position capture uses VLC 3 oldrc and is Unix-only; `--pipe` cannot seek; remux seeks restart ffmpeg; only dedicated NVIDIA GPU 0 is probed for NVENC.
+- **QA scope:** headless UI tests mock WebViews and backends. Real compositor, audio, and hardware behavior is verified through local evidence logs referenced from `docs/libmpv-gpui-spike.md` and `docs/maintainability-plan.md`, not all as CI gates.
 
 ## License
 
-MIT — see [LICENSE](https://github.com/SupremeGard/playr/blob/main/LICENSE).
+playr and VISTORA are licensed under the MIT License. See `LICENSE`, `THIRD_PARTY_NOTICES.md`, and `licenses/` for third-party notices and license texts. Optional native-player builds link system libmpv and may carry GPL or LGPL obligations depending on the distribution's libmpv and FFmpeg build. See `docs/PACKAGING.md`.

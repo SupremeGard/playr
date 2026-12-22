@@ -1,23 +1,26 @@
 # Dependencies and supply-chain policy
 
-Playr is a binary with a committed `Cargo.lock`. Every dependency costs
+Playr is a workspace with a committed `Cargo.lock`. Every dependency costs
 compile time, binary size, and supply-chain exposure, so the graph is
 gated rather than convenient (issue #108). This page summarises the
-policy in `deny.toml`, the exact pins already documented inline in
-`Cargo.toml`, and how to propose a change.
+policy in `deny.toml`, the exact pins and version rationale documented
+inline in the root `Cargo.toml` (shared dependencies in
+`[workspace.dependencies]`, direct pins in `[dependencies]`, shared
+package metadata in `[workspace.package]`) and in
+`crates/playr-vistora/Cargo.toml`, and how to propose a change.
 
 ## Gates
 
 Run locally (tools: `cargo install cargo-deny cargo-machete`):
 
 ```bash
-cargo deny check         # advisories, licenses, bans, sources
-cargo machete            # unused direct dependencies (blocking in CI)
-cargo tree --duplicates  # duplicate-version triage
+cargo deny --workspace --all-features check  # advisories, licenses, bans, sources
+cargo machete                                # unused direct dependencies (blocking in CI)
+cargo tree --duplicates                      # duplicate-version triage
 ```
 
-CI (`.github/workflows/supply-chain.yml`) runs `cargo deny check
---all-features` on push to `main` and on pull requests, and weekly on a
+CI (`.github/workflows/supply-chain.yml`) runs `cargo deny --workspace
+--all-features check` on push to `main` and on pull requests, and weekly on a
 schedule so new RustSec advisories surface between code pushes. The
 policy in `deny.toml`:
 
@@ -45,7 +48,10 @@ policy in `deny.toml`:
 
 ## Why some versions are pinned exactly
 
-Details live next to each entry in `Cargo.toml`; in short:
+Details live next to each entry in the root `Cargo.toml` (shared
+dependencies in `[workspace.dependencies]`, exact pins in `[dependencies]`,
+shared package metadata in `[workspace.package]`) and in
+`crates/playr-vistora/Cargo.toml`; in short:
 
 - `librqbit = "=8.1.1"` — the 9.x line and its newest transitive pins
   declare rustc above the floor in force when chosen; 8.1.1 also keeps
@@ -53,10 +59,30 @@ Details live next to each entry in `Cargo.toml`; in short:
   pins a few transitive versions to the newest releases compatible
   with that original floor; `url` was raised to 2.5.9 under the
   current MSRV 1.100 for RUSTSEC-2026-0592 (issue #118).
-- `gpui-kit = "=0.13.0"` and `gpui-webview = "=0.13.0"` — pre-release
-  GPUI stack; the pair must stay feature-aligned.
-- `argon2 = "=0.6.0"` — profile PIN hashing; chosen for its declared
-  rust-version and verified on the MSRV before adoption.
+- `gpui-kit = "=0.13.0"`, `gpui-webview = "=0.13.0"`, and
+  `wry = "=0.57.4"` — pre-release GPUI/WebView stack in the
+  `playr-vistora` member manifest; the GPUI pair stays version-aligned
+  with matched `default-features = false` and `gpui-fast` feature pins,
+  and `wry` is the exact-pinned WebView backend.
+- `native-player` (optional Linux `playr-vistora` feature) — enables the
+  optional direct dependencies `gpui-fast-wgpu = "=0.1.22"`,
+  `wayland-client = "=0.31.15"`, `wayland-backend = "=0.3.17"` (with
+  `client_system` and `dlopen`), `wayland-protocols = "=0.32.12"` (with
+  `client`), `raw-window-handle = "=0.6.2"`, and `libloading = "=0.8.9"`
+  (all already in the lockfile through the GPUI stack and system runtime
+  loading) for the GPU-written video texture path and the opt-in Wayland
+  GPU subsurface presentation path, and links the system `libmpv` through
+  hand-written FFI (`libmpv-dev` in Linux CI). `EGL` and `libwayland-egl`
+  are loaded at runtime and are not link-time dependencies. The Linux
+  VISTORA CI job runs clippy, rustdoc, and library tests for the feature;
+  default builds, macOS/Windows jobs, and release archives keep the WebView
+  backend and do not link libmpv or compile the GPU texture path. A separate
+  native Linux package channel builds the `native-player` binary against
+  system libmpv. See [docs/PACKAGING.md](PACKAGING.md) and
+  [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md) for packaging, runtime
+  dependencies, and license notes.
+- `argon2 = "=0.6.0"` — Argon2id profile PIN hashing; verified on MSRV
+  1.100 before adoption.
 - `signal-hook = "=0.4.6"` — newer releases declare higher
   rust-versions; this pin stays as chosen (see `Cargo.toml`).
 
@@ -68,13 +94,16 @@ Exact pins are revisited deliberately, one at a time, never by a broad
 1. **One dependency per PR.** Read the changelog/migration notes for
    the bump; note the license and the `cargo tree` effect.
 2. **Prove MSRV 1.100**: `cargo check --locked` plus the relevant
-   feature build (`--features vistora`) that pulls the crate in.
+   workspace-member build (`cargo check -p playr-vistora --locked` or
+   `cargo test -p playr-vistora --features vistora-tests --lib --locked`) that
+   pulls the crate in.
 3. **Targeted update only**: `cargo update -p <crate>` (add `-p` for
    each transitive pin that must move with it). Review the
    `Cargo.lock` diff as part of the PR; never hand-edit it, never run
    a broad `cargo update`.
-4. **Pass every gate**: `cargo fmt --check`, clippy with `-D warnings`,
-   `cargo test --locked` (and feature tests), `cargo deny check`,
+4. **Pass every gate**: `cargo fmt --all -- --check`, clippy with
+   `-D warnings` for root and `-p playr-vistora`, `cargo test --locked` and
+   member feature tests, `cargo deny --workspace --all-features check`,
    `cargo machete`, `python3 scripts/size-budget.py`.
 5. **Advisory exception?** If the current baseline cannot reach the
    fix, add a narrow `deny.toml` ignore with the advisory id, a

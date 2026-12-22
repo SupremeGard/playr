@@ -1,0 +1,167 @@
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use gpui_kit::assets::IconName;
+
+use gpui_kit::TestSupportExt as _;
+use gpui_kit::component::ActiveTheme as _;
+
+use gpui_kit::{
+    App, Bounds, InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, ParentElement as _, Pixels, StatefulInteractiveElement as _, Styled as _, div,
+    px, relative,
+};
+
+use crate::state::player_ui_state::{
+    PlayerCommand, PlayerUiState, SeekDragEvent, display_fraction, seek_controls_enabled,
+    seek_fraction,
+};
+
+use crate::pages::player::PlayerHandler;
+
+pub(crate) fn track_fraction(slot: &Rc<RefCell<Option<Bounds<Pixels>>>>, x: Pixels) -> Option<f32> {
+    slot.borrow().and_then(|bounds| {
+        seek_fraction(
+            f32::from(x),
+            f32::from(bounds.origin.x),
+            f32::from(bounds.size.width),
+        )
+    })
+}
+
+pub(crate) fn volume_icon(volume: f32, muted: bool) -> IconName {
+    if muted || volume <= 0.0 {
+        IconName::VolumeX
+    } else if volume < 0.5 {
+        IconName::Volume1
+    } else {
+        IconName::Volume2
+    }
+}
+
+pub(crate) fn seek_bar(
+    state: &PlayerUiState,
+    on_command: &PlayerHandler,
+    cx: &mut App,
+) -> impl IntoElement {
+    seek_bar_with_id(state, on_command, cx, "player-seek-bar")
+}
+
+pub(crate) fn seek_bar_with_id(
+    state: &PlayerUiState,
+    on_command: &PlayerHandler,
+    cx: &mut App,
+    bar_id: &'static str,
+) -> impl IntoElement {
+    let seek_enabled = seek_controls_enabled(state);
+    let fraction = if seek_enabled {
+        display_fraction(state, state.seek_drag)
+    } else {
+        display_fraction(state, None)
+    };
+    let bounds_slot: Rc<RefCell<Option<Bounds<Pixels>>>> = Rc::new(RefCell::new(None));
+    let prepaint_slot = Rc::clone(&bounds_slot);
+    let down_slot = Rc::clone(&bounds_slot);
+    let move_slot = Rc::clone(&bounds_slot);
+    let up_slot = Rc::clone(&bounds_slot);
+    let down_handler = on_command.clone();
+    let move_handler = on_command.clone();
+    let up_handler = on_command.clone();
+    let up_out_handler = on_command.clone();
+    let hover_handler = on_command.clone();
+    let mut hit_div = div().w_full().py_2();
+    if seek_enabled {
+        hit_div = hit_div.cursor_pointer();
+    }
+    hit_div
+        .on_children_prepainted(move |children, _window, _cx| {
+            *prepaint_slot.borrow_mut() = children.first().copied();
+        })
+        .id(bar_id)
+        .test_support()
+        .on_mouse_down(
+            MouseButton::Left,
+            move |event: &MouseDownEvent, window, cx| {
+                if !seek_enabled {
+                    return;
+                }
+                let frac = track_fraction(&down_slot, event.position.x);
+                down_handler(
+                    PlayerCommand::SeekDrag(SeekDragEvent::Down(frac)),
+                    window,
+                    cx,
+                );
+            },
+        )
+        .on_mouse_move(move |event: &MouseMoveEvent, window, cx| {
+            if !event.dragging() {
+                move_handler(PlayerCommand::SeekDrag(SeekDragEvent::Cancel), window, cx);
+                return;
+            }
+            let frac = track_fraction(&move_slot, event.position.x);
+            move_handler(
+                PlayerCommand::SeekDrag(SeekDragEvent::Move(frac)),
+                window,
+                cx,
+            );
+        })
+        .on_mouse_up(
+            MouseButton::Left,
+            move |event: &MouseUpEvent, window, cx| {
+                let frac = track_fraction(&up_slot, event.position.x);
+                up_handler(PlayerCommand::SeekDrag(SeekDragEvent::Up(frac)), window, cx);
+            },
+        )
+        .on_mouse_up_out(
+            MouseButton::Left,
+            move |_event: &MouseUpEvent, window, cx| {
+                up_out_handler(PlayerCommand::SeekDrag(SeekDragEvent::Cancel), window, cx);
+            },
+        )
+        .on_hover(move |hovered: &bool, window, cx| {
+            if !*hovered {
+                hover_handler(PlayerCommand::SeekDrag(SeekDragEvent::Cancel), window, cx);
+            }
+        })
+        .child(seek_track(state, fraction, cx))
+}
+
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "tick position is a relative-width fraction; precision is irrelevant"
+)]
+pub(crate) fn seek_track(state: &PlayerUiState, fraction: f32, cx: &mut App) -> impl IntoElement {
+    let mut track = div()
+        .relative()
+        .w_full()
+        .h_1p5()
+        .rounded_full()
+        .bg(cx.theme().border)
+        .child(
+            div()
+                .absolute()
+                .left_0()
+                .top_0()
+                .h_full()
+                .w(relative(fraction))
+                .rounded_full()
+                .bg(cx.theme().primary),
+        );
+    if seek_controls_enabled(state) {
+        for chapter in &state.chapters {
+            let tick = (chapter.start_secs / state.duration_secs) as f32;
+            if tick > 0.0 && tick < 1.0 {
+                track = track.child(
+                    div()
+                        .absolute()
+                        .left(relative(tick))
+                        .top_0()
+                        .h_full()
+                        .w(px(2.))
+                        .bg(cx.theme().foreground),
+                );
+            }
+        }
+    }
+    track
+}

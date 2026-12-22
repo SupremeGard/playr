@@ -1,0 +1,208 @@
+use gpui_kit::Entity;
+use gpui_kit::component::input::InputState;
+
+use super::super::services::catalog_service::{CatalogFilters, upsert_filter_preset};
+use super::super::services::settings_service::{self, UserSettings};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum StorageConfirm {
+    ClearArtwork,
+    ClearTvmaze,
+    CleanTemps,
+    ImportBackup,
+}
+
+#[derive(Debug)]
+pub(crate) struct SettingsFormState {
+    pub(crate) settings: UserSettings,
+    pub(crate) settings_player: Entity<InputState>,
+    pub(crate) settings_subtitle: Entity<InputState>,
+    pub(crate) settings_library: Entity<InputState>,
+    pub(crate) settings_ytdlp: Entity<InputState>,
+    pub(crate) settings_tmdb: Entity<InputState>,
+    pub(crate) settings_vpn: Entity<InputState>,
+    pub(crate) settings_artwork_cap: Entity<InputState>,
+    pub(crate) settings_backup_path: Entity<InputState>,
+    pub(crate) storage_confirm: Option<StorageConfirm>,
+    pub(crate) storage_message: Option<String>,
+    pub(crate) page_scroll: gpui_kit::ScrollHandle,
+}
+
+pub(crate) struct SettingsFormFields<'a> {
+    pub(crate) player: &'a str,
+    pub(crate) subtitle: &'a str,
+    pub(crate) library_raw: &'a str,
+    pub(crate) ytdlp: &'a str,
+    pub(crate) tmdb: &'a str,
+    pub(crate) vpn: &'a str,
+    pub(crate) artwork_cap_raw: &'a str,
+}
+
+impl SettingsFormState {
+    #[must_use]
+    pub(crate) fn has_tmdb_key_snapshot(&self) -> bool {
+        use super::super::services::metadata_service;
+        metadata_service::has_api_key_in_settings(self.settings.tmdb_api_key.as_deref())
+    }
+
+    pub(crate) fn collect_form(&self, fields: &SettingsFormFields<'_>) -> (UserSettings, bool) {
+        let player = fields.player;
+        let subtitle = fields.subtitle;
+        let library_raw = fields.library_raw;
+        let ytdlp = fields.ytdlp;
+        let tmdb = fields.tmdb;
+        let vpn = fields.vpn;
+        let artwork_cap_raw = fields.artwork_cap_raw;
+        let cap_parsed = artwork_cap_raw.parse::<u32>();
+        let cap_invalid = cap_parsed.is_err();
+        let settings = UserSettings {
+            player: player.to_string(),
+            quality_cap: self.settings.quality_cap,
+            subtitle_lang: if subtitle.is_empty() {
+                None
+            } else {
+                Some(subtitle.to_string())
+            },
+            library_dirs: library_raw
+                .split(';')
+                .map(|dir| dir.trim().to_string())
+                .filter(|dir| !dir.is_empty())
+                .collect(),
+            ytdlp_bin: if ytdlp.is_empty() {
+                None
+            } else {
+                Some(ytdlp.to_string())
+            },
+            tmdb_api_key: if tmdb.is_empty() {
+                None
+            } else {
+                Some(tmdb.to_string())
+            },
+            vpn_iface: if vpn.is_empty() {
+                None
+            } else {
+                Some(vpn.to_string())
+            },
+            playback_mode: self.settings.playback_mode,
+            embedded_player: self.settings.embedded_player,
+            safe_filter: true,
+            autoplay_next_episode: self.settings.autoplay_next_episode,
+            autoplay_countdown_secs: self.settings.autoplay_countdown_secs,
+            profile: self.settings.profile.clone(),
+            playback_speed: self.settings.playback_speed,
+            player_volume: self.settings.player_volume,
+            player_muted: self.settings.player_muted,
+            audio_track: self.settings.audio_track,
+            subtitle_size: self.settings.subtitle_size,
+            subtitle_delay_secs: self.settings.subtitle_delay_secs,
+            catalog_filters: self.settings.catalog_filters.clone(),
+            filter_presets: self.settings.filter_presets.clone(),
+            hash_duplicates: self.settings.hash_duplicates,
+            artwork_cache_cap_mib: cap_parsed.map_or(
+                self.settings.artwork_cache_cap_mib,
+                settings_service::sanitize_artwork_cache_cap_mib,
+            ),
+        }
+        .normalized();
+        (settings, cap_invalid)
+    }
+
+    pub(crate) fn seed_pairs(&self) -> Vec<(Entity<InputState>, String)> {
+        vec![
+            (self.settings_player.clone(), self.settings.player.clone()),
+            (
+                self.settings_subtitle.clone(),
+                self.settings.subtitle_lang.clone().unwrap_or_default(),
+            ),
+            (
+                self.settings_library.clone(),
+                self.settings.library_dirs.join("; "),
+            ),
+            (
+                self.settings_ytdlp.clone(),
+                self.settings.ytdlp_bin.clone().unwrap_or_default(),
+            ),
+            (
+                self.settings_tmdb.clone(),
+                self.settings.tmdb_api_key.clone().unwrap_or_default(),
+            ),
+            (
+                self.settings_vpn.clone(),
+                self.settings.vpn_iface.clone().unwrap_or_default(),
+            ),
+            (
+                self.settings_artwork_cap.clone(),
+                self.settings.artwork_cache_cap_mib.to_string(),
+            ),
+        ]
+    }
+
+    pub(crate) fn begin_confirm(&mut self, confirm: StorageConfirm) {
+        self.storage_confirm = Some(confirm);
+        self.storage_message = None;
+    }
+
+    pub(crate) const fn cancel_confirm(&mut self) {
+        self.storage_confirm = None;
+    }
+
+    pub(crate) fn begin_storage_op(&mut self) {
+        self.storage_confirm = None;
+        self.storage_message = Some("Working…".to_string());
+    }
+
+    pub(crate) fn apply_storage_result(
+        &mut self,
+        result: &super::super::services::error::Result<String>,
+    ) -> bool {
+        self.storage_message = Some(match result {
+            Ok(message) => message.clone(),
+            Err(error) => format!("Storage operation failed: {error}"),
+        });
+        result.is_ok()
+    }
+
+    pub(crate) const fn apply_volume_muted(&mut self, volume: f32, muted: bool) {
+        self.settings.player_volume = settings_service::sanitize_player_volume(volume);
+        self.settings.player_muted = muted;
+    }
+
+    pub(crate) const fn apply_playback_speed(&mut self, speed: f32) {
+        self.settings.playback_speed = settings_service::sanitize_playback_speed(speed);
+    }
+
+    pub(crate) const fn apply_subtitle_size_pref(&mut self, size: u32) {
+        store_subtitle_size_pref(&mut self.settings, size);
+    }
+
+    pub(crate) fn apply_subtitle_delay_pref(&mut self, delay: f64) {
+        store_subtitle_delay_pref(&mut self.settings, delay);
+    }
+
+    pub(crate) const fn apply_audio_track_pref(&mut self, index: usize) {
+        store_audio_track_pref(&mut self.settings, index);
+    }
+
+    pub(crate) fn apply_catalog_filters(&mut self, filters: &CatalogFilters) {
+        self.settings.catalog_filters = filters.normalized();
+    }
+
+    pub(crate) fn apply_filter_preset(&mut self, name: &str, filters: CatalogFilters) -> bool {
+        upsert_filter_preset(&mut self.settings.filter_presets, name, filters)
+    }
+}
+
+pub(crate) const fn store_audio_track_pref(settings: &mut UserSettings, index: usize) {
+    settings.audio_track = Some(index);
+}
+
+pub(crate) const fn store_subtitle_size_pref(settings: &mut UserSettings, size: u32) {
+    settings.subtitle_size = settings_service::sanitize_subtitle_size(size);
+}
+
+pub(crate) fn store_subtitle_delay_pref(settings: &mut UserSettings, delay: f64) {
+    settings.subtitle_delay_secs = settings_service::sanitize_subtitle_delay_secs(delay);
+}
+
+#[cfg(test)]
+mod tests;

@@ -1,28 +1,13 @@
-//! Knaben meta-search engine (<https://api.knaben.org/v2/search>).
-//!
-//! Knaben aggregates many trackers behind one JSON API. Hits carry a
-//! `magnetUrl` on most trackers; when only the infohash is present the
-//! magnet is built with the same [`crate::torrent::magnet_from_hash`]
-//! helper YTS uses. Season/episode come from the release parser
-//! ([`crate::release`]).
-//!
-//! Like the YTS and 1337x engines, every failure here is logged and
-//! skipped by the registry (`crate::engine`) — never fatal: one dead
-//! mirror must not make titles unfindable, and a caller whose fake
-//! an HTTP failure here still gets the other
-//! engines' results.
-
 use serde_json::Value;
 
 use crate::engine::{SearchContext, SearchEngine};
 use crate::error::{Engine, Error, Result};
+use crate::media_limit::should_hide_oversized_movie;
 use crate::search::{Hit, HitSource, env_or, get_text, number, percent_encode};
 use crate::torrent::magnet_from_hash;
 
-/// Knaben search API (v2; see <https://knaben.org/api/v2>).
 const KNABEN_API: &str = "https://api.knaben.org/v2/search";
 
-/// The Knaben engine: a [`SearchEngine`] over the v2 search API.
 pub(crate) struct KnabenEngine;
 
 impl SearchEngine for KnabenEngine {
@@ -35,15 +20,6 @@ impl SearchEngine for KnabenEngine {
     }
 }
 
-/// Search Knaben, seeders first. Hits are returned unranked; the
-/// registry ranks the concatenation of all torrent engines.
-///
-/// # Errors
-///
-/// Returns [`Error::SearchRequestFailed`] when
-/// the request fails and [`Error::SearchJson`] when the response is not
-/// readable JSON; a well-formed response with an unexpected shape is an
-/// empty result, not an error. Callers (the registry) log and skip.
 pub(crate) fn search(
     query: &str,
     limit: usize,
@@ -58,13 +34,6 @@ pub(crate) fn search(
     Ok(parse_hits(&value))
 }
 
-/// Knaben query URL: title search, most-seeded first, a few pages'
-/// worth of rows so ranking has something to choose from.
-///
-/// Knaben's index holds per-episode releases, so when both a season and
-/// an episode were requested the `sXXeXX` token is appended to the
-/// (already token-stripped) query text; without both, the query is sent
-/// unchanged, keeping movie searches byte-identical.
 fn search_url(query: &str, limit: usize, season: Option<u32>, episode: Option<u32>) -> String {
     let rows = limit.max(1).saturating_mul(4).min(100);
     format!(
@@ -74,8 +43,6 @@ fn search_url(query: &str, limit: usize, season: Option<u32>, episode: Option<u3
     )
 }
 
-/// Query text for Knaben: the trimmed title plus the `sXXeXX` token iff
-/// both season and episode are known.
 fn query_with_episode(query: &str, season: Option<u32>, episode: Option<u32>) -> String {
     let query = query.trim();
     match (season, episode) {
@@ -85,9 +52,6 @@ fn query_with_episode(query: &str, season: Option<u32>, episode: Option<u32>) ->
     }
 }
 
-/// Parse a Knaben v2 response (`{"hits": [...]}`) into hits. Hits with
-/// neither a magnet URL nor an infohash cannot be played and are
-/// skipped. A response with no `hits` array is an empty result.
 fn parse_hits(value: &Value) -> Vec<Hit> {
     let Some(hits) = value.get("hits").and_then(Value::as_array) else {
         return Vec::new();
@@ -106,6 +70,13 @@ fn parse_hits(value: &Value) -> Vec<Hit> {
             continue;
         };
         let info = crate::release::parse(title);
+        let advertised_bytes = hit
+            .get("bytes")
+            .and_then(number)
+            .and_then(|bytes| u64::try_from(bytes).ok());
+        if should_hide_oversized_movie(info.season, info.episode, info.is_pack, advertised_bytes) {
+            continue;
+        }
         found.push(Hit {
             title: title.to_string(),
             year: info.year,
@@ -126,10 +97,6 @@ fn parse_hits(value: &Value) -> Vec<Hit> {
     found
 }
 
-/// The hit's magnet: its `magnetUrl` when provided, else a magnet built
-/// from the bare infohash. Field spellings vary by tracker era, so the
-/// common variants are all accepted; defensively, anything that is not
-/// a `magnet:?` URI is not trusted as one.
 fn magnet_for(hit: &Value, title: &str) -> Option<String> {
     for key in ["magnetUrl", "magnet_url", "magnet"] {
         if let Some(magnet) = hit.get(key).and_then(Value::as_str)
@@ -148,9 +115,6 @@ fn magnet_for(hit: &Value, title: &str) -> Option<String> {
     None
 }
 
-/// Tracker/site name as reported by Knaben (`tracker`), trimmed;
-/// blank or non-string values become `None`. Kept for moderation
-/// source-denylist checks (see [`crate::moderation`]).
 fn tracker_name(hit: &Value) -> Option<String> {
     hit.get("tracker")
         .and_then(Value::as_str)
@@ -159,8 +123,6 @@ fn tracker_name(hit: &Value) -> Option<String> {
         .map(ToString::to_string)
 }
 
-/// Seed count, preferring the aggregate `seeders` over a tracker's
-/// `liveSeeders` snapshot.
 fn seeds(hit: &Value) -> i64 {
     ["seeders", "seeds", "liveSeeders"]
         .iter()
@@ -174,8 +136,6 @@ mod tests {
 
     use super::*;
 
-    /// Trimmed live-shaped fixture: one `magnetUrl` hit, one hash-only
-    /// hit (range episode), one hit with neither (skipped).
     const KNABEN_RESPONSE: &str = r#"{
         "hits": [
             {"title": "Breaking Bad S01E02 1080p WEBRip",
@@ -207,7 +167,6 @@ mod tests {
             url,
             "https://api.knaben.org/v2/search?q=breaking%20bad%20s01e02&o=seeders&d=desc&s=40"
         );
-        // Season alone sends no token (unchanged query).
         let url = search_url("breaking bad", 10, Some(1), None);
         assert_eq!(
             url,
@@ -224,7 +183,6 @@ mod tests {
         assert_eq!((hits[0].season, hits[0].episode), (Some(1), Some(2)));
         assert_eq!(hits[0].quality, Some(1080));
         assert_eq!(hits[0].seeds, 42);
-        // The reported tracker is kept for moderation source checks.
         assert_eq!(hits[0].source_name.as_deref(), Some("1337x"));
         assert_eq!(hits[1].source_name.as_deref(), Some("YTS"));
         assert!(matches!(
@@ -237,7 +195,6 @@ mod tests {
             "Breaking Bad S01E02 1080p WEBRip [1080p · Knaben · 42 seeds]"
         );
 
-        // Hash-only hit: magnet built from the hash, range parsed.
         assert_eq!(
             (hits[1].season, hits[1].episode, hits[1].episode_end),
             (Some(2), Some(3), Some(4))
@@ -268,7 +225,6 @@ mod tests {
             let hits = parse_hits(&json!({"hits": [payload]}));
             assert_eq!(hits[0].source_name, None, "{hits:?}");
         }
-        // Surrounding whitespace is trimmed, case preserved as reported.
         let hits = parse_hits(&json!({"hits": [
             {"title": "Old Film", "hash": "CCCC", "tracker": "  YTS  "}
         ]}));
@@ -277,10 +233,55 @@ mod tests {
 
     #[test]
     fn date_field_does_not_invent_a_title_year() {
-        // The API date is the torrent's upload date, not a release year;
-        // the year stays whatever the title itself advertises.
         let hit = json!({"title": "Old Film", "hash": "CCCC", "date": "1999-01-01T00:00:00Z"});
         let hits = parse_hits(&json!({"hits": [hit]}));
         assert_eq!(hits[0].year, None);
+    }
+
+    #[test]
+    fn oversized_movie_hits_are_skipped_at_the_parse_boundary() {
+        let cap = crate::media_limit::MAX_REMOTE_VIDEO_BYTES;
+        let value = json!({"hits": [
+            {"title": "The Odyssey 2026 2160p", "hash": "AAAA",
+             "bytes": 78_300_000_000u64},
+            {"title": "Small Film 2024 1080p", "hash": "BBBB",
+             "bytes": 1_400_000_000u64},
+            {"title": "Boundary Film 2024 1080p", "hash": "CCCC", "bytes": cap},
+            {"title": "One Byte Over 2024 1080p", "hash": "DDDD", "bytes": cap + 1},
+            {"title": "String Size 2024 1080p", "hash": "EEEE",
+             "bytes": (cap + 1).to_string()},
+            {"title": "Unknown Size 2024 1080p", "hash": "FFFF"},
+            {"title": "Negative Size 2024 1080p", "hash": "GGGG", "bytes": -1}
+        ]});
+        let hits = parse_hits(&value);
+        let titles: Vec<&str> = hits.iter().map(|hit| hit.title.as_str()).collect();
+        assert_eq!(
+            titles,
+            [
+                "Small Film 2024 1080p",
+                "Boundary Film 2024 1080p",
+                "Unknown Size 2024 1080p",
+                "Negative Size 2024 1080p",
+            ],
+            "{hits:?}"
+        );
+    }
+
+    #[test]
+    fn oversized_totals_on_episode_and_pack_hits_are_kept() {
+        let huge = 78_300_000_000u64;
+        let value = json!({"hits": [
+            {"title": "Breaking Bad S01E02 1080p WEBRip", "hash": "AAAA",
+             "bytes": huge},
+            {"title": "Breaking Bad S01 1080p WEBRip", "hash": "BBBB",
+             "bytes": huge},
+            {"title": "Some Show Season 1 Complete 720p", "hash": "CCCC",
+             "bytes": "78300000000"}
+        ]});
+        let hits = parse_hits(&value);
+        assert_eq!(hits.len(), 3, "{hits:?}");
+        assert_eq!((hits[0].season, hits[0].episode), (Some(1), Some(2)));
+        assert!(hits[1].is_pack, "{hits:?}");
+        assert!(hits[2].is_pack, "{hits:?}");
     }
 }

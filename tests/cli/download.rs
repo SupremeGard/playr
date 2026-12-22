@@ -1,14 +1,8 @@
-//! Download-path tests: `--download` and `--list-formats`
-//! yt-dlp stderr surfacing and live streaming, plus the
-//! outdated heal-and-retry path shared with `--pipe`.
-
 use super::common::{binary_server, find_on_path, playr, script};
 use predicates::prelude::*;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-/// SHA-256 (hex) of a fixture file via `sha256sum` (as in
-/// [`make_ffmpeg_archive`]).
 fn sha256_of_file(path: &Path) -> String {
     let output = std::process::Command::new("sha256sum")
         .arg(path)
@@ -21,13 +15,6 @@ fn sha256_of_file(path: &Path) -> String {
         .expect("sha256 token")
         .to_string()
 }
-
-/// Outdated-classification e2e for `--download`/`--list-formats`: with an
-/// explicit custom yt-dlp bin the heal never fires (`outdated_heal_allowed`
-/// is false for custom bins), so the outdated detail must surface as the
-/// error — deterministically offline. The full heal-and-retry is covered
-/// separately below via the `PLAYR_YTDLP_*` override pointing
-/// `provision_force` at a loopback-served fake binary.
 
 #[test]
 fn download_outdated_failure_surfaces_the_outdated_line() {
@@ -77,10 +64,6 @@ fn download_generic_failure_keeps_generic_message_and_replays_stderr() {
         .stderr(predicate::str::contains("HTTP Error 403"));
 }
 
-/// Download progress is streamed live: the first progress line must
-/// reach playr's stderr while the fake yt-dlp is still sleeping before
-/// its second line, not buffered until the download finishes.
-
 #[test]
 fn download_stderr_progress_streams_live_before_exit() {
     use std::io::BufRead;
@@ -89,9 +72,6 @@ fn download_stderr_progress_streams_live_before_exit() {
     use std::time::Duration;
 
     let dir = tempfile::tempdir().expect("tempdir");
-    // The `-g` pre-probe gate runs before the download; answer it
-    // instantly with a benign URL so the live-streaming timing below
-    // still measures the download invocation, not the probe.
     let ytdlp = script(
         dir.path(),
         "fake-ytdlp",
@@ -243,11 +223,6 @@ fn list_formats_generic_failure_keeps_generic_message_and_replays_stderr() {
         .stderr(predicate::str::contains("ERROR:boom-listing"));
 }
 
-/// Heal-and-retry setup: a PATH dir holding `sh` plus a bare `yt-dlp`
-/// double that always fails outdated (it is never re-invoked after the
-/// heal — the retry runs the managed copy instead), the healed fake
-/// binary served on loopback, and the `PLAYR_YTDLP_*` override pinning
-/// it. Returns `(bin_dir, data_home, download_url, sha256)`.
 fn heal_setup(dir: &Path, healed_body: &str) -> (PathBuf, PathBuf, String, String) {
     let bin = dir.join("heal-bin");
     fs::create_dir_all(&bin).expect("create heal bin dir");
@@ -331,8 +306,6 @@ fn pipe_heals_outdated_and_retries_once() {
     let dir = tempfile::tempdir().expect("tempdir");
     let (bin, data_home, url, sha256) =
         heal_setup(dir.path(), "printf 'healed-media-bytes\\n'\nexit 0");
-    // Draining consumer using only shell builtins (`cat` is not on the
-    // restricted PATH): log each stdin line, exit 0 at EOF.
     let player = script(
         dir.path(),
         "fake-player",
@@ -363,11 +336,6 @@ fn pipe_heals_outdated_and_retries_once() {
     assert!(data_home.join("playr/tools/yt-dlp").is_file());
 }
 
-/// Pipe-mode producer progress is streamed live: the first progress
-/// line must reach playr's stderr while the fake yt-dlp is still
-/// sleeping before printing its media line, not buffered until the
-/// pipe attempt ends.
-
 #[test]
 fn pipe_stderr_progress_streams_live_before_exit() {
     use std::io::BufRead;
@@ -376,18 +344,12 @@ fn pipe_stderr_progress_streams_live_before_exit() {
     use std::time::Duration;
 
     let dir = tempfile::tempdir().expect("tempdir");
-    // The `-g` pre-probe gate runs before the producer; answer it
-    // instantly with a benign URL so the live-streaming timing below
-    // still measures the producer invocation, not the probe.
     let ytdlp = script(
         dir.path(),
         "fake-ytdlp",
         "for a in \"$@\"; do if [ \"$a\" = \"-g\" ]; then echo 'https://cdn.example.com/films/Sintel-probe.mp4'; exit 0; fi; done\n\
          echo '[download] early progress' >&2\nsleep 2\necho 'media-bytes'\nexit 0",
     );
-    // Draining consumer using only shell builtins: log each stdin
-    // line, exit 0 at EOF (the pattern from
-    // `pipe_heals_outdated_and_retries_once`).
     let player = script(
         dir.path(),
         "fake-player",
@@ -427,9 +389,6 @@ fn pipe_stderr_progress_streams_live_before_exit() {
         }
     });
 
-    // On any early assertion failure, stop the child first so a
-    // panicking test does not leave playr (and the sleeping fake
-    // yt-dlp under it) running behind.
     let first = match rx.recv_timeout(Duration::from_secs(1)) {
         Ok(line) => line,
         Err(error) => {

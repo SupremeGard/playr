@@ -1,0 +1,97 @@
+pub(crate) const SUBTITLE_OFFSET_STEP_SECS: f64 = 0.5;
+pub(crate) const SUBTITLE_OFFSET_MAX_SECS: f64 = 10.0;
+pub(crate) const SUBTITLE_EARLIER_LABEL: &str = "Subtitles earlier (0.5s)";
+pub(crate) const SUBTITLE_LATER_LABEL: &str = "Subtitles later (0.5s)";
+pub(crate) const SUBTITLE_SIZE_LABEL: &str = "Subtitle size";
+pub(crate) const SEEK_BACK_LABEL: &str = "Back 10 seconds";
+pub(crate) const SEEK_FORWARD_LABEL: &str = "Forward 10 seconds";
+pub(crate) const BUFFERING_LABEL: &str = "Buffering…";
+pub(crate) const OPEN_EXTERNAL_PLAYER_LABEL: &str = "OPEN IN EXTERNAL PLAYER";
+
+#[must_use]
+pub(crate) fn next_subtitle_offset(current: f64, delta: f64) -> f64 {
+    let base = if current.is_finite() { current } else { 0.0 };
+    let step = if delta.is_finite() { delta } else { 0.0 };
+    let snapped = ((base + step) / SUBTITLE_OFFSET_STEP_SECS).round() * SUBTITLE_OFFSET_STEP_SECS;
+    snapped.clamp(-SUBTITLE_OFFSET_MAX_SECS, SUBTITLE_OFFSET_MAX_SECS)
+}
+
+#[must_use]
+pub(crate) const fn next_subtitle_size(current: u32) -> u32 {
+    match current {
+        100 => 125,
+        125 => 150,
+        _ => 100,
+    }
+}
+
+#[must_use]
+pub(crate) fn format_subtitle_offset(secs: f64) -> String {
+    let normalized = next_subtitle_offset(secs, 0.0);
+    if normalized == 0.0 {
+        "0.0s".to_string()
+    } else {
+        format!("{normalized:+.1}s")
+    }
+}
+
+#[must_use]
+pub(crate) fn format_subtitle_size_percent(size: u32) -> String {
+    format!("{size}%")
+}
+
+#[must_use]
+pub(crate) const fn play_pause_label(playing: bool) -> &'static str {
+    if playing { "PAUSE" } else { "PLAY" }
+}
+
+pub(crate) const SPEED_CYCLE: [f32; 5] = [1.0, 1.25, 1.5, 2.0, 0.5];
+
+#[must_use]
+#[expect(
+    clippy::float_cmp,
+    reason = "cycle values are exactly representable; equality is the cycle lookup"
+)]
+pub(crate) fn next_speed(current: f32) -> f32 {
+    super::SPEED_CYCLE
+        .iter()
+        .position(|speed| *speed == current)
+        .map_or(1.0, |index| {
+            super::SPEED_CYCLE[(index + 1) % super::SPEED_CYCLE.len()]
+        })
+}
+
+#[must_use]
+pub(crate) const fn clamp_speed(speed: f32) -> f32 {
+    if speed.is_finite() {
+        speed.clamp(0.25, 4.0)
+    } else {
+        1.0
+    }
+}
+
+#[must_use]
+pub(crate) fn format_speed_label(speed: f32) -> String {
+    let clamped = clamp_speed(speed);
+    let text = format!("{clamped:.2}");
+    let trimmed = text.trim_end_matches('0').trim_end_matches('.');
+    format!("{trimmed}x")
+}
+
+#[must_use]
+pub(crate) fn next_audio_track(count: i32, active: Option<usize>) -> Option<usize> {
+    let count = usize::try_from(count).ok().filter(|count| *count > 1)?;
+    Some(match active {
+        Some(index) if index < count => (index + 1) % count,
+        _ => 0,
+    })
+}
+
+#[must_use]
+pub(crate) fn format_audio_track_label(count: i32, active: Option<usize>) -> Option<String> {
+    let count = usize::try_from(count).ok().filter(|count| *count > 1)?;
+    let current = active
+        .filter(|index| *index < count)
+        .map_or_else(|| "?".to_string(), |index| (index + 1).to_string());
+    Some(format!("Audio {current}/{count}"))
+}

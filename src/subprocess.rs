@@ -1,11 +1,3 @@
-//! Bounded subprocess execution shared by external tool call sites.
-//!
-//! Every child here has stdout/stderr drained concurrently on reader
-//! threads, retains only a caller-chosen head or tail bound, and is
-//! killed and waited on when its deadline or inactivity bound expires.
-//! Callers map the returned [`io::Error`] (including
-//! [`io::ErrorKind::TimedOut`]) into their own domain errors.
-
 use std::io::{self, Read};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::Arc;
@@ -14,51 +6,43 @@ use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-/// Polling interval while waiting on a child and its output readers.
-const POLL_INTERVAL: Duration = Duration::from_millis(10);
+pub(crate) const POLL_INTERVAL: Duration = Duration::from_millis(10);
 
-/// How much of one child stream to retain.
+/// How a subprocess stream is captured.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Capture {
-    /// Connect the stream to the null device; nothing is read or retained.
+pub enum Capture {
+    /// Discard the stream.
     Discard,
-    /// Retain at most the first N bytes and drain the rest.
+    /// Keep the first `usize` bytes.
     Head(usize),
-    /// Retain at most the last N bytes and drain the rest.
+    /// Keep the last `usize` bytes.
+    #[cfg(any(feature = "frontend-api", test))]
     Tail(usize),
 }
 
-/// How a child's lifetime is bounded.
+/// Timeout policy for a subprocess run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum WaitPolicy {
-    /// Hard wall-clock deadline from spawn.
+pub enum WaitPolicy {
+    /// Stop after the given total duration.
     Deadline(Duration),
-    /// Maximum silence between output bytes on either stream.
-    #[cfg_attr(
-        not(any(test, feature = "vistora")),
-        expect(
-            dead_code,
-            reason = "inactivity bounds are only used by feature-gated Vistora remuxing and tests"
-        )
-    )]
+    /// Stop after the given duration without output.
+    #[cfg(any(feature = "frontend-api", test))]
     Inactivity(Duration),
 }
 
-/// Capture and lifetime bounds for one child run.
+/// Capture and timeout settings for a subprocess run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Bounds {
-    /// Lifetime bound.
-    pub(crate) wait: WaitPolicy,
-    /// Stdout capture bound.
+pub struct Bounds {
+    /// Wait timeout policy.
+    pub wait: WaitPolicy,
     pub(crate) stdout: Capture,
-    /// Stderr capture bound.
     pub(crate) stderr: Capture,
 }
 
 impl Bounds {
-    /// Hard deadline from spawn with the given stream capture bounds.
+    /// Bounds with a fixed total timeout.
     #[must_use]
-    pub(crate) const fn deadline(timeout: Duration, stdout: Capture, stderr: Capture) -> Self {
+    pub const fn deadline(timeout: Duration, stdout: Capture, stderr: Capture) -> Self {
         Self {
             wait: WaitPolicy::Deadline(timeout),
             stdout,
@@ -66,16 +50,10 @@ impl Bounds {
         }
     }
 
-    /// Inactivity bound with the given stream capture bounds.
+    /// Bounds with an inactivity timeout.
     #[must_use]
-    #[cfg_attr(
-        not(any(test, feature = "vistora")),
-        expect(
-            dead_code,
-            reason = "inactivity bounds are only used by feature-gated Vistora remuxing and tests"
-        )
-    )]
-    pub(crate) const fn inactivity(timeout: Duration, stdout: Capture, stderr: Capture) -> Self {
+    #[cfg(any(feature = "frontend-api", test))]
+    pub const fn inactivity(timeout: Duration, stdout: Capture, stderr: Capture) -> Self {
         Self {
             wait: WaitPolicy::Inactivity(timeout),
             stdout,
@@ -84,20 +62,21 @@ impl Bounds {
     }
 }
 
-/// Exit status and bounded stream captures from [`run`].
+/// Captured result of a subprocess run.
 #[derive(Debug)]
-pub(crate) struct Output {
-    /// Child exit status.
-    pub(crate) status: ExitStatus,
-    /// Captured stdout, bounded by [`Bounds::stdout`].
-    pub(crate) stdout: Vec<u8>,
-    /// Captured stderr, bounded by [`Bounds::stderr`].
-    pub(crate) stderr: Vec<u8>,
+pub struct Output {
+    /// Process exit status.
+    pub status: ExitStatus,
+    /// Captured standard output bytes.
+    pub stdout: Vec<u8>,
+    /// Captured standard error bytes.
+    pub stderr: Vec<u8>,
 }
 
-/// Last `max_chars` characters of a bounded output capture, decoded lossily.
+/// Return the trailing `max_chars` characters of a byte slice lossily.
+#[cfg(any(feature = "frontend-api", test))]
 #[must_use]
-pub(crate) fn tail_chars(bytes: &[u8], max_chars: usize) -> String {
+pub fn tail_chars(bytes: &[u8], max_chars: usize) -> String {
     let text = String::from_utf8_lossy(bytes);
     let count = text.chars().count();
     if count <= max_chars {
@@ -111,30 +90,48 @@ struct CaptureThread {
     receiver: Receiver<io::Result<Vec<u8>>>,
 }
 
-/// Run `command` with piped streams, bounded capture, and a timeout policy.
-///
-/// On expiry or reader failure the child is killed and waited on, reader
-/// threads are joined, and a typed error is returned (timeouts use
-/// [`io::ErrorKind::TimedOut`]).
+/// Run `command` under `bounds` and return its captured output.
 ///
 /// # Errors
 ///
-/// Returns the spawn, wait, or reader error, or a `TimedOut` error when the
-/// configured deadline or inactivity bound expires.
-pub(crate) fn run(command: &mut Command, bounds: Bounds) -> io::Result<Output> {
+/// Returns an I/O error when spawning, reading, or waiting fails, or when
+/// the timeout or cancellation stops the process.
+pub fn run(command: &mut Command, bounds: Bounds) -> io::Result<Output> {
+    run_with_cancel(command, bounds, || false)
+}
+
+/// Run `command` under `bounds` with a cancellation predicate.
+///
+/// # Errors
+///
+/// Returns an I/O error when spawning, reading, or waiting fails, or when
+/// the timeout or cancellation stops the process.
+pub fn run_with_cancel(
+    command: &mut Command,
+    bounds: Bounds,
+    is_cancelled: impl Fn() -> bool,
+) -> io::Result<Output> {
     let program = command.get_program().to_string_lossy().into_owned();
     command
         .stdout(stream_stdio(bounds.stdout))
         .stderr(stream_stdio(bounds.stderr));
-    let mut child = command.spawn()?;
+    let child = command.spawn()?;
+    run_spawned(child, &program, bounds, is_cancelled)
+}
+
+fn run_spawned(
+    mut child: Child,
+    program: &str,
+    bounds: Bounds,
+    is_cancelled: impl Fn() -> bool,
+) -> io::Result<Output> {
     let started = Instant::now();
     let activity = Arc::new(AtomicU64::new(0));
     let (stdout_thread, stderr_thread) =
         match spawn_readers(&mut child, bounds, started, Arc::clone(&activity)) {
             Ok(readers) => readers,
             Err(error) => {
-                let _ = child.kill();
-                let _ = child.wait();
+                stop_child(&mut child, None);
                 return Err(error);
             }
         };
@@ -143,12 +140,21 @@ pub(crate) fn run(command: &mut Command, bounds: Bounds) -> io::Result<Output> {
     let mut stderr_result = stderr_thread.is_none().then(|| Ok(Vec::new()));
     let mut status: Option<ExitStatus> = None;
     let mut timed_out = false;
+    let mut cancelled = false;
+    let mut wait_error: Option<io::Error> = None;
 
     loop {
         poll_reader(stdout_thread.as_ref(), &mut stdout_result);
         poll_reader(stderr_thread.as_ref(), &mut stderr_result);
         if status.is_none() {
-            status = child.try_wait()?;
+            match child.try_wait() {
+                Ok(Some(exited)) => status = Some(exited),
+                Ok(None) => {}
+                Err(error) => {
+                    wait_error = Some(error);
+                    break;
+                }
+            }
         }
         let reader_failed =
             matches!(&stdout_result, Some(Err(_))) || matches!(&stderr_result, Some(Err(_)));
@@ -156,26 +162,46 @@ pub(crate) fn run(command: &mut Command, bounds: Bounds) -> io::Result<Output> {
         if finished || reader_failed {
             break;
         }
-        if status.is_none() && wait_expired(bounds.wait, started, &activity) {
+        if is_cancelled() {
+            cancelled = true;
+            break;
+        }
+        if wait_expired(bounds.wait, started, &activity) {
             timed_out = true;
             break;
         }
         std::thread::sleep(POLL_INTERVAL);
     }
 
-    if timed_out || matches!(&stdout_result, Some(Err(_))) || matches!(&stderr_result, Some(Err(_)))
-    {
-        let _ = child.kill();
-        if status.is_none() {
-            status = child.wait().ok();
+    let reader_failed =
+        matches!(&stdout_result, Some(Err(_))) || matches!(&stderr_result, Some(Err(_)));
+    if wait_error.is_some() || cancelled || timed_out || reader_failed {
+        stop_child(&mut child, status);
+        drop(stdout_thread);
+        drop(stderr_thread);
+        if let Some(error) = wait_error {
+            return Err(error);
         }
+        if cancelled {
+            return Err(io::Error::new(
+                io::ErrorKind::Interrupted,
+                format!("{program} cancelled"),
+            ));
+        }
+        if timed_out {
+            return Err(timeout_error(program, bounds.wait));
+        }
+        if let Some(Err(error)) = stdout_result {
+            return Err(error);
+        }
+        if let Some(Err(error)) = stderr_result {
+            return Err(error);
+        }
+        return Err(io::Error::other("subprocess reader stopped"));
     }
 
     let stdout = join_reader(stdout_thread, stdout_result, "stdout");
     let stderr = join_reader(stderr_thread, stderr_result, "stderr");
-    if timed_out {
-        return Err(timeout_error(&program, bounds.wait));
-    }
     let stdout = stdout?;
     let stderr = stderr?;
     let status = match status {
@@ -192,7 +218,9 @@ pub(crate) fn run(command: &mut Command, bounds: Bounds) -> io::Result<Output> {
 fn stream_stdio(capture: Capture) -> Stdio {
     match capture {
         Capture::Discard => Stdio::null(),
-        Capture::Head(_) | Capture::Tail(_) => Stdio::piped(),
+        Capture::Head(_) => Stdio::piped(),
+        #[cfg(any(feature = "frontend-api", test))]
+        Capture::Tail(_) => Stdio::piped(),
     }
 }
 
@@ -209,23 +237,14 @@ fn spawn_readers(
         Arc::clone(&activity),
         started,
     )?;
-    match spawn_reader(
+    let stderr_thread = spawn_reader(
         child.stderr.take(),
         bounds.stderr,
         "stderr",
         activity,
         started,
-    ) {
-        Ok(stderr_thread) => Ok((stdout_thread, stderr_thread)),
-        Err(error) => {
-            let _ = child.kill();
-            let _ = child.wait();
-            if let Some(thread) = stdout_thread {
-                let _ = thread.handle.join();
-            }
-            Err(error)
-        }
-    }
+    )?;
+    Ok((stdout_thread, stderr_thread))
 }
 
 fn spawn_reader<P>(
@@ -262,7 +281,9 @@ fn read_captured(
 ) -> io::Result<Vec<u8>> {
     let limit = match capture {
         Capture::Discard => 0,
-        Capture::Head(limit) | Capture::Tail(limit) => limit,
+        Capture::Head(limit) => limit,
+        #[cfg(any(feature = "frontend-api", test))]
+        Capture::Tail(limit) => limit,
     };
     let mut captured = Vec::new();
     let mut buf = [0u8; 8192];
@@ -280,6 +301,7 @@ fn read_captured(
                             captured.extend_from_slice(&chunk[..take]);
                         }
                     }
+                    #[cfg(any(feature = "frontend-api", test))]
                     Capture::Tail(_) => {
                         captured.extend_from_slice(chunk);
                         if captured.len() > limit {
@@ -328,172 +350,46 @@ fn join_reader(
     result.unwrap_or_else(|| Err(io::Error::other(format!("{name} capture missing"))))
 }
 
-fn touch_activity(activity: &AtomicU64, started: Instant) {
+pub(crate) fn touch_activity(activity: &AtomicU64, started: Instant) {
     let millis = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
     activity.store(millis, Ordering::Relaxed);
 }
 
+pub(crate) fn deadline_expired(started: Instant, limit: Duration) -> bool {
+    started.elapsed() >= limit
+}
+
+pub(crate) fn inactivity_expired(started: Instant, activity: &AtomicU64, limit: Duration) -> bool {
+    let now_millis = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+    let last_millis = activity.load(Ordering::Relaxed);
+    Duration::from_millis(now_millis.saturating_sub(last_millis)) >= limit
+}
+
+pub(crate) fn stop_child(child: &mut Child, status: Option<ExitStatus>) {
+    if status.is_none() {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+}
+
 fn wait_expired(policy: WaitPolicy, started: Instant, activity: &AtomicU64) -> bool {
-    let now = started.elapsed();
+    #[cfg(not(any(feature = "frontend-api", test)))]
+    let _ = activity;
     match policy {
-        WaitPolicy::Deadline(limit) => now >= limit,
-        WaitPolicy::Inactivity(limit) => {
-            let now_millis = u64::try_from(now.as_millis()).unwrap_or(u64::MAX);
-            let last_millis = activity.load(Ordering::Relaxed);
-            Duration::from_millis(now_millis.saturating_sub(last_millis)) >= limit
-        }
+        WaitPolicy::Deadline(limit) => deadline_expired(started, limit),
+        #[cfg(any(feature = "frontend-api", test))]
+        WaitPolicy::Inactivity(limit) => inactivity_expired(started, activity, limit),
     }
 }
 
 fn timeout_error(program: &str, policy: WaitPolicy) -> io::Error {
     let message = match policy {
         WaitPolicy::Deadline(limit) => format!("{program} timed out after {limit:?}"),
+        #[cfg(any(feature = "frontend-api", test))]
         WaitPolicy::Inactivity(limit) => format!("{program} stalled: no output for {limit:?}"),
     };
     io::Error::new(io::ErrorKind::TimedOut, message)
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn tail_chars_keeps_the_requested_last_characters() {
-        assert_eq!(tail_chars(b"hello", 5), "hello");
-        assert_eq!(tail_chars(b"hello", 3), "llo");
-        assert_eq!(tail_chars("a\u{e9}\u{1f600}z".as_bytes(), 2), "\u{1f600}z");
-        assert_eq!(tail_chars(b"", 3), "");
-    }
-
-    #[cfg(unix)]
-    fn fake_script(label: &str, body: &str) -> (tempfile::TempDir, std::path::PathBuf) {
-        use std::os::unix::fs::PermissionsExt as _;
-
-        let dir = tempfile::tempdir().expect("tempdir");
-        let bin = dir.path().join(format!("fake-{label}"));
-        std::fs::write(&bin, format!("#!/bin/sh\n{body}")).expect("write fake script");
-        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755))
-            .expect("chmod fake script");
-        (dir, bin)
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn deadline_kills_and_reaps_a_hung_child() {
-        let (_dir, bin) = fake_script("hung-deadline", "exec sleep 10\n");
-        let mut command = Command::new(&bin);
-        let started = Instant::now();
-        let error = run(
-            &mut command,
-            Bounds::deadline(
-                Duration::from_millis(150),
-                Capture::Head(1024),
-                Capture::Tail(1024),
-            ),
-        )
-        .expect_err("hung child must time out");
-        assert_eq!(error.kind(), io::ErrorKind::TimedOut, "{error}");
-        assert!(error.to_string().contains("timed out"), "{error}");
-        assert!(
-            started.elapsed() < Duration::from_secs(2),
-            "timeout took {:?}",
-            started.elapsed()
-        );
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn inactivity_kills_a_silent_child() {
-        let (_dir, bin) = fake_script("silent", "printf 'start\\n'\nexec sleep 10\n");
-        let mut command = Command::new(&bin);
-        let started = Instant::now();
-        let error = run(
-            &mut command,
-            Bounds::inactivity(
-                Duration::from_millis(150),
-                Capture::Head(1024),
-                Capture::Head(1024),
-            ),
-        )
-        .expect_err("silent child must stall out");
-        assert_eq!(error.kind(), io::ErrorKind::TimedOut, "{error}");
-        assert!(error.to_string().contains("stalled"), "{error}");
-        assert!(
-            started.elapsed() < Duration::from_secs(2),
-            "inactivity timeout took {:?}",
-            started.elapsed()
-        );
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn inactivity_allows_a_child_that_keeps_writing() {
-        let body = r#"
-i=0
-while [ "$i" -lt 20 ]; do
-    printf 'tick\n'
-    i=$((i + 1))
-    sleep 0.05
-done
-"#;
-        let (_dir, bin) = fake_script("active", body);
-        let mut command = Command::new(&bin);
-        let output = run(
-            &mut command,
-            Bounds::inactivity(
-                Duration::from_millis(300),
-                Capture::Head(1024),
-                Capture::Discard,
-            ),
-        )
-        .expect("actively writing child must not time out");
-        assert!(output.status.success(), "{}", output.status);
-        assert!(String::from_utf8_lossy(&output.stdout).contains("tick"));
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn captures_are_bounded_and_tail_keeps_the_last_bytes() {
-        let body = r#"
-i=0
-while [ "$i" -lt 2000 ]; do
-    printf '0123456789'
-    printf 'abcdefghij' >&2
-    i=$((i + 1))
-done
-printf 'TAIL-END'
-printf 'ERR-END' >&2
-"#;
-        let (_dir, bin) = fake_script("bounded", body);
-        let mut command = Command::new(&bin);
-        let output = run(
-            &mut command,
-            Bounds::deadline(Duration::from_secs(5), Capture::Head(64), Capture::Tail(32)),
-        )
-        .expect("bounded output run");
-        assert!(output.status.success());
-        let expected_head = b"0123456789".repeat(7)[..64].to_vec();
-        assert_eq!(output.stdout, expected_head);
-        assert_eq!(output.stderr.len(), 32);
-        assert!(
-            output.stderr.ends_with(b"ERR-END"),
-            "{:?}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn nonzero_exit_returns_status_and_bounded_output() {
-        let (_dir, bin) = fake_script("nonzero", "printf 'line one\\nline two\\n' >&2\nexit 3\n");
-        let mut command = Command::new(&bin);
-        let output = run(
-            &mut command,
-            Bounds::deadline(Duration::from_secs(5), Capture::Discard, Capture::Head(7)),
-        )
-        .expect("failing child still runs to completion");
-        assert!(!output.status.success());
-        assert_eq!(output.stderr, b"line on");
-        assert_eq!(output.stdout.len(), 0);
-    }
-}
+mod tests;

@@ -1,0 +1,351 @@
+#[cfg(all(feature = "native-player", target_os = "linux"))]
+mod native;
+mod progressive_state;
+#[cfg(test)]
+mod tests;
+mod webview;
+
+use gpui_kit::{AnyElement, App, Window};
+
+use super::player_snapshot::{PlayerSnapshot, parse_player_snapshot};
+use super::services::diagnostics_service::WebViewBuildOutcome;
+use super::services::remux_service::progressive::{
+    ProgressiveSeekPlan, ProgressiveSession, ProgressiveTimeline,
+};
+use super::services::stream_format_service;
+use super::state::player_ui_state::{PlayerCommand, PlayerUiState};
+#[cfg(all(feature = "native-player", target_os = "linux"))]
+pub(crate) use native::NativeBackend;
+pub(crate) use progressive_state::ProgressiveState;
+
+#[cfg(test)]
+use super::services::remux_service::RemuxInput;
+
+pub(crate) use webview::{IpcCommands, WebViewBackend};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SurfaceKind {
+    HtmlPage,
+    DirectMedia,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SurfaceSource<'a> {
+    HtmlPage {
+        url: &'a str,
+    },
+    Media {
+        url: &'a str,
+        subtitle_url: Option<&'a str>,
+    },
+}
+
+impl<'a> SurfaceSource<'a> {
+    pub(crate) fn html_page_url(self) -> Result<&'a str, String> {
+        match self {
+            Self::HtmlPage { url } => Ok(url),
+            Self::Media { .. } => Err("embedded WebView requires an HTML page source".to_string()),
+        }
+    }
+
+    #[cfg(any(test, all(feature = "native-player", target_os = "linux")))]
+    pub(crate) fn direct_media(self) -> Result<(&'a str, Option<&'a str>), String> {
+        match self {
+            Self::Media { url, subtitle_url } => Ok((url, subtitle_url)),
+            Self::HtmlPage { .. } => {
+                Err("native player requires a direct media source".to_string())
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct SurfaceOpenRequest<'a> {
+    pub(crate) source: SurfaceSource<'a>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum SurfaceOpenOutcome {
+    Loaded,
+    Built,
+    Failed { error: String },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct PlayerPrefsApply {
+    pub(crate) volume: f32,
+    pub(crate) muted: bool,
+    pub(crate) speed: f32,
+    pub(crate) subtitle_size_percent: u32,
+    pub(crate) subtitle_offset_secs: f64,
+}
+
+impl PlayerPrefsApply {
+    pub(crate) const fn from_ui(ui: &PlayerUiState) -> Self {
+        Self {
+            volume: ui.volume,
+            muted: ui.muted,
+            speed: ui.speed,
+            subtitle_size_percent: ui.subtitle_size_percent,
+            subtitle_offset_secs: ui.subtitle_offset_secs,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum PlayerLoopAction {
+    Clear,
+    Set { a: Option<f64>, b: Option<f64> },
+}
+
+impl PlayerLoopAction {
+    pub(crate) fn from_markers(a: Option<f64>, b: Option<f64>) -> Self {
+        let usable = |marker: Option<f64>| marker.filter(|value| value.is_finite());
+        match (usable(a), usable(b)) {
+            (None, None) => Self::Clear,
+            (a, b) => Self::Set { a, b },
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct ProgressiveSourceLoad<'a> {
+    pub(crate) url: &'a str,
+    pub(crate) autoplay: bool,
+    pub(crate) source_token: u64,
+}
+
+#[derive(Debug)]
+pub(crate) struct PlayerStatePayload(String);
+
+impl PlayerStatePayload {
+    pub(crate) const fn new(json: String) -> Self {
+        Self(json)
+    }
+}
+
+#[derive(Debug)]
+pub(crate) enum PlayerStatePollResult {
+    Empty,
+    Response(PlayerStatePayload),
+    Disconnected,
+}
+
+#[derive(Debug)]
+pub(crate) struct PlayerStatePoll {
+    receiver: std::sync::mpsc::Receiver<PlayerStatePayload>,
+}
+
+impl PlayerStatePoll {
+    pub(crate) const fn new(receiver: std::sync::mpsc::Receiver<PlayerStatePayload>) -> Self {
+        Self { receiver }
+    }
+
+    pub(crate) fn try_recv(&self) -> PlayerStatePollResult {
+        match self.receiver.try_recv() {
+            Ok(payload) => PlayerStatePollResult::Response(payload),
+            Err(std::sync::mpsc::TryRecvError::Empty) => PlayerStatePollResult::Empty,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => PlayerStatePollResult::Disconnected,
+        }
+    }
+}
+
+pub(crate) enum PlayerStateResponse {
+    Poll(Option<PlayerStatePayload>),
+    #[cfg(any(test, feature = "vistora-tests"))]
+    Snapshot(Box<PlayerSnapshot>),
+}
+
+pub(crate) struct PlayerStateDecodeRequest {
+    pub(crate) session_current: bool,
+    pub(crate) response: PlayerStateResponse,
+}
+
+pub(crate) enum PlayerStateDecode {
+    StaleSession,
+    StaleProgressive,
+    Snapshot(Box<PlayerSnapshot>),
+}
+
+pub(crate) fn ipc_player_command(body: &str) -> Option<PlayerCommand> {
+    match body.trim() {
+        stream_format_service::IPC_FULLSCREEN => Some(PlayerCommand::Fullscreen),
+        stream_format_service::IPC_BACK => Some(PlayerCommand::Escape),
+        stream_format_service::IPC_SPEED_CYCLE => Some(PlayerCommand::CycleSpeed),
+        stream_format_service::IPC_NEXT_EPISODE => Some(PlayerCommand::NextEpisode),
+        stream_format_service::IPC_PREV_EPISODE => Some(PlayerCommand::PrevEpisode),
+        _ => None,
+    }
+}
+
+pub(crate) fn parse_state_payload(payload: Option<&PlayerStatePayload>) -> PlayerSnapshot {
+    let Some(payload) = payload else {
+        return parse_player_snapshot(&serde_json::json!({}));
+    };
+    let outer = serde_json::from_str::<serde_json::Value>(&payload.0)
+        .unwrap_or_else(|_| serde_json::json!({}));
+    let state = match outer {
+        serde_json::Value::String(inner) => {
+            serde_json::from_str::<serde_json::Value>(&inner).unwrap_or(serde_json::Value::Null)
+        }
+        other => other,
+    };
+    parse_player_snapshot(&state)
+}
+
+pub(crate) fn parse_native_player_flag(value: &str) -> bool {
+    let value = value.trim();
+    value == "1" || value.eq_ignore_ascii_case("true") || value.eq_ignore_ascii_case("yes")
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum PresentationMode {
+    #[default]
+    Auto,
+    Software,
+    Gpu,
+}
+
+impl PresentationMode {
+    pub(crate) fn parse(value: Option<&str>) -> Self {
+        let Some(value) = value.map(str::trim).filter(|value| !value.is_empty()) else {
+            return Self::Auto;
+        };
+        if value.eq_ignore_ascii_case("auto") {
+            Self::Auto
+        } else if value.eq_ignore_ascii_case("software") {
+            Self::Software
+        } else if value.eq_ignore_ascii_case("gpu") {
+            Self::Gpu
+        } else {
+            tracing::warn!(
+                value,
+                "unknown PLAYR_VISTORA_PRESENTATION value; using auto"
+            );
+            Self::Auto
+        }
+    }
+}
+
+#[cfg(any(test, all(feature = "native-player", target_os = "linux")))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum GpuPresentationPlan {
+    Attempt,
+    Software { warn: bool },
+}
+
+#[cfg(any(test, all(feature = "native-player", target_os = "linux")))]
+pub(crate) const fn plan_gpu_presentation(
+    mode: PresentationMode,
+    wayland_window: bool,
+) -> GpuPresentationPlan {
+    match (mode, wayland_window) {
+        (PresentationMode::Software, _) | (PresentationMode::Auto, false) => {
+            GpuPresentationPlan::Software { warn: false }
+        }
+        (PresentationMode::Gpu, false) => GpuPresentationPlan::Software { warn: true },
+        (PresentationMode::Auto | PresentationMode::Gpu, true) => GpuPresentationPlan::Attempt,
+    }
+}
+
+pub(crate) fn select_player_backend(
+    native_requested: bool,
+    presentation: PresentationMode,
+) -> Box<dyn PlayerBackend> {
+    #[cfg(all(feature = "native-player", target_os = "linux"))]
+    if native_requested {
+        tracing::info!("native libmpv player selected");
+        return Box::new(NativeBackend::new(presentation));
+    }
+    #[cfg(not(all(feature = "native-player", target_os = "linux")))]
+    let _ = presentation;
+    #[cfg(not(all(feature = "native-player", target_os = "linux")))]
+    if native_requested {
+        tracing::warn!(
+            "PLAYR_VISTORA_NATIVE_PLAYER requested the native libmpv player, but this build is not Linux with the native-player feature; using the WebView backend"
+        );
+    }
+    Box::new(WebViewBackend::new())
+}
+
+#[cfg(test)]
+pub(crate) fn default_player_backend() -> Box<dyn PlayerBackend> {
+    select_player_backend(false, PresentationMode::Auto)
+}
+
+pub(crate) trait PlayerBackend: std::fmt::Debug {
+    fn is_mounted(&self) -> bool;
+    fn surface_kind(&self) -> SurfaceKind {
+        SurfaceKind::HtmlPage
+    }
+    fn surface_element(&self) -> Option<AnyElement>;
+    fn uses_native_underlay(&self) -> bool {
+        false
+    }
+    fn sync_native_underlay_visible(&mut self, _visible: bool) {}
+    fn open_surface(
+        &mut self,
+        request: SurfaceOpenRequest<'_>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> SurfaceOpenOutcome;
+    fn detach_surface(&mut self);
+    fn build_outcome(&self) -> WebViewBuildOutcome;
+
+    fn play(&mut self, cx: &mut App);
+    fn pause(&mut self, cx: &mut App);
+    fn retry(&mut self, cx: &mut App);
+    fn seek(&mut self, secs: f64, cx: &mut App);
+    fn set_volume(&mut self, volume: f32, cx: &mut App);
+    fn toggle_mute(&mut self, cx: &mut App);
+    fn set_subtitles(&mut self, enabled: bool, cx: &mut App);
+    fn set_subtitle_offset(&mut self, secs: f64, cx: &mut App);
+    fn set_subtitle_size(&mut self, percent: u32, cx: &mut App);
+    fn set_speed(&mut self, speed: f32, cx: &mut App);
+    fn select_audio_track(&mut self, index: usize, cx: &mut App);
+    fn apply_loop(&mut self, action: PlayerLoopAction, cx: &mut App);
+    fn apply_prefs(&mut self, prefs: &PlayerPrefsApply, cx: &mut App);
+    fn set_viewport_fill(&mut self, height: u32, cx: &mut App);
+    fn resume_playback(&mut self, position_secs: f64, cx: &mut App);
+
+    fn request_state(&mut self, fill: u32, cx: &mut App) -> Option<PlayerStatePoll>;
+    fn decode_state(&mut self, request: PlayerStateDecodeRequest) -> PlayerStateDecode;
+
+    fn take_ipc_commands(&mut self) -> Option<IpcCommands>;
+    fn ipc_command(&self, body: &str) -> Option<PlayerCommand> {
+        ipc_player_command(body)
+    }
+
+    fn install_progressive_stream(&mut self, session: ProgressiveSession);
+    fn install_progressive_timeline(&mut self, timeline: ProgressiveTimeline);
+    fn cleanup_progressive(&mut self);
+    fn shutdown_progressive_stream(&mut self);
+    fn finish_progressive_at_end(&mut self);
+    fn plan_progressive_seek(&mut self, target_secs: f64) -> Option<ProgressiveSeekPlan>;
+    fn progressive_at_end(&self) -> bool;
+    fn has_progressive_timeline(&self) -> bool;
+    fn progressive_awaiting_media(&self) -> bool;
+    fn progressive_seek_is_current(&self, seek_generation: u64) -> bool;
+    #[cfg(any(test, feature = "vistora-tests"))]
+    fn progressive_seek_generation(&self) -> Option<u64>;
+    fn load_progressive_source(&mut self, source: ProgressiveSourceLoad<'_>, cx: &mut App);
+    #[cfg(test)]
+    fn test_progressive_input(&self) -> Option<RemuxInput>;
+
+    #[cfg(any(test, feature = "vistora-tests"))]
+    fn test_install_ipc_commands(&mut self, commands: IpcCommands);
+    #[cfg(any(test, feature = "vistora-tests"))]
+    fn test_ipc_commands_present(&self) -> bool;
+    #[cfg(any(test, feature = "vistora-tests"))]
+    fn test_install_progressive_stream(&mut self, session: ProgressiveSession);
+    #[cfg(feature = "vistora-tests")]
+    fn test_install_progressive_timeline(&mut self, timeline: ProgressiveTimeline);
+    #[cfg(any(test, feature = "vistora-tests"))]
+    fn test_progressive_stream_live(&self) -> bool;
+    #[cfg(any(test, feature = "vistora-tests"))]
+    fn test_progressive_timeline_present(&self) -> bool;
+    #[cfg(all(test, feature = "vistora-tests"))]
+    fn test_set_progressive_seek_generation(&mut self, generation: u64);
+    #[cfg(any(test, feature = "vistora-tests"))]
+    fn test_set_build_outcome(&mut self, outcome: WebViewBuildOutcome);
+}

@@ -177,21 +177,56 @@ pub fn is_magnet(target: &str) -> bool {
 ///
 /// Local servers (a torrent streamer, `python3 -m http.server`, Jellyfin) already
 /// return playable media, so spending a yt-dlp round trip on them is noise.
+///
+/// Ambiguous or malformed authorities fail closed (`false`): backslashes,
+/// control/whitespace characters, multiple `@` userinfo separators, a
+/// malformed bracketed IPv6 host, or a non-numeric port.
 #[must_use]
 pub fn is_local_host(url: &str) -> bool {
     let Some((_, rest)) = url.split_once("://") else {
         return false;
     };
     let authority = rest.split(['/', '?', '#']).next().unwrap_or(rest);
-    let authority = authority.rsplit('@').next().unwrap_or(authority);
+    if authority.is_empty()
+        || authority
+            .chars()
+            .any(|ch| ch == '\\' || ch.is_control() || ch.is_whitespace())
+        || authority.matches('@').count() > 1
+    {
+        return false;
+    }
+    let host_port = authority
+        .rsplit_once('@')
+        .map_or(authority, |(_, host)| host);
+    let Some((host, port)) = split_host_port(host_port) else {
+        return false;
+    };
+    if let Some(port) = port
+        && !port.is_empty()
+        && (!port.bytes().all(|byte| byte.is_ascii_digit()) || port.parse::<u16>().is_err())
+    {
+        return false;
+    }
+    if host_port.starts_with('[') {
+        return host == "::1";
+    }
+    host.eq_ignore_ascii_case("localhost") || matches!(host, "127.0.0.1" | "0.0.0.0")
+}
 
-    // A bracketed IPv6 literal keeps its colons, so strip the port by hand.
-    let host = authority.strip_prefix('[').map_or_else(
-        || authority.split(':').next().unwrap_or(authority),
-        |rest| rest.split(']').next().unwrap_or(rest),
-    );
-
-    matches!(host, "localhost" | "127.0.0.1" | "0.0.0.0" | "::1")
+fn split_host_port(host_port: &str) -> Option<(&str, Option<&str>)> {
+    if let Some(bracketed) = host_port.strip_prefix('[') {
+        let (host, after) = bracketed.split_once(']')?;
+        let port = match after {
+            "" => None,
+            rest => Some(rest.strip_prefix(':')?),
+        };
+        return Some((host, port));
+    }
+    match host_port.split_once(':') {
+        Some((host, port)) if !port.contains(':') => Some((host, Some(port))),
+        Some(_) => None,
+        None => Some((host_port, None)),
+    }
 }
 
 /// Whether the URL already points at a media stream a player can open itself.
@@ -221,9 +256,53 @@ pub fn is_direct_media(url: &str) -> bool {
     EXTENSIONS.iter().any(|ext| path.ends_with(ext))
 }
 
+const VIDEO_EXTENSIONS: &[&str] = &[
+    "mp4", "m4v", "mkv", "webm", "ogv", "avi", "mov", "flv", "wmv", "ts", "m2ts", "mpg", "mpeg",
+];
+
+/// Whether `extension`, without a leading dot, is a supported video format.
+///
+/// Matching is ASCII case-insensitive.
+///
+/// # Examples
+///
+/// ```
+/// use playr::media::is_video_extension;
+///
+/// assert!(is_video_extension("MKV"));
+/// assert!(!is_video_extension("srt"));
+/// ```
+#[must_use]
+pub fn is_video_extension(extension: &str) -> bool {
+    VIDEO_EXTENSIONS
+        .iter()
+        .any(|known| extension.eq_ignore_ascii_case(known))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn video_extension_helper_matches_the_exact_case_insensitive_set() {
+        assert_eq!(VIDEO_EXTENSIONS.len(), 13);
+        for extension in [
+            "mp4", "m4v", "mkv", "webm", "ogv", "avi", "mov", "flv", "wmv", "ts", "m2ts", "mpg",
+            "mpeg",
+        ] {
+            assert!(is_video_extension(extension), "{extension}");
+            let upper = extension.to_ascii_uppercase();
+            assert!(is_video_extension(&upper), "{upper}");
+            let mixed = format!("{}{}", extension[..1].to_ascii_uppercase(), &extension[1..]);
+            assert!(is_video_extension(&mixed), "{mixed}");
+        }
+        for extension in [
+            "", "srt", "jpg", "iso", "mp3", "m4a", "aac", "flac", "ogg", "opus", "wav", "wma",
+            "m3u8", "mpd", "mp4x", ".mp4", "mkv ",
+        ] {
+            assert!(!is_video_extension(extension), "{extension:?}");
+        }
+    }
 
     #[test]
     fn detects_direct_media_with_query_strings() {
@@ -236,13 +315,50 @@ mod tests {
 
     #[test]
     fn recognises_local_hosts() {
-        assert!(is_local_host(
-            "http://127.0.0.1:3347/api/v1/torrent/x/stream/5"
-        ));
-        assert!(is_local_host("http://localhost:8000/film.mp4"));
-        assert!(is_local_host("http://[::1]:8000/film.mp4"));
-        assert!(!is_local_host("https://example.com/film.mp4"));
-        assert!(!is_local_host("/home/user/film.mp4"));
+        for url in [
+            "http://127.0.0.1:3347/api/v1/torrent/x/stream/5",
+            "http://localhost:8000/film.mp4",
+            "http://LOCALHOST:8000/film.mp4?token=x#t=1",
+            "http://0.0.0.0:9000/film.mkv",
+            "http://[::1]:8000/film.mp4",
+            "http://[::1]/film.mkv",
+            "http://user:pass@127.0.0.1:3347/film.mkv",
+            "http://user@localhost:8000/film.mp4",
+            "http://user:pass@[::1]:8000/film.mp4",
+        ] {
+            assert!(is_local_host(url), "{url}");
+        }
+        for url in [
+            "https://example.com/film.mp4",
+            "/home/user/film.mp4",
+            "http://127.0.0.1@evil.com/film.mp4",
+            "http://localhost.evil.com/film.mp4",
+            "http://127.0.0.1.evil.com/film.mp4",
+        ] {
+            assert!(!is_local_host(url), "{url}");
+        }
+    }
+
+    #[test]
+    fn rejects_ambiguous_or_malformed_authorities() {
+        for url in [
+            "http://evil.com\\@127.0.0.1/film.mkv",
+            "http://127.0.0.1\\@evil.com/",
+            "http://localhost\\@evil.com/",
+            "http://127.0.0.1:80@evil.com/",
+            "http://evil.com@foo@127.0.0.1/",
+            "http://evil.com\t@127.0.0.1/film.mkv",
+            "http://evil.com\n@127.0.0.1/film.mkv",
+            "http://127.0.0.1:abc/film.mkv",
+            "http://127.0.0.1:70000/film.mkv",
+            "http://[::1]evil.com/film.mkv",
+            "http://[::1/film.mkv",
+            "http://[localhost]/film.mkv",
+            "http://[127.0.0.1]/film.mkv",
+            "http://::1/film.mkv",
+        ] {
+            assert!(!is_local_host(url), "must fail closed: {url:?}");
+        }
     }
 
     #[test]

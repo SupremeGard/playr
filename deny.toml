@@ -1,7 +1,7 @@
 # cargo-deny policy for playr (issue #108; refreshed in #118).
 #
-# Baseline is the checked graph for the committed Cargo.lock (1061
-# packages, all features).
+# Baseline is the checked graph for the committed Cargo.lock (all
+# features; the lockfile currently has 1,063 [[package]] entries).
 # This file gates *new* dependencies; it does not upgrade anything.
 # Exact pins documented in Cargo.toml (librqbit, gpui-kit, argon2, ...)
 # stay as they are — see docs/dependencies.md for the upgrade process.

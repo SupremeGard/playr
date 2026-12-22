@@ -11,14 +11,14 @@ permissions:
 env:
   CARGO_TERM_COLOR: always
   # Deny warnings for this workspace only (not deps/proc-macros, unlike
-  # RUSTFLAGS=-D warnings). The 1.100 MSRV job ignores this unknown-to-it
-  # setting harmlessly; verified locally.
+  # RUSTFLAGS=-D warnings). Both stable and the 1.100 MSRV toolchain honor
+  # build.warnings / CARGO_BUILD_WARNINGS.
   CARGO_BUILD_WARNINGS: "deny"
 
 jobs:
   check:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
@@ -37,12 +37,65 @@ jobs:
       - name: Clippy
         run: cargo clippy --all-targets --locked -- -D warnings
 
+      - name: Clippy (no default features)
+        run: cargo clippy --no-default-features --lib --locked -- -D warnings
+
+      - name: Clippy (frontend-api)
+        run: cargo clippy --all-targets --locked --features frontend-api -- -D warnings
+
+      - name: Clippy (no default features, frontend-api)
+        run: cargo clippy --no-default-features --features frontend-api --all-targets --locked -- -D warnings
+
+      - name: Tests (no default features, library)
+        run: cargo test --no-default-features --locked --lib
+
+      - name: Tests (frontend-api, library)
+        run: cargo test --locked --features frontend-api --lib
+
       # Always run so the size-budget result is summarized even if an earlier
       # gate fails; the script writes a small markdown summary to
       # $GITHUB_STEP_SUMMARY and exits non-zero on a regression.
       - name: Size budget
         if: always()
         run: python3 scripts/size-budget.py
+
+      - name: Size budget self-tests
+        run: python3 scripts/test_size_budget.py
+
+      - name: Architecture guard tests
+        run: python3 scripts/test_check_architecture.py
+
+      - name: Architecture guard
+        run: python3 scripts/check_architecture.py
+
+      - name: Packaging verifier tests
+        run: |
+          python3 scripts/test_packaging.py
+          python3 scripts/generate_third_party_notices.py --check
+          python3 scripts/verify-vistora-archive.py --help >/dev/null
+
+      - name: Playback benchmark tool tests
+        run: |
+          python3 scripts/test_playback_tools.py
+          python3 scripts/av_sync_probe.py --help >/dev/null
+          python3 scripts/thread_sample.py --help >/dev/null
+          python3 scripts/make_playback_fixture.py --help >/dev/null
+          python3 scripts/make_playback_fixture.py --out-dir /tmp/playback-fixture-dry-run --dry-run >/dev/null
+
+      - name: Shell syntax checks (installers)
+        run: |
+          sh -n scripts/install.sh
+          sh -n packaging/vlc/install.sh
+
+      - name: Install Lua 5.4
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y lua5.4
+
+      - name: Lua tests (VLC packaging)
+        run: |
+          lua5.4 packaging/vlc/test_json.lua
+          lua5.4 packaging/vlc/test_extension.lua
 
       - name: Tests
         run: cargo test --locked
@@ -55,12 +108,17 @@ jobs:
         env:
           RUSTDOCFLAGS: "-D warnings"
 
+      - name: Docs (frontend-api)
+        run: cargo doc --no-deps --locked --features frontend-api
+        env:
+          RUSTDOCFLAGS: "-D warnings"
+
       - name: Release build
         run: cargo build --release --locked
 
   msrv:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
@@ -69,8 +127,19 @@ jobs:
       - name: Install MSRV toolchain
         uses: dtolnay/rust-toolchain@be52e43a62bf64eb2a436df752ae83cd2f34e88b # 1.100
 
+      # Minimal Linux GUI build deps for the playr-vistora MSRV check: same
+      # pkg-config/dlopen probes as the vistora job, minus runtime-only
+      # ffmpeg/libvulkan1/xvfb.
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libfontconfig-dev libwayland-dev libwebkit2gtk-4.1-dev libxkbcommon-x11-dev libx11-xcb-dev
+
       - name: Check MSRV (1.100, matches Cargo.toml rust-version)
         run: cargo check --all-targets --locked
+
+      - name: Check MSRV (playr-vistora, 1.100)
+        run: cargo check -p playr-vistora --all-targets --locked
 
   # Windows: the library must compile and its unit tests must pass.
   # `--lib` only, deliberately: tests/cli.rs (the e2e suite) is
@@ -96,10 +165,6 @@ jobs:
       - name: Clippy (library only; e2e is Unix-only)
         run: cargo clippy --lib --locked -- -D warnings
 
-  # VISTORA (GPUI) feature: `vistora` is not in the default feature
-  # set, so the `check` job above never compiles it; this job
-  # clippy+tests it (src/vistora/** plus the vistora_ui integration
-  # test) on its own.
   vistora:
     runs-on: ubuntu-latest
     timeout-minutes: 45
@@ -115,6 +180,8 @@ jobs:
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
+      # ffmpeg provides both ffmpeg and ffprobe so the remux fixture tests
+      # genuinely execute instead of taking their tools-unavailable skip.
       # Trimmed from gpui-kit's verified Ubuntu 24.04 list
       # (gpui-kit.com/docs/installation): libfontconfig-dev (fontconfig-sys
       # pkg-config probe), libwayland-dev (wayland-sys probe),
@@ -128,26 +195,193 @@ jobs:
       - name: Install Linux build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y libfontconfig-dev libwayland-dev libwebkit2gtk-4.1-dev libxkbcommon-x11-dev libx11-xcb-dev libvulkan1 xvfb
+          sudo apt-get install -y ffmpeg libfontconfig-dev libmpv-dev libwayland-dev libwebkit2gtk-4.1-dev libxkbcommon-x11-dev libx11-xcb-dev libvulkan1 xvfb
 
-      # vistora-tests is a superset of vistora (adds gpui-kit test-support),
-      # so linting it also lints tests/vistora_ui.rs.
-      - name: Clippy (vistora feature, all targets)
-        run: cargo clippy --features vistora-tests --all-targets --locked -- -D warnings
+      - name: Clippy (playr-vistora, default features)
+        run: cargo clippy -p playr-vistora --all-targets --locked -- -D warnings
 
-      # Library unit tests only: the src/vistora tests are pure logic
-      # (classification, clock/seek math, service tables) with no window
-      # or TestAppContext construction, so no display is needed. Debug
-      # profile (unwind) — gpui test-support dislikes the release
-      # profile's panic=abort, which does not apply here.
-      - name: Tests (library unit tests)
-        run: cargo test --features vistora --lib --locked
+      - name: Clippy (playr-vistora, all targets)
+        run: cargo clippy -p playr-vistora --features vistora-tests --all-targets --locked -- -D warnings
+
+      - name: Clippy (playr-vistora, native-player feature)
+        run: cargo clippy -p playr-vistora --features native-player --all-targets --locked -- -D warnings
+
+      - name: Docs (playr-vistora)
+        run: cargo doc -p playr-vistora --no-deps --locked
+        env:
+          RUSTDOCFLAGS: "-D warnings"
+
+      - name: Docs (playr-vistora, native-player feature)
+        run: cargo doc -p playr-vistora --no-deps --locked --features native-player
+        env:
+          RUSTDOCFLAGS: "-D warnings"
+
+      # Feature-off member library tests cover the default crate surface
+      # without the vistora-tests API; run headless under Xvfb like the
+      # feature-gated suite.
+      - name: Tests (library unit tests, default features)
+        timeout-minutes: 15
+        run: xvfb-run -a cargo test -p playr-vistora --locked --lib
         env:
           INSTA_UPDATE: "no"
 
-      # tests/vistora_ui.rs mounts the shell in gpui-kit's headless
-      # TestAppContext (no real display/WebKit window; direct-media
-      # target only, no network). xvfb-run is belt-and-braces for any
-      # incidental DISPLAY probing during view construction.
+      # Library unit tests with the vistora-tests feature: includes the
+      # #[gpui_kit::test] state/control tests gated on vistora-tests that
+      # builds without the feature skip. Run headless under Xvfb like the
+      # UI suites. Debug profile (unwind) — gpui test-support dislikes the
+      # release profile's panic=abort, which does not apply here.
+      - name: Tests (library unit tests, vistora-tests feature)
+        timeout-minutes: 15
+        run: xvfb-run -a cargo test -p playr-vistora --features vistora-tests --lib --locked
+        env:
+          INSTA_UPDATE: "no"
+
+      - name: Tests (library unit tests, native-player feature)
+        timeout-minutes: 15
+        run: xvfb-run -a cargo test -p playr-vistora --features native-player --lib --locked
+        env:
+          INSTA_UPDATE: "no"
+
+      # crates/playr-vistora/tests/vistora_ui/main.rs mounts the shell in
+      # gpui-kit's headless TestAppContext (no real display/WebKit window;
+      # direct-media target only, no network). xvfb-run is belt-and-braces
+      # for any incidental DISPLAY probing during view construction.
       - name: Tests (VISTORA UI integration, headless under Xvfb)
-        run: xvfb-run -a cargo test --features vistora-tests --test vistora_ui --locked
+        timeout-minutes: 10
+        run: xvfb-run -a cargo test -p playr-vistora --features vistora-tests --test vistora_ui --locked
+
+      - name: Tests (VISTORA redesign UI integration, headless under Xvfb)
+        timeout-minutes: 15
+        run: xvfb-run -a cargo test -p playr-vistora --features vistora-tests --test vistora_redesign_ui --locked
+
+      - name: Tests (VISTORA player fallback integration, headless under Xvfb)
+        timeout-minutes: 10
+        run: xvfb-run -a cargo test -p playr-vistora --features vistora-tests --test vistora_player_fallback --locked
+
+      - name: Tests (VISTORA embedded-open integration, headless under Xvfb)
+        timeout-minutes: 10
+        run: xvfb-run -a cargo test -p playr-vistora --features vistora-tests --test vistora_embedded_open --locked
+
+  # macOS: native GPUI/AppKit/Metal build and headless test support, with no
+  # apt/X11 packages or Xvfb; mirrors the Linux vistora job plus a release build.
+  vistora-macos:
+    runs-on: macos-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+
+      - name: Install toolchain
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          components: clippy
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - name: Clippy (playr-vistora, default features)
+        run: cargo clippy -p playr-vistora --all-targets --locked -- -D warnings
+
+      - name: Clippy (playr-vistora, all targets)
+        run: cargo clippy -p playr-vistora --features vistora-tests --all-targets --locked -- -D warnings
+
+      - name: Docs (playr-vistora, default features)
+        run: cargo doc -p playr-vistora --no-deps --locked
+        env:
+          RUSTDOCFLAGS: "-D warnings"
+
+      - name: Docs (playr-vistora, vistora-tests feature)
+        run: cargo doc -p playr-vistora --no-deps --locked --features vistora-tests
+        env:
+          RUSTDOCFLAGS: "-D warnings"
+
+      # Headless gpui-kit/GPUI test support runs natively on macOS (Metal);
+      # no Xvfb or DISPLAY wrapper is needed.
+      - name: Tests (library unit tests, default features)
+        timeout-minutes: 15
+        run: cargo test -p playr-vistora --locked --lib --quiet
+        env:
+          INSTA_UPDATE: "no"
+
+      - name: Tests (library unit tests, vistora-tests feature)
+        timeout-minutes: 15
+        run: cargo test -p playr-vistora --features vistora-tests --lib --locked --quiet
+        env:
+          INSTA_UPDATE: "no"
+
+      - name: Tests (VISTORA UI integration, headless)
+        timeout-minutes: 10
+        run: cargo test -p playr-vistora --features vistora-tests --test vistora_ui --locked
+
+      - name: Tests (VISTORA redesign UI integration, headless)
+        timeout-minutes: 15
+        run: cargo test -p playr-vistora --features vistora-tests --test vistora_redesign_ui --locked
+
+      - name: Tests (VISTORA player fallback integration, headless)
+        timeout-minutes: 10
+        run: cargo test -p playr-vistora --features vistora-tests --test vistora_player_fallback --locked
+
+      - name: Tests (VISTORA embedded-open integration, headless)
+        timeout-minutes: 10
+        run: cargo test -p playr-vistora --features vistora-tests --test vistora_embedded_open --locked
+
+      - name: Release build
+        run: cargo build --release -p playr-vistora --locked
+
+  # Windows: compile, lint, compile-only tests, and a release build. Windows
+  # has no offscreen pixel renderer and no certified headless UI-suite run, so
+  # the interaction suites are compiled but not run; GUI verification stays
+  # manual. MSVC links WebView2LoaderStatic; build.rs emits WebView2Loader.dll
+  # beside the binary when available.
+  vistora-windows:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+
+      - name: Install toolchain
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          components: clippy
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - name: Check (playr-vistora, all targets)
+        run: cargo check -p playr-vistora --all-targets --locked
+
+      - name: Clippy (playr-vistora, default features)
+        run: cargo clippy -p playr-vistora --all-targets --locked -- -D warnings
+
+      - name: Clippy (playr-vistora, all targets)
+        run: cargo clippy -p playr-vistora --features vistora-tests --all-targets --locked -- -D warnings
+
+      - name: Compile tests (library, default features)
+        run: cargo test -p playr-vistora --locked --lib --no-run
+
+      - name: Compile tests (library, vistora-tests feature)
+        run: cargo test -p playr-vistora --features vistora-tests --lib --no-run --locked
+
+      - name: Compile tests (all targets, vistora-tests feature, no run)
+        run: cargo test -p playr-vistora --features vistora-tests --no-run --locked
+
+      - name: Release build
+        run: cargo build --release -p playr-vistora --locked
+
+      - name: Verify release outputs
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $binary = "target/release/vistora.exe"
+          if (-not (Test-Path $binary)) {
+            throw "missing $binary"
+          }
+          Write-Host "Found $binary"
+          $loader = "target/release/WebView2Loader.dll"
+          if (Test-Path $loader) {
+            $size = (Get-Item $loader).Length
+            Write-Host "Found $loader ($size bytes)"
+          } else {
+            Write-Host "No WebView2Loader.dll beside $binary; MSVC links WebView2LoaderStatic"
+          }

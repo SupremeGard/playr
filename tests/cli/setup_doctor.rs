@@ -1,14 +1,9 @@
-//! `setup` and `doctor` tests: fake and managed yt-dlp/ffmpeg
-//! detection, provisioning from a loopback archive, and the
-//! text/JSON doctor reports.
-
 use super::common::{binary_server, find_on_path, logging_player, playr, script};
 use predicates::prelude::*;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
-/// A yt-dlp double answering `--version` (and nothing else needed here).
 fn fake_ytdlp_with_version(dir: &Path, version: &str) -> PathBuf {
     script(
         dir,
@@ -39,7 +34,7 @@ fn doctor_reports_fake_player_and_ytdlp() {
         .stdout(predicate::str::contains("yt-dlp:"))
         .stdout(predicate::str::contains("2026.01.01"))
         .stdout(predicate::str::contains("ffmpeg:"))
-        .stdout(predicate::str::contains("vpn interface:"))
+        .stdout(predicate::str::contains("vpn route:"))
         .stdout(predicate::str::contains("history:"))
         .stdout(predicate::str::contains(
             state.join("playr/history.json").display().to_string(),
@@ -80,6 +75,26 @@ fn doctor_json_emits_the_structured_report() {
         value["vpn"]["present"].is_boolean(),
         "vpn.present is a bool: {value}"
     );
+    assert!(
+        value["vpn"]["interface"].is_null() || value["vpn"]["interface"].is_string(),
+        "vpn.interface is null or a string: {value}"
+    );
+    assert!(
+        value["vpn"]["interfaces"].is_array(),
+        "vpn.interfaces is an array: {value}"
+    );
+    assert!(
+        value["vpn"]["egress_interfaces"].is_array(),
+        "vpn.egress_interfaces is an array: {value}"
+    );
+    assert!(
+        value["vpn"]["failure"].is_null() || value["vpn"]["failure"].is_string(),
+        "vpn.failure is null or a string: {value}"
+    );
+    assert!(
+        value["vpn"]["probe_failed"].is_boolean(),
+        "vpn.probe_failed is a bool: {value}"
+    );
     assert_eq!(
         value["history"]["path"],
         state.join("playr/history.json").display().to_string(),
@@ -104,24 +119,18 @@ fn doctor_reports_missing_ytdlp_with_setup_hint() {
         .stdout(predicate::str::contains("playr setup"));
 }
 
-/// Seed a managed yt-dlp double at `$XDG_DATA_HOME/playr/tools/yt-dlp`
-/// (the layout `tools::default_tools_dir` resolves) under `data_home`.
 fn seed_managed_ytdlp(data_home: &Path, version: &str) -> PathBuf {
     let tools = data_home.join("playr/tools");
     fs::create_dir_all(&tools).expect("create tools dir");
     script(&tools, "yt-dlp", &format!("echo '{version}'"))
 }
 
-/// Seed a managed ffmpeg double at `$XDG_DATA_HOME/playr/tools/ffmpeg`.
 fn seed_managed_ffmpeg(data_home: &Path, version: &str) -> PathBuf {
     let tools = data_home.join("playr/tools");
     fs::create_dir_all(&tools).expect("create tools dir");
     script(&tools, "ffmpeg", &format!("echo '{version}'"))
 }
 
-/// A PATH dir holding only `sh`, `tar` (and `xz`, which GNU tar shells
-/// out to for `-J`) symlinks: no `ffmpeg`, whatever the host has
-/// installed, while `command_exists` (via `sh`) and `tar` still work.
 fn path_without_ffmpeg(dir: &Path) -> PathBuf {
     let bin = dir.join("bin-no-ffmpeg");
     fs::create_dir_all(&bin).expect("create bin dir");
@@ -136,9 +145,6 @@ fn path_without_ffmpeg(dir: &Path) -> PathBuf {
     bin
 }
 
-/// Build a real ffmpeg `.tar.xz` fixture in-test with the system
-/// `tar` (`ffmpeg-test/bin/ffmpeg` fake script) and return its bytes
-/// plus hex SHA-256 (via `sha256sum`, present on the test hosts).
 fn make_ffmpeg_archive(dir: &Path) -> (Vec<u8>, String) {
     let staging = dir.join("archive-src");
     let bin = staging.join("ffmpeg-test/bin");
@@ -170,9 +176,6 @@ fn make_ffmpeg_archive(dir: &Path) -> (Vec<u8>, String) {
     (bytes, sha256)
 }
 
-/// An empty PATH dir: no system yt-dlp (or `sh`) is resolvable through
-/// it, so the bare default name misses and only the managed copy can
-/// answer — deterministically, whatever the host has installed.
 fn empty_path_dir(dir: &Path) -> PathBuf {
     let bin = dir.join("empty-bin");
     fs::create_dir_all(&bin).expect("create empty bin dir");
@@ -204,8 +207,6 @@ fn doctor_reports_a_preseeded_managed_ytdlp() {
 fn setup_accepts_a_working_configured_ytdlp_without_downloading() {
     let dir = tempfile::tempdir().expect("tempdir");
     let ytdlp = fake_ytdlp_with_version(dir.path(), "2026.02.02");
-    // Seed a managed ffmpeg so setup's ffmpeg step never downloads:
-    // it reports the system ffmpeg when the host has one, else this.
     let data_home = dir.path().join("data");
     seed_managed_ffmpeg(&data_home, "ffmpeg version 9.9-test");
 
@@ -224,13 +225,9 @@ fn setup_accepts_a_working_configured_ytdlp_without_downloading() {
 
 #[test]
 fn setup_accepts_a_preseeded_managed_ytdlp_without_downloading() {
-    // The managed copy already answers --version, so setup reports it
-    // and exits 0 without any network download.
     let dir = tempfile::tempdir().expect("tempdir");
     let data_home = dir.path().join("data");
     let managed = seed_managed_ytdlp(&data_home, "2099.12.31");
-    // PATH is empty (no system ffmpeg): this seeded managed copy is
-    // what setup's ffmpeg step must report, without downloading.
     let managed_ffmpeg = seed_managed_ffmpeg(&data_home, "ffmpeg version 9.9-test");
 
     playr()
@@ -250,9 +247,6 @@ fn setup_accepts_a_preseeded_managed_ytdlp_without_downloading() {
 
 #[test]
 fn setup_provisions_ffmpeg_from_the_archive_url_override() {
-    // No system ffmpeg (PATH holds only sh/tar/xz symlinks), a seeded
-    // managed yt-dlp, and PLAYR_FFMPEG_* pointing at a loopback server
-    // handing out a real tar.xz built in-test.
     let dir = tempfile::tempdir().expect("tempdir");
     let data_home = dir.path().join("data");
     seed_managed_ytdlp(&data_home, "2099.12.31");
@@ -282,7 +276,6 @@ fn setup_provisions_ffmpeg_from_the_archive_url_override() {
         .permissions()
         .mode();
     assert_ne!(mode & 0o111, 0, "installed ffmpeg is executable");
-    // The extract temp dir does not linger next to the installed tool.
     assert!(!data_home.join("playr/tools/ffmpeg-extract.tmp").exists());
 }
 
@@ -311,8 +304,6 @@ fn doctor_reports_a_managed_ffmpeg_when_no_system_ffmpeg() {
 
 #[test]
 fn ytdlp_args_include_ffmpeg_location_for_a_managed_ffmpeg() {
-    // No system ffmpeg, but a managed one exists: yt-dlp must receive
-    // --ffmpeg-location <tools dir> so it can merge with it.
     let dir = tempfile::tempdir().expect("tempdir");
     let data_home = dir.path().join("data");
     seed_managed_ffmpeg(&data_home, "ffmpeg version 9.9-test");

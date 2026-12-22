@@ -1,0 +1,218 @@
+use gpui_kit::component::input::{InputEvent, InputState};
+use gpui_kit::{AppContext as _, Context, Entity, Subscription, Window};
+
+use super::super::app::VistoraView;
+use super::super::app_helpers::{ProfileInputs, SettingsInputs};
+use super::super::services::settings_service::UserSettings;
+use super::super::services::storage_service;
+
+impl VistoraView {
+    pub(super) fn new_explore_query(
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> (Entity<InputState>, Subscription) {
+        let input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Search within your library…"));
+        let subscription = cx.subscribe_in(&input, window, |this, state, event, _window, cx| {
+            if matches!(event, InputEvent::Change | InputEvent::PressEnter { .. }) {
+                this.explore_ctl.catalog_filters.query = state.read(cx).value().to_string();
+                cx.notify();
+            }
+        });
+        (input, subscription)
+    }
+
+    pub(super) fn new_settings_inputs(
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        settings: &UserSettings,
+        backup_dir: &std::path::Path,
+    ) -> SettingsInputs {
+        let player =
+            cx.new(|cx| InputState::new(window, cx).default_value(settings.player.clone()));
+        let subtitle = cx.new(|cx| {
+            InputState::new(window, cx)
+                .default_value(settings.subtitle_lang.clone().unwrap_or_default())
+        });
+        let library = cx
+            .new(|cx| InputState::new(window, cx).default_value(settings.library_dirs.join("; ")));
+        let ytdlp = cx.new(|cx| {
+            InputState::new(window, cx)
+                .default_value(settings.ytdlp_bin.clone().unwrap_or_default())
+        });
+        let tmdb_key = cx.new(|cx| {
+            InputState::new(window, cx)
+                .masked(true)
+                .default_value(settings.tmdb_api_key.clone().unwrap_or_default())
+        });
+        let vpn = cx.new(|cx| {
+            InputState::new(window, cx)
+                .default_value(settings.vpn_iface.clone().unwrap_or_default())
+        });
+        let artwork_cap = cx.new(|cx| {
+            InputState::new(window, cx).default_value(settings.artwork_cache_cap_mib.to_string())
+        });
+        let backup_path = cx.new(|cx| {
+            InputState::new(window, cx).default_value(
+                storage_service::default_backup_path(backup_dir)
+                    .display()
+                    .to_string(),
+            )
+        });
+        SettingsInputs {
+            player,
+            subtitle,
+            library,
+            ytdlp,
+            tmdb_key,
+            vpn,
+            artwork_cap,
+            backup_path,
+        }
+    }
+
+    pub(super) fn new_profile_inputs(window: &mut Window, cx: &mut Context<Self>) -> ProfileInputs {
+        let new_slug =
+            cx.new(|cx| InputState::new(window, cx).placeholder("New profile slug (e.g. alice)"));
+        let new_name =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Display name (optional)"));
+        let rename = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("Display name (blank shows the slug)")
+        });
+        let delete =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Type the slug to confirm"));
+        let pin_current = cx.new(|cx| {
+            InputState::new(window, cx)
+                .masked(true)
+                .placeholder("Current PIN")
+        });
+        let pin_new = cx.new(|cx| {
+            InputState::new(window, cx)
+                .masked(true)
+                .placeholder("New PIN")
+        });
+        let pin_confirm = cx.new(|cx| {
+            InputState::new(window, cx)
+                .masked(true)
+                .placeholder("Confirm new PIN")
+        });
+        ProfileInputs {
+            new_slug,
+            new_name,
+            rename,
+            delete,
+            pin_current,
+            pin_new,
+            pin_confirm,
+        }
+    }
+
+    pub(super) fn new_search_input(
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> (Entity<InputState>, Subscription) {
+        let search =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Search titles, or paste a link"));
+        let subscription =
+            cx.subscribe_in(
+                &search,
+                window,
+                |this, state, event, window, cx| match event {
+                    InputEvent::PressEnter { .. } => {
+                        let query = state.read(cx).value().to_string();
+                        this.on_search_enter(&query, window, cx);
+                    }
+                    InputEvent::Change => {
+                        let query = state.read(cx).value().to_string();
+                        this.on_search_text_changed(&query, cx);
+                    }
+                    InputEvent::Focus => {
+                        this.palette_ctl.close_notifications();
+                        this.palette_ctl.close_profile_menu();
+                        cx.notify();
+                    }
+                    InputEvent::Blur => cx.notify(),
+                },
+            );
+        (search, subscription)
+    }
+
+    pub(super) fn new_palette_input(
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> (Entity<InputState>, Subscription) {
+        let palette_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("Type a command…  ↑↓ to move, Enter to run, Esc to close")
+        });
+        let palette_subscription = cx.subscribe_in(
+            &palette_input,
+            window,
+            |this, state, event, window, cx| match event {
+                InputEvent::PressEnter { .. } => {
+                    this.run_selected_palette_command(window, cx);
+                }
+                InputEvent::Change => {
+                    let query = state.read(cx).value().to_string();
+                    this.on_palette_query_changed(&query, cx);
+                }
+                _ => {}
+            },
+        );
+        (palette_input, palette_subscription)
+    }
+
+    pub(super) fn new_filter_preset_input(
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> (Entity<InputState>, Subscription) {
+        let filter_preset_name =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Preset name"));
+        let filter_preset_subscription = cx.subscribe_in(
+            &filter_preset_name,
+            window,
+            |this, _state, event, window, cx| {
+                if matches!(event, InputEvent::PressEnter { .. }) {
+                    this.submit_filter_preset_name(window, cx);
+                }
+            },
+        );
+        (filter_preset_name, filter_preset_subscription)
+    }
+
+    fn submit_filter_preset_name(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let name = Self::raw_input_value(&self.explore_ctl.filter_preset_name.clone(), cx);
+        let filters = self.explore_ctl.catalog_filters.clone();
+        self.persist_filter_preset(&name, filters, cx);
+        Self::clear_input(&self.explore_ctl.filter_preset_name.clone(), window, cx);
+        cx.notify();
+    }
+
+    pub(super) fn new_pin_gate_input(
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> (Entity<InputState>, Subscription) {
+        let pin_gate_input =
+            cx.new(|cx| InputState::new(window, cx).masked(true).placeholder("PIN"));
+        let pin_gate_subscription = cx.subscribe_in(
+            &pin_gate_input,
+            window,
+            |this, _state, event, window, cx| {
+                if matches!(event, InputEvent::PressEnter { .. }) {
+                    this.submit_pin_gate(window, cx);
+                }
+            },
+        );
+
+        (pin_gate_input, pin_gate_subscription)
+    }
+
+    pub(super) fn new_collection_inputs(
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> (Entity<InputState>, Entity<InputState>) {
+        let new_name = cx.new(|cx| InputState::new(window, cx).placeholder("New collection name"));
+        let rename = cx.new(|cx| InputState::new(window, cx).placeholder("Collection name"));
+        (new_name, rename)
+    }
+}

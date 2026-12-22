@@ -1,0 +1,327 @@
+use gpui_kit::{Context, Window};
+
+use super::super::app::VistoraView;
+use super::super::app_helpers::seeded_player_prefs;
+use super::super::app_remux::{EmbeddedOpenArgs, ServedRemuxOpen};
+use super::super::navigation::Page;
+use super::super::player_shell::{serve_generation_is_current, should_js_retry_live_webview};
+use super::super::services::MediaRef;
+use super::super::services::playback_decision::{PlaybackMode, assess};
+use super::super::services::playback_service;
+use super::super::services::range_proxy;
+use super::super::services::stream_format_service::{self, EmbedPlan};
+use super::super::state::player_ui_state::PlayerUiState;
+use super::embedded_remote::PendingServedSession;
+use super::routing::{serve_failure_message, too_large_serve_message, unplayed_reason};
+#[cfg(feature = "vistora-tests")]
+use super::test_serve;
+
+struct ServeLaunch {
+    media: MediaRef,
+    mode: PlaybackMode,
+}
+
+pub(super) fn forward_serve_outcome(
+    cancel: &playback_service::ServeCancel,
+    tx: &gpui_kit::base::async_util::Sender<playback_service::ServeOutcome>,
+    outcome: playback_service::ServeOutcome,
+) {
+    if cancel.is_cancelled() {
+        if let playback_service::ServeOutcome::Serving { close, .. } = outcome {
+            close.close();
+        }
+        return;
+    }
+    let _ = tx.try_send(outcome);
+}
+
+impl VistoraView {
+    fn start_serve_title_play_with_status(
+        &mut self,
+        media: &MediaRef,
+        cx: &mut Context<Self>,
+        status: String,
+    ) {
+        if media.play_target.is_none() {
+            self.set_status_error(
+                format!("No playable source confirmed for “{}” yet", media.title),
+                cx,
+            );
+            cx.notify();
+            return;
+        }
+        let mut request = playback_service::serve_title_request_for_media(media);
+        request.quality_cap = self.settings_ctl.settings.quality_cap;
+        request
+            .vpn_iface
+            .clone_from(&self.settings_ctl.settings.vpn_iface);
+        request.allow_adult = self.profiles_ctl.visibility.allow_adult();
+        request.include_subtitles = true;
+        request
+            .subtitle_lang
+            .clone_from(&self.settings_ctl.settings.subtitle_lang);
+        self.begin_serve(media, cx, status, move |cancel, tx| {
+            let callback_cancel = cancel.clone();
+            playback_service::serve_title(request, cancel, move |outcome| {
+                forward_serve_outcome(&callback_cancel, &tx, outcome);
+            });
+        });
+    }
+
+    pub(super) fn start_serve_play(&mut self, media: &MediaRef, cx: &mut Context<Self>) {
+        self.start_serve_title_play_with_status(
+            media,
+            cx,
+            format!("Starting “{}” over the torrent engine…", media.title),
+        );
+    }
+
+    pub(super) fn start_serve_title_play(&mut self, media: &MediaRef, cx: &mut Context<Self>) {
+        self.start_serve_title_play_with_status(
+            media,
+            cx,
+            format!("Looking for a playable source for “{}”…", media.title),
+        );
+    }
+
+    fn present_serve_pending(&mut self, media: &MediaRef) {
+        self.player_ctl.terminate_embedded_session();
+        self.player_ctl.player_media = Some(media.clone());
+        self.player_ctl.player_completed = false;
+        self.player_ctl.player_session_started_at = None;
+        let (volume, muted, speed, _audio_track, subtitle_size, subtitle_delay) =
+            seeded_player_prefs(&self.settings_ctl.settings);
+        let (has_next_episode, has_prev_episode) = self.details_ctl.episode_nav_flags(media);
+        self.player_ctl.player_rate = speed;
+        self.player_ctl.ui = PlayerUiState {
+            title: media.title.clone(),
+            can_embed: true,
+            external_allowed: self.settings_ctl.settings.playback_mode
+                != PlaybackMode::IntegratedOnly,
+            buffering: true,
+            subtitle_offset_secs: subtitle_delay,
+            subtitle_size_percent: subtitle_size,
+            volume,
+            muted,
+            speed,
+            has_next_episode,
+            has_prev_episode,
+            ..PlayerUiState::default()
+        };
+        self.page = Page::Player;
+    }
+
+    fn present_serve_failure(&mut self, media: &MediaRef, message: String, cx: &mut Context<Self>) {
+        self.player_ctl.terminate_embedded_session();
+        self.player_ctl.player_media = Some(media.clone());
+        self.player_ctl.player_completed = false;
+        self.player_ctl.player_session_started_at = None;
+        self.player_ctl.ui.title.clone_from(&media.title);
+        self.player_ctl.ui.can_embed = true;
+        self.player_ctl.ui.embed_note = None;
+        self.player_ctl.ui.fallback_reason = None;
+        self.player_ctl.ui.error_note = Some(message.clone());
+        self.player_ctl.ui.buffering = false;
+        self.player_ctl.ui.external_allowed =
+            self.settings_ctl.settings.playback_mode != PlaybackMode::IntegratedOnly;
+        self.player_ctl.ui.chrome_progress = 1.0;
+        self.player_ctl.ui.up_next = None;
+        self.page = Page::Player;
+        self.set_status_error(message, cx);
+        cx.notify();
+    }
+
+    fn begin_serve(
+        &mut self,
+        media: &MediaRef,
+        cx: &mut Context<Self>,
+        status: String,
+        start: impl FnOnce(
+            playback_service::ServeCancel,
+            gpui_kit::base::async_util::Sender<playback_service::ServeOutcome>,
+        ) + Send
+        + 'static,
+    ) {
+        self.record_outgoing_session_facts(cx);
+        let (served, generation) = self.player_ctl.supersede_previous();
+        if let Some(handle) = served {
+            handle.close();
+        }
+        self.player_ctl.cleanup_tracked_remux();
+        self.present_serve_pending(media);
+        self.set_status(status, cx);
+        cx.notify();
+        let cancel = playback_service::ServeCancel::new();
+        self.player_ctl.serve_cancel = Some(cancel.clone());
+        let (tx, rx) = gpui_kit::base::async_util::unbounded::<playback_service::ServeOutcome>();
+        #[cfg(feature = "vistora-tests")]
+        {
+            if let Some(script) = test_serve::take() {
+                test_serve::activate(script, tx);
+            } else {
+                start(cancel, tx);
+            }
+        }
+        #[cfg(not(feature = "vistora-tests"))]
+        start(cancel, tx);
+        let launch = ServeLaunch {
+            media: media.clone(),
+            mode: self.settings_ctl.settings.playback_mode,
+        };
+        let task = cx.spawn(async move |this, cx| {
+            let outcome = rx.recv().await.map_err(|_| ());
+            let _ = this.update_in(cx, move |view, window, cx| {
+                if !serve_generation_is_current(generation, view.player_ctl.serve_generation) {
+                    return;
+                }
+                view.player_ctl.finish_pending_serve();
+                view.apply_serve_outcome(outcome, &launch, window, cx);
+            });
+        });
+        self.player_ctl.serve_pending_task = Some(task);
+    }
+
+    fn present_too_large_serve_failure(
+        &mut self,
+        media: &MediaRef,
+        error: String,
+        cx: &mut Context<Self>,
+    ) {
+        tracing::warn!("serve stopped by size limit for “{}”: {error}", media.title);
+        let message = too_large_serve_message(&media.title);
+        self.present_serve_failure(media, message, cx);
+    }
+
+    fn present_failed_serve(
+        &mut self,
+        launch: &ServeLaunch,
+        failure: playback_service::ServeFailure,
+        cx: &mut Context<Self>,
+    ) {
+        tracing::warn!(
+            "serve failed for “{}”: {}",
+            launch.media.title,
+            failure.error
+        );
+        let message = serve_failure_message(&launch.media.title, &failure);
+        self.present_serve_failure(&launch.media, message, cx);
+    }
+
+    fn apply_serve_outcome(
+        &mut self,
+        outcome: Result<playback_service::ServeOutcome, ()>,
+        launch: &ServeLaunch,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match outcome {
+            Ok(playback_service::ServeOutcome::Serving {
+                url,
+                close,
+                subtitle_path,
+                subtitle_lang,
+                subtitle_error,
+                live_stats,
+            }) => {
+                let assessment = assess(&url, None);
+                let plan = assessment.plan;
+                tracing::debug!(
+                    "serving compat={:?} container={:?} plan={plan:?} for “{}”",
+                    assessment.compat,
+                    assessment.container,
+                    launch.media.title
+                );
+                match plan {
+                    EmbedPlan::Direct => {
+                        let subtitle_track = subtitle_path.as_ref().map(|path| {
+                            stream_format_service::SubtitleTrack::from_path(
+                                path,
+                                subtitle_lang.clone(),
+                                self.settings_ctl.settings.subtitle_size,
+                            )
+                        });
+                        let args = EmbeddedOpenArgs {
+                            media: &launch.media,
+                            source_url: &url,
+                            subtitle_track,
+                            subtitle_lang,
+                            subtitle_error,
+                            subtitle_temp_path: None,
+                        };
+                        if range_proxy::should_proxy(&url) {
+                            self.prepare_remote_embedded_open(
+                                args,
+                                Some(PendingServedSession::new(close, live_stats)),
+                                cx,
+                            );
+                        } else {
+                            self.player_ctl.install_served_session(close, live_stats);
+                            self.spawn_open_embedded_player_url(args, window, cx);
+                        }
+                    }
+                    EmbedPlan::RemuxCandidate => {
+                        self.start_served_remux(
+                            launch.media.clone(),
+                            launch.mode,
+                            ServedRemuxOpen {
+                                url,
+                                subtitle_path,
+                                subtitle_lang,
+                                subtitle_error,
+                                close,
+                                live_stats,
+                            },
+                            cx,
+                        );
+                    }
+                    EmbedPlan::ExternalOnly | EmbedPlan::Unknown => {
+                        drop(close);
+                        self.show_reason(
+                            &launch.media,
+                            unplayed_reason(&assessment),
+                            launch.mode,
+                            cx,
+                        );
+                    }
+                }
+            }
+            Ok(playback_service::ServeOutcome::ExternalOnly { url }) => {
+                tracing::debug!("serve external-only for “{}”", launch.media.title);
+                let assessment = assess(&url, None);
+                self.show_reason(&launch.media, unplayed_reason(&assessment), launch.mode, cx);
+            }
+            Ok(playback_service::ServeOutcome::TooLarge { error }) => {
+                self.present_too_large_serve_failure(&launch.media, error, cx);
+            }
+            Ok(playback_service::ServeOutcome::Failed { failure }) => {
+                self.present_failed_serve(launch, failure, cx);
+            }
+            Err(()) => {
+                let message = format!(
+                    "Torrent engine stopped before “{}” was ready",
+                    launch.media.title
+                );
+                self.present_serve_failure(&launch.media, message, cx);
+            }
+        }
+    }
+
+    pub(crate) fn retry_player_playback(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if should_js_retry_live_webview(
+            self.player_ctl.backend.is_mounted(),
+            self.player_ctl.player_session_started_at.is_some(),
+        ) {
+            return false;
+        }
+        let Some(media) = self.player_ctl.player_media.clone() else {
+            return false;
+        };
+        self.close_player(cx);
+        self.play_media(&media, window, cx);
+        true
+    }
+}

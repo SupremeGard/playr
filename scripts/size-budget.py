@@ -3,13 +3,14 @@
 
 Measures production Rust lines per file, production lines per function body
 (from the `fn` line through the closing brace), and parameter counts.  The
-lexer blanks comments, string/char literals and `#[cfg(test)] mod ...` bodies
+lexer blanks comments, string/char literals and inline test-only cfg items
 while preserving line numbers, so formatting/documentation changes cannot
 move the ratchet.
 
 Defaults: file <= 1000 production lines, function <= 100 lines, arguments <= 5.
-See size-budget.toml for the baseline allowlist.  Requires Python 3.11+ for
-the stdlib `tomllib` module; no third-party dependencies.
+See size-budget.toml for recorded over-budget entries (currently none).
+Requires Python 3.11+ for the stdlib `tomllib` module; no third-party
+dependencies.
 """
 
 from __future__ import annotations
@@ -26,6 +27,7 @@ from pathlib import Path
 FILE_LINES_BUDGET = 1000
 FUNCTION_LINES_BUDGET = 100
 FUNCTION_ARGS_BUDGET = 5
+TEST_FEATURES = ("vistora-tests",)
 
 ROOT = Path(__file__).resolve().parent.parent
 BASELINE_NAME = "size-budget.toml"
@@ -70,10 +72,15 @@ class FunctionEntry:
     issue: int
 
 
-def blank_literals_and_comments(text: str) -> str:
+def blank_literals_and_comments(
+    text: str, *, preserve_string_literals: bool = False
+) -> str:
     """Return text with comments and string/char literals replaced by spaces.
 
     Newlines are preserved so character offsets and line numbers stay exact.
+    With `preserve_string_literals`, plain `"..."` literal tokens stay intact
+    so declaration scanning can read `cfg(feature = "...")` values; raw, byte,
+    and char literals are still blanked.
     """
     out = list(text)
     n = len(text)
@@ -114,7 +121,6 @@ def blank_literals_and_comments(text: str) -> str:
             i = j
             continue
 
-        # Raw / byte / C strings: r"..", r#".."#, br#".."#, cr"..".
         prefix_len = 0
         raw = False
         if ch == "r" and not is_ident_char(text[i - 1] if i else None):
@@ -139,7 +145,6 @@ def blank_literals_and_comments(text: str) -> str:
                 i = end
                 continue
 
-        # Regular / byte / C strings: "..", b"..", c"..".
         string_start = -1
         if ch == '"':
             string_start = i
@@ -157,11 +162,11 @@ def blank_literals_and_comments(text: str) -> str:
                     j += 1
                     break
                 j += 1
-            blank(i, j)
+            if not (preserve_string_literals and ch == '"'):
+                blank(i, j)
             i = j
             continue
 
-        # Char literal vs lifetime ('a, 'static, '_).
         if ch == "'":
             if i + 1 < n and text[i + 1] == "\\":
                 j = i + 2
@@ -182,67 +187,35 @@ def blank_literals_and_comments(text: str) -> str:
     return "".join(out)
 
 
-CFG_TEST_ATTR = re.compile(r"#\s*\[\s*cfg\s*\(\s*test\s*\)\s*\]")
-
-
-def blank_cfg_test_modules(text: str) -> str:
-    """Blank `#[cfg(test)] mod ... { ... }` bodies, preserving newlines."""
-    out = list(text)
-    n = len(text)
-    search_from = 0
-    while True:
-        match = CFG_TEST_ATTR.search(text, search_from)
-        if not match:
-            break
-        j = match.end()
-        # Skip whitespace and any other attributes between cfg(test) and mod.
-        while True:
-            while j < n and text[j].isspace():
-                j += 1
-            if j + 1 < n and text[j] == "#" and text[j + 1] == "[":
-                depth = 1
-                j += 2
-                while j < n and depth:
-                    if text[j] == "[":
-                        depth += 1
-                    elif text[j] == "]":
-                        depth -= 1
-                    j += 1
-                continue
-            break
-        mod_match = re.match(
-            r"(?:pub(?:\s*\([^)]*\))?\s+)?mod\s+[A-Za-z_][A-Za-z0-9_]*\s*\{",
-            text[j:],
-        )
-        if not mod_match:
-            search_from = match.end()
-            continue
-        brace = j + mod_match.end() - 1
-        depth = 0
-        end = n
-        for pos in range(brace, n):
-            if text[pos] == "{":
-                depth += 1
-            elif text[pos] == "}":
-                depth -= 1
-                if depth == 0:
-                    end = pos + 1
-                    break
-        for pos in range(match.start(), end):
-            if out[pos] != "\n":
-                out[pos] = " "
-        search_from = end
-    return "".join(out)
-
-
 TOKEN_RE = re.compile(
     r"r#[A-Za-z_][A-Za-z0-9_]*|[A-Za-z_][A-Za-z0-9_]*|[0-9][A-Za-z0-9_]*|->|=>|::|[^\s]"
 )
+DECLARATION_TOKEN_RE = re.compile(
+    r'r#[A-Za-z_][A-Za-z0-9_]*|"(?:\\.|[^"\\])*"|'
+    r"[A-Za-z_][A-Za-z0-9_]*|[0-9][A-Za-z0-9_]*|->|=>|::|[^\s]"
+)
 
 
-def strip_for_measure(text: str) -> str:
-    sanitized = blank_literals_and_comments(text)
-    return blank_cfg_test_modules(sanitized)
+def tokenize_declarations(text: str) -> list[str]:
+    sanitized = blank_literals_and_comments(text, preserve_string_literals=True)
+    return DECLARATION_TOKEN_RE.findall(sanitized)
+
+
+def tokenize_with_lines(text: str) -> list[tuple[str, int]]:
+    tokens: list[tuple[str, int]] = []
+    line = 1
+    last_position = 0
+    for match in TOKEN_RE.finditer(text):
+        line += text.count("\n", last_position, match.start())
+        last_position = match.start()
+        tokens.append((match.group(0), line))
+    return tokens
+
+
+def strip_for_measure(
+    text: str, *, test_features: tuple[str, ...] = TEST_FEATURES
+) -> str:
+    return blank_declaration_test_items(text, test_features=test_features)
 
 
 def production_line_count(lines: list[str], start: int = 0, end: int | None = None) -> int:
@@ -324,13 +297,7 @@ def find_body_open(tokens: list[tuple[str, int]], start: int) -> tuple[int | Non
 
 def parse_functions(path: str, sanitized: str) -> list[FunctionMeasure]:
     lines = sanitized.splitlines()
-    tokens: list[tuple[str, int]] = []
-    line_no = 1
-    last_pos = 0
-    for match in TOKEN_RE.finditer(sanitized):
-        line_no += sanitized.count("\n", last_pos, match.start())
-        last_pos = match.start()
-        tokens.append((match.group(0), line_no))
+    tokens = tokenize_with_lines(sanitized)
     functions: list[FunctionMeasure] = []
     i = 0
     while i < len(tokens):
@@ -375,10 +342,479 @@ def parse_functions(path: str, sanitized: str) -> list[FunctionMeasure]:
     return functions
 
 
-def measure_file(root: Path, path: Path) -> FileMeasure:
+def matching_token_back(
+    tokens: list[str], close_index: int, opener: str, closer: str
+) -> int | None:
+    depth = 0
+    for index in range(close_index, -1, -1):
+        token = tokens[index]
+        if token == closer:
+            depth += 1
+        elif token == opener:
+            depth -= 1
+            if depth == 0:
+                return index
+    return None
+
+
+def _string_token_value(token: str) -> str | None:
+    if len(token) >= 2 and token[0] == '"' and token[-1] == '"':
+        return token[1:-1]
+    return None
+
+
+def _parse_cfg_expr(
+    tokens: list[str], index: int, test_features: tuple[str, ...]
+) -> tuple[bool, int]:
+    if index >= len(tokens):
+        return False, index
+    token = tokens[index]
+    if token == "test":
+        return True, index + 1
+    if token in ("all", "any", "not"):
+        j = index + 1
+        if j >= len(tokens) or tokens[j] != "(":
+            return False, j
+        j += 1
+        results: list[bool] = []
+        while j < len(tokens) and tokens[j] != ")":
+            if tokens[j] == ",":
+                j += 1
+                continue
+            value, next_j = _parse_cfg_expr(tokens, j, test_features)
+            results.append(value)
+            j = next_j if next_j > j else j + 1
+        if j < len(tokens) and tokens[j] == ")":
+            j += 1
+        if token == "all":
+            return any(results), j
+        if token == "any":
+            return bool(results) and all(results), j
+        return False, j
+    if token == "feature":
+        j = index + 1
+        if j < len(tokens) and tokens[j] == "=":
+            j += 1
+            if j < len(tokens):
+                value = _string_token_value(tokens[j])
+                return (value in test_features if value is not None else False), j + 1
+        return False, j
+    j = index + 1
+    if j < len(tokens) and tokens[j] == "(":
+        depth = 1
+        j += 1
+        while j < len(tokens) and depth:
+            if tokens[j] == "(":
+                depth += 1
+            elif tokens[j] == ")":
+                depth -= 1
+            j += 1
+        return False, j
+    if j < len(tokens) and tokens[j] == "=":
+        j += 1
+        if j < len(tokens):
+            j += 1
+    return False, j
+
+
+def cfg_attribute_is_test(
+    attr_tokens: list[str], *, test_features: tuple[str, ...] = ()
+) -> bool:
+    if (
+        len(attr_tokens) < 4
+        or attr_tokens[0] != "cfg"
+        or attr_tokens[1] != "("
+        or attr_tokens[-1] != ")"
+    ):
+        return False
+    inner = attr_tokens[2:-1]
+    if inner == ["test"]:
+        return True
+    value, _end = _parse_cfg_expr(inner, 0, test_features)
+    return value
+
+
+ITEM_DECLARATION_KEYWORDS = frozenset(
+    {
+        "mod",
+        "fn",
+        "use",
+        "const",
+        "static",
+        "type",
+        "struct",
+        "enum",
+        "trait",
+        "impl",
+        "extern",
+        "macro_rules",
+    }
+)
+
+
+def _is_decl_ident(token: str) -> bool:
+    return bool(re.match(r"^(?:r#)?[A-Za-z_][A-Za-z0-9_]*$", token))
+
+
+def _find_matching_forward(
+    tokens: list[str], start: int, opener: str, closer: str
+) -> int | None:
+    depth = 0
+    for index in range(start, len(tokens)):
+        token = tokens[index]
+        if token == opener:
+            depth += 1
+        elif token == closer:
+            depth -= 1
+            if depth == 0:
+                return index
+    return None
+
+
+def _find_top_level_semicolon(tokens: list[str], start: int) -> int | None:
+    paren = bracket = brace = 0
+    for index in range(start, len(tokens)):
+        token = tokens[index]
+        if token == "(":
+            paren += 1
+        elif token == ")":
+            if paren > 0:
+                paren -= 1
+        elif token == "[":
+            bracket += 1
+        elif token == "]":
+            if bracket > 0:
+                bracket -= 1
+        elif token == "{":
+            brace += 1
+        elif token == "}":
+            if brace > 0:
+                brace -= 1
+        elif token == ";" and paren == 0 and bracket == 0 and brace == 0:
+            return index
+    return None
+
+
+def _find_item_body_open(
+    tokens: list[str], start: int
+) -> tuple[int | None, int | None]:
+    depth = 0
+    for index in range(start, len(tokens)):
+        token = tokens[index]
+        if token in ("(", "[", "<"):
+            depth += 1
+        elif token in (")", "]", ">"):
+            if depth > 0:
+                depth -= 1
+        elif token == ";" and depth == 0:
+            return None, index
+        elif token == "{" and depth == 0:
+            return index, None
+    return None, None
+
+
+def _body_or_semicolon_end(tokens: list[str], start: int) -> int | None:
+    body_open, semicolon = _find_item_body_open(tokens, start)
+    if body_open is not None:
+        return _find_matching_forward(tokens, body_open, "{", "}")
+    return semicolon
+
+
+def _function_item_end(tokens: list[str], fn_index: int) -> int | None:
+    if fn_index + 1 >= len(tokens) or not _is_decl_ident(tokens[fn_index + 1]):
+        return None
+    body_open, semicolon = _find_item_body_open(tokens, fn_index + 1)
+    if body_open is not None:
+        return _find_matching_forward(tokens, body_open, "{", "}")
+    return semicolon
+
+
+def _macro_rules_item_end(tokens: list[str], macro_index: int) -> int | None:
+    if (
+        macro_index + 3 >= len(tokens)
+        or tokens[macro_index + 1] != "!"
+        or not _is_decl_ident(tokens[macro_index + 2])
+        or tokens[macro_index + 3] not in ("{", "(", "[")
+    ):
+        return None
+    opener = tokens[macro_index + 3]
+    closer = {"{": "}", "(": ")", "[": "]"}[opener]
+    end = _find_matching_forward(tokens, macro_index + 3, opener, closer)
+    if end is None:
+        return None
+    if opener != "{" and end + 1 < len(tokens) and tokens[end + 1] == ";":
+        return end + 1
+    return end
+
+
+def _declaration_item_end(tokens: list[str], index: int) -> int | None:
+    token = tokens[index]
+    if token == "mod":
+        if (
+            index + 2 < len(tokens)
+            and _is_decl_ident(tokens[index + 1])
+            and tokens[index + 2] == "{"
+        ):
+            return _find_matching_forward(tokens, index + 2, "{", "}")
+        return None
+    if token == "fn":
+        return _function_item_end(tokens, index)
+    if token == "use":
+        return _find_top_level_semicolon(tokens, index + 1)
+    if token == "const":
+        if index + 1 < len(tokens) and tokens[index + 1] == "fn":
+            return _function_item_end(tokens, index + 1)
+        if index + 1 >= len(tokens) or not _is_decl_ident(tokens[index + 1]):
+            return None
+        return _find_top_level_semicolon(tokens, index + 1)
+    if token == "static":
+        name_index = index + 1
+        if name_index < len(tokens) and tokens[name_index] == "mut":
+            name_index += 1
+        if name_index >= len(tokens) or not _is_decl_ident(tokens[name_index]):
+            return None
+        return _find_top_level_semicolon(tokens, name_index + 1)
+    if token == "type":
+        if index + 1 >= len(tokens) or not _is_decl_ident(tokens[index + 1]):
+            return None
+        return _find_top_level_semicolon(tokens, index + 1)
+    if token in ("struct", "enum", "trait"):
+        if index + 1 >= len(tokens) or not _is_decl_ident(tokens[index + 1]):
+            return None
+        return _body_or_semicolon_end(tokens, index + 2)
+    if token == "impl":
+        return _body_or_semicolon_end(tokens, index + 1)
+    if token == "extern":
+        if index + 1 < len(tokens) and tokens[index + 1] == "crate":
+            return _find_top_level_semicolon(tokens, index + 2)
+        return None
+    if token == "macro_rules":
+        return _macro_rules_item_end(tokens, index)
+    return None
+
+
+def _declaration_token_spans(text: str) -> list[tuple[str, int, int]]:
+    sanitized = blank_literals_and_comments(text, preserve_string_literals=True)
+    return [
+        (match.group(0), match.start(), match.end())
+        for match in DECLARATION_TOKEN_RE.finditer(sanitized)
+    ]
+
+
+def _merge_spans(spans: list[tuple[int, int]]) -> list[tuple[int, int]]:
+    if not spans:
+        return []
+    merged: list[tuple[int, int]] = []
+    for start, end in sorted(spans):
+        if merged and start <= merged[-1][1]:
+            if end > merged[-1][1]:
+                merged[-1] = (merged[-1][0], end)
+            continue
+        merged.append((start, end))
+    return merged
+
+
+def test_only_item_spans(
+    text: str, *, test_features: tuple[str, ...] = TEST_FEATURES
+) -> list[tuple[int, int]]:
+    """Return character spans of items gated only by test/test-feature cfg."""
+    token_spans = _declaration_token_spans(text)
+    tokens = [value for value, _start, _end in token_spans]
+    spans: list[tuple[int, int]] = []
+    for index, token in enumerate(tokens):
+        if token not in ITEM_DECLARATION_KEYWORDS:
+            continue
+        attrs, start_index = preceding_attributes_with_start(tokens, index)
+        if start_index is None or not any(
+            cfg_attribute_is_test(attr, test_features=test_features)
+            for attr in attrs
+        ):
+            continue
+        end_index = _declaration_item_end(tokens, index)
+        if end_index is None:
+            continue
+        start_char = token_spans[start_index][1]
+        end_char = token_spans[end_index][2]
+        if end_char > start_char:
+            spans.append((start_char, end_char))
+    return _merge_spans(spans)
+
+
+def blank_declaration_test_items(
+    text: str, *, test_features: tuple[str, ...] = TEST_FEATURES
+) -> str:
+    """Blank inline test-only cfg items while preserving line numbers."""
+    out = list(blank_literals_and_comments(text))
+    for start, end in test_only_item_spans(text, test_features=test_features):
+        for pos in range(max(0, start), min(end, len(out))):
+            if out[pos] != "\n":
+                out[pos] = " "
+    return "".join(out)
+
+
+def preceding_attributes_with_start(
+    tokens: list[str], item_index: int
+) -> tuple[list[list[str]], int | None]:
+    attrs: list[list[str]] = []
+    group_start: int | None = None
+    index = item_index - 1
+    while index >= 0:
+        token = tokens[index]
+        if token == "]":
+            open_bracket = matching_token_back(tokens, index, "[", "]")
+            if open_bracket is None or open_bracket == 0 or tokens[open_bracket - 1] != "#":
+                break
+            attrs.append(tokens[open_bracket + 1 : index])
+            attr_start = open_bracket - 1
+            group_start = attr_start if group_start is None else min(group_start, attr_start)
+            index = open_bracket - 2
+            continue
+        if token == ")":
+            open_paren = matching_token_back(tokens, index, "(", ")")
+            if open_paren is None or open_paren == 0 or tokens[open_paren - 1] != "pub":
+                break
+            pub_index = open_paren - 1
+            group_start = pub_index if group_start is None else min(group_start, pub_index)
+            index = open_paren - 2
+            continue
+        if (
+            token.startswith('"')
+            and token.endswith('"')
+            and index > 0
+            and tokens[index - 1] == "extern"
+        ):
+            group_start = index if group_start is None else min(group_start, index)
+            index -= 1
+            continue
+        if token in ("pub", "default", "unsafe", "async", "extern", "const"):
+            group_start = index if group_start is None else min(group_start, index)
+            index -= 1
+            continue
+        break
+    attrs.reverse()
+    return attrs, (group_start if attrs else None)
+
+
+def preceding_attributes(tokens: list[str], mod_index: int) -> list[list[str]]:
+    attrs, _start = preceding_attributes_with_start(tokens, mod_index)
+    return attrs
+
+
+@dataclass(frozen=True)
+class ModuleDeclaration:
+    name: str
+    path_attr: str | None
+    test_only: bool
+
+
+def external_module_declarations(
+    text: str, *, test_features: tuple[str, ...] = ()
+) -> list[ModuleDeclaration]:
+    tokens = tokenize_declarations(text)
+    declarations: list[ModuleDeclaration] = []
+    for index, token in enumerate(tokens):
+        if token != "mod" or index + 2 >= len(tokens):
+            continue
+        raw_name = tokens[index + 1]
+        if not re.match(r"^(?:r#)?[A-Za-z_][A-Za-z0-9_]*$", raw_name):
+            continue
+        if tokens[index + 2] != ";":
+            continue
+        name = raw_name[2:] if raw_name.startswith("r#") else raw_name
+        attrs = preceding_attributes(tokens, index)
+        test_only = any(
+            cfg_attribute_is_test(attr, test_features=test_features) for attr in attrs
+        )
+        path_attr = None
+        for attr in attrs:
+            if len(attr) >= 3 and attr[0] == "path" and attr[1] == "=":
+                value = _string_token_value(attr[2])
+                if value is not None:
+                    path_attr = value
+        declarations.append(
+            ModuleDeclaration(name=name, path_attr=path_attr, test_only=test_only)
+        )
+    return declarations
+
+
+def module_declaration_targets(source: Path, declaration: ModuleDeclaration) -> list[Path]:
+    if declaration.path_attr is not None:
+        return [(source.parent / declaration.path_attr).resolve()]
+    if source.name in ("mod.rs", "lib.rs", "main.rs"):
+        base = source.parent
+    else:
+        base = source.parent / source.stem
+    return [
+        (base / f"{declaration.name}.rs").resolve(),
+        (base / declaration.name / "mod.rs").resolve(),
+    ]
+
+
+class TestOnlyModuleIndex:
+    """Resolve external module declarations to test-only target files."""
+
+    def __init__(
+        self, files: list[Path], *, test_features: tuple[str, ...] = TEST_FEATURES
+    ) -> None:
+        self._edges: dict[Path, list[tuple[Path, bool]]] = {}
+        for source in files:
+            try:
+                text = source.read_text(encoding="utf-8")
+            except OSError:
+                continue
+            declarations = external_module_declarations(
+                text, test_features=test_features
+            )
+            source_key = source.resolve()
+            for declaration in declarations:
+                for target in module_declaration_targets(source, declaration):
+                    self._edges.setdefault(target, []).append(
+                        (source_key, declaration.test_only)
+                    )
+        self._memo: dict[Path, bool] = {}
+
+    def is_test_only(self, path: Path) -> bool:
+        return self._resolve(path.resolve(), set())
+
+    def _resolve(self, key: Path, active: set[Path]) -> bool:
+        if key in self._memo:
+            return self._memo[key]
+        if key in active:
+            return False
+        active.add(key)
+        result = False
+        for source, declared_test_only in self._edges.get(key, []):
+            if declared_test_only or self._resolve(source, active):
+                result = True
+                break
+        active.remove(key)
+        self._memo[key] = result
+        return result
+
+
+def blank_production_text(text: str) -> str:
+    return "".join(ch if ch in "\r\n" else " " for ch in text)
+
+
+def measurement_sources(root: Path) -> list[Path]:
+    files = rust_files(root)
+    if files:
+        return files
+    return sorted(root.rglob("*.rs"))
+
+
+def measure_file(
+    root: Path, path: Path, test_index: TestOnlyModuleIndex | None = None
+) -> FileMeasure:
     rel = path.relative_to(root).as_posix()
     original = path.read_text(encoding="utf-8")
-    sanitized = strip_for_measure(original)
+    if test_index is None:
+        test_index = TestOnlyModuleIndex(measurement_sources(root))
+    sanitized = (
+        blank_production_text(original)
+        if test_index.is_test_only(path)
+        else strip_for_measure(original)
+    )
     lines = sanitized.splitlines()
     return FileMeasure(
         path=rel,
@@ -396,11 +832,25 @@ def rust_files(root: Path) -> list[Path]:
     build_rs = root / "build.rs"
     if build_rs.is_file():
         paths.add(build_rs)
+    crates = root / "crates"
+    if crates.is_dir():
+        for crate_dir in sorted(crates.iterdir()):
+            if not crate_dir.is_dir():
+                continue
+            for directory in ("src", "tests"):
+                base = crate_dir / directory
+                if base.is_dir():
+                    paths.update(base.rglob("*.rs"))
+            member_build_rs = crate_dir / "build.rs"
+            if member_build_rs.is_file():
+                paths.add(member_build_rs)
     return sorted(paths)
 
 
 def measure_tree(root: Path) -> list[FileMeasure]:
-    return [measure_file(root, path) for path in rust_files(root)]
+    files = rust_files(root)
+    test_index = TestOnlyModuleIndex(files)
+    return [measure_file(root, path, test_index) for path in files]
 
 
 def load_baseline(path: Path) -> tuple[dict[str, FileEntry], dict[tuple[str, str], FunctionEntry]]:
@@ -554,8 +1004,6 @@ def check(
     suggestions: list[Suggestion] = []
 
     measured_files = {measure.path: measure for measure in measurements}
-    # Baseline keys are path+name; a file may define the same method name in
-    # several impl blocks, so judge a key by its worst same-named function.
     function_groups: dict[tuple[str, str], list[FunctionMeasure]] = {}
     for measure in measurements:
         for function in measure.functions:

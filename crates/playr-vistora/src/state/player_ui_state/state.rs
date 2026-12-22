@@ -1,0 +1,338 @@
+//! Player UI state types, defaults, and state transitions.
+
+use super::{SeekDragEvent, SeekDragState, ab_marker_after_set};
+
+/// Transport command emitted by the player controls (shell executes it).
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum PlayerCommand {
+    /// Play when paused, pause when playing.
+    TogglePlay,
+    /// Seek to this absolute position, in seconds.
+    SeekTo(f64),
+    /// Seek-bar drag gesture: shell reduces against
+    /// `PlayerUiState::seek_drag` at current duration; `Seek` outcome
+    /// seeks, `Preview`/`None` only repaint.
+    SeekDrag(SeekDragEvent),
+    /// Set volume, normalized to `0.0..=1.0`.
+    SetVolume(f32),
+    /// Mute or unmute.
+    ToggleMute,
+    /// Toggle fullscreen for the video area.
+    Fullscreen,
+    /// Leave the player and return to the previous page.
+    Back,
+    /// Escape key semantics: exit fullscreen if fullscreen, otherwise
+    /// no-op; NEVER leaves the player — that is Back (button).
+    Escape,
+    /// Open the current media in the external player.
+    OpenExternal,
+    /// Retry loading/playing after a temporary failure (the error
+    /// panel shown while `error_note` is set).
+    Retry,
+    /// Show or hide the embedded subtitle track.
+    ToggleSubtitles,
+    /// Shift subtitle cues by this delta in seconds (the shell
+    /// clamps/snaps to ±10s in 0.5s steps).
+    AdjustSubtitleOffset(f64),
+    /// Cycle the subtitle text size (100% → 125% → 150%).
+    CycleSubtitleSize,
+    /// Cycle playback speed (1.0 → 1.25 → 1.5 → 2.0 → 0.5 → 1.0).
+    CycleSpeed,
+    /// Cycle to the next audio track (only when more than one exists).
+    CycleAudioTrack,
+    /// Play the verified next episode (only for episode items with a
+    /// verified next in the loaded/resolved list).
+    NextEpisode,
+    /// Play the verified previous episode (same verified-list rule).
+    PrevEpisode,
+    /// Expand the mini-player back to the full Player page. The shell
+    /// only changes the page — the same `WebView` session keeps
+    /// playing at the same position, no reload.
+    Expand,
+    /// Cancel the pending Up-Next countdown: stay on the
+    /// completed episode; the verified next episode is not played.
+    CancelUpNext,
+    /// Play the pending Up-Next episode now, skipping the
+    /// rest of the countdown. Only valid while a countdown is armed
+    /// for the current session generation.
+    PlayUpNextNow,
+    /// Toggle the chapter list row: only meaningful
+    /// when the shell probed chapters for this play (local/remuxed
+    /// files); with no chapters the shell ignores it and no chapter
+    /// UI is ever shown.
+    ToggleChapterList,
+    /// Set loop point A at the current position.
+    /// Rejected (state unchanged) when it would not stay strictly
+    /// before an existing B.
+    SetLoopA,
+    /// Set loop point B at the current position.
+    /// Rejected when it would not stay strictly after an existing A.
+    SetLoopB,
+    /// Clear both A–B loop points.
+    ClearLoop,
+    /// Close the mini-player: stop playback and end the
+    /// session (history recorded by the shell's `close_player`
+    /// rules) while *staying on the current page*. Unlike [`Self::Back`]
+    /// this never navigates — the return-page logic applies only
+    /// to the full player's Back/OpenExternal.
+    Close,
+}
+
+/// Up-Next countdown card content: the verified next
+/// episode the shell armed, with whole seconds left on the countdown.
+/// Rendered as a layout row (never over the native video surface);
+/// `None` in [`PlayerUiState`] means no card.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UpNextCard {
+    /// Clean series title of the next episode.
+    pub title: String,
+    /// `SxxExx` label of the next episode, when known.
+    pub episode_label: Option<String>,
+    /// Whole seconds remaining (ceiling), updated by the shell poll.
+    pub remaining_secs: u32,
+}
+
+/// Up-Next card headline: `Up next: Dark · S01E03 — 10s` (episode
+/// segment omitted when the label is unknown). Pure.
+#[must_use]
+pub(crate) fn up_next_label(card: &UpNextCard) -> String {
+    card.episode_label
+        .as_deref()
+        .filter(|label| !label.trim().is_empty())
+        .map_or_else(
+            || format!("Up next: {} — {}s", card.title, card.remaining_secs),
+            |label| {
+                format!(
+                    "Up next: {} · {} — {}s",
+                    card.title, label, card.remaining_secs
+                )
+            },
+        )
+}
+
+/// One probed chapter for display: start time and title
+/// as reported by `ffprobe` for local/remuxed files. Empty in
+/// [`PlayerUiState`] means no chapter UI at all (remote/served
+/// streams, chapter-less files, failed probes) — never faked.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ChapterUi {
+    /// Chapter start time in seconds.
+    pub start_secs: f64,
+    /// Chapter title (`Chapter N` fallback applied by the parser).
+    pub title: String,
+}
+
+/// Render state for the embedded player.
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent transport/UI flags (can_embed/external_allowed, playing, muted, buffering, subtitle available+enabled, has_next/prev_episode, show_chapters), not a state machine"
+)]
+#[derive(Clone, Debug, PartialEq)]
+pub struct PlayerUiState {
+    /// Title shown in the control bar.
+    pub title: String,
+    /// Whether the format can play in the embedded surface at all.
+    pub can_embed: bool,
+    /// Why embedding is unavailable (shown when `can_embed` is false).
+    pub embed_note: Option<String>,
+    /// Human-readable reason the integrated player gave up on this
+    /// media (shown with the fallback/external-player offer when
+    /// `can_embed` is false); `None` while embedding is viable.
+    pub fallback_reason: Option<String>,
+    /// Temporary loading failure text, shown with a Retry button
+    /// while `can_embed` is still true. Distinct from `embed_note`:
+    /// a temporary failure does not claim the media is unsupported.
+    pub error_note: Option<String>,
+    /// Whether "Open in external player" may be shown at all:
+    /// false in Integrated-player-only mode (no VLC offer anywhere),
+    /// true otherwise. The failure-offer panel additionally requires
+    /// `fallback_reason.is_some()`.
+    pub external_allowed: bool,
+    /// Transport-chrome show/hide progress: `1.0` fully shown,
+    /// `0.0` fully hidden, animated in between. The shell drops it
+    /// after a few idle seconds during fullscreen playback so the
+    /// video fills the window; always `1.0` outside fullscreen.
+    pub chrome_progress: f32,
+    /// Whether playback is currently running (Play/Pause icon state).
+    pub playing: bool,
+    /// Playback position in seconds.
+    pub position_secs: f64,
+    /// Total duration in seconds (`0.0` while unknown).
+    pub duration_secs: f64,
+    /// Volume in `0.0..=1.0`.
+    pub volume: f32,
+    /// Whether output is muted (independent of `volume`).
+    pub muted: bool,
+    /// Whether the surface is buffering (centered spinner).
+    pub buffering: bool,
+    /// Whether this play carries a subtitle track (controls show
+    /// only then).
+    pub subtitle_available: bool,
+    /// Whether subtitles are currently shown.
+    pub subtitles_enabled: bool,
+    /// Current subtitle cue offset in seconds (`±10`, 0.5 steps).
+    pub subtitle_offset_secs: f64,
+    /// Current subtitle size percent (100/125/150 cycle).
+    pub subtitle_size_percent: u32,
+    /// Non-fatal subtitle load/conversion failure note, shown in the
+    /// control bar while playback continues without subtitles.
+    pub subtitle_note: Option<String>,
+    /// Playback speed, seeded by the shell from settings at
+    /// session start and reconciled from the page's reported rate.
+    pub speed: f32,
+    /// Audio-track count from the bridge (`-1` unknown/unsupported:
+    /// `WebKitGTK` may not expose `audioTracks`); the Audio button shows
+    /// only when `> 1`.
+    pub audio_track_count: i32,
+    /// Active (enabled) audio-track index, when the bridge reports one.
+    pub audio_active: Option<usize>,
+    /// Whether a verified next episode exists (set by the shell at
+    /// session start from the verified episode list; `false` while
+    /// unknown, so Next is hidden rather than guessed).
+    pub has_next_episode: bool,
+    /// Whether a verified previous episode exists (same rule as next).
+    pub has_prev_episode: bool,
+    /// Pending Up-Next countdown card, `None` when no
+    /// verified next episode is counting down. Player-page only:
+    /// autoplay already required the Player page, so mini-player
+    /// completion never arms a card (documented limitation).
+    pub up_next: Option<UpNextCard>,
+    /// Probed chapters for this play, sorted by start;
+    /// empty unless `ffprobe` reported chapters for a local (or
+    /// locally remuxed) file. Drives seek-bar ticks, the chapter
+    /// prev/next buttons, and the chapter list.
+    pub chapters: Vec<ChapterUi>,
+    /// Whether the chapter list row is shown.
+    /// Session-only view state, reset with every new session.
+    pub show_chapters: bool,
+    /// A–B loop start in seconds, `None` when unset.
+    /// Pure player-side state: the bridge repeats `loop_a..loop_b`
+    /// on `timeupdate`; markers never persist across sessions.
+    pub loop_a: Option<f64>,
+    /// A–B loop end in seconds, `None` when unset.
+    /// A valid loop always has `loop_a < loop_b` (see
+    /// `ab_marker_after_set`).
+    pub loop_b: Option<f64>,
+    /// In-flight seek-bar drag: `Some` between press and
+    /// release/cancel; shell-owned single slot, page forwards pointer
+    /// events as `PlayerCommand::SeekDrag`.
+    pub seek_drag: Option<SeekDragState>,
+}
+
+impl PlayerUiState {
+    /// A player for `title`, embeddable, paused at 0:00, full volume.
+    pub fn new(title: impl Into<String>) -> Self {
+        Self {
+            title: title.into(),
+            can_embed: true,
+            embed_note: None,
+            fallback_reason: None,
+            error_note: None,
+            external_allowed: true,
+            chrome_progress: 1.0,
+            playing: false,
+            position_secs: 0.0,
+            duration_secs: 0.0,
+            volume: 1.0,
+            muted: false,
+            buffering: false,
+            subtitle_available: false,
+            subtitles_enabled: true,
+            subtitle_offset_secs: 0.0,
+            subtitle_size_percent: 100,
+            subtitle_note: None,
+            speed: 1.0,
+            audio_track_count: -1,
+            audio_active: None,
+            has_next_episode: false,
+            has_prev_episode: false,
+            up_next: None,
+            chapters: Vec::new(),
+            show_chapters: false,
+            loop_a: None,
+            loop_b: None,
+            seek_drag: None,
+        }
+    }
+
+    /// Latch the unsupported-media failure page: embedding is dead
+    /// for this session. The shell computes `offer` from
+    /// `playback_mode`, and the external offer/reason are present only
+    /// when it is true.
+    pub fn latch_embed_failure(&mut self, offer: bool, note: String, reason: Option<String>) {
+        self.can_embed = false;
+        self.embed_note = Some(note);
+        self.external_allowed = offer;
+        self.fallback_reason = if offer { reason } else { None };
+        self.error_note = None;
+        self.buffering = false;
+    }
+
+    /// Toggle play/pause: flip `playing`, clear `buffering`, and return
+    /// the new playing state.
+    pub const fn toggle_play(&mut self) -> bool {
+        let to_play = !self.playing;
+        self.playing = to_play;
+        self.buffering = false;
+        to_play
+    }
+
+    /// Record a seek to `secs` as the current position.
+    pub const fn seek_to(&mut self, secs: f64) {
+        self.position_secs = secs;
+    }
+
+    /// Set the volume and unmute.
+    pub const fn apply_volume(&mut self, volume: f32) {
+        self.volume = volume;
+        self.muted = false;
+    }
+
+    /// Flip the muted flag.
+    pub const fn toggle_mute(&mut self) {
+        self.muted = !self.muted;
+    }
+
+    /// Toggle the chapter list, only when chapters exist.
+    pub const fn toggle_chapter_list(&mut self) {
+        if !self.chapters.is_empty() {
+            self.show_chapters = !self.show_chapters;
+        }
+    }
+
+    /// Set loop marker A (`is_b == false`) or B at the current
+    /// position, validated by [`ab_marker_after_set`]; returns the
+    /// resulting markers.
+    pub fn set_loop_marker(&mut self, is_b: bool) -> (Option<f64>, Option<f64>) {
+        let (a, b) = ab_marker_after_set(
+            self.loop_a,
+            self.loop_b,
+            self.position_secs,
+            self.duration_secs,
+            is_b,
+        );
+        self.loop_a = a;
+        self.loop_b = b;
+        (a, b)
+    }
+
+    /// Clear both A–B loop markers.
+    pub const fn clear_loop(&mut self) {
+        self.loop_a = None;
+        self.loop_b = None;
+    }
+
+    /// Clear the temporary error note for a retry and show buffering
+    /// again.
+    pub fn clear_error_for_retry(&mut self) {
+        self.error_note = None;
+        self.buffering = true;
+    }
+}
+
+impl Default for PlayerUiState {
+    /// Untitled player; see [`PlayerUiState::new`] for the defaults.
+    fn default() -> Self {
+        Self::new(String::new())
+    }
+}

@@ -1,48 +1,26 @@
-//! Per-process temporary directory helpers for merged streams.
-
 use crate::error::{Error, Result};
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
+use tracing::debug;
 
-/// Process-wide sequence for merged-download temp dirs: every call
-/// claims the next value (mirrors `artwork_service::TEMP_COUNTER`), so
-/// successive calls never share a leaf even within one clock tick.
 pub(super) static TEMP_DIR_COUNTER: AtomicUsize = AtomicUsize::new(0);
-/// Pure leaf-name construction behind [`temp_dir`]:
-/// `playr-<pid>-<nanos>-<seq>`. The `playr-<pid>-` prefix shape is
-/// preserved from the former `playr-<pid>` name (issue #17).
-pub(super) fn temp_leaf_name(pid: u32, nanos: u128, seq: usize) -> String {
-    format!("playr-{pid}-{nanos}-{seq}")
-}
-/// Unpredictable merged-download temp dir (issue #17, audit §15):
-/// `temp_dir()/playr-<pid>-<nanos>-<seq>`. The pid-only name was
-/// predictable on a shared multi-user `/tmp`, letting another local
-/// user pre-plant a symlink at the predicted path that `create_dir_all`
-/// and the download writes would follow. Pid + `SystemTime` nanos +
-/// [`TEMP_DIR_COUNTER`] mirrors the remux output naming
-/// (`remux_service::remux_output_path`); callers keep their existing
-/// `create_dir_all` + `remove_dir_all` (unless `--keep`) lifecycle.
 pub(super) fn temp_dir() -> PathBuf {
+    temp_dir_in(&std::env::temp_dir())
+}
+fn temp_dir_in(base: &Path) -> PathBuf {
     let seq = TEMP_DIR_COUNTER.fetch_add(1, Ordering::Relaxed);
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |duration| duration.as_nanos());
-    std::env::temp_dir().join(temp_leaf_name(std::process::id(), nanos, seq))
+    base.join(crate::temp_names::temp_leaf_name(
+        std::process::id(),
+        nanos,
+        seq,
+    ))
 }
-/// Create a [`temp_dir`] leaf and best-effort tighten it to `0700` on
-/// Unix. `create_dir_all` cannot set the mode atomically, so the chmod
-/// runs right after creation: with the unpredictable leaf name the
-/// symlink pre-plant window this defends against is negligible (this
-/// assumes a sticky-bit `/tmp` as usual, which stops other users
-/// deleting/renaming our entries; the mode stops them reading inside).
-///
-/// # Errors
-///
-/// Propagates the `create_dir_all` failure as [`Error::TempDir`]; the
-/// best-effort chmod failure is ignored.
-pub(super) fn create_temp_dir(dir: &std::path::Path) -> Result<()> {
+pub(super) fn create_temp_dir(dir: &Path) -> Result<()> {
     fs::create_dir_all(dir).map_err(|source| Error::TempDir {
         path: dir.to_path_buf(),
         source,
@@ -55,9 +33,52 @@ pub(super) fn create_temp_dir(dir: &std::path::Path) -> Result<()> {
     Ok(())
 }
 
+#[must_use = "the temporary directory is removed when the guard is dropped"]
+#[derive(Debug)]
+pub(super) struct TempDirGuard {
+    path: PathBuf,
+    keep: bool,
+}
+
+impl TempDirGuard {
+    pub(super) fn create(keep: bool) -> Result<Self> {
+        Self::from_path(temp_dir(), keep)
+    }
+
+    #[cfg(test)]
+    fn create_in(base: &Path, keep: bool) -> Result<Self> {
+        Self::from_path(temp_dir_in(base), keep)
+    }
+
+    fn from_path(path: PathBuf, keep: bool) -> Result<Self> {
+        create_temp_dir(&path)?;
+        Ok(Self { path, keep })
+    }
+
+    pub(super) fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl Drop for TempDirGuard {
+    fn drop(&mut self) {
+        if self.keep {
+            return;
+        }
+        if let Err(error) = fs::remove_dir_all(&self.path) {
+            debug!(
+                path = %self.path.display(),
+                %error,
+                "could not remove temporary directory"
+            );
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::temp_names::temp_leaf_name;
 
     #[test]
     fn temp_dir_is_per_process() {
@@ -82,6 +103,57 @@ mod tests {
         assert!(
             leaf.starts_with(&format!("playr-{}-", std::process::id())),
             "{leaf}"
+        );
+    }
+
+    #[test]
+    fn guard_removes_directory_and_contents_on_drop() {
+        let base = tempfile::tempdir().expect("temp base");
+        let path = {
+            let guard = TempDirGuard::create_in(base.path(), false).expect("create guard");
+            let path = guard.path().to_path_buf();
+            assert!(path.is_dir(), "guard must create {}", path.display());
+            fs::write(path.join("media.mkv"), b"x").expect("write media");
+            path
+        };
+        assert!(
+            !path.exists(),
+            "guard must remove {} on drop",
+            path.display()
+        );
+    }
+
+    #[test]
+    fn guard_keeps_directory_when_keep_is_true() {
+        let base = tempfile::tempdir().expect("temp base");
+        let path = {
+            let guard = TempDirGuard::create_in(base.path(), true).expect("create guard");
+            let path = guard.path().to_path_buf();
+            assert!(path.is_dir(), "guard must create {}", path.display());
+            path
+        };
+        assert!(
+            path.is_dir(),
+            "kept guard must preserve {} on drop",
+            path.display()
+        );
+        fs::remove_dir_all(&path).expect("remove kept directory");
+    }
+
+    #[test]
+    fn guard_removes_directory_on_early_error_return() {
+        fn fail_after_create(base: &Path) -> Result<()> {
+            let guard = TempDirGuard::create_in(base, false)?;
+            assert!(guard.path().is_dir(), "guard must create its directory");
+            Err(Error::YtDlpDownloadFailed)
+        }
+        let base = tempfile::tempdir().expect("temp base");
+        let error = fail_after_create(base.path()).expect_err("error must propagate");
+        assert!(matches!(error, Error::YtDlpDownloadFailed), "{error:?}");
+        assert_eq!(
+            fs::read_dir(base.path()).expect("read temp base").count(),
+            0,
+            "early error return must drop the guard and remove its directory"
         );
     }
 }

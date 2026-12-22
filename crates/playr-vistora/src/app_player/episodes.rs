@@ -1,0 +1,237 @@
+use std::time::Instant;
+
+use gpui_kit::{AppContext as _, Context, Window};
+
+use super::super::app::VistoraView;
+use super::super::player_shell::{
+    AutoplayAttempt, UpNextArm, autoplay_episode_coords, autoplay_generation_consumed,
+    loaded_series_for, serve_generation_is_current, should_autoplay_next_episode,
+};
+use super::super::services::{MediaRef, episode_service};
+use super::super::state::details_state::LoadedNeighbour;
+
+impl VistoraView {
+    pub(crate) fn maybe_spawn_episode_nav_flag_resolve(&mut self, cx: &mut Context<Self>) {
+        let Some(media) = self.player_ctl.player_media.clone() else {
+            return;
+        };
+        if media.play_target.is_none() {
+            return;
+        }
+        let Some(coords) = autoplay_episode_coords(&media) else {
+            return;
+        };
+        if loaded_series_for(
+            &self.details_ctl.episodes_state,
+            self.details_ctl.selected.as_ref(),
+            &media,
+        )
+        .is_some()
+        {
+            return;
+        }
+        let generation = self.player_ctl.serve_generation;
+        let title = media.title.clone();
+        let (season, episode) = coords;
+        let Some(ctx) = self.profile_ctx().cloned() else {
+            return;
+        };
+        let task = cx.spawn(async move |this, cx| {
+            let bg_title = title.clone();
+            let resolved = cx
+                .background_spawn(async move {
+                    episode_service::episode_neighbors(&ctx, &bg_title, season, episode)
+                })
+                .await;
+            let _ = this.update(cx, move |view, cx| {
+                if let Ok((next, prev)) = resolved
+                    && view.player_ctl.apply_episode_nav_flags(
+                        generation,
+                        &title,
+                        (season, episode),
+                        (next.is_some(), prev.is_some()),
+                    )
+                {
+                    cx.notify();
+                }
+            });
+        });
+        task.detach();
+    }
+
+    pub(super) fn navigate_episode(
+        &mut self,
+        next: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(media) = self.player_ctl.player_media.clone() else {
+            return;
+        };
+        let Some(coords) = autoplay_episode_coords(&media) else {
+            return;
+        };
+        if media.play_target.is_none() {
+            return;
+        }
+        let direction = if next { "next" } else { "previous" };
+        match self.details_ctl.loaded_neighbour(&media, next) {
+            LoadedNeighbour::Neighbour(neighbour) => {
+                self.play_media(&neighbour, window, cx);
+                return;
+            }
+            LoadedNeighbour::NoNeighbour => {
+                self.set_status(
+                    format!("No {direction} episode listed for “{}”", media.title),
+                    cx,
+                );
+                cx.notify();
+                return;
+            }
+            LoadedNeighbour::NotLoaded => {}
+        }
+        let generation = self.player_ctl.serve_generation;
+        let title = media.title.clone();
+        let (season, episode) = coords;
+        let Some(ctx) = self.profile_ctx().cloned() else {
+            return;
+        };
+        let task = cx.spawn(async move |this, cx| {
+            let bg_title = title.clone();
+            let resolved = cx
+                .background_spawn(async move {
+                    episode_service::episode_neighbors(&ctx, &bg_title, season, episode)
+                })
+                .await;
+            let _ = this.update_in(cx, move |view, window, cx| {
+                let Some(current) =
+                    view.player_ctl
+                        .nav_completion_media(generation, &title, (season, episode))
+                else {
+                    return;
+                };
+                let target = match resolved {
+                    Ok((next_episode, _prev_episode)) if next => next_episode,
+                    Ok((_next_episode, prev_episode)) => prev_episode,
+                    Err(_) => None,
+                };
+                if let Some((target_season, target_episode)) = target {
+                    let neighbour =
+                        episode_service::episode_media_ref(&current, target_season, target_episode);
+                    view.play_media(&neighbour, window, cx);
+                } else {
+                    view.set_status(format!("No {direction} episode listed for “{title}”"), cx);
+                    cx.notify();
+                }
+            });
+        });
+        task.detach();
+    }
+
+    pub(crate) fn clear_up_next(&mut self) {
+        self.player_ctl.clear_up_next();
+    }
+
+    fn start_up_next(
+        &mut self,
+        next_media: MediaRef,
+        generation: u64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match self.player_ctl.arm_up_next(
+            &next_media,
+            generation,
+            self.settings_ctl.settings.autoplay_next_episode,
+            self.settings_ctl.settings.autoplay_countdown_secs,
+        ) {
+            UpNextArm::None => {}
+            UpNextArm::PlayNow => self.play_media(&next_media, window, cx),
+            UpNextArm::Countdown => cx.notify(),
+        }
+    }
+
+    pub(super) fn fire_up_next(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(media) = self.player_ctl.fire_up_next() {
+            self.play_media(&media, window, cx);
+        }
+    }
+
+    pub(super) fn tick_up_next(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(media) = self.player_ctl.tick_up_next(Instant::now()) {
+            self.play_media(&media, window, cx);
+        }
+    }
+
+    pub(super) fn maybe_autoplay_next_episode(
+        &mut self,
+        completed_transition: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(attempt): Option<AutoplayAttempt> = self.player_ctl.begin_autoplay_attempt(
+            self.settings_ctl.settings.autoplay_next_episode,
+            completed_transition,
+            self.page,
+        ) else {
+            return;
+        };
+        let generation = attempt.generation;
+        let media = &attempt.media;
+        let coords = attempt.coords;
+
+        match self.details_ctl.loaded_neighbour(media, true) {
+            LoadedNeighbour::Neighbour(next_media) => {
+                self.start_up_next(*next_media, generation, window, cx);
+                return;
+            }
+            LoadedNeighbour::NoNeighbour => return,
+            LoadedNeighbour::NotLoaded => {}
+        }
+
+        let Some(ctx) = self.profile_ctx().cloned() else {
+            return;
+        };
+        let title = media.title.clone();
+        let (season, episode) = coords;
+        let task = cx.spawn(async move |this, cx| {
+            let bg_title = title.clone();
+            let resolved = cx
+                .background_spawn(async move {
+                    episode_service::next_episode(&ctx, &bg_title, season, episode)
+                })
+                .await;
+            let _ = this.update_in(cx, move |view, window, cx| {
+                if !serve_generation_is_current(generation, view.player_ctl.serve_generation)
+                    || !autoplay_generation_consumed(
+                        view.player_ctl.autoplay_consumed_generation,
+                        generation,
+                    )
+                    || !view.player_ctl.player_completed
+                {
+                    return;
+                }
+                let Some(current) = view.player_ctl.player_media.clone() else {
+                    return;
+                };
+                if current.title != title
+                    || autoplay_episode_coords(&current) != Some((season, episode))
+                {
+                    return;
+                }
+                if let Some(next) = resolved.ok().flatten()
+                    && should_autoplay_next_episode(
+                        view.settings_ctl.settings.autoplay_next_episode,
+                        true,
+                        true,
+                        current.play_target.is_some(),
+                    )
+                {
+                    let next_media = episode_service::episode_media_ref(&current, next.0, next.1);
+                    view.start_up_next(next_media, generation, window, cx);
+                }
+            });
+        });
+        task.detach();
+    }
+}

@@ -1,25 +1,9 @@
-//! Subtitle preference resolution and picker prompts for embedded playback.
-//!
-//! Resolves explicit and automatic subtitle choices, derives the remembered
-//! preference, and prompts interactively when stdin is a terminal.
-
 use crate::error::{Error, Result};
 use crate::history::SubtitlePref;
 
 use super::TorrentFile;
 use super::subtitle;
 
-/// Resolve an explicit `--sub-pick` against the ranked subtitle
-/// candidates (`ranked` holds indices into the file list, best first):
-/// `Some(0)` means no subtitle, `Some(n)` with `1 <= n <= ranked.len()`
-/// picks `ranked[n - 1]`; `None` (no explicit pick) returns no
-/// subtitle — the automatic winner is the safety-gated
-/// [`subtitle::choose_subtitle`], never the raw ranked head.
-///
-/// # Errors
-///
-/// Returns [`Error::SubtitlePickOutOfRange`] when `sub_pick` names a
-/// position beyond `ranked.len()`.
 pub(super) fn pick_from_ranked(ranked: &[usize], sub_pick: Option<usize>) -> Result<Option<usize>> {
     match sub_pick {
         Some(0) | None => Ok(None),
@@ -31,18 +15,6 @@ pub(super) fn pick_from_ranked(ranked: &[usize], sub_pick: Option<usize>) -> Res
     }
 }
 
-/// Resolve the subtitle index for GUI serve mode (no TTY picker):
-/// an explicit ranked pick wins (including `0` for none and entries
-/// in manual-only tiers, which only an explicit choice may pick);
-/// otherwise the safety-gated automatic winner
-/// ([`subtitle::choose_subtitle`], confirmed tiers only) — never the
-/// raw ranked head. This is the selection the integrated player
-/// relies on, so the GUI serve path and its tests share it.
-///
-/// # Errors
-///
-/// Returns [`Error::SubtitlePickOutOfRange`] when `sub_pick` names a
-/// position beyond the ranked candidates.
 pub(super) fn serve_subtitle_index(
     files: &[TorrentFile],
     chosen_video_name: &str,
@@ -62,49 +34,18 @@ pub(super) fn serve_subtitle_index(
     }
 }
 
-/// How the subtitle for a play was chosen, for
-/// [`derive_subtitle_pref`]: only explicit user intent is remembered,
-/// so the derivation needs to know which path produced the resolved
-/// subtitle index.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum SubtitleChoiceSource {
-    /// `--sub-pick` was given (including `0` for no subtitle).
     ExplicitPick,
-    /// The interactive picker was invoked; its result (explicit
-    /// `0`/`n`/`none`, a chosen entry, or the default on
-    /// EOF/read-error/exhausted attempts) counts as a picker choice.
     Picker,
-    /// `--sub-lang` was given, no `--sub-pick`, and the picker was
-    /// not invoked.
     SubLangOnly,
-    /// No explicit input: the automatic ranked winner.
     Automatic,
 }
 
-/// Normalize a language tag the way `SubtitlePref`'s JSON parsing
-/// does (trim + ASCII lowercase), so programmatically constructed
-/// `Lang` values match what a history roundtrip would produce.
 fn normalized_lang_tag(tag: &str) -> String {
     tag.trim().to_ascii_lowercase()
 }
 
-/// Derive the subtitle preference to remember for a play, from the
-/// torrent `files`, the resolved `subtitle_index` (an index into
-/// `files`, or `None` for no subtitle), how that choice was made
-/// (`source`), and the requested `--sub-lang` (`sub_lang`, used only
-/// for [`SubtitleChoiceSource::SubLangOnly`]).
-///
-/// Only explicit intent generalizes, so the automatic ranked winner
-/// records nothing:
-///
-/// - explicit none (`--sub-pick 0`, or the picker returned `None`)
-///   → `Some(SubtitlePref::None)`;
-/// - explicit pick / picker choice of file `i` → the language tag of
-///   `files[i]` as `Some(Lang(normalized tag))`, or no memory when
-///   the chosen file is untagged (a tagless name cannot generalize);
-/// - `--sub-lang xx` only → `Some(Lang(normalized xx))`, the
-///   requested language even if an untagged file won a lower tier;
-/// - automatic → `None` (no memory).
 pub(super) fn derive_subtitle_pref(
     files: &[TorrentFile],
     subtitle_index: Option<usize>,
@@ -133,13 +74,7 @@ pub(super) fn derive_subtitle_pref(
     }
 }
 
-/// Prompt on stderr for a subtitle choice among `ranked` (indices
-/// into `files`, best first), reading lines from stdin. Empty
-/// input, EOF, a read failure, or three invalid attempts fall back
-/// to `default` — the safety-gated automatic winner
-/// ([`subtitle::choose_subtitle`]), or no subtitle when the ranked
-/// head is only a manual-only tier; `0`/`n`/`none`
-/// (case-insensitive) means no subtitle.
+#[cfg(feature = "embedded-torrent")]
 pub(super) fn prompt_for_subtitle_pick(
     files: &[TorrentFile],
     ranked: &[usize],
@@ -150,8 +85,6 @@ pub(super) fn prompt_for_subtitle_pick(
     if ranked.len() <= 1 || !std::io::stdin().is_terminal() {
         return default;
     }
-    // The gated winner, when present, is always the ranked head
-    // (position 0); `usize::MAX` marks no default line at all.
     let default_index = if default.is_some() { 0 } else { usize::MAX };
     let enter_hint = if default.is_some() {
         "Enter=1"
@@ -200,8 +133,6 @@ mod tests {
 
     #[test]
     fn pick_from_ranked_without_a_pick_returns_no_subtitle() {
-        // No explicit pick must never fall back to the ranked head:
-        // the automatic winner is the safety-gated choose_subtitle.
         assert_eq!(
             pick_from_ranked(&[5, 2, 9], None).expect("no pick is not an error"),
             None
@@ -246,7 +177,6 @@ mod tests {
 
     #[test]
     fn serve_subtitle_index_auto_picks_confirmed_tiers_only() {
-        // Confirmed stem match: auto-picked without a pick.
         let files = vec![
             file(0, "Movie.mkv", 900),
             file(1, "Movie.en.srt", 100),
@@ -256,9 +186,6 @@ mod tests {
             serve_subtitle_index(&files, "Movie.mkv", None, None).expect("no pick"),
             Some(1)
         );
-        // Only manual-only tiers (unrelated largest, or wrong-language
-        // stem match with a language requested): no auto-pick, never
-        // the raw ranked head.
         let unrelated = vec![
             file(0, "Movie.mkv", 900),
             file(1, "a.srt", 100),
@@ -273,7 +200,6 @@ mod tests {
             serve_subtitle_index(&wrong_lang, "Movie.mkv", Some("en"), None).expect("no pick"),
             None
         );
-        // Requested-language confirmed tier picks.
         let wanted = vec![file(0, "Movie.fr.srt", 5000), file(1, "Movie.en.srt", 10)];
         assert_eq!(
             serve_subtitle_index(&wanted, "Movie.mkv", Some("en"), None).expect("no pick"),
@@ -288,8 +214,6 @@ mod tests {
             file(1, "Movie.fr.srt", 100),
             file(2, "Other.srt", 5000),
         ];
-        // Ranked (en requested): stem match (manual-only tier) first,
-        // then largest overall. An explicit pick may take either.
         assert_eq!(
             serve_subtitle_index(&files, "Movie.mkv", Some("en"), Some(1)).expect("pick 1"),
             Some(1)
@@ -361,10 +285,6 @@ mod tests {
             derive_subtitle_pref(&files, Some(1), SubtitleChoiceSource::ExplicitPick, None),
             Some(SubtitlePref::Lang("fr".to_string()))
         );
-        // Picker choice (including an EOF/empty-input default, which
-        // the caller reports as a picker choice of the default index)
-        // follows the same tag rule; the canonical `pt-BR` tag is
-        // normalized to the history JSON spelling `pt-br`.
         assert_eq!(
             derive_subtitle_pref(&files, Some(2), SubtitleChoiceSource::Picker, None),
             Some(SubtitlePref::Lang("pt-br".to_string()))
@@ -391,8 +311,6 @@ mod tests {
 
     #[test]
     fn derive_subtitle_pref_records_the_requested_lang_for_sub_lang_only() {
-        // The untagged exact-stem file wins a lower tier for
-        // `--sub-lang fr`, but the requested language is recorded.
         let files = vec![
             file(0, "Movie.mkv", 900),
             file(1, "Movie.srt", 100),
@@ -407,8 +325,6 @@ mod tests {
             ),
             Some(SubtitlePref::Lang("fr".to_string()))
         );
-        // A region tag in the request is normalized the same way a
-        // history roundtrip would normalize it.
         assert_eq!(
             derive_subtitle_pref(
                 &files,

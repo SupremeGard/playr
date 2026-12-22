@@ -34,6 +34,17 @@ Cargo's 0.x semantics: a minor bump may break the library API.
 
 ### Changed
 
+- Moved VISTORA into the `crates/playr-vistora` workspace member
+  (breaking): the package is `playr-vistora` (library crate
+  `playr_vistora`, binary `vistora`), and owns the GPUI stack
+  (`gpui-kit`, `gpui-webview`, `wry`, `argon2`), assets, build helper,
+  and headless UI tests. The root `playr` package has no GPUI, WebView,
+  or PIN dependencies and exposes the documented `playr::backend`
+  facade; the non-GUI `frontend-api` feature gates the facade APIs used
+  by the member. Maintainer commands move from root `--features
+  vistora`/`vistora-tests` to `-p playr-vistora` with the member's
+  `vistora-tests` feature for UI tests; CLI and library builds are
+  unchanged.
 - Code-review hygiene (issue #93): clippy suppressions converted from
   `#[allow]` to reasoned `#[expect]` where the lint verifiably fires,
   stale suppressions removed (24 attributes), and three casts fixed in
@@ -151,22 +162,22 @@ Cargo's 0.x semantics: a minor bump may break the library API.
   `impl IntoElement` returns use precise `use<>` capture, and nested
   `if`s collapse to let-chains. No behaviour, output, JSON, argv or
   persisted-format change.
-- Regrouped `src/vistora/services/` by domain (issue #105, move-only):
-  the flat service bucket now lives under `catalog/`, `library/`,
-  `metadata/`, `playback/`, `profile/`, `personalization/` and
-  `system/`, and `services/mod.rs`'s DTOs, JSON persistence helper and
-  test utilities moved to `dto.rs`, `store.rs` and `test_support.rs`.
+- Regrouped `crates/playr-vistora/src/services/` by domain (issue #105,
+  move-only): the flat service bucket now lives under `catalog/`,
+  `library/`, `metadata/`, `playback/`, `profile/`, `personalization/`
+  and `system/`, and `services/mod.rs`'s DTOs, JSON persistence helper
+  and test utilities moved to `dto.rs`, `store.rs` and `test_support.rs`.
   Every pre-existing `services::<name>` path still resolves through
   compatibility aliases in `services/mod.rs`; no behaviour changed.
 - Deliberately narrowed the library's public API (issue #104,
-  breaking): the whole `vistora` module tree is now private — only
-  `playr::vistora::run()` remains public, plus the `#[doc(hidden)]`
-  `playr::vistora::test_api` surface under the `vistora-tests`
-  feature for the UI integration test — and `backup`/`embedded`
-  (including `ImportMode` and `VpnPolicy`) are `pub(crate)`. Internal
-  items moved to `pub(crate)`, and a small number of dead service
-  wrappers with no in-crate caller were removed. No behaviour or
-  GPUI wiring changed; `src/bin/vistora.rs` is untouched.
+  breaking): the `playr_vistora` module tree is private except the
+  `#[doc(hidden)]` `playr_vistora::test_api` module under the member's
+  `vistora-tests` feature; only `playr_vistora::run()` and that surface
+  are public. Root `playr` keeps `backup`/`embedded` (including
+  `ImportMode` and `VpnPolicy`) `pub(crate)` and exposes the
+  `playr::backend` facade for frontends. Internal items moved to
+  `pub(crate)`, and a small number of dead service wrappers with no
+  in-crate caller were removed. No behaviour or GPUI wiring changed.
 - Replaced bare `bool` mode flags in shared signatures with small
   semantic enums (issue #102), with no behaviour change: visibility
   moderation now threads `Visibility::{Enforce, Allow}` (fail-closed
@@ -207,11 +218,12 @@ Cargo's 0.x semantics: a minor bump may break the library API.
   `player_shell/` folder module (`fullscreen`, `chrome`, `snapshot`,
   `fallback`, `autoplay`, `prefs`). No element ids, keyboard bindings,
   playback IPC, or snapshot schema changed; no behaviour change.
-- Split `src/vistora/pages/settings.rs` (1,817 lines) into a
-  `src/vistora/pages/settings/` module tree (`section`, `storage`,
-  `confirmations`, `profiles`, `pin`, `playback`, `general`);
-  `src/vistora/pages/settings.rs` is now dispatch-only and every
-  `pages::settings::*` path is unchanged. No behaviour change.
+- Split `crates/playr-vistora/src/pages/settings.rs` (1,817 lines)
+  into a `crates/playr-vistora/src/pages/settings/` module tree
+  (`section`, `storage`, `confirmations`, `profiles`, `pin`, `playback`,
+  `general`); `crates/playr-vistora/src/pages/settings.rs` is now
+  dispatch-only and every `pages::settings::*` path is unchanged. No
+  behaviour change.
 - Split `services/settings_service.rs` (2,192 lines) into a
   `services/settings_service/` folder module (`model`, `sanitize`,
   `paths`, `store`); every `services::settings_service::*` path is
@@ -242,13 +254,14 @@ Cargo's 0.x semantics: a minor bump may break the library API.
 
 ### Added
 
-- Supply-chain gates (issue #108, CI/docs only; no dependency changed):
-  `deny.toml` (cargo-deny advisories/licenses/bans/sources policy with
-  three dated, issue-linked advisory exceptions expiring 2027-06-16)
-  and a separate `.github/workflows/supply-chain.yml` running
-  cargo-deny on push/PR plus a weekly scheduled advisory scan, and
+- Supply-chain gates (issue #108; refreshed in #118 with `url` 2.5.9 in
+  `Cargo.lock` for RUSTSEC-2026-0592): `deny.toml` (cargo-deny
+  advisories/licenses/bans/sources policy with two dated, issue-linked
+  advisory exceptions (`RUSTSEC-2026-0194` and `RUSTSEC-2026-0195`)
+  expiring 2027-06-16) and a separate `.github/workflows/supply-chain.yml`
+  running cargo-deny on push/PR plus a weekly scheduled advisory scan, and
   blocking cargo-machete for unused dependencies. Local commands and
-  the exact-pin upgrade process are documented in README §10 and
+  the exact-pin upgrade process are documented in README §2.5, §8 and
   `docs/dependencies.md`.
 - File/function size-budget ratchet: `scripts/size-budget.py` and
   `size-budget.toml` enforce the checked-in production-line and argument

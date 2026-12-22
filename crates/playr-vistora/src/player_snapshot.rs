@@ -1,0 +1,304 @@
+use std::time::{Duration, Instant};
+
+use super::services::playback_decision::{self, FallbackReason, MediaErrorKind};
+use super::state::player_ui_state::{PlayerUiState, clamp_speed};
+
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "guarded finite and >= 0 above; millisecond truncation is fine for an idle timestamp"
+)]
+pub(crate) fn activity_instant_from_idle(now: Instant, idle_ms: f64) -> Option<Instant> {
+    if !idle_ms.is_finite() || idle_ms < 0.0 {
+        return None;
+    }
+    now.checked_sub(Duration::from_millis(idle_ms as u64))
+}
+
+pub(crate) fn fold_page_activity(last_activity: &mut Instant, idle_ms: Option<f64>) {
+    if let Some(activity) =
+        idle_ms.and_then(|idle| activity_instant_from_idle(Instant::now(), idle))
+        && activity > *last_activity
+    {
+        *last_activity = activity;
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ErrorSurface {
+    None,
+    Unsupported { note: String, reason: String },
+    Temporary { note: String },
+}
+
+pub(crate) fn snapshot_has_no_video(snapshot: &PlayerSnapshot) -> bool {
+    snapshot.error_code == 0
+        && snapshot.video_tracks == 0
+        && snapshot.video_width <= 0.0
+        && snapshot.position.is_some_and(|t| t > 2.0)
+}
+
+pub(crate) fn snapshot_is_empty(
+    position: Option<f64>,
+    duration: Option<f64>,
+    paused: Option<bool>,
+    buffered: Option<f64>,
+) -> bool {
+    let zero_or_missing = |value: Option<f64>| value.is_none_or(|v| !v.is_finite() || v <= 0.0);
+    zero_or_missing(duration)
+        && zero_or_missing(position)
+        && zero_or_missing(buffered)
+        && paused != Some(false)
+}
+
+pub(crate) fn error_surface_for(code: i64, message: &str) -> ErrorSurface {
+    if code == 0 {
+        return ErrorSurface::None;
+    }
+    match playback_decision::classify_webview_error(code) {
+        MediaErrorKind::UnsupportedMedia | MediaErrorKind::DecoderFailure => {
+            let trimmed = message.trim();
+            let note = if trimmed.is_empty() {
+                "The integrated player can't play this file.".to_string()
+            } else {
+                format!("The integrated player can't play this file ({trimmed}).")
+            };
+            ErrorSurface::Unsupported {
+                note,
+                reason: FallbackReason::UnsupportedMedia.to_string(),
+            }
+        }
+        MediaErrorKind::TemporaryNetwork | MediaErrorKind::Aborted | MediaErrorKind::Unknown => {
+            ErrorSurface::Temporary {
+                note: "The stream is having trouble loading…".to_string(),
+            }
+        }
+    }
+}
+
+pub(crate) const IPC_KIND_BACK: u8 = 0;
+pub(crate) const IPC_KIND_FULLSCREEN: u8 = 1;
+pub(crate) const IPC_KIND_SPEED_CYCLE: u8 = 2;
+pub(crate) const IPC_KIND_NEXT_EPISODE: u8 = 3;
+pub(crate) const IPC_KIND_PREV_EPISODE: u8 = 4;
+
+pub(crate) const IPC_DEDUP_WINDOW: Duration = Duration::from_millis(1500);
+
+pub(crate) const COMMAND_DEBOUNCE: Duration = Duration::from_millis(600);
+
+pub(crate) fn debounce_allows(last: Option<Instant>, now: Instant) -> bool {
+    last.is_none_or(|at| {
+        now.checked_duration_since(at)
+            .is_some_and(|elapsed| elapsed >= COMMAND_DEBOUNCE)
+    })
+}
+
+#[must_use]
+pub(crate) const fn command_should_fire(last_seq: u64, now_seq: u64) -> bool {
+    now_seq > last_seq
+}
+
+#[must_use]
+pub(crate) fn ipc_recent(last: Option<(u8, Instant)>, kind: u8, now: Instant) -> bool {
+    last.is_some_and(|(last_kind, at)| {
+        last_kind == kind
+            && now
+                .checked_duration_since(at)
+                .is_some_and(|elapsed| elapsed <= IPC_DEDUP_WINDOW)
+    })
+}
+
+#[derive(Clone)]
+pub(crate) struct PlayerSnapshot {
+    pub(crate) source_token: u64,
+    pub(crate) ready_state: Option<u8>,
+    pub(crate) position: Option<f64>,
+    pub(crate) duration: Option<f64>,
+    pub(crate) paused: Option<bool>,
+    pub(crate) buffered: Option<f64>,
+    pub(crate) error_code: i64,
+    pub(crate) error_message: String,
+    pub(crate) video_width: f64,
+    pub(crate) video_tracks: i64,
+    pub(crate) idle_ms: Option<f64>,
+    pub(crate) esc_seq: u64,
+    pub(crate) fs_seq: u64,
+    pub(crate) spd_seq: u64,
+    pub(crate) nxt_seq: u64,
+    pub(crate) prv_seq: u64,
+    pub(crate) last_key: String,
+    pub(crate) volume: Option<f32>,
+    pub(crate) muted: Option<bool>,
+    pub(crate) ended: Option<bool>,
+    pub(crate) rate: Option<f32>,
+    pub(crate) audio_count: Option<i32>,
+    pub(crate) audio_active: Option<usize>,
+}
+
+#[cfg(any(test, feature = "vistora-tests"))]
+pub(crate) const fn snapshot_fixture(
+    position: Option<f64>,
+    error_code: i64,
+    video_width: f64,
+    video_tracks: i64,
+) -> PlayerSnapshot {
+    PlayerSnapshot {
+        source_token: 0,
+        ready_state: None,
+        position,
+        duration: None,
+        paused: None,
+        buffered: None,
+        error_code,
+        error_message: String::new(),
+        video_width,
+        video_tracks,
+        idle_ms: None,
+        esc_seq: 0,
+        fs_seq: 0,
+        spd_seq: 0,
+        nxt_seq: 0,
+        prv_seq: 0,
+        last_key: String::new(),
+        volume: None,
+        muted: None,
+        ended: None,
+        rate: None,
+        audio_count: None,
+        audio_active: None,
+    }
+}
+
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "volume/rate precision beyond f32 is irrelevant for UI state"
+)]
+pub(crate) fn parse_player_snapshot(state: &serde_json::Value) -> PlayerSnapshot {
+    PlayerSnapshot {
+        source_token: state
+            .get("st")
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(0),
+        ready_state: state
+            .get("rs")
+            .and_then(serde_json::Value::as_u64)
+            .and_then(|ready| u8::try_from(ready).ok()),
+        position: state.get("t").and_then(serde_json::Value::as_f64),
+        duration: state.get("d").and_then(serde_json::Value::as_f64),
+        paused: state.get("paused").and_then(serde_json::Value::as_bool),
+        buffered: state.get("buffered").and_then(serde_json::Value::as_f64),
+        error_code: state
+            .get("error")
+            .and_then(serde_json::Value::as_i64)
+            .unwrap_or(0),
+        error_message: state
+            .get("errorMessage")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("")
+            .to_string(),
+        video_width: state
+            .get("vw")
+            .and_then(serde_json::Value::as_f64)
+            .unwrap_or(0.0),
+        video_tracks: state
+            .get("vt")
+            .and_then(serde_json::Value::as_i64)
+            .unwrap_or(-1),
+        idle_ms: state.get("idle").and_then(serde_json::Value::as_f64),
+        esc_seq: state
+            .get("esc")
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(0),
+        fs_seq: state
+            .get("fs")
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(0),
+        spd_seq: state
+            .get("spd")
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(0),
+        nxt_seq: state
+            .get("nxt")
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(0),
+        prv_seq: state
+            .get("prv")
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(0),
+        last_key: state
+            .get("lastKey")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("")
+            .to_string(),
+        volume: state
+            .get("vol")
+            .and_then(serde_json::Value::as_f64)
+            .map(|v| v as f32),
+        muted: state.get("muted").and_then(serde_json::Value::as_bool),
+        ended: state.get("ended").and_then(serde_json::Value::as_bool),
+        rate: state
+            .get("rate")
+            .and_then(serde_json::Value::as_f64)
+            .map(|v| v as f32),
+        audio_count: state
+            .get("ac")
+            .and_then(serde_json::Value::as_i64)
+            .and_then(|count| i32::try_from(count).ok())
+            .filter(|count| *count >= -1),
+        audio_active: state
+            .get("aa")
+            .and_then(serde_json::Value::as_i64)
+            .filter(|index| *index >= 0)
+            .and_then(|index| usize::try_from(index).ok()),
+    }
+}
+
+pub(crate) fn reconcile_player_snapshot_fields(
+    state: &mut PlayerUiState,
+    snapshot: &PlayerSnapshot,
+    completed: &mut bool,
+    rate: &mut f32,
+    sync_prefs: bool,
+) {
+    if sync_prefs {
+        if let Some(volume) = snapshot.volume
+            && volume.is_finite()
+        {
+            state.volume = volume.clamp(0.0, 1.0);
+        }
+        if let Some(muted) = snapshot.muted {
+            state.muted = muted;
+        }
+        if let Some(new_rate) = snapshot.rate
+            && new_rate.is_finite()
+            && new_rate > 0.0
+        {
+            *rate = new_rate;
+            state.speed = clamp_speed(new_rate);
+        }
+        if let Some(count) = snapshot.audio_count {
+            state.audio_track_count = count;
+        }
+        if let Some(active) = snapshot.audio_active {
+            state.audio_active = Some(active);
+        }
+    }
+    if let Some(ended) = snapshot.ended {
+        if ended != *completed {
+            tracing::debug!(
+                "playback {} (ended={} rate={})",
+                if ended { "completed" } else { "resumed" },
+                ended,
+                *rate,
+            );
+        }
+        *completed = ended;
+        if ended {
+            state.playing = false;
+            state.buffering = false;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

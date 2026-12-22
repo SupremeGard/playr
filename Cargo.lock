@@ -2533,6 +2533,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "fs4"
+version = "1.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "77ef21c1191fc66f6f0b6d38ce4b22d589e42980abb4e27bb6c94e4ff4076d5a"
+dependencies = [
+ "rustix",
+ "windows-sys 0.101.0",
+]
+
+[[package]]
 name = "fs_extra"
 version = "1.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3513,7 +3523,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "74055c3cbad7e5a496ba680d688854d63684bda070af782ebeeba655b3259eb1"
 dependencies = [
  "anyhow",
- "gpui-pre",
+ "gpui-fast",
  "gpui-pre-reqwest",
  "log",
  "rust-embed",
@@ -6940,12 +6950,10 @@ checksum = "f6b464fbc74e149a392436b17d523f769e057cb6877f6a5c4618bc6f11800548"
 name = "playr"
 version = "1.9.0"
 dependencies = [
- "argon2",
  "assert_cmd",
  "clap",
+ "fs4",
  "getrandom 0.4.4",
- "gpui-kit",
- "gpui-webview",
  "insta",
  "libc",
  "librqbit",
@@ -6961,6 +6969,32 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "ureq",
+]
+
+[[package]]
+name = "playr-vistora"
+version = "1.9.0"
+dependencies = [
+ "argon2",
+ "clap",
+ "getrandom 0.4.4",
+ "gpui-fast-wgpu",
+ "gpui-kit",
+ "gpui-webview",
+ "libloading",
+ "playr",
+ "raw-window-handle",
+ "rustls",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tracing",
+ "tracing-subscriber",
+ "ureq",
+ "wayland-backend",
+ "wayland-client",
+ "wayland-protocols",
  "wry",
 ]
 

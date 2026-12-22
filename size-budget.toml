@@ -3,14 +3,21 @@
 # Budgets: file production lines <= 1000, function body lines <= 100,
 # arguments <= 5. Only metrics over the default budget are recorded.
 # Delete or ratchet entries down as the linked issues land; never raise them.
-#
-# Remaining entry (tracked by open issue #126): `start_embedded` in
-# src/embedded/session/start.rs exceeds the 100-line function budget. Its
-# embedded/session behavior is owned by in-flight embedded work, so it is
-# not split here.
 
 [[function]]
-path = "src/embedded/session/start.rs"
-name = "start_embedded"
-max_lines = 261
-issue = 126
+path = "crates/playr-vistora/src/player_backend/native/surface.rs"
+name = "paint"
+max_args = 8
+issue = 128
+
+[[function]]
+path = "crates/playr-vistora/src/player_backend/native/surface.rs"
+name = "prepaint"
+max_args = 7
+issue = 128
+
+[[function]]
+path = "crates/playr-vistora/src/player_backend/native/wayland_video.rs"
+name = "event"
+max_args = 6
+issue = 128

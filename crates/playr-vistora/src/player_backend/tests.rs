@@ -1,0 +1,503 @@
+use super::super::player_snapshot::{PlayerSnapshot, snapshot_fixture};
+use super::super::services::diagnostics_service::WebViewBuildOutcome;
+use super::super::services::remux_service::RemuxInput;
+use super::super::services::remux_service::hardware::GpuBackend;
+use super::super::services::remux_service::progressive::{
+    self, ProgressiveOptions, ProgressivePlan, ProgressiveSeekPlan, ProgressiveTimeline,
+};
+use super::super::services::remux_service::{RemuxCancel, StreamMetadata};
+use super::super::state::player_ui_state::PlayerUiState;
+use super::*;
+
+const PROGRESSIVE_URL: &str = "http://127.0.0.1:1/never.mkv";
+
+fn progressive_timeline() -> ProgressiveTimeline {
+    ProgressiveTimeline::new(
+        RemuxInput::Url(PROGRESSIVE_URL.to_string()),
+        ProgressivePlan::CopyH264,
+        ProgressiveOptions::default(),
+        GpuBackend::Cpu,
+        StreamMetadata {
+            duration_secs: Some(120.0),
+            ..StreamMetadata::default()
+        },
+    )
+}
+
+fn bridge_payload(state: &str) -> PlayerStatePayload {
+    PlayerStatePayload::new(
+        serde_json::to_string(state).expect("encode bridge state as a JSON string"),
+    )
+}
+
+fn decode_poll(
+    backend: &mut WebViewBackend,
+    payload: Option<PlayerStatePayload>,
+) -> PlayerStateDecode {
+    backend.decode_state(PlayerStateDecodeRequest {
+        session_current: true,
+        response: PlayerStateResponse::Poll(payload),
+    })
+}
+
+fn decoded_snapshot(decode: PlayerStateDecode) -> PlayerSnapshot {
+    match decode {
+        PlayerStateDecode::Snapshot(snapshot) => *snapshot,
+        PlayerStateDecode::StaleSession => panic!("expected a snapshot, got stale session"),
+        PlayerStateDecode::StaleProgressive => {
+            panic!("expected a snapshot, got stale progressive source")
+        }
+    }
+}
+
+#[test]
+fn backend_object_safe_ipc_mapping_and_surface_detach() {
+    use super::super::services::stream_format_service::{
+        IPC_BACK, IPC_FULLSCREEN, IPC_NEXT_EPISODE, IPC_PREV_EPISODE, IPC_SPEED_CYCLE,
+    };
+
+    let mut backend: Box<dyn PlayerBackend> = default_player_backend();
+    assert!(!backend.is_mounted());
+    assert!(backend.surface_element().is_none());
+    assert_eq!(backend.build_outcome(), WebViewBuildOutcome::NotAttempted);
+
+    assert_eq!(
+        backend.ipc_command(IPC_FULLSCREEN),
+        Some(PlayerCommand::Fullscreen)
+    );
+    assert_eq!(backend.ipc_command(IPC_BACK), Some(PlayerCommand::Escape));
+    assert_eq!(
+        backend.ipc_command(IPC_SPEED_CYCLE),
+        Some(PlayerCommand::CycleSpeed)
+    );
+    assert_eq!(
+        backend.ipc_command(IPC_NEXT_EPISODE),
+        Some(PlayerCommand::NextEpisode)
+    );
+    assert_eq!(
+        backend.ipc_command(IPC_PREV_EPISODE),
+        Some(PlayerCommand::PrevEpisode)
+    );
+    assert_eq!(
+        backend.ipc_command(&format!("  {IPC_FULLSCREEN}\n")),
+        Some(PlayerCommand::Fullscreen)
+    );
+    assert_eq!(
+        backend.ipc_command(&format!("\t{IPC_BACK} ")),
+        Some(PlayerCommand::Escape)
+    );
+    assert_eq!(backend.ipc_command("vistora-play"), None);
+    assert_eq!(backend.ipc_command(""), None);
+    assert_eq!(backend.ipc_command("   "), None);
+
+    backend.test_set_build_outcome(WebViewBuildOutcome::BuiltOk);
+    let (_tx, rx) = gpui_kit::base::async_util::unbounded::<String>();
+    backend.test_install_ipc_commands(IpcCommands::new(rx));
+    assert!(backend.test_ipc_commands_present());
+
+    backend.detach_surface();
+    assert!(!backend.is_mounted());
+    assert!(backend.surface_element().is_none());
+    assert!(!backend.test_ipc_commands_present());
+    assert_eq!(
+        backend.build_outcome(),
+        WebViewBuildOutcome::BuiltOk,
+        "detaching the surface preserves the last build outcome for diagnostics"
+    );
+}
+
+#[test]
+fn backend_decode_state_parses_bridge_json_and_missing_fallbacks() {
+    let mut backend = WebViewBackend::new();
+
+    let missing = decoded_snapshot(decode_poll(&mut backend, None));
+    assert_eq!(missing.position, None);
+    assert_eq!(missing.duration, None);
+    assert_eq!(missing.source_token, 0);
+    assert_eq!(missing.video_tracks, -1);
+    assert_eq!(missing.audio_count, None);
+
+    let wrapped = decoded_snapshot(decode_poll(
+        &mut backend,
+        Some(bridge_payload(
+            r#"{"t":12.5,"d":100.0,"paused":false,"ac":2,"aa":1,"st":4,"rs":4}"#,
+        )),
+    ));
+    assert_eq!(wrapped.position, Some(12.5));
+    assert_eq!(wrapped.duration, Some(100.0));
+    assert_eq!(wrapped.paused, Some(false));
+    assert_eq!(wrapped.audio_count, Some(2));
+    assert_eq!(wrapped.audio_active, Some(1));
+    assert_eq!(wrapped.source_token, 4);
+    assert_eq!(wrapped.ready_state, Some(4));
+
+    let direct = decoded_snapshot(decode_poll(
+        &mut backend,
+        Some(PlayerStatePayload::new(r#"{"t":3.0,"d":10.0}"#.to_string())),
+    ));
+    assert_eq!(direct.position, Some(3.0));
+    assert_eq!(direct.duration, Some(10.0));
+
+    let malformed = decoded_snapshot(decode_poll(
+        &mut backend,
+        Some(PlayerStatePayload::new("not json".to_string())),
+    ));
+    assert_eq!(malformed.position, None);
+    assert_eq!(malformed.source_token, 0);
+
+    let malformed_inner = decoded_snapshot(decode_poll(
+        &mut backend,
+        Some(PlayerStatePayload::new(
+            serde_json::to_string("not-json").expect("encode malformed inner bridge state"),
+        )),
+    ));
+    assert_eq!(malformed_inner.position, None);
+    assert_eq!(malformed_inner.source_token, 0);
+}
+
+#[test]
+fn backend_decode_state_drops_stale_session_and_progressive_source() {
+    let mut backend = WebViewBackend::new();
+    backend.install_progressive_timeline(progressive_timeline());
+    let mut snapshot = snapshot_fixture(Some(5.0), 0, 1280.0, 1);
+    snapshot.ready_state = Some(4);
+
+    let stale_session = backend.decode_state(PlayerStateDecodeRequest {
+        session_current: false,
+        response: PlayerStateResponse::Snapshot(Box::new(snapshot.clone())),
+    });
+    assert!(matches!(stale_session, PlayerStateDecode::StaleSession));
+    assert!(
+        backend.progressive_awaiting_media(),
+        "stale session responses must not observe the progressive timeline"
+    );
+
+    snapshot.source_token = 1;
+    let stale_source = backend.decode_state(PlayerStateDecodeRequest {
+        session_current: true,
+        response: PlayerStateResponse::Snapshot(Box::new(snapshot.clone())),
+    });
+    assert!(matches!(stale_source, PlayerStateDecode::StaleProgressive));
+    assert!(
+        backend.progressive_awaiting_media(),
+        "stale progressive tokens must not observe the timeline"
+    );
+
+    assert!(matches!(
+        backend.plan_progressive_seek(10.0),
+        Some(ProgressiveSeekPlan::Restart { .. })
+    ));
+    snapshot.source_token = 1;
+    snapshot.position = Some(2.5);
+    let mapped = decoded_snapshot(backend.decode_state(PlayerStateDecodeRequest {
+        session_current: true,
+        response: PlayerStateResponse::Snapshot(Box::new(snapshot)),
+    }));
+    assert_eq!(
+        mapped.position,
+        Some(12.5),
+        "segment position maps through the seek base"
+    );
+    assert_eq!(
+        mapped.duration,
+        Some(120.0),
+        "source timeline duration overrides the segment duration"
+    );
+    assert!(
+        !backend.progressive_awaiting_media(),
+        "observing a live segment clears the awaiting-media latch"
+    );
+}
+
+#[test]
+fn backend_progressive_state_plans_seeks_and_ends() {
+    let mut backend = WebViewBackend::new();
+    assert!(backend.plan_progressive_seek(10.0).is_none());
+    assert!(!backend.progressive_at_end());
+    assert!(!backend.has_progressive_timeline());
+    assert!(!backend.progressive_awaiting_media());
+    assert_eq!(backend.progressive_seek_generation(), None);
+    assert!(!backend.progressive_seek_is_current(0));
+
+    backend.install_progressive_timeline(progressive_timeline());
+    assert!(backend.has_progressive_timeline());
+    assert!(backend.progressive_awaiting_media());
+    assert_eq!(backend.progressive_seek_generation(), Some(0));
+    assert!(backend.progressive_seek_is_current(0));
+    assert!(
+        backend.progressive_at_end(),
+        "a timeline without a live stream is the ended state"
+    );
+
+    match backend
+        .plan_progressive_seek(10.0)
+        .expect("progressive seek plan")
+    {
+        ProgressiveSeekPlan::Restart {
+            target_secs,
+            duration_secs,
+            seek_generation,
+            ..
+        } => {
+            assert_eq!(target_secs, 10.0);
+            assert_eq!(duration_secs, 120.0);
+            assert_eq!(seek_generation, 1);
+        }
+        other => panic!("expected progressive restart, got {other:?}"),
+    }
+    assert_eq!(backend.progressive_seek_generation(), Some(1));
+    assert!(backend.progressive_seek_is_current(1));
+    assert!(!backend.progressive_seek_is_current(0));
+    assert!(backend.progressive_awaiting_media());
+
+    match backend
+        .plan_progressive_seek(120.0)
+        .expect("progressive end plan")
+    {
+        ProgressiveSeekPlan::End { duration_secs } => assert_eq!(duration_secs, 120.0),
+        other => panic!("expected progressive end, got {other:?}"),
+    }
+    assert!(matches!(
+        backend.plan_progressive_seek(f64::NAN),
+        Some(ProgressiveSeekPlan::Ignore)
+    ));
+
+    backend.shutdown_progressive_stream();
+    assert!(backend.progressive_at_end());
+    backend.finish_progressive_at_end();
+    assert_eq!(
+        backend.progressive_seek_generation(),
+        Some(2),
+        "end clamp advances the source token by one"
+    );
+    assert!(!backend.progressive_awaiting_media());
+    assert!(backend.progressive_at_end());
+    assert!(backend.progressive_seek_is_current(2));
+
+    let input = backend.test_progressive_input();
+    assert_eq!(input, Some(RemuxInput::Url(PROGRESSIVE_URL.to_string())));
+    backend.cleanup_progressive();
+    assert!(!backend.has_progressive_timeline());
+    assert!(!backend.progressive_at_end());
+    assert_eq!(backend.test_progressive_input(), None);
+}
+
+#[test]
+fn backend_cleanup_progressive_shuts_down_live_stream() {
+    let mut backend = WebViewBackend::new();
+    let progressive = progressive::start_progressive(
+        RemuxInput::Url(PROGRESSIVE_URL.to_string()),
+        ProgressivePlan::CopyH264,
+        ProgressiveOptions::default(),
+        RemuxCancel::new(),
+    )
+    .expect("start progressive session");
+    backend.install_progressive_stream(progressive.session);
+    backend.install_progressive_timeline(progressive_timeline());
+    assert!(backend.test_progressive_stream_live());
+    assert!(backend.test_progressive_timeline_present());
+    assert!(!backend.progressive_at_end());
+
+    backend.cleanup_progressive();
+    assert!(!backend.test_progressive_stream_live());
+    assert!(!backend.test_progressive_timeline_present());
+    assert!(!backend.progressive_at_end());
+}
+
+#[test]
+fn prefs_apply_from_ui_reads_player_ui_fields() {
+    let ui = PlayerUiState {
+        volume: 0.8,
+        muted: true,
+        speed: 1.5,
+        subtitle_size_percent: 125,
+        subtitle_offset_secs: 0.5,
+        ..PlayerUiState::default()
+    };
+    assert_eq!(
+        PlayerPrefsApply::from_ui(&ui),
+        PlayerPrefsApply {
+            volume: 0.8,
+            muted: true,
+            speed: 1.5,
+            subtitle_size_percent: 125,
+            subtitle_offset_secs: 0.5,
+        }
+    );
+}
+
+#[test]
+fn native_player_flag_parser_accepts_only_trimmed_truthy_values() {
+    for truthy in [
+        "1", "true", "TRUE", "True", "yes", "YES", "Yes", " true ", "\tyes\n", " 1 ",
+    ] {
+        assert!(
+            parse_native_player_flag(truthy),
+            "expected truthy flag: {truthy:?}"
+        );
+    }
+    for falsy in [
+        "",
+        "0",
+        "false",
+        "no",
+        "off",
+        "on",
+        "2",
+        "y",
+        "t",
+        "truth",
+        "yes please",
+        "true false",
+    ] {
+        assert!(
+            !parse_native_player_flag(falsy),
+            "expected falsy flag: {falsy:?}"
+        );
+    }
+}
+
+#[test]
+fn presentation_mode_parser_accepts_trimmed_known_modes_and_defaults_auto() {
+    assert_eq!(PresentationMode::parse(None), PresentationMode::Auto);
+    assert_eq!(PresentationMode::parse(Some("")), PresentationMode::Auto);
+    assert_eq!(PresentationMode::parse(Some("  ")), PresentationMode::Auto);
+    assert_eq!(
+        PresentationMode::parse(Some("unknown")),
+        PresentationMode::Auto
+    );
+    for value in ["auto", "AUTO", " Auto "] {
+        assert_eq!(
+            PresentationMode::parse(Some(value)),
+            PresentationMode::Auto,
+            "value {value:?}"
+        );
+    }
+    for value in ["software", "SOFTWARE", "\tsoftware\n"] {
+        assert_eq!(
+            PresentationMode::parse(Some(value)),
+            PresentationMode::Software,
+            "value {value:?}"
+        );
+    }
+    for value in ["gpu", "GPU", " gpu "] {
+        assert_eq!(
+            PresentationMode::parse(Some(value)),
+            PresentationMode::Gpu,
+            "value {value:?}"
+        );
+    }
+}
+
+#[test]
+fn gpu_presentation_plan_selects_wayland_attempts_and_software_fallbacks() {
+    assert_eq!(
+        plan_gpu_presentation(PresentationMode::Software, true),
+        GpuPresentationPlan::Software { warn: false }
+    );
+    assert_eq!(
+        plan_gpu_presentation(PresentationMode::Software, false),
+        GpuPresentationPlan::Software { warn: false }
+    );
+    assert_eq!(
+        plan_gpu_presentation(PresentationMode::Auto, true),
+        GpuPresentationPlan::Attempt
+    );
+    assert_eq!(
+        plan_gpu_presentation(PresentationMode::Auto, false),
+        GpuPresentationPlan::Software { warn: false }
+    );
+    assert_eq!(
+        plan_gpu_presentation(PresentationMode::Gpu, true),
+        GpuPresentationPlan::Attempt
+    );
+    assert_eq!(
+        plan_gpu_presentation(PresentationMode::Gpu, false),
+        GpuPresentationPlan::Software { warn: true }
+    );
+}
+
+#[test]
+fn surface_sources_reject_mismatched_kinds_without_panicking() {
+    let html = SurfaceSource::HtmlPage {
+        url: "file:///tmp/player.html",
+    };
+    assert_eq!(html.html_page_url(), Ok("file:///tmp/player.html"));
+    assert!(html.direct_media().is_err());
+
+    let media = SurfaceSource::Media {
+        url: "http://127.0.0.1:3347/film.mp4",
+        subtitle_url: Some("file:///tmp/film.srt"),
+    };
+    assert_eq!(
+        media.direct_media(),
+        Ok((
+            "http://127.0.0.1:3347/film.mp4",
+            Some("file:///tmp/film.srt"),
+        ))
+    );
+    assert!(media.html_page_url().is_err());
+    assert_eq!(
+        SurfaceSource::Media {
+            url: "file:///tmp/film.mp4",
+            subtitle_url: None,
+        }
+        .direct_media(),
+        Ok(("file:///tmp/film.mp4", None))
+    );
+}
+
+#[test]
+fn webview_backend_defaults_and_surface_kind_are_stable() {
+    let mut backend = WebViewBackend::new();
+    assert!(!backend.is_mounted());
+    assert!(backend.surface_element().is_none());
+    assert_eq!(backend.build_outcome(), WebViewBuildOutcome::NotAttempted);
+    assert_eq!(backend.surface_kind(), SurfaceKind::HtmlPage);
+    assert!(backend.take_ipc_commands().is_none());
+    backend.detach_surface();
+    assert!(!backend.is_mounted());
+    assert_eq!(backend.build_outcome(), WebViewBuildOutcome::NotAttempted);
+}
+
+#[test]
+fn progressive_state_maps_snapshots_and_rejects_stale_tokens() {
+    let mut state = ProgressiveState::new();
+    let plain = snapshot_fixture(Some(4.0), 0, 1280.0, 1);
+    assert_eq!(
+        state
+            .map_snapshot(&plain)
+            .expect("no timeline passes the snapshot through")
+            .position,
+        Some(4.0)
+    );
+
+    state.install_timeline(progressive_timeline());
+    assert!(state.awaiting_media());
+    let mut segment = snapshot_fixture(Some(2.5), 0, 1280.0, 1);
+    segment.ready_state = Some(4);
+    let mapped = state
+        .map_snapshot(&segment)
+        .expect("matching source token maps through the timeline");
+    assert_eq!(mapped.position, Some(2.5));
+    assert_eq!(mapped.duration, Some(120.0));
+    assert!(!state.awaiting_media());
+
+    assert!(matches!(
+        state.plan_seek(10.0),
+        Some(ProgressiveSeekPlan::Restart { .. })
+    ));
+    assert_eq!(state.seek_generation(), Some(1));
+    assert!(state.seek_is_current(1));
+    assert!(
+        state.map_snapshot(&segment).is_none(),
+        "stale token is rejected after a progressive seek"
+    );
+
+    segment.source_token = 1;
+    let mapped = state
+        .map_snapshot(&segment)
+        .expect("new source token maps through the seek base");
+    assert_eq!(mapped.position, Some(12.5));
+    assert_eq!(mapped.duration, Some(120.0));
+}

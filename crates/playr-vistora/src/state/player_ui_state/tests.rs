@@ -1,0 +1,8 @@
+//! Unit tests for player UI state and transport helpers.
+
+use super::*;
+
+mod controls;
+mod drag;
+mod media;
+mod state;

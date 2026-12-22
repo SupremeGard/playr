@@ -1,0 +1,448 @@
+use std::fmt::Write as _;
+
+use super::escape::{escape_html_attr, escape_html_text, escape_js_string};
+use super::{
+    HLS_BANNER, HLS_BUNDLE, SubtitleTrack, clamp_subtitle_size_percent, container_extension,
+};
+
+#[must_use]
+pub(crate) fn build_embed_html_with_subtitles(
+    title: &str,
+    source_url: &str,
+    mime: Option<&str>,
+    subtitle: Option<&SubtitleTrack>,
+) -> String {
+    let source = source_url.trim();
+    let mime = mime.map(str::trim).filter(|value| !value.is_empty());
+    let hls = is_hls_source(source, mime);
+
+    let mut html = String::with_capacity(if hls {
+        HLS_BUNDLE.len()
+            + HLS_BANNER.len()
+            + BRIDGE_SCRIPT_PREFIX.len()
+            + BRIDGE_SCRIPT_SUFFIX.len()
+            + HLS_BOOTSTRAP_PREFIX.len()
+            + HLS_BOOTSTRAP_SUFFIX.len()
+            + 2048
+    } else {
+        2048
+    });
+    html.push_str(
+        "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n\
+         <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<title>",
+    );
+    html.push_str(&escape_html_text(title));
+    html.push_str(
+        "</title>\n<style>\
+         html,body{margin:0;height:100%;background:#000}\
+         video{display:block;width:100%;height:100%;background:#000;outline:none}\
+         html.wx-fs-fill,html.wx-fs-fill body{overflow:hidden}\
+         html.wx-fs-fill video{position:fixed;left:0;top:0;width:100vw;height:var(--wx-fs-height,100vh);max-height:none}\
+         </style>\n",
+    );
+    if let Some(track) = subtitle {
+        let percent = clamp_subtitle_size_percent(track.size_percent);
+        let _ = writeln!(
+            html,
+            "<style id=\"wx-sub-style\">video::cue{{font-size:{percent}%;\
+             background:rgba(0,0,0,0.75);color:#fff}}</style>"
+        );
+    }
+    if hls {
+        html.push_str("<script>");
+        html.push_str(HLS_BANNER);
+        html.push_str(HLS_BUNDLE);
+        html.push_str("</script>\n");
+    }
+    html.push_str(
+        "</head>\n<body>\n\
+         <video id=\"v\" playsinline preload=\"metadata\" \
+         data-wx-ready=\"false\" data-wx-time=\"0\" data-wx-duration=\"0\" \
+         data-wx-paused=\"true\" data-wx-buffered=\"0\" data-wx-error=\"0\" \
+         data-wx-error-message=\"\">",
+    );
+    if !hls && !source.is_empty() {
+        let _ = write!(html, "<source src=\"{}\"", escape_html_attr(source));
+        if let Some(mime) = mime {
+            let _ = write!(html, " type=\"{}\"", escape_html_attr(mime));
+        }
+        html.push('>');
+    }
+    if let Some(track) = subtitle {
+        let label = track
+            .label
+            .as_deref()
+            .map(str::trim)
+            .filter(|label| !label.is_empty())
+            .unwrap_or("Subtitles");
+        let _ = write!(
+            html,
+            "<track kind=\"subtitles\" src=\"{}\"",
+            escape_html_attr(track.src.trim())
+        );
+        if let Some(lang) = track
+            .lang
+            .as_deref()
+            .map(str::trim)
+            .filter(|lang| !lang.is_empty())
+        {
+            let _ = write!(html, " srclang=\"{}\"", escape_html_attr(lang));
+        }
+        let _ = write!(html, " label=\"{}\" default>", escape_html_attr(label));
+    }
+    html.push_str("</video>\n");
+    html.push_str(BRIDGE_SCRIPT_PREFIX);
+    if hls {
+        html.push_str(HLS_BOOTSTRAP_PREFIX);
+        html.push_str(&escape_js_string(source));
+        html.push_str(HLS_BOOTSTRAP_SUFFIX);
+    }
+    html.push_str(BRIDGE_SCRIPT_SUFFIX);
+    html
+}
+
+const BRIDGE_SCRIPT_PREFIX: &str = r"<script>
+(function () {
+  var el = document.getElementById('v');
+  function bufferedEnd() {
+    try {
+      if (el.buffered && el.buffered.length > 0) {
+        return el.buffered.end(el.buffered.length - 1) || 0;
+      }
+    } catch (e) {}
+    return 0;
+  }
+  var lastActivity = Date.now();
+  var escSeq = 0;
+  var fsSeq = 0;
+  var spdSeq = 0;
+  var nxtSeq = 0;
+  var prvSeq = 0;
+  var lastKey = '';
+  var sourceToken = 0;
+  ['mousemove', 'touchstart', 'keydown'].forEach(function (name) {
+    window.addEventListener(name, function () { lastActivity = Date.now(); }, true);
+  });
+  function sync() {
+    el.dataset.wxReady = el.readyState >= 1 ? 'true' : 'false';
+    el.dataset.wxTime = String(el.currentTime || 0);
+    el.dataset.wxDuration = isFinite(el.duration) ? String(el.duration) : '0';
+    el.dataset.wxPaused = el.paused ? 'true' : 'false';
+    el.dataset.wxBuffered = String(bufferedEnd());
+    el.dataset.wxError = el.error ? String(el.error.code) : '0';
+    el.dataset.wxErrorMessage = el.error ? (el.error.message || '') : '';
+  }
+  function postToHost(msg) { try { if (window.ipc && window.ipc.postMessage) { window.ipc.postMessage(msg); } } catch (e) {} }
+  function togglePlay() {
+    if (el.paused) {
+      var p = el.play();
+      if (p && p.catch) { p.catch(function () {}); }
+    } else {
+      el.pause();
+    }
+    sync();
+  }
+  function seekBy(delta) {
+    var n = el.currentTime + delta;
+    if (!isFinite(n)) { return; }
+    n = Math.max(n, 0);
+    if (isFinite(el.duration)) { n = Math.min(n, el.duration); }
+    el.currentTime = n;
+    sync();
+  }
+  function adjustVolume(delta) {
+    var n = el.volume + delta;
+    if (!isFinite(n)) { return; }
+    el.volume = Math.min(Math.max(n, 0), 1);
+    el.muted = false;
+    sync();
+  }
+  function digitSeek(digit) {
+    if (!isFinite(el.duration) || el.duration <= 0) { return; }
+    var n = el.duration * digit / 10;
+    el.currentTime = Math.min(Math.max(n, 0), el.duration);
+    sync();
+  }
+  var loopA = null;
+  var loopB = null;
+  var subEnabled = true;
+  var subOffset = 0;
+  var subOrigTimes = null;
+  function firstTextTrack() {
+    try { return (el.textTracks && el.textTracks.length > 0) ? el.textTracks[0] : null; } catch (e) { return null; }
+  }
+  function subMode() { var t = firstTextTrack(); return t ? String(t.mode || '') : ''; }
+  function applySubOffset() {
+    var t = firstTextTrack();
+    if (!t || !t.cues) { return; }
+    try {
+      if (!subOrigTimes) {
+        subOrigTimes = [];
+        for (var i = 0; i < t.cues.length; i++) {
+          subOrigTimes.push({ s: t.cues[i].startTime, e: t.cues[i].endTime });
+        }
+      }
+      for (var j = 0; j < t.cues.length && j < subOrigTimes.length; j++) {
+        var cue = t.cues[j];
+        var ns = Math.max(0, subOrigTimes[j].s + subOffset);
+        var ne = Math.max(ns + 0.001, subOrigTimes[j].e + subOffset);
+        if (isFinite(ns)) { cue.startTime = ns; }
+        if (isFinite(ne)) { cue.endTime = ne; }
+      }
+    } catch (e) {}
+  }
+  el.addEventListener('loadedmetadata', function () {
+    if (subEnabled) {
+      var t = firstTextTrack();
+      if (t) { try { t.mode = 'showing'; } catch (e) {} }
+    }
+    applySubOffset();
+  });
+  window.__vistora = {
+    play() { var p = el.play(); if (p && p.catch) { p.catch(function () {}); } sync(); },
+    pause() { el.pause(); sync(); },
+    loadSource(url, autoplay, token) {
+      var next = String(url || '');
+      if (!next) { return; }
+      sourceToken = Number(token) || 0;
+      var sourceEl = el.querySelector('source');
+      if (sourceEl) { sourceEl.src = next; } else { el.src = next; }
+      el.load();
+      if (autoplay) {
+        var p = el.play();
+        if (p && p.catch) { p.catch(function () {}); }
+      } else {
+        try { el.pause(); } catch (e) {}
+      }
+      sync();
+    },
+    seek(t) {
+      var n = Number(t);
+      if (!isFinite(n)) { return; }
+      n = Math.max(n, 0);
+      if (isFinite(el.duration)) { n = Math.min(n, el.duration); }
+      el.currentTime = n;
+      sync();
+    },
+    setVolume(v) {
+      var n = Number(v);
+      if (!isFinite(n)) { return; }
+      el.volume = Math.min(Math.max(n, 0), 1);
+      sync();
+    },
+    toggleMute() { el.muted = !el.muted; sync(); },
+    setSpeed(r) {
+      var n = Number(r);
+      if (!isFinite(n)) { return; }
+      el.playbackRate = Math.min(Math.max(n, 0.25), 4);
+      sync();
+    },
+    setLoop(a, b) {
+      var na = (a === null || a === undefined) ? null : Number(a);
+      var nb = (b === null || b === undefined) ? null : Number(b);
+      loopA = (na !== null && isFinite(na)) ? Math.max(na, 0) : null;
+      loopB = (nb !== null && isFinite(nb)) ? Math.max(nb, 0) : null;
+      if (loopA !== null && loopB !== null && loopB <= loopA) { loopB = null; }
+      sync();
+    },
+    clearLoop() { loopA = null; loopB = null; sync(); },
+    selectAudioTrack(i) {
+      try {
+        if (typeof el.audioTracks === 'undefined' || !el.audioTracks) { return; }
+        var n = Number(i);
+        if (!isFinite(n)) { return; }
+        n = Math.round(n);
+        for (var k = 0; k < el.audioTracks.length; k++) {
+          el.audioTracks[k].enabled = (k === n);
+        }
+      } catch (e) {}
+      sync();
+    },
+    setSubtitles(enabled) {
+      subEnabled = !!enabled;
+      var t = firstTextTrack();
+      if (t) { try { t.mode = subEnabled ? 'showing' : 'hidden'; } catch (e) {} }
+      sync();
+    },
+    setSubOffset(sec) {
+      var n = Number(sec);
+      if (!isFinite(n)) { return; }
+      subOffset = Math.min(Math.max(n, -10), 10);
+      applySubOffset();
+      sync();
+    },
+    setSubSize(pct) {
+      var n = Number(pct);
+      if (!isFinite(n)) { return; }
+      n = Math.round(Math.min(Math.max(n, 50), 300));
+      var st = document.getElementById('wx-sub-style');
+      if (st) { st.textContent = 'video::cue{font-size:' + n + '%;background:rgba(0,0,0,0.75);color:#fff}'; }
+      sync();
+    },
+    setViewportFill(height) {
+      var n = Number(height);
+      var root = document.documentElement;
+      if (isFinite(n) && n > 0) {
+        root.style.setProperty('--wx-fs-height', n + 'px');
+        root.classList.add('wx-fs-fill');
+      } else {
+        root.classList.remove('wx-fs-fill');
+        root.style.removeProperty('--wx-fs-height');
+      }
+    },
+    ready() { return el.readyState >= 1; },
+    state() {
+      return {
+        t: el.currentTime || 0,
+        d: isFinite(el.duration) ? el.duration : 0,
+        paused: el.paused,
+        buffered: bufferedEnd(),
+        error: el.error ? el.error.code : 0,
+        errorMessage: el.error ? (el.error.message || '') : '',
+        vw: el.videoWidth || 0,
+        vt: (el.videoTracks && typeof el.videoTracks.length === 'number') ? el.videoTracks.length : -1,
+        ac: (typeof el.audioTracks !== 'undefined' && el.audioTracks && typeof el.audioTracks.length === 'number') ? el.audioTracks.length : -1,
+        aa: (function () {
+          try {
+            if (typeof el.audioTracks !== 'undefined' && el.audioTracks) {
+              for (var i = 0; i < el.audioTracks.length; i++) {
+                if (el.audioTracks[i].enabled) { return i; }
+              }
+            }
+          } catch (e) {}
+          return -1;
+        })(),
+        vol: el.volume,
+        muted: el.muted,
+        ended: el.ended,
+        rate: el.playbackRate,
+        subs: subMode(),
+        subEnabled: subEnabled,
+        subOffset: subOffset,
+        idle: Date.now() - lastActivity,
+        loopA: loopA,
+        loopB: loopB,
+        esc: escSeq,
+        fs: fsSeq,
+        spd: spdSeq,
+        nxt: nxtSeq,
+        prv: prvSeq,
+        lastKey: lastKey,
+        st: sourceToken,
+        rs: el.readyState || 0
+      };
+    }
+  };
+  ['loadedmetadata', 'durationchange', 'timeupdate', 'play', 'pause',
+   'ended', 'canplay', 'seeking', 'seeked', 'progress', 'volumechange'
+  ].forEach(function (name) { el.addEventListener(name, sync); });
+  el.addEventListener('timeupdate', function () {
+    if (loopA !== null && loopB !== null && el.currentTime >= loopB) {
+      el.currentTime = loopA;
+      sync();
+    }
+  });
+  el.addEventListener('error', sync, true);
+  var pendingClick = null;
+  var fullscreenPostedFromClick = false;
+  var CLICK_DELAY_MS = 500;
+  function cancelPendingClick() {
+    if (pendingClick !== null) {
+      clearTimeout(pendingClick);
+      pendingClick = null;
+    }
+  }
+  function postFullscreen() {
+    fsSeq++;
+    postToHost('vistora-fullscreen');
+  }
+  el.addEventListener('click', function (event) {
+    var detail = event.detail || 1;
+    cancelPendingClick();
+    if (detail % 2 === 0) {
+      fullscreenPostedFromClick = true;
+      postFullscreen();
+      return;
+    }
+    fullscreenPostedFromClick = false;
+    pendingClick = setTimeout(function () {
+      pendingClick = null;
+      togglePlay();
+    }, CLICK_DELAY_MS);
+  });
+  el.addEventListener('dblclick', function () {
+    cancelPendingClick();
+    if (fullscreenPostedFromClick) {
+      fullscreenPostedFromClick = false;
+      return;
+    }
+    postFullscreen();
+  });
+  window.addEventListener('keydown', function (event) {
+    var target = event.target;
+    if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) { return; }
+    lastKey = event.key || '';
+    lastActivity = Date.now();
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      escSeq++;
+      postToHost('vistora-back');
+    } else if ((event.key === 'f' || event.key === 'F') && !event.ctrlKey && !event.metaKey && !event.altKey) {
+      postFullscreen();
+    } else if (event.key === ' ') {
+      event.preventDefault();
+      togglePlay();
+    } else if (event.key === 'ArrowLeft') {
+      seekBy(-10);
+    } else if (event.key === 'ArrowRight') {
+      seekBy(10);
+    } else if (event.key === 'ArrowUp') {
+      adjustVolume(0.1);
+    } else if (event.key === 'ArrowDown') {
+      adjustVolume(-0.1);
+    } else if ((event.key === '<' || event.key === '>' || event.key === ',' || event.key === '.') && !event.ctrlKey && !event.metaKey && !event.altKey) {
+      spdSeq++;
+      postToHost('vistora-speed-cycle');
+    } else if ((event.key === 'n' || event.key === 'N') && !event.ctrlKey && !event.metaKey && !event.altKey) {
+      nxtSeq++;
+      postToHost('vistora-next-episode');
+    } else if ((event.key === 'p' || event.key === 'P') && !event.ctrlKey && !event.metaKey && !event.altKey) {
+      prvSeq++;
+      postToHost('vistora-prev-episode');
+    } else if (event.key >= '1' && event.key <= '9' && !event.ctrlKey && !event.metaKey && !event.altKey) {
+      digitSeek(Number(event.key));
+    } else if (event.key === 'm' || event.key === 'M') {
+      el.muted = !el.muted;
+      sync();
+    }
+  }, true);
+";
+
+const BRIDGE_SCRIPT_SUFFIX: &str = r"  sync();
+})();
+</script>
+</body>
+</html>
+";
+
+const HLS_BOOTSTRAP_PREFIX: &str = r#"  var sourceUrl = ""#;
+
+const HLS_BOOTSTRAP_SUFFIX: &str = r#"";
+  if (window.Hls && window.Hls.isSupported()) {
+    var hls = new window.Hls();
+    hls.loadSource(sourceUrl);
+    hls.attachMedia(el);
+  } else if (el.canPlayType('application/vnd.apple.mpegurl')) {
+    el.src = sourceUrl;
+  }
+"#;
+
+fn is_hls_source(source_url: &str, mime: Option<&str>) -> bool {
+    let by_url = container_extension(source_url).is_some_and(|ext| ext == "m3u8");
+    let by_mime = mime.is_some_and(mime_is_hls);
+    by_url || by_mime
+}
+
+fn mime_is_hls(mime: &str) -> bool {
+    container_extension(mime).is_some_and(|ext| ext == "m3u8")
+}

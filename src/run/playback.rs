@@ -1,5 +1,3 @@
-//! Playback decision: classify the target, resolve streams, play or merge.
-
 use crate::cli::Cli;
 use crate::error::{Error, Result};
 use crate::media::{FormatSpec, is_direct_media, is_existing_path, is_local_host, is_url};
@@ -10,19 +8,13 @@ use std::path::PathBuf;
 use tracing::debug;
 
 use super::setup::heal_outdated;
-use super::temp::create_temp_dir;
-use super::temp::temp_dir;
+use super::temp::TempDirGuard;
 
-/// Where playback will come from.
 #[derive(Debug)]
 pub(super) enum Source {
-    /// A URL or path the player can open directly.
     Direct(String),
-    /// Separate streams that must be muxed first.
     Merge,
 }
-/// Inputs for [`play_inner`], [`play_merged`], and [`super::pipe::pipe`],
-/// bundled so the playback helpers stay within the argument budget.
 #[derive(Clone, Copy)]
 pub(super) struct PlayTarget<'a> {
     pub(super) cli: &'a Cli,
@@ -39,9 +31,6 @@ pub(super) fn play(
     spec: &FormatSpec,
     target: &str,
 ) -> Result<()> {
-    // Own a clone so the auto-heal can swap in a provisioned binary
-    // (see `ensure_ytdlp`) without changing the shared reference that
-    // find/--next thread through their callers.
     let mut ytdlp = ytdlp.clone();
     let input = PlayTarget {
         cli,
@@ -52,10 +41,6 @@ pub(super) fn play(
     };
     play_inner(&mut ytdlp, &input).map(|_position| ())
 }
-/// Play a target, optionally resuming at `start_secs`, returning the
-/// player-reported final position when one was captured (mpv IPC /
-/// vlc RC polling, in direct and `--pipe` mode alike). Formats/
-/// downloads report `None`.
 pub(super) fn play_inner(ytdlp: &mut YtDlp, input: &PlayTarget<'_>) -> Result<Option<u64>> {
     let PlayTarget {
         cli,
@@ -65,13 +50,7 @@ pub(super) fn play_inner(ytdlp: &mut YtDlp, input: &PlayTarget<'_>) -> Result<Op
         start_secs,
     } = *input;
     if cli.list_formats {
-        // No resolved-target gate here, deliberately: a format listing
-        // only prints yt-dlp's format table — it launches/plays
-        // nothing and exposes no playable stream URL to consume.
         super::setup::ensure_ytdlp(cli, ytdlp)?;
-        // Outdated-extractor heal: `formats` classifies that failure
-        // as `YtDlpFailed` with the outdated line as detail; heal once
-        // (never dry-run / custom bin — see `heal_outdated`) and retry.
         return match ytdlp.formats(target) {
             Ok(()) => Ok(None),
             Err(Error::YtDlpFailed { detail }) if crate::ytdlp::is_outdated(&detail) => {
@@ -86,40 +65,24 @@ pub(super) fn play_inner(ytdlp: &mut YtDlp, input: &PlayTarget<'_>) -> Result<Op
     }
 
     if cli.download {
-        // Dry-run only prints the command; requiring the tools it will not
-        // run would make `-n` useless on a machine without them.
         if !cli.dry_run {
             super::setup::ensure_ytdlp(cli, ytdlp)?;
-        }
-        // Best-effort pre-probe gate (see `gate_best_effort_probe`):
-        // the download resolution runs inside yt-dlp and surfaces no
-        // final URL/title to this layer, so probe first and hard-gate
-        // an `Ok` result; a probe failure falls through to the real
-        // download (and its heal-once/live-stderr handling) untouched.
-        // Probe with the merge selector — the one download resolves
-        // with. Dry-run downloads nothing, so it skips the (real,
-        // network-touching) probe entirely.
-        if !cli.dry_run {
             super::moderation::gate_best_effort_probe(
                 cli,
                 ytdlp.probe_with_selector(target, &spec.merge()),
             )?;
         }
         let dir = cli.to.clone().unwrap_or_else(|| PathBuf::from("."));
-        fs::create_dir_all(&dir).map_err(|source| Error::TempDir {
-            path: dir.clone(),
-            source,
-        })?;
-        // Same heal-once pattern as `--list-formats` above: `download`
-        // classifies an outdated failure as `YtDlpFailed` (other
-        // failures keep the generic `YtDlpDownloadFailed`).
+        if !cli.dry_run {
+            fs::create_dir_all(&dir).map_err(|source| Error::TempDir {
+                path: dir.clone(),
+                source,
+            })?;
+        }
         return match ytdlp.download(target, spec, &dir, cli.dry_run) {
             Ok(()) => Ok(None),
             Err(Error::YtDlpFailed { detail }) if crate::ytdlp::is_outdated(&detail) => {
                 if heal_outdated(cli, ytdlp, &detail)? {
-                    // The healed binary may resolve different URLs
-                    // than the (failed) pre-probe saw: re-gate its
-                    // merge-selector probe before downloading.
                     super::moderation::gate_best_effort_probe(
                         cli,
                         ytdlp.probe_with_selector(target, &spec.merge()),
@@ -172,12 +135,17 @@ pub(super) fn play_inner(ytdlp: &mut YtDlp, input: &PlayTarget<'_>) -> Result<Op
             if cli.pipe {
                 return super::pipe::pipe(ytdlp, input);
             }
+            if cli.dry_run {
+                print_merge_play_plan(target);
+                return Ok(None);
+            }
             play_merged(ytdlp, input)
         }
     }
 }
-/// A bare word that is not a URL and not an existing file is treated as a
-/// title, which is what "playr Some Film" should mean.
+fn print_merge_play_plan(target: &str) {
+    println!("play merged download of {target} (would fetch to a temp file and play it)");
+}
 pub(super) fn looks_like_title(target: &str) -> bool {
     !is_url(target)
         && !is_existing_path(target)
@@ -193,20 +161,8 @@ pub(super) fn decide(
     spec: &FormatSpec,
     target: &str,
 ) -> Result<Source> {
-    // An explicit --pipe on a URL target wins over the direct-media
-    // shortcut below: the user asked for the stream to be piped
-    // through yt-dlp (and `--continue --pipe` catalog hits resolve to
-    // direct archive URLs, which would otherwise bypass pipe mode —
-    // and its resume/capture plumbing — entirely).
     if cli.pipe && !cli.no_ytdlp && is_url(target) && !is_existing_path(target) {
         super::setup::ensure_ytdlp(cli, ytdlp)?;
-        // Best-effort pre-probe gate (see `gate_best_effort_probe`):
-        // the streaming producer surfaces no final URL to gate, and
-        // probe-vs-producer TOCTOU remains an accepted residual.
-        // Probe with the merge selector — the one the producer
-        // streams — not the progressive-first probe selector.
-        // Dry-run plays nothing, so it does not pay a real
-        // extraction just to gate a printout.
         if !cli.dry_run {
             super::moderation::gate_best_effort_probe(
                 cli,
@@ -223,29 +179,13 @@ pub(super) fn decide(
         || is_local_host(target);
 
     if skip_ytdlp {
-        // The target reaches the player (or `--print-url`/serve)
-        // verbatim; re-run the resolved gate on that spelling so this
-        // central point covers the no-probe spellings too (direct
-        // media, local host, `--no-ytdlp`, existing files).
         super::moderation::ensure_resolved_allowed(cli, target, None)?;
         return Ok(Source::Direct(target.to_string()));
     }
 
     super::setup::ensure_ytdlp(cli, ytdlp)?;
 
-    // No second `--pipe` arm here: reaching this point with
-    // `cli.pipe` set is impossible (the early pipe win above already
-    // fired for every URL target that does not skip yt-dlp).
-
     match ytdlp.probe(target, spec) {
-        // Resolutions that surface final URLs to this layer: gate
-        // them before play/`--print-url`/serve can consume them (the
-        // probe API carries no title). Merge URLs are gated too —
-        // every probed URL, since any one of them can be the adult
-        // stream. The merged fetch's unconstrained retry and its
-        // heal retry are re-gated in `fetch_merged`; pipe/download
-        // get a best-effort merge-selector pre-probe gate on their
-        // own paths. Probe-vs-producer TOCTOU remains residual.
         Ok(Probe::Single(url)) => {
             super::moderation::ensure_resolved_allowed(cli, &url, None)?;
             Ok(Source::Direct(url))
@@ -261,14 +201,6 @@ pub(super) fn decide(
         }
     }
 }
-/// Fetch (download + merge) `target` into `dir`, with the
-/// outdated-extractor heal-once retry shared by the merged-play and
-/// merged-serve paths.
-///
-/// # Errors
-///
-/// Propagates the fetch/heal errors from [`YtDlp::fetch`] /
-/// [`heal_outdated`].
 pub(super) fn fetch_merged(
     cli: &Cli,
     ytdlp: &mut YtDlp,
@@ -276,29 +208,16 @@ pub(super) fn fetch_merged(
     target: &str,
     dir: &std::path::Path,
 ) -> Result<PathBuf> {
-    // `decide()` gated the capped probe's URLs, but `fetch()` may
-    // retry once at the unconstrained selector on a capped failure —
-    // different URLs that were never gated. Pre-gate that selector
-    // too (best-effort, like the pipe/download gates) whenever it
-    // differs from the capped merge selector.
     if spec.merge() != spec.merge_unconstrained() {
         super::moderation::gate_best_effort_probe(
             cli,
             ytdlp.probe_with_selector(target, &spec.merge_unconstrained()),
         )?;
     }
-    // Outdated-extractor heal: when yt-dlp reports its extractor is
-    // outdated, force-provision the pinned managed copy, swap it in,
-    // and retry the fetch exactly once (see `heal_outdated`, shared
-    // with the --download/--list-formats/--pipe paths). Probe failures
-    // already fall back to this path.
     match ytdlp.fetch(target, spec, dir) {
         Ok(path) => Ok(path),
         Err(Error::YtDlpFailed { detail }) if crate::ytdlp::is_outdated(&detail) => {
             if heal_outdated(cli, ytdlp, &detail)? {
-                // The healed binary may resolve different URLs than
-                // any probe before it saw: re-gate both selectors
-                // before the retry fetch.
                 super::moderation::gate_best_effort_probe(cli, ytdlp.probe(target, spec))?;
                 if spec.merge() != spec.merge_unconstrained() {
                     super::moderation::gate_best_effort_probe(
@@ -322,14 +241,17 @@ pub(super) fn play_merged(ytdlp: &mut YtDlp, input: &PlayTarget<'_>) -> Result<O
         target,
         start_secs,
     } = *input;
-    let dir = temp_dir();
-    create_temp_dir(&dir)?;
+    if cli.dry_run {
+        print_merge_play_plan(target);
+        return Ok(None);
+    }
+    let dir = TempDirGuard::create(cli.keep)?;
 
-    let media = fetch_merged(cli, ytdlp, spec, target, &dir)?;
+    let media = fetch_merged(cli, ytdlp, spec, target, dir.path())?;
     debug!(path = %media.display(), "merged download ready");
 
     let ipc_socket = Player::default_ipc_socket_path();
-    let result = player.play_from(PlayOptions {
+    player.play_from(PlayOptions {
         target: &media.to_string_lossy(),
         extra: &cli.player_args,
         audio: if cli.audio {
@@ -337,293 +259,12 @@ pub(super) fn play_merged(ytdlp: &mut YtDlp, input: &PlayTarget<'_>) -> Result<O
         } else {
             Audio::WithVideo
         },
-        plan: if cli.dry_run {
-            Plan::Print
-        } else {
-            Plan::Execute
-        },
+        plan: Plan::Execute,
         subtitle: None,
         start_secs,
         ipc_socket: Some(&ipc_socket),
-    });
-
-    if !cli.keep
-        && !cli.dry_run
-        && let Err(error) = fs::remove_dir_all(&dir)
-    {
-        debug!(path = %dir.display(), %error, "could not remove temporary directory");
-    }
-    result
+    })
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn cli(target: &str) -> Cli {
-        use clap::Parser;
-        Cli::parse_from(["playr", target])
-    }
-
-    #[test]
-    fn local_paths_and_direct_media_skip_ytdlp() {
-        let mut ytdlp = YtDlp::new("definitely-not-installed", Vec::new());
-        let spec = FormatSpec::default();
-
-        let source = decide(
-            &cli("https://cdn.example.com/a.mp4"),
-            &mut ytdlp,
-            &spec,
-            "https://cdn.example.com/a.mp4",
-        )
-        .unwrap();
-        assert!(matches!(source, Source::Direct(url) if url.ends_with("a.mp4")));
-
-        let source = decide(
-            &cli("./some/local/file.mkv"),
-            &mut ytdlp,
-            &spec,
-            "./some/local/file.mkv",
-        )
-        .unwrap();
-        assert!(matches!(source, Source::Direct(_)));
-    }
-
-    #[test]
-    fn web_pages_need_ytdlp() {
-        // A non-default binary name: auto-heal must not provision over
-        // an explicitly configured wrapper (see `should_provision`).
-        let mut ytdlp = YtDlp::new("definitely-not-installed", Vec::new());
-        let spec = FormatSpec::default();
-        let error = decide(
-            &cli("https://example.com/watch/1"),
-            &mut ytdlp,
-            &spec,
-            "https://example.com/watch/1",
-        )
-        .unwrap_err();
-        assert!(matches!(error, Error::YtDlpMissing));
-    }
-
-    #[test]
-    fn bare_words_are_titles_but_urls_and_files_are_not() {
-        assert!(looks_like_title("Sintel"));
-        assert!(looks_like_title("night of the living dead"));
-        assert!(!looks_like_title("https://example.com/watch/1"));
-        assert!(!looks_like_title("https://cdn.example.com/a.mp4"));
-        assert!(!looks_like_title("./some/file.mkv"));
-        assert!(!looks_like_title("film.mkv"));
-        assert!(!looks_like_title("Sintel.torrent"));
-    }
-
-    /// Download-branch gate: a fake yt-dlp whose `-g` probe resolves
-    /// to an adult URL must block before the download invocation runs;
-    /// a benign probe falls through to the download. Unix-only (the
-    /// fake is a shell script).
-    #[cfg(unix)]
-    #[test]
-    fn download_branch_gates_adult_probe_before_downloading() {
-        use std::os::unix::fs::PermissionsExt;
-
-        let run_case = |probe_url: &str| -> Result<Option<u64>> {
-            use clap::Parser;
-            let dir = std::env::temp_dir().join(format!(
-                "playr-dl-gate-{}-{}",
-                std::process::id(),
-                probe_url.contains("porn")
-            ));
-            let _ = std::fs::remove_dir_all(&dir);
-            std::fs::create_dir_all(&dir).expect("case dir");
-            let bin = dir.join("fake-ytdlp");
-            std::fs::write(
-                &bin,
-                format!(
-                    "#!/bin/sh\n\
-                     for a in \"$@\"; do if [ \"$a\" = \"-g\" ]; then echo '{probe_url}'; exit 0; fi; done\n\
-                     echo 'downloaded-file.mp4'\n\
-                     exit 0\n"
-                ),
-            )
-            .expect("fake yt-dlp");
-            let mut perms = std::fs::metadata(&bin)
-                .expect("fake metadata")
-                .permissions();
-            perms.set_mode(0o755);
-            std::fs::set_permissions(&bin, perms).expect("chmod fake yt-dlp");
-
-            let out = dir.join("out");
-            let cli = Cli::parse_from([
-                "playr",
-                "--download",
-                "--to",
-                out.to_string_lossy().as_ref(),
-                "https://example.com/watch/1",
-            ]);
-            let player = Player::parse("mpv").expect("player");
-            let mut ytdlp = YtDlp::new(bin.to_string_lossy().into_owned(), Vec::new());
-            let spec = FormatSpec::default();
-            let result = play_inner(
-                &mut ytdlp,
-                &PlayTarget {
-                    cli: &cli,
-                    player: &player,
-                    spec: &spec,
-                    target: "https://example.com/watch/1",
-                    start_secs: None,
-                },
-            );
-            let _ = std::fs::remove_dir_all(&dir);
-            result
-        };
-
-        // Adult probed URL: blocked (exit 3) before download starts.
-        let error = run_case("https://cdn.example.com/media/porn/clip.mp4")
-            .expect_err("adult probe must block the download branch");
-        assert!(
-            matches!(error, Error::ModerationBlocked { .. }),
-            "{error:?}"
-        );
-        assert_eq!(error.exit_code(), std::process::ExitCode::from(3));
-
-        // Benign probed URL: falls through to the real download.
-        run_case("https://cdn.example.com/films/Sintel.mp4")
-            .expect("benign probe must fall through to download");
-    }
-
-    /// Call-site gate proof for `decide()`: a fake yt-dlp whose `-g`
-    /// probe returns two URLs (merge) or one adult URL under `--pipe`
-    /// must hard-fail in `decide()` itself, before any Source is
-    /// returned. Unix-only (shell-script fake).
-    #[cfg(unix)]
-    #[test]
-    fn decide_gates_merge_second_url_and_pipe_adult_probe() {
-        use std::os::unix::fs::PermissionsExt;
-
-        let run_case = |label: &str, pipe: bool, probe_lines: &str| -> Result<Source> {
-            let dir = std::env::temp_dir()
-                .join(format!("playr-decide-gate-{label}-{}", std::process::id()));
-            let _ = std::fs::remove_dir_all(&dir);
-            std::fs::create_dir_all(&dir).expect("case dir");
-            let bin = dir.join("fake-ytdlp");
-            std::fs::write(
-                &bin,
-                format!(
-                    "#!/bin/sh\n\
-                     for a in \"$@\"; do if [ \"$a\" = \"-g\" ]; then printf '%s\\n' {probe_lines}; exit 0; fi; done\n\
-                     exit 0\n"
-                ),
-            )
-            .expect("fake yt-dlp");
-            let mut perms = std::fs::metadata(&bin)
-                .expect("fake metadata")
-                .permissions();
-            perms.set_mode(0o755);
-            std::fs::set_permissions(&bin, perms).expect("chmod fake yt-dlp");
-
-            let mut cli = cli("https://example.com/watch/1");
-            cli.pipe = pipe;
-            let mut ytdlp = YtDlp::new(bin.to_string_lossy().into_owned(), Vec::new());
-            let spec = FormatSpec::default();
-            let result = decide(&cli, &mut ytdlp, &spec, "https://example.com/watch/1");
-            let _ = std::fs::remove_dir_all(&dir);
-            result
-        };
-
-        // Merge probe whose SECOND URL is adult: decide() blocks.
-        let error = run_case(
-            "merge-adult-second",
-            false,
-            "'https://cdn.example.com/films/Sintel-video.mp4' 'https://cdn.example.com/media/porn/audio.m4a'",
-        )
-        .expect_err("adult second merge URL must block in decide()");
-        assert!(
-            matches!(error, Error::ModerationBlocked { .. }),
-            "{error:?}"
-        );
-        assert_eq!(error.exit_code(), std::process::ExitCode::from(3));
-
-        // Benign merge probe falls through to a merge source.
-        let source = run_case(
-            "merge-benign",
-            false,
-            "'https://cdn.example.com/films/Sintel-video.mp4' 'https://cdn.example.com/films/Sintel-audio.m4a'",
-        )
-        .expect("benign merge probe must pass decide()");
-        assert!(matches!(source, Source::Merge));
-
-        // Pipe probe resolving to an adult URL: decide() blocks
-        // before the streaming producer would ever spawn.
-        let error = run_case(
-            "pipe-adult",
-            true,
-            "'https://cdn.example.com/media/porn/clip.mp4'",
-        )
-        .expect_err("adult pipe probe must block in decide()");
-        assert!(
-            matches!(error, Error::ModerationBlocked { .. }),
-            "{error:?}"
-        );
-
-        // Benign pipe probe falls through to a merge source.
-        let source = run_case(
-            "pipe-benign",
-            true,
-            "'https://cdn.example.com/films/Sintel-video.mp4' 'https://cdn.example.com/films/Sintel-audio.m4a'",
-        )
-        .expect("benign pipe probe must pass decide()");
-        assert!(matches!(source, Source::Merge));
-    }
-
-    /// Dry-run downloads nothing, so it must not pay a real `-g`
-    /// extraction (and must not block) even when the probe would
-    /// resolve to an adult URL. Unix-only (shell-script fake).
-    #[cfg(unix)]
-    #[test]
-    fn download_dry_run_skips_the_probe_gate() {
-        use clap::Parser;
-        use std::os::unix::fs::PermissionsExt;
-
-        let dir = std::env::temp_dir().join(format!("playr-dl-dryrun-gate-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).expect("case dir");
-        let bin = dir.join("fake-ytdlp");
-        std::fs::write(
-            &bin,
-            "#!/bin/sh\n\
-             for a in \"$@\"; do if [ \"$a\" = \"-g\" ]; then echo 'https://cdn.example.com/media/porn/clip.mp4'; exit 0; fi; done\n\
-             echo 'downloaded-file.mp4'\n\
-             exit 0\n",
-        )
-        .expect("fake yt-dlp");
-        let mut perms = std::fs::metadata(&bin)
-            .expect("fake metadata")
-            .permissions();
-        perms.set_mode(0o755);
-        std::fs::set_permissions(&bin, perms).expect("chmod fake yt-dlp");
-
-        let out = dir.join("out");
-        let cli = Cli::parse_from([
-            "playr",
-            "--download",
-            "--dry-run",
-            "--to",
-            out.to_string_lossy().as_ref(),
-            "https://example.com/watch/1",
-        ]);
-        let player = Player::parse("mpv").expect("player");
-        let mut ytdlp = YtDlp::new(bin.to_string_lossy().into_owned(), Vec::new());
-        let spec = FormatSpec::default();
-        let result = play_inner(
-            &mut ytdlp,
-            &PlayTarget {
-                cli: &cli,
-                player: &player,
-                spec: &spec,
-                target: "https://example.com/watch/1",
-                start_secs: None,
-            },
-        );
-        let _ = std::fs::remove_dir_all(&dir);
-        result.expect("dry-run download must skip the probe gate");
-    }
-}
+mod tests;

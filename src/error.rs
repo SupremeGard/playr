@@ -11,7 +11,7 @@ use std::process::ExitCode;
 
 use thiserror::Error;
 
-use crate::{EXIT_FAILURE, EXIT_UNSUPPORTED, EXIT_USAGE};
+use crate::{EXIT_FAILURE, EXIT_UNSUPPORTED, EXIT_USAGE, media_limit};
 
 /// Crate-wide result type.
 pub type Result<T, E = Error> = std::result::Result<T, E>;
@@ -22,7 +22,8 @@ pub type Result<T, E = Error> = std::result::Result<T, E>;
 pub enum Engine {
     /// YTS.
     Yts,
-    /// 1337x Movies.
+    /// 1337x (legacy direct-engine label kept for compatibility/JSON;
+    /// direct 1337x search was removed in favor of Knaben).
     X1337,
     /// Knaben meta-search (aggregates many trackers).
     Knaben,
@@ -105,7 +106,7 @@ pub enum Error {
     },
 
     /// `--next` could not verify a next episode: TVMaze was unreachable,
-    /// does not know the show, or returned no episodes (issue #52).
+    /// does not know the show, or returned no episodes.
     /// Unlike [`Error::SeriesFinished`], nothing confident is known, so
     /// playr refuses to guess `episode + 1`. Like `SeriesFinished` and
     /// `NoMatch`, there is nothing verified to play, so it exits with
@@ -221,7 +222,7 @@ pub enum Error {
 
     /// A title search found nothing playable.
     #[error(
-        "no playable match for \"{0}\" in the local library, Knaben, YTS, 1337x Movies, or the Internet Archive film collection\n  \
+        "no playable match for \"{0}\" in the local library, Knaben, YTS, or the Internet Archive film collection\n  \
          try different words, or pass a URL or a file directly"
     )]
     NoMatch(String),
@@ -247,11 +248,11 @@ pub enum Error {
         detail: String,
     },
 
-    /// No VPN interface is present, so torrent traffic was refused
-    /// before it started (fail-closed). `wanted` describes the
-    /// interface(s) that would have satisfied the gate. This is a
-    /// usage error: no torrent copy can work without a VPN, so `find`
-    /// does not fall through to the next hit.
+    /// No matching VPN interface is present after a completed probe, so
+    /// torrent traffic was refused before it started (fail-closed).
+    /// `wanted` describes the interface(s) that would have satisfied the
+    /// gate. This is a usage error: no torrent copy can work without a
+    /// VPN, so `find` does not fall through to the next hit.
     #[error(
         "VPN is not connected: no {wanted} interface found\n  \
          connect your VPN, pass --vpn-iface <name>, or pass --allow-no-vpn to proceed without one"
@@ -259,6 +260,22 @@ pub enum Error {
     TorrentVpnDown {
         /// Wanted interface name, or the accepted default names.
         wanted: String,
+    },
+
+    /// A matching VPN interface is up, or the VPN route probe itself
+    /// failed, but active egress routes are not verified through a
+    /// matching interface, so torrent traffic was refused before it
+    /// started (fail-closed). `detail` names the route verification or
+    /// probe failure. This is a usage error: no torrent copy can work
+    /// without protected traffic, so `find` does not fall through to the
+    /// next hit.
+    #[error(
+        "VPN is not protecting traffic: {detail}\n  \
+         connect your VPN and make it the default route, pass --vpn-iface <name>, or pass --allow-no-vpn to proceed without one"
+    )]
+    TorrentVpnNotRouted {
+        /// Why active egress route verification failed.
+        detail: String,
     },
 
     /// No peer served the torrent metadata within the timeout: the
@@ -272,8 +289,48 @@ pub enum Error {
     #[error("torrent failed: no playable video file in this torrent")]
     TorrentNoPlayableFile,
 
+    /// The selected remote video file exceeds the per-file streaming
+    /// size cap (torrent, archive, or direct-URL remux). A copy failure,
+    /// not a usage error, so fallback loops can try the next hit. The
+    /// fields are the reported file name/label, its size, and the cap in
+    /// force when checked.
+    #[error(
+        "video file \"{file}\" is too large: {} exceeds the {} typical 4-hour streaming limit",
+        media_limit::format_size_both(*bytes),
+        media_limit::format_limit(*limit_bytes)
+    )]
+    RemoteVideoTooLarge {
+        /// File name or display label of the oversized video.
+        file: String,
+        /// Chosen file size in bytes.
+        bytes: u64,
+        /// Maximum allowed size in bytes for one selected remote video.
+        limit_bytes: u64,
+    },
+
+    /// Not enough free disk space for the selected media payload and
+    /// headroom: the session filesystem for embedded-torrent writes
+    /// (selected video plus chosen subtitle, if any) or the temp
+    /// filesystem for a complete remux output. A copy failure, not a
+    /// usage error, so fallback loops can try the next hit.
+    #[error(
+        "not enough disk space in {}: needed {}, available {}",
+        path.display(),
+        media_limit::format_size_both(*required_bytes),
+        media_limit::format_size_both(*available_bytes)
+    )]
+    InsufficientDiskSpace {
+        /// Directory whose filesystem was checked.
+        path: PathBuf,
+        /// Bytes needed for the selected payload and headroom.
+        required_bytes: u64,
+        /// Bytes available to the current user at check time.
+        available_bytes: u64,
+    },
+
     /// `--torrent-file` matched no playable video file in the torrent
-    /// (it matched nothing, or only non-video files). A copy failure,
+    /// (it matched nothing, or only non-video files), or the requested
+    /// season/episode coordinates matched no video file. A copy failure,
     /// not a usage error, so `find` falls through to the next hit.
     #[error("torrent failed: no file matching \"{hint}\" in this torrent")]
     TorrentFileNotFound {
@@ -348,17 +405,40 @@ pub enum Error {
         detail: String,
     },
 
+    /// Another playr process is using the same state directory.
+    #[error("another playr process is using this state directory (lock file {path})")]
+    StateInUse {
+        /// Lock file held by the other process.
+        path: PathBuf,
+    },
+
     /// Wrapper for I/O failures around subprocesses and files.
     #[error(transparent)]
     Io(#[from] std::io::Error),
 }
 
+impl From<crate::state_lock::StateLockError> for Error {
+    fn from(error: crate::state_lock::StateLockError) -> Self {
+        match error {
+            crate::state_lock::StateLockError::Busy { path } => Self::StateInUse { path },
+            crate::state_lock::StateLockError::Io { path, source } => {
+                Self::Io(std::io::Error::new(
+                    source.kind(),
+                    format!("state lock {}: {source}", path.display()),
+                ))
+            }
+        }
+    }
+}
+
 impl Error {
     /// Process exit code for this error.
     ///
-    /// `0` is success, `1` a runtime failure, `2` bad usage, and `3` a target
-    /// yt-dlp has no extractor for. Scripts can branch on these without
-    /// parsing messages.
+    /// `0` is success, `1` a runtime failure, `2` bad usage, and `3` an
+    /// unsupported target with nothing verified to play ([`Error::Unsupported`],
+    /// [`Error::NoMatch`], [`Error::SeriesFinished`],
+    /// [`Error::NoVerifiedNextEpisode`], [`Error::ModerationBlocked`]).
+    /// Scripts can branch on these without parsing messages.
     pub fn exit_code(&self) -> ExitCode {
         let code = match self {
             Self::EmptyPlayer
@@ -370,6 +450,7 @@ impl Error {
             | Self::StreamNeedsMerge
             | Self::NoWatchHistory
             | Self::TorrentVpnDown { .. }
+            | Self::TorrentVpnNotRouted { .. }
             | Self::BackupInvalid { .. }
             | Self::InvalidHeight { .. } => EXIT_USAGE,
             Self::Unsupported { .. }
@@ -397,6 +478,7 @@ impl Error {
                 | Self::StreamNeedsMerge
                 | Self::NoWatchHistory
                 | Self::TorrentVpnDown { .. }
+                | Self::TorrentVpnNotRouted { .. }
                 | Self::BackupInvalid { .. }
                 | Self::InvalidHeight { .. }
         )
@@ -404,211 +486,4 @@ impl Error {
 }
 
 #[cfg(test)]
-mod tests {
-    use std::error::Error as _;
-
-    use super::*;
-
-    #[test]
-    fn search_json_keeps_the_parse_error_as_source() {
-        let source: serde_json::Error =
-            serde_json::from_str::<serde_json::Value>("{").expect_err("invalid JSON");
-        let error = Error::SearchJson {
-            service: "archive.org",
-            source,
-        };
-        // Same message and exit code the old stringified Search carried.
-        assert!(
-            error
-                .to_string()
-                .starts_with("search failed: unreadable response from archive.org: "),
-            "{error}"
-        );
-        assert!(error.source().is_some());
-        assert_eq!(error.exit_code(), ExitCode::from(EXIT_FAILURE));
-    }
-
-    #[test]
-    #[expect(
-        clippy::too_many_lines,
-        reason = "table-driven Display/exit-code pin covering every structured variant"
-    )]
-    fn structured_variants_preserve_messages_and_exit_codes() {
-        let cases: [(Error, &str, u8); 21] = [
-            (Error::EmptyPlayer, "--player is empty", EXIT_USAGE),
-            (
-                Error::NothingToPlay,
-                "nothing to play\n  give a URL, a file, or a title: playr \"film title\"",
-                EXIT_USAGE,
-            ),
-            (
-                Error::MagnetFlagsUnsupported,
-                "--print-url, --list-formats and --download are not supported for magnet links\n  \
-                 play the magnet instead, or use find --list to browse torrent matches",
-                EXIT_USAGE,
-            ),
-            (
-                Error::TorrentVpnDown {
-                    wanted: "tun0".to_string(),
-                },
-                "VPN is not connected: no tun0 interface found\n  \
-                 connect your VPN, pass --vpn-iface <name>, or pass --allow-no-vpn to proceed without one",
-                EXIT_USAGE,
-            ),
-            (
-                Error::InvalidPick { pick: 0 },
-                "--pick 0 is not a valid match number",
-                EXIT_USAGE,
-            ),
-            (
-                Error::PickOutOfRange {
-                    pick: 9,
-                    available: 2,
-                },
-                "--pick 9: only 2 match(es) found; try --list",
-                EXIT_USAGE,
-            ),
-            (
-                Error::SubtitlePickOutOfRange {
-                    pick: 9,
-                    available: 2,
-                },
-                "--sub-pick 9: only 2 subtitle(s) found",
-                EXIT_USAGE,
-            ),
-            (
-                Error::StreamNeedsMerge,
-                "this stream needs video+audio merging, so it has no single URL",
-                EXIT_USAGE,
-            ),
-            (
-                Error::InvalidHeight {
-                    value: "99999".to_string(),
-                },
-                "invalid quality height \"99999\": expected 144..=4320 (e.g. 720, 1080, 2160)",
-                EXIT_USAGE,
-            ),
-            (
-                Error::YtDlpFailed {
-                    detail: "boom".to_string(),
-                },
-                "yt-dlp failed: boom",
-                EXIT_FAILURE,
-            ),
-            (
-                Error::YtDlpNoUrl,
-                "yt-dlp failed: yt-dlp returned no URL",
-                EXIT_FAILURE,
-            ),
-            (
-                Error::YtDlpFormatsFailed,
-                "yt-dlp failed: format listing failed",
-                EXIT_FAILURE,
-            ),
-            (
-                Error::YtDlpDownloadFailed,
-                "yt-dlp failed: download failed",
-                EXIT_FAILURE,
-            ),
-            (
-                Error::YtDlpStreamCapture,
-                "yt-dlp failed: cannot capture yt-dlp output",
-                EXIT_FAILURE,
-            ),
-            (
-                Error::SearchNoResultList,
-                "search failed: archive.org returned no result list",
-                EXIT_FAILURE,
-            ),
-            (
-                Error::NoMagnetOnPage {
-                    engine: Engine::X1337,
-                    url: "https://1337x.to/torrent/1/x/".to_string(),
-                },
-                "search failed: no magnet link found on the 1337x page https://1337x.to/torrent/1/x/",
-                EXIT_FAILURE,
-            ),
-            (
-                Error::TorrentFailed {
-                    detail: "boom".to_string(),
-                },
-                "torrent failed: boom",
-                EXIT_FAILURE,
-            ),
-            (
-                Error::TorrentFileNotFound {
-                    hint: "S01E03".to_string(),
-                },
-                "torrent failed: no file matching \"S01E03\" in this torrent",
-                EXIT_FAILURE,
-            ),
-            (
-                Error::BackupInvalid {
-                    detail: "version 2 is not supported (expected 1)".to_string(),
-                },
-                "invalid backup file: version 2 is not supported (expected 1)",
-                EXIT_USAGE,
-            ),
-            (
-                Error::ModerationBlocked {
-                    detail: "\"Hot.Porn.Stars.XXX.2023\"".to_string(),
-                },
-                "blocked by adult-content filter: \"Hot.Porn.Stars.XXX.2023\"\n  \
-                 strict family-safe mode does not allow this title",
-                EXIT_UNSUPPORTED,
-            ),
-            (
-                Error::NoVerifiedNextEpisode {
-                    title: "Dark".to_string(),
-                    season: 1,
-                    episode: 2,
-                },
-                "no verified next episode for \"Dark\" after S01E02\n  \
-                 TVMaze did not provide a verified episode list for this series; \
-                 playr does not guess episode numbers",
-                EXIT_UNSUPPORTED,
-            ),
-        ];
-        for (error, message, code) in cases {
-            assert_eq!(error.to_string(), message, "{error:?}");
-            assert_eq!(error.exit_code(), ExitCode::from(code), "{error:?}");
-            assert_eq!(error.is_usage(), code == EXIT_USAGE, "{error:?}");
-        }
-        assert_eq!(
-            Error::TorrentMetadataTimeout.to_string(),
-            "torrent failed: timed out waiting for torrent metadata (no peer served it; the copy may be dead)"
-        );
-        assert!(
-            Error::TorrentVpnDown {
-                wanted: "wg0".to_string()
-            }
-            .is_usage()
-        );
-        assert_eq!(
-            Error::NoWatchHistory.to_string(),
-            "no watched episode to continue from\n  play a series episode first (e.g. playr \"show s01e01\")"
-        );
-        assert!(Error::NoWatchHistory.is_usage());
-        assert_eq!(
-            Error::SeriesFinished {
-                title: "Dark".to_string(),
-                season: 3,
-                episode: 8,
-            }
-            .to_string(),
-            "no next episode after \"Dark\" S03E08 (the series has ended)"
-        );
-        assert!(
-            !Error::SeriesFinished {
-                title: "Dark".to_string(),
-                season: 3,
-                episode: 8,
-            }
-            .is_usage()
-        );
-        assert_eq!(
-            Error::NoWatchHistory.exit_code(),
-            ExitCode::from(EXIT_USAGE)
-        );
-    }
-}
+mod tests;

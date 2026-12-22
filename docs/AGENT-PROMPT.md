@@ -14,7 +14,7 @@ It has 5 parts:
 
 # 1. HOW YOU MUST WORK
 
-You are a senior Rust engineer working in a single-crate repo: `playr` (CLI/library) plus `Vistora` (GPUI desktop front-end). Work like a careful pair programmer.
+You are a senior Rust engineer working in a Cargo workspace repo: the root `playr` package (CLI/library) plus the `crates/playr-vistora` member (Vistora GPUI desktop front-end). Work like a careful pair programmer.
 
 1. **Read first.** Open the relevant code and summarize what you found in 5-10 lines. If it contradicts this file, say so.
 2. **Plan first.** Post a short numbered plan (files, tests, risks). Wait for my "go" before starting each Phase.
@@ -31,20 +31,20 @@ You are a senior Rust engineer working in a single-crate repo: `playr` (CLI/libr
 
 ## Facts
 
-- Single crate `playr`, MSRV 1.100, edition 2024.
-- Features: `default = ["embedded-torrent"]`; opt-in `vistora`, `vistora-tests` (the sole GUI, since the frozen egui front-end was removed in #88). Default `cargo tree` must never contain GUI deps.
+- Workspace: root `playr` package (CLI/library, default workspace member) plus `crates/playr-vistora`; MSRV 1.100, edition 2024.
+- Features: root `default = ["embedded-torrent"]` and non-GUI `frontend-api` for the documented `playr::backend` facade APIs used by external frontends; member `vistora-tests` gates `gpui-kit/test-support` and the headless test API. Vistora is the sole GUI (the frozen egui front-end was removed in #88). Default root `cargo tree` must never contain GUI deps; GPUI/WebView/PIN deps live only in the member manifest.
 - Vistora uses GPUI via `gpui-kit =0.13.0` (pinned, pre-release) and an embedded WebView player (wry). Linux forces X11/XWayland.
-- Layout: pages are presentational; backend work lives in `src/vistora/services/*`; decisions are pure functions.
+- Layout: pages are presentational; backend work lives in `crates/playr-vistora/src/services/*` through `playr::backend`; decisions are pure functions.
 - Key files:
-  - `src/vistora/app.rs` (`VistoraView` shell; production size is ratcheted in `size-budget.toml` under #126 — keep changes minimal and move logic into helpers/services; do NOT make it bigger)
-  - `src/vistora/pages/*`, `src/vistora/components/*`, `src/vistora/theme.rs`,
-    `src/vistora/state/` (extracted `*_state.rs` cluster controllers)
-  - Services are grouped into capability folders under `src/vistora/services/` (`catalog/`, `library/`, `metadata/`, `personalization/`, `playback/`, `profile/`, `system/`), with compatibility aliases in `services/mod.rs`; key paths include:
-    - `src/vistora/services/personalization/{history_service,stats_service,watchlist_service,collections_service}.rs`
-    - `src/vistora/services/catalog/search_recents.rs`
-    - `src/vistora/services/metadata/artwork_service.rs` and `src/vistora/services/metadata/metadata_service/` (folder module)
-    - `src/vistora/services/library/library_service/` (folder module; its `index.rs` is re-exported as `services::library_index`)
-  - `src/release.rs` (`release::parse`)
+  - `crates/playr-vistora/src/app.rs` (`VistoraView` shell; production size is ratcheted in `size-budget.toml` under #126 — keep changes minimal and move logic into helpers/services; do NOT make it bigger)
+  - `crates/playr-vistora/src/pages/*`, `crates/playr-vistora/src/components/*`, `crates/playr-vistora/src/theme.rs`,
+    `crates/playr-vistora/src/state/` (extracted `*_state.rs` cluster controllers)
+  - Services are grouped into capability folders under `crates/playr-vistora/src/services/` (`catalog/`, `library/`, `metadata/`, `personalization/`, `playback/`, `profile/`, `system/`), with compatibility aliases in `services/mod.rs`; key paths include:
+    - `crates/playr-vistora/src/services/personalization/{history_service,stats_service,watchlist_service,collections_service}.rs`
+    - `crates/playr-vistora/src/services/catalog/search_recents.rs`
+    - `crates/playr-vistora/src/services/metadata/artwork_service.rs` and `crates/playr-vistora/src/services/metadata/metadata_service/` (folder module)
+    - `crates/playr-vistora/src/services/library/library_service/` (folder module; index lives at `library_service::index`)
+  - `src/release.rs` (`release::parse`, re-exported to the member through `playr::backend::release`)
 - JSON state is hand-built via `from_json_value` and sanitizers, written atomically (O_EXCL temp + rename). Corrupt files are quarantined.
 
 ## Guarantees (never weaken, never bypass)
@@ -197,10 +197,12 @@ Fix: container padding; fixed 2:3 poster ratio, top-anchored cover.
 **Phase A is done when:**
 
 - Every item has a test written first.
-- These all pass, for default features and for `--features vistora-tests`:
-  - `cargo fmt --check`
+- These all pass, for default root features and for the member `vistora-tests` feature:
+  - `cargo fmt --all -- --check`
   - `cargo clippy --all-targets --locked -- -D warnings`
+  - `cargo clippy -p playr-vistora --features vistora-tests --all-targets --locked -- -D warnings`
   - `cargo test --locked`
+  - `cargo test -p playr-vistora --features vistora-tests --lib --locked`
 - CHANGELOG is updated.
 - I have a manual test script: play 2 minutes, close, `play_count == 1`; type a long title without Enter, recents unchanged.
 
@@ -225,7 +227,7 @@ Prototype Home + Player only in an opt-in webview front-end (Tauri v2 candidate)
 
 ## Out of scope
 
-Sync, new torrent engines, any weakening of section 2, a workspace split, rewriting stored history.
+Sync, new torrent engines, any weakening of section 2, further workspace splits, rewriting stored history.
 
 ---
 

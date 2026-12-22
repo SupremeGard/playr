@@ -16,10 +16,6 @@ use tracing_subscriber::EnvFilter;
 )]
 fn main() -> ExitCode {
     reset_sigpipe();
-    // ureq is built with rustls-no-provider: it needs a process-wide
-    // crypto provider. Install ring (the same backend librqbit's
-    // reqwest uses) before anything does TLS; an already-installed
-    // provider is fine to keep.
     let _ = rustls::crypto::ring::default_provider().install_default();
     let cli = Cli::parse();
     init_logging(cli.verbose);
@@ -33,12 +29,6 @@ fn main() -> ExitCode {
     }
 }
 
-/// Restore the default SIGPIPE disposition.
-///
-/// Rust's runtime ignores SIGPIPE, so writes to a closed pipe (`playr …
-/// | head`) panic with `failed printing to stdout: Broken pipe` instead
-/// of exiting quietly like other Unix filters. Resetting to `SIG_DFL`
-/// restores the conventional behaviour; the library is unaffected.
 #[expect(
     unsafe_code,
     reason = "signal() disposition reset is the standard SIGPIPE remedy; SIG_DFL is a trivially safe handler"
@@ -47,17 +37,10 @@ fn reset_sigpipe() {
     #[cfg(unix)]
     unsafe {
         // SAFETY: SIG_DFL is the default signal disposition (no handler
-        // code runs), and signal() with it cannot create UB regardless
-        // of process state.
         libc::signal(libc::SIGPIPE, libc::SIG_DFL);
     }
 }
 
-/// Install the global `tracing` subscriber on stderr.
-///
-/// Quiet (warn) unless `-v`/`-vv` is given or `PLAYR_LOG` sets a filter.
-/// This lives in the binary, not the library, so embedding the library
-/// never fights over the process-global subscriber (`obs-library-facade`).
 fn init_logging(verbose: u8) {
     let level = match verbose {
         0 => "warn",

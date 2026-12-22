@@ -102,9 +102,18 @@ for local files, runtime MEDIA_ERR classification, audio-but-no-video
 detection. Genuine unsupported media → offer page with exact reason, never a
 silent VLC launch; temporary errors → Retry. Fallback launch is explicit-click
 only, preserves position (`--start-time=` VLC / `--start=` mpv), duplicate-launch
-guarded. Local H.264+AAC MKV/TS copy-remuxed (ffmpeg `-c copy -dn`, faststart
-MP4, tracked temp cleanup); torrent MKVs are NOT remuxed (next-hit preference,
-then VLC offer). Keyboard: space/K, arrows, F, M; page-side JS handling + IPC/
+guarded. Local, direct-URL, and torrent-served `.mkv`/`.ts` streams are
+prepared in the background: H.264 MKV keeps the copy path (faststart MP4 for
+local files, progressive H.264/AAC fragmented MP4 for remote/torrent), with
+AAC/MP3 audio copied or AC3/EAC3/DTS downmixed to stereo AAC; AV1/VP9
+(including 4K 10-bit HDR AV1) stream progressively as 1080p H.264/AAC
+fragmented MP4 over an authenticated loopback-only chunked server using a
+runtime-selected backend (dedicated NVIDIA NVENC GPU 0 when its probe
+succeeds, else CPU `libx264 ultrafast`); HEVC/other video falls back to complete
+1080p-capped H.264/AAC transcode under a 5-minute deadline. Duration-unknown
+live streams show elapsed time only and disable seek. Prompt ffmpeg/stream
+cancellation on close/supersede, tracked temp cleanup, and explicit fallback
+when ffmpeg fails/times out or the container is external-only. Keyboard: space/K, arrows, F, M; page-side JS handling + IPC/
 polling counters (600ms debounce) + GPUI focus reclaim. **Esc only exits
 fullscreen, never closes the player**; Back returns to the origin page
 (recorded at play start). Fullscreen hides all chrome; transport auto-hides
@@ -203,9 +212,20 @@ Work style: small TDD slices (RED→GREEN), atomic commits, adversarial review
 for security-sensitive changes, measure-before/after for perf work.
 
 ## Known limitations (honest)
-- Torrent-served MKVs aren't remuxed for integrated playback (next-hit/VLC offer);
-  only local H.264/AAC copy-remux. HEVC/EAC3 needs external VLC (and this
-  machine's WebKitGTK has no HEVC GStreamer decoders installed).
+- MKV/TS progressive playback avoids full-file buffering for AV1/VP9:
+  `libdav1d` decode + 1080p H.264/AAC fragmented MP4 over an authenticated
+  loopback server, encoded by dedicated NVIDIA NVENC GPU 0 when the bounded
+  probe succeeds and otherwise CPU `libx264 ultrafast` (HDR10/HLG tone-mapped
+  to SDR `yuv420p`; AC3/EAC3/DTS to stereo AAC). H.264 MKV local files still
+  prepare a complete faststart MP4 copy before playback starts, and remote/
+  torrent H.264 MKV uses progressive copy fMP4; HEVC/other video-to-H.264 is
+  capped at 1080p, CPU-intensive and bounded by a 5-minute deadline before the
+  external offer. Local copy prep reads the whole source and writes full-size
+  temp output (disk-heavy; slow torrents take transfer time); cancellation
+  kills ffmpeg/the stream server when Back/new play supersedes. Chunked
+  progressive streams report unknown duration (elapsed-only UI, seek
+  disabled), and WebKitGTK HEVC/hardware decode remains version/machine-
+  dependent.
 - Integrated HLS uses CDN hls.js on a file:// page;
   WebKitGTK MSE `sourceopen` does not fire for opaque file origins, so direct
   HLS may stall integrated on Linux — external VLC handles HLS fine.

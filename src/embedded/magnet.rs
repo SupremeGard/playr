@@ -1,26 +1,20 @@
-//! Magnet link parsing and BitTorrent v1 infohash validation.
-//!
-//! Offline validation and display-name extraction used before any torrent
-//! session is created; see [`parse_magnet`].
-
 use crate::error::{Error, Result};
 
-/// The bits of a magnet a caller needs before any torrent is added.
+/// Parsed magnet link.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct ParsedMagnet {
-    /// Infohash string, used to name the session directory.
+pub struct ParsedMagnet {
+    /// BitTorrent v1 infohash.
     pub infohash: String,
-    /// Display name (`dn=`) when the magnet carries one.
+    /// Display name from the `dn` parameter, when present.
     pub name: Option<String>,
 }
 
-/// Parse and validate a magnet link offline (no network, no session).
+/// Parse a magnet link into its infohash and optional display name.
 ///
 /// # Errors
 ///
-/// Returns [`Error::InvalidMagnet`] when the link does not parse or
-/// carries no BitTorrent v1 infohash.
-pub(crate) fn parse_magnet(magnet: &str) -> Result<ParsedMagnet> {
+/// Returns [`Error::InvalidMagnet`] when the link has no usable v1 infohash.
+pub fn parse_magnet(magnet: &str) -> Result<ParsedMagnet> {
     #[cfg(feature = "embedded-torrent")]
     {
         let parsed = librqbit::Magnet::parse(magnet).map_err(|e| Error::InvalidMagnet {
@@ -39,10 +33,6 @@ pub(crate) fn parse_magnet(magnet: &str) -> Result<ParsedMagnet> {
     }
     #[cfg(not(feature = "embedded-torrent"))]
     {
-        // Without the engine there is no parser to borrow; validate
-        // the infohash shape (40 hex or 32 base32) and decode `dn=`
-        // the way the real parser does, because playback is refused
-        // with `EmbeddedTorrentDisabled` before anything is added.
         let hash = magnet
             .split("xt=urn:btih:")
             .nth(1)
@@ -106,7 +96,6 @@ mod tests {
             parse_magnet("magnet:?xt=urn:btih:a779fa758f2229586eebc2e5960eb32fe5659596&dn=Sintel")
                 .expect("valid magnet");
         assert_eq!(parsed.infohash, "a779fa758f2229586eebc2e5960eb32fe5659596");
-        #[cfg(feature = "embedded-torrent")]
         assert_eq!(parsed.name.as_deref(), Some("Sintel"));
 
         let invalid = parse_magnet("magnet:?xt=urn:btih:deadbeef");

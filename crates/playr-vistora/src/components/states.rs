@@ -1,0 +1,160 @@
+use gpui_kit::assets::IconName;
+use gpui_kit::base::StyledExt as _;
+use gpui_kit::base::{h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Icon};
+use gpui_kit::{AnyElement, App, IntoElement, ParentElement as _, Styled as _, div, rems};
+
+use crate::components::controls::{panel, skeleton};
+use crate::theme::{FONT_DISPLAY, PANEL_PADDING_REMS, RADIUS_CARD_REMS};
+
+pub(crate) fn loading_state(what: &str, cx: &mut App) -> impl IntoElement {
+    v_flex()
+        .gap_3()
+        .p(rems(PANEL_PADDING_REMS))
+        .items_center()
+        .child(
+            v_flex()
+                .gap_2()
+                .w_full()
+                .child(skeleton(cx).h(rems(1.25)).w(rems(18.)))
+                .child(skeleton(cx).h(rems(1.25)).w(rems(12.))),
+        )
+        .child(
+            div()
+                .text_sm()
+                .text_color(cx.theme().muted_foreground)
+                .child(format!("Loading {what}…")),
+        )
+}
+
+pub(crate) const EPISODE_CARD_WIDE_REMS: f32 = 16.875;
+pub(crate) const EPISODE_CARD_NARROW_REMS: f32 = 13.5;
+pub(crate) const SKELETON_POSTER_WIDE_REMS: f32 = 11.875;
+pub(crate) const SKELETON_POSTER_NARROW_REMS: f32 = 8.75;
+pub(crate) const SKELETON_WIDE_COUNT: usize = 4;
+pub(crate) const SKELETON_NARROW_COUNT: usize = 2;
+
+#[must_use]
+pub(crate) const fn skeleton_dims(narrow: bool) -> (usize, f32) {
+    if narrow {
+        (SKELETON_NARROW_COUNT, SKELETON_POSTER_NARROW_REMS)
+    } else {
+        (SKELETON_WIDE_COUNT, SKELETON_POSTER_WIDE_REMS)
+    }
+}
+
+#[must_use]
+pub(crate) const fn episode_card_width_rems(narrow: bool) -> f32 {
+    if narrow {
+        EPISODE_CARD_NARROW_REMS
+    } else {
+        EPISODE_CARD_WIDE_REMS
+    }
+}
+
+pub(crate) fn skeleton_row(
+    title: &str,
+    count: usize,
+    card_width_rems: f32,
+    cx: &mut App,
+) -> impl IntoElement {
+    v_flex()
+        .gap_3()
+        .child(
+            div()
+                .font_family(FONT_DISPLAY)
+                .text_size(rems(1.375))
+                .font_bold()
+                .text_color(cx.theme().foreground)
+                .child(title.to_string()),
+        )
+        .child(
+            div()
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .child("Loading…"),
+        )
+        .child(h_flex().gap_3().children((0..count).map(|_| {
+            skeleton(cx)
+                .w(gpui_kit::rems(card_width_rems))
+                .h(rems(card_width_rems * 1.5))
+                .flex_shrink_0()
+                .rounded(rems(RADIUS_CARD_REMS))
+                .into_any_element()
+        })))
+}
+
+fn empty_panel(
+    title: &str,
+    body: &str,
+    icon: Option<IconName>,
+    action: Option<AnyElement>,
+    cx: &mut App,
+) -> impl IntoElement {
+    let mut empty = panel(cx).gap_2().p_8().items_center().text_center();
+    if let Some(icon) = icon {
+        empty = empty.child(Icon::new(icon).size_8().text_color(cx.theme().primary));
+    }
+    empty = empty
+        .child(
+            div()
+                .font_family(FONT_DISPLAY)
+                .text_size(rems(1.25))
+                .font_semibold()
+                .text_color(cx.theme().foreground)
+                .child(title.to_string()),
+        )
+        .child(
+            div()
+                .text_sm()
+                .text_color(cx.theme().muted_foreground)
+                .child(body.to_string()),
+        );
+    if let Some(action) = action {
+        empty = empty.child(h_flex().child(action));
+    }
+    empty
+}
+
+pub(crate) fn empty_state(title: &str, body: &str, cx: &mut App) -> impl IntoElement {
+    empty_panel(title, body, None, None, cx)
+}
+
+pub(crate) fn empty_state_with_icon(
+    title: &str,
+    body: &str,
+    icon: IconName,
+    action: Option<AnyElement>,
+    cx: &mut App,
+) -> impl IntoElement {
+    empty_panel(title, body, Some(icon), action, cx)
+}
+
+pub(crate) fn error_state(message: &str, cx: &mut App) -> impl IntoElement {
+    panel(cx)
+        .gap_2()
+        .items_center()
+        .text_center()
+        .child(
+            div()
+                .font_family(FONT_DISPLAY)
+                .text_size(rems(1.125))
+                .font_semibold()
+                .text_color(cx.theme().danger)
+                .child("Something went wrong"),
+        )
+        .child(
+            div()
+                .text_sm()
+                .text_color(cx.theme().foreground)
+                .child(message.to_string()),
+        )
+        .child(
+            div()
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .child("Nothing was changed. Try again."),
+        )
+}
+
+pub(crate) use crate::state::load_state::LoadState;
