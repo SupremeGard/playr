@@ -2,7 +2,7 @@
 
 playr and VISTORA are licensed under the MIT license. See `LICENSE` for the full text. Copyright (c) 2026 playr contributors.
 
-This file records the project license, direct and transitive Rust dependencies, vendored frontend assets, bundled fonts, and the optional native-player library. It is not legal advice. Versions and license identifiers come from `cargo metadata --locked --format-version 1` for the committed `Cargo.lock`.
+This file records the project license, direct and transitive Rust dependencies, vendored frontend assets, bundled fonts, and the optional native-player library. It is not legal advice. Versions and license identifiers come from `cargo metadata --locked --all-features --format-version 1` for the committed `Cargo.lock`.
 
 ## Direct Rust dependencies
 
@@ -65,7 +65,7 @@ mpv and libmpv are licensed under GPL-2.0-or-later or LGPL-2.1-or-later dependin
 
 ## Transitive Rust dependencies
 
-The table below lists every non-workspace crate in the resolved `Cargo.lock` graph with the license identifier from `cargo metadata --locked --format-version 1`. `scripts/generate_third_party_notices.py` generates the table, and CI runs `python3 scripts/generate_third_party_notices.py --check` to detect drift. `deny.toml` gates the resolved crate licenses with `cargo deny --workspace --all-features check`.
+The table below lists every non-workspace crate in the resolved `Cargo.lock` graph with the license identifier from `cargo metadata --locked --all-features --format-version 1`. `scripts/generate_third_party_notices.py` generates the table, and CI runs `python3 scripts/generate_third_party_notices.py --check` to detect drift. `deny.toml` gates the resolved crate licenses with `cargo deny --workspace --all-features check`.
 
 Full license text files for every transitive SPDX family are not bundled yet. Release-specific libmpv and FFmpeg terms still need review before distribution. Do not treat this file as complete notice coverage for transitive crates.
 
@@ -91,8 +91,10 @@ Full license text files for every transitive SPDX family are not bundled yet. Re
 | aho-corasick | 1.1.5 | Unlicense OR MIT |
 | aligned | 0.4.3 | MIT OR Apache-2.0 |
 | aligned-vec | 0.6.4 | MIT |
+| alloca | 0.4.0 | MIT |
 | allocator-api2 | 0.2.22 | MIT OR Apache-2.0 |
 | android_system_properties | 0.1.7 | MIT OR Apache-2.0 |
+| anes | 0.1.6 | MIT OR Apache-2.0 |
 | annotate-snippets | 0.12.18 | MIT OR Apache-2.0 |
 | anstream | 1.0.1 | MIT OR Apache-2.0 |
 | anstyle | 1.0.15 | MIT OR Apache-2.0 |
@@ -130,6 +132,7 @@ Full license text files for every transitive SPDX family are not bundled yet. Re
 | async-trait | 0.1.92 | MIT OR Apache-2.0 |
 | atk | 0.18.2 | MIT |
 | atk-sys | 0.18.2 | MIT |
+| atomic | 0.5.3 | Apache-2.0/MIT |
 | atomic-waker | 1.1.2 | Apache-2.0 OR MIT |
 | atspi | 0.29.0 | Apache-2.0 OR MIT |
 | atspi-common | 0.13.0 | Apache-2.0 OR MIT |
@@ -176,10 +179,12 @@ Full license text files for every transitive SPDX family are not bundled yet. Re
 | byteorder | 1.5.1 | Unlicense OR MIT |
 | byteorder-lite | 0.1.0 | Unlicense OR MIT |
 | bytes | 1.12.2 | MIT |
+| c-enum | 0.2.3 | MIT OR Apache-2.0 |
 | cairo-rs | 0.18.5 | MIT |
 | cairo-sys-rs | 0.18.2 | MIT |
 | calloop | 0.14.4 | MIT |
 | calloop-wayland-source | 0.4.2 | MIT |
+| cast | 0.3.0 | MIT OR Apache-2.0 |
 | cbc | 0.1.2 | MIT OR Apache-2.0 |
 | cbindgen | 0.28.0 | MPL-2.0 |
 | cc | 1.14.0 | MIT OR Apache-2.0 |
@@ -189,6 +194,9 @@ Full license text files for every transitive SPDX family are not bundled yet. Re
 | cfg_aliases | 0.2.2 | MIT |
 | chacha20 | 0.10.2 | MIT OR Apache-2.0 |
 | chrono | 0.4.46 | MIT OR Apache-2.0 |
+| ciborium | 0.2.2 | Apache-2.0 |
+| ciborium-io | 0.2.2 | Apache-2.0 |
+| ciborium-ll | 0.2.2 | Apache-2.0 |
 | cipher | 0.4.4 | MIT OR Apache-2.0 |
 | clap | 4.6.10 | MIT OR Apache-2.0 |
 | clap_builder | 4.6.10 | MIT OR Apache-2.0 |
@@ -212,6 +220,7 @@ Full license text files for every transitive SPDX family are not bundled yet. Re
 | const-random-macro | 0.1.18 | MIT OR Apache-2.0 |
 | const_panic | 0.2.17 | Zlib |
 | convert_case | 0.10.0 | MIT |
+| convert_case | 0.11.0 | MIT |
 | cookie | 0.18.4 | MIT OR Apache-2.0 |
 | core-foundation | 0.10.1 | MIT OR Apache-2.0 |
 | core-foundation | 0.9.4 | MIT OR Apache-2.0 |
@@ -228,9 +237,12 @@ Full license text files for every transitive SPDX family are not bundled yet. Re
 | cpufeatures | 0.2.17 | MIT OR Apache-2.0 |
 | cpufeatures | 0.3.2 | MIT OR Apache-2.0 |
 | crc32fast | 1.5.6 | MIT OR Apache-2.0 |
+| criterion | 0.8.2 | Apache-2.0 OR MIT |
+| criterion-plot | 0.8.2 | Apache-2.0 OR MIT |
 | crossbeam-channel | 0.5.17 | MIT OR Apache-2.0 |
 | crossbeam-deque | 0.8.8 | MIT OR Apache-2.0 |
 | crossbeam-epoch | 0.9.21 | MIT OR Apache-2.0 |
+| crossbeam-queue | 0.3.14 | MIT OR Apache-2.0 |
 | crossbeam-utils | 0.8.23 | MIT OR Apache-2.0 |
 | crunchy | 0.2.4 | MIT |
 | crypto-common | 0.1.7 | MIT OR Apache-2.0 |
@@ -296,6 +308,7 @@ Full license text files for every transitive SPDX family are not bundled yet. Re
 | field-offset | 0.3.6 | MIT OR Apache-2.0 |
 | filedescriptor | 0.8.3 | MIT |
 | find-msvc-tools | 0.1.18 | MIT OR Apache-2.0 |
+| fixedbitset | 0.5.9 | MIT OR Apache-2.0 |
 | flate2 | 1.1.11 | MIT OR Apache-2.0 |
 | float-cmp | 0.10.0 | MIT |
 | float-cmp | 0.9.0 | MIT |
@@ -320,6 +333,7 @@ Full license text files for every transitive SPDX family are not bundled yet. Re
 | futf | 0.1.5 | MIT / Apache-2.0 |
 | futures | 0.3.34 | MIT OR Apache-2.0 |
 | futures-channel | 0.3.34 | MIT OR Apache-2.0 |
+| futures-concurrency | 7.7.1 | MIT OR Apache-2.0 |
 | futures-core | 0.3.34 | MIT OR Apache-2.0 |
 | futures-executor | 0.3.34 | MIT OR Apache-2.0 |
 | futures-io | 0.3.34 | MIT OR Apache-2.0 |
@@ -375,6 +389,7 @@ Full license text files for every transitive SPDX family are not bundled yet. Re
 | gpui-kit-assets | 0.13.0 | Apache-2.0 |
 | gpui-pre | 0.3.16 | Apache-2.0 |
 | gpui-pre-apple | 0.3.16 | Apache-2.0 |
+| gpui-pre-bench-metrics | 0.3.16 | Apache-2.0 |
 | gpui-pre-d3d11 | 0.3.16 | Apache-2.0 |
 | gpui-pre-derive-refineable | 0.3.16 | Apache-2.0 |
 | gpui-pre-http-client | 0.3.16 | Apache-2.0 |
@@ -465,6 +480,7 @@ Full license text files for every transitive SPDX family are not bundled yet. Re
 | is-wsl | 0.4.0 | MIT |
 | is_terminal_polyfill | 1.70.2 | MIT OR Apache-2.0 |
 | itertools | 0.11.0 | MIT OR Apache-2.0 |
+| itertools | 0.13.0 | MIT OR Apache-2.0 |
 | itertools | 0.14.0 | MIT OR Apache-2.0 |
 | itoa | 1.0.19 | MIT OR Apache-2.0 |
 | javascriptcore-rs | 1.1.2 | MIT |
@@ -616,11 +632,13 @@ Full license text files for every transitive SPDX family are not bundled yet. Re
 | once_cell | 1.21.4 | MIT OR Apache-2.0 |
 | once_cell_polyfill | 1.70.2 | MIT OR Apache-2.0 |
 | oo7 | 0.6.0 | MIT |
+| oorandom | 11.1.5 | MIT |
 | open | 5.4.5 | MIT |
 | openssl-probe | 0.2.2 | MIT OR Apache-2.0 |
 | option-ext | 0.2.0 | MPL-2.0 |
 | ordered-float | 5.5.1 | MIT |
 | ordered-stream | 0.2.0 | MIT OR Apache-2.0 |
+| page_size | 0.6.0 | MIT/Apache-2.0 |
 | pango | 0.18.3 | MIT |
 | pango-sys | 0.18.0 | MIT |
 | parking | 2.2.1 | Apache-2.0 OR MIT |
@@ -633,6 +651,9 @@ Full license text files for every transitive SPDX family are not bundled yet. Re
 | pathfinder_simd | 0.5.7 | MIT OR Apache-2.0 |
 | pbkdf2 | 0.12.2 | MIT OR Apache-2.0 |
 | percent-encoding | 2.3.2 | MIT OR Apache-2.0 |
+| perf-event-data | 0.1.8 | MIT OR Apache-2.0 |
+| perf-event-open-sys2 | 5.0.6 | MIT OR Apache-2.0 |
+| perf-event2 | 0.7.4 | MIT OR Apache-2.0 |
 | phc | 0.6.1 | Apache-2.0 OR MIT |
 | phf | 0.11.3 | MIT |
 | phf | 0.13.1 | MIT |
@@ -653,12 +674,17 @@ Full license text files for every transitive SPDX family are not bundled yet. Re
 | pin-project-lite | 0.2.19 | Apache-2.0 OR MIT |
 | piper | 0.2.5 | MIT OR Apache-2.0 |
 | pkg-config | 0.3.34 | MIT OR Apache-2.0 |
+| plotters | 0.3.7 | MIT |
+| plotters-backend | 0.3.7 | MIT |
+| plotters-svg | 0.3.7 | MIT |
 | png | 0.18.1 | MIT OR Apache-2.0 |
 | polling | 3.12.0 | Apache-2.0 OR MIT |
+| pollster | 0.2.5 | Apache-2.0/MIT |
 | pollster | 0.4.0 | Apache-2.0/MIT |
 | polycool | 0.4.0 | MIT OR Apache-2.0 |
 | portable-atomic | 1.15.0 | Apache-2.0 OR MIT |
 | portable-atomic-util | 0.2.8 | Apache-2.0 OR MIT |
+| postage | 0.5.0 | MIT |
 | potential_utf | 0.1.6 | Unicode-3.0 |
 | powerfmt | 0.2.1 | MIT OR Apache-2.0 |
 | ppv-lite86 | 0.2.21 | MIT OR Apache-2.0 |
@@ -676,6 +702,7 @@ Full license text files for every transitive SPDX family are not bundled yet. Re
 | profiling | 1.0.18 | MIT OR Apache-2.0 |
 | profiling-procmacros | 1.0.18 | MIT OR Apache-2.0 |
 | proptest | 1.12.0 | MIT OR Apache-2.0 |
+| proptest-macro | 0.6.0 | MIT OR Apache-2.0 |
 | pxfm | 0.1.30 | BSD-3-Clause OR Apache-2.0 |
 | qoi | 0.4.1 | MIT/Apache-2.0 |
 | quanta | 0.12.6 | MIT |
@@ -855,6 +882,7 @@ Full license text files for every transitive SPDX family are not bundled yet. Re
 | tiny-skia-path | 0.12.0 | BSD-3-Clause |
 | tinystr | 0.7.6 | Unicode-3.0 |
 | tinystr | 0.8.5 | Unicode-3.0 |
+| tinytemplate | 1.2.1 | Apache-2.0 OR MIT |
 | tinyvec | 1.13.3 | Zlib OR Apache-2.0 OR MIT |
 | tokio | 1.54.2 | MIT |
 | tokio-macros | 2.7.2 | MIT |

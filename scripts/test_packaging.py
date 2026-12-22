@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import tomllib
 import unittest
 import zipfile
 from contextlib import redirect_stderr, redirect_stdout
@@ -553,6 +554,87 @@ class PackagingVerifierTests(unittest.TestCase):
                     self.assertIn(marker, text, relative)
 
 
+class RootPackageContentsTests(unittest.TestCase):
+    def test_root_package_excludes_non_crate_material(self):
+        completed = subprocess.run(
+            [
+                "cargo",
+                "package",
+                "--list",
+                "--locked",
+                "--allow-dirty",
+                "--manifest-path",
+                str(REPO_ROOT / "Cargo.toml"),
+            ],
+            cwd=REPO_ROOT,
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        # --allow-dirty only bypasses the clean-worktree gate; the listed
+        # files still reflect the manifest include rules.
+        members = set(completed.stdout.splitlines())
+        required = {
+            "Cargo.toml",
+            "Cargo.lock",
+            "src/lib.rs",
+            "src/main.rs",
+            "tests/cli.rs",
+            "tests/snapshots/cli__help_output.snap",
+            "README.md",
+            "LICENSE",
+            "THIRD_PARTY_NOTICES.md",
+            "licenses/Apache-2.0.txt",
+            "licenses/Fraunces-OFL.txt",
+            "licenses/Manrope-OFL.txt",
+        }
+        self.assertTrue(required <= members, sorted(required - members))
+        for prefix in (
+            "Design/",
+            "docs/",
+            "tasks/",
+            "reference/",
+            "scripts/",
+            "packaging/",
+            "skills/",
+            "crates/",
+            ".github/",
+            ".agents/",
+        ):
+            with self.subTest(excluded=prefix):
+                self.assertFalse(
+                    any(member.startswith(prefix) for member in members),
+                    prefix,
+                )
+        for name in (
+            "skills-lock.json",
+            "AGENTS.md",
+            "DESIGN.md",
+            "deny.toml",
+            "rustfmt.toml",
+            "size-budget.toml",
+            "CHANGELOG.md",
+        ):
+            with self.subTest(excluded=name):
+                self.assertNotIn(name, members)
+        allowed_generated = {
+            ".cargo_vcs_info.json",
+            "Cargo.lock",
+            "Cargo.toml",
+            "Cargo.toml.orig",
+            "LICENSE",
+            "README.md",
+            "THIRD_PARTY_NOTICES.md",
+        }
+        unexpected = sorted(
+            member
+            for member in members
+            if member not in allowed_generated
+            and not member.startswith(("src/", "tests/", "licenses/"))
+        )
+        self.assertEqual(unexpected, [])
+
+
 class ThirdPartyNoticesGeneratorTests(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()
@@ -721,6 +803,34 @@ class ThirdPartyNoticesGeneratorTests(unittest.TestCase):
         self.assertIn(GENERATOR.END_MARKER, notices)
         for crate in ("librqbit", "wgpu", "wry"):
             self.assertIn(f"| {crate} |", notices)
+
+    def test_generated_table_covers_every_locked_non_workspace_package(self):
+        lockfile = tomllib.loads(
+            (REPO_ROOT / "Cargo.lock").read_text(encoding="utf-8")
+        )
+        locked = {
+            (package["name"], package["version"])
+            for package in lockfile["package"]
+            if "source" in package
+        }
+        notices = (REPO_ROOT / "THIRD_PARTY_NOTICES.md").read_text(
+            encoding="utf-8"
+        )
+        block = notices.split(GENERATOR.BEGIN_MARKER, 1)[1].split(
+            GENERATOR.END_MARKER, 1
+        )[0]
+        generated = set()
+        for line in block.splitlines():
+            cells = [cell.strip() for cell in line.strip("|").split("|")]
+            if len(cells) < 3 or cells[0] in {"Crate", "---"}:
+                continue
+            generated.add((cells[0], cells[1]))
+        missing = sorted(locked - generated)
+        self.assertEqual(
+            missing,
+            [],
+            f"Cargo.lock packages missing from generated notices: {missing}",
+        )
 
 
 if __name__ == "__main__":

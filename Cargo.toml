@@ -10,7 +10,14 @@ categories = ["command-line-utilities", "multimedia"]
 readme = "README.md"
 repository.workspace = true
 documentation = "https://docs.rs/playr"
-exclude = ["/.github", "/.agents", "/skills-lock.json", "/crates"]
+include = [
+    "/src/**",
+    "/tests/**",
+    "/README.md",
+    "/LICENSE",
+    "/THIRD_PARTY_NOTICES.md",
+    "/licenses/**",
+]
 
 [workspace]
 members = ["crates/playr-vistora"]

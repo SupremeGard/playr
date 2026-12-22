@@ -8,6 +8,10 @@ license.workspace = true
 repository.workspace = true
 publish = false
 
+[package.metadata.cargo-machete]
+# The crate is imported as gpui_wgpu, not by its package name.
+ignored = ["gpui-fast-wgpu"]
+
 [[bin]]
 name = "vistora"
 path = "src/main.rs"

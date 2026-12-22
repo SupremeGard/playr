@@ -18,7 +18,14 @@ END_MARKER = "<!-- END GENERATED TRANSITIVE CRATES -->"
 UNKNOWN_LICENSE = "UNKNOWN"
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_OUTPUT = REPO_ROOT / "THIRD_PARTY_NOTICES.md"
-METADATA_COMMAND = ("cargo", "metadata", "--locked", "--format-version", "1")
+METADATA_COMMAND = (
+    "cargo",
+    "metadata",
+    "--locked",
+    "--all-features",
+    "--format-version",
+    "1",
+)
 
 
 def _is_license_present(package: Mapping[str, Any]) -> bool:

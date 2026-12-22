@@ -86,7 +86,7 @@ python3 scripts/test_packaging.py
 python3 scripts/generate_third_party_notices.py --check
 ```
 
-The notice check exits non-zero when the generated table in `THIRD_PARTY_NOTICES.md` differs from `cargo metadata --locked --format-version 1`.
+The notice check exits non-zero when the generated table in `THIRD_PARTY_NOTICES.md` differs from `cargo metadata --locked --all-features --format-version 1`.
 
 Verify an archive with `--channel webview|native` and `--platform linux|macos|windows`. `--platform` defaults to `linux`.
 
@@ -153,8 +153,8 @@ This section records what each archive contains and what it links. It is not leg
 ### Project and direct components
 
 - The playr workspace and VISTORA use the MIT license. See `LICENSE`, Copyright (c) 2026 playr contributors.
-- `THIRD_PARTY_NOTICES.md` lists direct Rust dependencies for `playr` 1.9.0 and `playr-vistora` 1.9.0 with resolved versions and SPDX license identifiers from `cargo metadata --locked --format-version 1`. The table records MIT, Apache-2.0, and combinations such as `MIT OR Apache-2.0`, `Apache-2.0 OR MIT`, and `Apache-2.0 OR ISC OR MIT`. `librqbit` 8.1.1 and `gpui-fast-wgpu` 0.1.22 are Apache-2.0. `gpui-kit` 0.13.0 and `gpui-webview` 0.13.0 are Apache-2.0.
-- `THIRD_PARTY_NOTICES.md` also includes a generated table of every non-workspace crate in the resolved `Cargo.lock` graph, with crate name, version, and license identifier from `cargo metadata --locked --format-version 1`. `scripts/generate_third_party_notices.py` writes the table, and CI runs `python3 scripts/generate_third_party_notices.py --check` to detect drift. The table covers optional and platform-specific packages in the lock graph, so it is not a per-archive inventory.
+- `THIRD_PARTY_NOTICES.md` lists direct Rust dependencies for `playr` 1.9.0 and `playr-vistora` 1.9.0 with resolved versions and SPDX license identifiers from `cargo metadata --locked --all-features --format-version 1`. The table records MIT, Apache-2.0, and combinations such as `MIT OR Apache-2.0`, `Apache-2.0 OR MIT`, and `Apache-2.0 OR ISC OR MIT`. `librqbit` 8.1.1 and `gpui-fast-wgpu` 0.1.22 are Apache-2.0. `gpui-kit` 0.13.0 and `gpui-webview` 0.13.0 are Apache-2.0.
+- `THIRD_PARTY_NOTICES.md` also includes a generated table of every non-workspace crate in the resolved `Cargo.lock` graph, with crate name, version, and license identifier from `cargo metadata --locked --all-features --format-version 1`. `scripts/generate_third_party_notices.py` writes the table, and CI runs `python3 scripts/generate_third_party_notices.py --check` to detect drift. The table covers optional and platform-specific packages in the lock graph, so it is not a per-archive inventory.
 - Vendored hls.js 1.5.13 is Apache-2.0. The asset is `crates/playr-vistora/assets/vendor/hls/hls.min.js`. Its repository license text is `crates/playr-vistora/assets/vendor/hls/LICENSE`. Release archives ship it as `licenses/hls.js-LICENSE.txt` and ship the full Apache-2.0 text at `licenses/Apache-2.0.txt`. Provenance and checksums are in `crates/playr-vistora/assets/vendor/hls/PROVENANCE.md`. hls.js is embedded in the VISTORA binary as an asset.
 - Bundled fonts `crates/playr-vistora/assets/fonts/Fraunces.ttf` and `crates/playr-vistora/assets/fonts/Manrope.ttf` use the SIL Open Font License 1.1 (`SIL OFL 1.1`). Their license texts are repository `licenses/Fraunces-OFL.txt` and `licenses/Manrope-OFL.txt`. Release archives ship both files under `licenses/`. They are embedded in the binary with `include_bytes!`.
 - Rust transitive dependency licenses are governed by the allow-list in `deny.toml`. `cargo deny --workspace --all-features check` permits MIT, Apache-2.0, Apache-2.0 WITH LLVM-exception, BSD-2-Clause, BSD-3-Clause, ISC, Unicode-3.0, Zlib, MPL-2.0, 0BSD, BSL-1.0, CC0-1.0, and CDLA-Permissive-2.0. Licenses outside the allow-list fail the gate.
