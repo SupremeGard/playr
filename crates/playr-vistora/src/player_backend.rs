@@ -309,43 +309,93 @@ pub(crate) trait PlayerBackend: std::fmt::Debug {
     fn resume_playback(&mut self, position_secs: f64, cx: &mut App);
 
     fn request_state(&mut self, fill: u32, cx: &mut App) -> Option<PlayerStatePoll>;
-    fn decode_state(&mut self, request: PlayerStateDecodeRequest) -> PlayerStateDecode;
+    fn decode_state(&mut self, request: PlayerStateDecodeRequest) -> PlayerStateDecode {
+        if !request.session_current {
+            return PlayerStateDecode::StaleSession;
+        }
+        let snapshot = match request.response {
+            PlayerStateResponse::Poll(payload) => parse_state_payload(payload.as_ref()),
+            #[cfg(any(test, feature = "vistora-tests"))]
+            PlayerStateResponse::Snapshot(snapshot) => *snapshot,
+        };
+        self.progressive_mut()
+            .map_snapshot(&snapshot)
+            .map_or(PlayerStateDecode::StaleProgressive, |snapshot| {
+                PlayerStateDecode::Snapshot(Box::new(snapshot))
+            })
+    }
 
     fn take_ipc_commands(&mut self) -> Option<IpcCommands>;
     fn ipc_command(&self, body: &str) -> Option<PlayerCommand> {
         ipc_player_command(body)
     }
 
-    fn install_progressive_stream(&mut self, session: ProgressiveSession);
-    fn install_progressive_timeline(&mut self, timeline: ProgressiveTimeline);
-    fn cleanup_progressive(&mut self);
-    fn shutdown_progressive_stream(&mut self);
-    fn finish_progressive_at_end(&mut self);
-    fn plan_progressive_seek(&mut self, target_secs: f64) -> Option<ProgressiveSeekPlan>;
-    fn progressive_at_end(&self) -> bool;
-    fn has_progressive_timeline(&self) -> bool;
-    fn progressive_awaiting_media(&self) -> bool;
-    fn progressive_seek_is_current(&self, seek_generation: u64) -> bool;
+    fn progressive(&self) -> &ProgressiveState;
+    fn progressive_mut(&mut self) -> &mut ProgressiveState;
+    fn install_progressive_stream(&mut self, session: ProgressiveSession) {
+        self.progressive_mut().install_stream(session);
+    }
+    fn install_progressive_timeline(&mut self, timeline: ProgressiveTimeline) {
+        self.progressive_mut().install_timeline(timeline);
+    }
+    fn cleanup_progressive(&mut self) {
+        self.progressive_mut().cleanup();
+    }
+    fn shutdown_progressive_stream(&mut self) {
+        self.progressive_mut().shutdown_stream();
+    }
+    fn finish_progressive_at_end(&mut self) {
+        self.progressive_mut().finish_at_end();
+    }
+    fn plan_progressive_seek(&mut self, target_secs: f64) -> Option<ProgressiveSeekPlan> {
+        self.progressive_mut().plan_seek(target_secs)
+    }
+    fn progressive_at_end(&self) -> bool {
+        self.progressive().at_end()
+    }
+    fn has_progressive_timeline(&self) -> bool {
+        self.progressive().has_timeline()
+    }
+    fn progressive_awaiting_media(&self) -> bool {
+        self.progressive().awaiting_media()
+    }
+    fn progressive_seek_is_current(&self, seek_generation: u64) -> bool {
+        self.progressive().seek_is_current(seek_generation)
+    }
     #[cfg(any(test, feature = "vistora-tests"))]
-    fn progressive_seek_generation(&self) -> Option<u64>;
+    fn progressive_seek_generation(&self) -> Option<u64> {
+        self.progressive().seek_generation()
+    }
     fn load_progressive_source(&mut self, source: ProgressiveSourceLoad<'_>, cx: &mut App);
     #[cfg(test)]
-    fn test_progressive_input(&self) -> Option<RemuxInput>;
+    fn test_progressive_input(&self) -> Option<RemuxInput> {
+        self.progressive().test_input()
+    }
 
     #[cfg(any(test, feature = "vistora-tests"))]
     fn test_install_ipc_commands(&mut self, commands: IpcCommands);
     #[cfg(any(test, feature = "vistora-tests"))]
     fn test_ipc_commands_present(&self) -> bool;
     #[cfg(any(test, feature = "vistora-tests"))]
-    fn test_install_progressive_stream(&mut self, session: ProgressiveSession);
+    fn test_install_progressive_stream(&mut self, session: ProgressiveSession) {
+        self.progressive_mut().install_stream(session);
+    }
     #[cfg(feature = "vistora-tests")]
-    fn test_install_progressive_timeline(&mut self, timeline: ProgressiveTimeline);
+    fn test_install_progressive_timeline(&mut self, timeline: ProgressiveTimeline) {
+        self.progressive_mut().install_timeline(timeline);
+    }
     #[cfg(any(test, feature = "vistora-tests"))]
-    fn test_progressive_stream_live(&self) -> bool;
+    fn test_progressive_stream_live(&self) -> bool {
+        self.progressive().test_stream_live()
+    }
     #[cfg(any(test, feature = "vistora-tests"))]
-    fn test_progressive_timeline_present(&self) -> bool;
+    fn test_progressive_timeline_present(&self) -> bool {
+        self.progressive().test_timeline_present()
+    }
     #[cfg(all(test, feature = "vistora-tests"))]
-    fn test_set_progressive_seek_generation(&mut self, generation: u64);
+    fn test_set_progressive_seek_generation(&mut self, generation: u64) {
+        self.progressive_mut().test_set_seek_generation(generation);
+    }
     #[cfg(any(test, feature = "vistora-tests"))]
     fn test_set_build_outcome(&mut self, outcome: WebViewBuildOutcome);
 }

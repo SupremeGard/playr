@@ -17,16 +17,10 @@ use std::time::Duration;
 use gpui_kit::{AnyElement, App, AppContext as _, Entity, IntoElement as _, Window};
 
 use super::super::services::diagnostics_service::WebViewBuildOutcome;
-#[cfg(test)]
-use super::super::services::remux_service::RemuxInput;
-use super::super::services::remux_service::progressive::{
-    ProgressiveSeekPlan, ProgressiveSession, ProgressiveTimeline,
-};
 use super::{
     GpuPresentationPlan, IpcCommands, PlayerBackend, PlayerLoopAction, PlayerPrefsApply,
-    PlayerStateDecode, PlayerStateDecodeRequest, PlayerStatePayload, PlayerStatePoll,
-    PlayerStateResponse, PresentationMode, ProgressiveSourceLoad, ProgressiveState, SurfaceKind,
-    SurfaceOpenOutcome, SurfaceOpenRequest, parse_state_payload, plan_gpu_presentation,
+    PlayerStatePayload, PlayerStatePoll, PresentationMode, ProgressiveSourceLoad, ProgressiveState,
+    SurfaceKind, SurfaceOpenOutcome, SurfaceOpenRequest, plan_gpu_presentation,
 };
 use render::{FrameMailbox, GpuFrameGate, RenderBackend, frame_signal_channel};
 use session::{
@@ -380,69 +374,16 @@ impl PlayerBackend for NativeBackend {
         self.request_state_poll(fill)
     }
 
-    fn decode_state(&mut self, request: PlayerStateDecodeRequest) -> PlayerStateDecode {
-        if !request.session_current {
-            return PlayerStateDecode::StaleSession;
-        }
-        let snapshot = match request.response {
-            PlayerStateResponse::Poll(payload) => parse_state_payload(payload.as_ref()),
-            #[cfg(any(test, feature = "vistora-tests"))]
-            PlayerStateResponse::Snapshot(snapshot) => *snapshot,
-        };
-        self.progressive
-            .map_snapshot(&snapshot)
-            .map_or(PlayerStateDecode::StaleProgressive, |snapshot| {
-                PlayerStateDecode::Snapshot(Box::new(snapshot))
-            })
-    }
-
     fn take_ipc_commands(&mut self) -> Option<IpcCommands> {
         None
     }
 
-    fn install_progressive_stream(&mut self, session: ProgressiveSession) {
-        self.progressive.install_stream(session);
+    fn progressive(&self) -> &ProgressiveState {
+        &self.progressive
     }
 
-    fn install_progressive_timeline(&mut self, timeline: ProgressiveTimeline) {
-        self.progressive.install_timeline(timeline);
-    }
-
-    fn cleanup_progressive(&mut self) {
-        self.progressive.cleanup();
-    }
-
-    fn shutdown_progressive_stream(&mut self) {
-        self.progressive.shutdown_stream();
-    }
-
-    fn finish_progressive_at_end(&mut self) {
-        self.progressive.finish_at_end();
-    }
-
-    fn plan_progressive_seek(&mut self, target_secs: f64) -> Option<ProgressiveSeekPlan> {
-        self.progressive.plan_seek(target_secs)
-    }
-
-    fn progressive_at_end(&self) -> bool {
-        self.progressive.at_end()
-    }
-
-    fn has_progressive_timeline(&self) -> bool {
-        self.progressive.has_timeline()
-    }
-
-    fn progressive_awaiting_media(&self) -> bool {
-        self.progressive.awaiting_media()
-    }
-
-    fn progressive_seek_is_current(&self, seek_generation: u64) -> bool {
-        self.progressive.seek_is_current(seek_generation)
-    }
-
-    #[cfg(any(test, feature = "vistora-tests"))]
-    fn progressive_seek_generation(&self) -> Option<u64> {
-        self.progressive.seek_generation()
+    fn progressive_mut(&mut self) -> &mut ProgressiveState {
+        &mut self.progressive
     }
 
     fn load_progressive_source(&mut self, source: ProgressiveSourceLoad<'_>, _cx: &mut App) {
@@ -464,36 +405,6 @@ impl PlayerBackend for NativeBackend {
     #[cfg(any(test, feature = "vistora-tests"))]
     fn test_ipc_commands_present(&self) -> bool {
         false
-    }
-
-    #[cfg(any(test, feature = "vistora-tests"))]
-    fn test_install_progressive_stream(&mut self, session: ProgressiveSession) {
-        self.progressive.install_stream(session);
-    }
-
-    #[cfg(feature = "vistora-tests")]
-    fn test_install_progressive_timeline(&mut self, timeline: ProgressiveTimeline) {
-        self.progressive.install_timeline(timeline);
-    }
-
-    #[cfg(any(test, feature = "vistora-tests"))]
-    fn test_progressive_stream_live(&self) -> bool {
-        self.progressive.test_stream_live()
-    }
-
-    #[cfg(any(test, feature = "vistora-tests"))]
-    fn test_progressive_timeline_present(&self) -> bool {
-        self.progressive.test_timeline_present()
-    }
-
-    #[cfg(all(test, feature = "vistora-tests"))]
-    fn test_set_progressive_seek_generation(&mut self, generation: u64) {
-        self.progressive.test_set_seek_generation(generation);
-    }
-
-    #[cfg(test)]
-    fn test_progressive_input(&self) -> Option<RemuxInput> {
-        self.progressive.test_input()
     }
 
     #[cfg(any(test, feature = "vistora-tests"))]
