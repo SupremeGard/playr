@@ -11,13 +11,14 @@ dependencies.
 from __future__ import annotations
 
 import argparse
+import fnmatch
 import importlib.util
 import re
 import sys
 import tomllib
 from collections.abc import Callable
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 sys.dont_write_bytecode = True
 
@@ -52,6 +53,7 @@ COLOR_STRUCT_NAMES = frozenset({"rgba", "hsla"})
 PATH_PROBE_METHODS = frozenset({"exists", "is_file", "metadata"})
 IDENT_RE = re.compile(r"^(?:r#)?[A-Za-z_][A-Za-z0-9_]*$")
 GUARDED_MEMBER_DIRS = frozenset({"crates/playr-vistora"})
+DEPENDENCY_TABLES = ("dependencies", "dev-dependencies", "build-dependencies")
 
 
 def load_size_budget():
@@ -543,15 +545,97 @@ def is_components_source(rel: str) -> bool:
     return rel == f"{UI_PREFIX}components.rs" or rel.startswith(COMPONENTS_PREFIX)
 
 
+def load_manifest(path: Path) -> dict:
+    try:
+        return tomllib.loads(path.read_text(encoding="utf-8"))
+    except (OSError, tomllib.TOMLDecodeError) as exc:
+        raise ValueError(f"cannot read {path}: {exc}") from exc
+
+
+def dependency_tables(manifest_data: dict) -> list[dict]:
+    tables: list[dict] = []
+    for table_name in DEPENDENCY_TABLES:
+        table = manifest_data.get(table_name)
+        if isinstance(table, dict):
+            tables.append(table)
+    targets = manifest_data.get("target")
+    if isinstance(targets, dict):
+        for target in targets.values():
+            if not isinstance(target, dict):
+                continue
+            for table_name in DEPENDENCY_TABLES:
+                table = target.get(table_name)
+                if isinstance(table, dict):
+                    tables.append(table)
+    return tables
+
+
+def path_dependencies(
+    manifest_data: dict, workspace_dependencies: dict
+) -> list[tuple[str, bool]]:
+    dependencies: list[tuple[str, bool]] = []
+    for table in dependency_tables(manifest_data):
+        for name, spec in table.items():
+            if not isinstance(spec, dict):
+                continue
+            raw_path = spec.get("path")
+            if isinstance(raw_path, str):
+                dependencies.append((raw_path, False))
+                continue
+            if spec.get("workspace") is not True:
+                continue
+            shared = workspace_dependencies.get(name)
+            if not isinstance(shared, dict):
+                continue
+            shared_path = shared.get("path")
+            if isinstance(shared_path, str):
+                dependencies.append((shared_path, True))
+    return dependencies
+
+
+def matches_workspace_pattern(relative: str, pattern: str) -> bool:
+    relative_parts = PurePosixPath(relative).parts
+    pattern_parts = PurePosixPath(pattern).parts
+
+    def matches(relative_index: int, pattern_index: int) -> bool:
+        if pattern_index == len(pattern_parts):
+            return relative_index == len(relative_parts)
+        segment = pattern_parts[pattern_index]
+        if segment == "**":
+            if matches(relative_index, pattern_index + 1):
+                return True
+            return relative_index < len(relative_parts) and matches(
+                relative_index + 1, pattern_index
+            )
+        return (
+            relative_index < len(relative_parts)
+            and fnmatch.fnmatchcase(relative_parts[relative_index], segment)
+            and matches(relative_index + 1, pattern_index + 1)
+        )
+
+    return matches(0, 0)
+
+
+def normalize_member_path(root: Path, candidate: Path) -> str | None:
+    try:
+        relative = candidate.resolve().relative_to(root)
+    except ValueError:
+        return None
+    normalized = relative.as_posix()
+    if not normalized or normalized == ".":
+        return None
+    return normalized
+
+
 def discover_workspace_members(root: Path) -> list[str]:
     members: set[str] = set()
     manifest = root / "Cargo.toml"
+    root_data: dict | None = None
+    exclude_patterns: list[str] = []
+    workspace_dependencies: dict = {}
     if manifest.is_file():
-        try:
-            data = tomllib.loads(manifest.read_text(encoding="utf-8"))
-        except (OSError, tomllib.TOMLDecodeError) as exc:
-            raise ValueError(f"cannot read {manifest}: {exc}") from exc
-        workspace = data.get("workspace")
+        root_data = load_manifest(manifest)
+        workspace = root_data.get("workspace")
         if isinstance(workspace, dict):
             raw_members = workspace.get("members", [])
             if not isinstance(raw_members, list):
@@ -571,6 +655,20 @@ def discover_workspace_members(root: Path) -> list[str]:
                     normalized = relative.as_posix()
                     if normalized and normalized != ".":
                         members.add(normalized)
+            raw_exclude = workspace.get("exclude", [])
+            if not isinstance(raw_exclude, list):
+                raise ValueError(f"{manifest}: [workspace].exclude must be a list")
+            for raw in raw_exclude:
+                if not isinstance(raw, str):
+                    raise ValueError(f"{manifest}: workspace exclude must be a string")
+                if raw:
+                    exclude_patterns.append(raw)
+            raw_workspace_dependencies = workspace.get("dependencies", {})
+            if not isinstance(raw_workspace_dependencies, dict):
+                raise ValueError(
+                    f"{manifest}: [workspace].dependencies must be a table"
+                )
+            workspace_dependencies = raw_workspace_dependencies
     crates_dir = root / "crates"
     if crates_dir.is_dir():
         for child in sorted(crates_dir.iterdir()):
@@ -578,6 +676,45 @@ def discover_workspace_members(root: Path) -> list[str]:
                 continue
             if (child / "Cargo.toml").is_file() or (child / "src").is_dir():
                 members.add(child.relative_to(root).as_posix())
+
+    resolved_root = root.resolve()
+    scanned_manifests: set[Path] = set()
+    pending_manifests: list[tuple[Path, dict]] = []
+    if root_data is not None:
+        scanned_manifests.add(manifest.resolve())
+        pending_manifests.append((manifest, root_data))
+    member_dirs = sorted(members)
+    member_index = 0
+    while member_index < len(member_dirs) or pending_manifests:
+        while member_index < len(member_dirs):
+            member = member_dirs[member_index]
+            member_index += 1
+            member_manifest = root / member / "Cargo.toml"
+            resolved_manifest = member_manifest.resolve()
+            if resolved_manifest in scanned_manifests or not member_manifest.is_file():
+                continue
+            scanned_manifests.add(resolved_manifest)
+            pending_manifests.append(
+                (member_manifest, load_manifest(member_manifest))
+            )
+        if not pending_manifests:
+            break
+        manifest_path, manifest_data = pending_manifests.pop(0)
+        for raw_path, inherited in path_dependencies(
+            manifest_data, workspace_dependencies
+        ):
+            base = resolved_root if inherited else manifest_path.parent.resolve()
+            relative = normalize_member_path(resolved_root, base / raw_path)
+            if relative is None:
+                continue
+            if any(
+                matches_workspace_pattern(relative, pattern)
+                for pattern in exclude_patterns
+            ):
+                continue
+            if relative not in members:
+                members.add(relative)
+                member_dirs.append(relative)
     return sorted(members)
 
 

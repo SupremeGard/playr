@@ -1524,6 +1524,197 @@ class ArchitectureGuardFixtureTests(unittest.TestCase):
         )
         self.assertIn("1 violation(s)", result.stdout)
 
+    def test_implicit_path_dependency_outside_crates_fails(self):
+        root = self.write_fixture(
+            {
+                "Cargo.toml": (
+                    "[package]\n"
+                    'name = "playr"\n'
+                    'version = "0.1.0"\n'
+                    "\n"
+                    "[workspace]\n"
+                    "members = []\n"
+                    "\n"
+                    "[dependencies]\n"
+                    'helper = { path = "third_party/helper" }\n'
+                ),
+            }
+        )
+        result = self.run_guard(root)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(
+            "third_party/helper:1: unguarded-workspace-member: "
+            "workspace member third_party/helper has no explicit architecture rules",
+            result.stdout,
+        )
+        self.assertNotIn(".:1: unguarded-workspace-member", result.stdout)
+        self.assertIn("1 violation(s)", result.stdout)
+
+    def test_transitive_implicit_path_dependency_fails(self):
+        root = self.write_fixture(
+            {
+                "Cargo.toml": (
+                    "[package]\n"
+                    'name = "playr"\n'
+                    'version = "0.1.0"\n'
+                    "\n"
+                    "[workspace]\n"
+                    "members = []\n"
+                    "\n"
+                    "[dependencies]\n"
+                    'mid = { path = "third_party/mid" }\n'
+                ),
+                "third_party/mid/Cargo.toml": (
+                    "[package]\n"
+                    'name = "mid"\n'
+                    'version = "0.1.0"\n'
+                    "\n"
+                    "[dependencies]\n"
+                    'leaf = { path = "../leaf" }\n'
+                ),
+                "third_party/leaf/Cargo.toml": (
+                    "[package]\n"
+                    'name = "leaf"\n'
+                    'version = "0.1.0"\n'
+                ),
+            }
+        )
+        result = self.run_guard(root)
+        self.assertNotEqual(result.returncode, 0)
+        for member in ("third_party/leaf", "third_party/mid"):
+            self.assertIn(
+                f"{member}:1: unguarded-workspace-member:",
+                result.stdout,
+            )
+        self.assertIn("2 violation(s)", result.stdout)
+
+    def test_implicit_path_dependencies_scan_dev_build_and_target_tables(self):
+        root = self.write_fixture(
+            {
+                "Cargo.toml": (
+                    "[package]\n"
+                    'name = "playr"\n'
+                    'version = "0.1.0"\n'
+                    "\n"
+                    "[workspace]\n"
+                    "members = []\n"
+                    "\n"
+                    "[dev-dependencies]\n"
+                    'dev_helper = { path = "third_party/dev_helper" }\n'
+                    "\n"
+                    "[build-dependencies]\n"
+                    'build_helper = { path = "third_party/build_helper" }\n'
+                    "\n"
+                    "[target.'cfg(unix)'.dependencies]\n"
+                    'unix_helper = { path = "third_party/unix_helper" }\n'
+                    "\n"
+                    "[target.'cfg(windows)'.dev-dependencies]\n"
+                    'windows_dev = { path = "third_party/windows_dev" }\n'
+                    "\n"
+                    '[target.\'cfg(target_arch = "wasm32")\'.build-dependencies]\n'
+                    'wasm_build = { path = "third_party/wasm_build" }\n'
+                ),
+            }
+        )
+        result = self.run_guard(root)
+        self.assertNotEqual(result.returncode, 0)
+        expected = (
+            "third_party/build_helper",
+            "third_party/dev_helper",
+            "third_party/unix_helper",
+            "third_party/wasm_build",
+            "third_party/windows_dev",
+        )
+        for member in expected:
+            self.assertIn(
+                f"{member}:1: unguarded-workspace-member:",
+                result.stdout,
+            )
+        self.assertIn("5 violation(s)", result.stdout)
+
+    def test_workspace_inherited_path_dependency_is_discovered(self):
+        root = self.write_fixture(
+            {
+                "Cargo.toml": (
+                    "[workspace]\n"
+                    'members = ["crates/playr-vistora"]\n'
+                    "\n"
+                    "[workspace.dependencies]\n"
+                    'helper = { path = "third_party/helper" }\n'
+                ),
+                "crates/playr-vistora/Cargo.toml": (
+                    "[package]\n"
+                    'name = "playr-vistora"\n'
+                    'version = "0.1.0"\n'
+                    "\n"
+                    "[dependencies]\n"
+                    "helper = { workspace = true }\n"
+                ),
+            }
+        )
+        result = self.run_guard(root)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(
+            "third_party/helper:1: unguarded-workspace-member: "
+            "workspace member third_party/helper has no explicit architecture rules",
+            result.stdout,
+        )
+        self.assertNotIn(
+            "crates/playr-vistora/third_party/helper",
+            result.stdout,
+        )
+        self.assertIn("1 violation(s)", result.stdout)
+
+    def test_excluded_path_dependencies_are_not_reported(self):
+        root = self.write_fixture(
+            {
+                "Cargo.toml": (
+                    "[package]\n"
+                    'name = "playr"\n'
+                    'version = "0.1.0"\n'
+                    "\n"
+                    "[workspace]\n"
+                    "members = []\n"
+                    'exclude = ["third_party/helper", "vendor/ignored_*"]\n'
+                    "\n"
+                    "[dependencies]\n"
+                    'helper = { path = "third_party/helper" }\n'
+                    'ignored = { path = "vendor/ignored_crate" }\n'
+                    'outside = { path = "../outside" }\n'
+                    'kept = { path = "vendor/kept" }\n'
+                ),
+            }
+        )
+        result = self.run_guard(root)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(
+            "vendor/kept:1: unguarded-workspace-member:",
+            result.stdout,
+        )
+        self.assertNotIn("third_party/helper", result.stdout)
+        self.assertNotIn("ignored_crate", result.stdout)
+        self.assertNotIn("../outside", result.stdout)
+        self.assertIn("1 violation(s)", result.stdout)
+
+    def test_invalid_implicit_member_manifest_reports_error(self):
+        root = self.write_fixture(
+            {
+                "Cargo.toml": (
+                    "[package]\n"
+                    'name = "playr"\n'
+                    'version = "0.1.0"\n'
+                    "\n"
+                    "[dependencies]\n"
+                    'helper = { path = "third_party/helper" }\n'
+                ),
+                "third_party/helper/Cargo.toml": "[package\n",
+            }
+        )
+        result = self.run_guard(root)
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("architecture: error: cannot read", result.stderr)
+        self.assertIn("third_party/helper/Cargo.toml", result.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()
