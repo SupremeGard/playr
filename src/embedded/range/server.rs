@@ -20,6 +20,7 @@ use super::{RangeAuth, ServedFile, parse_request_head};
 pub(in crate::embedded) const CHUNK_BYTES: usize = 64 * 1024;
 pub(super) const MAX_CONCURRENT_CONNECTIONS: usize = 12;
 const WAKE_CONNECT_TIMEOUT: Duration = Duration::from_millis(500);
+const ACCEPT_ERROR_BACKOFF: Duration = Duration::from_millis(50);
 
 struct RangeShared {
     handle: tokio::runtime::Handle,
@@ -259,8 +260,8 @@ fn accept_loop<F>(
                 if shutdown.load(Ordering::Acquire) {
                     break;
                 }
-                debug!(%error, "torrent range server accept failed");
-                break;
+                debug!(%error, "torrent range server accept failed; retrying");
+                std::thread::sleep(ACCEPT_ERROR_BACKOFF);
             }
         }
     }

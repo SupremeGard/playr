@@ -407,3 +407,38 @@ fn range_server_stop_reports_listener_drop_with_unrelated_listener_live() {
     drop(unrelated_stream);
     drop(unrelated_client);
 }
+
+#[cfg(feature = "embedded-torrent")]
+#[test]
+fn range_server_retries_transient_accept_errors() {
+    use std::io::{Read as _, Write as _};
+    use std::sync::mpsc;
+
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind nonblocking listener");
+    listener
+        .set_nonblocking(true)
+        .expect("set listener nonblocking");
+    let addr = listener.local_addr().expect("listener addr");
+    let shutdown = Arc::new(AtomicBool::new(false));
+    let (handled_tx, handled_rx) = mpsc::channel();
+    let server =
+        RangeServer::spawn_with_handler(listener, Arc::clone(&shutdown), move |mut stream| {
+            let _ = stream.write_all(b"ok");
+            let _ = handled_tx.send(());
+        })
+        .expect("spawn range server over nonblocking listener");
+
+    let mut client = TcpStream::connect(addr).expect("connect nonblocking listener");
+    client
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .expect("client read timeout");
+    let mut response = Vec::new();
+    client
+        .read_to_end(&mut response)
+        .expect("read handler response");
+    assert_eq!(response, b"ok");
+    handled_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("handler ran after transient WouldBlock accept errors");
+    drop(server);
+}
