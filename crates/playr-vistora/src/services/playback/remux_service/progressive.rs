@@ -213,7 +213,11 @@ impl ProgressiveSession {
 impl Drop for ProgressiveSession {
     fn drop(&mut self) {
         self.signal_shutdown();
-        let _ = self.join.take();
+        if let Some(join) = self.join.take()
+            && join.join().is_err()
+        {
+            tracing::debug!("progressive stream thread panicked");
+        }
     }
 }
 

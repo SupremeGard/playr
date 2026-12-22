@@ -48,10 +48,19 @@ pub(super) fn run(cfg: Config) {
                     break;
                 }
             }
-            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+            Err(error)
+                if error.kind() == io::ErrorKind::WouldBlock
+                    || error.kind() == io::ErrorKind::Interrupted =>
+            {
                 thread::sleep(WRITE_POLL);
             }
-            Err(_) => break,
+            Err(error) => {
+                if is_stopped(&cfg.shutdown, &cfg.cancel) {
+                    break;
+                }
+                tracing::debug!(%error, "progressive stream accept failed; retrying");
+                thread::sleep(WRITE_POLL);
+            }
         }
     }
 }
@@ -60,8 +69,11 @@ fn handle_connection(mut stream: TcpStream, cfg: &Config, expected_path: &str) -
     let _ = stream.set_nonblocking(false);
     let _ = stream.set_read_timeout(Some(HEADER_READ_TIMEOUT));
     let _ = stream.set_write_timeout(Some(HEADER_READ_TIMEOUT));
-    let Some(request) = read_request(&mut stream) else {
-        let _ = write_simple(stream, "400 Bad Request", None, "", b"");
+    let Some(request) = read_request(&mut stream, &cfg.cancel, &cfg.shutdown, HEADER_READ_TIMEOUT)
+    else {
+        if !is_stopped(&cfg.shutdown, &cfg.cancel) {
+            let _ = write_simple(stream, "400 Bad Request", None, "", b"");
+        }
         return false;
     };
     if request.host.as_deref() != Some(cfg.host.as_str()) {
@@ -99,4 +111,52 @@ fn handle_connection(mut stream: TcpStream, cfg: &Config, expected_path: &str) -
     }
     stream_media(stream, cfg);
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::{Read as _, Write as _};
+    use std::path::PathBuf;
+
+    use super::*;
+
+    #[test]
+    fn run_survives_nonblocking_accept_gap_and_serves_next_request() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind listener");
+        listener
+            .set_nonblocking(true)
+            .expect("nonblocking listener");
+        let addr = listener.local_addr().expect("listener addr");
+        let host = format!("127.0.0.1:{}", addr.port());
+        let cancel = RemuxCancel::new();
+        let shutdown = Arc::new(AtomicBool::new(false));
+        let cfg = Config {
+            listener,
+            host,
+            token: "test".to_string(),
+            input: RemuxInput::Local(PathBuf::from("/nonexistent")),
+            plan: ProgressivePlan::CopyH264,
+            options: ProgressiveOptions::default(),
+            backend: GpuBackend::Cpu,
+            cancel: cancel.clone(),
+            shutdown,
+            events: Box::new(|_| {}),
+        };
+        let join = thread::spawn(move || run(cfg));
+        let mut stream = TcpStream::connect(addr).expect("connect server");
+        stream
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .expect("read timeout");
+        stream
+            .write_all(b"GET /wrong HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")
+            .expect("write request");
+        let mut response = String::new();
+        stream.read_to_string(&mut response).expect("read response");
+        assert!(
+            response.starts_with("HTTP/1.1 403 Forbidden"),
+            "unexpected response: {response:?}"
+        );
+        cancel.cancel();
+        join.join().expect("server thread exits cleanly");
+    }
 }

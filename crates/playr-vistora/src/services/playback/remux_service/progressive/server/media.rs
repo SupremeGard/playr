@@ -9,7 +9,9 @@ use super::super::{
     ProgressiveEvent, ProgressiveEventSink, first_output_timeout, progressive_args, queue_chunks,
     read_chunk_bytes, stream_inactivity,
 };
-use super::http::{write_all_cancellable, write_chunk, write_failure_response};
+use super::http::{
+    HEADER_READ_TIMEOUT, write_all_cancellable, write_chunk, write_failure_response,
+};
 use super::{Config, WRITE_POLL, is_stopped};
 use crate::services::playback::remux_service::hardware::{self, GpuBackend};
 
@@ -76,10 +78,10 @@ fn reap(child: &mut Child, kill: bool) -> Option<std::process::ExitStatus> {
 }
 
 struct MediaChild {
-    child: Child,
-    rx: mpsc::Receiver<Vec<u8>>,
-    stdout_reader: JoinHandle<()>,
-    stderr_reader: JoinHandle<()>,
+    child: Option<Child>,
+    rx: Option<mpsc::Receiver<Vec<u8>>>,
+    stdout_reader: Option<JoinHandle<()>>,
+    stderr_reader: Option<JoinHandle<()>>,
 }
 
 enum FirstOutput {
@@ -98,10 +100,10 @@ impl MediaChild {
         let (rx, stdout_reader) = spawn_stdout_reader(stdout);
         let stderr_reader = spawn_stderr_reader(stderr);
         Ok(Self {
-            child,
-            rx,
-            stdout_reader,
-            stderr_reader,
+            child: Some(child),
+            rx: Some(rx),
+            stdout_reader: Some(stdout_reader),
+            stderr_reader: Some(stderr_reader),
         })
     }
 
@@ -111,7 +113,10 @@ impl MediaChild {
             if is_stopped(&cfg.shutdown, &cfg.cancel) {
                 return FirstOutput::Cancelled;
             }
-            match self.rx.recv_timeout(WRITE_POLL) {
+            let Some(rx) = self.rx.as_ref() else {
+                return FirstOutput::Failed("ffmpeg output channel closed".to_string());
+            };
+            match rx.recv_timeout(WRITE_POLL) {
                 Ok(chunk) => return FirstOutput::Chunk(chunk),
                 Err(RecvTimeoutError::Timeout) => {
                     if started.elapsed() >= first_output_timeout() {
@@ -127,15 +132,31 @@ impl MediaChild {
         }
     }
 
-    fn finish(mut self, kill: bool) -> Option<std::process::ExitStatus> {
+    fn terminate(&mut self, kill: bool) -> Option<std::process::ExitStatus> {
+        let child = self.child.as_mut()?;
         if kill {
-            let _ = self.child.kill();
+            let _ = child.kill();
         }
-        let status = self.child.wait().ok();
-        drop(self.rx);
-        let _ = self.stdout_reader.join();
-        let _ = self.stderr_reader.join();
+        let status = child.wait().ok();
+        self.child.take();
+        drop(self.rx.take());
+        if let Some(handle) = self.stdout_reader.take() {
+            let _ = handle.join();
+        }
+        if let Some(handle) = self.stderr_reader.take() {
+            let _ = handle.join();
+        }
         status
+    }
+
+    fn finish(mut self, kill: bool) -> Option<std::process::ExitStatus> {
+        self.terminate(kill)
+    }
+}
+
+impl Drop for MediaChild {
+    fn drop(&mut self) {
+        let _ = self.terminate(true);
     }
 }
 
@@ -156,7 +177,11 @@ fn relay_media(mut stream: TcpStream, cfg: &Config, first_chunk: Vec<u8>, media:
             stream_error = true;
             break;
         }
-        match media.rx.recv_timeout(WRITE_POLL) {
+        let Some(rx) = media.rx.as_ref() else {
+            stream_error = true;
+            break;
+        };
+        match rx.recv_timeout(WRITE_POLL) {
             Ok(chunk) => {
                 last_output = Instant::now();
                 if write_chunk(&mut stream, &chunk, &cfg.cancel, &cfg.shutdown).is_err() {
@@ -221,7 +246,7 @@ fn fail_stream(stream: TcpStream, cfg: &Config, message: String) {
     if !is_stopped(&cfg.shutdown, &cfg.cancel) {
         notify_failed(&cfg.events, message);
     }
-    let _ = stream.set_write_timeout(None);
+    let _ = stream.set_write_timeout(Some(HEADER_READ_TIMEOUT));
     write_failure_response(stream);
 }
 
