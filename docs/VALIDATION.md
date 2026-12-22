@@ -151,3 +151,26 @@ Not performed in this local matrix: GitHub Actions macOS runner execution of
 the new `macos` job and Linux `native-player,vistora-tests` UI step, a clean
 machine package install and playback smoke, and real-window, compositor,
 audio, GPU, or hardware capture. No claim is made for those runs.
+
+### 2026-12-22 - VISTORA follow-up refactors
+
+Branch `chore/maintainability-pass` after `2fe184b`, covering slices 5d
+through 5g:
+
+- `cargo fmt --all -- --check` - pass.
+- VISTORA clippy `-D warnings` - pass for default, `vistora-tests`,
+  `native-player`, and `native-player,vistora-tests`.
+- VISTORA library tests - 1,239 default, 1,355 `vistora-tests`, 1,271
+  `native-player`, and 1,387 combined pass with 1 ignored each.
+- Headless UI integration suites `vistora_ui`, `vistora_redesign_ui`,
+  `vistora_player_fallback`, `vistora_embedded_open`, and the native-player
+  `vistora_embedded_open` run pass.
+- Rustdoc with `-D warnings` - pass for playr-vistora.
+- `python3 scripts/check_architecture.py` - 623 files, 0 violations.
+- `python3 scripts/size-budget.py` - 717 files, 3,818 functions; budget OK.
+- `python3 scripts/test_packaging.py` - 33 pass;
+  `python3 scripts/generate_third_party_notices.py --check` - pass;
+  `cargo machete` - pass.
+
+No real-window, compositor, audio, GPU, or hardware proof was captured for
+this entry.
