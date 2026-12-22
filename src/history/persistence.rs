@@ -68,6 +68,29 @@ pub(crate) fn has_supported_shape(value: &Value) -> bool {
         && object.get("entries").is_some_and(Value::is_array)
 }
 
+#[cfg(unix)]
+fn read_history_file(path: &Path) -> std::io::Result<String> {
+    use std::io::Read as _;
+    use std::os::unix::fs::OpenOptionsExt as _;
+
+    let mut options = fs::OpenOptions::new();
+    options.read(true).custom_flags(libc::O_NOFOLLOW);
+    let mut file = options.open(path).map_err(|error| {
+        if error.raw_os_error() == Some(libc::ELOOP) {
+            std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                format!("refusing to read symlinked history file {}", path.display()),
+            )
+        } else {
+            error
+        }
+    })?;
+    let mut text = String::new();
+    file.read_to_string(&mut text)?;
+    Ok(text)
+}
+
+#[cfg(not(unix))]
 fn read_history_file(path: &Path) -> std::io::Result<String> {
     let metadata = fs::symlink_metadata(path)?;
     if metadata.file_type().is_symlink() {
