@@ -253,7 +253,6 @@ Key references:
 - `docs/PACKAGING.md` and `packaging/README.md`: release channels, archives, verification.
 - `docs/dependencies.md`: pinned dependencies and supply-chain policy.
 - `docs/sync-design.md`: proposed state sync design.
-- `docs/maintainability-plan.md`: dated historical loop log and measured-state evidence (old `src/vistora/**` paths and README section numbers describe the layout at the time).
 - `docs/best-of-two-plan.md`: forward roadmap and open decisions.
 
 ## Development and verification
@@ -329,4 +328,4 @@ Known packaging limits: VISTORA artifacts are unsigned bare `.tar.gz` or `.zip` 
 - **VISTORA native player:** Linux only and opt-in. Wayland uses EGL/libmpv OpenGL zero-copy surface presentation with hardware decode; EGL/libwayland-egl must be installed and full GPU setup failures fall back to software at creation. X11-only desktops still use the SW texture path and show the large-window latency residual. macOS and Windows native backends need platform-specific presentation work and real hardware proof.
 - **Profiles:** PINs lock the UI only; JSON state is not encrypted and filesystem access can bypass the lock. Throttling is in memory. TMDB keys are stored in owner-only settings.
 - **Playback pipeline:** VLC position capture uses VLC 3 oldrc and is Unix-only; `--pipe` cannot seek; remux seeks restart ffmpeg; only dedicated NVIDIA GPU 0 is probed for NVENC.
-- **QA scope:** headless UI tests mock WebViews and backends. Real compositor, audio, and hardware behavior is verified through local evidence logs referenced from `docs/libmpv-gpui-spike.md` and the historical `docs/maintainability-plan.md`, not all as CI gates; current recording rules are in `docs/VALIDATION.md`.
+- **QA scope:** headless UI tests mock WebViews and backends. Real compositor, audio, and hardware behavior is verified through local evidence logs referenced from `docs/libmpv-gpui-spike.md`, not all as CI gates; current recording rules are in `docs/VALIDATION.md`.

@@ -4,8 +4,7 @@
 - **Date:** 2026-12-14
 - **Scope:** playr (Rust core) + Vistora (GPUI front-end)
 - **Related:** backup envelope v2 export (`src/backup.rs`, import accepts v1
-  and v2), history format v1 (`src/history.rs`), roadmap issue #1, plan
-  `tasks/vistora-2-plan.md`
+  and v2), history format v1 (`src/history.rs`), roadmap issue #1
 
 ## 1. Context
 

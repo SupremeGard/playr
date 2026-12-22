@@ -3,7 +3,7 @@
 This directory ships `playr.lua`, a complete single-file VLC 3.0 Lua
 extension that adds search inside VLC itself, in VLC's own View menu
 and dialog widgets. It is an optional in-VLC search extension for
-playr. See the main [README](../../README.md#cli-usage) for
+playr. See the main [README](../../docs/REFERENCE.md#cli-reference) for
 `playr --serve`, `playr find ... --serve-find`, and installation notes.
 
 The shipped extension is a single self-contained file: it embeds its

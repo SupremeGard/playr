@@ -2,8 +2,7 @@
 
 > Evidence note (2026-12-22): `/tmp/opencode/...` paths in this document are
 > ephemeral session artifacts and may no longer exist. Durable summaries of
-> the measurements and decisions are kept in this document and
-> `docs/maintainability-plan.md`.
+> the measurements and decisions are kept in this document.
 
 - **Date:** 2026-12-20
 - **Scope:** timeboxed native-player feasibility spike on Linux only; no app

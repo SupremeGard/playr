@@ -98,7 +98,7 @@ python3 scripts/thread_sample.py --pid <app-pid> --duration 5 --out threads.json
 `python3 scripts/test_playback_tools.py` unit-tests these helpers. See
 `docs/libmpv-gpui-spike.md` for methodology and historical measurements;
 its `/tmp/opencode/...` paths are ephemeral session artifacts, while
-durable summaries live in that document and `docs/maintainability-plan.md`.
+durable summaries live in that document.
 Automated tests generate local fixtures in temporary directories and use
 loopback peers only; they never use public trackers or DHT.
 
