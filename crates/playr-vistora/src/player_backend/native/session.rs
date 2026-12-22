@@ -399,7 +399,7 @@ impl SessionHandle {
 
 impl Drop for SessionHandle {
     fn drop(&mut self) {
-        self.stop.store(true, Ordering::Release);
+        self.stop_and_join();
     }
 }
 
@@ -625,12 +625,13 @@ impl NativeSession {
         if self.subtitle_applied {
             return;
         }
-        self.subtitle_applied = true;
         let Some(path) = self.subtitle_path.clone() else {
+            self.subtitle_applied = true;
             return;
         };
-        if let Err(error) = self.mpv.command(&["sub-add", &path, "select"]) {
-            tracing::warn!("native subtitle load failed: {error}");
+        match self.mpv.command(&["sub-add", &path, "select"]) {
+            Ok(()) => self.subtitle_applied = true,
+            Err(error) => tracing::warn!("native subtitle load failed: {error}"),
         }
     }
 
