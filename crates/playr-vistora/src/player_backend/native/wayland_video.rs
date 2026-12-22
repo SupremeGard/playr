@@ -106,6 +106,18 @@ impl SharedSurface {
     }
 }
 
+impl Drop for SharedSurface {
+    fn drop(&mut self) {
+        let _commit = self
+            .commits
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.viewport.destroy();
+        self.surface.destroy();
+        self.flush();
+    }
+}
+
 struct VideoSubsurface {
     shared: Arc<SharedSurface>,
     queue: RefCell<EventQueue<SurfaceEvents>>,
@@ -118,6 +130,15 @@ struct VideoSubsurface {
     position: Cell<Option<(i32, i32)>>,
     destination: Cell<Option<(i32, i32)>>,
     visible: Cell<bool>,
+}
+
+impl Drop for VideoSubsurface {
+    fn drop(&mut self) {
+        self.unmap();
+        *self.parent.borrow_mut() = None;
+        self.subcompositor.destroy();
+        self.shared.flush();
+    }
 }
 
 impl VideoSubsurface {
