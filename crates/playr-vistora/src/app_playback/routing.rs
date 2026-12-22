@@ -1,9 +1,7 @@
 use gpui_kit::{Context, Window};
 
 use super::super::app::VistoraView;
-use super::super::app_helpers::{
-    is_same_play_request, mark_unavailable_by_id, seeded_player_prefs,
-};
+use super::super::app_helpers::{is_same_play_request, mark_unavailable_by_id, seeded_player_ui};
 use super::super::navigation::Page;
 use super::super::services::MediaRef;
 use super::super::services::library_service::{self, TargetKind};
@@ -239,27 +237,21 @@ impl VistoraView {
         cx: &mut Context<Self>,
     ) {
         self.record_outgoing_session_facts(cx);
-        let (volume, muted, speed, _audio_track, subtitle_size, subtitle_delay) =
-            seeded_player_prefs(&self.settings_ctl.settings);
-        let (has_next_episode, has_prev_episode) = self.details_ctl.episode_nav_flags(media);
-        self.player_ctl.present_not_embeddable(media, speed);
+        let seeded = seeded_player_ui(
+            media,
+            &self.settings_ctl.settings,
+            self.details_ctl.episode_nav_flags(media),
+        );
+        self.player_ctl.present_not_embeddable(media, seeded.speed);
         self.library_ctl.set_duplicate_hash_playback_blocked(false);
         self.cleanup_tracked_player_assets(cx);
         self.player_ctl.ui = PlayerUiState {
-            title: media.title.clone(),
             can_embed: false,
             embed_note: Some(note.clone()),
             fallback_reason: offer_external.then_some(note),
             external_allowed: offer_external,
             buffering: false,
-            subtitle_offset_secs: subtitle_delay,
-            subtitle_size_percent: subtitle_size,
-            volume,
-            muted,
-            speed,
-            has_next_episode,
-            has_prev_episode,
-            ..PlayerUiState::default()
+            ..seeded.ui
         };
         self.page = Page::Player;
         cx.notify();

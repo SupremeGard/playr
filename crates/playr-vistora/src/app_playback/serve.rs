@@ -1,7 +1,7 @@
 use gpui_kit::{Context, Window};
 
 use super::super::app::VistoraView;
-use super::super::app_helpers::seeded_player_prefs;
+use super::super::app_helpers::seeded_player_ui;
 use super::super::app_remux::{EmbeddedOpenArgs, ServedRemuxOpen};
 use super::super::navigation::Page;
 use super::super::player_shell::{serve_generation_is_current, should_js_retry_live_webview};
@@ -89,24 +89,18 @@ impl VistoraView {
         self.player_ctl.player_media = Some(media.clone());
         self.player_ctl.player_completed = false;
         self.player_ctl.player_session_started_at = None;
-        let (volume, muted, speed, _audio_track, subtitle_size, subtitle_delay) =
-            seeded_player_prefs(&self.settings_ctl.settings);
-        let (has_next_episode, has_prev_episode) = self.details_ctl.episode_nav_flags(media);
-        self.player_ctl.player_rate = speed;
+        let seeded = seeded_player_ui(
+            media,
+            &self.settings_ctl.settings,
+            self.details_ctl.episode_nav_flags(media),
+        );
+        self.player_ctl.player_rate = seeded.speed;
         self.player_ctl.ui = PlayerUiState {
-            title: media.title.clone(),
             can_embed: true,
             external_allowed: self.settings_ctl.settings.playback_mode
                 != PlaybackMode::IntegratedOnly,
             buffering: true,
-            subtitle_offset_secs: subtitle_delay,
-            subtitle_size_percent: subtitle_size,
-            volume,
-            muted,
-            speed,
-            has_next_episode,
-            has_prev_episode,
-            ..PlayerUiState::default()
+            ..seeded.ui
         };
         self.page = Page::Player;
     }

@@ -202,17 +202,59 @@ pub(crate) fn storage_clear_message(label: &str, report: &storage_service::Clear
     )
 }
 
-pub(crate) fn seeded_player_prefs(
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct SeededPlayerPrefs {
+    pub(crate) volume: f32,
+    pub(crate) muted: bool,
+    pub(crate) speed: f32,
+    pub(crate) audio_track: Option<usize>,
+    pub(crate) subtitle_size_percent: u32,
+    pub(crate) subtitle_offset_secs: f64,
+}
+
+#[derive(Debug)]
+pub(crate) struct SeededPlayerUi {
+    pub(crate) ui: PlayerUiState,
+    pub(crate) audio_track: Option<usize>,
+    pub(crate) speed: f32,
+}
+
+#[must_use]
+pub(crate) fn seeded_player_prefs(settings: &UserSettings) -> SeededPlayerPrefs {
+    SeededPlayerPrefs {
+        volume: settings_service::sanitize_player_volume(settings.player_volume),
+        muted: settings.player_muted,
+        speed: settings_service::sanitize_playback_speed(settings.playback_speed),
+        audio_track: settings.audio_track,
+        subtitle_size_percent: settings_service::sanitize_subtitle_size(settings.subtitle_size),
+        subtitle_offset_secs: settings_service::sanitize_subtitle_delay_secs(
+            settings.subtitle_delay_secs,
+        ),
+    }
+}
+
+#[must_use]
+pub(crate) fn seeded_player_ui(
+    media: &MediaRef,
     settings: &UserSettings,
-) -> (f32, bool, f32, Option<usize>, u32, f64) {
-    (
-        settings_service::sanitize_player_volume(settings.player_volume),
-        settings.player_muted,
-        settings_service::sanitize_playback_speed(settings.playback_speed),
-        settings.audio_track,
-        settings_service::sanitize_subtitle_size(settings.subtitle_size),
-        settings_service::sanitize_subtitle_delay_secs(settings.subtitle_delay_secs),
-    )
+    (has_next_episode, has_prev_episode): (bool, bool),
+) -> SeededPlayerUi {
+    let prefs = seeded_player_prefs(settings);
+    SeededPlayerUi {
+        ui: PlayerUiState {
+            title: media.title.clone(),
+            subtitle_offset_secs: prefs.subtitle_offset_secs,
+            subtitle_size_percent: prefs.subtitle_size_percent,
+            volume: prefs.volume,
+            muted: prefs.muted,
+            speed: prefs.speed,
+            has_next_episode,
+            has_prev_episode,
+            ..PlayerUiState::default()
+        },
+        audio_track: prefs.audio_track,
+        speed: prefs.speed,
+    }
 }
 
 pub(crate) const fn toggle_autoplay_next_episode(settings: &mut UserSettings) {

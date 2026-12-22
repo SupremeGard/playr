@@ -6,7 +6,7 @@ mod stream;
 mod test_seam;
 
 use super::app::VistoraView;
-use super::app_helpers::{chapter_uis, seeded_player_prefs};
+use super::app_helpers::{chapter_uis, seeded_player_ui};
 use super::navigation::Page;
 use super::player_shell::serve_generation_is_current;
 use super::services::MediaRef;
@@ -139,21 +139,15 @@ impl VistoraView {
         self.player_ctl.player_media = Some(media.clone());
         self.player_ctl.player_completed = false;
         self.player_ctl.player_session_started_at = None;
-        let (volume, muted, speed, _audio_track, subtitle_size, subtitle_delay) =
-            seeded_player_prefs(&self.settings_ctl.settings);
-        let (has_next_episode, has_prev_episode) = self.details_ctl.episode_nav_flags(media);
-        self.player_ctl.player_rate = speed;
+        let seeded = seeded_player_ui(
+            media,
+            &self.settings_ctl.settings,
+            self.details_ctl.episode_nav_flags(media),
+        );
+        self.player_ctl.player_rate = seeded.speed;
         self.player_ctl.ui = PlayerUiState {
-            title: media.title.clone(),
             buffering: true,
-            subtitle_offset_secs: subtitle_delay,
-            subtitle_size_percent: subtitle_size,
-            volume,
-            muted,
-            speed,
-            has_next_episode,
-            has_prev_episode,
-            ..PlayerUiState::default()
+            ..seeded.ui
         };
         self.page = Page::Player;
         self.set_status(preparing_for_player_label(&media.title), cx);

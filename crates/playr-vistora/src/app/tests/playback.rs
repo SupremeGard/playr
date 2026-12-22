@@ -133,10 +133,13 @@ fn seeded_player_prefs_come_from_settings_sanitized() {
         subtitle_delay_secs: -1.5,
         ..UserSettings::default()
     };
-    assert_eq!(
-        seeded_player_prefs(&settings),
-        (0.4, true, 1.5, Some(2), 150, -1.5)
-    );
+    let seeded = seeded_player_prefs(&settings);
+    assert_eq!(seeded.volume, 0.4);
+    assert!(seeded.muted);
+    assert_eq!(seeded.speed, 1.5);
+    assert_eq!(seeded.audio_track, Some(2));
+    assert_eq!(seeded.subtitle_size_percent, 150);
+    assert_eq!(seeded.subtitle_offset_secs, -1.5);
     let garbage = UserSettings {
         playback_speed: 99.0,
         player_volume: f32::NAN,
@@ -146,15 +149,21 @@ fn seeded_player_prefs_come_from_settings_sanitized() {
         subtitle_delay_secs: f64::NAN,
         ..UserSettings::default()
     };
-    assert_eq!(
-        seeded_player_prefs(&garbage),
-        (1.0, false, 4.0, Some(9999), 50, 0.0)
-    );
+    let seeded = seeded_player_prefs(&garbage);
+    assert_eq!(seeded.volume, 1.0);
+    assert!(!seeded.muted);
+    assert_eq!(seeded.speed, 4.0);
+    assert_eq!(seeded.audio_track, Some(9999));
+    assert_eq!(seeded.subtitle_size_percent, 50);
+    assert_eq!(seeded.subtitle_offset_secs, 0.0);
     let fresh = UserSettings::default();
-    assert_eq!(
-        seeded_player_prefs(&fresh),
-        (1.0, false, 1.0, None, 100, 0.0)
-    );
+    let seeded = seeded_player_prefs(&fresh);
+    assert_eq!(seeded.volume, 1.0);
+    assert!(!seeded.muted);
+    assert_eq!(seeded.speed, 1.0);
+    assert_eq!(seeded.audio_track, None);
+    assert_eq!(seeded.subtitle_size_percent, 100);
+    assert_eq!(seeded.subtitle_offset_secs, 0.0);
 }
 
 #[test]

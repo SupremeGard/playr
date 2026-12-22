@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use gpui_kit::{AppContext as _, Context, Window};
 
 use super::super::app::VistoraView;
-use super::super::app_helpers::{is_same_play_request, seeded_player_prefs};
+use super::super::app_helpers::{is_same_play_request, seeded_player_ui};
 use super::super::app_remux::EmbeddedOpenArgs;
 use super::super::navigation::Page;
 use super::super::player_backend::{
@@ -417,27 +417,21 @@ impl VistoraView {
         self.player_ctl.player_audio_track_seed_pending = false;
         self.player_ctl.player_media = Some(media.clone());
         let subtitle_available = subtitle_track.is_some();
-        let (volume, muted, speed, audio_track, subtitle_size, subtitle_delay) =
-            seeded_player_prefs(&self.settings_ctl.settings);
-        let (has_next_episode, has_prev_episode) = self.details_ctl.episode_nav_flags(media);
+        let seeded = seeded_player_ui(
+            media,
+            &self.settings_ctl.settings,
+            self.details_ctl.episode_nav_flags(media),
+        );
         self.player_ctl.ui = PlayerUiState {
-            title: media.title.clone(),
             can_embed: true,
             external_allowed: self.settings_ctl.settings.playback_mode
                 != PlaybackMode::IntegratedOnly,
             buffering: true,
             subtitle_available,
             subtitle_note: subtitle_error.cloned(),
-            subtitle_offset_secs: subtitle_delay,
-            subtitle_size_percent: subtitle_size,
-            volume,
-            muted,
-            speed,
-            has_next_episode,
-            has_prev_episode,
-            ..PlayerUiState::default()
+            ..seeded.ui
         };
-        (audio_track.is_some(), speed)
+        (seeded.audio_track.is_some(), seeded.speed)
     }
 
     fn dispose_superseded_served_session(&mut self, media: &MediaRef) {
