@@ -175,3 +175,50 @@ through 5g:
 
 No real-window, compositor, audio, GPU, or hardware proof was captured for
 this entry.
+
+### 2026-12-22 - maintainability pass final matrix
+
+Branch `chore/maintainability-pass` at `2427fb3`, covering slices 5h and
+6a through 6d (profile snapshot loading, installer fixture tests, Lua
+decoder parity tests, implicit workspace-member guard, and VISTORA packager
+extraction):
+
+- `cargo fmt --all -- --check`, `cargo metadata --locked --format-version 1`,
+  and `git diff --check` - pass; workflow YAML parses for `ci.yml`,
+  `vistora-package.yml`, `release.yml`, and `supply-chain.yml`.
+- Root clippy `-D warnings` - pass for default, no-default library,
+  frontend-api, and no-default plus frontend-api.
+- Root tests - 593 library, 110 CLI, and 7 doctest pass; no-default library
+  575, frontend-api library 593, and combined no-default/frontend-api library
+  575 pass.
+- VISTORA clippy `-D warnings` - pass for default, `vistora-tests`,
+  `native-player`, and `native-player,vistora-tests`.
+- VISTORA library tests - 1,239 default, 1,355 `vistora-tests`, 1,271
+  `native-player`, and 1,387 combined pass with 1 ignored each.
+- Headless UI integration suites `vistora_ui`, `vistora_redesign_ui`,
+  `vistora_player_fallback`, `vistora_embedded_open`, and the native-player
+  `vistora_embedded_open` run all pass.
+- Rustdoc with `-D warnings` - pass for root and playr-vistora.
+- `python3 scripts/check_architecture.py` - 624 files, 0 violations; guard
+  self-tests 40 pass.
+- `python3 scripts/size-budget.py` - 718 files, 3,819 functions, 3 baseline
+  function overrides; self-tests 27 pass.
+- `python3 scripts/test_packaging.py` - 39 pass, covering the archive
+  verifier, notices generator, and `scripts/package-vistora.py`;
+  `python3 scripts/test_installers.py` - 19 pass; Lua tests - 198 JSON
+  decoder assertions (99 for `json.lua` and 99 for embedded `M.json`) and
+  170 extension assertions; `python3 scripts/test_playback_tools.py` -
+  16 pass; `python3 scripts/generate_third_party_notices.py --check` - pass.
+- Shell syntax checks for both installers, `verify-vistora-archive.py --help`,
+  `cargo machete`, and root dependency-isolation `cargo tree --edges all`
+  check - pass.
+- After the comment-only cleanup in `1535b23`: `cargo fmt --all -- --check`,
+  VISTORA clippy default and `vistora-tests`, VISTORA library tests (1,239
+  default, 1,355 `vistora-tests`, 1 ignored each), Lua decoder tests (198
+  assertions) and extension tests (170 assertions), and `git diff --check`
+  pass.
+
+Not performed in this local matrix: GitHub Actions runner execution of the
+updated `vistora-package` workflow, release workflow, or macOS/Windows jobs;
+a clean-machine package install and playback smoke; and real-window,
+compositor, audio, GPU, or hardware capture. No claim is made for those runs.
