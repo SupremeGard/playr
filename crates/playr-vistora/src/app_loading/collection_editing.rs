@@ -4,7 +4,7 @@ use super::super::app::VistoraView;
 use super::super::navigation::Page;
 use super::super::services::collections_service;
 use super::super::services::{MediaRef, ProfileContext};
-use super::collections::{MutationOutcome, mutate_and_reload};
+use super::collections::mutate_and_reload;
 
 impl VistoraView {
     pub(super) fn create_collection_from_input(
@@ -29,20 +29,18 @@ impl VistoraView {
                 })
             },
             move |view, window, cx, outcome| {
-                let MutationOutcome {
-                    result,
-                    collections,
-                } = outcome;
-                match result {
-                    Ok(created) => {
-                        Self::clear_input(
-                            &view.collections_ctl.collection_new_name_input.clone(),
-                            window,
-                            cx,
-                        );
-                        if let Some(collections) = collections {
-                            view.collections_ctl.replace_collections(collections);
-                        }
+                if outcome.result.is_ok() {
+                    Self::clear_input(
+                        &view.collections_ctl.collection_new_name_input.clone(),
+                        window,
+                        cx,
+                    );
+                }
+                view.complete_collection_mutation(
+                    window,
+                    cx,
+                    outcome,
+                    move |view, _window, cx, created| {
                         view.set_status(
                             match seed_title {
                                 Some(title) => format!(
@@ -53,9 +51,8 @@ impl VistoraView {
                             },
                             cx,
                         );
-                    }
-                    Err(error) => view.set_status_error(error.to_string(), cx),
-                }
+                    },
+                );
             },
         );
     }
@@ -76,29 +73,25 @@ impl VistoraView {
                 })
             },
             move |view, window, cx, outcome| {
-                let MutationOutcome {
-                    result,
-                    collections,
-                } = outcome;
-                match result {
-                    Ok(renamed) => {
-                        if view.collections_ctl.collection_rename_target.as_deref()
-                            == Some(target_id.as_str())
-                        {
-                            view.collections_ctl.collection_rename_target = None;
-                            Self::clear_input(
-                                &view.collections_ctl.collection_rename_input.clone(),
-                                window,
-                                cx,
-                            );
-                        }
-                        if let Some(collections) = collections {
-                            view.collections_ctl.replace_collections(collections);
-                        }
-                        view.set_status(format!("Renamed collection to “{}”", renamed.name), cx);
-                    }
-                    Err(error) => view.set_status_error(error.to_string(), cx),
+                if outcome.result.is_ok()
+                    && view.collections_ctl.collection_rename_target.as_deref()
+                        == Some(target_id.as_str())
+                {
+                    view.collections_ctl.collection_rename_target = None;
+                    Self::clear_input(
+                        &view.collections_ctl.collection_rename_input.clone(),
+                        window,
+                        cx,
+                    );
                 }
+                view.complete_collection_mutation(
+                    window,
+                    cx,
+                    outcome,
+                    move |view, _window, cx, renamed| {
+                        view.set_status(format!("Renamed collection to “{}”", renamed.name), cx);
+                    },
+                );
             },
         );
     }
@@ -125,25 +118,23 @@ impl VistoraView {
                 })
             },
             move |view, window, cx, outcome| {
-                let MutationOutcome {
-                    result,
-                    collections,
-                } = outcome;
-                match result {
-                    Ok(()) => {
-                        if view.collections_ctl.collection_delete_target.as_deref()
-                            == Some(target_id.as_str())
-                        {
-                            view.collections_ctl.collection_delete_target = None;
-                        }
-                        if view.collections_ctl.collection_rename_target.as_deref()
-                            == Some(target_id.as_str())
-                        {
-                            view.collections_ctl.collection_rename_target = None;
-                        }
-                        if let Some(collections) = collections {
-                            view.collections_ctl.replace_collections(collections);
-                        }
+                if outcome.result.is_ok() {
+                    if view.collections_ctl.collection_delete_target.as_deref()
+                        == Some(target_id.as_str())
+                    {
+                        view.collections_ctl.collection_delete_target = None;
+                    }
+                    if view.collections_ctl.collection_rename_target.as_deref()
+                        == Some(target_id.as_str())
+                    {
+                        view.collections_ctl.collection_rename_target = None;
+                    }
+                }
+                view.complete_collection_mutation(
+                    window,
+                    cx,
+                    outcome,
+                    move |view, window, cx, ()| {
                         view.set_status(
                             format!(
                                 "Deleted collection “{}” — its titles were not deleted",
@@ -160,9 +151,8 @@ impl VistoraView {
                                 view.back_from_collection(window, cx);
                             }
                         }
-                    }
-                    Err(error) => view.set_status_error(error.to_string(), cx),
-                }
+                    },
+                );
             },
         );
     }

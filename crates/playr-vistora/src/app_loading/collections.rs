@@ -53,6 +53,28 @@ impl VistoraView {
         });
     }
 
+    pub(super) fn complete_collection_mutation<T>(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        outcome: MutationOutcome<T>,
+        on_success: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>, T),
+    ) {
+        let MutationOutcome {
+            result,
+            collections,
+        } = outcome;
+        match result {
+            Ok(value) => {
+                if let Some(collections) = collections {
+                    self.collections_ctl.replace_collections(collections);
+                }
+                on_success(self, window, cx, value);
+            }
+            Err(error) => self.set_status_error(error.to_string(), cx),
+        }
+    }
+
     pub(crate) fn handle_collection_action(
         &mut self,
         action: components::collections::CollectionAction,
@@ -165,24 +187,19 @@ impl VistoraView {
                     collections_service::toggle_member(ctx, &work_collection_id, &work_media)
                 })
             },
-            move |view, _window, cx, outcome| {
-                let MutationOutcome {
-                    result,
-                    collections,
-                } = outcome;
-                match result {
-                    Ok(collection) => {
-                        if let Some(collections) = collections {
-                            view.collections_ctl.replace_collections(collections);
-                        }
+            move |view, window, cx, outcome| {
+                view.complete_collection_mutation(
+                    window,
+                    cx,
+                    outcome,
+                    move |view, _window, cx, collection| {
                         let added = collection.contains_member(&media_id);
                         view.set_status(
                             member_toggle_message(&media_title, &collection.name, added),
                             cx,
                         );
-                    }
-                    Err(error) => view.set_status_error(error.to_string(), cx),
-                }
+                    },
+                );
             },
         );
     }
@@ -207,20 +224,15 @@ impl VistoraView {
                     collections_service::remove_member(ctx, &work_collection_id, &work_member_id)
                 })
             },
-            move |view, _window, cx, outcome| {
-                let MutationOutcome {
-                    result,
-                    collections,
-                } = outcome;
-                match result {
-                    Ok(collection) => {
-                        if let Some(collections) = collections {
-                            view.collections_ctl.replace_collections(collections);
-                        }
+            move |view, window, cx, outcome| {
+                view.complete_collection_mutation(
+                    window,
+                    cx,
+                    outcome,
+                    move |view, _window, cx, collection| {
                         view.set_status(member_removed_message(&title, &collection.name), cx);
-                    }
-                    Err(error) => view.set_status_error(error.to_string(), cx),
-                }
+                    },
+                );
             },
         );
     }
@@ -251,23 +263,18 @@ impl VistoraView {
                     )
                 })
             },
-            move |view, _window, cx, outcome| {
-                let MutationOutcome {
-                    result,
-                    collections,
-                } = outcome;
-                match result {
-                    Ok(collection) => {
-                        if let Some(collections) = collections {
-                            view.collections_ctl.replace_collections(collections);
-                        }
+            move |view, window, cx, outcome| {
+                view.complete_collection_mutation(
+                    window,
+                    cx,
+                    outcome,
+                    move |view, _window, cx, collection| {
                         view.set_status(
                             member_moved_message(&title, direction, &collection.name),
                             cx,
                         );
-                    }
-                    Err(error) => view.set_status_error(error.to_string(), cx),
-                }
+                    },
+                );
             },
         );
     }
