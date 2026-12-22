@@ -73,6 +73,12 @@ def long_function_text(name: str = "huge") -> str:
     return f"pub(crate) fn {name}() -> u32 {{\n{body}    0\n}}\n"
 
 
+def function_text(name: str, args: int, body_lines: int = 1) -> str:
+    parameters = ", ".join(f"arg{index}: u32" for index in range(args))
+    body = "".join("    let _ = 1;\n" for _ in range(body_lines))
+    return f"pub(crate) fn {name}({parameters}) -> u32 {{\n{body}    0\n}}\n"
+
+
 class SizeBudgetFixtureTests(unittest.TestCase):
     def test_comments_strings_and_cfg_test_are_ignored(self):
         measure = CHECKER.measure_file(FIXTURES, FIXTURES / "clean.rs")
@@ -562,6 +568,168 @@ class SizeBudgetFixtureTests(unittest.TestCase):
                 "size-budget: error: [[function]] src/x.rs::f has no max_lines/max_args\n",
             )
             self.assertFalse(summary.exists())
+
+    def test_same_name_allowlist_exempts_one_highest_occurrence(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write_source(
+                root,
+                "src/lib.rs",
+                function_text("paint", 8) + "\n" + function_text("paint", 4),
+            )
+            write_source(
+                root,
+                "size-budget.toml",
+                '[[function]]\npath = "src/lib.rs"\nname = "paint"\n'
+                "max_args = 8\nissue = 128\n",
+            )
+            status, stdout, stderr = run_main(["--root", str(root)])
+            self.assertEqual(status, 0, stdout + stderr)
+            self.assertEqual(stderr, "")
+            self.assertIn("size-budget: OK", stdout)
+
+    def test_same_name_allowlist_reports_additional_args_offender(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write_source(
+                root,
+                "src/lib.rs",
+                function_text("paint", 8) + "\n" + function_text("paint", 6),
+            )
+            baseline = write_source(
+                root,
+                "size-budget.toml",
+                '[[function]]\npath = "src/lib.rs"\nname = "paint"\n'
+                "max_args = 8\nissue = 128\n",
+            )
+            measures = CHECKER.measure_tree(root)
+            files, functions = CHECKER.load_baseline(baseline)
+            violations, _suggestions = CHECKER.check(measures, files, functions)
+            self.assertEqual(
+                [
+                    (v.path, v.name, v.metric, v.measured, v.budget)
+                    for v in violations
+                ],
+                [("src/lib.rs", "paint", "args", 6, 5)],
+            )
+            status, stdout, stderr = run_main(["--root", str(root)])
+            self.assertEqual(status, 1)
+            self.assertEqual(stderr, "")
+            self.assertIn("size-budget: FAILED", stdout)
+            self.assertIn("paint", stdout)
+
+    def test_same_name_allowlist_reports_additional_lines_offender(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write_source(
+                root,
+                "src/lib.rs",
+                function_text("draw", 0, 101) + "\n" + function_text("draw", 0, 100),
+            )
+            baseline = write_source(
+                root,
+                "size-budget.toml",
+                '[[function]]\npath = "src/lib.rs"\nname = "draw"\n'
+                "max_lines = 110\nissue = 129\n",
+            )
+            measures = CHECKER.measure_tree(root)
+            files, functions = CHECKER.load_baseline(baseline)
+            violations, _suggestions = CHECKER.check(measures, files, functions)
+            self.assertEqual(
+                [
+                    (v.path, v.name, v.metric, v.measured, v.budget)
+                    for v in violations
+                ],
+                [("src/lib.rs", "draw", "lines", 103, 100)],
+            )
+
+    def test_main_update_refuses_to_raise_existing_allowlist_maxima(self):
+        cases = (
+            (
+                "file max_lines",
+                "src/over.rs",
+                long_const_lines(1010),
+                '[[file]]\npath = "src/over.rs"\nmax_lines = 1001\nissue = 12\n',
+                "src/over.rs: measured 1010 lines exceeds allowlisted "
+                "max_lines 1001 (#12); --update will not raise an allowlist maximum\n",
+            ),
+            (
+                "function max_lines",
+                "src/func.rs",
+                function_text("huge", 0, 100),
+                '[[function]]\npath = "src/func.rs"\nname = "huge"\n'
+                "max_lines = 102\nissue = 20\n",
+                "src/func.rs::huge: measured 103 lines exceeds allowlisted "
+                "max_lines 102 (#20); --update will not raise an allowlist maximum\n",
+            ),
+            (
+                "function max_args",
+                "src/func.rs",
+                function_text("many", 7),
+                '[[function]]\npath = "src/func.rs"\nname = "many"\n'
+                "max_args = 6\nissue = 21\n",
+                "src/func.rs::many: measured 7 args exceeds allowlisted "
+                "max_args 6 (#21); --update will not raise an allowlist maximum\n",
+            ),
+        )
+        for label, relative, source, baseline_text, expected_error in cases:
+            with self.subTest(label):
+                with tempfile.TemporaryDirectory() as tmp:
+                    root = Path(tmp)
+                    write_source(root, relative, source)
+                    baseline = write_source(
+                        root, "size-budget.toml", baseline_text
+                    )
+                    before = baseline.read_text(encoding="utf-8")
+                    status, stdout, stderr = run_main(
+                        ["--root", str(root), "--update", "--issue", "99"]
+                    )
+                    self.assertEqual(status, 2)
+                    self.assertEqual(stdout, "")
+                    self.assertEqual(
+                        stderr, f"size-budget: error: {expected_error}"
+                    )
+                    self.assertEqual(
+                        baseline.read_text(encoding="utf-8"), before
+                    )
+
+    def test_main_update_ratchets_down_and_adds_new_entries(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write_source(root, "src/big.rs", long_const_lines(1005))
+            write_source(root, "src/func.rs", function_text("huge", 6, 100))
+            write_source(root, "src/new.rs", long_const_lines(1002))
+            baseline = write_source(
+                root,
+                "size-budget.toml",
+                '[[file]]\npath = "src/big.rs"\nmax_lines = 1010\nissue = 12\n\n'
+                '[[function]]\npath = "src/func.rs"\nname = "huge"\n'
+                "max_lines = 110\nmax_args = 8\nissue = 13\n",
+            )
+            status, stdout, stderr = run_main(
+                ["--root", str(root), "--update", "--issue", "42"]
+            )
+            self.assertEqual(status, 0, stdout + stderr)
+            self.assertEqual(stderr, "")
+            self.assertIn("size-budget: UPDATED", stdout)
+            files, functions = CHECKER.load_baseline(baseline)
+            self.assertEqual(set(files), {"src/big.rs", "src/new.rs"})
+            self.assertEqual(
+                (files["src/big.rs"].max_lines, files["src/big.rs"].issue),
+                (1005, 12),
+            )
+            self.assertEqual(
+                (files["src/new.rs"].max_lines, files["src/new.rs"].issue),
+                (1002, 42),
+            )
+            self.assertEqual(
+                (
+                    functions[("src/func.rs", "huge")].max_lines,
+                    functions[("src/func.rs", "huge")].max_args,
+                    functions[("src/func.rs", "huge")].issue,
+                ),
+                (103, 6, 13),
+            )
 
     def test_main_update_preserves_issues_and_requires_issue_for_new_offender(self):
         with tempfile.TemporaryDirectory() as tmp:

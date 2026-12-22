@@ -34,6 +34,16 @@ jobs:
       - name: Formatting
         run: cargo fmt --all -- --check
 
+      - name: Dependency isolation (root package has no GUI crates)
+        run: |
+          tree="$(cargo tree --locked --workspace --exclude playr-vistora --edges normal --prefix none --format '{p}')"
+          leaked="$(printf '%s\n' "$tree" | grep -E '^(gpui|wry|webkit2gtk|gtk|gdk|javascriptcore-rs|soup3|wayland|raw-window-handle|winit|tao|x11|xkbcommon|wgpu|naga|ash|glow|glutin|blade|metal|objc|cocoa|core-foundation|core-graphics|core-text|quartz|accesskit|ashpd)' || true)"
+          if [ -n "$leaked" ]; then
+            echo "GUI, window, or webview crates leaked into the root package dependency graph:" >&2
+            printf '%s\n' "$leaked" >&2
+            exit 1
+          fi
+
       - name: Clippy
         run: cargo clippy --all-targets --locked -- -D warnings
 
@@ -51,6 +61,9 @@ jobs:
 
       - name: Tests (frontend-api, library)
         run: cargo test --locked --features frontend-api --lib
+
+      - name: Tests (no default features, frontend-api, library)
+        run: cargo test --no-default-features --features frontend-api --locked --lib
 
       # Always run so the size-budget result is summarized even if an earlier
       # gate fails; the script writes a small markdown summary to
@@ -165,6 +178,30 @@ jobs:
       - name: Clippy (library only; e2e is Unix-only)
         run: cargo clippy --lib --locked -- -D warnings
 
+  # macOS root package: clippy across all targets and library tests.
+  macos:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+
+      - name: Install toolchain
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          components: clippy
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - name: Clippy (root package, all targets)
+        run: cargo clippy --locked --all-targets -- -D warnings
+
+      - name: Tests (root package library)
+        run: cargo test --locked --lib
+        env:
+          INSTA_UPDATE: "no"
+
   vistora:
     runs-on: ubuntu-latest
     timeout-minutes: 45
@@ -206,6 +243,9 @@ jobs:
       - name: Clippy (playr-vistora, native-player feature)
         run: cargo clippy -p playr-vistora --features native-player --all-targets --locked -- -D warnings
 
+      - name: Clippy (playr-vistora, native-player and vistora-tests)
+        run: cargo clippy -p playr-vistora --features native-player,vistora-tests --all-targets --locked -- -D warnings
+
       - name: Docs (playr-vistora)
         run: cargo doc -p playr-vistora --no-deps --locked
         env:
@@ -242,6 +282,12 @@ jobs:
         env:
           INSTA_UPDATE: "no"
 
+      - name: Tests (library unit tests, native-player and vistora-tests)
+        timeout-minutes: 15
+        run: xvfb-run -a cargo test -p playr-vistora --features native-player,vistora-tests --lib --locked
+        env:
+          INSTA_UPDATE: "no"
+
       # crates/playr-vistora/tests/vistora_ui/main.rs mounts the shell in
       # gpui-kit's headless TestAppContext (no real display/WebKit window;
       # direct-media target only, no network). xvfb-run is belt-and-braces
@@ -261,6 +307,10 @@ jobs:
       - name: Tests (VISTORA embedded-open integration, headless under Xvfb)
         timeout-minutes: 10
         run: xvfb-run -a cargo test -p playr-vistora --features vistora-tests --test vistora_embedded_open --locked
+
+      - name: Tests (VISTORA embedded-open integration, native-player and vistora-tests, headless under Xvfb)
+        timeout-minutes: 10
+        run: xvfb-run -a cargo test -p playr-vistora --features native-player,vistora-tests --test vistora_embedded_open --locked
 
   # macOS: native GPUI/AppKit/Metal build and headless test support, with no
   # apt/X11 packages or Xvfb; mirrors the Linux vistora job plus a release build.

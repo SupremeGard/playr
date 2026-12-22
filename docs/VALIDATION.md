@@ -30,21 +30,26 @@ Standard checks from `README.md` (Development and verification):
 cargo fmt --all -- --check
 cargo clippy --locked --all-targets -- -D warnings
 cargo clippy --locked --no-default-features --lib -- -D warnings
+cargo clippy --locked --no-default-features --features frontend-api --all-targets -- -D warnings
 cargo clippy --locked --features frontend-api --all-targets -- -D warnings
 cargo clippy -p playr-vistora --locked --all-targets -- -D warnings
 cargo clippy -p playr-vistora --features vistora-tests --all-targets --locked -- -D warnings
 cargo clippy -p playr-vistora --features native-player --all-targets --locked -- -D warnings
+cargo clippy -p playr-vistora --features native-player,vistora-tests --all-targets --locked -- -D warnings
 
 cargo test --locked --quiet
 cargo test --locked --no-default-features --lib --quiet
 cargo test --locked --features frontend-api --lib --quiet
+cargo test --no-default-features --features frontend-api --locked --lib --quiet
 cargo test -p playr-vistora --locked --lib --quiet
 cargo test -p playr-vistora --features vistora-tests --lib --locked --quiet
 cargo test -p playr-vistora --features native-player --locked --lib --quiet
+cargo test -p playr-vistora --features native-player,vistora-tests --lib --locked --quiet
 DISPLAY=:0 cargo test -p playr-vistora --features vistora-tests --test vistora_ui --locked --quiet
 DISPLAY=:0 cargo test -p playr-vistora --features vistora-tests --test vistora_redesign_ui --locked --quiet
 DISPLAY=:0 cargo test -p playr-vistora --features vistora-tests --test vistora_player_fallback --locked --quiet
 DISPLAY=:0 cargo test -p playr-vistora --features vistora-tests --test vistora_embedded_open --locked --quiet
+DISPLAY=:0 cargo test -p playr-vistora --features native-player,vistora-tests --test vistora_embedded_open --locked --quiet
 
 RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --locked
 RUSTDOCFLAGS="-D warnings" cargo doc -p playr-vistora --no-deps --locked
@@ -65,11 +70,15 @@ python3 scripts/generate_third_party_notices.py --check
 cargo deny --workspace --all-features check
 cargo machete
 cargo tree --duplicates
+cargo tree --locked --workspace --exclude playr-vistora --edges normal --prefix none --format '{p}'
 sh -n scripts/install.sh
 sh -n packaging/vlc/install.sh
 lua5.4 packaging/vlc/test_json.lua
 lua5.4 packaging/vlc/test_extension.lua
 ```
+
+CI fails the root-package `cargo tree` check if a GUI, window, or webview
+crate appears outside `playr-vistora`.
 
 ## Reproducible media and probe helpers
 

@@ -14,6 +14,7 @@ import argparse
 import importlib.util
 import re
 import sys
+import tomllib
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -50,6 +51,7 @@ COLOR_CALL_NAMES = frozenset({"rgb", "rgba", "hsl", "hsla"})
 COLOR_STRUCT_NAMES = frozenset({"rgba", "hsla"})
 PATH_PROBE_METHODS = frozenset({"exists", "is_file", "metadata"})
 IDENT_RE = re.compile(r"^(?:r#)?[A-Za-z_][A-Za-z0-9_]*$")
+GUARDED_MEMBER_DIRS = frozenset({"crates/playr-vistora"})
 
 
 def load_size_budget():
@@ -541,14 +543,73 @@ def is_components_source(rel: str) -> bool:
     return rel == f"{UI_PREFIX}components.rs" or rel.startswith(COMPONENTS_PREFIX)
 
 
+def discover_workspace_members(root: Path) -> list[str]:
+    members: set[str] = set()
+    manifest = root / "Cargo.toml"
+    if manifest.is_file():
+        try:
+            data = tomllib.loads(manifest.read_text(encoding="utf-8"))
+        except (OSError, tomllib.TOMLDecodeError) as exc:
+            raise ValueError(f"cannot read {manifest}: {exc}") from exc
+        workspace = data.get("workspace")
+        if isinstance(workspace, dict):
+            raw_members = workspace.get("members", [])
+            if not isinstance(raw_members, list):
+                raise ValueError(f"{manifest}: [workspace].members must be a list")
+            for raw in raw_members:
+                if not isinstance(raw, str):
+                    raise ValueError(f"{manifest}: workspace member must be a string")
+                if any(ch in raw for ch in "*?["):
+                    candidates = [path for path in root.glob(raw) if path.is_dir()]
+                else:
+                    candidates = [root / raw]
+                for path in candidates:
+                    try:
+                        relative = path.relative_to(root)
+                    except ValueError:
+                        continue
+                    normalized = relative.as_posix()
+                    if normalized and normalized != ".":
+                        members.add(normalized)
+    crates_dir = root / "crates"
+    if crates_dir.is_dir():
+        for child in sorted(crates_dir.iterdir()):
+            if not child.is_dir():
+                continue
+            if (child / "Cargo.toml").is_file() or (child / "src").is_dir():
+                members.add(child.relative_to(root).as_posix())
+    return sorted(members)
+
+
+def unguarded_member_violations(root: Path) -> list[Violation]:
+    violations: list[Violation] = []
+    for member in discover_workspace_members(root):
+        if member in GUARDED_MEMBER_DIRS:
+            continue
+        violations.append(
+            Violation(
+                path=member,
+                line=1,
+                rule="unguarded-workspace-member",
+                message=(
+                    f"workspace member {member} has no explicit architecture rules; "
+                    "add it to GUARDED_MEMBER_DIRS and its rules in "
+                    "scripts/check_architecture.py"
+                ),
+            )
+        )
+    return violations
+
+
 def collect_source_files(root: Path) -> list[Path]:
     src = root / "src"
     if not src.is_dir():
         raise ValueError(f"{src} is not a directory")
     files = set(src.rglob("*.rs"))
-    member_src = root / "crates" / "playr-vistora" / "src"
-    if member_src.is_dir():
-        files.update(member_src.rglob("*.rs"))
+    for member in sorted(GUARDED_MEMBER_DIRS):
+        member_src = root / member / "src"
+        if member_src.is_dir():
+            files.update(member_src.rglob("*.rs"))
     return sorted(files)
 
 
@@ -735,7 +796,7 @@ def check_file(
 def check_tree(root: Path) -> tuple[list[Path], list[Violation]]:
     files = collect_source_files(root)
     test_index = TestOnlyIndex(files)
-    violations: list[Violation] = []
+    violations = unguarded_member_violations(root)
     for path in files:
         violations.extend(check_file(root, path, test_index))
     violations.sort(key=lambda item: (item.path, item.line, item.rule, item.message))

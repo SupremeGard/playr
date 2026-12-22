@@ -106,7 +106,7 @@ The verifier checks these conditions:
 - Every member is under one top-level directory named after the archive stem, such as `vistora-1.9.0-linux-x86_64/`.
 - No member path is absolute or contains `..`.
 - No member is a symlink or hard link.
-- Required members exist: `vistora` or `vistora.exe`, `LICENSE`, `THIRD_PARTY_NOTICES.md`, `licenses/Apache-2.0.txt`, `licenses/Fraunces-OFL.txt`, `licenses/Manrope-OFL.txt`, and `licenses/hls.js-LICENSE.txt`. Linux WebView archives also require `vistora.desktop`, `vistora.metainfo.xml`, and `playr.svg`.
+- Required members exist: `vistora` or `vistora.exe`, `LICENSE`, `THIRD_PARTY_NOTICES.md`, `licenses/Apache-2.0.txt`, `licenses/Fraunces-OFL.txt`, `licenses/Manrope-OFL.txt`, and `licenses/hls.js-LICENSE.txt`. Linux archives also require `vistora.desktop`, `vistora.metainfo.xml`, and `playr.svg`.
 - `LICENSE` contains MIT license text.
 - `THIRD_PARTY_NOTICES.md` contains the markers `libmpv`, `GPL`, `LGPL`, `hls.js`, and `Apache`.
 - `licenses/Apache-2.0.txt` contains `Apache License` and `Version 2.0, January 2004`.

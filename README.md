@@ -274,21 +274,26 @@ Run the standard checks from the repository root:
 cargo fmt --all -- --check
 cargo clippy --locked --all-targets -- -D warnings
 cargo clippy --locked --no-default-features --lib -- -D warnings
+cargo clippy --locked --no-default-features --features frontend-api --all-targets -- -D warnings
 cargo clippy --locked --features frontend-api --all-targets -- -D warnings
 cargo clippy -p playr-vistora --locked --all-targets -- -D warnings
 cargo clippy -p playr-vistora --features vistora-tests --all-targets --locked -- -D warnings
 cargo clippy -p playr-vistora --features native-player --all-targets --locked -- -D warnings
+cargo clippy -p playr-vistora --features native-player,vistora-tests --all-targets --locked -- -D warnings
 
 cargo test --locked --quiet
 cargo test --locked --no-default-features --lib --quiet
 cargo test --locked --features frontend-api --lib --quiet
+cargo test --no-default-features --features frontend-api --locked --lib --quiet
 cargo test -p playr-vistora --locked --lib --quiet
 cargo test -p playr-vistora --features vistora-tests --lib --locked --quiet
 cargo test -p playr-vistora --features native-player --locked --lib --quiet
+cargo test -p playr-vistora --features native-player,vistora-tests --lib --locked --quiet
 DISPLAY=:0 cargo test -p playr-vistora --features vistora-tests --test vistora_ui --locked --quiet
 DISPLAY=:0 cargo test -p playr-vistora --features vistora-tests --test vistora_redesign_ui --locked --quiet
 DISPLAY=:0 cargo test -p playr-vistora --features vistora-tests --test vistora_player_fallback --locked --quiet
 DISPLAY=:0 cargo test -p playr-vistora --features vistora-tests --test vistora_embedded_open --locked --quiet
+DISPLAY=:0 cargo test -p playr-vistora --features native-player,vistora-tests --test vistora_embedded_open --locked --quiet
 
 RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --locked
 RUSTDOCFLAGS="-D warnings" cargo doc -p playr-vistora --no-deps --locked
@@ -301,7 +306,10 @@ python3 scripts/test_packaging.py
 python3 scripts/test_playback_tools.py
 ```
 
-CI runs Linux checks, MSRV checks, Windows library tests, Linux VISTORA feature combinations, and headless UI suites under Xvfb. The separate `vistora-package` workflow builds release archives. Loop 30's full matrix counts and real-window evidence (dated 2026-12-22) are recorded in `docs/maintainability-plan.md`; the current validation baseline and recording rules live in `docs/VALIDATION.md`. See `CONTRIBUTING.md` for contributor ground rules.
+CI also rejects GUI, window, or webview crates in the root package dependency
+graph with `cargo tree --locked --workspace --exclude playr-vistora --edges normal --prefix none --format '{p}'`.
+
+CI runs Linux checks (including root dependency isolation), MSRV checks, Windows library tests, a root-package macOS clippy and library-test job, Linux VISTORA feature combinations including `native-player,vistora-tests`, and headless UI suites under Xvfb. The separate `vistora-package` workflow builds release archives. Loop 30's full matrix counts and real-window evidence (dated 2026-12-22) are recorded in `docs/maintainability-plan.md`; the current validation baseline and recording rules live in `docs/VALIDATION.md`. See `CONTRIBUTING.md` for contributor ground rules.
 
 Playback benchmark helpers:
 

@@ -141,7 +141,7 @@ def standard_entries(platform: str = "linux", channel: str = "webview") -> dict[
     }
     for relative, path in CANONICAL_LICENSE_PATHS.items():
         entries[relative] = path.read_text(encoding="utf-8").encode("utf-8")
-    if platform == "linux" and channel == "webview":
+    if platform == "linux":
         entries.update(
             {
                 "vistora.desktop": b"[Desktop Entry]\n",
@@ -281,18 +281,21 @@ class PackagingVerifierTests(unittest.TestCase):
         errors = self.verify(archive)
         self.assertTrue(any("vistora" in error for error in errors), errors)
 
-    def test_missing_linux_webview_desktop_members_fail(self):
-        for member in ("vistora.desktop", "vistora.metainfo.xml", "playr.svg"):
-            with self.subTest(member=member):
-                entries = standard_entries()
-                del entries[member]
-                archive, _ = self.make_tar(
-                    "vistora-1.9.0-linux-x86_64.tar.gz", entries=entries
-                )
-                errors = self.verify(archive)
-                self.assertTrue(
-                    any(member in error for error in errors), errors
-                )
+    def test_missing_linux_desktop_members_fail_for_both_channels(self):
+        for channel in ("webview", "native"):
+            for member in ("vistora.desktop", "vistora.metainfo.xml", "playr.svg"):
+                with self.subTest(channel=channel, member=member):
+                    entries = standard_entries(channel=channel)
+                    del entries[member]
+                    archive, _ = self.make_tar(
+                        f"vistora-{channel}-1.9.0-linux-x86_64.tar.gz",
+                        entries=entries,
+                        channel=channel,
+                    )
+                    errors = self.verify(archive, channel=channel)
+                    self.assertTrue(
+                        any(member in error for error in errors), errors
+                    )
 
     def test_bundled_libmpv_and_ffmpeg_members_fail(self):
         for library in ("libmpv.so.2", "libavcodec.so.60", "libavformat.so.60"):

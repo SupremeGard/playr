@@ -8,7 +8,9 @@ while preserving line numbers, so formatting/documentation changes cannot
 move the ratchet.
 
 Defaults: file <= 1000 production lines, function <= 100 lines, arguments <= 5.
-See size-budget.toml for recorded over-budget entries (currently none).
+Recorded over-budget entries live in size-budget.toml at the repository root.
+Integration test targets are measured unless declared test-only via cfg(test)
+or a test feature.
 Requires Python 3.11+ for the stdlib `tomllib` module; no third-party
 dependencies.
 """
@@ -918,6 +920,52 @@ def format_baseline(
     return "\n".join(chunks)
 
 
+def reject_raised_allowlist_maxima(
+    measurements: list[FileMeasure],
+    existing_files: dict[str, FileEntry],
+    existing_functions: dict[tuple[str, str], FunctionEntry],
+) -> None:
+    for measure in measurements:
+        existing_file = existing_files.get(measure.path)
+        if (
+            existing_file is not None
+            and measure.lines > FILE_LINES_BUDGET
+            and measure.lines > existing_file.max_lines
+        ):
+            raise ValueError(
+                f"{measure.path}: measured {measure.lines} lines exceeds "
+                f"allowlisted max_lines {existing_file.max_lines} "
+                f"(#{existing_file.issue}); --update will not raise an "
+                "allowlist maximum"
+            )
+        for function in measure.functions:
+            entry = existing_functions.get((function.path, function.name))
+            if entry is None:
+                continue
+            if (
+                entry.max_lines is not None
+                and function.lines > FUNCTION_LINES_BUDGET
+                and function.lines > entry.max_lines
+            ):
+                raise ValueError(
+                    f"{function.path}::{function.name}: measured "
+                    f"{function.lines} lines exceeds allowlisted max_lines "
+                    f"{entry.max_lines} (#{entry.issue}); --update will not "
+                    "raise an allowlist maximum"
+                )
+            if (
+                entry.max_args is not None
+                and function.args > FUNCTION_ARGS_BUDGET
+                and function.args > entry.max_args
+            ):
+                raise ValueError(
+                    f"{function.path}::{function.name}: measured "
+                    f"{function.args} args exceeds allowlisted max_args "
+                    f"{entry.max_args} (#{entry.issue}); --update will not "
+                    "raise an allowlist maximum"
+                )
+
+
 def build_baseline(
     measurements: list[FileMeasure],
     existing_files: dict[str, FileEntry],
@@ -925,6 +973,7 @@ def build_baseline(
     default_issue: int | None,
     issue_by_path: dict[str, int] | None = None,
 ) -> tuple[list[FileEntry], list[FunctionEntry]]:
+    reject_raised_allowlist_maxima(measurements, existing_files, existing_functions)
     path_issues = {path: entry.issue for path, entry in existing_files.items()}
     for (path, _name), entry in existing_functions.items():
         path_issues.setdefault(path, entry.issue)
@@ -1054,8 +1103,6 @@ def check(
     for key in sorted(function_groups):
         path, name = key
         group = function_groups[key]
-        lines = max(function.lines for function in group)
-        args = max(function.args for function in group)
         file_entry = file_entries.get(path)
         entry = function_entries.get(key)
         inherited_issue = (
@@ -1064,87 +1111,68 @@ def check(
             else (f"#{file_entry.issue}" if file_entry is not None else "-")
         )
 
-        if entry is not None and entry.max_lines is not None:
-            if lines > entry.max_lines:
-                violations.append(
-                    Violation(
-                        kind="function",
-                        path=path,
-                        name=name,
-                        measured=lines,
-                        budget=entry.max_lines,
-                        issue=f"#{entry.issue}",
-                        metric="lines",
+        for metric, field, values, default_budget, allowed_max in (
+            (
+                "lines",
+                "max_lines",
+                [function.lines for function in group],
+                FUNCTION_LINES_BUDGET,
+                entry.max_lines if entry is not None else None,
+            ),
+            (
+                "args",
+                "max_args",
+                [function.args for function in group],
+                FUNCTION_ARGS_BUDGET,
+                entry.max_args if entry is not None else None,
+            ),
+        ):
+            ranked = sorted(values, reverse=True)
+            highest = ranked[0]
+            remainder = ranked[1:]
+            if entry is not None and allowed_max is not None:
+                if highest > allowed_max:
+                    violations.append(
+                        Violation(
+                            kind="function",
+                            path=path,
+                            name=name,
+                            measured=highest,
+                            budget=allowed_max,
+                            issue=f"#{entry.issue}",
+                            metric=metric,
+                        )
                     )
-                )
-            elif lines <= FUNCTION_LINES_BUDGET:
-                suggestions.append(
-                    Suggestion(
-                        f"{path}::{name}: allowlisted max_lines is now "
-                        f"{lines} (<= {FUNCTION_LINES_BUDGET}); delete the stale "
-                        "entry/field with --update"
+                elif highest <= default_budget:
+                    suggestions.append(
+                        Suggestion(
+                            f"{path}::{name}: allowlisted {field} is now "
+                            f"{highest} (<= {default_budget}); delete the stale "
+                            "entry/field with --update"
+                        )
                     )
-                )
-            elif lines < entry.max_lines:
-                suggestions.append(
-                    Suggestion(
-                        f"{path}::{name}: max_lines "
-                        f"{entry.max_lines} -> {lines} (ratchet down with --update)"
+                elif highest < allowed_max:
+                    suggestions.append(
+                        Suggestion(
+                            f"{path}::{name}: {field} "
+                            f"{allowed_max} -> {highest} (ratchet down with --update)"
+                        )
                     )
-                )
-        elif lines > FUNCTION_LINES_BUDGET:
-            violations.append(
-                Violation(
-                    kind="function",
-                    path=path,
-                    name=name,
-                    measured=lines,
-                    budget=FUNCTION_LINES_BUDGET,
-                    issue=inherited_issue,
-                    metric="lines",
-                )
-            )
-
-        if entry is not None and entry.max_args is not None:
-            if args > entry.max_args:
-                violations.append(
-                    Violation(
-                        kind="function",
-                        path=path,
-                        name=name,
-                        measured=args,
-                        budget=entry.max_args,
-                        issue=f"#{entry.issue}",
-                        metric="args",
+            else:
+                remainder = ranked
+            for measured in remainder:
+                if measured > default_budget:
+                    violations.append(
+                        Violation(
+                            kind="function",
+                            path=path,
+                            name=name,
+                            measured=measured,
+                            budget=default_budget,
+                            issue=inherited_issue,
+                            metric=metric,
+                        )
                     )
-                )
-            elif args <= FUNCTION_ARGS_BUDGET:
-                suggestions.append(
-                    Suggestion(
-                        f"{path}::{name}: allowlisted max_args is now "
-                        f"{args} (<= {FUNCTION_ARGS_BUDGET}); delete the stale "
-                        "entry/field with --update"
-                    )
-                )
-            elif args < entry.max_args:
-                suggestions.append(
-                    Suggestion(
-                        f"{path}::{name}: max_args "
-                        f"{entry.max_args} -> {args} (ratchet down with --update)"
-                    )
-                )
-        elif args > FUNCTION_ARGS_BUDGET:
-            violations.append(
-                Violation(
-                    kind="function",
-                    path=path,
-                    name=name,
-                    measured=args,
-                    budget=FUNCTION_ARGS_BUDGET,
-                    issue=inherited_issue,
-                    metric="args",
-                )
-            )
 
     for path in sorted(file_entries):
         if path not in measured_files:

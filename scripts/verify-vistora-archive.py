@@ -157,7 +157,7 @@ def _required_members(stem: str, channel: str, platform: str) -> list[str]:
         "licenses/Manrope-OFL.txt",
         "licenses/hls.js-LICENSE.txt",
     ]
-    if platform == "linux" and channel == "webview":
+    if platform == "linux":
         relative.extend(["vistora.desktop", "vistora.metainfo.xml", "playr.svg"])
     return [f"{stem}/{name}" for name in relative]
 

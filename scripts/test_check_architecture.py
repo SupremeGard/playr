@@ -1487,6 +1487,43 @@ class ArchitectureGuardFixtureTests(unittest.TestCase):
         )
         self.assertIn("2 violation(s)", result.stdout)
 
+    def test_unguarded_workspace_member_crate_fails(self):
+        root = self.write_fixture(
+            {
+                "Cargo.toml": (
+                    "[workspace]\n"
+                    'members = ["crates/playr-vistora", "crates/other"]\n'
+                ),
+                f"{UI}/lib.rs": "pub(crate) fn guarded() {}\n",
+                "crates/other/src/lib.rs": "pub(crate) fn unguarded() {}\n",
+            }
+        )
+        result = self.run_guard(root)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("architecture: FAILED", result.stdout)
+        self.assertIn(
+            "crates/other:1: unguarded-workspace-member: "
+            "workspace member crates/other has no explicit architecture rules",
+            result.stdout,
+        )
+        self.assertNotIn(f"{UI}/lib.rs", result.stdout)
+        self.assertIn("1 violation(s)", result.stdout)
+
+    def test_unguarded_crate_directory_without_manifest_fails(self):
+        root = self.write_fixture(
+            {
+                "crates/newcrate/src/lib.rs": "pub(crate) fn unguarded() {}\n",
+            }
+        )
+        result = self.run_guard(root)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(
+            "crates/newcrate:1: unguarded-workspace-member: "
+            "workspace member crates/newcrate has no explicit architecture rules",
+            result.stdout,
+        )
+        self.assertIn("1 violation(s)", result.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()
