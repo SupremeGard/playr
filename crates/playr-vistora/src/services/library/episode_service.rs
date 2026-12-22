@@ -64,21 +64,43 @@ pub(crate) fn episode_nav_flags_from_list(
     )
 }
 
+struct ShowAndEpisodes {
+    name: String,
+    id: u64,
+    image: Option<String>,
+    episodes: Vec<EpisodeInfo>,
+}
+
+fn load_show_and_episodes(title: &str) -> Result<ShowAndEpisodes> {
+    let show = search_show(title)
+        .map_err(|error| ServiceError::External(error.to_string()))?
+        .ok_or_else(|| ServiceError::NotFound(format!("No TVMaze match for \"{title}\"")))?;
+    let episodes = episodes(show.id).map_err(|error| ServiceError::External(error.to_string()))?;
+    Ok(ShowAndEpisodes {
+        name: show.name,
+        id: show.id,
+        image: show.image,
+        episodes,
+    })
+}
+
 pub(crate) fn load_episodes(
     ctx: &ProfileContext,
     title: &str,
     watched: &[(u32, u32)],
 ) -> Result<SeriesEpisodes> {
-    let show = search_show(title)
-        .map_err(|error| ServiceError::External(error.to_string()))?
-        .ok_or_else(|| ServiceError::NotFound(format!("No TVMaze match for \"{title}\"")))?;
-    let infos = episodes(show.id).map_err(|error| ServiceError::External(error.to_string()))?;
-    warm_episode_artwork(ctx, &infos);
+    let ShowAndEpisodes {
+        name,
+        id,
+        image,
+        episodes,
+    } = load_show_and_episodes(title)?;
+    warm_episode_artwork(ctx, &episodes);
     Ok(SeriesEpisodes {
-        show_name: show.name,
-        show_id: show.id,
-        poster_url: show.image,
-        seasons: group_episodes(&infos, watched),
+        show_name: name,
+        show_id: id,
+        poster_url: image,
+        seasons: group_episodes(&episodes, watched),
     })
 }
 
@@ -118,11 +140,8 @@ pub(crate) fn next_episode(
     season: u32,
     episode: u32,
 ) -> Result<Option<(u32, u32)>> {
-    let show = search_show(title)
-        .map_err(|error| ServiceError::External(error.to_string()))?
-        .ok_or_else(|| ServiceError::NotFound(format!("No TVMaze match for \"{title}\"")))?;
-    let infos = episodes(show.id).map_err(|error| ServiceError::External(error.to_string()))?;
-    Ok(next_after(&infos, season, episode))
+    let loaded = load_show_and_episodes(title)?;
+    Ok(next_after(&loaded.episodes, season, episode))
 }
 
 pub(crate) type NeighborEpisodes = (Option<(u32, u32)>, Option<(u32, u32)>);
@@ -133,16 +152,16 @@ pub(crate) fn episode_neighbors(
     season: u32,
     episode: u32,
 ) -> Result<NeighborEpisodes> {
-    let show = search_show(title)
-        .map_err(|error| ServiceError::External(error.to_string()))?
-        .ok_or_else(|| ServiceError::NotFound(format!("No TVMaze match for \"{title}\"")))?;
-    let infos = episodes(show.id).map_err(|error| ServiceError::External(error.to_string()))?;
-    let next = next_after(&infos, season, episode);
-    let prev = infos
-        .iter()
-        .map(|info| (info.season, info.episode))
-        .filter(|candidate| *candidate < (season, episode))
-        .max();
+    let loaded = load_show_and_episodes(title)?;
+    let next = next_after(&loaded.episodes, season, episode);
+    let prev = prev_coord_before(
+        loaded
+            .episodes
+            .iter()
+            .map(|info| (info.season, info.episode)),
+        season,
+        episode,
+    );
     Ok((next, prev))
 }
 
@@ -162,18 +181,32 @@ pub(crate) fn next_after_episode(
 }
 
 #[must_use]
+fn prev_coord_before(
+    coords: impl IntoIterator<Item = (u32, u32)>,
+    season: u32,
+    episode: u32,
+) -> Option<(u32, u32)> {
+    coords
+        .into_iter()
+        .filter(|candidate| *candidate < (season, episode))
+        .max()
+}
+
+#[must_use]
 pub(crate) fn prev_before_episode(
     series: &SeriesEpisodes,
     season: u32,
     episode: u32,
 ) -> Option<(u32, u32)> {
-    series
-        .seasons
-        .iter()
-        .flat_map(|season_group| season_group.episodes.iter())
-        .map(|episode_view| (episode_view.season, episode_view.episode))
-        .filter(|candidate| *candidate < (season, episode))
-        .max()
+    prev_coord_before(
+        series
+            .seasons
+            .iter()
+            .flat_map(|season_group| season_group.episodes.iter())
+            .map(|episode_view| (episode_view.season, episode_view.episode)),
+        season,
+        episode,
+    )
 }
 
 #[must_use]
