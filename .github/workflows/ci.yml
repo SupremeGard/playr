@@ -95,6 +95,9 @@ jobs:
           python3 scripts/make_playback_fixture.py --help >/dev/null
           python3 scripts/make_playback_fixture.py --out-dir /tmp/playback-fixture-dry-run --dry-run >/dev/null
 
+      - name: Installer behavior tests
+        run: python3 scripts/test_installers.py
+
       - name: Shell syntax checks (installers)
         run: |
           sh -n scripts/install.sh

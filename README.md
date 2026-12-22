@@ -303,6 +303,7 @@ python3 scripts/test_check_architecture.py
 python3 scripts/size-budget.py
 python3 scripts/test_size_budget.py
 python3 scripts/test_packaging.py
+python3 scripts/test_installers.py
 python3 scripts/test_playback_tools.py
 ```
 
