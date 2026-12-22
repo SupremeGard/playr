@@ -104,13 +104,19 @@ impl Libraries {
     }
 
     fn load() -> Result<Self, String> {
-        // SAFETY: loading the system EGL and libwayland-egl libraries and resolving the
-        // documented C entry points below; the Libraries value stays alive once.
-        let egl = unsafe { Library::new("libEGL.so.1") }
-            .map_err(|error| format!("libEGL.so.1 is unavailable: {error}"))?;
-        // SAFETY: same contract as libEGL above for libwayland-egl.
-        let wayland_egl = unsafe { Library::new("libwayland-egl.so.1") }
-            .map_err(|error| format!("libwayland-egl.so.1 is unavailable: {error}"))?;
+        Self::load_using(|name| {
+            // SAFETY: loading the system EGL and libwayland-egl libraries; the Libraries
+            // value resolved from them stays alive once.
+            unsafe { Library::new(name) }.map_err(|error| error.to_string())
+        })
+    }
+
+    fn load_using(mut open: impl FnMut(&str) -> Result<Library, String>) -> Result<Self, String> {
+        let egl_name = "libEGL.so.1";
+        let egl = open(egl_name).map_err(|error| format!("{egl_name} is unavailable: {error}"))?;
+        let wayland_egl_name = "libwayland-egl.so.1";
+        let wayland_egl = open(wayland_egl_name)
+            .map_err(|error| format!("{wayland_egl_name} is unavailable: {error}"))?;
         // SAFETY: eglGetPlatformDisplay may be absent from older EGL implementations.
         let get_platform_display =
             unsafe { egl.get::<GetPlatformDisplay>(b"eglGetPlatformDisplay\0") }
@@ -158,6 +164,17 @@ pub(crate) extern "C" fn proc_address(_context: *mut c_void, name: *const c_char
     unsafe { (libraries.get_proc_address)(name) }
 }
 
+#[derive(Default)]
+struct SwapFailure {
+    logged: Cell<bool>,
+}
+
+impl SwapFailure {
+    const fn should_warn(&self, swapped: u32) -> bool {
+        swapped != EGL_TRUE && !self.logged.replace(true)
+    }
+}
+
 pub(crate) struct EglPresenter {
     libraries: &'static Libraries,
     display: EglDisplay,
@@ -165,7 +182,7 @@ pub(crate) struct EglPresenter {
     surface: EglSurface,
     window: *mut c_void,
     size: (u32, u32),
-    failed: Cell<bool>,
+    swap_failure: SwapFailure,
 }
 
 impl EglPresenter {
@@ -203,7 +220,7 @@ impl EglPresenter {
             surface: ptr::null_mut(),
             window: ptr::null_mut(),
             size: (1, 1),
-            failed: Cell::new(false),
+            swap_failure: SwapFailure::default(),
         };
         let (config, context, api) = presenter.create_context()?;
         presenter.context = context;
@@ -376,16 +393,18 @@ impl EglPresenter {
         Ok(())
     }
 
-    pub(crate) fn present(&self, layer: &SharedSurface) {
+    /// Presents the rendered frame and returns whether the swap succeeded.
+    pub(crate) fn present(&self, layer: &SharedSurface) -> bool {
         let _commit = layer.lock_surface();
         // SAFETY: this thread has the EGL context current and owns the window surface.
         let swapped = unsafe { (self.libraries.swap_buffers)(self.display, self.surface) };
-        if swapped != EGL_TRUE && !self.failed.replace(true) {
+        if self.swap_failure.should_warn(swapped) {
             tracing::warn!(
                 error = %self.libraries.error(),
                 "native video EGL swap failed"
             );
         }
+        swapped == EGL_TRUE
     }
 }
 
@@ -411,5 +430,43 @@ impl Drop for EglPresenter {
                 (libraries.window_destroy)(self.window);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn missing_egl_libraries_report_the_unavailable_library() {
+        let error = Libraries::load_using(|name| Err(format!("{name} not found")))
+            .err()
+            .expect("missing libEGL must fail");
+        assert_eq!(error, "libEGL.so.1 is unavailable: libEGL.so.1 not found");
+
+        let error = Libraries::load_using(|name| {
+            if name == "libEGL.so.1" {
+                let library: Library = libloading::os::unix::Library::this().into();
+                Ok(library)
+            } else {
+                Err(format!("{name} not found"))
+            }
+        })
+        .err()
+        .expect("missing libwayland-egl must fail");
+        assert_eq!(
+            error,
+            "libwayland-egl.so.1 is unavailable: libwayland-egl.so.1 not found"
+        );
+    }
+
+    #[test]
+    fn swap_failure_warns_once_without_resetting_on_success() {
+        let failure = SwapFailure::default();
+        assert!(!failure.should_warn(EGL_TRUE));
+        assert!(failure.should_warn(0));
+        assert!(!failure.should_warn(0));
+        assert!(!failure.should_warn(EGL_TRUE));
+        assert!(!failure.should_warn(0));
     }
 }

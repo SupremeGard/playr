@@ -16,7 +16,10 @@ mod watchlist;
 use gpui_kit::TestAppContext;
 use playr_vistora::test_api::{bind_keys, theme};
 
-use palette::{palette_escape_and_click, palette_open_filter_enter};
+use palette::{
+    narrow_tiled_palette_keeps_player_video_height, palette_escape_and_click,
+    palette_open_filter_enter,
+};
 use pin::pin_gate_flow;
 use player::player_command_flow;
 use search::search_idle_duplicate_input;
@@ -70,4 +73,5 @@ fn vistora_shell_navigation_and_direct_search(cx: &mut TestAppContext) {
     player_command_flow(cx);
 
     narrow_shell_flow(cx);
+    narrow_tiled_palette_keeps_player_video_height(cx);
 }

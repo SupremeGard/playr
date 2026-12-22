@@ -122,6 +122,7 @@ impl VistoraView {
             palette_input: input,
             palette: PaletteState::new(),
             palette_commands: Vec::new(),
+            palette_scroll: gpui_kit::ScrollHandle::new(),
             recent_commands,
             palette_prior_focus: None,
             notifications_open: false,

@@ -237,6 +237,7 @@ impl Render for VistoraView {
             self.status.clone()
         };
         let viewport_width = window.viewport_size().width.as_f32();
+        let viewport_height = window.viewport_size().height.as_f32();
         let narrow = super::theme::is_narrow(viewport_width);
         let padding_rems = super::theme::page_padding_rems(viewport_width);
         let search_focused =
@@ -298,7 +299,7 @@ impl Render for VistoraView {
             })
             .when(
                 !pin_gate_active && self.palette_ctl.palette.is_open(),
-                |this| this.child(self.render_palette_panel(on_palette_run, cx)),
+                |this| this.child(self.render_palette_panel(on_palette_run, viewport_height, cx)),
             )
             .when(!pin_gate_active, |this| {
                 let background = underlay_visible && self.page != Page::Player;

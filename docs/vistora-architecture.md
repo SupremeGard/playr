@@ -751,6 +751,14 @@ are untouched.
     when focused, with the overlay dropdown directly under it. The command
     palette row, mini-player strip, fullscreen chrome hiding and PIN gate
     suppression are unchanged.
+  - **Command palette layout** (`components/command_palette.rs`): the palette
+    stays a shell layout row below the header and above the page. Its height
+    is capped to one third of the viewport by
+    `theme::layout_row_panel_max_height_rems`, with a fixed input and an
+    internally scrolling command list tracked by
+    `PaletteShellState::palette_scroll`. Opening, filtering, and arrow-key
+    selection keep the selected row in view, so the full unfiltered palette
+    leaves the player video visible on narrow tiled windows.
 - **Shared components.** `components/controls.rs`: cream primary pill,
   translucent secondary pill, selectable chip, static pill, panel, raised
   popover panel, neutral skeleton slab, status toast. `components/hero.rs`:
@@ -1370,7 +1378,9 @@ decoder is written; the routes were evaluated as follows:
   decode (`vaapi`) measured 0.060/0.064 process cores at 1080p60 and
   0.046/0.048 cores with 358-386 MB RSS at 4K30, meeting all targets;
   orientation, tiled/large/fullscreen placement, overlays, mini-player,
-  forced software, and X11 fallback passed. X11 large-window latency,
+  forced software, and X11 fallback passed. Loop 30 capped layout-row
+  palette height with internal list scrolling and covered missing-EGL,
+  EGL-init, and one-time swap-failure paths; X11 large-window latency,
   transitive license text files, native libmpv/FFmpeg release-specific
   terms, and macOS/Windows native builds remain open. Details and
   measurements are in `docs/libmpv-gpui-spike.md`.

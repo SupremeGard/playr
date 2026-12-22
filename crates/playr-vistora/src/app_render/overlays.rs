@@ -84,12 +84,17 @@ impl VistoraView {
     pub(crate) fn render_palette_panel(
         &self,
         on_run: components::command_palette::PaletteRunHandler,
+        viewport_height: f32,
         cx: &mut App,
     ) -> gpui_kit::AnyElement {
         components::command_palette::render(
-            &self.palette_ctl.palette_input.clone(),
-            &self.palette_ctl.palette_commands,
-            &self.palette_ctl.palette,
+            &components::command_palette::PaletteInputs {
+                input: &self.palette_ctl.palette_input,
+                commands: &self.palette_ctl.palette_commands,
+                state: &self.palette_ctl.palette,
+                scroll: &self.palette_ctl.palette_scroll,
+                viewport_height,
+            },
             on_run,
             cx,
         )

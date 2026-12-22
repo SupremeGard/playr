@@ -965,3 +965,46 @@ Runtime EGL swap failure logs once without hot-swapping to SW; fallback covers
 creation/setup failure and mpv handles decoder fallback. Evidence is under
 `/tmp/opencode/vistora-native-loop29/` (`EVIDENCE.md`, `final/`,
 `final2/summary.json`, `final2/logs/`, `final2/raw/`, `final2/shots/`).
+
+## Loop 30 follow-up (2026-12-22)
+
+Loop 30 closed the palette squeeze and added deterministic fallback coverage
+for the native player.
+
+- Palette layout: `theme::layout_row_panel_max_height_rems` caps layout-row
+  panels to one third of viewport height. `components/command_palette.rs`
+  keeps the input fixed and puts command rows in a tracked vertical scroll
+  list; `PaletteShellState::palette_scroll` scrolls the selection into view on
+  open, filter, and arrow navigation. The palette remains a layout row above
+  video. The new `narrow_tiled_palette_keeps_player_video_height` test failed
+  before the fix with palette `557.5px` and video `0px` at 592x696, and passes
+  with usable video height afterward. Live release proof (release binary
+  sha256 `d0c667bead9ed2dfa0e440b7f248f469ae61a80af996f096af71821cb2ecfb88`,
+  31,247,352 bytes) at the 592x696 tiled Wayland window showed the full
+  unfiltered palette capped to a surface area of 210,674 px while the
+  Orientation Test video stayed visible at physical x 1125..1736, y 468..811
+  (red 172 rows, green 171 rows); closing the palette restored the 888x500
+  video rect. Evidence: `/tmp/opencode/vistora-native-loop30/final/`.
+- EGL fallback and swap decision: `Libraries::load_using` tests missing
+  `libEGL.so.1` and `libwayland-egl.so.1` errors; `SwapFailure` pins the
+  one-time warning latch; `EglPresenter::present` returns swap success and the
+  first-frame gate opens only after a successful swap, so a failed first swap
+  does not expose a transparent underlay hole. No hot-swap to software is
+  attempted because the libmpv render API and GPUI surface content are fixed
+  at session creation; the renderer logs once and stays on the GPU path.
+  Live preload proof on the release binary covered normal GPU, missing
+  libEGL, missing libwayland-egl, EGL initialization failure, and runtime
+  swap failure. Fallback scenarios logged `native video presentation:
+  software` with red/green video pixels; swap failure logged `native video
+  EGL swap failed` once over 2.5 s and left the video rect at theme background
+  with zero red/green pixels; all five sessions exited 0 with zero residual
+  VISTORA sink inputs. Evidence:
+  `/tmp/opencode/vistora-native-loop30/results.json` and `logs/`.
+- Stress evidence: single 5 s samples on the rebuilt release binary (host load
+  0.95-1.18): 1080p60 tiled 0.054 cores, RSS 309,876 kB, large 0.088 cores,
+  RSS 315,660 kB; 4K30 tiled 0.040 cores, RSS 357,992 kB, large 0.042 cores,
+  RSS 386,012 kB. All targets pass (4K30 <= 0.60 core and <= 450,000 kB,
+  1080p60 <= 0.80 core). A/V probe means/medians stayed inside one source
+  frame. Clean close left zero VISTORA sink inputs and new temp entries, and
+  the host sink stayed unchanged. Loop 28/29 evidence tables remain unchanged.
+  Evidence: `/tmp/opencode/vistora-native-loop30/final/`.

@@ -1,6 +1,8 @@
 use gpui_kit::test::TestWindowExt as _;
-use gpui_kit::{AppContext as _, Entity, TestAppContext, WindowHandle};
+use gpui_kit::{AppContext as _, Entity, TestAppContext, WindowHandle, px};
 use playr_vistora::test_api::{Page, VistoraView};
+
+use crate::support::{element_bounds, open_shell_window_sized};
 
 pub(super) fn palette_open_filter_enter(
     cx: &mut TestAppContext,
@@ -56,6 +58,79 @@ pub(super) fn palette_open_filter_enter(
             "running a command should close the palette"
         );
     });
+}
+
+pub(super) fn narrow_tiled_palette_keeps_player_video_height(cx: &mut TestAppContext) {
+    const QUERY: &str = "https://example.com/narrow-tiled-palette.mp4";
+    let (handle, view) = open_shell_window_sized(cx, 592., 696.);
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click("search-input", cx);
+        window.input(QUERY, cx);
+        window.press("enter", cx);
+    })
+    .expect("update_window failed");
+    cx.run_until_parked();
+    cx.update(|cx| {
+        assert_eq!(view.read(cx).page(), Page::Player);
+    });
+    cx.update_window(handle.into(), |_, window, cx| {
+        view.update(cx, |view, cx| {
+            view.test_seed_live_embedded_session_state("Narrow Tiled", 42.0);
+            cx.notify();
+        });
+        window.render_frame(cx);
+        window.press("ctrl-k", cx);
+        assert!(
+            view.read(cx).palette_is_open(),
+            "ctrl-k should open the command palette"
+        );
+        window.render_frame(cx);
+        assert!(
+            window
+                .find_all("palette-item-go-home")
+                .iter()
+                .any(gpui_kit::test::ElementSnapshot::visible),
+            "unfiltered palette renders its command rows"
+        );
+        let header = element_bounds(window, "title-bar");
+        let palette = element_bounds(window, "command-palette");
+        let video_snapshot = window
+            .find_all("player-video")
+            .into_iter()
+            .next()
+            .unwrap_or_else(|| {
+                panic!(
+                    "player-video is not in the rendered tree; palette={palette:?} viewport={:?}",
+                    window.viewport_size()
+                )
+            });
+        let video = video_snapshot.bounds();
+        assert!(
+            palette.top() >= header.bottom() - px(1.0),
+            "palette stays a layout row below the header; header={header:?} palette={palette:?}"
+        );
+        assert!(
+            palette.bottom() <= window.viewport_size().height + px(1.0),
+            "palette fits inside the viewport; palette={palette:?} viewport={:?}",
+            window.viewport_size()
+        );
+        assert!(
+            video_snapshot.visible(),
+            "video stays visible under the palette; palette={palette:?} video={video:?}"
+        );
+        assert!(
+            video.top() >= palette.bottom() - px(1.0),
+            "palette remains a layout row above the video, not an overlay; palette={palette:?} video={video:?}"
+        );
+        assert!(
+            video.size.height >= px(160.0),
+            "full unfiltered palette must leave usable video height; palette={palette:?} video={video:?} viewport={:?}",
+            window.viewport_size()
+        );
+    })
+    .expect("update_window failed");
+    cx.run_until_parked();
 }
 
 pub(super) fn palette_escape_and_click(

@@ -83,6 +83,19 @@ pub(super) fn assert_id_visible(
     );
 }
 
+pub(super) fn element_bounds(
+    window: &gpui_kit::Window,
+    id: &'static str,
+) -> gpui_kit::Bounds<gpui_kit::Pixels> {
+    let element_id = gpui_kit::ElementId::from(id);
+    window
+        .find_all(element_id.clone())
+        .into_iter()
+        .find(gpui_kit::test::ElementSnapshot::visible)
+        .unwrap_or_else(|| panic!("no visible element with id {element_id:?}"))
+        .bounds()
+}
+
 pub(super) fn input_value(
     window: &gpui_kit::Window,
     frame_id: &gpui_kit::ElementId,

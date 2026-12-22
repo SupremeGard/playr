@@ -117,6 +117,15 @@ pub fn is_narrow(viewport_width: f32) -> bool {
     viewport_width < NARROW_BREAKPOINT_PX
 }
 
+/// Share of viewport height a layout-row panel may occupy before its body scrolls.
+pub const LAYOUT_ROW_PANEL_MAX_HEIGHT_FRACTION: f32 = 1.0 / 3.0;
+
+/// Maximum height in rem for a layout-row panel at `viewport_height_px`.
+#[must_use]
+pub fn layout_row_panel_max_height_rems(viewport_height_px: f32) -> f32 {
+    (viewport_height_px / REM_BASE_PX).max(0.0) * LAYOUT_ROW_PANEL_MAX_HEIGHT_FRACTION
+}
+
 /// Translucent wash over text/overlaid surfaces (`rgba(255,255,255, .08)`).
 pub const TONAL_ALPHA: f32 = 0.08;
 
@@ -304,6 +313,8 @@ mod tests {
         assert_eq!(page_padding_rems(1440.), PAGE_PADDING_WIDE_REMS);
         assert!(is_narrow(759.9));
         assert!(!is_narrow(760.));
+        assert!((layout_row_panel_max_height_rems(696.) - 14.5).abs() < 0.001);
+        assert_eq!(layout_row_panel_max_height_rems(-10.), 0.0);
     }
 
     #[test]

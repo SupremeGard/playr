@@ -4849,3 +4849,92 @@ Controller verification on the final tree
   release-specific libmpv/FFmpeg terms, macOS/Windows native builds requiring
   hardware, missing-EGL live simulation, and full palette squeeze on narrow
   tiled video.
+
+## Loop 30 — native-player polish (2026-12-22)
+
+Loop 30 closes the two Loop 29 native-player caveats and records the runtime
+EGL swap-failure decision.
+
+- Palette layout fix: added
+  `theme::layout_row_panel_max_height_rems(viewport_height_px)` with a shared
+  `LAYOUT_ROW_PANEL_MAX_HEIGHT_FRACTION = 1/3` cap. The palette remains a
+  shell layout row (never overlay over a WebView rect), keeps its input fixed,
+  and scrolls command rows in one `flex_1 min_h_0` list tracked by
+  `PaletteShellState::palette_scroll`; open, filter, and arrow selection call
+  `scroll_to_item` so the selected row stays visible. No duplicate palette
+  path was added. New 592x696 regression test
+  `narrow_tiled_palette_keeps_player_video_height` fails before the fix with
+  palette `557.5px`, video `0px`, visible `false`, and passes after the fix.
+- EGL fallback verification: `Libraries::load_using` tests missing
+  `libEGL.so.1` and `libwayland-egl.so.1`; `SwapFailure` pins the one-time
+  warning latch; `EglPresenter::present` returns swap success and
+  `GpuFrameGate` marks the first frame only after a successful swap, so a
+  failed first swap keeps the opaque background instead of exposing a
+  transparent underlay hole. Runtime hot-swap is not attempted because the
+  libmpv render API and GPUI surface content are fixed at session creation;
+  the no-hot-swap decision is documented in the method contract and
+  `docs/libmpv-gpui-spike.md`.
+- Live proof on the rebuilt release binary (sha256
+  `d0c667bead9ed2dfa0e440b7f248f469ae61a80af996f096af71821cb2ecfb88`,
+  31,247,352 bytes): at 592x696 tiled Wayland, the full unfiltered Ctrl+K
+  palette is capped while Orientation Test video stays visible (physical
+  x 1125..1736, y 468..811; red 172 rows, green 171 rows; palette surface
+  210,674 px); closing restores the 888x500 rect. Preload simulation covered
+  normal GPU, missing libEGL, missing libwayland-egl, EGL initialize failure,
+  and runtime swap failure; fallback scenarios logged software presentation
+  with red/green video pixels, swap failure logged once and left the video
+  rect at theme background, and all five sessions exited 0 with zero residual
+  VISTORA sink inputs. Evidence: `/tmp/opencode/vistora-native-loop30/`
+  (`results.json`, `logs/`, `final/shots/`).
+- Stress evidence on the same release binary, single 5 s samples, host load
+  0.95-1.18: 1080p60 tiled 0.054 cores, RSS 309,876 kB, large 0.088 cores,
+  RSS 315,660 kB; 4K30 tiled 0.040 cores, RSS 357,992 kB, large 0.042 cores,
+  RSS 386,012 kB. Targets pass (4K30 <= 0.60 core and <= 450,000 kB, 1080p60
+  <= 0.80 core); A/V means/medians stayed inside one source frame; clean close
+  left zero VISTORA sink inputs and new temp entries and the host sink was
+  unchanged. Loop 28/29 measurements remain intact.
+- Code review: comment-sicko flagged one rationale paragraph on
+  `EglPresenter::present`; the paragraph was deleted and the return-contract
+  doc line kept.
+
+## Loop 30 final measured-state summary (2026-12-22)
+
+Controller verification on the final tree
+(`/tmp/opencode/loop30-final-tree-matrix.log`, ending
+`LOOP30_FINAL_TREE_MATRIX_OK`) passed all 44 commands:
+- `cargo fmt --all -- --check`, `cargo metadata --locked --format-version 1`,
+  and `git diff --check` pass; workflow YAML parses for `ci.yml`,
+  `vistora-package.yml`, `release.yml`, and `supply-chain.yml`; Lua extension
+  tests, installer `sh -n` checks, packaging tests (31), archive verifier
+  help, generated notices drift check, playback tool tests (16), and playback
+  tool help checks pass.
+- Root clippy `-D warnings` passes all four configurations; member clippy
+  passes default, `vistora-tests`, `native-player`, and
+  `native-player,vistora-tests` all-targets.
+- Root tests: 591 lib + 110 CLI + 7 doctests; no-default lib 573;
+  frontend-api lib 591; no-default and frontend-api lib 573. Member lib
+  tests: default 1,234 passed and 1 ignored; `vistora-tests` 1,350 passed and
+  1 ignored; `native-player` 1,266 passed and 1 ignored;
+  `native-player,vistora-tests` 1,382 passed and 1 ignored.
+- Root rustdoc passes default and frontend-api; member rustdoc passes default,
+  `vistora-tests`, `native-player`, and `native-player,vistora-tests` with
+  `RUSTDOCFLAGS=-D warnings` (six configurations).
+- UI suites pass: `vistora_ui` 17.08 s, `vistora_redesign_ui` 176.98 s,
+  `vistora_player_fallback` 11.39 s, `vistora_embedded_open` 10.61 s, and
+  native-feature `vistora_embedded_open` 11.07 s.
+- Architecture guard: 32 tests pass, 621 files and 0 violations. Size budget:
+  22 tests pass, 715 files and 3,812 functions, baseline 0 files and 3
+  function overrides.
+- Matrix UI tests replaced `target/debug/vistora` with the test-feature
+  artifact
+  `5a874ff3452c720b30a9596712e693b5409b4ec71bf804a3a5948b6afab74a80`;
+  rebuilding with `cargo build -p playr-vistora --features native-player
+  --locked` restored the normal proof binary hash
+  `5dbb6fac11721146f8003bdfbec23d8ecdd0e7566c1f6361d7929e0bca8a407d`
+  (size `1,159,994,120` bytes).
+- Native-player status: palette layout, missing-EGL/EGL-init/swap-failure
+  coverage, and release stress targets are complete and proven. Remaining
+  open decisions/blockers: X11 large-window latency (shared-texture vendor
+  patch decision), full license text files for transitive SPDX families,
+  release-specific libmpv/FFmpeg terms, and macOS/Windows native builds
+  requiring hardware.

@@ -16,6 +16,7 @@ impl VistoraView {
         }
         let visible = self.palette_ctl.visible_ids(query);
         self.palette_ctl.palette.set_query(query, visible);
+        self.palette_ctl.palette_scroll.scroll_to_item(0);
         cx.notify();
     }
 
@@ -29,6 +30,7 @@ impl VistoraView {
         self.palette_ctl.close_profile_menu();
         self.palette_ctl.palette_prior_focus = window.focused(cx);
         self.palette_ctl.palette.open(visible);
+        self.palette_ctl.palette_scroll.scroll_to_item(0);
         self.palette_ctl.palette_input.update(cx, |state, cx| {
             state.set_value(String::new(), window, cx);
         });
@@ -112,7 +114,12 @@ impl VistoraView {
                 self.focus_prior_or_root(prior, window, cx);
                 cx.notify();
             }
-            PaletteEffect::None => {}
+            PaletteEffect::None => {
+                self.palette_ctl
+                    .palette_scroll
+                    .scroll_to_item(self.palette_ctl.palette.selected_index());
+                cx.notify();
+            }
         }
         cx.stop_propagation();
     }

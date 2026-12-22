@@ -432,8 +432,9 @@ fn run_wayland_gpu_loop(
         }
         presenter.begin(width, height)?;
         render_context.render_to_default_framebuffer(VIDEO_WIDTH_PX, VIDEO_HEIGHT_PX)?;
-        presenter.present(surface);
-        gate.mark_presented();
+        if presenter.present(surface) {
+            gate.mark_presented();
+        }
     }
     Ok(())
 }
