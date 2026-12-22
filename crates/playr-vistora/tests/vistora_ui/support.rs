@@ -1,5 +1,5 @@
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
-use gpui_kit::{AppContext as _, Entity, TestAppContext, WindowHandle, px, size};
+use gpui_kit::{Entity, TestAppContext, WindowHandle, px};
 use playr_vistora::test_api::{Page, VistoraView};
 
 pub(super) fn click_id(window: &mut gpui_kit::Window, cx: &mut gpui_kit::App, id: &'static str) {
@@ -52,13 +52,7 @@ pub(super) fn open_shell_window_sized(
     width: f32,
     height: f32,
 ) -> (WindowHandle<gpui_kit::base::Root>, Entity<VistoraView>) {
-    let mut content: Option<Entity<VistoraView>> = None;
-    let handle = cx.open_window(size(px(width), px(height)), |window, cx| {
-        let view = cx.new(|cx| VistoraView::new(window, cx));
-        content = Some(view.clone());
-        gpui_kit::base::Root::new(view, window, cx)
-    });
-    let view = content.expect("window builder ran");
+    let (handle, view) = crate::common::open_shell_window_raw_sized(cx, width, height);
     cx.run_until_parked();
     (handle, view)
 }

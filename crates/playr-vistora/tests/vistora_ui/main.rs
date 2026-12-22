@@ -4,6 +4,8 @@
 //! search is deliberately excluded (real network) — direct targets resolve
 //! synchronously through the same classification the CLI uses.
 
+#[path = "../common/mod.rs"]
+mod common;
 mod palette;
 mod pin;
 mod player;
@@ -14,7 +16,6 @@ mod support;
 mod watchlist;
 
 use gpui_kit::TestAppContext;
-use playr_vistora::test_api::{bind_keys, theme};
 
 use palette::{
     narrow_tiled_palette_keeps_player_video_height, palette_escape_and_click,
@@ -31,28 +32,13 @@ use shell::{
 use support::open_shell_window;
 use watchlist::watchlist_toggle_flow;
 
-#[expect(
-    unsafe_code,
-    reason = "edition 2024 makes env::set_var unsafe; this binary's single sequential test sets its env vars once on the test thread"
-)]
 #[gpui_kit::test]
 fn vistora_shell_navigation_and_direct_search(cx: &mut TestAppContext) {
     let state = tempfile::tempdir().expect("state tempdir");
-    // SAFETY: this binary's single sequential test sets these vars once on
-    // its test thread before GPUI initializes or any view exists; GPUI's
-    // TestDispatcher then runs app tasks cooperatively on that same thread,
-    // and no later env mutation occurs.
-    unsafe {
-        std::env::set_var("XDG_STATE_HOME", state.path());
-        std::env::set_var("PLAYR_LIBRARY", state.path());
-        std::env::set_var("PLAYR_TEST_DIRECT_REMOTE_PROBE", "ok");
-    }
-
-    cx.update(|cx| {
-        gpui_kit::init(cx);
-        theme::apply(cx);
-        bind_keys(cx);
-    });
+    common::set_process_env("XDG_STATE_HOME", Some(&state.path().display().to_string()));
+    common::set_process_env("PLAYR_LIBRARY", Some(&state.path().display().to_string()));
+    common::set_process_env("PLAYR_TEST_DIRECT_REMOTE_PROBE", Some("ok"));
+    common::init_app(cx);
 
     let (handle, view) = open_shell_window(cx);
 

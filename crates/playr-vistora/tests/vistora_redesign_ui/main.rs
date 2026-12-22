@@ -1,6 +1,8 @@
 //! Sequential headless UI integration coverage for the redesigned VISTORA shell.
 
 mod back_navigation;
+#[path = "../common/mod.rs"]
+mod common;
 mod core_flows;
 mod home;
 mod mock_http;

@@ -3,19 +3,11 @@ use std::time::Duration;
 use gpui_kit::base::Root;
 use gpui_kit::test::{ElementSnapshot, TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{
-    App, AppContext as _, ElementId, Entity, Role, ScrollDelta, TestAppContext, Window,
-    WindowHandle, point, px, size,
+    App, ElementId, Entity, Role, ScrollDelta, TestAppContext, Window, WindowHandle, point, px,
 };
-use playr_vistora::test_api::{Page, VistoraView, bind_keys, theme};
+use playr_vistora::test_api::{Page, VistoraView};
 
-pub fn init_app(cx: &mut TestAppContext) {
-    playr_vistora::test_api::ensure_tls_provider_for_test();
-    cx.update(|cx| {
-        gpui_kit::init(cx);
-        theme::apply(cx);
-        bind_keys(cx);
-    });
-}
+pub use crate::common::{init_app, set_process_env};
 
 pub fn open_shell_window(cx: &mut TestAppContext) -> (WindowHandle<Root>, Entity<VistoraView>) {
     open_shell_window_sized(cx, 1280., 800.)
@@ -36,14 +28,7 @@ pub fn open_shell_window_raw_sized(
     width: f32,
     height: f32,
 ) -> (WindowHandle<Root>, Entity<VistoraView>) {
-    let mut content: Option<Entity<VistoraView>> = None;
-    let handle = cx.open_window(size(px(width), px(height)), |window, cx| {
-        let view = cx.new(|cx| VistoraView::new(window, cx));
-        content = Some(view.clone());
-        Root::new(view, window, cx)
-    });
-    let view = content.expect("window builder ran");
-    (handle, view)
+    crate::common::open_shell_window_raw_sized(cx, width, height)
 }
 
 pub fn click_id(window: &mut Window, cx: &mut App, id: &str) {
@@ -170,23 +155,6 @@ pub fn tab_focus_labels(window: &mut Window, cx: &mut App, max_tabs: usize) -> V
 pub fn advance_clock(cx: &mut TestAppContext, duration: Duration) {
     cx.executor().advance_clock(duration);
     cx.run_until_parked();
-}
-
-#[expect(
-    unsafe_code,
-    reason = "edition 2024 makes env mutation unsafe; the single sequential test mutates env only from its test thread between flows"
-)]
-pub fn set_process_env(key: &str, value: Option<&str>) {
-    // SAFETY: this binary's single sequential test performs every env read
-    // and mutation on its test thread; GPUI's TestDispatcher runs scheduled
-    // app tasks cooperatively there, and this helper is called only between
-    // flows when no task is executing.
-    unsafe {
-        match value {
-            Some(value) => std::env::set_var(key, value),
-            None => std::env::remove_var(key),
-        }
-    }
 }
 
 fn scroll_anchor_id(window: &Window) -> ElementId {

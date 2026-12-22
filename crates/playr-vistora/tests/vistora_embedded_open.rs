@@ -8,11 +8,13 @@ use std::path::Path;
 
 use gpui_kit::base::Root;
 use gpui_kit::test::TestWindowExt as _;
-use gpui_kit::{AppContext as _, ElementId, Entity, TestAppContext, WindowHandle, px, size};
+use gpui_kit::{AppContext as _, ElementId, Entity, TestAppContext, WindowHandle};
 use playr_vistora::test_api::profile_service::{self, Avatar};
-use playr_vistora::test_api::{Page, VistoraView, bind_keys, theme};
+use playr_vistora::test_api::{Page, VistoraView};
 use serde_json::Value;
 
+#[path = "common/mod.rs"]
+mod common;
 #[path = "vistora_embedded_open/proxy_flows.rs"]
 mod proxy_flows;
 #[path = "vistora_embedded_open/teardown.rs"]
@@ -29,32 +31,14 @@ const DIRECT_PROBE_ENV: &str = "PLAYR_TEST_DIRECT_REMOTE_PROBE";
 
 type ShellWindow = WindowHandle<Root>;
 
-#[expect(
-    unsafe_code,
-    reason = "edition 2024 makes env mutation unsafe; the single sequential test mutates hooks only on its test thread between flows"
-)]
 fn set_env(key: &str, value: Option<&str>) {
-    // SAFETY: this binary's single sequential test performs every env read
-    // and mutation on its test thread; GPUI's TestDispatcher runs app tasks
-    // cooperatively there, and this helper is called only between flows when
-    // no pending task reads the hook.
-    unsafe {
-        match value {
-            Some(value) => std::env::set_var(key, value),
-            None => std::env::remove_var(key),
-        }
-    }
+    common::set_process_env(key, value);
 }
 
 fn open_shell_window(cx: &mut TestAppContext) -> (ShellWindow, Entity<VistoraView>) {
-    let mut content: Option<Entity<VistoraView>> = None;
-    let handle = cx.open_window(size(px(1280.), px(800.)), |window, cx| {
-        let view = cx.new(|cx| VistoraView::new(window, cx));
-        content = Some(view.clone());
-        Root::new(view, window, cx)
-    });
+    let (handle, view) = common::open_shell_window_raw_sized(cx, 1280., 800.);
     cx.run_until_parked();
-    (handle, content.expect("window builder ran"))
+    (handle, view)
 }
 
 fn assert_visible(window: &gpui_kit::Window, id: &str, message: &str) {
@@ -440,34 +424,18 @@ fn failed_html_write_flow(cx: &mut TestAppContext) {
     cx.run_until_parked();
 }
 
-#[expect(
-    unsafe_code,
-    reason = "edition 2024 makes env::set_var unsafe; the single sequential test mutates env only on its test thread"
-)]
 #[gpui_kit::test]
 fn async_embedded_open_preserves_focus_navigation_and_session_state(cx: &mut TestAppContext) {
     let state = tempfile::tempdir().expect("state tempdir");
     let library = tempfile::tempdir().expect("library tempdir");
-    // SAFETY: this binary's single sequential test performs every env read
-    // and mutation on its test thread; GPUI's TestDispatcher runs app tasks
-    // cooperatively there. These config vars are set once before any view or
-    // task exists, and the test hooks are later changed only via `set_env`
-    // between flows.
-    unsafe {
-        std::env::set_var("XDG_STATE_HOME", state.path());
-        std::env::set_var("PLAYR_LIBRARY", library.path());
-        std::env::set_var("PLAYR_PROFILE", "");
-        std::env::remove_var("TMDB_API_KEY");
-    }
+    set_env("XDG_STATE_HOME", Some(&state.path().display().to_string()));
+    set_env("PLAYR_LIBRARY", Some(&library.path().display().to_string()));
+    set_env("PLAYR_PROFILE", Some(""));
+    set_env("TMDB_API_KEY", None);
     set_env(WEBVIEW_OK_ENV, None);
     set_env(WRITE_ERROR_ENV, None);
     set_env(DIRECT_PROBE_ENV, Some("ok"));
-    cx.update(|cx| {
-        playr_vistora::test_api::ensure_tls_provider_for_test();
-        gpui_kit::init(cx);
-        theme::apply(cx);
-        bind_keys(cx);
-    });
+    common::init_app(cx);
     for (slug, name) in [
         ("embedded-focus", "Embedded Focus Tester"),
         ("embedded-nav", "Embedded Nav Tester"),
