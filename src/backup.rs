@@ -213,10 +213,6 @@ fn read_section(path: &Path) -> Result<Option<Value>> {
     }
 }
 
-fn section_value(raw: Option<Value>, valid: fn(&Value) -> bool) -> Option<Value> {
-    raw.filter(valid)
-}
-
 fn history_count(value: &Value) -> Option<usize> {
     value
         .as_object()
@@ -232,6 +228,128 @@ fn array_count(value: &Value) -> Option<usize> {
 fn settings_count(value: &Value) -> Option<usize> {
     value.as_object().map(Map::len)
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Section {
+    History,
+    Watchlist,
+    Settings,
+    SearchRecents,
+    Collections,
+    Ratings,
+    CommandRecents,
+    Profile,
+}
+
+impl Section {
+    const fn index(self) -> usize {
+        self as usize
+    }
+}
+
+const SECTION_COUNT: usize = 8;
+
+#[derive(Clone, Copy)]
+enum Sanitizer {
+    None,
+    Settings,
+    Profile,
+}
+
+struct SectionSpec {
+    section: Section,
+    key: &'static str,
+    file: &'static str,
+    validator: fn(&Value) -> bool,
+    sanitizer: Sanitizer,
+    omit_empty_object: bool,
+    count: fn(&Value) -> Option<usize>,
+}
+
+impl SectionSpec {
+    fn sanitize(&self, value: Value) -> Option<Value> {
+        match self.sanitizer {
+            Sanitizer::None => Some(value),
+            Sanitizer::Settings => Some(sanitize_settings(value)),
+            Sanitizer::Profile => sanitize_profile_object(value).map(Value::Object),
+        }
+    }
+}
+
+const SECTION_SPECS: [SectionSpec; SECTION_COUNT] = [
+    SectionSpec {
+        section: Section::History,
+        key: "history",
+        file: HISTORY_FILE,
+        validator: valid_history,
+        sanitizer: Sanitizer::None,
+        omit_empty_object: false,
+        count: history_count,
+    },
+    SectionSpec {
+        section: Section::Watchlist,
+        key: "watchlist",
+        file: WATCHLIST_FILE,
+        validator: valid_array,
+        sanitizer: Sanitizer::None,
+        omit_empty_object: false,
+        count: array_count,
+    },
+    SectionSpec {
+        section: Section::Settings,
+        key: "settings",
+        file: SETTINGS_FILE,
+        validator: valid_object,
+        sanitizer: Sanitizer::Settings,
+        omit_empty_object: false,
+        count: settings_count,
+    },
+    SectionSpec {
+        section: Section::SearchRecents,
+        key: "search_recents",
+        file: SEARCH_RECENTS_FILE,
+        validator: valid_recents,
+        sanitizer: Sanitizer::None,
+        omit_empty_object: false,
+        count: array_count,
+    },
+    SectionSpec {
+        section: Section::Collections,
+        key: "collections",
+        file: COLLECTIONS_FILE,
+        validator: valid_array,
+        sanitizer: Sanitizer::None,
+        omit_empty_object: false,
+        count: array_count,
+    },
+    SectionSpec {
+        section: Section::Ratings,
+        key: "ratings",
+        file: RATINGS_FILE,
+        validator: valid_array,
+        sanitizer: Sanitizer::None,
+        omit_empty_object: false,
+        count: array_count,
+    },
+    SectionSpec {
+        section: Section::CommandRecents,
+        key: "command_recents",
+        file: COMMAND_RECENTS_FILE,
+        validator: valid_recents,
+        sanitizer: Sanitizer::None,
+        omit_empty_object: false,
+        count: array_count,
+    },
+    SectionSpec {
+        section: Section::Profile,
+        key: "profile",
+        file: PROFILE_FILE,
+        validator: valid_object,
+        sanitizer: Sanitizer::Profile,
+        omit_empty_object: true,
+        count: settings_count,
+    },
+];
 
 fn to_pretty_text(value: &Value) -> Result<String> {
     let text = serde_json::to_string_pretty(value).map_err(|source| {
@@ -259,6 +377,14 @@ fn now_secs() -> u64 {
         .map_or(0, |elapsed| elapsed.as_secs())
 }
 
+fn export_section(state_dir: &Path, spec: &SectionSpec) -> Result<Option<Value>> {
+    let raw = read_section(&state_dir.join(spec.file))?;
+    Ok(raw
+        .filter(spec.validator)
+        .and_then(|value| spec.sanitize(value))
+        .filter(|value| !spec.omit_empty_object || !value.as_object().is_some_and(Map::is_empty)))
+}
+
 /// Write a backup of the profile state files under `state_dir` to `destination`.
 ///
 /// # Errors
@@ -269,61 +395,43 @@ fn now_secs() -> u64 {
 /// are omitted and written as `null`.
 pub fn export_backup(state_dir: &Path, destination: &Path) -> Result<ExportSummary> {
     ensure_state_dir_containment(state_dir)?;
-    let history = section_value(read_section(&state_dir.join(HISTORY_FILE))?, valid_history);
-    let watchlist = section_value(read_section(&state_dir.join(WATCHLIST_FILE))?, valid_array);
-    let settings = section_value(read_section(&state_dir.join(SETTINGS_FILE))?, valid_object)
-        .map(sanitize_settings);
-    let search_recents = section_value(
-        read_section(&state_dir.join(SEARCH_RECENTS_FILE))?,
-        valid_recents,
-    );
-    let collections = section_value(
-        read_section(&state_dir.join(COLLECTIONS_FILE))?,
-        valid_array,
-    );
-    let ratings = section_value(read_section(&state_dir.join(RATINGS_FILE))?, valid_array);
-    let command_recents = section_value(
-        read_section(&state_dir.join(COMMAND_RECENTS_FILE))?,
-        valid_recents,
-    );
-    let profile = section_value(read_section(&state_dir.join(PROFILE_FILE))?, valid_object)
-        .and_then(sanitize_profile_object)
-        .filter(|fields| !fields.is_empty())
-        .map(Value::Object);
+    let mut sections = Sections::empty();
+    for spec in &SECTION_SPECS {
+        sections.set(spec.section, export_section(state_dir, spec)?);
+    }
 
+    let [
+        history_entries,
+        watchlist_items,
+        settings_fields,
+        search_recents,
+        collections,
+        ratings,
+        command_recents,
+        profile_fields,
+    ] = sections.counts();
     let summary = ExportSummary {
         destination: destination.to_path_buf(),
-        history_entries: history.as_ref().and_then(history_count),
-        watchlist_items: watchlist.as_ref().and_then(array_count),
-        settings_fields: settings.as_ref().and_then(settings_count),
-        search_recents: search_recents.as_ref().and_then(array_count),
-        collections: collections.as_ref().and_then(array_count),
-        ratings: ratings.as_ref().and_then(array_count),
-        command_recents: command_recents.as_ref().and_then(array_count),
-        profile_fields: profile.as_ref().and_then(settings_count),
+        history_entries,
+        watchlist_items,
+        settings_fields,
+        search_recents,
+        collections,
+        ratings,
+        command_recents,
+        profile_fields,
     };
 
     let mut envelope = Map::new();
     envelope.insert("app".to_string(), Value::String(BACKUP_APP.to_string()));
     envelope.insert("version".to_string(), Value::from(BACKUP_VERSION));
     envelope.insert("created_at".to_string(), Value::from(now_secs()));
-    envelope.insert("history".to_string(), history.unwrap_or(Value::Null));
-    envelope.insert("watchlist".to_string(), watchlist.unwrap_or(Value::Null));
-    envelope.insert("settings".to_string(), settings.unwrap_or(Value::Null));
-    envelope.insert(
-        "search_recents".to_string(),
-        search_recents.unwrap_or(Value::Null),
-    );
-    envelope.insert(
-        "collections".to_string(),
-        collections.unwrap_or(Value::Null),
-    );
-    envelope.insert("ratings".to_string(), ratings.unwrap_or(Value::Null));
-    envelope.insert(
-        "command_recents".to_string(),
-        command_recents.unwrap_or(Value::Null),
-    );
-    envelope.insert("profile".to_string(), profile.unwrap_or(Value::Null));
+    for spec in &SECTION_SPECS {
+        envelope.insert(
+            spec.key.to_string(),
+            sections.take(spec.section).unwrap_or(Value::Null),
+        );
+    }
 
     let text = to_pretty_text(&Value::Object(envelope))?;
     write_atomic(destination, &text)?;
@@ -350,16 +458,16 @@ pub fn import_backup(state_dir: &Path, source: &Path, mode: ImportMode) -> Resul
     ensure_state_dir_containment(state_dir)?;
 
     let profile_to_write = sections
-        .profile
-        .as_ref()
+        .get(Section::Profile)
         .map(|value| prepare_profile_import(state_dir, value))
         .transpose()?;
     write_imported_sections(state_dir, &sections, profile_to_write.as_ref())
 }
 
 fn refuse_existing_targets(state_dir: &Path, sections: &Sections) -> Result<()> {
-    for (file, present) in section_files(sections) {
-        if present && state_dir.join(file).exists() {
+    for spec in &SECTION_SPECS {
+        if sections.get(spec.section).is_some() && state_dir.join(spec.file).exists() {
+            let file = spec.file;
             return Err(invalid(format!(
                 "{file} already exists in {}; refusing to overwrite it (pass --force to replace existing state files)",
                 state_dir.display()
@@ -406,80 +514,69 @@ fn write_imported_sections(
     sections: &Sections,
     profile_to_write: Option<&Value>,
 ) -> Result<ImportSummary> {
-    let mut summary = ImportSummary {
-        history_entries: None,
-        watchlist_items: None,
-        settings_fields: None,
-        search_recents: None,
-        collections: None,
-        ratings: None,
-        command_recents: None,
-        profile_fields: None,
-    };
-    if let Some(value) = &sections.history {
-        write_atomic(&state_dir.join(HISTORY_FILE), &to_pretty_text(value)?)?;
-        summary.history_entries = history_count(value);
+    for spec in &SECTION_SPECS {
+        let value = if spec.section == Section::Profile {
+            profile_to_write
+        } else {
+            sections.get(spec.section)
+        };
+        if let Some(value) = value {
+            write_atomic(&state_dir.join(spec.file), &to_pretty_text(value)?)?;
+        }
     }
-    if let Some(value) = &sections.watchlist {
-        write_atomic(&state_dir.join(WATCHLIST_FILE), &to_pretty_text(value)?)?;
-        summary.watchlist_items = array_count(value);
-    }
-    if let Some(value) = &sections.settings {
-        write_atomic(&state_dir.join(SETTINGS_FILE), &to_pretty_text(value)?)?;
-        summary.settings_fields = settings_count(value);
-    }
-    if let Some(value) = &sections.search_recents {
-        write_atomic(
-            &state_dir.join(SEARCH_RECENTS_FILE),
-            &to_pretty_text(value)?,
-        )?;
-        summary.search_recents = array_count(value);
-    }
-    if let Some(value) = &sections.collections {
-        write_atomic(&state_dir.join(COLLECTIONS_FILE), &to_pretty_text(value)?)?;
-        summary.collections = array_count(value);
-    }
-    if let Some(value) = &sections.ratings {
-        write_atomic(&state_dir.join(RATINGS_FILE), &to_pretty_text(value)?)?;
-        summary.ratings = array_count(value);
-    }
-    if let Some(value) = &sections.command_recents {
-        write_atomic(
-            &state_dir.join(COMMAND_RECENTS_FILE),
-            &to_pretty_text(value)?,
-        )?;
-        summary.command_recents = array_count(value);
-    }
-    if let Some(value) = profile_to_write {
-        write_atomic(&state_dir.join(PROFILE_FILE), &to_pretty_text(value)?)?;
-        summary.profile_fields = sections.profile.as_ref().and_then(settings_count);
-    }
-    Ok(summary)
+    let [
+        history_entries,
+        watchlist_items,
+        settings_fields,
+        search_recents,
+        collections,
+        ratings,
+        command_recents,
+        profile_fields,
+    ] = sections.counts();
+    Ok(ImportSummary {
+        history_entries,
+        watchlist_items,
+        settings_fields,
+        search_recents,
+        collections,
+        ratings,
+        command_recents,
+        profile_fields,
+    })
 }
 
 #[derive(Debug)]
 struct Sections {
-    history: Option<Value>,
-    watchlist: Option<Value>,
-    settings: Option<Value>,
-    search_recents: Option<Value>,
-    collections: Option<Value>,
-    ratings: Option<Value>,
-    command_recents: Option<Value>,
-    profile: Option<Value>,
+    values: [Option<Value>; SECTION_COUNT],
 }
 
-const fn section_files(sections: &Sections) -> [(&'static str, bool); 8] {
-    [
-        (HISTORY_FILE, sections.history.is_some()),
-        (WATCHLIST_FILE, sections.watchlist.is_some()),
-        (SETTINGS_FILE, sections.settings.is_some()),
-        (SEARCH_RECENTS_FILE, sections.search_recents.is_some()),
-        (COLLECTIONS_FILE, sections.collections.is_some()),
-        (RATINGS_FILE, sections.ratings.is_some()),
-        (COMMAND_RECENTS_FILE, sections.command_recents.is_some()),
-        (PROFILE_FILE, sections.profile.is_some()),
-    ]
+impl Sections {
+    fn empty() -> Self {
+        Self {
+            values: std::array::from_fn(|_| None),
+        }
+    }
+
+    fn set(&mut self, section: Section, value: Option<Value>) {
+        self.values[section.index()] = value;
+    }
+
+    const fn get(&self, section: Section) -> Option<&Value> {
+        self.values[section.index()].as_ref()
+    }
+
+    const fn take(&mut self, section: Section) -> Option<Value> {
+        self.values[section.index()].take()
+    }
+
+    fn counts(&self) -> [Option<usize>; SECTION_COUNT] {
+        let mut counts = [None; SECTION_COUNT];
+        for spec in &SECTION_SPECS {
+            counts[spec.section.index()] = self.get(spec.section).and_then(spec.count);
+        }
+        counts
+    }
 }
 
 fn validated_sections(envelope: &Value) -> Result<Sections> {
@@ -522,18 +619,12 @@ fn validated_sections(envelope: &Value) -> Result<Sections> {
             "\"created_at\" must be a Unix timestamp, got {created_at}"
         )));
     }
-    Ok(Sections {
-        history: present_section(object, "history", valid_history)?,
-        watchlist: present_section(object, "watchlist", valid_array)?,
-        settings: present_section(object, "settings", valid_object)?.map(sanitize_settings),
-        search_recents: present_section(object, "search_recents", valid_recents)?,
-        collections: present_section(object, "collections", valid_array)?,
-        ratings: present_section(object, "ratings", valid_array)?,
-        command_recents: present_section(object, "command_recents", valid_recents)?,
-        profile: present_section(object, "profile", valid_object)?
-            .and_then(sanitize_profile_object)
-            .map(Value::Object),
-    })
+    let mut sections = Sections::empty();
+    for spec in &SECTION_SPECS {
+        let value = present_section(object, spec.key, spec.validator)?;
+        sections.set(spec.section, value.and_then(|value| spec.sanitize(value)));
+    }
+    Ok(sections)
 }
 
 fn present_section(
