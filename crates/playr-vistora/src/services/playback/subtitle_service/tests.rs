@@ -218,3 +218,21 @@ fn explicit_pref_maps_final_toggle_state_and_track_language() {
     assert_eq!(explicit_subtitle_pref(true, true, None), None);
     assert_eq!(explicit_subtitle_pref(true, true, Some("  ")), None);
 }
+
+#[test]
+fn overflowing_timestamps_are_skipped_instead_of_panicking() {
+    let srt = "1\n18446744073709551615:00:00,000 --> 18446744073709551615:00:01,000\nHuge\n\n\
+                   2\n00:00:01,000 --> 00:00:02,000\nValid\n";
+    let vtt = convert_to_webvtt(srt, "m.srt").expect("valid cue still converts");
+    assert_eq!(vtt, "WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nValid\n");
+
+    let ass = "[Events]\nFormat: Start, End, Text\n\
+               Dialogue: 18446744073709551615:00:00.00,18446744073709551615:00:01.00,Huge\n\
+               Dialogue: 0:00:01.00,0:00:02.00,Valid\n";
+    let vtt = convert_to_webvtt(ass, "m.ass").expect("valid ASS cue still converts");
+    assert_eq!(vtt, "WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nValid\n");
+
+    let sub = "{18446744073709551615}{18446744073709551615}Huge\n{25}{50}Valid\n";
+    let vtt = convert_to_webvtt(sub, "m.sub").expect("valid MicroDVD cue still converts");
+    assert_eq!(vtt, "WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nValid\n");
+}

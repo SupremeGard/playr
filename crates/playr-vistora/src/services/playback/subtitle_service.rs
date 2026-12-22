@@ -242,7 +242,12 @@ fn parse_clock_ms(text: &str) -> Option<u64> {
     } else {
         millis_text.parse().ok()?
     };
-    Some(((hours * 60 + minutes) * 60 + seconds) * 1000 + millis)
+    let seconds = hours
+        .checked_mul(60)?
+        .checked_add(minutes)?
+        .checked_mul(60)?
+        .checked_add(seconds)?;
+    Some(seconds.checked_mul(1000)?.checked_add(millis)?)
 }
 
 fn parse_timing_line(line: &str) -> Option<(u64, u64)> {
@@ -354,10 +359,16 @@ fn parse_microdvd(normalized: &str) -> Vec<Cue> {
         ) else {
             continue;
         };
+        let (Some(start_ms), Some(end_ms)) = (
+            start_frame.checked_mul(1000 / MICRODVD_FPS),
+            end_frame.checked_mul(1000 / MICRODVD_FPS),
+        ) else {
+            continue;
+        };
         if let Some(text) = clean_cue_text(text) {
             cues.push(Cue {
-                start_ms: start_frame * (1000 / MICRODVD_FPS),
-                end_ms: end_frame * (1000 / MICRODVD_FPS),
+                start_ms,
+                end_ms,
                 text,
             });
         }
