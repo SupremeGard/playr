@@ -160,6 +160,7 @@ impl VistoraView {
                     _ => None,
                 },
                 episode_data: &self.details_ctl.episode_render_data(),
+                local_library: &self.library_ctl.library,
                 collections: &self.collections_ctl.collections,
                 collection_new_name_input: &self.collections_ctl.collection_new_name_input,
                 on_collection: &handlers.collection_action,

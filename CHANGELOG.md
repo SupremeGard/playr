@@ -9,6 +9,11 @@ API breaks explicitly.
 
 ### Fixed
 
+- VISTORA local TV playback now resolves the next/previous episode, Details
+  episode-row Play actions, and Play next episode from the matching files in
+  the local library instead of falling back to a title-stream query that
+  failed with "No playable source found". Catalogue and metadata-only series
+  keep the TVMaze verified-list flow.
 - VISTORA's embedded player now uses the full page height in windowed
   mode and auto-hides its transport chrome after idle in both windowed
   and fullscreen playback. Moving the pointer, clicking, or returning

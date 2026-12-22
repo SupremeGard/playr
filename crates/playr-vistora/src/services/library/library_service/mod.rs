@@ -29,5 +29,6 @@ pub(crate) use scan::{
 };
 pub(crate) use search::{TargetKind, classify, find_local_with, search_local_structured};
 pub(crate) use series::{
-    LocalLibraryEntry, LocalSeasonGroup, LocalSeriesGroup, group_local_library,
+    LocalEpisodeMap, LocalLibraryEntry, LocalSeasonGroup, LocalSeriesGroup, group_local_library,
+    local_episode_neighbors, local_series_episode_map,
 };

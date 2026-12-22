@@ -240,7 +240,7 @@ impl VistoraView {
         let seeded = seeded_player_ui(
             media,
             &self.settings_ctl.settings,
-            self.details_ctl.episode_nav_flags(media),
+            self.episode_nav_flags_for(media),
         );
         self.player_ctl.present_not_embeddable(media, seeded.speed);
         self.library_ctl.set_duplicate_hash_playback_blocked(false);

@@ -21,7 +21,7 @@ use crate::services::episode_service::{
     EpisodeView, SeasonProgress, SeriesEpisodes, episode_media_ref, next_unwatched, season_label,
     season_progress,
 };
-use crate::services::metadata_resolution;
+use crate::services::{library_service, metadata_resolution};
 use crate::state::details_state::EpisodeRenderData;
 use crate::theme::FONT_DISPLAY;
 
@@ -34,7 +34,15 @@ pub(crate) fn season_header_text(progress: &SeasonProgress) -> String {
     )
 }
 
-fn episode_play_media(media: &MediaRef, season: u32, episode: u32) -> MediaRef {
+fn episode_play_media(
+    local_episodes: Option<&library_service::LocalEpisodeMap>,
+    media: &MediaRef,
+    season: u32,
+    episode: u32,
+) -> MediaRef {
+    if let Some(local) = local_episodes.and_then(|episodes| episodes.get(&(season, episode))) {
+        return local.clone();
+    }
     metadata_resolution::resolve_metadata_episode(media, season, episode)
         .unwrap_or_else(|| episode_media_ref(media, season, episode))
 }
@@ -44,6 +52,7 @@ fn series_play_enabled(media: &MediaRef) -> bool {
 }
 
 fn episode_play_button(
+    local_episodes: Option<&library_service::LocalEpisodeMap>,
     media: &MediaRef,
     episode: &EpisodeView,
     on_play: &PlayHandler,
@@ -51,7 +60,7 @@ fn episode_play_button(
     if !series_play_enabled(media) {
         return None;
     }
-    let ep_media = episode_play_media(media, episode.season, episode.episode);
+    let ep_media = episode_play_media(local_episodes, media, episode.season, episode.episode);
     let play = on_play.clone();
     Some(
         Button::new(format!(
@@ -142,6 +151,7 @@ fn episode_tile(
 struct EpisodeRowContext<'a> {
     media: &'a MediaRef,
     episode_data: &'a EpisodeRenderData<'a>,
+    local_episodes: Option<&'a library_service::LocalEpisodeMap>,
     on_play: &'a PlayHandler,
     narrow: bool,
 }
@@ -222,7 +232,9 @@ fn render_episode_row(
                 .child("Watched"),
         );
     }
-    if let Some(button) = episode_play_button(media, episode, context.on_play) {
+    if let Some(button) =
+        episode_play_button(context.local_episodes, media, episode, context.on_play)
+    {
         row = row.child(button);
     }
     row
@@ -242,6 +254,7 @@ pub(crate) struct EpisodesInputs<'a> {
     pub(crate) loading: bool,
     pub(crate) error: Option<&'a str>,
     pub(crate) episode_data: &'a EpisodeRenderData<'a>,
+    pub(crate) local_library: &'a [MediaRef],
     pub(crate) on_play: &'a PlayHandler,
     pub(crate) narrow: bool,
 }
@@ -267,6 +280,7 @@ fn episodes_notice(text: &str, cx: &mut App) -> impl IntoElement {
 }
 
 fn next_up_row(
+    local_episodes: Option<&library_service::LocalEpisodeMap>,
     media: &MediaRef,
     series: &SeriesEpisodes,
     on_play: &PlayHandler,
@@ -294,7 +308,7 @@ fn next_up_row(
                 )),
         );
     if series_play_enabled(media) {
-        let next_media = episode_play_media(media, next.season, next.episode);
+        let next_media = episode_play_media(local_episodes, media, next.season, next.episode);
         let play = on_play.clone();
         next_row = next_row.child(
             primary_button("details-next-episode", cx)
@@ -337,6 +351,7 @@ pub(crate) fn render_episodes(inputs: &EpisodesInputs<'_>, cx: &mut App) -> impl
         loading,
         error,
         episode_data,
+        local_library,
         on_play,
         narrow,
     } = inputs;
@@ -344,6 +359,8 @@ pub(crate) fn render_episodes(inputs: &EpisodesInputs<'_>, cx: &mut App) -> impl
     let episodes = *episodes;
     let loading = *loading;
     let error = *error;
+    let local_episodes = library_service::local_series_episode_map(local_library, media);
+    let local_episodes = local_episodes.as_ref();
     let on_play = *on_play;
     let narrow = *narrow;
     let mut section = panel(cx)
@@ -374,12 +391,13 @@ pub(crate) fn render_episodes(inputs: &EpisodesInputs<'_>, cx: &mut App) -> impl
             cx,
         ));
     }
-    if let Some(row) = next_up_row(media, series, on_play, cx) {
+    if let Some(row) = next_up_row(local_episodes, media, series, on_play, cx) {
         section = section.child(row);
     }
     let context = EpisodeRowContext {
         media,
         episode_data,
+        local_episodes,
         on_play,
         narrow,
     };
@@ -389,7 +407,38 @@ pub(crate) fn render_episodes(inputs: &EpisodesInputs<'_>, cx: &mut App) -> impl
 #[cfg(test)]
 mod tests {
     use crate::services::episode_service::episode_media_ref;
-    use crate::services::{MediaKind, MediaRef};
+    use crate::services::{MediaKind, MediaRef, library_service};
+
+    #[test]
+    fn episode_play_media_prefers_local_library_episode_files_and_falls_back() {
+        let local = |episode: u32| MediaRef {
+            id: format!("/lib/Signal.Lost.S01E{episode:02}.mp4"),
+            title: "Signal Lost".to_string(),
+            kind: MediaKind::Episode,
+            source_label: "Local Library".to_string(),
+            episode_label: Some(format!("S01E{episode:02}")),
+            play_target: Some(format!("/lib/Signal.Lost.S01E{episode:02}.mp4")),
+            ..MediaRef::default()
+        };
+        let library = vec![local(1), local(2)];
+        let current = &library[0];
+        let local_episodes = library_service::local_series_episode_map(&library, current);
+        let local_episodes = local_episodes.as_ref();
+        let next = super::episode_play_media(local_episodes, current, 1, 2);
+        assert_eq!(
+            next.play_target.as_deref(),
+            Some("/lib/Signal.Lost.S01E02.mp4"),
+            "a listed local episode keeps its local file path"
+        );
+        assert_eq!(next.episode_label.as_deref(), Some("S01E02"));
+        let missing = super::episode_play_media(local_episodes, current, 1, 3);
+        assert_eq!(missing.episode_label.as_deref(), Some("S01E03"));
+        assert_eq!(
+            missing.play_target.as_deref(),
+            Some("Signal Lost s01e03"),
+            "episodes missing from the local library fall back to a metadata query"
+        );
+    }
 
     #[test]
     fn episode_media_ref_target_queries_clean_title_and_coordinates() {

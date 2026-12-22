@@ -104,6 +104,49 @@ loopback peers only; they never use public trackers or DHT.
 
 ## Validation log
 
+### 2026-12-22 - live VISTORA E2E pass and local episode navigation fix
+
+Branch `chore/maintainability-pass` after `7ceb25d`, covering the real-window
+VISTORA E2E pass and the local TV episode navigation fix it found:
+
+- Real-window Hyprland 0.57.2 pass with the default WebView build and an
+  isolated library/profile state covered Home, Movies, TV shows (grouped
+  local series), Search, Details, watchlist toggle, collection create/view,
+  ratings, Profiles create/switch/switch-back, Settings quality save,
+  History, Statistics, Continue watching, Local library rescan, Filters,
+  Notifications, command palette, responsive compact bottom navigation,
+  windowed/fullscreen/mini player chrome auto-hide, seek, speed, volume,
+  A/B loop, and Back. Screenshots are under `/tmp/opencode/e2e/shots/`
+  (ephemeral session artifacts).
+- Found: local TV **Next episode** in the player sent the next title query
+  (`Signal Lost s01e02`) instead of the local episode file and failed with
+  “No playable source found”. Fixed local-library series resolution for
+  player Next/Prev, seeded nav flags, Up-Next/autoplay, and Details
+  episode-row/next-up Play targets (`library_service::local_episode_neighbors`
+  and `local_series_episode_map`); catalogue/TVMaze series keep the existing
+  verified-list flow.
+- Live retest passed: Next from `Signal.Lost.S01E01.mp4` opened
+  `Signal.Lost.S01E02.mp4` and recorded episode 2 in history; Details row
+  Play for S01E02 with mocked TVMaze metadata also played the local file
+  and recorded episode 2.
+- Automated checks after the fix: `cargo fmt --all -- --check` and
+  `git diff --check` passed; clippy `-D warnings` passed for root default,
+  no-default, frontend-api, and combined variants and for VISTORA default,
+  `vistora-tests`, `native-player`, and combined variants. Root tests:
+  600 library, 110 CLI, 7 doctests; no-default 586; frontend-api 600;
+  combined 586. VISTORA library tests: 1,246 default, 1,363 `vistora-tests`,
+  1,278 `native-player`, and 1,395 combined (1 ignored each). Headless UI
+  suites `vistora_ui`, `vistora_redesign_ui`, `vistora_player_fallback`,
+  `vistora_embedded_open`, and native-player `vistora_embedded_open` passed.
+- Rustdoc `-D warnings` (root and VISTORA), architecture guard (625 files,
+  0 violations; 40 self-tests), size budget (721 files, 3,851 functions;
+  27 self-tests), packaging (39), installer (19), playback tools (16),
+  notices, shell syntax, Lua tests, `cargo machete`, and dependency
+  isolation all passed.
+- Not launched in this live pass: native libmpv player window, VLC/mpv
+  external handoff, or a clean installed release archive; those paths are
+  covered by the automated suites above only.
+
 ### 2026-12-22 - maintainability pass slice 2 (documentation and cleanup)
 
 Working tree on branch `chore/maintainability-pass`, after commit

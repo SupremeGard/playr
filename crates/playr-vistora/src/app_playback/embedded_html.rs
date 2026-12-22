@@ -421,7 +421,7 @@ impl VistoraView {
         let seeded = seeded_player_ui(
             media,
             &self.settings_ctl.settings,
-            self.details_ctl.episode_nav_flags(media),
+            self.episode_nav_flags_for(media),
         );
         self.player_ctl.ui = PlayerUiState {
             can_embed: true,

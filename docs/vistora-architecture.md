@@ -1613,7 +1613,11 @@ native `controls` — the host UI owns transport) plus a
    configured; classification, source labels, loading/empty/error states.
 5. ✅ Details: backdrop/overview/rating/genres from TMDB when available,
    local copies, TVMaze season/episode lists with watched flags and
-   next-up episode (`episode_service`).
+   next-up episode (`episode_service`). Local-library series resolve
+   matching episode files from the scanned library before falling back to
+   TVMaze/title targets, including Details rows and player Next/Prev and
+   autoplay (`library_service::local_episode_neighbors` /
+   `local_series_episode_map`).
 6. ✅ Watchlist persistence; editable library directories in Settings
    (`settings_service`, applied to library/search/details resolution).
 7. ◐ Play via `run()` with typed status events; player/quality/subtitle/

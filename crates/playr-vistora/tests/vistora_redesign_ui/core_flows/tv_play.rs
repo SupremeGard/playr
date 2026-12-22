@@ -109,6 +109,14 @@ fn local_tv_flow(
         assert_eq!(state.player_state().title, "Signal Lost");
         assert_eq!(state.player_media_episode_label(), Some("S01E01"));
         assert!(
+            state.player_state().has_next_episode,
+            "local series quick play should expose the next local episode"
+        );
+        assert!(
+            !state.player_state().has_prev_episode,
+            "the first local episode has no previous episode"
+        );
+        assert!(
             state.player_state().buffering,
             "local open enters the loading state while HTML prepares off-thread"
         );

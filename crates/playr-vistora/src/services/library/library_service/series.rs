@@ -29,6 +29,117 @@ pub(crate) struct LocalSeriesGroup {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+pub(crate) struct LocalEpisodeNeighbors {
+    pub(crate) next: Option<MediaRef>,
+    pub(crate) prev: Option<MediaRef>,
+}
+
+struct LocalEpisodeIdentity {
+    display: String,
+    key: String,
+    season: u32,
+    episode: u32,
+}
+
+fn is_local_library_media(media: &MediaRef) -> bool {
+    media.source_label == "Local Library"
+}
+
+fn local_episode_identity(media: &MediaRef) -> Option<LocalEpisodeIdentity> {
+    let info = media
+        .episode_label
+        .as_deref()
+        .map(playr::backend::release::parse)?;
+    let (Some(season), Some(episode)) = (info.season, info.episode) else {
+        return None;
+    };
+    let display = series_display_title(media);
+    let key = playr::backend::normalize(&display);
+    if key.is_empty() {
+        return None;
+    }
+    Some(LocalEpisodeIdentity {
+        display,
+        key,
+        season,
+        episode,
+    })
+}
+
+#[must_use]
+pub(crate) fn local_episode_neighbors(
+    library: &[MediaRef],
+    media: &MediaRef,
+) -> Option<LocalEpisodeNeighbors> {
+    if !is_local_library_media(media) {
+        return None;
+    }
+    let current = local_episode_identity(media)?;
+    let current_coords = (current.season, current.episode);
+    let mut next: Option<((u32, u32), MediaRef)> = None;
+    let mut prev: Option<((u32, u32), MediaRef)> = None;
+    for item in library {
+        if !is_local_library_media(item) {
+            continue;
+        }
+        let Some(identity) = local_episode_identity(item) else {
+            continue;
+        };
+        if identity.key != current.key {
+            continue;
+        }
+        let coords = (identity.season, identity.episode);
+        if coords > current_coords
+            && next
+                .as_ref()
+                .is_none_or(|(next_coords, _)| coords < *next_coords)
+        {
+            next = Some((coords, item.clone()));
+        }
+        if coords < current_coords
+            && prev
+                .as_ref()
+                .is_none_or(|(prev_coords, _)| coords > *prev_coords)
+        {
+            prev = Some((coords, item.clone()));
+        }
+    }
+    Some(LocalEpisodeNeighbors {
+        next: next.map(|(_, media)| media),
+        prev: prev.map(|(_, media)| media),
+    })
+}
+
+pub(crate) type LocalEpisodeMap = BTreeMap<(u32, u32), MediaRef>;
+
+#[must_use]
+pub(crate) fn local_series_episode_map(
+    library: &[MediaRef],
+    media: &MediaRef,
+) -> Option<LocalEpisodeMap> {
+    if !is_local_library_media(media) {
+        return None;
+    }
+    let current = local_episode_identity(media)?;
+    let mut episodes = LocalEpisodeMap::new();
+    for item in library {
+        if !is_local_library_media(item) {
+            continue;
+        }
+        let Some(identity) = local_episode_identity(item) else {
+            continue;
+        };
+        if identity.key != current.key {
+            continue;
+        }
+        episodes
+            .entry((identity.season, identity.episode))
+            .or_insert_with(|| item.clone());
+    }
+    Some(episodes)
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) enum LocalLibraryEntry {
     Single(Box<MediaRef>),
     Series(Box<LocalSeriesGroup>),
@@ -79,26 +190,14 @@ pub(crate) fn group_local_library(
     let mut drafts: Vec<LocalEpisodeDraft> = Vec::new();
     let mut by_key: BTreeMap<String, Vec<usize>> = BTreeMap::new();
     for media in items {
-        let Some(info) = media
-            .episode_label
-            .as_deref()
-            .map(playr::backend::release::parse)
-        else {
+        let Some(identity) = local_episode_identity(media) else {
             continue;
         };
-        let (Some(season), Some(episode)) = (info.season, info.episode) else {
-            continue;
-        };
-        let display = series_display_title(media);
-        let key = playr::backend::normalize(&display);
-        if key.is_empty() {
-            continue;
-        }
-        by_key.entry(key.clone()).or_default().push(drafts.len());
+        by_key.entry(identity.key).or_default().push(drafts.len());
         drafts.push(LocalEpisodeDraft {
-            season,
-            episode,
-            display,
+            season: identity.season,
+            episode: identity.episode,
+            display: identity.display,
             media: media.clone(),
         });
     }
@@ -198,7 +297,9 @@ fn build_local_series(
 mod tests {
     use std::time::SystemTime;
 
-    use super::{LocalLibraryEntry, group_local_library};
+    use super::{
+        LocalLibraryEntry, group_local_library, local_episode_neighbors, local_series_episode_map,
+    };
     use crate::services::{MediaKind, MediaRef};
 
     fn dup_ref(
@@ -371,6 +472,97 @@ mod tests {
             panic!("expected one series group");
         };
         assert_eq!(series.title, "The O.C.");
+    }
+
+    #[test]
+    fn local_episode_neighbours_resolve_the_same_series_in_the_library() {
+        let items = vec![
+            local_episode_ref("/lib/Signal.Lost.S01E03.mp4", "Signal Lost", "S01E03"),
+            local_episode_ref("/lib/Signal.Lost.S01E01.mp4", "Signal Lost", "S01E01"),
+            local_episode_ref("/lib/Other.Show.S01E01.mp4", "Other Show", "S01E01"),
+            local_episode_ref("/lib/Signal.Lost.S01E02.mp4", "Signal Lost", "S01E02"),
+        ];
+        let first = &items[1];
+        let middle = &items[3];
+        let last = &items[0];
+        let first_neighbours =
+            local_episode_neighbors(&items, first).expect("local episode has neighbours");
+        assert!(first_neighbours.prev.is_none());
+        assert_eq!(
+            first_neighbours
+                .next
+                .as_ref()
+                .and_then(|media| media.play_target.as_deref()),
+            Some("/lib/Signal.Lost.S01E02.mp4")
+        );
+        let middle_neighbours =
+            local_episode_neighbors(&items, middle).expect("local episode has neighbours");
+        assert_eq!(
+            middle_neighbours
+                .prev
+                .as_ref()
+                .and_then(|media| media.play_target.as_deref()),
+            Some("/lib/Signal.Lost.S01E01.mp4")
+        );
+        assert_eq!(
+            middle_neighbours
+                .next
+                .as_ref()
+                .and_then(|media| media.play_target.as_deref()),
+            Some("/lib/Signal.Lost.S01E03.mp4")
+        );
+        let last_neighbours =
+            local_episode_neighbors(&items, last).expect("local episode has neighbours");
+        assert!(last_neighbours.next.is_none());
+        assert_eq!(
+            last_neighbours
+                .prev
+                .as_ref()
+                .and_then(|media| media.play_target.as_deref()),
+            Some("/lib/Signal.Lost.S01E02.mp4")
+        );
+
+        let catalog_episode = MediaRef {
+            id: "tmdb-tv-1".to_string(),
+            title: "Signal Lost".to_string(),
+            kind: MediaKind::Episode,
+            source_label: "Catalog".to_string(),
+            episode_label: Some("S01E01".to_string()),
+            play_target: Some("Signal Lost s01e01".to_string()),
+            ..MediaRef::default()
+        };
+        assert_eq!(
+            local_episode_neighbors(&items, &catalog_episode),
+            None,
+            "catalog series use metadata target navigation, not local files"
+        );
+    }
+
+    #[test]
+    fn local_series_episode_map_gathers_only_the_current_series_by_coordinates() {
+        let items = vec![
+            local_episode_ref("/lib/Signal.Lost.S01E01.mp4", "Signal Lost", "S01E01"),
+            local_episode_ref("/lib/Signal.Lost.S01E02.mp4", "Signal Lost", "S01E02"),
+            local_episode_ref("/lib/Other.Show.S01E02.mp4", "Other Show", "S01E02"),
+        ];
+        let current = &items[0];
+        let episodes =
+            local_series_episode_map(&items, current).expect("local series episodes map");
+        assert_eq!(
+            episodes
+                .get(&(1, 2))
+                .and_then(|media| media.play_target.as_deref()),
+            Some("/lib/Signal.Lost.S01E02.mp4")
+        );
+        assert_eq!(episodes.len(), 2, "another series is excluded");
+        assert!(
+            !episodes.contains_key(&(1, 3)),
+            "missing local episodes are absent and fall back to metadata resolution"
+        );
+        assert!(
+            !episodes.contains_key(&(2, 2)),
+            "another series with the same coordinates is not matched"
+        );
     }
 
     #[test]

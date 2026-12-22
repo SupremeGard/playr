@@ -7,10 +7,19 @@ use super::super::player_shell::{
     AutoplayAttempt, UpNextArm, autoplay_episode_coords, autoplay_generation_consumed,
     loaded_series_for, serve_generation_is_current, should_autoplay_next_episode,
 };
-use super::super::services::{MediaRef, episode_service};
+use super::super::services::{MediaRef, episode_service, library_service};
 use super::super::state::details_state::LoadedNeighbour;
 
 impl VistoraView {
+    pub(crate) fn episode_nav_flags_for(&self, media: &MediaRef) -> (bool, bool) {
+        if let Some(neighbors) =
+            library_service::local_episode_neighbors(&self.library_ctl.library, media)
+        {
+            return (neighbors.next.is_some(), neighbors.prev.is_some());
+        }
+        self.details_ctl.episode_nav_flags(media)
+    }
+
     pub(crate) fn maybe_spawn_episode_nav_flag_resolve(&mut self, cx: &mut Context<Self>) {
         let Some(media) = self.player_ctl.player_media.clone() else {
             return;
@@ -21,6 +30,20 @@ impl VistoraView {
         let Some(coords) = autoplay_episode_coords(&media) else {
             return;
         };
+        let local_flags =
+            library_service::local_episode_neighbors(&self.library_ctl.library, &media)
+                .map(|neighbors| (neighbors.next.is_some(), neighbors.prev.is_some()));
+        if let Some(flags) = local_flags {
+            let generation = self.player_ctl.serve_generation;
+            let title = media.title.clone();
+            if self
+                .player_ctl
+                .apply_episode_nav_flags(generation, &title, coords, flags)
+            {
+                cx.notify();
+            }
+            return;
+        }
         if loaded_series_for(
             &self.details_ctl.episodes_state,
             self.details_ctl.selected.as_ref(),
@@ -75,6 +98,21 @@ impl VistoraView {
             return;
         }
         let direction = if next { "next" } else { "previous" };
+        if let Some(neighbors) =
+            library_service::local_episode_neighbors(&self.library_ctl.library, &media)
+        {
+            let target = if next { neighbors.next } else { neighbors.prev };
+            if let Some(neighbour) = target {
+                self.play_media(&neighbour, window, cx);
+            } else {
+                self.set_status(
+                    format!("No {direction} episode listed for “{}”", media.title),
+                    cx,
+                );
+                cx.notify();
+            }
+            return;
+        }
         match self.details_ctl.loaded_neighbour(&media, next) {
             LoadedNeighbour::Neighbour(neighbour) => {
                 self.play_media(&neighbour, window, cx);
@@ -180,6 +218,14 @@ impl VistoraView {
         let media = &attempt.media;
         let coords = attempt.coords;
 
+        let local_neighbors =
+            library_service::local_episode_neighbors(&self.library_ctl.library, media);
+        if let Some(neighbors) = local_neighbors {
+            if let Some(next_media) = neighbors.next {
+                self.start_up_next(next_media, generation, window, cx);
+            }
+            return;
+        }
         match self.details_ctl.loaded_neighbour(media, true) {
             LoadedNeighbour::Neighbour(next_media) => {
                 self.start_up_next(*next_media, generation, window, cx);
