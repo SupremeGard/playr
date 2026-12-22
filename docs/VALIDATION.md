@@ -257,3 +257,46 @@ matrix repeated on this tree:
 No real-window, compositor, audio, GPU, hardware, or GitHub Actions runner
 proof was captured for this entry; a clean-machine package install and
 playback smoke remain unrun.
+
+### 2026-12-22 - maintainability slices 8-9 and audit bug fixes
+
+Branch `chore/maintainability-pass` at `087dcdf`, covering the remaining
+behavior-preserving slices (shared subprocess runner mechanics in
+`d448e52`; magnet fallback parser parity in `403ac97`) and the audit bug
+fixes that followed: native subtitle/session teardown, history containment
+and symlink-safe reads, bounded moderation verdict cache, checked subtitle
+timestamp arithmetic, refusal of hidden watchlist adds, range and
+progressive server accept/read/cleanup hardening, Wayland protocol teardown,
+bounded `--pipe` child/stderr cleanup, `Error::Directory` for non-temp
+directories, and Explore profile-context guarding. Full 42-step local matrix
+on this tree:
+
+- `cargo fmt --all -- --check`, `cargo metadata --locked --format-version 1`,
+  `git diff --check`, and workflow YAML parse for all four workflows - pass.
+- Root clippy `-D warnings` - pass in all four configurations; root tests -
+  600 library, 110 CLI, 7 doctests; no-default library 586, frontend-api
+  library 600, and combined no-default/frontend-api library 586 pass.
+- VISTORA clippy `-D warnings` - pass in all four feature configurations;
+  library tests - 1,243 default, 1,360 `vistora-tests`, 1,275
+  `native-player`, and 1,392 combined pass with 1 ignored each.
+- Headless UI suites `vistora_ui` (17.06s), `vistora_redesign_ui`
+  (175.79s), `vistora_player_fallback` (12.16s), `vistora_embedded_open`
+  (10.81s), and native-player `vistora_embedded_open` (11.11s) pass.
+- Root and playr-vistora rustdoc with `-D warnings` - pass.
+- `python3 scripts/check_architecture.py` - 625 files, 0 violations; guard
+  self-tests 40 pass.
+- `python3 scripts/size-budget.py` - 721 files, 3,846 functions, 3 baseline
+  function overrides; self-tests 27 pass.
+- `python3 scripts/test_packaging.py` - 39 pass;
+  `python3 scripts/test_installers.py` - 19 pass; Lua tests - 198 JSON
+  decoder assertions and 170 extension assertions;
+  `python3 scripts/test_playback_tools.py` - 16 pass;
+  `python3 scripts/generate_third_party_notices.py --check` - pass;
+  shell syntax checks, `verify-vistora-archive.py --help`, `cargo machete`,
+  and dependency-isolation check - pass.
+
+No real-window, compositor, audio, GPU, hardware, or GitHub Actions runner
+proof was captured for this entry; a clean-machine package install and
+playback smoke remain unrun. The Windows-only history reparse-point branch
+was review-checked against std APIs but not cross-compiled (the local
+Windows cross toolchain lacks `x86_64-w64-mingw32-gcc`).
