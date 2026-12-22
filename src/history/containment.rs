@@ -84,7 +84,6 @@ pub fn ensure_profile_dir(profiles_root: &Path, slug: &str) -> Result<PathBuf, S
 /// # Errors
 ///
 /// Returns a detail string when the profile path fails containment checks.
-#[cfg(any(feature = "frontend-api", test))]
 pub fn validate_profile_containment(path: &Path) -> Result<(), String> {
     match profiles_ancestor(path) {
         Some((root, slug)) => check_profile_dir(&root, &slug).map(|_| ()),
