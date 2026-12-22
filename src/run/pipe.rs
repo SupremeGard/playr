@@ -1,5 +1,6 @@
 use std::io::Read as _;
-use std::process::Stdio;
+use std::process::{Child, ExitStatus, Stdio};
+use std::time::{Duration, Instant};
 
 use tracing::debug;
 
@@ -67,6 +68,10 @@ struct PipeAttempt {
     outdated_segment: Option<String>,
 }
 
+const PRODUCER_EXIT_GRACE: Duration = Duration::from_secs(2);
+const STDERR_JOIN_GRACE: Duration = Duration::from_secs(1);
+const WAIT_POLL: Duration = Duration::from_millis(10);
+
 const fn audio_mode(cli: &Cli) -> Audio {
     if cli.audio {
         Audio::Only
@@ -91,6 +96,48 @@ fn spawn_stderr_pump(
         }
         pump.finish(&mut sink)
     })
+}
+
+fn terminate_child(child: &mut Child) -> Option<ExitStatus> {
+    let _ = child.kill();
+    child.wait().ok()
+}
+
+fn join_stderr_thread(
+    thread: Option<std::thread::JoinHandle<(Vec<u8>, Option<String>)>>,
+) -> Option<String> {
+    let handle = thread?;
+    let deadline = Instant::now() + STDERR_JOIN_GRACE;
+    while !handle.is_finished() {
+        if Instant::now() >= deadline {
+            debug!("yt-dlp stderr pump did not finish; detaching it");
+            return None;
+        }
+        std::thread::sleep(WAIT_POLL);
+    }
+    handle
+        .join()
+        .ok()
+        .and_then(|(_captured, outdated_segment)| outdated_segment)
+}
+
+fn wait_child_with_grace(child: &mut Child, grace: Duration) -> Option<ExitStatus> {
+    let deadline = Instant::now() + grace;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return Some(status),
+            Ok(None) => {}
+            Err(error) => {
+                debug!(%error, "could not poll the yt-dlp stream; terminating it");
+                return terminate_child(child);
+            }
+        }
+        if Instant::now() >= deadline {
+            debug!("yt-dlp stream did not exit after the player; terminating it");
+            return terminate_child(child);
+        }
+        std::thread::sleep(WAIT_POLL);
+    }
 }
 
 fn pipe_attempt(ytdlp: &YtDlp, input: &PlayTarget<'_>) -> PipeAttempt {
@@ -128,15 +175,8 @@ fn pipe_attempt(ytdlp: &YtDlp, input: &PlayTarget<'_>) -> PipeAttempt {
         }
     };
     let stderr_thread = child.stderr.take().map(spawn_stderr_pump);
-    let join_stderr_thread =
-        |thread: Option<std::thread::JoinHandle<(Vec<u8>, Option<String>)>>| -> Option<String> {
-            thread
-                .and_then(|handle| handle.join().ok())
-                .and_then(|(_captured, outdated_segment)| outdated_segment)
-        };
-
     let Some(stream) = child.stdout.take() else {
-        let producer_failed = child.wait().is_ok_and(|status| !status.success());
+        let producer_failed = terminate_child(&mut child).is_some_and(|status| !status.success());
         if let Some(socket) = ipc_socket.as_deref() {
             cleanup_ipc_session_dir(socket);
         }
@@ -154,14 +194,14 @@ fn pipe_attempt(ytdlp: &YtDlp, input: &PlayTarget<'_>) -> PipeAttempt {
     consumer.stdin(Stdio::from(stream));
     let (result, producer_status) = match consumer.status() {
         Ok(status) => {
-            let producer_status = match child.wait() {
-                Ok(producer) if producer.success() => Some(producer),
-                Ok(producer) => {
+            let producer_status = match wait_child_with_grace(&mut child, PRODUCER_EXIT_GRACE) {
+                Some(producer) if producer.success() => Some(producer),
+                Some(producer) => {
                     debug!(status = %producer, "yt-dlp stream ended after the player");
                     Some(producer)
                 }
-                Err(error) => {
-                    debug!(%error, "could not wait for the yt-dlp stream");
+                None => {
+                    debug!("could not wait for the yt-dlp stream");
                     None
                 }
             };
@@ -186,7 +226,7 @@ fn pipe_attempt(ytdlp: &YtDlp, input: &PlayTarget<'_>) -> PipeAttempt {
             if let Some(socket) = ipc_socket.as_deref() {
                 cleanup_ipc_socket(socket);
             }
-            let producer_status = child.wait().ok();
+            let producer_status = terminate_child(&mut child);
             (Err(error.into()), producer_status)
         }
     };
@@ -195,5 +235,36 @@ fn pipe_attempt(ytdlp: &YtDlp, input: &PlayTarget<'_>) -> PipeAttempt {
         result,
         producer_failed: producer_status.is_some_and(|status| !status.success()),
         outdated_segment: join_stderr_thread(stderr_thread),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::process::Command;
+
+    use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn wait_child_with_grace_kills_a_hung_producer_and_collects_exited_status() {
+        let mut exited = Command::new("sh")
+            .args(["-c", "exit 0"])
+            .spawn()
+            .expect("spawn exiting child");
+        let status = wait_child_with_grace(&mut exited, Duration::from_secs(1));
+        assert!(status.is_some_and(|status| status.success()));
+
+        let mut hung = Command::new("sh")
+            .args(["-c", "sleep 30"])
+            .spawn()
+            .expect("spawn hung child");
+        let started = Instant::now();
+        let status = wait_child_with_grace(&mut hung, Duration::from_millis(100));
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "hung child waited {:?}",
+            started.elapsed()
+        );
+        assert!(status.is_some(), "hung child is reaped after termination");
     }
 }
