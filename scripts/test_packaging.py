@@ -590,7 +590,6 @@ class RootPackageContentsTests(unittest.TestCase):
         }
         self.assertTrue(required <= members, sorted(required - members))
         for prefix in (
-            "Design/",
             "docs/",
             "tasks/",
             "reference/",
@@ -607,7 +606,6 @@ class RootPackageContentsTests(unittest.TestCase):
                     prefix,
                 )
         for name in (
-            "skills-lock.json",
             "AGENTS.md",
             "DESIGN.md",
             "deny.toml",

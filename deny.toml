@@ -68,11 +68,13 @@ allow = [
 
 [bans]
 # Duplicate versions are warned, not denied: Cargo.toml already allows
-# clippy's multiple_crate_versions because duplicates come from
-# proc-macros (syn/thiserror-impl) and platform crates (windows-*,
-# getrandom, hashbrown), not from direct dependencies. `cargo tree
-# --duplicates` is the triage tool; promote a specific crate to
-# deny-multiple-versions here when it becomes fixable.
+# clippy's multiple_crate_versions because `cargo tree --duplicates`
+# shows duplicates from transitive pins (for example librqbit's base64,
+# bincode, rand/getrandom, syn/thiserror), dev-dependencies, and platform
+# stacks (hashbrown, GPUI families like bitflags/serde, and
+# windows-link/windows-sys on Windows), not from direct dependencies.
+# `cargo tree --duplicates` is the triage tool; promote a specific crate
+# to deny-multiple-versions here when it becomes fixable.
 multiple-versions = "warn"
 wildcards = "deny"
 

@@ -1,8 +1,9 @@
 # Changelog
 
 All notable changes to this project are documented here, following
-[Keep a Changelog](https://keepachangelog.com/) loosely. Versions follow
-Cargo's 0.x semantics: a minor bump may break the library API.
+[Keep a Changelog](https://keepachangelog.com/) loosely. Releases before
+1.0.0 followed Cargo's 0.x semantics; entries marked breaking call out
+API breaks explicitly.
 
 ## [Unreleased]
 
@@ -261,8 +262,9 @@ Cargo's 0.x semantics: a minor bump may break the library API.
   expiring 2027-06-16) and a separate `.github/workflows/supply-chain.yml`
   running cargo-deny on push/PR plus a weekly scheduled advisory scan, and
   blocking cargo-machete for unused dependencies. Local commands and
-  the exact-pin upgrade process are documented in README §2.5, §8 and
-  `docs/dependencies.md`.
+  the exact-pin upgrade process are documented in `README.md`
+  (Development and verification), `.github/workflows/supply-chain.yml`,
+  and `docs/dependencies.md`.
 - File/function size-budget ratchet: `scripts/size-budget.py` and
   `size-budget.toml` enforce the checked-in production-line and argument
   baselines (with per-entry issue numbers) in CI and locally. No new

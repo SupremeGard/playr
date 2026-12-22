@@ -112,7 +112,7 @@ use gpui_kit::{
 /// search, TMDB, artwork downloads) panics without a provider installed
 /// — exactly as the `playr` binary installs one in `main.rs` before
 /// parsing CLI. Ring is chosen deliberately to unify with librqbit's
-/// reqwest backend and avoid a second crypto stack; an already-installed
+/// reqwest backend and avoid a second TLS provider; an already-installed
 /// provider is fine to keep.
 #[cfg(any(test, feature = "vistora-tests"))]
 pub(crate) fn ensure_tls_provider_for_test() {
@@ -121,7 +121,7 @@ pub(crate) fn ensure_tls_provider_for_test() {
 
 #[expect(
     deprecated,
-    reason = "ring provider chosen deliberately to unify with librqbit's reqwest and avoid a second crypto backend; PQ suites are aws-lc-only in rustls 0.23"
+    reason = "ring provider chosen deliberately to unify with librqbit's reqwest and avoid a second TLS provider; PQ suites are aws-lc-only in rustls 0.23"
 )]
 fn ensure_tls_provider() {
     let _ = rustls::crypto::ring::default_provider().install_default();

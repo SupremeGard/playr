@@ -45,10 +45,12 @@ serde_json = "1.0"
 # replaces the curl subprocess. ureq 3.6 declares rust-version 1.85,
 # which matched the MSRV floor in force when this pin was chosen; the
 # pin is retained unchanged after the raise to 1.100 in 1.9.0. The
-# rustls-no-provider build plus the
-# explicit ring provider below (installed in main) keeps ONE crypto
-# backend in the binary: ureq's default aws-lc-rs clashed at link time
-# with librqbit/reqwest's ring on aarch64-musl (duplicate symbols).
+# rustls-no-provider build plus the explicit ring provider below (installed
+# in main) keeps ONE TLS provider (ring): ureq's default aws-lc-rs provider
+# clashed at link time with librqbit/reqwest's ring on aarch64-musl
+# (duplicate symbols). librqbit's sha1 wrapper still links
+# aws-lc-rs/aws-lc-sys for SHA-1 when embedded-torrent is enabled, so the
+# binary contains ring (TLS) and aws-lc-sys (torrent hashing).
 ureq = { version = "3.6.0", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots", "gzip"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 # SHA-256 verification of self-provisioned tools (src/tools.rs): a pinned
@@ -84,8 +86,10 @@ frontend-api = []
 # atoi, leaky-bucket) to the newest releases compatible with that
 # original 1.85 floor; url is at 2.5.9 after the MSRV 1.100 raise
 # (RUSTSEC-2026-0592, issue #118). Minimal features: no http-api server/client
-# and no postgres; rust-tls gives HTTPS tracker announces without
-# linking OpenSSL. tokio is declared explicitly because the range
+# and no postgres; rust-tls gives HTTPS tracker announces on rustls/ring
+# without linking OpenSSL; librqbit-sha1-wrapper still links
+# aws-lc-rs/aws-lc-sys for SHA-1.
+# tokio is declared explicitly because the range
 # server bridges its async FileStream API via a runtime Handle.
 librqbit = { version = "=8.1.1", optional = true, default-features = false, features = ["rust-tls"] }
 tokio = { version = "1", optional = true, features = ["rt-multi-thread", "time", "io-util"] }
@@ -142,8 +146,11 @@ significant_drop_tightening = "warn"
 # Deliberate trade-offs, documented here rather than scattered as attributes.
 module_name_repetitions = "allow"
 must_use_candidate = "allow"
-# Duplicate syn/windows-* versions come from clap_derive/tracing proc-macros
-# and platform crates, not from direct dependencies.
+# Duplicate versions come from transitive pins, proc-macros,
+# dev-dependencies, and platform stacks in `cargo tree --duplicates`
+# (for example librqbit's base64, bincode, rand/getrandom, syn/thiserror;
+# GPUI/WebView families such as bitflags, serde, hashbrown; and
+# windows-link/windows-sys on Windows), not from direct dependencies.
 multiple_crate_versions = "allow"
 
 [profile.release]

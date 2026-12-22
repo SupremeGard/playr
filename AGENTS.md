@@ -30,7 +30,7 @@ task, without waiting for the user to name a skill:
   For trivial/informational questions the check is lightweight: if no
   skill matches, proceed without forcing a workflow.
 - Installed in this repo at `.agents/skills/<id>/SKILL.md` (source
-  `addyosmani/agent-skills`, locked in `skills-lock.json`; also installed
+  `addyosmani/agent-skills`; also installed
   globally at `~/.agents/skills/<id>/`). If the skill tool cannot load a
   skill, read its `SKILL.md` directly.
 - For GPUI work, compose skills in this order: load `using-agent-skills`

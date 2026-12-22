@@ -8,13 +8,14 @@
   <description>
     <p>
       VISTORA is a desktop front-end for discovering and playing films and
-      episodes. Search and browse from one window, then play through VLC
-      or mpv.
+      episodes. Search and browse from one window, then play in the
+      integrated WebView player (with an opt-in Linux libmpv native player),
+      with VLC or mpv available as external playback fallback.
     </p>
     <p>
-      Playback reuses the playr engine unchanged, including VPN-gated
-      torrent playback: magnet and torrent playback stays behind the same
-      fail-closed VPN gate as the CLI.
+      Playback reuses the playr engine, including VPN-gated torrent playback:
+      magnet and torrent streams require the same active-route VPN gate as the
+      CLI and fail closed.
     </p>
   </description>
   <url type="homepage">https://github.com/SupremeGard/playr</url>

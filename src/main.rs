@@ -12,7 +12,7 @@ use tracing_subscriber::EnvFilter;
 
 #[expect(
     deprecated,
-    reason = "ring provider chosen deliberately to unify with librqbit's reqwest and avoid a second crypto backend; PQ suites are aws-lc-only in rustls 0.23"
+    reason = "ring provider chosen deliberately to unify with librqbit's reqwest and avoid a second TLS provider; PQ suites are aws-lc-only in rustls 0.23"
 )]
 fn main() -> ExitCode {
     reset_sigpipe();

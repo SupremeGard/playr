@@ -1,7 +1,10 @@
 # Best-of-two plan: Flick-class player with playr guardrails
 
 Date: 2026-12-21
-Status: proposed, not started. Loop 20 work in the working tree continues independently.
+Status: Loops 20-30 complete in the working tree (S105-S111 checked; S112-S116 open).
+Note (2026-12-22): A Flick re-audit confirmed S114/S115/S116 and identified
+low-risk process/guard borrows now recorded in `CONTRIBUTING.md` and
+`docs/VALIDATION.md`.
 
 ## What changes
 

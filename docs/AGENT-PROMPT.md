@@ -1,5 +1,10 @@
 # AGENT PROMPT: playr + Vistora
 
+> Historical snapshot (archived 2026-12-22). This preserves an early task
+> prompt for playr/VISTORA; paths and workflow details may be stale. Current
+> contributor ground rules live in `CONTRIBUTING.md` and current validation
+> evidence lives in `docs/VALIDATION.md`.
+
 Give this whole file to your coding agent as the first message (or save it as `AGENTS.md` in the repo root so every session reads it).
 
 It has 5 parts:
@@ -36,7 +41,7 @@ You are a senior Rust engineer working in a Cargo workspace repo: the root `play
 - Vistora uses GPUI via `gpui-kit =0.13.0` (pinned, pre-release) and an embedded WebView player (wry). Linux forces X11/XWayland.
 - Layout: pages are presentational; backend work lives in `crates/playr-vistora/src/services/*` through `playr::backend`; decisions are pure functions.
 - Key files:
-  - `crates/playr-vistora/src/app.rs` (`VistoraView` shell; production size is ratcheted in `size-budget.toml` under #126 — keep changes minimal and move logic into helpers/services; do NOT make it bigger)
+  - `crates/playr-vistora/src/app.rs` (`VistoraView` shell; keep changes minimal and move logic into helpers/services — the default file size budget applies, and `size-budget.toml` has no app.rs-specific ratchet entry)
   - `crates/playr-vistora/src/pages/*`, `crates/playr-vistora/src/components/*`, `crates/playr-vistora/src/theme.rs`,
     `crates/playr-vistora/src/state/` (extracted `*_state.rs` cluster controllers)
   - Services are grouped into capability folders under `crates/playr-vistora/src/services/` (`catalog/`, `library/`, `metadata/`, `personalization/`, `playback/`, `profile/`, `system/`), with compatibility aliases in `services/mod.rs`; key paths include:

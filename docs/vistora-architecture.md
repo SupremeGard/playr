@@ -132,8 +132,7 @@ in-VLC Lua extension are unchanged.
 
 - Breaking for anyone building `--features gui` / the `playr-gui`
   binary: both no longer exist (recorded under `Removed` in
-  `CHANGELOG.md` `[Unreleased]`; the crate follows 0.x semantics per
-  the changelog head, so a minor bump may break).
+  `CHANGELOG.md` `[Unreleased]`).
 - The eframe/egui/glutin/winit subtree leaves `Cargo.lock`; the
   `librqbit` and gpui pins are untouched.
 - CI loses the `gui` job; packaging and docs no longer reference the
@@ -341,7 +340,12 @@ Rules enforced by construction:
 - Blocking work (network, walks, subprocesses) runs via
   `cx.background_spawn` or a dedicated `std::thread` (playback), never on
   the GPUI main thread; results return as one coherent state update with a
-  revision counter so stale searches are dropped.
+  revision counter so stale searches are dropped. The narrow synchronous
+  exceptions are path probes on the play path: `app_playback/routing.rs`
+  calls `library_service::missing_local_file_reason` (one `Path::exists`)
+  and `library_service::classify` (via `media::is_existing_path`), alongside
+  the pure target assessment and decision logic; they run before any
+  background work starts and do no network or subprocess I/O.
 - External playback goes through `playback_service::play` →
   `playr::backend::run` with a constructed `Cli` on a thread, preserving
   terminal yt-dlp resolution and history recording. Embedded/title playback
@@ -532,6 +536,24 @@ guards:
   `start_local_direct_probe`) check `serve_generation` (via
   `embedded_open_disposition` and `serve_generation_is_current`) and clean up
   stale or closed-open temp files.
+- **Range-proxy workers (`services/playback/range_proxy.rs`,
+  `range_proxy/server.rs`).** `RangeProxySession::start` spawns the named
+  `vistora-media-proxy` accept thread, and each accepted loopback connection
+  gets a detached `vistora-media-proxy-conn` worker bounded by the 16-slot
+  shared limiter. The session is owned by `PlayerShellState::source_proxy` or
+  `PreparedProgressive.source_proxy`, not stored as a GPUI task. Its `Drop`
+  sets shutdown, wakes the accept loop, shuts down tracked active sockets,
+  clears upstreams, and joins the accept thread; detached connection workers
+  observe shutdown through those sockets. Test-only `live_session_count()`
+  asserts cleanup.
+- **Progressive stream server
+  (`services/playback/remux_service/progressive.rs`).** Each progressive
+  stream owns a detached named `vistora-progressive-stream` OS thread
+  running the loopback server and remux media child. Shell handles are still
+  tracked by `progressive_monitor_task` and the cleanup paths above;
+  `ProgressiveSession::drop` signals its `shutdown` flag and `RemuxCancel`
+  and drops the join handle without joining, while the rest of the server
+  exits on those flags (test-only `shutdown_and_join` joins it).
 
 ### Redesign implementation (issue #79, T9)
 
@@ -726,11 +748,13 @@ are untouched.
     icon fallback, title, type pill, year/genre meta), and a primary **Play
     this link** action for URL/file/magnet queries. Enter opens/plays the
     top ready result, or an instant top local match before the full search
-    resolves (the legacy `Page::Search` keeps its submit-to-page flow and is
-    reachable via the palette's Search… command); row clicks dismiss the
-    dropdown and return focus to the shell root; Escape blurs/closes and `/`
-    focuses. The focused field uses an amber border; there is no separate
-    search page in the redesigned flow.
+    resolves (the legacy `Page::Search` remains reachable via the palette's
+    Search… command, which switches to that page and focuses the input; there
+    Enter submits to the page's result list instead of the inline dropdown);
+    row clicks dismiss the dropdown and return focus to the shell root; Escape
+    blurs/closes and `/` focuses. The focused field uses an amber border. The
+    redesigned header itself never navigates to a separate search page; search
+    is inline on every other page.
   - **Avatar menu** (`components/profile_menu.rs`) is an absolutely-positioned
     overlay anchored under the avatar trigger with Activity and stats
     (`Statistics`), Continue watching, History, Local library (`Library`),
@@ -967,10 +991,12 @@ rename or merge.
    profile applies to the member binary too — slow builds, and GPUI
    test-support dislikes abort. Consider per-package overrides if build times
    hurt; debug test builds unwind.
-6. **Crypto/link.** playr deliberately runs one rustls `ring` backend.
-   Re-audit `cargo tree -d` for a `cargo ... -p playr-vistora` build; root
-   musl release targets must never gain the GUI
-   (glibc/X11/Wayland/fontconfig assumptions).
+6. **Crypto/link.** playr installs one rustls `ring` TLS provider; note
+   that the default `embedded-torrent` build also links `aws-lc-sys` via
+   `librqbit-sha1-wrapper` for SHA-1, so the binary contains both ring and
+   `aws-lc-sys`. Re-audit `cargo tree -d` for a
+   `cargo ... -p playr-vistora` build; root musl release targets must
+   never gain the GUI (glibc/X11/Wayland/fontconfig assumptions).
 
 ## Embedded playback (Phase 9, in progress)
 

@@ -1,5 +1,14 @@
 # Maintainability plan — playr / VISTORA
 
+> Historical loop log (2026-12-19 through 2026-12-22). Each loop records
+> the working tree and repository layout at the time. Old paths such as
+> `src/vistora/**` and README section references (for example §8.1, §9.1,
+> or §10.3) describe that historical layout, not the current tree.
+> `/tmp/opencode/**` evidence paths are ephemeral session artifacts; the
+> durable measurements and outcomes are summarized in this log. Current
+> contributor rules live in `CONTRIBUTING.md` and the current validation
+> baseline lives in `docs/VALIDATION.md`.
+
 Goal: improve architecture, code quality, and maintainability without changing
 user-facing behavior, using small verified slices delegated to subagents and
 reviewed by the controller.

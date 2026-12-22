@@ -68,9 +68,11 @@ Linux per-user install:
 
 ```bash
 mkdir -p ~/.local/bin ~/.local/share/applications \
+         ~/.local/share/metainfo \
          ~/.local/share/icons/hicolor/scalable/apps
 cp target/release/vistora ~/.local/bin/
 cp packaging/vistora.desktop ~/.local/share/applications/
+cp packaging/vistora.metainfo.xml ~/.local/share/metainfo/
 cp packaging/playr.svg ~/.local/share/icons/hicolor/scalable/apps/playr.svg
 ```
 
@@ -159,7 +161,7 @@ A bare argument that is not a URL, existing file, or recognized media extension 
 | `setup` | Ensure `yt-dlp` and report or provision managed tools. |
 | `doctor [--json]` | Print player, tool, VPN, history, and feature diagnostics; always exits 0. |
 | `history [--json]` | List watch history, newest first. |
-| `backup export <PATH>` | Write a versioned v1 backup with secrets stripped. |
+| `backup export <PATH>` | Write a versioned v2 backup with secrets stripped. |
 | `backup import <PATH> [--force]` | Validate and restore a backup; requires `--force` to overwrite existing files. |
 
 ### Exit codes
@@ -254,12 +256,14 @@ licenses/, docs/             license texts and reference documentation
 
 Key references:
 
+- `CONTRIBUTING.md`: contributor ground rules and core check commands.
+- `docs/VALIDATION.md`: prerequisites, check matrix, playback helpers, and dated validation log.
 - `docs/vistora-architecture.md`: architecture, module ownership, invariants.
-- `docs/libmpv-gpui-spike.md`: native-player design, GPU texture path, proof history.
+- `docs/libmpv-gpui-spike.md`: native-player design, GPU texture path, proof history (dated evidence notes).
 - `docs/PACKAGING.md` and `packaging/README.md`: release channels, archives, verification.
 - `docs/dependencies.md`: pinned dependencies and supply-chain policy.
 - `docs/sync-design.md`: proposed state sync design.
-- `docs/maintainability-plan.md`: loop history and measured-state verification log.
+- `docs/maintainability-plan.md`: dated historical loop log and measured-state evidence (old `src/vistora/**` paths and README section numbers describe the layout at the time).
 - `docs/best-of-two-plan.md`: forward roadmap and open decisions.
 
 ## Development and verification
@@ -297,7 +301,7 @@ python3 scripts/test_packaging.py
 python3 scripts/test_playback_tools.py
 ```
 
-CI runs Linux checks, MSRV checks, Windows library tests, Linux VISTORA feature combinations, and headless UI suites under Xvfb. The separate `vistora-package` workflow builds release archives. The latest full matrix counts and real-window evidence are recorded in `docs/maintainability-plan.md`.
+CI runs Linux checks, MSRV checks, Windows library tests, Linux VISTORA feature combinations, and headless UI suites under Xvfb. The separate `vistora-package` workflow builds release archives. Loop 30's full matrix counts and real-window evidence (dated 2026-12-22) are recorded in `docs/maintainability-plan.md`; the current validation baseline and recording rules live in `docs/VALIDATION.md`. See `CONTRIBUTING.md` for contributor ground rules.
 
 Playback benchmark helpers:
 
@@ -324,7 +328,7 @@ Known packaging limits: VISTORA artifacts are unsigned bare `.tar.gz` or `.zip` 
 - **VISTORA native player:** Linux only and opt-in. Wayland uses EGL/libmpv OpenGL zero-copy surface presentation with hardware decode; EGL/libwayland-egl must be installed and full GPU setup failures fall back to software at creation. X11-only desktops still use the SW texture path and show the large-window latency residual. macOS and Windows native backends need platform-specific presentation work and real hardware proof. On a narrow tiled window the full command palette can cover or squeeze the video area.
 - **Profiles:** PINs lock the UI only; JSON state is not encrypted and filesystem access can bypass the lock. Throttling is in memory. TMDB keys are stored in owner-only settings.
 - **Playback pipeline:** VLC position capture uses VLC 3 oldrc and is Unix-only; `--pipe` cannot seek; remux seeks restart ffmpeg; only dedicated NVIDIA GPU 0 is probed for NVENC.
-- **QA scope:** headless UI tests mock WebViews and backends. Real compositor, audio, and hardware behavior is verified through local evidence logs referenced from `docs/libmpv-gpui-spike.md` and `docs/maintainability-plan.md`, not all as CI gates.
+- **QA scope:** headless UI tests mock WebViews and backends. Real compositor, audio, and hardware behavior is verified through local evidence logs referenced from `docs/libmpv-gpui-spike.md` and the historical `docs/maintainability-plan.md`, not all as CI gates; current recording rules are in `docs/VALIDATION.md`.
 
 ## License
 

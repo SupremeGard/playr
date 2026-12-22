@@ -29,14 +29,17 @@ cargo install --path crates/playr-vistora
 ```
 
 Linux install (per-user); the desktop entry reuses the existing
-`playr` icon (`packaging/playr.svg`):
+`playr` icon (`packaging/playr.svg`), and AppStream metadata installs
+to the per-user metainfo directory:
 
 ```bash
 mkdir -p ~/.local/bin ~/.local/share/applications \
+         ~/.local/share/metainfo \
          ~/.local/share/icons/hicolor/scalable/apps
 
 cp target/release/vistora ~/.local/bin/
 cp packaging/vistora.desktop ~/.local/share/applications/
+cp packaging/vistora.metainfo.xml ~/.local/share/metainfo/
 cp packaging/playr.svg ~/.local/share/icons/hicolor/scalable/apps/playr.svg
 ```
 

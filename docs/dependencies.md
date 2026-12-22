@@ -39,10 +39,15 @@ policy in `deny.toml`:
   side of an `OR` (Unlicense, MIT-0, LGPL, GPL) are not allowed.
 - **Bans**: wildcard (`*`) versions denied. Duplicate versions warn
   rather than deny, matching the `multiple_crate_versions = "allow"`
-  rationale in `Cargo.toml` (duplicates come from proc-macros and
-  platform crates); use `cargo tree --duplicates` to triage, and
-  promote a specific crate to fail-on-duplicates in `deny.toml` when
-  it becomes fixable.
+  rationale in `Cargo.toml`: `cargo tree --duplicates` shows duplicates
+  from transitive pins, proc-macros, dev-dependencies, and platform
+  stacks, not direct dependencies. At root default the families include
+  `base64`, `bincode`, `getrandom`/`rand`, `generic-array`/`cpufeatures`,
+  `hashbrown`, `syn`, `thiserror`, and `untrusted`; `--workspace
+  --all-features` adds GPUI/WebView families such as `bitflags`, `serde`,
+  and ICU/font crates; Windows targets add `windows-link`/`windows-sys`.
+  Use `cargo tree --duplicates` to triage, and promote a specific crate
+  to fail-on-duplicates in `deny.toml` when it becomes fixable.
 - **Sources**: crates.io only; unknown registries and git sources
   denied.
 
@@ -54,11 +59,15 @@ shared package metadata in `[workspace.package]`) and in
 `crates/playr-vistora/Cargo.toml`; in short:
 
 - `librqbit = "=8.1.1"` — the 9.x line and its newest transitive pins
-  declare rustc above the floor in force when chosen; 8.1.1 also keeps
-  one crypto backend (rust-tls/ring, no OpenSSL). The lock additionally
-  pins a few transitive versions to the newest releases compatible
-  with that original floor; `url` was raised to 2.5.9 under the
-  current MSRV 1.100 for RUSTSEC-2026-0592 (issue #118).
+  declare rustc above the floor in force when chosen. 8.1.1 keeps TLS on
+  rustls with the `ring` provider and no OpenSSL. With the default
+  `embedded-torrent` feature, `librqbit-sha1-wrapper` still links
+  `aws-lc-rs`/`aws-lc-sys` for SHA-1, so the binary contains both ring
+  (the single TLS provider installed in `main`) and `aws-lc-sys`;
+  `--no-default-features` omits librqbit and `aws-lc-sys` while TLS stays
+  on ring. The lock additionally pins a few transitive versions to the
+  newest releases compatible with that original floor; `url` was raised to
+  2.5.9 under the current MSRV 1.100 for RUSTSEC-2026-0592 (issue #118).
 - `gpui-kit = "=0.13.0"`, `gpui-webview = "=0.13.0"`, and
   `wry = "=0.57.4"` — pre-release GPUI/WebView stack in the
   `playr-vistora` member manifest; the GPUI pair stays version-aligned
