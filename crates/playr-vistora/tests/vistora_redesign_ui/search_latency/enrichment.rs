@@ -19,7 +19,7 @@ pub(super) fn tmdb_enrichment_after_ready(
     server: &MockServer,
 ) {
     let hold = hold_enrichment(state_root, "enrichment-tmdb-ready.hold");
-    server.reset(
+    server.reset_routes(
         &[
             ("v2/search", KNABEN_ONE_HIT),
             ("list_movies", YTS_EMPTY),

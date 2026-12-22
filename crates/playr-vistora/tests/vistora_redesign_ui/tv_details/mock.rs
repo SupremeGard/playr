@@ -1,9 +1,10 @@
-use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::Duration;
+
+use crate::mock_http::{read_request_target, write_json_response};
 
 pub(super) const REPORTED_RELEASE: &str =
     "The O.C. Season 01 S01 (1080p WEB-DL x265 HEVC EAC3 Dolby Digital Plus) NoGroup";
@@ -123,28 +124,9 @@ fn response_for_path(path: &str, queries: &Mutex<Vec<String>>) -> (&'static str,
 }
 
 fn handle_request(stream: &mut std::net::TcpStream, queries: &Mutex<Vec<String>>) {
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
-    let mut head = Vec::new();
-    let mut buf = [0u8; 4096];
-    loop {
-        match stream.read(&mut buf) {
-            Ok(0) | Err(_) => break,
-            Ok(n) => {
-                head.extend_from_slice(&buf[..n]);
-                if head.windows(4).any(|window| window == b"\r\n\r\n") {
-                    break;
-                }
-            }
-        }
-    }
-    let request = String::from_utf8_lossy(&head);
-    let path = request.split_whitespace().nth(1).unwrap_or("/");
-    let (status, body) = response_for_path(path, queries);
-    let _ = write!(
-        stream,
-        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-        body.len()
-    );
+    let path = read_request_target(stream);
+    let (status, body) = response_for_path(&path, queries);
+    write_json_response(stream, status, body);
 }
 
 pub(super) fn assert_clean_mock_queries(mock: &MockTvMaze) {

@@ -14,7 +14,7 @@ pub(super) fn catalog_failure_recovers_with_tmdb_rows(
     state_root: &Path,
     server: &MockServer,
 ) {
-    server.reset(
+    server.reset_routes(
         &[
             ("v2/search", NOT_JSON),
             ("list_movies", NOT_JSON),

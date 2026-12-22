@@ -18,7 +18,7 @@ pub(super) fn catalog_ready_before_slow_enrichment(
     server: &MockServer,
 ) {
     let hold = hold_enrichment(state_root, "enrichment-catalog-ready.hold");
-    server.reset(
+    server.reset_routes(
         &[
             ("v2/search", KNABEN_ONE_HIT),
             ("list_movies", YTS_EMPTY),
@@ -70,7 +70,7 @@ pub(super) fn local_survives_catalog_failure(
     server: &MockServer,
     library_dir: &Path,
 ) {
-    server.reset(
+    server.reset_routes(
         &[
             ("v2/search", NOT_JSON),
             ("list_movies", NOT_JSON),

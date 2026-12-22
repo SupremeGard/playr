@@ -13,7 +13,7 @@ pub(super) fn superseded_search_stops_enrichment(
     state_root: &Path,
     server: &MockServer,
 ) {
-    server.reset(
+    server.reset_routes(
         &[
             ("v2/search", KNABEN_EMPTY),
             ("list_movies", YTS_EMPTY),

@@ -16,7 +16,7 @@ pub(super) fn catalog_failure_without_local_is_failed(
     state_root: &Path,
     server: &MockServer,
 ) {
-    server.reset(
+    server.reset_routes(
         &[
             ("v2/search", NOT_JSON),
             ("list_movies", NOT_JSON),
@@ -54,7 +54,7 @@ pub(super) fn catalog_failure_with_failing_tmdb_stays_failed(
     state_root: &Path,
     server: &MockServer,
 ) {
-    server.reset(
+    server.reset_routes(
         &[
             ("v2/search", NOT_JSON),
             ("list_movies", NOT_JSON),

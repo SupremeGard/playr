@@ -3,6 +3,7 @@
 mod back_navigation;
 mod core_flows;
 mod home;
+mod mock_http;
 mod movies;
 mod player_back;
 mod player_fullscreen;

@@ -22,7 +22,7 @@ use crate::seed;
 
 pub fn search_latency_flow(cx: &mut TestAppContext, state_root: &Path, library_dir: &Path) {
     let server = MockServer::start();
-    set_search_env(&server.base);
+    set_search_env(server.base());
     catalog_ready_before_slow_enrichment(cx, state_root, &server);
     superseded_search_stops_enrichment(cx, state_root, &server);
     local_survives_catalog_failure(cx, state_root, &server, library_dir);
