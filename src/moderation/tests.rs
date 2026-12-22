@@ -227,3 +227,20 @@ fn status_summary_reports_always_on_and_counts() {
     assert!(summary.contains("built-in"), "{summary}");
     assert!(summary.contains("configured"), "{summary}");
 }
+
+#[test]
+fn verdict_cache_evicts_oldest_when_it_reaches_the_bound() {
+    let mut cache = VerdictCache::new();
+    for index in 0..MAX_VERDICT_CACHE_ENTRIES {
+        cache.insert(format!("title-{index}"), Verdict::Allow);
+    }
+    assert_eq!(cache.len(), MAX_VERDICT_CACHE_ENTRIES);
+    cache.insert("overflow".to_string(), Verdict::Block);
+    assert_eq!(cache.len(), MAX_VERDICT_CACHE_ENTRIES);
+    assert_eq!(cache.get("title-0"), None, "oldest entry is evicted");
+    assert_eq!(cache.get("overflow"), Some(Verdict::Block));
+
+    cache.insert("overflow".to_string(), Verdict::Allow);
+    assert_eq!(cache.len(), MAX_VERDICT_CACHE_ENTRIES);
+    assert_eq!(cache.get("overflow"), Some(Verdict::Allow));
+}

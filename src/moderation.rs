@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::{LazyLock, Mutex, OnceLock};
 
 use tracing::debug;
@@ -33,8 +33,46 @@ const BUILTIN_SOURCE_TOKENS: &[&str] = &[
 
 static CONFIGURED_SOURCES: OnceLock<Vec<String>> = OnceLock::new();
 
-static VERDICT_CACHE: LazyLock<Mutex<HashMap<String, Verdict>>> =
-    LazyLock::new(|| Mutex::new(HashMap::new()));
+const MAX_VERDICT_CACHE_ENTRIES: usize = 4096;
+
+struct VerdictCache {
+    entries: HashMap<String, Verdict>,
+    order: VecDeque<String>,
+}
+
+impl VerdictCache {
+    fn new() -> Self {
+        Self {
+            entries: HashMap::new(),
+            order: VecDeque::new(),
+        }
+    }
+
+    fn get(&self, key: &str) -> Option<Verdict> {
+        self.entries.get(key).copied()
+    }
+
+    fn insert(&mut self, key: String, verdict: Verdict) {
+        if let Some(slot) = self.entries.get_mut(&key) {
+            *slot = verdict;
+            return;
+        }
+        if self.entries.len() >= MAX_VERDICT_CACHE_ENTRIES
+            && let Some(oldest) = self.order.pop_front()
+        {
+            self.entries.remove(&oldest);
+        }
+        self.order.push_back(key.clone());
+        self.entries.insert(key, verdict);
+    }
+
+    fn len(&self) -> usize {
+        self.entries.len()
+    }
+}
+
+static VERDICT_CACHE: LazyLock<Mutex<VerdictCache>> =
+    LazyLock::new(|| Mutex::new(VerdictCache::new()));
 
 fn parse_blocked_source_lines(text: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
@@ -182,7 +220,7 @@ fn check_inner(
         Err(poisoned) => poisoned.into_inner(),
     };
     if let Some(cached) = guard.get(&key) {
-        return *cached;
+        return cached;
     }
     let verdict = classify(title, extra_texts, source_refs);
     guard.insert(key, verdict);
