@@ -9,9 +9,10 @@ use std::thread;
 use std::time::Duration;
 
 use super::{ProgressiveEventSink, ProgressiveOptions, ProgressivePlan, RemuxCancel, RemuxInput};
+use crate::services::playback::loopback_http;
 use crate::services::playback::remux_service::hardware::GpuBackend;
 
-use self::http::{HEADER_READ_TIMEOUT, constant_time_eq, read_request, write_simple};
+use self::http::{HEADER_READ_TIMEOUT, read_request, write_simple};
 use self::media::stream_media;
 
 const WRITE_POLL: Duration = Duration::from_millis(10);
@@ -68,7 +69,7 @@ fn handle_connection(mut stream: TcpStream, cfg: &Config, expected_path: &str) -
         return false;
     }
     let path = request.target.split(['?', '#']).next().unwrap_or_default();
-    if !constant_time_eq(path.as_bytes(), expected_path.as_bytes()) {
+    if !loopback_http::constant_time_eq(path.as_bytes(), expected_path.as_bytes()) {
         let _ = write_simple(stream, "403 Forbidden", None, "", b"");
         return false;
     }

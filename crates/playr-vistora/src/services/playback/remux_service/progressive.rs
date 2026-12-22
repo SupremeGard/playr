@@ -7,6 +7,7 @@ use std::sync::mpsc;
 use std::thread::JoinHandle;
 use std::time::Duration;
 
+use super::super::loopback_http;
 #[cfg(feature = "vistora-tests")]
 use super::StreamMetadata;
 use super::commands::H264_SCALE_FILTER;
@@ -24,7 +25,6 @@ pub(crate) use timeline::{
     ProgressiveOptions, ProgressiveSeekPlan, ProgressiveTimeline, options_for_metadata,
 };
 
-const CAPABILITY_BYTES: usize = 32;
 const DAV1D_MAX_FRAME_DELAY: &str = "12";
 const HDR_TONEMAP_FILTER: &str = "zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv,format=yuv420p";
 const SDR_FORMAT_FILTER: &str = "format=yuv420p";
@@ -388,7 +388,7 @@ fn start_progressive_with_selection(
             )
         })?
         .port();
-    let token = random_token()?;
+    let token = loopback_http::random_token()?;
     let host = format!("127.0.0.1:{port}");
     let url = format!("http://{host}/s/{token}/stream.{}", plan.extension());
     let shutdown = Arc::new(AtomicBool::new(false));
@@ -429,18 +429,6 @@ fn start_progressive_with_selection(
         cancel,
         join: Some(join),
     })
-}
-
-fn random_token() -> Result<String> {
-    use std::fmt::Write as _;
-    let mut bytes = [0_u8; CAPABILITY_BYTES];
-    getrandom::fill(&mut bytes)
-        .map_err(|error| ServiceError::External(format!("OS random source failed: {error}")))?;
-    let mut token = String::with_capacity(CAPABILITY_BYTES * 2);
-    for byte in bytes {
-        let _ = write!(token, "{byte:02x}");
-    }
-    Ok(token)
 }
 
 pub(super) const fn first_output_timeout() -> Duration {

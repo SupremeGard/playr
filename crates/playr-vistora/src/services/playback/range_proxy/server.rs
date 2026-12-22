@@ -4,6 +4,7 @@ use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
 
+use super::super::loopback_http;
 use super::http;
 use super::shared::Shared;
 use super::upstream;
@@ -74,7 +75,7 @@ fn parse_capability_target(target: &str, expected_token: &str) -> Result<u64, u1
     if parts.next().is_some() || filename.is_empty() {
         return Err(400);
     }
-    if !http::constant_time_eq(token.as_bytes(), expected_token.as_bytes()) {
+    if !loopback_http::constant_time_eq(token.as_bytes(), expected_token.as_bytes()) {
         return Err(403);
     }
     id_part.parse::<u64>().map_err(|_| 404)

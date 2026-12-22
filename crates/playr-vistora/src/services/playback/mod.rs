@@ -1,8 +1,10 @@
+mod loopback_http;
 pub(crate) mod metadata_resolution;
 pub(crate) mod playback_decision;
 pub(crate) mod playback_service;
 pub(crate) mod player_html;
 pub(crate) mod player_subtitle;
+mod player_temp;
 pub(crate) mod range_proxy;
 pub(crate) mod ratings_service;
 pub(crate) mod remux_service;

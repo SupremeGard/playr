@@ -67,16 +67,6 @@ pub(super) fn read_request(stream: &mut TcpStream) -> Option<Request> {
     })
 }
 
-pub(super) fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
-    if left.len() != right.len() {
-        return false;
-    }
-    left.iter()
-        .zip(right)
-        .fold(0_u8, |diff, (a, b)| diff | (a ^ b))
-        == 0
-}
-
 pub(super) fn write_simple(
     mut stream: TcpStream,
     status: &str,

@@ -8,6 +8,8 @@ use std::time::Duration;
 
 use crate::services::error::ServiceError;
 
+use super::loopback_http;
+
 mod http;
 mod playlist;
 mod server;
@@ -19,7 +21,6 @@ mod url;
 
 use self::shared::Shared;
 
-const CAPABILITY_BYTES: usize = 32;
 const WAKE_TIMEOUT: Duration = Duration::from_millis(50);
 
 #[cfg(feature = "vistora-tests")]
@@ -93,7 +94,7 @@ impl RangeProxySession {
             })?
             .port();
         let _ = listener.set_nonblocking(true);
-        let token = random_token()?;
+        let token = loopback_http::random_token()?;
         let shared = Arc::new(Shared::new(port, token, limit, allow_loopback_references));
         let accept_shared = Arc::clone(&shared);
         let accept_join = thread::Builder::new()
@@ -171,17 +172,4 @@ impl fmt::Debug for RangeProxySession {
             )
             .finish()
     }
-}
-
-fn random_token() -> Result<String, ServiceError> {
-    use std::fmt::Write as _;
-
-    let mut bytes = [0_u8; CAPABILITY_BYTES];
-    getrandom::fill(&mut bytes)
-        .map_err(|error| ServiceError::External(format!("OS random source failed: {error}")))?;
-    let mut token = String::with_capacity(CAPABILITY_BYTES * 2);
-    for byte in bytes {
-        let _ = write!(token, "{byte:02x}");
-    }
-    Ok(token)
 }

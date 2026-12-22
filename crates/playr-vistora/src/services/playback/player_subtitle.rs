@@ -2,8 +2,11 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use super::player_temp;
 use super::subtitle_service;
 use playr::backend::temp_names::player_subtitle_name;
+
+pub(crate) use super::player_temp::is_managed_temp_path;
 
 static PLAYER_SUBTITLE_COUNTER: AtomicUsize = AtomicUsize::new(0);
 
@@ -16,41 +19,11 @@ pub(crate) fn player_subtitle_path() -> PathBuf {
 }
 
 pub(crate) fn write_player_subtitle(path: &Path, content: &str) -> std::io::Result<()> {
-    use std::io::Write as _;
-
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt as _;
-        options.mode(0o600);
-    }
-    let mut file = options.open(path)?;
-    if let Err(error) = file.write_all(content.as_bytes()) {
-        drop(file);
-        let _ = std::fs::remove_file(path);
-        return Err(error);
-    }
-    Ok(())
-}
-
-pub(crate) fn is_managed_temp_path(path: &Path) -> bool {
-    path.parent() == Some(std::env::temp_dir().as_path())
+    player_temp::write_new_private_file(path, content)
 }
 
 pub(crate) fn cleanup_player_subtitle_file(path: &Path) {
-    if !is_managed_temp_path(path) {
-        return;
-    }
-    if let Err(error) = std::fs::remove_file(path)
-        && error.kind() != std::io::ErrorKind::NotFound
-    {
-        tracing::debug!(
-            ?error,
-            path = %path.display(),
-            "embedded player subtitle cleanup failed"
-        );
-    }
+    player_temp::cleanup_managed_temp_file(path, "embedded player subtitle cleanup failed");
 }
 
 pub(crate) fn materialize_player_subtitle(sidecar: &Path) -> Result<PathBuf, String> {

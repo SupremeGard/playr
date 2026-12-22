@@ -96,16 +96,6 @@ pub(super) fn read_request(stream: &mut TcpStream) -> Option<LocalRequest> {
     })
 }
 
-pub(super) fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
-    if left.len() != right.len() {
-        return false;
-    }
-    left.iter()
-        .zip(right)
-        .fold(0_u8, |diff, (a, b)| diff | (a ^ b))
-        == 0
-}
-
 pub(super) fn valid_range_header(value: &str) -> bool {
     let trimmed = value.trim();
     let Some(rest) = trimmed
