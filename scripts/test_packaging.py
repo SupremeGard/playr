@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 import io
 import json
+import os
 import stat
 import subprocess
 import sys
@@ -19,6 +21,7 @@ ROOT = Path(__file__).resolve().parent
 REPO_ROOT = ROOT.parent
 VERIFIER_PATH = ROOT / "verify-vistora-archive.py"
 GENERATOR_PATH = ROOT / "generate_third_party_notices.py"
+PACKAGER_PATH = ROOT / "package-vistora.py"
 sys.dont_write_bytecode = True
 
 
@@ -42,8 +45,19 @@ def load_generator():
     return module
 
 
+def load_packager():
+    spec = importlib.util.spec_from_file_location(
+        "package_vistora", PACKAGER_PATH
+    )
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
 VERIFIER = load_verifier()
 GENERATOR = load_generator()
+PACKAGER = load_packager()
 MIT_LICENSE = (REPO_ROOT / "LICENSE").read_text(encoding="utf-8")
 CANONICAL_LICENSE_PATHS = {
     "licenses/Apache-2.0.txt": REPO_ROOT / "licenses" / "Apache-2.0.txt",
@@ -555,6 +569,488 @@ class PackagingVerifierTests(unittest.TestCase):
                 text = path.read_text(encoding="utf-8")
                 for marker in markers:
                     self.assertIn(marker, text, relative)
+
+
+class PackageVistoraTests(unittest.TestCase):
+    VERSION_ENV_KEYS = ("INPUT_VERSION", "GITHUB_REF_TYPE", "GITHUB_REF_NAME")
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def write_file(
+        self, project: Path, relative: str, content: bytes | str
+    ) -> Path:
+        path = project / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if isinstance(content, str):
+            content = content.encode("utf-8")
+        path.write_bytes(content)
+        return path
+
+    def make_project(
+        self, name: str, *, cargo_version: str | None = "1.9.0"
+    ) -> Path:
+        project = self.root / name
+        project.mkdir(parents=True)
+        self.write_file(project, "LICENSE", MIT_LICENSE)
+        self.write_file(project, "THIRD_PARTY_NOTICES.md", VALID_NOTICES)
+        license_sources = {
+            "licenses/Apache-2.0.txt": REPO_ROOT
+            / "licenses"
+            / "Apache-2.0.txt",
+            "licenses/Fraunces-OFL.txt": REPO_ROOT
+            / "licenses"
+            / "Fraunces-OFL.txt",
+            "licenses/Manrope-OFL.txt": REPO_ROOT
+            / "licenses"
+            / "Manrope-OFL.txt",
+            "crates/playr-vistora/assets/vendor/hls/LICENSE": REPO_ROOT
+            / "crates"
+            / "playr-vistora"
+            / "assets"
+            / "vendor"
+            / "hls"
+            / "LICENSE",
+        }
+        for relative, source in license_sources.items():
+            self.write_file(
+                project, relative, source.read_text(encoding="utf-8")
+            )
+        for relative, content in (
+            ("packaging/vistora.desktop", "[Desktop Entry]\n"),
+            ("packaging/vistora.metainfo.xml", "<component/>\n"),
+            ("packaging/playr.svg", "<svg/>\n"),
+        ):
+            self.write_file(project, relative, content)
+        if cargo_version is not None:
+            self.write_file(
+                project,
+                "Cargo.toml",
+                f'[workspace.package]\nversion = "{cargo_version}"\n',
+            )
+        return project
+
+    def make_binary(
+        self,
+        project: Path,
+        platform: str = "linux",
+        payload: bytes = b"fake binary\n",
+    ) -> Path:
+        name = "vistora.exe" if platform == "windows" else "vistora"
+        path = self.write_file(project, f"target/release/{name}", payload)
+        path.chmod(0o755)
+        return path
+
+    def run_version(
+        self, project: Path, env: dict[str, str]
+    ) -> subprocess.CompletedProcess[str]:
+        run_env = {
+            key: value
+            for key, value in os.environ.items()
+            if key not in self.VERSION_ENV_KEYS
+        }
+        run_env.update(env)
+        return subprocess.run(
+            [
+                sys.executable,
+                str(PACKAGER_PATH),
+                "version",
+                "--project-root",
+                str(project),
+            ],
+            cwd=REPO_ROOT,
+            env=run_env,
+            capture_output=True,
+            text=True,
+        )
+
+    def run_archive(
+        self,
+        project: Path,
+        out_dir: Path,
+        *,
+        platform: str = "linux",
+        channel: str = "webview",
+        version: str = "1.9.0",
+        binary: Path | None = None,
+    ) -> tuple[int, str, str]:
+        if binary is None:
+            binary = self.make_binary(project, platform)
+        stdout = io.StringIO()
+        stderr = io.StringIO()
+        with redirect_stdout(stdout), redirect_stderr(stderr):
+            status = PACKAGER.main(
+                [
+                    "archive",
+                    "--platform",
+                    platform,
+                    "--channel",
+                    channel,
+                    "--version",
+                    version,
+                    "--binary",
+                    str(binary),
+                    "--out-dir",
+                    str(out_dir),
+                    "--project-root",
+                    str(project),
+                ]
+            )
+        return status, stdout.getvalue(), stderr.getvalue()
+
+    def fixture_entries(
+        self,
+        project: Path,
+        platform: str,
+        loader: bytes | None = None,
+    ) -> dict[str, bytes]:
+        binary_name = "vistora.exe" if platform == "windows" else "vistora"
+        source_map = {
+            binary_name: f"target/release/{binary_name}",
+            "LICENSE": "LICENSE",
+            "THIRD_PARTY_NOTICES.md": "THIRD_PARTY_NOTICES.md",
+            "licenses/Apache-2.0.txt": "licenses/Apache-2.0.txt",
+            "licenses/Fraunces-OFL.txt": "licenses/Fraunces-OFL.txt",
+            "licenses/Manrope-OFL.txt": "licenses/Manrope-OFL.txt",
+            "licenses/hls.js-LICENSE.txt": (
+                "crates/playr-vistora/assets/vendor/hls/LICENSE"
+            ),
+        }
+        if platform == "linux":
+            source_map.update(
+                {
+                    "vistora.desktop": "packaging/vistora.desktop",
+                    "vistora.metainfo.xml": "packaging/vistora.metainfo.xml",
+                    "playr.svg": "packaging/playr.svg",
+                }
+            )
+        entries = {
+            member: (project / relative).read_bytes()
+            for member, relative in source_map.items()
+        }
+        if platform == "windows" and loader is not None:
+            entries["WebView2Loader.dll"] = loader
+        return entries
+
+    def assert_archive_contents(
+        self,
+        archive: Path,
+        platform: str,
+        entries: dict[str, bytes],
+    ) -> None:
+        stem = VERIFIER.archive_stem(archive)
+        expected_names = [f"{stem}/{relative}" for relative in entries]
+        if platform == "windows":
+            with zipfile.ZipFile(archive) as handle:
+                infos = handle.infolist()
+                self.assertEqual(
+                    [info.filename for info in infos], expected_names
+                )
+                for info in infos:
+                    self.assertFalse(info.is_dir(), info.filename)
+                    mode = info.external_attr >> 16
+                    self.assertTrue(stat.S_ISREG(mode), info.filename)
+                    relative = info.filename.removeprefix(f"{stem}/")
+                    expected_mode = (
+                        0o755
+                        if relative in ("vistora", "vistora.exe")
+                        else 0o644
+                    )
+                    self.assertEqual(
+                        stat.S_IMODE(mode), expected_mode, info.filename
+                    )
+                    self.assertEqual(
+                        handle.read(info), entries[relative], info.filename
+                    )
+            return
+        with tarfile.open(archive, "r:gz") as handle:
+            members = handle.getmembers()
+            self.assertEqual([member.name for member in members], expected_names)
+            for member in members:
+                self.assertTrue(member.isreg(), member.name)
+                self.assertFalse(member.isdir(), member.name)
+                self.assertFalse(
+                    member.issym() or member.islnk(), member.name
+                )
+                relative = member.name.removeprefix(f"{stem}/")
+                expected_mode = (
+                    0o755
+                    if relative in ("vistora", "vistora.exe")
+                    else 0o644
+                )
+                self.assertEqual(member.mode, expected_mode, member.name)
+                extracted = handle.extractfile(member)
+                self.assertIsNotNone(extracted, member.name)
+                assert extracted is not None
+                self.assertEqual(
+                    extracted.read(), entries[relative], member.name
+                )
+
+    def test_version_derivation(self):
+        project = self.make_project("versions")
+        cases = (
+            (
+                "input",
+                {
+                    "INPUT_VERSION": "v2.3.4",
+                    "GITHUB_REF_TYPE": "tag",
+                    "GITHUB_REF_NAME": "v9.9.9",
+                },
+                "2.3.4",
+            ),
+            (
+                "tag",
+                {"GITHUB_REF_TYPE": "tag", "GITHUB_REF_NAME": "v3.4.5"},
+                "3.4.5",
+            ),
+            (
+                "branch-ignored",
+                {
+                    "GITHUB_REF_TYPE": "branch",
+                    "GITHUB_REF_NAME": "v7.0.0",
+                },
+                "1.9.0",
+            ),
+            ("fallback-empty", {}, "1.9.0"),
+            (
+                "fallback-invalid-input",
+                {"INPUT_VERSION": "bad version/1"},
+                "1.9.0",
+            ),
+            (
+                "fallback-invalid-tag",
+                {
+                    "GITHUB_REF_TYPE": "tag",
+                    "GITHUB_REF_NAME": "v1.0/extra",
+                },
+                "1.9.0",
+            ),
+        )
+        for name, env, expected in cases:
+            with self.subTest(name=name):
+                completed = self.run_version(project, env)
+                self.assertEqual(completed.returncode, 0, completed.stderr)
+                self.assertEqual(completed.stdout, expected + "\n")
+                self.assertEqual(completed.stderr, "")
+        commented = self.make_project("version-commented", cargo_version=None)
+        self.write_file(
+            commented,
+            "Cargo.toml",
+            '[package]\nversion = "4.5.6"\nversion = "9.9.9"\n',
+        )
+        completed = self.run_version(commented, {})
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        self.assertEqual(completed.stdout, "4.5.6\n")
+
+    def test_version_fails_when_fallback_is_missing_or_empty(self):
+        missing = self.make_project("version-missing", cargo_version=None)
+        empty = self.make_project("version-empty", cargo_version="")
+        for name, project in (("missing", missing), ("empty", empty)):
+            with self.subTest(name=name):
+                completed = self.run_version(project, {})
+                self.assertNotEqual(completed.returncode, 0)
+                self.assertEqual(completed.stdout, "")
+                self.assertIn(
+                    "failed to derive a safe version label",
+                    completed.stderr,
+                )
+
+    def test_archives_pass_verifier_with_exact_members_modes_and_sidecars(self):
+        cases = (
+            ("linux", "webview", "vistora-1.9.0-linux-x86_64.tar.gz"),
+            ("macos", "webview", "vistora-1.9.0-macos-aarch64.tar.gz"),
+            ("windows", "webview", "vistora-1.9.0-windows-x86_64.zip"),
+            (
+                "linux",
+                "native",
+                "vistora-native-1.9.0-linux-x86_64.tar.gz",
+            ),
+        )
+        for platform, channel, filename in cases:
+            with self.subTest(platform=platform, channel=channel):
+                project = self.make_project(f"archive-{platform}-{channel}")
+                out_dir = self.root / f"out-{platform}-{channel}"
+                binary = self.make_binary(project, platform)
+                status, stdout, stderr = self.run_archive(
+                    project,
+                    out_dir,
+                    platform=platform,
+                    channel=channel,
+                    binary=binary,
+                )
+                self.assertEqual(status, 0, stderr)
+                self.assertEqual(stderr, "")
+                if platform == "windows":
+                    self.assertIn(
+                        "WebView2Loader.dll not emitted beside", stdout
+                    )
+                    self.assertIn("MSVC links WebView2LoaderStatic", stdout)
+                else:
+                    self.assertEqual(stdout, "")
+                archive = out_dir / filename
+                sidecar = out_dir / f"{filename}.sha256"
+                self.assertEqual(
+                    {path.name for path in out_dir.iterdir()},
+                    {archive.name, sidecar.name},
+                )
+                digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+                self.assertEqual(
+                    sidecar.read_bytes(),
+                    f"{digest}  {filename}\n".encode("utf-8"),
+                )
+                self.assertEqual(
+                    VERIFIER.verify_archive(archive, channel, platform), []
+                )
+                self.assert_archive_contents(
+                    archive,
+                    platform,
+                    self.fixture_entries(project, platform),
+                )
+
+    def test_windows_webview2_loader_included_when_present(self):
+        project_missing = self.make_project("win-no-loader")
+        binary_missing = self.make_binary(project_missing, "windows")
+        out_missing = self.root / "out-win-no-loader"
+        status, stdout, stderr = self.run_archive(
+            project_missing,
+            out_missing,
+            platform="windows",
+            binary=binary_missing,
+        )
+        self.assertEqual(status, 0, stderr)
+        self.assertIn("WebView2Loader.dll not emitted beside", stdout)
+        archive_missing = (
+            out_missing / "vistora-1.9.0-windows-x86_64.zip"
+        )
+        with zipfile.ZipFile(archive_missing) as handle:
+            self.assertNotIn(
+                "vistora-1.9.0-windows-x86_64/WebView2Loader.dll",
+                handle.namelist(),
+            )
+        self.assertEqual(
+            VERIFIER.verify_archive(archive_missing, "webview", "windows"),
+            [],
+        )
+
+        project_present = self.make_project("win-loader")
+        binary_present = self.make_binary(project_present, "windows")
+        loader_payload = b"fake WebView2Loader.dll\n"
+        loader_path = binary_present.parent / "WebView2Loader.dll"
+        loader_path.write_bytes(loader_payload)
+        out_present = self.root / "out-win-loader"
+        status, stdout, stderr = self.run_archive(
+            project_present,
+            out_present,
+            platform="windows",
+            binary=binary_present,
+        )
+        self.assertEqual(status, 0, stderr)
+        self.assertEqual(stdout, "")
+        self.assertEqual(stderr, "")
+        archive_present = (
+            out_present / "vistora-1.9.0-windows-x86_64.zip"
+        )
+        self.assertEqual(
+            VERIFIER.verify_archive(archive_present, "webview", "windows"),
+            [],
+        )
+        entries = self.fixture_entries(
+            project_present, "windows", loader=loader_payload
+        )
+        self.assert_archive_contents(archive_present, "windows", entries)
+
+    def test_invalid_options_fail_without_artifacts(self):
+        project = self.make_project("invalid-options")
+        binary = self.make_binary(project)
+        cases = (
+            (
+                "platform",
+                {"platform": "freebsd", "channel": "webview"},
+                "unknown platform",
+            ),
+            (
+                "channel",
+                {"platform": "linux", "channel": "beta"},
+                "unknown channel",
+            ),
+            (
+                "native-macos",
+                {"platform": "macos", "channel": "native"},
+                "native channel",
+            ),
+            (
+                "native-windows",
+                {"platform": "windows", "channel": "native"},
+                "native channel",
+            ),
+            (
+                "version",
+                {
+                    "platform": "linux",
+                    "channel": "webview",
+                    "version": "../bad",
+                },
+                "invalid version",
+            ),
+        )
+        for name, overrides, error in cases:
+            with self.subTest(name=name):
+                out_dir = self.root / f"out-invalid-{name}"
+                options = {
+                    "platform": "linux",
+                    "channel": "webview",
+                    "version": "1.9.0",
+                    "binary": binary,
+                }
+                options.update(overrides)
+                status, stdout, stderr = self.run_archive(
+                    project, out_dir, **options
+                )
+                self.assertNotEqual(status, 0)
+                self.assertEqual(stdout, "")
+                self.assertIn(error, stderr)
+                self.assertFalse(out_dir.exists())
+
+    def test_missing_required_sources_fail_without_artifacts(self):
+        missing_sources = (
+            "LICENSE",
+            "THIRD_PARTY_NOTICES.md",
+            "licenses/Apache-2.0.txt",
+            "licenses/Fraunces-OFL.txt",
+            "licenses/Manrope-OFL.txt",
+            "crates/playr-vistora/assets/vendor/hls/LICENSE",
+            "packaging/vistora.desktop",
+            "packaging/vistora.metainfo.xml",
+            "packaging/playr.svg",
+        )
+        for index, missing in enumerate(missing_sources):
+            with self.subTest(missing=missing):
+                project = self.make_project(f"missing-{index}")
+                binary = self.make_binary(project)
+                (project / missing).unlink()
+                out_dir = self.root / f"out-missing-{index}"
+                status, stdout, stderr = self.run_archive(
+                    project, out_dir, binary=binary
+                )
+                self.assertNotEqual(status, 0)
+                self.assertEqual(stdout, "")
+                self.assertIn(str(project / missing), stderr)
+                self.assertFalse(out_dir.exists())
+        project = self.make_project("missing-binary")
+        binary = self.make_binary(project)
+        binary.unlink()
+        out_dir = self.root / "out-missing-binary"
+        status, stdout, stderr = self.run_archive(
+            project, out_dir, binary=binary
+        )
+        self.assertNotEqual(status, 0)
+        self.assertEqual(stdout, "")
+        self.assertIn(str(binary), stderr)
+        self.assertFalse(out_dir.exists())
 
 
 class RootPackageContentsTests(unittest.TestCase):

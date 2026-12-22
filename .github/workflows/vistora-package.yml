@@ -60,21 +60,9 @@ jobs:
           INPUT_VERSION: ${{ inputs.version }}
         run: |
           set -euo pipefail
-          raw="${INPUT_VERSION:-}"
-          if [ -z "$raw" ] && [ "${GITHUB_REF_TYPE:-}" = "tag" ]; then
-            raw="${GITHUB_REF_NAME:-}"
-          fi
-          raw="${raw#v}"
-          case "$raw" in
-            ""|*[!A-Za-z0-9._+-]*)
-              raw="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)"
-              ;;
-          esac
-          if [ -z "$raw" ]; then
-            echo "failed to derive a safe version label" >&2
-            exit 1
-          fi
-          echo "version=$raw" >> "$GITHUB_OUTPUT"
+          if command -v python3 >/dev/null 2>&1; then py=python3; else py=python; fi
+          version="$("$py" scripts/package-vistora.py version)"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
 
       - name: Package Linux archive
         if: matrix.name == 'linux-x86_64'
@@ -83,33 +71,13 @@ jobs:
           VERSION: ${{ steps.version.outputs.version }}
         run: |
           set -euo pipefail
-          name="vistora-${VERSION}-linux-x86_64"
-          stage="$RUNNER_TEMP/$name"
-          rm -rf "$stage"
-          mkdir -p "$stage" dist
-          cp target/release/vistora "$stage/vistora"
-          chmod +x "$stage/vistora"
-          cp LICENSE "$stage/LICENSE"
-          cp THIRD_PARTY_NOTICES.md "$stage/THIRD_PARTY_NOTICES.md"
-          mkdir -p "$stage/licenses"
-          cp licenses/Apache-2.0.txt "$stage/licenses/Apache-2.0.txt"
-          cp licenses/Fraunces-OFL.txt "$stage/licenses/Fraunces-OFL.txt"
-          cp licenses/Manrope-OFL.txt "$stage/licenses/Manrope-OFL.txt"
-          cp crates/playr-vistora/assets/vendor/hls/LICENSE "$stage/licenses/hls.js-LICENSE.txt"
-          cp packaging/vistora.desktop "$stage/vistora.desktop"
-          cp packaging/vistora.metainfo.xml "$stage/vistora.metainfo.xml"
-          cp packaging/playr.svg "$stage/playr.svg"
-          tar -C "$RUNNER_TEMP" -czf "dist/$name.tar.gz" \
-            "$name/vistora" \
-            "$name/LICENSE" \
-            "$name/THIRD_PARTY_NOTICES.md" \
-            "$name/licenses/Apache-2.0.txt" \
-            "$name/licenses/Fraunces-OFL.txt" \
-            "$name/licenses/Manrope-OFL.txt" \
-            "$name/licenses/hls.js-LICENSE.txt" \
-            "$name/vistora.desktop" \
-            "$name/vistora.metainfo.xml" \
-            "$name/playr.svg"
+          if command -v python3 >/dev/null 2>&1; then py=python3; else py=python; fi
+          "$py" scripts/package-vistora.py archive \
+            --platform linux \
+            --channel webview \
+            --version "$VERSION" \
+            --binary target/release/vistora \
+            --out-dir dist
 
       - name: Package macOS archive
         if: matrix.name == 'macos-aarch64'
@@ -118,27 +86,13 @@ jobs:
           VERSION: ${{ steps.version.outputs.version }}
         run: |
           set -euo pipefail
-          name="vistora-${VERSION}-macos-aarch64"
-          stage="$RUNNER_TEMP/$name"
-          rm -rf "$stage"
-          mkdir -p "$stage" dist
-          cp target/release/vistora "$stage/vistora"
-          chmod +x "$stage/vistora"
-          cp LICENSE "$stage/LICENSE"
-          cp THIRD_PARTY_NOTICES.md "$stage/THIRD_PARTY_NOTICES.md"
-          mkdir -p "$stage/licenses"
-          cp licenses/Apache-2.0.txt "$stage/licenses/Apache-2.0.txt"
-          cp licenses/Fraunces-OFL.txt "$stage/licenses/Fraunces-OFL.txt"
-          cp licenses/Manrope-OFL.txt "$stage/licenses/Manrope-OFL.txt"
-          cp crates/playr-vistora/assets/vendor/hls/LICENSE "$stage/licenses/hls.js-LICENSE.txt"
-          tar -C "$RUNNER_TEMP" -czf "dist/$name.tar.gz" \
-            "$name/vistora" \
-            "$name/LICENSE" \
-            "$name/THIRD_PARTY_NOTICES.md" \
-            "$name/licenses/Apache-2.0.txt" \
-            "$name/licenses/Fraunces-OFL.txt" \
-            "$name/licenses/Manrope-OFL.txt" \
-            "$name/licenses/hls.js-LICENSE.txt"
+          if command -v python3 >/dev/null 2>&1; then py=python3; else py=python; fi
+          "$py" scripts/package-vistora.py archive \
+            --platform macos \
+            --channel webview \
+            --version "$VERSION" \
+            --binary target/release/vistora \
+            --out-dir dist
 
       - name: Package Windows archive
         if: matrix.name == 'windows-x86_64'
@@ -147,53 +101,15 @@ jobs:
           VERSION: ${{ steps.version.outputs.version }}
         run: |
           $ErrorActionPreference = "Stop"
-          $version = $env:VERSION
-          $name = "vistora-${version}-windows-x86_64"
-          $stage = Join-Path $env:RUNNER_TEMP $name
-          if (Test-Path $stage) {
-            Remove-Item -Recurse -Force $stage
-          }
-          New-Item -ItemType Directory -Force -Path $stage | Out-Null
-          New-Item -ItemType Directory -Force -Path "dist" | Out-Null
-          Copy-Item "target/release/vistora.exe" (Join-Path $stage "vistora.exe")
-          Copy-Item "LICENSE" (Join-Path $stage "LICENSE")
-          Copy-Item "THIRD_PARTY_NOTICES.md" (Join-Path $stage "THIRD_PARTY_NOTICES.md")
-          $licensesDir = Join-Path $stage "licenses"
-          New-Item -ItemType Directory -Force -Path $licensesDir | Out-Null
-          Copy-Item "licenses/Apache-2.0.txt" (Join-Path $licensesDir "Apache-2.0.txt")
-          Copy-Item "licenses/Fraunces-OFL.txt" (Join-Path $licensesDir "Fraunces-OFL.txt")
-          Copy-Item "licenses/Manrope-OFL.txt" (Join-Path $licensesDir "Manrope-OFL.txt")
-          Copy-Item "crates/playr-vistora/assets/vendor/hls/LICENSE" (Join-Path $licensesDir "hls.js-LICENSE.txt")
-          $loader = "target/release/WebView2Loader.dll"
-          if (Test-Path $loader) {
-            Copy-Item $loader (Join-Path $stage "WebView2Loader.dll")
+          if (Get-Command python3 -ErrorAction SilentlyContinue) {
+            $py = "python3"
           } else {
-            Write-Host "WebView2Loader.dll not emitted beside target/release/vistora.exe; MSVC links WebView2LoaderStatic"
+            $py = "python"
           }
-          Compress-Archive -Path $stage -DestinationPath "dist/$name.zip" -Force
-
-      - name: Compute SHA-256 checksum
-        shell: bash
-        env:
-          VERSION: ${{ steps.version.outputs.version }}
-          PACKAGE_NAME: ${{ matrix.name }}
-        run: |
-          set -euo pipefail
-          case "$PACKAGE_NAME" in
-            windows-*) archive="dist/vistora-${VERSION}-${PACKAGE_NAME}.zip" ;;
-            *) archive="dist/vistora-${VERSION}-${PACKAGE_NAME}.tar.gz" ;;
-          esac
-          test -f "$archive"
-          if command -v python3 >/dev/null 2>&1; then py=python3; else py=python; fi
-          "$py" -c '
-          import hashlib, pathlib, sys
-          p = pathlib.Path(sys.argv[1])
-          h = hashlib.sha256()
-          with p.open("rb") as f:
-              for chunk in iter(lambda: f.read(8192), b""):
-                  h.update(chunk)
-          pathlib.Path(str(p) + ".sha256").write_text(h.hexdigest() + "  " + p.name + "\n", encoding="utf-8")
-          ' "$archive"
+          & $py "scripts/package-vistora.py" archive --platform windows --channel webview --version "$env:VERSION" --binary "target/release/vistora.exe" --out-dir "dist"
+          if ($LASTEXITCODE -ne 0) {
+            throw "archive packaging failed: $env:VERSION"
+          }
 
       - name: Verify Linux archive
         if: matrix.name == 'linux-x86_64'
@@ -303,21 +219,9 @@ jobs:
           INPUT_VERSION: ${{ inputs.version }}
         run: |
           set -euo pipefail
-          raw="${INPUT_VERSION:-}"
-          if [ -z "$raw" ] && [ "${GITHUB_REF_TYPE:-}" = "tag" ]; then
-            raw="${GITHUB_REF_NAME:-}"
-          fi
-          raw="${raw#v}"
-          case "$raw" in
-            ""|*[!A-Za-z0-9._+-]*)
-              raw="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)"
-              ;;
-          esac
-          if [ -z "$raw" ]; then
-            echo "failed to derive a safe version label" >&2
-            exit 1
-          fi
-          echo "version=$raw" >> "$GITHUB_OUTPUT"
+          if command -v python3 >/dev/null 2>&1; then py=python3; else py=python; fi
+          version="$("$py" scripts/package-vistora.py version)"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
 
       - name: Package native Linux archive
         shell: bash
@@ -325,52 +229,13 @@ jobs:
           VERSION: ${{ steps.version.outputs.version }}
         run: |
           set -euo pipefail
-          name="vistora-native-${VERSION}-linux-x86_64"
-          stage="$RUNNER_TEMP/$name"
-          rm -rf "$stage"
-          mkdir -p "$stage" dist
-          cp target/release/vistora "$stage/vistora"
-          chmod +x "$stage/vistora"
-          cp LICENSE "$stage/LICENSE"
-          cp THIRD_PARTY_NOTICES.md "$stage/THIRD_PARTY_NOTICES.md"
-          mkdir -p "$stage/licenses"
-          cp licenses/Apache-2.0.txt "$stage/licenses/Apache-2.0.txt"
-          cp licenses/Fraunces-OFL.txt "$stage/licenses/Fraunces-OFL.txt"
-          cp licenses/Manrope-OFL.txt "$stage/licenses/Manrope-OFL.txt"
-          cp crates/playr-vistora/assets/vendor/hls/LICENSE "$stage/licenses/hls.js-LICENSE.txt"
-          cp packaging/vistora.desktop "$stage/vistora.desktop"
-          cp packaging/vistora.metainfo.xml "$stage/vistora.metainfo.xml"
-          cp packaging/playr.svg "$stage/playr.svg"
-          tar -C "$RUNNER_TEMP" -czf "dist/$name.tar.gz" \
-            "$name/vistora" \
-            "$name/LICENSE" \
-            "$name/THIRD_PARTY_NOTICES.md" \
-            "$name/licenses/Apache-2.0.txt" \
-            "$name/licenses/Fraunces-OFL.txt" \
-            "$name/licenses/Manrope-OFL.txt" \
-            "$name/licenses/hls.js-LICENSE.txt" \
-            "$name/vistora.desktop" \
-            "$name/vistora.metainfo.xml" \
-            "$name/playr.svg"
-
-      - name: Compute SHA-256 checksum
-        shell: bash
-        env:
-          VERSION: ${{ steps.version.outputs.version }}
-        run: |
-          set -euo pipefail
-          archive="dist/vistora-native-${VERSION}-linux-x86_64.tar.gz"
-          test -f "$archive"
           if command -v python3 >/dev/null 2>&1; then py=python3; else py=python; fi
-          "$py" -c '
-          import hashlib, pathlib, sys
-          p = pathlib.Path(sys.argv[1])
-          h = hashlib.sha256()
-          with p.open("rb") as f:
-              for chunk in iter(lambda: f.read(8192), b""):
-                  h.update(chunk)
-          pathlib.Path(str(p) + ".sha256").write_text(h.hexdigest() + "  " + p.name + "\n", encoding="utf-8")
-          ' "$archive"
+          "$py" scripts/package-vistora.py archive \
+            --platform linux \
+            --channel native \
+            --version "$VERSION" \
+            --binary target/release/vistora \
+            --out-dir dist
 
       - name: Verify native Linux archive
         shell: bash

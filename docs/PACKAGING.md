@@ -79,12 +79,16 @@ Every archive ships `THIRD_PARTY_NOTICES.md` with the generated transitive crate
 
 ## Verification
 
-Run the verifier tests and notice generator check:
+Run the packaging tests and notice generator check:
 
 ```bash
 python3 scripts/test_packaging.py
 python3 scripts/generate_third_party_notices.py --check
 ```
+
+`scripts/package-vistora.py` builds the release archives and `.sha256`
+sidecars; `scripts/test_packaging.py` tests the packager and archive
+verifier.
 
 The notice check exits non-zero when the generated table in `THIRD_PARTY_NOTICES.md` differs from `cargo metadata --locked --all-features --format-version 1`.
 

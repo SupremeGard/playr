@@ -113,10 +113,12 @@ native-player Linux archive.
 Each archive is verified with `scripts/verify-vistora-archive.py` before
 upload. The Linux WebView job captures `ldd` output and fails if it shows
 libmpv. The native Linux job captures `ldd` output and requires a libmpv
-line. `python3 scripts/test_packaging.py` tests the verifier. Every archive
-ships `THIRD_PARTY_NOTICES.md` with the generated transitive crate table.
-`python3 scripts/generate_third_party_notices.py --check` checks that table
-for drift.
+line. `scripts/package-vistora.py` builds the archives and `.sha256`
+sidecars; `python3 scripts/test_packaging.py` tests the packager and archive
+verifier. Every archive ships `THIRD_PARTY_NOTICES.md` with the generated
+transitive crate table. Run
+`python3 scripts/generate_third_party_notices.py --check` to check that
+table for drift.
 
 The workflow produces these archives when it runs; no prebuilt artifacts
 are checked into the repository.
