@@ -77,6 +77,23 @@ fn every_direct_media_extension_is_classified() {
 }
 
 #[test]
+fn container_descriptors_have_unique_extensions_and_mime_types() {
+    let mut extensions = std::collections::BTreeSet::new();
+    for container in CONTAINER_DESCRIPTORS {
+        assert!(
+            extensions.insert(container.extension),
+            "duplicate container extension: {}",
+            container.extension
+        );
+        assert!(
+            !container.mime.is_empty(),
+            "empty MIME type for container: {}",
+            container.extension
+        );
+    }
+}
+
+#[test]
 fn browser_playable_container_accepts_ext_path_and_mime() {
     for playable in [
         "mp4",

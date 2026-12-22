@@ -1,8 +1,8 @@
 use super::{
-    EmbedCapability, EmbedPlan, IPC_BACK, IPC_FULLSCREEN, IPC_NEXT_EPISODE, IPC_PREV_EPISODE,
-    IPC_SPEED_CYCLE, build_embed_html, classify_embeddable, embed_plan, escape_html_attr,
-    escape_html_text, escape_js_string, is_browser_playable_container, known_container_token,
-    mime_for,
+    CONTAINER_DESCRIPTORS, EmbedCapability, EmbedPlan, IPC_BACK, IPC_FULLSCREEN, IPC_NEXT_EPISODE,
+    IPC_PREV_EPISODE, IPC_SPEED_CYCLE, build_embed_html, classify_embeddable, embed_plan,
+    escape_html_attr, escape_html_text, escape_js_string, is_browser_playable_container,
+    known_container_token, mime_for,
 };
 
 #[test]

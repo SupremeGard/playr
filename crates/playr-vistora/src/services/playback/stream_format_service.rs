@@ -17,42 +17,76 @@ pub(crate) enum EmbedCapability {
     Unknown,
 }
 
-const EMBEDDABLE_EXTENSIONS: &[&str] = &[
-    "aac", "flac", "m3u8", "m4a", "m4v", "mov", "mp3", "mp4", "oga", "ogg", "ogv", "opus", "wav",
-    "webm",
+#[derive(Debug, Clone, Copy)]
+struct ContainerDescriptor {
+    extension: &'static str,
+    mime: &'static str,
+    capability: EmbedCapability,
+    remux_candidate: bool,
+}
+
+impl ContainerDescriptor {
+    const fn embeddable(extension: &'static str, mime: &'static str) -> Self {
+        Self {
+            extension,
+            mime,
+            capability: EmbedCapability::Embeddable,
+            remux_candidate: false,
+        }
+    }
+
+    const fn external_only(extension: &'static str, mime: &'static str) -> Self {
+        Self {
+            extension,
+            mime,
+            capability: EmbedCapability::ExternalOnly,
+            remux_candidate: false,
+        }
+    }
+
+    const fn remux_candidate(extension: &'static str, mime: &'static str) -> Self {
+        Self {
+            extension,
+            mime,
+            capability: EmbedCapability::ExternalOnly,
+            remux_candidate: true,
+        }
+    }
+}
+
+const CONTAINER_DESCRIPTORS: &[ContainerDescriptor] = &[
+    ContainerDescriptor::embeddable("aac", "audio/aac"),
+    ContainerDescriptor::external_only("avi", "video/x-msvideo"),
+    ContainerDescriptor::embeddable("flac", "audio/flac"),
+    ContainerDescriptor::external_only("flv", "video/x-flv"),
+    ContainerDescriptor::remux_candidate("m2ts", "video/mp2t"),
+    ContainerDescriptor::embeddable("m3u8", "application/vnd.apple.mpegurl"),
+    ContainerDescriptor::embeddable("m4a", "audio/mp4"),
+    ContainerDescriptor::embeddable("m4v", "video/mp4"),
+    ContainerDescriptor::remux_candidate("mkv", "video/x-matroska"),
+    ContainerDescriptor::embeddable("mov", "video/quicktime"),
+    ContainerDescriptor::embeddable("mp3", "audio/mpeg"),
+    ContainerDescriptor::embeddable("mp4", "video/mp4"),
+    ContainerDescriptor::external_only("mpd", "application/dash+xml"),
+    ContainerDescriptor::external_only("mpeg", "video/mpeg"),
+    ContainerDescriptor::external_only("mpg", "video/mpeg"),
+    ContainerDescriptor::remux_candidate("mts", "video/mp2t"),
+    ContainerDescriptor::embeddable("oga", "audio/ogg"),
+    ContainerDescriptor::embeddable("ogg", "audio/ogg"),
+    ContainerDescriptor::embeddable("ogv", "video/ogg"),
+    ContainerDescriptor::embeddable("opus", "audio/ogg"),
+    ContainerDescriptor::remux_candidate("ts", "video/mp2t"),
+    ContainerDescriptor::embeddable("wav", "audio/wav"),
+    ContainerDescriptor::embeddable("webm", "video/webm"),
+    ContainerDescriptor::external_only("wma", "audio/x-ms-wma"),
+    ContainerDescriptor::external_only("wmv", "video/x-ms-wmv"),
 ];
 
-const EXTERNAL_ONLY_EXTENSIONS: &[&str] = &[
-    "avi", "flv", "m2ts", "mkv", "mpd", "mpeg", "mpg", "mts", "ts", "wma", "wmv",
-];
-
-const MIME_TABLE: &[(&str, &str)] = &[
-    ("aac", "audio/aac"),
-    ("avi", "video/x-msvideo"),
-    ("flac", "audio/flac"),
-    ("flv", "video/x-flv"),
-    ("m2ts", "video/mp2t"),
-    ("m3u8", "application/vnd.apple.mpegurl"),
-    ("m4a", "audio/mp4"),
-    ("m4v", "video/mp4"),
-    ("mkv", "video/x-matroska"),
-    ("mov", "video/quicktime"),
-    ("mp3", "audio/mpeg"),
-    ("mp4", "video/mp4"),
-    ("mpd", "application/dash+xml"),
-    ("mpeg", "video/mpeg"),
-    ("mpg", "video/mpeg"),
-    ("mts", "video/mp2t"),
-    ("oga", "audio/ogg"),
-    ("ogg", "audio/ogg"),
-    ("ogv", "video/ogg"),
-    ("opus", "audio/ogg"),
-    ("ts", "video/mp2t"),
-    ("wav", "audio/wav"),
-    ("webm", "video/webm"),
-    ("wma", "audio/x-ms-wma"),
-    ("wmv", "video/x-ms-wmv"),
-];
+fn container_descriptor(extension: &str) -> Option<&'static ContainerDescriptor> {
+    CONTAINER_DESCRIPTORS
+        .iter()
+        .find(|container| container.extension == extension)
+}
 
 const HLS_BUNDLE: &str = include_str!("../../../assets/vendor/hls/hls.min.js");
 
@@ -78,13 +112,7 @@ pub(crate) fn classify_embeddable(target: &str) -> EmbedCapability {
     let Some(ext) = container_extension(target) else {
         return EmbedCapability::Unknown;
     };
-    if EMBEDDABLE_EXTENSIONS.contains(&ext.as_str()) {
-        EmbedCapability::Embeddable
-    } else if EXTERNAL_ONLY_EXTENSIONS.contains(&ext.as_str()) {
-        EmbedCapability::ExternalOnly
-    } else {
-        EmbedCapability::Unknown
-    }
+    container_descriptor(&ext).map_or(EmbedCapability::Unknown, |container| container.capability)
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -96,8 +124,6 @@ pub(crate) enum EmbedPlan {
     Unknown,
 }
 
-const REMUX_CANDIDATE_EXTENSIONS: &[&str] = &["m2ts", "mkv", "mts", "ts"];
-
 #[must_use]
 pub(crate) fn embed_plan(target: &str) -> EmbedPlan {
     match classify_embeddable(target) {
@@ -105,7 +131,8 @@ pub(crate) fn embed_plan(target: &str) -> EmbedPlan {
         EmbedCapability::Unknown => EmbedPlan::Unknown,
         EmbedCapability::ExternalOnly => {
             let is_candidate = container_extension(target)
-                .is_some_and(|ext| REMUX_CANDIDATE_EXTENSIONS.contains(&ext.as_str()));
+                .and_then(|ext| container_descriptor(&ext))
+                .is_some_and(|container| container.remux_candidate);
             if is_candidate {
                 EmbedPlan::RemuxCandidate
             } else {
@@ -126,16 +153,15 @@ pub(crate) fn known_container_token(target: &str) -> Option<String> {
 #[must_use]
 #[cfg(test)]
 pub(crate) fn is_browser_playable_container(container: &str) -> bool {
-    container_extension(container).is_some_and(|ext| EMBEDDABLE_EXTENSIONS.contains(&ext.as_str()))
+    container_extension(container)
+        .and_then(|ext| container_descriptor(&ext))
+        .is_some_and(|container| container.capability == EmbedCapability::Embeddable)
 }
 
 #[must_use]
 pub(crate) fn mime_for(url: &str) -> Option<&'static str> {
     let ext = container_extension(url)?;
-    MIME_TABLE
-        .iter()
-        .find(|(candidate, _)| *candidate == ext.as_str())
-        .map(|(_, mime)| *mime)
+    container_descriptor(&ext).map(|container| container.mime)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
