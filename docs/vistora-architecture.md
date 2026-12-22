@@ -1495,12 +1495,19 @@ slot on Player and mini-player; its texture is removed when the entity drops.
 - The video area uses the theme `background` token (there is no black
   token, so the buffering label keeps contrast in both themes); the
   control bar — including the single Back button — sits on solid
-  `PLAYER_BAR_SCRIM` with `border_t`. In OS fullscreen, while chrome is
-  visible, the shell syncs `setViewportFill(window_height_css_px)` to
-  the page (command path immediately, every poll tick otherwise, `0`
-  off fullscreen/Player) so the fixed full-window `<video>` is clipped
-  behind the bar rather than resized into a different aspect;
-  windowed and mini playback keep normal 100% layout.
+  `PLAYER_BAR_SCRIM` with `border_t`. `PlayerChromePlacement::Reserved`
+  (WebView/HtmlPage) keeps the bar in the layout below the video while
+  the shell syncs `setViewportFill(page_height_css_px)` (window height
+  minus the windowed header/mobile tabs, full viewport in fullscreen;
+  command path immediately, every poll tick otherwise, `0` off
+  Player/mini) so the fixed full-page `<video>` stays at full scale and
+  is clipped behind the reserved bar rather than resized or drawn under
+  a GPUI overlay window. `PlayerChromePlacement::Overlay` (native
+  DirectMedia) places the bar over the video in the GPUI scene. Chrome
+  auto-hides after `CHROME_IDLE_HIDE` idle seconds on the Player page
+  (GPUI pointer moves and page-reported `idle` both refresh the
+  activity instant; clicks refresh it too), and mini playback keeps
+  normal 100% layout.
 - Shortcuts (#67): ↑/↓ volume, `</>` speed, `n`/`p` episodes, digits
   1–9 seek — wired in shell GPUI actions/digit keydown and the bridge
   JS keydown (host-owned gestures deduped; see below). There is no

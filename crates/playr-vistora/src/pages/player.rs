@@ -18,21 +18,21 @@ pub(crate) const PLAYER_CONTEXT: &str = "VistoraPlayer";
 pub(crate) type PlayerHandler = Rc<dyn Fn(PlayerCommand, &mut Window, &mut App)>;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum PlayerLayout {
-    Windowed,
-    Fullscreen,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum VideoBackdrop {
     Paint,
     NativeUnderlay,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PlayerChromePlacement {
+    Reserved,
+    Overlay,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct PlayerPresentation {
-    pub(crate) layout: PlayerLayout,
     pub(crate) backdrop: VideoBackdrop,
+    pub(crate) chrome_placement: PlayerChromePlacement,
 }
 
 pub(crate) fn render(
@@ -42,15 +42,18 @@ pub(crate) fn render(
     presentation: PlayerPresentation,
     cx: &mut App,
 ) -> impl IntoElement {
-    let PlayerPresentation { layout, backdrop } = presentation;
+    let PlayerPresentation {
+        backdrop,
+        chrome_placement,
+    } = presentation;
     let video = video_area(state, video_slot, &on_command, backdrop, cx);
     let mut page = v_flex().relative().flex_1().h_full().min_h_0().w_full();
     if backdrop == VideoBackdrop::Paint {
         page = page.bg(cx.theme().background);
     }
-    let mut page = page.child(video);
-    match layout {
-        PlayerLayout::Windowed => {
+    match chrome_placement {
+        PlayerChromePlacement::Reserved => {
+            let mut page = page.child(video);
             if let Some(card) = &state.up_next {
                 page = page.child(up_next_card(card, &on_command, cx));
             }
@@ -59,7 +62,7 @@ pub(crate) fn render(
             }
             page
         }
-        PlayerLayout::Fullscreen => {
+        PlayerChromePlacement::Overlay => {
             let mut overlay = v_flex().absolute().bottom_0().left_0().right_0();
             if let Some(card) = &state.up_next {
                 overlay = overlay.child(up_next_card(card, &on_command, cx));
@@ -67,7 +70,7 @@ pub(crate) fn render(
             if let Some(chrome) = chrome_layer(state, &on_command, cx) {
                 overlay = overlay.child(chrome);
             }
-            page.child(overlay)
+            page.child(video).child(overlay)
         }
     }
 }

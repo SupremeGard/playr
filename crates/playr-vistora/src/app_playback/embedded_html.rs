@@ -319,6 +319,7 @@ impl VistoraView {
         if !self.header_search_focused(window, cx) {
             self.focus.focus(window, cx);
         }
+        self.sync_player_viewport_fill(window, cx);
         self.maybe_spawn_episode_nav_flag_resolve(cx);
         self.start_player_polling(cx);
         self.start_player_ipc_task(cx);

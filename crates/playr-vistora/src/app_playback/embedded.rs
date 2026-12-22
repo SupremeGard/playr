@@ -113,8 +113,21 @@ impl VistoraView {
     }
 
     pub(crate) fn player_viewport_fill(&self, window: &Window) -> u32 {
-        let active = matches!(self.page, Page::Player) && self.player_ctl.player_fullscreen;
-        viewport_fill_height(active, window.viewport_size().height.as_f32())
+        let active = matches!(self.page, Page::Player);
+        if !active {
+            return viewport_fill_height(false, 0.0);
+        }
+        let viewport = window.viewport_size();
+        let height = if self.player_ctl.player_fullscreen {
+            viewport.height.as_f32()
+        } else {
+            let mut chrome = super::super::theme::HEADER_HEIGHT_REMS;
+            if super::super::theme::is_narrow(viewport.width.as_f32()) {
+                chrome += super::super::theme::BOTTOM_NAV_HEIGHT_REMS;
+            }
+            viewport.height.as_f32() - gpui_kit::rems(chrome).to_pixels(window.rem_size()).as_f32()
+        };
+        viewport_fill_height(active, height)
     }
 
     pub(crate) fn sync_player_viewport_fill(&mut self, window: &Window, cx: &mut App) {

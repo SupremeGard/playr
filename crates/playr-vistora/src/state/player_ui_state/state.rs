@@ -80,7 +80,7 @@ pub(crate) enum PlayerCommand {
 
 /// Up-Next countdown card content: the verified next
 /// episode the shell armed, with whole seconds left on the countdown.
-/// Rendered as a layout row (never over the native video surface);
+/// Rendered in the deferred player overlay above the video;
 /// `None` in [`PlayerUiState`] means no card.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UpNextCard {
@@ -150,8 +150,8 @@ pub struct PlayerUiState {
     pub external_allowed: bool,
     /// Transport-chrome show/hide progress: `1.0` fully shown,
     /// `0.0` fully hidden, animated in between. The shell drops it
-    /// after a few idle seconds during fullscreen playback so the
-    /// video fills the window; always `1.0` outside fullscreen.
+    /// after a few idle seconds so the video fills the page;
+    /// pointer movement brings it back.
     pub chrome_progress: f32,
     /// Whether playback is currently running (Play/Pause icon state).
     pub playing: bool,

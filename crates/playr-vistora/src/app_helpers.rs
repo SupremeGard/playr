@@ -61,13 +61,8 @@ pub(crate) const STALL_POLL_THRESHOLD: u32 = 20;
 
 pub(crate) const CHROME_IDLE_HIDE: Duration = Duration::from_secs(3);
 
-pub(crate) const fn chrome_visible(
-    fullscreen: bool,
-    playing: bool,
-    can_embed: bool,
-    idle: Duration,
-) -> bool {
-    !fullscreen || !playing || !can_embed || idle.as_secs_f64() < CHROME_IDLE_HIDE.as_secs_f64()
+pub(crate) const fn chrome_visible(can_embed: bool, idle: Duration) -> bool {
+    !can_embed || idle.as_secs_f64() < CHROME_IDLE_HIDE.as_secs_f64()
 }
 
 pub(crate) const fn stall_should_flag(consecutive_empty_polls: u32) -> bool {

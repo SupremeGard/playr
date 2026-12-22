@@ -162,6 +162,7 @@ impl VistoraView {
         if window.is_fullscreen() != value {
             window.toggle_fullscreen();
         }
+        self.player_ctl.last_pointer_activity = Instant::now();
         self.player_ctl
             .apply_fullscreen_toggle(value, Instant::now());
     }
@@ -173,7 +174,9 @@ impl VistoraView {
         cx: &mut Context<Self>,
     ) {
         if self.page == Page::Player {
+            self.player_ctl.last_pointer_activity = Instant::now();
             self.focus.focus(window, cx);
+            cx.notify();
         }
     }
 
@@ -188,29 +191,34 @@ impl VistoraView {
         }
         self.player_ctl.last_mouse_pos = Some(event.position);
         self.player_ctl.last_pointer_activity = Instant::now();
-        if self.player_ctl.player_fullscreen {
+        if self.page == Page::Player {
             cx.notify();
         }
     }
 
     pub(crate) fn sync_fullscreen_layout(&mut self, window: &Window) -> bool {
-        if self
-            .player_ctl
-            .should_exit_fullscreen_off_page(matches!(self.page, Page::Player))
-        {
+        let on_player = matches!(self.page, Page::Player);
+        if self.player_ctl.should_exit_fullscreen_off_page(on_player) {
             self.set_player_fullscreen(window, false);
         } else {
             self.player_ctl
                 .trust_window_exit(window.is_fullscreen(), Instant::now());
         }
-        let fullscreen_player = self.page == Page::Player && self.player_ctl.player_fullscreen;
+        if !on_player {
+            return false;
+        }
+        let fullscreen_player = self.player_ctl.player_fullscreen;
         let desired = chrome_visible(
-            fullscreen_player,
-            self.player_ctl.ui.playing,
             self.player_ctl.ui.can_embed,
             self.player_ctl.last_pointer_activity.elapsed(),
         );
         self.player_ctl.ui.chrome_progress = self.player_ctl.sync_chrome(desired, Instant::now());
+        if matches!(
+            self.player_ctl.chrome_phase,
+            super::super::player_shell::ChromePhase::Animating { .. }
+        ) {
+            window.request_animation_frame();
+        }
         fullscreen_player
     }
 

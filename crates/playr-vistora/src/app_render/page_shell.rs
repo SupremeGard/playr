@@ -73,22 +73,27 @@ impl VistoraView {
             .backend
             .surface_element()
             .unwrap_or_else(|| div().into_any_element());
-        let layout = if self.player_ctl.player_fullscreen {
-            pages::player::PlayerLayout::Fullscreen
-        } else {
-            pages::player::PlayerLayout::Windowed
-        };
         let backdrop =
             if self.player_ctl.backend.uses_native_underlay() && self.player_ctl.ui.can_embed {
                 pages::player::VideoBackdrop::NativeUnderlay
             } else {
                 pages::player::VideoBackdrop::Paint
             };
+        let chrome_placement = if self.player_ctl.backend.surface_kind()
+            == super::super::player_backend::SurfaceKind::HtmlPage
+        {
+            pages::player::PlayerChromePlacement::Reserved
+        } else {
+            pages::player::PlayerChromePlacement::Overlay
+        };
         pages::player::render(
             &self.player_ctl.ui,
             video_slot,
             handlers.player.clone(),
-            pages::player::PlayerPresentation { layout, backdrop },
+            pages::player::PlayerPresentation {
+                backdrop,
+                chrome_placement,
+            },
             cx,
         )
         .into_any_element()

@@ -90,26 +90,17 @@ fn audio_only_targets_are_recognised_by_extension() {
 }
 
 #[test]
-fn chrome_hides_only_when_fullscreen_playing_and_idle() {
+fn chrome_hides_when_idle_unless_embedding_is_unavailable() {
     let idle = CHROME_IDLE_HIDE + Duration::from_secs(1);
     let fresh = Duration::from_millis(10);
-    assert!(!chrome_visible(true, true, true, idle));
-    assert!(chrome_visible(true, true, true, fresh));
-    assert!(chrome_visible(
-        true,
-        true,
-        true,
-        Duration::from_millis(2900)
-    ));
+    assert!(!chrome_visible(true, idle));
+    assert!(chrome_visible(true, fresh));
+    assert!(chrome_visible(true, Duration::from_millis(2900)));
     assert!(!chrome_visible(
-        true,
-        true,
         true,
         CHROME_IDLE_HIDE + Duration::from_millis(1)
     ));
-    assert!(chrome_visible(true, false, true, idle));
-    assert!(chrome_visible(false, true, true, idle));
-    assert!(chrome_visible(true, true, false, idle));
+    assert!(chrome_visible(false, idle));
 }
 
 #[test]

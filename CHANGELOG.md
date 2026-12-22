@@ -9,6 +9,12 @@ API breaks explicitly.
 
 ### Fixed
 
+- VISTORA's embedded player now uses the full page height in windowed
+  mode and auto-hides its transport chrome after idle in both windowed
+  and fullscreen playback. Moving the pointer, clicking, or returning
+  from idle brings the controls back; the visible WebView keeps the
+  full-page `<video>` scale clipped behind the reserved bar instead of
+  shrinking the video or rendering a separate overlay window.
 - `playr --next` no longer invents `episode + 1` when TVMaze fails, does
   not know the show, or returns no episodes. It now fails with a typed
   "no verified next episode" error (exit 3), matching the GUI's
