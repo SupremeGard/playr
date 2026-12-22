@@ -27,7 +27,7 @@ same policy bar. Read `README.md` for build and usage details, and
 ## Checks before opening a PR
 
 Run the checks from the repository root. The complete command list is in
-`README.md` under "Development and verification"; the common core is:
+`docs/REFERENCE.md` and `docs/VALIDATION.md`; the common core is:
 
 ```bash
 cargo fmt --all -- --check
