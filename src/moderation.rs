@@ -66,6 +66,7 @@ impl VerdictCache {
         self.entries.insert(key, verdict);
     }
 
+    #[cfg(any(feature = "frontend-api", test))]
     fn len(&self) -> usize {
         self.entries.len()
     }
