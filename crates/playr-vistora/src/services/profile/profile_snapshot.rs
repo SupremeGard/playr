@@ -1,4 +1,4 @@
-//! Per-profile user lists loaded together and filtered by visibility policy.
+//! Profile-scoped lists loaded together and visibility-filtered for boot, PIN unlock, and import reload.
 
 use super::super::ProfileContext;
 use super::super::collections_service::{self, Collection};
@@ -8,7 +8,6 @@ use super::super::search_recents;
 use super::super::visibility_service::{self, VisibilityPolicy};
 use super::super::watchlist_service::{self, WatchlistItem};
 
-/// Profile-scoped lists loaded together for boot, PIN unlock, and import reload.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 #[must_use]
 pub(crate) struct ProfileSnapshot {
@@ -19,7 +18,6 @@ pub(crate) struct ProfileSnapshot {
     pub(crate) ratings: Vec<RatingItem>,
 }
 
-/// Load all profile lists, applying visibility filtering to watchlist, collections, and ratings.
 pub(crate) fn load(ctx: &ProfileContext, visibility: VisibilityPolicy) -> ProfileSnapshot {
     ProfileSnapshot {
         recents: search_recents::list(ctx),

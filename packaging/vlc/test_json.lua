@@ -1,13 +1,3 @@
---
---
---
---
---
---
---
---
---
---
 local script = (arg and arg[0]) or "packaging/vlc/test_json.lua"
 local dir = script:match("^(.*)/[^/]*$") or "."
 package.path = dir .. "/?.lua;" .. package.path
@@ -39,11 +29,6 @@ local function run_suite(json, decoder_name)
        err:find("json decode error at byte %d+:", nil) ~= nil,
        name .. " error carries byte position (got: " .. tostring(err) .. ")")
   end
-  --
-  --
-  --
-  --
-  --
   local find_json = [[{"query":"Sintel","season":null,"episode":null,"matches":[{"index":1,"title":"Sintel 2010 1080p BluRay x264-GROUP","describe":"Sintel (2010) 1080p BluRay x264","episode_title":null,"year":2010,"season":null,"episode":null,"episode_end":null,"is_pack":false,"quality":"1080p","seeds":42,"downloads":1234,"source":"magnet","engine":"Knaben","magnet":"magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567&dn=Sintel+2010+1080p","page_url":null,"identifier":null},{"index":2,"title":"Sintel (2010)","describe":"Sintel (2010)","episode_title":null,"year":2010,"season":null,"episode":null,"episode_end":null,"is_pack":false,"quality":null,"seeds":null,"downloads":null,"source":"archive","engine":"Archive","magnet":null,"page_url":null,"identifier":"sintel-2010"}]}]]
   local find = json.decode(find_json)
   eq(find.query, "Sintel", "find: query")
@@ -75,11 +60,6 @@ local function run_suite(json, decoder_name)
   ok(m2.page_url == json.null, "find m2: page_url null")
   ok(m2.quality == json.null, "find m2: quality null")
   ok(m2.seeds == json.null, "find m2: seeds null")
-  --
-  --
-  --
-  --
-  --
   local history_json = [[{"entries":[{"title":"Dark","kind":"episode","season":2,"episode":5,"played_at":1700000060,"position_secs":754},{"title":"Sintel","kind":"movie","season":null,"episode":null,"played_at":1700000000,"position_secs":null}]}]]
   local history = json.decode(history_json)
   eq(#history.entries, 2, "history: two entries")
@@ -96,9 +76,6 @@ local function run_suite(json, decoder_name)
   ok(e2.season == json.null, "history e2: season null")
   ok(e2.episode == json.null, "history e2: episode null")
   ok(e2.position_secs == json.null, "history e2: position_secs null")
-  --
-  --
-  --
   eq(json.decode('"a\\"b"'), 'a"b', "escape: quote")
   eq(json.decode('"a\\\\b"'), "a\\b", "escape: backslash")
   eq(json.decode('"a\\/b"'), "a/b", "escape: solidus")
@@ -116,9 +93,6 @@ local function run_suite(json, decoder_name)
   eq(#emoji, 4, "escape: surrogate pair is one 4-byte character")
   eq(json.decode('"\\u0041\\u00df\\u20ac"'), "Aß€",
      "escape: \\u BMP 1/2/3-byte characters")
-  --
-  --
-  --
   eq(json.decode("0"), 0, "number: 0")
   eq(json.decode("-3"), -3, "number: -3")
   eq(json.decode("1080"), 1080, "number: 1080")
@@ -126,9 +100,6 @@ local function run_suite(json, decoder_name)
   eq(json.decode("1e3"), 1e3, "number: 1e3")
   eq(json.decode("[0,-3,1080,3.14,1e3,-1.5E-2]")[6], -0.015,
      "number: signed exponent in array")
-  --
-  --
-  --
   local empty_obj = json.decode("{}")
   ok(type(empty_obj) == "table" and next(empty_obj) == nil,
      "structure: empty object")
@@ -149,14 +120,10 @@ local function run_suite(json, decoder_name)
   eq(json.decode('"plain"'), "plain", "structure: top-level string")
   eq(json.decode('  {  "a"  :  [ 1 , 2 ] }  ').a[2], 2,
      "structure: insignificant whitespace tolerated")
-  --
   ok(type(json.null) == "table" and next(json.null) == nil,
      "sentinel: json.null is an empty table")
   ok(json.decode("[null,null]")[1] == json.decode("null"),
      "sentinel: identity stable across decodes")
-  --
-  --
-  --
   fails('{"a":1} trailing', "invalid: trailing garbage")
   fails('"unterminated', "invalid: unterminated string")
   fails('"bad \\x escape"', "invalid: bad escape \\x")
