@@ -1,10 +1,16 @@
+mod runner;
+
 use std::io::{self, Read};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::{self, Receiver, TryRecvError};
-use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
+
+#[cfg(test)]
+pub(crate) use runner::join_reader_parts;
+pub(crate) use runner::{
+    ReaderTask, RunnerLabels, RunnerOptions, StreamLabels, collect_output, spawn_reader_task,
+};
 
 pub(crate) const POLL_INTERVAL: Duration = Duration::from_millis(10);
 
@@ -85,11 +91,6 @@ pub fn tail_chars(bytes: &[u8], max_chars: usize) -> String {
     text.chars().skip(count - max_chars).collect()
 }
 
-struct CaptureThread {
-    handle: JoinHandle<()>,
-    receiver: Receiver<io::Result<Vec<u8>>>,
-}
-
 /// Run `command` under `bounds` and return its captured output.
 ///
 /// # Errors
@@ -119,6 +120,11 @@ pub fn run_with_cancel(
     run_spawned(child, &program, bounds, is_cancelled)
 }
 
+struct SpawnedReaders {
+    stdout: Option<ReaderTask<Vec<u8>>>,
+    stderr: Option<ReaderTask<Vec<u8>>>,
+}
+
 fn run_spawned(
     mut child: Child,
     program: &str,
@@ -127,7 +133,7 @@ fn run_spawned(
 ) -> io::Result<Output> {
     let started = Instant::now();
     let activity = Arc::new(AtomicU64::new(0));
-    let (stdout_thread, stderr_thread) =
+    let SpawnedReaders { stdout, stderr } =
         match spawn_readers(&mut child, bounds, started, Arc::clone(&activity)) {
             Ok(readers) => readers,
             Err(error) => {
@@ -135,83 +141,39 @@ fn run_spawned(
                 return Err(error);
             }
         };
-
-    let mut stdout_result = stdout_thread.is_none().then(|| Ok(Vec::new()));
-    let mut stderr_result = stderr_thread.is_none().then(|| Ok(Vec::new()));
-    let mut status: Option<ExitStatus> = None;
-    let mut timed_out = false;
-    let mut cancelled = false;
-    let mut wait_error: Option<io::Error> = None;
-
-    loop {
-        poll_reader(stdout_thread.as_ref(), &mut stdout_result);
-        poll_reader(stderr_thread.as_ref(), &mut stderr_result);
-        if status.is_none() {
-            match child.try_wait() {
-                Ok(Some(exited)) => status = Some(exited),
-                Ok(None) => {}
-                Err(error) => {
-                    wait_error = Some(error);
-                    break;
-                }
-            }
-        }
-        let reader_failed =
-            matches!(&stdout_result, Some(Err(_))) || matches!(&stderr_result, Some(Err(_)));
-        let finished = status.is_some() && stdout_result.is_some() && stderr_result.is_some();
-        if finished || reader_failed {
-            break;
-        }
-        if is_cancelled() {
-            cancelled = true;
-            break;
-        }
-        if wait_expired(bounds.wait, started, &activity) {
-            timed_out = true;
-            break;
-        }
-        std::thread::sleep(POLL_INTERVAL);
-    }
-
-    let reader_failed =
-        matches!(&stdout_result, Some(Err(_))) || matches!(&stderr_result, Some(Err(_)));
-    if wait_error.is_some() || cancelled || timed_out || reader_failed {
-        stop_child(&mut child, status);
-        drop(stdout_thread);
-        drop(stderr_thread);
-        if let Some(error) = wait_error {
-            return Err(error);
-        }
-        if cancelled {
-            return Err(io::Error::new(
-                io::ErrorKind::Interrupted,
-                format!("{program} cancelled"),
-            ));
-        }
-        if timed_out {
-            return Err(timeout_error(program, bounds.wait));
-        }
-        if let Some(Err(error)) = stdout_result {
-            return Err(error);
-        }
-        if let Some(Err(error)) = stderr_result {
-            return Err(error);
-        }
-        return Err(io::Error::other("subprocess reader stopped"));
-    }
-
-    let stdout = join_reader(stdout_thread, stdout_result, "stdout");
-    let stderr = join_reader(stderr_thread, stderr_result, "stderr");
-    let stdout = stdout?;
-    let stderr = stderr?;
-    let status = match status {
-        Some(status) => status,
-        None => child.wait()?,
-    };
-    Ok(Output {
-        status,
+    let collected = collect_output(
+        child,
         stdout,
         stderr,
+        RunnerOptions {
+            started,
+            activity,
+            cancellation: || {
+                is_cancelled().then(|| {
+                    io::Error::new(io::ErrorKind::Interrupted, format!("{program} cancelled"))
+                })
+            },
+            wait_expired: |run_started: Instant, run_activity: &AtomicU64| {
+                wait_expired(bounds.wait, run_started, run_activity)
+            },
+            timeout_error: || timeout_error(program, bounds.wait),
+            labels: RunnerLabels {
+                stdout: StreamLabels {
+                    stopped: "subprocess reader stopped",
+                    join: "stdout",
+                },
+                stderr: StreamLabels {
+                    stopped: "subprocess reader stopped",
+                    join: "stderr",
+                },
+                fallback: "subprocess reader stopped",
+            },
+        },
+    )?;
+    Ok(Output {
+        status: collected.status,
+        stdout: collected.stdout,
+        stderr: collected.stderr,
     })
 }
 
@@ -229,7 +191,7 @@ fn spawn_readers(
     bounds: Bounds,
     started: Instant,
     activity: Arc<AtomicU64>,
-) -> io::Result<(Option<CaptureThread>, Option<CaptureThread>)> {
+) -> io::Result<SpawnedReaders> {
     let stdout_thread = spawn_reader(
         child.stdout.take(),
         bounds.stdout,
@@ -244,7 +206,10 @@ fn spawn_readers(
         activity,
         started,
     )?;
-    Ok((stdout_thread, stderr_thread))
+    Ok(SpawnedReaders {
+        stdout: stdout_thread,
+        stderr: stderr_thread,
+    })
 }
 
 fn spawn_reader<P>(
@@ -253,7 +218,7 @@ fn spawn_reader<P>(
     name: &'static str,
     activity: Arc<AtomicU64>,
     started: Instant,
-) -> io::Result<Option<CaptureThread>>
+) -> io::Result<Option<ReaderTask<Vec<u8>>>>
 where
     P: Read + Send + 'static,
 {
@@ -263,14 +228,10 @@ where
     let Some(pipe) = pipe else {
         return Err(io::Error::other(format!("{name} was piped but missing")));
     };
-    let (sender, receiver) = mpsc::channel();
-    let handle = std::thread::Builder::new()
-        .name(format!("{name}-reader"))
-        .spawn(move || {
-            let result = read_captured(pipe, capture, &activity, started);
-            let _ = sender.send(result);
-        })?;
-    Ok(Some(CaptureThread { handle, receiver }))
+    let task = spawn_reader_task(format!("{name}-reader"), move || {
+        read_captured(pipe, capture, &activity, started)
+    })?;
+    Ok(Some(task))
 }
 
 fn read_captured(
@@ -316,38 +277,6 @@ fn read_captured(
         }
     }
     Ok(captured)
-}
-
-fn poll_reader(thread: Option<&CaptureThread>, slot: &mut Option<io::Result<Vec<u8>>>) {
-    if slot.is_some() {
-        return;
-    }
-    let Some(thread) = thread else {
-        *slot = Some(Ok(Vec::new()));
-        return;
-    };
-    match thread.receiver.try_recv() {
-        Ok(result) => *slot = Some(result),
-        Err(TryRecvError::Empty) => {}
-        Err(TryRecvError::Disconnected) => {
-            *slot = Some(Err(io::Error::other("subprocess reader stopped")));
-        }
-    }
-}
-
-fn join_reader(
-    thread: Option<CaptureThread>,
-    mut result: Option<io::Result<Vec<u8>>>,
-    name: &str,
-) -> io::Result<Vec<u8>> {
-    let Some(CaptureThread { handle, receiver }) = thread else {
-        return result.unwrap_or_else(|| Ok(Vec::new()));
-    };
-    if handle.join().is_err() {
-        return Err(io::Error::other(format!("{name} reader panicked")));
-    }
-    result = result.or_else(|| receiver.try_recv().ok());
-    result.unwrap_or_else(|| Err(io::Error::other(format!("{name} capture missing"))))
 }
 
 pub(crate) fn touch_activity(activity: &AtomicU64, started: Instant) {

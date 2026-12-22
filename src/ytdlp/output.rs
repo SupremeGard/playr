@@ -2,13 +2,18 @@ use std::io::{self, Read, Write};
 use std::process::{Child, ChildStderr, ChildStdout, Command, ExitStatus, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::AtomicU64;
-use std::sync::mpsc::{self, Receiver, TryRecvError};
+#[cfg(test)]
+use std::sync::mpsc::Receiver;
+#[cfg(test)]
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use crate::error::{Error, Result};
+#[cfg(test)]
+use crate::subprocess::join_reader_parts;
 use crate::subprocess::{
-    POLL_INTERVAL, deadline_expired, inactivity_expired, stop_child, touch_activity,
+    ReaderTask, RunnerLabels, RunnerOptions, StreamLabels, collect_output, deadline_expired,
+    inactivity_expired, spawn_reader_task, stop_child, touch_activity,
 };
 
 use super::StderrPump;
@@ -35,10 +40,8 @@ pub(super) enum StderrMode {
 }
 
 struct ReaderHandles {
-    stdout_rx: Receiver<io::Result<Vec<u8>>>,
-    stderr_rx: Receiver<io::Result<(Vec<u8>, Option<String>)>>,
-    stdout_handle: JoinHandle<()>,
-    stderr_handle: JoinHandle<()>,
+    stdout: ReaderTask<Vec<u8>>,
+    stderr: ReaderTask<(Vec<u8>, Option<String>)>,
 }
 
 pub(super) fn run_streaming(command: &mut Command, inactivity: Duration) -> Result<ProcessOutput> {
@@ -73,82 +76,36 @@ pub(super) fn run_spawned(
             return Err(error);
         }
     };
-
-    let mut stdout_result: Option<io::Result<Vec<u8>>> = None;
-    let mut stderr_result: Option<io::Result<(Vec<u8>, Option<String>)>> = None;
-    let mut status: Option<ExitStatus> = None;
-    let mut timed_out = false;
-    let mut wait_error: Option<io::Error> = None;
-
-    loop {
-        poll_result(&readers.stdout_rx, &mut stdout_result, "stdout");
-        poll_result(&readers.stderr_rx, &mut stderr_result, "stderr");
-
-        if status.is_none() {
-            match child.try_wait() {
-                Ok(Some(exited)) => status = Some(exited),
-                Ok(None) => {}
-                Err(error) => {
-                    wait_error = Some(error);
-                    break;
-                }
-            }
-        }
-
-        let reader_failed =
-            matches!(&stdout_result, Some(Err(_))) || matches!(&stderr_result, Some(Err(_)));
-        let finished = status.is_some() && stdout_result.is_some() && stderr_result.is_some();
-        if finished || reader_failed {
-            break;
-        }
-        if wait_expired(policy, started, &activity) {
-            timed_out = true;
-            break;
-        }
-        std::thread::sleep(POLL_INTERVAL);
-    }
-
-    let reader_failed =
-        matches!(&stdout_result, Some(Err(_))) || matches!(&stderr_result, Some(Err(_)));
-    if wait_error.is_some() || timed_out || reader_failed {
-        stop_child(&mut child, status);
-        drop(readers);
-        if let Some(error) = wait_error {
-            return Err(Error::Io(error));
-        }
-        if timed_out {
-            return Err(timeout_error(policy));
-        }
-        if let Some(Err(error)) = stdout_result {
-            return Err(Error::Io(error));
-        }
-        if let Some(Err(error)) = stderr_result {
-            return Err(Error::Io(error));
-        }
-        return Err(Error::Io(io::Error::other("yt-dlp reader stopped")));
-    }
-
-    let stdout = join_reader(
-        readers.stdout_handle,
-        stdout_result,
-        &readers.stdout_rx,
-        "stdout",
-    );
-    let stderr = join_reader(
-        readers.stderr_handle,
-        stderr_result,
-        &readers.stderr_rx,
-        "stderr",
-    );
-    let stdout = stdout?;
-    let (stderr, _outdated_segment) = stderr?;
-    let status = match status {
-        Some(status) => status,
-        None => child.wait()?,
-    };
+    let collected = collect_output(
+        child,
+        Some(readers.stdout),
+        Some(readers.stderr),
+        RunnerOptions {
+            started,
+            activity,
+            cancellation: || None,
+            wait_expired: |run_started: Instant, run_activity: &AtomicU64| {
+                wait_expired(policy, run_started, run_activity)
+            },
+            timeout_error: || timeout_error(policy),
+            labels: RunnerLabels {
+                stdout: StreamLabels {
+                    stopped: "yt-dlp stdout reader stopped",
+                    join: "yt-dlp stdout",
+                },
+                stderr: StreamLabels {
+                    stopped: "yt-dlp stderr reader stopped",
+                    join: "yt-dlp stderr",
+                },
+                fallback: "yt-dlp reader stopped",
+            },
+        },
+    )
+    .map_err(Error::Io)?;
+    let (stderr, _outdated_segment) = collected.stderr;
     Ok(ProcessOutput {
-        status,
-        stdout,
+        status: collected.status,
+        stdout: collected.stdout,
         stderr,
     })
 }
@@ -160,32 +117,21 @@ fn spawn_readers(
     stderr_mode: StderrMode,
 ) -> Result<ReaderHandles> {
     let stdout = take_pipe(child.stdout.take(), "stdout")?;
-    let (stdout_tx, stdout_rx) = mpsc::channel();
     let stdout_activity = Arc::clone(&activity);
-    let stdout_handle = std::thread::Builder::new()
-        .name("ytdlp-stdout".into())
-        .spawn(move || {
-            let result = read_stdout_capped(stdout, &stdout_activity, started);
-            let _ = stdout_tx.send(result);
-        })
-        .map_err(Error::Io)?;
+    let stdout_task = spawn_reader_task("ytdlp-stdout".to_owned(), move || {
+        read_stdout_capped(stdout, &stdout_activity, started)
+    })
+    .map_err(Error::Io)?;
 
     let stderr = take_pipe(child.stderr.take(), "stderr")?;
-
-    let (stderr_tx, stderr_rx) = mpsc::channel();
-    let stderr_handle = std::thread::Builder::new()
-        .name("ytdlp-stderr".into())
-        .spawn(move || {
-            let result = read_stderr(stderr, stderr_mode, &activity, started);
-            let _ = stderr_tx.send(Ok(result));
-        })
-        .map_err(Error::Io)?;
+    let stderr_task = spawn_reader_task("ytdlp-stderr".to_owned(), move || {
+        Ok(read_stderr(stderr, stderr_mode, &activity, started))
+    })
+    .map_err(Error::Io)?;
 
     Ok(ReaderHandles {
-        stdout_rx,
-        stderr_rx,
-        stdout_handle,
-        stderr_handle,
+        stdout: stdout_task,
+        stderr: stderr_task,
     })
 }
 
@@ -276,25 +222,6 @@ fn drain_stderr(
     pump.finish(sink)
 }
 
-fn poll_result<T>(
-    receiver: &Receiver<io::Result<T>>,
-    slot: &mut Option<io::Result<T>>,
-    name: &str,
-) {
-    if slot.is_some() {
-        return;
-    }
-    match receiver.try_recv() {
-        Ok(result) => *slot = Some(result),
-        Err(TryRecvError::Empty) => {}
-        Err(TryRecvError::Disconnected) => {
-            *slot = Some(Err(io::Error::other(format!(
-                "yt-dlp {name} reader stopped"
-            ))));
-        }
-    }
-}
-
 fn wait_expired(policy: WaitPolicy, started: Instant, activity: &AtomicU64) -> bool {
     match policy {
         WaitPolicy::Deadline(limit) => deadline_expired(started, limit),
@@ -302,31 +229,21 @@ fn wait_expired(policy: WaitPolicy, started: Instant, activity: &AtomicU64) -> b
     }
 }
 
-fn timeout_error(policy: WaitPolicy) -> Error {
+fn timeout_error(policy: WaitPolicy) -> io::Error {
     let message = match policy {
         WaitPolicy::Deadline(limit) => format!("yt-dlp timed out after {limit:?}"),
         WaitPolicy::Inactivity(limit) => format!("yt-dlp stalled: no output for {limit:?}"),
     };
-    Error::Io(io::Error::new(io::ErrorKind::TimedOut, message))
+    io::Error::new(io::ErrorKind::TimedOut, message)
 }
 
+#[cfg(test)]
 pub(super) fn join_reader<T>(
     handle: JoinHandle<()>,
     result: Option<io::Result<T>>,
     receiver: &Receiver<io::Result<T>>,
     name: &str,
 ) -> Result<T> {
-    if handle.join().is_err() {
-        return Err(Error::Io(io::Error::other(format!(
-            "yt-dlp {name} reader panicked"
-        ))));
-    }
-    let result = result.or_else(|| receiver.try_recv().ok());
-    match result {
-        Some(Ok(value)) => Ok(value),
-        Some(Err(error)) => Err(Error::Io(error)),
-        None => Err(Error::Io(io::Error::other(format!(
-            "yt-dlp {name} capture missing"
-        )))),
-    }
+    let label = format!("yt-dlp {name}");
+    join_reader_parts(handle, receiver, result, &label).map_err(Error::Io)
 }
