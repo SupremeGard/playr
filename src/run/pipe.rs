@@ -84,16 +84,20 @@ fn spawn_stderr_pump(
     mut pipe: std::process::ChildStderr,
 ) -> std::thread::JoinHandle<(Vec<u8>, Option<String>)> {
     std::thread::spawn(move || {
-        let err = std::io::stderr();
-        let mut sink = err.lock();
         let mut pump = StderrPump::default();
         let mut chunk = [0u8; 8192];
         loop {
             match pipe.read(&mut chunk) {
                 Ok(0) | Err(_) => break,
-                Ok(read) => pump.feed(&chunk[..read], &mut sink),
+                Ok(read) => {
+                    let err = std::io::stderr();
+                    let mut sink = err.lock();
+                    pump.feed(&chunk[..read], &mut sink);
+                }
             }
         }
+        let err = std::io::stderr();
+        let mut sink = err.lock();
         pump.finish(&mut sink)
     })
 }
