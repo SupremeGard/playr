@@ -247,7 +247,7 @@ fn parse_clock_ms(text: &str) -> Option<u64> {
         .checked_add(minutes)?
         .checked_mul(60)?
         .checked_add(seconds)?;
-    Some(seconds.checked_mul(1000)?.checked_add(millis)?)
+    seconds.checked_mul(1000)?.checked_add(millis)
 }
 
 fn parse_timing_line(line: &str) -> Option<(u64, u64)> {
