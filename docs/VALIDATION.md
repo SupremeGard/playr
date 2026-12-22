@@ -222,3 +222,38 @@ Not performed in this local matrix: GitHub Actions runner execution of the
 updated `vistora-package` workflow, release workflow, or macOS/Windows jobs;
 a clean-machine package install and playback smoke; and real-window,
 compositor, audio, GPU, or hardware capture. No claim is made for those runs.
+
+### 2026-12-22 - VISTORA integration test support dedup
+
+Branch `chore/maintainability-pass` at `38c12c1`, covering slices 7a
+(shared redesign UI HTTP mock server) and 7b (shared integration-test
+GPUI init, window creation, and env mutation helpers). Full 42-step local
+matrix repeated on this tree:
+
+- `cargo fmt --all -- --check`, `cargo metadata --locked --format-version 1`,
+  `git diff --check`, and workflow YAML parse for all four workflows - pass.
+- Root clippy `-D warnings` - pass in all four configurations; root tests -
+  593 library, 110 CLI, 7 doctests; no-default library 575, frontend-api
+  library 593, and combined no-default/frontend-api library 575 pass.
+- VISTORA clippy `-D warnings` - pass in all four feature configurations;
+  library tests - 1,239 default, 1,355 `vistora-tests`, 1,271
+  `native-player`, and 1,387 combined pass with 1 ignored each.
+- Headless UI suites `vistora_ui` (17.32s), `vistora_redesign_ui`
+  (175.93s), `vistora_player_fallback` (11.45s), `vistora_embedded_open`
+  (10.73s), and native-player `vistora_embedded_open` (11.12s) pass.
+- Root and playr-vistora rustdoc with `-D warnings` - pass.
+- `python3 scripts/check_architecture.py` - 624 files, 0 violations; guard
+  self-tests 40 pass.
+- `python3 scripts/size-budget.py` - 720 files, 3,817 functions, 3 baseline
+  function overrides; self-tests 27 pass.
+- `python3 scripts/test_packaging.py` - 39 pass;
+  `python3 scripts/test_installers.py` - 19 pass; Lua tests - 198 JSON
+  decoder assertions and 170 extension assertions;
+  `python3 scripts/test_playback_tools.py` - 16 pass;
+  `python3 scripts/generate_third_party_notices.py --check` - pass;
+  shell syntax checks, `verify-vistora-archive.py --help`, `cargo machete`,
+  and dependency-isolation check - pass.
+
+No real-window, compositor, audio, GPU, hardware, or GitHub Actions runner
+proof was captured for this entry; a clean-machine package install and
+playback smoke remain unrun.
