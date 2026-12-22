@@ -195,9 +195,11 @@ impl VistoraView {
             WatchlistChange::Remove(media.id.clone())
         } else {
             let item = WatchlistItem::from(media);
-            if visibility_service::watchlist_item_is_visible(&item, self.profiles_ctl.visibility) {
-                self.watchlist_ctl.insert_item(item.clone());
+            if !visibility_service::watchlist_item_is_visible(&item, self.profiles_ctl.visibility) {
+                cx.notify();
+                return;
             }
+            self.watchlist_ctl.insert_item(item.clone());
             WatchlistChange::Add(item)
         };
         self.schedule_state_write(

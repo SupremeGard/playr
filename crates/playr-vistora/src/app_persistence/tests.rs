@@ -11,7 +11,7 @@ use crate::pages::settings::ProfileAction;
 use crate::services::playback_service;
 use crate::services::profile::settings_service;
 use crate::services::profile_service::{self, Avatar};
-use crate::services::{MediaKind, MediaRef, history_service};
+use crate::services::{MediaKind, MediaRef, history_service, watchlist_service};
 use crate::state::player_ui_state::PlayerUiState;
 
 fn live_media() -> MediaRef {
@@ -192,6 +192,36 @@ fn watchlist_write_failure_reports_error_status(cx: &mut TestAppContext) {
             .expect("watchlist failure uses the persistence error prefix");
         assert!(!detail.is_empty(), "watchlist failure includes detail");
     });
+}
+
+#[cfg(feature = "vistora-tests")]
+#[gpui_kit::test]
+fn hidden_watchlist_toggle_is_refused_without_persisting_or_false_status(cx: &mut TestAppContext) {
+    let harness = open_shell(cx);
+    let root = harness.state_root().to_path_buf();
+    let hidden = MediaRef {
+        title: "Hot.Porn.Stars.XXX.2023 1080p".to_string(),
+        ..live_media()
+    };
+    cx.update(|cx| {
+        harness.view.update(cx, |view, cx| {
+            view.toggle_watchlist(&hidden, cx);
+        });
+    });
+    cx.run_until_parked();
+    cx.update(|cx| {
+        let view = harness.view.read(cx);
+        assert!(view.watchlist_ctl.watchlist.is_empty());
+        assert!(
+            view.status
+                .as_ref()
+                .is_none_or(|status| !status.text.contains("Removed")),
+            "hidden add must not report removal"
+        );
+    });
+    let ctx = profile_ctx(&root);
+    assert!(watchlist_service::list(&ctx).is_empty());
+    assert!(!root.join("playr").join("vistora-watchlist.json").exists());
 }
 
 #[cfg(feature = "vistora-tests")]
