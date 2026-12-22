@@ -3,15 +3,14 @@ use std::time::Instant;
 use gpui_kit::{Context, Window};
 
 use super::super::app::VistoraView;
-use super::super::app_helpers::{
-    PlayerKeyAction, chrome_visible, navigation_away_should_close_player, player_key_action,
-};
+use super::super::app_helpers::{PlayerKeyAction, chrome_visible, player_key_action};
 use super::super::navigation::{
     Page, PlayerBack, PlayerCycleSpeed, PlayerFullscreen, PlayerMute, PlayerNextEpisode,
     PlayerPrevEpisode, PlayerSeekBack, PlayerSeekForward, PlayerToggle, PlayerVolumeDown,
     PlayerVolumeUp, Quit,
 };
 use super::super::state::player_ui_state::{PlayerCommand, percent_seek_target, volume_after_step};
+use super::navigation::TransitionFocus;
 
 impl VistoraView {
     pub(crate) fn on_quit(&mut self, _: &Quit, _window: &mut Window, cx: &mut Context<Self>) {
@@ -216,23 +215,7 @@ impl VistoraView {
     }
 
     pub(crate) fn focus_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.profiles_ctl.pin_locked() {
-            return;
-        }
-        if navigation_away_should_close_player(self.player_ctl.backend.is_mounted(), Page::Search) {
-            self.close_player(cx);
-        }
-        let page_changed = self.page != Page::Search;
-        self.navigation.clear();
-        if page_changed {
-            self.reset_page_scroll();
-        }
-        self.page = Page::Search;
-        self.palette_ctl.close_notifications();
-        self.palette_ctl.close_profile_menu();
-        let handle = gpui_kit::Focusable::focus_handle(self.search_ctl.input.read(cx), cx);
-        handle.focus(window, cx);
-        cx.notify();
+        self.transition_to_page(Page::Search, TransitionFocus::SearchInput, window, cx);
     }
 
     pub(crate) fn focus_header_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {

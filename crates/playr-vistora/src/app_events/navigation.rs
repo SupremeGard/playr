@@ -6,10 +6,26 @@ use super::super::navigation::Page;
 use super::super::state::details_state::EpisodesState;
 use super::super::state::navigation_state::NavEntry;
 
+#[derive(Clone, Copy, Debug)]
+pub(super) enum TransitionFocus {
+    Shell,
+    SearchInput,
+}
+
 impl VistoraView {
     pub(crate) fn navigate_to_page(
         &mut self,
         page: Page,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.transition_to_page(page, TransitionFocus::Shell, window, cx);
+    }
+
+    pub(super) fn transition_to_page(
+        &mut self,
+        page: Page,
+        focus: TransitionFocus,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -27,7 +43,13 @@ impl VistoraView {
         self.page = page;
         self.palette_ctl.close_notifications();
         self.palette_ctl.close_profile_menu();
-        self.focus.focus(window, cx);
+        match focus {
+            TransitionFocus::Shell => self.focus.focus(window, cx),
+            TransitionFocus::SearchInput => {
+                let handle = gpui_kit::Focusable::focus_handle(self.search_ctl.input.read(cx), cx);
+                handle.focus(window, cx);
+            }
+        }
         cx.notify();
     }
 
