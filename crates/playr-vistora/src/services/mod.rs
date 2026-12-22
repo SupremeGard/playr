@@ -42,6 +42,7 @@ pub(crate) use playback::remux_service;
 pub(crate) use playback::stream_format_service;
 pub(crate) use playback::subtitle_service;
 pub use profile::profile_service;
+pub(crate) use profile::profile_snapshot;
 pub(crate) use profile::settings_service;
 pub(crate) use profile::state_lock;
 pub(crate) use profile::storage_service;

@@ -5,11 +5,12 @@ use super::super::app_helpers::storage_clear_message;
 use super::super::pages;
 use super::super::persistence::FlushMode;
 use super::super::services::error::ServiceError;
+use super::super::services::profile_snapshot::{self, ProfileSnapshot};
 use super::super::services::settings_service::{self, UserSettings};
 use super::super::services::storage_service;
 use super::super::services::{
-    ProfileContext, collections_service, command_palette, metadata_service, profile_service,
-    ratings_service, search_recents, visibility_service, watchlist_service,
+    ProfileContext, collections_service, metadata_service, profile_service, ratings_service,
+    visibility_service, watchlist_service,
 };
 
 struct ImportedState {
@@ -124,20 +125,18 @@ fn collect_imported_state(
     };
     if let Some(ctx) = reload.ctx.as_ref() {
         let root = ctx.state_root();
-        state.recents = Some(search_recents::list(ctx));
-        state.recent_commands = Some(command_palette::list(ctx));
-        state.watchlist = Some(visibility_service::visible_watchlist_items(
-            watchlist_service::list(ctx),
-            reload.visibility,
-        ));
-        state.collections = Some(visibility_service::visible_collections(
-            collections_service::list(ctx),
-            reload.visibility,
-        ));
-        state.ratings = Some(visibility_service::visible_rating_items(
-            ratings_service::list(ctx),
-            reload.visibility,
-        ));
+        let ProfileSnapshot {
+            recents,
+            recent_commands,
+            watchlist,
+            collections,
+            ratings,
+        } = profile_snapshot::load(ctx, reload.visibility);
+        state.recents = Some(recents);
+        state.recent_commands = Some(recent_commands);
+        state.watchlist = Some(watchlist);
+        state.collections = Some(collections);
+        state.ratings = Some(ratings);
         state.current_profile = Some(
             profile_service::load(root, &reload.active_slug)
                 .unwrap_or_else(|_| profile_service::Profile::new(&reload.active_slug)),

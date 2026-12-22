@@ -3,23 +3,16 @@ use std::time::Instant;
 use gpui_kit::{AppContext as _, Context, Window};
 
 use super::super::app::VistoraView;
-use super::super::services::command_palette as palette_service;
 use super::super::services::profile_service::{self, PinVerify};
+use super::super::services::profile_snapshot::{self, ProfileSnapshot};
 use super::super::services::settings_service::{self, UserSettings};
-use super::super::services::{
-    ProfileContext, collections_service, ratings_service, search_recents, visibility_service,
-    watchlist_service,
-};
+use super::super::services::{ProfileContext, visibility_service};
 use super::super::state::profiles_state::PinSubmitGate;
 
 struct PinUnlockLoad {
     settings: UserSettings,
     profile_ctx: ProfileContext,
-    recents: Vec<String>,
-    recent_commands: Vec<String>,
-    watchlist: Vec<watchlist_service::WatchlistItem>,
-    ratings: Vec<ratings_service::RatingItem>,
-    collections: Vec<collections_service::Collection>,
+    lists: ProfileSnapshot,
 }
 
 fn load_pin_unlock_state(
@@ -30,26 +23,11 @@ fn load_pin_unlock_state(
     let slug = profile_service::parse_profile_slug(Some(&settings.profile));
     let profile_ctx =
         ProfileContext::with_state_root(slug, state_root.map(std::path::Path::to_path_buf));
-    let recents = search_recents::list(&profile_ctx);
-    let recent_commands = palette_service::list(&profile_ctx);
-    let watchlist = visibility_service::visible_watchlist_items(
-        watchlist_service::list(&profile_ctx),
-        visibility,
-    );
-    let ratings =
-        visibility_service::visible_rating_items(ratings_service::list(&profile_ctx), visibility);
-    let collections = visibility_service::visible_collections(
-        collections_service::list(&profile_ctx),
-        visibility,
-    );
+    let lists = profile_snapshot::load(&profile_ctx, visibility);
     Ok(PinUnlockLoad {
         settings,
         profile_ctx,
-        recents,
-        recent_commands,
-        watchlist,
-        ratings,
-        collections,
+        lists,
     })
 }
 
@@ -170,12 +148,15 @@ impl VistoraView {
         let PinUnlockLoad {
             settings,
             profile_ctx,
+            lists,
+        } = unlock;
+        let ProfileSnapshot {
             recents,
             recent_commands,
             watchlist,
-            ratings,
             collections,
-        } = unlock;
+            ratings,
+        } = lists;
         self.settings_ctl.settings = settings;
         self.profiles_ctl.profile_ctx = Some(profile_ctx);
         self.seed_settings_inputs(window, cx);

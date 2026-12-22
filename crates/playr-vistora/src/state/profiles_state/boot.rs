@@ -1,8 +1,7 @@
 use super::{
     BootPlan, PinGateState, PinStatus, PinThrottle, Profile, ProfileContext, ProfileList,
-    ProfilesState, Result, ServiceError, StateLockError, StateLockGuard, UserSettings,
-    collections_service, command_palette, gated, profile_service, ratings_service, search_recents,
-    settings_service, visibility_service, watchlist_service,
+    ProfileSnapshot, ProfilesState, Result, ServiceError, StateLockError, StateLockGuard,
+    UserSettings, gated, profile_service, profile_snapshot, settings_service, visibility_service,
 };
 
 impl ProfilesState {
@@ -92,16 +91,14 @@ impl ProfilesState {
             settings
         };
         let blocked = profile_boot_error.is_some() || pin_locked;
-        let initial_recents = gated(blocked, profile_ctx.as_ref(), search_recents::list);
-        let initial_recent_commands = gated(blocked, profile_ctx.as_ref(), command_palette::list);
-        let initial_watchlist = gated(blocked, profile_ctx.as_ref(), |ctx| {
-            visibility_service::visible_watchlist_items(watchlist_service::list(ctx), visibility)
-        });
-        let initial_collections = gated(blocked, profile_ctx.as_ref(), |ctx| {
-            visibility_service::visible_collections(collections_service::list(ctx), visibility)
-        });
-        let initial_ratings = gated(blocked, profile_ctx.as_ref(), |ctx| {
-            visibility_service::visible_rating_items(ratings_service::list(ctx), visibility)
+        let ProfileSnapshot {
+            recents: initial_recents,
+            recent_commands: initial_recent_commands,
+            watchlist: initial_watchlist,
+            collections: initial_collections,
+            ratings: initial_ratings,
+        } = gated(blocked, profile_ctx.as_ref(), |ctx| {
+            profile_snapshot::load(ctx, visibility)
         });
         BootPlan {
             settings,

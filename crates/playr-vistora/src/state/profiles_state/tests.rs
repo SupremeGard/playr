@@ -2,6 +2,7 @@ use std::cell::Cell;
 
 use super::super::super::services::StateHomeGuard;
 use super::super::super::services::error::ServiceError;
+use super::super::super::services::search_recents;
 use super::*;
 
 fn profile_with_status(slug: &str, pin_status: PinStatus) -> Profile {

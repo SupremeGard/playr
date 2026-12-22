@@ -4,18 +4,17 @@ use gpui_kit::Entity;
 use gpui_kit::component::input::InputState;
 
 use super::super::services::ProfileContext;
-use super::super::services::collections_service::{self, Collection};
-use super::super::services::command_palette;
+use super::super::services::collections_service::Collection;
 use super::super::services::error::{Result, ServiceError};
 use super::super::services::profile_service::{
     self, Avatar, PinStatus, PinThrottle, PinVerify, Profile, ProfileList,
 };
-use super::super::services::ratings_service::{self, RatingItem};
-use super::super::services::search_recents;
+use super::super::services::profile_snapshot::{self, ProfileSnapshot};
+use super::super::services::ratings_service::RatingItem;
 use super::super::services::settings_service::{self, UserSettings};
 use super::super::services::state_lock::{StateLockError, StateLockGuard};
 use super::super::services::visibility_service;
-use super::super::services::watchlist_service::{self, WatchlistItem};
+use super::super::services::watchlist_service::WatchlistItem;
 
 mod boot;
 mod pin;
