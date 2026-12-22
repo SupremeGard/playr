@@ -84,7 +84,15 @@ impl VistoraView {
         load_more: bool,
         cx: &mut Context<Self>,
     ) {
-        let ctx = self.profile_ctx().cloned();
+        let Some(ctx) = self.profile_ctx().cloned() else {
+            if matches!(
+                self.explore_ctl.begin_remote_fetch(false, load_more),
+                FetchGate::NoKey
+            ) {
+                cx.notify();
+            }
+            return;
+        };
         let has_key = self.has_tmdb_key_snapshot();
         let (generation, reset) = match self.explore_ctl.begin_remote_fetch(has_key, load_more) {
             FetchGate::NotRemote => return,
@@ -97,9 +105,6 @@ impl VistoraView {
         if reset {
             self.library_ctl.bump_pool_rev();
         }
-        let Some(ctx) = ctx else {
-            return;
-        };
         let source = self.explore_ctl.explore_source;
         let media_types = source.tmdb_media_types(self.explore_ctl.catalog_filters.kind);
         let visibility = self.profiles_ctl.visibility;
