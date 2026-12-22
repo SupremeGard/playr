@@ -306,8 +306,10 @@ python3 scripts/test_packaging.py
 python3 scripts/test_playback_tools.py
 ```
 
-CI also rejects GUI, window, or webview crates in the root package dependency
-graph with `cargo tree --locked --workspace --exclude playr-vistora --edges normal --prefix none --format '{p}'`.
+CI rejects GUI, window, or webview crates anywhere in the root package dependency
+graph, including dev and build edges. The rejection check starts from
+`cargo tree --locked --workspace --exclude playr-vistora --edges all --prefix none --format '{p}'`
+and fails if any layer matches a forbidden crate prefix.
 
 CI runs Linux checks (including root dependency isolation), MSRV checks, Windows library tests, a root-package macOS clippy and library-test job, Linux VISTORA feature combinations including `native-player,vistora-tests`, and headless UI suites under Xvfb. The separate `vistora-package` workflow builds release archives. Loop 30's full matrix counts and real-window evidence (dated 2026-12-22) are recorded in `docs/maintainability-plan.md`; the current validation baseline and recording rules live in `docs/VALIDATION.md`. See `CONTRIBUTING.md` for contributor ground rules.
 
@@ -333,7 +335,7 @@ Known packaging limits: VISTORA artifacts are unsigned bare `.tar.gz` or `.zip` 
 - **VPN gate scope:** the gate checks interface names and active routes, but player sessions are checked at startup, and `--allow-no-vpn` leaves magnet traffic unprotected. BEP-52 v2-only magnets are unsupported.
 - **Remote size policy:** the 30 GiB cap is enforced from advertised sizes and metadata probes; unknown-size direct `.mp4` playback and remote length changes after preflight remain edge cases.
 - **VISTORA WebView:** Linux requires X11/XWayland for the WebView player; unsupported containers and codecs rely on explicit external-player fallback. Progressive HDR and 4K software decode can be CPU-heavy and may start with a brief black frame while first fragments arrive. Some pages outside the redesigned shell keep legacy styling.
-- **VISTORA native player:** Linux only and opt-in. Wayland uses EGL/libmpv OpenGL zero-copy surface presentation with hardware decode; EGL/libwayland-egl must be installed and full GPU setup failures fall back to software at creation. X11-only desktops still use the SW texture path and show the large-window latency residual. macOS and Windows native backends need platform-specific presentation work and real hardware proof. On a narrow tiled window the full command palette can cover or squeeze the video area.
+- **VISTORA native player:** Linux only and opt-in. Wayland uses EGL/libmpv OpenGL zero-copy surface presentation with hardware decode; EGL/libwayland-egl must be installed and full GPU setup failures fall back to software at creation. X11-only desktops still use the SW texture path and show the large-window latency residual. macOS and Windows native backends need platform-specific presentation work and real hardware proof.
 - **Profiles:** PINs lock the UI only; JSON state is not encrypted and filesystem access can bypass the lock. Throttling is in memory. TMDB keys are stored in owner-only settings.
 - **Playback pipeline:** VLC position capture uses VLC 3 oldrc and is Unix-only; `--pipe` cannot seek; remux seeks restart ffmpeg; only dedicated NVIDIA GPU 0 is probed for NVENC.
 - **QA scope:** headless UI tests mock WebViews and backends. Real compositor, audio, and hardware behavior is verified through local evidence logs referenced from `docs/libmpv-gpui-spike.md` and the historical `docs/maintainability-plan.md`, not all as CI gates; current recording rules are in `docs/VALIDATION.md`.

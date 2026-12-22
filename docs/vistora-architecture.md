@@ -1362,10 +1362,11 @@ decoder is written; the routes were evaluated as follows:
   `libmpv.so.2` line in native ldd; Loop 25 added canonical Apache-2.0,
   Fraunces OFL, and Manrope OFL texts under `licenses/` and packages the
   existing hls.js license as `licenses/hls.js-LICENSE.txt` in every archive,
-  with verifier content checks (31 packaging tests). Loop 27 added
-  `scripts/generate_third_party_notices.py`, which generates the 1,033-row
-  transitive crate table in `THIRD_PARTY_NOTICES.md` from `cargo metadata`
-  and fails CI on drift. Full license text files for transitive SPDX
+  with verifier content checks (33 packaging tests). Loop 27 added
+  `scripts/generate_third_party_notices.py`, which generates the 1,061-row
+  transitive crate table in `THIRD_PARTY_NOTICES.md` from
+  `cargo metadata --locked --all-features --format-version 1` and fails CI on
+  drift. Full license text files for transitive SPDX
   families, native libmpv/FFmpeg release-specific terms, a remote Actions
   run, and macOS/Windows native builds remain open. Loop 23 removed the per-frame software copy and
   alpha pass from the native render handoff: `RenderBuffer` is now a safe

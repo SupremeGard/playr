@@ -146,7 +146,7 @@ def _decode_text(data: bytes) -> str:
     return data.decode("utf-8", errors="replace")
 
 
-def _required_members(stem: str, channel: str, platform: str) -> list[str]:
+def _required_members(stem: str, platform: str) -> list[str]:
     binary = "vistora.exe" if platform == "windows" else "vistora"
     relative = [
         binary,
@@ -229,7 +229,7 @@ def validate_contents(
     if not members:
         errors.append("archive contains no members")
 
-    for required in _required_members(stem, channel, platform):
+    for required in _required_members(stem, platform):
         if required not in regular_paths:
             errors.append(f"missing required member: {required}")
 

@@ -8,7 +8,7 @@ run. Do not record a check you did not run.
 
 - Rust 1.100 or newer (workspace `rust-version = "1.100"`, edition 2024)
   with the `rustfmt` and `clippy` components.
-- Python 3 for the repository scripts.
+- Python 3.11 or newer for the repository scripts (stdlib `tomllib`).
 - `ffmpeg` and `ffprobe` for remux and playback fixture tests.
 - `yt-dlp` for live web resolution, and `vlc` (VLC 3 oldrc) or `mpv` for
   external playback.
@@ -70,15 +70,18 @@ python3 scripts/generate_third_party_notices.py --check
 cargo deny --workspace --all-features check
 cargo machete
 cargo tree --duplicates
-cargo tree --locked --workspace --exclude playr-vistora --edges normal --prefix none --format '{p}'
+! cargo tree --locked --workspace --exclude playr-vistora --edges all --prefix none --format '{p}' \
+  | grep -E '^(gpui|wry|webkit2gtk|gtk|gdk|javascriptcore-rs|soup3|wayland|raw-window-handle|winit|tao|x11|xkbcommon|wgpu|naga|ash|glow|glutin|blade|metal|objc|cocoa|core-foundation|core-graphics|core-text|quartz|accesskit|ashpd)'
 sh -n scripts/install.sh
 sh -n packaging/vlc/install.sh
 lua5.4 packaging/vlc/test_json.lua
 lua5.4 packaging/vlc/test_extension.lua
 ```
 
-CI fails the root-package `cargo tree` check if a GUI, window, or webview
-crate appears outside `playr-vistora`.
+The `! ... | grep` check fails CI if a GUI, window, or webview crate appears
+anywhere in the root package graph, including dev and build edges. Plain
+`cargo tree` always exits 0, so it only lists the graph and is not the gate by
+itself.
 
 ## Reproducible media and probe helpers
 
@@ -115,3 +118,36 @@ Working tree on branch `chore/maintainability-pass`, after commit
 Pending/not yet recorded in this pass: the full cargo clippy/test/rustdoc
 matrix and the headless UI suites. No real-window, compositor, audio, GPU,
 or hardware proof was captured for this entry.
+
+### 2026-12-22 - maintainability pass final matrix
+
+Branch `chore/maintainability-pass` after `cc500fd`, plus final documentation
+and guard fixes:
+
+- `cargo fmt --all -- --check` - pass.
+- Root clippy `-D warnings` - pass for default, no-default library,
+  frontend-api, and no-default plus frontend-api configurations.
+- Root tests - 593 library, 110 CLI, and 7 doctest tests pass; no-default
+  library, frontend-api library, and combined no-default plus frontend-api
+  library runs also pass.
+- VISTORA clippy `-D warnings` - pass for default, `vistora-tests`,
+  `native-player`, and `native-player,vistora-tests`; corresponding library
+  runs pass with 1,239 / 1,355 / 1,271 / 1,387 tests and 1 ignored each.
+- Headless UI integration suites `vistora_ui`, `vistora_redesign_ui`,
+  `vistora_player_fallback`, `vistora_embedded_open`, and the native-player
+  `vistora_embedded_open` run all pass.
+- Rustdoc with `-D warnings` - pass for root and playr-vistora.
+- `python3 scripts/check_architecture.py` - 623 files, 0 violations;
+  guard self-tests 34 pass.
+- `python3 scripts/size-budget.py` - 717 files, 3,813 functions; self-tests
+  27 pass.
+- `python3 scripts/test_packaging.py` - 33 pass;
+  `python3 scripts/generate_third_party_notices.py --check` - pass;
+  `python3 scripts/test_playback_tools.py` - 16 pass; `cargo machete` - pass.
+- Root dependency-isolation `cargo tree --edges all` check - no forbidden GUI
+  crates.
+
+Not performed in this local matrix: GitHub Actions macOS runner execution of
+the new `macos` job and Linux `native-player,vistora-tests` UI step, a clean
+machine package install and playback smoke, and real-window, compositor,
+audio, GPU, or hardware capture. No claim is made for those runs.

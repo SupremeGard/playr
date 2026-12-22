@@ -36,7 +36,7 @@ jobs:
 
       - name: Dependency isolation (root package has no GUI crates)
         run: |
-          tree="$(cargo tree --locked --workspace --exclude playr-vistora --edges normal --prefix none --format '{p}')"
+          tree="$(cargo tree --locked --workspace --exclude playr-vistora --edges all --prefix none --format '{p}')"
           leaked="$(printf '%s\n' "$tree" | grep -E '^(gpui|wry|webkit2gtk|gtk|gdk|javascriptcore-rs|soup3|wayland|raw-window-handle|winit|tao|x11|xkbcommon|wgpu|naga|ash|glow|glutin|blade|metal|objc|cocoa|core-foundation|core-graphics|core-text|quartz|accesskit|ashpd)' || true)"
           if [ -n "$leaked" ]; then
             echo "GUI, window, or webview crates leaked into the root package dependency graph:" >&2
