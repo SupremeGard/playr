@@ -211,7 +211,7 @@ fn hidden_watchlist_toggle_is_refused_without_persisting_or_false_status(cx: &mu
     cx.run_until_parked();
     cx.update(|cx| {
         let view = harness.view.read(cx);
-        assert!(view.watchlist_ctl.watchlist.is_empty());
+        assert_eq!(view.watchlist_ctl.watchlist, Vec::new());
         assert!(
             view.status
                 .as_ref()
@@ -220,7 +220,7 @@ fn hidden_watchlist_toggle_is_refused_without_persisting_or_false_status(cx: &mu
         );
     });
     let ctx = profile_ctx(&root);
-    assert!(watchlist_service::list(&ctx).is_empty());
+    assert_eq!(watchlist_service::list(&ctx), Vec::new());
     assert!(!root.join("playr").join("vistora-watchlist.json").exists());
 }
 
