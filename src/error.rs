@@ -431,16 +431,16 @@ impl From<crate::state_lock::StateLockError> for Error {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ErrorClass {
+    Usage,
+    Unsupported,
+    Runtime,
+}
+
 impl Error {
-    /// Process exit code for this error.
-    ///
-    /// `0` is success, `1` a runtime failure, `2` bad usage, and `3` an
-    /// unsupported target with nothing verified to play ([`Error::Unsupported`],
-    /// [`Error::NoMatch`], [`Error::SeriesFinished`],
-    /// [`Error::NoVerifiedNextEpisode`], [`Error::ModerationBlocked`]).
-    /// Scripts can branch on these without parsing messages.
-    pub fn exit_code(&self) -> ExitCode {
-        let code = match self {
+    const fn class(&self) -> ErrorClass {
+        match self {
             Self::EmptyPlayer
             | Self::NothingToPlay
             | Self::MagnetFlagsUnsupported
@@ -452,13 +452,54 @@ impl Error {
             | Self::TorrentVpnDown { .. }
             | Self::TorrentVpnNotRouted { .. }
             | Self::BackupInvalid { .. }
-            | Self::InvalidHeight { .. } => EXIT_USAGE,
+            | Self::InvalidHeight { .. } => ErrorClass::Usage,
             Self::Unsupported { .. }
             | Self::NoMatch(_)
             | Self::SeriesFinished { .. }
             | Self::NoVerifiedNextEpisode { .. }
-            | Self::ModerationBlocked { .. } => EXIT_UNSUPPORTED,
-            _ => EXIT_FAILURE,
+            | Self::ModerationBlocked { .. } => ErrorClass::Unsupported,
+            Self::PlayerMissing(_)
+            | Self::YtDlpMissing
+            | Self::YtDlpFailed { .. }
+            | Self::YtDlpNoUrl
+            | Self::YtDlpFormatsFailed
+            | Self::YtDlpDownloadFailed
+            | Self::YtDlpStreamCapture
+            | Self::SearchNoResultList
+            | Self::NoMagnetOnPage { .. }
+            | Self::SearchNoFileList { .. }
+            | Self::SearchRequestFailed { .. }
+            | Self::SearchJson { .. }
+            | Self::InvalidMagnet { .. }
+            | Self::TorrentMetadataTimeout
+            | Self::TorrentNoPlayableFile
+            | Self::RemoteVideoTooLarge { .. }
+            | Self::InsufficientDiskSpace { .. }
+            | Self::TorrentFileNotFound { .. }
+            | Self::TorrentFailed { .. }
+            | Self::EmbeddedTorrentDisabled
+            | Self::PlayerFailed { .. }
+            | Self::MissingOutput
+            | Self::ToolDownloadFailed { .. }
+            | Self::ToolChecksumMismatch { .. }
+            | Self::TempDir { .. }
+            | Self::StateInUse { .. }
+            | Self::Io(_) => ErrorClass::Runtime,
+        }
+    }
+
+    /// Process exit code for this error.
+    ///
+    /// `0` is success, `1` a runtime failure, `2` bad usage, and `3` an
+    /// unsupported target with nothing verified to play ([`Error::Unsupported`],
+    /// [`Error::NoMatch`], [`Error::SeriesFinished`],
+    /// [`Error::NoVerifiedNextEpisode`], [`Error::ModerationBlocked`]).
+    /// Scripts can branch on these without parsing messages.
+    pub fn exit_code(&self) -> ExitCode {
+        let code = match self.class() {
+            ErrorClass::Usage => EXIT_USAGE,
+            ErrorClass::Unsupported => EXIT_UNSUPPORTED,
+            ErrorClass::Runtime => EXIT_FAILURE,
         };
         ExitCode::from(code)
     }
@@ -467,21 +508,7 @@ impl Error {
     /// not a failure of the copy/tool being tried.
     #[must_use]
     pub(crate) const fn is_usage(&self) -> bool {
-        matches!(
-            self,
-            Self::EmptyPlayer
-                | Self::NothingToPlay
-                | Self::MagnetFlagsUnsupported
-                | Self::InvalidPick { .. }
-                | Self::PickOutOfRange { .. }
-                | Self::SubtitlePickOutOfRange { .. }
-                | Self::StreamNeedsMerge
-                | Self::NoWatchHistory
-                | Self::TorrentVpnDown { .. }
-                | Self::TorrentVpnNotRouted { .. }
-                | Self::BackupInvalid { .. }
-                | Self::InvalidHeight { .. }
-        )
+        matches!(self.class(), ErrorClass::Usage)
     }
 }
 

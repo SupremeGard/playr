@@ -99,6 +99,7 @@ pub(super) fn find_tool_binary(root: &Path, tool: Tool) -> Option<PathBuf> {
     candidates.into_iter().next()
 }
 
+#[cfg(test)]
 pub(crate) fn install_from_archive(archive_path: &Path, tool: Tool, dir: &Path) -> Result<PathBuf> {
     let platform = Platform::current();
     let spec = spec(tool, platform).ok_or_else(|| no_pinned_build_error(tool, platform))?;
@@ -234,7 +235,7 @@ pub(crate) fn install_from_file(tool: Tool, src: &Path, dir: &Path) -> Result<Pa
     let platform = Platform::current();
     let spec = spec(tool, platform).ok_or_else(|| no_pinned_build_error(tool, platform))?;
     if spec.kind == InstallKind::Archive {
-        return install_from_archive(src, tool, dir);
+        return install_from_archive_with_spec(src, tool, dir, &spec);
     }
     fs::create_dir_all(dir)?;
     let dest = dir.join(installed_file_name(tool, platform.os));

@@ -104,6 +104,92 @@ fn asset_names_per_platform() {
 }
 
 #[test]
+fn pinned_assets_pair_file_name_and_sha256() {
+    let _env = lock_spec_env();
+    let cases = [
+        (
+            Tool::YtDlp,
+            platform("linux", "x86_64"),
+            "yt-dlp_linux",
+            "babeaad74de6d6457ea026b3934fff8de57e0d65a353d93895957af07c427046",
+        ),
+        (
+            Tool::YtDlp,
+            platform("linux", "aarch64"),
+            "yt-dlp_linux_aarch64",
+            "08f4e51c5b8ed97db1a9ee4b0a30d4865472223f8ebb8684dc343f726e2cac31",
+        ),
+        (
+            Tool::YtDlp,
+            platform("macos", "x86_64"),
+            "yt-dlp_macos",
+            "4cc85940e10e5d7f8705d1461dba87fda6d9f703fc3ea3de978349c4492c1417",
+        ),
+        (
+            Tool::YtDlp,
+            platform("macos", "aarch64"),
+            "yt-dlp_macos",
+            "4cc85940e10e5d7f8705d1461dba87fda6d9f703fc3ea3de978349c4492c1417",
+        ),
+        (
+            Tool::YtDlp,
+            platform("windows", "x86_64"),
+            "yt-dlp.exe",
+            "ac8abef21e2c2a6a341cff7969b05497aad40390b22beb5ab1bd1cdcf8792df5",
+        ),
+        (
+            Tool::YtDlp,
+            platform("windows", "aarch64"),
+            "yt-dlp_arm64.exe",
+            "c573b573e0a12d6889ab9c39a96377026cfb31b50503499f9793cca69c0f6c82",
+        ),
+        (
+            Tool::Ffmpeg,
+            platform("linux", "x86_64"),
+            "ffmpeg-n8.1.4-18-g22b33bc196-linux64-gpl-8.1.tar.xz",
+            "9077fa82c2d54c6322c0d094ae4a174efd423e87acebe8653fe5e8de989f0911",
+        ),
+        (
+            Tool::Ffmpeg,
+            platform("linux", "aarch64"),
+            "ffmpeg-n8.1.4-18-g22b33bc196-linuxarm64-gpl-8.1.tar.xz",
+            "e4fb0162dbc3bd83d10decb92813373599fef93e47e65038ef6fefa10f53c3fd",
+        ),
+        (
+            Tool::Ffmpeg,
+            platform("windows", "x86_64"),
+            "ffmpeg-n8.1.4-18-g22b33bc196-win64-gpl-8.1.zip",
+            "a225e9a7a1e51cf153ee24190fc128853c6c989874fb04d30cff130072291e3d",
+        ),
+        (
+            Tool::Ffmpeg,
+            platform("macos", "aarch64"),
+            "ffmpeg-macos-arm64.zip",
+            "1f66e9a690a7f1c9e60b012379f8869c11818d1797f45b21dbb2f2564ba61ae1",
+        ),
+        (
+            Tool::Ffmpeg,
+            platform("macos", "x86_64"),
+            "ffmpeg-macos-x86_64.zip",
+            "35b3d82cccc2c1d644d49d15f5e57eb913a08ef68f798042c90eecec62c51f1e",
+        ),
+    ];
+    for (tool, target, file_name, sha256) in cases {
+        let asset = pinned_asset(tool, target).expect("pinned asset descriptor");
+        assert_eq!(asset.file_name, file_name, "{tool:?} on {target:?}");
+        assert_eq!(asset.sha256, sha256, "{tool:?} on {target:?}");
+        let resolved = spec(tool, target).expect("spec from pinned asset");
+        assert_eq!(
+            resolved.file_name, asset.file_name,
+            "{tool:?} on {target:?}"
+        );
+        assert_eq!(resolved.sha256, asset.sha256, "{tool:?} on {target:?}");
+    }
+    assert!(pinned_asset(Tool::YtDlp, platform("freebsd", "x86_64")).is_none());
+    assert!(pinned_asset(Tool::Ffmpeg, platform("windows", "aarch64")).is_none());
+}
+
+#[test]
 fn installed_names_per_os() {
     assert_eq!(installed_file_name(Tool::YtDlp, "linux"), "yt-dlp");
     assert_eq!(installed_file_name(Tool::YtDlp, "macos"), "yt-dlp");

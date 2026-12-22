@@ -26,7 +26,9 @@ pub(crate) use provision::provision_in;
 #[cfg(test)]
 pub(crate) use spec::spec;
 #[cfg(test)]
-pub(crate) use types::{InstallKind, Platform, ToolSpec, asset_file_name, installed_file_name};
+pub(crate) use types::{
+    InstallKind, Platform, ToolSpec, asset_file_name, installed_file_name, pinned_asset,
+};
 
 #[cfg(test)]
 use archive::{

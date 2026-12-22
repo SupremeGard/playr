@@ -21,6 +21,155 @@ fn search_json_keeps_the_parse_error_as_source() {
 }
 
 #[cfg(test)]
+mod classification {
+    use super::*;
+
+    fn assert_classified(error: &Error, class: ErrorClass) {
+        let code = match class {
+            ErrorClass::Usage => EXIT_USAGE,
+            ErrorClass::Unsupported => EXIT_UNSUPPORTED,
+            ErrorClass::Runtime => EXIT_FAILURE,
+        };
+        assert_eq!(error.exit_code(), ExitCode::from(code), "{error:?}");
+        assert_eq!(error.is_usage(), class == ErrorClass::Usage, "{error:?}");
+    }
+
+    #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "exhaustive classification pin over every Error variant"
+    )]
+    fn every_variant_maps_to_its_exit_class() {
+        let usage = [
+            Error::EmptyPlayer,
+            Error::NothingToPlay,
+            Error::MagnetFlagsUnsupported,
+            Error::InvalidPick { pick: 0 },
+            Error::PickOutOfRange {
+                pick: 1,
+                available: 0,
+            },
+            Error::SubtitlePickOutOfRange {
+                pick: 1,
+                available: 0,
+            },
+            Error::StreamNeedsMerge,
+            Error::NoWatchHistory,
+            Error::InvalidHeight {
+                value: "1".to_string(),
+            },
+            Error::TorrentVpnDown {
+                wanted: "tun0".to_string(),
+            },
+            Error::TorrentVpnNotRouted {
+                detail: "x".to_string(),
+            },
+            Error::BackupInvalid {
+                detail: "x".to_string(),
+            },
+        ];
+        for error in usage {
+            assert_classified(&error, ErrorClass::Usage);
+        }
+
+        let unsupported = [
+            Error::SeriesFinished {
+                title: "x".to_string(),
+                season: 1,
+                episode: 1,
+            },
+            Error::NoVerifiedNextEpisode {
+                title: "x".to_string(),
+                season: 1,
+                episode: 1,
+            },
+            Error::Unsupported {
+                target: "x".to_string(),
+                detail: "x".to_string(),
+            },
+            Error::NoMatch("x".to_string()),
+            Error::ModerationBlocked {
+                detail: "x".to_string(),
+            },
+        ];
+        for error in unsupported {
+            assert_classified(&error, ErrorClass::Unsupported);
+        }
+
+        let parse_error = serde_json::from_str::<serde_json::Value>("{").expect_err("invalid JSON");
+        let runtime = [
+            Error::PlayerMissing("vlc".to_string()),
+            Error::YtDlpMissing,
+            Error::YtDlpFailed {
+                detail: "x".to_string(),
+            },
+            Error::YtDlpNoUrl,
+            Error::YtDlpFormatsFailed,
+            Error::YtDlpDownloadFailed,
+            Error::YtDlpStreamCapture,
+            Error::SearchNoResultList,
+            Error::NoMagnetOnPage {
+                engine: Engine::Yts,
+                url: "x".to_string(),
+            },
+            Error::SearchNoFileList {
+                identifier: "x".to_string(),
+            },
+            Error::SearchRequestFailed {
+                detail: "x".to_string(),
+            },
+            Error::SearchJson {
+                service: "archive.org",
+                source: parse_error,
+            },
+            Error::InvalidMagnet {
+                detail: "x".to_string(),
+            },
+            Error::TorrentMetadataTimeout,
+            Error::TorrentNoPlayableFile,
+            Error::RemoteVideoTooLarge {
+                file: "x".to_string(),
+                bytes: 1,
+                limit_bytes: 1,
+            },
+            Error::InsufficientDiskSpace {
+                path: std::path::PathBuf::from("/tmp/x"),
+                required_bytes: 1,
+                available_bytes: 1,
+            },
+            Error::TorrentFileNotFound {
+                hint: "x".to_string(),
+            },
+            Error::TorrentFailed {
+                detail: "x".to_string(),
+            },
+            Error::EmbeddedTorrentDisabled,
+            Error::PlayerFailed {
+                player: "vlc".to_string(),
+                status: "1".to_string(),
+            },
+            Error::MissingOutput,
+            Error::ToolDownloadFailed {
+                tool: "yt-dlp",
+                detail: "x".to_string(),
+            },
+            Error::ToolChecksumMismatch { tool: "yt-dlp" },
+            Error::TempDir {
+                path: std::path::PathBuf::from("/tmp/x"),
+                source: std::io::Error::other("x"),
+            },
+            Error::StateInUse {
+                path: std::path::PathBuf::from("/tmp/x"),
+            },
+            Error::Io(std::io::Error::other("x")),
+        ];
+        for error in runtime {
+            assert_classified(&error, ErrorClass::Runtime);
+        }
+    }
+}
+
+#[cfg(test)]
 mod structured_variants {
     use super::*;
 
