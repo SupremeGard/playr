@@ -351,3 +351,61 @@ proptest::proptest! {
         prop_assert!(history.is_watched(&title, season, episode));
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn load_refuses_symlinked_profile_dir_without_reading_or_quarantining() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let outside = tempfile::tempdir().expect("outside tempdir");
+    let profiles = dir.path().join("profiles");
+    fs::create_dir_all(&profiles).expect("mkdir profiles");
+    std::os::unix::fs::symlink(outside.path(), profiles.join("alice"))
+        .expect("plant profile symlink");
+    let outside_history = outside.path().join("history.json");
+    fs::write(
+        &outside_history,
+        r#"{"version":1,"entries":[{"title":"Outside","kind":"movie","played_at":10}]}"#,
+    )
+    .expect("write outside history");
+    let path = profiles.join("alice").join("history.json");
+
+    assert_eq!(load(&path), History::default());
+    assert!(outside_history.exists(), "outside history stays untouched");
+    assert!(
+        !quarantine_corrupt(&path),
+        "quarantine must refuse a symlinked profile dir"
+    );
+    assert_eq!(
+        fs::read_dir(outside.path()).expect("outside dir").count(),
+        1,
+        "no backup created outside the profile"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn load_refuses_symlinked_history_file_without_reading_or_quarantining() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let victim = dir.path().join("victim.json");
+    fs::write(
+        &victim,
+        r#"{"version":1,"entries":[{"title":"Victim","kind":"movie","played_at":10}]}"#,
+    )
+    .expect("write victim");
+    let path = dir.path().join("history.json");
+    std::os::unix::fs::symlink(&victim, &path).expect("plant file symlink");
+
+    assert_eq!(load(&path), History::default());
+    assert!(victim.exists(), "victim stays untouched");
+    assert!(
+        path.symlink_metadata()
+            .expect("link metadata")
+            .file_type()
+            .is_symlink(),
+        "symlink stays in place"
+    );
+    assert!(
+        !quarantine_corrupt(&path),
+        "quarantine must refuse a symlinked history file"
+    );
+}

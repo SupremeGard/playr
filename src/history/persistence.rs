@@ -5,7 +5,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde_json::Value;
 use tracing::debug;
 
-use super::containment::ensure_profile_containment;
+use super::containment::{ensure_profile_containment, validate_profile_containment};
 use super::data::FORMAT_VERSION;
 use super::store::History;
 use crate::error::{Error, Result};
@@ -14,8 +14,17 @@ use crate::error::{Error, Result};
 ///
 /// Returns whether the file was quarantined.
 pub fn quarantine_corrupt(path: &Path) -> bool {
-    if !path.exists() {
+    if validate_profile_containment(path).is_err() {
+        debug!(path = %path.display(), "refusing to quarantine outside profile containment");
         return false;
+    }
+    match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.file_type().is_file() => {}
+        Ok(_) => {
+            debug!(path = %path.display(), "refusing to quarantine non-regular file");
+            return false;
+        }
+        Err(_) => return false,
     }
     let Some(file_name) = path.file_name() else {
         return false;
@@ -59,10 +68,25 @@ pub(crate) fn has_supported_shape(value: &Value) -> bool {
         && object.get("entries").is_some_and(Value::is_array)
 }
 
+fn read_history_file(path: &Path) -> std::io::Result<String> {
+    let metadata = fs::symlink_metadata(path)?;
+    if metadata.file_type().is_symlink() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            format!("refusing to read symlinked history file {}", path.display()),
+        ));
+    }
+    fs::read_to_string(path)
+}
+
 /// Load watch history from `path`, quarantining corrupt files.
 #[must_use]
 pub fn load(path: &Path) -> History {
-    match fs::read_to_string(path) {
+    if validate_profile_containment(path).is_err() {
+        debug!(path = %path.display(), "history: outside profile containment; starting empty");
+        return History::default();
+    }
+    match read_history_file(path) {
         Ok(text) => match serde_json::from_str::<Value>(&text) {
             Ok(value) if has_supported_shape(&value) => History::from_json_value(&value),
             Ok(_) => {
