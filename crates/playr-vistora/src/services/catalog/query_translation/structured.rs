@@ -9,16 +9,6 @@ pub(crate) enum QueryKind {
     Series,
 }
 
-impl QueryKind {
-    #[must_use]
-    pub const fn tmdb_media_type(self) -> &'static str {
-        match self {
-            Self::Movie => "movie",
-            Self::Series => "tv",
-        }
-    }
-}
-
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct StructuredQuery {
     pub terms: String,
@@ -42,6 +32,7 @@ impl StructuredQuery {
     }
 
     #[must_use]
+    #[cfg(test)]
     pub const fn single_year(&self) -> Option<i64> {
         match (self.year_from, self.year_to) {
             (Some(from), Some(to)) if from == to => Some(from),
@@ -78,6 +69,7 @@ impl StructuredQuery {
     }
 
     #[must_use]
+    #[cfg(test)]
     pub fn tmdb_passes(&self, media: &MediaRef) -> bool {
         self.genres_pass(media) && self.year_passes(media) && self.kind_passes(media)
     }

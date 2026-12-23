@@ -220,30 +220,6 @@ pub(super) fn parse_page(value: &Value, media_type: &str) -> TmdbPage {
     }
 }
 
-pub(super) fn parse_person_results(value: &Value) -> Vec<TmdbTitle> {
-    let mut titles: Vec<TmdbTitle> = Vec::new();
-    let Some(people) = value.get("results").and_then(Value::as_array) else {
-        return titles;
-    };
-    for person in people {
-        let Some(known_for) = person.get("known_for").and_then(Value::as_array) else {
-            continue;
-        };
-        for item in known_for {
-            let Some(title) = parse_title(item, "") else {
-                continue;
-            };
-            if !titles
-                .iter()
-                .any(|kept| kept.media_type == title.media_type && kept.id == title.id)
-            {
-                titles.push(title);
-            }
-        }
-    }
-    titles
-}
-
 pub(super) fn parse_results(value: &Value, media_type: &str) -> Vec<TmdbTitle> {
     value
         .get("results")

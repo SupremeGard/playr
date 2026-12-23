@@ -5,7 +5,6 @@ use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{App, AppContext as _, Entity, TestAppContext, Window};
 use playr_vistora::test_api::{SearchState, VistoraView};
 
-use super::mock::MockServer;
 use crate::support::{click_id, open_shell_window, set_process_env};
 
 pub(super) fn poll_state<F>(
@@ -42,27 +41,6 @@ pub(super) fn poll_ready(
         timeout,
         |state| matches!(state, SearchState::Ready { query: ready, .. } if ready == query),
     )
-}
-
-pub(super) fn wait_for_request_count(
-    cx: &mut TestAppContext,
-    server: &MockServer,
-    needle: &str,
-    timeout: Duration,
-) -> bool {
-    let start = Instant::now();
-    loop {
-        let worked = cx.executor().tick();
-        if server.count(needle) >= 1 {
-            return true;
-        }
-        if start.elapsed() >= timeout {
-            return false;
-        }
-        if !worked {
-            std::thread::sleep(Duration::from_millis(2));
-        }
-    }
 }
 
 pub(super) fn settle_search(cx: &mut TestAppContext, wait: Duration) {

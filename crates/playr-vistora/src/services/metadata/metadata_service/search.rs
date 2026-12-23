@@ -8,8 +8,7 @@ use super::cache::{
 };
 use super::details::details;
 use super::model::{
-    TmdbPage, TmdbTitle, api_base, normalize_media_type, normalize_page, parse_page,
-    parse_person_results, parse_results,
+    TmdbPage, TmdbTitle, api_base, normalize_media_type, normalize_page, parse_page, parse_results,
 };
 use playr::backend::search::percent_encode;
 
@@ -136,46 +135,6 @@ fn search_url(kind: &str, query: &str, year: Option<i64>, key: &str) -> String {
     with_api_key(&url, key)
 }
 
-fn person_search_url(name: &str, key: &str) -> String {
-    let api = api_base();
-    let base = format!(
-        "{api}/search/person?query={}&include_adult=false&page=1",
-        percent_encode(name.trim(), false)
-    );
-    with_api_key(&base, key)
-}
-
-#[must_use]
-pub(crate) fn search_person(ctx: &ProfileContext, name: &str) -> Vec<TmdbTitle> {
-    if name.trim().is_empty() {
-        return Vec::new();
-    }
-    let Some(key) = api_key(ctx) else {
-        debug!("metadata: no TMDB API key configured; person search skipped");
-        return Vec::new();
-    };
-    let url = person_search_url(name, &key);
-    list_cache()
-        .get(
-            CacheRequest {
-                key: CacheKey::PersonSearch {
-                    query: name.trim().to_string(),
-                },
-                now: Instant::now(),
-                ttl: LIST_TTL,
-                fingerprint: key_fingerprint(&key),
-            },
-            || {
-                get_json(&url).map(|value| TmdbPage {
-                    titles: parse_person_results(&value),
-                    page: 1,
-                    total_pages: 1,
-                })
-            },
-        )
-        .map_or_else(Vec::new, |page| page.titles)
-}
-
 fn trending_url(kind: &str, key: &str, page: u32) -> String {
     let api = api_base();
     let base = format!("{api}/trending/{kind}/day?page={}", normalize_page(page));
@@ -274,17 +233,6 @@ mod tests {
             plain,
             "https://api.themoviedb.org/3/search/movie?query=Dune&include_adult=false&page=1&api_key=KEY"
         );
-    }
-
-    #[test]
-    fn person_search_url_builds_expected_endpoint() {
-        let url = person_search_url("Timothee Chalamet", "KEY");
-        assert!(
-            url.starts_with("https://api.themoviedb.org/3/search/person?query=Timothee%20Chalamet"),
-            "{url}"
-        );
-        assert!(url.contains("include_adult=false"), "{url}");
-        assert!(url.contains("&api_key=KEY"), "{url}");
     }
 
     #[test]

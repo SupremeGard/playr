@@ -8,7 +8,9 @@ mod structured;
 pub(crate) use genre_clauses::genre_vocab;
 pub(crate) use grammar::translate;
 pub(crate) use merge::{group_search_results, merge_search_results};
-pub(crate) use structured::{QueryKind, StructuredQuery};
+#[cfg(test)]
+pub(crate) use structured::QueryKind;
+pub(crate) use structured::StructuredQuery;
 
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct SearchGroup {

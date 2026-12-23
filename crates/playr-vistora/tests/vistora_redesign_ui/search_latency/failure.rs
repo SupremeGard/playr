@@ -5,9 +5,7 @@ use gpui_kit::{AppContext as _, TestAppContext};
 use playr_vistora::test_api::SearchState;
 
 use super::mock::{MockServer, NOT_JSON, WIKI_NO_IMAGE, WIKI_SEARCH};
-use super::support::{
-    clear_input, open_and_type, poll_state, settle_search, wait_for_request_count,
-};
+use super::support::{clear_input, open_and_type, poll_state, settle_search};
 use crate::seed;
 use crate::support::set_process_env;
 
@@ -40,7 +38,7 @@ pub(super) fn catalog_failure_without_local_is_failed(
     let state = cx.update(|cx| view.read(cx).search_state().clone());
     assert!(
         matches!(&state, SearchState::Failed { query, .. } if query == "NoLocalBackend"),
-        "absent TMDB metadata keeps Failed honest instead of blank Ready, got {state:?}"
+        "targetless metadata rows must not recover Failed to blank Ready, got {state:?}"
     );
     cx.update_window(handle.into(), |_, window, cx| {
         clear_input(window, "NoLocalBackend".len(), cx);
@@ -67,6 +65,7 @@ pub(super) fn catalog_failure_with_failing_tmdb_stays_failed(
         &[],
     );
     seed::select_profile(state_root, "movies-tmdb");
+    cx.update(|_| playr_vistora::test_api::test_invalidate_tmdb_key_cache());
     set_process_env("PLAYR_TEST_ARTWORK_HOOK", Some("1"));
     let (handle, view) = open_and_type(cx, "NoTmdbRecovery");
     let (state, elapsed) = poll_state(cx, &view, Duration::from_millis(1500), |state| {
@@ -77,15 +76,16 @@ pub(super) fn catalog_failure_with_failing_tmdb_stays_failed(
         matches!(&state, SearchState::Failed { query, message } if query == "NoTmdbRecovery" && !message.is_empty()),
         "catalog failure without local hits should surface Failed before enrichment (elapsed={elapsed:?}, state={state:?})"
     );
-    assert!(
-        wait_for_request_count(cx, server, "search/movie", Duration::from_millis(1500)),
-        "TMDB enrichment should attempt recovery after catalog failure"
-    );
     settle_search(cx, Duration::from_millis(80));
     let state = cx.update(|cx| view.read(cx).search_state().clone());
     assert!(
         matches!(&state, SearchState::Failed { query, .. } if query == "NoTmdbRecovery"),
-        "failed TMDB metadata recovery must remain Failed instead of blank Ready, got {state:?}"
+        "targetless metadata rows must not recover Failed to blank Ready, got {state:?}"
+    );
+    assert_eq!(
+        server.count("search/movie") + server.count("search/tv"),
+        0,
+        "failed catalog with no playable hits must not collect targetless TMDB rows"
     );
     cx.update_window(handle.into(), |_, window, cx| {
         clear_input(window, "NoTmdbRecovery".len(), cx);

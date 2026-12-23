@@ -34,3 +34,21 @@ pub(super) fn tmdb_tv(id: i64, name: &str, year: i64, rating: f64, genre_ids: &[
         r#"{{"id":{id},"adult":false,"name":"{name}","first_air_date":"{year}-01-01","overview":"Fixture synopsis.","poster_path":null,"vote_average":{rating},"genre_ids":[{genres}]}}"#
     )
 }
+
+pub(super) fn knaben_page(titles: &[&str]) -> String {
+    let rows: Vec<serde_json::Value> = titles
+        .iter()
+        .enumerate()
+        .map(|(index, title)| {
+            let hash = format!("{:040X}", index + 1);
+            serde_json::json!({
+                "title": title,
+                "hash": hash,
+                "magnetUrl": format!("magnet:?xt=urn:btih:{hash}&dn={title}"),
+                "seeders": 42,
+                "tracker": "1337x"
+            })
+        })
+        .collect();
+    serde_json::json!({ "hits": rows }).to_string()
+}

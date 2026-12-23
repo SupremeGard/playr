@@ -13,6 +13,5 @@ pub(crate) use details::details;
 pub(crate) use model::{TmdbTitle, genre_name};
 pub(crate) use poster::wikipedia_poster_url_with_cancel;
 pub(crate) use search::{
-    details_for_title, popular, popular_page, search, search_person, search_with_year,
-    title_matches, trending, trending_page,
+    details_for_title, popular, popular_page, search, title_matches, trending, trending_page,
 };

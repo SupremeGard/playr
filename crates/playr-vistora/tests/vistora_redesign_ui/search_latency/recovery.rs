@@ -9,7 +9,7 @@ use super::support::{clear_input, open_and_type, poll_state};
 use crate::seed;
 use crate::support::set_process_env;
 
-pub(super) fn catalog_failure_recovers_with_tmdb_rows(
+pub(super) fn catalog_failure_with_tmdb_rows_stays_failed(
     cx: &mut TestAppContext,
     state_root: &Path,
     server: &MockServer,
@@ -27,6 +27,7 @@ pub(super) fn catalog_failure_recovers_with_tmdb_rows(
         &[("search/movie", 300), ("search/tv", 300)],
     );
     seed::select_profile(state_root, "movies-tmdb");
+    cx.update(|_| playr_vistora::test_api::test_invalidate_tmdb_key_cache());
     set_process_env("PLAYR_TEST_ARTWORK_HOOK", Some("1"));
     set_process_env("PLAYR_TEST_ARTWORK_DELAY_MS", None);
     let (handle, view) = open_and_type(cx, "RecoveryQuery");
@@ -47,9 +48,8 @@ pub(super) fn catalog_failure_recovers_with_tmdb_rows(
         |state| matches!(state, SearchState::Ready { query, .. } if query == "RecoveryQuery"),
     );
     assert!(
-        matches!(&state, SearchState::Ready { query, .. } if query == "RecoveryQuery")
-            && server.count("search/movie") + server.count("search/tv") >= 1,
-        "usable TMDB rows after catalog failure should clear Failed into Ready (elapsed={elapsed:?}, state={state:?})"
+        matches!(&state, SearchState::Failed { query, .. } if query == "RecoveryQuery"),
+        "targetless TMDB metadata rows must not clear Failed into Ready (elapsed={elapsed:?}, state={state:?})"
     );
     cx.update_window(handle.into(), |_, window, cx| {
         clear_input(window, "RecoveryQuery".len(), cx);

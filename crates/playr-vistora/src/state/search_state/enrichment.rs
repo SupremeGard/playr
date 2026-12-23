@@ -3,7 +3,6 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::super::super::services::display_title::clean_display_title;
-use super::super::super::services::query_translation::{self, QueryKind};
 use super::super::super::services::{
     MediaKind, MediaRef, ProfileContext, artwork_service, catalog_service, episode_service,
     library_service, metadata_service, visibility_service,
@@ -50,8 +49,6 @@ pub(super) fn apply_poster_updates(
 
 pub(crate) fn enrich_title_search(
     ctx: &ProfileContext,
-    query: &str,
-    safe_filter: bool,
     core_hits: &[MediaRef],
     cancelled: &AtomicBool,
 ) -> Option<SearchEnrichment> {
@@ -63,33 +60,10 @@ pub(crate) fn enrich_title_search(
     if !super::enrichment_test_hook::test_wait_for_enrichment_hold(&is_cancelled) {
         return None;
     }
-    let structured = query_translation::translate(query, &query_translation::genre_vocab());
-    let (tmdb_rows, pending) =
-        collect_tmdb_search_refs(ctx, &structured, query, safe_filter, &is_cancelled)?;
-    let mut tmdb_rows = filter_new_tmdb_rows(core_hits, tmdb_rows);
-    for row in &mut tmdb_rows {
-        if row.poster_path.is_some() {
-            continue;
-        }
-        let Some(url) = pending.get(&row.id) else {
-            continue;
-        };
-        if is_cancelled() {
-            return None;
-        }
-        row.poster_path = artwork_service::fetch_with_cancel(ctx, url, &is_cancelled);
-        if is_cancelled() {
-            return None;
-        }
-    }
-    let tmdb_offset = core_hits.len();
-    let mut combined = Vec::with_capacity(tmdb_offset + tmdb_rows.len());
-    combined.extend(core_hits.iter().cloned());
-    combined.extend(tmdb_rows);
+    let mut combined = core_hits.to_vec();
     if !enrich_posters_in_place(ctx, &mut combined, 24, &is_cancelled) {
         return None;
     }
-    let tmdb_rows = combined.split_off(tmdb_offset);
     let mut poster_updates = HashMap::new();
     for (original, updated) in core_hits.iter().zip(combined) {
         if original.poster_path != updated.poster_path || original.rating != updated.rating {
@@ -103,77 +77,9 @@ pub(crate) fn enrich_title_search(
         }
     }
     Some(SearchEnrichment {
-        tmdb_rows,
+        tmdb_rows: Vec::new(),
         poster_updates,
     })
-}
-
-fn collect_tmdb_search_refs(
-    ctx: &ProfileContext,
-    structured: &query_translation::StructuredQuery,
-    query: &str,
-    safe_filter: bool,
-    cancelled: &dyn Fn() -> bool,
-) -> Option<(Vec<MediaRef>, HashMap<String, String>)> {
-    let mut tmdb_refs: Vec<MediaRef> = Vec::new();
-    let mut pending: HashMap<String, String> = HashMap::new();
-    if metadata_service::has_api_key(ctx) {
-        let kinds: &[QueryKind] = match structured.kind {
-            Some(kind) => match kind {
-                QueryKind::Movie => &[QueryKind::Movie],
-                QueryKind::Series => &[QueryKind::Series],
-            },
-            None => &[QueryKind::Movie, QueryKind::Series],
-        };
-        let text = structured.search_text(query);
-        let year = structured.single_year();
-        for kind in kinds {
-            if cancelled() {
-                return None;
-            }
-            for title in
-                metadata_service::search_with_year(ctx, text.as_str(), kind.tmdb_media_type(), year)
-            {
-                if cancelled() {
-                    return None;
-                }
-                push_tmdb_ref(&title, &mut tmdb_refs, &mut pending);
-            }
-        }
-        for person in &structured.person_terms {
-            if cancelled() {
-                return None;
-            }
-            for title in metadata_service::search_person(ctx, person) {
-                if cancelled() {
-                    return None;
-                }
-                push_tmdb_ref(&title, &mut tmdb_refs, &mut pending);
-            }
-        }
-        tmdb_refs.retain(|media| structured.tmdb_passes(media));
-    }
-    visibility_service::retain_visible_media_refs(&mut tmdb_refs, visibility_policy(safe_filter));
-    pending.retain(|id, _| tmdb_refs.iter().any(|media| media.id == *id));
-    Some((tmdb_refs, pending))
-}
-
-fn push_tmdb_ref(
-    title: &metadata_service::TmdbTitle,
-    refs: &mut Vec<MediaRef>,
-    pending: &mut HashMap<String, String>,
-) {
-    let cached = title
-        .poster_url
-        .as_deref()
-        .and_then(artwork_service::cached);
-    let media = MediaRef::from_tmdb(title, cached, None);
-    if media.poster_path.is_none()
-        && let Some(url) = title.poster_url.as_deref()
-    {
-        pending.insert(media.id.clone(), url.to_string());
-    }
-    refs.push(media);
 }
 
 fn search_title_key(
@@ -205,6 +111,9 @@ pub(super) fn filter_new_tmdb_rows(
         existing.iter().map(search_title_key).collect();
     let mut kept = Vec::new();
     for media in incoming {
+        if media.play_target.is_none() {
+            continue;
+        }
         if !seen_ids.insert(catalog_service::effective_id(&media)) {
             continue;
         }

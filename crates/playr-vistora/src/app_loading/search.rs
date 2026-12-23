@@ -103,8 +103,6 @@ struct TitleCatalogStage {
 #[derive(Debug)]
 struct TitleEnrichmentStage {
     ctx: ProfileContext,
-    query: String,
-    safe_filter: bool,
     core_hits: Vec<MediaRef>,
 }
 
@@ -157,8 +155,6 @@ impl VistoraView {
             };
             let stage = TitleEnrichmentStage {
                 ctx,
-                query: query.clone(),
-                safe_filter,
                 core_hits: merged,
             };
             let enrichment = run_title_enrichment_stage(stage, &cancel, cx).await;
@@ -307,17 +303,10 @@ async fn run_title_enrichment_stage(
     cancel: &Arc<AtomicBool>,
     cx: &AsyncApp,
 ) -> Option<SearchEnrichment> {
-    let TitleEnrichmentStage {
-        ctx,
-        query,
-        safe_filter,
-        core_hits,
-    } = stage;
+    let TitleEnrichmentStage { ctx, core_hits } = stage;
     let cancel_enrich = Arc::clone(cancel);
-    cx.background_spawn(async move {
-        enrich_title_search(&ctx, &query, safe_filter, &core_hits, &cancel_enrich)
-    })
-    .await
+    cx.background_spawn(async move { enrich_title_search(&ctx, &core_hits, &cancel_enrich) })
+        .await
 }
 
 fn apply_local_title_hits(

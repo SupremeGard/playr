@@ -31,9 +31,6 @@ pub(crate) enum CacheKey {
         query: String,
         year: Option<i64>,
     },
-    PersonSearch {
-        query: String,
-    },
     Trending {
         media_type: &'static str,
         page: u32,

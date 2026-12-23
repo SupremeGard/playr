@@ -306,6 +306,7 @@ fn search_apply_enrichment_merges_without_clearing_and_stale_is_ignored(
         title: "Alpha One".to_string(),
         year: Some(2001),
         kind: MediaKind::ExternalRef,
+        play_target: Some("magnet:?xt=urn:btih:core".to_string()),
         ..MediaRef::default()
     }];
     state.state = super::SearchState::Ready {
@@ -319,6 +320,7 @@ fn search_apply_enrichment_merges_without_clearing_and_stale_is_ignored(
                 title: "Alpha One".to_string(),
                 year: Some(2001),
                 kind: MediaKind::Movie,
+                play_target: Some("magnet:?xt=urn:btih:duplicate".to_string()),
                 ..MediaRef::default()
             },
             MediaRef {
@@ -326,6 +328,7 @@ fn search_apply_enrichment_merges_without_clearing_and_stale_is_ignored(
                 title: "Beta".to_string(),
                 year: Some(2002),
                 kind: MediaKind::Movie,
+                play_target: Some("magnet:?xt=urn:btih:two".to_string()),
                 ..MediaRef::default()
             },
         ],
@@ -355,7 +358,7 @@ fn search_apply_enrichment_merges_without_clearing_and_stale_is_ignored(
         matches!(&state.state, super::SearchState::Ready { query, .. } if query == "alpha"),
         "enrichment never clears or replaces the Ready state"
     );
-    assert_eq!(state.results.len(), 2, "unique TMDB row appended");
+    assert_eq!(state.results.len(), 2, "unique playable row appended");
     assert_eq!(state.results[0].id, "core", "core result stays first");
     assert_eq!(
         state.results[0].poster_path,
@@ -393,6 +396,50 @@ fn search_apply_enrichment_merges_without_clearing_and_stale_is_ignored(
 
 #[cfg(feature = "vistora-tests")]
 #[gpui_kit::test]
+fn search_apply_enrichment_never_publishes_targetless_rows(cx: &mut gpui_kit::TestAppContext) {
+    let mut state = search_state_fixture(cx);
+    state.revision = 4;
+    state.results = vec![MediaRef {
+        id: "core".to_string(),
+        title: "Alpha One".to_string(),
+        year: Some(2001),
+        kind: MediaKind::ExternalRef,
+        play_target: Some("magnet:?xt=urn:btih:core".to_string()),
+        ..MediaRef::default()
+    }];
+    state.state = super::SearchState::Ready {
+        query: "alpha".to_string(),
+        kind: "Title search".to_string(),
+    };
+    let enrichment = super::SearchEnrichment {
+        tmdb_rows: vec![MediaRef {
+            id: "tmdb-movie-3".to_string(),
+            title: "Gamma".to_string(),
+            year: Some(2003),
+            kind: MediaKind::Movie,
+            play_target: None,
+            ..MediaRef::default()
+        }],
+        ..super::SearchEnrichment::default()
+    };
+    assert_eq!(
+        state.apply_search_enrichment(4, enrichment),
+        super::SearchApplied::Ready,
+        "enrichment still applies poster updates and ready state"
+    );
+    assert_eq!(state.results.len(), 1, "targetless row is dropped");
+    assert_eq!(state.results[0].id, "core", "only playable core stays");
+    assert!(
+        state
+            .results
+            .iter()
+            .all(|media| media.play_target.is_some()),
+        "targetless metadata rows are never published"
+    );
+}
+
+#[cfg(feature = "vistora-tests")]
+#[gpui_kit::test]
 fn search_bump_revision_cancels_previous_token(cx: &mut gpui_kit::TestAppContext) {
     let mut state = search_state_fixture(cx);
     let first = state.cancel_token();
@@ -411,7 +458,7 @@ fn search_bump_revision_cancels_previous_token(cx: &mut gpui_kit::TestAppContext
 
 #[cfg(feature = "vistora-tests")]
 #[gpui_kit::test]
-fn search_enrichment_recovers_failed_state_only_with_usable_rows(
+fn search_enrichment_recovers_failed_state_only_with_playable_rows(
     cx: &mut gpui_kit::TestAppContext,
 ) {
     let mut state = search_state_fixture(cx);
@@ -430,21 +477,50 @@ fn search_enrichment_recovers_failed_state_only_with_usable_rows(
         matches!(&state.state, super::SearchState::Failed { message, .. } if message == "catalog backend failed"),
         "empty enrichment never converts Failed to blank Ready"
     );
+    let targetless = super::SearchEnrichment {
+        tmdb_rows: vec![MediaRef {
+            id: "tmdb-movie-8".to_string(),
+            title: "Metadata Only".to_string(),
+            kind: MediaKind::Movie,
+            play_target: None,
+            ..MediaRef::default()
+        }],
+        ..super::SearchEnrichment::default()
+    };
+    assert_eq!(
+        state.apply_search_enrichment(5, targetless),
+        super::SearchApplied::Stale,
+        "targetless-only enrichment leaves Failed honest"
+    );
+    assert!(
+        matches!(&state.state, super::SearchState::Failed { message, .. } if message == "catalog backend failed"),
+        "targetless enrichment never converts Failed to blank Ready"
+    );
+    assert!(
+        state.results.is_empty(),
+        "targetless enrichment publishes no rows"
+    );
     let recovered = super::SearchEnrichment {
-        tmdb_rows: vec![explore_test_media("tmdb-movie-9", "Recovered")],
+        tmdb_rows: vec![MediaRef {
+            id: "playable-9".to_string(),
+            title: "Recovered".to_string(),
+            kind: MediaKind::ExternalRef,
+            play_target: Some("magnet:?xt=urn:btih:recovered".to_string()),
+            ..MediaRef::default()
+        }],
         ..super::SearchEnrichment::default()
     };
     assert_eq!(
         state.apply_search_enrichment(5, recovered),
         super::SearchApplied::Ready,
-        "usable TMDB rows clear Failed into Ready"
+        "playable enrichment rows clear Failed into Ready"
     );
     assert!(
         matches!(&state.state, super::SearchState::Ready { query, .. } if query == "alpha"),
         "recovered Ready keeps the query"
     );
     assert_eq!(state.results.len(), 1);
-    assert_eq!(state.results[0].id, "tmdb-movie-9");
+    assert_eq!(state.results[0].id, "playable-9");
 }
 
 #[cfg(feature = "vistora-tests")]

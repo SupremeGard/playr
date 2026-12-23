@@ -206,49 +206,6 @@ fn parse_cast_missing_credits_is_empty() {
 }
 
 #[test]
-fn parse_person_results_flattens_known_for_and_rejects_adult() {
-    let value = json!({
-        "results": [
-            {
-                "id": 1_190_668,
-                "name": "Timothee Chalamet",
-                "known_for": [
-                    {"id": 693_134, "media_type": "movie", "title": "Dune: Part Two", "release_date": "2024-03-01", "genre_ids": [878, 12]},
-                    {"id": 999, "media_type": "movie", "title": "Hot.Porn.Stars.XXX.2023", "adult": true, "release_date": "2023-01-01"},
-                    {"id": 693_134, "media_type": "movie", "title": "Dune: Part Two", "release_date": "2024-03-01"}
-                ]
-            },
-            {
-                "id": 500,
-                "name": "Timothee Chalamet",
-                "known_for": [
-                    {"id": 1399, "media_type": "tv", "name": "Call My Agent", "first_air_date": "2015-10-14"}
-                ]
-            },
-            {"id": 501, "name": "No Known For"}
-        ]
-    });
-    let titles = parse_person_results(&value);
-    let names: Vec<&str> = titles.iter().map(|t| t.title.as_str()).collect();
-    assert_eq!(names, ["Dune: Part Two", "Call My Agent"]);
-    assert!(titles.iter().all(|t| t.title != "Hot.Porn.Stars.XXX.2023"));
-    assert_eq!(titles[0].media_type, "movie");
-    assert_eq!(titles[1].media_type, "tv");
-    assert_eq!(titles[1].year, Some(2015));
-}
-
-#[test]
-fn parse_person_results_tolerates_junk_payloads() {
-    for value in [
-        json!({}),
-        json!({"results": null}),
-        json!({"results": [42, "x"]}),
-    ] {
-        assert!(parse_person_results(&value).is_empty(), "{value}");
-    }
-}
-
-#[test]
 fn parse_page_reads_total_pages_and_filters_adult() {
     let value = json!({
         "page": 2,

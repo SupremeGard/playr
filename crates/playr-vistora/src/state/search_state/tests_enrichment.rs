@@ -161,12 +161,13 @@ fn enrich_posters_with_stops_before_further_work_when_cancelled() {
 }
 
 #[test]
-fn filter_new_tmdb_rows_dedups_core_but_keeps_distinct_tmdb_ids() {
+fn filter_new_tmdb_rows_dedups_core_but_keeps_distinct_playable_ids() {
     let existing = vec![MediaRef {
         id: "local-one".to_string(),
         title: "Alpha One".to_string(),
         year: Some(2001),
         kind: MediaKind::LocalVideo,
+        play_target: Some("/library/alpha.mp4".to_string()),
         ..MediaRef::default()
     }];
     let incoming = vec![
@@ -175,6 +176,7 @@ fn filter_new_tmdb_rows_dedups_core_but_keeps_distinct_tmdb_ids() {
             title: "Alpha One".to_string(),
             year: Some(2001),
             kind: MediaKind::Movie,
+            play_target: Some("magnet:?xt=urn:btih:one".to_string()),
             ..MediaRef::default()
         },
         MediaRef {
@@ -182,6 +184,7 @@ fn filter_new_tmdb_rows_dedups_core_but_keeps_distinct_tmdb_ids() {
             title: "Beta".to_string(),
             year: Some(2002),
             kind: MediaKind::Movie,
+            play_target: Some("magnet:?xt=urn:btih:two".to_string()),
             ..MediaRef::default()
         },
         MediaRef {
@@ -189,6 +192,7 @@ fn filter_new_tmdb_rows_dedups_core_but_keeps_distinct_tmdb_ids() {
             title: "Beta".to_string(),
             year: Some(2002),
             kind: MediaKind::Movie,
+            play_target: Some("magnet:?xt=urn:btih:three".to_string()),
             ..MediaRef::default()
         },
     ];
@@ -197,7 +201,44 @@ fn filter_new_tmdb_rows_dedups_core_but_keeps_distinct_tmdb_ids() {
     assert_eq!(
         ids,
         ["tmdb-movie-2", "tmdb-movie-3"],
-        "core duplicates drop while distinct same-source TMDB ids stay"
+        "core duplicates drop while distinct playable ids stay"
+    );
+}
+
+#[test]
+fn filter_new_tmdb_rows_never_publishes_targetless_rows() {
+    let existing = vec![MediaRef {
+        id: "local-one".to_string(),
+        title: "Alpha One".to_string(),
+        year: Some(2001),
+        kind: MediaKind::LocalVideo,
+        play_target: Some("/library/alpha.mp4".to_string()),
+        ..MediaRef::default()
+    }];
+    let incoming = vec![
+        MediaRef {
+            id: "tmdb-movie-4".to_string(),
+            title: "Gamma".to_string(),
+            year: Some(2003),
+            kind: MediaKind::Movie,
+            play_target: None,
+            ..MediaRef::default()
+        },
+        MediaRef {
+            id: "playable-1".to_string(),
+            title: "Delta".to_string(),
+            year: Some(2004),
+            kind: MediaKind::ExternalRef,
+            play_target: Some("magnet:?xt=urn:btih:delta".to_string()),
+            ..MediaRef::default()
+        },
+    ];
+    let kept = super::filter_new_tmdb_rows(&existing, incoming);
+    let ids: Vec<&str> = kept.iter().map(|media| media.id.as_str()).collect();
+    assert_eq!(
+        ids,
+        ["playable-1"],
+        "targetless metadata rows are never published"
     );
 }
 
@@ -212,7 +253,7 @@ fn cancelled_enrichment_returns_none_before_any_provider_work() {
         ..MediaRef::default()
     }];
     assert!(
-        enrich_title_search(&ctx, "latency", true, &core, &cancelled).is_none(),
+        enrich_title_search(&ctx, &core, &cancelled).is_none(),
         "a pre-cancelled search runs no metadata or artwork work"
     );
 }
