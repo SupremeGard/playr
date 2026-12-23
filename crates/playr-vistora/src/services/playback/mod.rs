@@ -1,5 +1,6 @@
 mod loopback_http;
 pub(crate) mod metadata_resolution;
+pub(crate) mod mp4_layout;
 pub(crate) mod playback_decision;
 pub(crate) mod playback_service;
 pub(crate) mod player_html;

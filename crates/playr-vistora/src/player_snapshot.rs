@@ -41,14 +41,10 @@ pub(crate) fn snapshot_has_no_video(snapshot: &PlayerSnapshot) -> bool {
 pub(crate) fn snapshot_is_empty(
     position: Option<f64>,
     duration: Option<f64>,
-    paused: Option<bool>,
     buffered: Option<f64>,
 ) -> bool {
     let zero_or_missing = |value: Option<f64>| value.is_none_or(|v| !v.is_finite() || v <= 0.0);
-    zero_or_missing(duration)
-        && zero_or_missing(position)
-        && zero_or_missing(buffered)
-        && paused != Some(false)
+    zero_or_missing(duration) && zero_or_missing(position) && zero_or_missing(buffered)
 }
 
 pub(crate) fn error_surface_for(code: i64, message: &str) -> ErrorSurface {

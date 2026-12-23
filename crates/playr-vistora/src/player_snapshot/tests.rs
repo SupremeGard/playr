@@ -238,37 +238,12 @@ fn extra_shortcut_ipc_kinds_dedup_like_back_and_fullscreen() {
 }
 #[test]
 fn snapshot_emptiness() {
-    assert!(snapshot_is_empty(None, None, None, None));
-    assert!(snapshot_is_empty(
-        Some(0.0),
-        Some(0.0),
-        Some(true),
-        Some(0.0)
-    ));
-    assert!(!snapshot_is_empty(
-        Some(0.0),
-        Some(42.0),
-        Some(true),
-        Some(0.0)
-    ));
-    assert!(!snapshot_is_empty(
-        Some(0.0),
-        Some(0.0),
-        Some(true),
-        Some(3.0)
-    ));
-    assert!(!snapshot_is_empty(
-        Some(0.0),
-        Some(0.0),
-        Some(false),
-        Some(0.0)
-    ));
-    assert!(!snapshot_is_empty(
-        Some(1.5),
-        Some(0.0),
-        Some(true),
-        Some(0.0)
-    ));
+    assert!(snapshot_is_empty(None, None, None));
+    assert!(snapshot_is_empty(Some(0.0), Some(0.0), Some(0.0)));
+    assert!(!snapshot_is_empty(Some(0.0), Some(42.0), Some(0.0)));
+    assert!(!snapshot_is_empty(Some(0.0), Some(0.0), Some(3.0)));
+    assert!(!snapshot_is_empty(Some(1.5), Some(0.0), Some(0.0)));
+    assert!(snapshot_is_empty(Some(f64::NAN), Some(0.0), Some(0.0)));
 }
 #[test]
 fn media_error_codes_surface() {

@@ -8,7 +8,7 @@ use super::attempts::{
 };
 use super::magnet::hold_served;
 use super::requests::{
-    ServeCancel, ServeCloseHandle, ServeFailure, ServeOutcome, serve_title_query,
+    ServeCancel, ServeCloseHandle, ServeFailure, ServeOutcome, ServeRoute, serve_title_query,
 };
 use super::title_hits::prepare_title_hits;
 
@@ -155,8 +155,8 @@ fn sequence_stop(
 }
 
 fn close_accepted(accepted: AcceptedHit) {
-    if let AcceptedHit::Served(served) = accepted {
-        (*served).close();
+    if let AcceptedHit::Served { served, .. } = accepted {
+        served.close();
     }
 }
 
@@ -319,9 +319,10 @@ fn emit_accepted(
         return;
     }
     match accepted {
-        AcceptedHit::Served(served) => hold_served(*served, on_done),
+        AcceptedHit::Served { served, route } => hold_served(*served, route, on_done),
         AcceptedHit::Direct(url) => on_done(ServeOutcome::Serving {
             url,
+            route: ServeRoute::Direct,
             subtitle_path: None,
             subtitle_lang: None,
             subtitle_error: None,

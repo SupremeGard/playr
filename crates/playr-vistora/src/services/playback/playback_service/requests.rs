@@ -309,10 +309,17 @@ impl ServeFailure {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ServeRoute {
+    Direct,
+    Remux,
+}
+
 #[derive(Debug)]
 pub(crate) enum ServeOutcome {
     Serving {
         url: String,
+        route: ServeRoute,
         subtitle_path: Option<std::path::PathBuf>,
         subtitle_lang: Option<String>,
         subtitle_error: Option<String>,

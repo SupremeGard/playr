@@ -4,9 +4,9 @@ use super::super::stream_format_service::EmbedPlan;
 
 mod logic;
 
-pub(crate) use logic::{assess, decide};
 #[cfg(test)]
-pub(crate) use logic::{reason_for_browser_decode, reason_for_probe};
+pub(crate) use logic::reason_for_probe;
+pub(crate) use logic::{assess, decide, reason_for_browser_decode};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) enum PlaybackMode {

@@ -3,11 +3,12 @@ use clap::Parser as _;
 use super::attempts::{
     AttemptOutcome, AttemptProgress, ServeCandidate, ServedDisposition, attempt_infohash,
     final_serve_outcome, remember_fallback, run_attempt_sequence, serve_candidates,
-    served_disposition,
+    served_disposition, served_route_with,
 };
 use super::requests::{
-    PlayRequest, ServeCancel, ServeFailure, ServeFailureKind, ServeOutcome, ServeTitleRequest,
-    serve_title_query, serve_title_request_for_media, start_args, tv_episode_coordinates,
+    PlayRequest, ServeCancel, ServeFailure, ServeFailureKind, ServeOutcome, ServeRoute,
+    ServeTitleRequest, serve_title_query, serve_title_request_for_media, start_args,
+    tv_episode_coordinates,
 };
 use super::serve::search_torrent_title_hits;
 use super::title_hits::{order_title_hits, prepare_title_hits};

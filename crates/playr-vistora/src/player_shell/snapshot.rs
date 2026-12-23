@@ -95,21 +95,17 @@ impl PlayerShellState {
                         .to_string(),
                     Some(FallbackReason::UnsupportedMedia.to_string()),
                 );
-            } else if snapshot_is_empty(
-                snapshot.position,
-                snapshot.duration,
-                snapshot.paused,
-                snapshot.buffered,
-            ) {
+            } else if snapshot_is_empty(snapshot.position, snapshot.duration, snapshot.buffered) {
                 *empty_polls = empty_polls.saturating_add(1);
-                if stall_should_flag(*empty_polls) {
+                if !progressive_loading && stall_should_flag(*empty_polls) {
                     self.ui.error_note = Some(
                         "Still loading — the integrated player hasn't \
                          received any media yet."
                             .to_string(),
                     );
                     self.ui.buffering = false;
-                } else if self.ui.error_note.is_none()
+                } else if !progressive_loading
+                    && self.ui.error_note.is_none()
                     && let (Some(t), Some(buffered)) = (snapshot.position, snapshot.buffered)
                 {
                     self.ui.buffering = buffered > 0.0 && buffered < t + 2.0;
@@ -374,5 +370,98 @@ mod tests {
         assert!(state.ui.fallback_reason.is_some());
         assert_eq!(state.ui.error_note, None);
         assert_eq!(empty_polls, 0);
+    }
+
+    fn progressive_timeline() -> crate::services::remux_service::progressive::ProgressiveTimeline {
+        use crate::services::remux_service::hardware::GpuBackend;
+        use crate::services::remux_service::progressive::{
+            ProgressiveOptions, ProgressivePlan, ProgressiveTimeline,
+        };
+        use crate::services::remux_service::{RemuxInput, StreamMetadata};
+
+        ProgressiveTimeline::new(
+            RemuxInput::Local(std::path::PathBuf::from("/films/progressive.mkv")),
+            ProgressivePlan::CopyH264,
+            ProgressiveOptions::default(),
+            GpuBackend::Cpu,
+            StreamMetadata::default(),
+        )
+    }
+
+    #[test]
+    fn player_shell_state_zero_paused_false_counts_empty_and_reaches_stall_error() {
+        use crate::app_helpers::STALL_POLL_THRESHOLD;
+
+        let mut state = player_shell_state_fixture();
+        state.ui = PlayerUiState {
+            buffering: true,
+            ..PlayerUiState::default()
+        };
+        let mut empty_polls = STALL_POLL_THRESHOLD - 1;
+        let mut had_error_note = false;
+        let snap = PlayerSnapshot {
+            position: Some(0.0),
+            duration: Some(0.0),
+            paused: Some(false),
+            buffered: Some(0.0),
+            ..snapshot_fixture(None, 0, 0.0, -1)
+        };
+
+        state.apply_player_snapshot(
+            &snap,
+            SnapshotTracker {
+                session: 0,
+                empty_polls: &mut empty_polls,
+                had_error_note: &mut had_error_note,
+            },
+            true,
+            true,
+        );
+
+        assert_eq!(empty_polls, STALL_POLL_THRESHOLD);
+        let note = state.ui.error_note.as_deref().expect("stall error note");
+        assert!(note.contains("Still loading"), "{note}");
+        assert!(!state.ui.buffering, "stall error stops buffering");
+        assert!(had_error_note);
+    }
+
+    #[test]
+    fn player_shell_state_progressive_loading_suppresses_stall_error() {
+        use crate::app_helpers::STALL_POLL_THRESHOLD;
+
+        let mut state = player_shell_state_fixture();
+        state.ui = PlayerUiState {
+            buffering: true,
+            ..PlayerUiState::default()
+        };
+        state
+            .backend
+            .install_progressive_timeline(progressive_timeline());
+        assert!(state.backend.progressive_awaiting_media());
+        let mut empty_polls = STALL_POLL_THRESHOLD - 1;
+        let mut had_error_note = false;
+        let snap = PlayerSnapshot {
+            position: Some(0.0),
+            duration: Some(0.0),
+            paused: Some(false),
+            buffered: Some(0.0),
+            ..snapshot_fixture(None, 0, 0.0, -1)
+        };
+
+        state.apply_player_snapshot(
+            &snap,
+            SnapshotTracker {
+                session: 0,
+                empty_polls: &mut empty_polls,
+                had_error_note: &mut had_error_note,
+            },
+            true,
+            true,
+        );
+
+        assert_eq!(empty_polls, STALL_POLL_THRESHOLD);
+        assert_eq!(state.ui.error_note, None);
+        assert!(state.ui.buffering, "progressive startup owns buffering");
+        assert!(!had_error_note);
     }
 }

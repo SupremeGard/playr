@@ -13,8 +13,8 @@ mod tests;
 
 pub(crate) use requests::{
     LiveStatsCell, PlayRequest, PlaybackEvent, PlaybackOutcome, ServeCancel, ServeCloseHandle,
-    ServeFailure, ServeFailureKind, ServeOutcome, ServeTitleRequest, serve_title_request_for_media,
-    start_args, tv_episode_coordinates,
+    ServeFailure, ServeFailureKind, ServeOutcome, ServeRoute, ServeTitleRequest,
+    serve_title_request_for_media, start_args, tv_episode_coordinates,
 };
 pub(crate) use serve::serve_title;
 

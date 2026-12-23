@@ -364,8 +364,14 @@ Rules enforced by construction:
   (retrying once untagged when tagged filtering leaves no hit, using the same
   wider window and the original episode coordinates), and truncate survivors
   to the requested limit; archive search keeps its own limit and fallback
-  semantics. Explicit title plays keep honest progress and distinct no-source
-  vs VPN-down/not-routed failure messages.
+  semantics. Loopback-served MP4-family streams (`.mp4`, `.m4v`, `.mov`) are
+  inspected first by bounded HTTP Range requests over top-level MP4 box order;
+  `mdat`-before-`moov` layouts route straight to progressive stream remux,
+  while faststart layouts probe codecs and also remux browser-unsupported
+  codecs. Probe/layout failure falls back to direct open. Player snapshot emptiness treats zero position/duration/buffered as
+  empty even while `paused=false`, and progressive startup suppresses the
+  empty-poll stall error until media arrives. Explicit title plays keep honest
+  progress and distinct no-source vs VPN-down/not-routed failure messages.
 - Theme literals (`rgb(0x…)`) exist only in `theme.rs`; components read
   `cx.theme()` semantic tokens and rem-based helpers. The architecture guard
   (`python3 scripts/check_architecture.py`, tested by

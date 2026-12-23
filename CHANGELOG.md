@@ -9,6 +9,12 @@ API breaks explicitly.
 
 ### Fixed
 
+- VISTORA torrent playback now routes browser-incompatible or non-faststart
+  MP4 releases through progressive remux instead of opening a black embedded
+  player that never receives media, checking MP4 layout before codec probing
+  so fresh torrents still route while the initial piece downloads, and a
+  stalled zero-state load now surfaces a loading error instead of appearing to
+  play.
 - VISTORA TV title searches now fetch a wider torrent candidate window and
   filter to the requested title and episode coordinates before capping
   results, so original shows with many spin-off or movie collisions are no

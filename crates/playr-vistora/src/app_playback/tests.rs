@@ -12,7 +12,9 @@ mod local_subtitles;
 #[test]
 fn cancelled_serve_outcome_is_dropped_before_channel_delivery() {
     use super::serve::forward_serve_outcome;
-    use crate::services::playback_service::{ServeCancel, ServeCloseHandle, ServeOutcome};
+    use crate::services::playback_service::{
+        ServeCancel, ServeCloseHandle, ServeOutcome, ServeRoute,
+    };
 
     let (tx, rx) = gpui_kit::base::async_util::unbounded::<ServeOutcome>();
     let cancelled = ServeCancel::new();
@@ -22,6 +24,7 @@ fn cancelled_serve_outcome_is_dropped_before_channel_delivery() {
         &tx,
         ServeOutcome::Serving {
             url: "http://127.0.0.1:3347/film.mp4".to_string(),
+            route: ServeRoute::Direct,
             subtitle_path: None,
             subtitle_lang: None,
             subtitle_error: None,
@@ -345,6 +348,60 @@ fn unplayed_reason_preserves_probed_codec_reasons() {
         unplayed_reason(&assess("/films/film.mkv", Some(&ac3))),
         FallbackReason::UnsupportedAudioCodec("ac3".to_string())
     );
+}
+
+#[cfg(feature = "vistora-tests")]
+#[gpui_kit::test]
+fn served_remux_route_mp4_starts_stream_remux(cx: &mut gpui_kit::TestAppContext) {
+    use gpui_kit::AppContext as _;
+
+    use crate::app_profiles::test_support::open_shell;
+    use crate::navigation::Page;
+    use crate::services::{MediaKind, MediaRef};
+
+    let harness = open_shell(cx);
+    let media = MediaRef {
+        id: "served-remux-mp4".to_string(),
+        title: "Served Remux MP4".to_string(),
+        kind: MediaKind::ExternalRef,
+        play_target: Some(
+            "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567".to_string(),
+        ),
+        ..MediaRef::default()
+    };
+    cx.update(|cx| {
+        harness.view.update(cx, |view, _| {
+            view.test_reset_serve_outcomes();
+            view.test_queue_serve_outcome("serving_remux", "http://127.0.0.1:3347/served.mp4");
+            view.test_queue_stream_remux_result("error", "scripted remux failure");
+        });
+    });
+    cx.update_window(harness.handle.into(), |_, window, cx| {
+        harness
+            .view
+            .update(cx, |view, cx| view.play_media(&media, window, cx));
+    })
+    .expect("play served remux mp4");
+    cx.run_until_parked();
+    cx.update(|cx| {
+        let view = harness.view.read(cx);
+        assert_eq!(view.page(), Page::Player);
+        let ui = view.player_state();
+        assert!(!ui.can_embed, "remux failure latches unsupported");
+        let note = ui.embed_note.clone().unwrap_or_default();
+        assert!(
+            note.contains("Couldn’t prepare"),
+            "remux failure note: {note:?}"
+        );
+        assert!(
+            note.contains("scripted remux failure"),
+            "remux failure detail: {note:?}"
+        );
+        assert!(
+            !view.test_served_session_live(),
+            "failed remux closes the served handle"
+        );
+    });
 }
 
 #[cfg(feature = "vistora-tests")]

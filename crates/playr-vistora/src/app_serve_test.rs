@@ -1,7 +1,3 @@
-//! UI-test seam for scripted serve outcomes (compiled only with
-//! `vistora-tests`). Keeps provider/network/VPN work out of UI tests while
-//! driving the real `begin_serve`/`apply_serve_outcome` state machine.
-
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::path::PathBuf;
@@ -15,13 +11,14 @@ use crate::player_shell::SnapshotTracker;
 use crate::player_snapshot::{PlayerSnapshot, snapshot_fixture};
 use crate::services::playback_service::{
     PlayRequest, PlaybackEvent, PlaybackOutcome, ServeCloseHandle, ServeFailure, ServeOutcome,
+    ServeRoute,
 };
 use crate::services::remux_service::progressive::{self, ProgressiveSession, ProgressiveTimeline};
 use crate::state::player_ui_state::PlayerCommand;
 
 pub(super) enum Script {
     Pending,
-    Serving(String),
+    Serving(String, ServeRoute),
     ExternalOnly(String),
     Failed(ServeFailure),
     Drop,
@@ -67,7 +64,8 @@ fn with_state<R>(f: impl FnOnce(&mut State) -> R) -> R {
 fn parse_script(kind: &str, payload: &str) -> Script {
     match kind {
         "pending" => Script::Pending,
-        "serving" => Script::Serving(payload.to_string()),
+        "serving" => Script::Serving(payload.to_string(), ServeRoute::Direct),
+        "serving_remux" => Script::Serving(payload.to_string(), ServeRoute::Remux),
         "external_only" => Script::ExternalOnly(payload.to_string()),
         "failed_no_match" => Script::Failed(ServeFailure::no_match(payload.to_string())),
         "failed_vpn" => Script::Failed(ServeFailure::vpn_down(payload.to_string())),
@@ -94,9 +92,10 @@ fn parse_stream_remux(kind: &str, payload: &str) -> StreamRemuxScript {
     }
 }
 
-const fn serving_outcome(url: String) -> ServeOutcome {
+const fn serving_outcome(url: String, route: ServeRoute) -> ServeOutcome {
     ServeOutcome::Serving {
         url,
+        route,
         subtitle_path: None,
         subtitle_lang: None,
         subtitle_error: None,
@@ -112,8 +111,8 @@ pub(super) fn take() -> Option<Script> {
 pub(super) fn activate(script: Script, tx: gpui_kit::base::async_util::Sender<ServeOutcome>) {
     match script {
         Script::Pending => with_state(|state| state.pending = Some(tx)),
-        Script::Serving(url) => {
-            let _ = tx.try_send(serving_outcome(url));
+        Script::Serving(url, route) => {
+            let _ = tx.try_send(serving_outcome(url, route));
         }
         Script::ExternalOnly(url) => {
             let _ = tx.try_send(ServeOutcome::ExternalOnly { url });
@@ -273,7 +272,8 @@ fn apply_polled_snapshot(
 impl VistoraView {
     /// UI-test seam: queue the outcome for the next serve start instead of
     /// running a real torrent/engine thread. Kinds: `pending`, `serving`,
-    /// `external_only`, `failed_no_match`, `failed_vpn`, `dropped`.
+    /// `serving_remux`, `external_only`, `failed_no_match`, `failed_vpn`,
+    /// `dropped`.
     pub fn test_queue_serve_outcome(&mut self, kind: &str, payload: &str) {
         with_state(|state| state.queue.push_back(parse_script(kind, payload)));
     }

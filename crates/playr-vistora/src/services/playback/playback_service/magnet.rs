@@ -1,6 +1,6 @@
 use playr::backend::embedded::VpnPolicy;
 
-use super::requests::{LiveStatsCell, ServeCloseHandle, ServeFailure, ServeOutcome};
+use super::requests::{LiveStatsCell, ServeCloseHandle, ServeFailure, ServeOutcome, ServeRoute};
 
 pub(super) enum ServeAttemptError {
     Fatal(ServeFailure),
@@ -75,6 +75,7 @@ fn served_subtitle_outcome(
 
 pub(super) fn hold_served<F: FnOnce(ServeOutcome) + Send>(
     served: playr::backend::embedded::ServedMagnet,
+    route: ServeRoute,
     on_done: F,
 ) {
     let url = served.url().to_owned();
@@ -83,6 +84,7 @@ pub(super) fn hold_served<F: FnOnce(ServeOutcome) + Send>(
     let (close_tx, close_rx) = std::sync::mpsc::channel();
     on_done(ServeOutcome::Serving {
         url,
+        route,
         subtitle_path,
         subtitle_lang,
         subtitle_error,

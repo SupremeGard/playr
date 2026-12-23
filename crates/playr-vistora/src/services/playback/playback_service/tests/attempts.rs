@@ -513,3 +513,72 @@ fn attempt_sequence_stops_between_candidates_when_cancelled() {
     assert!(outcome.accepted.is_none());
     assert!(outcome.fatal.is_none());
 }
+
+#[test]
+fn served_route_uses_codecs_and_mp4_layout_with_direct_fallback() {
+    use crate::services::playback::mp4_layout::Mp4Layout;
+    use crate::services::remux_service::CodecProbe;
+
+    let codec_probe = |video: &str, audio: &[&str]| CodecProbe {
+        video: Some(video.to_string()),
+        audio: audio.iter().map(|codec| (*codec).to_string()).collect(),
+    };
+    let route = |probe: Result<CodecProbe, String>, layout: Mp4Layout| {
+        served_route_with(
+            "http://127.0.0.1:3347/served.mp4",
+            move |_| probe,
+            move |_| layout,
+        )
+    };
+    let h264_aac = codec_probe("h264", &["aac"]);
+
+    assert_eq!(
+        route(Ok(h264_aac.clone()), Mp4Layout::Faststart),
+        ServeRoute::Direct
+    );
+    assert_eq!(
+        route(Ok(h264_aac.clone()), Mp4Layout::MoovAfterMdat),
+        ServeRoute::Remux
+    );
+    assert_eq!(
+        route(Ok(codec_probe("hevc", &["eac3"])), Mp4Layout::Faststart),
+        ServeRoute::Remux
+    );
+    assert_eq!(
+        route(Err("probe failed".to_string()), Mp4Layout::Faststart),
+        ServeRoute::Direct
+    );
+    assert_eq!(
+        route(Err("probe failed".to_string()), Mp4Layout::MoovAfterMdat),
+        ServeRoute::Remux
+    );
+    assert_eq!(route(Ok(h264_aac), Mp4Layout::Unknown), ServeRoute::Direct);
+
+    let non_faststart = served_route_with(
+        "http://127.0.0.1:3347/served.mp4",
+        |_| panic!("moov-after-mdat mp4 must route without probing codecs"),
+        |_| Mp4Layout::MoovAfterMdat,
+    );
+    assert_eq!(non_faststart, ServeRoute::Remux);
+
+    let remux_candidate = served_route_with(
+        "http://127.0.0.1:3347/served.mkv",
+        |_| panic!("remux candidate must not probe codecs"),
+        |_| panic!("remux candidate must not inspect mp4 layout"),
+    );
+    assert_eq!(remux_candidate, ServeRoute::Remux);
+
+    let non_mp4_direct = served_route_with(
+        "http://127.0.0.1:3347/served.webm",
+        |_| panic!("non-mp4 direct target must not probe codecs"),
+        |_| panic!("non-mp4 direct target must not inspect mp4 layout"),
+    );
+    assert_eq!(non_mp4_direct, ServeRoute::Direct);
+
+    let remote_mp4 = served_route_with(
+        "https://cdn.example.com/served.mp4",
+        |_| panic!("non-loopback direct target must not probe codecs"),
+        |_| panic!("non-loopback direct target must not inspect mp4 layout"),
+    );
+    assert_eq!(remote_mp4, ServeRoute::Direct);
+}

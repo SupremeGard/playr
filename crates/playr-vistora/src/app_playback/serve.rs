@@ -6,7 +6,7 @@ use super::super::app_remux::{EmbeddedOpenArgs, ServedRemuxOpen};
 use super::super::navigation::Page;
 use super::super::player_shell::{serve_generation_is_current, should_js_retry_live_webview};
 use super::super::services::MediaRef;
-use super::super::services::playback_decision::{PlaybackMode, assess};
+use super::super::services::playback_decision::{PlaybackMode, SourceAssessment, assess};
 use super::super::services::playback_service;
 use super::super::services::range_proxy;
 use super::super::services::stream_format_service::{self, EmbedPlan};
@@ -19,6 +19,16 @@ use super::test_serve;
 struct ServeLaunch {
     media: MediaRef,
     mode: PlaybackMode,
+}
+
+const fn serve_plan(
+    route: playback_service::ServeRoute,
+    assessment: &SourceAssessment,
+) -> EmbedPlan {
+    match route {
+        playback_service::ServeRoute::Remux => EmbedPlan::RemuxCandidate,
+        playback_service::ServeRoute::Direct => assessment.plan,
+    }
 }
 
 pub(super) fn forward_serve_outcome(
@@ -211,6 +221,7 @@ impl VistoraView {
         match outcome {
             Ok(playback_service::ServeOutcome::Serving {
                 url,
+                route,
                 close,
                 subtitle_path,
                 subtitle_lang,
@@ -218,9 +229,9 @@ impl VistoraView {
                 live_stats,
             }) => {
                 let assessment = assess(&url, None);
-                let plan = assessment.plan;
+                let plan = serve_plan(route, &assessment);
                 tracing::debug!(
-                    "serving compat={:?} container={:?} plan={plan:?} for “{}”",
+                    "serving compat={:?} container={:?} plan={plan:?} route={route:?} for “{}”",
                     assessment.compat,
                     assessment.container,
                     launch.media.title

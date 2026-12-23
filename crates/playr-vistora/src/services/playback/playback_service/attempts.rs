@@ -1,11 +1,15 @@
 use std::collections::HashSet;
 
 use playr::backend::embedded::VpnPolicy;
+use playr::backend::media::is_local_host;
 
-use super::super::playback_decision::{CompatStatus, assess};
+use super::super::mp4_layout::{self, Mp4Layout};
+use super::super::playback_decision::{CompatStatus, assess, reason_for_browser_decode};
+use super::super::remux_service::{self, CodecProbe, RemuxInput};
+use super::super::stream_format_service::{EmbedPlan, embed_plan, known_container_token};
 use super::super::title_match::magnet_matches_request_title;
 use super::magnet::{MagnetServeOptions, ServeAttemptError, start_served_magnet};
-use super::requests::{ServeCancel, ServeFailure, ServeOutcome};
+use super::requests::{ServeCancel, ServeFailure, ServeOutcome, ServeRoute};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum ServedDisposition {
@@ -20,6 +24,42 @@ pub(super) fn served_disposition(url: &str) -> ServedDisposition {
         }
         CompatStatus::ExternalOnly | CompatStatus::Unknown => ServedDisposition::Defer,
     }
+}
+
+pub(super) fn served_route(url: &str) -> ServeRoute {
+    served_route_with(
+        url,
+        |url| {
+            remux_service::probe_codecs_input(&RemuxInput::Url(url.to_string()), None)
+                .map_err(|error| error.to_string())
+        },
+        mp4_layout::inspect_mp4_layout,
+    )
+}
+
+pub(super) fn served_route_with(
+    url: &str,
+    probe: impl FnOnce(&str) -> Result<CodecProbe, String>,
+    layout: impl FnOnce(&str) -> Mp4Layout,
+) -> ServeRoute {
+    match embed_plan(url) {
+        EmbedPlan::RemuxCandidate => return ServeRoute::Remux,
+        EmbedPlan::Direct => {}
+        EmbedPlan::ExternalOnly | EmbedPlan::Unknown => return ServeRoute::Direct,
+    }
+    let Some(container) = known_container_token(url) else {
+        return ServeRoute::Direct;
+    };
+    if !matches!(container.as_str(), "mp4" | "m4v" | "mov") || !is_local_host(url) {
+        return ServeRoute::Direct;
+    }
+    if layout(url) == Mp4Layout::MoovAfterMdat {
+        return ServeRoute::Remux;
+    }
+    if probe(url).is_ok_and(|probe| reason_for_browser_decode(&probe).is_some()) {
+        return ServeRoute::Remux;
+    }
+    ServeRoute::Direct
 }
 
 pub(super) fn remember_fallback(slot: &mut Option<String>, url: &str) {
@@ -51,7 +91,10 @@ pub(super) fn final_serve_outcome(
 }
 
 pub(super) enum AcceptedHit {
-    Served(Box<playr::backend::embedded::ServedMagnet>),
+    Served {
+        served: Box<playr::backend::embedded::ServedMagnet>,
+        route: ServeRoute,
+    },
     Direct(String),
 }
 
@@ -192,7 +235,11 @@ fn served_candidate_outcome(
     let url = served.url().to_owned();
     match served_disposition(&url) {
         ServedDisposition::Playable => {
-            AttemptOutcome::Playable(AcceptedHit::Served(Box::new(served)))
+            let route = served_route(&url);
+            AttemptOutcome::Playable(AcceptedHit::Served {
+                served: Box::new(served),
+                route,
+            })
         }
         ServedDisposition::Defer => {
             served.close();
