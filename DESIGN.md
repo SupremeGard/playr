@@ -20,7 +20,7 @@ Its data is sample data. Port the design into this project's existing frontend f
 
 ## Layout
 - Header: full width, fixed, transparent over the hero, solid blurred bar after 40px scroll. Logo, links (Home, Movies, TV shows, My list), inline search, avatar menu. On phones: logo, inline search, avatar, and a bottom tab bar.
-- Search: inline field with a stable width across rest and focus, results in a dropdown (poster thumb, title, type, year, genre). Empty field shows recent searches. Pasted URL or file path shows "Play this link". `/` focuses it, Enter opens the top result, Esc closes. No separate search page.
+- Search: inline field with a stable width across rest and focus, results in a dropdown (poster thumb, title, type, year, genre). Empty field shows recent searches. Pasted URL or file path shows "Play this link". `/` focuses it, Enter on a title opens the Search page with all matches, Esc closes.
 - Home: full-height rotating hero (Resume or Play, More info, progress), then rails: Continue watching, Recently added movies, Trending (large ranked numbers), Popular TV shows, Recently added episodes, Recommended.
 - "New" is a badge on recently added cards and the default sort on Movies. There is no New page.
 - Cards: 2:3 poster, rating or quality tag top-right, progress bar along the bottom edge, title and year or resume time below.

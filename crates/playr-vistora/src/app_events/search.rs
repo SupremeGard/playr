@@ -2,7 +2,6 @@ use gpui_kit::component::WindowExt as _;
 use gpui_kit::{Context, Window};
 
 use super::super::app::VistoraView;
-use super::super::components;
 use super::super::navigation::Page;
 use super::super::services::MediaRef;
 use super::super::state::search_state::{SearchState, SearchSubmitPlan, plan_search_submit};
@@ -41,32 +40,26 @@ impl VistoraView {
             &self.search_ctl.state,
             SearchState::Ready { query: ready, .. } if ready == query
         );
-        if ready_for_query {
-            self.record_recent_search(query, true, cx);
-            if let Some(top) = self.search_ctl.results.first().cloned() {
-                if direct {
+        if direct {
+            if ready_for_query {
+                self.record_recent_search(query, true, cx);
+                if let Some(top) = self.search_ctl.results.first().cloned() {
                     self.play_search_result(&top, window, cx);
-                } else {
-                    self.open_search_result(&top, window, cx);
                 }
+                return;
+            }
+            self.submit_search(query, true, cx);
+            if let Some(top) = self.search_ctl.results.first().cloned() {
+                self.play_search_result(&top, window, cx);
             }
             return;
         }
-        if !direct
-            && let Some(top) =
-                components::search_panel::local_matches(&self.library_ctl.library, query)
-                    .first()
-                    .copied()
-                    .cloned()
-        {
+        if ready_for_query {
             self.record_recent_search(query, true, cx);
-            self.open_search_result(&top, window, cx);
-            return;
+        } else {
+            self.submit_search(query, true, cx);
         }
-        self.submit_search(query, true, cx);
-        if direct && let Some(top) = self.search_ctl.results.first().cloned() {
-            self.play_search_result(&top, window, cx);
-        }
+        self.navigate_to_page(Page::Search, window, cx);
     }
 
     pub(crate) fn open_search_result(

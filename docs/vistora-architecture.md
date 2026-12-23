@@ -746,15 +746,16 @@ are untouched.
     local-library matches (**In your library**) while the full search runs,
     then loading/error/no-match copy, up to six result rows (poster thumb or
     icon fallback, title, type pill, year/genre meta), and a primary **Play
-    this link** action for URL/file/magnet queries. Enter opens/plays the
-    top ready result, or an instant top local match before the full search
-    resolves (the legacy `Page::Search` remains reachable via the palette's
-    Search… command, which switches to that page and focuses the input; there
-    Enter submits to the page's result list instead of the inline dropdown);
-    row clicks dismiss the dropdown and return focus to the shell root; Escape
+    this link** action for URL/file/magnet queries. Enter on a title query
+    navigates to `Page::Search` and shows every match in the result grid:
+    ready results for that query stay without refetching, and otherwise the
+    query is submitted there. Direct URL/file/magnet queries still play the
+    first result from non-Search pages. On the Search page itself, Enter
+    submits to the page's result list. Row clicks dismiss the dropdown and
+    open or play the clicked row, returning focus to the shell root; Escape
     blurs/closes and `/` focuses. The focused field uses an amber border. The
-    redesigned header itself never navigates to a separate search page; search
-    is inline on every other page.
+    header search stays inline on every page; only Enter on a title query
+    moves to the Search page.
   - **Avatar menu** (`components/profile_menu.rs`) is an absolutely-positioned
     overlay anchored under the avatar trigger with Activity and stats
     (`Statistics`), Continue watching, History, Local library (`Library`),
