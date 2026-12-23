@@ -3,23 +3,31 @@ use std::path::Path;
 use gpui_kit::base::Root;
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{
-    AppContext as _, Entity, Pixels, TestAppContext, Window, WindowHandle, point, px, size,
+    AppContext as _, Bounds, Entity, Pixels, TestAppContext, Window, WindowHandle, point, px, size,
 };
 use playr_vistora::test_api::{Page, VistoraView};
 
 use super::seed;
 use super::support::{
-    assert_id_absent, assert_id_visible, click_id, element_bounds, open_shell_window,
+    assert_id_absent, assert_id_visible, click_id, element_bounds, element_label,
+    open_shell_window_sized,
 };
 
 const LAYOUT_URL: &str = "https://example.com/player-fullscreen-layout.mp4";
 const COMPOSITOR_EXIT_URL: &str = "https://example.com/player-fullscreen-compositor-exit.mp4";
 const EXTERNAL_ENTRY_URL: &str = "https://example.com/player-fullscreen-external-entry.mp4";
+const WINDOWED_GEOMETRY_URL: &str = "https://example.com/player-windowed-geometry.mp4";
+const COMPACT_GEOMETRY_URL: &str = "https://example.com/player-compact-geometry.mp4";
+const ERROR_LOADING_URL: &str = "https://example.com/player-error-loading-geometry.mp4";
 
 pub fn player_fullscreen_flow(cx: &mut TestAppContext, state_root: &Path) {
     fullscreen_layout_flow(cx, state_root);
     compositor_exit_inversion_flow(cx, state_root);
     external_entry_inversion_flow(cx, state_root);
+    windowed_chrome_fade_geometry_flow(cx, state_root);
+    compact_playing_controls_flow(cx, state_root);
+    responsive_player_geometry_flow(cx, state_root);
+    windowed_loading_error_geometry_flow(cx, state_root);
 }
 
 fn open_live_player_window(
@@ -27,8 +35,19 @@ fn open_live_player_window(
     state_root: &Path,
     url: &str,
 ) -> (WindowHandle<Root>, Entity<VistoraView>) {
+    open_live_player_window_sized(cx, state_root, 1280., 800., url, "Fullscreen Layout")
+}
+
+fn open_live_player_window_sized(
+    cx: &mut TestAppContext,
+    state_root: &Path,
+    width: f32,
+    height: f32,
+    url: &str,
+    title: &str,
+) -> (WindowHandle<Root>, Entity<VistoraView>) {
     seed::select_profile(state_root, "shell");
-    let (handle, view) = open_shell_window(cx);
+    let (handle, view) = open_shell_window_sized(cx, width, height);
     cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
         click_id(window, cx, "search-input");
@@ -39,7 +58,7 @@ fn open_live_player_window(
     cx.run_until_parked();
     cx.update(|cx| {
         view.update(cx, |view, cx| {
-            view.test_seed_live_embedded_session_state("Fullscreen Layout", 12.0);
+            view.test_seed_live_embedded_session_state(title, 12.0);
             cx.notify();
         });
     });
@@ -263,5 +282,463 @@ fn external_entry_inversion_flow(cx: &mut TestAppContext, state_root: &Path) {
         );
     })
     .expect("external entry inversion flow failed");
+    cx.run_until_parked();
+}
+
+#[derive(Clone, Copy, Debug)]
+struct PlayerChromeGeometry {
+    bar: Bounds<Pixels>,
+    video: Bounds<Pixels>,
+    fullscreen: Bounds<Pixels>,
+    external: Bounds<Pixels>,
+    mute: Bounds<Pixels>,
+}
+
+fn capture_player_geometry(window: &Window) -> PlayerChromeGeometry {
+    PlayerChromeGeometry {
+        bar: element_bounds(window, "player-control-bar"),
+        video: element_bounds(window, "player-video"),
+        fullscreen: element_bounds(window, "player-fullscreen"),
+        external: element_bounds(window, "player-open-external"),
+        mute: element_bounds(window, "player-toggle-mute"),
+    }
+}
+
+fn assert_bounds_close(actual: Bounds<Pixels>, expected: Bounds<Pixels>, context: &str) {
+    assert_pixels_close(actual.left(), expected.left(), &format!("{context} left"));
+    assert_pixels_close(actual.top(), expected.top(), &format!("{context} top"));
+    assert_pixels_close(
+        actual.size.width,
+        expected.size.width,
+        &format!("{context} width"),
+    );
+    assert_pixels_close(
+        actual.size.height,
+        expected.size.height,
+        &format!("{context} height"),
+    );
+}
+
+fn show_full_chrome(
+    window: &mut Window,
+    view: &Entity<VistoraView>,
+    cx: &mut gpui_kit::App,
+    pointer: (f32, f32),
+    context: &str,
+) {
+    window.render_frame(cx);
+    window.simulate_mouse_move(point(px(pointer.0), px(pointer.1)), cx);
+    window.render_frame(cx);
+    let state = view.read(cx);
+    assert_eq!(state.page(), Page::Player, "{context}: stays on Player");
+    assert!(
+        state.player_state().can_embed,
+        "{context}: seeded live player embeds"
+    );
+    assert!(
+        state.player_state().chrome_progress >= 1.0,
+        "{context}: control bar chrome is fully visible after pointer activity; got {}",
+        state.player_state().chrome_progress
+    );
+}
+
+fn enter_mid_fade(
+    window: &mut Window,
+    view: &Entity<VistoraView>,
+    cx: &mut gpui_kit::App,
+    progress: f32,
+    context: &str,
+) {
+    view.update(cx, |view, cx| {
+        view.test_set_live_player_chrome_mid_fade(progress);
+        cx.notify();
+    });
+    window.render_frame(cx);
+    let current = view.read(cx).player_state().chrome_progress;
+    assert!(
+        current > 0.0 && current < 1.0,
+        "{context}: expected fractional chrome_progress during mid-fade, got {current}"
+    );
+}
+
+fn assert_player_chrome_grouped(window: &Window, geometry: &PlayerChromeGeometry, context: &str) {
+    let viewport = window.viewport_size();
+    assert_pixels_close(
+        geometry.bar.left(),
+        px(0.),
+        &format!("{context}: controller bar left edge"),
+    );
+    assert_pixels_close(
+        geometry.bar.right(),
+        viewport.width,
+        &format!("{context}: controller bar right edge"),
+    );
+    assert!(
+        geometry.bar.bottom() <= viewport.height + px(1.),
+        "{context}: controller bar stays inside viewport; bar={:?} viewport={viewport:?}",
+        geometry.bar
+    );
+    assert!(
+        geometry.fullscreen.left() >= px(0.)
+            && geometry.fullscreen.top() >= px(0.)
+            && geometry.fullscreen.right() <= viewport.width + px(1.)
+            && geometry.fullscreen.bottom() <= viewport.height + px(1.),
+        "{context}: fullscreen icon must stay inside viewport; fullscreen={:?} viewport={viewport:?}",
+        geometry.fullscreen
+    );
+    assert!(
+        geometry.fullscreen.top() >= geometry.bar.top() - px(1.)
+            && geometry.fullscreen.bottom() <= geometry.bar.bottom() + px(1.),
+        "{context}: fullscreen icon must stay inside controller bar; fullscreen={:?} bar={:?}",
+        geometry.fullscreen,
+        geometry.bar
+    );
+    assert_pixels_close(
+        geometry.fullscreen.center().y,
+        geometry.mute.center().y,
+        &format!("{context}: fullscreen shares the right-control row"),
+    );
+    assert_pixels_close(
+        geometry.fullscreen.center().y,
+        geometry.external.center().y,
+        &format!("{context}: external shares the right-control row"),
+    );
+    assert!(
+        geometry.mute.right() <= geometry.external.left() + px(1.)
+            && geometry.external.right() <= geometry.fullscreen.left() + px(1.),
+        "{context}: right controls stay ordered mute -> external -> fullscreen; mute={:?} external={:?} fullscreen={:?}",
+        geometry.mute,
+        geometry.external,
+        geometry.fullscreen
+    );
+}
+
+fn assert_player_video_usable(window: &Window, geometry: &PlayerChromeGeometry, context: &str) {
+    let viewport = window.viewport_size();
+    assert_pixels_close(
+        geometry.video.size.width,
+        viewport.width,
+        &format!("{context}: video width"),
+    );
+    assert!(
+        geometry.video.size.height >= px(120.),
+        "{context}: video remains usable; video={:?} viewport={viewport:?}",
+        geometry.video
+    );
+    assert!(
+        geometry.video.top() >= px(0.)
+            && geometry.video.bottom() <= geometry.bar.top() + px(1.)
+            && geometry.video.bottom() <= viewport.height + px(1.),
+        "{context}: video sits above controller inside viewport; video={:?} bar={:?} viewport={viewport:?}",
+        geometry.video,
+        geometry.bar
+    );
+}
+
+fn assert_fade_preserves_geometry(
+    full: PlayerChromeGeometry,
+    fade: PlayerChromeGeometry,
+    context: &str,
+) {
+    assert_bounds_close(fade.bar, full.bar, &format!("{context}: controller bounds"));
+    assert_bounds_close(fade.video, full.video, &format!("{context}: video bounds"));
+    assert_bounds_close(
+        fade.fullscreen,
+        full.fullscreen,
+        &format!("{context}: fullscreen bounds"),
+    );
+    assert_bounds_close(
+        fade.external,
+        full.external,
+        &format!("{context}: external bounds"),
+    );
+    assert_bounds_close(fade.mute, full.mute, &format!("{context}: mute bounds"));
+}
+
+fn windowed_chrome_fade_geometry_flow(cx: &mut TestAppContext, state_root: &Path) {
+    let (handle, view) = open_live_player_window_sized(
+        cx,
+        state_root,
+        1280.,
+        800.,
+        WINDOWED_GEOMETRY_URL,
+        "Windowed Geometry",
+    );
+    cx.update_window(handle.into(), |_, window, cx| {
+        show_full_chrome(window, &view, cx, (1., 1.), "1280x800 full chrome");
+        {
+            let state = view.read(cx);
+            assert!(
+                state.player_state().playing,
+                "1280x800 seeded player stays playing"
+            );
+            assert_eq!(
+                state.player_state().duration_secs,
+                600.0,
+                "1280x800 seeded known duration"
+            );
+        }
+        let full = capture_player_geometry(window);
+        assert_pixels_close(
+            full.bar.size.height,
+            px(79.0),
+            "1280x800: natural single-row controller height",
+        );
+        assert_player_chrome_grouped(window, &full, "1280x800 full chrome");
+        assert_player_video_usable(window, &full, "1280x800 full chrome");
+        assert!(
+            full.external.size.width > full.fullscreen.size.width * 2.5,
+            "1280x800: wide desktop keeps the external label visible; external={:?} fullscreen={:?}",
+            full.external,
+            full.fullscreen
+        );
+
+        enter_mid_fade(window, &view, cx, 0.9, "1280x800 mid-fade");
+        let fade = capture_player_geometry(window);
+        assert_pixels_close(
+            fade.bar.size.height,
+            full.bar.size.height,
+            "1280x800: controller keeps natural height during fade",
+        );
+        assert_fade_preserves_geometry(full, fade, "1280x800 mid-fade");
+        assert_player_chrome_grouped(window, &fade, "1280x800 mid-fade");
+        assert_player_video_usable(window, &fade, "1280x800 mid-fade");
+    })
+    .expect("windowed chrome fade geometry failed");
+    cx.run_until_parked();
+}
+
+fn compact_playing_controls_flow(cx: &mut TestAppContext, state_root: &Path) {
+    let (handle, view) = open_live_player_window_sized(
+        cx,
+        state_root,
+        1024.,
+        640.,
+        COMPACT_GEOMETRY_URL,
+        "Windowed Geometry",
+    );
+    cx.update_window(handle.into(), |_, window, cx| {
+        show_full_chrome(window, &view, cx, (1., 1.), "1024x640 playing");
+        {
+            let state = view.read(cx);
+            assert!(
+                state.player_state().playing,
+                "1024x640 seeded player stays playing"
+            );
+            assert_eq!(
+                state.player_state().duration_secs,
+                600.0,
+                "1024x640 seeded known duration"
+            );
+        }
+        let full = capture_player_geometry(window);
+        assert_pixels_close(
+            full.bar.size.height,
+            px(79.0),
+            "1024x640: single-row controller height",
+        );
+        assert_player_chrome_grouped(window, &full, "1024x640 full chrome");
+        assert_player_video_usable(window, &full, "1024x640 full chrome");
+        assert!(
+            full.external.size.width <= full.fullscreen.size.width * 2.0,
+            "1024x640: external button is icon-only; external={:?} fullscreen={:?}",
+            full.external,
+            full.fullscreen
+        );
+        assert_eq!(
+            element_label(window, "player-open-external").as_deref(),
+            Some("OPEN IN EXTERNAL PLAYER"),
+            "1024x640 compact external keeps its accessible name"
+        );
+        assert_eq!(
+            window.find("player-open-external").description(),
+            Some("OPEN IN EXTERNAL PLAYER"),
+            "1024x640 compact external exposes its tooltip description"
+        );
+
+        window.press("f", cx);
+        window.render_frame(cx);
+        assert!(window.is_fullscreen(), "1024x640: f enters OS fullscreen");
+        assert!(
+            view.read(cx).player_is_fullscreen(),
+            "1024x640: f flags fullscreen"
+        );
+        assert_id_absent(window, "title-bar", "1024x640 fullscreen hides title bar");
+        let fullscreen = capture_player_geometry(window);
+        assert_pixels_close(
+            fullscreen.bar.size.height,
+            px(79.0),
+            "1024x640 fullscreen: single-row controller height",
+        );
+        assert_player_chrome_grouped(window, &fullscreen, "1024x640 fullscreen");
+        assert_player_video_usable(window, &fullscreen, "1024x640 fullscreen");
+
+        window.press("escape", cx);
+        window.render_frame(cx);
+        assert!(
+            !window.is_fullscreen(),
+            "1024x640: Escape exits OS fullscreen"
+        );
+        assert!(
+            !view.read(cx).player_is_fullscreen(),
+            "1024x640: Escape clears fullscreen flag"
+        );
+        assert_id_visible(window, "title-bar", "1024x640 windowed title bar returns");
+        let after = capture_player_geometry(window);
+        assert_pixels_close(
+            after.bar.size.height,
+            px(79.0),
+            "1024x640 after fullscreen exit: single-row controller height",
+        );
+        assert_player_chrome_grouped(window, &after, "1024x640 after fullscreen exit");
+        assert_player_video_usable(window, &after, "1024x640 after fullscreen exit");
+        assert_bounds_close(
+            after.bar,
+            full.bar,
+            "1024x640 after fullscreen exit: controller bounds",
+        );
+    })
+    .expect("compact playing controls geometry failed");
+    cx.run_until_parked();
+}
+
+fn responsive_player_geometry_flow(cx: &mut TestAppContext, state_root: &Path) {
+    for (width, height) in [(1440., 900.), (820., 900.), (390., 844.)] {
+        let url = format!("https://example.com/player-responsive-{width}.mp4");
+        let (handle, view) =
+            open_live_player_window_sized(cx, state_root, width, height, &url, "Windowed Geometry");
+        let context = format!("{width}x{height}");
+        cx.update_window(handle.into(), |_, window, cx| {
+            show_full_chrome(window, &view, cx, (1., 1.), &format!("{context} full chrome"));
+            let full = capture_player_geometry(window);
+            assert_player_chrome_grouped(window, &full, &format!("{context} full chrome"));
+            assert_player_video_usable(window, &full, &format!("{context} full chrome"));
+            assert_eq!(
+                element_label(window, "player-open-external").as_deref(),
+                Some("OPEN IN EXTERNAL PLAYER"),
+                "{context}: external keeps its accessible name"
+            );
+            let expected_height = if width >= 1100. {
+                79.
+            } else if width >= 760. {
+                111.
+            } else {
+                143.
+            };
+            assert_pixels_close(
+                full.bar.size.height,
+                px(expected_height),
+                &format!("{context}: natural controller height"),
+            );
+            if width >= 1100. {
+                assert!(
+                    full.external.size.width > full.fullscreen.size.width * 2.5,
+                    "{context}: wide desktop keeps the external label visible; external={:?} fullscreen={:?}",
+                    full.external,
+                    full.fullscreen
+                );
+            } else {
+                assert!(
+                    full.external.size.width <= full.fullscreen.size.width * 2.0,
+                    "{context}: compact external is icon-only; external={:?} fullscreen={:?}",
+                    full.external,
+                    full.fullscreen
+                );
+            }
+
+            enter_mid_fade(window, &view, cx, 0.9, &format!("{context} mid-fade"));
+            let fade = capture_player_geometry(window);
+            assert_fade_preserves_geometry(full, fade, &format!("{context} mid-fade"));
+            assert_player_chrome_grouped(window, &fade, &format!("{context} mid-fade"));
+            assert_player_video_usable(window, &fade, &format!("{context} mid-fade"));
+        })
+        .expect("responsive player geometry failed");
+        cx.run_until_parked();
+    }
+}
+
+fn windowed_loading_error_geometry_flow(cx: &mut TestAppContext, state_root: &Path) {
+    let (handle, view) = open_live_player_window_sized(
+        cx,
+        state_root,
+        1024.,
+        640.,
+        ERROR_LOADING_URL,
+        "Windowed Geometry",
+    );
+    cx.update_window(handle.into(), |_, window, cx| {
+        view.update(cx, |view, cx| {
+            view.test_set_live_player_state(0.0, true, None);
+            cx.notify();
+        });
+        show_full_chrome(window, &view, cx, (1., 1.), "1024x640 loading");
+        {
+            let state = view.read(cx);
+            assert_eq!(
+                state.player_state().duration_secs,
+                0.0,
+                "1024x640 loading has unknown duration"
+            );
+            assert!(state.player_state().buffering, "1024x640 loading buffers");
+            assert_eq!(
+                state.player_state().error_note,
+                None,
+                "1024x640 loading has no error note"
+            );
+        }
+        assert_id_visible(window, "player-back", "1024x640 loading shows Back");
+        assert_id_absent(
+            window,
+            "player-retry",
+            "1024x640 loading has no retry panel",
+        );
+        let loading = capture_player_geometry(window);
+        assert_pixels_close(
+            loading.bar.size.height,
+            px(79.0),
+            "1024x640 loading: single-row controller height",
+        );
+        assert_player_chrome_grouped(window, &loading, "1024x640 loading");
+        assert_player_video_usable(window, &loading, "1024x640 loading");
+
+        view.update(cx, |view, cx| {
+            view.test_set_live_player_state(0.0, false, Some("The stream is having trouble"));
+            cx.notify();
+        });
+        show_full_chrome(window, &view, cx, (2., 2.), "1024x640 error");
+        {
+            let state = view.read(cx);
+            assert_eq!(
+                state.player_state().duration_secs,
+                0.0,
+                "1024x640 error has unknown duration"
+            );
+            assert!(
+                !state.player_state().buffering,
+                "1024x640 error is not buffering"
+            );
+            assert_eq!(
+                state.player_state().error_note.as_deref(),
+                Some("The stream is having trouble"),
+                "1024x640 error note is set"
+            );
+        }
+        assert_id_visible(window, "player-retry", "1024x640 error shows Retry");
+        assert_id_visible(window, "player-back", "1024x640 error shows Back");
+        let error = capture_player_geometry(window);
+        assert_pixels_close(
+            error.bar.size.height,
+            px(79.0),
+            "1024x640 error: single-row controller height",
+        );
+        assert_player_chrome_grouped(window, &error, "1024x640 error");
+        assert_player_video_usable(window, &error, "1024x640 error");
+        assert_bounds_close(
+            error.bar,
+            loading.bar,
+            "1024x640 loading and error controller bounds",
+        );
+    })
+    .expect("windowed loading/error geometry failed");
     cx.run_until_parked();
 }

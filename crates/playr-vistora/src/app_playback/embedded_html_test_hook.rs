@@ -99,6 +99,34 @@ impl VistoraView {
         self.library_ctl.set_duplicate_hash_playback_blocked(true);
     }
 
+    /// UI-test seam: put live Player chrome mid-fade at `progress`.
+    pub fn test_set_live_player_chrome_mid_fade(&mut self, progress: f32) {
+        let now = std::time::Instant::now();
+        self.player_ctl.last_pointer_activity = now
+            .checked_sub(
+                super::super::app_helpers::CHROME_IDLE_HIDE + std::time::Duration::from_secs(1),
+            )
+            .unwrap_or(now);
+        self.player_ctl.chrome_phase = super::super::player_shell::ChromePhase::Animating {
+            from: progress,
+            to: 0.0,
+            started: now,
+        };
+        self.player_ctl.ui.chrome_progress = progress;
+    }
+
+    /// UI-test seam: set live Player duration, buffering, and error note.
+    pub fn test_set_live_player_state(
+        &mut self,
+        duration_secs: f64,
+        buffering: bool,
+        error_note: Option<&str>,
+    ) {
+        self.player_ctl.ui.duration_secs = duration_secs;
+        self.player_ctl.ui.buffering = buffering;
+        self.player_ctl.ui.error_note = error_note.map(str::to_string);
+    }
+
     /// UI-test seam: seed live progressive, remux, served, pending-serve,
     /// and tracked player HTML/subtitle resources for failed embedded-open cleanup assertions.
     pub fn test_seed_embedded_open_failure_resources(

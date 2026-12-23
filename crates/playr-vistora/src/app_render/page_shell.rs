@@ -67,7 +67,12 @@ impl VistoraView {
         .into_any_element()
     }
 
-    fn render_player_page(&self, handlers: &PageHandlers, cx: &mut App) -> gpui_kit::AnyElement {
+    fn render_player_page(
+        &self,
+        handlers: &PageHandlers,
+        window: &Window,
+        cx: &mut App,
+    ) -> gpui_kit::AnyElement {
         let video_slot: gpui_kit::AnyElement = self
             .player_ctl
             .backend
@@ -86,6 +91,12 @@ impl VistoraView {
         } else {
             pages::player::PlayerChromePlacement::Overlay
         };
+        let control_density =
+            if window.viewport_size().width.as_f32() < super::super::theme::TABLET_BREAKPOINT_PX {
+                pages::player::PlayerControlDensity::Compact
+            } else {
+                pages::player::PlayerControlDensity::Regular
+            };
         pages::player::render(
             &self.player_ctl.ui,
             video_slot,
@@ -93,6 +104,7 @@ impl VistoraView {
             pages::player::PlayerPresentation {
                 backdrop,
                 chrome_placement,
+                control_density,
             },
             cx,
         )
@@ -274,7 +286,7 @@ impl VistoraView {
             Page::History => self.render_history_page(handlers, &watchlisted, cx),
             Page::Statistics => self.render_statistics_page(cx),
             Page::Library => self.render_library_page(handlers, columns, &watchlisted, cx),
-            Page::Player => self.render_player_page(handlers, cx),
+            Page::Player => self.render_player_page(handlers, window, cx),
             Page::Settings => self.render_settings_page(handlers, cx),
         }
     }

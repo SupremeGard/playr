@@ -8,7 +8,7 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 
 use gpui_kit::{
     AnyElement, App, InteractiveElement as _, IntoElement, ParentElement as _,
-    StatefulInteractiveElement as _, Styled as _, div, px, rgb,
+    StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, div, px, rgb,
 };
 
 use crate::state::player_ui_state::{
@@ -19,7 +19,7 @@ use crate::state::player_ui_state::{
 };
 use crate::theme::PLAYER_BAR_SCRIM;
 
-use crate::pages::player::PlayerHandler;
+use crate::pages::player::{PlayerControlDensity, PlayerHandler};
 use crate::pages::player_seek::seek_bar;
 use crate::pages::player_transport::{playback_controls, right_controls, transport_controls};
 
@@ -275,8 +275,9 @@ pub(crate) fn loop_controls(
 pub(crate) fn control_bar(
     state: &PlayerUiState,
     on_command: &PlayerHandler,
+    control_density: PlayerControlDensity,
     cx: &mut App,
-) -> impl IntoElement {
+) -> impl IntoElement + gpui_kit::Styled {
     let mut bar = v_flex()
         .gap_2()
         .px_4()
@@ -306,6 +307,8 @@ pub(crate) fn control_bar(
             .children(playback_controls(state, on_command, cx))
             .children(chapter_controls(state, on_command, cx))
             .children(loop_controls(state, on_command, cx))
-            .children(right_controls(state, on_command, cx)),
+            .child(right_controls(state, on_command, control_density, cx)),
     )
+    .id("player-control-bar")
+    .test_support()
 }

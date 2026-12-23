@@ -30,9 +30,16 @@ pub(crate) enum PlayerChromePlacement {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PlayerControlDensity {
+    Regular,
+    Compact,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct PlayerPresentation {
     pub(crate) backdrop: VideoBackdrop,
     pub(crate) chrome_placement: PlayerChromePlacement,
+    pub(crate) control_density: PlayerControlDensity,
 }
 
 pub(crate) fn render(
@@ -45,6 +52,7 @@ pub(crate) fn render(
     let PlayerPresentation {
         backdrop,
         chrome_placement,
+        control_density,
     } = presentation;
     let video = video_area(state, video_slot, &on_command, backdrop, cx);
     let mut page = v_flex().relative().flex_1().h_full().min_h_0().w_full();
@@ -57,7 +65,7 @@ pub(crate) fn render(
             if let Some(card) = &state.up_next {
                 page = page.child(up_next_card(card, &on_command, cx));
             }
-            if let Some(chrome) = chrome_layer(state, &on_command, cx) {
+            if let Some(chrome) = chrome_layer(state, &on_command, control_density, cx) {
                 page = page.child(chrome);
             }
             page
@@ -67,7 +75,7 @@ pub(crate) fn render(
             if let Some(card) = &state.up_next {
                 overlay = overlay.child(up_next_card(card, &on_command, cx));
             }
-            if let Some(chrome) = chrome_layer(state, &on_command, cx) {
+            if let Some(chrome) = chrome_layer(state, &on_command, control_density, cx) {
                 overlay = overlay.child(chrome);
             }
             page.child(video).child(overlay)
@@ -117,26 +125,22 @@ fn video_area(
 fn chrome_layer(
     state: &PlayerUiState,
     on_command: &PlayerHandler,
+    control_density: PlayerControlDensity,
     cx: &mut App,
 ) -> Option<AnyElement> {
     let chrome = state.chrome_progress.clamp(0.0, 1.0);
     if chrome >= 1.0 {
-        Some(control_bar(state, on_command, cx).into_any_element())
+        Some(control_bar(state, on_command, control_density, cx).into_any_element())
     } else if chrome > 0.0 {
         Some(
-            div()
-                .h(px(chrome * CONTROL_BAR_HEIGHT))
-                .overflow_hidden()
+            control_bar(state, on_command, control_density, cx)
                 .opacity(chrome)
-                .child(control_bar(state, on_command, cx))
                 .into_any_element(),
         )
     } else {
         None
     }
 }
-
-const CONTROL_BAR_HEIGHT: f32 = 110.0;
 
 pub(crate) const MINI_VIDEO_WIDTH: f32 = 320.0;
 pub(crate) const MINI_VIDEO_HEIGHT: f32 = 180.0;

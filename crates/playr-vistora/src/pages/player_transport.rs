@@ -1,5 +1,5 @@
 use gpui_kit::assets::IconName;
-use gpui_kit::base::StyledExt as _;
+use gpui_kit::base::{StyledExt as _, h_flex};
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::Disableable as _;
 use gpui_kit::component::Sizable as _;
@@ -12,7 +12,7 @@ use crate::state::player_ui_state::{
     format_speed_label, play_pause_label, seek_controls_enabled, seek_target,
 };
 
-use crate::pages::player::PlayerHandler;
+use crate::pages::player::{PlayerControlDensity, PlayerHandler};
 use crate::pages::player_seek::volume_icon;
 
 pub(crate) fn transport_controls(
@@ -226,8 +226,9 @@ pub(crate) fn playback_controls(
 pub(crate) fn right_controls(
     state: &PlayerUiState,
     on_command: &PlayerHandler,
+    control_density: PlayerControlDensity,
     cx: &mut App,
-) -> Vec<AnyElement> {
+) -> impl IntoElement {
     let transport_enabled = state.can_embed;
     let volume = clamp_volume(state.volume);
     let volume_down_handler = on_command.clone();
@@ -291,18 +292,29 @@ pub(crate) fn right_controls(
             .into_any_element(),
     ];
     if state.external_allowed {
+        let external_button = Button::new("player-open-external")
+            .ghost()
+            .small()
+            .icon(IconName::ExternalLink);
+        let external_button = match control_density {
+            PlayerControlDensity::Compact => external_button
+                .tooltip(OPEN_EXTERNAL_PLAYER_LABEL)
+                .accessibility_label(OPEN_EXTERNAL_PLAYER_LABEL),
+            PlayerControlDensity::Regular => external_button.label(OPEN_EXTERNAL_PLAYER_LABEL),
+        };
         controls.insert(
             controls.len() - 1,
-            Button::new("player-open-external")
-                .ghost()
-                .small()
-                .icon(IconName::ExternalLink)
-                .label(OPEN_EXTERNAL_PLAYER_LABEL)
+            external_button
                 .on_click(move |_, window, cx| {
                     external_handler(PlayerCommand::OpenExternal, window, cx);
                 })
                 .into_any_element(),
         );
     }
-    controls
+    h_flex()
+        .items_center()
+        .gap_2()
+        .flex_shrink_0()
+        .flex_nowrap()
+        .children(controls)
 }
