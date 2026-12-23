@@ -125,6 +125,30 @@ fn choose_file_prefers_the_requested_episode_then_the_largest_video() {
 }
 
 #[test]
+fn choose_file_season_only_picks_largest_episode_while_explicit_episode_picks_requested() {
+    let files: Vec<TorrentFile> = (0..16)
+        .map(|index| {
+            let episode = index + 1;
+            file(
+                index,
+                &format!("The.O.C.S01E{episode:02}.1080p.mkv"),
+                u64::try_from(episode * 100).expect("episode size"),
+            )
+        })
+        .collect();
+    assert_eq!(
+        choose_file(&files, Some(1), None, None),
+        Ok(15),
+        "season-only coordinates pick the largest episode, S01E16"
+    );
+    assert_eq!(
+        choose_file(&files, Some(1), Some(1), None),
+        Ok(0),
+        "explicit S01E01 coordinates pick S01E01 instead of the largest episode"
+    );
+}
+
+#[test]
 fn choose_file_rejects_missing_requested_season_or_episode_without_largest_fallback() {
     let files = vec![
         file(0, "The.O.C.S01E01.1080p.mkv", 900),

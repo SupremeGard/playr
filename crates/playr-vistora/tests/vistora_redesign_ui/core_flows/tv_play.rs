@@ -245,6 +245,7 @@ fn series_play_coordinates_flow(
 ) {
     queue_serve(cx, view, "pending", "");
     click_visible_expect_loading(cx, handle, view, "details-play", "Loop Trending Show");
+    assert_title_search_status(cx, view, "Loop Trending Show");
     assert_episode_label(cx, view, "S01E02", "bare series default episode");
     deliver_series_failure(cx, handle, view, "Loop Trending Show");
     back_from_player(cx, handle, view, Page::Details, "series default Play Back");
@@ -257,15 +258,28 @@ fn series_play_coordinates_flow(
         "details-next-episode",
         "Loop Trending Show",
     );
+    assert_title_search_status(cx, view, "Loop Trending Show");
     assert_episode_label(cx, view, "S01E02", "next-up episode");
     deliver_series_failure(cx, handle, view, "Loop Trending Show");
     back_from_player(cx, handle, view, Page::Details, "next-up Play Back");
 
     queue_serve(cx, view, "pending", "");
     click_visible_expect_loading(cx, handle, view, "episode-play-1-1", "Loop Trending Show");
+    assert_title_search_status(cx, view, "Loop Trending Show");
     assert_episode_label(cx, view, "S01E01", "episode row coordinates");
     deliver_series_failure(cx, handle, view, "Loop Trending Show");
     back_from_player(cx, handle, view, Page::Details, "episode row Play Back");
+}
+
+fn assert_title_search_status(cx: &mut TestAppContext, view: &Entity<VistoraView>, title: &str) {
+    cx.update(|cx| {
+        let expected = format!("Looking for a playable source for “{title}”…");
+        assert_eq!(
+            view.read(cx).status_text(),
+            Some(expected.as_str()),
+            "metadata-only series Play uses the title search path"
+        );
+    });
 }
 
 fn assert_episode_label(

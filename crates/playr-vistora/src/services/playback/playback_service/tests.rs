@@ -9,6 +9,7 @@ use super::requests::{
     PlayRequest, ServeCancel, ServeFailure, ServeFailureKind, ServeOutcome, ServeTitleRequest,
     serve_title_query, serve_title_request_for_media, start_args, tv_episode_coordinates,
 };
+use super::serve::search_torrent_title_hits;
 use super::title_hits::{order_title_hits, prepare_title_hits};
 use super::{cli_for_request, serve_title};
 use crate::services::{MediaKind, MediaRef};

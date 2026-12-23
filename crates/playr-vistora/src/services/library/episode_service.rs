@@ -38,7 +38,14 @@ pub(crate) struct NextEpisode {
 pub(crate) fn episode_media_ref(media: &MediaRef, season: u32, episode: u32) -> MediaRef {
     let mut episode_media = media.clone();
     episode_media.episode_label = Some(episode_label::episode_code(season, episode));
-    episode_media.play_target = Some(format!("{} s{season:02}e{episode:02}", media.title));
+    let keeps_pack_magnet = matches!(media.kind, MediaKind::Series | MediaKind::Season)
+        && media
+            .play_target
+            .as_deref()
+            .is_some_and(playr::backend::media::is_magnet);
+    if !keeps_pack_magnet {
+        episode_media.play_target = Some(format!("{} s{season:02}e{episode:02}", media.title));
+    }
     episode_media
 }
 

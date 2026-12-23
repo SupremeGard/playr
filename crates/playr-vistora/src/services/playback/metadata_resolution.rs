@@ -39,6 +39,58 @@ pub(crate) fn default_series_episode(loaded_series: Option<&SeriesEpisodes>) -> 
     first_regular.unwrap_or((1, 1))
 }
 
+fn default_season_episode(loaded_series: Option<&SeriesEpisodes>, season: u32) -> u32 {
+    let Some(season_group) =
+        loaded_series.and_then(|series| series.seasons.iter().find(|group| group.season == season))
+    else {
+        return 1;
+    };
+    let next_unwatched_episode = season_group
+        .episodes
+        .iter()
+        .filter(|episode| !episode.watched)
+        .map(|episode| episode.episode)
+        .min();
+    next_unwatched_episode
+        .or_else(|| {
+            season_group
+                .episodes
+                .iter()
+                .map(|episode| episode.episode)
+                .min()
+        })
+        .unwrap_or(1)
+}
+
+fn resolved_series_season_coords(
+    media: &MediaRef,
+    loaded_series: Option<&SeriesEpisodes>,
+) -> Option<(u32, u32)> {
+    if !matches!(media.kind, MediaKind::Series | MediaKind::Season) {
+        return None;
+    }
+    let (season, episode) = tv_episode_coordinates(media);
+    if episode.is_some() {
+        return None;
+    }
+    if let Some(season) = season {
+        return Some((season, default_season_episode(loaded_series, season)));
+    }
+    Some(default_series_episode(loaded_series))
+}
+
+#[must_use]
+pub(crate) fn resolve_metadata_pack(
+    media: &MediaRef,
+    loaded_series: Option<&SeriesEpisodes>,
+) -> Option<MediaRef> {
+    media.play_target.as_ref()?;
+    let (season, episode) = resolved_series_season_coords(media, loaded_series)?;
+    let mut resolved = media.clone();
+    resolved.episode_label = Some(episode_code(season, episode));
+    Some(resolved)
+}
+
 fn resolved_episode_media(
     media: &MediaRef,
     raw_title: &str,
@@ -62,8 +114,7 @@ pub(crate) fn resolve_metadata_media(
     let raw_title = clean_metadata_title(&media.title)?;
     let mut resolved = media.clone();
     resolved.play_target = Some(raw_title.to_string());
-    if media.kind == MediaKind::Series && tv_episode_coordinates(media) == (None, None) {
-        let (season, episode) = default_series_episode(loaded_series);
+    if let Some((season, episode)) = resolved_series_season_coords(media, loaded_series) {
         resolved.episode_label = Some(episode_code(season, episode));
     }
     Some(resolved)
@@ -262,6 +313,94 @@ mod tests {
         let mut season = media(MediaKind::Season, "Dark", None);
         season.episode_label = Some("S02".to_string());
         let resolved_season = resolve_metadata_media(&season, None).expect("season resolves");
-        assert_eq!(resolved_season.episode_label.as_deref(), Some("S02"));
+        assert_eq!(
+            resolved_season.episode_label.as_deref(),
+            Some("S02E01"),
+            "season-only metadata resolves an explicit episode"
+        );
+    }
+
+    #[test]
+    fn metadata_pack_resolver_fills_explicit_episode_and_keeps_magnet() {
+        let magnet = "magnet:?xt=urn:btih:abc";
+        let mut pack = media(MediaKind::Season, "The O.C.", Some(magnet));
+        pack.episode_label = Some("S01".to_string());
+        let loaded = series(vec![
+            SeasonEpisodes {
+                season: 1,
+                episodes: vec![
+                    episode(1, 1, true),
+                    episode(1, 2, false),
+                    episode(1, 3, false),
+                ],
+            },
+            SeasonEpisodes {
+                season: 2,
+                episodes: vec![episode(2, 1, true)],
+            },
+        ]);
+        let resolved = resolve_metadata_pack(&pack, Some(&loaded)).expect("pack resolves");
+        assert_eq!(resolved.episode_label.as_deref(), Some("S01E02"));
+        assert_eq!(resolved.play_target.as_deref(), Some(magnet));
+        assert_eq!(resolved.kind, MediaKind::Season);
+        assert_eq!(resolved.title, "The O.C.");
+
+        let mut season_two = pack.clone();
+        season_two.episode_label = Some("S02".to_string());
+        let resolved =
+            resolve_metadata_pack(&season_two, Some(&loaded)).expect("season 2 resolves");
+        assert_eq!(resolved.episode_label.as_deref(), Some("S02E01"));
+        assert_eq!(resolved.play_target.as_deref(), Some(magnet));
+
+        let all_watched = series(vec![SeasonEpisodes {
+            season: 1,
+            episodes: vec![episode(1, 1, true), episode(1, 2, true)],
+        }]);
+        let resolved = resolve_metadata_pack(&pack, Some(&all_watched)).expect("pack resolves");
+        assert_eq!(resolved.episode_label.as_deref(), Some("S01E01"));
+
+        let resolved =
+            resolve_metadata_pack(&pack, None).expect("pack resolves without loaded list");
+        assert_eq!(resolved.episode_label.as_deref(), Some("S01E01"));
+
+        let mut explicit = pack.clone();
+        explicit.episode_label = Some("S01E02".to_string());
+        assert!(resolve_metadata_pack(&explicit, Some(&loaded)).is_none());
+        assert!(
+            resolve_metadata_pack(&media(MediaKind::Season, "The O.C.", None), None).is_none(),
+            "targetless media is not a target-bearing pack"
+        );
+    }
+
+    #[test]
+    fn metadata_pack_resolver_keeps_default_series_episode_for_unlabeled_series() {
+        let magnet = "magnet:?xt=urn:btih:def";
+        let pack = media(MediaKind::Series, "The O.C.", Some(magnet));
+        let loaded = series(vec![SeasonEpisodes {
+            season: 1,
+            episodes: vec![episode(1, 1, true), episode(1, 2, false)],
+        }]);
+        let resolved = resolve_metadata_pack(&pack, Some(&loaded)).expect("series resolves");
+        assert_eq!(resolved.episode_label.as_deref(), Some("S01E02"));
+        assert_eq!(resolved.play_target.as_deref(), Some(magnet));
+    }
+
+    #[test]
+    fn targetless_season_metadata_resolves_episode_within_that_season() {
+        let mut season = media(MediaKind::Season, "Dark", None);
+        season.episode_label = Some("S02".to_string());
+        let loaded = series(vec![
+            SeasonEpisodes {
+                season: 1,
+                episodes: vec![episode(1, 1, false)],
+            },
+            SeasonEpisodes {
+                season: 2,
+                episodes: vec![episode(2, 1, true), episode(2, 2, false)],
+            },
+        ]);
+        let resolved = resolve_metadata_media(&season, Some(&loaded)).expect("season resolves");
+        assert_eq!(resolved.episode_label.as_deref(), Some("S02E02"));
+        assert_eq!(resolved.play_target.as_deref(), Some("Dark"));
     }
 }

@@ -439,3 +439,193 @@ fn metadata_only_title_requests_match_clean_titles_and_explicit_coords() {
         "numeric qualifier selects the right film and rejects the wrong year"
     );
 }
+
+#[test]
+fn untagged_retry_recovers_a_pack_after_empty_tagged_torrent_search() {
+    use playr::backend::engine::SearchContext;
+
+    let context = SearchContext {
+        quality: None,
+        limit: 10,
+        season: Some(1),
+        episode: Some(2),
+        allow_adult: false,
+    };
+    let pack = test_hit_shape(
+        "The.O.C.S01.1080p.WEB-DL",
+        &test_magnet('a'),
+        10,
+        (Some(1), None),
+        (None, true),
+    );
+    let mut calls = Vec::new();
+    let (hits, had_torrent_hits) = search_torrent_title_hits(&context, "The O.C.", |ctx, query| {
+        calls.push((ctx.season, ctx.episode, query.to_string()));
+        if ctx.season.is_none() && ctx.episode.is_none() {
+            vec![pack.clone()]
+        } else {
+            Vec::new()
+        }
+    });
+    assert_eq!(
+        calls,
+        [
+            (Some(1), Some(2), "The O.C.".to_string()),
+            (None, None, "The O.C.".to_string())
+        ],
+        "one untagged retry follows the empty tagged torrent search"
+    );
+    assert!(
+        had_torrent_hits,
+        "the untagged pack hit counts as a raw torrent hit"
+    );
+    let titles: Vec<&str> = hits.iter().map(|hit| hit.title.as_str()).collect();
+    assert_eq!(titles, ["The.O.C.S01.1080p.WEB-DL"]);
+    let candidates = serve_candidates(None, hits);
+    assert!(
+        matches!(
+            candidates.as_slice(),
+            [ServeCandidate::Hit(hit)] if hit.title == "The.O.C.S01.1080p.WEB-DL"
+        ),
+        "the surviving season pack is the candidate that gets chosen"
+    );
+}
+
+#[test]
+fn tagged_surviving_hit_does_not_trigger_untagged_retry() {
+    use playr::backend::engine::SearchContext;
+
+    let context = SearchContext {
+        quality: None,
+        limit: 10,
+        season: Some(1),
+        episode: Some(2),
+        allow_adult: false,
+    };
+    let exact = test_hit(
+        "The.O.C.S01E02.1080p.WEB-DL",
+        &test_magnet('b'),
+        5,
+        Some(1),
+        Some(2),
+    );
+    let mut calls = Vec::new();
+    let (hits, had_torrent_hits) = search_torrent_title_hits(&context, "The O.C.", |ctx, query| {
+        calls.push((ctx.season, ctx.episode, query.to_string()));
+        vec![exact.clone()]
+    });
+    assert_eq!(
+        calls,
+        [(Some(1), Some(2), "The O.C.".to_string())],
+        "a tagged hit that survives filtering never retries untagged"
+    );
+    assert!(had_torrent_hits);
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].title, "The.O.C.S01E02.1080p.WEB-DL");
+}
+
+#[test]
+fn tagged_raw_hits_filtered_out_retry_untagged_once_with_original_coords() {
+    use playr::backend::engine::SearchContext;
+
+    let context = SearchContext {
+        quality: None,
+        limit: 10,
+        season: Some(1),
+        episode: Some(2),
+        allow_adult: false,
+    };
+    let wrong_season = test_hit(
+        "The.O.C.S02E02.1080p.WEB-DL",
+        &test_magnet('c'),
+        100,
+        Some(2),
+        Some(2),
+    );
+    let wrong_episode = test_hit(
+        "The.O.C.S01E03.1080p.WEB-DL",
+        &test_magnet('d'),
+        90,
+        Some(1),
+        Some(3),
+    );
+    let exact = test_hit(
+        "The.O.C.S01E02.1080p.WEB-DL",
+        &test_magnet('e'),
+        1,
+        Some(1),
+        Some(2),
+    );
+    let mut calls = Vec::new();
+    let (hits, had_torrent_hits) = search_torrent_title_hits(&context, "The O.C.", |ctx, query| {
+        calls.push((ctx.season, ctx.episode, query.to_string()));
+        if ctx.season == Some(1) && ctx.episode == Some(2) {
+            vec![test_hit(
+                "Unrelated.Show.S01E02.1080p.WEB-DL",
+                &test_magnet('a'),
+                999,
+                Some(1),
+                Some(2),
+            )]
+        } else {
+            vec![wrong_season.clone(), wrong_episode.clone(), exact.clone()]
+        }
+    });
+    assert_eq!(
+        calls,
+        [
+            (Some(1), Some(2), "The O.C.".to_string()),
+            (None, None, "The O.C.".to_string())
+        ],
+        "raw tagged hits fully filtered out still retry exactly once"
+    );
+    assert!(
+        had_torrent_hits,
+        "raw tagged hits keep archive fallback semantics even when filtered out"
+    );
+    let titles: Vec<&str> = hits.iter().map(|hit| hit.title.as_str()).collect();
+    assert_eq!(
+        titles,
+        ["The.O.C.S01E02.1080p.WEB-DL"],
+        "original S01E02 coordinates filter wrong season and wrong episode after retry"
+    );
+
+    let mut exhausted_calls = Vec::new();
+    let (exhausted_hits, exhausted_raw) =
+        search_torrent_title_hits(&context, "The O.C.", |ctx, query| {
+            exhausted_calls.push((ctx.season, ctx.episode, query.to_string()));
+            if ctx.season.is_none() {
+                vec![wrong_episode.clone()]
+            } else {
+                vec![wrong_season.clone()]
+            }
+        });
+    assert_eq!(exhausted_calls.len(), 2, "at most one untagged retry");
+    assert!(
+        exhausted_raw,
+        "raw hits from either torrent attempt keep archive-fallback semantics"
+    );
+    assert_eq!(
+        exhausted_hits.len(),
+        0,
+        "untagged retry hits that still fail original coordinates are dropped"
+    );
+}
+
+#[test]
+fn resolved_season_pack_magnet_request_keeps_clean_query_and_explicit_coords() {
+    let magnet = format!("{}&dn=The.O.C.S01.1080p.WEB-DL", test_magnet('a'));
+    let pack = test_media(MediaKind::Season, "The O.C.", Some(&magnet), Some("S01"));
+    let resolved =
+        crate::services::playback::metadata_resolution::resolve_metadata_pack(&pack, None)
+            .expect("season pack resolves");
+    let request = serve_title_request_for_media(&resolved);
+    assert_eq!(
+        serve_title_query(&request),
+        ("The O.C.".to_string(), Some(1), Some(1))
+    );
+    assert_eq!(request.target, "The O.C.");
+    assert_eq!(request.title, "The O.C.");
+    assert_eq!((request.season, request.episode), (Some(1), Some(1)));
+    assert_eq!(request.preferred_magnet.as_deref(), Some(magnet.as_str()));
+}

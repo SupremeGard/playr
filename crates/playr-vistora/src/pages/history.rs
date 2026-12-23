@@ -60,17 +60,23 @@ fn history_row_meta(item: &HistoryItem) -> Vec<String> {
     meta
 }
 
+fn history_row_media(item: &HistoryItem) -> MediaRef {
+    let mut media = media_from_title(&item.title, "History");
+    media.title = clean_stored_display_title(&item.title);
+    media.episode_label.clone_from(&item.episode_label);
+    if item.kind == MediaKind::Episode {
+        media.kind = MediaKind::Episode;
+    }
+    media
+}
+
 fn history_row(
     item: &HistoryItem,
     show_pill: bool,
     on_play: &PlayHandler,
     cx: &mut App,
 ) -> impl IntoElement {
-    let mut media = media_from_title(&item.title, "History");
-    media.title = clean_stored_display_title(&item.title);
-    if item.kind == MediaKind::Episode {
-        media.kind = MediaKind::Episode;
-    }
+    let media = history_row_media(item);
     let play_media = media.clone();
     let play = on_play.clone();
     let meta = history_row_meta(item);

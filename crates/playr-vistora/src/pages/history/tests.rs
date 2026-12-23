@@ -58,6 +58,18 @@ fn enriched_media_omits_resume_for_completed_and_near_end_rows() {
 }
 
 #[test]
+fn history_row_media_keeps_episode_kind_label_and_target() {
+    let mut row = item(None, Some(true), "episode");
+    row.title = "Signal.Lost.S01E02.1080p".to_string();
+    row.episode_label = Some("S01E02".to_string());
+    let media = history_row_media(&row);
+    assert_eq!(media.kind, MediaKind::Episode);
+    assert_eq!(media.episode_label.as_deref(), Some("S01E02"));
+    assert_eq!(media.play_target.as_deref(), Some(row.title.as_str()));
+    assert_eq!(media.source_label, "History");
+}
+
+#[test]
 fn history_row_meta_omits_resume_for_completed_and_near_end_rows() {
     let completed = item(Some(6), Some(true), "movie");
     assert_eq!(history_row_meta(&completed), ["movie"]);

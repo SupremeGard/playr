@@ -100,11 +100,19 @@ impl VistoraView {
         metadata_resolution::resolve_metadata_media(media, loaded_series)
     }
 
+    fn resolve_metadata_pack_for_play(&self, media: &MediaRef) -> Option<MediaRef> {
+        let loaded_series = self.details_ctl.loaded_series_for_media(media);
+        metadata_resolution::resolve_metadata_pack(media, loaded_series)
+    }
+
     fn metadata_play_resolution(
         &mut self,
         media: &MediaRef,
         cx: &mut Context<Self>,
     ) -> MetadataPlayResolution {
+        if let Some(resolved) = self.resolve_metadata_pack_for_play(media) {
+            return MetadataPlayResolution::Resolved(Box::new(resolved));
+        }
         if media.play_target.is_some() {
             return MetadataPlayResolution::Confirmed;
         }

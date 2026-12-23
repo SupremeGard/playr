@@ -235,6 +235,33 @@ fn run_archive_fallback(
     sequence_stop(outcome, cancel)
 }
 
+pub(super) fn search_torrent_title_hits(
+    context: &playr::backend::engine::SearchContext,
+    query: &str,
+    mut search: impl FnMut(
+        &playr::backend::engine::SearchContext,
+        &str,
+    ) -> Vec<playr::backend::search::Hit>,
+) -> (Vec<playr::backend::search::Hit>, bool) {
+    let mut hits = search(context, query);
+    let mut had_torrent_hits = !hits.is_empty();
+    prepare_title_hits(&mut hits, query, context.season, context.episode);
+    if hits.is_empty()
+        && let (Some(season), Some(episode)) = (context.season, context.episode)
+    {
+        let untagged = playr::backend::engine::SearchContext {
+            season: None,
+            episode: None,
+            ..*context
+        };
+        let mut untagged_hits = search(&untagged, query);
+        had_torrent_hits |= !untagged_hits.is_empty();
+        prepare_title_hits(&mut untagged_hits, query, Some(season), Some(episode));
+        hits = untagged_hits;
+    }
+    (hits, had_torrent_hits)
+}
+
 fn search_title_hits(
     context: &playr::backend::engine::SearchContext,
     query: &str,
@@ -245,15 +272,21 @@ fn search_title_hits(
     if cancel.is_cancelled() {
         return Ok((Vec::new(), false));
     }
-    let mut hits =
-        playr::backend::engine::search_torrent_group_cancellable(context, query, cancel.flag());
+    let (mut hits, had_torrent_hits) = search_torrent_title_hits(context, query, |ctx, query| {
+        playr::backend::engine::search_torrent_group_cancellable(ctx, query, cancel.flag())
+    });
     if cancel.is_cancelled() {
         return Ok((Vec::new(), false));
     }
-    let had_torrent_hits = !hits.is_empty();
-    if hits.is_empty() {
+    if !had_torrent_hits {
         match playr::backend::engine::search_archive_cancellable(context, query, cancel.flag()) {
-            Ok(archive_hits) => hits = archive_hits,
+            Ok(archive_hits) => {
+                hits = archive_hits;
+                if cancel.is_cancelled() {
+                    return Ok((Vec::new(), had_torrent_hits));
+                }
+                prepare_title_hits(&mut hits, query, context.season, context.episode);
+            }
             Err(_) if cancel.is_cancelled() => return Ok((Vec::new(), had_torrent_hits)),
             Err(error) if preferred_attempted => {
                 if progress.last_error.is_none() {
@@ -266,7 +299,6 @@ fn search_title_hits(
     if cancel.is_cancelled() {
         return Ok((Vec::new(), had_torrent_hits));
     }
-    prepare_title_hits(&mut hits, query, context.season, context.episode);
     Ok((hits, had_torrent_hits))
 }
 

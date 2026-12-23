@@ -254,7 +254,7 @@ crates/playr-vistora/src/
     │                      recommender/ (folder module: ids, rank, signals),
     │                      stats_service.rs, watchlist_service.rs
     ├── playback/          mod.rs + metadata_resolution.rs (targetless metadata
-    │                      Play resolution), playback_decision.rs,
+    │                      and target-bearing pack Play resolution), playback_decision.rs,
     │                      playback_service/ (attempts, magnet, requests, serve,
     │                      title_hits), player_html.rs, player_subtitle.rs
     │                      (managed WebVTT temp materialization/cleanup),
@@ -354,9 +354,16 @@ Rules enforced by construction:
   embedded preflight VPN gate, subtitles, and GUI stream limits. TMDB
   metadata refs carry no `play_target`, so cards omit quick play; explicit
   Details Play resolves metadata-only movies/series on demand by clean title
-  (default episode for a bare series) through the title-serve pipeline, while
-  unplayable metadata keeps Play disabled. Explicit title plays keep honest
-  progress and distinct no-source vs VPN-down/not-routed failure messages.
+  (explicit episode defaults for series and seasons) through the title-serve
+  pipeline, while unplayable metadata keeps Play disabled. Target-bearing
+  series/season packs without an explicit episode resolve to an explicit
+  episode (next unwatched in that season, then lowest episode) while keeping
+  the pack target, and episode-row/next/previous playback keeps a pack's
+  magnet target. Tagged episode title searches retry once without season/episode
+  query tags when title/season filtering leaves no hit, then reapply the
+  original episode coordinates before archive fallback. Explicit title plays
+  keep honest progress and distinct no-source vs VPN-down/not-routed failure
+  messages.
 - Theme literals (`rgb(0x…)`) exist only in `theme.rs`; components read
   `cx.theme()` semantic tokens and rem-based helpers. The architecture guard
   (`python3 scripts/check_architecture.py`, tested by

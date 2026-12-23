@@ -14,10 +14,10 @@ use gpui_kit::TestAppContext;
 use self::back::{
     tv_play_stale_outcome_after_back_flow, tv_stale_poll_and_ipc_after_supersede_flow,
 };
-use self::episodes::assert_episodes_and_actions;
+use self::episodes::{assert_episodes_and_actions, wait_for_episodes};
 use self::mkv::tv_play_mkv_external_only_and_dropped_flow;
 use self::mock::{MockTvMaze, assert_clean_mock_queries};
-use self::play::tv_play_pending_failed_and_retry_flow;
+use self::play::{tv_episode_row_play_flow, tv_play_pending_failed_and_retry_flow};
 use self::responsive::{assert_phone_layout_and_empty_state, open_long_title_result};
 use self::result::open_reported_result;
 use crate::seed;
@@ -39,6 +39,8 @@ pub fn tv_details_flow(cx: &mut TestAppContext, state_root: &Path) {
     tv_stale_poll_and_ipc_after_supersede_flow(cx, handle, &view);
     tv_play_mkv_external_only_and_dropped_flow(cx, handle, &view);
     tv_play_stale_outcome_after_back_flow(cx, handle, &view);
+    wait_for_episodes(cx, &view);
+    tv_episode_row_play_flow(cx, handle, &view);
     assert_episodes_and_actions(cx, handle, &view, &result_id);
     advance_clock(cx, Duration::from_secs(4));
 

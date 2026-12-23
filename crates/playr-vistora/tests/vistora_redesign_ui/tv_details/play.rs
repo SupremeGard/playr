@@ -5,7 +5,9 @@ use gpui_kit::{AppContext as _, Entity, TestAppContext, Window};
 use playr_vistora::test_api::{Page, VistoraView};
 
 use super::mock::CLEAN_REPORTED_TITLE;
-use crate::support::{advance_clock, assert_id_visible, assert_single_player_back};
+use crate::support::{
+    advance_clock, assert_id_visible, assert_single_player_back, scroll_until_visible,
+};
 
 pub(super) const DIRECT_MP4_URL: &str = "https://example.com/the-oc-s01e01.mp4";
 pub(super) const SERVED_MKV_URL: &str = "http://127.0.0.1:3347/The.OC.S01E01.mkv";
@@ -88,6 +90,11 @@ fn assert_loading_player_state(
         "Play must immediately enter the Player loading state"
     );
     assert_eq!(state.player_media_title(), Some(CLEAN_REPORTED_TITLE));
+    assert_eq!(
+        state.player_media_episode_label(),
+        Some("S01E01"),
+        "Play resolves the explicit S01E01 episode"
+    );
     let ui = state.player_state();
     assert!(ui.buffering, "pending serve shows the buffering spinner");
     assert_eq!(ui.error_note, None, "pending serve is not an error state");
@@ -126,6 +133,46 @@ pub(super) fn back_to_details(
         assert_eq!(view.read(cx).player_media_title(), None);
     })
     .expect("update_window failed");
+}
+
+pub(super) fn tv_episode_row_play_flow(
+    cx: &mut TestAppContext,
+    handle: ShellWindow,
+    view: &Entity<VistoraView>,
+) {
+    queue_serve(cx, view, "pending", "");
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        scroll_until_visible(window, cx, "episode-play-1-1");
+        window.click("episode-play-1-1", cx);
+        window.render_frame(cx);
+        assert_loading_player_state(window, view, cx);
+    })
+    .expect("update_window failed");
+    cx.run_until_parked();
+    deliver_pending_serve(cx, view, "failed_no_match", "no match for \"The O.C.\"");
+    advance_clock(cx, Duration::from_millis(60));
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        let state = view.read(cx);
+        assert_eq!(
+            state.page(),
+            Page::Player,
+            "failed episode-row serve stays on Player"
+        );
+        assert!(
+            !state.player_state().buffering,
+            "failed episode-row serve is not stuck buffering"
+        );
+        let note = state.player_state().error_note.as_deref().unwrap_or("");
+        assert!(
+            note.contains("No playable source found for “The O.C.”"),
+            "note: {note:?}"
+        );
+        assert_eq!(state.player_media_episode_label(), Some("S01E01"));
+    })
+    .expect("update_window failed");
+    back_to_details(cx, handle, view);
 }
 
 pub(super) fn tv_play_pending_failed_and_retry_flow(

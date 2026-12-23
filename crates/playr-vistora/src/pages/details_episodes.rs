@@ -441,22 +441,39 @@ mod tests {
     }
 
     #[test]
-    fn episode_media_ref_target_queries_clean_title_and_coordinates() {
-        let mut media = MediaRef {
+    fn episode_media_ref_preserves_magnet_target_and_updates_label() {
+        let magnet = "magnet:?xt=urn:btih:abc";
+        let media = MediaRef {
             title: "The O.C.".to_string(),
             kind: MediaKind::Season,
             episode_label: Some("S01".to_string()),
-            play_target: Some("magnet:?xt=urn:btih:abc".to_string()),
+            play_target: Some(magnet.to_string()),
+            available: true,
             ..MediaRef::default()
         };
-        media.available = true;
+        let episode = episode_media_ref(&media, 1, 2);
+        assert_eq!(episode.title, "The O.C.");
+        assert_eq!(episode.episode_label.as_deref(), Some("S01E02"));
+        assert_eq!(episode.play_target.as_deref(), Some(magnet));
+    }
+
+    #[test]
+    fn episode_media_ref_target_queries_clean_title_and_coordinates_for_non_magnet_parent() {
+        let media = MediaRef {
+            title: "The O.C.".to_string(),
+            kind: MediaKind::Season,
+            episode_label: Some("S01".to_string()),
+            play_target: None,
+            available: true,
+            ..MediaRef::default()
+        };
         let episode = episode_media_ref(&media, 1, 2);
         assert_eq!(episode.title, "The O.C.");
         assert_eq!(episode.episode_label.as_deref(), Some("S01E02"));
         let target = episode
             .play_target
             .as_deref()
-            .expect("episode ref carries a title target");
+            .expect("non-magnet episode ref carries a title target");
         assert_eq!(target, "The O.C. s01e02");
         let (query, season, episode_number) = playr::backend::release::query_episode(target);
         assert_eq!(query, "The O.C.", "punctuation survives the serve query");

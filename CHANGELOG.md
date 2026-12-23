@@ -9,6 +9,11 @@ API breaks explicitly.
 
 ### Fixed
 
+- VISTORA TV episode playback now resolves metadata and pack plays to explicit
+  episode coordinates (S01E01 instead of season-only or largest-file picks),
+  keeps a pack's magnet target for episode-row/next/previous playback, retries
+  tagged title searches once untagged when filtering leaves no hits, and keeps
+  episode labels when replaying History episode rows.
 - VISTORA local TV playback now resolves the next/previous episode, Details
   episode-row Play actions, and Play next episode from the matching files in
   the local library instead of falling back to a title-stream query that
