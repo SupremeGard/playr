@@ -7,10 +7,11 @@ use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{App, AppContext as _, ElementId, Entity, TestAppContext, Window, px};
 use playr_vistora::test_api::{Page, SearchState, VistoraView};
 
+use super::core_flows::{WAIT, wait_for_id};
 use super::seed;
 use super::support::{
-    assert_id_absent, assert_id_visible, click_id, element_bounds, open_shell_window,
-    scroll_until_visible,
+    assert_id_absent, assert_id_visible, click_id, element_bounds, element_label,
+    open_shell_window, scroll_until_visible,
 };
 
 const FIRST_URL: &str = "https://example.com/player-before.mp4";
@@ -30,7 +31,7 @@ fn clear_search(window: &mut Window, view: &Entity<VistoraView>, cx: &mut App) {
 pub fn player_search_flow(cx: &mut TestAppContext, state_root: &Path, library_dir: &Path) {
     click_typing_enter_flow(cx, state_root);
     slash_layout_escape_and_row_flow(cx, state_root, library_dir);
-    local_enter_flow(cx, state_root);
+    local_enter_flow(cx, state_root, library_dir);
     stale_focus_on_player_entry_flow(cx, state_root);
     direct_player_commands_dismiss_header_search_flow(cx, state_root);
     fullscreen_focus::fullscreen_from_header_control_keeps_root_keys_flow(cx, state_root);
@@ -306,9 +307,13 @@ fn slash_layout_escape_and_row_flow(
     cx.run_until_parked();
 }
 
-fn local_enter_flow(cx: &mut TestAppContext, state_root: &Path) {
+fn local_enter_flow(cx: &mut TestAppContext, state_root: &Path, library_dir: &Path) {
     seed::select_profile(state_root, "seeded");
     let (handle, view) = open_shell_window(cx);
+    let poster_card_id = format!(
+        "poster-card-{}",
+        seed::media_path(library_dir, seed::HARBOR_FILE)
+    );
 
     cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
@@ -343,15 +348,33 @@ fn local_enter_flow(cx: &mut TestAppContext, state_root: &Path) {
     })
     .expect("update_window failed");
     cx.run_until_parked();
+    cx.update(|cx| assert_eq!(view.read(cx).page(), Page::Search));
+    wait_for_id(cx, handle, &poster_card_id, WAIT);
 
     cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
-        assert_eq!(view.read(cx).page(), Page::Details);
-        assert_eq!(view.read(cx).details_media_title(), Some("Harbor Light"));
+        assert_eq!(view.read(cx).page(), Page::Search);
+        assert!(
+            matches!(
+                view.read(cx).search_state(),
+                SearchState::Ready { query, .. } if query == "Harbor"
+            ),
+            "local Enter leaves Harbor results ready on the Search page"
+        );
+        assert_id_visible(
+            window,
+            &poster_card_id,
+            "Harbor poster card on the Search page",
+        );
+        assert_eq!(
+            element_label(window, &poster_card_id).as_deref(),
+            Some("Open Harbor Light")
+        );
+        assert_eq!(view.read(cx).details_media_title(), None);
         assert_eq!(
             view.read(cx).player_media_title(),
-            Some(ENTER_URL),
-            "local Enter opens Details without replacing playback"
+            None,
+            "navigating to Search closes the unmounted Player session"
         );
         assert_id_absent(window, "search-panel", "local Enter closes search panel");
         assert_eq!(window.find("search-input").focused(), Some(false));

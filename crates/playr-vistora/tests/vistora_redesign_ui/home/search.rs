@@ -2,8 +2,9 @@ use std::path::Path;
 
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AppContext as _, TestAppContext};
-use playr_vistora::test_api::Page;
+use playr_vistora::test_api::{Page, SearchState};
 
+use crate::core_flows::{WAIT, wait_for_id};
 use crate::seed;
 use crate::support::{
     assert_id_absent, assert_id_visible, click_expect_page, element_bounds, element_label,
@@ -14,6 +15,10 @@ pub fn home_search_local_flow(cx: &mut TestAppContext, state_root: &Path, librar
     seed::select_profile(state_root, "seeded");
     let result_id = format!(
         "search-panel-result-{}",
+        seed::media_path(library_dir, seed::HARBOR_FILE)
+    );
+    let poster_card_id = format!(
+        "poster-card-{}",
         seed::media_path(library_dir, seed::HARBOR_FILE)
     );
     let (handle, view) = open_shell_window(cx);
@@ -37,11 +42,28 @@ pub fn home_search_local_flow(cx: &mut TestAppContext, state_root: &Path, librar
         window.press("enter", cx);
     })
     .expect("update_window failed");
-    cx.run_until_parked();
+    cx.update(|cx| assert_eq!(view.read(cx).page(), Page::Search));
+    wait_for_id(cx, handle, &poster_card_id, WAIT);
     cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
-        assert_eq!(view.read(cx).page(), Page::Details);
-        assert_eq!(view.read(cx).details_media_title(), Some("Harbor Light"));
+        assert_eq!(view.read(cx).page(), Page::Search);
+        assert!(
+            matches!(
+                view.read(cx).search_state(),
+                SearchState::Ready { query, .. } if query == "Harbor"
+            ),
+            "Enter leaves Harbor results ready on the Search page"
+        );
+        assert_id_visible(
+            window,
+            &poster_card_id,
+            "Harbor poster card on the Search page",
+        );
+        assert_eq!(
+            element_label(window, &poster_card_id).as_deref(),
+            Some("Open Harbor Light")
+        );
+        assert_eq!(view.read(cx).details_media_title(), None);
         assert_id_absent(window, "search-panel", "Enter closes search overlay");
         assert_eq!(window.find("search-input").focused(), Some(false));
 

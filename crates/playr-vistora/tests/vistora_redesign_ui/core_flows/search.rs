@@ -7,11 +7,9 @@ use gpui_kit::{App, AppContext as _, ElementId, Entity, TestAppContext, Window};
 use playr_vistora::test_api::{Page, SearchState, VistoraView};
 
 use super::mock::{self, MockServer};
-use super::{WAIT, open_shell, wait_for_id, wait_until};
+use super::{ShellWindow, WAIT, open_shell, wait_for_id, wait_until};
 use crate::seed;
-use crate::support::{
-    advance_clock, assert_id_absent, assert_id_enabled, assert_id_visible, click_id, element_label,
-};
+use crate::support::{advance_clock, assert_id_absent, assert_id_visible, click_id, element_label};
 
 pub(super) fn run(
     cx: &mut TestAppContext,
@@ -77,6 +75,10 @@ fn local_instant_enter_flow(
         "search-panel-result-{}",
         seed::media_path(library_dir, seed::HARBOR_FILE)
     );
+    let poster_card_id = format!(
+        "poster-card-{}",
+        seed::media_path(library_dir, seed::HARBOR_FILE)
+    );
     cx.update_window(handle.into(), |_, window, cx| {
         open_and_type(window, cx, "Harbor");
         assert_id_visible(window, "search-panel", "search dropdown open");
@@ -90,16 +92,34 @@ fn local_instant_enter_flow(
     })
     .expect("instant local Enter");
     cx.run_until_parked();
+    cx.update(|cx| assert_eq!(view.read(cx).page(), Page::Search));
+    wait_for_id(cx, handle, &poster_card_id, WAIT);
     cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
-        assert_eq!(view.read(cx).page(), Page::Details);
-        assert_eq!(view.read(cx).details_media_title(), Some("Harbor Light"));
+        assert_eq!(view.read(cx).page(), Page::Search);
+        assert!(
+            matches!(
+                view.read(cx).search_state(),
+                SearchState::Ready { query, .. } if query == "Harbor"
+            ),
+            "Enter leaves Harbor results ready on the Search page"
+        );
+        assert_id_visible(
+            window,
+            &poster_card_id,
+            "Harbor poster card on the Search page",
+        );
+        assert_eq!(
+            element_label(window, &poster_card_id).as_deref(),
+            Some("Open Harbor Light")
+        );
+        assert_eq!(view.read(cx).details_media_title(), None);
         assert_eq!(view.read(cx).status_text(), None);
         assert_eq!(view.read(cx).player_media_title(), None);
-        assert_id_absent(window, "search-panel", "Instant Enter closes overlay");
+        assert_id_absent(window, "search-panel", "Enter closes search overlay");
         assert_eq!(window.find("search-input").focused(), Some(false));
     })
-    .expect("instant local Details");
+    .expect("instant local Search");
     let recents = wait_for_recents(
         cx,
         recents_path,
@@ -109,7 +129,7 @@ fn local_instant_enter_flow(
     assert_eq!(recents, ["Harbor"]);
     cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
-        click_id(window, cx, "details-back");
+        click_id(window, cx, "header-logo");
         window.render_frame(cx);
         assert_eq!(view.read(cx).page(), Page::Home);
         clear_search_value(window, &view, cx);
@@ -169,22 +189,18 @@ fn remote_ready_enter_flow(cx: &mut TestAppContext, recents_path: &Path, mock: &
         window.render_frame(cx);
     })
     .expect("ready remote Enter");
-    cx.run_until_parked();
-    cx.update_window(handle.into(), |_, window, cx| {
-        window.render_frame(cx);
-        assert_eq!(view.read(cx).page(), Page::Details);
-        assert_eq!(view.read(cx).details_media_title(), Some("The O.C."));
-        assert_eq!(view.read(cx).status_text(), None);
-        assert_eq!(view.read(cx).player_media_title(), None);
-        assert_id_absent(window, "status-toast", "no toast on ready result Enter");
-        assert_id_absent(window, "search-panel", "ready Enter closes search panel");
-        assert_eq!(
-            element_label(window, "details-title").as_deref(),
-            Some("The O.C.")
+    cx.update(|cx| {
+        assert_eq!(view.read(cx).page(), Page::Search);
+        assert!(
+            matches!(
+                view.read(cx).search_state(),
+                SearchState::Ready { query, .. } if query == "The O.C."
+            ),
+            "ready title Enter keeps the ready results without refetching"
         );
-        assert_id_enabled(window, "details-play", "metadata series Play enabled");
-    })
-    .expect("ready remote Details");
+    });
+    cx.run_until_parked();
+    assert_remote_ready_search_page(cx, handle, &view);
     let recents = wait_for_recents(
         cx,
         recents_path,
@@ -194,7 +210,7 @@ fn remote_ready_enter_flow(cx: &mut TestAppContext, recents_path: &Path, mock: &
     assert_eq!(recents, ["The O.C.", "Harbor"]);
     cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
-        click_id(window, cx, "details-back");
+        click_id(window, cx, "header-logo");
         window.render_frame(cx);
         assert_eq!(view.read(cx).page(), Page::Home);
         clear_search_value(window, &view, cx);
@@ -213,6 +229,41 @@ fn remote_ready_enter_flow(cx: &mut TestAppContext, recents_path: &Path, mock: &
         window.press("escape", cx);
     })
     .expect("recents dropdown after remote Enter");
+}
+
+fn assert_remote_ready_search_page(
+    cx: &mut TestAppContext,
+    handle: ShellWindow,
+    view: &Entity<VistoraView>,
+) {
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(view.read(cx).page(), Page::Search);
+        assert!(
+            matches!(
+                view.read(cx).search_state(),
+                SearchState::Ready { query, .. } if query == "The O.C."
+            ),
+            "ready title Enter keeps the ready results on the Search page"
+        );
+        assert_id_visible(
+            window,
+            "poster-card-tmdb-tv-999",
+            "The O.C. poster card on the Search page",
+        );
+        assert_eq!(
+            element_label(window, "poster-card-tmdb-tv-999").as_deref(),
+            Some("Open The O.C.")
+        );
+        assert_eq!(view.read(cx).details_media_title(), None);
+        assert_eq!(view.read(cx).status_text(), None);
+        assert_eq!(view.read(cx).player_media_title(), None);
+        assert_id_absent(window, "status-toast", "no toast on ready result Enter");
+        assert_id_absent(window, "search-panel", "ready Enter closes search panel");
+        assert_id_absent(window, "details-title", "title Enter stays off Details");
+        assert_eq!(window.find("search-input").focused(), Some(false));
+    })
+    .expect("ready remote Search");
 }
 
 fn result_cap_and_click_flow(cx: &mut TestAppContext, recents_path: &Path, mock: &MockServer) {
@@ -258,8 +309,13 @@ fn result_cap_and_click_flow(cx: &mut TestAppContext, recents_path: &Path, mock:
         assert_eq!(view.read(cx).status_text(), None);
         assert_eq!(view.read(cx).player_media_title(), None);
         assert_id_absent(window, "search-panel", "row click closes search panel");
+        window.render_frame(cx);
+        click_id(window, cx, "details-back");
+        window.render_frame(cx);
+        assert_eq!(view.read(cx).page(), Page::Home);
     })
     .expect("capped results and row click");
+    cx.run_until_parked();
     let recents = wait_for_recents(
         cx,
         recents_path,
@@ -267,6 +323,37 @@ fn result_cap_and_click_flow(cx: &mut TestAppContext, recents_path: &Path, mock:
         "result row click records the query in recents",
     );
     assert_eq!(recents, ["Cap Show", "The O.C.", "Harbor"]);
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        click_id(window, cx, "search-input");
+        window.render_frame(cx);
+        assert_eq!(window.find("search-input").focused(), Some(true));
+        window.press("enter", cx);
+        window.render_frame(cx);
+    })
+    .expect("multi-result title Enter");
+    cx.run_until_parked();
+    cx.update(|cx| assert_eq!(view.read(cx).page(), Page::Search));
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            matches!(
+                view.read(cx).search_state(),
+                SearchState::Ready { query, .. } if query == "Cap Show"
+            ),
+            "Cap Show results stay ready on the Search page"
+        );
+        for index in 1..=8 {
+            let id = format!("poster-card-tmdb-tv-{}", 9900 + index);
+            assert!(
+                !window.find_all(ElementId::from(id.clone())).is_empty(),
+                "Search page renders poster card for match {index}"
+            );
+        }
+        assert_id_absent(window, "search-panel", "Enter closes search panel");
+        assert_eq!(window.find("search-input").focused(), Some(false));
+    })
+    .expect("multi-result Search page");
 }
 
 fn wait_for_recents(
