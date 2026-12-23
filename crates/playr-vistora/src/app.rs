@@ -4,6 +4,7 @@ use gpui_kit::InteractiveElement as _;
 use gpui_kit::base::v_flex;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::TitleBar;
+use gpui_kit::component::WindowExt as _;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     Context, FocusHandle, IntoElement, ParentElement as _, Render, Styled as _, Subscription, Task,
@@ -89,9 +90,10 @@ impl VistoraView {
         cx: &mut Context<Self>,
         pin_gate_active: bool,
     ) -> (bool, bool) {
+        let sheet_open = window.has_active_sheet(cx);
         let show_mini_player = !pin_gate_active
             && mini_player_should_show(self.player_ctl.backend.is_mounted(), self.page);
-        let native_underlay = self.player_ctl.backend.uses_native_underlay();
+        let native_underlay = self.player_ctl.backend.uses_native_underlay() && !sheet_open;
         let player_underlay = native_underlay
             && self.page == Page::Player
             && self.player_ctl.ui.can_embed
@@ -105,6 +107,11 @@ impl VistoraView {
         self.player_ctl
             .backend
             .sync_native_underlay_visible(underlay_visible);
+        let presentation_visible =
+            !pin_gate_active && !sheet_open && (self.page == Page::Player || show_mini_player);
+        self.player_ctl
+            .backend
+            .sync_presentation_visible(presentation_visible, cx);
         (show_mini_player, underlay_visible)
     }
 
@@ -306,7 +313,7 @@ impl Render for VistoraView {
                 this.child(self.render_shell_row(content, background, cx))
             })
             .when(show_mini_player, |this| {
-                this.child(self.render_mini_strip(&handlers, cx))
+                this.child(self.render_mini_strip(&handlers, window, cx))
             })
             .when_some(overlays.search, gpui_kit::ParentElement::child)
             .when_some(overlays.profile_menu, gpui_kit::ParentElement::child)

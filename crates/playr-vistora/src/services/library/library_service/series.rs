@@ -53,7 +53,7 @@ fn local_episode_identity(media: &MediaRef) -> Option<LocalEpisodeIdentity> {
     let (Some(season), Some(episode)) = (info.season, info.episode) else {
         return None;
     };
-    let display = series_display_title(media);
+    let display = local_series_display_title(media);
     let key = playr::backend::normalize(&display);
     if key.is_empty() {
         return None;
@@ -145,7 +145,7 @@ pub(crate) enum LocalLibraryEntry {
     Series(Box<LocalSeriesGroup>),
 }
 
-fn series_display_title(media: &MediaRef) -> String {
+pub(crate) fn local_series_display_title(media: &MediaRef) -> String {
     let path = Path::new(local_path(media));
     let stem = path
         .file_stem()
@@ -220,7 +220,9 @@ pub(crate) fn group_local_library(
             .as_deref()
             .map(playr::backend::release::parse)
             .and_then(|info| match (info.season, info.episode) {
-                (Some(_), Some(_)) => Some(playr::backend::normalize(&series_display_title(media))),
+                (Some(_), Some(_)) => Some(playr::backend::normalize(&local_series_display_title(
+                    media,
+                ))),
                 _ => None,
             });
         if let Some(key) = key

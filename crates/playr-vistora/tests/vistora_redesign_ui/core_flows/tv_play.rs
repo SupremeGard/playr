@@ -1,7 +1,7 @@
 use std::path::Path;
 
-use gpui_kit::test::TestWindowExt as _;
-use gpui_kit::{AppContext as _, Entity, TestAppContext};
+use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
+use gpui_kit::{AppContext as _, Entity, Role, TestAppContext, Window};
 use playr_vistora::test_api::{Page, VistoraView};
 
 use super::mock::{self, MockServer};
@@ -203,7 +203,13 @@ fn remote_tv_flow(
     let applied = cx.update(|cx| {
         view.update(cx, |view, cx| {
             view.inject_details_episodes(
-                &[("Pilot", 1, 1), ("Second", 1, 2), ("Third", 1, 3)],
+                &[
+                    ("Pilot", 1, 1),
+                    ("Second", 1, 2),
+                    ("Third", 1, 3),
+                    ("New Season", 2, 1),
+                    ("Second In S2", 2, 2),
+                ],
                 &[(1, 1)],
                 cx,
             )
@@ -224,6 +230,7 @@ fn remote_tv_flow(
     })
     .expect("episodes rendered");
     series_play_coordinates_flow(cx, handle, view);
+    player_episodes_flow(cx, handle, view);
     cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
         assert_eq!(
@@ -269,6 +276,193 @@ fn series_play_coordinates_flow(
     assert_episode_label(cx, view, "S01E01", "episode row coordinates");
     deliver_series_failure(cx, handle, view, "Loop Trending Show");
     back_from_player(cx, handle, view, Page::Details, "episode row Play Back");
+}
+
+fn player_episodes_flow(cx: &mut TestAppContext, handle: ShellWindow, view: &Entity<VistoraView>) {
+    cx.update(|cx| cx.set_reduce_motion(true));
+    episodes_chip_and_escape_flow(cx, handle, view);
+    episode_row_play_flow(cx, handle, view);
+    cx.update(|cx| cx.set_reduce_motion(false));
+}
+
+fn episodes_chip_and_escape_flow(
+    cx: &mut TestAppContext,
+    handle: ShellWindow,
+    view: &Entity<VistoraView>,
+) {
+    queue_serve(cx, view, "pending", "");
+    click_visible_expect_loading(
+        cx,
+        handle,
+        view,
+        "details-next-episode",
+        "Loop Trending Show",
+    );
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert_episodes_chip_and_nav(window);
+        window.press("f", cx);
+        window.render_frame(cx);
+        assert!(view.read(cx).player_is_fullscreen(), "f enters fullscreen");
+        window.click("player-episodes-button", cx);
+        window.render_frame(cx);
+        assert_episodes_sheet_contents(window);
+        window.press("k", cx);
+        assert!(
+            !view.read(cx).player_state().playing,
+            "player shortcuts are ignored while the episodes sheet is open"
+        );
+        assert_id_visible(
+            window,
+            "player-episodes-sheet",
+            "sheet stays open after hidden shortcut",
+        );
+        window.press("escape", cx);
+        window.render_frame(cx);
+        assert_id_absent(
+            window,
+            "player-episodes-sheet",
+            "escape closes the episodes sheet",
+        );
+        assert_eq!(
+            view.read(cx).page(),
+            Page::Player,
+            "escape closes only the sheet"
+        );
+        assert!(
+            view.read(cx).player_is_fullscreen(),
+            "escape closing the sheet keeps fullscreen"
+        );
+        assert_eq!(view.read(cx).player_media_episode_label(), Some("S01E02"));
+        window.press("escape", cx);
+        window.render_frame(cx);
+        assert!(
+            !view.read(cx).player_is_fullscreen(),
+            "escape exits fullscreen again once the sheet is closed"
+        );
+        assert_eq!(view.read(cx).page(), Page::Player);
+    })
+    .expect("episodes chip and escape flow failed");
+}
+
+fn assert_episodes_chip_and_nav(window: &Window) {
+    assert_id_visible(window, "player-episodes-button", "episodes chip visible");
+    assert_eq!(
+        element_label(window, "player-episodes-button").as_deref(),
+        Some("S01E02 · Episodes")
+    );
+    assert_id_visible(
+        window,
+        "player-prev-episode",
+        "previous episode control visible",
+    );
+    assert_id_visible(
+        window,
+        "player-next-episode",
+        "next episode control visible",
+    );
+    assert_eq!(
+        element_label(window, "player-prev-episode").as_deref(),
+        Some("Previous episode")
+    );
+    assert_eq!(
+        element_label(window, "player-next-episode").as_deref(),
+        Some("Next episode")
+    );
+}
+
+fn assert_episodes_sheet_contents(window: &Window) {
+    assert_id_visible(window, "player-episodes-sheet", "episodes sheet open");
+    assert_eq!(
+        element_label(window, "player-episodes-show-title").as_deref(),
+        Some("Loop Trending Show")
+    );
+    assert_eq!(
+        element_label(window, "player-episodes-subtitle").as_deref(),
+        Some("S01E02 · 1 of 5 watched")
+    );
+    assert_eq!(window.find_by_label("Season 1").role(), Some(Role::Tab));
+    assert_eq!(window.find_by_label("Season 2").role(), Some(Role::Tab));
+    assert_eq!(window.find_by_label("Season 1").selected(), Some(true));
+    let current = window.find("player-episode-1-2");
+    assert!(current.visible());
+    assert_eq!(current.label(), Some("S01E02 Second, currently playing"));
+    let watched = window.find("player-episode-1-1");
+    assert!(watched.visible());
+    assert_eq!(watched.label(), Some("S01E01 Pilot, watched"));
+}
+
+fn episode_row_play_flow(cx: &mut TestAppContext, handle: ShellWindow, view: &Entity<VistoraView>) {
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click("player-episodes-button", cx);
+        window.render_frame(cx);
+        assert_id_visible(window, "player-episodes-sheet", "episodes sheet reopened");
+        window.within("player-episodes-seasons").click(1usize, cx);
+        window.render_frame(cx);
+        assert_eq!(
+            window.find_by_label("Season 2").selected(),
+            Some(true),
+            "clicked season tab is selected"
+        );
+        assert_id_visible(window, "player-episode-2-1", "season 2 row visible");
+        assert_eq!(
+            window.find("player-episode-2-1").label(),
+            Some("S02E01 New Season")
+        );
+        assert_id_absent(
+            window,
+            "player-episode-1-2",
+            "season 1 rows hidden while season 2 is selected",
+        );
+        window.within("player-episodes-seasons").click(0usize, cx);
+        window.render_frame(cx);
+        assert_id_visible(window, "player-episode-1-3", "season 1 rows visible again");
+        window.click("player-episode-1-2", cx);
+        window.render_frame(cx);
+        assert_id_absent(
+            window,
+            "player-episodes-sheet",
+            "clicking the current episode closes the sheet",
+        );
+        assert_eq!(
+            view.read(cx).player_media_episode_label(),
+            Some("S01E02"),
+            "clicking the current episode does not restart playback"
+        );
+        window.click("player-episodes-button", cx);
+        window.render_frame(cx);
+    })
+    .expect("episodes sheet season tabs failed");
+
+    queue_serve(cx, view, "pending", "");
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click("player-episode-1-3", cx);
+        window.render_frame(cx);
+        assert_id_absent(
+            window,
+            "player-episodes-sheet",
+            "clicking an episode row closes the sheet",
+        );
+        assert_eq!(
+            view.read(cx).page(),
+            Page::Player,
+            "clicking an episode row plays in place"
+        );
+        assert_eq!(view.read(cx).player_media_episode_label(), Some("S01E03"));
+        assert_eq!(
+            view.read(cx).player_state().episode_label.as_deref(),
+            Some("S01E03")
+        );
+        assert_eq!(
+            element_label(window, "player-episodes-button").as_deref(),
+            Some("S01E03 · Episodes")
+        );
+    })
+    .expect("episode row click flow failed");
+
+    back_from_player(cx, handle, view, Page::Details, "episodes sheet row Back");
 }
 
 fn assert_title_search_status(cx: &mut TestAppContext, view: &Entity<VistoraView>, title: &str) {

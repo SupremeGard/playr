@@ -18,8 +18,8 @@ use crate::components::states::loading_state;
 use crate::services::MediaRef;
 use crate::services::episode_label::episode_code;
 use crate::services::episode_service::{
-    EpisodeView, SeasonProgress, SeriesEpisodes, episode_media_ref, next_unwatched, season_label,
-    season_progress,
+    EpisodeView, SeasonProgress, SeriesEpisodes, next_unwatched, playable_episode_media,
+    season_label, season_progress,
 };
 use crate::services::{library_service, metadata_resolution};
 use crate::state::details_state::EpisodeRenderData;
@@ -32,19 +32,6 @@ pub(crate) fn season_header_text(progress: &SeasonProgress) -> String {
         progress.watched,
         progress.total
     )
-}
-
-fn episode_play_media(
-    local_episodes: Option<&library_service::LocalEpisodeMap>,
-    media: &MediaRef,
-    season: u32,
-    episode: u32,
-) -> MediaRef {
-    if let Some(local) = local_episodes.and_then(|episodes| episodes.get(&(season, episode))) {
-        return local.clone();
-    }
-    metadata_resolution::resolve_metadata_episode(media, season, episode)
-        .unwrap_or_else(|| episode_media_ref(media, season, episode))
 }
 
 fn series_play_enabled(media: &MediaRef) -> bool {
@@ -60,7 +47,7 @@ fn episode_play_button(
     if !series_play_enabled(media) {
         return None;
     }
-    let ep_media = episode_play_media(local_episodes, media, episode.season, episode.episode);
+    let ep_media = playable_episode_media(local_episodes, media, episode.season, episode.episode);
     let play = on_play.clone();
     Some(
         Button::new(format!(
@@ -308,7 +295,7 @@ fn next_up_row(
                 )),
         );
     if series_play_enabled(media) {
-        let next_media = episode_play_media(local_episodes, media, next.season, next.episode);
+        let next_media = playable_episode_media(local_episodes, media, next.season, next.episode);
         let play = on_play.clone();
         next_row = next_row.child(
             primary_button("details-next-episode", cx)
@@ -406,7 +393,7 @@ pub(crate) fn render_episodes(inputs: &EpisodesInputs<'_>, cx: &mut App) -> impl
 
 #[cfg(test)]
 mod tests {
-    use crate::services::episode_service::episode_media_ref;
+    use crate::services::episode_service::{episode_media_ref, playable_episode_media};
     use crate::services::{MediaKind, MediaRef, library_service};
 
     #[test]
@@ -424,14 +411,14 @@ mod tests {
         let current = &library[0];
         let local_episodes = library_service::local_series_episode_map(&library, current);
         let local_episodes = local_episodes.as_ref();
-        let next = super::episode_play_media(local_episodes, current, 1, 2);
+        let next = playable_episode_media(local_episodes, current, 1, 2);
         assert_eq!(
             next.play_target.as_deref(),
             Some("/lib/Signal.Lost.S01E02.mp4"),
             "a listed local episode keeps its local file path"
         );
         assert_eq!(next.episode_label.as_deref(), Some("S01E02"));
-        let missing = super::episode_play_media(local_episodes, current, 1, 3);
+        let missing = playable_episode_media(local_episodes, current, 1, 3);
         assert_eq!(missing.episode_label.as_deref(), Some("S01E03"));
         assert_eq!(
             missing.play_target.as_deref(),

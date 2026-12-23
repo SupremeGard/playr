@@ -1,5 +1,6 @@
 use gpui_kit::base::h_flex;
 use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::component::WindowExt as _;
 use gpui_kit::{
     App, InteractiveElement as _, IntoElement, ParentElement as _, StatefulInteractiveElement as _,
     Styled as _, Window, div,
@@ -70,20 +71,24 @@ impl VistoraView {
     fn render_player_page(
         &self,
         handlers: &PageHandlers,
-        window: &Window,
+        window: &mut Window,
         cx: &mut App,
     ) -> gpui_kit::AnyElement {
-        let video_slot: gpui_kit::AnyElement = self
-            .player_ctl
-            .backend
-            .surface_element()
-            .unwrap_or_else(|| div().into_any_element());
-        let backdrop =
-            if self.player_ctl.backend.uses_native_underlay() && self.player_ctl.ui.can_embed {
-                pages::player::VideoBackdrop::NativeUnderlay
-            } else {
-                pages::player::VideoBackdrop::Paint
-            };
+        let uses_native_underlay = self.player_ctl.backend.uses_native_underlay();
+        let native_video_visible = uses_native_underlay && !window.has_active_sheet(cx);
+        let video_slot: gpui_kit::AnyElement = if uses_native_underlay && !native_video_visible {
+            div().into_any_element()
+        } else {
+            self.player_ctl
+                .backend
+                .surface_element()
+                .unwrap_or_else(|| div().into_any_element())
+        };
+        let backdrop = if native_video_visible && self.player_ctl.ui.can_embed {
+            pages::player::VideoBackdrop::NativeUnderlay
+        } else {
+            pages::player::VideoBackdrop::Paint
+        };
         let chrome_placement = if self.player_ctl.backend.surface_kind()
             == super::super::player_backend::SurfaceKind::HtmlPage
         {
@@ -114,19 +119,25 @@ impl VistoraView {
     pub(crate) fn render_mini_strip(
         &self,
         handlers: &PageHandlers,
+        window: &mut Window,
         cx: &mut App,
     ) -> gpui_kit::AnyElement {
-        let video_slot: gpui_kit::AnyElement = self
-            .player_ctl
-            .backend
-            .surface_element()
-            .unwrap_or_else(|| div().into_any_element());
+        let uses_native_underlay = self.player_ctl.backend.uses_native_underlay();
+        let native_video_visible = uses_native_underlay && !window.has_active_sheet(cx);
+        let video_slot: gpui_kit::AnyElement = if uses_native_underlay && !native_video_visible {
+            div().into_any_element()
+        } else {
+            self.player_ctl
+                .backend
+                .surface_element()
+                .unwrap_or_else(|| div().into_any_element())
+        };
         let poster_path = self
             .player_ctl
             .player_media
             .as_ref()
             .and_then(|media| media.poster_path.clone());
-        let backdrop = if self.player_ctl.backend.uses_native_underlay() {
+        let backdrop = if native_video_visible {
             pages::player::VideoBackdrop::NativeUnderlay
         } else {
             pages::player::VideoBackdrop::Paint

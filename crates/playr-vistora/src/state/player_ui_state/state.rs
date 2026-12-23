@@ -45,6 +45,7 @@ pub(crate) enum PlayerCommand {
     NextEpisode,
     /// Play the verified previous episode (same verified-list rule).
     PrevEpisode,
+    OpenEpisodes,
     /// Expand the mini-player back to the full Player page. The shell
     /// only changes the page — the same `WebView` session keeps
     /// playing at the same position, no reload.
@@ -192,6 +193,10 @@ pub struct PlayerUiState {
     pub has_next_episode: bool,
     /// Whether a verified previous episode exists (same rule as next).
     pub has_prev_episode: bool,
+    /// `SxxExx` code when this session is a verified series episode;
+    /// `None` for movies, unlabeled plays, and after session reset.
+    /// Drives the episodes chip in the player transport.
+    pub episode_label: Option<String>,
     /// Pending Up-Next countdown card, `None` when no
     /// verified next episode is counting down. Player-page only:
     /// autoplay already required the Player page, so mini-player
@@ -246,6 +251,7 @@ impl PlayerUiState {
             audio_active: None,
             has_next_episode: false,
             has_prev_episode: false,
+            episode_label: None,
             up_next: None,
             chapters: Vec::new(),
             show_chapters: false,

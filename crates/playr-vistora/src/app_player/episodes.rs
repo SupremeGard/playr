@@ -1,8 +1,14 @@
+use std::rc::Rc;
 use std::time::Instant;
 
-use gpui_kit::{AppContext as _, Context, Window};
+use gpui_kit::component::WindowExt as _;
+use gpui_kit::{AppContext as _, Context, ParentElement as _, Window};
 
 use super::super::app::VistoraView;
+use super::super::pages::player_episodes::{
+    EpisodeCloseHandler, EpisodePlayHandler, PlayerEpisodesInit, PlayerEpisodesSheet,
+    episode_sheet_width,
+};
 use super::super::player_shell::{
     AutoplayAttempt, UpNextArm, autoplay_episode_coords, autoplay_generation_consumed,
     loaded_series_for, serve_generation_is_current, should_autoplay_next_episode,
@@ -11,6 +17,50 @@ use super::super::services::{MediaRef, episode_service, library_service};
 use super::super::state::details_state::LoadedNeighbour;
 
 impl VistoraView {
+    pub(crate) fn open_player_episodes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(media) = self.player_ctl.player_media.clone() else {
+            return;
+        };
+        let Some(current) = episode_service::autoplay_episode_coords(&media) else {
+            return;
+        };
+        let preloaded = self.details_ctl.loaded_series_for_media(&media).cloned();
+        let local_episodes =
+            library_service::local_series_episode_map(&self.library_ctl.library, &media);
+        let profile_ctx = self.profile_ctx().cloned();
+        let view = cx.entity().downgrade();
+        let play: EpisodePlayHandler = Rc::new(move |target, window, cx| {
+            let _ = view.update(cx, |view, cx| view.play_media(&target, window, cx));
+        });
+        let close_view = cx.entity().downgrade();
+        let close: EpisodeCloseHandler = Rc::new(move |window, cx| {
+            if window.has_active_sheet(cx) {
+                window.close_sheet(cx);
+            }
+            let _ = close_view.update(cx, |_, cx| cx.notify());
+        });
+        let init = PlayerEpisodesInit {
+            media,
+            current,
+            preloaded,
+            local_episodes,
+            profile_ctx,
+            play,
+            close: close.clone(),
+        };
+        let sheet = cx.new(|cx| PlayerEpisodesSheet::new(init, cx));
+        let width = episode_sheet_width(window.viewport_size().width.as_f32());
+        window.open_sheet(cx, move |sheet_builder, _window, _cx| {
+            let on_close = close.clone();
+            sheet_builder
+                .title("Episodes")
+                .size(width)
+                .child(sheet.clone())
+                .on_close(move |_event, window, cx| on_close(window, cx))
+        });
+        cx.notify();
+    }
+
     pub(crate) fn episode_nav_flags_for(&self, media: &MediaRef) -> (bool, bool) {
         if let Some(neighbors) =
             library_service::local_episode_neighbors(&self.library_ctl.library, media)

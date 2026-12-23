@@ -59,11 +59,13 @@ fn new_state_defaults_for_speed_audio_and_episode_nav() {
     assert_eq!(state.audio_active, None);
     assert!(!state.has_next_episode);
     assert!(!state.has_prev_episode);
+    assert_eq!(state.episode_label, None);
     let default = PlayerUiState::default();
     assert_eq!(default.speed, 1.0);
     assert_eq!(default.audio_track_count, -1);
     assert!(!default.has_next_episode);
     assert!(!default.has_prev_episode);
+    assert_eq!(default.episode_label, None);
 }
 
 #[test]

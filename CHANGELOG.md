@@ -288,6 +288,15 @@ API breaks explicitly.
 
 ### Added
 
+- VISTORA Player now shows an `SxxExx · Episodes` chip for verified series
+  episodes that opens a full-window native sheet with season tabs and
+  click-to-play episode rows (playing/watched status, loading and retry
+  states, metadata with local-library fallback). The sheet temporarily hides
+  the active WebView or native video surface and restores it on close so rows
+  stay above video without interrupting playback. Previous/next moved from
+  bare `PREV`/`NEXT` labels to compact icon buttons in the full and mini
+  players; `p`/`n` shortcuts, the Up Next countdown, and Escape (closing the
+  sheet without leaving the player or fullscreen) are preserved.
 - Supply-chain gates (issue #108; refreshed in #118 with `url` 2.5.9 in
   `Cargo.lock` for RUSTSEC-2026-0592): `deny.toml` (cargo-deny
   advisories/licenses/bans/sources policy with two dated, issue-linked

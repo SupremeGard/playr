@@ -1,5 +1,7 @@
 use super::super::ProfileContext;
 use super::super::error::{Result, ServiceError};
+use super::super::metadata_resolution;
+use super::library_service::{LocalEpisodeMap, local_series_display_title};
 use crate::services::{MediaKind, MediaRef, artwork_service, episode_label};
 use playr::backend::tvmaze::{EpisodeInfo, episodes, next_after, search_show};
 
@@ -60,6 +62,52 @@ pub(crate) fn autoplay_episode_coords(media: &MediaRef) -> Option<(u32, u32)> {
     episode_label::episode_coords(media.episode_label.as_deref()?)
 }
 
+#[must_use]
+pub(crate) fn playable_episode_media(
+    local_episodes: Option<&LocalEpisodeMap>,
+    media: &MediaRef,
+    season: u32,
+    episode: u32,
+) -> MediaRef {
+    if let Some(local) = local_episodes.and_then(|episodes| episodes.get(&(season, episode))) {
+        return local.clone();
+    }
+    metadata_resolution::resolve_metadata_episode(media, season, episode)
+        .unwrap_or_else(|| episode_media_ref(media, season, episode))
+}
+
+#[must_use]
+pub(crate) fn local_episode_series(
+    media: &MediaRef,
+    local_episodes: &LocalEpisodeMap,
+    watched: &[(u32, u32)],
+) -> SeriesEpisodes {
+    let show_name = local_series_display_title(media);
+    let show_key = playr::backend::normalize(&show_name);
+    let views = local_episodes
+        .iter()
+        .map(|(&(season, episode), local)| {
+            let title = local.title.trim();
+            let title = (!title.is_empty() && playr::backend::normalize(title) != show_key)
+                .then(|| title.to_string());
+            EpisodeView {
+                season,
+                episode,
+                title,
+                watched: watched.contains(&(season, episode)),
+                image: None,
+                runtime: None,
+            }
+        })
+        .collect();
+    SeriesEpisodes {
+        show_name,
+        show_id: 0,
+        poster_url: None,
+        seasons: group_views(views),
+    }
+}
+
 pub(crate) fn episode_nav_flags_from_list(
     series: &SeriesEpisodes,
     season: u32,
@@ -91,24 +139,35 @@ fn load_show_and_episodes(title: &str) -> Result<ShowAndEpisodes> {
     })
 }
 
+fn load_episodes_parts(
+    title: &str,
+    watched: &[(u32, u32)],
+) -> Result<(ShowAndEpisodes, SeriesEpisodes)> {
+    let loaded = load_show_and_episodes(title)?;
+    let series = SeriesEpisodes {
+        show_name: loaded.name.clone(),
+        show_id: loaded.id,
+        poster_url: loaded.image.clone(),
+        seasons: group_episodes(&loaded.episodes, watched),
+    };
+    Ok((loaded, series))
+}
+
 pub(crate) fn load_episodes(
     ctx: &ProfileContext,
     title: &str,
     watched: &[(u32, u32)],
 ) -> Result<SeriesEpisodes> {
-    let ShowAndEpisodes {
-        name,
-        id,
-        image,
-        episodes,
-    } = load_show_and_episodes(title)?;
-    warm_episode_artwork(ctx, &episodes);
-    Ok(SeriesEpisodes {
-        show_name: name,
-        show_id: id,
-        poster_url: image,
-        seasons: group_episodes(&episodes, watched),
-    })
+    let (loaded, series) = load_episodes_parts(title, watched)?;
+    warm_episode_artwork(ctx, &loaded.episodes);
+    Ok(series)
+}
+
+pub(crate) fn load_episodes_metadata(
+    title: &str,
+    watched: &[(u32, u32)],
+) -> Result<SeriesEpisodes> {
+    load_episodes_parts(title, watched).map(|(_, series)| series)
 }
 
 fn warm_episode_artwork(ctx: &ProfileContext, infos: &[EpisodeInfo]) {
@@ -303,21 +362,8 @@ pub(crate) fn unwatched_count(series: &SeriesEpisodes) -> usize {
 }
 
 #[must_use]
-fn group_episodes(infos: &[EpisodeInfo], watched: &[(u32, u32)]) -> Vec<SeasonEpisodes> {
-    let mut views: Vec<EpisodeView> = infos
-        .iter()
-        .map(|info| EpisodeView {
-            season: info.season,
-            episode: info.episode,
-            title: info.name.clone(),
-            watched: false,
-            image: info.image.clone(),
-            runtime: info.runtime,
-        })
-        .collect();
+fn group_views(mut views: Vec<EpisodeView>) -> Vec<SeasonEpisodes> {
     views.sort_by_key(|view| (view.season, view.episode));
-    mark_watched(&mut views, watched);
-
     let mut seasons: Vec<SeasonEpisodes> = Vec::new();
     for view in views {
         let season = view.season;
@@ -330,6 +376,23 @@ fn group_episodes(infos: &[EpisodeInfo], watched: &[(u32, u32)]) -> Vec<SeasonEp
         }
     }
     seasons
+}
+
+#[must_use]
+fn group_episodes(infos: &[EpisodeInfo], watched: &[(u32, u32)]) -> Vec<SeasonEpisodes> {
+    let mut views: Vec<EpisodeView> = infos
+        .iter()
+        .map(|info| EpisodeView {
+            season: info.season,
+            episode: info.episode,
+            title: info.name.clone(),
+            watched: false,
+            image: info.image.clone(),
+            runtime: info.runtime,
+        })
+        .collect();
+    mark_watched(&mut views, watched);
+    group_views(views)
 }
 
 fn mark_watched(views: &mut [EpisodeView], watched: &[(u32, u32)]) {

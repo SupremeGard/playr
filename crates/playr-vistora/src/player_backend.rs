@@ -283,6 +283,8 @@ pub(crate) trait PlayerBackend: std::fmt::Debug {
         false
     }
     fn sync_native_underlay_visible(&mut self, _visible: bool) {}
+
+    fn sync_presentation_visible(&mut self, _visible: bool, _cx: &mut App) {}
     fn open_surface(
         &mut self,
         request: SurfaceOpenRequest<'_>,

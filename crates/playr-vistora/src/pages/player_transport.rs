@@ -32,10 +32,23 @@ pub(crate) fn transport_controls(
                 back_handler(PlayerCommand::Back, window, cx);
             })
             .into_any_element(),
-        play_pause_button("player-toggle-play", state, on_command),
-        seek_back_button("player-seek-back", state, on_command),
-        seek_forward_button("player-seek-forward", state, on_command),
     ];
+    if let Some(button) = prev_episode_button(state, on_command) {
+        controls.push(button);
+    }
+    controls.push(play_pause_button("player-toggle-play", state, on_command));
+    if let Some(button) = next_episode_button(state, on_command) {
+        controls.push(button);
+    }
+    if let Some(button) = episodes_chip_button(state, on_command) {
+        controls.push(button);
+    }
+    controls.push(seek_back_button("player-seek-back", state, on_command));
+    controls.push(seek_forward_button(
+        "player-seek-forward",
+        state,
+        on_command,
+    ));
     controls.extend(time_display_controls(state, cx));
     controls.push(
         div()
@@ -48,18 +61,6 @@ pub(crate) fn transport_controls(
             .child(state.title.clone())
             .into_any_element(),
     );
-    let mut nav = episode_nav_buttons(state, on_command).into_iter();
-    if state.has_prev_episode
-        && let Some(button) = nav.next()
-    {
-        controls.insert(1, button);
-    }
-    if state.has_next_episode {
-        let at = if state.has_prev_episode { 3 } else { 2 };
-        if let Some(button) = nav.next() {
-            controls.insert(at, button);
-        }
-    }
     controls
 }
 
@@ -150,40 +151,109 @@ pub(crate) fn time_display_controls(state: &PlayerUiState, cx: &mut App) -> Vec<
     controls
 }
 
-pub(crate) fn episode_nav_buttons(
+struct EpisodeNavButton {
+    id: &'static str,
+    icon: IconName,
+    tooltip: &'static str,
+    accessibility_label: &'static str,
+    command: PlayerCommand,
+}
+
+fn episode_nav_button(spec: EpisodeNavButton, on_command: &PlayerHandler) -> AnyElement {
+    let EpisodeNavButton {
+        id,
+        icon,
+        tooltip,
+        accessibility_label,
+        command,
+    } = spec;
+    let handler = on_command.clone();
+    Button::new(id)
+        .ghost()
+        .small()
+        .icon(icon)
+        .tooltip(tooltip)
+        .accessibility_label(accessibility_label)
+        .on_click(move |_, window, cx| {
+            handler(command.clone(), window, cx);
+        })
+        .into_any_element()
+}
+
+pub(crate) fn prev_episode_button(
     state: &PlayerUiState,
     on_command: &PlayerHandler,
-) -> Vec<AnyElement> {
-    let mut buttons = Vec::new();
-    if state.has_prev_episode {
-        let handler = on_command.clone();
-        buttons.push(
-            Button::new("player-prev-episode")
-                .ghost()
-                .small()
-                .label("PREV")
-                .tooltip("Previous episode (p)")
-                .on_click(move |_, window, cx| {
-                    handler(PlayerCommand::PrevEpisode, window, cx);
-                })
-                .into_any_element(),
-        );
-    }
-    if state.has_next_episode {
-        let handler = on_command.clone();
-        buttons.push(
-            Button::new("player-next-episode")
-                .ghost()
-                .small()
-                .label("NEXT")
-                .tooltip("Next episode (n)")
-                .on_click(move |_, window, cx| {
-                    handler(PlayerCommand::NextEpisode, window, cx);
-                })
-                .into_any_element(),
-        );
-    }
-    buttons
+) -> Option<AnyElement> {
+    state.has_prev_episode.then(|| {
+        episode_nav_button(
+            EpisodeNavButton {
+                id: "player-prev-episode",
+                icon: IconName::SkipBack,
+                tooltip: "Previous episode (p)",
+                accessibility_label: "Previous episode",
+                command: PlayerCommand::PrevEpisode,
+            },
+            on_command,
+        )
+    })
+}
+
+pub(crate) fn next_episode_button(
+    state: &PlayerUiState,
+    on_command: &PlayerHandler,
+) -> Option<AnyElement> {
+    state.has_next_episode.then(|| {
+        episode_nav_button(
+            EpisodeNavButton {
+                id: "player-next-episode",
+                icon: IconName::SkipForward,
+                tooltip: "Next episode (n)",
+                accessibility_label: "Next episode",
+                command: PlayerCommand::NextEpisode,
+            },
+            on_command,
+        )
+    })
+}
+
+pub(crate) fn episodes_chip_button(
+    state: &PlayerUiState,
+    on_command: &PlayerHandler,
+) -> Option<AnyElement> {
+    let label = state.episode_label.as_deref()?;
+    let handler = on_command.clone();
+    Some(
+        Button::new("player-episodes-button")
+            .ghost()
+            .small()
+            .icon(IconName::ListVideo)
+            .label(format!("{label} · Episodes"))
+            .tooltip("Browse episodes and seasons")
+            .on_click(move |_, window, cx| {
+                handler(PlayerCommand::OpenEpisodes, window, cx);
+            })
+            .into_any_element(),
+    )
+}
+
+pub(crate) fn episodes_icon_button(
+    state: &PlayerUiState,
+    on_command: &PlayerHandler,
+) -> Option<AnyElement> {
+    state.episode_label.as_ref()?;
+    let handler = on_command.clone();
+    Some(
+        Button::new("player-episodes-button")
+            .ghost()
+            .small()
+            .icon(IconName::ListVideo)
+            .tooltip("Episodes")
+            .accessibility_label("Episodes")
+            .on_click(move |_, window, cx| {
+                handler(PlayerCommand::OpenEpisodes, window, cx);
+            })
+            .into_any_element(),
+    )
 }
 
 pub(crate) fn playback_controls(

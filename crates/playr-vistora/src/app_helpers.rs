@@ -4,11 +4,11 @@ use gpui_kit::Entity;
 use gpui_kit::component::input::InputState;
 
 use super::navigation::Page;
-use super::services::MediaRef;
 use super::services::collections_service::Collection;
 use super::services::remux_service;
 use super::services::settings_service::{self, UserSettings};
 use super::services::storage_service;
+use super::services::{MediaRef, episode_label, episode_service};
 use super::state::player_ui_state::{
     ChapterUi, PlayerUiState, SeekDragEvent, SeekDragOutcome, reduce_seek_drag,
     seek_controls_enabled,
@@ -235,6 +235,8 @@ pub(crate) fn seeded_player_ui(
     (has_next_episode, has_prev_episode): (bool, bool),
 ) -> SeededPlayerUi {
     let prefs = seeded_player_prefs(settings);
+    let episode_label = episode_service::autoplay_episode_coords(media)
+        .map(|(season, episode)| episode_label::episode_code(season, episode));
     SeededPlayerUi {
         ui: PlayerUiState {
             title: media.title.clone(),
@@ -245,6 +247,7 @@ pub(crate) fn seeded_player_ui(
             speed: prefs.speed,
             has_next_episode,
             has_prev_episode,
+            episode_label,
             ..PlayerUiState::default()
         },
         audio_track: prefs.audio_track,

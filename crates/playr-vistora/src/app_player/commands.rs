@@ -1,5 +1,6 @@
 use std::time::Instant;
 
+use gpui_kit::component::WindowExt as _;
 use gpui_kit::{Context, Window};
 
 use super::super::app::VistoraView;
@@ -43,6 +44,7 @@ enum PlayerCommandGroup {
     Transport(TransportCommand),
     Prefs(PrefsCommand),
     EpisodeNav(EpisodeNavCommand),
+    OpenEpisodes,
     Fullscreen,
     Expand,
     Close,
@@ -79,6 +81,7 @@ impl PlayerCommandGroup {
             PlayerCommand::PlayUpNextNow => Self::EpisodeNav(EpisodeNavCommand::PlayUpNextNow),
             PlayerCommand::NextEpisode => Self::EpisodeNav(EpisodeNavCommand::NextEpisode),
             PlayerCommand::PrevEpisode => Self::EpisodeNav(EpisodeNavCommand::PrevEpisode),
+            PlayerCommand::OpenEpisodes => Self::OpenEpisodes,
             PlayerCommand::Fullscreen => Self::Fullscreen,
             PlayerCommand::Expand => Self::Expand,
             PlayerCommand::Close => Self::Close,
@@ -97,6 +100,13 @@ impl VistoraView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if window.has_active_sheet(cx) {
+            if matches!(&command, PlayerCommand::Escape) {
+                window.close_sheet(cx);
+                cx.notify();
+            }
+            return;
+        }
         tracing::debug!("player command {command:?}");
         if matches!(&command, PlayerCommand::Expand | PlayerCommand::Fullscreen)
             && self.header_search_focused(window, cx)
@@ -113,6 +123,7 @@ impl VistoraView {
             PlayerCommandGroup::EpisodeNav(command) => {
                 self.player_command_episode_nav(command, window, cx);
             }
+            PlayerCommandGroup::OpenEpisodes => self.open_player_episodes(window, cx),
             PlayerCommandGroup::Fullscreen => self.player_command_fullscreen(window, cx),
             PlayerCommandGroup::Expand => {
                 if self.player_ctl.backend.is_mounted() {

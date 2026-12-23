@@ -11,8 +11,8 @@ use crate::state::player_ui_state::{BUFFERING_LABEL, PlayerCommand, PlayerUiStat
 use crate::pages::player::{MINI_VIDEO_HEIGHT, MINI_VIDEO_WIDTH, PlayerHandler, VideoBackdrop};
 use crate::pages::player_seek::seek_bar_with_id;
 use crate::pages::player_transport::{
-    episode_nav_buttons, play_pause_button, seek_back_button, seek_forward_button,
-    time_display_controls,
+    episodes_icon_button, next_episode_button, play_pause_button, prev_episode_button,
+    seek_back_button, seek_forward_button, time_display_controls,
 };
 
 pub(crate) struct MiniRenderInputs<'a> {
@@ -109,14 +109,21 @@ pub(crate) fn mini_transport_row(
 ) -> impl IntoElement {
     let expand_handler = on_command.clone();
 
-    let mut children = vec![
-        play_pause_button("mini-toggle-play", state, on_command),
-        seek_back_button("mini-seek-back", state, on_command),
-        seek_forward_button("mini-seek-forward", state, on_command),
-    ];
+    let mut children = Vec::new();
+    if let Some(button) = prev_episode_button(state, on_command) {
+        children.push(button);
+    }
+    children.push(play_pause_button("mini-toggle-play", state, on_command));
+    if let Some(button) = next_episode_button(state, on_command) {
+        children.push(button);
+    }
+    if let Some(button) = episodes_icon_button(state, on_command) {
+        children.push(button);
+    }
+    children.push(seek_back_button("mini-seek-back", state, on_command));
+    children.push(seek_forward_button("mini-seek-forward", state, on_command));
     children.extend(time_display_controls(state, cx));
     let mut transport_row = h_flex().items_center().gap_2().children(children);
-    transport_row = transport_row.children(episode_nav_buttons(state, on_command));
     if state.buffering {
         transport_row = transport_row.child(
             div()

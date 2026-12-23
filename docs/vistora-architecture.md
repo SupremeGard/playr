@@ -1538,6 +1538,36 @@ slot on Player and mini-player; its texture is removed when the entity drops.
   JS keydown (host-owned gestures deduped; see below). There is no
   `?` overlay: Windows lacks composition, so the native surface would
   occlude it there; keys are named in tooltips.
+- Episode navigation: a verified series play seeds
+  `PlayerUiState::episode_label`, and the transport places compact ghost
+  prev/next icon buttons (`player-prev-episode` / `player-next-episode`,
+  `SkipBack` / `SkipForward`, with tooltips, accessible names and the same
+  `PrevEpisode`/`NextEpisode` commands) around Play/Pause, followed by the
+  `SxxExx · Episodes` chip (`player-episodes-button`, `ListVideo`) when the
+  label is present; the mini-player transport reuses the compact prev/next
+  buttons and adds an icon-only Episodes button. The `p`/`n` bindings, Up
+  Next countdown/autoplay, and verified-neighbour rules are unchanged.
+- Episodes sheet (`pages/player_episodes.rs`): the chip opens a native
+  GPUI Kit `Sheet` titled "Episodes" at 26rem wide (82% below 760px) with
+  the show title and `SxxExx · N of M watched` subtitle, a small segmented
+  `TabBar` (`player-episodes-seasons`) when multiple seasons exist (single
+  season heading otherwise), and full-width click-to-play rows
+  (`player-episode-{season}-{episode}`) showing title/code/runtime with
+  persistent selected state for the current row, Play/"Playing" and
+  Check/"Watched" status text, plus loading, error with
+  `player-episodes-retry`, and empty states. Preloaded Details series open
+  ready; otherwise the sheet loads watched episodes with lightweight
+  metadata and falls back to a synthesized local-library series.
+  `episode_service::playable_episode_media` resolves row playback (local
+  file, metadata target, then pack/title ref). Clicking a non-current row
+  plays in place and closes the sheet; the current row just closes it.
+  The sheet spans the full window (`sheet.margin_top = 0`) and temporarily
+  hides the player's presentation surface (`PlayerBackend::sync_presentation_visible`
+  for the WebView composition surface and the existing native-underlay
+  visibility gate), restoring it on close so the panel renders above video
+  without interrupting playback. While the sheet is open, Escape closes only
+  the sheet (preserving the player and fullscreen state) and other player
+  commands are ignored.
 - Keyboard layering: the root context is palette-while-open, else
   `PLAYER_CONTEXT` on this page. Esc (`PlayerCommand::Escape` via
   `PlayerBack`) dismisses Up-Next, else exits fullscreen only, never

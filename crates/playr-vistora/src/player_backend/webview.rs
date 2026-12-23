@@ -207,6 +207,17 @@ impl PlayerBackend for WebViewBackend {
         self.ipc_commands.take()
     }
 
+    fn sync_presentation_visible(&mut self, visible: bool, cx: &mut App) {
+        let Some(webview) = &self.webview else {
+            return;
+        };
+        webview.update(cx, |view, _| {
+            if view.visible() != visible {
+                let _ = view.set_visible(visible);
+            }
+        });
+    }
+
     fn progressive(&self) -> &ProgressiveState {
         &self.progressive
     }

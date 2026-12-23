@@ -272,6 +272,7 @@ pub fn apply(cx: &mut App) {
         theme.font_family = FONT_UI.into();
         theme.radius = px(12.);
         theme.radius_lg = px(18.);
+        theme.sheet.margin_top = px(0.);
     });
 }
 

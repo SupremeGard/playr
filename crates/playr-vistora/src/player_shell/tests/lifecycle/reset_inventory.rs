@@ -73,6 +73,7 @@ fn player_shell_state_reset_session_clears_owned_fields_and_preserves_excluded()
         .backend
         .test_set_build_outcome(crate::services::diagnostics_service::WebViewBuildOutcome::BuiltOk);
     state.autoplay_consumed_generation = Some(5);
+    state.ui.episode_label = Some("S01E02".to_string());
 
     let served = state.reset_session(1.5);
 
@@ -190,6 +191,7 @@ fn player_shell_state_reset_session_clears_owned_fields_and_preserves_excluded()
         !remux_cancel.is_cancelled(),
         "reset does not cancel active remux"
     );
+    assert_eq!(state.ui.episode_label, None, "episode label reset");
     assert_eq!(
         state.tracked_player_html_path,
         Some(std::path::PathBuf::from("/tmp/player.html")),

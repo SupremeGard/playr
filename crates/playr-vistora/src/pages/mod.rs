@@ -10,6 +10,7 @@ pub(crate) mod home_sections;
 pub(crate) mod library;
 pub(crate) mod player;
 pub(crate) mod player_controls;
+pub(crate) mod player_episodes;
 pub(crate) mod player_mini;
 pub(crate) mod player_panels;
 pub(crate) mod player_seek;
