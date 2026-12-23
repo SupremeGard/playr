@@ -589,14 +589,16 @@ this was a presentation pass over the existing state machines.
   commit buttons are `.danger()`: collection delete confirm and profile
   delete permanently (via the settings `ActionButtonKind` enum).
 - **Player (T9e/T9f).** The transport button row wraps (`flex_wrap`)
-  instead of overflowing; `CONTROL_BAR_HEIGHT` (110px, measured from
-  the design frame) is only the mid-fade reference — at full chrome the
-  bar renders at its natural wrapped height. The seek track's unfilled
-  remainder uses the border token (muted equalled the bar background,
-  so it was invisible); fill and chapter ticks are unchanged. The
-  player's single Back button lives in the layout-row transport bar
-  (never over the WebView), so it stays legible and reachable without a
-  floating video scrim.
+  instead of overflowing. The bar keeps its natural height while chrome
+  is visible or fading. Chrome fades opacity only, and no fixed-height
+  wrapper collapses or clips the bar. The right-side controls form one
+  non-wrapping cluster, and `player-open-external` hides its visible
+  label below the 1100px tablet breakpoint while keeping its tooltip and
+  accessible name. The seek track's unfilled remainder uses the border
+  token (muted equalled the bar background, so it was invisible); fill
+  and chapter ticks are unchanged. The player's single Back button lives
+  in the layout-row transport bar (never over the WebView), so it stays
+  legible and reachable without a floating video scrim.
 - **Accepted deltas (no code change).** NavItem rows keep the crate
   28px menu-item geometry (no size variant exists in gpui-component
   0.13.0; the design drew 32px); the topbar keeps its `py_3` paddings
@@ -746,11 +748,16 @@ are untouched.
     local-library matches (**In your library**) while the full search runs,
     then loading/error/no-match copy, up to six result rows (poster thumb or
     icon fallback, title, type pill, year/genre meta), and a primary **Play
-    this link** action for URL/file/magnet queries. Enter on a title query
-    navigates to `Page::Search` and shows every match in the result grid:
-    ready results for that query stay without refetching, and otherwise the
-    query is submitted there. Direct URL/file/magnet queries still play the
-    first result from non-Search pages. On the Search page itself, Enter
+    this link** action for URL/file/magnet queries. Search publishes only
+    playable results with `play_target` present. TMDB metadata-only hits
+    (`play_target: None`) are not appended to the dropdown or the Search
+    page. TMDB posters and ratings still enrich playable core results.
+    Targetless metadata cards on Home, Explore and Details are unchanged.
+    Enter on a title query navigates to `Page::Search` and shows all
+    playable matches in the result grid. Ready results for that query stay
+    without refetching. Otherwise, the query is submitted there. Direct
+    URL/file/magnet queries still play the first result from non-Search
+    pages. On the Search page itself, Enter
     submits to the page's result list. Row clicks dismiss the dropdown and
     open or play the clicked row, returning focus to the shell root; Escape
     blurs/closes and `/` focuses. The focused field uses an amber border. The
@@ -1504,7 +1511,9 @@ slot on Player and mini-player; its texture is removed when the entity drops.
   Player/mini) so the fixed full-page `<video>` stays at full scale and
   is clipped behind the reserved bar rather than resized or drawn under
   a GPUI overlay window. `PlayerChromePlacement::Overlay` (native
-  DirectMedia) places the bar over the video in the GPUI scene. Chrome
+  DirectMedia) places the bar over the video in the GPUI scene. The bar
+  keeps its natural height while chrome changes opacity, and the
+  right-side controls form one non-wrapping cluster. Chrome
   auto-hides after `CHROME_IDLE_HIDE` idle seconds on the Player page
   (GPUI pointer moves and page-reported `idle` both refresh the
   activity instant; clicks refresh it too), and mini playback keeps
@@ -1610,8 +1619,10 @@ native `controls` — the host UI owns transport) plus a
    `TMDB_API_KEY` is set (honest key notes otherwise), Recommended for you;
    artwork disk cache (`artwork_service`), cached posters render in cards.
 4. ✅ Explore filters (kind/quality/sort over the local library via
-   `catalog_service`) + universal Search with TMDB hits appended when
-   configured; classification, source labels, loading/empty/error states.
+   `catalog_service`) + universal Search that returns playable local and
+   catalog results with TMDB poster and rating enrichment when configured.
+   Classification, source labels, loading, empty and error states are
+   included.
 5. ✅ Details: backdrop/overview/rating/genres from TMDB when available,
    local copies, TVMaze season/episode lists with watched flags and
    next-up episode (`episode_service`). Local-library series resolve

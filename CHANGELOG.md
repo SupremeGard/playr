@@ -43,6 +43,13 @@ API breaks explicitly.
   history was recorded under pre-clean-title file stems (matching is
   now release-clean-title based, while never crossing different
   release years).
+- Search now hides metadata-only entries with no play target from the
+  header dropdown and Search page. Playable local and catalog results
+  remain searchable and keep TMDB poster and rating enrichment.
+- Windowed Player controls keep their natural height during chrome fade,
+  with the fullscreen control grouped in the non-wrapping right-side
+  cluster. Below the 1100px tablet breakpoint, the external-player button
+  shows only its icon while keeping its tooltip and accessible name.
 
 ### Changed
 
