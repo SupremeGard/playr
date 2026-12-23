@@ -235,6 +235,8 @@ fn run_archive_fallback(
     sequence_stop(outcome, cancel)
 }
 
+const TORRENT_TITLE_CANDIDATE_LIMIT: usize = 100;
+
 pub(super) fn search_torrent_title_hits(
     context: &playr::backend::engine::SearchContext,
     query: &str,
@@ -243,7 +245,11 @@ pub(super) fn search_torrent_title_hits(
         &str,
     ) -> Vec<playr::backend::search::Hit>,
 ) -> (Vec<playr::backend::search::Hit>, bool) {
-    let mut hits = search(context, query);
+    let candidate_context = playr::backend::engine::SearchContext {
+        limit: context.limit.max(TORRENT_TITLE_CANDIDATE_LIMIT),
+        ..*context
+    };
+    let mut hits = search(&candidate_context, query);
     let mut had_torrent_hits = !hits.is_empty();
     prepare_title_hits(&mut hits, query, context.season, context.episode);
     if hits.is_empty()
@@ -252,13 +258,14 @@ pub(super) fn search_torrent_title_hits(
         let untagged = playr::backend::engine::SearchContext {
             season: None,
             episode: None,
-            ..*context
+            ..candidate_context
         };
         let mut untagged_hits = search(&untagged, query);
         had_torrent_hits |= !untagged_hits.is_empty();
         prepare_title_hits(&mut untagged_hits, query, Some(season), Some(episode));
         hits = untagged_hits;
     }
+    hits.truncate(context.limit.max(1));
     (hits, had_torrent_hits)
 }
 

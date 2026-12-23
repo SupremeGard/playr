@@ -9,6 +9,10 @@ API breaks explicitly.
 
 ### Fixed
 
+- VISTORA TV title searches now fetch a wider torrent candidate window and
+  filter to the requested title and episode coordinates before capping
+  results, so original shows with many spin-off or movie collisions are no
+  longer lost before matching.
 - VISTORA TV episode playback now resolves metadata and pack plays to explicit
   episode coordinates (S01E01 instead of season-only or largest-file picks),
   keeps a pack's magnet target for episode-row/next/previous playback, retries

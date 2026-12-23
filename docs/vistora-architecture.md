@@ -359,11 +359,13 @@ Rules enforced by construction:
   series/season packs without an explicit episode resolve to an explicit
   episode (next unwatched in that season, then lowest episode) while keeping
   the pack target, and episode-row/next/previous playback keeps a pack's
-  magnet target. Tagged episode title searches retry once without season/episode
-  query tags when title/season filtering leaves no hit, then reapply the
-  original episode coordinates before archive fallback. Explicit title plays
-  keep honest progress and distinct no-source vs VPN-down/not-routed failure
-  messages.
+  magnet target. Torrent title searches fetch a wider candidate window than
+  the requested result limit, apply exact-title and season/episode filtering
+  (retrying once untagged when tagged filtering leaves no hit, using the same
+  wider window and the original episode coordinates), and truncate survivors
+  to the requested limit; archive search keeps its own limit and fallback
+  semantics. Explicit title plays keep honest progress and distinct no-source
+  vs VPN-down/not-routed failure messages.
 - Theme literals (`rgb(0x…)`) exist only in `theme.rs`; components read
   `cx.theme()` semantic tokens and rem-based helpers. The architecture guard
   (`python3 scripts/check_architecture.py`, tested by

@@ -629,3 +629,196 @@ fn resolved_season_pack_magnet_request_keeps_clean_query_and_explicit_coords() {
     assert_eq!((request.season, request.episode), (Some(1), Some(1)));
     assert_eq!(request.preferred_magnet.as_deref(), Some(magnet.as_str()));
 }
+
+fn dexter_spin_off_hits(
+    count: u8,
+    season: Option<u32>,
+    episode: Option<u32>,
+) -> Vec<playr::backend::search::Hit> {
+    let spin_offs = [
+        "Dexter.Resurrection",
+        "Dexter.New.Blood",
+        "Dexter.Original.Sin",
+    ];
+    (0..count)
+        .map(|index| {
+            let show = spin_offs[usize::from(index) % spin_offs.len()];
+            test_hit(
+                &format!("{show}.S01E01.1080p.WEB-DL"),
+                &test_magnet(char::from(b'a' + index)),
+                100 - i64::from(index),
+                season,
+                episode,
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn broad_title_wide_candidate_window_keeps_exact_season_pack_past_spin_offs() {
+    use playr::backend::engine::SearchContext;
+
+    let context = SearchContext {
+        quality: None,
+        limit: 10,
+        season: Some(1),
+        episode: Some(1),
+        allow_adult: false,
+    };
+    let mut candidates = dexter_spin_off_hits(12, Some(1), Some(1));
+    candidates.push(test_hit_shape(
+        "Dexter.S01.1080p.BluRay.x264-GROUP",
+        &test_magnet('z'),
+        50,
+        (Some(1), None),
+        (None, true),
+    ));
+    let mut calls = Vec::new();
+    let (hits, had_torrent_hits) = search_torrent_title_hits(&context, "Dexter", |ctx, query| {
+        calls.push((ctx.limit, ctx.season, ctx.episode, query.to_string()));
+        candidates.iter().take(ctx.limit).cloned().collect()
+    });
+    assert_eq!(
+        calls.len(),
+        1,
+        "a surviving tagged pack skips the untagged retry"
+    );
+    assert_eq!(calls[0].1, Some(1));
+    assert_eq!(calls[0].2, Some(1));
+    assert_eq!(calls[0].3, "Dexter");
+    assert!(
+        calls[0].0 > context.limit,
+        "candidate query uses a wider window than the requested limit: {}",
+        calls[0].0
+    );
+    assert!(had_torrent_hits);
+    let titles: Vec<&str> = hits.iter().map(|hit| hit.title.as_str()).collect();
+    assert_eq!(
+        titles,
+        ["Dexter.S01.1080p.BluRay.x264-GROUP"],
+        "spin-offs are filtered out and the exact-title season pack past index 10 survives"
+    );
+}
+
+#[test]
+fn surviving_title_hits_are_truncated_to_the_requested_limit_after_filtering() {
+    use playr::backend::engine::SearchContext;
+
+    let context = SearchContext {
+        quality: None,
+        limit: 2,
+        season: Some(1),
+        episode: Some(2),
+        allow_adult: false,
+    };
+    let exact_titles = [
+        "Dexter.S01E02.1080p.WEB-DL",
+        "Dexter.S01E02.720p.WEB-DL",
+        "Dexter.S01E02.1080p.BluRay",
+    ];
+    let mut candidates = vec![test_hit(
+        "Dexter.New.Blood.S01E02.1080p.WEB-DL",
+        &test_magnet('a'),
+        100,
+        Some(1),
+        Some(2),
+    )];
+    for (title, ch) in exact_titles.iter().copied().zip(['b', 'c', 'd']) {
+        candidates.push(test_hit(title, &test_magnet(ch), 50, Some(1), Some(2)));
+    }
+    let mut calls = Vec::new();
+    let (hits, had_torrent_hits) = search_torrent_title_hits(&context, "Dexter", |ctx, query| {
+        calls.push((ctx.limit, ctx.season, ctx.episode, query.to_string()));
+        candidates.iter().take(ctx.limit).cloned().collect()
+    });
+    assert_eq!(
+        calls.len(),
+        1,
+        "tagged exact-title survivors skip the untagged retry"
+    );
+    assert_eq!(calls[0].1, Some(1));
+    assert_eq!(calls[0].2, Some(2));
+    assert_eq!(calls[0].3, "Dexter");
+    assert!(had_torrent_hits);
+    let titles: Vec<&str> = hits.iter().map(|hit| hit.title.as_str()).collect();
+    assert_eq!(
+        titles,
+        [exact_titles[0], exact_titles[1]],
+        "filtering runs on the wider window before capping to the requested limit"
+    );
+
+    let zero_limit_context = SearchContext {
+        limit: 0,
+        ..context
+    };
+    let (zero_hits, _) = search_torrent_title_hits(&zero_limit_context, "Dexter", |ctx, _| {
+        candidates.iter().take(ctx.limit).cloned().collect()
+    });
+    assert_eq!(
+        zero_hits.len(),
+        1,
+        "a zero request limit still returns one hit"
+    );
+}
+
+#[test]
+fn untagged_retry_uses_wide_candidate_window_before_filtering() {
+    use playr::backend::engine::SearchContext;
+
+    let context = SearchContext {
+        quality: None,
+        limit: 10,
+        season: Some(1),
+        episode: Some(1),
+        allow_adult: false,
+    };
+    let mut untagged_candidates = dexter_spin_off_hits(12, None, None);
+    untagged_candidates.push(test_hit_shape(
+        "Dexter.S01.1080p.BluRay.x264-GROUP",
+        &test_magnet('z'),
+        50,
+        (Some(1), None),
+        (None, true),
+    ));
+    let mut calls = Vec::new();
+    let (hits, had_torrent_hits) = search_torrent_title_hits(&context, "Dexter", |ctx, query| {
+        calls.push((ctx.limit, ctx.season, ctx.episode, query.to_string()));
+        if ctx.season.is_some() {
+            vec![test_hit(
+                "Dexter.Resurrection.S01E01.1080p.WEB-DL",
+                &test_magnet('y'),
+                100,
+                Some(1),
+                Some(1),
+            )]
+        } else {
+            untagged_candidates
+                .iter()
+                .take(ctx.limit)
+                .cloned()
+                .collect()
+        }
+    });
+    assert_eq!(
+        calls.len(),
+        2,
+        "tagged raw hits filtered out still retry untagged once"
+    );
+    assert_eq!(calls[0].1, Some(1));
+    assert_eq!(calls[0].2, Some(1));
+    assert_eq!(calls[1].1, None);
+    assert_eq!(calls[1].2, None);
+    assert_eq!(calls[1].3, "Dexter");
+    assert!(
+        calls[1].0 > context.limit,
+        "untagged retry uses the wider candidate window: {}",
+        calls[1].0
+    );
+    assert!(had_torrent_hits);
+    let titles: Vec<&str> = hits.iter().map(|hit| hit.title.as_str()).collect();
+    assert_eq!(
+        titles,
+        ["Dexter.S01.1080p.BluRay.x264-GROUP"],
+        "untagged retry keeps the exact-title season pack past index 10"
+    );
+}
