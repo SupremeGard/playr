@@ -8,17 +8,19 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 use super::super::loopback_http;
-#[cfg(feature = "vistora-tests")]
-use super::StreamMetadata;
 use super::commands::H264_SCALE_FILTER;
 use super::hardware::{self, BackendSelection, GpuBackend};
-use super::{CodecProbe, RemuxCancel, RemuxInput};
+use super::{CodecProbe, RemuxCancel, RemuxInput, StreamMetadata};
 use crate::services::error::{Result, ServiceError};
 
+mod crop;
 mod server;
 mod timeline;
+pub(crate) use crop::detect_baked_crop;
 #[cfg(test)]
 pub(crate) use timeline::HIGH_FPS_OUTPUT_CAP;
+#[cfg(test)]
+pub(crate) use timeline::VideoCrop;
 #[cfg(test)]
 pub(crate) use timeline::clamp_progressive_seek;
 pub(crate) use timeline::{
@@ -80,12 +82,29 @@ pub(crate) fn progressive_plan(probe: &CodecProbe) -> Option<ProgressivePlan> {
 
 const FAST_SCALE_16_9: &str = "scale=1920:1080:flags=fast_bilinear";
 
+#[must_use]
+pub(crate) fn options_for_input(
+    input: &RemuxInput,
+    metadata: &StreamMetadata,
+    cancel: Option<&RemuxCancel>,
+) -> ProgressiveOptions {
+    let mut options = options_for_metadata(metadata, None);
+    options.crop = detect_baked_crop(input, metadata, cancel);
+    options
+}
+
 fn progressive_filter(options: ProgressiveOptions) -> String {
     let mut filter = String::new();
     if let Some(cap) = options.fps_cap.filter(|cap| *cap > 0) {
         let _ = std::fmt::Write::write_fmt(&mut filter, format_args!("fps={cap},"));
     }
-    if options.source_16_9 {
+    if let Some(crop) = options.crop {
+        let _ = std::fmt::Write::write_fmt(
+            &mut filter,
+            format_args!("crop={}:{}:{}:{},", crop.width, crop.height, crop.x, crop.y),
+        );
+    }
+    if options.source_16_9 && options.crop.is_none() {
         filter.push_str(FAST_SCALE_16_9);
     } else {
         filter.push_str(H264_SCALE_FILTER);
@@ -389,10 +408,11 @@ fn start_progressive_with_selection(
     let shutdown = Arc::new(AtomicBool::new(false));
     let backend = selection.backend;
     tracing::info!(
-        "progressive stream plan={plan:?} hdr={} seek={:?} fps_cap={:?} backend={} detail={}",
+        "progressive stream plan={plan:?} hdr={} seek={:?} fps_cap={:?} crop={:?} backend={} detail={}",
         options.hdr,
         options.seek_start_secs,
         options.fps_cap,
+        options.crop,
         backend.label(),
         selection.detail
     );

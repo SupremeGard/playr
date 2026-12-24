@@ -13,8 +13,20 @@ API breaks explicitly.
   WebView/player slot with `object-fit: contain`, removing the fixed
   full-viewport `wx-fs-fill` sizing that extended behind the reserved
   control bar. Progressive transcodes also stop padding non-16:9 sources
-  onto a black 1920x1080 canvas, so widescreen and portrait videos keep
-  their true aspect ratio without app-added black borders.
+  onto a black 1920x1080 canvas, and detect baked letterbox/pillarbox bars
+  from sampled keyframes with ffmpeg `cropdetect` before cropping and
+  aspect-preserving scaling, so widescreen and portrait videos keep their
+  true aspect ratio without app-added black borders.
+- VISTORA's reserved Player chrome now keeps an invisible layout
+  placeholder when it fades out, so auto-hiding the controller no longer
+  resizes the video/WebView slot or makes playback jump toward fullscreen.
+  Hidden controls neither paint nor take input.
+- VISTORA player keyboard shortcuts now reach GPUI when the pointer is over
+  the embedded video: the local `zed-xim` patch strips the XCB
+  `send_event` bit when deserializing XIM `ForwardEvent` key presses, so
+  escaped synthetic keys forwarded by `gpui-webview` are dispatched instead
+  of dropped. Escape exits fullscreen even with hidden controls and whether
+  fullscreen was entered from GPUI, the F key, or a WebView double-click.
 - VISTORA local direct MP4/M4V/MOV files whose browser-incompatible codecs
   (for example HEVC or AC-3 audio) were probed after opening now switch into
   the local remux/progressive transcode path instead of immediately offering

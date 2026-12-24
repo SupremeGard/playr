@@ -4,8 +4,8 @@ use super::progressive_support::{connect, read_simple_response, send_request, st
 use super::*;
 use crate::services::playback::remux_service::hardware::GpuBackend;
 use crate::services::playback::remux_service::progressive::{
-    ProgressiveEvent, ProgressiveOptions, ProgressivePlan, progressive_args, progressive_plan,
-    start_progressive,
+    ProgressiveEvent, ProgressiveOptions, ProgressivePlan, VideoCrop, progressive_args,
+    progressive_plan, start_progressive,
 };
 
 fn probe(video: Option<&str>, audio: &[&str]) -> CodecProbe {
@@ -243,6 +243,7 @@ fn progressive_args_hevc_uses_native_decoder_filters_and_runtime_encoder() {
             seek_start_secs: Some(20.0),
             fps_cap: Some(24),
             source_16_9: true,
+            ..ProgressiveOptions::default()
         },
         GpuBackend::NvidiaDedicated { device: 0 },
     );
@@ -262,6 +263,32 @@ fn progressive_args_hevc_uses_native_decoder_filters_and_runtime_encoder() {
 }
 
 #[test]
+fn progressive_args_crops_baked_letterbox_before_aspect_preserving_scale() {
+    let input = RemuxInput::Url("http://127.0.0.1:3347/s/token/Movie.mkv".to_string());
+    let options = ProgressiveOptions {
+        source_16_9: true,
+        crop: Some(VideoCrop {
+            x: 0,
+            y: 260,
+            width: 3840,
+            height: 1632,
+        }),
+        ..ProgressiveOptions::default()
+    };
+    let args = progressive_args(
+        &input,
+        ProgressivePlan::TranscodeHevc,
+        options,
+        GpuBackend::Cpu,
+    );
+    assert_eq!(
+        filter_arg(&args),
+        "crop=3840:1632:0:260,scale=w='min(1920,iw)':h='min(1080,ih)':force_original_aspect_ratio=decrease:force_divisible_by=2:flags=fast_bilinear,format=yuv420p",
+        "baked bars must be cropped before an aspect-preserving scale"
+    );
+}
+
+#[test]
 fn progressive_args_sdr_48fps_caps_fps_fast_scales_and_emits_seek_ss() {
     let input = RemuxInput::Url("http://127.0.0.1:3347/s/token/Movie.mkv".to_string());
     let options = ProgressiveOptions {
@@ -269,6 +296,7 @@ fn progressive_args_sdr_48fps_caps_fps_fast_scales_and_emits_seek_ss() {
         seek_start_secs: Some(20.0),
         fps_cap: Some(24),
         source_16_9: true,
+        ..ProgressiveOptions::default()
     };
     let args = progressive_args(
         &input,

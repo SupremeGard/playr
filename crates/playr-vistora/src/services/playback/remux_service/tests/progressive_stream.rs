@@ -8,8 +8,8 @@ use super::*;
 use crate::services::playback::remux_service::hardware::GpuBackend;
 use crate::services::playback::remux_service::progressive::{
     ProgressiveEvent, ProgressiveOptions, ProgressivePlan, ProgressiveStartRequest,
-    options_for_metadata, progressive_plan, start_progressive, start_progressive_with_backend,
-    start_progressive_with_sink,
+    options_for_input, options_for_metadata, progressive_plan, start_progressive,
+    start_progressive_with_backend, start_progressive_with_sink,
 };
 
 #[test]
@@ -394,6 +394,97 @@ fn progressive_widescreen_transcode_preserves_true_aspect_without_black_padding(
     assert!(
         video_facts.contains("width=320") && video_facts.contains("height=134"),
         "transcode must keep the source aspect instead of padding a 1920x1080 canvas: {video_facts}"
+    );
+    started.session.shutdown_and_join();
+}
+
+fn make_letterboxed_hevc_fixture(dir: &Path, name: &str) -> Option<PathBuf> {
+    if !tools_available() || !encoder_available("libx265") {
+        return None;
+    }
+    let path = dir.join(name);
+    let output = Command::new("ffmpeg")
+        .args([
+            "-y",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=black:s=320x180:r=10:d=2",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=size=320x136:r=10:d=2",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:sample_rate=48000:duration=2",
+            "-filter_complex",
+            "[0:v][1:v]overlay=0:22:shortest=1,format=yuv420p[v]",
+            "-map",
+            "[v]",
+            "-map",
+            "2:a",
+            "-c:v",
+            "libx265",
+            "-preset",
+            "ultrafast",
+            "-x265-params",
+            "log-level=error",
+            "-c:a",
+            "aac",
+            "-b:a",
+            "192k",
+            "-shortest",
+        ])
+        .arg(&path)
+        .output()
+        .ok()?;
+    (output.status.success() && path.is_file()).then_some(path)
+}
+
+#[test]
+fn progressive_letterboxed_video_crops_baked_bars_before_scale() {
+    if !tools_available() {
+        eprintln!("skipping progressive letterbox fixture: ffmpeg/ffprobe unavailable");
+        return;
+    }
+    let dir = tempfile::tempdir().expect("fixture dir");
+    let Some(input) = make_letterboxed_hevc_fixture(dir.path(), "letterbox_hevc.mkv") else {
+        eprintln!("skipping progressive letterbox fixture: libx265 unavailable");
+        return;
+    };
+    let probe = probe_codecs(&input).expect("probe letterbox fixture");
+    let plan = progressive_plan(&probe).expect("HEVC has progressive plan");
+    assert_eq!(plan, ProgressivePlan::TranscodeHevc);
+    let metadata = probe_stream_metadata(&RemuxInput::Local(input.clone()), None);
+    assert_eq!((metadata.width, metadata.height), (Some(320), Some(180)));
+    let options = options_for_input(&RemuxInput::Local(input.clone()), &metadata, None);
+    let crop = options.crop.expect("baked bars are detected");
+    assert_eq!((crop.x, crop.width), (0, 320), "crop={crop:?}");
+    assert!(
+        (128..=140).contains(&crop.height) && (16..=24).contains(&crop.y),
+        "crop={crop:?}"
+    );
+    let started = start_progressive_with_backend(
+        RemuxInput::Local(input),
+        plan,
+        options,
+        GpuBackend::Cpu,
+        RemuxCancel::new(),
+    )
+    .expect("start letterbox progressive transcode");
+    let out = dir.path().join("letterbox_out.mp4");
+    let (body, head) = read_whole_progressive_body(started.session.url(), &out);
+    assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+    assert!(body.len() > 1024);
+    let video_facts = ffprobe_video_facts(&out);
+    let expected_height = format!("height={}", crop.height);
+    assert!(
+        video_facts.contains("width=320") && video_facts.contains(&expected_height),
+        "transcode must crop the baked bars instead of re-emitting a 320x180 frame: {video_facts}"
     );
     started.session.shutdown_and_join();
 }

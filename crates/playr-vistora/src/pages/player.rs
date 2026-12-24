@@ -65,7 +65,7 @@ pub(crate) fn render(
             if let Some(card) = &state.up_next {
                 page = page.child(up_next_card(card, &on_command, cx));
             }
-            if let Some(chrome) = chrome_layer(state, &on_command, control_density, cx) {
+            if let Some(chrome) = chrome_layer(state, &on_command, control_density, true, cx) {
                 page = page.child(chrome);
             }
             page
@@ -75,7 +75,7 @@ pub(crate) fn render(
             if let Some(card) = &state.up_next {
                 overlay = overlay.child(up_next_card(card, &on_command, cx));
             }
-            if let Some(chrome) = chrome_layer(state, &on_command, control_density, cx) {
+            if let Some(chrome) = chrome_layer(state, &on_command, control_density, false, cx) {
                 overlay = overlay.child(chrome);
             }
             page.child(video).child(overlay)
@@ -126,6 +126,7 @@ fn chrome_layer(
     state: &PlayerUiState,
     on_command: &PlayerHandler,
     control_density: PlayerControlDensity,
+    reserve_hidden: bool,
     cx: &mut App,
 ) -> Option<AnyElement> {
     let chrome = state.chrome_progress.clamp(0.0, 1.0);
@@ -135,6 +136,12 @@ fn chrome_layer(
         Some(
             control_bar(state, on_command, control_density, cx)
                 .opacity(chrome)
+                .into_any_element(),
+        )
+    } else if reserve_hidden {
+        Some(
+            control_bar(state, on_command, control_density, cx)
+                .invisible()
                 .into_any_element(),
         )
     } else {

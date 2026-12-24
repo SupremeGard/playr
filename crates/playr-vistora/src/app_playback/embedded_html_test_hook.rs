@@ -151,6 +151,25 @@ impl VistoraView {
         self.player_ctl.ui.chrome_progress = progress;
     }
 
+    /// UI-test seam: hide live Player chrome completely.
+    pub fn test_set_live_player_chrome_hidden(&mut self) {
+        let now = std::time::Instant::now();
+        self.player_ctl.last_pointer_activity = now
+            .checked_sub(
+                super::super::app_helpers::CHROME_IDLE_HIDE + std::time::Duration::from_secs(1),
+            )
+            .unwrap_or(now);
+        self.player_ctl.chrome_phase = super::super::player_shell::ChromePhase::Hidden;
+        self.player_ctl.ui.chrome_progress = 0.0;
+    }
+
+    /// UI-test seam: show live Player chrome completely.
+    pub fn test_set_live_player_chrome_visible(&mut self) {
+        self.player_ctl.last_pointer_activity = std::time::Instant::now();
+        self.player_ctl.chrome_phase = super::super::player_shell::ChromePhase::Visible;
+        self.player_ctl.ui.chrome_progress = 1.0;
+    }
+
     /// UI-test seam: set live Player duration, buffering, and error note.
     pub fn test_set_live_player_state(
         &mut self,

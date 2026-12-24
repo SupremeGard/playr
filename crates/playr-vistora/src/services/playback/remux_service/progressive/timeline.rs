@@ -6,12 +6,21 @@ pub(crate) const HIGH_FPS_OUTPUT_CAP: u32 = 24;
 const HIGH_FPS_THRESHOLD: f64 = 30.0;
 const SEEK_READY_POSITION_SECS: f64 = 0.05;
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct VideoCrop {
+    pub x: u32,
+    pub y: u32,
+    pub width: u32,
+    pub height: u32,
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub(crate) struct ProgressiveOptions {
     pub hdr: bool,
     pub seek_start_secs: Option<f64>,
     pub fps_cap: Option<u32>,
     pub source_16_9: bool,
+    pub crop: Option<VideoCrop>,
 }
 
 #[must_use]
@@ -44,6 +53,7 @@ pub(crate) fn options_for_metadata(
         seek_start_secs,
         fps_cap: fps_cap_for_source(metadata.source_fps()),
         source_16_9,
+        crop: None,
     }
 }
 

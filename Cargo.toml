@@ -21,6 +21,7 @@ include = [
 
 [workspace]
 members = ["crates/playr-vistora"]
+exclude = ["vendor/zed-xim"]
 resolver = "3"
 default-members = ["."]
 
@@ -159,3 +160,8 @@ strip = true
 lto = true
 codegen-units = 1
 panic = "abort"
+
+[patch.crates-io]
+# zed-xim 0.4.0-zed is MIT; strip the XCB send_event bit in XIM ForwardEvent
+# deserialization so GPUI dispatches synthetic keys forwarded by gpui-webview.
+zed-xim = { path = "vendor/zed-xim" }

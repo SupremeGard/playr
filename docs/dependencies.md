@@ -48,7 +48,8 @@ policy in `deny.toml`:
   and ICU/font crates; Windows targets add `windows-link`/`windows-sys`.
   Use `cargo tree --duplicates` to triage, and promote a specific crate
   to fail-on-duplicates in `deny.toml` when it becomes fixable.
-- **Sources**: crates.io only; unknown registries and git sources
+- **Sources**: crates.io only except the reviewed local `zed-xim` path
+  patch in root `[patch.crates-io]`; unknown registries and git sources
   denied.
 
 ## Why some versions are pinned exactly
@@ -90,6 +91,15 @@ shared package metadata in `[workspace.package]`) and in
   system libmpv. See [docs/PACKAGING.md](PACKAGING.md) and
   [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md) for packaging, runtime
   dependencies, and license notes.
+- `zed-xim = "0.4.0-zed"` (transitive through `gpui-fast-linux 0.1.22`)
+  is patched locally at `vendor/zed-xim` via root `[patch.crates-io]`. The
+  functional source change masks the XCB `send_event` bit when deserializing
+  XIM `ForwardEvent` key presses, so GPUI Fast's XIM handler dispatches keys
+  that `gpui-webview` forwards to the host with `XSendEvent` while the
+  pointer is over the video; two trivial warning fixes in `src/client.rs`
+  keep `CARGO_BUILD_WARNINGS=deny` clean. Version and MIT license are
+  unchanged; the patch carries a unit test and the public GPUI APIs cannot
+  intercept these events. See `vendor/zed-xim/PATCH.md`.
 - `argon2 = "=0.6.0"` — Argon2id profile PIN hashing; verified on MSRV
   1.100 before adoption.
 - `signal-hook = "=0.4.6"` — newer releases declare higher

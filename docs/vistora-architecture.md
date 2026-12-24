@@ -973,6 +973,12 @@ rename or merge.
   depends on the root crate as
   `playr = { version = "1.9.0", path = "../..", features = ["frontend-api"] }`;
   the root `playr` manifest has no GPUI/WebView/PIN dependencies.
+  `[patch.crates-io]` maps `zed-xim 0.4.0-zed` (MIT, the XIM client used by
+  GPUI Fast) to `vendor/zed-xim`, which differs by masking the XCB
+  `send_event` bit in `ForwardEvent` deserialization (plus its unit test)
+  and two trivial compiler-warning fixes in `src/client.rs`.
+  The local patch is required because the public GPUI APIs cannot intercept
+  synthetic X11 key events before XIM dispatch; see `docs/dependencies.md`.
 - Nothing else beyond the optional `gpui-fast-wgpu = "=0.1.22"` direct
   dependency enabled by the Linux `native-player` feature (already present in
   the lockfile through the GPUI stack). That feature links the system `libmpv`
@@ -1053,7 +1059,13 @@ decoder is written; the routes were evaluated as follows:
   `hevc` or `h265`) — use the progressive loopback server: `libdav1d` CPU
   decode for AV1 (native CPU decoder for VP9 and HEVC), capped at 1920×1080
   with aspect-preserving fast-bilinear downscale for every source aspect
-  (no letterbox pad is baked into the output; `zscale` HDR tone-map only
+  (no letterbox pad is baked into the output; before a video transcode
+  `progressive::options_for_input` samples keyframes through
+  `cropdetect=limit=24` with a bounded normal-decode fallback, unions
+  full-width/full-height content bounds into `ProgressiveOptions::crop`,
+  and `progressive_filter` emits `crop=w:h:x:y` before the aspect-preserving
+  scale so baked letterbox/pillarbox bars are removed without stretching;
+  `zscale` HDR tone-map only
   for PQ/HLG transfer, never for SDR), stereo AAC (downmixing
   DTS/DTS-HD MA/AC3/EAC3 5.1), and H.264
   encoding through the runtime-selected hardware backend (`GpuBackend`:
@@ -1528,9 +1540,12 @@ slot on Player and mini-player; its texture is removed when the entity drops.
   control bar — including the single Back button — sits on solid
   `PLAYER_BAR_SCRIM` with `border_t`. `PlayerChromePlacement::Reserved`
   (WebView/HtmlPage) keeps the bar in the layout below the video and the
-  WebView surface itself is the video slot; the page's `<video>` uses
-  `width/height:100%` with `object-fit: contain`, so it stays inside its
-  actual surface and never overflows behind the controls.
+  WebView surface itself is the video slot; at `chrome_progress == 0` it
+  keeps an invisible placeholder so auto-hide never resizes the video slot
+  or jumps playback toward fullscreen, while hidden controls neither paint
+  nor take input. The page's `<video>` uses `width/height:100%` with
+  `object-fit: contain`, so it stays inside its actual surface and never
+  overflows behind the controls.
   `PlayerChromePlacement::Overlay` (native
   DirectMedia) places the bar over the video in the GPUI scene. The bar
   keeps its natural height while chrome changes opacity, and the
@@ -1585,7 +1600,13 @@ slot on Player and mini-player; its texture is removed when the entity drops.
   `PLAYER_CONTEXT` on this page. Esc (`PlayerCommand::Escape` via
   `PlayerBack`) dismisses Up-Next, else exits fullscreen only, never
   leaves the player (leaving is Back's job); a notifications-popover
-  Esc must not steal it here.
+  Esc must not steal it here. On Linux, `gpui-webview` forwards keys that
+  reach the page without X11 focus to the GPUI host with `XSendEvent`
+  (setting the XCB `response_type` send-event bit); the local `zed-xim`
+  patch masks that bit when deserializing XIM `ForwardEvent` key presses,
+  so GPUI Fast's XIM handler dispatches Esc/F/transport shortcuts while
+  the pointer is over the video, including after fullscreen entered from
+  the toolbar, `f`, or a WebView double-click and while chrome is hidden.
 
 ### Embedded HTML/JS bridge contract (`stream_format_service`)
 

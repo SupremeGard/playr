@@ -37,14 +37,13 @@ fn open_live_player_window(
     state_root: &Path,
     url: &str,
 ) -> (WindowHandle<Root>, Entity<VistoraView>) {
-    open_live_player_window_sized(cx, state_root, 1280., 800., url, "Fullscreen Layout")
+    open_live_player_window_sized(cx, state_root, (1280., 800.), url, "Fullscreen Layout")
 }
 
 fn open_live_player_window_sized(
     cx: &mut TestAppContext,
     state_root: &Path,
-    width: f32,
-    height: f32,
+    (width, height): (f32, f32),
     url: &str,
     title: &str,
 ) -> (WindowHandle<Root>, Entity<VistoraView>) {
@@ -379,6 +378,69 @@ fn enter_mid_fade(
     );
 }
 
+fn hide_chrome(
+    window: &mut Window,
+    view: &Entity<VistoraView>,
+    cx: &mut gpui_kit::App,
+    context: &str,
+) {
+    view.update(cx, |view, cx| {
+        view.test_set_live_player_chrome_hidden();
+        cx.notify();
+    });
+    window.render_frame(cx);
+    assert_eq!(
+        view.read(cx).player_state().chrome_progress,
+        0.0,
+        "{context}: chrome must be hidden"
+    );
+    assert!(
+        !window.find("player-control-bar").visible(),
+        "{context}: hidden control bar must not paint or take input"
+    );
+}
+
+fn assert_hidden_chrome_preserves_geometry(
+    window: &Window,
+    full: &PlayerChromeGeometry,
+    context: &str,
+) {
+    let bar = window
+        .find_all(ElementId::from("player-control-bar".to_owned()))
+        .into_iter()
+        .find(|element| !element.visible())
+        .unwrap_or_else(|| panic!("{context}: hidden control bar must stay in layout"));
+    assert_bounds_close(
+        bar.bounds(),
+        full.bar,
+        &format!("{context}: hidden control bar bounds"),
+    );
+    assert_bounds_close(
+        element_bounds(window, "player-video"),
+        full.video,
+        &format!("{context}: hidden chrome keeps video bounds"),
+    );
+}
+
+fn verify_fullscreen_hidden_chrome(
+    window: &mut Window,
+    view: &Entity<VistoraView>,
+    cx: &mut gpui_kit::App,
+    fullscreen: &PlayerChromeGeometry,
+) {
+    hide_chrome(window, view, cx, "1024x640 fullscreen hidden");
+    assert_hidden_chrome_preserves_geometry(window, fullscreen, "1024x640 fullscreen hidden");
+    view.update(cx, |view, cx| {
+        view.test_set_live_player_chrome_visible();
+        cx.notify();
+    });
+    window.render_frame(cx);
+    assert!(
+        view.read(cx).player_state().chrome_progress >= 1.0,
+        "1024x640 fullscreen restored: control bar visible again"
+    );
+}
+
 fn assert_player_chrome_grouped(window: &Window, geometry: &PlayerChromeGeometry, context: &str) {
     let viewport = window.viewport_size();
     assert_pixels_close(
@@ -531,8 +593,7 @@ fn windowed_chrome_fade_geometry_flow(cx: &mut TestAppContext, state_root: &Path
     let (handle, view) = open_live_player_window_sized(
         cx,
         state_root,
-        1280.,
-        800.,
+        (1280., 800.),
         WINDOWED_GEOMETRY_URL,
         "Windowed Geometry",
     );
@@ -575,6 +636,9 @@ fn windowed_chrome_fade_geometry_flow(cx: &mut TestAppContext, state_root: &Path
         assert_fade_preserves_geometry(full, fade, "1280x800 mid-fade");
         assert_player_chrome_grouped(window, &fade, "1280x800 mid-fade");
         assert_player_video_usable(window, &fade, "1280x800 mid-fade");
+
+        hide_chrome(window, &view, cx, "1280x800 hidden");
+        assert_hidden_chrome_preserves_geometry(window, &full, "1280x800 hidden");
     })
     .expect("windowed chrome fade geometry failed");
     cx.run_until_parked();
@@ -584,8 +648,7 @@ fn compact_playing_controls_flow(cx: &mut TestAppContext, state_root: &Path) {
     let (handle, view) = open_live_player_window_sized(
         cx,
         state_root,
-        1024.,
-        640.,
+        (1024., 640.),
         COMPACT_GEOMETRY_URL,
         "Windowed Geometry",
     );
@@ -650,6 +713,8 @@ fn compact_playing_controls_flow(cx: &mut TestAppContext, state_root: &Path) {
         assert_player_chrome_grouped(window, &fullscreen, "1024x640 fullscreen");
         assert_player_video_usable(window, &fullscreen, "1024x640 fullscreen");
 
+        verify_fullscreen_hidden_chrome(window, &view, cx, &fullscreen);
+
         window.press("escape", cx);
         window.render_frame(cx);
         assert!(
@@ -683,8 +748,7 @@ fn loading_playing_controller_parity_flow(cx: &mut TestAppContext, state_root: &
     let (handle, view) = open_live_player_window_sized(
         cx,
         state_root,
-        1024.,
-        640.,
+        (1024., 640.),
         COMPACT_GEOMETRY_URL,
         "Windowed Geometry",
     );
@@ -758,8 +822,13 @@ fn loading_playing_controller_parity_flow(cx: &mut TestAppContext, state_root: &
 fn responsive_player_geometry_flow(cx: &mut TestAppContext, state_root: &Path) {
     for (width, height) in [(1440., 900.), (820., 900.), (390., 844.)] {
         let url = format!("https://example.com/player-responsive-{width}.mp4");
-        let (handle, view) =
-            open_live_player_window_sized(cx, state_root, width, height, &url, "Windowed Geometry");
+        let (handle, view) = open_live_player_window_sized(
+            cx,
+            state_root,
+            (width, height),
+            &url,
+            "Windowed Geometry",
+        );
         let context = format!("{width}x{height}");
         cx.update_window(handle.into(), |_, window, cx| {
             show_full_chrome(window, &view, cx, (1., 1.), &format!("{context} full chrome"));
@@ -808,8 +877,7 @@ fn windowed_loading_error_geometry_flow(cx: &mut TestAppContext, state_root: &Pa
     let (handle, view) = open_live_player_window_sized(
         cx,
         state_root,
-        1024.,
-        640.,
+        (1024., 640.),
         ERROR_LOADING_URL,
         "Windowed Geometry",
     );

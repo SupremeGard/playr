@@ -185,7 +185,7 @@ pub(super) fn prepare_local(
     if let Some(plan) = transcode_plan {
         let input = remux_service::RemuxInput::Local(path.clone());
         let metadata = remux_service::probe_stream_metadata(&input, Some(&cancel));
-        let options = progressive::options_for_metadata(&metadata, None);
+        let options = progressive::options_for_input(&input, &metadata, Some(&cancel));
         let chapters = if cancel.is_cancelled() {
             Vec::new()
         } else {
@@ -274,7 +274,11 @@ fn prepare_stream(
         return Ok(PreparedRemux::Complete(path));
     };
     let metadata = remux_service::probe_stream_metadata(&input, Some(&cancel));
-    let options = progressive::options_for_metadata(&metadata, None);
+    let options = if plan.transcodes_video() {
+        progressive::options_for_input(&input, &metadata, Some(&cancel))
+    } else {
+        progressive::options_for_metadata(&metadata, None)
+    };
     let (cleanup_path, copied_vtt, subtitle_error) =
         prepare_stream_subtitle(&input, subtitle_path.as_deref());
     let mut prepared = match start_prepared_progressive(input, plan, options, metadata, cancel) {
