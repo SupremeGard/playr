@@ -35,6 +35,7 @@ pub(crate) enum PlayerControlDensity {
 pub(crate) struct PlayerOverlayPresentation {
     pub(crate) osd: Option<PlayerOsdView>,
     pub(crate) seek_hover: Option<f32>,
+    pub(crate) seek_preview_fallback: bool,
     pub(crate) speed_holding: bool,
 }
 
@@ -270,6 +271,7 @@ mod tests {
                     overlay: PlayerOverlayPresentation {
                         osd: None,
                         seek_hover: None,
+                        seek_preview_fallback: false,
                         speed_holding: false,
                     },
                 },

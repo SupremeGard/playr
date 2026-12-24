@@ -68,6 +68,7 @@ impl PlayerShellState {
         self.osd.clear();
         self.seek_run.reset();
         self.seek_hover = None;
+        self.last_seek_preview = None;
         self.speed_hold.clear();
         self.ui = PlayerUiState::default();
         served
@@ -192,6 +193,7 @@ impl PlayerShellState {
         self.osd.clear();
         self.seek_run.reset();
         self.seek_hover = None;
+        self.last_seek_preview = None;
         self.speed_hold.clear();
     }
 
@@ -205,6 +207,7 @@ impl PlayerShellState {
         self.terminate_embedded_session();
         self.cancel_pending_serve();
         self.serve_generation = self.serve_generation.saturating_add(1);
+        self.last_seek_preview = None;
         self.speed_hold.clear();
         (served, self.serve_generation)
     }

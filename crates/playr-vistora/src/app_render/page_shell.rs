@@ -11,6 +11,7 @@ use super::super::app_helpers::grid_columns;
 use super::super::components::states::LoadState;
 use super::super::navigation::Page;
 use super::super::pages;
+use super::super::player_backend::SurfaceKind;
 
 impl VistoraView {
     fn render_settings_page(&self, handlers: &PageHandlers, cx: &mut App) -> gpui_kit::AnyElement {
@@ -101,6 +102,7 @@ impl VistoraView {
                 .osd
                 .view(std::time::Instant::now(), cx.reduce_motion()),
             seek_hover: self.player_ctl.seek_hover,
+            seek_preview_fallback: self.player_ctl.backend.surface_kind() != SurfaceKind::HtmlPage,
             speed_holding: self.player_ctl.speed_hold.holding(),
         };
         pages::player::render(

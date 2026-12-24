@@ -1,4 +1,4 @@
-use super::super::{PlayerLoopAction, PlayerPrefsApply};
+use super::super::{PlayerLoopAction, PlayerPrefsApply, SeekPreview};
 use crate::services::playback::remux_service::progressive::VideoCropInsets;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -18,6 +18,7 @@ pub(super) enum BridgeScript {
         b: Option<f64>,
     },
     SetVideoCrop(Option<VideoCropInsets>),
+    SeekPreview(Option<SeekPreview>),
     PollState {
         crop: Option<VideoCropInsets>,
     },
@@ -51,6 +52,7 @@ impl BridgeScript {
             }
             Self::Loop { a, b } => render_loop(*a, *b),
             Self::SetVideoCrop(crop) => render_crop(*crop),
+            Self::SeekPreview(preview) => render_seek_preview(preview.as_ref()),
             Self::PollState { crop } => crop.as_ref().map_or_else(
                 || "JSON.stringify(window.__vistora ? window.__vistora.state() : {})".to_string(),
                 |crop| {
@@ -82,6 +84,23 @@ fn render_crop(crop: Option<VideoCropInsets>) -> String {
                 crop.left, crop.top, crop.right, crop.bottom
             )
         },
+    )
+}
+
+fn render_seek_preview(preview: Option<&SeekPreview>) -> String {
+    let Some(preview) = preview else {
+        return "window.__vistora?.preview(null)".to_string();
+    };
+    if !preview.time_secs.is_finite()
+        || !preview.fraction.is_finite()
+        || !preview.bottom_px.is_finite()
+    {
+        return "window.__vistora?.preview(null)".to_string();
+    }
+    let label = serde_json::to_string(&preview.label).unwrap_or_else(|_| String::from("\"\""));
+    format!(
+        "window.__vistora?.preview({{\"time\":{},\"fraction\":{},\"bottom\":{},\"label\":{label}}})",
+        preview.time_secs, preview.fraction, preview.bottom_px
     )
 }
 
@@ -309,6 +328,49 @@ mod tests {
             ],
             "resume seeks to the saved position and then plays"
         );
+    }
+
+    #[test]
+    fn seek_preview_scripts_render_contract_and_escape_labels() {
+        assert_eq!(
+            BridgeScript::SeekPreview(None).render(),
+            "window.__vistora?.preview(null)"
+        );
+        let preview = SeekPreview {
+            time_secs: 150.0,
+            fraction: 0.25,
+            bottom_px: 79.0,
+            label: "2:30 · Act \"Two\"\\\n".to_string(),
+        };
+        assert_eq!(
+            BridgeScript::SeekPreview(Some(preview)).render(),
+            r#"window.__vistora?.preview({"time":150,"fraction":0.25,"bottom":79,"label":"2:30 · Act \"Two\"\\\n"})"#
+        );
+        for bad in [
+            SeekPreview {
+                time_secs: f64::NAN,
+                fraction: 0.25,
+                bottom_px: 79.0,
+                label: "2:30".to_string(),
+            },
+            SeekPreview {
+                time_secs: 150.0,
+                fraction: f32::INFINITY,
+                bottom_px: 79.0,
+                label: "2:30".to_string(),
+            },
+            SeekPreview {
+                time_secs: 150.0,
+                fraction: 0.25,
+                bottom_px: f32::NAN,
+                label: "2:30".to_string(),
+            },
+        ] {
+            assert_eq!(
+                BridgeScript::SeekPreview(Some(bad)).render(),
+                "window.__vistora?.preview(null)"
+            );
+        }
     }
 
     #[test]

@@ -239,6 +239,7 @@ impl VistoraView {
             osd: PlayerOsdState::default(),
             seek_run: SeekRun::default(),
             seek_hover: None,
+            last_seek_preview: None,
             speed_hold: SpeedHold::default(),
             last_pointer_activity: Instant::now(),
             last_page_key: String::new(),

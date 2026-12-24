@@ -315,6 +315,71 @@ fn embed_html_crops_detected_baked_bars_without_overflowing_the_surface() {
 }
 
 #[test]
+fn embed_html_includes_webview_seek_preview_card_and_bridge() {
+    let html = build_embed_html(
+        "Sintel",
+        "https://cdn.example.com/sintel.mp4?token=1&sig=2",
+        Some("video/mp4"),
+    );
+    for expected in [
+        "id=\"wx-preview\" class=\"compact\" aria-hidden=\"true\"",
+        "<video id=\"wx-preview-video\" muted playsinline preload=\"auto\"></video>",
+        "<div id=\"wx-preview-label\"></div>",
+        "#wx-preview{position:fixed",
+        "pointer-events:none",
+        "background:#14110e",
+        "border:1px solid rgba(245,239,230,.18)",
+        "#wx-preview.compact #wx-preview-video{",
+        "#wx-preview-label{",
+        "preview(spec)",
+        "var pvWanted = null;",
+        "var pvSeeking = false;",
+        "var pvHaveFrame = false;",
+        "var pvSource = '';",
+        "var pvHls = null;",
+        "function previewSource()",
+        "function resetPreviewSource()",
+        "function attachPreviewSource()",
+        "function seekPreview()",
+        "pvCard.classList.remove('compact')",
+        "pvCard.classList.add('compact')",
+        "pvCard.style.display = 'none'",
+        "pvCard.style.display = 'block'",
+        "pv.currentTime = target",
+        "if (!spec || !isFinite(want))",
+    ] {
+        assert!(html.contains(expected), "preview {expected}: {html}");
+    }
+    assert_eq!(
+        html.matches("id=\"v\"").count(),
+        1,
+        "preview must not duplicate the main video id: {html}"
+    );
+    assert_eq!(
+        html.matches("<video ").count(),
+        2,
+        "page has the main video and one muted preview video: {html}"
+    );
+    let hls = build_embed_html("Live", "https://cdn.example.com/live.m3u8", None);
+    assert!(
+        hls.contains("id=\"wx-preview\""),
+        "hls page includes preview card: {hls}"
+    );
+    assert!(
+        hls.contains("window.Hls"),
+        "hls bootstrap remains present: {hls}"
+    );
+    assert!(
+        hls.contains("loadSource(sourceUrl)"),
+        "hls bootstrap loadSource remains present: {hls}"
+    );
+    assert!(
+        hls.contains("pvHls.loadSource(src)"),
+        "preview attaches its own hls instance: {hls}"
+    );
+}
+
+#[test]
 fn escapers_cover_quotes_controls_and_script_breakout() {
     assert_eq!(
         escape_html_text("<a href=\"x\">&'</a>"),

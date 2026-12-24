@@ -1482,9 +1482,10 @@ progressive seek/end/load-source ownership. The native `NativeBackend`
 `native-player` feature with its own dynamic-texture surface element, poll
 decode, transport actions, libmpv worker/render pipeline, and shared
 progressive state; it needs no bridge JS, `gpui-webview`, or `wry`. All
-`window.__vistora` bridge script formatting/evaluation, poll JSON
-unwrapping/parsing, loop and `loadSource` scripts, progressive snapshot
-mapping, and the poll script live in the WebView backend; shell command,
+`window.__vistora` bridge script formatting/evaluation (including
+`SeekPreview`), poll JSON unwrapping/parsing, loop and `loadSource` scripts,
+progressive snapshot mapping, and the poll script live in the WebView
+backend; shell command,
 polling, prefs, state, and progressive-control code carries no bridge JS
 strings.
 
@@ -1589,10 +1590,21 @@ slot on Player and mini-player; its texture is removed when the entity drops.
   repeats within one second, summing movement actually made at duration bounds
   and showing the signed total (`+20 s`), with unknown duration clamping only
   at zero. The seek track draws a 10 px knob at the display fraction and a
-  subtle hover marker while previewing; hovering or dragging shows a
-  fixed-width `player-seek-preview` bubble with `format_clock` time (plus the
-  chapter title at Regular density when one contains the time), positioned at
-  the fraction and flipped before the midpoint. Polling runs at 200 ms while
+  subtle hover marker while previewing. For the WebView player, hovering or
+  dragging renders a real-frame preview card inside the page (`#wx-preview`,
+  a second muted `<video id="wx-preview-video">` seeking and coalescing to
+  the hovered time) with the time/chapter label from the shared
+  `seek_preview_text` helper, a compact time/chapter pill before the first
+  decoded frame or on error, positioned above the control overlay from the
+  recorded overlay height. The host sends `SeekPreview` only when the request
+  changes (`time_secs`/`fraction`/`bottom_px`/`label`) through
+  `PlayerBackend::set_seek_preview` and `BridgeScript::SeekPreview`, and clears
+  it on hover leave, hidden chrome, page leave, session reset, and
+  `loadSource`; the control bar keeps its natural height while previewing (no
+  black GPUI band). The fixed-width `player-seek-preview` GPUI bubble remains
+  only for the native DirectMedia backend (`seek_preview_fallback`), time plus
+  chapter at Regular density, positioned at the fraction and flipped before
+  the midpoint. Polling runs at 200 ms while
   playing with visible/animating Player chrome or a visible mini strip, else
   700 ms idle. Press-and-hold on Space/K or the full play/pause button for
   350 ms while playing below 2x (`HOLD_DELAY`, `HOLD_SPEED` with 0.01 epsilon)
@@ -1661,11 +1673,13 @@ slot on Player and mini-player; its texture is removed when the entity drops.
 
 ### Embedded HTML/JS bridge contract (`stream_format_service`)
 
-`build_embed_html_with_subtitles` emits a standalone page with one
+`build_embed_html_with_subtitles` emits a standalone page with a main
 `<video id="v" playsinline preload="metadata">` filling the WebView surface
 at `100% × 100%` with `object-fit: contain` (deliberately no native
-`controls` — the host UI owns transport) plus a `window.__vistora` bridge
-driven by the host `WebViewBackend` via JS evaluation:
+`controls` — the host UI owns transport), a hidden `#wx-preview` real-frame
+preview card containing a second muted `<video id="wx-preview-video">` and
+`#wx-preview-label`, plus a `window.__vistora` bridge driven by the host
+`WebViewBackend` via JS evaluation:
 
 - Members: `play()` (promise rejection swallowed, so autoplay
   `NotAllowedError` never surfaces as an unhandled rejection),
@@ -1681,7 +1695,14 @@ driven by the host `WebViewBackend` via JS evaluation:
   validation), `selectAudioTrack(i)` (engine `audioTracks` when
   exposed, safe no-op otherwise), `setSubtitles` / `setSubOffset`
   (clamped ±10s) / `setSubSize` (clamped 50..=300%), `ready()`
-  (`readyState >= 1`), and `state()` — `{t, d, paused, buffered,
+  (`readyState >= 1`), `preview(spec)` (host `SeekPreview` card:
+  `{time, fraction, bottom, label}` or `null` to hide; attaches the current
+  main source, or a second `Hls` instance on HLS pages, seeks/coalesces the
+  muted preview video to the clamped time, positions the fixed card above
+  `bottom + 8` px using the clamped fraction, starts in the compact
+  label-only state before the first seeked frame or after an error, and only
+  removes `compact` once a frame is ready; `loadSource` hides and resets the
+  card), and `state()` — `{t, d, paused, buffered,
   error, errorMessage}` (`d` 0 while unknown/NaN, error fields let
   the host tell genuinely unplayable media from a loading failure)
   plus `vol`, `muted`, `ended`, `rate`, `ac`/`aa` (audio tracks,

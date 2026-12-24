@@ -19,6 +19,7 @@ use crate::state::player_ui_state::{
     SUBTITLE_OFFSET_MAX_SECS, SUBTITLE_OFFSET_STEP_SECS, SUBTITLE_SIZE_LABEL,
     current_chapter_index, display_fraction, format_clock, format_subtitle_offset,
     format_subtitle_size_percent, next_chapter_target, prev_chapter_target, seek_controls_enabled,
+    seek_preview_text,
 };
 use crate::theme::PLAYER_BAR_SCRIM;
 
@@ -294,16 +295,11 @@ fn seek_preview_label(
     fraction: f32,
 ) -> String {
     let time = f64::from(fraction.clamp(0.0, 1.0)) * state.duration_secs;
-    let mut label = format_clock(time);
-    if control_density == PlayerControlDensity::Regular
-        && let Some(index) = current_chapter_index(&state.chapters, time)
-        && let Some(chapter) = state.chapters.get(index)
-        && !chapter.title.trim().is_empty()
-    {
-        label.push_str(" · ");
-        label.push_str(chapter.title.trim());
-    }
-    label
+    seek_preview_text(
+        state,
+        time,
+        control_density == PlayerControlDensity::Regular,
+    )
 }
 
 fn osd_status_row(osd: &PlayerOsdView, cx: &mut App) -> gpui_kit::Div {
@@ -421,7 +417,7 @@ fn control_status_row(
     if let Some(osd) = &presentation.overlay.osd {
         return Some(osd_status_row(osd, cx));
     }
-    if !seek_controls_enabled(state) {
+    if !presentation.overlay.seek_preview_fallback || !seek_controls_enabled(state) {
         return None;
     }
     let fraction = seek_preview_fraction(state, &presentation.overlay)?;
@@ -529,6 +525,7 @@ mod tests {
         let overlay = PlayerOverlayPresentation {
             osd: None,
             seek_hover: Some(0.75),
+            seek_preview_fallback: true,
             speed_holding: false,
         };
         assert_eq!(seek_preview_fraction(&state, &overlay), Some(0.75));

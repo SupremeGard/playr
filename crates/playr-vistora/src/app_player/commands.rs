@@ -14,7 +14,7 @@ use super::super::player_shell::{
     subtitle_size_label, subtitle_toggle_label, volume_status_label,
 };
 use super::super::state::player_ui_state::{
-    PlayerCommand, SeekDragEvent, format_audio_track_label, format_clock,
+    PlayerCommand, SeekDragEvent, display_fraction, format_audio_track_label, format_clock,
 };
 
 enum TransportCommand {
@@ -124,8 +124,10 @@ impl VistoraView {
             let hover = (*fraction)
                 .filter(|value| value.is_finite())
                 .map(|value| value.clamp(0.0, 1.0));
-            if self.player_ctl.seek_hover != hover {
+            let changed = self.player_ctl.seek_hover != hover;
+            if changed || (hover.is_some() && self.player_ctl.last_seek_preview.is_none()) {
                 self.player_ctl.seek_hover = hover;
+                self.update_seek_preview(hover, cx);
                 cx.notify();
             }
             return;
@@ -281,11 +283,20 @@ impl VistoraView {
                 self.player_ctl.osd.show(seek_total_label(step.total), now);
             }
             TransportCommand::SeekDrag(event) => {
+                let was_dragging = self.player_ctl.ui.seek_drag.is_some();
                 if let Some(secs) = apply_seek_drag(&mut self.player_ctl.ui, event) {
                     self.player_ctl.seek_run.reset();
                     if !self.seek_progressive_stream(secs, cx) {
                         self.player_ctl.backend.seek(secs, cx);
                     }
+                }
+                if self.player_ctl.ui.seek_drag.is_some() {
+                    let drag = self.player_ctl.ui.seek_drag;
+                    let fraction = display_fraction(&self.player_ctl.ui, drag);
+                    self.update_seek_preview(Some(fraction), cx);
+                } else if was_dragging {
+                    self.clear_seek_preview(cx);
+                    self.player_ctl.seek_hover = None;
                 }
             }
             TransportCommand::SetVolume(volume) => {

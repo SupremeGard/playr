@@ -35,9 +35,10 @@ pub(crate) fn build_embed_html_with_subtitles(
     html.push_str(
         "</title>\n<style>\
          html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#000}\
-         video{display:block;width:100%;height:100%;object-fit:contain;background:#000;outline:none}\
-         </style>\n",
+         video{display:block;width:100%;height:100%;object-fit:contain;background:#000;outline:none}",
     );
+    html.push_str(SEEK_PREVIEW_STYLE);
+    html.push_str("</style>\n");
     if let Some(track) = subtitle {
         let percent = clamp_subtitle_size_percent(track.size_percent);
         let _ = writeln!(
@@ -89,6 +90,7 @@ pub(crate) fn build_embed_html_with_subtitles(
         let _ = write!(html, " label=\"{}\" default>", escape_html_attr(label));
     }
     html.push_str("</video>\n");
+    html.push_str(SEEK_PREVIEW_MARKUP);
     html.push_str(BRIDGE_SCRIPT_PREFIX);
     if hls {
         html.push_str(HLS_BOOTSTRAP_PREFIX);
@@ -99,10 +101,131 @@ pub(crate) fn build_embed_html_with_subtitles(
     html
 }
 
+const SEEK_PREVIEW_STYLE: &str = "\
+#wx-preview{position:fixed;z-index:2147483647;display:none;box-sizing:border-box;width:240px;max-width:calc(100% - 16px);pointer-events:none;background:#14110e;border:1px solid rgba(245,239,230,.18);border-radius:12px;overflow:hidden;box-shadow:0 12px 32px rgba(0,0,0,.55)}\
+#wx-preview-video{display:block;width:240px;max-width:100%;height:135px;object-fit:contain;background:#000}\
+#wx-preview.compact #wx-preview-video{position:absolute;left:-10000px;top:0;width:240px;height:135px;opacity:0}\
+#wx-preview-label{box-sizing:border-box;width:100%;max-width:240px;padding:6px 10px;color:#f5efe6;font:600 13px/1.3 system-ui,-apple-system,sans-serif;text-align:center;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}";
+
+const SEEK_PREVIEW_MARKUP: &str = "\
+<div id=\"wx-preview\" class=\"compact\" aria-hidden=\"true\">\
+<video id=\"wx-preview-video\" muted playsinline preload=\"auto\"></video>\
+<div id=\"wx-preview-label\"></div></div>\n";
+
 const BRIDGE_SCRIPT_PREFIX: &str = r"<script>
 (function () {
   var el = document.getElementById('v');
-  var cropRect = null;
+  var pvCard = document.getElementById('wx-preview');
+  var pv = document.getElementById('wx-preview-video');
+  var pvLabel = document.getElementById('wx-preview-label');
+  var pvWanted = null;
+  var pvSeeking = false;
+  var pvHaveFrame = false;
+  var pvSource = '';
+  var pvHls = null;
+  function previewSource() {
+    if (typeof sourceUrl !== 'undefined' && sourceUrl) { return sourceUrl; }
+    var sourceEl = el.querySelector('source');
+    if (sourceEl && sourceEl.src) { return sourceEl.src; }
+    if (el.currentSrc && el.currentSrc.indexOf('blob:') !== 0) { return el.currentSrc; }
+    return el.src || '';
+  }
+  function resetPreviewSource() {
+    if (pvHls) {
+      try { pvHls.destroy(); } catch (e) {}
+      pvHls = null;
+    }
+    if (!pv) {
+      pvSource = '';
+      pvHaveFrame = false;
+      pvSeeking = false;
+      return;
+    }
+    try {
+      pv.pause();
+      pv.removeAttribute('src');
+      pv.load();
+    } catch (e) {}
+    pvSource = '';
+    pvHaveFrame = false;
+    pvSeeking = false;
+  }
+  function attachPreviewSource() {
+    if (!pv) { return false; }
+    var src = previewSource();
+    if (!src) { return false; }
+    if (src === pvSource) { return true; }
+    resetPreviewSource();
+    pv.muted = true;
+    pv.playsInline = true;
+    pv.preload = 'auto';
+    var hlsCtor = window['Hls'];
+    if (typeof sourceUrl !== 'undefined' && sourceUrl && hlsCtor &&
+        typeof hlsCtor.isSupported === 'function' && hlsCtor.isSupported()) {
+      try {
+        pvHls = new hlsCtor();
+        pvHls.loadSource(src);
+        pvHls.attachMedia(pv);
+      } catch (e) {
+        pvHls = null;
+        pv.src = src;
+      }
+    } else {
+      pv.src = src;
+    }
+    pvSource = src;
+    return true;
+  }
+  function previewTarget() {
+    var target = (pvWanted === null || pvWanted === undefined) ? 0 : Math.max(0, Number(pvWanted));
+    if (!isFinite(target)) { target = 0; }
+    if (isFinite(pv.duration) && pv.duration > 0) {
+      target = Math.min(target, Math.max(0, pv.duration - 0.05));
+    }
+    return target;
+  }
+  function markPreviewFrame() {
+    pvHaveFrame = true;
+    if (pvCard) { pvCard.classList.remove('compact'); }
+  }
+  function seekPreview() {
+    if (!pv || pvWanted === null || pv.readyState < 1) { return; }
+    if (pvSeeking) { return; }
+    var target = previewTarget();
+    var current = pv.currentTime || 0;
+    if (Math.abs(current - target) < 0.04) {
+      if (pv.readyState >= 2) { markPreviewFrame(); }
+      return;
+    }
+    pvSeeking = true;
+    try {
+      pv.currentTime = target;
+    } catch (e) {
+      pvSeeking = false;
+      if (pvCard) { pvCard.classList.add('compact'); }
+    }
+  }
+  if (pv) {
+    ['loadedmetadata', 'durationchange', 'canplay'].forEach(function (name) {
+      pv.addEventListener(name, function () {
+        if (pvWanted !== null) { seekPreview(); }
+      });
+    });
+    pv.addEventListener('seeked', function () {
+      pvSeeking = false;
+      if (pvWanted === null) { return; }
+      if (Math.abs((pv.currentTime || 0) - previewTarget()) > 0.05) {
+        seekPreview();
+      } else {
+        markPreviewFrame();
+      }
+    });
+    pv.addEventListener('error', function () {
+      pvSeeking = false;
+      pvHaveFrame = false;
+      if (pvCard) { pvCard.classList.add('compact'); }
+    });
+  }
   function resetCropLayout() {
     el.style.position = '';
     el.style.left = '';
@@ -233,9 +356,50 @@ const BRIDGE_SCRIPT_PREFIX: &str = r"<script>
   window.__vistora = {
     play() { var p = el.play(); if (p && p.catch) { p.catch(function () {}); } sync(); },
     pause() { el.pause(); sync(); },
+    preview(spec) {
+      if (!pv || !pvCard || !pvLabel) { return; }
+      var want = (spec && spec.time !== null && spec.time !== undefined) ? Number(spec.time) : NaN;
+      if (!spec || !isFinite(want)) {
+        pvWanted = null;
+        pvSeeking = false;
+        pvCard.style.display = 'none';
+        try { pv.pause(); } catch (e) {}
+        return;
+      }
+      var t = Math.max(0, want);
+      var f = Number(spec.fraction);
+      if (!isFinite(f)) { f = 0; }
+      f = Math.min(Math.max(f, 0), 1);
+      var W = document.documentElement.clientWidth || window.innerWidth || 0;
+      var cw = Math.min(240, Math.max(120, W - 16));
+      var maxLeft = Math.max(8, W - cw - 8);
+      var anchor = 16 + f * Math.max(0, W - 32) - cw / 2;
+      var left = Math.min(Math.max(anchor, 8), maxLeft);
+      pvCard.style.width = cw + 'px';
+      pvCard.style.left = left + 'px';
+      pvCard.style.bottom = (Math.max(0, Number(spec.bottom) || 0) + 8) + 'px';
+      pvLabel.textContent = String(spec.label || '');
+      if (!attachPreviewSource()) {
+        pvHaveFrame = false;
+      }
+      if (pvHaveFrame) {
+        pvCard.classList.remove('compact');
+      } else {
+        pvCard.classList.add('compact');
+      }
+      pvCard.style.display = 'block';
+      pvWanted = t;
+      seekPreview();
+    },
     loadSource(url, autoplay, token) {
       var next = String(url || '');
       if (!next) { return; }
+      pvWanted = null;
+      if (pvCard) {
+        pvCard.style.display = 'none';
+        pvCard.classList.add('compact');
+      }
+      resetPreviewSource();
       sourceToken = Number(token) || 0;
       var sourceEl = el.querySelector('source');
       if (sourceEl) { sourceEl.src = next; } else { el.src = next; }

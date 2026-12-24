@@ -260,6 +260,7 @@ impl VistoraView {
         }
         if !on_player {
             self.player_ctl.seek_hover = None;
+            self.clear_seek_preview(cx);
             return false;
         }
         let fullscreen_player = self.player_ctl.player_fullscreen;
@@ -277,6 +278,7 @@ impl VistoraView {
             )
         {
             self.player_ctl.seek_hover = None;
+            self.clear_seek_preview(cx);
         }
         if matches!(
             self.player_ctl.chrome_phase,

@@ -115,8 +115,14 @@ API breaks explicitly.
   immediately, and volume/mute, speed, subtitle, audio-track, loop and
   relative-seek actions show a temporary OSD pill. Rapid ±10 s arrows/buttons accumulate
   within one second and report the signed movement, clamped at media bounds.
-  The seek track shows a knob and a timed time/chapter hover preview that flips
-  before the midpoint, and playback polls at 200 ms while playing with visible
+  The seek track keeps its knob and hover marker, while hovering or dragging
+  the WebView player shows a real-frame preview card inside the page above the
+  controls: a second muted `<video>` seeks and coalesces to the hovered time
+  with the time/chapter label, falling back to a compact time/chapter pill
+  before the first frame or on error, and hiding on leave, hidden chrome,
+  page leave, reset, and source switches without growing the control bar. The
+  native DirectMedia backend keeps the fixed-width GPUI time/chapter preview
+  bubble as its fallback. Playback polls at 200 ms while playing with visible
   chrome or mini-player (700 ms otherwise). Press-and-hold on Space/K or the
   full play/pause button for 350 ms while playing below 2x plays at 2x until
   release and restores the exact prior speed without toggling pause; quick taps

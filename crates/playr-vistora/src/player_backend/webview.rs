@@ -8,7 +8,7 @@ use super::super::services::diagnostics_service::WebViewBuildOutcome;
 use super::super::services::remux_service::progressive::VideoCropInsets;
 use super::{
     PlayerBackend, PlayerLoopAction, PlayerPrefsApply, PlayerStatePayload, PlayerStatePoll,
-    ProgressiveSourceLoad, ProgressiveState, SurfaceOpenOutcome, SurfaceOpenRequest,
+    ProgressiveSourceLoad, ProgressiveState, SeekPreview, SurfaceOpenOutcome, SurfaceOpenRequest,
 };
 
 #[derive(Debug)]
@@ -33,6 +33,7 @@ pub(crate) struct WebViewBackend {
     build_outcome: WebViewBuildOutcome,
     progressive: ProgressiveState,
     video_crop: Option<VideoCropInsets>,
+    seek_preview: Option<SeekPreview>,
 }
 
 impl WebViewBackend {
@@ -43,6 +44,7 @@ impl WebViewBackend {
             build_outcome: WebViewBuildOutcome::NotAttempted,
             progressive: ProgressiveState::new(),
             video_crop: None,
+            seek_preview: None,
         }
     }
 
@@ -88,6 +90,7 @@ impl PlayerBackend for WebViewBackend {
                 return SurfaceOpenOutcome::Failed { error };
             }
         };
+        self.seek_preview = None;
         if let Some(existing) = &self.webview {
             existing.update(cx, |view, _| {
                 view.load_url(url);
@@ -123,6 +126,7 @@ impl PlayerBackend for WebViewBackend {
         self.webview = None;
         self.ipc_commands = None;
         self.video_crop = None;
+        self.seek_preview = None;
     }
 
     fn build_outcome(&self) -> WebViewBuildOutcome {
@@ -199,6 +203,13 @@ impl PlayerBackend for WebViewBackend {
         }
     }
 
+    fn set_seek_preview(&mut self, preview: Option<SeekPreview>, cx: &mut App) {
+        self.seek_preview.clone_from(&preview);
+        if self.webview.is_some() {
+            self.evaluate(scripts::BridgeScript::SeekPreview(preview), cx);
+        }
+    }
+
     fn request_state(&mut self, cx: &mut App) -> Option<PlayerStatePoll> {
         let webview = self.webview.clone()?;
         let (tx, rx) = mpsc::channel::<PlayerStatePayload>();
@@ -259,5 +270,10 @@ impl PlayerBackend for WebViewBackend {
     #[cfg(any(test, feature = "vistora-tests"))]
     fn test_set_build_outcome(&mut self, outcome: WebViewBuildOutcome) {
         self.build_outcome = outcome;
+    }
+
+    #[cfg(any(test, feature = "vistora-tests"))]
+    fn test_last_seek_preview(&self) -> Option<SeekPreview> {
+        self.seek_preview.clone()
     }
 }

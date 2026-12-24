@@ -7,6 +7,7 @@ use crate::state::player_ui_state::{
 
 pub(crate) const OSD_SHOW_DURATION: Duration = Duration::from_millis(1200);
 const SEEK_RUN_GAP: Duration = Duration::from_secs(1);
+const SEEK_RUN_REBASE_EPSILON: f64 = 0.5;
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct PlayerOsdView {
@@ -99,7 +100,10 @@ impl SeekRun {
             .run
             .as_ref()
             .filter(|run| now.saturating_duration_since(run.at) < SEEK_RUN_GAP)
-            .map_or((position, 0.0), |run| (run.target, run.total));
+            .map_or((position, 0.0), |run| {
+                let near_target = (position - run.target).abs() <= SEEK_RUN_REBASE_EPSILON;
+                (if near_target { position } else { run.target }, run.total)
+            });
         let origin = if from.is_finite() { from } else { 0.0 };
         let target = relative_seek_target(origin, delta, duration);
         let total = total + (target - origin);
@@ -401,6 +405,35 @@ mod tests {
             SeekStep {
                 target: 0.0,
                 total: 0.0
+            }
+        );
+    }
+
+    #[test]
+    fn seek_run_rebases_on_small_drift_near_previous_target() {
+        let start = Instant::now();
+        let mut run = SeekRun::default();
+        assert_eq!(
+            run.step(100.0, 10.0, 600.0, start),
+            SeekStep {
+                target: 110.0,
+                total: 10.0
+            }
+        );
+        assert_eq!(
+            run.step(110.25, 10.0, 600.0, at(start, 300)),
+            SeekStep {
+                target: 120.25,
+                total: 20.0
+            }
+        );
+        run.reset();
+        run.step(100.0, 10.0, 600.0, start);
+        assert_eq!(
+            run.step(100.0, 10.0, 600.0, at(start, 300)),
+            SeekStep {
+                target: 120.0,
+                total: 20.0
             }
         );
     }

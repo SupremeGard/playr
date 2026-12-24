@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use super::app::UpNextPending;
 use super::navigation::Page;
-use super::player_backend::PlayerBackend;
+use super::player_backend::{PlayerBackend, SeekPreview};
 use super::services::MediaRef;
 use super::services::history_service;
 use super::services::playback_service;
@@ -87,6 +87,7 @@ pub(crate) struct PlayerShellState {
     pub(crate) osd: PlayerOsdState,
     pub(crate) seek_run: SeekRun,
     pub(crate) seek_hover: Option<f32>,
+    pub(crate) last_seek_preview: Option<SeekPreview>,
     pub(crate) speed_hold: SpeedHold,
     pub(crate) last_pointer_activity: Instant,
     pub(crate) last_page_key: String,

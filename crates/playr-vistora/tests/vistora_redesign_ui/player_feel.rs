@@ -288,27 +288,71 @@ fn seek_hover_preview_flow(cx: &mut TestAppContext, state_root: &Path) {
         show_full_chrome(window, &view, cx, (1., 1.), "seek hover");
         let bar = element_bounds(window, "player-seek-bar");
         assert!(bar.size.width > px(0.), "seek bar has layout width");
+        let baseline_height = element_bounds(window, "player-control-bar").size.height;
         let quarter = point(bar.origin.x + bar.size.width * 0.25, bar.center().y);
         window.simulate_mouse_move(quarter, cx);
         window.render_frame(cx);
-        assert_id_visible(
+        assert_id_absent(
             window,
             "player-seek-preview",
-            "hover preview visible at 25%",
+            "WebView hover must not paint the GPUI fallback preview row",
         );
-        let quarter_label = element_label(window, "player-seek-preview").expect("preview label");
+        assert_eq!(
+            element_bounds(window, "player-control-bar").size.height,
+            baseline_height,
+            "hover preview must not grow the control bar or paint a black band"
+        );
+        let preview = view
+            .read(cx)
+            .test_last_seek_preview()
+            .expect("hover forwards a WebView seek preview");
         assert!(
-            quarter_label.contains("2:30"),
-            "25% of 10:00 previews 2:30; got {quarter_label:?}"
+            (preview.0 - 150.0).abs() < 1.0,
+            "25% of 10:00 previews 150s; got {}",
+            preview.0
+        );
+        assert!(
+            (preview.1 - 0.25).abs() < 0.01,
+            "preview fraction follows the pointer; got {}",
+            preview.1
+        );
+        assert!(
+            preview.2 > 0.0,
+            "preview sits above the controls; got {}",
+            preview.2
+        );
+        assert!(
+            preview.3.contains("2:30"),
+            "25% preview label carries 2:30; got {:?}",
+            preview.3
         );
 
         let three_quarters = point(bar.origin.x + bar.size.width * 0.75, bar.center().y);
         window.simulate_mouse_move(three_quarters, cx);
         window.render_frame(cx);
-        let high_label = element_label(window, "player-seek-preview").expect("preview label");
+        let high = view
+            .read(cx)
+            .test_last_seek_preview()
+            .expect("moved hover updates the WebView seek preview");
         assert!(
-            high_label.contains("7:30"),
-            "75% of 10:00 previews 7:30; got {high_label:?}"
+            (high.0 - 450.0).abs() < 1.0,
+            "75% of 10:00 previews 450s; got {}",
+            high.0
+        );
+        assert!(
+            (high.1 - 0.75).abs() < 0.01,
+            "preview fraction follows the moved pointer; got {}",
+            high.1
+        );
+        assert!(
+            high.3.contains("7:30"),
+            "75% preview label carries 7:30; got {:?}",
+            high.3
+        );
+        assert_eq!(
+            element_bounds(window, "player-control-bar").size.height,
+            baseline_height,
+            "moving the hover preview keeps the control bar height stable"
         );
 
         window.simulate_mouse_move(point(px(1.), px(1.)), cx);
@@ -317,6 +361,11 @@ fn seek_hover_preview_flow(cx: &mut TestAppContext, state_root: &Path) {
             window,
             "player-seek-preview",
             "hover preview hides after leaving",
+        );
+        assert_eq!(
+            view.read(cx).test_last_seek_preview(),
+            None,
+            "leaving the seek bar clears the WebView preview"
         );
     })
     .expect("seek hover preview flow failed");

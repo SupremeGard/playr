@@ -269,6 +269,22 @@ impl VistoraView {
         self.player_ctl.served_live_stats.is_some()
     }
 
+    /// UI-test seam: last seek preview forwarded to the player backend.
+    #[must_use]
+    pub fn test_last_seek_preview(&self) -> Option<(f64, f32, f32, String)> {
+        self.player_ctl
+            .backend
+            .test_last_seek_preview()
+            .map(|preview| {
+                (
+                    preview.time_secs,
+                    preview.fraction,
+                    preview.bottom_px,
+                    preview.label,
+                )
+            })
+    }
+
     /// UI-test seam: whether a tracked player HTML path is retained.
     #[must_use]
     pub const fn test_tracked_player_html_present(&self) -> bool {

@@ -108,6 +108,14 @@ impl PlayerLoopAction {
     }
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct SeekPreview {
+    pub(crate) time_secs: f64,
+    pub(crate) fraction: f32,
+    pub(crate) bottom_px: f32,
+    pub(crate) label: String,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct ProgressiveSourceLoad<'a> {
     pub(crate) url: &'a str,
@@ -309,6 +317,7 @@ pub(crate) trait PlayerBackend: std::fmt::Debug {
     fn apply_prefs(&mut self, prefs: &PlayerPrefsApply, cx: &mut App);
     fn resume_playback(&mut self, position_secs: f64, cx: &mut App);
     fn set_video_crop(&mut self, _crop: Option<VideoCropInsets>, _cx: &mut App) {}
+    fn set_seek_preview(&mut self, _preview: Option<SeekPreview>, _cx: &mut App) {}
 
     fn request_state(&mut self, cx: &mut App) -> Option<PlayerStatePoll>;
     fn decode_state(&mut self, request: PlayerStateDecodeRequest) -> PlayerStateDecode {
@@ -400,4 +409,9 @@ pub(crate) trait PlayerBackend: std::fmt::Debug {
     }
     #[cfg(any(test, feature = "vistora-tests"))]
     fn test_set_build_outcome(&mut self, outcome: WebViewBuildOutcome);
+
+    #[cfg(any(test, feature = "vistora-tests"))]
+    fn test_last_seek_preview(&self) -> Option<SeekPreview> {
+        None
+    }
 }

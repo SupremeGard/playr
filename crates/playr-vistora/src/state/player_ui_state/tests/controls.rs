@@ -271,6 +271,31 @@ fn ab_marker_setting_rejects_invalid_ranges() {
 }
 
 #[test]
+fn seek_preview_text_formats_time_and_optional_chapter() {
+    use super::{ChapterUi, seek_preview_text};
+    let state = PlayerUiState {
+        chapters: vec![
+            ChapterUi {
+                start_secs: 0.0,
+                title: "Opening".to_string(),
+            },
+            ChapterUi {
+                start_secs: 120.0,
+                title: "  Act Two  ".to_string(),
+            },
+        ],
+        ..PlayerUiState::default()
+    };
+    assert_eq!(seek_preview_text(&state, 150.0, true), "2:30 · Act Two");
+    assert_eq!(seek_preview_text(&state, 150.0, false), "2:30");
+    assert_eq!(seek_preview_text(&state, 30.0, true), "0:30 · Opening");
+    assert_eq!(
+        seek_preview_text(&PlayerUiState::default(), f64::NAN, true),
+        "0:00"
+    );
+}
+
+#[test]
 fn clock_clamps_unusable_input_to_zero() {
     assert_eq!(format_clock(-1.0), "0:00");
     assert_eq!(format_clock(f64::NAN), "0:00");

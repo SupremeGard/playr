@@ -26,6 +26,25 @@ pub(crate) fn format_clock(secs: f64) -> String {
     }
 }
 
+pub(crate) fn seek_preview_text(
+    state: &PlayerUiState,
+    time_secs: f64,
+    include_chapter: bool,
+) -> String {
+    let mut label = format_clock(time_secs);
+    if include_chapter
+        && let Some(index) = super::current_chapter_index(&state.chapters, time_secs)
+        && let Some(chapter) = state.chapters.get(index)
+    {
+        let title = chapter.title.trim();
+        if !title.is_empty() {
+            label.push_str(" · ");
+            label.push_str(title);
+        }
+    }
+    label
+}
+
 /// Whether a finite, positive duration is known. Chunked progressive
 /// streams report `Infinity` sent as `0`, so unknown duration must
 /// never render as a misleading `0:00` total or enable seeking.
