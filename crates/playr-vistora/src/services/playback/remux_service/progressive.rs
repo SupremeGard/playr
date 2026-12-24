@@ -16,7 +16,7 @@ use crate::services::error::{Result, ServiceError};
 mod crop;
 mod server;
 mod timeline;
-pub(crate) use crop::detect_baked_crop;
+pub(crate) use crop::{VideoCropInsets, detect_baked_crop};
 #[cfg(test)]
 pub(crate) use timeline::HIGH_FPS_OUTPUT_CAP;
 #[cfg(test)]

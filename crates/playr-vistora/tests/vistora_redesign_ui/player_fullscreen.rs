@@ -115,18 +115,27 @@ fn assert_windowed_video_between_chrome(window: &Window, context: &str) {
         video.top() >= title.bottom() - px(1.0),
         "{context}: video starts below title bar; title={title:?} video={video:?}"
     );
-    assert!(
-        video.bottom() <= back.top() + px(1.0),
-        "{context}: windowed bar sits below video; video={video:?} back={back:?}"
+    assert_pixels_close(
+        video.bottom(),
+        viewport.height,
+        &format!("{context}: windowed video fills the page height"),
     );
     assert_pixels_close(
         video.size.width,
         viewport.width,
         &format!("{context}: windowed video width"),
     );
+    assert!(
+        back.top() < video.bottom() - px(1.0),
+        "{context}: windowed control bar overlays the video; video={video:?} back={back:?}"
+    );
+    assert!(
+        back.bottom() <= viewport.height + px(1.0),
+        "{context}: windowed bar stays inside viewport; back={back:?} viewport={viewport:?}"
+    );
 }
 
-fn assert_fullscreen_chrome_below_video(window: &Window, context: &str) {
+fn assert_fullscreen_chrome_overlays_video(window: &Window, context: &str) {
     assert_id_visible(
         window,
         "player-back",
@@ -136,8 +145,8 @@ fn assert_fullscreen_chrome_below_video(window: &Window, context: &str) {
     let video = element_bounds(window, "player-video");
     let back = element_bounds(window, "player-back");
     assert!(
-        back.top() >= video.bottom() - px(1.0),
-        "{context}: fullscreen bar sits below the embedded video; video={video:?} back={back:?}"
+        back.top() < video.bottom() - px(1.0),
+        "{context}: fullscreen control bar overlays the video; video={video:?} back={back:?}"
     );
     assert!(
         back.bottom() <= viewport.height + px(1.0),
@@ -145,26 +154,26 @@ fn assert_fullscreen_chrome_below_video(window: &Window, context: &str) {
     );
 }
 
-fn assert_fullscreen_video_matches_available_page(window: &Window, context: &str) {
+fn assert_fullscreen_video_matches_viewport(window: &Window, context: &str) {
     let viewport = window.viewport_size();
     let video = element_bounds(window, "player-video");
-    let back = element_bounds(window, "player-back");
     assert_pixels_close(video.top(), px(0.), &format!("{context}: video top"));
     assert_pixels_close(
         video.size.width,
         viewport.width,
         &format!("{context}: video width"),
     );
-    assert!(
-        video.bottom() <= back.top() + px(1.0),
-        "{context}: video ends above control bar; video={video:?} back={back:?}"
+    assert_pixels_close(
+        video.size.height,
+        viewport.height,
+        &format!("{context}: video height"),
     );
-    assert!(
-        video.size.height < viewport.height,
-        "{context}: fullscreen video leaves room for reserved chrome; video={video:?} viewport={viewport:?}"
+    assert_pixels_close(
+        video.bottom(),
+        viewport.height,
+        &format!("{context}: video bottom"),
     );
 }
-
 fn fullscreen_layout_flow(cx: &mut TestAppContext, state_root: &Path) {
     let (handle, view) = open_live_player_window(cx, state_root, LAYOUT_URL);
     cx.update_window(handle.into(), |_, window, cx| {
@@ -181,8 +190,8 @@ fn fullscreen_layout_flow(cx: &mut TestAppContext, state_root: &Path) {
         assert!(window.is_fullscreen(), "f enters OS fullscreen");
         assert!(view.read(cx).player_is_fullscreen(), "f flags fullscreen");
         assert_id_absent(window, "title-bar", "fullscreen hides title bar");
-        assert_fullscreen_video_matches_available_page(window, "fullscreen Player");
-        assert_fullscreen_chrome_below_video(window, "fullscreen Player");
+        assert_fullscreen_video_matches_viewport(window, "fullscreen Player");
+        assert_fullscreen_chrome_overlays_video(window, "fullscreen Player");
     })
     .expect("windowed and fullscreen layout failed");
 
@@ -194,8 +203,8 @@ fn fullscreen_layout_flow(cx: &mut TestAppContext, state_root: &Path) {
             view.read(cx).player_is_fullscreen(),
             "resize keeps fullscreen flag"
         );
-        assert_fullscreen_video_matches_available_page(window, "resized fullscreen Player");
-        assert_fullscreen_chrome_below_video(window, "resized fullscreen Player");
+        assert_fullscreen_video_matches_viewport(window, "resized fullscreen Player");
+        assert_fullscreen_chrome_overlays_video(window, "resized fullscreen Player");
         let video = element_bounds(window, "player-video");
         assert_pixels_close(video.size.width, px(1024.), "resized video width");
 
@@ -395,7 +404,7 @@ fn hide_chrome(
         "{context}: chrome must be hidden"
     );
     assert!(
-        !window.find("player-control-bar").visible(),
+        window.try_find("player-control-bar").is_none(),
         "{context}: hidden control bar must not paint or take input"
     );
 }
@@ -405,15 +414,9 @@ fn assert_hidden_chrome_preserves_geometry(
     full: &PlayerChromeGeometry,
     context: &str,
 ) {
-    let bar = window
-        .find_all(ElementId::from("player-control-bar".to_owned()))
-        .into_iter()
-        .find(|element| !element.visible())
-        .unwrap_or_else(|| panic!("{context}: hidden control bar must stay in layout"));
-    assert_bounds_close(
-        bar.bounds(),
-        full.bar,
-        &format!("{context}: hidden control bar bounds"),
+    assert!(
+        window.try_find("player-control-bar").is_none(),
+        "{context}: hidden control bar leaves the layout"
     );
     assert_bounds_close(
         element_bounds(window, "player-video"),
@@ -507,9 +510,9 @@ fn assert_player_video_usable(window: &Window, geometry: &PlayerChromeGeometry, 
     );
     assert!(
         geometry.video.top() >= px(0.)
-            && geometry.video.bottom() <= geometry.bar.top() + px(1.)
-            && geometry.video.bottom() <= viewport.height + px(1.),
-        "{context}: video sits above controller inside viewport; video={:?} bar={:?} viewport={viewport:?}",
+            && geometry.video.bottom() <= viewport.height + px(1.)
+            && geometry.bar.top() < geometry.video.bottom() - px(1.),
+        "{context}: video fills the page under the overlaid controller; video={:?} bar={:?} viewport={viewport:?}",
         geometry.video,
         geometry.bar
     );

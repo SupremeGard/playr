@@ -25,6 +25,7 @@ fn embed_html_has_video_bridge_and_dataset() {
         "pause()",
         "loadSource(url, autoplay, token)",
         "seek(t)",
+        "setCrop(crop)",
         "setVolume(v)",
         "toggleMute()",
         "ready()",
@@ -282,6 +283,34 @@ fn embed_html_video_fits_its_actual_player_surface() {
     assert!(
         !hls.contains("wx-fs-fill") && !hls.contains("setViewportFill"),
         "hls code omits viewport-fill overrides"
+    );
+}
+
+#[test]
+fn embed_html_crops_detected_baked_bars_without_overflowing_the_surface() {
+    let html = build_embed_html(
+        "The O.C.",
+        "https://cdn.example.com/the-oc.mp4",
+        Some("video/mp4"),
+    );
+    assert!(
+        html.contains("html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#000}"),
+        "page clips the cropped video inside its surface: {html}"
+    );
+    for expected in [
+        "function applyCropLayout()",
+        "el.style.objectFit = 'fill'",
+        "el.addEventListener('resize', applyCropLayout)",
+        "window.addEventListener('resize', applyCropLayout)",
+        "setCrop(crop)",
+        "cropRect = next",
+        "applyCropLayout();",
+    ] {
+        assert!(html.contains(expected), "crop behavior {expected}: {html}");
+    }
+    assert!(
+        html.contains("var activeAspect = (vw * fw) / (vh * fh);"),
+        "crop layout preserves the active display aspect: {html}"
     );
 }
 

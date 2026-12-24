@@ -34,7 +34,7 @@ pub(crate) fn build_embed_html_with_subtitles(
     html.push_str(&escape_html_text(title));
     html.push_str(
         "</title>\n<style>\
-         html,body{margin:0;height:100%;background:#000}\
+         html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#000}\
          video{display:block;width:100%;height:100%;object-fit:contain;background:#000;outline:none}\
          </style>\n",
     );
@@ -102,6 +102,37 @@ pub(crate) fn build_embed_html_with_subtitles(
 const BRIDGE_SCRIPT_PREFIX: &str = r"<script>
 (function () {
   var el = document.getElementById('v');
+  var cropRect = null;
+  function resetCropLayout() {
+    el.style.position = '';
+    el.style.left = '';
+    el.style.top = '';
+    el.style.width = '';
+    el.style.height = '';
+    el.style.objectFit = '';
+  }
+  function applyCropLayout() {
+    if (!cropRect) { resetCropLayout(); return; }
+    var vw = el.videoWidth || 0;
+    var vh = el.videoHeight || 0;
+    var W = document.documentElement.clientWidth || window.innerWidth || 0;
+    var H = document.documentElement.clientHeight || window.innerHeight || 0;
+    if (!(vw > 0 && vh > 0 && W > 0 && H > 0)) { return; }
+    var fw = Math.max(0.001, 1 - cropRect.l - cropRect.r);
+    var fh = Math.max(0.001, 1 - cropRect.t - cropRect.b);
+    var activeAspect = (vw * fw) / (vh * fh);
+    var aw = W;
+    var ah = W / activeAspect;
+    if (ah > H) { ah = H; aw = H * activeAspect; }
+    var frameW = aw / fw;
+    var frameH = ah / fh;
+    el.style.position = 'absolute';
+    el.style.width = frameW + 'px';
+    el.style.height = frameH + 'px';
+    el.style.left = ((W - aw) * 0.5 - cropRect.l * frameW) + 'px';
+    el.style.top = ((H - ah) * 0.5 - cropRect.t * frameH) + 'px';
+    el.style.objectFit = 'fill';
+  }
   function bufferedEnd() {
     try {
       if (el.buffered && el.buffered.length > 0) {
@@ -195,7 +226,10 @@ const BRIDGE_SCRIPT_PREFIX: &str = r"<script>
       if (t) { try { t.mode = 'showing'; } catch (e) {} }
     }
     applySubOffset();
+    applyCropLayout();
   });
+  el.addEventListener('resize', applyCropLayout);
+  window.addEventListener('resize', applyCropLayout);
   window.__vistora = {
     play() { var p = el.play(); if (p && p.catch) { p.catch(function () {}); } sync(); },
     pause() { el.pause(); sync(); },
@@ -220,6 +254,21 @@ const BRIDGE_SCRIPT_PREFIX: &str = r"<script>
       n = Math.max(n, 0);
       if (isFinite(el.duration)) { n = Math.min(n, el.duration); }
       el.currentTime = n;
+      sync();
+    },
+    setCrop(crop) {
+      var next = null;
+      if (crop && isFinite(crop.l) && isFinite(crop.t) && isFinite(crop.r) && isFinite(crop.b)) {
+        var l = Math.max(Number(crop.l), 0);
+        var t = Math.max(Number(crop.t), 0);
+        var r = Math.max(Number(crop.r), 0);
+        var b = Math.max(Number(crop.b), 0);
+        if (l + r < 0.95 && t + b < 0.95) { next = { l: l, t: t, r: r, b: b }; }
+      }
+      if (cropRect === null && next === null) { return; }
+      if (cropRect && next && cropRect.l === next.l && cropRect.t === next.t && cropRect.r === next.r && cropRect.b === next.b) { return; }
+      cropRect = next;
+      applyCropLayout();
       sync();
     },
     setVolume(v) {

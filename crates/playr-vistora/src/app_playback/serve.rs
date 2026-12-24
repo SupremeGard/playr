@@ -9,6 +9,7 @@ use super::super::services::MediaRef;
 use super::super::services::playback_decision::{PlaybackMode, SourceAssessment, assess};
 use super::super::services::playback_service;
 use super::super::services::range_proxy;
+use super::super::services::remux_service;
 use super::super::services::stream_format_service::{self, EmbedPlan};
 use super::super::state::player_ui_state::PlayerUiState;
 use super::embedded_remote::PendingServedSession;
@@ -211,6 +212,18 @@ impl VistoraView {
         self.present_serve_failure(&launch.media, message, cx);
     }
 
+    fn start_served_direct_crop_probe(&mut self, url: &str, cx: &mut Context<Self>) {
+        if !super::embedded::is_loopback_http_url(url) {
+            return;
+        }
+        let generation = self.player_ctl.serve_generation;
+        Self::start_direct_crop_probe(
+            remux_service::RemuxInput::Url(url.to_string()),
+            generation,
+            cx,
+        );
+    }
+
     fn apply_serve_outcome(
         &mut self,
         outcome: Result<playback_service::ServeOutcome, ()>,
@@ -263,6 +276,7 @@ impl VistoraView {
                             self.player_ctl.install_served_session(close, live_stats);
                             self.spawn_open_embedded_player_url(args, window, cx);
                         }
+                        self.start_served_direct_crop_probe(&url, cx);
                     }
                     EmbedPlan::RemuxCandidate => {
                         self.start_served_remux(

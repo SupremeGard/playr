@@ -9,6 +9,7 @@ use super::super::services::library_service::{self, TargetKind};
 use super::super::services::playback_decision::assess;
 use super::super::services::range_proxy;
 use super::super::services::remux_service;
+use super::super::services::remux_service::progressive::VideoCropInsets;
 use super::super::services::stream_format_service::{EmbedPlan, file_url_for_path};
 use super::routing::unplayed_reason;
 
@@ -78,7 +79,8 @@ impl VistoraView {
         let path = std::path::PathBuf::from(&target);
         let mode = self.settings_ctl.settings.playback_mode;
         let task = cx.spawn(async move |this, cx| {
-            let (probe, chapters) = cx
+            let target_for_probe = target.clone();
+            let (probe, chapters, crop) = cx
                 .background_spawn(async move {
                     #[cfg(feature = "vistora-tests")]
                     let probe =
@@ -89,7 +91,16 @@ impl VistoraView {
                     #[cfg(not(feature = "vistora-tests"))]
                     let probe = remux_service::probe_codecs(&path);
                     let chapters = remux_service::probe_chapters(&path);
-                    (probe, chapters)
+                    let crop = if matches!(
+                        probed_direct_action(&target_for_probe, probe.as_ref().ok()),
+                        ProbedDirectAction::Play
+                    ) {
+                        let input = remux_service::RemuxInput::Local(path);
+                        detect_direct_crop_insets(&input, None)
+                    } else {
+                        None
+                    };
+                    (probe, chapters, crop)
                 })
                 .await;
             let _ = this.update(cx, move |view, cx| {
@@ -100,6 +111,7 @@ impl VistoraView {
                     ProbedDirectAction::Play => {
                         if view.player_ctl.ui.can_embed {
                             view.player_ctl.ui.chapters = chapter_uis(chapters);
+                            view.player_ctl.backend.set_video_crop(crop, cx);
                             cx.notify();
                         }
                     }
@@ -117,6 +129,24 @@ impl VistoraView {
                         );
                         view.show_reason(&media, reason, mode, cx);
                     }
+                }
+            });
+        });
+        task.detach();
+    }
+
+    pub(super) fn start_direct_crop_probe(
+        input: remux_service::RemuxInput,
+        generation: u64,
+        cx: &mut Context<Self>,
+    ) {
+        let task = cx.spawn(async move |this, cx| {
+            let crop = cx
+                .background_spawn(async move { detect_direct_crop_insets(&input, None) })
+                .await;
+            let _ = this.update(cx, move |view, cx| {
+                if serve_generation_is_current(generation, view.player_ctl.serve_generation) {
+                    view.player_ctl.backend.set_video_crop(crop, cx);
                 }
             });
         });
@@ -146,4 +176,38 @@ impl VistoraView {
         self.player_ctl.cleanup_tracked_remux();
         self.cleanup_tracked_player_assets(cx);
     }
+}
+
+fn detect_direct_crop_insets(
+    input: &remux_service::RemuxInput,
+    cancel: Option<&remux_service::RemuxCancel>,
+) -> Option<VideoCropInsets> {
+    let metadata = remux_service::probe_stream_metadata(input, cancel);
+    let crop = remux_service::progressive::detect_baked_crop(input, &metadata, cancel)?;
+    VideoCropInsets::from_crop(crop, metadata.width?, metadata.height?)
+}
+
+pub(super) fn is_loopback_http_url(source_url: &str) -> bool {
+    let Some(rest) = source_url
+        .strip_prefix("http://")
+        .or_else(|| source_url.strip_prefix("https://"))
+    else {
+        return false;
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    let host = authority.strip_prefix('[').map_or_else(
+        || {
+            authority
+                .rsplit_once(':')
+                .filter(|(_, port)| {
+                    !port.is_empty() && port.bytes().all(|byte| byte.is_ascii_digit())
+                })
+                .map_or(authority, |(host, _)| host)
+        },
+        |bracketed| bracketed.split(']').next().unwrap_or_default(),
+    );
+    matches!(
+        host.to_ascii_lowercase().as_str(),
+        "127.0.0.1" | "localhost" | "::1"
+    )
 }

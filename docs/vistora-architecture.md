@@ -688,14 +688,14 @@ their case. `format_position` zero-pads minutes (`09:06`).
   scalable Fraunces titles, compact phone episode tiles, shared controls,
   wrapping actions, and honest no-details/no-episode-metadata states while
   preserving Back/return-to-origin and all action handlers/ids.
-- **Player (B7f).** Layout transport bar (the gpui-fast Linux/macOS
-  window composition surface can host GPUI content above the WebView,
-  while the current player still keeps the transport bar as a layout row
-  and Windows lacks composition; the embedded `<video>` fills its actual
-  WebView surface at `100% × 100%` with `object-fit: contain`, so windowed
-  and fullscreen playback never overflow or clip behind the reserved bar
-  and preserve the source aspect with no app-added black padding)
-  restyled to the solid
+- **Player (B7f).** Transport bar rendered as a deferred overlay above the
+  native WebView (GPUI Fast's Linux/macOS window composition surface hosts
+  the WebView between its base and deferred overlay layers, so controls sit
+  above the picture in both windowed and fullscreen playback instead of
+  reserving a layout row; the embedded `<video>` fills its actual WebView
+  surface at `100% × 100%` with `object-fit: contain` and the page crops
+  detected baked bars, so playback never overflows and preserves the source
+  aspect with no app-added black padding) restyled to the solid
   `PLAYER_BAR_SCRIM` band; CC shows an amber on-state
   (`.selected()` + `.toggled()` + primary instance text) with a
   dynamic "Subtitles on/off" accessible name.
@@ -1066,8 +1066,12 @@ decoder is written; the routes were evaluated as follows:
   `cropdetect=limit=24` with a bounded normal-decode fallback, unions
   full-width/full-height content bounds into `ProgressiveOptions::crop`,
   and `progressive_filter` emits `crop=w:h:x:y` before the aspect-preserving
-  scale so baked letterbox/pillarbox bars are removed without stretching;
-  `zscale` HDR tone-map only
+  scale so baked letterbox/pillarbox bars are removed without stretching.
+  Direct-played local files and loopback HTTP streams run the same probe
+  after codec classification (only for the direct-play disposition) and pass
+  normalized fractions to the WebView page through `setCrop`, which scales
+  and clips the `<video>` inside the overflow-hidden page so active content
+  is contain-fit without re-encoding; `zscale` HDR tone-map only
   for PQ/HLG transfer, never for SDR), stereo AAC (downmixing
   DTS/DTS-HD MA/AC3/EAC3 5.1), and H.264
   encoding through the runtime-selected hardware backend (`GpuBackend`:
@@ -1537,20 +1541,20 @@ slot on Player and mini-player; its texture is removed when the entity drops.
   `PlayerCommand`.
 - Precise/volume controls are keyboard-focusable −10s/+10s `Button`s
   (`SeekTo`) and volume buttons only (mute, −/+) (`SetVolume`).
-- The video area uses the theme `background` token (there is no black
-  token, so the buffering label keeps contrast in both themes); the
+- The video area fills the full player page (windowed: below the title bar;
+  fullscreen: the full viewport) using the theme `background` token (there is
+  no black token, so the buffering label keeps contrast in both themes). The
   control bar — including the single Back button — sits on solid
-  `PLAYER_BAR_SCRIM` with `border_t`. `PlayerChromePlacement::Reserved`
-  (WebView/HtmlPage) keeps the bar in the layout below the video and the
-  WebView surface itself is the video slot; at `chrome_progress == 0` it
-  keeps an invisible placeholder so auto-hide never resizes the video slot
-  or jumps playback toward fullscreen, while hidden controls neither paint
-  nor take input. The page's `<video>` uses `width/height:100%` with
-  `object-fit: contain`, so it stays inside its actual surface and never
-  overflows behind the controls.
-  `PlayerChromePlacement::Overlay` (native
-  DirectMedia) places the bar over the video in the GPUI scene. The bar
-  keeps its natural height while chrome changes opacity, and the
+  `PLAYER_BAR_SCRIM` with `border_t` as an absolute bottom overlay wrapped in
+  `deferred()`, so GPUI Fast's overlay surface stacks it and the up-next card
+  above the composition-hosted WebView in both windowed and fullscreen
+  playback. At `chrome_progress == 0` the overlay renders no control bar;
+  because it is not part of layout, auto-hide never resizes the video slot
+  or jumps playback toward fullscreen, and hidden controls neither paint nor
+  take input. The page's `<video>` uses `width/height:100%` with
+  `object-fit: contain` (and a `setCrop`-driven scale/clip when baked bars
+  are detected), so it stays inside its actual surface and never overflows.
+  The bar keeps its natural height while chrome changes opacity, and the
   right-side controls form one non-wrapping cluster. Loading and playing
   states share the same controller layout: the play/pause button and time
   slot have fixed widths and compact spacing is shared, so wrapping, bar
@@ -1621,7 +1625,11 @@ driven by the host `WebViewBackend` via JS evaluation:
 - Members: `play()` (promise rejection swallowed, so autoplay
   `NotAllowedError` never surfaces as an unhandled rejection),
   `pause()`, `seek(t)` (clamped to `[0, duration]` when known;
-  non-finite ignored), `setVolume(v)` (`[0, 1]`), `toggleMute()`,
+  non-finite ignored), `setCrop(crop)` (normalized `{l,t,r,b}` baked-bar
+  fractions; resizes/repositions `<video>` within the overflow-hidden page
+  to contain-fit the active region, `null` restores the default contain
+  layout; re-sent with every state poll while known), `setVolume(v)`
+  (`[0, 1]`), `toggleMute()`,
   `setSpeed(r)` (`0.25..=4.0`, non-finite ignored), `setLoop(a, b)` /
   `clearLoop()` (A–B loop #67; `timeupdate` seeks back at B for a
   valid `a < b`, invalid B clears bridge-side mirroring host marker

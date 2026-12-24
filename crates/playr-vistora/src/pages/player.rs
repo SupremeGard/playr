@@ -24,12 +24,6 @@ pub(crate) enum VideoBackdrop {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum PlayerChromePlacement {
-    Reserved,
-    Overlay,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum PlayerControlDensity {
     Regular,
     Compact,
@@ -38,7 +32,6 @@ pub(crate) enum PlayerControlDensity {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct PlayerPresentation {
     pub(crate) backdrop: VideoBackdrop,
-    pub(crate) chrome_placement: PlayerChromePlacement,
     pub(crate) control_density: PlayerControlDensity,
 }
 
@@ -51,7 +44,6 @@ pub(crate) fn render(
 ) -> impl IntoElement {
     let PlayerPresentation {
         backdrop,
-        chrome_placement,
         control_density,
     } = presentation;
     let video = video_area(state, video_slot, &on_command, backdrop, cx);
@@ -59,28 +51,14 @@ pub(crate) fn render(
     if backdrop == VideoBackdrop::Paint {
         page = page.bg(cx.theme().background);
     }
-    match chrome_placement {
-        PlayerChromePlacement::Reserved => {
-            let mut page = page.child(video);
-            if let Some(card) = &state.up_next {
-                page = page.child(up_next_card(card, &on_command, cx));
-            }
-            if let Some(chrome) = chrome_layer(state, &on_command, control_density, true, cx) {
-                page = page.child(chrome);
-            }
-            page
-        }
-        PlayerChromePlacement::Overlay => {
-            let mut overlay = v_flex().absolute().bottom_0().left_0().right_0();
-            if let Some(card) = &state.up_next {
-                overlay = overlay.child(up_next_card(card, &on_command, cx));
-            }
-            if let Some(chrome) = chrome_layer(state, &on_command, control_density, false, cx) {
-                overlay = overlay.child(chrome);
-            }
-            page.child(video).child(overlay)
-        }
+    let mut overlay = v_flex().absolute().bottom_0().left_0().right_0();
+    if let Some(card) = &state.up_next {
+        overlay = overlay.child(up_next_card(card, &on_command, cx));
     }
+    if let Some(chrome) = chrome_layer(state, &on_command, control_density, cx) {
+        overlay = overlay.child(chrome);
+    }
+    page.child(video).child(gpui_kit::deferred(overlay))
 }
 
 fn video_area(
@@ -126,7 +104,6 @@ fn chrome_layer(
     state: &PlayerUiState,
     on_command: &PlayerHandler,
     control_density: PlayerControlDensity,
-    reserve_hidden: bool,
     cx: &mut App,
 ) -> Option<AnyElement> {
     let chrome = state.chrome_progress.clamp(0.0, 1.0);
@@ -136,12 +113,6 @@ fn chrome_layer(
         Some(
             control_bar(state, on_command, control_density, cx)
                 .opacity(chrome)
-                .into_any_element(),
-        )
-    } else if reserve_hidden {
-        Some(
-            control_bar(state, on_command, control_density, cx)
-                .invisible()
                 .into_any_element(),
         )
     } else {

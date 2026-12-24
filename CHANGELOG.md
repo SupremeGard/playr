@@ -15,18 +15,19 @@ API breaks explicitly.
   episodes are distinguishable at a glance instead of repeating only the
   series name; the Continue Watching featured panel also includes the
   episode code in its metadata.
-- VISTORA's embedded player now fits the `<video>` element to the actual
-  WebView/player slot with `object-fit: contain`, removing the fixed
-  full-viewport `wx-fs-fill` sizing that extended behind the reserved
-  control bar. Progressive transcodes also stop padding non-16:9 sources
-  onto a black 1920x1080 canvas, and detect baked letterbox/pillarbox bars
-  from sampled keyframes with ffmpeg `cropdetect` before cropping and
-  aspect-preserving scaling, so widescreen and portrait videos keep their
-  true aspect ratio without app-added black borders.
-- VISTORA's reserved Player chrome now keeps an invisible layout
-  placeholder when it fades out, so auto-hiding the controller no longer
-  resizes the video/WebView slot or makes playback jump toward fullscreen.
-  Hidden controls neither paint nor take input.
+- VISTORA's embedded player now lets the video fill the full player page in
+  both windowed and fullscreen playback, with the auto-hiding transport
+  chrome rendered as a deferred overlay above the native WebView surface
+  instead of reserving a control-bar row that shrank the picture and left
+  black margins around it. Hidden controls remove the overlay without
+  resizing or shifting the video.
+- The embedded player keeps `<video>` at `object-fit: contain` within its
+  actual WebView surface (removing the fixed full-viewport `wx-fs-fill`
+  sizing) and crops baked letterbox/pillarbox bars without re-encoding.
+  Direct local and loopback HTTP sources run the ffmpeg `cropdetect` probe
+  and send normalized insets to the page, while progressive transcodes crop
+  before aspect-preserving scaling, so non-16:9 sources keep their true
+  aspect ratio without app-added black borders.
 - VISTORA player keyboard shortcuts now reach GPUI when the pointer is over
   the embedded video: the local `zed-xim` patch strips the XCB
   `send_event` bit when deserializing XIM `ForwardEvent` key presses, so
@@ -65,9 +66,8 @@ API breaks explicitly.
   keep the TVMaze verified-list flow.
 - VISTORA's embedded player auto-hides its transport chrome after idle in
   both windowed and fullscreen playback. Moving the pointer, clicking, or
-  returning from idle brings the controls back; the video element fills the
-  visible player slot above the reserved bar without overflowing or clipping
-  behind it.
+  returning from idle brings the controls back; the video fills the visible
+  player slot beneath the overlaid controls without overflowing or clipping.
 - `playr --next` no longer invents `episode + 1` when TVMaze fails, does
   not know the show, or returns no episodes. It now fails with a typed
   "no verified next episode" error (exit 3), matching the GUI's

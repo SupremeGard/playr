@@ -10,7 +10,7 @@ use gpui_kit::{AnyElement, App, Window};
 use super::player_snapshot::{PlayerSnapshot, parse_player_snapshot};
 use super::services::diagnostics_service::WebViewBuildOutcome;
 use super::services::remux_service::progressive::{
-    ProgressiveSeekPlan, ProgressiveSession, ProgressiveTimeline,
+    ProgressiveSeekPlan, ProgressiveSession, ProgressiveTimeline, VideoCropInsets,
 };
 use super::services::stream_format_service;
 use super::state::player_ui_state::{PlayerCommand, PlayerUiState};
@@ -308,6 +308,7 @@ pub(crate) trait PlayerBackend: std::fmt::Debug {
     fn apply_loop(&mut self, action: PlayerLoopAction, cx: &mut App);
     fn apply_prefs(&mut self, prefs: &PlayerPrefsApply, cx: &mut App);
     fn resume_playback(&mut self, position_secs: f64, cx: &mut App);
+    fn set_video_crop(&mut self, _crop: Option<VideoCropInsets>, _cx: &mut App) {}
 
     fn request_state(&mut self, cx: &mut App) -> Option<PlayerStatePoll>;
     fn decode_state(&mut self, request: PlayerStateDecodeRequest) -> PlayerStateDecode {

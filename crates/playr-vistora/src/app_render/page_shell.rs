@@ -89,13 +89,6 @@ impl VistoraView {
         } else {
             pages::player::VideoBackdrop::Paint
         };
-        let chrome_placement = if self.player_ctl.backend.surface_kind()
-            == super::super::player_backend::SurfaceKind::HtmlPage
-        {
-            pages::player::PlayerChromePlacement::Reserved
-        } else {
-            pages::player::PlayerChromePlacement::Overlay
-        };
         let control_density =
             if window.viewport_size().width.as_f32() < super::super::theme::TABLET_BREAKPOINT_PX {
                 pages::player::PlayerControlDensity::Compact
@@ -108,7 +101,6 @@ impl VistoraView {
             handlers.player.clone(),
             pages::player::PlayerPresentation {
                 backdrop,
-                chrome_placement,
                 control_density,
             },
             cx,

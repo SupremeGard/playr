@@ -6,6 +6,49 @@ use playr::backend::subprocess::{self, Bounds, Capture};
 use super::super::{RemuxCancel, RemuxInput, StreamMetadata};
 use super::timeline::VideoCrop;
 
+/// Fractions of the decoded frame hidden behind baked letterbox/pillarbox
+/// bars, sent to the embedded player so the `<video>` page can crop them
+/// without re-encoding a direct-played file.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct VideoCropInsets {
+    pub(crate) left: f32,
+    pub(crate) top: f32,
+    pub(crate) right: f32,
+    pub(crate) bottom: f32,
+}
+
+impl VideoCropInsets {
+    #[must_use]
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "video frame dimensions are far below 2^24, so the normalized fractions convert exactly to f32"
+    )]
+    pub(crate) fn from_crop(crop: VideoCrop, frame_width: u32, frame_height: u32) -> Option<Self> {
+        if frame_width == 0 || frame_height == 0 {
+            return None;
+        }
+        let right = crop.x.checked_add(crop.width)?;
+        let bottom = crop.y.checked_add(crop.height)?;
+        if crop.width == 0 || crop.height == 0 || right > frame_width || bottom > frame_height {
+            return None;
+        }
+        let left = crop.x as f32 / frame_width as f32;
+        let top = crop.y as f32 / frame_height as f32;
+        let right = (frame_width - right) as f32 / frame_width as f32;
+        let bottom = (frame_height - bottom) as f32 / frame_height as f32;
+        let largest = left.max(top).max(right).max(bottom);
+        if largest <= 0.0001 || left + right >= 0.98 || top + bottom >= 0.98 {
+            return None;
+        }
+        Some(Self {
+            left,
+            top,
+            right,
+            bottom,
+        })
+    }
+}
+
 const SAMPLE_TIMEOUT: Duration = Duration::from_secs(2);
 const LOCAL_BUDGET: Duration = Duration::from_secs(4);
 const REMOTE_BUDGET: Duration = Duration::from_secs(3);
@@ -306,6 +349,33 @@ mod tests {
         assert_eq!(
             evaluate_boxes(&boxes, 2560, 1080),
             (Some(crop(140, 0, 1920, 1080)), true)
+        );
+    }
+
+    #[test]
+    fn crop_insets_convert_detected_bars_to_frame_fractions() {
+        let letterbox =
+            VideoCropInsets::from_crop(crop(0, 20, 720, 440), 720, 480).expect("letterbox insets");
+        assert!((letterbox.top - 20.0 / 480.0).abs() < 0.0001);
+        assert!((letterbox.bottom - 20.0 / 480.0).abs() < 0.0001);
+        assert!(letterbox.left.abs() < 0.0001 && letterbox.right.abs() < 0.0001);
+        let pillarbox = VideoCropInsets::from_crop(crop(140, 0, 1920, 1080), 2560, 1080)
+            .expect("pillarbox insets");
+        assert!((pillarbox.left - 140.0 / 2560.0).abs() < 0.0001);
+        assert!((pillarbox.right - 500.0 / 2560.0).abs() < 0.0001);
+        assert!(pillarbox.top.abs() < 0.0001 && pillarbox.bottom.abs() < 0.0001);
+        assert_eq!(
+            VideoCropInsets::from_crop(crop(0, 0, 720, 480), 720, 480),
+            None,
+            "full-frame crop needs no page crop"
+        );
+        assert_eq!(
+            VideoCropInsets::from_crop(crop(0, 0, 0, 480), 720, 480),
+            None
+        );
+        assert_eq!(
+            VideoCropInsets::from_crop(crop(0, 0, 721, 480), 720, 480),
+            None
         );
     }
 }

@@ -10,6 +10,26 @@ mod external;
 mod local_subtitles;
 
 #[test]
+fn loopback_http_sources_are_recognized_for_direct_crop_probing() {
+    use super::embedded::is_loopback_http_url;
+    for url in [
+        "http://127.0.0.1:3347/film.mp4",
+        "http://localhost:8080/stream?token=1",
+        "https://[::1]:9443/movie.mkv",
+    ] {
+        assert!(is_loopback_http_url(url), "loopback: {url}");
+    }
+    for url in [
+        "https://example.com/movie.mp4",
+        "file:///tmp/movie.mp4",
+        "http://127.0.0.2:3347/movie.mp4",
+        "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567",
+    ] {
+        assert!(!is_loopback_http_url(url), "not loopback: {url}");
+    }
+}
+
+#[test]
 fn cancelled_serve_outcome_is_dropped_before_channel_delivery() {
     use super::serve::forward_serve_outcome;
     use crate::services::playback_service::{

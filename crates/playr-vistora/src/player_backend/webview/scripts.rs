@@ -1,4 +1,5 @@
 use super::super::{PlayerLoopAction, PlayerPrefsApply};
+use crate::services::playback::remux_service::progressive::VideoCropInsets;
 
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum BridgeScript {
@@ -16,7 +17,10 @@ pub(super) enum BridgeScript {
         a: Option<f64>,
         b: Option<f64>,
     },
-    PollState,
+    SetVideoCrop(Option<VideoCropInsets>),
+    PollState {
+        crop: Option<VideoCropInsets>,
+    },
     LoadSource {
         url: String,
         autoplay: bool,
@@ -46,9 +50,16 @@ impl BridgeScript {
                 format!("window.__vistora?.selectAudioTrack({index})")
             }
             Self::Loop { a, b } => render_loop(*a, *b),
-            Self::PollState => {
-                "JSON.stringify(window.__vistora ? window.__vistora.state() : {})".to_string()
-            }
+            Self::SetVideoCrop(crop) => render_crop(*crop),
+            Self::PollState { crop } => crop.as_ref().map_or_else(
+                || "JSON.stringify(window.__vistora ? window.__vistora.state() : {})".to_string(),
+                |crop| {
+                    format!(
+                        "{}; JSON.stringify(window.__vistora ? window.__vistora.state() : {{}})",
+                        render_crop(Some(*crop))
+                    )
+                },
+            ),
             Self::LoadSource {
                 url,
                 autoplay,
@@ -60,6 +71,18 @@ impl BridgeScript {
             }
         }
     }
+}
+
+fn render_crop(crop: Option<VideoCropInsets>) -> String {
+    crop.map_or_else(
+        || "window.__vistora?.setCrop(null)".to_string(),
+        |crop| {
+            format!(
+                "window.__vistora?.setCrop({{l:{:.5},t:{:.5},r:{:.5},b:{:.5}}})",
+                crop.left, crop.top, crop.right, crop.bottom
+            )
+        },
+    )
 }
 
 fn render_loop(a: Option<f64>, b: Option<f64>) -> String {
@@ -109,6 +132,29 @@ pub(super) fn load_source_script(url: &str, autoplay: bool, source_token: u64) -
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn video_crop_scripts_match_bridge_contract() {
+        let crop = VideoCropInsets {
+            left: 0.0,
+            top: 0.041_666_7,
+            right: 0.0,
+            bottom: 0.041_666_7,
+        };
+        assert_eq!(
+            BridgeScript::SetVideoCrop(None).render(),
+            "window.__vistora?.setCrop(null)"
+        );
+        assert_eq!(
+            BridgeScript::SetVideoCrop(Some(crop)).render(),
+            "window.__vistora?.setCrop({l:0.00000,t:0.04167,r:0.00000,b:0.04167})"
+        );
+        assert_eq!(
+            BridgeScript::PollState { crop: Some(crop) }.render(),
+            "window.__vistora?.setCrop({l:0.00000,t:0.04167,r:0.00000,b:0.04167}); \
+             JSON.stringify(window.__vistora ? window.__vistora.state() : {})"
+        );
+    }
 
     #[test]
     fn transport_scripts_match_bridge_contract() {
@@ -249,7 +295,7 @@ mod tests {
     #[test]
     fn poll_and_resume_scripts_match_bridge_contract() {
         assert_eq!(
-            BridgeScript::PollState.render(),
+            BridgeScript::PollState { crop: None }.render(),
             "JSON.stringify(window.__vistora ? window.__vistora.state() : {})"
         );
         assert_eq!(

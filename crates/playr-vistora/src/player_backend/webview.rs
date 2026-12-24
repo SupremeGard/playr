@@ -5,6 +5,7 @@ use std::sync::mpsc;
 use gpui_kit::{AnyElement, App, AppContext as _, Entity, IntoElement as _, Window};
 
 use super::super::services::diagnostics_service::WebViewBuildOutcome;
+use super::super::services::remux_service::progressive::VideoCropInsets;
 use super::{
     PlayerBackend, PlayerLoopAction, PlayerPrefsApply, PlayerStatePayload, PlayerStatePoll,
     ProgressiveSourceLoad, ProgressiveState, SurfaceOpenOutcome, SurfaceOpenRequest,
@@ -31,6 +32,7 @@ pub(crate) struct WebViewBackend {
     ipc_commands: Option<IpcCommands>,
     build_outcome: WebViewBuildOutcome,
     progressive: ProgressiveState,
+    video_crop: Option<VideoCropInsets>,
 }
 
 impl WebViewBackend {
@@ -40,6 +42,7 @@ impl WebViewBackend {
             ipc_commands: None,
             build_outcome: WebViewBuildOutcome::NotAttempted,
             progressive: ProgressiveState::new(),
+            video_crop: None,
         }
     }
 
@@ -119,6 +122,7 @@ impl PlayerBackend for WebViewBackend {
     fn detach_surface(&mut self) {
         self.webview = None;
         self.ipc_commands = None;
+        self.video_crop = None;
     }
 
     fn build_outcome(&self) -> WebViewBuildOutcome {
@@ -185,10 +189,23 @@ impl PlayerBackend for WebViewBackend {
         }
     }
 
+    fn set_video_crop(&mut self, crop: Option<VideoCropInsets>, cx: &mut App) {
+        if self.video_crop == crop {
+            return;
+        }
+        self.video_crop = crop;
+        if self.webview.is_some() {
+            self.evaluate(scripts::BridgeScript::SetVideoCrop(crop), cx);
+        }
+    }
+
     fn request_state(&mut self, cx: &mut App) -> Option<PlayerStatePoll> {
         let webview = self.webview.clone()?;
         let (tx, rx) = mpsc::channel::<PlayerStatePayload>();
-        let script = scripts::BridgeScript::PollState.render();
+        let script = scripts::BridgeScript::PollState {
+            crop: self.video_crop,
+        }
+        .render();
         webview.update(cx, |view, _| {
             let _ = view
                 .raw()
