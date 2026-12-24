@@ -65,6 +65,10 @@ impl PlayerShellState {
         self.player_prefs_apply_stage = 0;
         self.player_audio_track_seed_pending = false;
         self.player_rate = rate;
+        self.osd.clear();
+        self.seek_run.reset();
+        self.seek_hover = None;
+        self.speed_hold.clear();
         self.ui = PlayerUiState::default();
         served
     }
@@ -185,6 +189,10 @@ impl PlayerShellState {
         self.player_subtitle_explicit = false;
         self.pending_resume_secs = None;
         self.player_audio_track_seed_pending = false;
+        self.osd.clear();
+        self.seek_run.reset();
+        self.seek_hover = None;
+        self.speed_hold.clear();
     }
 
     pub(crate) fn supersede_previous(
@@ -197,6 +205,7 @@ impl PlayerShellState {
         self.terminate_embedded_session();
         self.cancel_pending_serve();
         self.serve_generation = self.serve_generation.saturating_add(1);
+        self.speed_hold.clear();
         (served, self.serve_generation)
     }
 

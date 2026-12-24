@@ -8,6 +8,7 @@ use gpui_kit::{
     Styled as _, TestSupportExt as _, Window, canvas, div, px,
 };
 
+use crate::player_shell::PlayerOsdView;
 use crate::state::player_ui_state::{PlayerCommand, PlayerUiState};
 
 use super::player_controls::control_bar;
@@ -30,11 +31,19 @@ pub(crate) enum PlayerControlDensity {
     Compact,
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct PlayerOverlayPresentation {
+    pub(crate) osd: Option<PlayerOsdView>,
+    pub(crate) seek_hover: Option<f32>,
+    pub(crate) speed_holding: bool,
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct PlayerPresentation {
     pub(crate) backdrop: VideoBackdrop,
     pub(crate) control_density: PlayerControlDensity,
     pub(crate) chrome_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+    pub(crate) overlay: PlayerOverlayPresentation,
 }
 
 pub(crate) fn render(
@@ -67,7 +76,7 @@ pub(crate) fn render(
     if let Some(card) = &state.up_next {
         overlay = overlay.child(up_next_card(card, &on_command, cx));
     }
-    if let Some(chrome) = chrome_layer(state, &on_command, presentation.control_density, cx) {
+    if let Some(chrome) = chrome_layer(state, &on_command, &presentation, cx) {
         overlay = overlay.child(chrome);
     }
     page.child(overlay)
@@ -149,15 +158,15 @@ fn video_area(
 fn chrome_layer(
     state: &PlayerUiState,
     on_command: &PlayerHandler,
-    control_density: PlayerControlDensity,
+    presentation: &PlayerPresentation,
     cx: &mut App,
 ) -> Option<AnyElement> {
     let chrome = state.chrome_progress.clamp(0.0, 1.0);
     if chrome >= 1.0 {
-        Some(control_bar(state, on_command, control_density, cx).into_any_element())
+        Some(control_bar(state, on_command, presentation, cx).into_any_element())
     } else if chrome > 0.0 {
         Some(
-            control_bar(state, on_command, control_density, cx)
+            control_bar(state, on_command, presentation, cx)
                 .opacity(chrome)
                 .into_any_element(),
         )
@@ -258,6 +267,11 @@ mod tests {
                     backdrop: VideoBackdrop::Paint,
                     control_density: PlayerControlDensity::Regular,
                     chrome_bounds: Rc::clone(&self.chrome_bounds),
+                    overlay: PlayerOverlayPresentation {
+                        osd: None,
+                        seek_hover: None,
+                        speed_holding: false,
+                    },
                 },
                 cx,
             ))

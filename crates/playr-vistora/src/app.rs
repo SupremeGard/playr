@@ -63,6 +63,7 @@ pub struct VistoraView {
     pub(crate) navigation: NavigationHistory,
     pub(crate) env_reduce_motion: bool,
     pub(crate) root_underlay_active: bool,
+    pub(crate) window_was_active: bool,
     pub(crate) player_chrome_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     pub(crate) _subscriptions: Vec<Subscription>,
     pub(crate) search_debounce_task: Option<Task<()>>,
@@ -126,7 +127,6 @@ impl VistoraView {
             .on_action(cx.listener(Self::on_focus_palette))
             .on_key_down(cx.listener(Self::on_palette_key_down))
             .on_key_down(cx.listener(Self::on_shell_key_down))
-            .on_action(cx.listener(Self::on_player_toggle))
             .on_action(cx.listener(Self::on_player_seek_back))
             .on_action(cx.listener(Self::on_player_seek_forward))
             .on_action(cx.listener(Self::on_player_fullscreen))
@@ -138,6 +138,8 @@ impl VistoraView {
             .on_action(cx.listener(Self::on_player_prev_episode))
             .on_action(cx.listener(Self::on_player_back))
             .on_key_down(cx.listener(Self::on_player_digit_key_down))
+            .on_key_down(cx.listener(Self::on_player_speed_hold_key_down))
+            .on_key_up(cx.listener(Self::on_player_speed_hold_key_up))
             .on_mouse_move(cx.listener(Self::on_pointer_move))
             .on_mouse_down(
                 gpui_kit::MouseButton::Left,
@@ -236,7 +238,7 @@ impl Render for VistoraView {
             &self.search_ctl.input,
         );
         let on_profile_menu = Self::build_profile_menu_handler(&entity);
-        let fullscreen_player = self.sync_fullscreen_layout(window);
+        let fullscreen_player = self.sync_fullscreen_layout(window, cx);
         let pin_gate_active = self.profiles_ctl.pin_locked();
         let (show_mini_player, underlay_visible) =
             self.prepare_native_player_surface(window, cx, pin_gate_active);

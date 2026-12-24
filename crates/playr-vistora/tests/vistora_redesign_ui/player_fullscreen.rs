@@ -42,7 +42,7 @@ fn open_live_player_window(
     open_live_player_window_sized(cx, state_root, (1280., 800.), url, "Fullscreen Layout")
 }
 
-fn open_live_player_window_sized(
+pub(super) fn open_live_player_window_sized(
     cx: &mut TestAppContext,
     state_root: &Path,
     (width, height): (f32, f32),
@@ -347,7 +347,7 @@ fn assert_bounds_close(actual: Bounds<Pixels>, expected: Bounds<Pixels>, context
     );
 }
 
-fn show_full_chrome(
+pub(super) fn show_full_chrome(
     window: &mut Window,
     view: &Entity<VistoraView>,
     cx: &mut gpui_kit::App,
@@ -389,7 +389,7 @@ fn enter_mid_fade(
     );
 }
 
-fn hide_chrome(
+pub(super) fn hide_chrome(
     window: &mut Window,
     view: &Entity<VistoraView>,
     cx: &mut gpui_kit::App,

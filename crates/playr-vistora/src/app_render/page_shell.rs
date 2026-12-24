@@ -95,6 +95,14 @@ impl VistoraView {
             } else {
                 pages::player::PlayerControlDensity::Regular
             };
+        let overlay = pages::player::PlayerOverlayPresentation {
+            osd: self
+                .player_ctl
+                .osd
+                .view(std::time::Instant::now(), cx.reduce_motion()),
+            seek_hover: self.player_ctl.seek_hover,
+            speed_holding: self.player_ctl.speed_hold.holding(),
+        };
         pages::player::render(
             &self.player_ctl.ui,
             video_slot,
@@ -103,6 +111,7 @@ impl VistoraView {
                 backdrop,
                 control_density,
                 chrome_bounds: std::rc::Rc::clone(&self.player_chrome_bounds),
+                overlay,
             },
             cx,
         )

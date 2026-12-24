@@ -3,17 +3,36 @@ use std::time::Duration;
 use gpui_kit::{Context, Window};
 
 use super::super::app::VistoraView;
+use super::super::app_helpers::mini_player_should_show;
 use super::super::player_backend::{
     PlayerPrefsApply, PlayerStateDecode, PlayerStateDecodeRequest, PlayerStatePollResult,
     PlayerStateResponse,
 };
-use super::super::player_shell::{AudioSeed, SnapshotTracker, serve_generation_is_current};
+use super::super::player_shell::{
+    AudioSeed, ChromePhase, HOLD_SPEED, SnapshotTracker, serve_generation_is_current,
+};
 #[cfg(feature = "vistora-tests")]
 use super::super::player_snapshot::PlayerSnapshot;
 
-const PLAYER_POLL_INTERVAL: Duration = Duration::from_millis(700);
+pub(crate) const PLAYER_POLL_ACTIVE_INTERVAL: Duration = Duration::from_millis(200);
+pub(crate) const PLAYER_POLL_IDLE_INTERVAL: Duration = Duration::from_millis(700);
 const POLL_RESPONSE_WAIT_SLICES: u8 = 35;
 const POLL_RESPONSE_WAIT_SLICE: Duration = Duration::from_millis(20);
+
+pub(crate) fn player_poll_interval(
+    playing: bool,
+    chrome_phase: ChromePhase,
+    chrome_progress: f32,
+    mini_player_visible: bool,
+) -> Duration {
+    let active = playing
+        && (chrome_phase != ChromePhase::Hidden || chrome_progress > 0.0 || mini_player_visible);
+    if active {
+        PLAYER_POLL_ACTIVE_INTERVAL
+    } else {
+        PLAYER_POLL_IDLE_INTERVAL
+    }
+}
 
 impl VistoraView {
     pub(crate) fn start_player_polling(&mut self, cx: &mut Context<Self>) {
@@ -27,7 +46,28 @@ impl VistoraView {
             let mut empty_polls: u32 = 0;
             let mut had_error_note = false;
             loop {
-                cx.background_executor().timer(PLAYER_POLL_INTERVAL).await;
+                let interval = this
+                    .update(cx, |view, _| {
+                        if !view.player_ctl.embedded_session_is_current(session) {
+                            return None;
+                        }
+                        let mini_visible = mini_player_should_show(
+                            view.player_ctl.backend.is_mounted(),
+                            view.page,
+                        );
+                        Some(player_poll_interval(
+                            view.player_ctl.ui.playing,
+                            view.player_ctl.chrome_phase,
+                            view.player_ctl.ui.chrome_progress,
+                            mini_visible,
+                        ))
+                    })
+                    .ok()
+                    .flatten();
+                let Some(interval) = interval else {
+                    break;
+                };
+                cx.background_executor().timer(interval).await;
                 let request = this
                     .update_in(cx, |view, _window, cx| {
                         if !view.player_ctl.embedded_session_is_current(session) {
@@ -134,6 +174,10 @@ impl VistoraView {
                 .playback_mode
                 .allows_fallback_offer(),
         );
+        if self.player_ctl.speed_hold.holding() {
+            self.player_ctl.ui.speed = HOLD_SPEED;
+            self.player_ctl.player_rate = HOLD_SPEED;
+        }
         self.player_ctl
             .clear_prefs_stage_after_snapshot(prefs_just_applied);
         if let AudioSeed::Applied(index) = self
@@ -208,5 +252,62 @@ impl VistoraView {
             }
         }
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn poll_interval_active_while_playing_with_visible_chrome_or_mini() {
+        assert_eq!(
+            player_poll_interval(true, ChromePhase::Visible, 1.0, false),
+            PLAYER_POLL_ACTIVE_INTERVAL,
+            "playing with visible Player chrome polls actively"
+        );
+        assert_eq!(
+            player_poll_interval(
+                true,
+                ChromePhase::Animating {
+                    from: 0.0,
+                    to: 1.0,
+                    started: std::time::Instant::now()
+                },
+                0.1,
+                false
+            ),
+            PLAYER_POLL_ACTIVE_INTERVAL,
+            "playing while chrome animates polls actively"
+        );
+        assert_eq!(
+            player_poll_interval(true, ChromePhase::Hidden, 0.5, false),
+            PLAYER_POLL_ACTIVE_INTERVAL,
+            "nonzero chrome progress counts as visible"
+        );
+        assert_eq!(
+            player_poll_interval(true, ChromePhase::Hidden, 0.0, true),
+            PLAYER_POLL_ACTIVE_INTERVAL,
+            "visible mini-player strip polls actively"
+        );
+    }
+
+    #[test]
+    fn poll_interval_idle_when_paused_or_chrome_hidden() {
+        assert_eq!(
+            player_poll_interval(false, ChromePhase::Visible, 1.0, true),
+            PLAYER_POLL_IDLE_INTERVAL,
+            "paused playback uses idle cadence"
+        );
+        assert_eq!(
+            player_poll_interval(true, ChromePhase::Hidden, 0.0, false),
+            PLAYER_POLL_IDLE_INTERVAL,
+            "playing with hidden chrome on the Player page uses idle cadence"
+        );
+        assert_eq!(
+            player_poll_interval(true, ChromePhase::Hidden, -0.1, false),
+            PLAYER_POLL_IDLE_INTERVAL,
+            "nonpositive chrome progress is hidden"
+        );
     }
 }

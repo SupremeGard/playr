@@ -7,7 +7,6 @@ actions!(
     [
         Quit,
         FocusPalette,
-        PlayerToggle,
         PlayerSeekBack,
         PlayerSeekForward,
         PlayerFullscreen,
@@ -44,16 +43,6 @@ pub fn bind_keys(cx: &mut gpui_kit::App) {
         KeyBinding::new(palette, FocusPalette, Some(PALETTE_CONTEXT)),
     ]);
     cx.bind_keys([
-        KeyBinding::new(
-            "space",
-            PlayerToggle,
-            Some(crate::pages::player::PLAYER_CONTEXT),
-        ),
-        KeyBinding::new(
-            "k",
-            PlayerToggle,
-            Some(crate::pages::player::PLAYER_CONTEXT),
-        ),
         KeyBinding::new(
             "left",
             PlayerSeekBack,

@@ -2,8 +2,10 @@ mod autoplay;
 mod chrome;
 mod fallback;
 mod fullscreen;
+mod osd;
 mod prefs;
 mod snapshot;
+mod speed_hold;
 mod state;
 
 use std::time::{Duration, Instant};
@@ -22,8 +24,15 @@ pub(crate) use autoplay::{
     loaded_series_for, should_autoplay_next_episode,
 };
 pub(crate) use chrome::ChromePhase;
+pub(crate) use osd::{
+    PlayerOsdState, PlayerOsdView, SeekRun, seek_total_label, speed_status_label,
+    subtitle_delay_label, subtitle_size_label, subtitle_toggle_label, volume_status_label,
+};
 pub(crate) use prefs::AudioSeed;
 pub(crate) use snapshot::SnapshotTracker;
+pub(crate) use speed_hold::{
+    HOLD_DELAY, HOLD_SPEED, HoldClick, HoldInput, HoldRelease, SPEED_HOLD_EPSILON, SpeedHold,
+};
 
 pub(crate) fn watched_secs_since(started_at: Option<Instant>, now: Instant) -> u64 {
     started_at
@@ -75,6 +84,10 @@ pub(crate) struct PlayerShellState {
     pub(crate) player_fullscreen: bool,
     pub(crate) fullscreen_set_at: Option<Instant>,
     pub(crate) chrome_phase: ChromePhase,
+    pub(crate) osd: PlayerOsdState,
+    pub(crate) seek_run: SeekRun,
+    pub(crate) seek_hover: Option<f32>,
+    pub(crate) speed_hold: SpeedHold,
     pub(crate) last_pointer_activity: Instant,
     pub(crate) last_page_key: String,
     pub(crate) last_mouse_pos: Option<gpui_kit::Point<gpui_kit::Pixels>>,

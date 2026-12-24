@@ -41,19 +41,6 @@ pub(crate) fn seek_controls_enabled(state: &PlayerUiState) -> bool {
     state.can_embed && duration_known(state.duration_secs)
 }
 
-/// Seek target `delta_secs` from `position_secs`, clamped to the media.
-pub(crate) fn seek_target(position_secs: f64, delta_secs: f64, duration_secs: f64) -> f64 {
-    if !duration_secs.is_finite() || duration_secs <= 0.0 {
-        return 0.0;
-    }
-    let position = if position_secs.is_finite() {
-        position_secs
-    } else {
-        0.0
-    };
-    (position + delta_secs).clamp(0.0, duration_secs)
-}
-
 /// Fraction of the track at window x `position_x`, given the track's
 /// `origin_x` and `width` (all in pixels). `None` when `width` is
 /// non-positive or any input is non-finite; clicks outside the track

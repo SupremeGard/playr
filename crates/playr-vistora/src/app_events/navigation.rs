@@ -35,6 +35,9 @@ impl VistoraView {
         if navigation_away_should_close_player(self.player_ctl.backend.is_mounted(), page) {
             self.close_player(cx);
         }
+        if self.page == Page::Player && page != Page::Player {
+            self.interrupt_player_speed_hold(cx);
+        }
         let page_changed = page != self.page;
         self.navigation.clear();
         if page_changed {

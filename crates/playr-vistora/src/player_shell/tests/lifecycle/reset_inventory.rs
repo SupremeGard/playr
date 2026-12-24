@@ -48,6 +48,14 @@ fn player_shell_state_reset_session_clears_owned_fields_and_preserves_excluded()
     state.player_fullscreen = true;
     state.fullscreen_set_at = Some(now);
     state.chrome_phase = super::ChromePhase::Hidden;
+    let speed_generation = state
+        .speed_hold
+        .press(super::HoldInput::Key("k".to_string()))
+        .expect("speed hold press");
+    assert!(
+        state.speed_hold.engage(speed_generation, 1.5),
+        "speed hold engaged"
+    );
     state.last_pointer_activity = now;
     state.last_page_key = "k".to_string();
     state.pending_fallback_position = Some(9.0);
@@ -145,6 +153,11 @@ fn player_shell_state_reset_session_clears_owned_fields_and_preserves_excluded()
         state.fullscreen_set_at,
         Some(now),
         "fullscreen_set_at preserved"
+    );
+    assert!(!state.speed_hold.is_active(), "speed hold cleared by reset");
+    assert!(
+        !state.speed_hold.holding(),
+        "engaged speed hold cleared by reset"
     );
     assert_eq!(
         state.chrome_phase,

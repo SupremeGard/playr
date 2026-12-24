@@ -9,7 +9,7 @@ use gpui_kit::{AnyElement, App, IntoElement, ParentElement as _, Styled as _, di
 use crate::state::player_ui_state::{BUFFERING_LABEL, PlayerCommand, PlayerUiState};
 
 use crate::pages::player::{MINI_VIDEO_HEIGHT, MINI_VIDEO_WIDTH, PlayerHandler, VideoBackdrop};
-use crate::pages::player_seek::seek_bar_with_id;
+use crate::pages::player_seek::{SeekHoverInput, seek_bar_with_id};
 use crate::pages::player_transport::{
     episodes_icon_button, next_episode_button, play_pause_button, prev_episode_button,
     seek_back_button, seek_forward_button, time_display_controls,
@@ -55,7 +55,13 @@ pub(crate) fn render_mini(inputs: MiniRenderInputs<'_>, cx: &mut App) -> impl In
                 .py_3()
                 .bg(cx.theme().secondary)
                 .child(mini_title_row(state, poster_path, &on_command, cx))
-                .child(seek_bar_with_id(state, &on_command, cx, "mini-seek-bar"))
+                .child(seek_bar_with_id(
+                    state,
+                    &on_command,
+                    cx,
+                    "mini-seek-bar",
+                    SeekHoverInput::Disabled,
+                ))
                 .child(mini_transport_row(state, &on_command, cx)),
         )
 }

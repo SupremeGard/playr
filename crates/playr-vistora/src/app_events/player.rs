@@ -1,14 +1,15 @@
 use std::time::Instant;
 
+use gpui_kit::component::WindowExt as _;
 use gpui_kit::{Context, Window};
 
 use super::super::app::VistoraView;
 use super::super::app_helpers::{PlayerKeyAction, chrome_visible, player_key_action};
 use super::super::navigation::{
     Page, PlayerBack, PlayerCycleSpeed, PlayerFullscreen, PlayerMute, PlayerNextEpisode,
-    PlayerPrevEpisode, PlayerSeekBack, PlayerSeekForward, PlayerToggle, PlayerVolumeDown,
-    PlayerVolumeUp, Quit,
+    PlayerPrevEpisode, PlayerSeekBack, PlayerSeekForward, PlayerVolumeDown, PlayerVolumeUp, Quit,
 };
+use super::super::player_shell::HoldInput;
 use super::super::state::player_ui_state::{PlayerCommand, percent_seek_target, volume_after_step};
 use super::navigation::TransitionFocus;
 
@@ -20,23 +21,13 @@ impl VistoraView {
         cx.quit();
     }
 
-    pub(crate) fn on_player_toggle(
-        &mut self,
-        _: &PlayerToggle,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.handle_player_command(PlayerCommand::TogglePlay, window, cx);
-    }
-
     pub(crate) fn on_player_seek_back(
         &mut self,
         _: &PlayerSeekBack,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let target = (self.player_ctl.ui.position_secs - 10.0).max(0.0);
-        self.handle_player_command(PlayerCommand::SeekTo(target), window, cx);
+        self.handle_player_command(PlayerCommand::SeekBy(-10.0), window, cx);
     }
 
     pub(crate) fn on_player_seek_forward(
@@ -45,11 +36,7 @@ impl VistoraView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let mut target = self.player_ctl.ui.position_secs + 10.0;
-        if self.player_ctl.ui.duration_secs > 0.0 {
-            target = target.min(self.player_ctl.ui.duration_secs);
-        }
-        self.handle_player_command(PlayerCommand::SeekTo(target), window, cx);
+        self.handle_player_command(PlayerCommand::SeekBy(10.0), window, cx);
     }
 
     pub(crate) fn on_player_fullscreen(
@@ -155,6 +142,62 @@ impl VistoraView {
         cx.stop_propagation();
     }
 
+    pub(crate) fn on_player_speed_hold_key_down(
+        &mut self,
+        event: &gpui_kit::KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let key = event.keystroke.key.as_str();
+        if !matches!(key, "space" | "k") {
+            return;
+        }
+        if self.page != Page::Player
+            || self.profiles_ctl.pin_locked()
+            || self.palette_ctl.palette.is_open()
+            || window.has_active_sheet(cx)
+        {
+            return;
+        }
+        let modifiers = event.keystroke.modifiers;
+        if modifiers.control || modifiers.alt || modifiers.platform || modifiers.shift {
+            return;
+        }
+        if !matches!(window.focused(cx), Some(handle) if handle == self.focus) {
+            return;
+        }
+        if self.player_ctl.speed_hold.holds_key(key)
+            || event.is_held
+            || self.player_ctl.speed_hold.is_active()
+        {
+            cx.stop_propagation();
+            return;
+        }
+        if self.speed_hold_allowed() {
+            let _ = self.press_player_speed_hold(HoldInput::Key(key.to_string()), cx);
+        } else {
+            self.player_ctl.speed_hold.swallow_key(key);
+            self.handle_player_command(PlayerCommand::TogglePlay, window, cx);
+        }
+        cx.stop_propagation();
+    }
+
+    pub(crate) fn on_player_speed_hold_key_up(
+        &mut self,
+        event: &gpui_kit::KeyUpEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let key = event.keystroke.key.as_str();
+        if !matches!(key, "space" | "k") || !self.player_ctl.speed_hold.holds_key(key) {
+            return;
+        }
+        let release = self.player_ctl.speed_hold.release_key(key);
+        cx.stop_propagation();
+        self.finish_player_speed_hold_release(release, window, cx);
+        cx.notify();
+    }
+
     pub(crate) fn set_player_fullscreen(&mut self, window: &Window, value: bool) {
         if value == self.player_ctl.player_fullscreen {
             return;
@@ -196,27 +239,50 @@ impl VistoraView {
         }
     }
 
-    pub(crate) fn sync_fullscreen_layout(&mut self, window: &Window) -> bool {
+    pub(crate) fn sync_fullscreen_layout(
+        &mut self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let window_active = window.is_window_active();
+        if self.window_was_active && !window_active && self.player_ctl.speed_hold.is_active() {
+            self.interrupt_player_speed_hold(cx);
+        }
+        self.window_was_active = window_active;
+        let reduce_motion = cx.reduce_motion();
+        let now = Instant::now();
         let on_player = matches!(self.page, Page::Player);
         if self.player_ctl.should_exit_fullscreen_off_page(on_player) {
             self.set_player_fullscreen(window, false);
         } else {
             self.player_ctl
-                .trust_window_exit(window.is_fullscreen(), Instant::now());
+                .trust_window_exit(window.is_fullscreen(), now);
         }
         if !on_player {
+            self.player_ctl.seek_hover = None;
             return false;
         }
         let fullscreen_player = self.player_ctl.player_fullscreen;
-        let desired = chrome_visible(
-            self.player_ctl.ui.can_embed,
-            self.player_ctl.last_pointer_activity.elapsed(),
-        );
-        self.player_ctl.ui.chrome_progress = self.player_ctl.sync_chrome(desired, Instant::now());
+        let idle = now.saturating_duration_since(self.player_ctl.last_pointer_activity);
+        let desired = chrome_visible(self.player_ctl.ui.can_embed, idle);
+        if reduce_motion {
+            self.player_ctl.sync_chrome_instant(desired);
+        } else {
+            self.player_ctl.ui.chrome_progress = self.player_ctl.sync_chrome(desired, now);
+        }
+        if self.player_ctl.ui.chrome_progress <= 0.0
+            || matches!(
+                self.player_ctl.chrome_phase,
+                super::super::player_shell::ChromePhase::Hidden
+            )
+        {
+            self.player_ctl.seek_hover = None;
+        }
         if matches!(
             self.player_ctl.chrome_phase,
             super::super::player_shell::ChromePhase::Animating { .. }
-        ) {
+        ) || self.player_ctl.osd.is_active(now)
+        {
             window.request_animation_frame();
         }
         fullscreen_player

@@ -415,6 +415,7 @@ impl VistoraView {
         self.player_ctl.player_subtitle_explicit = false;
         self.player_ctl.player_prefs_apply_stage = 0;
         self.player_ctl.player_audio_track_seed_pending = false;
+        self.player_ctl.speed_hold.clear();
         self.player_ctl.player_media = Some(media.clone());
         let subtitle_available = subtitle_track.is_some();
         let seeded = seeded_player_ui(

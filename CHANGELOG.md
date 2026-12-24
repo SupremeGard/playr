@@ -109,6 +109,19 @@ API breaks explicitly.
 
 ### Changed
 
+- VISTORA's embedded player now borrows Flick's player feel (behaviour only;
+  no Flick files copied): controls fade in over 120 ms and out over 100 ms
+  (instant under reduced motion), any player action wakes hidden controls
+  immediately, and volume/mute, speed, subtitle, audio-track, loop and
+  relative-seek actions show a temporary OSD pill. Rapid ±10 s arrows/buttons accumulate
+  within one second and report the signed movement, clamped at media bounds.
+  The seek track shows a knob and a timed time/chapter hover preview that flips
+  before the midpoint, and playback polls at 200 ms while playing with visible
+  chrome or mini-player (700 ms otherwise). Press-and-hold on Space/K or the
+  full play/pause button for 350 ms while playing below 2x plays at 2x until
+  release and restores the exact prior speed without toggling pause; quick taps
+  still toggle play/pause, presses while paused or already at 2x+ toggle
+  immediately, and choosing another speed during a hold keeps the chosen speed.
 - Moved VISTORA into the `crates/playr-vistora` workspace member
   (breaking): the package is `playr-vistora` (library crate
   `playr_vistora`, binary `vistora`), and owns the GPUI stack

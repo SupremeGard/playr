@@ -27,6 +27,7 @@ mod app_profiles;
 mod app_remux;
 mod app_render;
 mod components;
+mod motion;
 mod navigation;
 mod pages;
 mod persistence;

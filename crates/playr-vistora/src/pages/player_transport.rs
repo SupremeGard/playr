@@ -5,14 +5,14 @@ use gpui_kit::component::Disableable as _;
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::{
-    AnyElement, App, InteractiveElement as _, IntoElement, ParentElement as _, Styled as _,
-    TestSupportExt as _, div, rems,
+    AnyElement, App, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _,
+    Styled as _, TestSupportExt as _, div, rems,
 };
 
 use crate::state::player_ui_state::{
     OPEN_EXTERNAL_PLAYER_LABEL, PlayerCommand, PlayerUiState, SEEK_BACK_LABEL, SEEK_FORWARD_LABEL,
     clamp_volume, display_position_secs, duration_known, format_audio_track_label, format_clock,
-    format_speed_label, play_pause_label, seek_controls_enabled, seek_target,
+    format_speed_label, play_pause_label, seek_controls_enabled,
 };
 
 use crate::pages::player::{PlayerControlDensity, PlayerHandler};
@@ -101,7 +101,15 @@ pub(crate) fn play_pause_button(
 }
 
 fn full_play_pause_button(state: &PlayerUiState, on_command: &PlayerHandler) -> AnyElement {
+    let press_handler = on_command.clone();
+    let cancel_handler = on_command.clone();
     play_pause_button_builder("player-toggle-play", state, on_command)
+        .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+            press_handler(PlayerCommand::HoldSpeedPress, window, cx);
+        })
+        .on_mouse_up_out(MouseButton::Left, move |_, window, cx| {
+            cancel_handler(PlayerCommand::HoldSpeedCancel, window, cx);
+        })
         .w(rems(4.75))
         .into_any_element()
 }
@@ -112,7 +120,6 @@ pub(crate) fn seek_back_button(
     on_command: &PlayerHandler,
 ) -> AnyElement {
     let handler = on_command.clone();
-    let target = seek_target(state.position_secs, -10.0, state.duration_secs);
     Button::new(id)
         .ghost()
         .small()
@@ -120,7 +127,7 @@ pub(crate) fn seek_back_button(
         .accessibility_label(SEEK_BACK_LABEL)
         .disabled(!seek_controls_enabled(state))
         .on_click(move |_, window, cx| {
-            handler(PlayerCommand::SeekTo(target), window, cx);
+            handler(PlayerCommand::SeekBy(-10.0), window, cx);
         })
         .into_any_element()
 }
@@ -131,7 +138,6 @@ pub(crate) fn seek_forward_button(
     on_command: &PlayerHandler,
 ) -> AnyElement {
     let handler = on_command.clone();
-    let target = seek_target(state.position_secs, 10.0, state.duration_secs);
     Button::new(id)
         .ghost()
         .small()
@@ -139,7 +145,7 @@ pub(crate) fn seek_forward_button(
         .accessibility_label(SEEK_FORWARD_LABEL)
         .disabled(!seek_controls_enabled(state))
         .on_click(move |_, window, cx| {
-            handler(PlayerCommand::SeekTo(target), window, cx);
+            handler(PlayerCommand::SeekBy(10.0), window, cx);
         })
         .into_any_element()
 }

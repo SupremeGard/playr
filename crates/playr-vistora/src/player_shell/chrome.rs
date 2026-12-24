@@ -1,8 +1,8 @@
 use std::time::{Duration, Instant};
 
-use super::PlayerShellState;
+use crate::motion;
 
-pub(crate) const CHROME_ANIM: Duration = Duration::from_millis(220);
+use super::PlayerShellState;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum ChromePhase {
@@ -15,10 +15,20 @@ pub(crate) enum ChromePhase {
     },
 }
 
+const fn chrome_anim_duration(from: f32, to: f32) -> Duration {
+    if to > from {
+        motion::HUD_IN
+    } else {
+        motion::HUD_OUT
+    }
+}
+
 pub(crate) fn chrome_anim_progress(from: f32, to: f32, started: Instant, now: Instant) -> f32 {
-    let t = (now.duration_since(started).as_secs_f32() / CHROME_ANIM.as_secs_f32()).clamp(0.0, 1.0);
-    let eased = 1.0 - (1.0 - t) * (1.0 - t);
-    from + (to - from) * eased
+    let duration = chrome_anim_duration(from, to);
+    let elapsed = now.saturating_duration_since(started).as_secs_f32();
+    let t = (elapsed / duration.as_secs_f32()).clamp(0.0, 1.0);
+    let eased = motion::ease_out(t);
+    (from + (to - from) * eased).clamp(0.0, 1.0)
 }
 
 impl PlayerShellState {
@@ -29,7 +39,7 @@ impl PlayerShellState {
             ChromePhase::Hidden => (0.0, true),
             ChromePhase::Animating { from, to, started } => {
                 let progress = chrome_anim_progress(from, to, started, now);
-                let done = now.duration_since(started) >= CHROME_ANIM;
+                let done = now.saturating_duration_since(started) >= chrome_anim_duration(from, to);
                 (progress, done)
             }
         };
@@ -63,33 +73,65 @@ impl PlayerShellState {
         }
         current
     }
+
+    pub(crate) const fn sync_chrome_instant(&mut self, desired: bool) -> f32 {
+        if desired {
+            self.chrome_phase = ChromePhase::Visible;
+            self.ui.chrome_progress = 1.0;
+        } else {
+            self.chrome_phase = ChromePhase::Hidden;
+            self.ui.chrome_progress = 0.0;
+        }
+        self.ui.chrome_progress
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::super::player_shell_state_fixture;
     use super::*;
+
     #[test]
     fn chrome_animation_eases_between_endpoints() {
         let start = Instant::now();
-        assert_eq!(chrome_anim_progress(1.0, 0.0, start, start), 1.0);
-        assert_eq!(
-            chrome_anim_progress(1.0, 0.0, start, start + CHROME_ANIM),
-            0.0
-        );
-        assert_eq!(
-            chrome_anim_progress(1.0, 0.0, start, start + CHROME_ANIM * 4),
-            0.0
-        );
-        let mid = chrome_anim_progress(1.0, 0.0, start, start + CHROME_ANIM / 2);
-        assert!((mid - 0.25).abs() < 0.01, "easeOutQuad midpoint: {mid}");
         assert_eq!(chrome_anim_progress(0.0, 1.0, start, start), 0.0);
+        let show_mid = chrome_anim_progress(0.0, 1.0, start, start + motion::HUD_IN / 2);
+        assert!(
+            show_mid > 0.5 && show_mid < 1.0,
+            "show midpoint uses ease-out over HUD_IN: {show_mid}"
+        );
         assert_eq!(
-            chrome_anim_progress(0.0, 1.0, start, start + CHROME_ANIM),
+            chrome_anim_progress(0.0, 1.0, start, start + motion::HUD_IN),
             1.0
         );
-        let reversed = chrome_anim_progress(0.25, 1.0, start, start + CHROME_ANIM);
+        assert_eq!(
+            chrome_anim_progress(0.0, 1.0, start, start + motion::HUD_IN * 4),
+            1.0
+        );
+        assert_eq!(chrome_anim_progress(1.0, 0.0, start, start), 1.0);
+        let hide_mid = chrome_anim_progress(1.0, 0.0, start, start + motion::HUD_OUT / 2);
+        assert!(
+            hide_mid > 0.0 && hide_mid < 0.5,
+            "hide midpoint uses ease-out over HUD_OUT: {hide_mid}"
+        );
+        assert_eq!(
+            chrome_anim_progress(1.0, 0.0, start, start + motion::HUD_OUT),
+            0.0
+        );
+        assert_eq!(
+            chrome_anim_progress(1.0, 0.0, start, start + motion::HUD_OUT * 4),
+            0.0
+        );
+        let reversed = chrome_anim_progress(0.25, 1.0, start, start + motion::HUD_IN);
         assert_eq!(reversed, 1.0);
+    }
+
+    #[test]
+    fn chrome_animation_duration_depends_on_direction() {
+        assert_eq!(chrome_anim_duration(0.0, 1.0), motion::HUD_IN);
+        assert_eq!(chrome_anim_duration(0.4, 0.9), motion::HUD_IN);
+        assert_eq!(chrome_anim_duration(1.0, 0.0), motion::HUD_OUT);
+        assert_eq!(chrome_anim_duration(0.6, 0.2), motion::HUD_OUT);
     }
 
     #[test]
@@ -151,5 +193,18 @@ mod tests {
             super::ChromePhase::Hidden,
             "Hidden + undesired stays settled Hidden"
         );
+    }
+
+    #[test]
+    fn player_ctl_sync_chrome_instant_snaps_without_animating() {
+        let mut state = player_shell_state_fixture();
+        state.chrome_phase = super::ChromePhase::Hidden;
+        state.ui.chrome_progress = 0.0;
+        assert_eq!(state.sync_chrome_instant(true), 1.0);
+        assert_eq!(state.chrome_phase, super::ChromePhase::Visible);
+        assert_eq!(state.ui.chrome_progress, 1.0);
+        assert_eq!(state.sync_chrome_instant(false), 0.0);
+        assert_eq!(state.chrome_phase, super::ChromePhase::Hidden);
+        assert_eq!(state.ui.chrome_progress, 0.0);
     }
 }

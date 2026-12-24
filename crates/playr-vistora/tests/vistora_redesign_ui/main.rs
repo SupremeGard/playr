@@ -8,6 +8,7 @@ mod home;
 mod mock_http;
 mod movies;
 mod player_back;
+mod player_feel;
 mod player_fullscreen;
 mod player_search;
 mod search_latency;
@@ -72,6 +73,7 @@ fn vistora_redesign_shell_and_home(cx: &mut TestAppContext) {
     player_search::player_search_flow(cx, state.path(), library_seeded.path());
     player_back::player_back_flow(cx, state.path());
     player_fullscreen::player_fullscreen_flow(cx, state.path());
+    player_feel::player_feel_flow(cx, state.path());
 
     home::home_loading_and_empty_flow(cx, state.path());
     home::home_finished_flow(cx, state.path());

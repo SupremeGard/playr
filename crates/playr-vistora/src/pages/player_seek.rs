@@ -39,12 +39,30 @@ pub(crate) fn volume_icon(volume: f32, muted: bool) -> IconName {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum SeekHoverInput {
+    Disabled,
+    Preview(Option<f32>),
+}
+
+impl SeekHoverInput {
+    fn preview_fraction(self) -> Option<f32> {
+        match self {
+            Self::Preview(fraction) => fraction
+                .filter(|value| value.is_finite())
+                .map(|value| value.clamp(0.0, 1.0)),
+            Self::Disabled => None,
+        }
+    }
+}
+
 pub(crate) fn seek_bar(
     state: &PlayerUiState,
     on_command: &PlayerHandler,
+    hover: SeekHoverInput,
     cx: &mut App,
 ) -> impl IntoElement {
-    seek_bar_with_id(state, on_command, cx, "player-seek-bar")
+    seek_bar_with_id(state, on_command, cx, "player-seek-bar", hover)
 }
 
 pub(crate) fn seek_bar_with_id(
@@ -52,6 +70,7 @@ pub(crate) fn seek_bar_with_id(
     on_command: &PlayerHandler,
     cx: &mut App,
     bar_id: &'static str,
+    hover: SeekHoverInput,
 ) -> impl IntoElement {
     let seek_enabled = seek_controls_enabled(state);
     let fraction = if seek_enabled {
@@ -59,6 +78,8 @@ pub(crate) fn seek_bar_with_id(
     } else {
         display_fraction(state, None)
     };
+    let emit_hover = seek_enabled && matches!(hover, SeekHoverInput::Preview(_));
+    let hover_fraction = hover.preview_fraction();
     let bounds_slot: Rc<RefCell<Option<Bounds<Pixels>>>> = Rc::new(RefCell::new(None));
     let prepaint_slot = Rc::clone(&bounds_slot);
     let down_slot = Rc::clone(&bounds_slot);
@@ -82,10 +103,13 @@ pub(crate) fn seek_bar_with_id(
         .on_mouse_down(
             MouseButton::Left,
             move |event: &MouseDownEvent, window, cx| {
+                let frac = track_fraction(&down_slot, event.position.x);
+                if emit_hover && let Some(frac) = frac {
+                    down_handler(PlayerCommand::SeekHover(Some(frac)), window, cx);
+                }
                 if !seek_enabled {
                     return;
                 }
-                let frac = track_fraction(&down_slot, event.position.x);
                 down_handler(
                     PlayerCommand::SeekDrag(SeekDragEvent::Down(frac)),
                     window,
@@ -95,6 +119,9 @@ pub(crate) fn seek_bar_with_id(
         )
         .on_mouse_move(move |event: &MouseMoveEvent, window, cx| {
             if !event.dragging() {
+                if emit_hover && let Some(frac) = track_fraction(&move_slot, event.position.x) {
+                    move_handler(PlayerCommand::SeekHover(Some(frac)), window, cx);
+                }
                 move_handler(PlayerCommand::SeekDrag(SeekDragEvent::Cancel), window, cx);
                 return;
             }
@@ -120,17 +147,26 @@ pub(crate) fn seek_bar_with_id(
         )
         .on_hover(move |hovered: &bool, window, cx| {
             if !*hovered {
+                if emit_hover {
+                    hover_handler(PlayerCommand::SeekHover(None), window, cx);
+                }
                 hover_handler(PlayerCommand::SeekDrag(SeekDragEvent::Cancel), window, cx);
             }
         })
-        .child(seek_track(state, fraction, cx))
+        .child(seek_track(state, fraction, hover_fraction, cx))
 }
 
 #[expect(
     clippy::cast_possible_truncation,
     reason = "tick position is a relative-width fraction; precision is irrelevant"
 )]
-pub(crate) fn seek_track(state: &PlayerUiState, fraction: f32, cx: &mut App) -> impl IntoElement {
+pub(crate) fn seek_track(
+    state: &PlayerUiState,
+    fraction: f32,
+    hover: Option<f32>,
+    cx: &mut App,
+) -> impl IntoElement {
+    let display = fraction.clamp(0.0, 1.0);
     let mut track = div()
         .relative()
         .w_full()
@@ -143,7 +179,7 @@ pub(crate) fn seek_track(state: &PlayerUiState, fraction: f32, cx: &mut App) -> 
                 .left_0()
                 .top_0()
                 .h_full()
-                .w(relative(fraction))
+                .w(relative(display))
                 .rounded_full()
                 .bg(cx.theme().primary),
         );
@@ -162,6 +198,28 @@ pub(crate) fn seek_track(state: &PlayerUiState, fraction: f32, cx: &mut App) -> 
                 );
             }
         }
+        if let Some(hover) = hover.filter(|value| value.is_finite()) {
+            track = track.child(
+                div()
+                    .absolute()
+                    .left(relative(hover.clamp(0.0, 1.0)))
+                    .top_0()
+                    .h_full()
+                    .w(px(2.))
+                    .opacity(0.6)
+                    .bg(cx.theme().muted_foreground),
+            );
+        }
+        track = track.child(
+            div()
+                .absolute()
+                .left(relative(display))
+                .top(px(-2.))
+                .ml(px(-5.))
+                .size(px(10.))
+                .rounded_full()
+                .bg(cx.theme().primary),
+        );
     }
     track
 }

@@ -292,6 +292,11 @@ fn player_shell_state_present_not_embeddable_applies_sequence_and_bumps_generati
     state.player_prefs_apply_stage = 2;
     state.autoplay_consumed_generation = Some(5);
     state.last_esc_seq = 3;
+    let speed_generation = state
+        .speed_hold
+        .press(super::HoldInput::Key("k".to_string()))
+        .expect("speed hold press");
+    assert!(state.speed_hold.engage(speed_generation, 1.5));
     let (served, served_closed) = super::playback_service::ServeCloseHandle::tracked_for_test();
     state.served_player = Some(served);
     state.served_live_stats = Some(std::sync::Arc::new(std::sync::Mutex::new(None)));
@@ -336,6 +341,7 @@ fn player_shell_state_present_not_embeddable_applies_sequence_and_bumps_generati
         "subtitle lang cleared"
     );
     assert!(!state.player_subtitle_explicit, "subtitle explicit cleared");
+    assert!(!state.speed_hold.is_active(), "speed hold cleared");
     assert_eq!(state.player_prefs_apply_stage, 2, "prefs stage untouched");
     assert_eq!(
         state.autoplay_consumed_generation,

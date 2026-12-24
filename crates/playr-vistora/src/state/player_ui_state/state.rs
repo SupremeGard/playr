@@ -7,8 +7,12 @@ use super::{SeekDragEvent, SeekDragState, ab_marker_after_set};
 pub(crate) enum PlayerCommand {
     /// Play when paused, pause when playing.
     TogglePlay,
+    HoldSpeedPress,
+    HoldSpeedCancel,
     /// Seek to this absolute position, in seconds.
     SeekTo(f64),
+    SeekBy(f64),
+    SeekHover(Option<f32>),
     /// Seek-bar drag gesture: shell reduces against
     /// `PlayerUiState::seek_drag` at current duration; `Seek` outcome
     /// seeks, `Preview`/`None` only repaint.

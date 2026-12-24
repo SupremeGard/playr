@@ -128,6 +128,7 @@ impl VistoraView {
             navigation: NavigationHistory::new(),
             env_reduce_motion: env_sets_reduce_motion(var(REDUCE_MOTION_ENV).ok().as_deref()),
             root_underlay_active: false,
+            window_was_active: false,
             player_chrome_bounds: std::rc::Rc::new(std::cell::Cell::new(None)),
             _subscriptions: vec![
                 subscription,

@@ -10,7 +10,9 @@ use super::super::app::VistoraView;
 use super::super::app_helpers::{ProfileInputs, SettingsInputs};
 use super::super::components::states::LoadState;
 use super::super::player_backend::{PresentationMode, select_player_backend};
-use super::super::player_shell::{ChromePhase, PlayerShellState};
+use super::super::player_shell::{
+    ChromePhase, PlayerOsdState, PlayerShellState, SeekRun, SpeedHold,
+};
 use super::super::services::ProfileContext;
 use super::super::services::catalog_service::{CatalogFilters, ExploreSource, PagedCatalog};
 use super::super::services::command_palette::PaletteState;
@@ -234,6 +236,10 @@ impl VistoraView {
             player_fullscreen: false,
             fullscreen_set_at: None,
             chrome_phase: ChromePhase::Visible,
+            osd: PlayerOsdState::default(),
+            seek_run: SeekRun::default(),
+            seek_hover: None,
+            speed_hold: SpeedHold::default(),
             last_pointer_activity: Instant::now(),
             last_page_key: String::new(),
             last_mouse_pos: None,

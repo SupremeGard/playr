@@ -1542,7 +1542,7 @@ slot on Player and mini-player; its texture is removed when the entity drops.
   `SliderState` could replace the track without changing
   `PlayerCommand`.
 - Precise/volume controls are keyboard-focusable −10s/+10s `Button`s
-  (`SeekTo`) and volume buttons only (mute, −/+) (`SetVolume`).
+  (`SeekBy`) and volume buttons only (mute, −/+) (`SetVolume`).
 - The video area fills the full player page (windowed: below the title bar;
   fullscreen: the full viewport) using the theme `background` token (there is
   no black token, so the buffering label keeps contrast in both themes). The
@@ -1577,9 +1577,41 @@ slot on Player and mini-player; its texture is removed when the entity drops.
   (GPUI pointer moves and page-reported `idle` both refresh the
   activity instant; clicks refresh it too), and mini playback keeps
   normal 100% layout.
+- **Player feel (Flick-inspired; no Flick files copied).** Control chrome fades
+  in over 120 ms and out over 100 ms with the shared `motion.rs` cubic-bezier
+  ease-out, snapping instantly to Visible/Hidden under reduce motion. Any
+  non-hover player command wakes hidden controls immediately while pointer
+  moves keep the faded wake; `SeekHover` never wakes. Command feedback renders
+  in a 30 px status row above the seek track as a centered `player-osd` pill
+  (1200 ms lifetime, 120 ms fade-in, 160 ms fade-out, instant under reduce
+  motion) for volume/mute, speed, subtitles, audio track, loop points and
+  seeks. ±10 s arrows/buttons and key seeks accumulate through `SeekRun` across
+  repeats within one second, summing movement actually made at duration bounds
+  and showing the signed total (`+20 s`), with unknown duration clamping only
+  at zero. The seek track draws a 10 px knob at the display fraction and a
+  subtle hover marker while previewing; hovering or dragging shows a
+  fixed-width `player-seek-preview` bubble with `format_clock` time (plus the
+  chapter title at Regular density when one contains the time), positioned at
+  the fraction and flipped before the midpoint. Polling runs at 200 ms while
+  playing with visible/animating Player chrome or a visible mini strip, else
+  700 ms idle. Press-and-hold on Space/K or the full play/pause button for
+  350 ms while playing below 2x (`HOLD_DELAY`, `HOLD_SPEED` with 0.01 epsilon)
+  plays at 2x until release and restores the exact prior speed without toggling
+  pause; the 30 px status row shows a centered `player-speed-hold` pill
+  (`2x` with two Play icons, aria label `2x playback while held`) ahead of the
+  OSD and seek preview. Quick taps still toggle play/pause, presses while
+  paused or at 2x+
+  toggle immediately on key press, and choosing another speed during a hold
+  keeps the chosen speed (the pointer click is swallowed, the key-up clears the
+  spent state). Space/K are no longer `KeyBinding` entries; root keydown/keyup
+  listeners own them and stop propagation while a hold is active. Window
+  inactive, leaving the Player page, and session reset/teardown interrupt the
+  hold and restore; snapshot polls cannot overwrite the held 2x speed.
 - Shortcuts (#67): ↑/↓ volume, `</>` speed, `n`/`p` episodes, digits
   1–9 seek — wired in shell GPUI actions/digit keydown and the bridge
-  JS keydown (host-owned gestures deduped; see below). There is no
+  JS keydown (host-owned gestures deduped; see below). Space/K go through the
+  root keydown/keyup press-and-hold handlers instead of keybindings (a tap
+  still toggles play/pause). There is no
   `?` overlay: Windows lacks composition, so the native surface would
   occlude it there; player controls keep their accessible names without
   hover tooltip popups.

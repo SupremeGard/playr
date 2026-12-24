@@ -24,7 +24,7 @@ use seek::seek_target_for_fraction;
 pub(crate) use seek::{
     SeekDragEvent, SeekDragOutcome, clamp_volume, digit_seek_fraction, display_fraction,
     display_position_secs, duration_known, format_clock, percent_seek_target, reduce_seek_drag,
-    seek_controls_enabled, seek_fraction, seek_target, volume_after_step,
+    seek_controls_enabled, seek_fraction, volume_after_step,
 };
 pub use state::{ChapterUi, PlayerUiState, UpNextCard};
 pub(crate) use state::{PlayerCommand, up_next_label};
