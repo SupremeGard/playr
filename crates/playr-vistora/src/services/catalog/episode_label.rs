@@ -11,6 +11,15 @@ pub(crate) fn episode_label_for(season: Option<u32>, episode: Option<u32>) -> Op
     }
 }
 
+pub(crate) fn compact_episode_label(label: &str) -> String {
+    let trimmed = label.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let info = playr::backend::release::parse(trimmed);
+    episode_label_for(info.season, info.episode).unwrap_or_else(|| trimmed.to_string())
+}
+
 pub(crate) fn episode_coords(label: &str) -> Option<(u32, u32)> {
     let info = playr::backend::release::parse(label);
     Some((info.season?, info.episode?))
@@ -31,7 +40,9 @@ pub(crate) fn format_episode_line(label: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{episode_code, episode_coords, episode_label_for, format_episode_line};
+    use super::{
+        compact_episode_label, episode_code, episode_coords, episode_label_for, format_episode_line,
+    };
 
     #[test]
     fn episode_labels_parse_and_format_honestly() {
@@ -42,6 +53,14 @@ mod tests {
         assert_eq!(format_episode_line("S01"), "Season 1");
         assert_eq!(format_episode_line("Pilot"), "Pilot");
         assert_eq!(format_episode_line("  "), "");
+    }
+
+    #[test]
+    fn compact_episode_labels_keep_canonical_codes_and_fallbacks() {
+        assert_eq!(compact_episode_label("S03E02"), "S03E02");
+        assert_eq!(compact_episode_label("S01"), "S01");
+        assert_eq!(compact_episode_label("Pilot"), "Pilot");
+        assert_eq!(compact_episode_label("  "), "");
     }
 
     #[test]

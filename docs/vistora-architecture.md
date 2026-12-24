@@ -828,8 +828,10 @@ are untouched.
   rating or quality pill (only when known), `New` badge, bottom-edge progress
   when known, hover accent border + brighten + centered decorative play
   overlay, always-visible accessible watchlist bookmark and optional quick
-  play button, caption title + honest subline (resume → episode → year/genre
-  → unavailable). The card itself is a focusable Button-role surface with
+  play button, compact episode code above the overlay title when known,
+  caption title + honest subline (episode and resume → year/genre →
+  unavailable), and an accessible card/play label that includes the episode
+  code. The card itself is a focusable Button-role surface with
   focus ring and Enter/Space activation. `components/episode_card.rs`: 16:9
   landscape card with progress, watchlist/quick-play controls, season/episode
   subline and the same keyboard-open behavior. `components/poster_row.rs`:

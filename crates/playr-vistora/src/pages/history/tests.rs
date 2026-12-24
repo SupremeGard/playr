@@ -1,3 +1,4 @@
+use super::featured::featured_meta;
 use super::*;
 
 fn item(position: Option<u64>, completed: Option<bool>, kind: &str) -> HistoryItem {
@@ -20,6 +21,24 @@ fn item(position: Option<u64>, completed: Option<bool>, kind: &str) -> HistoryIt
 fn tracked_entries_sublabel_pluralizes() {
     assert_eq!(tracked_entries_sub(1), "Across 1 tracked entry");
     assert_eq!(tracked_entries_sub(3), "Across 3 tracked entries");
+}
+
+#[test]
+fn featured_meta_shows_compact_episode_code_before_year_and_genres() {
+    let media = MediaRef {
+        title: "The O.C.".to_string(),
+        episode_label: Some("S01E02".to_string()),
+        year: Some(2003),
+        genres: vec!["Drama".to_string()],
+        ..MediaRef::default()
+    };
+    assert_eq!(featured_meta(&media), ["S01E02", "2003", "Drama"]);
+    let movie = MediaRef {
+        title: "Harbor Light".to_string(),
+        year: Some(2024),
+        ..MediaRef::default()
+    };
+    assert_eq!(featured_meta(&movie), ["2024"]);
 }
 
 #[test]

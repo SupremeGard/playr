@@ -9,6 +9,12 @@ API breaks explicitly.
 
 ### Fixed
 
+- Continue Watching and other VISTORA poster cards now show the episode code
+  (for example `S01E01`) above the series title on the artwork and ahead of
+  the resume time in the subline, with matching accessible labels. Series
+  episodes are distinguishable at a glance instead of repeating only the
+  series name; the Continue Watching featured panel also includes the
+  episode code in its metadata.
 - VISTORA's embedded player now fits the `<video>` element to the actual
   WebView/player slot with `object-fit: contain`, removing the fixed
   full-viewport `wx-fs-fill` sizing that extended behind the reserved

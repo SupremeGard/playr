@@ -45,6 +45,7 @@ impl HomeHarness {
             episode_label: Some("S01E02".to_string()),
             resume_position_secs: Some(60),
             progress: Some(60.0 / 3600.0),
+            play_target: Some("Second Show".to_string()),
             ..media("Second Show", &["Drama"])
         };
         let episode = MediaRef {
@@ -67,11 +68,11 @@ impl HomeHarness {
                     eyebrow: "Continue watching".to_string(),
                 },
                 HeroSlide {
-                    media: second,
+                    media: second.clone(),
                     eyebrow: "Continue watching".to_string(),
                 },
             ],
-            continue_items: vec![first],
+            continue_items: vec![first, second],
             recommended_items: Vec::new(),
             recently_added_movies: vec![media("Movie", &["Drama"])],
             recently_added_episodes: vec![episode],
@@ -153,6 +154,11 @@ fn home_hero_rotation_and_card_actions_reach_real_handlers(cx: &mut gpui_kit::Te
     cx.run_until_parked();
     cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
+        assert_eq!(
+            window.find("poster-card-cand-Second Show").label(),
+            Some("Open Second Show · S01E02"),
+            "continue-watching episode cards include the episode code"
+        );
         for id in [
             "hero-play",
             "hero-details",

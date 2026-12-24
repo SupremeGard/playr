@@ -13,7 +13,9 @@ use super::artwork::{
     hover_play_overlay, new_badge, rating_or_quality_pill, render_progress,
 };
 use super::buttons::{card_focus_handle, quick_play_button, watchlist_button};
-use super::labels::{OpenHandler, PlayHandler, WatchlistHandler, card_subline};
+use super::labels::{
+    OpenHandler, PlayHandler, WatchlistHandler, card_subline, card_title_with_episode,
+};
 use crate::services::MediaRef;
 use crate::state::ui_copy::open_aria_label;
 use crate::theme::RADIUS_CARD_REMS;
@@ -172,7 +174,7 @@ impl RenderOnce for PosterCard {
             .track_focus(&focus_handle)
             .tab_index(0)
             .role(Role::Button)
-            .aria_label(open_aria_label(&self.media.title))
+            .aria_label(open_aria_label(&card_title_with_episode(&self.media)))
             .when(focus_visible, |this| this.focus_ring_style(window, cx))
             .w(rems(self.width_rems))
             .flex_shrink_0()

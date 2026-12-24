@@ -84,7 +84,7 @@ fn local_tv_flow(
         scroll_until_visible(window, cx, &card);
         assert_eq!(
             element_label(window, &card).as_deref(),
-            Some("Open Signal Lost")
+            Some("Open Signal Lost · S01E01")
         );
         window.click(card.clone(), cx);
         window.render_frame(cx);

@@ -85,20 +85,16 @@ fn assert_heading_and_primary_controls(window: &Window) {
 }
 
 fn assert_seeded_cards(window: &mut Window, cx: &mut App, library_dir: &Path) {
-    for (file, title) in [
-        (seed::MOVIES_HARBOR_FILE, "Harbor Light"),
-        (seed::MOVIES_COZY_FILE, "Cozy Film"),
-        (seed::MOVIES_OLD_FILE, "Old Thriller"),
-        (seed::MOVIES_EPISODE_FILE, "Signal Lost"),
+    for (file, expected) in [
+        (seed::MOVIES_HARBOR_FILE, "Open Harbor Light"),
+        (seed::MOVIES_COZY_FILE, "Open Cozy Film"),
+        (seed::MOVIES_OLD_FILE, "Open Old Thriller"),
+        (seed::MOVIES_EPISODE_FILE, "Open Signal Lost · S01E01"),
     ] {
         let card = seed_card_id(library_dir, file);
         scroll_until_visible(window, cx, &card);
         assert_id_visible(window, &card, "seeded library card");
-        let expected = format!("Open {title}");
-        assert_eq!(
-            element_label(window, &card).as_deref(),
-            Some(expected.as_str())
-        );
+        assert_eq!(element_label(window, &card).as_deref(), Some(expected));
     }
     let harbor = seed::media_path(library_dir, seed::MOVIES_HARBOR_FILE);
     let new_badge = format!("poster-new-{harbor}");

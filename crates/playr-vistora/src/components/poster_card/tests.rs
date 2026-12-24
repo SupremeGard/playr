@@ -1,21 +1,25 @@
+use super::labels::card_title_with_episode;
 use super::{
     card_subline, episode_resume_label, format_runtime_secs, media_from_title, play_button_label,
 };
 use crate::services::MediaRef;
 
 #[test]
-fn card_subline_prefers_resume_then_episode_then_year_genre() {
+fn card_subline_shows_episode_code_before_resume_then_year_genre() {
     let mut media = MediaRef {
+        title: "The O.C.".to_string(),
         year: Some(2014),
         genres: vec!["Comedy".to_string(), "Drama".to_string()],
         episode_label: Some("S03E02".to_string()),
         resume_position_secs: Some(546),
         ..MediaRef::default()
     };
-    assert_eq!(card_subline(&media), "Resume at 09:06");
+    assert_eq!(card_subline(&media), "S03E02 · Resume at 09:06");
+    assert_eq!(card_title_with_episode(&media), "The O.C. · S03E02");
     media.resume_position_secs = Some(3);
-    assert_eq!(card_subline(&media), "Season 3 · Episode 2");
+    assert_eq!(card_subline(&media), "S03E02");
     media.episode_label = None;
+    assert_eq!(card_title_with_episode(&media), "The O.C.");
     assert_eq!(card_subline(&media), "2014 · Comedy");
     media.genres.clear();
     assert_eq!(card_subline(&media), "2014");

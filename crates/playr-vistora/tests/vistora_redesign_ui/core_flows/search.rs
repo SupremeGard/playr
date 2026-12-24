@@ -378,7 +378,7 @@ fn assert_remote_ready_search_page(
         assert_id_visible(window, &card_id, "The O.C. poster card on the Search page");
         assert_eq!(
             element_label(window, &card_id).as_deref(),
-            Some("Open The O.C.")
+            Some("Open The O.C. · S01")
         );
         assert_id_absent(
             window,

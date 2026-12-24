@@ -3,7 +3,7 @@ use std::rc::Rc;
 use gpui_kit::{App, Window};
 
 use crate::services::MediaRef;
-use crate::services::episode_label::format_episode_line;
+use crate::services::episode_label::compact_episode_label;
 use crate::services::history_service::is_resumable_position;
 use crate::state::ui_copy::resume_at_label;
 
@@ -27,23 +27,41 @@ pub(crate) fn play_button_label(position: Option<u64>) -> String {
     }
 }
 
+pub(crate) fn card_title_with_episode(media: &MediaRef) -> String {
+    media
+        .episode_label
+        .as_deref()
+        .map(compact_episode_label)
+        .filter(|label| !label.is_empty())
+        .map_or_else(
+            || media.title.clone(),
+            |episode| format!("{} · {episode}", media.title),
+        )
+}
+
 pub(crate) fn card_subline(media: &MediaRef) -> String {
-    let mut line = episode_resume_label(media.resume_position_secs);
-    if line.is_empty()
-        && let Some(label) = media.episode_label.as_deref()
+    let mut parts: Vec<String> = Vec::new();
+    if let Some(episode) = media
+        .episode_label
+        .as_deref()
+        .map(compact_episode_label)
+        .filter(|label| !label.is_empty())
     {
-        line = format_episode_line(label);
+        parts.push(episode);
     }
-    if line.is_empty() {
-        let mut parts: Vec<String> = Vec::new();
+    let resume = episode_resume_label(media.resume_position_secs);
+    if !resume.is_empty() {
+        parts.push(resume);
+    }
+    if parts.is_empty() {
         if let Some(year) = media.year {
             parts.push(year.to_string());
         }
         if let Some(genre) = media.genres.first() {
             parts.push(genre.clone());
         }
-        line = parts.join(" · ");
     }
+    let line = parts.join(" · ");
     if media.available {
         line
     } else if line.is_empty() {

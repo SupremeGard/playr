@@ -13,6 +13,7 @@ use gpui_kit::{
 
 use super::{ARTWORK_SCRIM_ALPHA, HOVER_BRIGHTEN_ALPHA, OVERLAY_BACKDROP_ALPHA};
 use crate::services::MediaRef;
+use crate::services::episode_label::compact_episode_label;
 use crate::state::ui_copy::quality_text;
 use crate::theme::{FONT_DISPLAY, RADIUS_PILL_REMS};
 
@@ -98,6 +99,33 @@ pub(crate) fn artwork_scrim(height_fraction: f32, cx: &App) -> AnyElement {
 
 pub(super) fn artwork_title(media: &MediaRef, width_rems: f32, cx: &mut App) -> AnyElement {
     let title_size_rems = (width_rems / 8.0).clamp(1.0, 1.5);
+    let mut title = v_flex().items_start().gap(rems(0.125));
+    if let Some(episode) = media
+        .episode_label
+        .as_deref()
+        .map(compact_episode_label)
+        .filter(|label| !label.is_empty())
+    {
+        title = title.child(
+            div()
+                .text_size(rems(0.8125))
+                .font_semibold()
+                .line_height(relative(1.0))
+                .text_color(cx.theme().primary)
+                .child(episode),
+        );
+    }
+    title = title.child(
+        div()
+            .font_family(FONT_DISPLAY)
+            .text_size(rems(title_size_rems))
+            .font_bold()
+            .line_height(relative(1.0))
+            .line_clamp(3)
+            .overflow_hidden()
+            .text_color(cx.theme().foreground)
+            .child(media.title.clone()),
+    );
     div()
         .absolute()
         .left_0()
@@ -108,17 +136,7 @@ pub(super) fn artwork_title(media: &MediaRef, width_rems: f32, cx: &mut App) -> 
         .justify_end()
         .px(rems(0.75))
         .pb(rems(2.75))
-        .child(
-            div()
-                .font_family(FONT_DISPLAY)
-                .text_size(rems(title_size_rems))
-                .font_bold()
-                .line_height(relative(1.0))
-                .line_clamp(3)
-                .overflow_hidden()
-                .text_color(cx.theme().foreground)
-                .child(media.title.clone()),
-        )
+        .child(title)
         .into_any_element()
 }
 

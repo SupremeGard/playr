@@ -4,6 +4,7 @@ use crate::components::poster_card::{
     play_button_label,
 };
 use crate::services::display_title::clean_stored_display_title;
+use crate::services::episode_label::compact_episode_label;
 use crate::services::history_service::{
     HistoryItem, hero_match, progress_fraction, resumable_position_secs,
 };
@@ -34,8 +35,16 @@ pub(super) fn enriched_media(item: &HistoryItem, pool: &[&MediaRef]) -> MediaRef
     media
 }
 
-fn featured_meta(media: &MediaRef) -> Vec<String> {
+pub(super) fn featured_meta(media: &MediaRef) -> Vec<String> {
     let mut meta = Vec::new();
+    if let Some(episode) = media
+        .episode_label
+        .as_deref()
+        .map(compact_episode_label)
+        .filter(|label| !label.is_empty())
+    {
+        meta.push(episode);
+    }
     if let Some(year) = media.year {
         meta.push(year.to_string());
     }

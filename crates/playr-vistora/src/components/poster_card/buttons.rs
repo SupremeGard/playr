@@ -5,7 +5,7 @@ use gpui_kit::component::{ActiveTheme as _, ThemeStyled as _};
 use gpui_kit::{AnyElement, App, IntoElement, ParentElement as _, Styled as _, Window, div, rems};
 
 use super::OVERLAY_BACKDROP_ALPHA;
-use super::labels::{PlayHandler, WatchlistHandler};
+use super::labels::{PlayHandler, WatchlistHandler, card_title_with_episode};
 use crate::services::MediaRef;
 use crate::state::ui_copy::{
     PLAY_TOOLTIP, play_aria_label, watchlist_toggle_icon, watchlist_toggle_label,
@@ -70,7 +70,7 @@ pub(crate) fn quick_play_button(
     cx: &mut App,
 ) -> AnyElement {
     let play_media = media.clone();
-    let label = play_aria_label(&media.title);
+    let label = play_aria_label(&card_title_with_episode(media));
     div()
         .absolute()
         .bottom(rems(0.5))

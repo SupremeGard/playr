@@ -93,6 +93,7 @@ fn continue_watching_excludes_completed_and_keeps_episodes() {
         in_progress_item("Untouched", None, Some(600)),
         HistoryItem {
             kind: MediaKind::Episode,
+            episode_label: Some("S01E03".to_string()),
             ..history_item("Started Episode")
         },
     ];
@@ -103,6 +104,8 @@ fn continue_watching_excludes_completed_and_keeps_episodes() {
     assert_eq!(items[0].resume_position_secs, Some(60));
     assert_eq!(items[1].progress, None);
     assert_eq!(items[1].resume_position_secs, None);
+    assert_eq!(items[1].episode_label.as_deref(), Some("S01E03"));
+    assert_eq!(items[1].kind, MediaKind::Episode);
 }
 
 #[test]
