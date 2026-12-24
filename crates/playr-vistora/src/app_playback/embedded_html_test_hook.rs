@@ -99,6 +99,28 @@ impl VistoraView {
         self.library_ctl.set_duplicate_hash_playback_blocked(true);
     }
 
+    /// UI-test seam: seed a live series episode session with episode controls.
+    pub fn test_seed_live_series_session_state(
+        &mut self,
+        title: &str,
+        episode_label: &str,
+        position_secs: f64,
+    ) {
+        self.test_seed_live_embedded_session_state(title, position_secs);
+        self.player_ctl.ui.episode_label = Some(episode_label.to_string());
+        self.player_ctl.ui.has_prev_episode = true;
+        self.player_ctl.ui.has_next_episode = true;
+        if let Some(media) = &mut self.player_ctl.player_media {
+            media.kind = MediaKind::Episode;
+            media.episode_label = Some(episode_label.to_string());
+        }
+    }
+
+    /// UI-test seam: set whether the live Player reports active playback.
+    pub const fn test_set_live_player_playing(&mut self, playing: bool) {
+        self.player_ctl.ui.playing = playing;
+    }
+
     /// UI-test seam: put live Player chrome mid-fade at `progress`.
     pub fn test_set_live_player_chrome_mid_fade(&mut self, progress: f32) {
         let now = std::time::Instant::now();

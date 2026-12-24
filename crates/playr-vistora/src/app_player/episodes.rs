@@ -2,12 +2,11 @@ use std::rc::Rc;
 use std::time::Instant;
 
 use gpui_kit::component::WindowExt as _;
-use gpui_kit::{AppContext as _, Context, ParentElement as _, Window};
+use gpui_kit::{AppContext as _, Context, ParentElement as _, Styled as _, Window, div, relative};
 
 use super::super::app::VistoraView;
 use super::super::pages::player_episodes::{
     EpisodeCloseHandler, EpisodePlayHandler, PlayerEpisodesInit, PlayerEpisodesSheet,
-    episode_sheet_width,
 };
 use super::super::player_shell::{
     AutoplayAttempt, UpNextArm, autoplay_episode_coords, autoplay_generation_consumed,
@@ -49,12 +48,13 @@ impl VistoraView {
             close: close.clone(),
         };
         let sheet = cx.new(|cx| PlayerEpisodesSheet::new(init, cx));
-        let width = episode_sheet_width(window.viewport_size().width.as_f32());
         window.open_sheet(cx, move |sheet_builder, _window, _cx| {
             let on_close = close.clone();
             sheet_builder
-                .title("Episodes")
-                .size(width)
+                .title(div())
+                .size(relative(1.0))
+                .resizable(false)
+                .p_0()
                 .child(sheet.clone())
                 .on_close(move |_event, window, cx| on_close(window, cx))
         });

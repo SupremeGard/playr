@@ -1528,7 +1528,11 @@ slot on Player and mini-player; its texture is removed when the entity drops.
   a GPUI overlay window. `PlayerChromePlacement::Overlay` (native
   DirectMedia) places the bar over the video in the GPUI scene. The bar
   keeps its natural height while chrome changes opacity, and the
-  right-side controls form one non-wrapping cluster. Chrome
+  right-side controls form one non-wrapping cluster. Loading and playing
+  states share the same controller layout: the play/pause button and time
+  slot have fixed widths and compact spacing is shared, so wrapping, bar
+  height, and control positions do not shift when playback metadata
+  arrives. Chrome
   auto-hides after `CHROME_IDLE_HIDE` idle seconds on the Player page
   (GPUI pointer moves and page-reported `idle` both refresh the
   activity instant; clicks refresh it too), and mini playback keeps
@@ -1547,27 +1551,29 @@ slot on Player and mini-player; its texture is removed when the entity drops.
   label is present; the mini-player transport reuses the compact prev/next
   buttons and adds an icon-only Episodes button. The `p`/`n` bindings, Up
   Next countdown/autoplay, and verified-neighbour rules are unchanged.
-- Episodes sheet (`pages/player_episodes.rs`): the chip opens a native
-  GPUI Kit `Sheet` titled "Episodes" at 26rem wide (82% below 760px) with
-  the show title and `SxxExx · N of M watched` subtitle, a small segmented
-  `TabBar` (`player-episodes-seasons`) when multiple seasons exist (single
-  season heading otherwise), and full-width click-to-play rows
-  (`player-episode-{season}-{episode}`) showing title/code/runtime with
-  persistent selected state for the current row, Play/"Playing" and
-  Check/"Watched" status text, plus loading, error with
+- Episodes sheet (`pages/player_episodes.rs`): the chip opens a full-window
+  native GPUI Kit `Sheet` (`size(relative(1.0))`, non-resizable, `p_0`) whose
+  presentation surface is temporarily hidden and restored on close so cards
+  render above video without interrupting playback. The content has a display
+  header with the show title and `SxxExx · N of M watched` subtitle, wrapping
+  season chips (`player-episode-season-{season}`, `Role::Tab`) when multiple
+  seasons exist (a single season heading otherwise), an episode-count summary
+  (`player-episodes-season-summary`), and a responsive episode-card grid
+  (`player-episodes-list`, two columns at 900px and wider, one below).
+  Click-to-play cards (`player-episode-{season}-{episode}`) show 16:9
+  cached/fetched thumbnail artwork with a code fallback, title,
+  code/runtime, an accent border and Playing badge for the current episode,
+  and Watched status for watched episodes, plus loading, error with
   `player-episodes-retry`, and empty states. Preloaded Details series open
   ready; otherwise the sheet loads watched episodes with lightweight
-  metadata and falls back to a synthesized local-library series.
-  `episode_service::playable_episode_media` resolves row playback (local
-  file, metadata target, then pack/title ref). Clicking a non-current row
-  plays in place and closes the sheet; the current row just closes it.
-  The sheet spans the full window (`sheet.margin_top = 0`) and temporarily
-  hides the player's presentation surface (`PlayerBackend::sync_presentation_visible`
-  for the WebView composition surface and the existing native-underlay
-  visibility gate), restoring it on close so the panel renders above video
-  without interrupting playback. While the sheet is open, Escape closes only
-  the sheet (preserving the player and fullscreen state) and other player
-  commands are ignored.
+  metadata, prefetches missing artwork off-thread, and falls back to a
+  synthesized local-library series. `episode_service::playable_episode_media`
+  resolves row playback (local file, metadata target, then pack/title ref).
+  Clicking a non-current card plays in place and closes the sheet; the
+  current card just closes it. The full-window sheet uses `sheet.margin_top = 0`
+  and hides both the WebView composition surface and native-underlay video
+  while open. Escape closes only the sheet (preserving the player and
+  fullscreen state) and other player commands are ignored.
 - Keyboard layering: the root context is palette-while-open, else
   `PLAYER_CONTEXT` on this page. Esc (`PlayerCommand::Escape` via
   `PlayerBack`) dismisses Up-Next, else exits fullscreen only, never

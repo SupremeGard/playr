@@ -8,7 +8,7 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 
 use gpui_kit::{
     AnyElement, App, InteractiveElement as _, IntoElement, ParentElement as _,
-    StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, div, px, rgb,
+    StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, div, px, rems, rgb,
 };
 
 use crate::state::player_ui_state::{
@@ -214,12 +214,17 @@ pub(crate) fn chapter_list(
 pub(crate) fn loop_controls(
     state: &PlayerUiState,
     on_command: &PlayerHandler,
+    control_density: PlayerControlDensity,
     cx: &mut App,
 ) -> Vec<AnyElement> {
     let transport_enabled = state.can_embed;
     let set_a_handler = on_command.clone();
     let set_b_handler = on_command.clone();
     let clear_handler = on_command.clone();
+    let clear_label = match control_density {
+        PlayerControlDensity::Compact => "CLEAR",
+        PlayerControlDensity::Regular => "CLEAR LOOP",
+    };
     let mut controls = vec![
         Button::new("player-loop-set-a")
             .ghost()
@@ -261,7 +266,8 @@ pub(crate) fn loop_controls(
         Button::new("player-loop-clear")
             .ghost()
             .small()
-            .label("CLEAR LOOP")
+            .label(clear_label)
+            .accessibility_label("CLEAR LOOP")
             .tooltip("Clear the A–B loop points")
             .disabled(!transport_enabled || (state.loop_a.is_none() && state.loop_b.is_none()))
             .on_click(move |_, window, cx| {
@@ -278,9 +284,13 @@ pub(crate) fn control_bar(
     control_density: PlayerControlDensity,
     cx: &mut App,
 ) -> impl IntoElement + gpui_kit::Styled {
+    let horizontal_padding = match control_density {
+        PlayerControlDensity::Compact => rems(0.75),
+        PlayerControlDensity::Regular => rems(1.0),
+    };
     let mut bar = v_flex()
         .gap_2()
-        .px_4()
+        .px(horizontal_padding)
         .py_3()
         .bg(rgb(PLAYER_BAR_SCRIM))
         .border_t_1()
@@ -300,13 +310,14 @@ pub(crate) fn control_bar(
     bar.child(
         h_flex()
             .items_center()
-            .gap_2()
+            .gap_x_0p5()
+            .gap_y_2()
             .flex_wrap()
-            .children(transport_controls(state, on_command, cx))
+            .children(transport_controls(state, on_command, control_density, cx))
             .children(subtitle_controls(state, on_command, cx))
             .children(playback_controls(state, on_command, cx))
             .children(chapter_controls(state, on_command, cx))
-            .children(loop_controls(state, on_command, cx))
+            .children(loop_controls(state, on_command, control_density, cx))
             .child(right_controls(state, on_command, control_density, cx)),
     )
     .id("player-control-bar")

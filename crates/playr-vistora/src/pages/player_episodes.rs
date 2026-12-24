@@ -1,30 +1,34 @@
+use std::collections::HashMap;
+use std::path::PathBuf;
 use std::rc::Rc;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::base::{StyledExt as _, h_flex, v_flex};
-use gpui_kit::component::ActiveTheme as _;
-use gpui_kit::component::Icon;
-use gpui_kit::component::Selectable as _;
-use gpui_kit::component::Sizable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::tab::{Tab, TabBar};
+use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, ThemeStyled as _};
 use gpui_kit::{
-    AnyElement, App, AppContext as _, ClickEvent, Context, DefiniteLength, Hsla,
-    InteractiveElement as _, IntoElement, ParentElement as _, Render, Role,
-    StatefulInteractiveElement as _, Styled as _, Task, TestSupportExt as _, Window, div, relative,
-    rems,
+    AnyElement, App, AppContext as _, ClickEvent, Context, Hsla, InteractiveElement as _,
+    IntoElement, ParentElement as _, Render, Role, StatefulInteractiveElement as _, Styled as _,
+    Task, TestSupportExt as _, Window, div, px, relative, rems,
 };
 
-use super::super::components::poster_card::format_runtime_secs;
+use super::super::components::controls::chip;
+use super::super::components::poster_card::{artwork_layer, format_runtime_secs};
 use super::super::components::states::{empty_state, error_state, loading_state};
 use super::super::services::episode_label::episode_code;
 use super::super::services::episode_service::{
     self, EpisodeView, SeriesEpisodes, local_episode_series, playable_episode_media,
 };
-use super::super::services::history_service;
 use super::super::services::library_service::LocalEpisodeMap;
-use super::super::services::{MediaRef, ProfileContext};
-use super::super::theme::{FONT_DISPLAY, NARROW_BREAKPOINT_PX};
+use super::super::services::{MediaRef, ProfileContext, artwork_service, history_service};
+use super::super::theme::{
+    FONT_DISPLAY, NARROW_BREAKPOINT_PX, RADIUS_CARD_REMS, RADIUS_PILL_REMS, REM_BASE_PX,
+    TABLET_BREAKPOINT_PX, page_padding_rems,
+};
+
+const EPISODE_CARD_PADDING_REMS: f32 = 0.75;
+const EPISODE_THUMB_ASPECT: f32 = 9.0 / 16.0;
+const EPISODES_MAX_WIDTH_REMS: f32 = 96.0;
 
 enum EpisodesLoad {
     Loading,
@@ -52,6 +56,7 @@ pub(crate) struct PlayerEpisodesSheet {
     load_state: EpisodesLoad,
     local_episodes: Option<LocalEpisodeMap>,
     profile_ctx: Option<ProfileContext>,
+    thumbnails: HashMap<(u32, u32), PathBuf>,
     play: EpisodePlayHandler,
     close: EpisodeCloseHandler,
     load_task: Option<Task<()>>,
@@ -77,11 +82,20 @@ pub(crate) fn initial_season(series: &SeriesEpisodes, current_season: u32) -> u3
 }
 
 #[must_use]
-pub(crate) fn episode_sheet_width(viewport_width_px: f32) -> DefiniteLength {
-    if viewport_width_px >= NARROW_BREAKPOINT_PX {
-        rems(26.0).into()
+pub(crate) const fn episode_grid_columns(viewport_width_px: f32) -> usize {
+    if viewport_width_px >= 900.0 { 2 } else { 1 }
+}
+
+#[must_use]
+pub(crate) const fn episode_thumb_width_rems(viewport_width_px: f32) -> f32 {
+    if viewport_width_px >= TABLET_BREAKPOINT_PX {
+        14.0
+    } else if viewport_width_px >= 900.0 {
+        11.5
+    } else if viewport_width_px >= NARROW_BREAKPOINT_PX {
+        10.0
     } else {
-        relative(0.82)
+        7.0
     }
 }
 
@@ -96,6 +110,9 @@ impl PlayerEpisodesSheet {
             play,
             close,
         } = init;
+        let thumbnails = preloaded
+            .as_ref()
+            .map_or_default(episode_service::cached_episode_thumbnails);
         let (load_state, selected_season) =
             preloaded.map_or((EpisodesLoad::Loading, current.0), |series| {
                 let selected_season = initial_season(&series, current.0);
@@ -108,6 +125,7 @@ impl PlayerEpisodesSheet {
             load_state,
             local_episodes,
             profile_ctx,
+            thumbnails,
             play,
             close,
             load_task: None,
@@ -125,16 +143,16 @@ impl PlayerEpisodesSheet {
         let title = self.media.title.clone();
         let media = self.media.clone();
         let profile_ctx = self.profile_ctx.clone();
+        let fetch_ctx = self.profile_ctx.clone();
         let local_episodes = self.local_episodes.clone();
         let current_season = self.current.0;
         self.load_task = Some(cx.spawn(async move |this, cx| {
             let (metadata, watched) = cx
                 .background_spawn(async move {
                     let Some(ctx) = profile_ctx else {
-                        let watched: Vec<(u32, u32)> = Vec::new();
                         return (
                             Err("Episode metadata is unavailable offline.".to_string()),
-                            watched,
+                            Vec::new(),
                         );
                     };
                     let watched = history_service::watched_episodes(&ctx, &title);
@@ -143,20 +161,68 @@ impl PlayerEpisodesSheet {
                     (metadata, watched)
                 })
                 .await;
-            let _ = this.update(cx, move |sheet, cx| {
-                if sheet.load_generation != generation {
-                    return;
+            let load_state = match metadata {
+                Ok(series) => EpisodesLoad::Ready(series),
+                Err(error) => local_episodes.map_or(EpisodesLoad::Failed(error), |local| {
+                    EpisodesLoad::Ready(local_episode_series(&media, &local, &watched))
+                }),
+            };
+            let (image_jobs, cached_thumbnails) = match &load_state {
+                EpisodesLoad::Ready(series) => {
+                    let thumbnails = episode_service::cached_episode_thumbnails(series);
+                    let jobs = series
+                        .seasons
+                        .iter()
+                        .flat_map(|season| {
+                            season.episodes.iter().filter_map(|episode| {
+                                episode
+                                    .image
+                                    .as_ref()
+                                    .map(|url| (season.season, episode.episode, url.clone()))
+                            })
+                        })
+                        .collect::<Vec<_>>();
+                    (jobs, thumbnails)
                 }
-                let load_state = match metadata {
-                    Ok(series) => EpisodesLoad::Ready(series),
-                    Err(error) => local_episodes.map_or(EpisodesLoad::Failed(error), |local| {
-                        EpisodesLoad::Ready(local_episode_series(&media, &local, &watched))
-                    }),
-                };
+                EpisodesLoad::Loading | EpisodesLoad::Failed(_) => (Vec::new(), HashMap::new()),
+            };
+            let updated = this.update(cx, move |sheet, cx| {
+                if sheet.load_generation != generation {
+                    return false;
+                }
                 if let EpisodesLoad::Ready(series) = &load_state {
                     sheet.selected_season = initial_season(series, current_season);
                 }
                 sheet.load_state = load_state;
+                sheet.thumbnails.extend(cached_thumbnails);
+                cx.notify();
+                true
+            });
+            if !matches!(updated, Ok(true)) {
+                return;
+            }
+            let Some(ctx) = fetch_ctx else {
+                return;
+            };
+            if image_jobs.is_empty() {
+                return;
+            }
+            let fetched = cx
+                .background_spawn(async move {
+                    let mut thumbnails = HashMap::new();
+                    for (season, episode, url) in image_jobs {
+                        if let Some(path) = artwork_service::fetch(&ctx, &url) {
+                            thumbnails.insert((season, episode), path);
+                        }
+                    }
+                    thumbnails
+                })
+                .await;
+            let _ = this.update(cx, move |sheet, cx| {
+                if sheet.load_generation != generation || fetched.is_empty() {
+                    return;
+                }
+                sheet.thumbnails.extend(fetched);
                 cx.notify();
             });
         }));
@@ -168,71 +234,162 @@ impl PlayerEpisodesSheet {
         self.spawn_load(cx);
     }
 
-    fn render_seasons(&self, series: &SeriesEpisodes, cx: &mut Context<Self>) -> AnyElement {
+    fn render_ready(
+        &self,
+        series: &SeriesEpisodes,
+        viewport_width: f32,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         if series.seasons.is_empty() {
-            return empty_state(
-                "No episodes",
-                "Episode information is not available for this title.",
-                cx,
-            )
-            .into_any_element();
+            return h_flex()
+                .w_full()
+                .justify_center()
+                .py(rems(3.0))
+                .child(empty_state(
+                    "No episodes",
+                    "Episode information is not available for this title.",
+                    cx,
+                ))
+                .into_any_element();
         }
-        let mut content = v_flex().w_full().min_w_0().gap_3();
-        if series.seasons.len() > 1 {
-            let season_numbers: Vec<u32> =
-                series.seasons.iter().map(|season| season.season).collect();
-            let selected_index = series
-                .seasons
-                .iter()
-                .position(|season| season.season == self.selected_season)
-                .unwrap_or(0);
-            let tabs = series
-                .seasons
-                .iter()
-                .map(|season| Tab::new().label(episode_service::season_label(season.season)));
-            content = content.child(
-                TabBar::new("player-episodes-seasons")
-                    .small()
-                    .segmented()
-                    .w_full()
-                    .selected_index(selected_index)
-                    .children(tabs)
-                    .on_click(cx.listener(move |this, index: &usize, _window, cx| {
-                        if let Some(&season) = season_numbers.get(*index) {
-                            this.selected_season = season;
-                            cx.notify();
-                        }
-                    })),
-            );
-        } else if let Some(season) = series.seasons.first() {
-            content = content.child(
-                div()
-                    .text_sm()
-                    .font_semibold()
-                    .text_color(cx.theme().foreground)
-                    .child(episode_service::season_label(season.season)),
-            );
-        }
+        let selector = self.render_season_selector(series, cx);
         let season = series
             .seasons
             .iter()
             .find(|season| season.season == self.selected_season)
             .or_else(|| series.seasons.first());
-        if let Some(season) = season {
-            let row_ctx = EpisodeRowContext {
-                media: &self.media,
-                local_episodes: self.local_episodes.as_ref(),
-                play: &self.play,
-                close: &self.close,
-                current: self.current,
-            };
-            let mut rows = v_flex().w_full().min_w_0().gap_1();
-            for episode in &season.episodes {
-                rows = rows.child(episode_row(row_ctx, episode, cx));
+        let list = season.map_or_else(
+            || div().into_any_element(),
+            |season| self.render_episode_grid(season, viewport_width, cx),
+        );
+        v_flex()
+            .w_full()
+            .min_w_0()
+            .gap_4()
+            .child(selector)
+            .child(list)
+            .into_any_element()
+    }
+
+    fn render_season_selector(
+        &self,
+        series: &SeriesEpisodes,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let mut row = h_flex()
+            .w_full()
+            .min_w_0()
+            .items_center()
+            .justify_between()
+            .gap_4()
+            .flex_wrap();
+        if series.seasons.len() > 1 {
+            let mut selectors = h_flex()
+                .id("player-episodes-seasons")
+                .test_support()
+                .items_center()
+                .gap_2()
+                .flex_wrap();
+            for season in &series.seasons {
+                let season_number = season.season;
+                let selected = season_number == self.selected_season;
+                let on_click = cx.listener(
+                    move |this: &mut Self,
+                          _: &ClickEvent,
+                          _: &mut Window,
+                          cx: &mut Context<Self>| {
+                        this.selected_season = season_number;
+                        cx.notify();
+                    },
+                );
+                selectors = selectors.child(
+                    chip(
+                        format!("player-episode-season-{season_number}"),
+                        episode_service::season_label(season_number),
+                        selected,
+                        on_click,
+                        cx,
+                    )
+                    .role(Role::Tab),
+                );
             }
-            content = content.child(rows);
+            row = row.child(selectors);
+        } else if let Some(season) = series.seasons.first() {
+            row = row.child(
+                h_flex()
+                    .id("player-episodes-seasons")
+                    .test_support()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .font_family(FONT_DISPLAY)
+                            .text_size(rems(1.25))
+                            .font_bold()
+                            .text_color(cx.theme().foreground)
+                            .child(episode_service::season_label(season.season)),
+                    ),
+            );
         }
-        content.into_any_element()
+        let selected = series
+            .seasons
+            .iter()
+            .find(|season| season.season == self.selected_season)
+            .or_else(|| series.seasons.first());
+        if let Some(season) = selected {
+            let summary = format!("{} episodes", season.episodes.len());
+            row = row.child(
+                div()
+                    .id("player-episodes-season-summary")
+                    .role(Role::Label)
+                    .aria_label(summary.clone())
+                    .test_support()
+                    .text_sm()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(summary),
+            );
+        }
+        row.into_any_element()
+    }
+
+    fn render_episode_grid(
+        &self,
+        season: &episode_service::SeasonEpisodes,
+        viewport_width: f32,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let columns = episode_grid_columns(viewport_width);
+        let thumb_width = episode_thumb_width_rems(viewport_width);
+        let context = EpisodeCardContext {
+            media: &self.media,
+            local_episodes: self.local_episodes.as_ref(),
+            thumbnails: &self.thumbnails,
+            play: &self.play,
+            close: &self.close,
+            current: self.current,
+        };
+        let mut grid = v_flex()
+            .id("player-episodes-list")
+            .test_support()
+            .w_full()
+            .min_w_0()
+            .gap_4();
+        for chunk in season.episodes.chunks(columns) {
+            let mut row = h_flex().w_full().min_w_0().gap_4();
+            for episode in chunk {
+                row = row.child(div().flex_1().min_w_0().child(episode_card(
+                    context,
+                    episode,
+                    thumb_width,
+                    cx,
+                )));
+            }
+            for _ in chunk.len()..columns {
+                row = row.child(div().flex_1().min_w_0());
+            }
+            grid = grid.child(row);
+        }
+        grid.into_any_element()
     }
 }
 
@@ -286,6 +443,10 @@ fn episode_status(icon: IconName, label: &'static str, color: Hsla) -> impl Into
         .flex_shrink_0()
         .items_center()
         .gap_1()
+        .rounded(rems(RADIUS_PILL_REMS))
+        .bg(color.alpha(0.12))
+        .px(rems(0.5))
+        .py(rems(0.1875))
         .child(Icon::new(icon).size_3().text_color(color))
         .child(
             div()
@@ -297,18 +458,153 @@ fn episode_status(icon: IconName, label: &'static str, color: Hsla) -> impl Into
 }
 
 #[derive(Clone, Copy)]
-struct EpisodeRowContext<'a> {
+struct EpisodeCardContext<'a> {
     media: &'a MediaRef,
     local_episodes: Option<&'a LocalEpisodeMap>,
+    thumbnails: &'a HashMap<(u32, u32), PathBuf>,
     play: &'a EpisodePlayHandler,
     close: &'a EpisodeCloseHandler,
     current: (u32, u32),
 }
 
-fn episode_row(ctx: EpisodeRowContext<'_>, episode: &EpisodeView, cx: &mut App) -> Button {
-    let EpisodeRowContext {
+fn episode_thumbnail(
+    episode: &EpisodeView,
+    thumb_path: Option<&PathBuf>,
+    thumb_width_rems: f32,
+    is_current: bool,
+    cx: &mut App,
+) -> AnyElement {
+    let code = episode_code(episode.season, episode.episode);
+    let watched = episode.watched;
+    let thumb_height_rems = thumb_width_rems * EPISODE_THUMB_ASPECT;
+    let accent = cx.theme().primary;
+    let mut thumbnail = div()
+        .relative()
+        .flex_shrink_0()
+        .w(rems(thumb_width_rems))
+        .h(rems(thumb_height_rems))
+        .rounded(rems(RADIUS_CARD_REMS))
+        .border_1()
+        .border_color(cx.theme().border)
+        .overflow_hidden()
+        .bg(cx.theme().background)
+        .child(artwork_layer(thumb_path, cx));
+    if thumb_path.is_none() {
+        thumbnail = thumbnail.child(
+            h_flex()
+                .absolute()
+                .inset_0()
+                .items_center()
+                .justify_center()
+                .child(
+                    div()
+                        .font_family(FONT_DISPLAY)
+                        .text_size(rems((thumb_width_rems * 0.125).clamp(0.85, 1.5)))
+                        .font_bold()
+                        .text_color(cx.theme().foreground.alpha(0.32))
+                        .child(code),
+                ),
+        );
+    }
+    if is_current {
+        thumbnail = thumbnail.child(
+            h_flex()
+                .absolute()
+                .inset_0()
+                .items_center()
+                .justify_center()
+                .child(
+                    h_flex()
+                        .items_center()
+                        .justify_center()
+                        .size(rems(2.25))
+                        .rounded_full_style(cx)
+                        .bg(accent)
+                        .child(
+                            Icon::new(IconName::Play)
+                                .size_4()
+                                .text_color(cx.theme().primary_foreground),
+                        ),
+                ),
+        );
+    } else if watched {
+        thumbnail = thumbnail.child(
+            h_flex()
+                .absolute()
+                .top(rems(0.375))
+                .right(rems(0.375))
+                .items_center()
+                .justify_center()
+                .size(rems(1.25))
+                .rounded_full_style(cx)
+                .bg(cx.theme().background.alpha(0.8))
+                .child(
+                    Icon::new(IconName::Check)
+                        .size_3()
+                        .text_color(cx.theme().foreground),
+                ),
+        );
+    }
+    thumbnail.into_any_element()
+}
+
+fn episode_card_info(
+    title: String,
+    subtitle: String,
+    is_current: bool,
+    watched: bool,
+    cx: &mut App,
+) -> AnyElement {
+    let accent = cx.theme().primary;
+    let muted = cx.theme().muted_foreground;
+    let title_color = if watched && !is_current {
+        muted
+    } else {
+        cx.theme().foreground
+    };
+    let mut meta_row = h_flex().w_full().min_w_0().items_center().gap_2().child(
+        div()
+            .flex_1()
+            .min_w_0()
+            .text_xs()
+            .text_color(muted)
+            .child(subtitle),
+    );
+    if is_current {
+        meta_row = meta_row.child(episode_status(IconName::Play, "Playing", accent));
+    } else if watched {
+        meta_row = meta_row.child(episode_status(IconName::Check, "Watched", muted));
+    }
+    v_flex()
+        .flex_1()
+        .min_w_0()
+        .gap_1()
+        .child(
+            div()
+                .w_full()
+                .min_w_0()
+                .text_size(rems(0.9375))
+                .font_semibold()
+                .line_height(relative(1.25))
+                .line_clamp(2)
+                .whitespace_normal()
+                .text_color(title_color)
+                .child(title),
+        )
+        .child(meta_row)
+        .into_any_element()
+}
+
+fn episode_card(
+    ctx: EpisodeCardContext<'_>,
+    episode: &EpisodeView,
+    thumb_width_rems: f32,
+    cx: &mut App,
+) -> AnyElement {
+    let EpisodeCardContext {
         media,
         local_episodes,
+        thumbnails,
         play,
         close,
         current,
@@ -321,6 +617,7 @@ fn episode_row(ctx: EpisodeRowContext<'_>, episode: &EpisodeView, cx: &mut App) 
     let watched = episode.watched;
     let subtitle = episode_subtitle(episode);
     let aria_label = episode_aria_label(&code, &title, is_current, watched);
+    let thumb_path = thumbnails.get(&(season, number));
     let play = play.clone();
     let close = close.clone();
     let local_episodes = local_episodes.cloned();
@@ -332,61 +629,42 @@ fn episode_row(ctx: EpisodeRowContext<'_>, episode: &EpisodeView, cx: &mut App) 
         }
         close(window, cx);
     };
-    let title_color = if watched && !is_current {
-        cx.theme().muted_foreground
+    let accent = cx.theme().primary;
+    let border_color = if is_current {
+        accent
     } else {
-        cx.theme().foreground
+        cx.theme().border
     };
-    let mut row_content = h_flex()
-        .w_full()
-        .min_w_0()
-        .items_center()
-        .justify_between()
-        .gap_3()
-        .child(
-            v_flex()
-                .flex_1()
-                .min_w_0()
-                .gap_0p5()
-                .child(
-                    div()
-                        .text_sm()
-                        .font_semibold()
-                        .text_color(title_color)
-                        .line_clamp(1)
-                        .child(title),
-                )
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground)
-                        .line_clamp(1)
-                        .child(subtitle),
-                ),
-        );
-    if is_current {
-        row_content = row_content.child(episode_status(
-            IconName::Play,
-            "Playing",
-            cx.theme().primary,
-        ));
-    } else if watched {
-        row_content = row_content.child(episode_status(
-            IconName::Check,
-            "Watched",
-            cx.theme().muted_foreground,
-        ));
-    }
+    let thumb_height_rems = thumb_width_rems * EPISODE_THUMB_ASPECT;
+    let card_height_rems = thumb_height_rems + 2.0 * EPISODE_CARD_PADDING_REMS;
+    let thumbnail = episode_thumbnail(episode, thumb_path, thumb_width_rems, is_current, cx);
+    let info = episode_card_info(title, subtitle, is_current, watched, cx);
     Button::new(format!("player-episode-{season}-{number}"))
         .ghost()
-        .small()
-        .selected(is_current)
         .w_full()
-        .h(rems(3.0))
-        .px_3()
+        .h(rems(card_height_rems))
+        .p(rems(EPISODE_CARD_PADDING_REMS))
+        .rounded(px(RADIUS_CARD_REMS * REM_BASE_PX))
+        .border_1()
+        .border_color(border_color)
+        .bg(if is_current {
+            cx.theme().popover
+        } else {
+            cx.theme().secondary
+        })
         .accessibility_label(aria_label)
         .on_click(on_click)
-        .child(row_content)
+        .child(
+            h_flex()
+                .w_full()
+                .h_full()
+                .min_w_0()
+                .items_center()
+                .gap_3()
+                .child(thumbnail)
+                .child(info),
+        )
+        .into_any_element()
 }
 
 fn header(show_name: String, subtitle: String, cx: &mut App) -> impl IntoElement {
@@ -401,9 +679,10 @@ fn header(show_name: String, subtitle: String, cx: &mut App) -> impl IntoElement
                 .aria_label(show_name.clone())
                 .test_support()
                 .font_family(FONT_DISPLAY)
-                .text_size(rems(1.5))
+                .text_size(rems(2.0))
                 .font_bold()
-                .line_height(relative(1.1))
+                .line_height(relative(1.05))
+                .line_clamp(2)
                 .text_color(cx.theme().foreground)
                 .child(show_name),
         )
@@ -420,7 +699,9 @@ fn header(show_name: String, subtitle: String, cx: &mut App) -> impl IntoElement
 }
 
 impl Render for PlayerEpisodesSheet {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let viewport_width = window.viewport_size().width.as_f32();
+        let padding = page_padding_rems(viewport_width);
         let show_name = match &self.load_state {
             EpisodesLoad::Ready(series) if !series.show_name.trim().is_empty() => {
                 series.show_name.clone()
@@ -437,16 +718,20 @@ impl Render for PlayerEpisodesSheet {
             }
             _ => episode_code(self.current.0, self.current.1),
         };
-        let mut sheet = v_flex()
-            .id("player-episodes-sheet")
-            .test_support()
-            .size_full()
+        let mut body = v_flex()
+            .w_full()
             .min_w_0()
-            .gap_4()
+            .gap_5()
             .child(header(show_name, subtitle, cx));
         match &self.load_state {
             EpisodesLoad::Loading => {
-                sheet = sheet.child(loading_state("episodes", cx));
+                body = body.child(
+                    h_flex()
+                        .w_full()
+                        .justify_center()
+                        .py(rems(3.0))
+                        .child(loading_state("episodes", cx)),
+                );
             }
             EpisodesLoad::Failed(message) => {
                 let retry = Button::new("player-episodes-retry")
@@ -455,15 +740,40 @@ impl Render for PlayerEpisodesSheet {
                     .icon(IconName::RotateCw)
                     .label("Try again")
                     .on_click(cx.listener(|this, _, _, cx| this.retry_load(cx)));
-                sheet = sheet
-                    .child(error_state(message, cx))
-                    .child(h_flex().w_full().justify_center().child(retry));
+                body = body.child(
+                    v_flex()
+                        .w_full()
+                        .items_center()
+                        .gap_3()
+                        .py(rems(3.0))
+                        .child(
+                            div()
+                                .w_full()
+                                .max_w(rems(32.0))
+                                .child(error_state(message, cx)),
+                        )
+                        .child(retry),
+                );
             }
             EpisodesLoad::Ready(series) => {
-                sheet = sheet.child(self.render_seasons(series, cx));
+                body = body.child(self.render_ready(series, viewport_width, cx));
             }
         }
-        sheet
+        div()
+            .id("player-episodes-sheet")
+            .test_support()
+            .w_full()
+            .min_w_0()
+            .px(rems(padding))
+            .py(rems(2.0))
+            .child(
+                v_flex()
+                    .w_full()
+                    .min_w_0()
+                    .max_w(rems(EPISODES_MAX_WIDTH_REMS))
+                    .mx_auto()
+                    .child(body),
+            )
     }
 }
 
@@ -507,14 +817,15 @@ mod tests {
     }
 
     #[test]
-    fn episode_sheet_width_is_fixed_on_wide_and_relative_on_narrow() {
-        assert_eq!(episode_sheet_width(760.0), DefiniteLength::from(rems(26.0)));
-        assert_eq!(
-            episode_sheet_width(1280.0),
-            DefiniteLength::from(rems(26.0))
-        );
-        assert_eq!(episode_sheet_width(759.0), relative(0.82));
-        assert_eq!(episode_sheet_width(390.0), relative(0.82));
+    fn episode_grid_columns_and_thumb_width_follow_the_viewport() {
+        assert_eq!(episode_grid_columns(1280.0), 2);
+        assert_eq!(episode_grid_columns(900.0), 2);
+        assert_eq!(episode_grid_columns(899.0), 1);
+        assert_eq!(episode_grid_columns(390.0), 1);
+        assert_eq!(episode_thumb_width_rems(1280.0), 14.0);
+        assert_eq!(episode_thumb_width_rems(1024.0), 11.5);
+        assert_eq!(episode_thumb_width_rems(820.0), 10.0);
+        assert_eq!(episode_thumb_width_rems(390.0), 7.0);
     }
 
     #[test]

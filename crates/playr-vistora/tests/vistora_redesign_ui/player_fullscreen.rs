@@ -1,9 +1,10 @@
 use std::path::Path;
 
 use gpui_kit::base::Root;
-use gpui_kit::test::TestWindowExt as _;
+use gpui_kit::test::{ElementSnapshot, TestWindowExt as _};
 use gpui_kit::{
-    AppContext as _, Bounds, Entity, Pixels, TestAppContext, Window, WindowHandle, point, px, size,
+    AppContext as _, Bounds, ElementId, Entity, Pixels, TestAppContext, Window, WindowHandle,
+    point, px, size,
 };
 use playr_vistora::test_api::{Page, VistoraView};
 
@@ -26,6 +27,7 @@ pub fn player_fullscreen_flow(cx: &mut TestAppContext, state_root: &Path) {
     external_entry_inversion_flow(cx, state_root);
     windowed_chrome_fade_geometry_flow(cx, state_root);
     compact_playing_controls_flow(cx, state_root);
+    loading_playing_controller_parity_flow(cx, state_root);
     responsive_player_geometry_flow(cx, state_root);
     windowed_loading_error_geometry_flow(cx, state_root);
 }
@@ -292,6 +294,18 @@ struct PlayerChromeGeometry {
     fullscreen: Bounds<Pixels>,
     external: Bounds<Pixels>,
     mute: Bounds<Pixels>,
+    play: Bounds<Pixels>,
+    time: Bounds<Pixels>,
+    episodes: Option<Bounds<Pixels>>,
+    next_episode: Option<Bounds<Pixels>>,
+}
+
+fn optional_element_bounds(window: &Window, id: &str) -> Option<Bounds<Pixels>> {
+    window
+        .find_all(ElementId::from(id.to_owned()))
+        .into_iter()
+        .find(ElementSnapshot::visible)
+        .map(|snapshot| snapshot.bounds())
 }
 
 fn capture_player_geometry(window: &Window) -> PlayerChromeGeometry {
@@ -301,6 +315,10 @@ fn capture_player_geometry(window: &Window) -> PlayerChromeGeometry {
         fullscreen: element_bounds(window, "player-fullscreen"),
         external: element_bounds(window, "player-open-external"),
         mute: element_bounds(window, "player-toggle-mute"),
+        play: element_bounds(window, "player-toggle-play"),
+        time: element_bounds(window, "player-time-display"),
+        episodes: optional_element_bounds(window, "player-episodes-button"),
+        next_episode: optional_element_bounds(window, "player-next-episode"),
     }
 }
 
@@ -435,24 +453,78 @@ fn assert_player_video_usable(window: &Window, geometry: &PlayerChromeGeometry, 
     );
 }
 
+fn assert_player_geometry_matches(
+    actual: PlayerChromeGeometry,
+    expected: PlayerChromeGeometry,
+    context: &str,
+) {
+    assert_bounds_close(
+        actual.bar,
+        expected.bar,
+        &format!("{context}: controller bounds"),
+    );
+    assert_bounds_close(
+        actual.video,
+        expected.video,
+        &format!("{context}: video bounds"),
+    );
+    assert_bounds_close(
+        actual.fullscreen,
+        expected.fullscreen,
+        &format!("{context}: fullscreen bounds"),
+    );
+    assert_bounds_close(
+        actual.external,
+        expected.external,
+        &format!("{context}: external bounds"),
+    );
+    assert_bounds_close(
+        actual.mute,
+        expected.mute,
+        &format!("{context}: mute bounds"),
+    );
+    assert_bounds_close(
+        actual.play,
+        expected.play,
+        &format!("{context}: play bounds"),
+    );
+    assert_bounds_close(
+        actual.time,
+        expected.time,
+        &format!("{context}: time bounds"),
+    );
+    assert_eq!(
+        actual.episodes.is_some(),
+        expected.episodes.is_some(),
+        "{context}: episodes control presence"
+    );
+    if let (Some(actual_episodes), Some(expected_episodes)) = (actual.episodes, expected.episodes) {
+        assert_bounds_close(
+            actual_episodes,
+            expected_episodes,
+            &format!("{context}: episodes bounds"),
+        );
+    }
+    assert_eq!(
+        actual.next_episode.is_some(),
+        expected.next_episode.is_some(),
+        "{context}: next episode control presence"
+    );
+    if let (Some(actual_next), Some(expected_next)) = (actual.next_episode, expected.next_episode) {
+        assert_bounds_close(
+            actual_next,
+            expected_next,
+            &format!("{context}: next episode bounds"),
+        );
+    }
+}
+
 fn assert_fade_preserves_geometry(
     full: PlayerChromeGeometry,
     fade: PlayerChromeGeometry,
     context: &str,
 ) {
-    assert_bounds_close(fade.bar, full.bar, &format!("{context}: controller bounds"));
-    assert_bounds_close(fade.video, full.video, &format!("{context}: video bounds"));
-    assert_bounds_close(
-        fade.fullscreen,
-        full.fullscreen,
-        &format!("{context}: fullscreen bounds"),
-    );
-    assert_bounds_close(
-        fade.external,
-        full.external,
-        &format!("{context}: external bounds"),
-    );
-    assert_bounds_close(fade.mute, full.mute, &format!("{context}: mute bounds"));
+    assert_player_geometry_matches(fade, full, context);
 }
 
 fn windowed_chrome_fade_geometry_flow(cx: &mut TestAppContext, state_root: &Path) {
@@ -602,6 +674,82 @@ fn compact_playing_controls_flow(cx: &mut TestAppContext, state_root: &Path) {
     cx.run_until_parked();
 }
 
+fn loading_playing_controller_parity_flow(cx: &mut TestAppContext, state_root: &Path) {
+    let (handle, view) = open_live_player_window_sized(
+        cx,
+        state_root,
+        1024.,
+        640.,
+        COMPACT_GEOMETRY_URL,
+        "Windowed Geometry",
+    );
+    cx.update(|cx| {
+        view.update(cx, |view, cx| {
+            view.test_seed_live_series_session_state("Parity Show", "S01E04", 12.0);
+            cx.notify();
+        });
+    });
+    cx.run_until_parked();
+    for (width, height) in [(1280., 800.), (1024., 640.), (960., 640.), (820., 640.)] {
+        let context = format!("{width}x{height} loading/playing parity");
+        cx.simulate_window_resize(handle.into(), size(px(width), px(height)));
+        cx.run_until_parked();
+        cx.update_window(handle.into(), |_, window, cx| {
+            show_full_chrome(window, &view, cx, (1., 1.), &format!("{context}: playing"));
+            {
+                let state = view.read(cx);
+                assert!(state.player_state().playing, "{context}: playing state");
+                assert!(
+                    !state.player_state().buffering,
+                    "{context}: playing is not buffering"
+                );
+                assert_eq!(
+                    state.player_state().duration_secs,
+                    600.0,
+                    "{context}: playing has known duration"
+                );
+            }
+            let playing = capture_player_geometry(window);
+
+            view.update(cx, |view, cx| {
+                view.test_set_live_player_playing(false);
+                view.test_set_live_player_state(0.0, true, None);
+                cx.notify();
+            });
+            show_full_chrome(window, &view, cx, (2., 2.), &format!("{context}: loading"));
+            {
+                let state = view.read(cx);
+                assert!(!state.player_state().playing, "{context}: loading state");
+                assert!(state.player_state().buffering, "{context}: loading buffers");
+                assert_eq!(
+                    state.player_state().duration_secs,
+                    0.0,
+                    "{context}: loading has unknown duration"
+                );
+            }
+            let loading = capture_player_geometry(window);
+            assert!(
+                playing.episodes.is_some(),
+                "{context}: playing exposes the episodes control"
+            );
+            assert!(
+                playing.next_episode.is_some(),
+                "{context}: playing exposes the next episode control"
+            );
+            assert_player_geometry_matches(loading, playing, &context);
+
+            view.update(cx, |view, cx| {
+                view.test_set_live_player_playing(true);
+                view.test_set_live_player_state(600.0, false, None);
+                cx.notify();
+            });
+            window.render_frame(cx);
+        })
+        .expect("loading/playing controller parity failed");
+        cx.run_until_parked();
+    }
+}
+
 fn responsive_player_geometry_flow(cx: &mut TestAppContext, state_root: &Path) {
     for (width, height) in [(1440., 900.), (820., 900.), (390., 844.)] {
         let url = format!("https://example.com/player-responsive-{width}.mp4");
@@ -618,13 +766,7 @@ fn responsive_player_geometry_flow(cx: &mut TestAppContext, state_root: &Path) {
                 Some("OPEN IN EXTERNAL PLAYER"),
                 "{context}: external keeps its accessible name"
             );
-            let expected_height = if width >= 1100. {
-                79.
-            } else if width >= 760. {
-                111.
-            } else {
-                143.
-            };
+            let expected_height = if width >= 760. { 79. } else { 111. };
             assert_pixels_close(
                 full.bar.size.height,
                 px(expected_height),

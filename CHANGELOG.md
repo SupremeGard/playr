@@ -65,6 +65,10 @@ API breaks explicitly.
   with the fullscreen control grouped in the non-wrapping right-side
   cluster. Below the 1100px tablet breakpoint, the external-player button
   shows only its icon while keeping its tooltip and accessible name.
+- The Player controller no longer shifts layout when loading finishes:
+  loading and playing states use the same fixed-width play/pause button,
+  fixed-width time slot, and compact toolbar spacing, keeping wrapping,
+  height, and control positions identical across both states.
 
 ### Changed
 
@@ -289,14 +293,16 @@ API breaks explicitly.
 ### Added
 
 - VISTORA Player now shows an `SxxExx · Episodes` chip for verified series
-  episodes that opens a full-window native sheet with season tabs and
-  click-to-play episode rows (playing/watched status, loading and retry
-  states, metadata with local-library fallback). The sheet temporarily hides
-  the active WebView or native video surface and restores it on close so rows
-  stay above video without interrupting playback. Previous/next moved from
-  bare `PREV`/`NEXT` labels to compact icon buttons in the full and mini
-  players; `p`/`n` shortcuts, the Up Next countdown, and Escape (closing the
-  sheet without leaving the player or fullscreen) are preserved.
+  episodes that opens a full-window native sheet with season chips, a
+  responsive two-column card grid, 16:9 episode artwork (cached/fetched with
+  a code fallback), and click-to-play cards (playing/watched status, loading
+  and retry states, metadata with local-library fallback). The sheet
+  temporarily hides the active WebView or native video surface and restores
+  it on close so cards stay above video without interrupting playback.
+  Previous/next moved from bare `PREV`/`NEXT` labels to compact icon buttons
+  in the full and mini players; `p`/`n` shortcuts, the Up Next countdown,
+  and Escape (closing the sheet without leaving the player or fullscreen)
+  are preserved.
 - Supply-chain gates (issue #108; refreshed in #118 with `url` 2.5.9 in
   `Cargo.lock` for RUSTSEC-2026-0592): `deny.toml` (cargo-deny
   advisories/licenses/bans/sources policy with two dated, issue-linked

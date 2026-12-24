@@ -1,7 +1,7 @@
 use std::path::Path;
 
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
-use gpui_kit::{AppContext as _, Entity, Role, TestAppContext, Window};
+use gpui_kit::{AppContext as _, Entity, Role, TestAppContext, Window, px};
 use playr_vistora::test_api::{Page, VistoraView};
 
 use super::mock::{self, MockServer};
@@ -13,7 +13,7 @@ use super::{
 use crate::seed;
 use crate::support::{
     advance_clock, assert_id_absent, assert_id_enabled, assert_id_visible,
-    assert_single_player_back, click_id, element_label, scroll_until_visible,
+    assert_single_player_back, click_id, element_bounds, element_label, scroll_until_visible,
 };
 
 pub(super) fn run(
@@ -373,6 +373,12 @@ fn assert_episodes_chip_and_nav(window: &Window) {
 
 fn assert_episodes_sheet_contents(window: &Window) {
     assert_id_visible(window, "player-episodes-sheet", "episodes sheet open");
+    let viewport = window.viewport_size();
+    let sheet = element_bounds(window, "player-episodes-sheet");
+    assert!(
+        (sheet.size.width - viewport.width).abs() <= px(1.0),
+        "episodes sheet spans the full window instead of a side panel; sheet={sheet:?} viewport={viewport:?}"
+    );
     assert_eq!(
         element_label(window, "player-episodes-show-title").as_deref(),
         Some("Loop Trending Show")
@@ -383,13 +389,27 @@ fn assert_episodes_sheet_contents(window: &Window) {
     );
     assert_eq!(window.find_by_label("Season 1").role(), Some(Role::Tab));
     assert_eq!(window.find_by_label("Season 2").role(), Some(Role::Tab));
-    assert_eq!(window.find_by_label("Season 1").selected(), Some(true));
+    assert_eq!(
+        element_label(window, "player-episodes-season-summary").as_deref(),
+        Some("3 episodes")
+    );
     let current = window.find("player-episode-1-2");
     assert!(current.visible());
     assert_eq!(current.label(), Some("S01E02 Second, currently playing"));
     let watched = window.find("player-episode-1-1");
     assert!(watched.visible());
     assert_eq!(watched.label(), Some("S01E01 Pilot, watched"));
+    let first = element_bounds(window, "player-episode-1-1");
+    let second = element_bounds(window, "player-episode-1-2");
+    assert_eq!(
+        first.top(),
+        second.top(),
+        "wide episode cards render in a two-column grid"
+    );
+    assert!(
+        first.right() <= second.left(),
+        "episode cards sit side by side"
+    );
 }
 
 fn episode_row_play_flow(cx: &mut TestAppContext, handle: ShellWindow, view: &Entity<VistoraView>) {
@@ -398,12 +418,12 @@ fn episode_row_play_flow(cx: &mut TestAppContext, handle: ShellWindow, view: &En
         window.click("player-episodes-button", cx);
         window.render_frame(cx);
         assert_id_visible(window, "player-episodes-sheet", "episodes sheet reopened");
-        window.within("player-episodes-seasons").click(1usize, cx);
+        window.click("player-episode-season-2", cx);
         window.render_frame(cx);
         assert_eq!(
-            window.find_by_label("Season 2").selected(),
-            Some(true),
-            "clicked season tab is selected"
+            element_label(window, "player-episodes-season-summary").as_deref(),
+            Some("2 episodes"),
+            "clicked season updates the season summary"
         );
         assert_id_visible(window, "player-episode-2-1", "season 2 row visible");
         assert_eq!(
@@ -415,8 +435,13 @@ fn episode_row_play_flow(cx: &mut TestAppContext, handle: ShellWindow, view: &En
             "player-episode-1-2",
             "season 1 rows hidden while season 2 is selected",
         );
-        window.within("player-episodes-seasons").click(0usize, cx);
+        window.click("player-episode-season-1", cx);
         window.render_frame(cx);
+        assert_eq!(
+            element_label(window, "player-episodes-season-summary").as_deref(),
+            Some("3 episodes"),
+            "clicking season 1 restores its episode count"
+        );
         assert_id_visible(window, "player-episode-1-3", "season 1 rows visible again");
         window.click("player-episode-1-2", cx);
         window.render_frame(cx);

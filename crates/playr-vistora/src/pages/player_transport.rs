@@ -4,7 +4,10 @@ use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::Disableable as _;
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::{AnyElement, App, IntoElement, ParentElement as _, Styled as _, div};
+use gpui_kit::{
+    AnyElement, App, InteractiveElement as _, IntoElement, ParentElement as _, Styled as _,
+    TestSupportExt as _, div, rems,
+};
 
 use crate::state::player_ui_state::{
     OPEN_EXTERNAL_PLAYER_LABEL, PlayerCommand, PlayerUiState, SEEK_BACK_LABEL, SEEK_FORWARD_LABEL,
@@ -18,6 +21,7 @@ use crate::pages::player_seek::volume_icon;
 pub(crate) fn transport_controls(
     state: &PlayerUiState,
     on_command: &PlayerHandler,
+    control_density: PlayerControlDensity,
     cx: &mut App,
 ) -> Vec<AnyElement> {
     let back_handler = on_command.clone();
@@ -36,7 +40,7 @@ pub(crate) fn transport_controls(
     if let Some(button) = prev_episode_button(state, on_command) {
         controls.push(button);
     }
-    controls.push(play_pause_button("player-toggle-play", state, on_command));
+    controls.push(full_play_pause_button(state, on_command));
     if let Some(button) = next_episode_button(state, on_command) {
         controls.push(button);
     }
@@ -49,26 +53,29 @@ pub(crate) fn transport_controls(
         state,
         on_command,
     ));
-    controls.extend(time_display_controls(state, cx));
-    controls.push(
-        div()
-            .flex_1()
-            .min_w_0()
-            .text_sm()
-            .font_semibold()
-            .text_color(cx.theme().foreground)
-            .line_clamp(1)
-            .child(state.title.clone())
-            .into_any_element(),
-    );
+    controls.push(time_display_slot(state, cx));
+    let title = div().flex_1().min_w_0();
+    if control_density == PlayerControlDensity::Compact {
+        controls.push(title.into_any_element());
+    } else {
+        controls.push(
+            title
+                .text_sm()
+                .font_semibold()
+                .text_color(cx.theme().foreground)
+                .line_clamp(1)
+                .child(state.title.clone())
+                .into_any_element(),
+        );
+    }
     controls
 }
 
-pub(crate) fn play_pause_button(
+fn play_pause_button_builder(
     id: &'static str,
     state: &PlayerUiState,
     on_command: &PlayerHandler,
-) -> AnyElement {
+) -> Button {
     let handler = on_command.clone();
     Button::new(id)
         .primary()
@@ -83,6 +90,19 @@ pub(crate) fn play_pause_button(
         .on_click(move |_, window, cx| {
             handler(PlayerCommand::TogglePlay, window, cx);
         })
+}
+
+pub(crate) fn play_pause_button(
+    id: &'static str,
+    state: &PlayerUiState,
+    on_command: &PlayerHandler,
+) -> AnyElement {
+    play_pause_button_builder(id, state, on_command).into_any_element()
+}
+
+fn full_play_pause_button(state: &PlayerUiState, on_command: &PlayerHandler) -> AnyElement {
+    play_pause_button_builder("player-toggle-play", state, on_command)
+        .w(rems(4.75))
         .into_any_element()
 }
 
@@ -126,29 +146,50 @@ pub(crate) fn seek_forward_button(
 
 pub(crate) fn time_display_controls(state: &PlayerUiState, cx: &mut App) -> Vec<AnyElement> {
     let mut controls = vec![
-        div()
-            .text_sm()
-            .text_color(cx.theme().foreground)
-            .child(format_clock(display_position_secs(state, state.seek_drag)))
-            .into_any_element(),
+        time_text(
+            format_clock(display_position_secs(state, state.seek_drag)),
+            cx.theme().foreground,
+        )
+        .into_any_element(),
     ];
     if duration_known(state.duration_secs) {
-        controls.push(
-            div()
-                .text_sm()
-                .text_color(cx.theme().muted_foreground)
-                .child("/")
-                .into_any_element(),
-        );
-        controls.push(
-            div()
-                .text_sm()
-                .text_color(cx.theme().muted_foreground)
-                .child(format_clock(state.duration_secs))
-                .into_any_element(),
-        );
+        controls.extend(time_separator_and_duration(state, cx));
     }
     controls
+}
+
+fn time_text(text: String, color: gpui_kit::Hsla) -> impl IntoElement {
+    div().text_sm().text_color(color).child(text)
+}
+
+fn time_separator_and_duration(state: &PlayerUiState, cx: &mut App) -> Vec<AnyElement> {
+    vec![
+        time_text("/".to_string(), cx.theme().muted_foreground).into_any_element(),
+        time_text(
+            format_clock(state.duration_secs),
+            cx.theme().muted_foreground,
+        )
+        .into_any_element(),
+    ]
+}
+
+pub(crate) fn time_display_slot(state: &PlayerUiState, cx: &mut App) -> AnyElement {
+    let mut slot = h_flex()
+        .id("player-time-display")
+        .test_support()
+        .w(rems(6.0))
+        .flex_shrink_0()
+        .items_center()
+        .gap_1()
+        .whitespace_nowrap()
+        .child(time_text(
+            format_clock(display_position_secs(state, state.seek_drag)),
+            cx.theme().foreground,
+        ));
+    if duration_known(state.duration_secs) {
+        slot = slot.children(time_separator_and_duration(state, cx));
+    }
+    slot.into_any_element()
 }
 
 struct EpisodeNavButton {
@@ -383,7 +424,7 @@ pub(crate) fn right_controls(
     }
     h_flex()
         .items_center()
-        .gap_2()
+        .gap_1()
         .flex_shrink_0()
         .flex_nowrap()
         .children(controls)
