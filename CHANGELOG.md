@@ -16,11 +16,15 @@ API breaks explicitly.
   series name; the Continue Watching featured panel also includes the
   episode code in its metadata.
 - VISTORA's embedded player now lets the video fill the full player page in
-  both windowed and fullscreen playback, with the auto-hiding transport
-  chrome rendered as a deferred overlay above the native WebView surface
-  instead of reserving a control-bar row that shrank the picture and left
-  black margins around it. Hidden controls remove the overlay without
-  resizing or shifting the video.
+  both windowed and fullscreen playback without a reserved control-bar row
+  shrinking the picture or leaving black margins around it. While controls
+  are visible, the native WebView surface is clipped above the control
+  overlay while its document stays full-page, so controls render in the
+  main window above the picture without a transparent GPUI overlay window
+  that compositors blur along with the app. Hidden controls restore the
+  full-page surface without resizing or shifting the video. Player controls
+  keep normal in-window pointer hit-testing, root focus, and keyboard arrow
+  routing after pause/play or arrow-button clicks.
 - The embedded player keeps `<video>` at `object-fit: contain` within its
   actual WebView surface (removing the fixed full-viewport `wx-fs-fill`
   sizing) and crops baked letterbox/pillarbox bars without re-encoding.

@@ -688,14 +688,16 @@ their case. `format_position` zero-pads minutes (`09:06`).
   scalable Fraunces titles, compact phone episode tiles, shared controls,
   wrapping actions, and honest no-details/no-episode-metadata states while
   preserving Back/return-to-origin and all action handlers/ids.
-- **Player (B7f).** Transport bar rendered as a deferred overlay above the
-  native WebView (GPUI Fast's Linux/macOS window composition surface hosts
-  the WebView between its base and deferred overlay layers, so controls sit
+- **Player (B7f).** Transport bar rendered in the main GPUI window above the
+  native WebView by clipping the WebView's composition surface above the
+  overlay bounds while keeping its document viewport full-page (GPUI Fast
+  overlay layers would create a transparent ARGB window that compositors
+  blur behind, blurring the whole app); controls and the up-next card sit
   above the picture in both windowed and fullscreen playback instead of
-  reserving a layout row; the embedded `<video>` fills its actual WebView
-  surface at `100% × 100%` with `object-fit: contain` and the page crops
-  detected baked bars, so playback never overflows and preserves the source
-  aspect with no app-added black padding) restyled to the solid
+  reserving a layout row, and the embedded `<video>` fills its actual
+  WebView surface at `100% × 100%` with `object-fit: contain` plus the page
+  crop of detected baked bars, so playback never overflows and preserves
+  the source aspect with no app-added black padding. Restyled to the solid
   `PLAYER_BAR_SCRIM` band; CC shows an amber on-state
   (`.selected()` + `.toggled()` + primary instance text) with a
   dynamic "Subtitles on/off" accessible name.
@@ -1545,15 +1547,26 @@ slot on Player and mini-player; its texture is removed when the entity drops.
   fullscreen: the full viewport) using the theme `background` token (there is
   no black token, so the buffering label keeps contrast in both themes). The
   control bar — including the single Back button — sits on solid
-  `PLAYER_BAR_SCRIM` with `border_t` as an absolute bottom overlay wrapped in
-  `deferred()`, so GPUI Fast's overlay surface stacks it and the up-next card
-  above the composition-hosted WebView in both windowed and fullscreen
-  playback. At `chrome_progress == 0` the overlay renders no control bar;
-  because it is not part of layout, auto-hide never resizes the video slot
+  `PLAYER_BAR_SCRIM` with `border_t` as an absolute bottom overlay painted in
+  the main GPUI window, with the up-next card above it. A styled `canvas`
+  records the overlay bounds each frame; while visible, the video wrapper
+  clips an absolute surface container above the overlay and keeps an inner
+  full-height wrapper around the WebView, so GPUI Fast clips the native
+  composition surface above the overlay while the WebView document bounds
+  stay full-page. This avoids the transparent full-window ARGB overlay
+  surface that Hyprland-style compositor blur treats as a blurred popup and
+  avoids resizing the `<video>` document when chrome appears or hides;
+  controls therefore hit-test in the main GPUI window, restore root focus on
+  click, and keep arrow-key routing after pause/play or arrow-button clicks.
+  At
+  `chrome_progress == 0` and no up-next card, the recorded bounds clear to
+  `None` and the native surface restores full-page bounds; because the
+  document viewport never changes, auto-hide never resizes the video slot
   or jumps playback toward fullscreen, and hidden controls neither paint nor
-  take input. The page's `<video>` uses `width/height:100%` with
-  `object-fit: contain` (and a `setCrop`-driven scale/clip when baked bars
-  are detected), so it stays inside its actual surface and never overflows.
+  take input. The page's `<video>` uses
+  `width/height:100%` with `object-fit: contain` (and a `setCrop`-driven
+  scale/clip when baked bars are detected), so it stays inside its actual
+  surface and never overflows.
   The bar keeps its natural height while chrome changes opacity, and the
   right-side controls form one non-wrapping cluster. Loading and playing
   states share the same controller layout: the play/pause button and time

@@ -102,6 +102,7 @@ impl VistoraView {
             pages::player::PlayerPresentation {
                 backdrop,
                 control_density,
+                chrome_bounds: std::rc::Rc::clone(&self.player_chrome_bounds),
             },
             cx,
         )

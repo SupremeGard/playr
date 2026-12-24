@@ -1,3 +1,4 @@
+use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui_kit::InteractiveElement as _;
@@ -7,8 +8,8 @@ use gpui_kit::component::TitleBar;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    Context, FocusHandle, IntoElement, ParentElement as _, Render, Styled as _, Subscription, Task,
-    Window,
+    Bounds, Context, FocusHandle, IntoElement, ParentElement as _, Pixels, Render, Styled as _,
+    Subscription, Task, Window,
 };
 
 #[cfg(test)]
@@ -62,6 +63,7 @@ pub struct VistoraView {
     pub(crate) navigation: NavigationHistory,
     pub(crate) env_reduce_motion: bool,
     pub(crate) root_underlay_active: bool,
+    pub(crate) player_chrome_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     pub(crate) _subscriptions: Vec<Subscription>,
     pub(crate) search_debounce_task: Option<Task<()>>,
     pub(crate) history_ctl: HistoryState,

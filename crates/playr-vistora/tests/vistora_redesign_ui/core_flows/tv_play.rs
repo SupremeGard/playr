@@ -487,6 +487,33 @@ fn episode_row_play_flow(cx: &mut TestAppContext, handle: ShellWindow, view: &En
     })
     .expect("episode row click flow failed");
 
+    queue_serve(cx, view, "pending", "");
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click("player-next-episode", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            view.read(cx).player_media_episode_label(),
+            Some("S02E01"),
+            "clicking the next-episode arrow advances to the next verified episode"
+        );
+    })
+    .expect("next episode arrow click failed");
+
+    std::thread::sleep(std::time::Duration::from_millis(700));
+    queue_serve(cx, view, "pending", "");
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click("player-prev-episode", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            view.read(cx).player_media_episode_label(),
+            Some("S01E03"),
+            "clicking the previous-episode arrow returns to the previous verified episode"
+        );
+    })
+    .expect("previous episode arrow click failed");
+
     back_from_player(cx, handle, view, Page::Details, "episodes sheet row Back");
 }
 

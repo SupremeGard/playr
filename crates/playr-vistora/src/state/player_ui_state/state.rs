@@ -81,7 +81,7 @@ pub(crate) enum PlayerCommand {
 
 /// Up-Next countdown card content: the verified next
 /// episode the shell armed, with whole seconds left on the countdown.
-/// Rendered in the deferred player overlay above the video;
+/// Rendered in the player overlay above the video;
 /// `None` in [`PlayerUiState`] means no card.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UpNextCard {

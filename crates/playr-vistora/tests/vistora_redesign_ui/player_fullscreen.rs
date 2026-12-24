@@ -20,6 +20,7 @@ const EXTERNAL_ENTRY_URL: &str = "https://example.com/player-fullscreen-external
 const WINDOWED_GEOMETRY_URL: &str = "https://example.com/player-windowed-geometry.mp4";
 const COMPACT_GEOMETRY_URL: &str = "https://example.com/player-compact-geometry.mp4";
 const ERROR_LOADING_URL: &str = "https://example.com/player-error-loading-geometry.mp4";
+const ARROW_CONTROLS_URL: &str = "https://example.com/player-arrow-controls.mp4";
 
 pub fn player_fullscreen_flow(cx: &mut TestAppContext, state_root: &Path) {
     fullscreen_layout_flow(cx, state_root);
@@ -30,6 +31,7 @@ pub fn player_fullscreen_flow(cx: &mut TestAppContext, state_root: &Path) {
     loading_playing_controller_parity_flow(cx, state_root);
     responsive_player_geometry_flow(cx, state_root);
     windowed_loading_error_geometry_flow(cx, state_root);
+    overlay_arrow_controls_flow(cx, state_root);
 }
 
 fn open_live_player_window(
@@ -958,5 +960,53 @@ fn windowed_loading_error_geometry_flow(cx: &mut TestAppContext, state_root: &Pa
         );
     })
     .expect("windowed loading/error geometry failed");
+    cx.run_until_parked();
+}
+
+fn overlay_arrow_controls_flow(cx: &mut TestAppContext, state_root: &Path) {
+    let (handle, view) = open_live_player_window_sized(
+        cx,
+        state_root,
+        (1280., 800.),
+        ARROW_CONTROLS_URL,
+        "Arrow Controls",
+    );
+    cx.update_window(handle.into(), |_, window, cx| {
+        show_full_chrome(window, &view, cx, (1., 1.), "arrow controls");
+        assert_eq!(
+            view.read(cx).player_state().position_secs,
+            12.0,
+            "arrow controls start at the seeded position"
+        );
+        window.click("player-seek-forward", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            view.read(cx).player_state().position_secs,
+            22.0,
+            "clicking the forward arrow seeks forward"
+        );
+        window.click("player-seek-back", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            view.read(cx).player_state().position_secs,
+            12.0,
+            "clicking the back arrow seeks back"
+        );
+        window.press("right", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            view.read(cx).player_state().position_secs,
+            22.0,
+            "the right arrow key still reaches the player after clicking a control"
+        );
+        window.press("left", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            view.read(cx).player_state().position_secs,
+            12.0,
+            "the left arrow key should also step back"
+        );
+    })
+    .expect("overlay arrow controls failed");
     cx.run_until_parked();
 }
