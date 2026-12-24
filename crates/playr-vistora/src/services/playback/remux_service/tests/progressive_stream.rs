@@ -13,7 +13,7 @@ use crate::services::playback::remux_service::progressive::{
 };
 
 #[test]
-fn progressive_av1_10bit_hdr_transcodes_to_playable_1080p_h264_while_input_throttled() {
+fn progressive_av1_10bit_hdr_transcodes_to_playable_h264_while_input_throttled() {
     if !tools_available() {
         eprintln!("skipping progressive h264 fixture: ffmpeg/ffprobe unavailable");
         return;
@@ -100,8 +100,8 @@ fn progressive_av1_10bit_hdr_transcodes_to_playable_1080p_h264_while_input_throt
     let video_facts = ffprobe_video_facts(&out);
     assert!(video_facts.contains("pix_fmt=yuv420p"), "{video_facts}");
     assert!(
-        video_facts.contains("width=1920") && video_facts.contains("height=1080"),
-        "progressive transcode must produce a standard 1080p canvas: {video_facts}"
+        video_facts.contains("width=320") && video_facts.contains("height=180"),
+        "progressive transcode preserves source dimensions without padding: {video_facts}"
     );
     assert!(
         !video_facts.contains("smpte2084") && !video_facts.contains("bt2020"),
@@ -164,7 +164,7 @@ fn progressive_cancel_kills_stream_and_closes_server_promptly() {
 }
 
 #[test]
-fn progressive_cpu_fallback_transcodes_av1_hdr_to_playable_1080p_h264() {
+fn progressive_cpu_fallback_transcodes_av1_hdr_to_playable_h264() {
     if !tools_available() {
         eprintln!("skipping progressive CPU fixture: ffmpeg/ffprobe unavailable");
         return;
@@ -204,8 +204,8 @@ fn progressive_cpu_fallback_transcodes_av1_hdr_to_playable_1080p_h264() {
     let video_facts = ffprobe_video_facts(&out);
     assert!(video_facts.contains("pix_fmt=yuv420p"), "{video_facts}");
     assert!(
-        video_facts.contains("width=1920") && video_facts.contains("height=1080"),
-        "CPU fallback must produce the standard 1080p canvas: {video_facts}"
+        video_facts.contains("width=320") && video_facts.contains("height=180"),
+        "CPU fallback preserves source dimensions without padding: {video_facts}"
     );
     let audio_facts = ffprobe_audio_facts(&out);
     assert!(audio_facts.contains("codec_name=aac"), "{audio_facts}");
@@ -352,6 +352,50 @@ fn progressive_seek_start_local_and_url_streams_emit_remaining_segment() {
     );
     started.session.shutdown_and_join();
     drop(server);
+}
+
+#[test]
+fn progressive_widescreen_transcode_preserves_true_aspect_without_black_padding() {
+    if !tools_available() {
+        eprintln!("skipping progressive widescreen fixture: ffmpeg/ffprobe unavailable");
+        return;
+    }
+    let dir = tempfile::tempdir().expect("fixture dir");
+    let Some(input) = make_mkv_fixture_sized(
+        dir.path(),
+        "widescreen_hevc.mkv",
+        "libx265",
+        "aac",
+        "320x134",
+        1,
+    ) else {
+        eprintln!("skipping progressive widescreen fixture: HEVC/AAC encoders unavailable");
+        return;
+    };
+    let probe = probe_codecs(&input).expect("probe widescreen fixture");
+    let plan = progressive_plan(&probe).expect("HEVC has progressive plan");
+    assert_eq!(plan, ProgressivePlan::TranscodeHevc);
+    let metadata = probe_stream_metadata(&RemuxInput::Local(input.clone()), None);
+    let options = options_for_metadata(&metadata, None);
+    assert!(!options.source_16_9, "320x134 is widescreen, not 16:9");
+    let started = start_progressive_with_backend(
+        RemuxInput::Local(input),
+        plan,
+        options,
+        GpuBackend::Cpu,
+        RemuxCancel::new(),
+    )
+    .expect("start widescreen progressive transcode");
+    let out = dir.path().join("widescreen_out.mp4");
+    let (body, head) = read_whole_progressive_body(started.session.url(), &out);
+    assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+    assert!(body.len() > 1024);
+    let video_facts = ffprobe_video_facts(&out);
+    assert!(
+        video_facts.contains("width=320") && video_facts.contains("height=134"),
+        "transcode must keep the source aspect instead of padding a 1920x1080 canvas: {video_facts}"
+    );
+    started.session.shutdown_and_join();
 }
 
 #[test]

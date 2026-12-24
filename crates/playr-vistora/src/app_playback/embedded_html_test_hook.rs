@@ -53,6 +53,20 @@ pub(super) fn direct_probe_override() -> Option<Result<(), String>> {
     )
 }
 
+pub(super) fn local_direct_probe_override() -> Option<remux_service::CodecProbe> {
+    let video = std::env::var("PLAYR_TEST_LOCAL_DIRECT_PROBE_VIDEO").ok()?;
+    let audio = std::env::var("PLAYR_TEST_LOCAL_DIRECT_PROBE_AUDIO").unwrap_or_default();
+    Some(remux_service::CodecProbe {
+        video: (!video.trim().is_empty()).then_some(video),
+        audio: audio
+            .split(',')
+            .map(str::trim)
+            .filter(|codec| !codec.is_empty())
+            .map(str::to_string)
+            .collect(),
+    })
+}
+
 fn direct_probe_override_from(
     error: Option<String>,
     probe: Option<String>,

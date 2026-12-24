@@ -160,7 +160,6 @@ impl VistoraView {
             }
             PlayerCommandGroup::OpenExternal => self.player_command_open_external(cx),
         }
-        self.sync_player_viewport_fill(window, cx);
         cx.notify();
     }
 

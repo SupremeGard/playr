@@ -192,9 +192,131 @@ fn play_direct_mkv_remux_failure(
 
 const WEBVIEW_OK_ENV: &str = "PLAYR_TEST_EMBEDDED_WEBVIEW_OK";
 const DIRECT_PROBE_ENV: &str = "PLAYR_TEST_DIRECT_REMOTE_PROBE";
+const LOCAL_DIRECT_PROBE_VIDEO_ENV: &str = "PLAYR_TEST_LOCAL_DIRECT_PROBE_VIDEO";
+const LOCAL_DIRECT_PROBE_AUDIO_ENV: &str = "PLAYR_TEST_LOCAL_DIRECT_PROBE_AUDIO";
 
 fn set_test_env(key: &str, value: Option<&str>) {
     common::set_process_env(key, value);
+}
+
+fn local_direct_mp4_with_unsupported_codec_remuxes_instead_of_offering_external(
+    cx: &mut TestAppContext,
+) {
+    set_test_env(WEBVIEW_OK_ENV, Some("1"));
+    set_test_env(LOCAL_DIRECT_PROBE_VIDEO_ENV, Some("hevc"));
+    set_test_env(LOCAL_DIRECT_PROBE_AUDIO_ENV, Some("aac"));
+    let dir = tempfile::tempdir().expect("local media tempdir");
+    let video = dir.path().join("unsupported-codec.mp4");
+    std::fs::write(&video, b"fixture bytes").expect("write local fixture");
+    let path = video.display().to_string();
+    let (handle, view) = open_shell_window(cx);
+    cx.update_window(handle.into(), |_, window, cx| {
+        view.update(cx, |view, cx| {
+            view.test_play_local_media_path("Local HEVC MP4", &path, window, cx);
+        });
+    })
+    .expect("local direct play");
+    cx.run_until_parked();
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        let state = view.read(cx);
+        assert_eq!(state.page(), Page::Player);
+        let ui = state.player_state();
+        let note = ui.embed_note.as_deref().unwrap_or("");
+        assert!(
+            !note.contains("video codec (hevc)")
+                && !note.contains("can't be decoded by the integrated player"),
+            "unsupported local MP4 codec must enter remux instead of the external fallback: {note:?}"
+        );
+        if note.is_empty() {
+            assert!(
+                ui.can_embed && ui.buffering,
+                "local direct probe redirects into preparing state"
+            );
+            assert!(
+                state
+                    .status_text()
+                    .is_some_and(|text| text.contains("Preparing")),
+                "status shows preparation: {:?}",
+                state.status_text()
+            );
+        } else {
+            assert!(
+                note.contains("Couldn’t prepare"),
+                "remux failure keeps remux-specific copy: {note:?}"
+            );
+            assert!(ui.external_allowed);
+            assert!(ui.fallback_reason.is_some());
+        }
+    })
+    .expect("local direct update");
+    cx.run_until_parked();
+    set_test_env(LOCAL_DIRECT_PROBE_VIDEO_ENV, None);
+    set_test_env(LOCAL_DIRECT_PROBE_AUDIO_ENV, None);
+    set_test_env(WEBVIEW_OK_ENV, None);
+}
+
+fn runtime_media_error_on_direct_remote_retries_through_remux(cx: &mut TestAppContext) {
+    let (handle, view) = open_shell_window(cx);
+    let session = cx.update(|cx| {
+        view.update(cx, |view, _| {
+            view.test_seed_direct_remote_embedded_session(
+                "Remote Runtime Error",
+                "https://example.com/runtime-error.mp4",
+            );
+            view.test_queue_stream_remux_result("pending", "");
+            view.test_embedded_session_generation()
+        })
+    });
+    cx.update_window(handle.into(), |_, window, cx| {
+        view.update(cx, |view, cx| {
+            view.test_apply_polled_error_for_session(session, 4, "decoder failed", window, cx);
+        });
+    })
+    .expect("runtime media error snapshot");
+    cx.run_until_parked();
+    cx.update(|cx| {
+        let state = view.read(cx);
+        let ui = state.player_state();
+        assert_eq!(state.page(), Page::Player);
+        assert!(
+            ui.can_embed,
+            "runtime decode error retries through remux instead of latching unsupported"
+        );
+        assert!(ui.buffering, "remux retry shows preparing state");
+        assert_eq!(ui.embed_note, None, "no external fallback while retrying");
+        assert!(
+            state
+                .status_text()
+                .is_some_and(|text| text.contains("Preparing")),
+            "status shows remux preparation: {:?}",
+            state.status_text()
+        );
+    });
+    cx.update(|cx| {
+        view.update(cx, |view, _| {
+            view.test_deliver_pending_stream_remux_outcome("error", "fixture retry failure");
+        });
+    });
+    cx.run_until_parked();
+    cx.update(|cx| {
+        let state = view.read(cx);
+        let ui = state.player_state();
+        assert!(
+            !ui.can_embed,
+            "failed runtime remux retry surfaces fallback/error"
+        );
+        let note = ui.embed_note.as_deref().unwrap_or("");
+        assert!(
+            note.contains("Couldn’t prepare") && note.contains("fixture retry failure"),
+            "retry failure surfaces remux detail: {note:?}"
+        );
+        assert!(note.contains("Open it in your external player instead."));
+        assert!(ui.external_allowed);
+    });
+    cx.update(|cx| {
+        view.update(cx, |view, _| view.test_reset_serve_outcomes());
+    });
 }
 
 fn play_direct_mkv_progressive_live_flow(cx: &mut TestAppContext, query: &str) {
@@ -396,6 +518,8 @@ fn player_fallback_names_real_container_and_respects_mode(cx: &mut TestAppContex
         "https://example.com/broken-progressive.mkv",
         "progressive fixture failed",
     );
+    local_direct_mp4_with_unsupported_codec_remuxes_instead_of_offering_external(cx);
+    runtime_media_error_on_direct_remote_retries_through_remux(cx);
 
     profile_service::set_default(Some(state.path()), "fallback-only")
         .expect("select integrated-only");

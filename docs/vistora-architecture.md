@@ -608,8 +608,10 @@ this was a presentation pass over the existing state machines.
   is visible or fading. Chrome fades opacity only, and no fixed-height
   wrapper collapses or clips the bar. The right-side controls form one
   non-wrapping cluster, and `player-open-external` hides its visible
-  label below the 1100px tablet breakpoint while keeping its tooltip and
-  accessible name. The seek track's unfilled remainder uses the border
+  label below the 1100px tablet breakpoint while keeping its accessible
+  name. Player controls carry accessible names instead of GPUI hover
+  tooltips so hovering the controller never opens a separate native
+  popup window. The seek track's unfilled remainder uses the border
   token (muted equalled the bar background, so it was invisible); fill
   and chapter ticks are unchanged. The player's single Back button lives
   in the layout-row transport bar (never over the WebView), so it stays
@@ -689,9 +691,10 @@ their case. `format_position` zero-pads minutes (`09:06`).
 - **Player (B7f).** Layout transport bar (the gpui-fast Linux/macOS
   window composition surface can host GPUI content above the WebView,
   while the current player still keeps the transport bar as a layout row
-  and Windows lacks composition; in OS fullscreen the embedded page's
-  `wx-fs-fill` CSS pins the `<video>` to the full window height so
-  the bar effectively overlays/clips the bottom with no aspect shift)
+  and Windows lacks composition; the embedded `<video>` fills its actual
+  WebView surface at `100% × 100%` with `object-fit: contain`, so windowed
+  and fullscreen playback never overflow or clip behind the reserved bar
+  and preserve the source aspect with no app-added black padding)
   restyled to the solid
   `PLAYER_BAR_SCRIM` band; CC shows an amber on-state
   (`.selected()` + `.toggled()` + primary instance text) with a
@@ -1048,10 +1051,10 @@ decoder is written; the routes were evaluated as follows:
   sources — including 4K 10-bit HDR AV1, where WebKitGTK's software decode
   was measured at 0.58 fps, and 10-bit HDR/SDR HEVC/H.265 (probed as
   `hevc` or `h265`) — use the progressive loopback server: `libdav1d` CPU
-  decode for AV1 (native CPU decoder for VP9 and HEVC), 1080p
-  downscale/letterbox (fast bilinear scale and no letterbox pad for 16:9
-  SDR; non-16:9 keeps aspect-preserving scale + pad; `zscale` HDR tone-map
-  only for PQ/HLG transfer, never for SDR), stereo AAC (downmixing
+  decode for AV1 (native CPU decoder for VP9 and HEVC), capped at 1920×1080
+  with aspect-preserving fast-bilinear downscale for every source aspect
+  (no letterbox pad is baked into the output; `zscale` HDR tone-map only
+  for PQ/HLG transfer, never for SDR), stereo AAC (downmixing
   DTS/DTS-HD MA/AC3/EAC3 5.1), and H.264
   encoding through the runtime-selected hardware backend (`GpuBackend`:
   dedicated NVIDIA NVENC GPU 0 after a bounded detection + real encode
@@ -1098,10 +1101,15 @@ decoder is written; the routes were evaluated as follows:
   token are ignored while the new segment buffers, then segment time maps
   back onto the source timeline. Play after an end-clamped stop starts a
   fresh stream from 0.
-  Complete copy/audio plans still read the whole source before playback;
-  exact fallback reasons remain for external-only/unknown containers
-  (e.g. `.avi`) and web-page targets (yt-dlp resolution), with explicit
-  external-player offers and no silent launches.
+  Direct local files are probed after opening: browser-decodable codecs keep
+  the direct stream, while remuxable unsupported video/audio codecs switch
+  into local remux/progressive transcode instead of offering the external
+  player. Runtime WebView decoder/media errors on direct local or remote
+  file targets retry through remux once; truly unremuxable media (and
+  failures after that retry) surface the exact fallback reason and explicit
+  external-player offer, while `.avi` and other external-only/unknown
+  containers and web-page targets keep their existing fallback path with no
+  silent launches.
 - **Magnets and titles serve first:** a magnet target is `Unknown` to
   the lexical classifier, and so is a bare title (Home hero, Continue
   Watching, History rows carry title targets). When the embedded-player
@@ -1519,13 +1527,11 @@ slot on Player and mini-player; its texture is removed when the entity drops.
   token, so the buffering label keeps contrast in both themes); the
   control bar — including the single Back button — sits on solid
   `PLAYER_BAR_SCRIM` with `border_t`. `PlayerChromePlacement::Reserved`
-  (WebView/HtmlPage) keeps the bar in the layout below the video while
-  the shell syncs `setViewportFill(page_height_css_px)` (window height
-  minus the windowed header/mobile tabs, full viewport in fullscreen;
-  command path immediately, every poll tick otherwise, `0` off
-  Player/mini) so the fixed full-page `<video>` stays at full scale and
-  is clipped behind the reserved bar rather than resized or drawn under
-  a GPUI overlay window. `PlayerChromePlacement::Overlay` (native
+  (WebView/HtmlPage) keeps the bar in the layout below the video and the
+  WebView surface itself is the video slot; the page's `<video>` uses
+  `width/height:100%` with `object-fit: contain`, so it stays inside its
+  actual surface and never overflows behind the controls.
+  `PlayerChromePlacement::Overlay` (native
   DirectMedia) places the bar over the video in the GPUI scene. The bar
   keeps its natural height while chrome changes opacity, and the
   right-side controls form one non-wrapping cluster. Loading and playing
@@ -1541,11 +1547,12 @@ slot on Player and mini-player; its texture is removed when the entity drops.
   1–9 seek — wired in shell GPUI actions/digit keydown and the bridge
   JS keydown (host-owned gestures deduped; see below). There is no
   `?` overlay: Windows lacks composition, so the native surface would
-  occlude it there; keys are named in tooltips.
+  occlude it there; player controls keep their accessible names without
+  hover tooltip popups.
 - Episode navigation: a verified series play seeds
   `PlayerUiState::episode_label`, and the transport places compact ghost
   prev/next icon buttons (`player-prev-episode` / `player-next-episode`,
-  `SkipBack` / `SkipForward`, with tooltips, accessible names and the same
+  `SkipBack` / `SkipForward`, with accessible names and the same
   `PrevEpisode`/`NextEpisode` commands) around Play/Pause, followed by the
   `SxxExx · Episodes` chip (`player-episodes-button`, `ListVideo`) when the
   label is present; the mini-player transport reuses the compact prev/next
@@ -1582,10 +1589,11 @@ slot on Player and mini-player; its texture is removed when the entity drops.
 
 ### Embedded HTML/JS bridge contract (`stream_format_service`)
 
-`build_embed_html_with_subtitles` emits a standalone page with one full-viewport
-`<video id="v" playsinline preload="metadata">` (deliberately no
-native `controls` — the host UI owns transport) plus a
-`window.__vistora` bridge driven by the host `WebViewBackend` via JS evaluation:
+`build_embed_html_with_subtitles` emits a standalone page with one
+`<video id="v" playsinline preload="metadata">` filling the WebView surface
+at `100% × 100%` with `object-fit: contain` (deliberately no native
+`controls` — the host UI owns transport) plus a `window.__vistora` bridge
+driven by the host `WebViewBackend` via JS evaluation:
 
 - Members: `play()` (promise rejection swallowed, so autoplay
   `NotAllowedError` never surfaces as an unhandled rejection),
@@ -1596,12 +1604,7 @@ native `controls` — the host UI owns transport) plus a
   valid `a < b`, invalid B clears bridge-side mirroring host marker
   validation), `selectAudioTrack(i)` (engine `audioTracks` when
   exposed, safe no-op otherwise), `setSubtitles` / `setSubOffset`
-  (clamped ±10s) / `setSubSize` (clamped 50..=300%),
-  `setViewportFill(height)` (finite positive height sets
-  `--wx-fs-height` and `html.wx-fs-fill`, pinning `video` fixed at
-  `100vw × var(--wx-fs-height)` with overflow hidden; 0/invalid
-  removes both for normal 100% layout; host uses full window height
-  only in fullscreen Player playback), `ready()`
+  (clamped ±10s) / `setSubSize` (clamped 50..=300%), `ready()`
   (`readyState >= 1`), and `state()` — `{t, d, paused, buffered,
   error, errorMessage}` (`d` 0 while unknown/NaN, error fields let
   the host tell genuinely unplayable media from a loading failure)

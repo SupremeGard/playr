@@ -28,7 +28,6 @@ pub(crate) use timeline::{
 const DAV1D_MAX_FRAME_DELAY: &str = "12";
 const HDR_TONEMAP_FILTER: &str = "zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv,format=yuv420p";
 const SDR_FORMAT_FILTER: &str = "format=yuv420p";
-const PAD_1080_FILTER: &str = "pad=1920:1080:(ow-iw)/2:(oh-ih)/2:color=black";
 const FRAGMENT_DURATION_US: &str = "500000";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -88,23 +87,15 @@ fn progressive_filter(options: ProgressiveOptions) -> String {
     }
     if options.source_16_9 {
         filter.push_str(FAST_SCALE_16_9);
-        filter.push(',');
-        filter.push_str(if options.hdr {
-            HDR_TONEMAP_FILTER
-        } else {
-            SDR_FORMAT_FILTER
-        });
     } else {
         filter.push_str(H264_SCALE_FILTER);
-        filter.push(',');
-        filter.push_str(if options.hdr {
-            HDR_TONEMAP_FILTER
-        } else {
-            SDR_FORMAT_FILTER
-        });
-        filter.push(',');
-        filter.push_str(PAD_1080_FILTER);
     }
+    filter.push(',');
+    filter.push_str(if options.hdr {
+        HDR_TONEMAP_FILTER
+    } else {
+        SDR_FORMAT_FILTER
+    });
     filter
 }
 

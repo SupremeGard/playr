@@ -56,11 +56,29 @@ fn make_mkv_fixture_duration(
     audio_encoder: &str,
     duration_secs: u32,
 ) -> Option<PathBuf> {
+    make_mkv_fixture_sized(
+        dir,
+        name,
+        video_encoder,
+        audio_encoder,
+        "160x90",
+        duration_secs,
+    )
+}
+
+fn make_mkv_fixture_sized(
+    dir: &Path,
+    name: &str,
+    video_encoder: &str,
+    audio_encoder: &str,
+    size: &str,
+    duration_secs: u32,
+) -> Option<PathBuf> {
     if !encoder_available(video_encoder) || !encoder_available(audio_encoder) {
         return None;
     }
     let path = dir.join(name);
-    let video_src = format!("testsrc=size=160x90:rate=10:duration={duration_secs}");
+    let video_src = format!("testsrc=size={size}:rate=10:duration={duration_secs}");
     let audio_src = format!("sine=frequency=440:sample_rate=44100:duration={duration_secs}");
     let mut command = Command::new("ffmpeg");
     command

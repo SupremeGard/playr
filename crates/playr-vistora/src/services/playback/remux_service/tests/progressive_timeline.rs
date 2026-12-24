@@ -29,13 +29,19 @@ fn options_cap_high_fps_sdr_and_keep_hdr_tonemap_for_pq() {
     assert!(!sdr.hdr, "bt709 SDR must not use zscale/tonemap");
     assert_eq!(sdr.fps_cap, Some(HIGH_FPS_OUTPUT_CAP));
     assert_eq!(HIGH_FPS_OUTPUT_CAP, 24);
-    assert!(sdr.source_16_9, "3840x2160 is 16:9 -> no letterbox pad");
+    assert!(
+        sdr.source_16_9,
+        "3840x2160 is exact 16:9 -> fast 1080p scale path"
+    );
     assert_eq!(sdr.seek_start_secs, None);
 
     let hdr = options_for_metadata(&parse_stream_metadata(HDR_24FPS_WIDESCREEN), Some(42.5));
     assert!(hdr.hdr, "PQ source tone-maps");
     assert_eq!(hdr.fps_cap, None, "24 fps source is not capped");
-    assert!(!hdr.source_16_9, "3840x1608 widescreen needs letterbox pad");
+    assert!(
+        !hdr.source_16_9,
+        "3840x1608 widescreen uses aspect-preserving scale"
+    );
     assert_eq!(hdr.seek_start_secs, Some(42.5));
 }
 

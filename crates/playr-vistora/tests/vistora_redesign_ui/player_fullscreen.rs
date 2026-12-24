@@ -624,8 +624,13 @@ fn compact_playing_controls_flow(cx: &mut TestAppContext, state_root: &Path) {
         );
         assert_eq!(
             window.find("player-open-external").description(),
-            Some("OPEN IN EXTERNAL PLAYER"),
-            "1024x640 compact external exposes its tooltip description"
+            None,
+            "1024x640 compact external keeps its accessible name without a hover popup"
+        );
+        assert_eq!(
+            window.find("player-seek-forward").description(),
+            None,
+            "controller icon buttons do not attach native tooltip popups"
         );
 
         window.press("f", cx);

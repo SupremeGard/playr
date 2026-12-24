@@ -9,6 +9,22 @@ API breaks explicitly.
 
 ### Fixed
 
+- VISTORA's embedded player now fits the `<video>` element to the actual
+  WebView/player slot with `object-fit: contain`, removing the fixed
+  full-viewport `wx-fs-fill` sizing that extended behind the reserved
+  control bar. Progressive transcodes also stop padding non-16:9 sources
+  onto a black 1920x1080 canvas, so widescreen and portrait videos keep
+  their true aspect ratio without app-added black borders.
+- VISTORA local direct MP4/M4V/MOV files whose browser-incompatible codecs
+  (for example HEVC or AC-3 audio) were probed after opening now switch into
+  the local remux/progressive transcode path instead of immediately offering
+  the external player. Runtime decoder/media errors on remuxable direct
+  sources retry through remux once before the fallback page, while truly
+  unplayable containers still offer the external player.
+- VISTORA player controller controls no longer request hover tooltips, which
+  GPUI Fast presents as separate native popup windows; hovering the
+  controller no longer opens an extra blurred/invisible window. Accessible
+  names remain on icon-only controls.
 - VISTORA torrent playback now routes browser-incompatible or non-faststart
   MP4 releases through progressive remux instead of opening a black embedded
   player that never receives media, checking MP4 layout before codec probing
@@ -29,12 +45,11 @@ API breaks explicitly.
   the local library instead of falling back to a title-stream query that
   failed with "No playable source found". Catalogue and metadata-only series
   keep the TVMaze verified-list flow.
-- VISTORA's embedded player now uses the full page height in windowed
-  mode and auto-hides its transport chrome after idle in both windowed
-  and fullscreen playback. Moving the pointer, clicking, or returning
-  from idle brings the controls back; the visible WebView keeps the
-  full-page `<video>` scale clipped behind the reserved bar instead of
-  shrinking the video or rendering a separate overlay window.
+- VISTORA's embedded player auto-hides its transport chrome after idle in
+  both windowed and fullscreen playback. Moving the pointer, clicking, or
+  returning from idle brings the controls back; the video element fills the
+  visible player slot above the reserved bar without overflowing or clipping
+  behind it.
 - `playr --next` no longer invents `episode + 1` when TVMaze fails, does
   not know the show, or returns no episodes. It now fails with a typed
   "no verified next episode" error (exit 3), matching the GUI's
@@ -64,7 +79,7 @@ API breaks explicitly.
 - Windowed Player controls keep their natural height during chrome fade,
   with the fullscreen control grouped in the non-wrapping right-side
   cluster. Below the 1100px tablet breakpoint, the external-player button
-  shows only its icon while keeping its tooltip and accessible name.
+  shows only its icon while keeping its accessible name.
 - The Player controller no longer shifts layout when loading finishes:
   loading and playing states use the same fixed-width play/pause button,
   fixed-width time slot, and compact toolbar spacing, keeping wrapping,

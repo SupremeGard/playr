@@ -222,7 +222,7 @@ impl NativeBackend {
         SurfaceOpenOutcome::Built
     }
 
-    fn request_state_poll(&mut self, _fill: u32) -> Option<PlayerStatePoll> {
+    fn request_state_poll(&mut self) -> Option<PlayerStatePoll> {
         let session = self.session.as_ref()?;
         let (reply_tx, reply_rx) = mpsc::channel::<PlayerStatePayload>();
         if session.send(NativeCommand::RequestState { reply: reply_tx }) {
@@ -363,15 +363,13 @@ impl PlayerBackend for NativeBackend {
         self.send_command(NativeCommand::ApplyPrefs(*prefs));
     }
 
-    fn set_viewport_fill(&mut self, _height: u32, _cx: &mut App) {}
-
     fn resume_playback(&mut self, position_secs: f64, _cx: &mut App) {
         self.send_command(NativeCommand::Seek(position_secs));
         self.send_command(NativeCommand::SetPause(false));
     }
 
-    fn request_state(&mut self, fill: u32, _cx: &mut App) -> Option<PlayerStatePoll> {
-        self.request_state_poll(fill)
+    fn request_state(&mut self, _cx: &mut App) -> Option<PlayerStatePoll> {
+        self.request_state_poll()
     }
 
     fn take_ipc_commands(&mut self) -> Option<IpcCommands> {

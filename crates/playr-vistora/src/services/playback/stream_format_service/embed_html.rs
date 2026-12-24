@@ -35,9 +35,7 @@ pub(crate) fn build_embed_html_with_subtitles(
     html.push_str(
         "</title>\n<style>\
          html,body{margin:0;height:100%;background:#000}\
-         video{display:block;width:100%;height:100%;background:#000;outline:none}\
-         html.wx-fs-fill,html.wx-fs-fill body{overflow:hidden}\
-         html.wx-fs-fill video{position:fixed;left:0;top:0;width:100vw;height:var(--wx-fs-height,100vh);max-height:none}\
+         video{display:block;width:100%;height:100%;object-fit:contain;background:#000;outline:none}\
          </style>\n",
     );
     if let Some(track) = subtitle {
@@ -278,17 +276,6 @@ const BRIDGE_SCRIPT_PREFIX: &str = r"<script>
       var st = document.getElementById('wx-sub-style');
       if (st) { st.textContent = 'video::cue{font-size:' + n + '%;background:rgba(0,0,0,0.75);color:#fff}'; }
       sync();
-    },
-    setViewportFill(height) {
-      var n = Number(height);
-      var root = document.documentElement;
-      if (isFinite(n) && n > 0) {
-        root.style.setProperty('--wx-fs-height', n + 'px');
-        root.classList.add('wx-fs-fill');
-      } else {
-        root.classList.remove('wx-fs-fill');
-        root.style.removeProperty('--wx-fs-height');
-      }
     },
     ready() { return el.readyState >= 1; },
     state() {

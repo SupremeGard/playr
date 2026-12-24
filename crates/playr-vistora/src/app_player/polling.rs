@@ -29,7 +29,7 @@ impl VistoraView {
             loop {
                 cx.background_executor().timer(PLAYER_POLL_INTERVAL).await;
                 let request = this
-                    .update_in(cx, |view, window, cx| {
+                    .update_in(cx, |view, _window, cx| {
                         if !view.player_ctl.embedded_session_is_current(session) {
                             return None;
                         }
@@ -40,8 +40,7 @@ impl VistoraView {
                         if !started {
                             view.player_ctl.backend.play(cx);
                         }
-                        let fill = view.player_viewport_fill(window);
-                        view.player_ctl.backend.request_state(fill, cx)
+                        view.player_ctl.backend.request_state(cx)
                     })
                     .unwrap_or_default();
                 let Some(request) = request else {
@@ -114,6 +113,9 @@ impl VistoraView {
             return;
         };
         let snapshot = snapshot.as_ref();
+        if self.try_auto_remux_after_runtime_media_error(snapshot.error_code, cx) {
+            return;
+        }
         let progressive_awaiting = self.player_ctl.backend.progressive_awaiting_media();
         let generation_before = self.player_ctl.serve_generation;
         let was_completed = self.player_ctl.player_completed;
@@ -167,5 +169,44 @@ impl VistoraView {
             self.player_ctl.ui.buffering = true;
         }
         cx.notify();
+    }
+
+    fn try_auto_remux_after_runtime_media_error(
+        &mut self,
+        error_code: i64,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.player_ctl.ui.can_embed
+            || self.player_ctl.remuxed_player_path.is_some()
+            || self.player_ctl.remux_cancel.is_some()
+            || self.player_ctl.served_player.is_some()
+            || self.player_ctl.backend.has_progressive_timeline()
+        {
+            return false;
+        }
+        let Some(media) = self.player_ctl.player_media.clone() else {
+            return false;
+        };
+        let Some(target) = media.play_target.as_deref() else {
+            return false;
+        };
+        let Some(route) =
+            super::super::app_helpers::auto_remux_route_after_runtime_error(target, error_code)
+        else {
+            return false;
+        };
+        tracing::debug!(
+            "embedded media error {error_code} for “{}” ({target}); retrying via {route:?} remux",
+            media.title
+        );
+        match route {
+            super::super::app_helpers::AutoRemuxRoute::LocalFile => {
+                self.start_local_remux(&media, target, cx);
+            }
+            super::super::app_helpers::AutoRemuxRoute::Remote => {
+                self.start_remote_remux(&media, target, cx);
+            }
+        }
+        true
     }
 }

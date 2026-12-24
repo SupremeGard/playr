@@ -79,7 +79,8 @@ fn stall_flags_only_at_threshold() {
 }
 
 #[test]
-fn probed_direct_disposition_maps_probe_to_external_reason_or_play() {
+fn probed_direct_disposition_routes_remuxable_codecs_to_local_remux() {
+    use crate::app_helpers::{ProbedDirectAction, probed_direct_action};
     fn probe(video: Option<&str>, audio: &[&str]) -> CodecProbe {
         CodecProbe {
             video: video.map(str::to_string),
@@ -88,35 +89,75 @@ fn probed_direct_disposition_maps_probe_to_external_reason_or_play() {
     }
     let target = "/films/movie.mp4";
     assert_eq!(
-        probed_direct_external_reason(target, Some(&probe(Some("h264"), &["aac"]))),
-        None
+        probed_direct_action(target, Some(&probe(Some("h264"), &["aac"]))),
+        ProbedDirectAction::Play
     );
     assert_eq!(
-        probed_direct_external_reason(target, Some(&probe(Some("h264"), &["dts", "aac"]))),
-        None
+        probed_direct_action(target, Some(&probe(Some("h264"), &["dts", "aac"]))),
+        ProbedDirectAction::Play
     );
     assert_eq!(
-        probed_direct_external_reason(target, Some(&probe(None, &["mp3"]))),
-        None
+        probed_direct_action(target, Some(&probe(Some("hevc"), &["aac"]))),
+        ProbedDirectAction::Remux
     );
     assert_eq!(
-        probed_direct_external_reason(target, Some(&probe(Some("hevc"), &["aac"]))),
-        Some(FallbackReason::UnsupportedVideoCodec("hevc".to_string()))
+        probed_direct_action(target, Some(&probe(Some("h264"), &["dts"]))),
+        ProbedDirectAction::Remux
     );
     assert_eq!(
-        probed_direct_external_reason(target, Some(&probe(Some("h264"), &["dts"]))),
-        Some(FallbackReason::UnsupportedAudioCodec("dts".to_string()))
+        probed_direct_action(target, Some(&probe(Some("hevc"), &["dts"]))),
+        ProbedDirectAction::Remux
     );
     assert_eq!(
-        probed_direct_external_reason(target, Some(&probe(Some("hevc"), &["dts"]))),
-        Some(FallbackReason::UnsupportedVideoCodec("hevc".to_string()))
+        probed_direct_action(target, Some(&probe(Some("mpeg4"), &["aac"]))),
+        ProbedDirectAction::Remux
+    );
+}
+
+#[test]
+fn probed_direct_disposition_keeps_external_fallback_for_unremuxable_media() {
+    use crate::app_helpers::{ProbedDirectAction, probed_direct_action};
+    let target = "/films/audio-only.mp4";
+    assert_eq!(
+        probed_direct_action(
+            target,
+            Some(&CodecProbe {
+                video: None,
+                audio: vec!["ac3".to_string()],
+            })
+        ),
+        ProbedDirectAction::External(FallbackReason::UnsupportedAudioCodec("ac3".to_string()))
     );
 }
 
 #[test]
 fn probed_direct_disposition_treats_probe_failure_as_play() {
+    use crate::app_helpers::{ProbedDirectAction, probed_direct_action};
     assert_eq!(
-        probed_direct_external_reason("/films/movie.mp4", None),
+        probed_direct_action("/films/movie.mp4", None),
+        ProbedDirectAction::Play
+    );
+}
+
+#[test]
+fn runtime_media_error_auto_remux_route_matches_only_remuxable_targets() {
+    use crate::app_helpers::{AutoRemuxRoute, auto_remux_route_after_runtime_error};
+    assert_eq!(
+        auto_remux_route_after_runtime_error("https://example.com/movie.mp4", 3),
+        Some(AutoRemuxRoute::Remote)
+    );
+    assert_eq!(
+        auto_remux_route_after_runtime_error("https://example.com/live.m3u8", 4),
+        None,
+        "adaptive live streams are not file remux targets"
+    );
+    assert_eq!(
+        auto_remux_route_after_runtime_error("https://example.com/movie.mp4", 2),
+        None,
+        "temporary network errors do not trigger a remux"
+    );
+    assert_eq!(
+        auto_remux_route_after_runtime_error("A Movie Title", 4),
         None
     );
 }

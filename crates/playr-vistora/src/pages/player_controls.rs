@@ -47,11 +47,6 @@ pub(crate) fn subtitle_controls(
         .label("CC")
         .selected(cc_enabled)
         .toggled(cc_enabled)
-        .tooltip(if enabled {
-            "Subtitles on — hide them"
-        } else {
-            "Subtitles off — show them"
-        })
         .accessibility_label(if enabled {
             "Subtitles on"
         } else {
@@ -70,7 +65,7 @@ pub(crate) fn subtitle_controls(
             .ghost()
             .small()
             .icon(IconName::Minus)
-            .tooltip(SUBTITLE_EARLIER_LABEL)
+            .accessibility_label(SUBTITLE_EARLIER_LABEL)
             .disabled(!transport_enabled || !enabled || at_min)
             .on_click(move |_, window, cx| {
                 earlier_handler(
@@ -89,7 +84,7 @@ pub(crate) fn subtitle_controls(
             .ghost()
             .small()
             .icon(IconName::Plus)
-            .tooltip(SUBTITLE_LATER_LABEL)
+            .accessibility_label(SUBTITLE_LATER_LABEL)
             .disabled(!transport_enabled || !enabled || at_max)
             .on_click(move |_, window, cx| {
                 later_handler(
@@ -103,7 +98,7 @@ pub(crate) fn subtitle_controls(
             .ghost()
             .small()
             .label(format_subtitle_size_percent(state.subtitle_size_percent))
-            .tooltip(SUBTITLE_SIZE_LABEL)
+            .accessibility_label(SUBTITLE_SIZE_LABEL)
             .disabled(!transport_enabled || !enabled)
             .on_click(move |_, window, cx| {
                 size_handler(PlayerCommand::CycleSubtitleSize, window, cx);
@@ -131,7 +126,6 @@ pub(crate) fn chapter_controls(
             .ghost()
             .small()
             .label("PREV CHAPTER")
-            .tooltip("Previous chapter")
             .disabled(!transport_enabled || prev_target.is_none())
             .on_click(move |_, window, cx| {
                 if let Some(target) = prev_target {
@@ -143,7 +137,6 @@ pub(crate) fn chapter_controls(
             .ghost()
             .small()
             .label("NEXT CHAPTER")
-            .tooltip("Next chapter")
             .disabled(!transport_enabled || next_target.is_none())
             .on_click(move |_, window, cx| {
                 if let Some(target) = next_target {
@@ -159,7 +152,6 @@ pub(crate) fn chapter_controls(
             } else {
                 "CHAPTERS"
             })
-            .tooltip("Chapter list")
             .disabled(!transport_enabled)
             .on_click(move |_, window, cx| {
                 toggle_handler(PlayerCommand::ToggleChapterList, window, cx);
@@ -193,7 +185,6 @@ pub(crate) fn chapter_list(
                     format_clock(start),
                     chapter.title
                 ))
-                .tooltip("Seek to this chapter")
                 .disabled(!state.can_embed)
                 .on_click(move |_, window, cx| {
                     handler(PlayerCommand::SeekTo(start), window, cx);
@@ -230,7 +221,6 @@ pub(crate) fn loop_controls(
             .ghost()
             .small()
             .label("SET A")
-            .tooltip("Set loop start at the current position")
             .disabled(!transport_enabled)
             .on_click(move |_, window, cx| {
                 set_a_handler(PlayerCommand::SetLoopA, window, cx);
@@ -240,7 +230,6 @@ pub(crate) fn loop_controls(
             .ghost()
             .small()
             .label("SET B")
-            .tooltip("Set loop end at the current position")
             .disabled(!transport_enabled)
             .on_click(move |_, window, cx| {
                 set_b_handler(PlayerCommand::SetLoopB, window, cx);
@@ -268,7 +257,6 @@ pub(crate) fn loop_controls(
             .small()
             .label(clear_label)
             .accessibility_label("CLEAR LOOP")
-            .tooltip("Clear the A–B loop points")
             .disabled(!transport_enabled || (state.loop_a.is_none() && state.loop_b.is_none()))
             .on_click(move |_, window, cx| {
                 clear_handler(PlayerCommand::ClearLoop, window, cx);

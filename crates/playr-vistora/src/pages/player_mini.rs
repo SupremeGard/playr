@@ -94,7 +94,7 @@ pub(crate) fn mini_title_row(
                 .ghost()
                 .small()
                 .icon(IconName::X)
-                .tooltip("Stop playback and close mini-player")
+                .accessibility_label("Stop playback and close mini-player")
                 .on_click(move |_, window, cx| {
                     close_handler(PlayerCommand::Close, window, cx);
                 }),
@@ -138,7 +138,6 @@ pub(crate) fn mini_transport_row(
             .small()
             .icon(IconName::Maximize)
             .label("EXPAND")
-            .tooltip("Open the full player")
             .on_click(move |_, window, cx| {
                 expand_handler(PlayerCommand::Expand, window, cx);
             }),

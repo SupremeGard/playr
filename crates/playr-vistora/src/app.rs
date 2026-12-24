@@ -16,8 +16,8 @@ use super::app_helpers::{
     CHROME_IDLE_HIDE, PlayerKeyAction, SEARCH_DEBOUNCE, STALL_POLL_THRESHOLD, apply_seek_drag,
     chrome_visible, external_handoff_should_close_player, is_same_play_request,
     mark_unavailable_by_id, navigation_away_should_close_player, player_key_action,
-    probed_direct_external_reason, resolve_player_return_page, search_debounce_should_fire,
-    seeded_player_prefs, toggle_autoplay_next_episode,
+    resolve_player_return_page, search_debounce_should_fire, seeded_player_prefs,
+    toggle_autoplay_next_episode,
 };
 use super::app_helpers::{STATUS_TOAST_DURATION, StatusMessage, mini_player_should_show};
 pub(crate) use super::app_helpers::{

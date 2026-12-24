@@ -164,6 +164,13 @@ pub(crate) fn mime_for(url: &str) -> Option<&'static str> {
     container_descriptor(&ext).map(|container| container.mime)
 }
 
+#[must_use]
+pub(crate) fn is_video_file_target(target: &str) -> bool {
+    container_extension(target)
+        .and_then(|ext| container_descriptor(&ext))
+        .is_some_and(|container| container.mime.starts_with("video/"))
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct SubtitleTrack {
     pub src: String,

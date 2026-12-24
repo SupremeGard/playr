@@ -307,10 +307,9 @@ pub(crate) trait PlayerBackend: std::fmt::Debug {
     fn select_audio_track(&mut self, index: usize, cx: &mut App);
     fn apply_loop(&mut self, action: PlayerLoopAction, cx: &mut App);
     fn apply_prefs(&mut self, prefs: &PlayerPrefsApply, cx: &mut App);
-    fn set_viewport_fill(&mut self, height: u32, cx: &mut App);
     fn resume_playback(&mut self, position_secs: f64, cx: &mut App);
 
-    fn request_state(&mut self, fill: u32, cx: &mut App) -> Option<PlayerStatePoll>;
+    fn request_state(&mut self, cx: &mut App) -> Option<PlayerStatePoll>;
     fn decode_state(&mut self, request: PlayerStateDecodeRequest) -> PlayerStateDecode {
         if !request.session_current {
             return PlayerStateDecode::StaleSession;

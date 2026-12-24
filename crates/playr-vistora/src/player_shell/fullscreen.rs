@@ -4,19 +4,6 @@ use super::PlayerShellState;
 
 pub(crate) const FULLSCREEN_GRACE: Duration = Duration::from_millis(750);
 
-#[must_use]
-#[expect(
-    clippy::cast_possible_truncation,
-    clippy::cast_sign_loss,
-    reason = "finite positive viewport height is rounded to whole CSS pixels after validation"
-)]
-pub(crate) fn viewport_fill_height(active: bool, viewport_height: f32) -> u32 {
-    if !active || !viewport_height.is_finite() || viewport_height <= 0.0 {
-        return 0;
-    }
-    viewport_height.round() as u32
-}
-
 impl PlayerShellState {
     pub(crate) const fn apply_fullscreen_toggle(&mut self, value: bool, now: Instant) {
         self.player_fullscreen = value;
@@ -88,26 +75,6 @@ mod tests {
             !state.should_exit_fullscreen_off_page(true),
             "fullscreen on-page stays"
         );
-    }
-
-    #[test]
-    fn viewport_fill_height_rounds_active_and_rejects_invalid() {
-        assert_eq!(viewport_fill_height(true, 1080.0), 1080);
-        assert_eq!(viewport_fill_height(true, 900.4), 900);
-        assert_eq!(viewport_fill_height(true, 900.5), 901);
-        assert_eq!(viewport_fill_height(false, 1080.0), 0);
-        for invalid in [0.0, -0.0, -1.0, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
-            assert_eq!(
-                viewport_fill_height(true, invalid),
-                0,
-                "invalid viewport height {invalid} disables fill"
-            );
-            assert_eq!(
-                viewport_fill_height(false, invalid),
-                0,
-                "inactive fill stays 0 for {invalid}"
-            );
-        }
     }
 
     #[test]

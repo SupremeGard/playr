@@ -124,7 +124,6 @@ pub(crate) fn up_next_card(
                 .ghost()
                 .small()
                 .label("CANCEL")
-                .tooltip("Don't play the next episode")
                 .on_click(move |_, window, cx| {
                     cancel_handler(PlayerCommand::CancelUpNext, window, cx);
                 }),
@@ -134,7 +133,6 @@ pub(crate) fn up_next_card(
                 .primary()
                 .small()
                 .label("PLAY NOW")
-                .tooltip("Play the next episode now")
                 .on_click(move |_, window, cx| {
                     play_handler(PlayerCommand::PlayUpNextNow, window, cx);
                 }),

@@ -405,6 +405,58 @@ impl VistoraView {
         apply_polled_snapshot(self, session, &snapshot, window, cx);
     }
 
+    /// UI-test seam: play a local media path through the real play routing.
+    pub fn test_play_local_media_path(
+        &mut self,
+        title: &str,
+        path: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::services::{MediaKind, MediaRef};
+        let media = MediaRef {
+            id: path.to_string(),
+            title: title.to_string(),
+            kind: MediaKind::Movie,
+            play_target: Some(path.to_string()),
+            ..MediaRef::default()
+        };
+        self.play_media(&media, window, cx);
+    }
+
+    /// UI-test seam: seed a live embedded session for a direct remote media URL.
+    pub fn test_seed_direct_remote_embedded_session(&mut self, title: &str, target: &str) {
+        use crate::services::{MediaKind, MediaRef};
+        use crate::state::player_ui_state::PlayerUiState;
+        self.player_ctl.player_media = Some(MediaRef {
+            id: target.to_string(),
+            title: title.to_string(),
+            kind: MediaKind::Movie,
+            play_target: Some(target.to_string()),
+            ..MediaRef::default()
+        });
+        self.player_ctl.ui = PlayerUiState {
+            title: title.to_string(),
+            can_embed: true,
+            playing: true,
+            ..PlayerUiState::default()
+        };
+    }
+
+    /// UI-test seam: feed one media-error poll snapshot under `session`.
+    pub fn test_apply_polled_error_for_session(
+        &mut self,
+        session: u64,
+        error_code: i64,
+        error_message: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mut snapshot = snapshot_fixture(None, error_code, 0.0, -1);
+        snapshot.error_message = error_message.to_string();
+        apply_polled_snapshot(self, session, &snapshot, window, cx);
+    }
+
     /// UI-test seam: feed one page-side IPC body through the real IPC
     /// dispatch path under `session`'s session identity.
     pub fn test_apply_ipc_message_for_session(

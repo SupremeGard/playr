@@ -17,8 +17,9 @@ use super::state::player_ui_state::{
 mod player_wiring;
 mod up_next;
 pub(crate) use player_wiring::{
+    AutoRemuxRoute, ProbedDirectAction, auto_remux_route_after_runtime_error,
     details_tmdb_media_type, grid_columns, mark_unavailable_by_id, parse_tmdb_id,
-    probed_direct_external_reason,
+    probed_direct_action,
 };
 pub(crate) use up_next::{
     UpNextDecision, UpNextPending, UpNextTick, up_next_arm_action, up_next_should_play_now,

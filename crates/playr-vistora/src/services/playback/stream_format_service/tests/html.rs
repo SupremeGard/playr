@@ -256,40 +256,33 @@ fn embed_html_bridge_exposes_speed_and_audio_track_api() {
 }
 
 #[test]
-fn embed_html_fullscreen_viewport_fill_css_and_bridge() {
+fn embed_html_video_fits_its_actual_player_surface() {
     let html = build_embed_html(
         "Sintel",
         "https://cdn.example.com/sintel.mp4",
         Some("video/mp4"),
     );
     assert!(
-        html.contains("video{display:block;width:100%;height:100%;background:#000;outline:none}"),
-        "video outline suppressed: {html}"
+        html.contains(
+            "video{display:block;width:100%;height:100%;object-fit:contain;background:#000;outline:none}"
+        ),
+        "video fills and contains within the WebView surface: {html}"
     );
-    for needle in [
-        "html.wx-fs-fill,html.wx-fs-fill body{overflow:hidden}",
-        "html.wx-fs-fill video{position:fixed;left:0;top:0;width:100vw;height:var(--wx-fs-height,100vh);max-height:none}",
-    ] {
-        assert!(html.contains(needle), "missing fill CSS {needle}: {html}");
-    }
-    for needle in [
-        "setViewportFill(height)",
-        "classList.add('wx-fs-fill')",
-        "style.setProperty('--wx-fs-height'",
-        "classList.remove('wx-fs-fill')",
-        "style.removeProperty('--wx-fs-height')",
-    ] {
+    for forbidden in ["wx-fs-fill", "setViewportFill", "--wx-fs-height", "100vw"] {
         assert!(
-            html.contains(needle),
-            "missing bridge fill code {needle}: {html}"
+            !html.contains(forbidden),
+            "player HTML must not pin the video past its surface ({forbidden}): {html}"
         );
     }
     let hls = build_embed_html("Live", "https://cdn.example.com/live.m3u8", None);
     assert!(
-        hls.contains("setViewportFill(height)"),
-        "hls setViewportFill missing"
+        hls.contains("object-fit:contain"),
+        "hls video fits its surface"
     );
-    assert!(hls.contains("wx-fs-fill"), "hls fill CSS missing");
+    assert!(
+        !hls.contains("wx-fs-fill") && !hls.contains("setViewportFill"),
+        "hls code omits viewport-fill overrides"
+    );
 }
 
 #[test]

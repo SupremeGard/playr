@@ -16,10 +16,7 @@ pub(super) enum BridgeScript {
         a: Option<f64>,
         b: Option<f64>,
     },
-    SetViewportFill(u32),
-    PollState {
-        fill: u32,
-    },
+    PollState,
     LoadSource {
         url: String,
         autoplay: bool,
@@ -49,12 +46,9 @@ impl BridgeScript {
                 format!("window.__vistora?.selectAudioTrack({index})")
             }
             Self::Loop { a, b } => render_loop(*a, *b),
-            Self::SetViewportFill(height) => {
-                format!("window.__vistora?.setViewportFill({height})")
+            Self::PollState => {
+                "JSON.stringify(window.__vistora ? window.__vistora.state() : {})".to_string()
             }
-            Self::PollState { fill } => format!(
-                "window.__vistora?.setViewportFill({fill}); JSON.stringify(window.__vistora ? window.__vistora.state() : {{}})"
-            ),
             Self::LoadSource {
                 url,
                 autoplay,
@@ -156,14 +150,6 @@ mod tests {
             BridgeScript::SelectAudioTrack(2).render(),
             "window.__vistora?.selectAudioTrack(2)"
         );
-        assert_eq!(
-            BridgeScript::SetViewportFill(1080).render(),
-            "window.__vistora?.setViewportFill(1080)"
-        );
-        assert_eq!(
-            BridgeScript::SetViewportFill(0).render(),
-            "window.__vistora?.setViewportFill(0)"
-        );
     }
 
     #[test]
@@ -263,8 +249,8 @@ mod tests {
     #[test]
     fn poll_and_resume_scripts_match_bridge_contract() {
         assert_eq!(
-            BridgeScript::PollState { fill: 720 }.render(),
-            "window.__vistora?.setViewportFill(720); JSON.stringify(window.__vistora ? window.__vistora.state() : {})"
+            BridgeScript::PollState.render(),
+            "JSON.stringify(window.__vistora ? window.__vistora.state() : {})"
         );
         assert_eq!(
             resume_playback_scripts(12.5)

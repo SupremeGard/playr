@@ -1,10 +1,9 @@
-use gpui_kit::{App, AppContext as _, Context, Window};
+use gpui_kit::{AppContext as _, Context, Window};
 
 use super::super::app::VistoraView;
-use super::super::app_helpers::{chapter_uis, probed_direct_external_reason};
+use super::super::app_helpers::{ProbedDirectAction, chapter_uis, probed_direct_action};
 use super::super::app_remux::{EmbeddedOpenArgs, LocalPlaybackSubtitles};
-use super::super::navigation::Page;
-use super::super::player_shell::{serve_generation_is_current, viewport_fill_height};
+use super::super::player_shell::serve_generation_is_current;
 use super::super::services::MediaRef;
 use super::super::services::library_service::{self, TargetKind};
 use super::super::services::playback_decision::assess;
@@ -81,6 +80,13 @@ impl VistoraView {
         let task = cx.spawn(async move |this, cx| {
             let (probe, chapters) = cx
                 .background_spawn(async move {
+                    #[cfg(feature = "vistora-tests")]
+                    let probe =
+                        super::embedded_html_test_hook::local_direct_probe_override().map_or_else(
+                            || remux_service::probe_codecs(&path),
+                            Ok,
+                        );
+                    #[cfg(not(feature = "vistora-tests"))]
                     let probe = remux_service::probe_codecs(&path);
                     let chapters = remux_service::probe_chapters(&path);
                     (probe, chapters)
@@ -90,16 +96,27 @@ impl VistoraView {
                 if !serve_generation_is_current(generation, view.player_ctl.serve_generation) {
                     return;
                 }
-                if let Some(reason) = probed_direct_external_reason(&target, probe.ok().as_ref())
-                {
-                    tracing::debug!(
-                        "probed local file “{}” is not browser-decodable ({target}); showing the fallback offer",
-                        media.title
-                    );
-                    view.show_reason(&media, reason, mode, cx);
-                } else if view.player_ctl.ui.can_embed {
-                    view.player_ctl.ui.chapters = chapter_uis(chapters);
-                    cx.notify();
+                match probed_direct_action(&target, probe.as_ref().ok()) {
+                    ProbedDirectAction::Play => {
+                        if view.player_ctl.ui.can_embed {
+                            view.player_ctl.ui.chapters = chapter_uis(chapters);
+                            cx.notify();
+                        }
+                    }
+                    ProbedDirectAction::Remux => {
+                        tracing::debug!(
+                            "probed local file “{}” needs remux/progressive transcode ({target})",
+                            media.title
+                        );
+                        view.start_local_remux(&media, &target, cx);
+                    }
+                    ProbedDirectAction::External(reason) => {
+                        tracing::debug!(
+                            "probed local file “{}” cannot be remuxed ({target}); showing the fallback offer",
+                            media.title
+                        );
+                        view.show_reason(&media, reason, mode, cx);
+                    }
                 }
             });
         });
@@ -110,29 +127,6 @@ impl VistoraView {
         self.profile_ctx()?;
         self.history_ctl
             .resume_position(&media.title, media.episode_label.as_deref())
-    }
-
-    pub(crate) fn player_viewport_fill(&self, window: &Window) -> u32 {
-        let active = matches!(self.page, Page::Player);
-        if !active {
-            return viewport_fill_height(false, 0.0);
-        }
-        let viewport = window.viewport_size();
-        let height = if self.player_ctl.player_fullscreen {
-            viewport.height.as_f32()
-        } else {
-            let mut chrome = super::super::theme::HEADER_HEIGHT_REMS;
-            if super::super::theme::is_narrow(viewport.width.as_f32()) {
-                chrome += super::super::theme::BOTTOM_NAV_HEIGHT_REMS;
-            }
-            viewport.height.as_f32() - gpui_kit::rems(chrome).to_pixels(window.rem_size()).as_f32()
-        };
-        viewport_fill_height(active, height)
-    }
-
-    pub(crate) fn sync_player_viewport_fill(&mut self, window: &Window, cx: &mut App) {
-        let fill = self.player_viewport_fill(window);
-        self.player_ctl.backend.set_viewport_fill(fill, cx);
     }
 
     pub(crate) fn close_player(&mut self, cx: &mut Context<Self>) {

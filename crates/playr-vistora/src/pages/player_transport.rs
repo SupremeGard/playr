@@ -117,7 +117,7 @@ pub(crate) fn seek_back_button(
         .ghost()
         .small()
         .icon(IconName::RotateCcw)
-        .tooltip(SEEK_BACK_LABEL)
+        .accessibility_label(SEEK_BACK_LABEL)
         .disabled(!seek_controls_enabled(state))
         .on_click(move |_, window, cx| {
             handler(PlayerCommand::SeekTo(target), window, cx);
@@ -136,7 +136,7 @@ pub(crate) fn seek_forward_button(
         .ghost()
         .small()
         .icon(IconName::RotateCw)
-        .tooltip(SEEK_FORWARD_LABEL)
+        .accessibility_label(SEEK_FORWARD_LABEL)
         .disabled(!seek_controls_enabled(state))
         .on_click(move |_, window, cx| {
             handler(PlayerCommand::SeekTo(target), window, cx);
@@ -195,7 +195,6 @@ pub(crate) fn time_display_slot(state: &PlayerUiState, cx: &mut App) -> AnyEleme
 struct EpisodeNavButton {
     id: &'static str,
     icon: IconName,
-    tooltip: &'static str,
     accessibility_label: &'static str,
     command: PlayerCommand,
 }
@@ -204,7 +203,6 @@ fn episode_nav_button(spec: EpisodeNavButton, on_command: &PlayerHandler) -> Any
     let EpisodeNavButton {
         id,
         icon,
-        tooltip,
         accessibility_label,
         command,
     } = spec;
@@ -213,7 +211,6 @@ fn episode_nav_button(spec: EpisodeNavButton, on_command: &PlayerHandler) -> Any
         .ghost()
         .small()
         .icon(icon)
-        .tooltip(tooltip)
         .accessibility_label(accessibility_label)
         .on_click(move |_, window, cx| {
             handler(command.clone(), window, cx);
@@ -230,7 +227,6 @@ pub(crate) fn prev_episode_button(
             EpisodeNavButton {
                 id: "player-prev-episode",
                 icon: IconName::SkipBack,
-                tooltip: "Previous episode (p)",
                 accessibility_label: "Previous episode",
                 command: PlayerCommand::PrevEpisode,
             },
@@ -248,7 +244,6 @@ pub(crate) fn next_episode_button(
             EpisodeNavButton {
                 id: "player-next-episode",
                 icon: IconName::SkipForward,
-                tooltip: "Next episode (n)",
                 accessibility_label: "Next episode",
                 command: PlayerCommand::NextEpisode,
             },
@@ -269,7 +264,6 @@ pub(crate) fn episodes_chip_button(
             .small()
             .icon(IconName::ListVideo)
             .label(format!("{label} · Episodes"))
-            .tooltip("Browse episodes and seasons")
             .on_click(move |_, window, cx| {
                 handler(PlayerCommand::OpenEpisodes, window, cx);
             })
@@ -288,7 +282,6 @@ pub(crate) fn episodes_icon_button(
             .ghost()
             .small()
             .icon(IconName::ListVideo)
-            .tooltip("Episodes")
             .accessibility_label("Episodes")
             .on_click(move |_, window, cx| {
                 handler(PlayerCommand::OpenEpisodes, window, cx);
@@ -310,7 +303,7 @@ pub(crate) fn playback_controls(
             .ghost()
             .small()
             .label(format_speed_label(state.speed))
-            .tooltip("Playback speed (comma/period keys)")
+            .accessibility_label("Playback speed")
             .disabled(!transport_enabled)
             .on_click(move |_, window, cx| {
                 speed_handler(PlayerCommand::CycleSpeed, window, cx);
@@ -323,7 +316,7 @@ pub(crate) fn playback_controls(
                 .ghost()
                 .small()
                 .label(label.to_uppercase())
-                .tooltip("Audio track")
+                .accessibility_label("Audio track")
                 .disabled(!transport_enabled)
                 .on_click(move |_, window, cx| {
                     audio_handler(PlayerCommand::CycleAudioTrack, window, cx);
@@ -360,7 +353,7 @@ pub(crate) fn right_controls(
             .ghost()
             .small()
             .icon(IconName::Minus)
-            .tooltip("Volume down (Down arrow)")
+            .accessibility_label("Volume down")
             .disabled(!transport_enabled || volume <= 0.0)
             .on_click(move |_, window, cx| {
                 volume_down_handler(PlayerCommand::SetVolume(volume_down), window, cx);
@@ -370,7 +363,7 @@ pub(crate) fn right_controls(
             .ghost()
             .small()
             .icon(volume_icon(volume, state.muted))
-            .tooltip(if state.muted { "Unmute" } else { "Mute" })
+            .accessibility_label(if state.muted { "Unmute" } else { "Mute" })
             .disabled(!transport_enabled)
             .on_click(move |_, window, cx| {
                 mute_handler(PlayerCommand::ToggleMute, window, cx);
@@ -380,7 +373,7 @@ pub(crate) fn right_controls(
             .ghost()
             .small()
             .icon(IconName::Plus)
-            .tooltip("Volume up (Up arrow)")
+            .accessibility_label("Volume up")
             .disabled(!transport_enabled || volume >= 1.0)
             .on_click(move |_, window, cx| {
                 volume_up_handler(PlayerCommand::SetVolume(volume_up), window, cx);
@@ -395,7 +388,7 @@ pub(crate) fn right_controls(
             .ghost()
             .small()
             .icon(IconName::Maximize)
-            .tooltip("Fullscreen")
+            .accessibility_label("Fullscreen")
             .disabled(!transport_enabled)
             .on_click(move |_, window, cx| {
                 fullscreen_handler(PlayerCommand::Fullscreen, window, cx);
@@ -408,9 +401,9 @@ pub(crate) fn right_controls(
             .small()
             .icon(IconName::ExternalLink);
         let external_button = match control_density {
-            PlayerControlDensity::Compact => external_button
-                .tooltip(OPEN_EXTERNAL_PLAYER_LABEL)
-                .accessibility_label(OPEN_EXTERNAL_PLAYER_LABEL),
+            PlayerControlDensity::Compact => {
+                external_button.accessibility_label(OPEN_EXTERNAL_PLAYER_LABEL)
+            }
             PlayerControlDensity::Regular => external_button.label(OPEN_EXTERNAL_PLAYER_LABEL),
         };
         controls.insert(

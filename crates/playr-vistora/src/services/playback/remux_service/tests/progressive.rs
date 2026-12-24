@@ -129,9 +129,9 @@ fn progressive_args_transcode_av1_cpu_with_filters() {
         simple_vf.contains("min(1920,iw)")
             && simple_vf.contains("min(1080,ih)")
             && simple_vf.contains("flags=fast_bilinear")
-            && simple_vf.contains("pad=1920:1080")
-            && simple_vf.contains("format=yuv420p"),
-        "SDR downscale/filter: {simple_vf}"
+            && simple_vf.contains("format=yuv420p")
+            && !simple_vf.contains("pad="),
+        "SDR aspect-preserving scale without padding: {simple_vf}"
     );
     assert!(
         !simple_vf.contains("zscale") && !simple_vf.contains("tonemap"),
@@ -152,9 +152,9 @@ fn progressive_args_transcode_av1_cpu_with_filters() {
             && hdr_vf.contains("zscale")
             && hdr_vf.contains("tonemap")
             && hdr_vf.contains("bt709")
-            && hdr_vf.contains("pad=1920:1080")
-            && hdr_vf.contains("format=yuv420p"),
-        "HDR tone-map chain: {hdr_vf}"
+            && hdr_vf.contains("format=yuv420p")
+            && !hdr_vf.contains("pad="),
+        "HDR tone-map chain preserves source aspect without padding: {hdr_vf}"
     );
 }
 
@@ -212,9 +212,9 @@ fn progressive_args_hevc_uses_native_decoder_filters_and_runtime_encoder() {
     let sdr_vf = filter_arg(&cpu);
     assert!(
         sdr_vf.contains("min(1920,iw)")
-            && sdr_vf.contains("pad=1920:1080")
-            && sdr_vf.contains("format=yuv420p"),
-        "SDR HEVC filter: {sdr_vf}"
+            && sdr_vf.contains("format=yuv420p")
+            && !sdr_vf.contains("pad="),
+        "SDR HEVC aspect-preserving filter: {sdr_vf}"
     );
     assert!(!sdr_vf.contains("zscale") && !sdr_vf.contains("tonemap"));
     let hdr = progressive_args(
@@ -231,9 +231,9 @@ fn progressive_args_hevc_uses_native_decoder_filters_and_runtime_encoder() {
         hdr_vf.contains("zscale")
             && hdr_vf.contains("tonemap=hable")
             && hdr_vf.contains("bt709")
-            && hdr_vf.contains("pad=1920:1080")
-            && hdr_vf.contains("format=yuv420p"),
-        "HDR HEVC tone-map chain: {hdr_vf}"
+            && hdr_vf.contains("format=yuv420p")
+            && !hdr_vf.contains("pad="),
+        "HDR HEVC tone-map chain preserves source aspect without padding: {hdr_vf}"
     );
     let nvenc = progressive_args(
         &input,

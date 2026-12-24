@@ -22,7 +22,6 @@ pub(crate) use autoplay::{
     loaded_series_for, should_autoplay_next_episode,
 };
 pub(crate) use chrome::ChromePhase;
-pub(crate) use fullscreen::viewport_fill_height;
 pub(crate) use prefs::AudioSeed;
 pub(crate) use snapshot::SnapshotTracker;
 

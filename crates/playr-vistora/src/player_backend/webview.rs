@@ -179,20 +179,16 @@ impl PlayerBackend for WebViewBackend {
         }
     }
 
-    fn set_viewport_fill(&mut self, height: u32, cx: &mut App) {
-        self.evaluate(scripts::BridgeScript::SetViewportFill(height), cx);
-    }
-
     fn resume_playback(&mut self, position_secs: f64, cx: &mut App) {
         for script in scripts::resume_playback_scripts(position_secs) {
             self.evaluate(script, cx);
         }
     }
 
-    fn request_state(&mut self, fill: u32, cx: &mut App) -> Option<PlayerStatePoll> {
+    fn request_state(&mut self, cx: &mut App) -> Option<PlayerStatePoll> {
         let webview = self.webview.clone()?;
         let (tx, rx) = mpsc::channel::<PlayerStatePayload>();
-        let script = scripts::BridgeScript::PollState { fill }.render();
+        let script = scripts::BridgeScript::PollState.render();
         webview.update(cx, |view, _| {
             let _ = view
                 .raw()
