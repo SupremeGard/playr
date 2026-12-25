@@ -1,5 +1,6 @@
 pub(crate) mod collections_state;
 pub(crate) mod details_state;
+pub(crate) mod downloads_state;
 pub(crate) mod explore_state;
 pub(crate) mod history_state;
 pub(crate) mod home_state;

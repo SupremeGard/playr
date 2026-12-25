@@ -32,6 +32,8 @@ pub(crate) type BackHandler = Rc<dyn Fn(&mut gpui_kit::Window, &mut gpui_kit::Ap
 
 pub(crate) type ReportHandler = Rc<dyn Fn(MediaRef, &mut gpui_kit::Window, &mut gpui_kit::App)>;
 
+pub(crate) type DownloadHandler = Rc<dyn Fn(MediaRef, &mut gpui_kit::Window, &mut gpui_kit::App)>;
+
 pub(crate) type RatingHandler =
     Rc<dyn Fn(MediaRef, RatingValue, &mut gpui_kit::Window, &mut gpui_kit::App)>;
 
@@ -61,6 +63,7 @@ pub(crate) struct DetailsRenderInputs<'a> {
     pub(crate) on_toggle_watchlist: WatchlistHandler,
     pub(crate) on_rate: RatingHandler,
     pub(crate) on_report: ReportHandler,
+    pub(crate) on_download: DownloadHandler,
     pub(crate) on_back: BackHandler,
     pub(crate) back_label: &'a str,
     pub(crate) back_focus: &'a gpui_kit::FocusHandle,
@@ -113,6 +116,7 @@ pub(crate) fn render(inputs: &DetailsRenderInputs<'_>, cx: &mut App) -> impl Int
             on_toggle_watchlist: &inputs.on_toggle_watchlist,
             on_rate: &inputs.on_rate,
             on_report: &inputs.on_report,
+            on_download: &inputs.on_download,
         },
         &back,
         cx,

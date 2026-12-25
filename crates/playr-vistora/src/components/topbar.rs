@@ -361,7 +361,7 @@ pub(crate) fn render_header(
     } else if wide {
         1.875
     } else {
-        1.0
+        0.75
     };
 
     h_flex()
@@ -377,7 +377,7 @@ pub(crate) fn render_header(
                     .flex_1()
                     .min_w_0()
                     .items_center()
-                    .gap(rems(if wide { 1.125 } else { 0.875 }))
+                    .gap(rems(if wide { 1.125 } else { 0.5 }))
                     .children(PRIMARY_NAV.iter().map(|destination| {
                         contain_header_button(nav_link(
                             destination,

@@ -114,7 +114,7 @@ fn serve_title_on_thread(
     ));
 }
 
-fn title_search_context(
+pub(super) fn title_search_context(
     request: &ServeTitleRequest,
     season: Option<u32>,
     episode: Option<u32>,

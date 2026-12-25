@@ -313,6 +313,37 @@ impl VistoraView {
         })
     }
 
+    pub(super) fn build_download_link_handler(
+        entity: &Entity<Self>,
+    ) -> components::search_panel::DownloadLinkHandler {
+        let entity = entity.clone();
+        Rc::new(move |query, window, cx| {
+            entity.update(cx, |view, cx| {
+                view.download_search_link(&query, window, cx);
+            });
+        })
+    }
+
+    pub(super) fn build_download_details_handler(
+        entity: &Entity<Self>,
+    ) -> pages::details::DownloadHandler {
+        let entity = entity.clone();
+        Rc::new(move |media, window, cx| {
+            entity.update(cx, |view, cx| view.download_details(&media, window, cx));
+        })
+    }
+
+    pub(super) fn build_downloads_action_handler(
+        entity: &Entity<Self>,
+    ) -> pages::downloads::ActionHandler {
+        let entity = entity.clone();
+        Rc::new(move |action, window, cx| {
+            entity.update(cx, |view, cx| {
+                view.handle_download_action(action, window, cx);
+            });
+        })
+    }
+
     pub(super) fn build_details_back_handler(entity: &Entity<Self>) -> pages::details::BackHandler {
         let entity = entity.clone();
         Rc::new(move |window, cx| {

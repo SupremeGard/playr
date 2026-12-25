@@ -9,10 +9,11 @@ use gpui_kit::{App, IntoElement, ParentElement as _, Styled as _};
 use crate::components::controls::{primary_button, secondary_button};
 use crate::components::poster_card::{PlayHandler, WatchlistHandler};
 use crate::services::MediaRef;
+use crate::services::downloads_service;
 use crate::services::metadata_resolution;
 use crate::state::ui_copy::watchlist_toggle_label;
 
-use super::ReportHandler;
+use super::{DownloadHandler, ReportHandler};
 
 pub(super) struct ActionRowInputs<'a> {
     pub(super) media: &'a MediaRef,
@@ -21,6 +22,7 @@ pub(super) struct ActionRowInputs<'a> {
     pub(super) on_play: &'a PlayHandler,
     pub(super) on_toggle_watchlist: &'a WatchlistHandler,
     pub(super) on_report: &'a ReportHandler,
+    pub(super) on_download: &'a DownloadHandler,
 }
 
 pub(super) fn action_row(inputs: &ActionRowInputs<'_>, cx: &mut App) -> impl IntoElement {
@@ -31,6 +33,7 @@ pub(super) fn action_row(inputs: &ActionRowInputs<'_>, cx: &mut App) -> impl Int
         on_play,
         on_toggle_watchlist,
         on_report,
+        on_download,
     } = inputs;
     let media = *media;
     let in_watchlist = *in_watchlist;
@@ -38,14 +41,18 @@ pub(super) fn action_row(inputs: &ActionRowInputs<'_>, cx: &mut App) -> impl Int
     let on_play = *on_play;
     let on_toggle_watchlist = *on_toggle_watchlist;
     let on_report = *on_report;
+    let on_download = *on_download;
     let can_play =
         media.play_target.is_some() || metadata_resolution::metadata_title_resolvable(media);
+    let can_download = downloads_service::media_can_download(media);
     let play_media = media.clone();
     let play = on_play.clone();
     let watch_media = media.clone();
     let watch = on_toggle_watchlist.clone();
     let report_media = media.clone();
     let report = on_report.clone();
+    let download_media = media.clone();
+    let download = on_download.clone();
     let foreground = cx.theme().foreground;
     h_flex()
         .flex_wrap()
@@ -57,6 +64,15 @@ pub(super) fn action_row(inputs: &ActionRowInputs<'_>, cx: &mut App) -> impl Int
                 .label(play_label.to_string())
                 .disabled(!can_play)
                 .on_click(move |_, window, cx| play(play_media.clone(), window, cx)),
+        )
+        .child(
+            secondary_button("details-download", cx)
+                .border_1()
+                .border_color(foreground.alpha(0.25))
+                .icon(IconName::Download)
+                .label("Download")
+                .disabled(!can_download)
+                .on_click(move |_, window, cx| download(download_media.clone(), window, cx)),
         )
         .child(
             secondary_button("details-watchlist", cx)

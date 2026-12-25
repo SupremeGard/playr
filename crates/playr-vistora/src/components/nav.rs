@@ -35,6 +35,12 @@ pub(crate) const PRIMARY_NAV: &[NavDestination] = &[
         id: "my-list",
         icon: IconName::Bookmark,
     },
+    NavDestination {
+        page: Page::Downloads,
+        label: "Downloads",
+        id: "downloads",
+        icon: IconName::Download,
+    },
 ];
 
 #[must_use]
@@ -45,6 +51,7 @@ pub(crate) const fn is_active(destination: &NavDestination, current: Page) -> bo
             | (Page::Explore, Page::Explore)
             | (Page::TvShows, Page::TvShows)
             | (Page::Watchlist, Page::Watchlist)
+            | (Page::Downloads, Page::Downloads)
     )
 }
 
@@ -66,8 +73,10 @@ mod tests {
                 ("Movies", Page::Explore),
                 ("TV shows", Page::TvShows),
                 ("My list", Page::Watchlist),
+                ("Downloads", Page::Downloads),
             ]
         );
+        assert_eq!(PRIMARY_NAV.len(), 5, "primary nav exposes five tabs");
     }
 
     #[test]
@@ -76,5 +85,8 @@ mod tests {
         assert!(is_active(home, Page::Home));
         assert!(!is_active(home, Page::Settings));
         assert!(!is_active(home, Page::Search));
+        let downloads = &PRIMARY_NAV[4];
+        assert!(is_active(downloads, Page::Downloads));
+        assert!(!is_active(downloads, Page::Home));
     }
 }

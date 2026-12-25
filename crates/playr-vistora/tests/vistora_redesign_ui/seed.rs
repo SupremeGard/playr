@@ -87,6 +87,80 @@ pub fn seed_shell_profile(root: &Path) {
     );
 }
 
+pub const DOWNLOADS_PROFILE: &str = "downloads";
+pub const DOWNLOADS_COMPLETED_ID: &str = "done1234";
+pub const DOWNLOADS_FAILED_ID: &str = "fail5678";
+pub const DOWNLOADS_PAUSED_ID: &str = "paus9012";
+
+pub fn seed_downloads_profile(root: &Path, downloads_root: &Path) -> PathBuf {
+    fs::create_dir_all(downloads_root).expect("create downloads root");
+    let completed_folder = downloads_root.join("Downloaded.Film.2024-done1234");
+    fs::create_dir_all(&completed_folder).expect("create completed folder");
+    let completed_file = completed_folder.join("Downloaded.Film.2024.mp4");
+    fs::write(&completed_file, b"fixture video").expect("write completed download");
+    let paused_folder = downloads_root.join("Paused.Movie-paus9012");
+    fs::create_dir_all(&paused_folder).expect("create paused folder");
+    let failed_folder = downloads_root.join("Failed.Episode-fail5678");
+    let dir = profile_dir(root, DOWNLOADS_PROFILE);
+    write_json(
+        &dir.join("vistora-downloads.json"),
+        &json!([
+            {
+                "id": DOWNLOADS_COMPLETED_ID,
+                "title": "Downloaded Film",
+                "origin": {
+                    "type": "magnet",
+                    "value": format!("magnet:?xt=urn:btih:{}", "a".repeat(40)),
+                },
+                "kind": "torrent",
+                "season": null,
+                "episode": null,
+                "episode_label": null,
+                "poster_path": null,
+                "folder": completed_folder.display().to_string(),
+                "outcome": {
+                    "state": "completed",
+                    "path": completed_file.display().to_string(),
+                },
+            },
+            {
+                "id": DOWNLOADS_FAILED_ID,
+                "title": "Failed Episode",
+                "origin": {
+                    "type": "title",
+                    "value": "Failed Episode S01E02",
+                },
+                "kind": "torrent",
+                "season": 1,
+                "episode": 2,
+                "episode_label": "S01E02",
+                "poster_path": null,
+                "folder": failed_folder.display().to_string(),
+                "outcome": {
+                    "state": "failed",
+                    "message": "VPN is not connected",
+                },
+            },
+            {
+                "id": DOWNLOADS_PAUSED_ID,
+                "title": "Paused Movie",
+                "origin": {
+                    "type": "link",
+                    "value": "https://example.com/paused.mp4",
+                },
+                "kind": "link",
+                "season": null,
+                "episode": null,
+                "episode_label": null,
+                "poster_path": null,
+                "folder": paused_folder.display().to_string(),
+                "outcome": null,
+            },
+        ]),
+    );
+    completed_file
+}
+
 pub fn seed_finished_profile(root: &Path) {
     let dir = profile_dir(root, "finished");
     write_json(

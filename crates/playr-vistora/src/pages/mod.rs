@@ -2,6 +2,7 @@ pub(crate) mod collection;
 pub(crate) mod details;
 pub(crate) mod details_episodes;
 pub(crate) mod details_layout;
+pub(crate) mod downloads;
 pub(crate) mod explore;
 pub(crate) mod explore_filters;
 pub(crate) mod history;

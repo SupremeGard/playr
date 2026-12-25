@@ -188,6 +188,41 @@ impl VistoraView {
         cx.notify();
     }
 
+    pub(super) fn focus_lost_subscription(
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Subscription {
+        cx.on_focus_lost(window, |view, window, cx| {
+            view.on_focus_lost_claim_root(window, cx);
+        })
+    }
+
+    pub(super) fn new_downloads_input(
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> (Entity<InputState>, Subscription) {
+        let input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("Paste a magnet, video URL, or title (e.g. Severance S01E02)")
+        });
+        let subscription =
+            cx.subscribe_in(
+                &input,
+                window,
+                |this, _state, event, window, cx| match event {
+                    InputEvent::PressEnter { .. } => this.submit_download_input(window, cx),
+                    InputEvent::Change => {
+                        let cleared_error = this.downloads_ctl.add_error.take().is_some();
+                        if cleared_error {
+                            cx.notify();
+                        }
+                    }
+                    _ => {}
+                },
+            );
+        (input, subscription)
+    }
+
     pub(super) fn new_pin_gate_input(
         window: &mut Window,
         cx: &mut Context<Self>,

@@ -16,6 +16,7 @@ const _: () = assert!(gpui_kit::GPUI_FAST, "VISTORA requires gpui-kit/gpui-fast"
 mod accessors;
 mod app;
 mod app_boot;
+mod app_downloads;
 mod app_events;
 mod app_handlers;
 mod app_helpers;

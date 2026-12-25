@@ -28,6 +28,8 @@ pub(crate) type ClearRecentsHandler = Rc<dyn Fn(&mut Window, &mut App)>;
 
 pub(crate) type PlayLinkHandler = Rc<dyn Fn(String, &mut Window, &mut App)>;
 
+pub(crate) type DownloadLinkHandler = Rc<dyn Fn(String, &mut Window, &mut App)>;
+
 const MAX_RESULTS: usize = 6;
 
 pub(crate) struct SearchPanelInputs<'a> {
@@ -41,6 +43,7 @@ pub(crate) struct SearchPanelInputs<'a> {
     pub(crate) on_open: OpenHandler,
     pub(crate) on_play: PlayHandler,
     pub(crate) on_play_link: PlayLinkHandler,
+    pub(crate) on_download_link: DownloadLinkHandler,
 }
 
 pub(crate) fn render(inputs: &SearchPanelInputs<'_>, cx: &mut App) -> AnyElement {
@@ -163,6 +166,20 @@ fn append_direct_link_prompt(
             .label("Play this link")
             .on_click(move |_, window, cx| on_play_link(target.clone(), window, cx)),
     );
+    if crate::services::downloads_service::is_download_direct(query) {
+        let on_download_link = inputs.on_download_link.clone();
+        let download_target = query.to_string();
+        panel = panel.child(
+            secondary_button("search-panel-download-link", cx)
+                .w_full()
+                .icon(IconName::Download)
+                .label("Download this link")
+                .accessibility_label("Download this link")
+                .on_click(move |_, window, cx| {
+                    on_download_link(download_target.clone(), window, cx);
+                }),
+        );
+    }
     panel.child(
         div()
             .px_2()

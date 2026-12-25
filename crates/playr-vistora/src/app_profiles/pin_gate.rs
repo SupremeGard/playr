@@ -171,6 +171,7 @@ impl VistoraView {
         self.collections_ctl.apply_ratings(ratings);
         self.collections_ctl.replace_collections(collections);
         self.load_history(cx);
+        self.load_downloads(cx);
         self.load_library(cx);
         self.load_diagnostics(cx);
         self.load_trending(cx);

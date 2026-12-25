@@ -21,7 +21,7 @@ use crate::theme::{
 use super::super::details_layout::DetailsLayout;
 use super::actions::{ActionRowInputs, action_row};
 use super::ratings::rating_row;
-use super::{BackHandler, RatingHandler, ReportHandler};
+use super::{BackHandler, DownloadHandler, RatingHandler, ReportHandler};
 
 pub(super) enum MetaEntry {
     Text(String),
@@ -95,6 +95,7 @@ pub(super) struct HeroInputs<'a> {
     pub(super) on_toggle_watchlist: &'a WatchlistHandler,
     pub(super) on_rate: &'a RatingHandler,
     pub(super) on_report: &'a ReportHandler,
+    pub(super) on_download: &'a DownloadHandler,
 }
 
 fn people_row(
@@ -135,6 +136,7 @@ fn info_block(inputs: &HeroInputs<'_>, cx: &mut App) -> impl IntoElement {
         on_toggle_watchlist,
         on_rate,
         on_report,
+        on_download,
     } = inputs;
     let media = *media;
     let in_watchlist = *in_watchlist;
@@ -145,6 +147,7 @@ fn info_block(inputs: &HeroInputs<'_>, cx: &mut App) -> impl IntoElement {
     let on_toggle_watchlist = *on_toggle_watchlist;
     let on_rate = *on_rate;
     let on_report = *on_report;
+    let on_download = *on_download;
     let foreground = cx.theme().foreground;
     let title = div()
         .id("details-title")
@@ -211,6 +214,7 @@ fn info_block(inputs: &HeroInputs<'_>, cx: &mut App) -> impl IntoElement {
                 on_play,
                 on_toggle_watchlist,
                 on_report,
+                on_download,
             },
             cx,
         ))

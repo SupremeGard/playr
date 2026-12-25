@@ -1,4 +1,5 @@
 pub(crate) mod catalog;
+pub(crate) mod downloads_service;
 pub(crate) mod dto;
 mod entities;
 pub(crate) mod library;

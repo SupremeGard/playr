@@ -40,6 +40,7 @@ use super::services::playback_decision::FallbackReason;
 use super::services::remux_service;
 use super::state::collections_state::CollectionsState;
 use super::state::details_state::DetailsState;
+use super::state::downloads_state::DownloadsState;
 use super::state::explore_state::ExploreState;
 use super::state::history_state::HistoryState;
 use super::state::home_state::HomeState;
@@ -68,6 +69,7 @@ pub struct VistoraView {
     pub(crate) _subscriptions: Vec<Subscription>,
     pub(crate) search_debounce_task: Option<Task<()>>,
     pub(crate) history_ctl: HistoryState,
+    pub(crate) downloads_ctl: DownloadsState,
     pub(crate) library_ctl: LibraryState,
     pub(crate) search_ctl: ShellSearchState,
     pub(crate) palette_ctl: PaletteShellState,
@@ -223,6 +225,9 @@ pub(crate) struct PageHandlers {
     pub(crate) toggle_explore_filters: pages::explore::ToggleFiltersHandler,
     pub(crate) select_page: components::sidebar::SelectHandler,
     pub(crate) play_search_link: components::search_panel::PlayLinkHandler,
+    pub(crate) download_search_link: components::search_panel::DownloadLinkHandler,
+    pub(crate) download_details: pages::details::DownloadHandler,
+    pub(crate) downloads_action: pages::downloads::ActionHandler,
     pub(crate) search_open: components::poster_card::OpenHandler,
     pub(crate) search_play: components::poster_card::PlayHandler,
     pub(crate) details_back: pages::details::BackHandler,

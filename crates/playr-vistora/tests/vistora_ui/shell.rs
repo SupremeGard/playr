@@ -28,6 +28,7 @@ pub(super) fn desktop_shell_navigation_flow(
             "header-nav-movies",
             "header-nav-tv-shows",
             "header-nav-my-list",
+            "header-nav-downloads",
         ] {
             assert_id_visible(window, &nav_id.into(), "desktop header nav link");
         }
@@ -35,6 +36,7 @@ pub(super) fn desktop_shell_navigation_flow(
             ("header-nav-movies", Page::Explore),
             ("header-nav-tv-shows", Page::TvShows),
             ("header-nav-my-list", Page::Watchlist),
+            ("header-nav-downloads", Page::Downloads),
             ("header-nav-home", Page::Home),
         ] {
             click_expect_page(window, view, cx, id, page);
@@ -123,6 +125,7 @@ pub(super) fn narrow_shell_flow(cx: &mut TestAppContext) {
             "bottom-nav-movies",
             "bottom-nav-tv-shows",
             "bottom-nav-my-list",
+            "bottom-nav-downloads",
         ] {
             assert_id_visible(window, &tab_id.into(), "narrow bottom tab visible");
         }

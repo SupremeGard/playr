@@ -168,6 +168,7 @@ impl VistoraView {
                 on_toggle_watchlist: handlers.watch.clone(),
                 on_rate: handlers.rate.clone(),
                 on_report: handlers.report.clone(),
+                on_download: handlers.download_details.clone(),
                 on_back: handlers.details_back.clone(),
                 back_label: &back_label,
                 back_focus: &self.details_back_focus,
@@ -323,6 +324,24 @@ impl VistoraView {
     pub(super) fn render_statistics_page(&self, cx: &mut App) -> gpui_kit::AnyElement {
         let stats = self.history_ctl.stats_now();
         pages::statistics::render(&stats, &self.history_ctl.history_state, cx).into_any_element()
+    }
+
+    pub(super) fn render_downloads_page(
+        &self,
+        handlers: &PageHandlers,
+        cx: &mut App,
+    ) -> gpui_kit::AnyElement {
+        pages::downloads::render(
+            &pages::downloads::DownloadsRenderInputs {
+                entries: &self.downloads_ctl.entries,
+                add_input: &self.downloads_ctl.add_input,
+                add_error: self.downloads_ctl.add_error.as_deref(),
+                download_dir_label: &self.downloads_ctl.download_dir_label,
+                on_action: handlers.downloads_action.clone(),
+            },
+            cx,
+        )
+        .into_any_element()
     }
 
     fn collection_pool_index(&self) -> std::collections::HashMap<&str, &MediaRef> {

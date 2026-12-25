@@ -24,6 +24,8 @@ pub enum Page {
     ContinueWatching,
     /// Full watch history.
     History,
+    /// Background downloads and completed files.
+    Downloads,
     /// Watch statistics derived from playback facts.
     Statistics,
     /// Local files.
@@ -50,6 +52,7 @@ impl From<PaletteDestination> for Page {
             PaletteDestination::Watchlist => Self::Watchlist,
             PaletteDestination::ContinueWatching => Self::ContinueWatching,
             PaletteDestination::History => Self::History,
+            PaletteDestination::Downloads => Self::Downloads,
             PaletteDestination::Statistics => Self::Statistics,
             PaletteDestination::Library => Self::Library,
             PaletteDestination::Settings => Self::Settings,
@@ -76,6 +79,7 @@ impl NavEntry {
             Page::Watchlist => "My list".to_string(),
             Page::ContinueWatching => "Continue Watching".to_string(),
             Page::History => "History".to_string(),
+            Page::Downloads => "Downloads".to_string(),
             Page::Statistics => "Activity".to_string(),
             Page::Library => "Local library".to_string(),
             Page::Settings => "Settings".to_string(),
@@ -152,9 +156,15 @@ mod tests {
             "Back to Continue Watching"
         );
         assert_eq!(entry(Page::History).back_label(), "Back to History");
+        assert_eq!(entry(Page::Downloads).back_label(), "Back to Downloads");
         assert_eq!(entry(Page::Library).back_label(), "Back to Local library");
         assert_eq!(entry(Page::Collection).back_label(), "Back to Collection");
         assert_eq!(entry(Page::Details).back_label(), "Back to Details");
+    }
+
+    #[test]
+    fn palette_downloads_destination_maps_to_downloads_page() {
+        assert_eq!(Page::from(PaletteDestination::Downloads), Page::Downloads);
     }
 
     #[test]

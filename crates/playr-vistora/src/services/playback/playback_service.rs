@@ -3,6 +3,7 @@ use std::thread;
 use playr::backend::cli::Cli;
 
 mod attempts;
+mod download_source;
 mod magnet;
 mod requests;
 mod serve;
@@ -11,6 +12,7 @@ mod title_hits;
 #[cfg(test)]
 mod tests;
 
+pub(crate) use download_source::resolve_download_source;
 pub(crate) use requests::{
     LiveStatsCell, PlayRequest, PlaybackEvent, PlaybackOutcome, ServeCancel, ServeCloseHandle,
     ServeFailure, ServeFailureKind, ServeOutcome, ServeRoute, ServeTitleRequest,

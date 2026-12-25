@@ -46,12 +46,23 @@ fn titles<'a>(commands: &[&'a PaletteCommand]) -> Vec<&'a str> {
 fn page_and_action_commands_always_present_no_dead_commands() {
     let commands = build_commands(&[]);
     let ids: Vec<&str> = commands.iter().map(|c| c.id.as_str()).collect();
+    assert_eq!(
+        PaletteDestination::SIDEBAR[0],
+        PaletteDestination::Home,
+        "Home stays first in palette order"
+    );
     for destination in PaletteDestination::SIDEBAR {
         assert!(
             ids.contains(&format!("go-{}", destination.id()).as_str()),
             "missing go-to for {destination:?}: {ids:?}"
         );
     }
+    assert_eq!(PaletteDestination::Downloads.id(), "downloads");
+    assert_eq!(PaletteDestination::Downloads.canonical_label(), "Downloads");
+    assert!(
+        ids.contains(&"go-downloads"),
+        "downloads destination must be reachable from the palette: {ids:?}"
+    );
     for expected in ["search-focus", "scan-library", "open-diagnostics"] {
         assert!(ids.contains(&expected), "missing {expected}: {ids:?}");
     }

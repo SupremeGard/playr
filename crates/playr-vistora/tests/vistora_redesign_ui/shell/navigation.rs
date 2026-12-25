@@ -32,6 +32,7 @@ fn desktop_nav_and_logo_flow(window: &mut Window, view: &Entity<VistoraView>, cx
         "header-nav-movies",
         "header-nav-tv-shows",
         "header-nav-my-list",
+        "header-nav-downloads",
     ] {
         assert_id_visible(window, nav_id, "desktop header nav link");
     }
@@ -44,6 +45,7 @@ fn desktop_nav_and_logo_flow(window: &mut Window, view: &Entity<VistoraView>, cx
         ("header-nav-movies", Page::Explore),
         ("header-nav-tv-shows", Page::TvShows),
         ("header-nav-my-list", Page::Watchlist),
+        ("header-nav-downloads", Page::Downloads),
         ("header-nav-home", Page::Home),
     ] {
         click_expect_page(window, view, cx, id, page);

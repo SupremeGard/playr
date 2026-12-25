@@ -16,11 +16,13 @@ use super::super::player_shell::{
 use super::super::services::ProfileContext;
 use super::super::services::catalog_service::{CatalogFilters, ExploreSource, PagedCatalog};
 use super::super::services::command_palette::PaletteState;
+use super::super::services::downloads_service;
 use super::super::services::library_service;
 use super::super::services::profile_service::{Avatar, Profile, ProfileList};
 use super::super::services::settings_service::UserSettings;
 use super::super::services::state_lock::StateLockGuard;
 use super::super::services::visibility_service;
+use super::super::state::downloads_state::DownloadsState;
 use super::super::state::explore_state::ExploreState;
 use super::super::state::library_state::LibraryState;
 use super::super::state::palette_state::PaletteShellState;
@@ -74,6 +76,11 @@ impl VistoraView {
             storage_operation_in_progress: false,
             visibility,
         }
+    }
+
+    pub(super) fn new_downloads_ctl(add_input: Entity<InputState>) -> DownloadsState {
+        let (download_root, download_dir_label) = downloads_service::download_root_and_label();
+        DownloadsState::new(add_input, download_root, download_dir_label)
     }
 
     pub(super) fn new_library_ctl(pin_locked: bool) -> LibraryState {

@@ -50,6 +50,7 @@ pub fn narrow_resize_flow(cx: &mut TestAppContext) {
             "bottom-nav-movies",
             "bottom-nav-tv-shows",
             "bottom-nav-my-list",
+            "bottom-nav-downloads",
         ] {
             assert_id_visible(window, tab, "bottom tab visible at 700px");
         }
@@ -78,8 +79,10 @@ pub fn narrow_resize_flow(cx: &mut TestAppContext) {
     cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
         assert_id_visible(window, "bottom-nav-tv-shows", "phone bottom tab");
+        assert_id_visible(window, "bottom-nav-downloads", "phone downloads tab");
         assert_id_visible(window, "search-input", "phone search mounted");
         click_expect_page(window, &view, cx, "bottom-nav-tv-shows", Page::TvShows);
+        click_expect_page(window, &view, cx, "bottom-nav-downloads", Page::Downloads);
         click_expect_page(window, &view, cx, "bottom-nav-home", Page::Home);
     })
     .expect("update_window failed");

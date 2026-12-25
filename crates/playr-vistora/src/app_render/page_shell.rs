@@ -299,6 +299,7 @@ impl VistoraView {
                 self.render_continue_watching_page(handlers, &watchlisted, cx)
             }
             Page::History => self.render_history_page(handlers, &watchlisted, cx),
+            Page::Downloads => self.render_downloads_page(handlers, cx),
             Page::Statistics => self.render_statistics_page(cx),
             Page::Library => self.render_library_page(handlers, columns, &watchlisted, cx),
             Page::Player => self.render_player_page(handlers, window, cx),

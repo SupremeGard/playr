@@ -145,9 +145,9 @@ pub const HEADER_HEIGHT_REMS: f32 = 4.25;
 /// by rest and focused states.
 pub const SEARCH_WIDTH_REMS: f32 = 20.;
 
-/// Tablet inline header search field width in rem (230px), shared by rest
-/// and focused states while keeping room for nav, avatar and captions.
-pub const SEARCH_TABLET_WIDTH_REMS: f32 = 14.375;
+/// Tablet inline header search field width in rem, shared by rest and
+/// focused states while keeping room for five nav links, avatar and captions.
+pub const SEARCH_TABLET_WIDTH_REMS: f32 = 11.;
 
 /// Inline header search field height in rem (40px).
 pub const SEARCH_HEIGHT_REMS: f32 = 2.5;

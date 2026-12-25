@@ -72,6 +72,9 @@ impl VistoraView {
             on_toggle_explore_filters,
         ) = Self::build_misc_handlers(entity);
         let on_play_search_link = Self::build_play_link_handler(entity);
+        let on_download_search_link = Self::build_download_link_handler(entity);
+        let on_download_details = Self::build_download_details_handler(entity);
+        let on_downloads_action = Self::build_downloads_action_handler(entity);
         let (search_open, search_play) = Self::build_search_result_handlers(entity);
         let on_details_back = Self::build_details_back_handler(entity);
         PageHandlers {
@@ -111,6 +114,9 @@ impl VistoraView {
             toggle_explore_filters: on_toggle_explore_filters,
             select_page: on_select,
             play_search_link: on_play_search_link,
+            download_search_link: on_download_search_link,
+            download_details: on_download_details,
+            downloads_action: on_downloads_action,
             search_open,
             search_play,
             details_back: on_details_back,

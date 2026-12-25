@@ -36,6 +36,7 @@ impl VistoraView {
         }
         if self.profiles_ctl.profile_boot_error.is_none() && self.profiles_ctl.pin_gate.is_none() {
             self.load_history(cx);
+            self.load_downloads(cx);
         }
         if self.profiles_ctl.pin_gate.is_none() {
             if !self.profiles_ctl.boot_blocked() {
@@ -91,6 +92,7 @@ impl VistoraView {
         let (filter_preset_name, filter_preset_subscription) =
             Self::new_filter_preset_input(window, cx);
         let (pin_gate_input, pin_gate_subscription) = Self::new_pin_gate_input(window, cx);
+        let (downloads_input, downloads_subscription) = Self::new_downloads_input(window, cx);
 
         let visibility = visibility_service::VisibilityPolicy::from_env();
         let boot_plan = ProfilesState::boot_plan(visibility);
@@ -114,9 +116,7 @@ impl VistoraView {
         let settings_inputs = Self::new_settings_inputs(window, cx, &settings, &backup_dir);
         let profile_inputs = Self::new_profile_inputs(window, cx);
         let (persistence, quit_subscription) = Self::new_persistence(cx);
-        let focus_lost_subscription = cx.on_focus_lost(window, |view, window, cx| {
-            view.on_focus_lost_claim_root(window, cx);
-        });
+        let focus_lost_subscription = Self::focus_lost_subscription(window, cx);
         let boot_blocked = profile_boot_error.is_some() || pin_gate.is_some();
         let status = profile_boot_error.clone().map(StatusMessage::error);
 
@@ -136,11 +136,13 @@ impl VistoraView {
                 filter_preset_subscription,
                 palette_subscription,
                 pin_gate_subscription,
+                downloads_subscription,
                 quit_subscription,
                 focus_lost_subscription,
             ],
             search_debounce_task: None,
             history_ctl: HistoryState::new(Self::boot_history_state(boot_blocked)),
+            downloads_ctl: Self::new_downloads_ctl(downloads_input),
             library_ctl: Self::new_library_ctl(boot_blocked),
             search_ctl: Self::new_search_ctl(search, initial_recents),
             palette_ctl: Self::new_palette_ctl(palette_input, initial_recent_commands),

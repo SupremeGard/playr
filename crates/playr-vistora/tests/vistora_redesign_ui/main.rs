@@ -4,6 +4,7 @@ mod back_navigation;
 #[path = "../common/mod.rs"]
 mod common;
 mod core_flows;
+mod downloads;
 mod home;
 mod mock_http;
 mod movies;
@@ -107,6 +108,8 @@ fn vistora_redesign_shell_and_home(cx: &mut TestAppContext) {
         library_tv_core.path(),
         library_seeded.path(),
     );
+
+    downloads::downloads_flow(cx, state.path());
 
     seed::select_profile(state.path(), "");
     cx.run_until_parked();

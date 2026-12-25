@@ -155,6 +155,7 @@ impl VistoraView {
             on_open: handlers.search_open.clone(),
             on_play: handlers.search_play.clone(),
             on_play_link: handlers.play_search_link.clone(),
+            on_download_link: handlers.download_search_link.clone(),
         };
         div()
             .w_full()
