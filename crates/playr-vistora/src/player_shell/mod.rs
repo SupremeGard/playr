@@ -73,6 +73,7 @@ pub(crate) struct PlayerShellState {
     pub(crate) last_spd_seq: u64,
     pub(crate) last_nxt_seq: u64,
     pub(crate) last_prv_seq: u64,
+    pub(crate) last_menu_event_id: u64,
     pub(crate) last_ipc_at: Option<(u8, Instant)>,
     pub(crate) last_back_at: Option<Instant>,
     pub(crate) last_fullscreen_at: Option<Instant>,

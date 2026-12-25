@@ -38,14 +38,9 @@ fn audio_track_cycle_and_label_hide_when_single_or_unknown() {
     assert_eq!(next_audio_track(1, Some(0)), None);
     assert_eq!(next_audio_track(0, None), None);
     assert_eq!(next_audio_track(-1, None), None);
-    assert_eq!(
-        format_audio_track_label(2, Some(0)).as_deref(),
-        Some("Audio 1/2")
-    );
-    assert_eq!(
-        format_audio_track_label(2, Some(1)).as_deref(),
-        Some("Audio 2/2")
-    );
+    assert_eq!(format_audio_track_label(2, Some(0)).as_deref(), Some("1/2"));
+    assert_eq!(format_audio_track_label(2, Some(1)).as_deref(), Some("2/2"));
+    assert_eq!(format_audio_track_label(3, None).as_deref(), Some("?/3"));
     assert_eq!(format_audio_track_label(1, Some(0)), None);
     assert_eq!(format_audio_track_label(-1, None), None);
     assert_eq!(format_audio_track_label(0, None), None);

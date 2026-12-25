@@ -56,6 +56,7 @@ enum PlayerCommandGroup {
     OpenEpisodes,
     Fullscreen,
     Expand,
+    CloseMenu,
     Close,
     Back,
     Escape,
@@ -100,6 +101,7 @@ impl PlayerCommandGroup {
             PlayerCommand::OpenEpisodes => Self::OpenEpisodes,
             PlayerCommand::Fullscreen => Self::Fullscreen,
             PlayerCommand::Expand => Self::Expand,
+            PlayerCommand::CloseMenu => Self::CloseMenu,
             PlayerCommand::Close => Self::Close,
             PlayerCommand::Back => Self::Back,
             PlayerCommand::Escape => Self::Escape,
@@ -171,6 +173,10 @@ impl VistoraView {
                     self.claim_player_root_focus(window, cx);
                 }
             }
+            PlayerCommandGroup::CloseMenu => {
+                self.close_player_menus(cx);
+                return;
+            }
             PlayerCommandGroup::Close => {
                 self.close_player(cx);
             }
@@ -203,6 +209,7 @@ impl VistoraView {
             }
             PlayerCommandGroup::OpenExternal => self.player_command_open_external(cx),
         }
+        self.sync_player_menu(cx);
         cx.notify();
     }
 
@@ -210,6 +217,7 @@ impl VistoraView {
         if !self.player_ctl.ui.close_menus() {
             return false;
         }
+        self.sync_player_menu(cx);
         cx.notify();
         true
     }
@@ -245,6 +253,7 @@ impl VistoraView {
                     let _ = this.update(cx, |view, cx| {
                         view.player_ctl.ui.subtitle_note =
                             Some(format!("Couldn’t open the subtitle picker: {error}"));
+                        view.sync_player_menu(cx);
                         cx.notify();
                     });
                     return;

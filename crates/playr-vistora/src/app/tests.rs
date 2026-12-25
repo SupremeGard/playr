@@ -8,10 +8,10 @@ use super::{
     SeekDragEvent, UpNextDecision, UpNextPending, UpNextTick, apply_seek_drag, chrome_visible,
     close_player_should_record_history, external_handoff_should_close_player, is_audio_only_target,
     is_same_play_request, mark_unavailable_by_id, mini_player_should_show,
-    navigation_away_should_close_player, player_key_action, resolve_player_return_page,
-    search_debounce_should_fire, seeded_player_prefs, should_record_outgoing_facts,
-    stall_should_flag, toggle_autoplay_next_episode, up_next_arm_action, up_next_should_play_now,
-    up_next_tick,
+    navigation_away_should_close_player, player_chrome_desired, player_key_action,
+    resolve_player_return_page, search_debounce_should_fire, seeded_player_prefs,
+    should_record_outgoing_facts, stall_should_flag, toggle_autoplay_next_episode,
+    up_next_arm_action, up_next_should_play_now, up_next_tick,
 };
 use super::{FallbackReason, MediaRef};
 use std::time::{Duration, Instant};

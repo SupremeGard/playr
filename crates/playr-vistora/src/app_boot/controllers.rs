@@ -233,6 +233,7 @@ impl VistoraView {
             last_spd_seq: 0,
             last_nxt_seq: 0,
             last_prv_seq: 0,
+            last_menu_event_id: 0,
             last_ipc_at: None,
             last_back_at: None,
             last_fullscreen_at: None,

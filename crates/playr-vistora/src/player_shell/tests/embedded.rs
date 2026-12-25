@@ -10,6 +10,7 @@ fn player_shell_state_finish_embedded_start_applies_some_params_and_resets_marks
     state.last_spd_seq = 5;
     state.last_nxt_seq = 6;
     state.last_prv_seq = 7;
+    state.last_menu_event_id = 9;
     state.last_ipc_at = Some((1, now));
     state.last_back_at = Some(now);
     state.last_fullscreen_at = Some(now);
@@ -45,6 +46,10 @@ fn player_shell_state_finish_embedded_start_applies_some_params_and_resets_marks
     assert_eq!(state.last_spd_seq, 0, "last_spd_seq re-baselined");
     assert_eq!(state.last_nxt_seq, 0, "last_nxt_seq re-baselined");
     assert_eq!(state.last_prv_seq, 0, "last_prv_seq re-baselined");
+    assert_eq!(
+        state.last_menu_event_id, 0,
+        "last_menu_event_id re-baselined"
+    );
     assert!(!state.player_completed, "completion latch cleared");
     assert!(state.up_next_pending.is_none(), "up-next pending cleared");
     assert!(
@@ -83,6 +88,7 @@ fn player_shell_state_finish_embedded_start_applies_none_params_and_clears_old_v
     state.last_spd_seq = 5;
     state.last_nxt_seq = 6;
     state.last_prv_seq = 7;
+    state.last_menu_event_id = 9;
     state.last_ipc_at = Some((1, now));
     state.last_back_at = Some(now);
     state.last_fullscreen_at = Some(now);
@@ -118,9 +124,10 @@ fn player_shell_state_finish_embedded_start_applies_none_params_and_clears_old_v
             state.last_fs_seq,
             state.last_spd_seq,
             state.last_nxt_seq,
-            state.last_prv_seq
+            state.last_prv_seq,
+            state.last_menu_event_id
         ),
-        (0, 0, 0, 0, 0),
+        (0, 0, 0, 0, 0, 0),
         "gesture counters re-baselined"
     );
     assert!(!state.player_completed, "completion latch cleared");
@@ -292,6 +299,7 @@ fn player_shell_state_present_not_embeddable_applies_sequence_and_bumps_generati
     state.player_prefs_apply_stage = 2;
     state.autoplay_consumed_generation = Some(5);
     state.last_esc_seq = 3;
+    state.last_menu_event_id = 8;
     let speed_generation = state
         .speed_hold
         .press(super::HoldInput::Key("k".to_string()))
@@ -349,6 +357,7 @@ fn player_shell_state_present_not_embeddable_applies_sequence_and_bumps_generati
         "autoplay marker untouched"
     );
     assert_eq!(state.last_esc_seq, 3, "gesture baseline untouched");
+    assert_eq!(state.last_menu_event_id, 8, "menu event baseline untouched");
 }
 
 #[test]

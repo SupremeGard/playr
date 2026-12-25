@@ -9,7 +9,6 @@ use gpui_kit::{
 use crate::pages::player::{
     PlayerControlDensity, PlayerHandler, PlayerOverlayPresentation, PlayerPresentation,
 };
-use crate::pages::player_menus;
 use crate::pages::player_seek::{SeekHoverInput, seek_bar};
 use crate::pages::player_transport::{right_controls, transport_controls};
 use crate::state::player_ui_state::{
@@ -131,16 +130,12 @@ pub(crate) fn control_bar(
     if let Some(status) = control_status_row(state, presentation, cx) {
         card = card.child(status);
     }
-    let content = player_menus::active_menu_row(state, on_command, cx).unwrap_or_else(|| {
-        seek_bar(
-            state,
-            on_command,
-            SeekHoverInput::Preview(presentation.overlay.seek_hover),
-            cx,
-        )
-        .into_any_element()
-    });
-    card = card.child(content);
+    card = card.child(seek_bar(
+        state,
+        on_command,
+        SeekHoverInput::Preview(presentation.overlay.seek_hover),
+        cx,
+    ));
     card = card.child(
         h_flex()
             .w_full()

@@ -1,9 +1,28 @@
 use std::fmt::Write as _;
 
+use super::embed_menu::{MENU_MARKUP, MENU_SCRIPT, MENU_STYLE};
 use super::escape::{escape_html_attr, escape_html_text, escape_js_string};
 use super::{
     HLS_BANNER, HLS_BUNDLE, SubtitleTrack, clamp_subtitle_size_percent, container_extension,
 };
+
+const fn embed_html_capacity(hls: bool) -> usize {
+    if hls {
+        HLS_BUNDLE.len()
+            + HLS_BANNER.len()
+            + BRIDGE_SCRIPT_PREFIX.len()
+            + MENU_STYLE.len()
+            + MENU_MARKUP.len()
+            + MENU_SCRIPT.len()
+            + BRIDGE_SCRIPT_RUNTIME.len()
+            + BRIDGE_SCRIPT_SUFFIX.len()
+            + HLS_BOOTSTRAP_PREFIX.len()
+            + HLS_BOOTSTRAP_SUFFIX.len()
+            + 2048
+    } else {
+        2048 + MENU_STYLE.len() + MENU_MARKUP.len() + MENU_SCRIPT.len()
+    }
+}
 
 #[must_use]
 pub(crate) fn build_embed_html_with_subtitles(
@@ -16,17 +35,7 @@ pub(crate) fn build_embed_html_with_subtitles(
     let mime = mime.map(str::trim).filter(|value| !value.is_empty());
     let hls = is_hls_source(source, mime);
 
-    let mut html = String::with_capacity(if hls {
-        HLS_BUNDLE.len()
-            + HLS_BANNER.len()
-            + BRIDGE_SCRIPT_PREFIX.len()
-            + BRIDGE_SCRIPT_SUFFIX.len()
-            + HLS_BOOTSTRAP_PREFIX.len()
-            + HLS_BOOTSTRAP_SUFFIX.len()
-            + 2048
-    } else {
-        2048
-    });
+    let mut html = String::with_capacity(embed_html_capacity(hls));
     html.push_str(
         "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n\
          <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<title>",
@@ -42,6 +51,7 @@ pub(crate) fn build_embed_html_with_subtitles(
          transform:translateY(calc(-1 * var(--wx-controls-inset,0px)))}",
     );
     html.push_str(SEEK_PREVIEW_STYLE);
+    html.push_str(MENU_STYLE);
     html.push_str("</style>\n");
     if let Some(track) = subtitle {
         let percent = clamp_subtitle_size_percent(track.size_percent);
@@ -100,7 +110,12 @@ pub(crate) fn build_embed_html_with_subtitles(
     }
     html.push_str("</video>\n");
     html.push_str(SEEK_PREVIEW_MARKUP);
+    html.push_str(MENU_MARKUP);
     html.push_str(BRIDGE_SCRIPT_PREFIX);
+    html.push_str(MENU_SCRIPT);
+    html.push_str("  var playerMenu = createPlayerMenu();\n");
+    html.push_str(BRIDGE_SCRIPT_RUNTIME);
+    html.push_str("  window.__vistora.setMenu = playerMenu.setMenu;\n");
     if hls {
         html.push_str(HLS_BOOTSTRAP_PREFIX);
         html.push_str(&escape_js_string(source));
@@ -442,7 +457,9 @@ const BRIDGE_SCRIPT_PREFIX: &str = r"<script>
   });
   el.addEventListener('resize', applyCropLayout);
   window.addEventListener('resize', applyCropLayout);
-  window.__vistora = {
+";
+
+const BRIDGE_SCRIPT_RUNTIME: &str = r"  window.__vistora = {
     play() { var p = el.play(); if (p && p.catch) { p.catch(function () {}); } sync(); },
     pause() { el.pause(); sync(); },
     preview(spec) {
@@ -646,6 +663,7 @@ const BRIDGE_SCRIPT_PREFIX: &str = r"<script>
         nxt: nxtSeq,
         prv: prvSeq,
         lastKey: lastKey,
+        me: playerMenu.pendingEvents(),
         st: sourceToken,
         rs: el.readyState || 0
       };
@@ -701,8 +719,10 @@ const BRIDGE_SCRIPT_PREFIX: &str = r"<script>
     if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) { return; }
     lastKey = event.key || '';
     lastActivity = Date.now();
+    if (target && target.tagName === 'BUTTON' && (event.key === ' ' || event.key === 'Enter')) { return; }
     if (event.key === 'Escape') {
       event.preventDefault();
+      if (playerMenu.handleEscape()) { return; }
       escSeq++;
       postToHost('vistora-back');
     } else if ((event.key === 'f' || event.key === 'F') && !event.ctrlKey && !event.metaKey && !event.altKey) {

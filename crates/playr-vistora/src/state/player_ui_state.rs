@@ -1,5 +1,6 @@
 mod chapters;
 mod media;
+mod menu;
 mod seek;
 mod state;
 #[cfg(test)]
@@ -7,10 +8,9 @@ mod tests;
 
 #[cfg(test)]
 pub(crate) use chapters::ab_loop_target;
-pub(crate) use chapters::{
-    CHAPTER_PREV_RESTART_SECS, ab_marker_after_set, current_chapter_index, next_chapter_target,
-    prev_chapter_target,
-};
+pub(crate) use chapters::{ab_marker_after_set, current_chapter_index};
+#[cfg(test)]
+pub(crate) use chapters::{next_chapter_target, prev_chapter_target};
 pub(crate) use media::{
     BUFFERING_LABEL, OPEN_EXTERNAL_PLAYER_LABEL, SEEK_BACK_LABEL, SEEK_FORWARD_LABEL, SPEED_CYCLE,
     SUBTITLE_EARLIER_LABEL, SUBTITLE_LATER_LABEL, SUBTITLE_OFFSET_MAX_SECS,
@@ -18,6 +18,9 @@ pub(crate) use media::{
     format_speed_label, format_subtitle_offset, format_subtitle_size_percent, next_audio_track,
     next_speed, next_subtitle_offset, next_subtitle_size, play_pause_label,
 };
+pub(crate) use menu::parse_menu_action;
+#[cfg(test)]
+pub(crate) use menu::{PlayerMenuChapter, PlayerMenuKind, format_loop_status};
 pub use seek::SeekDragState;
 #[cfg(test)]
 use seek::seek_target_for_fraction;

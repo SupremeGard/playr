@@ -33,6 +33,62 @@ fn parse_player_snapshot_missing_new_fields_fall_back_to_none() {
     assert_eq!(nulls.muted, None);
     assert_eq!(nulls.ended, None);
     assert_eq!(nulls.rate, None);
+    assert_eq!(nulls.menu_events.len(), 0);
+}
+
+#[test]
+fn parse_player_snapshot_parses_bounded_menu_events_defensively() {
+    let snap = parse_player_snapshot(&serde_json::json!({
+        "me": [
+            [1, "toggle_subtitles"],
+            [2, "chapter:12.5"],
+            ["bad-id", "close"],
+            [3, 4],
+            [4],
+            [5, "loop_set_a", "extra"],
+            [-1, "close"],
+            [2.5, "close"],
+            [6, "unknown_action"],
+        ],
+    }));
+    assert_eq!(
+        snap.menu_events,
+        vec![
+            MenuActionEvent {
+                id: 1,
+                action: "toggle_subtitles".to_string(),
+            },
+            MenuActionEvent {
+                id: 2,
+                action: "chapter:12.5".to_string(),
+            },
+            MenuActionEvent {
+                id: 6,
+                action: "unknown_action".to_string(),
+            },
+        ],
+        "valid pairs preserve order and malformed entries are ignored"
+    );
+
+    for missing in [
+        serde_json::json!({}),
+        serde_json::json!({ "me": null }),
+        serde_json::json!({ "me": "not-an-array" }),
+    ] {
+        assert_eq!(
+            parse_player_snapshot(&missing).menu_events.len(),
+            0,
+            "missing or malformed me yields no events: {missing}"
+        );
+    }
+
+    let many: Vec<serde_json::Value> = (1..=40)
+        .map(|id| serde_json::json!([id, "close"]))
+        .collect();
+    let bounded = parse_player_snapshot(&serde_json::json!({ "me": many }));
+    assert_eq!(bounded.menu_events.len(), 32, "parsing stays bounded");
+    assert_eq!(bounded.menu_events.first().map(|event| event.id), Some(1));
+    assert_eq!(bounded.menu_events.last().map(|event| event.id), Some(32));
 }
 #[test]
 fn snapshot_reconciles_page_mute_volume_and_rate_into_ui() {

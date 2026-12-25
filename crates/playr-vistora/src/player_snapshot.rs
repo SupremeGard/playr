@@ -104,6 +104,40 @@ pub(crate) fn ipc_recent(last: Option<(u8, Instant)>, kind: u8, now: Instant) ->
     })
 }
 
+/// One bounded menu action queued by the page and delivered through `state().me`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct MenuActionEvent {
+    /// Page-assigned monotonic event id.
+    pub(crate) id: u64,
+    /// Page menu action name (for example `toggle_subtitles` or `chapter:12.5`).
+    pub(crate) action: String,
+}
+
+/// Maximum menu events the page keeps in its pending log.
+const MENU_EVENT_LOG_LIMIT: usize = 32;
+
+fn parse_menu_events(state: &serde_json::Value) -> Vec<MenuActionEvent> {
+    let Some(entries) = state.get("me").and_then(serde_json::Value::as_array) else {
+        return Vec::new();
+    };
+    entries
+        .iter()
+        .filter_map(|entry| {
+            let pair = entry.as_array()?;
+            if pair.len() != 2 {
+                return None;
+            }
+            let id = pair[0].as_u64()?;
+            let action = pair[1].as_str()?;
+            Some(MenuActionEvent {
+                id,
+                action: action.to_string(),
+            })
+        })
+        .take(MENU_EVENT_LOG_LIMIT)
+        .collect()
+}
+
 #[derive(Clone)]
 pub(crate) struct PlayerSnapshot {
     pub(crate) source_token: u64,
@@ -129,6 +163,7 @@ pub(crate) struct PlayerSnapshot {
     pub(crate) rate: Option<f32>,
     pub(crate) audio_count: Option<i32>,
     pub(crate) audio_active: Option<usize>,
+    pub(crate) menu_events: Vec<MenuActionEvent>,
 }
 
 #[cfg(any(test, feature = "vistora-tests"))]
@@ -162,6 +197,7 @@ pub(crate) const fn snapshot_fixture(
         rate: None,
         audio_count: None,
         audio_active: None,
+        menu_events: Vec::new(),
     }
 }
 
@@ -246,6 +282,7 @@ pub(crate) fn parse_player_snapshot(state: &serde_json::Value) -> PlayerSnapshot
             .and_then(serde_json::Value::as_i64)
             .filter(|index| *index >= 0)
             .and_then(|index| usize::try_from(index).ok()),
+        menu_events: parse_menu_events(state),
     }
 }
 

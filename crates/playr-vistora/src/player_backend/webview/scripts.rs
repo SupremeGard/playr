@@ -16,6 +16,9 @@ pub(super) enum BridgeScript {
         enabled: bool,
     },
     SetControlsInset(f32),
+    SetMenu {
+        json: Option<String>,
+    },
     SetSpeed(f32),
     SelectAudioTrack(usize),
     Loop {
@@ -27,6 +30,7 @@ pub(super) enum BridgeScript {
     PollState {
         crop: Option<VideoCropInsets>,
         controls_inset: Option<f32>,
+        menu: Option<String>,
     },
     LoadSource {
         url: String,
@@ -60,6 +64,7 @@ impl BridgeScript {
                 format!("window.__vistora?.setSubtitleSource({url},{enabled})")
             }
             Self::SetControlsInset(inset_px) => render_controls_inset(*inset_px),
+            Self::SetMenu { json } => render_menu(json.as_deref()),
             Self::SetSpeed(speed) => format!("window.__vistora?.setSpeed({speed:.3})"),
             Self::SelectAudioTrack(index) => {
                 format!("window.__vistora?.selectAudioTrack({index})")
@@ -70,7 +75,8 @@ impl BridgeScript {
             Self::PollState {
                 crop,
                 controls_inset,
-            } => render_poll_state(crop.as_ref(), *controls_inset),
+                menu,
+            } => render_poll_state(crop.as_ref(), *controls_inset, menu.as_deref()),
             Self::LoadSource {
                 url,
                 autoplay,
@@ -111,7 +117,19 @@ fn render_controls_inset(inset_px: f32) -> String {
     )
 }
 
-fn render_poll_state(crop: Option<&VideoCropInsets>, controls_inset: Option<f32>) -> String {
+fn render_menu(json: Option<&str>) -> String {
+    let json = json.map(str::trim).filter(|json| !json.is_empty());
+    json.map_or_else(
+        || "window.__vistora?.setMenu(null)".to_string(),
+        |json| format!("window.__vistora?.setMenu({json})"),
+    )
+}
+
+fn render_poll_state(
+    crop: Option<&VideoCropInsets>,
+    controls_inset: Option<f32>,
+    menu: Option<&str>,
+) -> String {
     let mut script = String::new();
     if let Some(crop) = crop {
         script.push_str(&render_crop(Some(*crop)));
@@ -119,6 +137,10 @@ fn render_poll_state(crop: Option<&VideoCropInsets>, controls_inset: Option<f32>
     }
     if let Some(inset) = controls_inset {
         script.push_str(&render_controls_inset(inset));
+        script.push_str("; ");
+    }
+    if let Some(menu) = menu.map(str::trim).filter(|menu| !menu.is_empty()) {
+        script.push_str(&render_menu(Some(menu)));
         script.push_str("; ");
     }
     script.push_str("JSON.stringify(window.__vistora ? window.__vistora.state() : {})");
@@ -210,6 +232,7 @@ mod tests {
             BridgeScript::PollState {
                 crop: Some(crop),
                 controls_inset: None,
+                menu: None,
             }
             .render(),
             "window.__vistora?.setCrop({l:0.00000,t:0.04167,r:0.00000,b:0.04167}); \
@@ -219,6 +242,7 @@ mod tests {
             BridgeScript::PollState {
                 crop: Some(crop),
                 controls_inset: Some(96.4),
+                menu: None,
             }
             .render(),
             "window.__vistora?.setCrop({l:0.00000,t:0.04167,r:0.00000,b:0.04167}); \
@@ -229,10 +253,53 @@ mod tests {
             BridgeScript::PollState {
                 crop: None,
                 controls_inset: Some(-4.0),
+                menu: None,
             }
             .render(),
             "window.__vistora?.setControlsInset(0); \
              JSON.stringify(window.__vistora ? window.__vistora.state() : {})"
+        );
+        assert_eq!(
+            BridgeScript::PollState {
+                crop: None,
+                controls_inset: Some(96.0),
+                menu: Some(r#"{"kind":"options"}"#.to_string()),
+            }
+            .render(),
+            r#"window.__vistora?.setControlsInset(96); window.__vistora?.setMenu({"kind":"options"}); JSON.stringify(window.__vistora ? window.__vistora.state() : {})"#
+        );
+    }
+
+    #[test]
+    fn menu_scripts_render_json_and_null_contract() {
+        assert_eq!(
+            BridgeScript::SetMenu { json: None }.render(),
+            "window.__vistora?.setMenu(null)"
+        );
+        assert_eq!(
+            BridgeScript::SetMenu {
+                json: Some(String::new()),
+            }
+            .render(),
+            "window.__vistora?.setMenu(null)",
+            "blank payload clears the menu"
+        );
+        assert_eq!(
+            BridgeScript::SetMenu {
+                json: Some(r#"{"kind":"tracks","audio_label":"1/3"}"#.to_string()),
+            }
+            .render(),
+            r#"window.__vistora?.setMenu({"kind":"tracks","audio_label":"1/3"})"#
+        );
+        assert_eq!(
+            BridgeScript::PollState {
+                crop: None,
+                controls_inset: None,
+                menu: None,
+            }
+            .render(),
+            "JSON.stringify(window.__vistora ? window.__vistora.state() : {})",
+            "closed menu keeps the poll script free of setMenu"
         );
     }
 
@@ -425,6 +492,7 @@ mod tests {
             BridgeScript::PollState {
                 crop: None,
                 controls_inset: None,
+                menu: None,
             }
             .render(),
             "JSON.stringify(window.__vistora ? window.__vistora.state() : {})"

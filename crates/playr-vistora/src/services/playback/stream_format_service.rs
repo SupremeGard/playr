@@ -3,6 +3,7 @@ use std::fmt::Write as _;
 use playr::backend::media;
 
 mod embed_html;
+mod embed_menu;
 mod escape;
 
 pub(crate) use embed_html::build_embed_html_with_subtitles;

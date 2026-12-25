@@ -1569,22 +1569,25 @@ slot on Player and mini-player; its texture is removed when the entity drops.
   a circular primary play/pause button (press-and-hold 2x), keyboard-focusable
   buttons with accessible names, a clickable volume slider kept in compact
   layouts, and fullscreen. Tracks, options, and chapters are mutually
-  exclusive slim horizontal menu strips rendered inside the control card,
-  replacing the seek row while open. They stay on the base GPUI window's
-  existing bottom control surface: no extra native popup window, no deferred
-  overlay surface, and no compositor blur. `PlayerUiState::active_menu:
-  Option<PlayerMenu>` (`Tracks | Options | Chapters`) makes the
-  single-open-menu invariant structural; `is_menu_open`, `toggle_menu`, and
-  `close_menus` replace three synchronized booleans, and only the active strip
-  is constructed in `pages/player_menus.rs`. Each strip is a rounded inset
-  surface with an amber icon badge, a semibold title ("Audio & subtitles",
-  "Playback options", or "Chapters"), dividers, icon-led actions, and explicit
-  selected states. Desktop keeps each strip on one compact row (about
-  38-40px; `+16..18px` over the 112px bar), wrapping only on narrow widths;
-  the video surface stays clipped at the same bar boundary. Closing a menu uses
-  its close button, its trigger toggle, switching to another menu, or Escape
-  (which dismisses the menu before up-next or fullscreen). Reset on a new
-  session.
+  exclusive floating menu panels rendered inside the WebView page above the
+  video, anchored bottom-right 16px and `var(--wx-controls-inset) + 8px` with
+  a 320px max width, 420px max height, dark surface, border, and shadow. They
+  have their own identity instead of occupying the control bar: no extra
+  native popup window, no deferred GPUI overlay surface, and no compositor
+  blur. `PlayerUiState::active_menu: Option<PlayerMenu>` (`Tracks | Options |
+  Chapters`) makes the single-open-menu invariant structural; `is_menu_open`,
+  `toggle_menu`, and `close_menus` replace synchronized booleans.
+  `state/player_ui_state/menu.rs` builds a typed `PlayerMenuModel` (including
+  the host-derived `current_chapter`, never playback time), and
+  `WebViewBackend` caches serialized payloads so `setMenu` runs only on change.
+  `embed_menu.rs` owns all panel CSS/markup/JS; the JS is a self-contained
+  `createPlayerMenu()` controller with an explicit interface. Menu actions do
+  not depend on WebKitGTK's best-effort IPC: the page appends bounded
+  `[seq, action]` entries to `state().me`, the host parses them defensively and
+  dedups with `last_menu_event_id` in order, and polling runs at 100ms while a
+  menu is open. Chrome stays visible while a menu is open. Closing uses the
+  close button, outside backdrop, trigger toggle, switching menus, or Escape
+  (dismissing the menu before up-next or fullscreen). Reset on a new session.
 - The video area fills the full player page (windowed: below the title bar;
   fullscreen: the full viewport) using the theme `background` token (there is
   no black token, so the buffering label keeps contrast in both themes). The
@@ -1627,18 +1630,19 @@ slot on Player and mini-player; its texture is removed when the entity drops.
   banner, status row, or command toast: volume/mute only moves the volume
   slider and mute icon, speed updates the short speed button (highlighted while
   non-1x, including hold-to-2x), seeks update the timeline/time display,
-  subtitle and audio actions update the Audio & subtitles strip (and the
-  video), and loop markers update the seek track and Playback options strip.
-  The Audio & subtitles strip shows an audio-track cycle control (`n/N`,
+  subtitle and audio actions update the floating Audio & subtitles panel (and
+  the video), and loop markers update the seek track and Playback options
+  panel. The Audio & subtitles panel shows an audio-track cycle row (`n/N`,
   `player-cycle-audio-track`) when multiple tracks are known, or honest
   "Default audio track" text, plus subtitle On/Off, offset, and size controls
   when a track is available, honest "No subtitles for this video." text
-  otherwise, and an always-visible "Load subtitle file…" control that opens
+  otherwise, and an always-visible "Load subtitle file…" action that opens
   the native file picker and attaches a converted WebVTT subtitle live. Embedded
   subtitle cues lift by the visible control overlay's height so they stay
   readable above the GPUI control card and return to the video's bottom
   edge when chrome hides. Playback options holds only the A-B loop controls;
-  the chapter list is its own horizontal scrolling chip strip. ±10 s arrows/buttons and key seeks accumulate through `SeekRun` across
+  the chapter list is its own scrolling row panel with the current chapter
+  supplied by the host model. ±10 s arrows/buttons and key seeks accumulate through `SeekRun` across
   repeats within one second, summing movement actually made at duration bounds
   and showing the signed total (`+20 s`), with unknown duration clamping only
   at zero. The seek track draws a 10 px knob at the display fraction and a

@@ -137,6 +137,7 @@ impl VistoraView {
         &mut self,
         subtitle_available: bool,
         chapters: &[(f64, &str)],
+        cx: &mut Context<Self>,
     ) {
         self.player_ctl.ui.subtitle_available = subtitle_available;
         self.player_ctl.ui.chapters = chapters
@@ -146,12 +147,19 @@ impl VistoraView {
                 title: (*title).to_string(),
             })
             .collect();
+        self.sync_player_menu(cx);
     }
 
     /// UI-test seam: seed reported audio tracks on the live Player.
-    pub const fn test_seed_live_player_audio_tracks(&mut self, count: i32, active: Option<usize>) {
+    pub fn test_seed_live_player_audio_tracks(
+        &mut self,
+        count: i32,
+        active: Option<usize>,
+        cx: &mut Context<Self>,
+    ) {
         self.player_ctl.ui.audio_track_count = count;
         self.player_ctl.ui.audio_active = active;
+        self.sync_player_menu(cx);
     }
 
     /// UI-test seam: load a subtitle file through the real player path.
@@ -318,6 +326,12 @@ impl VistoraView {
     #[must_use]
     pub fn test_last_player_controls_inset(&self) -> Option<f32> {
         self.player_ctl.backend.test_last_controls_inset()
+    }
+
+    /// UI-test seam: last `setMenu` bridge script sent (or cached) by the player backend.
+    #[must_use]
+    pub fn test_last_player_menu_script(&self) -> Option<String> {
+        self.player_ctl.backend.test_last_menu_script()
     }
 
     /// UI-test seam: last seek preview forwarded to the player backend.

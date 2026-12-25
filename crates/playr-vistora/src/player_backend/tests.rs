@@ -120,7 +120,7 @@ fn backend_decode_state_parses_bridge_json_and_missing_fallbacks() {
     let wrapped = decoded_snapshot(decode_poll(
         &mut backend,
         Some(bridge_payload(
-            r#"{"t":12.5,"d":100.0,"paused":false,"ac":2,"aa":1,"st":4,"rs":4}"#,
+            r#"{"t":12.5,"d":100.0,"paused":false,"ac":2,"aa":1,"st":4,"rs":4,"me":[[1,"toggle_subtitles"],[2,"chapter:30"]]}"#,
         )),
     ));
     assert_eq!(wrapped.position, Some(12.5));
@@ -130,6 +130,20 @@ fn backend_decode_state_parses_bridge_json_and_missing_fallbacks() {
     assert_eq!(wrapped.audio_active, Some(1));
     assert_eq!(wrapped.source_token, 4);
     assert_eq!(wrapped.ready_state, Some(4));
+    assert_eq!(
+        wrapped.menu_events,
+        vec![
+            super::super::player_snapshot::MenuActionEvent {
+                id: 1,
+                action: "toggle_subtitles".to_string(),
+            },
+            super::super::player_snapshot::MenuActionEvent {
+                id: 2,
+                action: "chapter:30".to_string(),
+            },
+        ],
+        "bridge menu events decode through the polled payload"
+    );
 
     let direct = decoded_snapshot(decode_poll(
         &mut backend,
@@ -452,6 +466,7 @@ fn webview_backend_test_accessors_start_unset() {
     let backend = WebViewBackend::new();
     assert_eq!(backend.test_last_seek_preview(), None);
     assert_eq!(backend.test_last_controls_inset(), None);
+    assert_eq!(backend.test_last_menu_script(), None);
     assert_eq!(backend.test_last_subtitle_source(), None);
 }
 

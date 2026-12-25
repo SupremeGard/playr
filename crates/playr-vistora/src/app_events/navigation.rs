@@ -39,11 +39,16 @@ impl VistoraView {
             self.interrupt_player_speed_hold(cx);
         }
         let page_changed = page != self.page;
+        let leaving_player = self.page == Page::Player && page != Page::Player;
         self.navigation.clear();
         if page_changed {
             self.reset_page_scroll();
         }
         self.page = page;
+        if leaving_player {
+            self.player_ctl.ui.close_menus();
+        }
+        self.sync_player_menu(cx);
         self.palette_ctl.close_notifications();
         self.palette_ctl.close_profile_menu();
         match focus {

@@ -26,6 +26,23 @@ impl IpcCommands {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+enum MenuSync {
+    #[default]
+    Unsynced,
+    Closed,
+    Open(String),
+}
+
+impl MenuSync {
+    const fn payload(&self) -> Option<&str> {
+        match self {
+            Self::Open(json) => Some(json.as_str()),
+            Self::Unsynced | Self::Closed => None,
+        }
+    }
+}
+
 #[derive(Debug)]
 pub(crate) struct WebViewBackend {
     webview: Option<Entity<gpui_webview::WebView>>,
@@ -35,6 +52,7 @@ pub(crate) struct WebViewBackend {
     video_crop: Option<VideoCropInsets>,
     seek_preview: Option<SeekPreview>,
     controls_inset: Option<f32>,
+    menu_sync: MenuSync,
     #[cfg(any(test, feature = "vistora-tests"))]
     last_subtitle_source: Option<(Option<String>, bool)>,
 }
@@ -49,6 +67,7 @@ impl WebViewBackend {
             video_crop: None,
             seek_preview: None,
             controls_inset: None,
+            menu_sync: MenuSync::Unsynced,
             #[cfg(any(test, feature = "vistora-tests"))]
             last_subtitle_source: None,
         }
@@ -62,6 +81,41 @@ impl WebViewBackend {
         webview.update(cx, |view, _| {
             let _ = view.raw().evaluate_script(&js);
         });
+    }
+
+    fn reset_synced_bridge_state(&mut self) {
+        self.seek_preview = None;
+        self.controls_inset = None;
+        self.menu_sync = MenuSync::Unsynced;
+    }
+
+    fn update_menu_cache(&mut self, json: Option<&str>) -> Option<scripts::BridgeScript> {
+        let next = json
+            .map(str::trim)
+            .filter(|json| !json.is_empty())
+            .map_or(MenuSync::Closed, |json| MenuSync::Open(json.to_string()));
+        if self.menu_sync == next {
+            return None;
+        }
+        let script = scripts::BridgeScript::SetMenu {
+            json: next.payload().map(str::to_string),
+        };
+        self.menu_sync = next;
+        Some(script)
+    }
+
+    #[cfg(any(test, feature = "vistora-tests"))]
+    fn menu_last_script(&self) -> Option<String> {
+        match &self.menu_sync {
+            MenuSync::Unsynced => None,
+            MenuSync::Closed => Some(scripts::BridgeScript::SetMenu { json: None }.render()),
+            MenuSync::Open(json) => Some(
+                scripts::BridgeScript::SetMenu {
+                    json: Some(json.clone()),
+                }
+                .render(),
+            ),
+        }
     }
 }
 
@@ -96,8 +150,7 @@ impl PlayerBackend for WebViewBackend {
                 return SurfaceOpenOutcome::Failed { error };
             }
         };
-        self.seek_preview = None;
-        self.controls_inset = None;
+        self.reset_synced_bridge_state();
         if let Some(existing) = &self.webview {
             existing.update(cx, |view, _| {
                 view.load_url(url);
@@ -133,8 +186,7 @@ impl PlayerBackend for WebViewBackend {
         self.webview = None;
         self.ipc_commands = None;
         self.video_crop = None;
-        self.seek_preview = None;
-        self.controls_inset = None;
+        self.reset_synced_bridge_state();
     }
 
     fn build_outcome(&self) -> WebViewBuildOutcome {
@@ -243,12 +295,22 @@ impl PlayerBackend for WebViewBackend {
         }
     }
 
+    fn set_menu(&mut self, json: Option<&str>, cx: &mut App) {
+        let Some(script) = self.update_menu_cache(json) else {
+            return;
+        };
+        if self.webview.is_some() {
+            self.evaluate(script, cx);
+        }
+    }
+
     fn request_state(&mut self, cx: &mut App) -> Option<PlayerStatePoll> {
         let webview = self.webview.clone()?;
         let (tx, rx) = mpsc::channel::<PlayerStatePayload>();
         let script = scripts::BridgeScript::PollState {
             crop: self.video_crop,
             controls_inset: self.controls_inset,
+            menu: self.menu_sync.payload().map(str::to_string),
         }
         .render();
         webview.update(cx, |view, _| {
@@ -317,6 +379,11 @@ impl PlayerBackend for WebViewBackend {
     }
 
     #[cfg(any(test, feature = "vistora-tests"))]
+    fn test_last_menu_script(&self) -> Option<String> {
+        self.menu_last_script()
+    }
+
+    #[cfg(any(test, feature = "vistora-tests"))]
     fn test_last_subtitle_source(&self) -> Option<(Option<String>, bool)> {
         self.last_subtitle_source.clone()
     }
@@ -357,6 +424,56 @@ mod tests {
                 backend.test_last_controls_inset(),
                 None,
                 "a fresh surface resends the current inset"
+            );
+        });
+    }
+
+    #[test]
+    fn menu_cache_sends_only_changes_and_resets_with_the_surface() {
+        let cx = TestAppContext::single();
+        let mut backend = WebViewBackend::new();
+        cx.update(|cx| {
+            assert_eq!(backend.test_last_menu_script(), None);
+            backend.set_menu(None, cx);
+            assert_eq!(
+                backend.test_last_menu_script().as_deref(),
+                Some("window.__vistora?.setMenu(null)")
+            );
+            backend.set_menu(None, cx);
+            assert_eq!(
+                backend.update_menu_cache(None),
+                None,
+                "repeated closed state is cached"
+            );
+
+            let payload = r#"{"kind":"tracks","audio_label":"1/3"}"#;
+            backend.set_menu(Some(payload), cx);
+            assert_eq!(
+                backend.test_last_menu_script().as_deref(),
+                Some(r#"window.__vistora?.setMenu({"kind":"tracks","audio_label":"1/3"})"#)
+            );
+            assert_eq!(
+                backend.update_menu_cache(Some(payload)),
+                None,
+                "unchanged menu payload is not re-evaluated"
+            );
+            assert_eq!(
+                backend
+                    .update_menu_cache(None)
+                    .map(|script| script.render()),
+                Some("window.__vistora?.setMenu(null)".to_string())
+            );
+            assert_eq!(backend.update_menu_cache(None), None);
+
+            backend.detach_surface();
+            assert_eq!(
+                backend.test_last_menu_script(),
+                None,
+                "detaching forgets the last menu state"
+            );
+            assert!(
+                backend.update_menu_cache(None).is_some(),
+                "a fresh surface resends even the closed state"
             );
         });
     }

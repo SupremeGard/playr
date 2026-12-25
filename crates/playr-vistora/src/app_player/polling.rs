@@ -17,6 +17,7 @@ use super::super::player_snapshot::PlayerSnapshot;
 
 pub(crate) const PLAYER_POLL_ACTIVE_INTERVAL: Duration = Duration::from_millis(200);
 pub(crate) const PLAYER_POLL_IDLE_INTERVAL: Duration = Duration::from_millis(700);
+pub(crate) const PLAYER_POLL_MENU_INTERVAL: Duration = Duration::from_millis(100);
 const POLL_RESPONSE_WAIT_SLICES: u8 = 35;
 const POLL_RESPONSE_WAIT_SLICE: Duration = Duration::from_millis(20);
 
@@ -25,7 +26,11 @@ pub(crate) fn player_poll_interval(
     chrome_phase: ChromePhase,
     chrome_progress: f32,
     mini_player_visible: bool,
+    menu_open: bool,
 ) -> Duration {
+    if menu_open {
+        return PLAYER_POLL_MENU_INTERVAL;
+    }
     let active = playing
         && (chrome_phase != ChromePhase::Hidden || chrome_progress > 0.0 || mini_player_visible);
     if active {
@@ -45,6 +50,15 @@ impl VistoraView {
             0.0
         };
         self.player_ctl.backend.set_controls_inset(inset_px, cx);
+    }
+
+    pub(crate) fn sync_player_menu(&mut self, cx: &mut Context<Self>) {
+        let payload = if self.page == Page::Player {
+            self.player_ctl.ui.active_menu_payload()
+        } else {
+            None
+        };
+        self.player_ctl.backend.set_menu(payload.as_deref(), cx);
     }
 
     pub(crate) fn start_player_polling(&mut self, cx: &mut Context<Self>) {
@@ -72,6 +86,7 @@ impl VistoraView {
                             view.player_ctl.chrome_phase,
                             view.player_ctl.ui.chrome_progress,
                             mini_visible,
+                            view.player_ctl.ui.active_menu.is_some(),
                         ))
                     })
                     .ok()
@@ -225,6 +240,7 @@ impl VistoraView {
             self.player_ctl.ui.buffering = true;
         }
         self.sync_player_controls_inset(cx);
+        self.sync_player_menu(cx);
         cx.notify();
     }
 
@@ -275,7 +291,7 @@ mod tests {
     #[test]
     fn poll_interval_active_while_playing_with_visible_chrome_or_mini() {
         assert_eq!(
-            player_poll_interval(true, ChromePhase::Visible, 1.0, false),
+            player_poll_interval(true, ChromePhase::Visible, 1.0, false, false),
             PLAYER_POLL_ACTIVE_INTERVAL,
             "playing with visible Player chrome polls actively"
         );
@@ -288,18 +304,19 @@ mod tests {
                     started: std::time::Instant::now()
                 },
                 0.1,
+                false,
                 false
             ),
             PLAYER_POLL_ACTIVE_INTERVAL,
             "playing while chrome animates polls actively"
         );
         assert_eq!(
-            player_poll_interval(true, ChromePhase::Hidden, 0.5, false),
+            player_poll_interval(true, ChromePhase::Hidden, 0.5, false, false),
             PLAYER_POLL_ACTIVE_INTERVAL,
             "nonzero chrome progress counts as visible"
         );
         assert_eq!(
-            player_poll_interval(true, ChromePhase::Hidden, 0.0, true),
+            player_poll_interval(true, ChromePhase::Hidden, 0.0, true, false),
             PLAYER_POLL_ACTIVE_INTERVAL,
             "visible mini-player strip polls actively"
         );
@@ -308,19 +325,38 @@ mod tests {
     #[test]
     fn poll_interval_idle_when_paused_or_chrome_hidden() {
         assert_eq!(
-            player_poll_interval(false, ChromePhase::Visible, 1.0, true),
+            player_poll_interval(false, ChromePhase::Visible, 1.0, true, false),
             PLAYER_POLL_IDLE_INTERVAL,
             "paused playback uses idle cadence"
         );
         assert_eq!(
-            player_poll_interval(true, ChromePhase::Hidden, 0.0, false),
+            player_poll_interval(true, ChromePhase::Hidden, 0.0, false, false),
             PLAYER_POLL_IDLE_INTERVAL,
             "playing with hidden chrome on the Player page uses idle cadence"
         );
         assert_eq!(
-            player_poll_interval(true, ChromePhase::Hidden, -0.1, false),
+            player_poll_interval(true, ChromePhase::Hidden, -0.1, false, false),
             PLAYER_POLL_IDLE_INTERVAL,
             "nonpositive chrome progress is hidden"
+        );
+    }
+
+    #[test]
+    fn poll_interval_menu_open_uses_fast_cadence_even_when_paused() {
+        assert_eq!(
+            player_poll_interval(true, ChromePhase::Visible, 1.0, false, true),
+            PLAYER_POLL_MENU_INTERVAL,
+            "open menu polls at menu cadence while playing"
+        );
+        assert_eq!(
+            player_poll_interval(false, ChromePhase::Hidden, 0.0, false, true),
+            PLAYER_POLL_MENU_INTERVAL,
+            "paused menu still polls at menu cadence"
+        );
+        assert_eq!(
+            player_poll_interval(false, ChromePhase::Visible, 1.0, true, true),
+            PLAYER_POLL_MENU_INTERVAL,
+            "menu cadence wins over idle/active branches"
         );
     }
 }

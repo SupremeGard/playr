@@ -112,6 +112,7 @@ impl VistoraView {
                         if view.player_ctl.ui.can_embed {
                             view.player_ctl.ui.chapters = chapter_uis(chapters);
                             view.player_ctl.backend.set_video_crop(crop, cx);
+                            view.sync_player_menu(cx);
                             cx.notify();
                         }
                     }
@@ -175,6 +176,7 @@ impl VistoraView {
         self.library_ctl.set_duplicate_hash_playback_blocked(false);
         self.player_ctl.cleanup_tracked_remux();
         self.cleanup_tracked_player_assets(cx);
+        self.sync_player_menu(cx);
     }
 }
 

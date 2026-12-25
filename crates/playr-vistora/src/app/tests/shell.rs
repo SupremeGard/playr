@@ -104,6 +104,23 @@ fn chrome_hides_when_idle_unless_embedding_is_unavailable() {
 }
 
 #[test]
+fn open_player_menu_keeps_chrome_visible_past_the_idle_timeout() {
+    let idle = CHROME_IDLE_HIDE + Duration::from_secs(1);
+    assert!(!player_chrome_desired(true, idle, false));
+    assert!(player_chrome_desired(true, idle, true));
+    assert!(player_chrome_desired(
+        true,
+        Duration::from_millis(10),
+        false
+    ));
+    assert!(player_chrome_desired(false, idle, false));
+    assert!(
+        player_chrome_desired(false, idle, true),
+        "an unembeddable player always keeps chrome"
+    );
+}
+
+#[test]
 fn extra_shortcut_key_mapping_covers_gpui_and_js_key_names() {
     use super::{PlayerKeyAction, player_key_action};
     for key in ["up", "ArrowUp"] {

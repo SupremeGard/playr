@@ -4,7 +4,7 @@ use gpui_kit::component::WindowExt as _;
 use gpui_kit::{Context, Window};
 
 use super::super::app::VistoraView;
-use super::super::app_helpers::{PlayerKeyAction, chrome_visible, player_key_action};
+use super::super::app_helpers::{PlayerKeyAction, player_chrome_desired, player_key_action};
 use super::super::navigation::{
     Page, PlayerBack, PlayerCycleSpeed, PlayerFullscreen, PlayerMute, PlayerNextEpisode,
     PlayerPrevEpisode, PlayerSeekBack, PlayerSeekForward, PlayerVolumeDown, PlayerVolumeUp, Quit,
@@ -266,7 +266,11 @@ impl VistoraView {
         }
         let fullscreen_player = self.player_ctl.player_fullscreen;
         let idle = now.saturating_duration_since(self.player_ctl.last_pointer_activity);
-        let desired = chrome_visible(self.player_ctl.ui.can_embed, idle);
+        let desired = player_chrome_desired(
+            self.player_ctl.ui.can_embed,
+            idle,
+            self.player_ctl.ui.active_menu.is_some(),
+        );
         if reduce_motion {
             self.player_ctl.sync_chrome_instant(desired);
         } else {

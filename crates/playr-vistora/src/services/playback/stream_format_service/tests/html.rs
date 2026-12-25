@@ -269,7 +269,7 @@ fn embed_html_video_fits_its_actual_player_surface() {
         ),
         "video fills and contains within the WebView surface: {html}"
     );
-    for forbidden in ["wx-fs-fill", "setViewportFill", "--wx-fs-height", "100vw"] {
+    for forbidden in ["wx-fs-fill", "setViewportFill", "--wx-fs-height"] {
         assert!(
             !html.contains(forbidden),
             "player HTML must not pin the video past its surface ({forbidden}): {html}"
@@ -441,6 +441,179 @@ fn embed_html_requests_cors_only_for_single_use_progressive_streams() {
         progressive
             .contains("<video id=\"v\" playsinline preload=\"metadata\" crossorigin=\"anonymous\""),
         "single-use progressive page requests CORS for frame capture: {progressive}"
+    );
+}
+
+#[test]
+fn embed_html_includes_floating_menu_style_and_markup() {
+    let html = build_embed_html(
+        "Sintel",
+        "https://cdn.example.com/sintel.mp4",
+        Some("video/mp4"),
+    );
+    for expected in [
+        "#wx-menu-backdrop{position:fixed;inset:0;z-index:2147483600;display:none;background:transparent}",
+        "#wx-menu-backdrop.open{display:block}",
+        "#wx-menu{position:fixed;right:16px;bottom:calc(var(--wx-controls-inset,0px) + 8px);width:min(320px,calc(100vw - 24px));max-height:min(420px,calc(100vh - var(--wx-controls-inset,0px) - 24px));overflow-y:auto;box-sizing:border-box;z-index:2147483601;display:none;background:#14110e;border:1px solid rgba(245,239,230,.14);border-radius:14px;box-shadow:0 16px 48px rgba(0,0,0,.55);color:#f5efe6;font:13px/1.4 system-ui,-apple-system,\"Manrope\",sans-serif;padding:8px}",
+        "#wx-menu.open{display:block;animation:wxMenuIn 100ms ease-out}",
+        "@media (prefers-reduced-motion:reduce){#wx-menu.open{animation:none}}",
+        "#wx-menu .wx-menu-badge{",
+        "background:rgba(242,169,59,.14);color:#f2a93b",
+        "#wx-menu .wx-menu-row.selected{background:rgba(242,169,59,.12)}",
+        "outline:2px solid #f2a93b",
+        "#wx-menu .wx-menu-action:disabled{opacity:.45;cursor:default}",
+        "#wx-menu .wx-menu-close{",
+        "width:28px;height:28px",
+        "stroke=\"currentColor\"",
+    ] {
+        assert!(html.contains(expected), "menu style {expected}: {html}");
+    }
+    for expected in [
+        "id=\"wx-menu-backdrop\"",
+        "id=\"wx-menu\"",
+        "id=\"player-tracks-panel\"",
+        "role=\"dialog\" aria-modal=\"false\" aria-label=\"Audio &amp; subtitles\"",
+        ">Audio &amp; subtitles</h2>",
+        "id=\"player-tracks-close\"",
+        "aria-label=\"Close audio &amp; subtitles\"",
+        "id=\"player-cycle-audio-track\"",
+        "aria-label=\"Audio track\"",
+        "id=\"player-audio-default\"",
+        "aria-label=\"Default audio track\"",
+        "id=\"player-toggle-subtitles\"",
+        "id=\"player-subtitles-state\"",
+        "aria-label=\"Subtitles earlier (0.5s)\"",
+        "aria-label=\"Subtitles later (0.5s)\"",
+        "id=\"player-sub-offset-earlier\"",
+        "id=\"player-sub-offset-later\"",
+        "id=\"player-sub-size\"",
+        "aria-label=\"Subtitle size\"",
+        "id=\"player-subtitles-unavailable\"",
+        "aria-label=\"No subtitles for this video.\"",
+        "id=\"player-subtitle-note\"",
+        "id=\"player-load-subtitle\"",
+        "aria-label=\"Load subtitle file\"",
+        "Load subtitle file…",
+        "SRT, VTT, ASS, SSA, or SUB",
+        "id=\"player-options-panel\"",
+        "role=\"dialog\" aria-modal=\"false\" aria-label=\"Playback options\"",
+        ">Playback options</h2>",
+        "id=\"player-options-close\"",
+        "aria-label=\"Close playback options\"",
+        ">A–B loop<",
+        "id=\"player-loop-set-a\"",
+        "aria-label=\"Set loop A\"",
+        "id=\"player-loop-set-b\"",
+        "aria-label=\"Set loop B\"",
+        "id=\"player-loop-clear\"",
+        "aria-label=\"Clear loop\"",
+        "id=\"player-loop-status\"",
+        "Set A, then B, to repeat a section.",
+        "id=\"player-chapter-list\"",
+        "role=\"dialog\" aria-modal=\"false\" aria-label=\"Chapters\"",
+        ">Chapters</h2>",
+        "id=\"player-chapters-count\"",
+        "id=\"player-chapters-close\"",
+        "aria-label=\"Close chapters\"",
+        "id=\"player-chapters-rows\"",
+    ] {
+        assert!(html.contains(expected), "menu markup {expected}: {html}");
+    }
+}
+
+#[test]
+fn embed_html_includes_floating_menu_script_contract() {
+    let html = build_embed_html(
+        "Sintel",
+        "https://cdn.example.com/sintel.mp4",
+        Some("video/mp4"),
+    );
+    for expected in [
+        "function createPlayerMenu()",
+        "var playerMenu = createPlayerMenu();",
+        "window.__vistora.setMenu = playerMenu.setMenu;",
+        "return { setMenu, handleEscape, pendingEvents };",
+        "function pendingEvents()",
+        "function setMenu(model)",
+        "var key = model ? JSON.stringify(model) : 'null';",
+        "if (key === menuKey) { return; }",
+        "window.__vistora = {",
+        "function renderMenu()",
+        "function renderTracksMenu(model)",
+        "function renderOptionsMenu(model)",
+        "function renderChaptersMenu(model)",
+        "function applyChapterCurrent(model, count)",
+        "var current = (model && typeof model.current_chapter === 'number' && isFinite(model.current_chapter)) ? model.current_chapter : -1;",
+        "row.classList.add('current'); row.setAttribute('aria-current', 'true');",
+        "applyChapterCurrent(model, chapters.length);",
+        "var menuSeq = 0;",
+        "var menuEvents = [];",
+        "function queueMenuAction(action)",
+        "menuSeq += 1;",
+        "menuEvents.push([menuSeq, String(action)]);",
+        "if (menuEvents.length > 32) {",
+        "menuEvents.splice(0, menuEvents.length - 32);",
+        "me: playerMenu.pendingEvents(),",
+        "node.addEventListener('click', function () { queueMenuAction(action); });",
+        "bindMenuAction('player-tracks-close', 'close')",
+        "bindMenuAction('player-options-close', 'close')",
+        "bindMenuAction('player-chapters-close', 'close')",
+        "bindMenuAction('player-cycle-audio-track', 'cycle_audio_track')",
+        "bindMenuAction('player-toggle-subtitles', 'toggle_subtitles')",
+        "bindMenuAction('player-sub-offset-earlier', 'sub_offset_earlier')",
+        "bindMenuAction('player-sub-offset-later', 'sub_offset_later')",
+        "bindMenuAction('player-sub-size', 'cycle_subtitle_size')",
+        "bindMenuAction('player-load-subtitle', 'load_subtitle')",
+        "bindMenuAction('player-loop-set-a', 'loop_set_a')",
+        "bindMenuAction('player-loop-set-b', 'loop_set_b')",
+        "bindMenuAction('player-loop-clear', 'loop_clear')",
+        "queueMenuAction('chapter:' + start)",
+        "menuBackdrop.addEventListener('click', function () { queueMenuAction('close'); });",
+        "if (target && target.tagName === 'BUTTON' && (event.key === ' ' || event.key === 'Enter')) { return; }",
+        "if (playerMenu.handleEscape()) { return; }",
+        "function handleEscape()",
+        "queueMenuAction('close');",
+        "document.createElement('button')",
+        "document.createElement('span')",
+        "document.createElementNS(ns, 'svg')",
+        "title.textContent = titleText;",
+        "noteEl.textContent = String(note);",
+        "node.textContent = text;",
+        "row.setAttribute('aria-label', timeLabel + ' ' + titleText);",
+    ] {
+        assert!(html.contains(expected), "menu script {expected}: {html}");
+    }
+    let factory_start = html
+        .find("function createPlayerMenu()")
+        .expect("menu factory definition");
+    let factory_end = html
+        .find("var playerMenu = createPlayerMenu();")
+        .expect("menu factory invocation");
+    let factory = &html[factory_start..factory_end];
+    for forbidden in ["postToHost", "sync(", "el.currentTime", "menuHandleEscape"] {
+        assert!(
+            !factory.contains(forbidden),
+            "menu factory must stay self-contained ({forbidden})"
+        );
+    }
+    for forbidden in [
+        "innerHTML",
+        "vistora-menu:",
+        "postMenuAction",
+        "findMenuChapter",
+        "updateMenuHighlight",
+        "menuCurrentTime",
+        "['timeupdate', 'seeked']",
+        "me: menuEvents",
+    ] {
+        assert!(
+            !html.contains(forbidden),
+            "menu contract forbids {forbidden}: {html}"
+        );
+    }
+    assert!(
+        html.contains("if (playerMenu.handleEscape()) { return; }\n      escSeq++;"),
+        "Escape closes the menu before the back IPC: {html}"
     );
 }
 

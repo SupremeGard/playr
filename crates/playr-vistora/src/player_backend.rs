@@ -320,6 +320,7 @@ pub(crate) trait PlayerBackend: std::fmt::Debug {
     fn set_video_crop(&mut self, _crop: Option<VideoCropInsets>, _cx: &mut App) {}
     fn set_seek_preview(&mut self, _preview: Option<SeekPreview>, _cx: &mut App) {}
     fn set_controls_inset(&mut self, _inset_px: f32, _cx: &mut App) {}
+    fn set_menu(&mut self, _json: Option<&str>, _cx: &mut App) {}
 
     fn request_state(&mut self, cx: &mut App) -> Option<PlayerStatePoll>;
     fn decode_state(&mut self, request: PlayerStateDecodeRequest) -> PlayerStateDecode {
@@ -418,6 +419,10 @@ pub(crate) trait PlayerBackend: std::fmt::Debug {
     }
     #[cfg(any(test, feature = "vistora-tests"))]
     fn test_last_controls_inset(&self) -> Option<f32> {
+        None
+    }
+    #[cfg(any(test, feature = "vistora-tests"))]
+    fn test_last_menu_script(&self) -> Option<String> {
         None
     }
     #[cfg(any(test, feature = "vistora-tests"))]

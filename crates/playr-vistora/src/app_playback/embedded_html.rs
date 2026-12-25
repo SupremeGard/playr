@@ -106,6 +106,7 @@ impl VistoraView {
             cx,
         );
         self.page = Page::Player;
+        self.sync_player_menu(cx);
         cx.notify();
         EmbeddedOpenSeed {
             audio_seed_pending,
@@ -323,6 +324,7 @@ impl VistoraView {
         self.maybe_spawn_episode_nav_flag_resolve(cx);
         self.start_player_polling(cx);
         self.start_player_ipc_task(cx);
+        self.sync_player_menu(cx);
         cx.notify();
     }
 
@@ -343,6 +345,8 @@ impl VistoraView {
         self.player_ctl.pending_resume_secs = None;
         self.player_ctl.ui.buffering = false;
         self.player_ctl.ui.error_note = Some(message.clone());
+        self.player_ctl.ui.close_menus();
+        self.sync_player_menu(cx);
         self.set_status_error(message, cx);
         cx.notify();
     }
@@ -486,6 +490,7 @@ impl VistoraView {
             Ok(path) => path,
             Err(error) => {
                 self.player_ctl.ui.subtitle_note = Some(format!("Couldn’t load subtitle: {error}"));
+                self.sync_player_menu(cx);
                 cx.notify();
                 return;
             }
@@ -498,6 +503,7 @@ impl VistoraView {
         self.player_ctl
             .backend
             .set_subtitle_source(Some(&url), true, cx);
+        self.sync_player_menu(cx);
         cx.notify();
     }
 

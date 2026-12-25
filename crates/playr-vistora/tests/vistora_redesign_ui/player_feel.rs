@@ -72,101 +72,54 @@ fn assert_speed_button(window: &Window, label: &str, active: bool, context: &str
     assert_no_osd(window);
 }
 
-fn assert_checked(window: &Window, id: &'static str, checked: bool, context: &str) {
-    assert_eq!(window.find(id).checked(), Some(checked), "{context}");
-}
-
-fn assert_active_menu(
-    view: &Entity<VistoraView>,
-    cx: &App,
-    expected: Option<PlayerMenu>,
-    context: &str,
-) {
-    let active = view.read(cx).player_state().active_menu;
-    assert_eq!(active, expected, "{context}");
-}
-
-fn assert_menu_dismissal(
+fn assert_chrome_stays_visible_while_menu_open(
     window: &mut Window,
     view: &Entity<VistoraView>,
     cx: &mut App,
     title: &str,
 ) {
-    window.click("player-toggle-tracks", cx);
-    window.render_frame(cx);
-    assert_active_menu(
-        view,
-        cx,
-        Some(PlayerMenu::Tracks),
-        "tracks open before Escape",
-    );
-    assert_id_visible(window, "player-tracks-panel", "tracks menu before Escape");
-    window.press("escape", cx);
-    window.render_frame(cx);
-    assert_active_menu(view, cx, None, "Escape closes the tracks menu");
-    assert_id_absent(
-        window,
-        "player-tracks-panel",
-        "Escape hides the tracks menu",
-    );
-    assert_id_visible(window, "player-seek-bar", "Escape restores the seek bar");
-    assert_checked(
-        window,
-        "player-toggle-tracks",
-        false,
-        "Escape clears tracks toggle",
-    );
-
+    cx.set_reduce_motion(true);
     window.click("player-toggle-options", cx);
     window.render_frame(cx);
-    assert_active_menu(
+    player_tracks::assert_menu_open(
+        window,
         view,
         cx,
-        Some(PlayerMenu::Options),
-        "options open before close",
+        PlayerMenu::Options,
+        &format!("{title} chrome hold"),
     );
-    assert_id_visible(window, "player-options-panel", "options menu before close");
-    window.click("player-options-close", cx);
+    view.update(cx, |view, _| view.test_set_live_player_chrome_hidden());
     window.render_frame(cx);
-    assert_active_menu(view, cx, None, "close button closes the options menu");
-    assert_id_absent(
-        window,
-        "player-options-panel",
-        "close button hides the options menu",
+    assert_eq!(
+        view.read(cx).player_state().chrome_progress,
+        1.0,
+        "{title}: an open menu keeps chrome visible even when idle"
     );
     assert_id_visible(
         window,
-        "player-seek-bar",
-        "options close button restores the seek bar",
-    );
-    assert_eq!(
-        window.find("player-toggle-options").checked(),
-        Some(false),
-        "{title}: close button clears the options toggle highlight"
+        "player-control-bar",
+        &format!("{title}: control bar stays visible while menu open"),
     );
 
-    window.click("player-toggle-chapters", cx);
+    player_tracks::deliver_menu_action(window, view, cx, "close");
+    view.update(cx, |view, _| view.test_set_live_player_chrome_hidden());
     window.render_frame(cx);
-    assert_active_menu(
-        view,
-        cx,
-        Some(PlayerMenu::Chapters),
-        "chapters open before close",
+    assert_eq!(
+        view.read(cx).player_state().chrome_progress,
+        0.0,
+        "{title}: closing the menu lets idle chrome hide again"
     );
-    assert_id_visible(window, "player-chapter-list", "chapters menu before close");
-    window.click("player-chapters-close", cx);
-    window.render_frame(cx);
-    assert_active_menu(view, cx, None, "chapters close closes the chapters menu");
     assert_id_absent(
         window,
-        "player-chapter-list",
-        "chapters close button hides the chapters menu",
+        "player-control-bar",
+        &format!("{title}: hidden chrome leaves the layout after menu close"),
     );
-    assert_id_visible(
-        window,
-        "player-seek-bar",
-        "chapters close button restores the seek bar",
-    );
+    view.update(cx, |view, cx| {
+        view.test_set_live_player_chrome_visible();
+        cx.notify();
+    });
+    window.render_frame(cx);
+    cx.set_reduce_motion(false);
 }
 
 fn options_panel_flow(
@@ -179,7 +132,11 @@ fn options_panel_flow(
     let (handle, view) = open_live_player_window_sized(cx, state_root, size, url, title);
     cx.update(|cx| {
         view.update(cx, |view, cx| {
-            view.test_seed_live_player_panel_state(true, &[(0.0, "Opening"), (300.0, "Part Two")]);
+            view.test_seed_live_player_panel_state(
+                true,
+                &[(0.0, "Opening"), (300.0, "Part Two")],
+                cx,
+            );
             cx.notify();
         });
     });
@@ -187,17 +144,30 @@ fn options_panel_flow(
     cx.update_window(handle.into(), |_, window, cx| {
         show_full_chrome(window, &view, cx, (1., 1.), &format!("{title} full chrome"));
         let baseline_height = element_bounds(window, "player-control-bar").size.height;
+        let expected_baseline = if size.0 >= 1100. {
+            px(112.0)
+        } else {
+            px(104.0)
+        };
+        assert_eq!(
+            baseline_height, expected_baseline,
+            "{title}: single-row control bar baseline without menu strips"
+        );
         assert_options_closed(window, &view, cx);
         player_tracks::assert_options_open(window, &view, cx, baseline_height, title);
         player_tracks::assert_tracks_panel(window, &view, cx, baseline_height, title);
-        assert_panels_exclusive(window, &view, cx, baseline_height, title);
-        assert_menu_dismissal(window, &view, cx, title);
+        player_tracks::assert_chapters_menu_open(window, &view, cx, baseline_height, title);
+        player_tracks::assert_chapter_navigation(window, &view, cx);
+        player_tracks::assert_menu_switching(window, &view, cx, baseline_height, title);
+        player_tracks::assert_menu_dismissal(window, &view, cx, title);
+        assert_chrome_stays_visible_while_menu_open(window, &view, cx, title);
         assert_volume_slider_click_and_drag(window, &view, cx);
         assert_eq!(
             element_bounds(window, "player-control-bar").size.height,
             baseline_height,
             "{title}: closing panels keeps the baseline control bar height"
         );
+        player_tracks::assert_escape_dismisses_menu_before_fullscreen(window, &view, cx, title);
     })
     .expect("options panel flow failed");
     cx.run_until_parked();
@@ -225,239 +195,20 @@ fn assert_options_closed(window: &Window, view: &Entity<VistoraView>, cx: &mut A
         "seek bar visible while every control menu is closed",
     );
     assert_no_osd(window);
-    assert_active_menu(view, cx, None, "every menu starts closed");
+    assert_eq!(
+        view.read(cx).player_state().active_menu,
+        None,
+        "every menu starts closed"
+    );
     for (id, reason) in [
-        ("player-options-panel", "options panel starts closed"),
-        ("player-tracks-panel", "tracks panel starts closed"),
-        (
-            "player-options-close",
-            "options close control lives in its menu",
-        ),
-        (
-            "player-tracks-close",
-            "tracks close control lives in its menu",
-        ),
-        (
-            "player-chapters-close",
-            "chapters close control lives in its menu",
-        ),
-        (
-            "player-toggle-subtitles",
-            "subtitle toggle lives in the tracks panel",
-        ),
-        (
-            "player-sub-offset-earlier",
-            "subtitle controls only appear in the tracks panel",
-        ),
-        (
-            "player-sub-offset-later",
-            "subtitle controls only appear in the tracks panel",
-        ),
-        (
-            "player-sub-size",
-            "subtitle size only appears in the tracks panel",
-        ),
-        (
-            "player-load-subtitle",
-            "subtitle picker only appears in the tracks panel",
-        ),
-        ("player-loop-set-a", "loop controls only appear in options"),
-        (
-            "player-cycle-audio-track",
-            "audio track control lives in the tracks panel",
-        ),
-        ("player-chapter-list", "chapter list starts closed"),
-        (
-            "player-prev-chapter",
-            "chapter navigation lives in the chapter panel",
-        ),
-        (
-            "player-next-chapter",
-            "chapter navigation lives in the chapter panel",
-        ),
         ("player-volume-down", "volume text buttons removed"),
         ("player-volume-up", "volume text buttons removed"),
+        ("player-tracks-panel", "no native GPUI menu strip renders"),
+        ("player-options-panel", "no native GPUI menu strip renders"),
+        ("player-chapter-list", "no native GPUI menu strip renders"),
     ] {
         assert_id_absent(window, id, reason);
     }
-}
-
-fn assert_chapters_menu_open(
-    window: &mut Window,
-    view: &Entity<VistoraView>,
-    cx: &mut App,
-    baseline_height: Pixels,
-    title: &str,
-) {
-    window.click("player-toggle-chapters", cx);
-    window.render_frame(cx);
-    assert_active_menu(view, cx, Some(PlayerMenu::Chapters), "chapter panel opens");
-    player_tracks::assert_player_menu_geometry(
-        window,
-        "player-chapter-list",
-        baseline_height,
-        &format!("{title} chapters menu"),
-    );
-    assert_eq!(
-        element_label(window, "player-chapters-close").as_deref(),
-        Some("Close chapters")
-    );
-    for (id, reason) in [
-        ("player-chapters-close", "chapters menu close action"),
-        ("player-chapter-list", "chapter list visible"),
-        ("player-chapter-0", "first chapter row visible"),
-        ("player-chapter-1", "second chapter row visible"),
-    ] {
-        assert_id_visible(window, id, reason);
-    }
-    assert_checked(
-        window,
-        "player-chapter-0",
-        true,
-        "current chapter chip is selected",
-    );
-    assert_checked(
-        window,
-        "player-chapter-1",
-        false,
-        "later chapter chip is unselected",
-    );
-    for (id, reason) in [
-        (
-            "player-tracks-panel",
-            "tracks panel hidden while chapters open",
-        ),
-        (
-            "player-options-panel",
-            "options panel hidden while chapters open",
-        ),
-        (
-            "player-loop-set-a",
-            "loop controls hidden while chapters open",
-        ),
-    ] {
-        assert_id_absent(window, id, reason);
-    }
-}
-
-fn assert_chapter_navigation(window: &mut Window, view: &Entity<VistoraView>, cx: &mut App) {
-    for (id, reason, label) in [
-        (
-            "player-prev-chapter",
-            "previous chapter icon visible",
-            "Previous chapter",
-        ),
-        (
-            "player-next-chapter",
-            "next chapter icon visible",
-            "Next chapter",
-        ),
-    ] {
-        assert_id_visible(window, id, reason);
-        assert_eq!(element_label(window, id).as_deref(), Some(label));
-    }
-    window.click("player-next-chapter", cx);
-    window.render_frame(cx);
-    assert_eq!(
-        view.read(cx).player_state().position_secs,
-        300.0,
-        "chapter header next seeks to the next chapter"
-    );
-}
-
-fn assert_menu_switching(
-    window: &mut Window,
-    view: &Entity<VistoraView>,
-    cx: &mut App,
-    baseline_height: Pixels,
-    title: &str,
-) {
-    window.click("player-toggle-tracks", cx);
-    window.render_frame(cx);
-    assert_active_menu(
-        view,
-        cx,
-        Some(PlayerMenu::Tracks),
-        "tracks panel opens from chapters",
-    );
-    assert_id_visible(window, "player-tracks-panel", "tracks panel visible");
-    player_tracks::assert_player_menu_geometry(
-        window,
-        "player-tracks-panel",
-        baseline_height,
-        &format!("{title} tracks menu from chapters"),
-    );
-    assert_id_absent(
-        window,
-        "player-chapter-list",
-        "chapter list hidden while tracks open",
-    );
-
-    window.click("player-toggle-chapters", cx);
-    window.render_frame(cx);
-    assert_active_menu(view, cx, Some(PlayerMenu::Chapters), "chapters reopen");
-    assert_id_absent(
-        window,
-        "player-tracks-panel",
-        "tracks panel hidden while chapters open",
-    );
-    player_tracks::assert_player_menu_geometry(
-        window,
-        "player-chapter-list",
-        baseline_height,
-        &format!("{title} chapters menu reopened"),
-    );
-
-    window.click("player-toggle-options", cx);
-    window.render_frame(cx);
-    assert_active_menu(view, cx, Some(PlayerMenu::Options), "options panel reopens");
-    assert_id_visible(
-        window,
-        "player-options-panel",
-        "options panel visible again",
-    );
-    player_tracks::assert_player_menu_geometry(
-        window,
-        "player-options-panel",
-        baseline_height,
-        &format!("{title} options menu reopened"),
-    );
-    assert_id_absent(
-        window,
-        "player-chapter-list",
-        "chapter list hidden while options open",
-    );
-    window.click("player-toggle-options", cx);
-    window.render_frame(cx);
-    assert_active_menu(view, cx, None, "toggling options again closes it");
-    assert_id_absent(window, "player-options-panel", "options panel closes");
-    assert_id_absent(
-        window,
-        "player-loop-set-a",
-        "loop controls close with options",
-    );
-    assert_id_visible(
-        window,
-        "player-seek-bar",
-        "seek bar returns after closing the options menu",
-    );
-    assert_eq!(
-        element_bounds(window, "player-control-bar").size.height,
-        baseline_height,
-        "{title}: closing every menu leaves the control bar height at baseline"
-    );
-}
-
-fn assert_panels_exclusive(
-    window: &mut Window,
-    view: &Entity<VistoraView>,
-    cx: &mut App,
-    baseline_height: Pixels,
-    title: &str,
-) {
-    assert_chapters_menu_open(window, view, cx, baseline_height, title);
-    assert_chapter_navigation(window, view, cx);
-    assert_menu_switching(window, view, cx, baseline_height, title);
 }
 
 fn assert_volume_slider_click_and_drag(
@@ -518,7 +269,11 @@ fn compact_volume_slider_flow(cx: &mut TestAppContext, state_root: &Path) {
     );
     cx.update(|cx| {
         view.update(cx, |view, cx| {
-            view.test_seed_live_player_panel_state(true, &[(0.0, "Opening"), (300.0, "Part Two")]);
+            view.test_seed_live_player_panel_state(
+                true,
+                &[(0.0, "Opening"), (300.0, "Part Two")],
+                cx,
+            );
             cx.notify();
         });
     });
@@ -543,7 +298,7 @@ fn compact_volume_slider_flow(cx: &mut TestAppContext, state_root: &Path) {
         assert_volume_slider_click_and_drag(window, &view, cx);
 
         let baseline_height = element_bounds(window, "player-control-bar").size.height;
-        player_tracks::assert_compact_menus_fit(window, cx, baseline_height);
+        player_tracks::assert_compact_menus_fit(window, &view, cx, baseline_height);
     })
     .expect("compact volume slider flow failed");
     cx.run_until_parked();

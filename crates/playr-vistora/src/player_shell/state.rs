@@ -225,6 +225,7 @@ impl PlayerShellState {
         self.last_spd_seq = 0;
         self.last_nxt_seq = 0;
         self.last_prv_seq = 0;
+        self.last_menu_event_id = 0;
         self.player_completed = false;
         self.up_next_pending = None;
         self.player_session_started_at = Some(Instant::now());

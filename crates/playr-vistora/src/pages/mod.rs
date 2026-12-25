@@ -12,7 +12,6 @@ pub(crate) mod library;
 pub(crate) mod player;
 pub(crate) mod player_controls;
 pub(crate) mod player_episodes;
-pub(crate) mod player_menus;
 pub(crate) mod player_mini;
 pub(crate) mod player_panels;
 pub(crate) mod player_seek;

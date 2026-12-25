@@ -62,6 +62,7 @@ pub(crate) enum PlayerCommand {
     /// rest of the countdown. Only valid while a countdown is armed
     /// for the current session generation.
     PlayUpNextNow,
+    CloseMenu,
     ToggleChapterList,
     ToggleOptions,
     ToggleTracks,
@@ -126,14 +127,14 @@ pub struct ChapterUi {
     pub title: String,
 }
 
-/// Which in-card menu strip replaces the seek bar in the control card.
+/// Which floating player menu panel the `WebView` page shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PlayerMenu {
     /// Audio track selection, subtitle controls, and subtitle file picker.
     Tracks,
     /// A–B loop controls and their current state.
     Options,
-    /// Probed chapter navigation rail.
+    /// Probed chapter list.
     Chapters,
 }
 
@@ -219,11 +220,11 @@ pub struct PlayerUiState {
     /// Probed chapters for this play, sorted by start;
     /// empty unless `ffprobe` reported chapters for a local (or
     /// locally remuxed) file. Drives seek-bar ticks, the chapter
-    /// prev/next buttons, and the chapter strip.
+    /// prev/next buttons, and the chapters menu panel.
     pub chapters: Vec<ChapterUi>,
-    /// Which in-card menu strip is open, if any. Session-only view
+    /// Which floating player menu is open, if any. Session-only view
     /// state, reset with every new session; the enum keeps at most
-    /// one strip open.
+    /// one menu open.
     pub active_menu: Option<PlayerMenu>,
     /// A–B loop start in seconds, `None` when unset.
     /// Pure player-side state: the bridge repeats `loop_a..loop_b`
@@ -314,7 +315,7 @@ impl PlayerUiState {
         self.muted = !self.muted;
     }
 
-    /// Whether `menu` is the open in-card menu strip.
+    /// Whether `menu` is the open floating player menu.
     #[must_use]
     pub const fn is_menu_open(&self, menu: PlayerMenu) -> bool {
         matches!(
@@ -325,7 +326,7 @@ impl PlayerUiState {
         )
     }
 
-    /// Toggle `menu`; switches from any other open strip, closes when
+    /// Toggle `menu`; switches from any other open menu, closes when
     /// already open, and is a no-op for an empty chapter list.
     pub const fn toggle_menu(&mut self, menu: PlayerMenu) {
         if matches!(menu, PlayerMenu::Chapters) && self.chapters.is_empty() {
@@ -338,7 +339,7 @@ impl PlayerUiState {
         };
     }
 
-    /// Close any open menu strip and report whether one was open.
+    /// Close any open player menu and report whether one was open.
     pub const fn close_menus(&mut self) -> bool {
         let was_open = self.active_menu.is_some();
         self.active_menu = None;

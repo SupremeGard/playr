@@ -8,7 +8,7 @@ use gpui_kit::{Context, Window};
 
 use crate::app::VistoraView;
 use crate::player_shell::SnapshotTracker;
-use crate::player_snapshot::{PlayerSnapshot, snapshot_fixture};
+use crate::player_snapshot::{MenuActionEvent, PlayerSnapshot, snapshot_fixture};
 use crate::services::playback_service::{
     PlayRequest, PlaybackEvent, PlaybackOutcome, ServeCloseHandle, ServeFailure, ServeOutcome,
     ServeRoute,
@@ -402,6 +402,24 @@ impl VistoraView {
         cx: &mut Context<Self>,
     ) {
         let snapshot = polled_snapshot(0, position_secs, 120.0, 120.0);
+        apply_polled_snapshot(self, session, &snapshot, window, cx);
+    }
+
+    /// UI-test seam: deliver one page-queued menu action through the real
+    /// polled snapshot fallback under `session`'s session identity.
+    pub fn test_deliver_polled_menu_action_for_session(
+        &mut self,
+        session: u64,
+        action: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let id = self.player_ctl.last_menu_event_id.saturating_add(1);
+        let mut snapshot = snapshot_fixture(None, 0, 0.0, -1);
+        snapshot.menu_events = vec![MenuActionEvent {
+            id,
+            action: action.to_string(),
+        }];
         apply_polled_snapshot(self, session, &snapshot, window, cx);
     }
 

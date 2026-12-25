@@ -1,0 +1,310 @@
+use super::*;
+
+#[test]
+fn active_menu_payload_is_null_when_closed_or_not_embeddable() {
+    let mut state = PlayerUiState::new("Sintel");
+    assert_eq!(state.active_menu_model(), None);
+    assert_eq!(state.active_menu_payload(), None);
+
+    state.toggle_menu(PlayerMenu::Tracks);
+    assert!(state.active_menu_payload().is_some());
+    state.can_embed = false;
+    assert_eq!(state.active_menu_model(), None);
+    assert_eq!(state.active_menu_payload(), None);
+}
+
+#[test]
+fn tracks_payload_carries_audio_and_subtitle_state_without_position() {
+    let mut state = PlayerUiState {
+        position_secs: 42.0,
+        audio_track_count: 3,
+        audio_active: Some(1),
+        subtitle_available: true,
+        subtitles_enabled: false,
+        subtitle_offset_secs: 0.5,
+        subtitle_size_percent: 125,
+        subtitle_note: Some("Couldn’t load subtitle: bad cues".to_string()),
+        ..PlayerUiState::new("Sintel")
+    };
+    state.toggle_menu(PlayerMenu::Tracks);
+
+    let model = state.active_menu_model().expect("tracks menu model");
+    assert_eq!(model.kind, PlayerMenuKind::Tracks);
+    assert!(model.can_embed);
+    assert_eq!(model.audio_track_count, 3);
+    assert_eq!(model.audio_active, Some(1));
+    assert_eq!(model.audio_label.as_deref(), Some("2/3"));
+    assert!(model.subtitle_available);
+    assert!(!model.subtitles_enabled);
+    assert_eq!(model.subtitle_offset_secs, 0.5);
+    assert_eq!(model.subtitle_offset_label, "+0.5s");
+    assert!(model.subtitle_offset_earlier_disabled);
+    assert!(model.subtitle_offset_later_disabled);
+    assert_eq!(model.subtitle_size_percent, 125);
+    assert_eq!(model.subtitle_size_label, "125%");
+    assert_eq!(
+        model.subtitle_note.as_deref(),
+        Some("Couldn’t load subtitle: bad cues")
+    );
+    assert_eq!(model.chapters, Vec::<PlayerMenuChapter>::new());
+    assert_eq!(model.current_chapter, None);
+
+    let json = state.active_menu_payload().expect("tracks payload");
+    let value: serde_json::Value = serde_json::from_str(&json).expect("valid menu json");
+    assert_eq!(value["kind"], "tracks");
+    assert_eq!(value["audio_track_count"], 3);
+    assert_eq!(value["audio_active"], 1);
+    assert_eq!(value["audio_label"], "2/3");
+    assert_eq!(value["subtitle_available"], true);
+    assert_eq!(value["subtitles_enabled"], false);
+    assert_eq!(value["subtitle_offset_secs"], 0.5);
+    assert_eq!(value["subtitle_offset_label"], "+0.5s");
+    assert_eq!(value["subtitle_offset_earlier_disabled"], true);
+    assert_eq!(value["subtitle_offset_later_disabled"], true);
+    assert_eq!(value["subtitle_size_percent"], 125);
+    assert_eq!(value["subtitle_size_label"], "125%");
+    assert_eq!(value["subtitle_note"], "Couldn’t load subtitle: bad cues");
+    assert_eq!(value["current_chapter"], serde_json::Value::Null);
+    assert!(value.get("position").is_none(), "position is not sent");
+    assert!(value.get("position_secs").is_none(), "position is not sent");
+}
+
+#[test]
+fn tracks_payload_subtitle_offset_limits_only_disable_their_side() {
+    let mut state = PlayerUiState {
+        subtitle_available: true,
+        subtitles_enabled: true,
+        subtitle_offset_secs: -SUBTITLE_OFFSET_MAX_SECS,
+        ..PlayerUiState::new("Sintel")
+    };
+    state.toggle_menu(PlayerMenu::Tracks);
+    let model = state.active_menu_model().expect("tracks model");
+    assert!(model.subtitle_offset_earlier_disabled);
+    assert!(!model.subtitle_offset_later_disabled);
+
+    state.subtitle_offset_secs = SUBTITLE_OFFSET_MAX_SECS;
+    let model = state.active_menu_model().expect("tracks model");
+    assert!(!model.subtitle_offset_earlier_disabled);
+    assert!(model.subtitle_offset_later_disabled);
+
+    state.subtitles_enabled = false;
+    let model = state.active_menu_model().expect("tracks model");
+    assert!(model.subtitle_offset_earlier_disabled);
+    assert!(model.subtitle_offset_later_disabled);
+}
+
+#[test]
+fn options_payload_formats_loop_markers_and_status() {
+    let mut state = PlayerUiState {
+        loop_a: Some(12.0),
+        loop_b: None,
+        ..PlayerUiState::new("Sintel")
+    };
+    state.toggle_menu(PlayerMenu::Options);
+    let model = state.active_menu_model().expect("options model");
+    assert_eq!(model.kind, PlayerMenuKind::Options);
+    assert_eq!(model.current_chapter, None);
+    assert_eq!(model.loop_a, Some(12.0));
+    assert_eq!(model.loop_b, None);
+    assert_eq!(model.loop_a_label.as_deref(), Some("0:12"));
+    assert_eq!(model.loop_b_label, None);
+    assert_eq!(model.loop_status.as_deref(), Some("A 0:12 · B unset"));
+
+    state.loop_b = Some(30.0);
+    let model = state.active_menu_model().expect("options model");
+    assert_eq!(model.loop_status.as_deref(), Some("Loop A–B 0:12–0:30"));
+    assert_eq!(model.loop_b_label.as_deref(), Some("0:30"));
+
+    state.loop_a = None;
+    let model = state.active_menu_model().expect("options model");
+    assert_eq!(model.loop_status.as_deref(), Some("A unset · B 0:30"));
+
+    state.loop_b = None;
+    let model = state.active_menu_model().expect("options model");
+    assert_eq!(model.loop_status, None);
+    assert_eq!(model.loop_a_label, None);
+    assert_eq!(model.loop_b_label, None);
+}
+
+#[test]
+fn chapters_payload_lists_valid_chapters_only_when_chapters_menu_is_open() {
+    let mut state = PlayerUiState {
+        chapters: vec![
+            ChapterUi {
+                start_secs: 0.0,
+                title: "Opening".to_string(),
+            },
+            ChapterUi {
+                start_secs: 300.0,
+                title: "Part Two".to_string(),
+            },
+            ChapterUi {
+                start_secs: f64::NAN,
+                title: "Bad".to_string(),
+            },
+        ],
+        ..PlayerUiState::new("Sintel")
+    };
+    state.toggle_menu(PlayerMenu::Options);
+    assert_eq!(
+        state.active_menu_model().expect("options model").chapters,
+        Vec::<PlayerMenuChapter>::new()
+    );
+
+    state.toggle_menu(PlayerMenu::Chapters);
+    let model = state.active_menu_model().expect("chapters model");
+    assert_eq!(model.kind, PlayerMenuKind::Chapters);
+    assert_eq!(model.current_chapter, Some(0));
+    assert_eq!(
+        model.chapters,
+        vec![
+            PlayerMenuChapter {
+                start_secs: 0.0,
+                title: "Opening".to_string(),
+            },
+            PlayerMenuChapter {
+                start_secs: 300.0,
+                title: "Part Two".to_string(),
+            },
+        ]
+    );
+    let json = state.active_menu_payload().expect("chapters payload");
+    let value: serde_json::Value = serde_json::from_str(&json).expect("chapters json");
+    assert_eq!(value["kind"], "chapters");
+    assert_eq!(value["chapters"][1]["start_secs"], 300.0);
+    assert_eq!(value["chapters"][1]["title"], "Part Two");
+    assert_eq!(value["current_chapter"], 0);
+}
+
+#[test]
+fn chapters_current_chapter_tracks_position_and_is_absent_for_other_menus() {
+    let mut state = PlayerUiState {
+        position_secs: 299.9,
+        chapters: vec![
+            ChapterUi {
+                start_secs: 0.0,
+                title: "Opening".to_string(),
+            },
+            ChapterUi {
+                start_secs: 300.0,
+                title: "Part Two".to_string(),
+            },
+        ],
+        ..PlayerUiState::new("Sintel")
+    };
+    state.toggle_menu(PlayerMenu::Chapters);
+    assert_eq!(
+        state
+            .active_menu_model()
+            .expect("chapters model")
+            .current_chapter,
+        Some(0)
+    );
+    let value: serde_json::Value =
+        serde_json::from_str(&state.active_menu_payload().expect("chapters payload"))
+            .expect("chapters json");
+    assert_eq!(value["current_chapter"], 0);
+
+    state.position_secs = 300.0;
+    assert_eq!(
+        state
+            .active_menu_model()
+            .expect("chapters model")
+            .current_chapter,
+        Some(1)
+    );
+    let value: serde_json::Value =
+        serde_json::from_str(&state.active_menu_payload().expect("chapters payload"))
+            .expect("chapters json");
+    assert_eq!(value["current_chapter"], 1);
+
+    state.position_secs = -0.1;
+    assert_eq!(
+        state
+            .active_menu_model()
+            .expect("chapters model")
+            .current_chapter,
+        None
+    );
+
+    state.position_secs = 350.0;
+    state.toggle_menu(PlayerMenu::Options);
+    assert_eq!(
+        state
+            .active_menu_model()
+            .expect("options model")
+            .current_chapter,
+        None
+    );
+    let value: serde_json::Value =
+        serde_json::from_str(&state.active_menu_payload().expect("options payload"))
+            .expect("options json");
+    assert_eq!(value["current_chapter"], serde_json::Value::Null);
+}
+
+#[test]
+fn parse_menu_action_maps_every_page_action_and_rejects_malformed_chapters() {
+    for (action, expected) in [
+        ("close", PlayerCommand::CloseMenu),
+        ("toggle_subtitles", PlayerCommand::ToggleSubtitles),
+        (
+            "sub_offset_earlier",
+            PlayerCommand::AdjustSubtitleOffset(-SUBTITLE_OFFSET_STEP_SECS),
+        ),
+        (
+            "sub_offset_later",
+            PlayerCommand::AdjustSubtitleOffset(SUBTITLE_OFFSET_STEP_SECS),
+        ),
+        ("cycle_subtitle_size", PlayerCommand::CycleSubtitleSize),
+        ("load_subtitle", PlayerCommand::PickSubtitleFile),
+        ("cycle_audio_track", PlayerCommand::CycleAudioTrack),
+        ("loop_set_a", PlayerCommand::SetLoopA),
+        ("loop_set_b", PlayerCommand::SetLoopB),
+        ("loop_clear", PlayerCommand::ClearLoop),
+        ("chapter:0", PlayerCommand::SeekTo(0.0)),
+        ("chapter:12.5", PlayerCommand::SeekTo(12.5)),
+        ("chapter:300", PlayerCommand::SeekTo(300.0)),
+    ] {
+        assert_eq!(
+            parse_menu_action(action),
+            Some(expected),
+            "menu action {action:?}"
+        );
+    }
+    for invalid in [
+        "",
+        "unknown",
+        "chapter:",
+        "chapter:-1",
+        "chapter:NaN",
+        "chapter:inf",
+        "chapter:1e999",
+        "chapter:12s",
+        "chapter: 12",
+    ] {
+        assert_eq!(
+            parse_menu_action(invalid),
+            None,
+            "invalid action {invalid:?}"
+        );
+    }
+}
+
+#[test]
+fn loop_status_formats_all_marker_combinations() {
+    assert_eq!(format_loop_status(None, None), None);
+    assert_eq!(
+        format_loop_status(Some(12.0), None).as_deref(),
+        Some("A 0:12 · B unset")
+    );
+    assert_eq!(
+        format_loop_status(None, Some(30.0)).as_deref(),
+        Some("A unset · B 0:30")
+    );
+    assert_eq!(
+        format_loop_status(Some(12.0), Some(30.0)).as_deref(),
+        Some("Loop A–B 0:12–0:30")
+    );
+    assert_eq!(format_loop_status(Some(f64::NAN), None), None);
+    assert_eq!(format_loop_status(Some(-1.0), None), None);
+}

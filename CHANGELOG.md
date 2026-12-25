@@ -361,17 +361,18 @@ API breaks explicitly.
   text-heavy bar: a circular play/pause button, icon-only back, seek, captions,
   options, mute, external-player, and fullscreen controls, short speed and
   time labels, and a clickable volume slider (shortened in compact layouts).
-  An always-available Audio & subtitles menu strip holds audio-track cycling,
-  subtitle On/Off, offset, and size controls plus a Load subtitle file picker
-  that converts SRT/VTT/ASS/SSA/SUB files to WebVTT and attaches them to the
-  playing video without restarting it; the Playback options strip holds A-B
-  loop markers, and the chapter list is its own horizontally scrolling chip
-  strip. The strips are rounded inset surfaces with amber icon badges,
-  semibold titles, dividers, icon-led actions, and explicit selected states.
-  They replace the seek row inside the control card without opening giant
-  vertical panels, extra popup windows, or resizing the video; a typed
-  `PlayerMenu` state and dedicated `player_menus.rs` module keep only the
-  active strip rendered. Local playback also
+  An always-available Audio & subtitles floating panel holds audio-track
+  cycling, subtitle On/Off, offset, and size controls plus a Load subtitle file
+  picker that converts SRT/VTT/ASS/SSA/SUB files to WebVTT and attaches them
+  to the playing video without restarting it; the Playback options panel holds
+  A-B loop markers, and the chapter list is its own scrolling panel. The panel
+  is a separate 320px rounded dark surface with shadow, icon badge, title,
+  dividers, and explicit selected rows, anchored above the control bar inside
+  the WebView page without extra native windows, compositor blur, or video
+  resizing. A typed `PlayerMenuModel` and cached `setMenu` bridge keep only
+  the active menu synced; menu actions travel through a bounded polled
+  `state().me` queue with host dedup so they work even when WebKitGTK IPC is a
+  no-op. Local playback also
   auto-discovers same-stem sidecars and subtitle files in sibling `Subs/` and
   `Subtitles/` folders. Embedded subtitles lift above the visible control
   card and return to the video edge when chrome hides. The mini player uses

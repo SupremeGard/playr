@@ -93,5 +93,5 @@ pub(crate) fn format_audio_track_label(count: i32, active: Option<usize>) -> Opt
     let current = active
         .filter(|index| *index < count)
         .map_or_else(|| "?".to_string(), |index| (index + 1).to_string());
-    Some(format!("Audio {current}/{count}"))
+    Some(format!("{current}/{count}"))
 }

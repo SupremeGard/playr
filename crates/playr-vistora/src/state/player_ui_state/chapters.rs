@@ -6,6 +6,7 @@ use super::ChapterUi;
 /// "restart this chapter" rather than "previous chapter": strictly
 /// more than this presumed-intent threshold restarts; at or under it,
 /// Prev steps back one chapter.
+#[cfg(test)]
 pub(crate) const CHAPTER_PREV_RESTART_SECS: f64 = 3.0;
 
 /// Chapter-prev seek target: if more than
@@ -17,6 +18,7 @@ pub(crate) const CHAPTER_PREV_RESTART_SECS: f64 = 3.0;
 /// are kept sorted by the parser; unsorted input still resolves
 /// by scan order — callers pass probed, sorted chapters).
 #[must_use]
+#[cfg(test)]
 pub(crate) fn prev_chapter_target(chapters: &[ChapterUi], position_secs: f64) -> Option<f64> {
     let position = if position_secs.is_finite() {
         position_secs
@@ -29,7 +31,7 @@ pub(crate) fn prev_chapter_target(chapters: &[ChapterUi], position_secs: f64) ->
     else {
         return chapters.first().map(|chapter| chapter.start_secs);
     };
-    if position - chapters[current].start_secs > super::CHAPTER_PREV_RESTART_SECS || current == 0 {
+    if position - chapters[current].start_secs > CHAPTER_PREV_RESTART_SECS || current == 0 {
         return Some(chapters[current].start_secs);
     }
     Some(chapters[current - 1].start_secs)
@@ -40,6 +42,7 @@ pub(crate) fn prev_chapter_target(chapters: &[ChapterUi], position_secs: f64) ->
 /// (or with no chapters). A non-finite position counts as `0.0`.
 /// Pure.
 #[must_use]
+#[cfg(test)]
 pub(crate) fn next_chapter_target(chapters: &[ChapterUi], position_secs: f64) -> Option<f64> {
     let position = if position_secs.is_finite() {
         position_secs

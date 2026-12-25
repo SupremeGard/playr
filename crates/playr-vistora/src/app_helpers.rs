@@ -66,6 +66,15 @@ pub(crate) const fn chrome_visible(can_embed: bool, idle: Duration) -> bool {
     !can_embed || idle.as_secs_f64() < CHROME_IDLE_HIDE.as_secs_f64()
 }
 
+#[must_use]
+pub(crate) const fn player_chrome_desired(
+    can_embed: bool,
+    idle: Duration,
+    menu_open: bool,
+) -> bool {
+    chrome_visible(can_embed, idle) || (can_embed && menu_open)
+}
+
 pub(crate) const fn stall_should_flag(consecutive_empty_polls: u32) -> bool {
     consecutive_empty_polls >= STALL_POLL_THRESHOLD
 }

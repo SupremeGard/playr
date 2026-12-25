@@ -40,6 +40,7 @@ fn player_shell_state_reset_session_clears_owned_fields_and_preserves_excluded()
     state.last_spd_seq = 5;
     state.last_nxt_seq = 6;
     state.last_prv_seq = 7;
+    state.last_menu_event_id = 8;
     state.last_ipc_at = Some((1, now));
     state.last_back_at = Some(now);
     state.last_fullscreen_at = Some(now);
@@ -131,6 +132,10 @@ fn player_shell_state_reset_session_clears_owned_fields_and_preserves_excluded()
     assert_eq!(state.last_spd_seq, 5, "last_spd_seq preserved");
     assert_eq!(state.last_nxt_seq, 6, "last_nxt_seq preserved");
     assert_eq!(state.last_prv_seq, 7, "last_prv_seq preserved");
+    assert_eq!(
+        state.last_menu_event_id, 8,
+        "last_menu_event_id preserved (same as gesture baselines)"
+    );
     assert_eq!(state.last_ipc_at, Some((1, now)), "last_ipc_at preserved");
     assert_eq!(state.last_back_at, Some(now), "last_back_at preserved");
     assert_eq!(

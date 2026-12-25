@@ -239,6 +239,7 @@ impl VistoraView {
                         view.apply_remux_success(&media, &mp4_path, window, cx);
                         if view.player_ctl.ui.can_embed {
                             view.player_ctl.ui.chapters = chapter_uis(chapters);
+                            view.sync_player_menu(cx);
                         }
                     }
                     Ok(stream::PreparedRemux::Progressive(mut prepared)) => {
@@ -259,6 +260,7 @@ impl VistoraView {
                         );
                         if view.player_ctl.ui.can_embed {
                             view.player_ctl.ui.chapters = chapter_uis(chapters);
+                            view.sync_player_menu(cx);
                         }
                     }
                     Err(error) => {

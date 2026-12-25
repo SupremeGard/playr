@@ -5,4 +5,5 @@ use super::*;
 mod controls;
 mod drag;
 mod media;
+mod menu;
 mod state;
