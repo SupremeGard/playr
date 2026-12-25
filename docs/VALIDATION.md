@@ -419,3 +419,27 @@ computes the active menu model once.
   open/close toggles added `56` kB (under the `20` MB gate). Clean UI close
   left 0 processes and 0 sink inputs. Narrow layout remains covered by the
   headless 390px render test; live desktop capture used the full window.
+
+### 2026-12-26 - native player live fixture matrix and subtitle picker
+
+Follow-up live verification on the release native-player build (isolated
+`/tmp/opencode` media/state, default selection with no env override):
+
+- Remux MKV: `remux_h264` fixture remuxed to a temp MP4 and played through
+  native Wayland EGL with VAAPI hardware decode and sidecar VTT subtitles.
+- HEVC MKV: progressive `TranscodeHevc` plan selected NVIDIA NVENC; native
+  EGL/VAAPI playback rendered frames.
+- HTTP range stream and HLS: served from a localhost byte-range server on
+  `127.0.0.1:8766`; `Stream.Sample.2026.mp4` and `index.m3u8` (playlist plus
+  `seg_000.ts` range responses) both played through the native backend.
+- External subtitle picker: `Load subtitle file…` opened the desktop portal
+  `Open File` dialog; selecting `External.Load.srt` loaded it live, displayed
+  the cue above the controls, and updated the native menu to On / 0 s / 100%.
+- Tiled window: a 604×674 tiled Vistora window opened the native player and
+  the Audio & subtitles panel fully within bounds.
+- Clean close via the window X left 0 Vistora processes and one `vistora`
+  window during the session; no extra windows or blur appeared. Generated
+  remux/subtitle temp files are reclaimed by the startup sweep (24 h) rather
+  than immediately on window-manager close.
+- Still unproven: macOS/Windows runtime and packaging on real runners,
+  torrent playback, long soak, and libmpv/FFmpeg release license sign-off.
