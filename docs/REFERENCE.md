@@ -99,11 +99,12 @@ VISTORA is the GPUI desktop application over the same `playr` backend. Its
 architecture and design notes live in `docs/vistora-architecture.md`.
 
 - **Shell:** header navigation, inline search with instant local matches, command palette (`Ctrl/Cmd+K`), avatar menu, responsive phone/tablet/desktop layouts, bundled Fraunces and Manrope fonts, and theme tokens in `theme.rs`.
-- **Pages:** Home, Movies, TV shows, Search, My list, Continue Watching, History, Statistics, Local Library, Settings, Details, Collection, and Player.
+- **Pages:** Home, Movies, TV shows, Search, My list, Continue Watching, History, Statistics, Local Library, Downloads, Settings, Details, Collection, and Player.
 - **Metadata:** local NFO and sibling artwork, TMDB metadata and artwork cache, TVMaze episode metadata, and optional API keys.
 - **Library:** incremental profile-scoped index, missing-folder reporting, series grouping, sidecar subtitle indexing, collections, and opt-in in-memory duplicate hashing. Duplicate grouping never moves or deletes files.
+- **Downloads:** magnet, video-link, and title-search downloads run through `playr::backend::download` with live progress, torrent pause/resume, link cancellation, retry, and per-profile persistence. Each download gets a dedicated folder under `~/Downloads/Vistora`; completed videos are added to Local library.
 - **Profiles:** multiple profiles with optional PINs hashed with Argon2id, profile-scoped state, and profile switching.
-- **Player:** seeks, volume and mute parity with WebView, speed, A-B loop, chapters, audio tracks, subtitles and offset/size, fullscreen, mini-player, up-next/autoplay, and explicit external fallback.
+- **Player:** floating rounded icon-first control card with back, circular play/pause with hold-to-2x inline indicator, seek, captions, options, mute/volume slider (also in compact layouts), external handoff, fullscreen, short time/speed labels, and transient OSD feedback rendered inline in the controls row without a separate banner; compact options panel for subtitle offset/size, audio tracks, A-B loop markers, and chapter list; mini-player, up-next/autoplay, and explicit fallback. Keyboard shortcuts and subtitles/offset/size behavior are unchanged.
 
 ### Playback backends
 
@@ -153,6 +154,7 @@ User-facing environment variables:
 | `PLAYR_VISTORA_NATIVE_PLAYER` | Truthy `1`/`true`/`yes` selects native libmpv when the Linux `native-player` feature is present. |
 | `PLAYR_VISTORA_PRESENTATION` | Native-player presentation mode: `auto` (default, Wayland GPU when available), `software` (force SW render path), or `gpu` (request Wayland GPU presentation; falls back if unavailable). |
 | `PLAYR_VISTORA_WAYLAND` | Forces platform-default native Wayland windowing for VISTORA; WebView integrated playback then falls back to external offer. |
+| `PLAYR_VISTORA_DOWNLOAD_DIR` | Folder for VISTORA torrent and link downloads instead of `~/Downloads/Vistora`. |
 | `TMDB_API_KEY`, `PLAYR_TMDB_API_KEY` | TMDB API key fallback. Saved Settings take precedence. |
 | `VISTORA_REDUCE_MOTION` | Truthy value disables rotating hero motion. |
 | `PLAYR_BIN` | VLC Lua extension selects this `playr` binary instead of `playr` on `PATH`. |
@@ -163,7 +165,7 @@ named profiles under `profiles/<slug>/`:
 - `history.json`: shared CLI and VISTORA watch history, resume positions, subtitle preferences.
 - `vistora-settings.json`: VISTORA settings, owner-only on Unix.
 - `profile.json`: profile metadata and optional PIN hash.
-- `vistora-watchlist.json`, `vistora-collections.json`, `vistora-ratings.json`, `vistora-search-recents.json`, `vistora-command-recents.json`, `vistora-library-index.json`: profile state.
+- `vistora-watchlist.json`, `vistora-collections.json`, `vistora-ratings.json`, `vistora-search-recents.json`, `vistora-command-recents.json`, `vistora-library-index.json`, `vistora-downloads.json`: profile state.
 - `blocked-sources.txt`, `moderation-reports.txt`: global moderation state.
 - Managed tools live under `$XDG_DATA_HOME/playr/tools/`; artwork cache under `$XDG_CACHE_HOME/playr/artwork/`; temporary remux, torrent, and embed assets live under the system temp directory and are cleaned on close or superseded sessions.
 

@@ -115,7 +115,9 @@ API breaks explicitly.
   no Flick files copied): controls fade in over 120 ms and out over 100 ms
   (instant under reduced motion), any player action wakes hidden controls
   immediately, and volume/mute, speed, subtitle, audio-track, loop and
-  relative-seek actions show a temporary OSD pill. Rapid ±10 s arrows/buttons accumulate
+  relative-seek actions show transient status feedback inline in the controls
+  row (plain text, no separate OSD row or pill) without changing the control
+  bar height. Rapid ±10 s arrows/buttons accumulate
   within one second and report the signed movement, clamped at media bounds.
   The seek track keeps its knob and hover marker, while hovering or dragging
   the WebView player shows a real-frame preview card inside the page above the
@@ -131,7 +133,8 @@ API breaks explicitly.
   at 200 ms while playing with visible chrome or mini-player (700 ms
   otherwise). Press-and-hold on Space/K or the
   full play/pause button for 350 ms while playing below 2x plays at 2x until
-  release and restores the exact prior speed without toggling pause; quick taps
+  release and restores the exact prior speed without toggling pause; the hold
+  indicator renders inline in the controls row; quick taps
   still toggle play/pause, presses while paused or already at 2x+ toggle
   immediately, and choosing another speed during a hold keeps the chosen speed.
 - Moved VISTORA into the `crates/playr-vistora` workspace member
@@ -354,6 +357,25 @@ API breaks explicitly.
 
 ### Added
 
+- VISTORA player now uses an icon-first floating control card instead of a
+  text-heavy bar: a circular play/pause button, icon-only back, seek, captions,
+  options, mute, external-player, and fullscreen controls, short speed and
+  time labels, and a clickable volume slider (shortened in compact layouts).
+  Subtitles offset/size, audio track cycling, A-B loop markers, and the
+  chapter list moved into a compact options panel while keeping every command
+  and keyboard shortcut. The mini player uses the same icon controls.
+- VISTORA Downloads: a new Downloads page, header/mobile navigation entry, and
+  command-palette route persist magnet, video-link, and title-search downloads
+  per profile (`vistora-downloads.json`). Each download gets a dedicated folder
+  under `~/Downloads/Vistora` (override with `PLAYR_VISTORA_DOWNLOAD_DIR`), shows
+  live progress, rate, and peer count, and supports play, pause/resume, retry,
+  cancel with partial cleanup, and remove while keeping completed files.
+  Completed videos join the Local library, play in the embedded player, and
+  remain available after restart. Search links gain Download this link and
+  Details gains a Download action. The engine adds
+  `playr::backend::download` with background embedded-torrent downloads
+  (pause/resume/cancel, VPN recheck, size-checked file selection) and yt-dlp
+  link downloads with line-buffered progress and cancellation.
 - VISTORA Player now shows an `SxxExx · Episodes` chip for verified series
   episodes that opens a full-window native sheet with season chips, a
   responsive two-column card grid, 16:9 episode artwork (cached/fetched with

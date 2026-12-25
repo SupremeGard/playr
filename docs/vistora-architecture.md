@@ -213,9 +213,9 @@ crates/playr-vistora/src/
 │                     webview/scripts.rs owning bridge JS formatting
 ├── player_snapshot.rs  bridge player snapshot parse/reconcile + gesture dedup
 ├── player_shell/     player shell state slices: autoplay, chrome, fallback, fullscreen, prefs, state, snapshot (issue #99)
-├── state/            14 extracted cluster-state modules (`*_state.rs`, issue #127):
-│                     collections_state.rs details_state.rs explore_state.rs
-│                     history_state.rs home_state.rs library_state.rs
+├── state/            15 extracted cluster-state modules (`*_state.rs`, issue #127):
+│                     collections_state.rs details_state.rs downloads_state.rs
+│                     explore_state.rs history_state.rs home_state.rs library_state.rs
 │                     navigation_state.rs palette_state.rs player_ui_state.rs
 │                     profiles_state.rs search_state.rs settings_form_state.rs
 │                     trending_state.rs watchlist_state.rs
@@ -226,7 +226,7 @@ crates/playr-vistora/src/
 │                     poster_card.rs poster_row.rs profile_menu.rs search_panel.rs
 │                     sidebar.rs (SelectHandler alias only) states.rs topbar.rs
 ├── pages/            home.rs home_sections.rs tv_shows.rs explore.rs
-│                     explore_filters.rs search.rs
+│                     explore_filters.rs search.rs downloads.rs
 │                     details.rs collection.rs watchlist.rs history.rs
 │                     library.rs statistics.rs settings.rs + settings/,
 │                     player.rs + player_*.rs
@@ -244,6 +244,9 @@ crates/playr-vistora/src/
     │                      (clean release titles), episode_label.rs (episode
     │                      label/line formatting), query_translation.rs,
     │                      search_recents.rs, search_service.rs
+    ├── downloads_service.rs  Engine download handles, dedicated folder
+    │                      allocation, profile JSON persistence, input
+    │                      classification, and media download plans
     ├── library/           mod.rs + episode_service.rs, library_service/ (folder
     │                      module: directories, duplicates, duplicate_types,
     │                      hashing, index, media_ref, nfo, recently_added, scan,
@@ -255,8 +258,8 @@ crates/playr-vistora/src/
     │                      stats_service.rs, watchlist_service.rs
     ├── playback/          mod.rs + metadata_resolution.rs (targetless metadata
     │                      and target-bearing pack Play resolution), playback_decision.rs,
-    │                      playback_service/ (attempts, magnet, requests, serve,
-    │                      title_hits), player_html.rs, player_subtitle.rs
+    │                      playback_service/ (attempts, download_source, magnet,
+    │                      requests, serve, title_hits), player_html.rs, player_subtitle.rs
     │                      (managed WebVTT temp materialization/cleanup),
     │                      range_proxy.rs +
     │                      range_proxy/ (budgeted loopback direct-remote proxy),
@@ -284,7 +287,7 @@ Rules enforced by construction:
   service modules directly, and per-profile store services take an explicit
   `ProfileContext` (the boot-validated profile slug; `None` = default).
 - Persistent per-profile JSON stores (watchlist, collections, ratings,
-  search recents, command-palette recents, settings) resolve their files with
+  search recents, command-palette recents, downloads, settings) resolve their files with
   `ProfileContext::path` / `profile_scoped_path` — beside the canonical
   history path for the default profile, under `profiles/<slug>/` for a
   named one — and write through `save_json_to`, which checks profile
@@ -1583,7 +1586,7 @@ slot on Player and mini-player; its texture is removed when the entity drops.
   ease-out, snapping instantly to Visible/Hidden under reduce motion. Any
   non-hover player command wakes hidden controls immediately while pointer
   moves keep the faded wake; `SeekHover` never wakes. Command feedback renders
-  in a 30 px status row above the seek track as a centered `player-osd` pill
+  inline in the controls row's flexible middle slot as plain `player-osd` text with no background, border, or extra status row
   (1200 ms lifetime, 120 ms fade-in, 160 ms fade-out, instant under reduce
   motion) for volume/mute, speed, subtitles, audio track, loop points and
   seeks. ±10 s arrows/buttons and key seeks accumulate through `SeekRun` across
@@ -1612,9 +1615,9 @@ slot on Player and mini-player; its texture is removed when the entity drops.
   700 ms idle. Press-and-hold on Space/K or the full play/pause button for
   350 ms while playing below 2x (`HOLD_DELAY`, `HOLD_SPEED` with 0.01 epsilon)
   plays at 2x until release and restores the exact prior speed without toggling
-  pause; the 30 px status row shows a centered `player-speed-hold` pill
+  pause; the same inline slot shows `player-speed-hold` (no pill background)
   (`2x` with two Play icons, aria label `2x playback while held`) ahead of the
-  OSD and seek preview. Quick taps still toggle play/pause, presses while
+  OSD and seek preview. The volume slider stays visible in Compact layouts at a shorter width beside the mute icon. Quick taps still toggle play/pause, presses while
   paused or at 2x+
   toggle immediately on key press, and choosing another speed during a hold
   keeps the chosen speed (the pointer click is swallowed, the key-up clears the
