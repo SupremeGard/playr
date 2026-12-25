@@ -443,3 +443,30 @@ Follow-up live verification on the release native-player build (isolated
   than immediately on window-manager close.
 - Still unproven: macOS/Windows runtime and packaging on real runners,
   torrent playback, long soak, and libmpv/FFmpeg release license sign-off.
+
+### 2026-12-26 - native torrent fixture and five-minute release soak
+
+Follow-up on the release native-player build (isolated `/tmp/opencode`
+state, default selection with no env override):
+
+- Torrent live fixture: a local HTTP tracker and librqbit seeder on
+  `127.0.0.1:46000`/`46001` served `Torrent.Film.2026.mp4` through a magnet
+  pasted into the header search field. The app streamed from the embedded
+  torrent engine, logged the peer transfer and native Wayland EGL/VAAPI
+  playback, and rendered frames in the single Vistora window.
+- Five-minute soak: 60 x 4.5 s samples (270 s sampled, 10 Audio & subtitles
+  menu open/close cycles) during A-B loop playback of `Demo.Film.2026.mp4`.
+  Process CPU min/median/max `0.033`/`0.047`/`0.064` cores; RSS `309,240` kB
+  start, `309,764` kB end, `310,192` kB peak (end delta `+524` kB); render
+  threads max `0.022` cores/s; no warnings or errors beyond the known startup
+  font fallback.
+- Clear loop live: clearing from the Playback options panel disabled the
+  open loop, and seeking into the former A-B window continued past B (`0:58`)
+  with the subtitle still above the controls.
+- Clean close via window X: 0 Vistora processes, 0 PipeWire sink inputs, the
+  host sink returned to IDLE, and 0 Vistora windows. Generated subtitle temp
+  files still await the 24 h startup sweep after window-manager close.
+- Cross-target checks for Windows GNU still fail locally because `cc-rs`
+  cannot find `x86_64-w64-mingw32-gcc`; macOS targets are not installed.
+  These stay runner-verified in CI, and X11-only live playback plus
+  libmpv/FFmpeg release license sign-off remain open.
