@@ -143,7 +143,7 @@ pub(crate) fn mini_transport_row(
             .ghost()
             .small()
             .icon(IconName::Maximize)
-            .label("EXPAND")
+            .accessibility_label("Expand player")
             .on_click(move |_, window, cx| {
                 expand_handler(PlayerCommand::Expand, window, cx);
             }),

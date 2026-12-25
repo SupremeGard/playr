@@ -2,24 +2,20 @@ use gpui_kit::assets::IconName;
 use gpui_kit::base::{StyledExt as _, h_flex, v_flex};
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::Disableable as _;
-use gpui_kit::component::Icon;
-use gpui_kit::component::Selectable as _;
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-
 use gpui_kit::{
     AnyElement, App, InteractiveElement as _, IntoElement, ParentElement as _, Role,
     StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, div, px, relative, rems,
     rgb,
 };
 
-use crate::player_shell::PlayerOsdView;
 use crate::state::player_ui_state::{
     PlayerCommand, PlayerUiState, SUBTITLE_EARLIER_LABEL, SUBTITLE_LATER_LABEL,
     SUBTITLE_OFFSET_MAX_SECS, SUBTITLE_OFFSET_STEP_SECS, SUBTITLE_SIZE_LABEL,
-    current_chapter_index, display_fraction, format_clock, format_subtitle_offset,
-    format_subtitle_size_percent, next_chapter_target, prev_chapter_target, seek_controls_enabled,
-    seek_preview_text,
+    current_chapter_index, display_fraction, format_audio_track_label, format_clock,
+    format_subtitle_offset, format_subtitle_size_percent, next_chapter_target, prev_chapter_target,
+    seek_controls_enabled, seek_preview_text,
 };
 use crate::theme::PLAYER_BAR_SCRIM;
 
@@ -27,148 +23,215 @@ use crate::pages::player::{
     PlayerControlDensity, PlayerHandler, PlayerOverlayPresentation, PlayerPresentation,
 };
 use crate::pages::player_seek::{SeekHoverInput, seek_bar};
-use crate::pages::player_transport::{playback_controls, right_controls, transport_controls};
+use crate::pages::player_transport::{right_controls, transport_controls};
 
-pub(crate) fn subtitle_controls(
+fn group_label(text: &'static str, cx: &mut App) -> impl IntoElement {
+    div()
+        .text_xs()
+        .text_color(cx.theme().muted_foreground)
+        .child(text)
+}
+
+fn subtitle_options_group(
     state: &PlayerUiState,
     on_command: &PlayerHandler,
     cx: &mut App,
-) -> Vec<AnyElement> {
+) -> Option<AnyElement> {
     if !state.subtitle_available {
-        return Vec::new();
+        return None;
     }
     let transport_enabled = state.can_embed;
     let enabled = state.subtitles_enabled;
     let at_min = state.subtitle_offset_secs <= -SUBTITLE_OFFSET_MAX_SECS;
     let at_max = state.subtitle_offset_secs >= SUBTITLE_OFFSET_MAX_SECS;
-    let toggle_handler = on_command.clone();
     let earlier_handler = on_command.clone();
     let later_handler = on_command.clone();
     let size_handler = on_command.clone();
-    let cc_enabled = enabled;
-    let primary = cx.theme().primary;
-    let mut cc_button = Button::new("player-toggle-subtitles")
-        .ghost()
-        .small()
-        .label("CC")
-        .selected(cc_enabled)
-        .toggled(cc_enabled)
-        .accessibility_label(if enabled {
-            "Subtitles on"
-        } else {
-            "Subtitles off"
-        })
-        .disabled(!transport_enabled)
-        .on_click(move |_, window, cx| {
-            toggle_handler(PlayerCommand::ToggleSubtitles, window, cx);
-        });
-    if cc_enabled {
-        cc_button = cc_button.text_color(primary);
-    }
-    vec![
-        cc_button.into_any_element(),
-        Button::new("player-sub-offset-earlier")
-            .ghost()
-            .small()
-            .icon(IconName::Minus)
-            .accessibility_label(SUBTITLE_EARLIER_LABEL)
-            .disabled(!transport_enabled || !enabled || at_min)
-            .on_click(move |_, window, cx| {
-                earlier_handler(
-                    PlayerCommand::AdjustSubtitleOffset(-SUBTITLE_OFFSET_STEP_SECS),
-                    window,
-                    cx,
-                );
-            })
+    Some(
+        h_flex()
+            .items_center()
+            .gap_1()
+            .child(group_label("Subtitles", cx))
+            .child(
+                Button::new("player-sub-offset-earlier")
+                    .ghost()
+                    .small()
+                    .icon(IconName::Minus)
+                    .accessibility_label(SUBTITLE_EARLIER_LABEL)
+                    .disabled(!transport_enabled || !enabled || at_min)
+                    .on_click(move |_, window, cx| {
+                        earlier_handler(
+                            PlayerCommand::AdjustSubtitleOffset(-SUBTITLE_OFFSET_STEP_SECS),
+                            window,
+                            cx,
+                        );
+                    })
+                    .into_any_element(),
+            )
+            .child(
+                div()
+                    .min_w(px(38.))
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(format_subtitle_offset(state.subtitle_offset_secs)),
+            )
+            .child(
+                Button::new("player-sub-offset-later")
+                    .ghost()
+                    .small()
+                    .icon(IconName::Plus)
+                    .accessibility_label(SUBTITLE_LATER_LABEL)
+                    .disabled(!transport_enabled || !enabled || at_max)
+                    .on_click(move |_, window, cx| {
+                        later_handler(
+                            PlayerCommand::AdjustSubtitleOffset(SUBTITLE_OFFSET_STEP_SECS),
+                            window,
+                            cx,
+                        );
+                    })
+                    .into_any_element(),
+            )
+            .child(
+                Button::new("player-sub-size")
+                    .ghost()
+                    .small()
+                    .label(format_subtitle_size_percent(state.subtitle_size_percent))
+                    .accessibility_label(SUBTITLE_SIZE_LABEL)
+                    .disabled(!transport_enabled || !enabled)
+                    .on_click(move |_, window, cx| {
+                        size_handler(PlayerCommand::CycleSubtitleSize, window, cx);
+                    })
+                    .into_any_element(),
+            )
             .into_any_element(),
-        div()
-            .text_xs()
-            .text_color(cx.theme().muted_foreground)
-            .child(format_subtitle_offset(state.subtitle_offset_secs))
-            .into_any_element(),
-        Button::new("player-sub-offset-later")
-            .ghost()
-            .small()
-            .icon(IconName::Plus)
-            .accessibility_label(SUBTITLE_LATER_LABEL)
-            .disabled(!transport_enabled || !enabled || at_max)
-            .on_click(move |_, window, cx| {
-                later_handler(
-                    PlayerCommand::AdjustSubtitleOffset(SUBTITLE_OFFSET_STEP_SECS),
-                    window,
-                    cx,
-                );
-            })
-            .into_any_element(),
-        Button::new("player-sub-size")
-            .ghost()
-            .small()
-            .label(format_subtitle_size_percent(state.subtitle_size_percent))
-            .accessibility_label(SUBTITLE_SIZE_LABEL)
-            .disabled(!transport_enabled || !enabled)
-            .on_click(move |_, window, cx| {
-                size_handler(PlayerCommand::CycleSubtitleSize, window, cx);
-            })
-            .into_any_element(),
-    ]
+    )
 }
 
-pub(crate) fn chapter_controls(
+fn audio_options_group(
     state: &PlayerUiState,
     on_command: &PlayerHandler,
     cx: &mut App,
-) -> Vec<AnyElement> {
-    if state.chapters.is_empty() {
-        return Vec::new();
-    }
+) -> Option<AnyElement> {
+    let label = format_audio_track_label(state.audio_track_count, state.audio_active)?;
+    let short = label.strip_prefix("Audio ").unwrap_or(&label).to_string();
+    let handler = on_command.clone();
     let transport_enabled = state.can_embed;
-    let prev_target = prev_chapter_target(&state.chapters, state.position_secs);
-    let next_target = next_chapter_target(&state.chapters, state.position_secs);
-    let prev_handler = on_command.clone();
-    let next_handler = on_command.clone();
-    let toggle_handler = on_command.clone();
-    vec![
-        Button::new("player-prev-chapter")
-            .ghost()
-            .small()
-            .label("PREV CHAPTER")
-            .disabled(!transport_enabled || prev_target.is_none())
-            .on_click(move |_, window, cx| {
-                if let Some(target) = prev_target {
-                    prev_handler(PlayerCommand::SeekTo(target), window, cx);
-                }
-            })
+    Some(
+        h_flex()
+            .items_center()
+            .gap_1()
+            .child(group_label("Audio", cx))
+            .child(
+                Button::new("player-cycle-audio-track")
+                    .ghost()
+                    .small()
+                    .icon(IconName::AudioLines)
+                    .label(short)
+                    .accessibility_label("Audio track")
+                    .disabled(!transport_enabled)
+                    .on_click(move |_, window, cx| {
+                        handler(PlayerCommand::CycleAudioTrack, window, cx);
+                    })
+                    .into_any_element(),
+            )
             .into_any_element(),
-        Button::new("player-next-chapter")
-            .ghost()
-            .small()
-            .label("NEXT CHAPTER")
-            .disabled(!transport_enabled || next_target.is_none())
-            .on_click(move |_, window, cx| {
-                if let Some(target) = next_target {
-                    next_handler(PlayerCommand::SeekTo(target), window, cx);
-                }
-            })
-            .into_any_element(),
-        Button::new("player-toggle-chapters")
-            .ghost()
-            .small()
-            .label(if state.show_chapters {
-                "HIDE CHAPTERS"
-            } else {
-                "CHAPTERS"
-            })
-            .disabled(!transport_enabled)
-            .on_click(move |_, window, cx| {
-                toggle_handler(PlayerCommand::ToggleChapterList, window, cx);
-            })
-            .into_any_element(),
-        div()
-            .text_xs()
-            .text_color(cx.theme().muted_foreground)
-            .child(format!("{} chapters", state.chapters.len()))
-            .into_any_element(),
-    ]
+    )
+}
+
+fn loop_options_group(
+    state: &PlayerUiState,
+    on_command: &PlayerHandler,
+    cx: &mut App,
+) -> AnyElement {
+    let transport_enabled = state.can_embed;
+    let set_a_handler = on_command.clone();
+    let set_b_handler = on_command.clone();
+    let clear_handler = on_command.clone();
+    let status = match (state.loop_a, state.loop_b) {
+        (Some(a), Some(b)) => Some(format!("Loop A–B {}–{}", format_clock(a), format_clock(b))),
+        (Some(a), None) => Some(format!("A {} · B unset", format_clock(a))),
+        (None, Some(b)) => Some(format!("A unset · B {}", format_clock(b))),
+        (None, None) => None,
+    };
+    let mut group = h_flex()
+        .items_center()
+        .gap_1()
+        .child(group_label("Loop", cx))
+        .child(
+            Button::new("player-loop-set-a")
+                .ghost()
+                .small()
+                .label("A")
+                .accessibility_label("Set loop A")
+                .disabled(!transport_enabled)
+                .on_click(move |_, window, cx| {
+                    set_a_handler(PlayerCommand::SetLoopA, window, cx);
+                })
+                .into_any_element(),
+        )
+        .child(
+            Button::new("player-loop-set-b")
+                .ghost()
+                .small()
+                .label("B")
+                .accessibility_label("Set loop B")
+                .disabled(!transport_enabled)
+                .on_click(move |_, window, cx| {
+                    set_b_handler(PlayerCommand::SetLoopB, window, cx);
+                })
+                .into_any_element(),
+        );
+    if let Some(status) = status {
+        group = group.child(
+            div()
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .child(status),
+        );
+    }
+    group
+        .child(
+            Button::new("player-loop-clear")
+                .ghost()
+                .small()
+                .icon(IconName::X)
+                .accessibility_label("Clear loop")
+                .disabled(!transport_enabled || (state.loop_a.is_none() && state.loop_b.is_none()))
+                .on_click(move |_, window, cx| {
+                    clear_handler(PlayerCommand::ClearLoop, window, cx);
+                })
+                .into_any_element(),
+        )
+        .into_any_element()
+}
+
+pub(crate) fn options_panel(
+    state: &PlayerUiState,
+    on_command: &PlayerHandler,
+    cx: &mut App,
+) -> impl IntoElement {
+    let mut groups: Vec<AnyElement> = Vec::new();
+    if let Some(group) = subtitle_options_group(state, on_command, cx) {
+        groups.push(group);
+    }
+    if let Some(group) = audio_options_group(state, on_command, cx) {
+        groups.push(group);
+    }
+    groups.push(loop_options_group(state, on_command, cx));
+    v_flex()
+        .id("player-options-panel")
+        .test_support()
+        .w_full()
+        .gap_2()
+        .child(
+            h_flex()
+                .w_full()
+                .flex_wrap()
+                .items_center()
+                .gap_x_4()
+                .gap_y_2()
+                .children(groups),
+        )
 }
 
 pub(crate) fn chapter_list(
@@ -177,6 +240,44 @@ pub(crate) fn chapter_list(
     cx: &mut App,
 ) -> impl IntoElement {
     let current = current_chapter_index(&state.chapters, state.position_secs);
+    let transport_enabled = state.can_embed;
+    let prev_target = prev_chapter_target(&state.chapters, state.position_secs);
+    let next_target = next_chapter_target(&state.chapters, state.position_secs);
+    let prev_handler = on_command.clone();
+    let next_handler = on_command.clone();
+    let header = h_flex()
+        .items_center()
+        .gap_1()
+        .px_4()
+        .pt_2()
+        .child(
+            Button::new("player-prev-chapter")
+                .ghost()
+                .small()
+                .icon(IconName::ChevronUp)
+                .accessibility_label("Previous chapter")
+                .disabled(!transport_enabled || prev_target.is_none())
+                .on_click(move |_, window, cx| {
+                    if let Some(target) = prev_target {
+                        prev_handler(PlayerCommand::SeekTo(target), window, cx);
+                    }
+                })
+                .into_any_element(),
+        )
+        .child(
+            Button::new("player-next-chapter")
+                .ghost()
+                .small()
+                .icon(IconName::ChevronDown)
+                .accessibility_label("Next chapter")
+                .disabled(!transport_enabled || next_target.is_none())
+                .on_click(move |_, window, cx| {
+                    if let Some(target) = next_target {
+                        next_handler(PlayerCommand::SeekTo(target), window, cx);
+                    }
+                })
+                .into_any_element(),
+        );
     let mut list = v_flex().gap_1().px_4().py_2();
     for (index, chapter) in state.chapters.iter().enumerate() {
         let handler = on_command.clone();
@@ -197,79 +298,17 @@ pub(crate) fn chapter_list(
                 }),
         );
     }
-    div()
+    v_flex()
         .id("player-chapter-list")
+        .test_support()
         .max_h(px(160.))
         .overflow_scroll()
         .bg(cx.theme().secondary)
         .border_t_1()
         .border_color(cx.theme().border)
-        .child(list)
         .text_color(cx.theme().foreground)
-}
-
-pub(crate) fn loop_controls(
-    state: &PlayerUiState,
-    on_command: &PlayerHandler,
-    control_density: PlayerControlDensity,
-    cx: &mut App,
-) -> Vec<AnyElement> {
-    let transport_enabled = state.can_embed;
-    let set_a_handler = on_command.clone();
-    let set_b_handler = on_command.clone();
-    let clear_handler = on_command.clone();
-    let clear_label = match control_density {
-        PlayerControlDensity::Compact => "CLEAR",
-        PlayerControlDensity::Regular => "CLEAR LOOP",
-    };
-    let mut controls = vec![
-        Button::new("player-loop-set-a")
-            .ghost()
-            .small()
-            .label("SET A")
-            .disabled(!transport_enabled)
-            .on_click(move |_, window, cx| {
-                set_a_handler(PlayerCommand::SetLoopA, window, cx);
-            })
-            .into_any_element(),
-        Button::new("player-loop-set-b")
-            .ghost()
-            .small()
-            .label("SET B")
-            .disabled(!transport_enabled)
-            .on_click(move |_, window, cx| {
-                set_b_handler(PlayerCommand::SetLoopB, window, cx);
-            })
-            .into_any_element(),
-    ];
-    let status = match (state.loop_a, state.loop_b) {
-        (Some(a), Some(b)) => Some(format!("Loop A–B {}–{}", format_clock(a), format_clock(b))),
-        (Some(a), None) => Some(format!("A {} · B unset", format_clock(a))),
-        (None, Some(b)) => Some(format!("A unset · B {}", format_clock(b))),
-        (None, None) => None,
-    };
-    if let Some(status) = status {
-        controls.push(
-            div()
-                .text_xs()
-                .text_color(cx.theme().muted_foreground)
-                .child(status)
-                .into_any_element(),
-        );
-    }
-    controls.push(
-        Button::new("player-loop-clear")
-            .ghost()
-            .small()
-            .label(clear_label)
-            .accessibility_label("CLEAR LOOP")
-            .disabled(!transport_enabled || (state.loop_a.is_none() && state.loop_b.is_none()))
-            .on_click(move |_, window, cx| {
-                clear_handler(PlayerCommand::ClearLoop, window, cx);
-            })
-            .into_any_element(),
-    );
-    controls
+        .child(header)
+        .child(list)
 }
 
 const SEEK_PREVIEW_WIDTH: f32 = 160.0;
@@ -300,69 +339,6 @@ fn seek_preview_label(
         time,
         control_density == PlayerControlDensity::Regular,
     )
-}
-
-fn osd_status_row(osd: &PlayerOsdView, cx: &mut App) -> gpui_kit::Div {
-    h_flex()
-        .w_full()
-        .h(px(STATUS_ROW_HEIGHT))
-        .items_center()
-        .justify_center()
-        .child(
-            h_flex()
-                .id("player-osd")
-                .test_support()
-                .role(Role::Status)
-                .aria_label(osd.text.clone())
-                .opacity(osd.alpha)
-                .max_w_full()
-                .px(px(12.))
-                .py(px(4.))
-                .rounded_full()
-                .bg(cx.theme().popover)
-                .border_1()
-                .border_color(cx.theme().border)
-                .text_sm()
-                .font_semibold()
-                .text_color(cx.theme().foreground)
-                .child(osd.text.clone()),
-        )
-}
-
-fn speed_hold_status_row(cx: &mut App) -> gpui_kit::Div {
-    let color = cx.theme().foreground;
-    let arrow = || Icon::new(IconName::Play).size_3().text_color(color);
-    h_flex()
-        .w_full()
-        .h(px(STATUS_ROW_HEIGHT))
-        .items_center()
-        .justify_center()
-        .child(
-            h_flex()
-                .id("player-speed-hold")
-                .test_support()
-                .role(Role::Status)
-                .aria_label("2x playback while held")
-                .max_w_full()
-                .items_center()
-                .gap_1()
-                .px(px(12.))
-                .py(px(4.))
-                .rounded_full()
-                .bg(cx.theme().popover)
-                .border_1()
-                .border_color(cx.theme().border)
-                .text_sm()
-                .font_semibold()
-                .text_color(color)
-                .child("2x")
-                .child(
-                    h_flex()
-                        .items_center()
-                        .child(arrow())
-                        .child(div().ml(px(-4.)).child(arrow())),
-                ),
-        )
 }
 
 fn seek_preview_row(
@@ -411,12 +387,6 @@ fn control_status_row(
     presentation: &PlayerPresentation,
     cx: &mut App,
 ) -> Option<gpui_kit::Div> {
-    if presentation.overlay.speed_holding {
-        return Some(speed_hold_status_row(cx));
-    }
-    if let Some(osd) = &presentation.overlay.osd {
-        return Some(osd_status_row(osd, cx));
-    }
     if !presentation.overlay.seek_preview_fallback || !seek_controls_enabled(state) {
         return None;
     }
@@ -436,52 +406,69 @@ pub(crate) fn control_bar(
     cx: &mut App,
 ) -> impl IntoElement + gpui_kit::Styled {
     let control_density = presentation.control_density;
-    let horizontal_padding = match control_density {
-        PlayerControlDensity::Compact => rems(0.75),
-        PlayerControlDensity::Regular => rems(1.0),
+    let (horizontal, vertical) = match control_density {
+        PlayerControlDensity::Compact => (rems(0.75), rems(0.5)),
+        PlayerControlDensity::Regular => (rems(1.0), rems(0.75)),
     };
-    let mut bar = v_flex()
-        .gap_2()
-        .px(horizontal_padding)
-        .py_3()
+    let mut card = v_flex()
+        .id("player-control-pill")
+        .test_support()
+        .w_full()
+        .max_w(rems(60.0))
+        .rounded(rems(1.25))
         .bg(rgb(PLAYER_BAR_SCRIM))
-        .border_t_1()
-        .border_color(cx.theme().border);
+        .border_1()
+        .border_color(cx.theme().border)
+        .px(horizontal)
+        .py(vertical)
+        .gap_2();
     if let Some(status) = control_status_row(state, presentation, cx) {
-        bar = bar.child(status);
+        card = card.child(status);
     }
-    bar = bar.child(seek_bar(
-        state,
-        on_command,
-        SeekHoverInput::Preview(presentation.overlay.seek_hover),
-        cx,
-    ));
+    if state.show_options {
+        card = card.child(options_panel(state, on_command, cx));
+    }
+    if state.show_chapters && !state.chapters.is_empty() {
+        card = card.child(chapter_list(state, on_command, cx));
+    }
     if let Some(note) = &state.subtitle_note {
-        bar = bar.child(
+        card = card.child(
             div()
                 .text_xs()
                 .text_color(cx.theme().muted_foreground)
                 .child(note.clone()),
         );
     }
-    if state.show_chapters && !state.chapters.is_empty() {
-        bar = bar.child(chapter_list(state, on_command, cx));
-    }
-    bar.child(
+    card = card.child(seek_bar(
+        state,
+        on_command,
+        SeekHoverInput::Preview(presentation.overlay.seek_hover),
+        cx,
+    ));
+    card = card.child(
         h_flex()
+            .w_full()
             .items_center()
             .gap_x_0p5()
             .gap_y_2()
             .flex_wrap()
-            .children(transport_controls(state, on_command, control_density, cx))
-            .children(subtitle_controls(state, on_command, cx))
-            .children(playback_controls(state, on_command, cx))
-            .children(chapter_controls(state, on_command, cx))
-            .children(loop_controls(state, on_command, control_density, cx))
+            .children(transport_controls(
+                state,
+                on_command,
+                control_density,
+                &presentation.overlay,
+                cx,
+            ))
             .child(right_controls(state, on_command, control_density, cx)),
-    )
-    .id("player-control-bar")
-    .test_support()
+    );
+    v_flex()
+        .w_full()
+        .items_center()
+        .px_3()
+        .pb_3()
+        .child(card)
+        .id("player-control-bar")
+        .test_support()
 }
 
 #[cfg(test)]

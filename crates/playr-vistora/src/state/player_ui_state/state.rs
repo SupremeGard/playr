@@ -64,8 +64,12 @@ pub(crate) enum PlayerCommand {
     /// Toggle the chapter list row: only meaningful
     /// when the shell probed chapters for this play (local/remuxed
     /// files); with no chapters the shell ignores it and no chapter
-    /// UI is ever shown.
+    /// UI is ever shown. Opening the chapter list closes the options
+    /// panel.
     ToggleChapterList,
+    /// Toggle the compact playback options panel (subtitles, audio
+    /// track, A–B loop). Opening it closes the chapter list.
+    ToggleOptions,
     /// Set loop point A at the current position.
     /// Rejected (state unchanged) when it would not stay strictly
     /// before an existing B.
@@ -130,7 +134,7 @@ pub struct ChapterUi {
 /// Render state for the embedded player.
 #[expect(
     clippy::struct_excessive_bools,
-    reason = "independent transport/UI flags (can_embed/external_allowed, playing, muted, buffering, subtitle available+enabled, has_next/prev_episode, show_chapters), not a state machine"
+    reason = "independent transport/UI flags (can_embed/external_allowed, playing, muted, buffering, subtitle available+enabled, has_next/prev_episode, show_chapters/show_options), not a state machine"
 )]
 #[derive(Clone, Debug, PartialEq)]
 pub struct PlayerUiState {
@@ -211,9 +215,14 @@ pub struct PlayerUiState {
     /// locally remuxed) file. Drives seek-bar ticks, the chapter
     /// prev/next buttons, and the chapter list.
     pub chapters: Vec<ChapterUi>,
-    /// Whether the chapter list row is shown.
-    /// Session-only view state, reset with every new session.
+    /// Whether the chapter list panel is shown.
+    /// Session-only view state, reset with every new session; mutually
+    /// exclusive with `show_options`.
     pub show_chapters: bool,
+    /// Whether the compact playback options panel (subtitles, audio
+    /// track, A–B loop) is shown. Session-only view state, reset with
+    /// every new session; mutually exclusive with `show_chapters`.
+    pub show_options: bool,
     /// A–B loop start in seconds, `None` when unset.
     /// Pure player-side state: the bridge repeats `loop_a..loop_b`
     /// on `timeupdate`; markers never persist across sessions.
@@ -259,6 +268,7 @@ impl PlayerUiState {
             up_next: None,
             chapters: Vec::new(),
             show_chapters: false,
+            show_options: false,
             loop_a: None,
             loop_b: None,
             seek_drag: None,
@@ -303,10 +313,22 @@ impl PlayerUiState {
         self.muted = !self.muted;
     }
 
-    /// Toggle the chapter list, only when chapters exist.
+    /// Toggle the chapter list, only when chapters exist; opening it
+    /// closes the options panel.
     pub const fn toggle_chapter_list(&mut self) {
         if !self.chapters.is_empty() {
             self.show_chapters = !self.show_chapters;
+            if self.show_chapters {
+                self.show_options = false;
+            }
+        }
+    }
+
+    /// Toggle the options panel; opening it closes the chapter list.
+    pub const fn toggle_options(&mut self) {
+        self.show_options = !self.show_options;
+        if self.show_options {
+            self.show_chapters = false;
         }
     }
 

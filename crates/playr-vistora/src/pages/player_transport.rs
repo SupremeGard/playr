@@ -2,26 +2,94 @@ use gpui_kit::assets::IconName;
 use gpui_kit::base::{StyledExt as _, h_flex};
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::Disableable as _;
+use gpui_kit::component::Icon;
+use gpui_kit::component::Selectable as _;
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::{
-    AnyElement, App, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _,
-    Styled as _, TestSupportExt as _, div, rems,
+    AnyElement, App, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Role,
+    StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, div, px, rems,
 };
 
+use crate::player_shell::PlayerOsdView;
 use crate::state::player_ui_state::{
     OPEN_EXTERNAL_PLAYER_LABEL, PlayerCommand, PlayerUiState, SEEK_BACK_LABEL, SEEK_FORWARD_LABEL,
-    clamp_volume, display_position_secs, duration_known, format_audio_track_label, format_clock,
-    format_speed_label, play_pause_label, seek_controls_enabled,
+    clamp_volume, display_position_secs, duration_known, format_clock, format_speed_label,
+    play_pause_label, seek_controls_enabled,
 };
 
-use crate::pages::player::{PlayerControlDensity, PlayerHandler};
-use crate::pages::player_seek::volume_icon;
+use crate::pages::player::{PlayerControlDensity, PlayerHandler, PlayerOverlayPresentation};
+use crate::pages::player_seek::{volume_icon, volume_slider};
+
+fn inline_osd(osd: &PlayerOsdView, cx: &mut App) -> impl IntoElement {
+    div()
+        .id("player-osd")
+        .test_support()
+        .role(Role::Status)
+        .aria_label(osd.text.clone())
+        .opacity(osd.alpha)
+        .min_w_0()
+        .text_sm()
+        .font_semibold()
+        .text_color(cx.theme().foreground)
+        .line_clamp(1)
+        .text_ellipsis()
+        .child(osd.text.clone())
+}
+
+fn inline_speed_hold(cx: &mut App) -> impl IntoElement {
+    let color = cx.theme().foreground;
+    let arrow = || Icon::new(IconName::Play).size_3().text_color(color);
+    h_flex()
+        .id("player-speed-hold")
+        .test_support()
+        .role(Role::Status)
+        .aria_label("2x playback while held")
+        .min_w_0()
+        .items_center()
+        .gap_1()
+        .whitespace_nowrap()
+        .text_sm()
+        .font_semibold()
+        .text_color(color)
+        .child("2x")
+        .child(
+            h_flex()
+                .flex_shrink_0()
+                .items_center()
+                .child(arrow())
+                .child(div().ml(px(-4.)).child(arrow())),
+        )
+}
+
+fn middle_slot(
+    state: &PlayerUiState,
+    control_density: PlayerControlDensity,
+    overlay: &PlayerOverlayPresentation,
+    cx: &mut App,
+) -> AnyElement {
+    let slot = div().flex_1().min_w_0();
+    if overlay.speed_holding {
+        slot.child(inline_speed_hold(cx)).into_any_element()
+    } else if let Some(osd) = &overlay.osd {
+        slot.child(inline_osd(osd, cx)).into_any_element()
+    } else if control_density == PlayerControlDensity::Compact {
+        slot.into_any_element()
+    } else {
+        slot.text_sm()
+            .font_semibold()
+            .text_color(cx.theme().foreground)
+            .line_clamp(1)
+            .child(state.title.clone())
+            .into_any_element()
+    }
+}
 
 pub(crate) fn transport_controls(
     state: &PlayerUiState,
     on_command: &PlayerHandler,
     control_density: PlayerControlDensity,
+    overlay: &PlayerOverlayPresentation,
     cx: &mut App,
 ) -> Vec<AnyElement> {
     let back_handler = on_command.clone();
@@ -31,7 +99,7 @@ pub(crate) fn transport_controls(
             .ghost()
             .small()
             .icon(IconName::ArrowLeft)
-            .label("BACK")
+            .accessibility_label("Back")
             .on_click(move |_, window, cx| {
                 back_handler(PlayerCommand::Back, window, cx);
             })
@@ -44,9 +112,6 @@ pub(crate) fn transport_controls(
     if let Some(button) = next_episode_button(state, on_command) {
         controls.push(button);
     }
-    if let Some(button) = episodes_chip_button(state, on_command) {
-        controls.push(button);
-    }
     controls.push(seek_back_button("player-seek-back", state, on_command));
     controls.push(seek_forward_button(
         "player-seek-forward",
@@ -54,20 +119,7 @@ pub(crate) fn transport_controls(
         on_command,
     ));
     controls.push(time_display_slot(state, cx));
-    let title = div().flex_1().min_w_0();
-    if control_density == PlayerControlDensity::Compact {
-        controls.push(title.into_any_element());
-    } else {
-        controls.push(
-            title
-                .text_sm()
-                .font_semibold()
-                .text_color(cx.theme().foreground)
-                .line_clamp(1)
-                .child(state.title.clone())
-                .into_any_element(),
-        );
-    }
+    controls.push(middle_slot(state, control_density, overlay, cx));
     controls
 }
 
@@ -85,7 +137,7 @@ fn play_pause_button_builder(
         } else {
             IconName::Play
         })
-        .label(play_pause_label(state.playing))
+        .accessibility_label(play_pause_label(state.playing))
         .disabled(!state.can_embed)
         .on_click(move |_, window, cx| {
             handler(PlayerCommand::TogglePlay, window, cx);
@@ -110,7 +162,9 @@ fn full_play_pause_button(state: &PlayerUiState, on_command: &PlayerHandler) -> 
         .on_mouse_up_out(MouseButton::Left, move |_, window, cx| {
             cancel_handler(PlayerCommand::HoldSpeedCancel, window, cx);
         })
-        .w(rems(4.75))
+        .w(rems(2.75))
+        .h(rems(2.75))
+        .rounded_full()
         .into_any_element()
 }
 
@@ -188,12 +242,11 @@ pub(crate) fn time_display_slot(state: &PlayerUiState, cx: &mut App) -> AnyEleme
         .items_center()
         .gap_1()
         .whitespace_nowrap()
-        .child(time_text(
-            format_clock(display_position_secs(state, state.seek_drag)),
-            cx.theme().foreground,
-        ));
+        .text_xs()
+        .text_color(cx.theme().muted_foreground)
+        .child(format_clock(display_position_secs(state, state.seek_drag)));
     if duration_known(state.duration_secs) {
-        slot = slot.children(time_separator_and_duration(state, cx));
+        slot = slot.child("/").child(format_clock(state.duration_secs));
     }
     slot.into_any_element()
 }
@@ -258,7 +311,7 @@ pub(crate) fn next_episode_button(
     })
 }
 
-pub(crate) fn episodes_chip_button(
+pub(crate) fn episodes_button(
     state: &PlayerUiState,
     on_command: &PlayerHandler,
 ) -> Option<AnyElement> {
@@ -269,7 +322,7 @@ pub(crate) fn episodes_chip_button(
             .ghost()
             .small()
             .icon(IconName::ListVideo)
-            .label(format!("{label} · Episodes"))
+            .accessibility_label(format!("{label} · Episodes"))
             .on_click(move |_, window, cx| {
                 handler(PlayerCommand::OpenEpisodes, window, cx);
             })
@@ -296,14 +349,84 @@ pub(crate) fn episodes_icon_button(
     )
 }
 
-pub(crate) fn playback_controls(
+fn subtitle_toggle_button(
     state: &PlayerUiState,
     on_command: &PlayerHandler,
-    _cx: &mut App,
-) -> Vec<AnyElement> {
+    cx: &mut App,
+) -> AnyElement {
+    let enabled = state.subtitles_enabled;
+    let handler = on_command.clone();
+    let mut button = Button::new("player-toggle-subtitles")
+        .ghost()
+        .small()
+        .icon(if enabled {
+            IconName::Captions
+        } else {
+            IconName::CaptionsOff
+        })
+        .selected(enabled)
+        .toggled(enabled)
+        .accessibility_label(if enabled {
+            "Subtitles on"
+        } else {
+            "Subtitles off"
+        })
+        .disabled(!state.can_embed)
+        .on_click(move |_, window, cx| {
+            handler(PlayerCommand::ToggleSubtitles, window, cx);
+        });
+    if enabled {
+        button = button.text_color(cx.theme().primary);
+    }
+    button.into_any_element()
+}
+
+fn options_toggle_button(state: &PlayerUiState, on_command: &PlayerHandler) -> AnyElement {
+    let handler = on_command.clone();
+    let open = state.show_options;
+    Button::new("player-toggle-options")
+        .ghost()
+        .small()
+        .icon(IconName::SlidersHorizontal)
+        .accessibility_label("Playback options")
+        .selected(open)
+        .toggled(open)
+        .on_click(move |_, window, cx| {
+            handler(PlayerCommand::ToggleOptions, window, cx);
+        })
+        .into_any_element()
+}
+
+fn chapters_toggle_button(state: &PlayerUiState, on_command: &PlayerHandler) -> AnyElement {
+    let handler = on_command.clone();
+    let open = state.show_chapters;
+    Button::new("player-toggle-chapters")
+        .ghost()
+        .small()
+        .icon(IconName::List)
+        .accessibility_label(format!("Chapters ({})", state.chapters.len()))
+        .selected(open)
+        .toggled(open)
+        .disabled(!state.can_embed)
+        .on_click(move |_, window, cx| {
+            handler(PlayerCommand::ToggleChapterList, window, cx);
+        })
+        .into_any_element()
+}
+
+pub(crate) fn right_controls(
+    state: &PlayerUiState,
+    on_command: &PlayerHandler,
+    control_density: PlayerControlDensity,
+    cx: &mut App,
+) -> impl IntoElement {
     let transport_enabled = state.can_embed;
+    let volume = clamp_volume(state.volume);
     let speed_handler = on_command.clone();
-    let audio_handler = on_command.clone();
+    let mute_handler = on_command.clone();
+    let external_handler = on_command.clone();
+    let fullscreen_handler = on_command.clone();
+
     let mut controls = vec![
         Button::new("player-cycle-speed")
             .ghost()
@@ -316,55 +439,17 @@ pub(crate) fn playback_controls(
             })
             .into_any_element(),
     ];
-    if let Some(label) = format_audio_track_label(state.audio_track_count, state.audio_active) {
-        controls.push(
-            Button::new("player-cycle-audio-track")
-                .ghost()
-                .small()
-                .label(label.to_uppercase())
-                .accessibility_label("Audio track")
-                .disabled(!transport_enabled)
-                .on_click(move |_, window, cx| {
-                    audio_handler(PlayerCommand::CycleAudioTrack, window, cx);
-                })
-                .into_any_element(),
-        );
+    if state.subtitle_available {
+        controls.push(subtitle_toggle_button(state, on_command, cx));
     }
-    controls
-}
-
-pub(crate) fn right_controls(
-    state: &PlayerUiState,
-    on_command: &PlayerHandler,
-    control_density: PlayerControlDensity,
-    cx: &mut App,
-) -> impl IntoElement {
-    let transport_enabled = state.can_embed;
-    let volume = clamp_volume(state.volume);
-    let volume_down_handler = on_command.clone();
-    let mute_handler = on_command.clone();
-    let volume_up_handler = on_command.clone();
-    let external_handler = on_command.clone();
-    let fullscreen_handler = on_command.clone();
-    let volume_down = clamp_volume(volume - 0.1);
-    let volume_up = clamp_volume(volume + 0.1);
-    let volume_label = if state.muted {
-        "Muted".to_string()
-    } else {
-        format!("{:.0}%", volume * 100.0)
-    };
-
-    let mut controls = vec![
-        Button::new("player-volume-down")
-            .ghost()
-            .small()
-            .icon(IconName::Minus)
-            .accessibility_label("Volume down")
-            .disabled(!transport_enabled || volume <= 0.0)
-            .on_click(move |_, window, cx| {
-                volume_down_handler(PlayerCommand::SetVolume(volume_down), window, cx);
-            })
-            .into_any_element(),
+    controls.push(options_toggle_button(state, on_command));
+    if !state.chapters.is_empty() {
+        controls.push(chapters_toggle_button(state, on_command));
+    }
+    if let Some(button) = episodes_button(state, on_command) {
+        controls.push(button);
+    }
+    controls.push(
         Button::new("player-toggle-mute")
             .ghost()
             .small()
@@ -375,21 +460,22 @@ pub(crate) fn right_controls(
                 mute_handler(PlayerCommand::ToggleMute, window, cx);
             })
             .into_any_element(),
-        Button::new("player-volume-up")
-            .ghost()
-            .small()
-            .icon(IconName::Plus)
-            .accessibility_label("Volume up")
-            .disabled(!transport_enabled || volume >= 1.0)
-            .on_click(move |_, window, cx| {
-                volume_up_handler(PlayerCommand::SetVolume(volume_up), window, cx);
-            })
-            .into_any_element(),
-        div()
-            .text_xs()
-            .text_color(cx.theme().muted_foreground)
-            .child(volume_label)
-            .into_any_element(),
+    );
+    controls.push(volume_slider(state, on_command, control_density, cx).into_any_element());
+    if state.external_allowed {
+        controls.push(
+            Button::new("player-open-external")
+                .ghost()
+                .small()
+                .icon(IconName::ExternalLink)
+                .accessibility_label(OPEN_EXTERNAL_PLAYER_LABEL)
+                .on_click(move |_, window, cx| {
+                    external_handler(PlayerCommand::OpenExternal, window, cx);
+                })
+                .into_any_element(),
+        );
+    }
+    controls.push(
         Button::new("player-fullscreen")
             .ghost()
             .small()
@@ -400,27 +486,7 @@ pub(crate) fn right_controls(
                 fullscreen_handler(PlayerCommand::Fullscreen, window, cx);
             })
             .into_any_element(),
-    ];
-    if state.external_allowed {
-        let external_button = Button::new("player-open-external")
-            .ghost()
-            .small()
-            .icon(IconName::ExternalLink);
-        let external_button = match control_density {
-            PlayerControlDensity::Compact => {
-                external_button.accessibility_label(OPEN_EXTERNAL_PLAYER_LABEL)
-            }
-            PlayerControlDensity::Regular => external_button.label(OPEN_EXTERNAL_PLAYER_LABEL),
-        };
-        controls.insert(
-            controls.len() - 1,
-            external_button
-                .on_click(move |_, window, cx| {
-                    external_handler(PlayerCommand::OpenExternal, window, cx);
-                })
-                .into_any_element(),
-        );
-    }
+    );
     h_flex()
         .items_center()
         .gap_1()

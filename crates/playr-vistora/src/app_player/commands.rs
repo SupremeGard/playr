@@ -34,6 +34,7 @@ enum PrefsCommand {
     CycleSpeed,
     CycleAudioTrack,
     ToggleChapterList,
+    ToggleOptions,
     SetLoopA,
     SetLoopB,
     ClearLoop,
@@ -87,6 +88,7 @@ impl PlayerCommandGroup {
             PlayerCommand::CycleSpeed => Self::Prefs(PrefsCommand::CycleSpeed),
             PlayerCommand::CycleAudioTrack => Self::Prefs(PrefsCommand::CycleAudioTrack),
             PlayerCommand::ToggleChapterList => Self::Prefs(PrefsCommand::ToggleChapterList),
+            PlayerCommand::ToggleOptions => Self::Prefs(PrefsCommand::ToggleOptions),
             PlayerCommand::SetLoopA => Self::Prefs(PrefsCommand::SetLoopA),
             PlayerCommand::SetLoopB => Self::Prefs(PrefsCommand::SetLoopB),
             PlayerCommand::ClearLoop => Self::Prefs(PrefsCommand::ClearLoop),
@@ -357,6 +359,9 @@ impl VistoraView {
             }
             PrefsCommand::ToggleChapterList => {
                 self.player_ctl.ui.toggle_chapter_list();
+            }
+            PrefsCommand::ToggleOptions => {
+                self.player_ctl.ui.toggle_options();
             }
             PrefsCommand::SetLoopA | PrefsCommand::SetLoopB => {
                 let is_b = matches!(command, PrefsCommand::SetLoopB);

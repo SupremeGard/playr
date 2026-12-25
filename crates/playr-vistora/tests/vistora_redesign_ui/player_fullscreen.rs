@@ -300,10 +300,12 @@ fn external_entry_inversion_flow(cx: &mut TestAppContext, state_root: &Path) {
 #[derive(Clone, Copy, Debug)]
 struct PlayerChromeGeometry {
     bar: Bounds<Pixels>,
+    pill: Bounds<Pixels>,
     video: Bounds<Pixels>,
     fullscreen: Bounds<Pixels>,
     external: Bounds<Pixels>,
     mute: Bounds<Pixels>,
+    volume: Bounds<Pixels>,
     play: Bounds<Pixels>,
     time: Bounds<Pixels>,
     episodes: Option<Bounds<Pixels>>,
@@ -321,10 +323,12 @@ fn optional_element_bounds(window: &Window, id: &str) -> Option<Bounds<Pixels>> 
 fn capture_player_geometry(window: &Window) -> PlayerChromeGeometry {
     PlayerChromeGeometry {
         bar: element_bounds(window, "player-control-bar"),
+        pill: element_bounds(window, "player-control-pill"),
         video: element_bounds(window, "player-video"),
         fullscreen: element_bounds(window, "player-fullscreen"),
         external: element_bounds(window, "player-open-external"),
         mute: element_bounds(window, "player-toggle-mute"),
+        volume: element_bounds(window, "player-volume-slider"),
         play: element_bounds(window, "player-toggle-play"),
         time: element_bounds(window, "player-time-display"),
         episodes: optional_element_bounds(window, "player-episodes-button"),
@@ -464,6 +468,42 @@ fn assert_player_chrome_grouped(window: &Window, geometry: &PlayerChromeGeometry
         geometry.bar
     );
     assert!(
+        geometry.pill.left() >= geometry.bar.left() - px(1.)
+            && geometry.pill.right() <= geometry.bar.right() + px(1.)
+            && geometry.pill.top() >= geometry.bar.top() - px(1.)
+            && geometry.pill.bottom() <= geometry.bar.bottom() + px(1.),
+        "{context}: control pill stays inside the controller bar; pill={:?} bar={:?}",
+        geometry.pill,
+        geometry.bar
+    );
+    assert!(
+        geometry.pill.size.width <= px(960.) + px(1.),
+        "{context}: control pill respects its max width; pill={:?}",
+        geometry.pill
+    );
+    assert!(
+        geometry.volume.size.width > px(0.),
+        "{context}: volume slider has layout width; volume={:?}",
+        geometry.volume
+    );
+    assert!(
+        geometry.volume.left() >= px(0.)
+            && geometry.volume.top() >= px(0.)
+            && geometry.volume.right() <= viewport.width + px(1.)
+            && geometry.volume.bottom() <= viewport.height + px(1.),
+        "{context}: volume slider must stay inside viewport; volume={:?} viewport={viewport:?}",
+        geometry.volume
+    );
+    assert!(
+        geometry.volume.left() >= geometry.bar.left() - px(1.)
+            && geometry.volume.right() <= geometry.bar.right() + px(1.)
+            && geometry.volume.top() >= geometry.bar.top() - px(1.)
+            && geometry.volume.bottom() <= geometry.bar.bottom() + px(1.),
+        "{context}: volume slider must stay inside controller bar; volume={:?} bar={:?}",
+        geometry.volume,
+        geometry.bar
+    );
+    assert!(
         geometry.fullscreen.left() >= px(0.)
             && geometry.fullscreen.top() >= px(0.)
             && geometry.fullscreen.right() <= viewport.width + px(1.)
@@ -488,13 +528,34 @@ fn assert_player_chrome_grouped(window: &Window, geometry: &PlayerChromeGeometry
         geometry.external.center().y,
         &format!("{context}: external shares the right-control row"),
     );
+    assert_pixels_close(
+        geometry.volume.center().y,
+        geometry.mute.center().y,
+        &format!("{context}: volume shares the right-control row"),
+    );
     assert!(
-        geometry.mute.right() <= geometry.external.left() + px(1.)
+        geometry.mute.right() <= geometry.volume.left() + px(1.)
+            && geometry.volume.right() <= geometry.external.left() + px(1.)
             && geometry.external.right() <= geometry.fullscreen.left() + px(1.),
-        "{context}: right controls stay ordered mute -> external -> fullscreen; mute={:?} external={:?} fullscreen={:?}",
+        "{context}: right controls stay ordered mute -> volume -> external -> fullscreen; mute={:?} volume={:?} external={:?} fullscreen={:?}",
         geometry.mute,
+        geometry.volume,
         geometry.external,
         geometry.fullscreen
+    );
+}
+
+fn assert_external_icon_only(window: &Window, geometry: &PlayerChromeGeometry, context: &str) {
+    assert!(
+        geometry.external.size.width <= geometry.fullscreen.size.width * 2.0,
+        "{context}: external button is icon-only at every width; external={:?} fullscreen={:?}",
+        geometry.external,
+        geometry.fullscreen
+    );
+    assert_eq!(
+        element_label(window, "player-open-external").as_deref(),
+        Some("OPEN IN EXTERNAL PLAYER"),
+        "{context}: external keeps its accessible name"
     );
 }
 
@@ -531,6 +592,11 @@ fn assert_player_geometry_matches(
         &format!("{context}: controller bounds"),
     );
     assert_bounds_close(
+        actual.pill,
+        expected.pill,
+        &format!("{context}: control pill bounds"),
+    );
+    assert_bounds_close(
         actual.video,
         expected.video,
         &format!("{context}: video bounds"),
@@ -549,6 +615,11 @@ fn assert_player_geometry_matches(
         actual.mute,
         expected.mute,
         &format!("{context}: mute bounds"),
+    );
+    assert_bounds_close(
+        actual.volume,
+        expected.volume,
+        &format!("{context}: volume bounds"),
     );
     assert_bounds_close(
         actual.play,
@@ -619,17 +690,12 @@ fn windowed_chrome_fade_geometry_flow(cx: &mut TestAppContext, state_root: &Path
         let full = capture_player_geometry(window);
         assert_pixels_close(
             full.bar.size.height,
-            px(79.0),
+            px(112.0),
             "1280x800: natural single-row controller height",
         );
         assert_player_chrome_grouped(window, &full, "1280x800 full chrome");
         assert_player_video_usable(window, &full, "1280x800 full chrome");
-        assert!(
-            full.external.size.width > full.fullscreen.size.width * 2.5,
-            "1280x800: wide desktop keeps the external label visible; external={:?} fullscreen={:?}",
-            full.external,
-            full.fullscreen
-        );
+        assert_external_icon_only(window, &full, "1280x800 full chrome");
 
         enter_mid_fade(window, &view, cx, 0.9, "1280x800 mid-fade");
         let fade = capture_player_geometry(window);
@@ -674,22 +740,12 @@ fn compact_playing_controls_flow(cx: &mut TestAppContext, state_root: &Path) {
         let full = capture_player_geometry(window);
         assert_pixels_close(
             full.bar.size.height,
-            px(79.0),
+            px(104.0),
             "1024x640: single-row controller height",
         );
         assert_player_chrome_grouped(window, &full, "1024x640 full chrome");
         assert_player_video_usable(window, &full, "1024x640 full chrome");
-        assert!(
-            full.external.size.width <= full.fullscreen.size.width * 2.0,
-            "1024x640: external button is icon-only; external={:?} fullscreen={:?}",
-            full.external,
-            full.fullscreen
-        );
-        assert_eq!(
-            element_label(window, "player-open-external").as_deref(),
-            Some("OPEN IN EXTERNAL PLAYER"),
-            "1024x640 compact external keeps its accessible name"
-        );
+        assert_external_icon_only(window, &full, "1024x640 full chrome");
         assert_eq!(
             window.find("player-open-external").description(),
             None,
@@ -712,7 +768,7 @@ fn compact_playing_controls_flow(cx: &mut TestAppContext, state_root: &Path) {
         let fullscreen = capture_player_geometry(window);
         assert_pixels_close(
             fullscreen.bar.size.height,
-            px(79.0),
+            px(104.0),
             "1024x640 fullscreen: single-row controller height",
         );
         assert_player_chrome_grouped(window, &fullscreen, "1024x640 fullscreen");
@@ -734,7 +790,7 @@ fn compact_playing_controls_flow(cx: &mut TestAppContext, state_root: &Path) {
         let after = capture_player_geometry(window);
         assert_pixels_close(
             after.bar.size.height,
-            px(79.0),
+            px(104.0),
             "1024x640 after fullscreen exit: single-row controller height",
         );
         assert_player_chrome_grouped(window, &after, "1024x640 after fullscreen exit");
@@ -836,36 +892,29 @@ fn responsive_player_geometry_flow(cx: &mut TestAppContext, state_root: &Path) {
         );
         let context = format!("{width}x{height}");
         cx.update_window(handle.into(), |_, window, cx| {
-            show_full_chrome(window, &view, cx, (1., 1.), &format!("{context} full chrome"));
+            show_full_chrome(
+                window,
+                &view,
+                cx,
+                (1., 1.),
+                &format!("{context} full chrome"),
+            );
             let full = capture_player_geometry(window);
             assert_player_chrome_grouped(window, &full, &format!("{context} full chrome"));
             assert_player_video_usable(window, &full, &format!("{context} full chrome"));
-            assert_eq!(
-                element_label(window, "player-open-external").as_deref(),
-                Some("OPEN IN EXTERNAL PLAYER"),
-                "{context}: external keeps its accessible name"
-            );
-            let expected_height = if width >= 760. { 79. } else { 111. };
+            assert_external_icon_only(window, &full, &format!("{context} full chrome"));
+            let expected_height = if width >= 1100. {
+                112.
+            } else if width >= 760. {
+                104.
+            } else {
+                136.
+            };
             assert_pixels_close(
                 full.bar.size.height,
                 px(expected_height),
                 &format!("{context}: natural controller height"),
             );
-            if width >= 1100. {
-                assert!(
-                    full.external.size.width > full.fullscreen.size.width * 2.5,
-                    "{context}: wide desktop keeps the external label visible; external={:?} fullscreen={:?}",
-                    full.external,
-                    full.fullscreen
-                );
-            } else {
-                assert!(
-                    full.external.size.width <= full.fullscreen.size.width * 2.0,
-                    "{context}: compact external is icon-only; external={:?} fullscreen={:?}",
-                    full.external,
-                    full.fullscreen
-                );
-            }
 
             enter_mid_fade(window, &view, cx, 0.9, &format!("{context} mid-fade"));
             let fade = capture_player_geometry(window);
@@ -915,7 +964,7 @@ fn windowed_loading_error_geometry_flow(cx: &mut TestAppContext, state_root: &Pa
         let loading = capture_player_geometry(window);
         assert_pixels_close(
             loading.bar.size.height,
-            px(79.0),
+            px(104.0),
             "1024x640 loading: single-row controller height",
         );
         assert_player_chrome_grouped(window, &loading, "1024x640 loading");
@@ -948,7 +997,7 @@ fn windowed_loading_error_geometry_flow(cx: &mut TestAppContext, state_root: &Pa
         let error = capture_player_geometry(window);
         assert_pixels_close(
             error.bar.size.height,
-            px(79.0),
+            px(104.0),
             "1024x640 error: single-row controller height",
         );
         assert_player_chrome_grouped(window, &error, "1024x640 error");

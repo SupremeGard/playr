@@ -69,7 +69,7 @@ pub fn assert_id_absent(window: &Window, id: &str, message: &str) {
 
 pub fn assert_single_player_back(window: &Window, message: &str) {
     let backs: Vec<ElementSnapshot> = window
-        .find_all_by_label("BACK")
+        .find_all_by_label("Back")
         .into_iter()
         .filter(ElementSnapshot::visible)
         .collect();

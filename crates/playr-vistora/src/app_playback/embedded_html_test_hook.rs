@@ -13,7 +13,7 @@ use super::super::services::player_html;
 use super::super::services::player_subtitle;
 use super::super::services::remux_service;
 use super::super::services::{MediaKind, MediaRef};
-use super::super::state::player_ui_state::PlayerUiState;
+use super::super::state::player_ui_state::{ChapterUi, PlayerUiState};
 
 struct CleanupProbe {
     remux_cancel: Option<remux_service::RemuxCancel>,
@@ -128,6 +128,23 @@ impl VistoraView {
             media.kind = MediaKind::Episode;
             media.episode_label = Some(episode_label.to_string());
         }
+    }
+
+    /// UI-test seam: seed subtitle availability and probed chapters on
+    /// the live Player so the options and chapter panels can be driven.
+    pub fn test_seed_live_player_panel_state(
+        &mut self,
+        subtitle_available: bool,
+        chapters: &[(f64, &str)],
+    ) {
+        self.player_ctl.ui.subtitle_available = subtitle_available;
+        self.player_ctl.ui.chapters = chapters
+            .iter()
+            .map(|(start_secs, title)| ChapterUi {
+                start_secs: *start_secs,
+                title: (*title).to_string(),
+            })
+            .collect();
     }
 
     /// UI-test seam: set whether the live Player reports active playback.

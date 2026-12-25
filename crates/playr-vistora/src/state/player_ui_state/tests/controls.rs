@@ -189,6 +189,7 @@ fn chapter_prev_next_navigation_math() {
     let state = PlayerUiState::new("Sintel");
     assert_eq!(state.chapters, Vec::<ChapterUi>::new());
     assert!(!state.show_chapters);
+    assert!(!state.show_options);
 }
 
 #[test]

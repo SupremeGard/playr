@@ -174,6 +174,33 @@ fn toggle_chapter_list_is_noop_without_chapters_and_flips_with_them() {
 }
 
 #[test]
+fn options_and_chapter_panels_are_mutually_exclusive() {
+    use super::ChapterUi;
+    let mut state = PlayerUiState::default();
+    assert!(!state.show_options);
+    state.chapters = vec![ChapterUi {
+        start_secs: 0.0,
+        title: "Opening".to_string(),
+    }];
+
+    state.toggle_options();
+    assert!(state.show_options);
+    assert!(!state.show_chapters);
+
+    state.toggle_chapter_list();
+    assert!(state.show_chapters);
+    assert!(!state.show_options);
+
+    state.toggle_options();
+    assert!(state.show_options);
+    assert!(!state.show_chapters);
+
+    state.toggle_options();
+    assert!(!state.show_options);
+    assert!(!state.show_chapters);
+}
+
+#[test]
 fn set_loop_marker_accepts_valid_and_rejects_invalid_ranges() {
     let mut state = PlayerUiState {
         position_secs: 15.0,
