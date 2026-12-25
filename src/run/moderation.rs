@@ -191,7 +191,7 @@ pub(super) fn moderation_detail_for_texts(titles: &[String], sources: &[String])
     }
     None
 }
-pub(super) fn ensure_target_allowed(cli: &Cli, target: &str) -> Result<()> {
+pub(crate) fn ensure_target_allowed(cli: &Cli, target: &str) -> Result<()> {
     if crate::moderation::effective_allow_adult(cli.allow_adult) {
         return Ok(());
     }

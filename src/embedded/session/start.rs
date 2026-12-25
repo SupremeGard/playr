@@ -1,3 +1,5 @@
+#[cfg(any(feature = "frontend-api", test))]
+pub(super) mod download;
 mod helpers;
 #[cfg(test)]
 mod loopback_tests;

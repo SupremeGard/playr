@@ -4,7 +4,7 @@ use std::sync::Arc;
 use crate::embedded::pick::TorrentFile;
 use crate::error::{Error, Result};
 
-use super::helpers::await_metadata;
+use super::helpers::await_metadata_cancellable;
 use super::selection::TorrentDescription;
 use super::setup::{SetupInput, torrent_rate_limits};
 
@@ -22,7 +22,15 @@ pub(super) async fn probe_torrent(
     session: &Arc<librqbit::Session>,
     input: &SetupInput<'_>,
 ) -> Result<librqbit::ListOnlyResponse> {
-    let response = await_metadata(
+    probe_torrent_with_cancel(session, input, || false).await
+}
+
+pub(super) async fn probe_torrent_with_cancel(
+    session: &Arc<librqbit::Session>,
+    input: &SetupInput<'_>,
+    is_cancelled: impl Fn() -> bool,
+) -> Result<librqbit::ListOnlyResponse> {
+    let response = await_metadata_cancellable(
         input.metadata_deadline,
         session.add_torrent(
             librqbit::AddTorrent::from_url(input.magnet.clone()),
@@ -34,6 +42,7 @@ pub(super) async fn probe_torrent(
         |e| Error::TorrentFailed {
             detail: format!("could not add torrent: {e:#}"),
         },
+        is_cancelled,
     )
     .await?;
     match response {

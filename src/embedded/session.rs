@@ -26,6 +26,11 @@ mod start;
 use super::range::RangeServer;
 #[cfg(feature = "embedded-torrent")]
 use super::vpn::VpnWatch;
+#[cfg(all(feature = "embedded-torrent", any(feature = "frontend-api", test)))]
+pub(crate) use start::download::{
+    DownloadSetup, DownloadSetupOptions, create_download_runtime, create_download_session,
+    prepare_download,
+};
 #[cfg(feature = "embedded-torrent")]
 use start::start_embedded;
 
@@ -77,7 +82,7 @@ fn restrict_dir_perms(dir: &std::path::Path) {
 }
 
 #[cfg(feature = "embedded-torrent")]
-fn stop_torrent_session(handle: &tokio::runtime::Handle, session: &librqbit::Session) {
+pub(crate) fn stop_torrent_session(handle: &tokio::runtime::Handle, session: &librqbit::Session) {
     session.cancellation_token().cancel();
     std::thread::scope(|scope| {
         let _ = scope.spawn(|| {

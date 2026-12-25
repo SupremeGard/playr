@@ -26,6 +26,11 @@ mod serve;
 mod setup;
 mod temp;
 
+#[cfg(any(feature = "frontend-api", test))]
+pub(crate) use moderation::ensure_target_allowed;
+#[cfg(any(feature = "frontend-api", test))]
+pub(crate) use setup::{build_ytdlp, ensure_ytdlp, heal_outdated};
+
 /// Entry point used by `main`: run the parsed command line.
 ///
 /// # Errors

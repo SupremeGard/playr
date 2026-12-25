@@ -103,18 +103,46 @@ pub(super) async fn await_metadata<T, E>(
     future: impl std::future::Future<Output = std::result::Result<T, E>>,
     map_error: impl FnOnce(E) -> Error,
 ) -> Result<T> {
-    if std::time::Instant::now() >= deadline {
-        return Err(Error::TorrentMetadataTimeout);
+    await_metadata_cancellable(deadline, future, map_error, || false).await
+}
+
+pub(super) async fn await_metadata_cancellable<T, E>(
+    deadline: std::time::Instant,
+    future: impl std::future::Future<Output = std::result::Result<T, E>>,
+    map_error: impl FnOnce(E) -> Error,
+    is_cancelled: impl Fn() -> bool,
+) -> Result<T> {
+    if is_cancelled() {
+        return Err(cancelled_error());
     }
-    match tokio::time::timeout(
-        deadline.saturating_duration_since(std::time::Instant::now()),
-        future,
-    )
-    .await
-    {
-        Ok(Ok(value)) => Ok(value),
-        Ok(Err(error)) => Err(map_error(error)),
-        Err(_) => Err(Error::TorrentMetadataTimeout),
+    let mut future = std::pin::pin!(future);
+    loop {
+        if is_cancelled() {
+            return Err(cancelled_error());
+        }
+        let now = std::time::Instant::now();
+        if now >= deadline {
+            return Err(Error::TorrentMetadataTimeout);
+        }
+        let chunk = deadline
+            .saturating_duration_since(now)
+            .min(std::time::Duration::from_millis(25));
+        match tokio::time::timeout(chunk, future.as_mut()).await {
+            Ok(Ok(value)) => return Ok(value),
+            Ok(Err(error)) => {
+                if is_cancelled() {
+                    return Err(cancelled_error());
+                }
+                return Err(map_error(error));
+            }
+            Err(_) => {}
+        }
+    }
+}
+
+pub(super) fn cancelled_error() -> Error {
+    Error::TorrentFailed {
+        detail: "torrent download cancelled".to_string(),
     }
 }
 

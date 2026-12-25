@@ -57,7 +57,7 @@ pub(super) fn ytdlp_kind(resolved: &str, requested: &str) -> &'static str {
         "configured"
     }
 }
-pub(super) fn ensure_ytdlp(cli: &Cli, ytdlp: &mut YtDlp) -> Result<()> {
+pub(crate) fn ensure_ytdlp(cli: &Cli, ytdlp: &mut YtDlp) -> Result<()> {
     match ytdlp.ensure_installed() {
         Ok(()) => Ok(()),
         Err(error @ Error::YtDlpMissing) => {
@@ -88,7 +88,7 @@ pub(super) fn outdated_heal_allowed(cli: &Cli, ytdlp: &YtDlp) -> bool {
 pub(super) fn should_heal_outdated(cli: &Cli, ytdlp: &YtDlp, detail: &str) -> bool {
     crate::ytdlp::is_outdated(detail) && outdated_heal_allowed(cli, ytdlp)
 }
-pub(super) fn build_ytdlp(cli: &Cli) -> YtDlp {
+pub(crate) fn build_ytdlp(cli: &Cli) -> YtDlp {
     let mut args = cli.ytdlp_args.clone();
     if let Some(browser) = &cli.cookies {
         args.push("--cookies-from-browser".to_string());
@@ -126,7 +126,7 @@ pub(super) fn display_name(path: &std::path::Path) -> String {
     file
 }
 
-pub(super) fn heal_outdated(cli: &Cli, ytdlp: &mut YtDlp, detail: &str) -> Result<bool> {
+pub(crate) fn heal_outdated(cli: &Cli, ytdlp: &mut YtDlp, detail: &str) -> Result<bool> {
     if !should_heal_outdated(cli, ytdlp, detail) {
         return Ok(false);
     }

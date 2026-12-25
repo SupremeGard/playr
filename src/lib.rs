@@ -17,6 +17,8 @@ pub(crate) mod backup;
 pub(crate) mod content_filter;
 #[cfg(any(feature = "embedded-torrent", feature = "frontend-api", test))]
 pub(crate) mod disk_space;
+#[cfg(any(feature = "frontend-api", test))]
+pub(crate) mod download;
 pub(crate) mod embedded;
 pub(crate) mod engine;
 pub(crate) mod history;

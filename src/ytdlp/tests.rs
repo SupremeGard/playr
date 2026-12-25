@@ -540,3 +540,30 @@ fn ytdlp_commands_separate_option_like_targets_with_end_of_options() {
     }
     assert_target_after_separator(&ytdlp.stream_command(target, &spec), target);
 }
+
+#[test]
+fn download_command_requests_line_buffered_progress_and_final_path() {
+    let ytdlp = YtDlp::new("yt-dlp", Vec::new());
+    let spec = crate::media::FormatSpec::default();
+    let command = ytdlp.download_command(
+        "https://example.com/video",
+        &spec.merge(),
+        Path::new("/tmp"),
+    );
+    let args: Vec<String> = command
+        .get_args()
+        .map(|arg| arg.to_string_lossy().into_owned())
+        .collect();
+    assert!(
+        args.iter().any(|arg| arg == "--progress"),
+        "--print implies --quiet, so --progress is required for live progress: {args:?}"
+    );
+    assert!(
+        args.iter().any(|arg| arg == "--newline"),
+        "line buffering keeps progress readable over pipes: {args:?}"
+    );
+    assert!(
+        args.iter().any(|arg| arg == "after_move:filepath"),
+        "final output path must be printed: {args:?}"
+    );
+}

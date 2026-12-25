@@ -16,6 +16,16 @@ pub mod disk_space {
     pub use crate::disk_space::{ensure_space_for, required_bytes};
 }
 
+/// Core background download API for magnets and yt-dlp links.
+#[cfg(feature = "frontend-api")]
+pub mod download {
+    pub use crate::download::{
+        DownloadProgress, DownloadState, LinkDownloadHandle, LinkDownloadOptions,
+        TorrentDownloadHandle, TorrentDownloadOptions, VpnPolicy, start_link_download,
+        start_torrent_download,
+    };
+}
+
 /// Core embedded-torrent API.
 pub mod embedded {
     pub use crate::embedded::subtitle::subtitle_lang_tag;

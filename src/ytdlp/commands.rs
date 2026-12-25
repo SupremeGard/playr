@@ -259,12 +259,12 @@ impl YtDlp {
         command
     }
 
-    pub(super) fn download_command(&self, target: &str, selector: &str, dir: &Path) -> Command {
+    pub(crate) fn download_command(&self, target: &str, selector: &str, dir: &Path) -> Command {
         let template = dir.join("%(title)s [%(id)s].%(ext)s");
         let mut command = self.command(&["-f", selector, "-o"]);
         command
             .arg(&template)
-            .args(["--print", "after_move:filepath"])
+            .args(["--progress", "--newline", "--print", "after_move:filepath"])
             .arg("--")
             .arg(target);
         command

@@ -15,6 +15,8 @@ use crate::player::Player;
 use super::super::{
     EmbeddedSession, MagnetPlayOptions, restrict_dir_perms, session_dir, stop_torrent_session,
 };
+#[cfg(any(feature = "frontend-api", test))]
+use super::download::DownloadSetupOptions;
 #[cfg(test)]
 use super::helpers::test_server_setup_failure;
 use super::helpers::{await_metadata, cleanup_failed_setup, metadata_timeout};
@@ -62,6 +64,29 @@ impl<'a> SetupInput<'a> {
             sub_pick: opts.sub_pick,
             include_subtitles,
             allow_picker,
+            initial_peers: opts.initial_peers,
+            disable_dht: opts.disable_dht,
+            download_limit_bps: opts.download_limit_bps,
+            upload_limit_bps: opts.upload_limit_bps,
+        }
+    }
+
+    #[cfg(any(feature = "frontend-api", test))]
+    pub(super) fn new_download(opts: &DownloadSetupOptions<'a>) -> Self {
+        let magnet = opts.magnet.to_string();
+        let torrent_name = parse_magnet(&magnet).ok().and_then(|parsed| parsed.name);
+        Self {
+            magnet,
+            setup_dir: opts.output_dir.to_path_buf(),
+            torrent_name,
+            metadata_deadline: Instant::now() + metadata_timeout(),
+            season: opts.season,
+            episode: opts.episode,
+            file_hint: opts.file_hint,
+            sub_lang: None,
+            sub_pick: None,
+            include_subtitles: false,
+            allow_picker: false,
             initial_peers: opts.initial_peers,
             disable_dht: opts.disable_dht,
             download_limit_bps: opts.download_limit_bps,
@@ -167,13 +192,13 @@ pub(super) async fn setup_session(input: SetupInput<'_>) -> Result<SetupArtifact
     })
 }
 
-fn ensure_disk_space(setup_dir: &Path, media: &SelectedMedia) -> Result<()> {
+pub(super) fn ensure_disk_space(setup_dir: &Path, media: &SelectedMedia) -> Result<()> {
     let subtitle_len = media.subtitle.as_ref().map_or(0, |subtitle| subtitle.len);
     let required = crate::disk_space::required_bytes(media.chosen.len, subtitle_len);
     crate::disk_space::ensure_space_for(setup_dir, required)
 }
 
-async fn create_engine_session(
+pub(super) async fn create_engine_session(
     setup_dir: &Path,
     disable_dht: bool,
 ) -> Result<Arc<librqbit::Session>> {
