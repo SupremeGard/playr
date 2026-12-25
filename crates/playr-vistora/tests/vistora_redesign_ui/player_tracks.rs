@@ -2,14 +2,156 @@ use std::path::{Path, PathBuf};
 
 use gpui_kit::base::Root;
 use gpui_kit::test::TestWindowExt as _;
-use gpui_kit::{App, AppContext as _, Entity, Pixels, TestAppContext, Window, WindowHandle, px};
-use playr_vistora::test_api::VistoraView;
+use gpui_kit::{
+    App, AppContext as _, ElementId, Entity, Pixels, Role, TestAppContext, Window, WindowHandle, px,
+};
+use playr_vistora::test_api::{PlayerMenu, VistoraView};
 
-use super::assert_no_osd;
+use super::{assert_active_menu, assert_no_osd};
 use crate::player_fullscreen::{open_live_player_window_sized, show_full_chrome};
 use crate::support::{assert_id_absent, assert_id_visible, element_bounds, element_label};
 
 const TRACKS_PANEL_URL: &str = "https://example.com/player-tracks-panel.mp4";
+
+fn assert_loop_marker_state(window: &Window, a: bool, b: bool, clear_enabled: bool, context: &str) {
+    assert_eq!(
+        window.find("player-loop-set-a").checked(),
+        Some(a),
+        "{context}: loop A state"
+    );
+    assert_eq!(
+        window.find("player-loop-set-b").checked(),
+        Some(b),
+        "{context}: loop B state"
+    );
+    let clear_disabled = window.find("player-loop-clear").disabled();
+    if clear_enabled {
+        assert_ne!(clear_disabled, Some(true), "{context}: loop clear enabled");
+    } else {
+        assert_eq!(clear_disabled, Some(true), "{context}: loop clear disabled");
+    }
+}
+
+pub(super) fn assert_options_open(
+    window: &mut Window,
+    view: &Entity<VistoraView>,
+    cx: &mut App,
+    baseline_height: Pixels,
+    title: &str,
+) {
+    window.click("player-toggle-options", cx);
+    window.render_frame(cx);
+    assert_active_menu(view, cx, Some(PlayerMenu::Options), "options panel opens");
+    assert_player_menu_geometry(
+        window,
+        "player-options-panel",
+        baseline_height,
+        &format!("{title} options menu"),
+    );
+    for (id, reason) in [
+        ("player-options-panel", "options panel opens"),
+        ("player-options-close", "options menu close action"),
+        ("player-loop-set-a", "loop A appears in options"),
+        ("player-loop-set-b", "loop B appears in options"),
+        ("player-loop-clear", "loop clear appears in options"),
+    ] {
+        assert_id_visible(window, id, reason);
+    }
+    assert_eq!(
+        element_label(window, "player-options-close").as_deref(),
+        Some("Close playback options")
+    );
+    for (id, reason) in [
+        (
+            "player-sub-offset-earlier",
+            "subtitle controls moved to the tracks panel",
+        ),
+        (
+            "player-sub-offset-later",
+            "subtitle controls moved to the tracks panel",
+        ),
+        ("player-sub-size", "subtitle size moved to the tracks panel"),
+        (
+            "player-load-subtitle",
+            "subtitle picker moved to the tracks panel",
+        ),
+        (
+            "player-cycle-audio-track",
+            "audio track moved to the tracks panel",
+        ),
+        ("player-tracks-panel", "tracks panel stays closed"),
+    ] {
+        assert_id_absent(window, id, reason);
+    }
+    assert_eq!(
+        element_label(window, "player-loop-clear").as_deref(),
+        Some("Clear loop")
+    );
+    assert_eq!(
+        element_label(window, "player-loop-set-a").as_deref(),
+        Some("Set loop A")
+    );
+    assert_eq!(
+        element_label(window, "player-loop-set-b").as_deref(),
+        Some("Set loop B")
+    );
+    assert_loop_marker_state(window, false, false, false, "options just opened");
+    window.click("player-loop-set-a", cx);
+    window.render_frame(cx);
+    assert_eq!(
+        view.read(cx).player_state().loop_a,
+        Some(12.0),
+        "options panel loop A marks the current position"
+    );
+    assert_loop_marker_state(window, true, false, true, "after setting A");
+    assert_id_visible(
+        window,
+        "player-loop-status",
+        "loop status reflects marker A",
+    );
+    let status = element_label(window, "player-loop-status").unwrap_or_default();
+    assert!(
+        status.contains("A 0:12"),
+        "options panel loop status reflects marker A; got {status:?}"
+    );
+    let menu_height = element_bounds(window, "player-control-bar").size.height;
+    assert!(
+        menu_height <= baseline_height + px(18.),
+        "{title}: loop status keeps the slim control bar height; baseline={baseline_height:?} menu={menu_height:?}"
+    );
+}
+
+fn assert_menu_panel_identity(window: &Window, panel_id: &str, context: &str) {
+    let title = match panel_id {
+        "player-tracks-panel" => "Audio & subtitles",
+        "player-options-panel" => "Playback options",
+        "player-chapter-list" => "Chapters",
+        other => panic!("unknown player menu panel id {other}"),
+    };
+    let snapshot = window.find(ElementId::from(panel_id.to_owned()));
+    assert_eq!(
+        snapshot.role(),
+        Some(Role::Group),
+        "{context}: {panel_id} exposes the menu-strip group"
+    );
+    assert_eq!(
+        snapshot.label(),
+        Some(title),
+        "{context}: {panel_id} carries its visible title as the accessible name"
+    );
+}
+
+fn assert_chapter_rail_single_row(window: &Window, context: &str) {
+    let rail = element_bounds(window, "player-chapter-rail");
+    assert!(
+        rail.size.width > px(0.),
+        "{context}: chapter rail keeps layout width; rail={rail:?}"
+    );
+    assert!(
+        rail.size.height <= px(28.),
+        "{context}: chapter rail stays one row without vertical growth; rail={rail:?}"
+    );
+}
 
 pub(super) fn assert_player_menu_geometry(
     window: &Window,
@@ -21,6 +163,7 @@ pub(super) fn assert_player_menu_geometry(
     let panel = element_bounds(window, panel_id);
     let bar = element_bounds(window, "player-control-bar");
     let card = element_bounds(window, "player-control-pill");
+    assert_menu_panel_identity(window, panel_id, context);
     assert_id_absent(
         window,
         "player-seek-bar",
@@ -28,7 +171,7 @@ pub(super) fn assert_player_menu_geometry(
     );
     let height_delta = bar.size.height - baseline_height;
     assert!(
-        height_delta.abs() <= px(16.),
+        height_delta.abs() <= px(18.),
         "{context}: {panel_id} keeps the control bar near baseline; delta={height_delta:?} bar={bar:?} baseline={baseline_height:?}"
     );
     let width = panel.size.width.as_f32();
@@ -37,9 +180,12 @@ pub(super) fn assert_player_menu_geometry(
         "{context}: {panel_id} fits the control bar width; panel={panel:?} bar={bar:?}"
     );
     assert!(
-        panel.size.height <= px(44.),
-        "{context}: {panel_id} stays a slim one-row strip; panel={panel:?}"
+        panel.size.height >= px(36.) && panel.size.height <= px(44.),
+        "{context}: {panel_id} stays a compact one-row menu strip; panel={panel:?}"
     );
+    if panel_id == "player-chapter-list" {
+        assert_chapter_rail_single_row(window, context);
+    }
     assert!(
         panel.left() >= card.left() - px(1.)
             && panel.right() <= card.right() + px(1.)
@@ -68,6 +214,7 @@ pub(super) fn assert_compact_menu_fits(window: &Window, panel_id: &str, context:
     let panel = element_bounds(window, panel_id);
     let bar = element_bounds(window, "player-control-bar");
     let card = element_bounds(window, "player-control-pill");
+    assert_menu_panel_identity(window, panel_id, context);
     assert_id_absent(
         window,
         "player-seek-bar",
@@ -81,6 +228,9 @@ pub(super) fn assert_compact_menu_fits(window: &Window, panel_id: &str, context:
         panel.size.height <= px(140.),
         "{context}: wrapped {panel_id} stays compact; panel={panel:?}"
     );
+    if panel_id == "player-chapter-list" {
+        assert_chapter_rail_single_row(window, context);
+    }
     assert!(
         panel.left() >= card.left() - px(1.)
             && panel.right() <= card.right() + px(1.)
@@ -162,8 +312,9 @@ pub(super) fn assert_escape_dismisses_menu_before_fullscreen(
     );
     window.click("player-toggle-options", cx);
     window.render_frame(cx);
-    assert!(
-        view.read(cx).player_state().show_options,
+    assert_eq!(
+        view.read(cx).player_state().active_menu,
+        Some(PlayerMenu::Options),
         "{title}: options menu opens in fullscreen"
     );
     assert_id_visible(
@@ -178,8 +329,9 @@ pub(super) fn assert_escape_dismisses_menu_before_fullscreen(
     );
     window.press("escape", cx);
     window.render_frame(cx);
-    assert!(
-        !view.read(cx).player_state().show_options,
+    assert_eq!(
+        view.read(cx).player_state().active_menu,
+        None,
         "{title}: Escape dismisses the open menu before leaving fullscreen"
     );
     assert_id_absent(
@@ -212,10 +364,10 @@ pub(super) fn assert_tracks_panel(
     window.click("player-toggle-tracks", cx);
     window.render_frame(cx);
     let state = view.read(cx).player_state().clone();
-    assert!(state.show_tracks, "tracks panel opens");
-    assert!(
-        !state.show_options,
-        "opening tracks closes the options panel"
+    assert_eq!(
+        state.active_menu,
+        Some(PlayerMenu::Tracks),
+        "tracks panel opens"
     );
     assert_eq!(
         window.find("player-toggle-tracks").checked(),
@@ -253,6 +405,11 @@ pub(super) fn assert_tracks_panel(
 
     window.click("player-toggle-tracks", cx);
     window.render_frame(cx);
+    assert_eq!(
+        view.read(cx).player_state().active_menu,
+        None,
+        "closed tracks panel clears the active menu"
+    );
     assert_id_absent(window, "player-tracks-panel", "tracks panel closes");
     assert_id_visible(
         window,
@@ -298,6 +455,11 @@ fn assert_tracks_subtitle_controls(window: &mut Window, view: &Entity<VistoraVie
         element_label(window, "player-load-subtitle").as_deref(),
         Some("Load subtitle file")
     );
+    assert_eq!(
+        window.find("player-toggle-subtitles").checked(),
+        Some(true),
+        "enabled subtitles show the subtitle toggle as on"
+    );
     window.click("player-toggle-subtitles", cx);
     window.render_frame(cx);
     assert!(
@@ -308,6 +470,11 @@ fn assert_tracks_subtitle_controls(window: &mut Window, view: &Entity<VistoraVie
         element_label(window, "player-toggle-subtitles").as_deref(),
         Some("Subtitles off")
     );
+    assert_eq!(
+        window.find("player-toggle-subtitles").checked(),
+        Some(false),
+        "disabled subtitles show the subtitle toggle as off"
+    );
     window.click("player-toggle-subtitles", cx);
     window.click("player-sub-offset-later", cx);
     window.click("player-sub-size", cx);
@@ -316,6 +483,11 @@ fn assert_tracks_subtitle_controls(window: &mut Window, view: &Entity<VistoraVie
     assert!(state.subtitles_enabled);
     assert_eq!(state.subtitle_offset_secs, 0.5);
     assert_eq!(state.subtitle_size_percent, 125);
+    assert_eq!(
+        window.find("player-toggle-subtitles").checked(),
+        Some(true),
+        "re-enabled subtitles show the subtitle toggle as on"
+    );
 }
 
 fn assert_tracks_audio_section(window: &mut Window, view: &Entity<VistoraView>, cx: &mut App) {
@@ -493,6 +665,11 @@ fn assert_loaded_subtitle_ui(cx: &mut TestAppContext, handle: WindowHandle<Root>
         assert_eq!(
             element_label(window, "player-toggle-subtitles").as_deref(),
             Some("Subtitles on")
+        );
+        assert_eq!(
+            window.find("player-toggle-subtitles").checked(),
+            Some(true),
+            "loaded subtitle track enables the subtitle toggle"
         );
         assert_id_absent(
             window,

@@ -62,11 +62,6 @@ pub(crate) enum PlayerCommand {
     /// rest of the countdown. Only valid while a countdown is armed
     /// for the current session generation.
     PlayUpNextNow,
-    /// Toggle the chapter list row: only meaningful
-    /// when the shell probed chapters for this play (local/remuxed
-    /// files); with no chapters the shell ignores it and no chapter
-    /// UI is ever shown. Opening the chapter list closes the options
-    /// panel.
     ToggleChapterList,
     ToggleOptions,
     ToggleTracks,
@@ -131,10 +126,21 @@ pub struct ChapterUi {
     pub title: String,
 }
 
+/// Which in-card menu strip replaces the seek bar in the control card.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PlayerMenu {
+    /// Audio track selection, subtitle controls, and subtitle file picker.
+    Tracks,
+    /// A–B loop controls and their current state.
+    Options,
+    /// Probed chapter navigation rail.
+    Chapters,
+}
+
 /// Render state for the embedded player.
 #[expect(
     clippy::struct_excessive_bools,
-    reason = "independent transport/UI flags (can_embed/external_allowed, playing, muted, buffering, subtitle available+enabled, has_next/prev_episode, show_chapters/show_options/show_tracks), not a state machine"
+    reason = "independent transport/UI flags (can_embed/external_allowed, playing, muted, buffering, subtitle available+enabled, has_next/prev_episode), not a state machine"
 )]
 #[derive(Clone, Debug, PartialEq)]
 pub struct PlayerUiState {
@@ -213,20 +219,12 @@ pub struct PlayerUiState {
     /// Probed chapters for this play, sorted by start;
     /// empty unless `ffprobe` reported chapters for a local (or
     /// locally remuxed) file. Drives seek-bar ticks, the chapter
-    /// prev/next buttons, and the chapter list.
+    /// prev/next buttons, and the chapter strip.
     pub chapters: Vec<ChapterUi>,
-    /// Whether the chapter list panel is shown.
-    /// Session-only view state, reset with every new session; mutually
-    /// exclusive with `show_options` and `show_tracks`.
-    pub show_chapters: bool,
-    /// Whether the compact playback options panel (A–B loop) is shown.
-    /// Session-only view state, reset with every new session; mutually
-    /// exclusive with `show_chapters` and `show_tracks`.
-    pub show_options: bool,
-    /// Whether the Audio & subtitles panel is shown. Session-only view
-    /// state, reset with every new session; mutually exclusive with
-    /// `show_chapters` and `show_options`.
-    pub show_tracks: bool,
+    /// Which in-card menu strip is open, if any. Session-only view
+    /// state, reset with every new session; the enum keeps at most
+    /// one strip open.
+    pub active_menu: Option<PlayerMenu>,
     /// A–B loop start in seconds, `None` when unset.
     /// Pure player-side state: the bridge repeats `loop_a..loop_b`
     /// on `timeupdate`; markers never persist across sessions.
@@ -271,9 +269,7 @@ impl PlayerUiState {
             episode_label: None,
             up_next: None,
             chapters: Vec::new(),
-            show_chapters: false,
-            show_options: false,
-            show_tracks: false,
+            active_menu: None,
             loop_a: None,
             loop_b: None,
             seek_drag: None,
@@ -318,36 +314,35 @@ impl PlayerUiState {
         self.muted = !self.muted;
     }
 
-    /// Toggle the chapter list, only when chapters exist; opening it
-    /// closes the options and tracks panels.
-    pub const fn toggle_chapter_list(&mut self) {
-        if !self.chapters.is_empty() {
-            self.show_chapters = !self.show_chapters;
-            if self.show_chapters {
-                self.show_options = false;
-                self.show_tracks = false;
-            }
-        }
+    /// Whether `menu` is the open in-card menu strip.
+    #[must_use]
+    pub const fn is_menu_open(&self, menu: PlayerMenu) -> bool {
+        matches!(
+            (self.active_menu, menu),
+            (Some(PlayerMenu::Tracks), PlayerMenu::Tracks)
+                | (Some(PlayerMenu::Options), PlayerMenu::Options)
+                | (Some(PlayerMenu::Chapters), PlayerMenu::Chapters)
+        )
     }
 
-    /// Toggle the options panel; opening it closes the chapter list
-    /// and tracks panel.
-    pub const fn toggle_options(&mut self) {
-        self.show_options = !self.show_options;
-        if self.show_options {
-            self.show_chapters = false;
-            self.show_tracks = false;
+    /// Toggle `menu`; switches from any other open strip, closes when
+    /// already open, and is a no-op for an empty chapter list.
+    pub const fn toggle_menu(&mut self, menu: PlayerMenu) {
+        if matches!(menu, PlayerMenu::Chapters) && self.chapters.is_empty() {
+            return;
         }
+        self.active_menu = if self.is_menu_open(menu) {
+            None
+        } else {
+            Some(menu)
+        };
     }
 
-    /// Toggle the Audio & subtitles panel; opening it closes the
-    /// options and chapter panels.
-    pub const fn toggle_tracks(&mut self) {
-        self.show_tracks = !self.show_tracks;
-        if self.show_tracks {
-            self.show_options = false;
-            self.show_chapters = false;
-        }
+    /// Close any open menu strip and report whether one was open.
+    pub const fn close_menus(&mut self) -> bool {
+        let was_open = self.active_menu.is_some();
+        self.active_menu = None;
+        was_open
     }
 
     /// Set loop marker A (`is_b == false`) or B at the current

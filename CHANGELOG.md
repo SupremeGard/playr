@@ -366,9 +366,12 @@ API breaks explicitly.
   that converts SRT/VTT/ASS/SSA/SUB files to WebVTT and attaches them to the
   playing video without restarting it; the Playback options strip holds A-B
   loop markers, and the chapter list is its own horizontally scrolling chip
-  strip. The strips replace the seek row inside the control card without
-  opening giant vertical panels, extra popup windows, or resizing the video.
-  Local playback also
+  strip. The strips are rounded inset surfaces with amber icon badges,
+  semibold titles, dividers, icon-led actions, and explicit selected states.
+  They replace the seek row inside the control card without opening giant
+  vertical panels, extra popup windows, or resizing the video; a typed
+  `PlayerMenu` state and dedicated `player_menus.rs` module keep only the
+  active strip rendered. Local playback also
   auto-discovers same-stem sidecars and subtitle files in sibling `Subs/` and
   `Subtitles/` folders. Embedded subtitles lift above the visible control
   card and return to the video edge when chrome hides. The mini player uses

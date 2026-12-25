@@ -10,7 +10,9 @@ use super::super::app_helpers::{
 use super::super::navigation::Page;
 use super::super::player_backend::PlayerLoopAction;
 use super::super::player_shell::{ChromePhase, HoldClick, HoldInput};
-use super::super::state::player_ui_state::{PlayerCommand, SeekDragEvent, display_fraction};
+use super::super::state::player_ui_state::{
+    PlayerCommand, PlayerMenu, SeekDragEvent, display_fraction,
+};
 
 enum TransportCommand {
     TogglePlay,
@@ -205,13 +207,9 @@ impl VistoraView {
     }
 
     fn close_player_menus(&mut self, cx: &mut Context<Self>) -> bool {
-        let ui = &mut self.player_ctl.ui;
-        if !(ui.show_tracks || ui.show_options || ui.show_chapters) {
+        if !self.player_ctl.ui.close_menus() {
             return false;
         }
-        ui.show_tracks = false;
-        ui.show_options = false;
-        ui.show_chapters = false;
         cx.notify();
         true
     }
@@ -381,13 +379,13 @@ impl VistoraView {
                 }
             }
             PrefsCommand::ToggleChapterList => {
-                self.player_ctl.ui.toggle_chapter_list();
+                self.player_ctl.ui.toggle_menu(PlayerMenu::Chapters);
             }
             PrefsCommand::ToggleOptions => {
-                self.player_ctl.ui.toggle_options();
+                self.player_ctl.ui.toggle_menu(PlayerMenu::Options);
             }
             PrefsCommand::ToggleTracks => {
-                self.player_ctl.ui.toggle_tracks();
+                self.player_ctl.ui.toggle_menu(PlayerMenu::Tracks);
             }
             PrefsCommand::SetLoopA | PrefsCommand::SetLoopB => {
                 let is_b = matches!(command, PrefsCommand::SetLoopB);

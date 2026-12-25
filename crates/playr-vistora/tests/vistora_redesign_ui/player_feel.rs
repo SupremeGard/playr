@@ -6,7 +6,7 @@ use gpui_kit::{
     App, AppContext as _, Entity, InputEvent as _, Modifiers, MouseButton, MouseDownEvent,
     MouseUpEvent, Pixels, Point, TestAppContext, Window, point, px,
 };
-use playr_vistora::test_api::VistoraView;
+use playr_vistora::test_api::{PlayerMenu, VistoraView};
 
 use super::player_fullscreen::{hide_chrome, open_live_player_window_sized, show_full_chrome};
 use super::support::{
@@ -72,6 +72,20 @@ fn assert_speed_button(window: &Window, label: &str, active: bool, context: &str
     assert_no_osd(window);
 }
 
+fn assert_checked(window: &Window, id: &'static str, checked: bool, context: &str) {
+    assert_eq!(window.find(id).checked(), Some(checked), "{context}");
+}
+
+fn assert_active_menu(
+    view: &Entity<VistoraView>,
+    cx: &App,
+    expected: Option<PlayerMenu>,
+    context: &str,
+) {
+    let active = view.read(cx).player_state().active_menu;
+    assert_eq!(active, expected, "{context}");
+}
+
 fn assert_menu_dismissal(
     window: &mut Window,
     view: &Entity<VistoraView>,
@@ -80,42 +94,41 @@ fn assert_menu_dismissal(
 ) {
     window.click("player-toggle-tracks", cx);
     window.render_frame(cx);
-    assert!(
-        view.read(cx).player_state().show_tracks,
-        "{title}: tracks menu opens before Escape"
+    assert_active_menu(
+        view,
+        cx,
+        Some(PlayerMenu::Tracks),
+        "tracks open before Escape",
     );
     assert_id_visible(window, "player-tracks-panel", "tracks menu before Escape");
     window.press("escape", cx);
     window.render_frame(cx);
-    assert!(
-        !view.read(cx).player_state().show_tracks,
-        "{title}: Escape closes the tracks menu"
-    );
+    assert_active_menu(view, cx, None, "Escape closes the tracks menu");
     assert_id_absent(
         window,
         "player-tracks-panel",
         "Escape hides the tracks menu",
     );
     assert_id_visible(window, "player-seek-bar", "Escape restores the seek bar");
-    assert_eq!(
-        window.find("player-toggle-tracks").checked(),
-        Some(false),
-        "{title}: Escape clears the tracks toggle highlight"
+    assert_checked(
+        window,
+        "player-toggle-tracks",
+        false,
+        "Escape clears tracks toggle",
     );
 
     window.click("player-toggle-options", cx);
     window.render_frame(cx);
-    assert!(
-        view.read(cx).player_state().show_options,
-        "{title}: options menu opens before close"
+    assert_active_menu(
+        view,
+        cx,
+        Some(PlayerMenu::Options),
+        "options open before close",
     );
     assert_id_visible(window, "player-options-panel", "options menu before close");
     window.click("player-options-close", cx);
     window.render_frame(cx);
-    assert!(
-        !view.read(cx).player_state().show_options,
-        "{title}: close button closes the options menu"
-    );
+    assert_active_menu(view, cx, None, "close button closes the options menu");
     assert_id_absent(
         window,
         "player-options-panel",
@@ -134,17 +147,16 @@ fn assert_menu_dismissal(
 
     window.click("player-toggle-chapters", cx);
     window.render_frame(cx);
-    assert!(
-        view.read(cx).player_state().show_chapters,
-        "{title}: chapters menu opens before close"
+    assert_active_menu(
+        view,
+        cx,
+        Some(PlayerMenu::Chapters),
+        "chapters open before close",
     );
     assert_id_visible(window, "player-chapter-list", "chapters menu before close");
     window.click("player-chapters-close", cx);
     window.render_frame(cx);
-    assert!(
-        !view.read(cx).player_state().show_chapters,
-        "{title}: chapters close button closes the chapters menu"
-    );
+    assert_active_menu(view, cx, None, "chapters close closes the chapters menu");
     assert_id_absent(
         window,
         "player-chapter-list",
@@ -176,7 +188,7 @@ fn options_panel_flow(
         show_full_chrome(window, &view, cx, (1., 1.), &format!("{title} full chrome"));
         let baseline_height = element_bounds(window, "player-control-bar").size.height;
         assert_options_closed(window, &view, cx);
-        assert_options_open(window, &view, cx, baseline_height, title);
+        player_tracks::assert_options_open(window, &view, cx, baseline_height, title);
         player_tracks::assert_tracks_panel(window, &view, cx, baseline_height, title);
         assert_panels_exclusive(window, &view, cx, baseline_height, title);
         assert_menu_dismissal(window, &view, cx, title);
@@ -213,10 +225,7 @@ fn assert_options_closed(window: &Window, view: &Entity<VistoraView>, cx: &mut A
         "seek bar visible while every control menu is closed",
     );
     assert_no_osd(window);
-    let state = view.read(cx).player_state().clone();
-    assert!(!state.show_options);
-    assert!(!state.show_tracks);
-    assert!(!state.show_chapters);
+    assert_active_menu(view, cx, None, "every menu starts closed");
     for (id, reason) in [
         ("player-options-panel", "options panel starts closed"),
         ("player-tracks-panel", "tracks panel starts closed"),
@@ -273,98 +282,6 @@ fn assert_options_closed(window: &Window, view: &Entity<VistoraView>, cx: &mut A
     }
 }
 
-fn assert_options_open(
-    window: &mut Window,
-    view: &Entity<VistoraView>,
-    cx: &mut App,
-    baseline_height: Pixels,
-    title: &str,
-) {
-    window.click("player-toggle-options", cx);
-    window.render_frame(cx);
-    let state = view.read(cx).player_state().clone();
-    assert!(state.show_options, "options panel opens");
-    assert!(
-        !state.show_tracks,
-        "opening options closes the tracks panel"
-    );
-    player_tracks::assert_player_menu_geometry(
-        window,
-        "player-options-panel",
-        baseline_height,
-        &format!("{title} options menu"),
-    );
-    for (id, reason) in [
-        ("player-options-panel", "options panel opens"),
-        ("player-options-close", "options menu close action"),
-        ("player-loop-set-a", "loop A appears in options"),
-        ("player-loop-set-b", "loop B appears in options"),
-        ("player-loop-clear", "loop clear appears in options"),
-    ] {
-        assert_id_visible(window, id, reason);
-    }
-    assert_eq!(
-        element_label(window, "player-options-close").as_deref(),
-        Some("Close playback options")
-    );
-    for (id, reason) in [
-        (
-            "player-sub-offset-earlier",
-            "subtitle controls moved to the tracks panel",
-        ),
-        (
-            "player-sub-offset-later",
-            "subtitle controls moved to the tracks panel",
-        ),
-        ("player-sub-size", "subtitle size moved to the tracks panel"),
-        (
-            "player-load-subtitle",
-            "subtitle picker moved to the tracks panel",
-        ),
-        (
-            "player-cycle-audio-track",
-            "audio track moved to the tracks panel",
-        ),
-        ("player-tracks-panel", "tracks panel stays closed"),
-    ] {
-        assert_id_absent(window, id, reason);
-    }
-    assert_eq!(
-        element_label(window, "player-loop-clear").as_deref(),
-        Some("Clear loop")
-    );
-    assert_eq!(
-        element_label(window, "player-loop-set-a").as_deref(),
-        Some("Set loop A")
-    );
-    assert_eq!(
-        element_label(window, "player-loop-set-b").as_deref(),
-        Some("Set loop B")
-    );
-    window.click("player-loop-set-a", cx);
-    window.render_frame(cx);
-    assert_eq!(
-        view.read(cx).player_state().loop_a,
-        Some(12.0),
-        "options panel loop A marks the current position"
-    );
-    assert_id_visible(
-        window,
-        "player-loop-status",
-        "loop status reflects marker A",
-    );
-    let status = element_label(window, "player-loop-status").unwrap_or_default();
-    assert!(
-        status.contains("A 0:12"),
-        "options panel loop status reflects marker A; got {status:?}"
-    );
-    let menu_height = element_bounds(window, "player-control-bar").size.height;
-    assert!(
-        menu_height <= baseline_height + px(16.),
-        "{title}: loop status keeps the slim control bar height; baseline={baseline_height:?} menu={menu_height:?}"
-    );
-}
-
 fn assert_chapters_menu_open(
     window: &mut Window,
     view: &Entity<VistoraView>,
@@ -374,10 +291,7 @@ fn assert_chapters_menu_open(
 ) {
     window.click("player-toggle-chapters", cx);
     window.render_frame(cx);
-    let state = view.read(cx).player_state().clone();
-    assert!(state.show_chapters, "chapter panel opens");
-    assert!(!state.show_options, "opening chapters closes options");
-    assert!(!state.show_tracks, "opening chapters closes tracks");
+    assert_active_menu(view, cx, Some(PlayerMenu::Chapters), "chapter panel opens");
     player_tracks::assert_player_menu_geometry(
         window,
         "player-chapter-list",
@@ -396,6 +310,18 @@ fn assert_chapters_menu_open(
     ] {
         assert_id_visible(window, id, reason);
     }
+    assert_checked(
+        window,
+        "player-chapter-0",
+        true,
+        "current chapter chip is selected",
+    );
+    assert_checked(
+        window,
+        "player-chapter-1",
+        false,
+        "later chapter chip is unselected",
+    );
     for (id, reason) in [
         (
             "player-tracks-panel",
@@ -448,9 +374,12 @@ fn assert_menu_switching(
 ) {
     window.click("player-toggle-tracks", cx);
     window.render_frame(cx);
-    let state = view.read(cx).player_state().clone();
-    assert!(state.show_tracks, "tracks panel opens from chapters");
-    assert!(!state.show_chapters, "opening tracks closes chapters");
+    assert_active_menu(
+        view,
+        cx,
+        Some(PlayerMenu::Tracks),
+        "tracks panel opens from chapters",
+    );
     assert_id_visible(window, "player-tracks-panel", "tracks panel visible");
     player_tracks::assert_player_menu_geometry(
         window,
@@ -466,9 +395,7 @@ fn assert_menu_switching(
 
     window.click("player-toggle-chapters", cx);
     window.render_frame(cx);
-    let state = view.read(cx).player_state().clone();
-    assert!(state.show_chapters, "chapters reopen");
-    assert!(!state.show_tracks, "opening chapters closes tracks");
+    assert_active_menu(view, cx, Some(PlayerMenu::Chapters), "chapters reopen");
     assert_id_absent(
         window,
         "player-tracks-panel",
@@ -483,10 +410,7 @@ fn assert_menu_switching(
 
     window.click("player-toggle-options", cx);
     window.render_frame(cx);
-    let state = view.read(cx).player_state().clone();
-    assert!(state.show_options, "options panel reopens");
-    assert!(!state.show_chapters, "opening options closes chapters");
-    assert!(!state.show_tracks);
+    assert_active_menu(view, cx, Some(PlayerMenu::Options), "options panel reopens");
     assert_id_visible(
         window,
         "player-options-panel",
@@ -505,6 +429,7 @@ fn assert_menu_switching(
     );
     window.click("player-toggle-options", cx);
     window.render_frame(cx);
+    assert_active_menu(view, cx, None, "toggling options again closes it");
     assert_id_absent(window, "player-options-panel", "options panel closes");
     assert_id_absent(
         window,

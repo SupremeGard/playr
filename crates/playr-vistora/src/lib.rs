@@ -56,7 +56,7 @@ pub mod test_api {
     pub use super::app::VistoraView;
     pub use super::navigation::{Page, bind_keys};
     pub use super::services::profile_service::{self, Avatar};
-    pub use super::state::player_ui_state::PlayerUiState;
+    pub use super::state::player_ui_state::{PlayerMenu, PlayerUiState};
     pub use super::state::search_state::SearchState;
 
     /// Theme tokens/installer for the UI test. A wrapper module

@@ -11,9 +11,9 @@ use gpui_kit::{
 };
 
 use crate::state::player_ui_state::{
-    OPEN_EXTERNAL_PLAYER_LABEL, PlayerCommand, PlayerUiState, SEEK_BACK_LABEL, SEEK_FORWARD_LABEL,
-    clamp_speed, clamp_volume, display_position_secs, duration_known, format_clock,
-    format_speed_label, play_pause_label, seek_controls_enabled,
+    OPEN_EXTERNAL_PLAYER_LABEL, PlayerCommand, PlayerMenu, PlayerUiState, SEEK_BACK_LABEL,
+    SEEK_FORWARD_LABEL, clamp_speed, clamp_volume, display_position_secs, duration_known,
+    format_clock, format_speed_label, play_pause_label, seek_controls_enabled,
 };
 
 use crate::pages::player::{PlayerControlDensity, PlayerHandler};
@@ -307,7 +307,7 @@ pub(crate) fn episodes_icon_button(
 }
 
 fn tracks_toggle_button(state: &PlayerUiState, on_command: &PlayerHandler) -> Button {
-    let open = state.show_tracks;
+    let open = state.is_menu_open(PlayerMenu::Tracks);
     let handler = on_command.clone();
     Button::new("player-toggle-tracks")
         .ghost()
@@ -323,7 +323,7 @@ fn tracks_toggle_button(state: &PlayerUiState, on_command: &PlayerHandler) -> Bu
 }
 
 fn options_toggle_button(state: &PlayerUiState, on_command: &PlayerHandler) -> Button {
-    let open = state.show_options;
+    let open = state.is_menu_open(PlayerMenu::Options);
     let handler = on_command.clone();
     Button::new("player-toggle-options")
         .ghost()
@@ -339,7 +339,7 @@ fn options_toggle_button(state: &PlayerUiState, on_command: &PlayerHandler) -> B
 }
 
 fn chapters_toggle_button(state: &PlayerUiState, on_command: &PlayerHandler) -> Button {
-    let open = state.show_chapters;
+    let open = state.is_menu_open(PlayerMenu::Chapters);
     let handler = on_command.clone();
     Button::new("player-toggle-chapters")
         .ghost()

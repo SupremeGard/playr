@@ -1572,12 +1572,19 @@ slot on Player and mini-player; its texture is removed when the entity drops.
   exclusive slim horizontal menu strips rendered inside the control card,
   replacing the seek row while open. They stay on the base GPUI window's
   existing bottom control surface: no extra native popup window, no deferred
-  overlay surface, and no compositor blur. Desktop keeps each strip on one
-  compact row (`min_h` 1.75rem, wrapping only on narrow widths); the control
-  bar height changes by at most a few pixels, and the video surface stays
-  clipped at the same bar boundary. Closing a menu uses its close button, its
-  trigger toggle, switching to another menu, or Escape (which dismisses the
-  menu before up-next or fullscreen). Reset on a new session.
+  overlay surface, and no compositor blur. `PlayerUiState::active_menu:
+  Option<PlayerMenu>` (`Tracks | Options | Chapters`) makes the
+  single-open-menu invariant structural; `is_menu_open`, `toggle_menu`, and
+  `close_menus` replace three synchronized booleans, and only the active strip
+  is constructed in `pages/player_menus.rs`. Each strip is a rounded inset
+  surface with an amber icon badge, a semibold title ("Audio & subtitles",
+  "Playback options", or "Chapters"), dividers, icon-led actions, and explicit
+  selected states. Desktop keeps each strip on one compact row (about
+  38-40px; `+16..18px` over the 112px bar), wrapping only on narrow widths;
+  the video surface stays clipped at the same bar boundary. Closing a menu uses
+  its close button, its trigger toggle, switching to another menu, or Escape
+  (which dismisses the menu before up-next or fullscreen). Reset on a new
+  session.
 - The video area fills the full player page (windowed: below the title bar;
   fullscreen: the full viewport) using the theme `background` token (there is
   no black token, so the buffering label keeps contrast in both themes). The

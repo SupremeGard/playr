@@ -26,5 +26,5 @@ pub(crate) use seek::{
     display_position_secs, duration_known, format_clock, percent_seek_target, reduce_seek_drag,
     seek_controls_enabled, seek_fraction, seek_preview_text, volume_after_step,
 };
-pub use state::{ChapterUi, PlayerUiState, UpNextCard};
+pub use state::{ChapterUi, PlayerMenu, PlayerUiState, UpNextCard};
 pub(crate) use state::{PlayerCommand, up_next_label};

@@ -158,64 +158,88 @@ fn toggle_mute_flips_muted() {
 }
 
 #[test]
-fn toggle_chapter_list_is_noop_without_chapters_and_flips_with_them() {
-    use super::ChapterUi;
+fn toggle_menu_chapter_guard_and_toggle_behavior() {
+    use super::{ChapterUi, PlayerMenu};
     let mut state = PlayerUiState::default();
-    state.toggle_chapter_list();
-    assert!(!state.show_chapters);
+    assert_eq!(state.active_menu, None);
+    assert_eq!(PlayerUiState::new("Sintel").active_menu, None);
+    state.toggle_menu(PlayerMenu::Chapters);
+    assert_eq!(
+        state.active_menu, None,
+        "chapters menu is a no-op without chapters"
+    );
+    state.toggle_menu(PlayerMenu::Tracks);
+    assert_eq!(state.active_menu, Some(PlayerMenu::Tracks));
+    assert!(state.is_menu_open(PlayerMenu::Tracks));
+    state.toggle_menu(PlayerMenu::Chapters);
+    assert_eq!(
+        state.active_menu,
+        Some(PlayerMenu::Tracks),
+        "empty chapters guard leaves the current menu untouched"
+    );
+    state.toggle_menu(PlayerMenu::Tracks);
+    assert_eq!(state.active_menu, None);
+    assert!(!state.is_menu_open(PlayerMenu::Tracks));
+
     state.chapters = vec![ChapterUi {
         start_secs: 0.0,
         title: "Opening".to_string(),
     }];
-    state.toggle_chapter_list();
-    assert!(state.show_chapters);
-    state.toggle_chapter_list();
-    assert!(!state.show_chapters);
+    state.toggle_menu(PlayerMenu::Chapters);
+    assert_eq!(state.active_menu, Some(PlayerMenu::Chapters));
+    assert!(state.is_menu_open(PlayerMenu::Chapters));
+    state.toggle_menu(PlayerMenu::Chapters);
+    assert_eq!(state.active_menu, None);
+    assert!(!state.is_menu_open(PlayerMenu::Chapters));
 }
 
 #[test]
-fn tracks_options_and_chapter_panels_are_mutually_exclusive() {
-    use super::ChapterUi;
+fn toggle_menu_switches_between_menus_one_at_a_time() {
+    use super::{ChapterUi, PlayerMenu};
+    let mut state = PlayerUiState {
+        chapters: vec![ChapterUi {
+            start_secs: 0.0,
+            title: "Opening".to_string(),
+        }],
+        ..PlayerUiState::default()
+    };
+    state.toggle_menu(PlayerMenu::Options);
+    assert_eq!(state.active_menu, Some(PlayerMenu::Options));
+    assert!(state.is_menu_open(PlayerMenu::Options));
+    assert!(!state.is_menu_open(PlayerMenu::Tracks));
+    assert!(!state.is_menu_open(PlayerMenu::Chapters));
+
+    for menu in [
+        PlayerMenu::Tracks,
+        PlayerMenu::Chapters,
+        PlayerMenu::Options,
+        PlayerMenu::Tracks,
+    ] {
+        state.toggle_menu(menu);
+        assert_eq!(state.active_menu, Some(menu));
+        for other in [
+            PlayerMenu::Tracks,
+            PlayerMenu::Options,
+            PlayerMenu::Chapters,
+        ] {
+            assert_eq!(state.is_menu_open(other), other == menu);
+        }
+    }
+
+    state.toggle_menu(PlayerMenu::Tracks);
+    assert_eq!(state.active_menu, None);
+}
+
+#[test]
+fn close_menus_reports_whether_one_was_open() {
+    use super::PlayerMenu;
     let mut state = PlayerUiState::default();
-    assert!(!state.show_options);
-    assert!(!state.show_tracks);
-    assert!(!state.show_chapters);
-    state.chapters = vec![ChapterUi {
-        start_secs: 0.0,
-        title: "Opening".to_string(),
-    }];
-
-    state.toggle_options();
-    assert!(state.show_options);
-    assert!(!state.show_tracks);
-    assert!(!state.show_chapters);
-
-    state.toggle_tracks();
-    assert!(state.show_tracks);
-    assert!(!state.show_options);
-    assert!(!state.show_chapters);
-
-    state.toggle_chapter_list();
-    assert!(state.show_chapters);
-    assert!(!state.show_options);
-    assert!(!state.show_tracks);
-
-    state.toggle_options();
-    assert!(state.show_options);
-    assert!(!state.show_tracks);
-    assert!(!state.show_chapters);
-
-    state.toggle_chapter_list();
-    assert!(state.show_chapters);
-    state.toggle_tracks();
-    assert!(state.show_tracks);
-    assert!(!state.show_chapters);
-    assert!(!state.show_options);
-
-    state.toggle_tracks();
-    assert!(!state.show_tracks);
-    assert!(!state.show_chapters);
-    assert!(!state.show_options);
+    assert!(!state.close_menus());
+    assert_eq!(state.active_menu, None);
+    state.toggle_menu(PlayerMenu::Tracks);
+    assert!(state.close_menus());
+    assert_eq!(state.active_menu, None);
+    assert!(!state.close_menus());
 }
 
 #[test]
