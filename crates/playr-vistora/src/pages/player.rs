@@ -8,7 +8,6 @@ use gpui_kit::{
     Styled as _, TestSupportExt as _, Window, canvas, div, px,
 };
 
-use crate::player_shell::PlayerOsdView;
 use crate::state::player_ui_state::{PlayerCommand, PlayerUiState};
 
 use super::player_controls::control_bar;
@@ -33,10 +32,8 @@ pub(crate) enum PlayerControlDensity {
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct PlayerOverlayPresentation {
-    pub(crate) osd: Option<PlayerOsdView>,
     pub(crate) seek_hover: Option<f32>,
     pub(crate) seek_preview_fallback: bool,
-    pub(crate) speed_holding: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -269,10 +266,8 @@ mod tests {
                     control_density: PlayerControlDensity::Regular,
                     chrome_bounds: Rc::clone(&self.chrome_bounds),
                     overlay: PlayerOverlayPresentation {
-                        osd: None,
                         seek_hover: None,
                         seek_preview_fallback: false,
-                        speed_holding: false,
                     },
                 },
                 cx,

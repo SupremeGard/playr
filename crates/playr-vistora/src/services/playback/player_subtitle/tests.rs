@@ -137,6 +137,45 @@ fn prepare_local_sidecar_reports_failed_sidecar_with_language() {
 }
 
 #[test]
+fn discover_local_sidecars_finds_same_stem_and_sibling_subtitle_folders() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let video = dir.path().join("Movie (2020).mkv");
+    std::fs::write(&video, b"video").expect("video");
+    std::fs::write(dir.path().join("Movie (2020).en.srt"), b"sub").expect("same stem");
+    std::fs::write(dir.path().join("movie (2020).fr.vtt"), b"sub").expect("case-insensitive stem");
+    std::fs::write(dir.path().join("Movie (2020) extra.srt"), b"sub").expect("near miss");
+    std::fs::write(dir.path().join("Other.srt"), b"sub").expect("other movie");
+    std::fs::create_dir(dir.path().join("Subs")).expect("Subs dir");
+    std::fs::write(dir.path().join("Subs").join("Movie (2020).es.ass"), b"sub")
+        .expect("Subs sidecar");
+    std::fs::write(dir.path().join("Subs").join("Other.srt"), b"sub").expect("Subs near miss");
+    std::fs::create_dir(dir.path().join("Subtitles")).expect("Subtitles dir");
+    std::fs::write(
+        dir.path().join("Subtitles").join("movie (2020).de.sub"),
+        b"sub",
+    )
+    .expect("Subtitles sidecar");
+
+    assert_eq!(
+        super::discover_local_sidecars(&video),
+        vec![
+            dir.path().join("Movie (2020).en.srt"),
+            dir.path().join("movie (2020).fr.vtt"),
+            dir.path().join("Subs").join("Movie (2020).es.ass"),
+            dir.path().join("Subtitles").join("movie (2020).de.sub"),
+        ]
+    );
+}
+
+#[test]
+fn discover_local_sidecars_tolerates_missing_paths() {
+    assert_eq!(
+        super::discover_local_sidecars(std::path::Path::new("/missing/movie.mkv")),
+        Vec::<std::path::PathBuf>::new()
+    );
+}
+
+#[test]
 fn prepare_local_sidecar_returns_none_without_match_or_when_disabled() {
     let dir = tempfile::tempdir().expect("tempdir");
     let french = dir.path().join("movie.fr.srt");

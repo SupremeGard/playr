@@ -332,6 +332,33 @@ fn issue63_media_ref_threads_director_runtime_and_subtitle_sidecars() {
 }
 
 #[test]
+fn media_ref_for_discovers_subtitles_in_sibling_subs_and_subtitles_folders() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let video = dir.path().join("Film (2020).mkv");
+    std::fs::write(&video, b"x").expect("video");
+    std::fs::write(dir.path().join("Film (2020).srt"), b"x").expect("same dir sidecar");
+    std::fs::create_dir(dir.path().join("Subs")).expect("Subs dir");
+    std::fs::write(dir.path().join("Subs").join("Film (2020).en.srt"), b"x").expect("Subs sidecar");
+    std::fs::write(dir.path().join("Subs").join("Other.en.srt"), b"x").expect("Subs other");
+    std::fs::create_dir(dir.path().join("Subtitles")).expect("Subtitles dir");
+    std::fs::write(
+        dir.path().join("Subtitles").join("film (2020).fr.vtt"),
+        b"x",
+    )
+    .expect("Subtitles sidecar");
+
+    let media = media_ref_for(&video);
+    assert_eq!(
+        media.subtitle_sidecars,
+        [
+            dir.path().join("Film (2020).srt"),
+            dir.path().join("Subs").join("Film (2020).en.srt"),
+            dir.path().join("Subtitles").join("film (2020).fr.vtt"),
+        ]
+    );
+}
+
+#[test]
 fn issue63_malformed_episode_nfo_degrades_per_field_and_scan_survives() {
     let dir = tempfile::tempdir().expect("tempdir");
     let video = dir.path().join("Show.S01E02.mkv");

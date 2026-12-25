@@ -448,6 +448,14 @@ fn surface_sources_reject_mismatched_kinds_without_panicking() {
 }
 
 #[test]
+fn webview_backend_test_accessors_start_unset() {
+    let backend = WebViewBackend::new();
+    assert_eq!(backend.test_last_seek_preview(), None);
+    assert_eq!(backend.test_last_controls_inset(), None);
+    assert_eq!(backend.test_last_subtitle_source(), None);
+}
+
+#[test]
 fn webview_backend_defaults_and_surface_kind_are_stable() {
     let mut backend = WebViewBackend::new();
     assert!(!backend.is_mounted());

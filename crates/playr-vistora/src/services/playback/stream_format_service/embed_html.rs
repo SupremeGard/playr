@@ -35,7 +35,11 @@ pub(crate) fn build_embed_html_with_subtitles(
     html.push_str(
         "</title>\n<style>\
          html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#000}\
-         video{display:block;width:100%;height:100%;object-fit:contain;background:#000;outline:none}",
+         video{display:block;width:100%;height:100%;object-fit:contain;background:#000;outline:none}\
+         :root{--wx-controls-inset:0px}\
+         video::-webkit-media-text-track-container{\
+         -webkit-transform:translateY(calc(-1 * var(--wx-controls-inset,0px)));\
+         transform:translateY(calc(-1 * var(--wx-controls-inset,0px)))}",
     );
     html.push_str(SEEK_PREVIEW_STYLE);
     html.push_str("</style>\n");
@@ -391,10 +395,26 @@ const BRIDGE_SCRIPT_PREFIX: &str = r"<script>
   var subEnabled = true;
   var subOffset = 0;
   var subOrigTimes = null;
+  var subSize = null;
+  var controlsInset = 0;
   function firstTextTrack() {
     try { return (el.textTracks && el.textTracks.length > 0) ? el.textTracks[0] : null; } catch (e) { return null; }
   }
   function subMode() { var t = firstTextTrack(); return t ? String(t.mode || '') : ''; }
+  function applySubtitleMode() {
+    var t = firstTextTrack();
+    if (t) { try { t.mode = subEnabled ? 'showing' : 'hidden'; } catch (e) {} }
+  }
+  function applySubStyle() {
+    if (subSize === null) { return; }
+    var st = document.getElementById('wx-sub-style');
+    if (!st) {
+      st = document.createElement('style');
+      st.id = 'wx-sub-style';
+      if (document.head) { document.head.appendChild(st); }
+    }
+    st.textContent = 'video::cue{font-size:' + subSize + '%;background:rgba(0,0,0,0.75);color:#fff}';
+  }
   function applySubOffset() {
     var t = firstTextTrack();
     if (!t || !t.cues) { return; }
@@ -415,11 +435,9 @@ const BRIDGE_SCRIPT_PREFIX: &str = r"<script>
     } catch (e) {}
   }
   el.addEventListener('loadedmetadata', function () {
-    if (subEnabled) {
-      var t = firstTextTrack();
-      if (t) { try { t.mode = 'showing'; } catch (e) {} }
-    }
+    applySubtitleMode();
     applySubOffset();
+    applySubStyle();
     applyCropLayout();
   });
   el.addEventListener('resize', applyCropLayout);
@@ -535,10 +553,36 @@ const BRIDGE_SCRIPT_PREFIX: &str = r"<script>
       } catch (e) {}
       sync();
     },
+    setSubtitleSource(url, enabled) {
+      subEnabled = !!enabled;
+      subOrigTimes = null;
+      try {
+        var existing = el.querySelectorAll('track');
+        for (var i = 0; i < existing.length; i++) { existing[i].remove(); }
+      } catch (e) {}
+      var src = (url === null || url === undefined) ? '' : String(url);
+      if (src) {
+        var track = document.createElement('track');
+        track.kind = 'subtitles';
+        track.label = 'Subtitles';
+        track.src = src;
+        track.default = true;
+        track.addEventListener('load', function () {
+          subOrigTimes = null;
+          applySubOffset();
+          applySubtitleMode();
+          sync();
+        });
+        el.appendChild(track);
+      }
+      applySubtitleMode();
+      applySubStyle();
+      applySubOffset();
+      sync();
+    },
     setSubtitles(enabled) {
       subEnabled = !!enabled;
-      var t = firstTextTrack();
-      if (t) { try { t.mode = subEnabled ? 'showing' : 'hidden'; } catch (e) {} }
+      applySubtitleMode();
       sync();
     },
     setSubOffset(sec) {
@@ -551,9 +595,17 @@ const BRIDGE_SCRIPT_PREFIX: &str = r"<script>
     setSubSize(pct) {
       var n = Number(pct);
       if (!isFinite(n)) { return; }
-      n = Math.round(Math.min(Math.max(n, 50), 300));
-      var st = document.getElementById('wx-sub-style');
-      if (st) { st.textContent = 'video::cue{font-size:' + n + '%;background:rgba(0,0,0,0.75);color:#fff}'; }
+      subSize = Math.round(Math.min(Math.max(n, 50), 300));
+      applySubStyle();
+      sync();
+    },
+    setControlsInset(px) {
+      var n = Number(px);
+      if (!isFinite(n) || n < 0) { n = 0; }
+      controlsInset = n;
+      if (document.documentElement && document.documentElement.style) {
+        document.documentElement.style.setProperty('--wx-controls-inset', controlsInset + 'px');
+      }
       sync();
     },
     ready() { return el.readyState >= 1; },

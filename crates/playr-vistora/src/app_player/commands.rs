@@ -9,13 +9,8 @@ use super::super::app_helpers::{
 };
 use super::super::navigation::Page;
 use super::super::player_backend::PlayerLoopAction;
-use super::super::player_shell::{
-    ChromePhase, HoldClick, HoldInput, seek_total_label, speed_status_label, subtitle_delay_label,
-    subtitle_size_label, subtitle_toggle_label, volume_status_label,
-};
-use super::super::state::player_ui_state::{
-    PlayerCommand, SeekDragEvent, display_fraction, format_audio_track_label, format_clock,
-};
+use super::super::player_shell::{ChromePhase, HoldClick, HoldInput};
+use super::super::state::player_ui_state::{PlayerCommand, SeekDragEvent, display_fraction};
 
 enum TransportCommand {
     TogglePlay,
@@ -35,6 +30,7 @@ enum PrefsCommand {
     CycleAudioTrack,
     ToggleChapterList,
     ToggleOptions,
+    ToggleTracks,
     SetLoopA,
     SetLoopB,
     ClearLoop,
@@ -54,6 +50,7 @@ enum PlayerCommandGroup {
     SpeedHoldCancel,
     Prefs(PrefsCommand),
     EpisodeNav(EpisodeNavCommand),
+    PickSubtitleFile,
     OpenEpisodes,
     Fullscreen,
     Expand,
@@ -89,6 +86,7 @@ impl PlayerCommandGroup {
             PlayerCommand::CycleAudioTrack => Self::Prefs(PrefsCommand::CycleAudioTrack),
             PlayerCommand::ToggleChapterList => Self::Prefs(PrefsCommand::ToggleChapterList),
             PlayerCommand::ToggleOptions => Self::Prefs(PrefsCommand::ToggleOptions),
+            PlayerCommand::ToggleTracks => Self::Prefs(PrefsCommand::ToggleTracks),
             PlayerCommand::SetLoopA => Self::Prefs(PrefsCommand::SetLoopA),
             PlayerCommand::SetLoopB => Self::Prefs(PrefsCommand::SetLoopB),
             PlayerCommand::ClearLoop => Self::Prefs(PrefsCommand::ClearLoop),
@@ -96,6 +94,7 @@ impl PlayerCommandGroup {
             PlayerCommand::PlayUpNextNow => Self::EpisodeNav(EpisodeNavCommand::PlayUpNextNow),
             PlayerCommand::NextEpisode => Self::EpisodeNav(EpisodeNavCommand::NextEpisode),
             PlayerCommand::PrevEpisode => Self::EpisodeNav(EpisodeNavCommand::PrevEpisode),
+            PlayerCommand::PickSubtitleFile => Self::PickSubtitleFile,
             PlayerCommand::OpenEpisodes => Self::OpenEpisodes,
             PlayerCommand::Fullscreen => Self::Fullscreen,
             PlayerCommand::Expand => Self::Expand,
@@ -146,7 +145,7 @@ impl VistoraView {
             return;
         }
         if self.page == Page::Player {
-            self.wake_player_controls(now);
+            self.wake_player_controls(now, cx);
         }
         let Some(group) = PlayerCommandGroup::from_command(command) else {
             return;
@@ -161,6 +160,7 @@ impl VistoraView {
             PlayerCommandGroup::EpisodeNav(command) => {
                 self.player_command_episode_nav(command, window, cx);
             }
+            PlayerCommandGroup::PickSubtitleFile => Self::pick_player_subtitle_file(cx),
             PlayerCommandGroup::OpenEpisodes => self.open_player_episodes(window, cx),
             PlayerCommandGroup::Fullscreen => self.player_command_fullscreen(window, cx),
             PlayerCommandGroup::Expand => {
@@ -183,6 +183,9 @@ impl VistoraView {
                 }
             }
             PlayerCommandGroup::Escape => {
+                if self.close_player_menus(cx) {
+                    return;
+                }
                 if self.player_ctl.up_next_pending.is_some() || self.player_ctl.ui.up_next.is_some()
                 {
                     self.clear_up_next();
@@ -201,7 +204,19 @@ impl VistoraView {
         cx.notify();
     }
 
-    pub(crate) fn wake_player_controls(&mut self, now: Instant) {
+    fn close_player_menus(&mut self, cx: &mut Context<Self>) -> bool {
+        let ui = &mut self.player_ctl.ui;
+        if !(ui.show_tracks || ui.show_options || ui.show_chapters) {
+            return false;
+        }
+        ui.show_tracks = false;
+        ui.show_options = false;
+        ui.show_chapters = false;
+        cx.notify();
+        true
+    }
+
+    pub(crate) fn wake_player_controls(&mut self, now: Instant, cx: &mut Context<Self>) {
         self.player_ctl.last_pointer_activity = now;
         let hidden = self.player_ctl.ui.chrome_progress <= 0.0
             && match self.player_ctl.chrome_phase {
@@ -212,11 +227,37 @@ impl VistoraView {
         if hidden {
             self.player_ctl.chrome_phase = ChromePhase::Visible;
             self.player_ctl.ui.chrome_progress = 1.0;
+            self.sync_player_controls_inset(cx);
         }
     }
 
-    fn show_player_osd(&mut self, text: impl Into<String>) {
-        self.player_ctl.osd.show(text, Instant::now());
+    fn pick_player_subtitle_file(cx: &mut Context<Self>) {
+        let receiver = cx.prompt_for_paths(gpui_kit::PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Load subtitle".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let result = receiver.await;
+            let path = match result {
+                Ok(Ok(Some(paths))) => paths.into_iter().next(),
+                Ok(Ok(None)) | Err(_) => return,
+                Ok(Err(error)) => {
+                    let _ = this.update(cx, |view, cx| {
+                        view.player_ctl.ui.subtitle_note =
+                            Some(format!("Couldn’t open the subtitle picker: {error}"));
+                        cx.notify();
+                    });
+                    return;
+                }
+            };
+            let Some(path) = path else { return };
+            let _ = this.update(cx, |view, cx| {
+                view.load_subtitle_path(&path, cx);
+            });
+        })
+        .detach();
     }
 
     fn player_command_fullscreen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -274,15 +315,14 @@ impl VistoraView {
                 let now = Instant::now();
                 let position = self.player_ctl.ui.position_secs;
                 let duration = self.player_ctl.ui.duration_secs;
-                let step = self
+                let target = self
                     .player_ctl
                     .seek_run
                     .step(position, delta, duration, now);
-                if !self.seek_progressive_stream(step.target, cx) {
-                    self.player_ctl.backend.seek(step.target, cx);
-                    self.player_ctl.ui.seek_to(step.target);
+                if !self.seek_progressive_stream(target, cx) {
+                    self.player_ctl.backend.seek(target, cx);
+                    self.player_ctl.ui.seek_to(target);
                 }
-                self.player_ctl.osd.show(seek_total_label(step.total), now);
             }
             TransportCommand::SeekDrag(event) => {
                 let was_dragging = self.player_ctl.ui.seek_drag.is_some();
@@ -304,35 +344,24 @@ impl VistoraView {
             TransportCommand::SetVolume(volume) => {
                 self.player_ctl.backend.set_volume(volume, cx);
                 self.player_ctl.ui.apply_volume(volume);
-                self.show_player_osd(volume_status_label(
-                    self.player_ctl.ui.volume,
-                    self.player_ctl.ui.muted,
-                ));
             }
             TransportCommand::ToggleMute => {
                 self.player_ctl.backend.toggle_mute(cx);
                 self.player_ctl.ui.toggle_mute();
-                self.show_player_osd(volume_status_label(
-                    self.player_ctl.ui.volume,
-                    self.player_ctl.ui.muted,
-                ));
             }
             TransportCommand::ToggleSubtitles => {
                 let enabled = self.player_ctl.toggle_subtitles();
                 self.player_ctl.backend.set_subtitles(enabled, cx);
-                self.show_player_osd(subtitle_toggle_label(enabled));
             }
             TransportCommand::AdjustSubtitleOffset(delta) => {
                 let next = self.player_ctl.adjust_subtitle_offset(delta);
                 self.player_ctl.backend.set_subtitle_offset(next, cx);
                 self.persist_subtitle_delay(next, cx);
-                self.show_player_osd(subtitle_delay_label(next));
             }
             TransportCommand::CycleSubtitleSize => {
                 let next = self.player_ctl.cycle_subtitle_size();
                 self.player_ctl.backend.set_subtitle_size(next, cx);
                 self.persist_subtitle_size(next, cx);
-                self.show_player_osd(subtitle_size_label(next));
             }
         }
     }
@@ -344,17 +373,11 @@ impl VistoraView {
                 self.player_ctl.speed_hold.forget();
                 self.apply_player_speed(next, cx);
                 self.persist_playback_speed(next, cx);
-                self.show_player_osd(speed_status_label(next));
             }
             PrefsCommand::CycleAudioTrack => {
                 if let Some(index) = self.player_ctl.cycle_audio_track() {
                     self.player_ctl.backend.select_audio_track(index, cx);
                     self.persist_audio_track(index, cx);
-                    if let Some(label) =
-                        format_audio_track_label(self.player_ctl.ui.audio_track_count, Some(index))
-                    {
-                        self.show_player_osd(label);
-                    }
                 }
             }
             PrefsCommand::ToggleChapterList => {
@@ -363,24 +386,21 @@ impl VistoraView {
             PrefsCommand::ToggleOptions => {
                 self.player_ctl.ui.toggle_options();
             }
+            PrefsCommand::ToggleTracks => {
+                self.player_ctl.ui.toggle_tracks();
+            }
             PrefsCommand::SetLoopA | PrefsCommand::SetLoopB => {
                 let is_b = matches!(command, PrefsCommand::SetLoopB);
                 let (a, b) = self.player_ctl.ui.set_loop_marker(is_b);
                 self.player_ctl
                     .backend
                     .apply_loop(PlayerLoopAction::from_markers(a, b), cx);
-                let marker = if is_b { b } else { a };
-                if let Some(secs) = marker {
-                    let point = if is_b { "B" } else { "A" };
-                    self.show_player_osd(format!("Loop {point} {}", format_clock(secs)));
-                }
             }
             PrefsCommand::ClearLoop => {
                 self.player_ctl.ui.clear_loop();
                 self.player_ctl
                     .backend
                     .apply_loop(PlayerLoopAction::Clear, cx);
-                self.show_player_osd("Loop cleared");
             }
         }
     }

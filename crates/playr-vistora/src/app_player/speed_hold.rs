@@ -35,7 +35,7 @@ impl VistoraView {
         let Some(generation) = self.player_ctl.speed_hold.press(input) else {
             return false;
         };
-        self.wake_player_controls(Instant::now());
+        self.wake_player_controls(Instant::now(), cx);
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(HOLD_DELAY).await;
             let _ = this.update(cx, |view, cx| {

@@ -2,8 +2,8 @@ mod autoplay;
 mod chrome;
 mod fallback;
 mod fullscreen;
-mod osd;
 mod prefs;
+mod seek_run;
 mod snapshot;
 mod speed_hold;
 mod state;
@@ -24,11 +24,8 @@ pub(crate) use autoplay::{
     loaded_series_for, should_autoplay_next_episode,
 };
 pub(crate) use chrome::ChromePhase;
-pub(crate) use osd::{
-    PlayerOsdState, PlayerOsdView, SeekRun, seek_total_label, speed_status_label,
-    subtitle_delay_label, subtitle_size_label, subtitle_toggle_label, volume_status_label,
-};
 pub(crate) use prefs::AudioSeed;
+pub(crate) use seek_run::SeekRun;
 pub(crate) use snapshot::SnapshotTracker;
 pub(crate) use speed_hold::{
     HOLD_DELAY, HOLD_SPEED, HoldClick, HoldInput, HoldRelease, SPEED_HOLD_EPSILON, SpeedHold,
@@ -84,7 +81,6 @@ pub(crate) struct PlayerShellState {
     pub(crate) player_fullscreen: bool,
     pub(crate) fullscreen_set_at: Option<Instant>,
     pub(crate) chrome_phase: ChromePhase,
-    pub(crate) osd: PlayerOsdState,
     pub(crate) seek_run: SeekRun,
     pub(crate) seek_hover: Option<f32>,
     pub(crate) last_seek_preview: Option<SeekPreview>,

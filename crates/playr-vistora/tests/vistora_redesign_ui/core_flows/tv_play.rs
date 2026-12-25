@@ -353,6 +353,26 @@ fn assert_episodes_chip_and_nav(window: &Window) {
     );
     assert_id_visible(
         window,
+        "player-toggle-tracks",
+        "Audio & subtitles toggle visible",
+    );
+    assert_eq!(
+        element_label(window, "player-toggle-tracks").as_deref(),
+        Some("Audio & subtitles")
+    );
+    assert_id_visible(
+        window,
+        "player-toggle-options",
+        "playback options toggle visible",
+    );
+    assert_id_absent(window, "player-osd", "no OSD banner in episode player");
+    assert_id_absent(
+        window,
+        "player-speed-hold",
+        "no inline speed-hold banner in episode player",
+    );
+    assert_id_visible(
+        window,
         "player-prev-episode",
         "previous episode control visible",
     );

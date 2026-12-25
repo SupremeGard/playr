@@ -65,7 +65,6 @@ impl PlayerShellState {
         self.player_prefs_apply_stage = 0;
         self.player_audio_track_seed_pending = false;
         self.player_rate = rate;
-        self.osd.clear();
         self.seek_run.reset();
         self.seek_hover = None;
         self.last_seek_preview = None;
@@ -190,7 +189,6 @@ impl PlayerShellState {
         self.player_subtitle_explicit = false;
         self.pending_resume_secs = None;
         self.player_audio_track_seed_pending = false;
-        self.osd.clear();
         self.seek_run.reset();
         self.seek_hover = None;
         self.last_seek_preview = None;

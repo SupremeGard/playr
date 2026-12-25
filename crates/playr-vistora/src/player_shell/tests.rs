@@ -40,7 +40,6 @@ pub(crate) fn player_shell_state_fixture() -> PlayerShellState {
         player_fullscreen: false,
         fullscreen_set_at: None,
         chrome_phase: ChromePhase::Visible,
-        osd: PlayerOsdState::default(),
         seek_run: SeekRun::default(),
         seek_hover: None,
         last_seek_preview: None,

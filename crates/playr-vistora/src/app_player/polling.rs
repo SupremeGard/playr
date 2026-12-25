@@ -4,6 +4,7 @@ use gpui_kit::{Context, Window};
 
 use super::super::app::VistoraView;
 use super::super::app_helpers::mini_player_should_show;
+use super::super::navigation::Page;
 use super::super::player_backend::{
     PlayerPrefsApply, PlayerStateDecode, PlayerStateDecodeRequest, PlayerStatePollResult,
     PlayerStateResponse,
@@ -35,6 +36,17 @@ pub(crate) fn player_poll_interval(
 }
 
 impl VistoraView {
+    pub(crate) fn sync_player_controls_inset(&mut self, cx: &mut Context<Self>) {
+        let inset_px = if self.page == Page::Player && self.player_ctl.ui.chrome_progress > 0.0 {
+            self.player_chrome_bounds
+                .get()
+                .map_or(0.0, |bounds| f32::from(bounds.size.height).max(0.0))
+        } else {
+            0.0
+        };
+        self.player_ctl.backend.set_controls_inset(inset_px, cx);
+    }
+
     pub(crate) fn start_player_polling(&mut self, cx: &mut Context<Self>) {
         if self.player_ctl.player_polling {
             return;
@@ -212,6 +224,7 @@ impl VistoraView {
         if progressive_awaiting && self.player_ctl.ui.can_embed {
             self.player_ctl.ui.buffering = true;
         }
+        self.sync_player_controls_inset(cx);
         cx.notify();
     }
 

@@ -329,6 +329,7 @@ impl VistoraView {
     pub(super) fn render_downloads_page(
         &self,
         handlers: &PageHandlers,
+        columns: usize,
         cx: &mut App,
     ) -> gpui_kit::AnyElement {
         pages::downloads::render(
@@ -337,6 +338,7 @@ impl VistoraView {
                 add_input: &self.downloads_ctl.add_input,
                 add_error: self.downloads_ctl.add_error.as_deref(),
                 download_dir_label: &self.downloads_ctl.download_dir_label,
+                columns,
                 on_action: handlers.downloads_action.clone(),
             },
             cx,

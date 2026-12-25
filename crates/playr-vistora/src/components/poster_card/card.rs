@@ -22,9 +22,9 @@ use crate::theme::RADIUS_CARD_REMS;
 
 pub(super) const POSTER_CARD_GROUP: &str = "poster-card";
 
-const POSTER_WIDTH_REMS: f32 = 11.875;
+pub(crate) const POSTER_WIDTH_REMS: f32 = 11.875;
 const POSTER_WIDTH_COMPACT_REMS: f32 = 8.75;
-const POSTER_HEIGHT_FACTOR: f32 = 1.5;
+pub(crate) const POSTER_HEIGHT_FACTOR: f32 = 1.5;
 pub(crate) const ARTWORK_SCRIM_ALPHA: f32 = 0.82;
 pub(crate) const HOVER_BRIGHTEN_ALPHA: f32 = 0.08;
 pub(crate) const OVERLAY_BACKDROP_ALPHA: f32 = 0.66;

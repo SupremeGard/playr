@@ -240,6 +240,36 @@ fn embed_html_extra_shortcuts_both_layers_with_counters() {
 }
 
 #[test]
+fn embed_html_runtime_subtitle_source_bridge() {
+    let html = build_embed_html(
+        "Sintel",
+        "https://cdn.example.com/sintel.mp4",
+        Some("video/mp4"),
+    );
+    for needle in [
+        "setSubtitleSource(url, enabled)",
+        "subOrigTimes = null;",
+        "el.querySelectorAll('track')",
+        "existing[i].remove()",
+        "document.createElement('track')",
+        "track.kind = 'subtitles'",
+        "track.label = 'Subtitles'",
+        "track.src = src",
+        "track.default = true",
+        "track.addEventListener('load'",
+        "applySubtitleMode()",
+        "applySubStyle()",
+        "var subSize = null;",
+        "video::cue{font-size:",
+    ] {
+        assert!(html.contains(needle), "missing {needle}: {html}");
+    }
+    let hls = build_embed_html("Live", "https://cdn.example.com/live.m3u8", None);
+    assert!(hls.contains("setSubtitleSource(url, enabled)"));
+    assert!(hls.contains("applySubtitleMode()"));
+}
+
+#[test]
 fn embed_html_ab_loop_bridge() {
     let html = build_embed_html(
         "Sintel",

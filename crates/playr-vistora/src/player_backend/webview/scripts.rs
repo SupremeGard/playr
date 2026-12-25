@@ -11,6 +11,11 @@ pub(super) enum BridgeScript {
     SetSubtitles(bool),
     SetSubtitleOffset(f64),
     SetSubtitleSize(u32),
+    SetSubtitleSource {
+        url: Option<String>,
+        enabled: bool,
+    },
+    SetControlsInset(f32),
     SetSpeed(f32),
     SelectAudioTrack(usize),
     Loop {
@@ -21,6 +26,7 @@ pub(super) enum BridgeScript {
     SeekPreview(Option<SeekPreview>),
     PollState {
         crop: Option<VideoCropInsets>,
+        controls_inset: Option<f32>,
     },
     LoadSource {
         url: String,
@@ -46,6 +52,14 @@ impl BridgeScript {
             Self::SetSubtitleSize(percent) => {
                 format!("window.__vistora?.setSubSize({percent})")
             }
+            Self::SetSubtitleSource { url, enabled } => {
+                let url = url.as_deref().map_or_else(
+                    || "null".to_string(),
+                    |url| serde_json::to_string(url).unwrap_or_else(|_| "null".to_string()),
+                );
+                format!("window.__vistora?.setSubtitleSource({url},{enabled})")
+            }
+            Self::SetControlsInset(inset_px) => render_controls_inset(*inset_px),
             Self::SetSpeed(speed) => format!("window.__vistora?.setSpeed({speed:.3})"),
             Self::SelectAudioTrack(index) => {
                 format!("window.__vistora?.selectAudioTrack({index})")
@@ -53,15 +67,10 @@ impl BridgeScript {
             Self::Loop { a, b } => render_loop(*a, *b),
             Self::SetVideoCrop(crop) => render_crop(*crop),
             Self::SeekPreview(preview) => render_seek_preview(preview.as_ref()),
-            Self::PollState { crop } => crop.as_ref().map_or_else(
-                || "JSON.stringify(window.__vistora ? window.__vistora.state() : {})".to_string(),
-                |crop| {
-                    format!(
-                        "{}; JSON.stringify(window.__vistora ? window.__vistora.state() : {{}})",
-                        render_crop(Some(*crop))
-                    )
-                },
-            ),
+            Self::PollState {
+                crop,
+                controls_inset,
+            } => render_poll_state(crop.as_ref(), *controls_inset),
             Self::LoadSource {
                 url,
                 autoplay,
@@ -75,6 +84,14 @@ impl BridgeScript {
     }
 }
 
+pub(super) fn normalize_controls_inset(inset_px: f32) -> f32 {
+    if inset_px.is_finite() && inset_px > 0.0 {
+        inset_px.round()
+    } else {
+        0.0
+    }
+}
+
 fn render_crop(crop: Option<VideoCropInsets>) -> String {
     crop.map_or_else(
         || "window.__vistora?.setCrop(null)".to_string(),
@@ -85,6 +102,27 @@ fn render_crop(crop: Option<VideoCropInsets>) -> String {
             )
         },
     )
+}
+
+fn render_controls_inset(inset_px: f32) -> String {
+    format!(
+        "window.__vistora?.setControlsInset({})",
+        normalize_controls_inset(inset_px)
+    )
+}
+
+fn render_poll_state(crop: Option<&VideoCropInsets>, controls_inset: Option<f32>) -> String {
+    let mut script = String::new();
+    if let Some(crop) = crop {
+        script.push_str(&render_crop(Some(*crop)));
+        script.push_str("; ");
+    }
+    if let Some(inset) = controls_inset {
+        script.push_str(&render_controls_inset(inset));
+        script.push_str("; ");
+    }
+    script.push_str("JSON.stringify(window.__vistora ? window.__vistora.state() : {})");
+    script
 }
 
 fn render_seek_preview(preview: Option<&SeekPreview>) -> String {
@@ -169,8 +207,31 @@ mod tests {
             "window.__vistora?.setCrop({l:0.00000,t:0.04167,r:0.00000,b:0.04167})"
         );
         assert_eq!(
-            BridgeScript::PollState { crop: Some(crop) }.render(),
+            BridgeScript::PollState {
+                crop: Some(crop),
+                controls_inset: None,
+            }
+            .render(),
             "window.__vistora?.setCrop({l:0.00000,t:0.04167,r:0.00000,b:0.04167}); \
+             JSON.stringify(window.__vistora ? window.__vistora.state() : {})"
+        );
+        assert_eq!(
+            BridgeScript::PollState {
+                crop: Some(crop),
+                controls_inset: Some(96.4),
+            }
+            .render(),
+            "window.__vistora?.setCrop({l:0.00000,t:0.04167,r:0.00000,b:0.04167}); \
+             window.__vistora?.setControlsInset(96); \
+             JSON.stringify(window.__vistora ? window.__vistora.state() : {})"
+        );
+        assert_eq!(
+            BridgeScript::PollState {
+                crop: None,
+                controls_inset: Some(-4.0),
+            }
+            .render(),
+            "window.__vistora?.setControlsInset(0); \
              JSON.stringify(window.__vistora ? window.__vistora.state() : {})"
         );
     }
@@ -214,6 +275,53 @@ mod tests {
         assert_eq!(
             BridgeScript::SelectAudioTrack(2).render(),
             "window.__vistora?.selectAudioTrack(2)"
+        );
+    }
+
+    #[test]
+    fn controls_inset_script_matches_bridge_contract() {
+        assert_eq!(
+            BridgeScript::SetControlsInset(96.4).render(),
+            "window.__vistora?.setControlsInset(96)"
+        );
+        assert_eq!(
+            BridgeScript::SetControlsInset(0.0).render(),
+            "window.__vistora?.setControlsInset(0)"
+        );
+        for invalid in [-12.0, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(
+                BridgeScript::SetControlsInset(invalid).render(),
+                "window.__vistora?.setControlsInset(0)",
+                "invalid inset {invalid} clamps to zero"
+            );
+        }
+    }
+
+    #[test]
+    fn subtitle_source_script_matches_bridge_contract_and_escapes_url() {
+        assert_eq!(
+            BridgeScript::SetSubtitleSource {
+                url: Some("file:///tmp/player-sub.vtt".to_string()),
+                enabled: true,
+            }
+            .render(),
+            r#"window.__vistora?.setSubtitleSource("file:///tmp/player-sub.vtt",true)"#
+        );
+        assert_eq!(
+            BridgeScript::SetSubtitleSource {
+                url: Some("file:///tmp/sub \"quoted\"\\\n.vtt".to_string()),
+                enabled: false,
+            }
+            .render(),
+            r#"window.__vistora?.setSubtitleSource("file:///tmp/sub \"quoted\"\\\n.vtt",false)"#
+        );
+        assert_eq!(
+            BridgeScript::SetSubtitleSource {
+                url: None,
+                enabled: false,
+            }
+            .render(),
+            "window.__vistora?.setSubtitleSource(null,false)"
         );
     }
 
@@ -314,7 +422,11 @@ mod tests {
     #[test]
     fn poll_and_resume_scripts_match_bridge_contract() {
         assert_eq!(
-            BridgeScript::PollState { crop: None }.render(),
+            BridgeScript::PollState {
+                crop: None,
+                controls_inset: None,
+            }
+            .render(),
             "JSON.stringify(window.__vistora ? window.__vistora.state() : {})"
         );
         assert_eq!(

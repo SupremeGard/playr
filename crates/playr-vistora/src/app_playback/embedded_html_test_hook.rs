@@ -131,7 +131,8 @@ impl VistoraView {
     }
 
     /// UI-test seam: seed subtitle availability and probed chapters on
-    /// the live Player so the options and chapter panels can be driven.
+    /// the live Player so the tracks, options, and chapter panels can
+    /// be driven.
     pub fn test_seed_live_player_panel_state(
         &mut self,
         subtitle_available: bool,
@@ -145,6 +146,33 @@ impl VistoraView {
                 title: (*title).to_string(),
             })
             .collect();
+    }
+
+    /// UI-test seam: seed reported audio tracks on the live Player.
+    pub const fn test_seed_live_player_audio_tracks(&mut self, count: i32, active: Option<usize>) {
+        self.player_ctl.ui.audio_track_count = count;
+        self.player_ctl.ui.audio_active = active;
+    }
+
+    /// UI-test seam: load a subtitle file through the real player path.
+    pub fn test_load_player_subtitle_file(
+        &mut self,
+        path: &std::path::Path,
+        cx: &mut Context<Self>,
+    ) {
+        self.load_subtitle_path(path, cx);
+    }
+
+    /// UI-test seam: last subtitle source pushed to the player backend.
+    #[must_use]
+    pub fn test_last_player_subtitle_source(&self) -> Option<(Option<String>, bool)> {
+        self.player_ctl.backend.test_last_subtitle_source()
+    }
+
+    /// UI-test seam: tracked live subtitle temp path, if any.
+    #[must_use]
+    pub fn test_tracked_player_subtitle_path(&self) -> Option<&std::path::Path> {
+        self.player_ctl.tracked_player_subtitle_path.as_deref()
     }
 
     /// UI-test seam: set whether the live Player reports active playback.
@@ -284,6 +312,12 @@ impl VistoraView {
     #[must_use]
     pub const fn test_served_live_stats_present(&self) -> bool {
         self.player_ctl.served_live_stats.is_some()
+    }
+
+    /// UI-test seam: last controls inset pushed to the player backend.
+    #[must_use]
+    pub fn test_last_player_controls_inset(&self) -> Option<f32> {
+        self.player_ctl.backend.test_last_controls_inset()
     }
 
     /// UI-test seam: last seek preview forwarded to the player backend.

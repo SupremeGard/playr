@@ -2,78 +2,30 @@ use gpui_kit::assets::IconName;
 use gpui_kit::base::{StyledExt as _, h_flex};
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::Disableable as _;
-use gpui_kit::component::Icon;
 use gpui_kit::component::Selectable as _;
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::{
-    AnyElement, App, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Role,
-    StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, div, px, rems,
+    AnyElement, App, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _,
+    StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, div, rems,
 };
 
-use crate::player_shell::PlayerOsdView;
 use crate::state::player_ui_state::{
     OPEN_EXTERNAL_PLAYER_LABEL, PlayerCommand, PlayerUiState, SEEK_BACK_LABEL, SEEK_FORWARD_LABEL,
-    clamp_volume, display_position_secs, duration_known, format_clock, format_speed_label,
-    play_pause_label, seek_controls_enabled,
+    clamp_speed, clamp_volume, display_position_secs, duration_known, format_clock,
+    format_speed_label, play_pause_label, seek_controls_enabled,
 };
 
-use crate::pages::player::{PlayerControlDensity, PlayerHandler, PlayerOverlayPresentation};
+use crate::pages::player::{PlayerControlDensity, PlayerHandler};
 use crate::pages::player_seek::{volume_icon, volume_slider};
-
-fn inline_osd(osd: &PlayerOsdView, cx: &mut App) -> impl IntoElement {
-    div()
-        .id("player-osd")
-        .test_support()
-        .role(Role::Status)
-        .aria_label(osd.text.clone())
-        .opacity(osd.alpha)
-        .min_w_0()
-        .text_sm()
-        .font_semibold()
-        .text_color(cx.theme().foreground)
-        .line_clamp(1)
-        .text_ellipsis()
-        .child(osd.text.clone())
-}
-
-fn inline_speed_hold(cx: &mut App) -> impl IntoElement {
-    let color = cx.theme().foreground;
-    let arrow = || Icon::new(IconName::Play).size_3().text_color(color);
-    h_flex()
-        .id("player-speed-hold")
-        .test_support()
-        .role(Role::Status)
-        .aria_label("2x playback while held")
-        .min_w_0()
-        .items_center()
-        .gap_1()
-        .whitespace_nowrap()
-        .text_sm()
-        .font_semibold()
-        .text_color(color)
-        .child("2x")
-        .child(
-            h_flex()
-                .flex_shrink_0()
-                .items_center()
-                .child(arrow())
-                .child(div().ml(px(-4.)).child(arrow())),
-        )
-}
 
 fn middle_slot(
     state: &PlayerUiState,
     control_density: PlayerControlDensity,
-    overlay: &PlayerOverlayPresentation,
     cx: &mut App,
 ) -> AnyElement {
     let slot = div().flex_1().min_w_0();
-    if overlay.speed_holding {
-        slot.child(inline_speed_hold(cx)).into_any_element()
-    } else if let Some(osd) = &overlay.osd {
-        slot.child(inline_osd(osd, cx)).into_any_element()
-    } else if control_density == PlayerControlDensity::Compact {
+    if control_density == PlayerControlDensity::Compact {
         slot.into_any_element()
     } else {
         slot.text_sm()
@@ -89,7 +41,6 @@ pub(crate) fn transport_controls(
     state: &PlayerUiState,
     on_command: &PlayerHandler,
     control_density: PlayerControlDensity,
-    overlay: &PlayerOverlayPresentation,
     cx: &mut App,
 ) -> Vec<AnyElement> {
     let back_handler = on_command.clone();
@@ -119,7 +70,7 @@ pub(crate) fn transport_controls(
         on_command,
     ));
     controls.push(time_display_slot(state, cx));
-    controls.push(middle_slot(state, control_density, overlay, cx));
+    controls.push(middle_slot(state, control_density, cx));
     controls
 }
 
@@ -234,6 +185,7 @@ fn time_separator_and_duration(state: &PlayerUiState, cx: &mut App) -> Vec<AnyEl
 }
 
 pub(crate) fn time_display_slot(state: &PlayerUiState, cx: &mut App) -> AnyElement {
+    let position = format_clock(display_position_secs(state, state.seek_drag));
     let mut slot = h_flex()
         .id("player-time-display")
         .test_support()
@@ -244,7 +196,12 @@ pub(crate) fn time_display_slot(state: &PlayerUiState, cx: &mut App) -> AnyEleme
         .whitespace_nowrap()
         .text_xs()
         .text_color(cx.theme().muted_foreground)
-        .child(format_clock(display_position_secs(state, state.seek_drag)));
+        .aria_label(if duration_known(state.duration_secs) {
+            format!("{position} / {}", format_clock(state.duration_secs))
+        } else {
+            position.clone()
+        })
+        .child(position);
     if duration_known(state.duration_secs) {
         slot = slot.child("/").child(format_clock(state.duration_secs));
     }
@@ -349,41 +306,25 @@ pub(crate) fn episodes_icon_button(
     )
 }
 
-fn subtitle_toggle_button(
-    state: &PlayerUiState,
-    on_command: &PlayerHandler,
-    cx: &mut App,
-) -> AnyElement {
-    let enabled = state.subtitles_enabled;
+fn tracks_toggle_button(state: &PlayerUiState, on_command: &PlayerHandler) -> Button {
+    let open = state.show_tracks;
     let handler = on_command.clone();
-    let mut button = Button::new("player-toggle-subtitles")
+    Button::new("player-toggle-tracks")
         .ghost()
         .small()
-        .icon(if enabled {
-            IconName::Captions
-        } else {
-            IconName::CaptionsOff
-        })
-        .selected(enabled)
-        .toggled(enabled)
-        .accessibility_label(if enabled {
-            "Subtitles on"
-        } else {
-            "Subtitles off"
-        })
-        .disabled(!state.can_embed)
+        .icon(IconName::Captions)
+        .accessibility_label("Audio & subtitles")
+        .selected(open)
+        .toggled(open)
+        .aria_expanded(open)
         .on_click(move |_, window, cx| {
-            handler(PlayerCommand::ToggleSubtitles, window, cx);
-        });
-    if enabled {
-        button = button.text_color(cx.theme().primary);
-    }
-    button.into_any_element()
+            handler(PlayerCommand::ToggleTracks, window, cx);
+        })
 }
 
-fn options_toggle_button(state: &PlayerUiState, on_command: &PlayerHandler) -> AnyElement {
-    let handler = on_command.clone();
+fn options_toggle_button(state: &PlayerUiState, on_command: &PlayerHandler) -> Button {
     let open = state.show_options;
+    let handler = on_command.clone();
     Button::new("player-toggle-options")
         .ghost()
         .small()
@@ -391,15 +332,15 @@ fn options_toggle_button(state: &PlayerUiState, on_command: &PlayerHandler) -> A
         .accessibility_label("Playback options")
         .selected(open)
         .toggled(open)
+        .aria_expanded(open)
         .on_click(move |_, window, cx| {
             handler(PlayerCommand::ToggleOptions, window, cx);
         })
-        .into_any_element()
 }
 
-fn chapters_toggle_button(state: &PlayerUiState, on_command: &PlayerHandler) -> AnyElement {
-    let handler = on_command.clone();
+fn chapters_toggle_button(state: &PlayerUiState, on_command: &PlayerHandler) -> Button {
     let open = state.show_chapters;
+    let handler = on_command.clone();
     Button::new("player-toggle-chapters")
         .ghost()
         .small()
@@ -407,11 +348,11 @@ fn chapters_toggle_button(state: &PlayerUiState, on_command: &PlayerHandler) -> 
         .accessibility_label(format!("Chapters ({})", state.chapters.len()))
         .selected(open)
         .toggled(open)
+        .aria_expanded(open)
         .disabled(!state.can_embed)
         .on_click(move |_, window, cx| {
             handler(PlayerCommand::ToggleChapterList, window, cx);
         })
-        .into_any_element()
 }
 
 pub(crate) fn right_controls(
@@ -426,25 +367,28 @@ pub(crate) fn right_controls(
     let mute_handler = on_command.clone();
     let external_handler = on_command.clone();
     let fullscreen_handler = on_command.clone();
-
-    let mut controls = vec![
-        Button::new("player-cycle-speed")
-            .ghost()
-            .small()
-            .label(format_speed_label(state.speed))
-            .accessibility_label("Playback speed")
-            .disabled(!transport_enabled)
-            .on_click(move |_, window, cx| {
-                speed_handler(PlayerCommand::CycleSpeed, window, cx);
-            })
-            .into_any_element(),
-    ];
-    if state.subtitle_available {
-        controls.push(subtitle_toggle_button(state, on_command, cx));
+    let fast = (clamp_speed(state.speed) - 1.0).abs() > f32::EPSILON;
+    let speed_label = format_speed_label(state.speed);
+    let mut speed_button = Button::new("player-cycle-speed")
+        .ghost()
+        .small()
+        .label(speed_label.clone())
+        .accessibility_label(format!("Playback speed {speed_label}"))
+        .selected(fast)
+        .toggled(fast)
+        .disabled(!transport_enabled)
+        .on_click(move |_, window, cx| {
+            speed_handler(PlayerCommand::CycleSpeed, window, cx);
+        });
+    if fast {
+        speed_button = speed_button.text_color(cx.theme().primary);
     }
-    controls.push(options_toggle_button(state, on_command));
+
+    let mut controls = vec![speed_button.into_any_element()];
+    controls.push(tracks_toggle_button(state, on_command).into_any_element());
+    controls.push(options_toggle_button(state, on_command).into_any_element());
     if !state.chapters.is_empty() {
-        controls.push(chapters_toggle_button(state, on_command));
+        controls.push(chapters_toggle_button(state, on_command).into_any_element());
     }
     if let Some(button) = episodes_button(state, on_command) {
         controls.push(button);

@@ -874,6 +874,14 @@ are untouched.
   rail uses local episode metadata when present. Cards open details / toggle
   watchlist / quick-play through the existing handlers; no network or sample
   data is fabricated on the UI thread.
+- **Downloads** (`pages/downloads.rs`). Magnet, video-link, and title-search
+  downloads render as a responsive grid of poster cards at the Library poster
+  width (`11.875rem`, 2:3 artwork) using `grid_columns(...)` from the shell:
+  cached poster or a theme-gradient kind placeholder, status badge, active
+  percent chip, bottom-edge progress bar, clamped title and metadata, status
+  line, and compact Play/Pause/Resume/Retry/Cancel/Remove actions with
+  accessible names. All existing `downloads-*` and per-entry `download-*` IDs
+  remain stable; empty folders show an honest empty state.
 - **Responsive.** Breakpoints at 760px (phone) and 1100px (tablet); page
   padding 16/32/56px via rem tokens; hero title 40/56/72px and min heights
   360/400/416px (phone/tablet/desktop); poster cards 140px
@@ -1502,15 +1510,24 @@ generation guard, cleanup, and test env hooks) for `HtmlPage` sources and
 calls `open_surface`; for `DirectMedia` sources it skips the HTML build/write
 and uses a generation-checked foreground completion with
 `SurfaceSource::Media` and `SurfaceKind::DirectMedia`, sharing the post-open
-tail. Local direct and local remuxed library opens select a same-stem subtitle
-sidecar through `select_local_sidecar` (`subtitle_lang` match first, then an
-untagged sidecar, no attachment otherwise, with `none` disabling selection),
-convert it to a managed `vistora-subtitle-*.vtt` temp via `player_subtitle`,
-and track cleanup with the player asset lifecycle; root temp naming and the
-startup sweep recognize that temp family. Complete remux passes the prepared
-track through `EmbeddedOpenArgs`; progressive remux records the managed temp
-in `PreparedProgressive.local_subtitle_temp` so stale/drop cleanup can remove
-it and `finish_progressive_stream` hands it to the same tracked asset slot.
+tail. Local direct and local remuxed library opens discover same-stem and
+`stem.*` subtitle sidecars (`.srt`, `.vtt`, `.ass`, `.ssa`, `.sub`,
+case-insensitive) in the video directory plus sibling `Subs/` and `Subtitles/`
+folders, merge and dedupe them with library-indexed `media.subtitle_sidecars`,
+and select one through `select_local_sidecar` (`subtitle_lang` match first,
+then an untagged sidecar, no attachment otherwise, with `none` disabling
+selection), convert it to a managed `vistora-subtitle-*.vtt` temp via
+`player_subtitle`, and track cleanup with the player asset lifecycle; root
+temp naming and the startup sweep recognize that temp family. The Audio &
+subtitles panel can also load a picked subtitle file at runtime
+(`PlayerCommand::PickSubtitleFile` through `cx.prompt_for_paths`), converting
+and tracking it the same way and swapping the `<track>` live through
+`PlayerBackend::set_subtitle_source` without restarting playback; failures
+surface a concise note and keep the previous working track. Complete remux
+passes the prepared track through `EmbeddedOpenArgs`; progressive remux records
+the managed temp in `PreparedProgressive.local_subtitle_temp` so stale/drop
+cleanup can remove it and `finish_progressive_stream` hands it to the same
+tracked asset slot.
 On `Built` the shell clears stale tasks and bumps the session generation, and
 on `Failed` it applies the playback-mode/external fallback policy. The shell owns the
 session generation counter and passes its freshness check into
@@ -1545,8 +1562,22 @@ slot on Player and mini-player; its texture is removed when the entity drops.
   the shell clears the slot on release/cancel. A future shell-owned
   `SliderState` could replace the track without changing
   `PlayerCommand`.
-- Precise/volume controls are keyboard-focusable −10s/+10s `Button`s
-  (`SeekBy`) and volume buttons only (mute, −/+) (`SetVolume`).
+- The player transport is an icon-first floating control card: ghost
+  icon buttons for Back, prev/next episode, −10 s/+10 s seeks (`SeekBy`),
+  speed, Audio & subtitles (`player-toggle-tracks`), Playback options
+  (`player-toggle-options`), chapters, episodes, mute, and external handoff,
+  a circular primary play/pause button (press-and-hold 2x), keyboard-focusable
+  buttons with accessible names, a clickable volume slider kept in compact
+  layouts, and fullscreen. Tracks, options, and chapters are mutually
+  exclusive slim horizontal menu strips rendered inside the control card,
+  replacing the seek row while open. They stay on the base GPUI window's
+  existing bottom control surface: no extra native popup window, no deferred
+  overlay surface, and no compositor blur. Desktop keeps each strip on one
+  compact row (`min_h` 1.75rem, wrapping only on narrow widths); the control
+  bar height changes by at most a few pixels, and the video surface stays
+  clipped at the same bar boundary. Closing a menu uses its close button, its
+  trigger toggle, switching to another menu, or Escape (which dismisses the
+  menu before up-next or fullscreen). Reset on a new session.
 - The video area fills the full player page (windowed: below the title bar;
   fullscreen: the full viewport) using the theme `background` token (there is
   no black token, so the buffering label keeps contrast in both themes). The
@@ -1585,11 +1616,22 @@ slot on Player and mini-player; its texture is removed when the entity drops.
   in over 120 ms and out over 100 ms with the shared `motion.rs` cubic-bezier
   ease-out, snapping instantly to Visible/Hidden under reduce motion. Any
   non-hover player command wakes hidden controls immediately while pointer
-  moves keep the faded wake; `SeekHover` never wakes. Command feedback renders
-  inline in the controls row's flexible middle slot as plain `player-osd` text with no background, border, or extra status row
-  (1200 ms lifetime, 120 ms fade-in, 160 ms fade-out, instant under reduce
-  motion) for volume/mute, speed, subtitles, audio track, loop points and
-  seeks. ±10 s arrows/buttons and key seeks accumulate through `SeekRun` across
+  moves keep the faded wake; `SeekHover` never wakes. There is no transient OSD
+  banner, status row, or command toast: volume/mute only moves the volume
+  slider and mute icon, speed updates the short speed button (highlighted while
+  non-1x, including hold-to-2x), seeks update the timeline/time display,
+  subtitle and audio actions update the Audio & subtitles strip (and the
+  video), and loop markers update the seek track and Playback options strip.
+  The Audio & subtitles strip shows an audio-track cycle control (`n/N`,
+  `player-cycle-audio-track`) when multiple tracks are known, or honest
+  "Default audio track" text, plus subtitle On/Off, offset, and size controls
+  when a track is available, honest "No subtitles for this video." text
+  otherwise, and an always-visible "Load subtitle file…" control that opens
+  the native file picker and attaches a converted WebVTT subtitle live. Embedded
+  subtitle cues lift by the visible control overlay's height so they stay
+  readable above the GPUI control card and return to the video's bottom
+  edge when chrome hides. Playback options holds only the A-B loop controls;
+  the chapter list is its own horizontal scrolling chip strip. ±10 s arrows/buttons and key seeks accumulate through `SeekRun` across
   repeats within one second, summing movement actually made at duration bounds
   and showing the signed total (`+20 s`), with unknown duration clamping only
   at zero. The seek track draws a 10 px knob at the display fraction and a
@@ -1615,9 +1657,7 @@ slot on Player and mini-player; its texture is removed when the entity drops.
   700 ms idle. Press-and-hold on Space/K or the full play/pause button for
   350 ms while playing below 2x (`HOLD_DELAY`, `HOLD_SPEED` with 0.01 epsilon)
   plays at 2x until release and restores the exact prior speed without toggling
-  pause; the same inline slot shows `player-speed-hold` (no pill background)
-  (`2x` with two Play icons, aria label `2x playback while held`) ahead of the
-  OSD and seek preview. The volume slider stays visible in Compact layouts at a shorter width beside the mute icon. Quick taps still toggle play/pause, presses while
+  pause; the speed button reflects the held 2x state. The volume slider stays visible in Compact layouts at a shorter width beside the mute icon. Quick taps still toggle play/pause, presses while
   paused or at 2x+
   toggle immediately on key press, and choosing another speed during a hold
   keeps the chosen speed (the pointer click is swallowed, the key-up clears the
@@ -1701,7 +1741,16 @@ driven by the host `WebViewBackend` via JS evaluation:
   valid `a < b`, invalid B clears bridge-side mirroring host marker
   validation), `selectAudioTrack(i)` (engine `audioTracks` when
   exposed, safe no-op otherwise), `setSubtitles` / `setSubOffset`
-  (clamped ±10s) / `setSubSize` (clamped 50..=300%), `ready()`
+  (clamped ±10s) / `setSubSize` (clamped 50..=300%),
+  `setSubtitleSource(url, enabled)` (removes existing `<track>` elements,
+  adds a default `kind="subtitles"` WebVTT track when a runtime-picked
+  subtitle URL is supplied, resets the offset baseline, and reapplies
+  subtitle mode/offset/size without restarting playback),
+  `setControlsInset(px)` (non-negative CSS px height of the visible bottom
+  control overlay, written to the document's `--wx-controls-inset` custom
+  property; CSS lifts WebKit's text-track container above the control card
+  while chrome is visible and returns cues to the video's bottom edge when
+  chrome hides at 0), `ready()`
   (`readyState >= 1`), `preview(spec)` (host `SeekPreview` card:
   `{time, fraction, bottom, label}` or `null` to hide; attaches the current
   main source, or a second `Hls` instance on HLS pages, seeks/coalesces the

@@ -79,9 +79,14 @@ fn embed_html_with_subtitles_injects_track_and_cue_style() {
         "setSubtitles(enabled)",
         "setSubOffset(sec)",
         "setSubSize(pct)",
+        "setControlsInset(px)",
     ] {
         assert!(html.contains(member), "bridge member {member}: {html}");
     }
+    assert!(
+        html.contains("--wx-controls-inset"),
+        "controls inset variable: {html}"
+    );
     assert!(html.contains("textTracks"), "textTracks use: {html}");
     assert!(html.contains("subOffset"), "offset state: {html}");
 }

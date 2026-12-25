@@ -40,6 +40,7 @@ pub(crate) enum PlayerCommand {
     AdjustSubtitleOffset(f64),
     /// Cycle the subtitle text size (100% → 125% → 150%).
     CycleSubtitleSize,
+    PickSubtitleFile,
     /// Cycle playback speed (1.0 → 1.25 → 1.5 → 2.0 → 0.5 → 1.0).
     CycleSpeed,
     /// Cycle to the next audio track (only when more than one exists).
@@ -67,9 +68,8 @@ pub(crate) enum PlayerCommand {
     /// UI is ever shown. Opening the chapter list closes the options
     /// panel.
     ToggleChapterList,
-    /// Toggle the compact playback options panel (subtitles, audio
-    /// track, A–B loop). Opening it closes the chapter list.
     ToggleOptions,
+    ToggleTracks,
     /// Set loop point A at the current position.
     /// Rejected (state unchanged) when it would not stay strictly
     /// before an existing B.
@@ -134,7 +134,7 @@ pub struct ChapterUi {
 /// Render state for the embedded player.
 #[expect(
     clippy::struct_excessive_bools,
-    reason = "independent transport/UI flags (can_embed/external_allowed, playing, muted, buffering, subtitle available+enabled, has_next/prev_episode, show_chapters/show_options), not a state machine"
+    reason = "independent transport/UI flags (can_embed/external_allowed, playing, muted, buffering, subtitle available+enabled, has_next/prev_episode, show_chapters/show_options/show_tracks), not a state machine"
 )]
 #[derive(Clone, Debug, PartialEq)]
 pub struct PlayerUiState {
@@ -217,12 +217,16 @@ pub struct PlayerUiState {
     pub chapters: Vec<ChapterUi>,
     /// Whether the chapter list panel is shown.
     /// Session-only view state, reset with every new session; mutually
-    /// exclusive with `show_options`.
+    /// exclusive with `show_options` and `show_tracks`.
     pub show_chapters: bool,
-    /// Whether the compact playback options panel (subtitles, audio
-    /// track, A–B loop) is shown. Session-only view state, reset with
-    /// every new session; mutually exclusive with `show_chapters`.
+    /// Whether the compact playback options panel (A–B loop) is shown.
+    /// Session-only view state, reset with every new session; mutually
+    /// exclusive with `show_chapters` and `show_tracks`.
     pub show_options: bool,
+    /// Whether the Audio & subtitles panel is shown. Session-only view
+    /// state, reset with every new session; mutually exclusive with
+    /// `show_chapters` and `show_options`.
+    pub show_tracks: bool,
     /// A–B loop start in seconds, `None` when unset.
     /// Pure player-side state: the bridge repeats `loop_a..loop_b`
     /// on `timeupdate`; markers never persist across sessions.
@@ -269,6 +273,7 @@ impl PlayerUiState {
             chapters: Vec::new(),
             show_chapters: false,
             show_options: false,
+            show_tracks: false,
             loop_a: None,
             loop_b: None,
             seek_drag: None,
@@ -314,20 +319,33 @@ impl PlayerUiState {
     }
 
     /// Toggle the chapter list, only when chapters exist; opening it
-    /// closes the options panel.
+    /// closes the options and tracks panels.
     pub const fn toggle_chapter_list(&mut self) {
         if !self.chapters.is_empty() {
             self.show_chapters = !self.show_chapters;
             if self.show_chapters {
                 self.show_options = false;
+                self.show_tracks = false;
             }
         }
     }
 
-    /// Toggle the options panel; opening it closes the chapter list.
+    /// Toggle the options panel; opening it closes the chapter list
+    /// and tracks panel.
     pub const fn toggle_options(&mut self) {
         self.show_options = !self.show_options;
         if self.show_options {
+            self.show_chapters = false;
+            self.show_tracks = false;
+        }
+    }
+
+    /// Toggle the Audio & subtitles panel; opening it closes the
+    /// options and chapter panels.
+    pub const fn toggle_tracks(&mut self) {
+        self.show_tracks = !self.show_tracks;
+        if self.show_tracks {
+            self.show_options = false;
             self.show_chapters = false;
         }
     }

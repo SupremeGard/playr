@@ -261,6 +261,7 @@ impl VistoraView {
         if !on_player {
             self.player_ctl.seek_hover = None;
             self.clear_seek_preview(cx);
+            self.sync_player_controls_inset(cx);
             return false;
         }
         let fullscreen_player = self.player_ctl.player_fullscreen;
@@ -271,6 +272,7 @@ impl VistoraView {
         } else {
             self.player_ctl.ui.chrome_progress = self.player_ctl.sync_chrome(desired, now);
         }
+        self.sync_player_controls_inset(cx);
         if self.player_ctl.ui.chrome_progress <= 0.0
             || matches!(
                 self.player_ctl.chrome_phase,
@@ -283,8 +285,7 @@ impl VistoraView {
         if matches!(
             self.player_ctl.chrome_phase,
             super::super::player_shell::ChromePhase::Animating { .. }
-        ) || self.player_ctl.osd.is_active(now)
-        {
+        ) {
             window.request_animation_frame();
         }
         fullscreen_player

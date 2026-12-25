@@ -97,13 +97,8 @@ impl VistoraView {
                 pages::player::PlayerControlDensity::Regular
             };
         let overlay = pages::player::PlayerOverlayPresentation {
-            osd: self
-                .player_ctl
-                .osd
-                .view(std::time::Instant::now(), cx.reduce_motion()),
             seek_hover: self.player_ctl.seek_hover,
             seek_preview_fallback: self.player_ctl.backend.surface_kind() != SurfaceKind::HtmlPage,
-            speed_holding: self.player_ctl.speed_hold.holding(),
         };
         pages::player::render(
             &self.player_ctl.ui,
@@ -299,7 +294,7 @@ impl VistoraView {
                 self.render_continue_watching_page(handlers, &watchlisted, cx)
             }
             Page::History => self.render_history_page(handlers, &watchlisted, cx),
-            Page::Downloads => self.render_downloads_page(handlers, cx),
+            Page::Downloads => self.render_downloads_page(handlers, columns, cx),
             Page::Statistics => self.render_statistics_page(cx),
             Page::Library => self.render_library_page(handlers, columns, &watchlisted, cx),
             Page::Player => self.render_player_page(handlers, window, cx),

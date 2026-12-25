@@ -393,6 +393,35 @@ fn embed_html_includes_webview_seek_preview_card_and_bridge() {
 }
 
 #[test]
+fn embed_html_bridge_lifts_subtitle_cues_above_controls_inset() {
+    let html = build_embed_html(
+        "Sintel",
+        "https://cdn.example.com/sintel.mp4",
+        Some("video/mp4"),
+    );
+    for expected in [
+        ":root{--wx-controls-inset:0px}",
+        "video::-webkit-media-text-track-container{",
+        "-webkit-transform:translateY(calc(-1 * var(--wx-controls-inset,0px)))",
+        "transform:translateY(calc(-1 * var(--wx-controls-inset,0px)))",
+        "var controlsInset = 0;",
+        "setControlsInset(px)",
+        "if (!isFinite(n) || n < 0) { n = 0; }",
+        "document.documentElement.style.setProperty('--wx-controls-inset', controlsInset + 'px')",
+    ] {
+        assert!(
+            html.contains(expected),
+            "controls inset behavior {expected}: {html}"
+        );
+    }
+    let hls = build_embed_html("Live", "https://cdn.example.com/live.m3u8", None);
+    assert!(
+        hls.contains("setControlsInset(px)"),
+        "hls bridge includes controls inset: {hls}"
+    );
+}
+
+#[test]
 fn embed_html_requests_cors_only_for_single_use_progressive_streams() {
     let direct = build_embed_html(
         "Sintel",

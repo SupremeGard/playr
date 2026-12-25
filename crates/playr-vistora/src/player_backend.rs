@@ -311,6 +311,7 @@ pub(crate) trait PlayerBackend: std::fmt::Debug {
     fn set_subtitles(&mut self, enabled: bool, cx: &mut App);
     fn set_subtitle_offset(&mut self, secs: f64, cx: &mut App);
     fn set_subtitle_size(&mut self, percent: u32, cx: &mut App);
+    fn set_subtitle_source(&mut self, _url: Option<&str>, _enabled: bool, _cx: &mut App) {}
     fn set_speed(&mut self, speed: f32, cx: &mut App);
     fn select_audio_track(&mut self, index: usize, cx: &mut App);
     fn apply_loop(&mut self, action: PlayerLoopAction, cx: &mut App);
@@ -318,6 +319,7 @@ pub(crate) trait PlayerBackend: std::fmt::Debug {
     fn resume_playback(&mut self, position_secs: f64, cx: &mut App);
     fn set_video_crop(&mut self, _crop: Option<VideoCropInsets>, _cx: &mut App) {}
     fn set_seek_preview(&mut self, _preview: Option<SeekPreview>, _cx: &mut App) {}
+    fn set_controls_inset(&mut self, _inset_px: f32, _cx: &mut App) {}
 
     fn request_state(&mut self, cx: &mut App) -> Option<PlayerStatePoll>;
     fn decode_state(&mut self, request: PlayerStateDecodeRequest) -> PlayerStateDecode {
@@ -412,6 +414,14 @@ pub(crate) trait PlayerBackend: std::fmt::Debug {
 
     #[cfg(any(test, feature = "vistora-tests"))]
     fn test_last_seek_preview(&self) -> Option<SeekPreview> {
+        None
+    }
+    #[cfg(any(test, feature = "vistora-tests"))]
+    fn test_last_controls_inset(&self) -> Option<f32> {
+        None
+    }
+    #[cfg(any(test, feature = "vistora-tests"))]
+    fn test_last_subtitle_source(&self) -> Option<(Option<String>, bool)> {
         None
     }
 }

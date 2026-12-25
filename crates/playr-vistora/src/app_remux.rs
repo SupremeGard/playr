@@ -66,9 +66,22 @@ struct StreamRemuxCompleted {
 }
 
 impl VistoraView {
+    fn playback_sidecars(media: &MediaRef) -> Vec<std::path::PathBuf> {
+        let mut sidecars = media.subtitle_sidecars.clone();
+        if let Some(target) = media.play_target.as_deref() {
+            for path in player_subtitle::discover_local_sidecars(std::path::Path::new(target)) {
+                if !sidecars.contains(&path) {
+                    sidecars.push(path);
+                }
+            }
+        }
+        sidecars
+    }
+
     pub(crate) fn local_playback_subtitles(&self, media: &MediaRef) -> LocalPlaybackSubtitles {
+        let sidecars = Self::playback_sidecars(media);
         match player_subtitle::prepare_local_sidecar(
-            &media.subtitle_sidecars,
+            &sidecars,
             self.settings_ctl.settings.subtitle_lang.as_deref(),
         ) {
             player_subtitle::LocalSidecarOutcome::None => LocalPlaybackSubtitles::default(),

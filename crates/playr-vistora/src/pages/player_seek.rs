@@ -243,6 +243,8 @@ fn volume_track(fraction: f32, cx: &mut App) -> impl IntoElement {
         .bg(cx.theme().border)
         .child(
             div()
+                .id("player-volume-fill")
+                .test_support()
                 .absolute()
                 .left_0()
                 .top_0()
@@ -302,6 +304,20 @@ pub(crate) fn seek_track(
                         .h_full()
                         .w(px(2.))
                         .bg(cx.theme().foreground),
+                );
+            }
+        }
+        for marker in [state.loop_a, state.loop_b].into_iter().flatten() {
+            let tick = (marker / state.duration_secs) as f32;
+            if tick.is_finite() && (0.0..=1.0).contains(&tick) {
+                track = track.child(
+                    div()
+                        .absolute()
+                        .left(relative(tick))
+                        .top(px(-2.))
+                        .h(px(10.))
+                        .w(px(2.))
+                        .bg(cx.theme().primary),
                 );
             }
         }

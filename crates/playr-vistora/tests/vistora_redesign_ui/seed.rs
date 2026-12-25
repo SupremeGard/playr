@@ -98,6 +98,8 @@ pub fn seed_downloads_profile(root: &Path, downloads_root: &Path) -> PathBuf {
     fs::create_dir_all(&completed_folder).expect("create completed folder");
     let completed_file = completed_folder.join("Downloaded.Film.2024.mp4");
     fs::write(&completed_file, b"fixture video").expect("write completed download");
+    let completed_poster = downloads_root.join("Downloaded.Film.2024-poster.png");
+    fs::write(&completed_poster, PIXEL_PNG).expect("write completed download poster");
     let paused_folder = downloads_root.join("Paused.Movie-paus9012");
     fs::create_dir_all(&paused_folder).expect("create paused folder");
     let failed_folder = downloads_root.join("Failed.Episode-fail5678");
@@ -116,7 +118,7 @@ pub fn seed_downloads_profile(root: &Path, downloads_root: &Path) -> PathBuf {
                 "season": null,
                 "episode": null,
                 "episode_label": null,
-                "poster_path": null,
+                "poster_path": completed_poster.display().to_string(),
                 "folder": completed_folder.display().to_string(),
                 "outcome": {
                     "state": "completed",

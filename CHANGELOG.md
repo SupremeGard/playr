@@ -115,9 +115,9 @@ API breaks explicitly.
   no Flick files copied): controls fade in over 120 ms and out over 100 ms
   (instant under reduced motion), any player action wakes hidden controls
   immediately, and volume/mute, speed, subtitle, audio-track, loop and
-  relative-seek actions show transient status feedback inline in the controls
-  row (plain text, no separate OSD row or pill) without changing the control
-  bar height. Rapid ±10 s arrows/buttons accumulate
+  relative-seek actions update their own controls and panels with no
+  transient OSD text, banner, or extra row, keeping the control bar height
+  stable. Rapid ±10 s arrows/buttons accumulate
   within one second and report the signed movement, clamped at media bounds.
   The seek track keeps its knob and hover marker, while hovering or dragging
   the WebView player shows a real-frame preview card inside the page above the
@@ -133,8 +133,8 @@ API breaks explicitly.
   at 200 ms while playing with visible chrome or mini-player (700 ms
   otherwise). Press-and-hold on Space/K or the
   full play/pause button for 350 ms while playing below 2x plays at 2x until
-  release and restores the exact prior speed without toggling pause; the hold
-  indicator renders inline in the controls row; quick taps
+  release and restores the exact prior speed without toggling pause; the
+  speed button highlights the held 2x state, quick taps
   still toggle play/pause, presses while paused or already at 2x+ toggle
   immediately, and choosing another speed during a hold keeps the chosen speed.
 - Moved VISTORA into the `crates/playr-vistora` workspace member
@@ -361,10 +361,23 @@ API breaks explicitly.
   text-heavy bar: a circular play/pause button, icon-only back, seek, captions,
   options, mute, external-player, and fullscreen controls, short speed and
   time labels, and a clickable volume slider (shortened in compact layouts).
-  Subtitles offset/size, audio track cycling, A-B loop markers, and the
-  chapter list moved into a compact options panel while keeping every command
-  and keyboard shortcut. The mini player uses the same icon controls.
-- VISTORA Downloads: a new Downloads page, header/mobile navigation entry, and
+  An always-available Audio & subtitles menu strip holds audio-track cycling,
+  subtitle On/Off, offset, and size controls plus a Load subtitle file picker
+  that converts SRT/VTT/ASS/SSA/SUB files to WebVTT and attaches them to the
+  playing video without restarting it; the Playback options strip holds A-B
+  loop markers, and the chapter list is its own horizontally scrolling chip
+  strip. The strips replace the seek row inside the control card without
+  opening giant vertical panels, extra popup windows, or resizing the video.
+  Local playback also
+  auto-discovers same-stem sidecars and subtitle files in sibling `Subs/` and
+  `Subtitles/` folders. Embedded subtitles lift above the visible control
+  card and return to the video edge when chrome hides. The mini player uses
+  the same icon controls.
+- VISTORA Downloads shows each download as a poster card in a responsive
+  grid (matching the Library poster width) with artwork or a kind placeholder,
+  status badge, percent chip, bottom-edge progress bar, title, source/episode
+  metadata, status line, and compact Play/Pause/Resume/Cancel/Retry/Remove
+  actions. A new Downloads page, header/mobile navigation entry, and
   command-palette route persist magnet, video-link, and title-search downloads
   per profile (`vistora-downloads.json`). Each download gets a dedicated folder
   under `~/Downloads/Vistora` (override with `PLAYR_VISTORA_DOWNLOAD_DIR`), shows

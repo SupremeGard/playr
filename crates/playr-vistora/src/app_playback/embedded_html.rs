@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use gpui_kit::{AppContext as _, Context, Window};
 
@@ -16,6 +16,7 @@ use super::super::services::playback_decision::{FallbackReason, PlaybackMode};
 use super::super::services::player_html::{
     self, cleanup_player_html_file, player_html_path, write_player_html,
 };
+use super::super::services::player_subtitle;
 use super::super::services::player_subtitle::cleanup_player_subtitle_file;
 use super::super::services::stream_format_service::{self, SubtitleTrack, file_url_for_path};
 use super::super::state::player_ui_state::PlayerUiState;
@@ -478,6 +479,26 @@ impl VistoraView {
     fn replace_tracked_player_subtitle(&mut self, next: Option<PathBuf>, cx: &mut Context<Self>) {
         self.cleanup_tracked_player_subtitle(cx);
         self.player_ctl.tracked_player_subtitle_path = next;
+    }
+
+    pub(crate) fn load_subtitle_path(&mut self, sidecar: &Path, cx: &mut Context<Self>) {
+        let temp_path = match player_subtitle::materialize_player_subtitle(sidecar) {
+            Ok(path) => path,
+            Err(error) => {
+                self.player_ctl.ui.subtitle_note = Some(format!("Couldn’t load subtitle: {error}"));
+                cx.notify();
+                return;
+            }
+        };
+        let url = file_url_for_path(&temp_path.to_string_lossy());
+        self.replace_tracked_player_subtitle(Some(temp_path), cx);
+        self.player_ctl.ui.subtitle_available = true;
+        self.player_ctl.ui.subtitles_enabled = true;
+        self.player_ctl.ui.subtitle_note = None;
+        self.player_ctl
+            .backend
+            .set_subtitle_source(Some(&url), true, cx);
+        cx.notify();
     }
 
     fn spawn_player_html_cleanup(path: PathBuf, cx: &mut Context<Self>) {

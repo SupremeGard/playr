@@ -34,6 +34,9 @@ pub(crate) struct WebViewBackend {
     progressive: ProgressiveState,
     video_crop: Option<VideoCropInsets>,
     seek_preview: Option<SeekPreview>,
+    controls_inset: Option<f32>,
+    #[cfg(any(test, feature = "vistora-tests"))]
+    last_subtitle_source: Option<(Option<String>, bool)>,
 }
 
 impl WebViewBackend {
@@ -45,6 +48,9 @@ impl WebViewBackend {
             progressive: ProgressiveState::new(),
             video_crop: None,
             seek_preview: None,
+            controls_inset: None,
+            #[cfg(any(test, feature = "vistora-tests"))]
+            last_subtitle_source: None,
         }
     }
 
@@ -91,6 +97,7 @@ impl PlayerBackend for WebViewBackend {
             }
         };
         self.seek_preview = None;
+        self.controls_inset = None;
         if let Some(existing) = &self.webview {
             existing.update(cx, |view, _| {
                 view.load_url(url);
@@ -127,6 +134,7 @@ impl PlayerBackend for WebViewBackend {
         self.ipc_commands = None;
         self.video_crop = None;
         self.seek_preview = None;
+        self.controls_inset = None;
     }
 
     fn build_outcome(&self) -> WebViewBuildOutcome {
@@ -167,6 +175,20 @@ impl PlayerBackend for WebViewBackend {
 
     fn set_subtitle_size(&mut self, percent: u32, cx: &mut App) {
         self.evaluate(scripts::BridgeScript::SetSubtitleSize(percent), cx);
+    }
+
+    fn set_subtitle_source(&mut self, url: Option<&str>, enabled: bool, cx: &mut App) {
+        #[cfg(any(test, feature = "vistora-tests"))]
+        {
+            self.last_subtitle_source = Some((url.map(str::to_string), enabled));
+        }
+        self.evaluate(
+            scripts::BridgeScript::SetSubtitleSource {
+                url: url.map(str::to_string),
+                enabled,
+            },
+            cx,
+        );
     }
 
     fn set_speed(&mut self, speed: f32, cx: &mut App) {
@@ -210,11 +232,23 @@ impl PlayerBackend for WebViewBackend {
         }
     }
 
+    fn set_controls_inset(&mut self, inset_px: f32, cx: &mut App) {
+        let inset = scripts::normalize_controls_inset(inset_px);
+        if self.controls_inset == Some(inset) {
+            return;
+        }
+        self.controls_inset = Some(inset);
+        if self.webview.is_some() {
+            self.evaluate(scripts::BridgeScript::SetControlsInset(inset), cx);
+        }
+    }
+
     fn request_state(&mut self, cx: &mut App) -> Option<PlayerStatePoll> {
         let webview = self.webview.clone()?;
         let (tx, rx) = mpsc::channel::<PlayerStatePayload>();
         let script = scripts::BridgeScript::PollState {
             crop: self.video_crop,
+            controls_inset: self.controls_inset,
         }
         .render();
         webview.update(cx, |view, _| {
@@ -275,5 +309,55 @@ impl PlayerBackend for WebViewBackend {
     #[cfg(any(test, feature = "vistora-tests"))]
     fn test_last_seek_preview(&self) -> Option<SeekPreview> {
         self.seek_preview.clone()
+    }
+
+    #[cfg(any(test, feature = "vistora-tests"))]
+    fn test_last_controls_inset(&self) -> Option<f32> {
+        self.controls_inset
+    }
+
+    #[cfg(any(test, feature = "vistora-tests"))]
+    fn test_last_subtitle_source(&self) -> Option<(Option<String>, bool)> {
+        self.last_subtitle_source.clone()
+    }
+}
+
+#[cfg(all(test, feature = "vistora-tests"))]
+mod tests {
+    use gpui_kit::TestAppContext;
+
+    use super::*;
+
+    #[test]
+    fn controls_inset_normalizes_clamps_and_resets_on_detach() {
+        let cx = TestAppContext::single();
+        let mut backend = WebViewBackend::new();
+        cx.update(|cx| {
+            assert_eq!(backend.test_last_controls_inset(), None);
+            backend.set_controls_inset(96.4, cx);
+            assert_eq!(backend.test_last_controls_inset(), Some(96.0));
+            backend.set_controls_inset(0.0, cx);
+            assert_eq!(backend.test_last_controls_inset(), Some(0.0));
+            backend.set_controls_inset(-12.0, cx);
+            assert_eq!(
+                backend.test_last_controls_inset(),
+                Some(0.0),
+                "negative inset clamps to zero"
+            );
+            backend.set_controls_inset(f32::NAN, cx);
+            assert_eq!(
+                backend.test_last_controls_inset(),
+                Some(0.0),
+                "non-finite inset clamps to zero"
+            );
+            backend.set_controls_inset(120.6, cx);
+            assert_eq!(backend.test_last_controls_inset(), Some(121.0));
+            backend.detach_surface();
+            assert_eq!(
+                backend.test_last_controls_inset(),
+                None,
+                "a fresh surface resends the current inset"
+            );
+        });
     }
 }

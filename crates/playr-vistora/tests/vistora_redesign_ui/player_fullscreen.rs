@@ -372,6 +372,13 @@ pub(super) fn show_full_chrome(
         "{context}: control bar chrome is fully visible after pointer activity; got {}",
         state.player_state().chrome_progress
     );
+    let controls_inset = state
+        .test_last_player_controls_inset()
+        .expect("visible chrome pushes an inset to the player backend");
+    assert!(
+        controls_inset > 0.0,
+        "{context}: visible chrome lifts subtitles above the control bar; inset={controls_inset}"
+    );
 }
 
 fn enter_mid_fade(
@@ -413,6 +420,11 @@ pub(super) fn hide_chrome(
         window.try_find("player-control-bar").is_none(),
         "{context}: hidden control bar must not paint or take input"
     );
+    assert_eq!(
+        view.read(cx).test_last_player_controls_inset(),
+        Some(0.0),
+        "{context}: hidden chrome returns subtitles to the video bottom"
+    );
 }
 
 fn assert_hidden_chrome_preserves_geometry(
@@ -450,8 +462,32 @@ fn verify_fullscreen_hidden_chrome(
     );
 }
 
+fn assert_player_chrome_toggles(window: &Window, context: &str) {
+    assert_id_visible(
+        window,
+        "player-toggle-tracks",
+        &format!("{context}: Audio & subtitles toggle visible"),
+    );
+    assert_id_visible(
+        window,
+        "player-toggle-options",
+        &format!("{context}: playback options toggle visible"),
+    );
+    assert_id_absent(
+        window,
+        "player-osd",
+        &format!("{context}: no transient OSD banner"),
+    );
+    assert_id_absent(
+        window,
+        "player-speed-hold",
+        &format!("{context}: no inline speed-hold banner"),
+    );
+}
+
 fn assert_player_chrome_grouped(window: &Window, geometry: &PlayerChromeGeometry, context: &str) {
     let viewport = window.viewport_size();
+    assert_player_chrome_toggles(window, context);
     assert_pixels_close(
         geometry.bar.left(),
         px(0.),

@@ -174,10 +174,12 @@ fn toggle_chapter_list_is_noop_without_chapters_and_flips_with_them() {
 }
 
 #[test]
-fn options_and_chapter_panels_are_mutually_exclusive() {
+fn tracks_options_and_chapter_panels_are_mutually_exclusive() {
     use super::ChapterUi;
     let mut state = PlayerUiState::default();
     assert!(!state.show_options);
+    assert!(!state.show_tracks);
+    assert!(!state.show_chapters);
     state.chapters = vec![ChapterUi {
         start_secs: 0.0,
         title: "Opening".to_string(),
@@ -185,19 +187,35 @@ fn options_and_chapter_panels_are_mutually_exclusive() {
 
     state.toggle_options();
     assert!(state.show_options);
+    assert!(!state.show_tracks);
+    assert!(!state.show_chapters);
+
+    state.toggle_tracks();
+    assert!(state.show_tracks);
+    assert!(!state.show_options);
     assert!(!state.show_chapters);
 
     state.toggle_chapter_list();
     assert!(state.show_chapters);
     assert!(!state.show_options);
+    assert!(!state.show_tracks);
 
     state.toggle_options();
     assert!(state.show_options);
+    assert!(!state.show_tracks);
     assert!(!state.show_chapters);
 
-    state.toggle_options();
-    assert!(!state.show_options);
+    state.toggle_chapter_list();
+    assert!(state.show_chapters);
+    state.toggle_tracks();
+    assert!(state.show_tracks);
     assert!(!state.show_chapters);
+    assert!(!state.show_options);
+
+    state.toggle_tracks();
+    assert!(!state.show_tracks);
+    assert!(!state.show_chapters);
+    assert!(!state.show_options);
 }
 
 #[test]

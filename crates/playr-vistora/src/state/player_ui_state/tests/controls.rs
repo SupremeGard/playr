@@ -190,6 +190,7 @@ fn chapter_prev_next_navigation_math() {
     assert_eq!(state.chapters, Vec::<ChapterUi>::new());
     assert!(!state.show_chapters);
     assert!(!state.show_options);
+    assert!(!state.show_tracks);
 }
 
 #[test]

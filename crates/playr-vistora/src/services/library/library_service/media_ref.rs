@@ -59,45 +59,7 @@ const fn kind_from_coords(season: Option<u32>, episode: Option<u32>) -> MediaKin
 }
 
 fn subtitle_sidecars_for(video: &Path) -> Vec<PathBuf> {
-    const SUBTITLE_EXTS: &[&str] = &["srt", "vtt", "ass", "ssa"];
-    let Some(dir) = video.parent() else {
-        return Vec::new();
-    };
-    let Some(stem) = video.file_stem() else {
-        return Vec::new();
-    };
-    let stem_lower = stem.to_string_lossy().to_ascii_lowercase();
-    let mut sidecars: Vec<PathBuf> = std::fs::read_dir(dir).map_or_else(
-        |_| Vec::new(),
-        |entries| {
-            entries
-                .flatten()
-                .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_file()))
-                .map(|entry| entry.path())
-                .filter(|candidate| {
-                    let Some(ext) = candidate.extension().and_then(|ext| ext.to_str()) else {
-                        return false;
-                    };
-                    if !SUBTITLE_EXTS
-                        .iter()
-                        .any(|known| ext.eq_ignore_ascii_case(known))
-                    {
-                        return false;
-                    }
-                    let candidate_stem = candidate
-                        .file_stem()
-                        .map_or_else(String::new, |name| name.to_string_lossy().into_owned())
-                        .to_ascii_lowercase();
-                    candidate_stem == stem_lower
-                        || candidate_stem
-                            .strip_prefix(&stem_lower)
-                            .is_some_and(|rest| rest.starts_with('.'))
-                })
-                .collect()
-        },
-    );
-    sidecars.sort();
-    sidecars
+    crate::services::player_subtitle::discover_local_sidecars(video)
 }
 
 fn is_title_punctuation(ch: char) -> bool {

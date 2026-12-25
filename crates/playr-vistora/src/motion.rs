@@ -2,8 +2,6 @@ use std::time::Duration;
 
 pub(crate) const HUD_IN: Duration = Duration::from_millis(120);
 pub(crate) const HUD_OUT: Duration = Duration::from_millis(100);
-pub(crate) const NOTICE_IN: Duration = Duration::from_millis(120);
-pub(crate) const NOTICE_OUT: Duration = Duration::from_millis(160);
 
 fn sample_axis(control_1: f32, control_2: f32, t: f32) -> f32 {
     let inverse = 1.0 - t;
