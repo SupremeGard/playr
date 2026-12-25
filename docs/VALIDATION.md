@@ -15,9 +15,10 @@ run. Do not record a check you did not run.
 - Lua 5.4 for the VLC extension tests in CI.
 - Linux GUI build libraries: `libfontconfig-dev`, `libwayland-dev`,
   `libwebkit2gtk-4.1-dev`, `libxkbcommon-x11-dev`, `libx11-xcb-dev`, and
-  `libvulkan1`; add `xvfb` for headless UI suites and `libmpv-dev` for the
-  opt-in `native-player` feature (`libmpv2` on Debian/Ubuntu or
-  `mpv-libs` on Fedora at runtime).
+  `libvulkan1`; add `xvfb` for headless UI suites. The `native-player`
+  feature loads libmpv dynamically at runtime; Linux test hosts need a libmpv
+  runtime library (`libmpv2` on Debian/Ubuntu or `mpv-libs` on Fedora), with
+  matching macOS/Windows runtime libraries for platform smoke tests.
 - Optional dependency gates: `cargo install cargo-deny cargo-machete`.
 - A real Linux X11/XWayland or Wayland session, audio sink, and GPU when
   collecting real-window evidence. Headless CI does not replace those runs.
@@ -59,6 +60,7 @@ python3 scripts/test_check_architecture.py
 python3 scripts/size-budget.py
 python3 scripts/test_size_budget.py
 python3 scripts/test_packaging.py
+python3 scripts/stage_macos_libmpv.py --help >/dev/null
 python3 scripts/test_installers.py
 python3 scripts/test_playback_tools.py
 ```
@@ -343,3 +345,44 @@ proof was captured for this entry; a clean-machine package install and
 playback smoke remain unrun. The Windows-only history reparse-point branch
 was review-checked against std APIs but not cross-compiled (the local
 Windows cross toolchain lacks `x86_64-w64-mingw32-gcc`).
+
+### 2026-12-25 - cross-platform native GPUI + libmpv migration (PR1-PR3)
+
+Branch `chore/maintainability-pass`, starting from `1dfe5dd`: PR1 native
+backend parity/dynamic libmpv loading (`0c98c69`), PR2 native GPUI player
+menu (`f4c9052`), and the PR3 working tree adding cross-platform native
+selection and native package channels.
+
+- `cargo fmt --all -- --check`, `cargo metadata --locked --format-version 1`,
+  and `git diff --check` - pass.
+- VISTORA clippy `-D warnings` - pass for `vistora-tests`, `native-player`,
+  and `native-player,vistora-tests`; library tests - 1,384 default, 1,514
+  `vistora-tests`, 1,429 `native-player`, and 1,559 combined pass with 1
+  ignored each.
+- Headless `vistora_redesign_ui` (292.47s), `vistora_embedded_open`, and
+  native-player `vistora_embedded_open` (13.25s) - pass.
+- `python3 scripts/check_architecture.py` - 650 files, 0 violations;
+  `python3 scripts/size-budget.py` - 749 files, 4,345 functions, 3 baseline
+  overrides; guard self-tests (40 and 27) - pass.
+- `python3 scripts/test_packaging.py` - 56 pass, including native Linux,
+  macOS app-bundle, and Windows runtime-DLL archive layouts and the macOS
+  runtime staging helper; `scripts/test_installers.py` - 19 pass;
+  `scripts/generate_third_party_notices.py --check` and
+  `scripts/verify-vistora-archive.py --help` - pass.
+- Live Linux Wayland release (`--features native-player`, no env selection):
+  default native selection logged `native libmpv player selected`, Wayland
+  EGL/OpenGL 3.2 presentation, VAAPI decode, one `vistora` window, and the
+  native GPUI menu/controls; explicit `PLAYR_VISTORA_NATIVE_PLAYER=0` selected
+  WebView with no libmpv mapped. Live menu actions, Escape/outside click,
+  chapter seek, A-B loop, subtitle toggle/delay, and mini-player transition
+  passed. Release perf on fullscreen geometry: 1080p60 `0.058` cores /
+  `301,888` kB RSS with A/V offset median `4.878` ms; 4K30 `0.040` cores /
+  `360,840` kB RSS with A/V offset median `6.234` ms (thresholds `<= 0.80`
+  and `<= 0.60` cores, `<= 450 MB`, within one source frame). Clean UI close
+  left 0 Vistora processes and 0 sink inputs.
+- Not performed in this local pass: macOS/Windows runtime or cross-target
+  compile on real runners (the local Windows GNU target lacks its C
+  toolchain), native macOS/Windows package execution, a live subtitle file
+  picker interaction, torrent/network-stream live fixture playback, tiled
+  (non-fullscreen) release perf, and a long soak. The Windows/macOS package
+  jobs are CI-unverified until a runner executes them.

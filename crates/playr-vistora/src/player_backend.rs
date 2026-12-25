@@ -236,6 +236,55 @@ pub(crate) fn parse_native_player_flag(value: &str) -> bool {
     value == "1" || value.eq_ignore_ascii_case("true") || value.eq_ignore_ascii_case("yes")
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum NativePlayerOs {
+    Linux,
+    MacOs,
+    Windows,
+    Other,
+}
+
+impl NativePlayerOs {
+    const fn current() -> Self {
+        if cfg!(target_os = "linux") {
+            Self::Linux
+        } else if cfg!(target_os = "macos") {
+            Self::MacOs
+        } else if cfg!(target_os = "windows") {
+            Self::Windows
+        } else {
+            Self::Other
+        }
+    }
+}
+
+const fn native_player_platform_supported(os: NativePlayerOs) -> bool {
+    matches!(
+        os,
+        NativePlayerOs::Linux | NativePlayerOs::MacOs | NativePlayerOs::Windows
+    )
+}
+
+const fn native_player_default_enabled(feature_enabled: bool, os: NativePlayerOs) -> bool {
+    feature_enabled && native_player_platform_supported(os)
+}
+
+pub(crate) fn native_player_requested_from_env(
+    env_value: Option<&str>,
+    default_enabled: bool,
+) -> bool {
+    env_value
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map_or(default_enabled, parse_native_player_flag)
+}
+
+pub(crate) fn native_player_requested(env_value: Option<&str>) -> bool {
+    let default_enabled =
+        native_player_default_enabled(cfg!(feature = "native-player"), NativePlayerOs::current());
+    native_player_requested_from_env(env_value, default_enabled)
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum PresentationMode {
     #[default]
@@ -307,7 +356,7 @@ pub(crate) fn select_player_backend_with(
     Box::new(WebViewBackend::new())
 }
 
-#[cfg(all(feature = "native-player", target_os = "linux"))]
+#[cfg(feature = "native-player")]
 pub(crate) fn native_player_available() -> bool {
     native::mpv_library_available().is_ok()
 }

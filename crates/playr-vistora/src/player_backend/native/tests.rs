@@ -654,6 +654,9 @@ fn render_backend_decode_mode_matches_presentation_path() {
 
 #[test]
 fn native_mpv_identifies_audio_client_and_accepts_info_logs() {
+    if super::library::MpvLibrary::availability().is_err() {
+        return;
+    }
     let mpv = create_mpv(DecodeMode::Software)
         .expect("native mpv initializes without devices or display");
     assert_eq!(
@@ -674,6 +677,9 @@ fn native_mpv_identifies_audio_client_and_accepts_info_logs() {
 fn native_mpv_hardware_decode_mode_requests_safe_hardware_decode() {
     assert_eq!(DecodeMode::Software.hwdec(), "no");
     assert_eq!(DecodeMode::HardwareSafe.hwdec(), "auto-safe");
+    if super::library::MpvLibrary::availability().is_err() {
+        return;
+    }
     let mpv = create_mpv(DecodeMode::HardwareSafe)
         .expect("hardware-safe mode initializes without devices or display");
     assert_eq!(

@@ -19,7 +19,21 @@ CHANNELS = ("webview", "native")
 PLATFORMS = ("linux", "macos", "windows")
 MIT_MARKERS = ("MIT License", "Permission is hereby granted, free of charge")
 NOTICE_MARKERS = ("libmpv", "GPL", "LGPL", "hls.js", "Apache")
-BUNDLED_LIBRARY_PREFIXES = ("libmpv", "libavcodec", "libavformat")
+BUNDLED_LIBRARY_PREFIXES = (
+    "libmpv",
+    "libav",
+    "libsw",
+    "avcodec-",
+    "avformat-",
+    "avutil-",
+    "swscale-",
+    "swresample-",
+)
+MACOS_APP_BINARY = "vistora.app/Contents/MacOS/vistora"
+MACOS_INFO_PLIST = "vistora.app/Contents/Info.plist"
+MACOS_FRAMEWORKS_PREFIX = "vistora.app/Contents/Frameworks/"
+WINDOWS_LIBMPV_DLL_NAMES = frozenset({"mpv-2.dll", "libmpv-2.dll", "libmpv.dll"})
+MACOS_LIBMPV_DYLIB_RE = re.compile(r"libmpv(?:\..+)?\.dylib", re.IGNORECASE)
 TEXT_MEMBER_NAMES = frozenset(
     {
         "LICENSE",
@@ -101,11 +115,16 @@ def is_libmpv_library_name(value: str) -> bool:
     base = value.replace("\\", "/").rsplit("/", 1)[-1].strip().strip(":,;").lower()
     if not base:
         return False
-    if base == "libmpv":
+    if base == "libmpv" or base in WINDOWS_LIBMPV_DLL_NAMES:
         return True
     if not (base.startswith("libmpv.") or base.startswith("libmpv-")):
         return False
     return any(marker in base for marker in (".so", ".dylib", ".dll"))
+
+
+def is_libmpv_dylib_name(value: str) -> bool:
+    base = value.replace("\\", "/").rsplit("/", 1)[-1]
+    return MACOS_LIBMPV_DYLIB_RE.fullmatch(base) is not None
 
 
 def parse_ldd_libmpv_lines(ldd_text: str) -> list[str]:
@@ -125,16 +144,19 @@ def parse_ldd_libmpv_lines(ldd_text: str) -> list[str]:
 
 def check_ldd(channel: str, ldd_text: str) -> list[str]:
     hits = parse_ldd_libmpv_lines(ldd_text)
-    if channel == "webview" and hits:
+    if not hits:
+        return []
+    if channel == "webview":
         return [f"webview archive must not link libmpv, but ldd shows: {hits[0]}"]
-    if channel == "native" and not hits:
-        return ["native archive must link libmpv, but ldd output has no libmpv line"]
-    return []
+    return [
+        "native archive must not link libmpv (it is loaded dynamically via "
+        f"libloading), but ldd shows: {hits[0]}"
+    ]
 
 
 def _is_bundled_library(member_name: str) -> bool:
     base = member_name.replace("\\", "/").rsplit("/", 1)[-1].lower()
-    return base.startswith(BUNDLED_LIBRARY_PREFIXES)
+    return base.startswith(BUNDLED_LIBRARY_PREFIXES) or is_libmpv_library_name(base)
 
 
 def _needs_text(member_name: str) -> bool:
@@ -146,17 +168,23 @@ def _decode_text(data: bytes) -> str:
     return data.decode("utf-8", errors="replace")
 
 
-def _required_members(stem: str, platform: str) -> list[str]:
-    binary = "vistora.exe" if platform == "windows" else "vistora"
-    relative = [
-        binary,
-        "LICENSE",
-        "THIRD_PARTY_NOTICES.md",
-        "licenses/Apache-2.0.txt",
-        "licenses/Fraunces-OFL.txt",
-        "licenses/Manrope-OFL.txt",
-        "licenses/hls.js-LICENSE.txt",
-    ]
+def _required_members(stem: str, platform: str, channel: str) -> list[str]:
+    if channel == "native" and platform == "macos":
+        relative = [MACOS_APP_BINARY, MACOS_INFO_PLIST]
+    elif channel == "native" and platform == "windows":
+        relative = ["vistora.exe"]
+    else:
+        relative = ["vistora.exe" if platform == "windows" else "vistora"]
+    relative.extend(
+        [
+            "LICENSE",
+            "THIRD_PARTY_NOTICES.md",
+            "licenses/Apache-2.0.txt",
+            "licenses/Fraunces-OFL.txt",
+            "licenses/Manrope-OFL.txt",
+            "licenses/hls.js-LICENSE.txt",
+        ]
+    )
     if platform == "linux":
         relative.extend(["vistora.desktop", "vistora.metainfo.xml", "playr.svg"])
     return [f"{stem}/{name}" for name in relative]
@@ -223,15 +251,79 @@ def validate_contents(
                 if _needs_text(member.name):
                     file_texts.setdefault(normalized, member.text)
 
-        if not member.is_dir and _is_bundled_library(member.name):
-            errors.append(f"bundled library member is not allowed: {member.name}")
+        if not member.is_dir:
+            library_name = normalized or member.name.replace("\\", "/")
+            library_base = library_name.rsplit("/", 1)[-1]
+            folded_base = library_base.lower()
+            if channel == "native" and platform == "windows":
+                if folded_base.endswith(".dll") or _is_bundled_library(member.name):
+                    parent = (
+                        library_name.rsplit("/", 1)[0]
+                        if "/" in library_name
+                        else ""
+                    )
+                    if parent != stem:
+                        errors.append(
+                            "bundled library member must be at archive root: "
+                            f"{member.name}"
+                        )
+                    elif not folded_base.endswith(".dll"):
+                        errors.append(
+                            f"bundled library member must be a .dll: {member.name}"
+                        )
+            elif channel == "native" and platform == "macos":
+                frameworks = f"{stem}/{MACOS_FRAMEWORKS_PREFIX}"
+                if library_name.startswith(frameworks) and not folded_base.endswith(
+                    ".dylib"
+                ):
+                    errors.append(
+                        f"Frameworks member must be a .dylib: {member.name}"
+                    )
+                elif not library_name.startswith(frameworks) and (
+                    _is_bundled_library(member.name)
+                    or folded_base.endswith(".dylib")
+                ):
+                    errors.append(
+                        "bundled library member is only allowed under "
+                        f"{stem}/{MACOS_FRAMEWORKS_PREFIX}: {member.name}"
+                    )
+            elif _is_bundled_library(member.name):
+                errors.append(f"bundled library member is not allowed: {member.name}")
 
     if not members:
         errors.append("archive contains no members")
 
-    for required in _required_members(stem, platform):
+    for required in _required_members(stem, platform, channel):
         if required not in regular_paths:
             errors.append(f"missing required member: {required}")
+
+    if channel == "native" and platform == "macos":
+        frameworks = f"{stem}/{MACOS_FRAMEWORKS_PREFIX}"
+        if not any(
+            path.startswith(frameworks) and is_libmpv_dylib_name(path)
+            for path in regular_paths
+        ):
+            errors.append(
+                "missing required libmpv dylib under "
+                f"{stem}/{MACOS_FRAMEWORKS_PREFIX} (libmpv.dylib or "
+                "libmpv.*.dylib)"
+            )
+    if channel == "native" and platform == "windows":
+        root_prefix = f"{stem}/"
+        found_libmpv = False
+        for path in regular_paths:
+            if not path.startswith(root_prefix):
+                continue
+            base = path.removeprefix(root_prefix)
+            if "/" not in base and base.casefold() in WINDOWS_LIBMPV_DLL_NAMES:
+                found_libmpv = True
+                break
+        if not found_libmpv:
+            errors.append(
+                "missing required libmpv DLL at archive root "
+                f"({root_prefix}): expected mpv-2.dll, libmpv-2.dll, or "
+                "libmpv.dll"
+            )
 
     license_path = f"{stem}/LICENSE"
     if license_path in regular_paths:

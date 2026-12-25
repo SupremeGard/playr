@@ -6,6 +6,7 @@ import importlib.util
 import io
 import json
 import os
+import plistlib
 import stat
 import subprocess
 import sys
@@ -22,6 +23,7 @@ REPO_ROOT = ROOT.parent
 VERIFIER_PATH = ROOT / "verify-vistora-archive.py"
 GENERATOR_PATH = ROOT / "generate_third_party_notices.py"
 PACKAGER_PATH = ROOT / "package-vistora.py"
+STAGE_MACOS_PATH = ROOT / "stage_macos_libmpv.py"
 sys.dont_write_bytecode = True
 
 
@@ -55,9 +57,20 @@ def load_packager():
     return module
 
 
+def load_macos_stager():
+    spec = importlib.util.spec_from_file_location(
+        "stage_macos_libmpv", STAGE_MACOS_PATH
+    )
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
 VERIFIER = load_verifier()
 GENERATOR = load_generator()
 PACKAGER = load_packager()
+MACOS_STAGER = load_macos_stager()
 MIT_LICENSE = (REPO_ROOT / "LICENSE").read_text(encoding="utf-8")
 CANONICAL_LICENSE_PATHS = {
     "licenses/Apache-2.0.txt": REPO_ROOT / "licenses" / "Apache-2.0.txt",
@@ -95,6 +108,23 @@ MISSING_LIBMPV_LDD = (
     "libmpv.so.2 => not found\n"
     "libc.so.6 => /lib/x86_64-linux-gnu/libc.so.6 (0x00007f0000000000)\n"
 )
+MACOS_APP_BINARY = "vistora.app/Contents/MacOS/vistora"
+MACOS_INFO_PLIST = "vistora.app/Contents/Info.plist"
+MACOS_FRAMEWORKS_PREFIX = "vistora.app/Contents/Frameworks/"
+
+
+def expected_info_plist(version: str = "1.9.0") -> bytes:
+    return plistlib.dumps(
+        {
+            "CFBundleExecutable": "vistora",
+            "CFBundleIdentifier": "com.playr.vistora",
+            "CFBundleName": "VISTORA",
+            "CFBundlePackageType": "APPL",
+            "CFBundleShortVersionString": version,
+        },
+        fmt=plistlib.FMT_XML,
+        sort_keys=True,
+    )
 
 
 def synthetic_metadata() -> dict:
@@ -147,12 +177,23 @@ def notices_template() -> str:
 
 
 def standard_entries(platform: str = "linux", channel: str = "webview") -> dict[str, bytes]:
-    binary = "vistora.exe" if platform == "windows" else "vistora"
-    entries: dict[str, bytes] = {
-        binary: b"fake binary\n",
-        "LICENSE": MIT_LICENSE.encode("utf-8"),
-        "THIRD_PARTY_NOTICES.md": VALID_NOTICES.encode("utf-8"),
-    }
+    entries: dict[str, bytes] = {}
+    if channel == "native" and platform == "macos":
+        entries[MACOS_APP_BINARY] = b"fake binary\n"
+        entries[MACOS_INFO_PLIST] = expected_info_plist()
+        entries[f"{MACOS_FRAMEWORKS_PREFIX}libmpv.dylib"] = b"fake libmpv\n"
+        entries[f"{MACOS_FRAMEWORKS_PREFIX}libavcodec.61.dylib"] = (
+            b"fake libavcodec\n"
+        )
+    elif channel == "native" and platform == "windows":
+        entries["vistora.exe"] = b"fake binary\n"
+        entries["mpv-2.dll"] = b"fake libmpv\n"
+        entries["avcodec-61.dll"] = b"fake avcodec\n"
+    else:
+        binary = "vistora.exe" if platform == "windows" else "vistora"
+        entries[binary] = b"fake binary\n"
+    entries["LICENSE"] = MIT_LICENSE.encode("utf-8")
+    entries["THIRD_PARTY_NOTICES.md"] = VALID_NOTICES.encode("utf-8")
     for relative, path in CANONICAL_LICENSE_PATHS.items():
         entries[relative] = path.read_text(encoding="utf-8").encode("utf-8")
     if platform == "linux":
@@ -235,6 +276,25 @@ class PackagingVerifierTests(unittest.TestCase):
         )
         return path, stem
 
+    def make_zip(
+        self,
+        name: str,
+        entries: dict[str, bytes] | None = None,
+        *,
+        channel: str = "webview",
+        platform: str = "windows",
+        symlinks: list[str] | None = None,
+    ) -> tuple[Path, str]:
+        path = self.root / name
+        stem = VERIFIER.archive_stem(path)
+        write_zip(
+            path,
+            stem,
+            standard_entries(platform, channel) if entries is None else entries,
+            symlinks=symlinks,
+        )
+        return path, stem
+
     def write_ldd(self, name: str, text: str) -> Path:
         path = self.root / name
         path.write_text(text, encoding="utf-8")
@@ -259,6 +319,52 @@ class PackagingVerifierTests(unittest.TestCase):
             channel="native",
         )
         self.assertEqual(self.verify(archive, channel="native"), [])
+
+    def test_valid_macos_and_windows_native_archives_pass(self):
+        macos_archive, _ = self.make_tar(
+            "vistora-native-1.9.0-macos-aarch64.tar.gz",
+            channel="native",
+            platform="macos",
+        )
+        self.assertEqual(
+            self.verify(macos_archive, channel="native", platform="macos"), []
+        )
+        windows_archive, _ = self.make_zip(
+            "vistora-native-1.9.0-windows-x86_64.zip",
+            channel="native",
+            platform="windows",
+        )
+        self.assertEqual(
+            self.verify(windows_archive, channel="native", platform="windows"), []
+        )
+
+    def test_valid_macos_webview_archive_passes(self):
+        archive, _ = self.make_tar(
+            "vistora-1.9.0-macos-aarch64.tar.gz",
+            channel="webview",
+            platform="macos",
+        )
+        self.assertEqual(
+            self.verify(archive, channel="webview", platform="macos"), []
+        )
+
+    def test_macos_native_accepts_versioned_and_uppercase_libmpv_dylib(self):
+        for dylib_name in ("libmpv.2.dylib", "LIBMPV.3.DYLIB"):
+            with self.subTest(dylib_name=dylib_name):
+                entries = standard_entries("macos", "native")
+                del entries[f"{MACOS_FRAMEWORKS_PREFIX}libmpv.dylib"]
+                entries[f"{MACOS_FRAMEWORKS_PREFIX}{dylib_name}"] = (
+                    b"fake libmpv\n"
+                )
+                archive, _ = self.make_tar(
+                    "vistora-native-1.9.0-macos-aarch64.tar.gz",
+                    entries=entries,
+                    channel="native",
+                    platform="macos",
+                )
+                self.assertEqual(
+                    self.verify(archive, channel="native", platform="macos"), []
+                )
 
     def test_valid_zip_windows_archive_passes(self):
         path = self.root / "vistora-1.9.0-windows-x86_64.zip"
@@ -337,6 +443,150 @@ class PackagingVerifierTests(unittest.TestCase):
             any("bundled library" in error for error in errors), errors
         )
 
+    def test_bundled_libmpv_fails_for_macos_and_windows_webview(self):
+        macos_entries = standard_entries("macos", "webview")
+        macos_entries["libmpv.dylib"] = b"bundled"
+        macos_archive, _ = self.make_tar(
+            "vistora-1.9.0-macos-aarch64.tar.gz",
+            entries=macos_entries,
+            channel="webview",
+            platform="macos",
+        )
+        macos_errors = self.verify(
+            macos_archive, channel="webview", platform="macos"
+        )
+        self.assertTrue(
+            any("bundled library" in error for error in macos_errors),
+            macos_errors,
+        )
+
+        for library in ("mpv-2.dll", "libavcodec-61.dll", "avcodec-61.dll"):
+            with self.subTest(library=library):
+                windows_entries = standard_entries("windows", "webview")
+                windows_entries[library] = b"bundled"
+                windows_archive, _ = self.make_zip(
+                    "vistora-1.9.0-windows-x86_64.zip",
+                    entries=windows_entries,
+                    channel="webview",
+                    platform="windows",
+                )
+                windows_errors = self.verify(
+                    windows_archive, channel="webview", platform="windows"
+                )
+                self.assertTrue(
+                    any("bundled library" in error for error in windows_errors),
+                    windows_errors,
+                )
+
+    def test_bundled_library_in_subdirectory_fails(self):
+        for channel in ("webview", "native"):
+            with self.subTest(channel=channel):
+                entries = standard_entries(channel=channel)
+                entries["nested/libmpv.so.2"] = b"bundled"
+                archive, _ = self.make_tar(
+                    f"vistora-{channel}-1.9.0-linux-x86_64.tar.gz",
+                    entries=entries,
+                    channel=channel,
+                )
+                errors = self.verify(archive, channel=channel)
+                self.assertTrue(
+                    any("bundled library" in error for error in errors),
+                    errors,
+                )
+
+    def test_macos_native_bundle_layout_failures(self):
+        cases = (
+            (
+                "missing-binary",
+                lambda entries: entries.pop(MACOS_APP_BINARY),
+                MACOS_APP_BINARY,
+            ),
+            (
+                "missing-info-plist",
+                lambda entries: entries.pop(MACOS_INFO_PLIST),
+                "Info.plist",
+            ),
+            (
+                "missing-libmpv",
+                lambda entries: entries.pop(
+                    f"{MACOS_FRAMEWORKS_PREFIX}libmpv.dylib"
+                ),
+                "libmpv",
+            ),
+            (
+                "libmpv-outside-frameworks",
+                lambda entries: entries.__setitem__("libmpv.dylib", b"bundled"),
+                "bundled library",
+            ),
+            (
+                "dylib-outside-frameworks",
+                lambda entries: entries.__setitem__("libextra.dylib", b"bundled"),
+                "bundled library",
+            ),
+            (
+                "non-dylib-in-frameworks",
+                lambda entries: entries.__setitem__(
+                    f"{MACOS_FRAMEWORKS_PREFIX}libavcodec.61.so", b"bundled"
+                ),
+                ".dylib",
+            ),
+        )
+        for name, mutate, expected in cases:
+            with self.subTest(name=name):
+                entries = standard_entries("macos", "native")
+                mutate(entries)
+                archive, _ = self.make_tar(
+                    "vistora-native-1.9.0-macos-aarch64.tar.gz",
+                    entries=entries,
+                    channel="native",
+                    platform="macos",
+                )
+                errors = self.verify(
+                    archive, channel="native", platform="macos"
+                )
+                self.assertTrue(
+                    any(expected in error for error in errors), errors
+                )
+
+    def test_windows_native_bundle_layout_failures(self):
+        cases = (
+            (
+                "missing-libmpv",
+                lambda entries: entries.pop("mpv-2.dll"),
+                "libmpv",
+            ),
+            (
+                "libmpv-in-subdirectory",
+                lambda entries: entries.__setitem__(
+                    "nested/mpv-2.dll", b"bundled"
+                ),
+                "archive root",
+            ),
+            (
+                "non-dll-library",
+                lambda entries: entries.__setitem__(
+                    "libmpv.so.2", b"bundled"
+                ),
+                ".dll",
+            ),
+        )
+        for name, mutate, expected in cases:
+            with self.subTest(name=name):
+                entries = standard_entries("windows", "native")
+                mutate(entries)
+                archive, _ = self.make_zip(
+                    "vistora-native-1.9.0-windows-x86_64.zip",
+                    entries=entries,
+                    channel="native",
+                    platform="windows",
+                )
+                errors = self.verify(
+                    archive, channel="native", platform="windows"
+                )
+                self.assertTrue(
+                    any(expected in error for error in errors), errors
+                )
+
     def test_path_traversal_and_absolute_members_fail(self):
         cases = (
             ("vistora-1.9.0-linux-x86_64.tar.gz", "../evil.txt"),
@@ -396,21 +646,22 @@ class PackagingVerifierTests(unittest.TestCase):
         ldd = self.write_ldd("ldd-webview-clean.txt", CLEAN_LDD)
         self.assertEqual(self.verify(archive, ldd=ldd), [])
 
-    def test_native_ldd_without_libmpv_fails(self):
+    def test_native_ldd_clean_passes(self):
         archive, _ = self.make_tar(
             "vistora-native-1.9.0-linux-x86_64.tar.gz", channel="native"
         )
         ldd = self.write_ldd("ldd-native-clean.txt", CLEAN_LDD)
-        errors = self.verify(archive, channel="native", ldd=ldd)
-        self.assertTrue(any("libmpv" in error for error in errors), errors)
+        self.assertEqual(self.verify(archive, channel="native", ldd=ldd), [])
 
-    def test_native_ldd_with_libmpv_passes(self):
+    def test_native_ldd_with_libmpv_fails(self):
         archive, _ = self.make_tar(
             "vistora-native-1.9.0-linux-x86_64.tar.gz", channel="native"
         )
         ldd = self.write_ldd("ldd-native-libmpv.txt", LIBMPV_LDD)
-        self.assertEqual(
-            self.verify(archive, channel="native", ldd=ldd), []
+        errors = self.verify(archive, channel="native", ldd=ldd)
+        self.assertTrue(
+            any("libmpv" in error and "native" in error for error in errors),
+            errors,
         )
 
     def test_ldd_parser_handles_arrows_paths_and_not_found(self):
@@ -421,8 +672,35 @@ class PackagingVerifierTests(unittest.TestCase):
         self.assertEqual(len(VERIFIER.parse_ldd_libmpv_lines(LIBMPV_LDD)), 1)
         path_only = "/usr/lib/libmpv.so.2\n"
         self.assertEqual(len(VERIFIER.parse_ldd_libmpv_lines(path_only)), 1)
+        windows_line = "mpv-2.dll => C:\\Windows\\mpv-2.dll\n"
+        self.assertEqual(len(VERIFIER.parse_ldd_libmpv_lines(windows_line)), 1)
         unrelated = "libmpv-dev.pc\n"
         self.assertEqual(VERIFIER.parse_ldd_libmpv_lines(unrelated), [])
+
+    def test_is_libmpv_library_name_platform_forms(self):
+        for name in (
+            "libmpv",
+            "libmpv.so.2",
+            "/usr/lib/libmpv.so.1",
+            "libmpv.dylib",
+            "libmpv.2.dylib",
+            "libmpv.dll",
+            "libmpv-2.dll",
+            "mpv-2.dll",
+            "MPV-2.DLL",
+            "C:\\vistora\\mpv-2.dll",
+        ):
+            with self.subTest(name=name):
+                self.assertTrue(VERIFIER.is_libmpv_library_name(name))
+        for name in (
+            "libmpv-dev.pc",
+            "mpv-2.dll.bak",
+            "vistora.exe",
+            "libmpv.txt",
+            "",
+        ):
+            with self.subTest(name=name):
+                self.assertFalse(VERIFIER.is_libmpv_library_name(name))
 
     def test_notices_missing_markers_fail(self):
         entries = standard_entries()
@@ -530,6 +808,49 @@ class PackagingVerifierTests(unittest.TestCase):
         self.assertIn("FAILED", stderr.getvalue())
         self.assertIn("libmpv", stderr.getvalue())
 
+    def test_main_native_ldd_clean_ok_and_linked_fails(self):
+        archive, _ = self.make_tar(
+            "vistora-native-1.9.0-linux-x86_64.tar.gz", channel="native"
+        )
+        clean = self.write_ldd("ldd-native-cli-clean.txt", CLEAN_LDD)
+        stdout = io.StringIO()
+        stderr = io.StringIO()
+        with redirect_stdout(stdout), redirect_stderr(stderr):
+            status = VERIFIER.main(
+                [
+                    str(archive),
+                    "--channel",
+                    "native",
+                    "--platform",
+                    "linux",
+                    "--ldd-file",
+                    str(clean),
+                ]
+            )
+        self.assertEqual(status, 0, stderr.getvalue())
+        self.assertIn("OK", stdout.getvalue())
+        self.assertEqual(stderr.getvalue(), "")
+
+        linked = self.write_ldd("ldd-native-cli-linked.txt", LIBMPV_LDD)
+        stdout = io.StringIO()
+        stderr = io.StringIO()
+        with redirect_stdout(stdout), redirect_stderr(stderr):
+            status = VERIFIER.main(
+                [
+                    str(archive),
+                    "--channel",
+                    "native",
+                    "--platform",
+                    "linux",
+                    "--ldd-file",
+                    str(linked),
+                ]
+            )
+        self.assertEqual(status, 1)
+        self.assertIn("FAILED", stderr.getvalue())
+        self.assertIn("libmpv", stderr.getvalue())
+        self.assertIn("native", stderr.getvalue())
+
     def test_repo_third_party_notices_contains_markers(self):
         notices = (REPO_ROOT / "THIRD_PARTY_NOTICES.md").read_text(encoding="utf-8")
         for marker in VERIFIER.NOTICE_MARKERS:
@@ -569,6 +890,123 @@ class PackagingVerifierTests(unittest.TestCase):
                 text = path.read_text(encoding="utf-8")
                 for marker in markers:
                     self.assertIn(marker, text, relative)
+
+
+class MacosRuntimeStagerTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def test_parse_otool_dependencies_and_rpaths(self):
+        output = (
+            "/opt/homebrew/lib/libmpv.dylib:\n"
+            "\t@loader_path/libavcodec.61.dylib "
+            "(compatibility version 61.0.0, current version 61.3.100)\n"
+            "\t/System/Library/Frameworks/AppKit.framework/Versions/C/AppKit "
+            "(compatibility version 45.0.0, current version 2487.0.0)\n"
+        )
+        self.assertEqual(
+            MACOS_STAGER.parse_dependencies(output),
+            [
+                "@loader_path/libavcodec.61.dylib",
+                "/System/Library/Frameworks/AppKit.framework/Versions/C/AppKit",
+            ],
+        )
+        rpaths = (
+            "Load command 4\n"
+            "          cmd LC_RPATH\n"
+            "      cmdsize 32\n"
+            "         path @loader_path/../lib (offset 12)\n"
+        )
+        self.assertEqual(
+            MACOS_STAGER.parse_rpaths(rpaths), ["@loader_path/../lib"]
+        )
+
+    def test_resolve_loader_and_rpath_dependencies(self):
+        lib_dir = self.root / "lib"
+        owner_dir = self.root / "bin"
+        lib_dir.mkdir()
+        owner_dir.mkdir()
+        owner = owner_dir / "libmpv.dylib"
+        dependency = lib_dir / "libavcodec.61.dylib"
+        owner.write_bytes(b"owner")
+        dependency.write_bytes(b"dep")
+        self.assertEqual(
+            MACOS_STAGER.resolve_dependency(
+                "@loader_path/../lib/libavcodec.61.dylib", owner, ()
+            ),
+            dependency.resolve(),
+        )
+        self.assertEqual(
+            MACOS_STAGER.resolve_dependency(
+                "@rpath/libavcodec.61.dylib",
+                owner,
+                ("@loader_path/../lib",),
+            ),
+            dependency.resolve(),
+        )
+        self.assertTrue(
+            MACOS_STAGER.is_system_dependency(
+                "/System/Library/Frameworks/AppKit.framework/AppKit"
+            )
+        )
+        with self.assertRaises(MACOS_STAGER.StageError):
+            MACOS_STAGER.resolve_dependency(
+                "@rpath/missing.dylib", owner, ("@loader_path/../lib",)
+            )
+
+    def test_stage_runtime_copies_closure_and_rewrites_install_names(self):
+        source_dir = self.root / "brew" / "lib"
+        source_dir.mkdir(parents=True)
+        libmpv = source_dir / "libmpv.dylib"
+        codec = source_dir / "libavcodec.61.dylib"
+        libmpv.write_bytes(b"mpv")
+        codec.write_bytes(b"codec")
+        out_dir = self.root / "staged"
+        calls: list[list[str]] = []
+
+        def fake_run(command: list[str]) -> str:
+            calls.append(list(command))
+            if command[:2] == ["otool", "-L"]:
+                if command[2] == str(libmpv):
+                    return (
+                        "libmpv:\n"
+                        f"\t{codec} (compatibility version 61.0.0, current version 61.3.0)\n"
+                        "\t/System/Library/Frameworks/AppKit.framework/AppKit "
+                        "(compatibility version 45.0.0, current version 2487.0.0)\n"
+                    )
+                return "codec:\n\t/usr/lib/libSystem.B.dylib (compatibility version 1.0.0)\n"
+            if command[:2] == ["otool", "-l"]:
+                return ""
+            if command[0] == "install_name_tool":
+                return ""
+            raise AssertionError(command)
+
+        original_run = MACOS_STAGER._run
+        MACOS_STAGER._run = fake_run
+        try:
+            staged = MACOS_STAGER.stage_runtime(libmpv, out_dir)
+        finally:
+            MACOS_STAGER._run = original_run
+        self.assertEqual(
+            [path.name for path in staged],
+            ["libavcodec.61.dylib", "libmpv.dylib"],
+        )
+        self.assertEqual((out_dir / "libmpv.dylib").read_bytes(), b"mpv")
+        self.assertEqual(
+            (out_dir / "libavcodec.61.dylib").read_bytes(), b"codec"
+        )
+        rewrites = [
+            call
+            for call in calls
+            if call[0] == "install_name_tool" and call[1] == "-change"
+        ]
+        self.assertEqual(len(rewrites), 1)
+        self.assertEqual(rewrites[0][2], str(codec))
+        self.assertEqual(rewrites[0][3], "@loader_path/libavcodec.61.dylib")
 
 
 class PackageVistoraTests(unittest.TestCase):
@@ -677,40 +1115,52 @@ class PackageVistoraTests(unittest.TestCase):
         channel: str = "webview",
         version: str = "1.9.0",
         binary: Path | None = None,
+        runtime_libs: tuple[Path, ...] = (),
     ) -> tuple[int, str, str]:
         if binary is None:
             binary = self.make_binary(project, platform)
+        argv = [
+            "archive",
+            "--platform",
+            platform,
+            "--channel",
+            channel,
+            "--version",
+            version,
+            "--binary",
+            str(binary),
+            "--out-dir",
+            str(out_dir),
+            "--project-root",
+            str(project),
+        ]
+        for runtime_lib in runtime_libs:
+            argv.extend(["--runtime-lib", str(runtime_lib)])
         stdout = io.StringIO()
         stderr = io.StringIO()
         with redirect_stdout(stdout), redirect_stderr(stderr):
-            status = PACKAGER.main(
-                [
-                    "archive",
-                    "--platform",
-                    platform,
-                    "--channel",
-                    channel,
-                    "--version",
-                    version,
-                    "--binary",
-                    str(binary),
-                    "--out-dir",
-                    str(out_dir),
-                    "--project-root",
-                    str(project),
-                ]
-            )
+            status = PACKAGER.main(argv)
         return status, stdout.getvalue(), stderr.getvalue()
+
+    def make_runtime_lib(
+        self, project: Path, relative_dir: str, name: str
+    ) -> Path:
+        return self.write_file(
+            project,
+            f"{relative_dir}/{name}",
+            f"fake runtime library {name}\n",
+        )
 
     def fixture_entries(
         self,
         project: Path,
         platform: str,
+        *,
+        channel: str = "webview",
+        runtime_libs: tuple[Path, ...] = (),
         loader: bytes | None = None,
     ) -> dict[str, bytes]:
-        binary_name = "vistora.exe" if platform == "windows" else "vistora"
         source_map = {
-            binary_name: f"target/release/{binary_name}",
             "LICENSE": "LICENSE",
             "THIRD_PARTY_NOTICES.md": "THIRD_PARTY_NOTICES.md",
             "licenses/Apache-2.0.txt": "licenses/Apache-2.0.txt",
@@ -720,18 +1170,49 @@ class PackageVistoraTests(unittest.TestCase):
                 "crates/playr-vistora/assets/vendor/hls/LICENSE"
             ),
         }
-        if platform == "linux":
-            source_map.update(
-                {
-                    "vistora.desktop": "packaging/vistora.desktop",
-                    "vistora.metainfo.xml": "packaging/vistora.metainfo.xml",
-                    "playr.svg": "packaging/playr.svg",
-                }
-            )
-        entries = {
+        docs = {
             member: (project / relative).read_bytes()
             for member, relative in source_map.items()
         }
+        if channel == "native" and platform == "macos":
+            entries = {
+                MACOS_APP_BINARY: (
+                    project / "target/release/vistora"
+                ).read_bytes(),
+                MACOS_INFO_PLIST: expected_info_plist(),
+            }
+            for runtime_lib in runtime_libs:
+                entries[f"{MACOS_FRAMEWORKS_PREFIX}{runtime_lib.name}"] = (
+                    runtime_lib.read_bytes()
+                )
+            entries.update(docs)
+            return entries
+        if channel == "native" and platform == "windows":
+            entries = {
+                "vistora.exe": (
+                    project / "target/release/vistora.exe"
+                ).read_bytes(),
+            }
+            for runtime_lib in runtime_libs:
+                entries[runtime_lib.name] = runtime_lib.read_bytes()
+            if loader is not None:
+                entries["WebView2Loader.dll"] = loader
+            entries.update(docs)
+            return entries
+        binary_name = "vistora.exe" if platform == "windows" else "vistora"
+        entries = {
+            binary_name: (
+                project / "target/release" / binary_name
+            ).read_bytes(),
+        }
+        entries.update(docs)
+        if platform == "linux":
+            for member, relative in (
+                ("vistora.desktop", "packaging/vistora.desktop"),
+                ("vistora.metainfo.xml", "packaging/vistora.metainfo.xml"),
+                ("playr.svg", "packaging/playr.svg"),
+            ):
+                entries[member] = (project / relative).read_bytes()
         if platform == "windows" and loader is not None:
             entries["WebView2Loader.dll"] = loader
         return entries
@@ -741,9 +1222,28 @@ class PackageVistoraTests(unittest.TestCase):
         archive: Path,
         platform: str,
         entries: dict[str, bytes],
+        channel: str = "webview",
     ) -> None:
         stem = VERIFIER.archive_stem(archive)
         expected_names = [f"{stem}/{relative}" for relative in entries]
+
+        def expected_mode(relative: str) -> int:
+            if channel == "native" and platform == "macos":
+                if relative == MACOS_APP_BINARY or relative.startswith(
+                    MACOS_FRAMEWORKS_PREFIX
+                ):
+                    return 0o755
+                return 0o644
+            if channel == "native" and platform == "windows":
+                if relative == "vistora.exe" or relative.lower().endswith(".dll"):
+                    return 0o755
+                return 0o644
+            return (
+                0o755
+                if relative in ("vistora", "vistora.exe")
+                else 0o644
+            )
+
         if platform == "windows":
             with zipfile.ZipFile(archive) as handle:
                 infos = handle.infolist()
@@ -755,13 +1255,10 @@ class PackageVistoraTests(unittest.TestCase):
                     mode = info.external_attr >> 16
                     self.assertTrue(stat.S_ISREG(mode), info.filename)
                     relative = info.filename.removeprefix(f"{stem}/")
-                    expected_mode = (
-                        0o755
-                        if relative in ("vistora", "vistora.exe")
-                        else 0o644
-                    )
                     self.assertEqual(
-                        stat.S_IMODE(mode), expected_mode, info.filename
+                        stat.S_IMODE(mode),
+                        expected_mode(relative),
+                        info.filename,
                     )
                     self.assertEqual(
                         handle.read(info), entries[relative], info.filename
@@ -777,12 +1274,9 @@ class PackageVistoraTests(unittest.TestCase):
                     member.issym() or member.islnk(), member.name
                 )
                 relative = member.name.removeprefix(f"{stem}/")
-                expected_mode = (
-                    0o755
-                    if relative in ("vistora", "vistora.exe")
-                    else 0o644
+                self.assertEqual(
+                    member.mode, expected_mode(relative), member.name
                 )
-                self.assertEqual(member.mode, expected_mode, member.name)
                 extracted = handle.extractfile(member)
                 self.assertIsNotNone(extracted, member.name)
                 assert extracted is not None
@@ -861,26 +1355,54 @@ class PackageVistoraTests(unittest.TestCase):
 
     def test_archives_pass_verifier_with_exact_members_modes_and_sidecars(self):
         cases = (
-            ("linux", "webview", "vistora-1.9.0-linux-x86_64.tar.gz"),
-            ("macos", "webview", "vistora-1.9.0-macos-aarch64.tar.gz"),
-            ("windows", "webview", "vistora-1.9.0-windows-x86_64.zip"),
+            ("linux", "webview", "vistora-1.9.0-linux-x86_64.tar.gz", ()),
+            (
+                "macos",
+                "webview",
+                "vistora-1.9.0-macos-aarch64.tar.gz",
+                (),
+            ),
+            (
+                "windows",
+                "webview",
+                "vistora-1.9.0-windows-x86_64.zip",
+                (),
+            ),
             (
                 "linux",
                 "native",
                 "vistora-native-1.9.0-linux-x86_64.tar.gz",
+                (),
+            ),
+            (
+                "macos",
+                "native",
+                "vistora-native-1.9.0-macos-aarch64.tar.gz",
+                ("libmpv.dylib", "libavcodec.61.dylib"),
+            ),
+            (
+                "windows",
+                "native",
+                "vistora-native-1.9.0-windows-x86_64.zip",
+                ("mpv-2.dll", "avcodec-61.dll"),
             ),
         )
-        for platform, channel, filename in cases:
+        for platform, channel, filename, runtime_names in cases:
             with self.subTest(platform=platform, channel=channel):
                 project = self.make_project(f"archive-{platform}-{channel}")
                 out_dir = self.root / f"out-{platform}-{channel}"
                 binary = self.make_binary(project, platform)
+                runtime_libs = tuple(
+                    self.make_runtime_lib(project, "runtime", name)
+                    for name in runtime_names
+                )
                 status, stdout, stderr = self.run_archive(
                     project,
                     out_dir,
                     platform=platform,
                     channel=channel,
                     binary=binary,
+                    runtime_libs=runtime_libs,
                 )
                 self.assertEqual(status, 0, stderr)
                 self.assertEqual(stderr, "")
@@ -908,8 +1430,374 @@ class PackageVistoraTests(unittest.TestCase):
                 self.assert_archive_contents(
                     archive,
                     platform,
-                    self.fixture_entries(project, platform),
+                    self.fixture_entries(
+                        project,
+                        platform,
+                        channel=channel,
+                        runtime_libs=runtime_libs,
+                    ),
+                    channel=channel,
                 )
+
+    def test_macos_native_archive_layout_and_info_plist(self):
+        project = self.make_project("macos-native-layout")
+        out_dir = self.root / "out-macos-native-layout"
+        binary = self.make_binary(project, "macos")
+        runtime_names = (
+            "libmpv.dylib",
+            "libavcodec.61.dylib",
+            "libavformat.61.dylib",
+        )
+        runtime_libs = tuple(
+            self.make_runtime_lib(project, "runtime", name)
+            for name in runtime_names
+        )
+        status, stdout, stderr = self.run_archive(
+            project,
+            out_dir,
+            platform="macos",
+            channel="native",
+            binary=binary,
+            runtime_libs=runtime_libs,
+        )
+        self.assertEqual(status, 0, stderr)
+        self.assertEqual(stdout, "")
+        self.assertEqual(stderr, "")
+        archive = out_dir / "vistora-native-1.9.0-macos-aarch64.tar.gz"
+        self.assertEqual(
+            VERIFIER.verify_archive(archive, "native", "macos"), []
+        )
+        stem = VERIFIER.archive_stem(archive)
+        expected_members = [
+            f"{stem}/{MACOS_APP_BINARY}",
+            f"{stem}/{MACOS_INFO_PLIST}",
+            *(
+                f"{stem}/{MACOS_FRAMEWORKS_PREFIX}{name}"
+                for name in runtime_names
+            ),
+            f"{stem}/LICENSE",
+            f"{stem}/THIRD_PARTY_NOTICES.md",
+            f"{stem}/licenses/Apache-2.0.txt",
+            f"{stem}/licenses/Fraunces-OFL.txt",
+            f"{stem}/licenses/Manrope-OFL.txt",
+            f"{stem}/licenses/hls.js-LICENSE.txt",
+        ]
+        with tarfile.open(archive, "r:gz") as handle:
+            members = handle.getmembers()
+            self.assertEqual([member.name for member in members], expected_members)
+            by_name = {member.name: member for member in members}
+            self.assertEqual(
+                by_name[f"{stem}/{MACOS_APP_BINARY}"].mode, 0o755
+            )
+            self.assertEqual(
+                by_name[f"{stem}/{MACOS_INFO_PLIST}"].mode, 0o644
+            )
+            for name in runtime_names:
+                self.assertEqual(
+                    by_name[f"{stem}/{MACOS_FRAMEWORKS_PREFIX}{name}"].mode,
+                    0o755,
+                )
+            for relative in (
+                "LICENSE",
+                "THIRD_PARTY_NOTICES.md",
+                "licenses/Apache-2.0.txt",
+                "licenses/Fraunces-OFL.txt",
+                "licenses/Manrope-OFL.txt",
+                "licenses/hls.js-LICENSE.txt",
+            ):
+                self.assertEqual(by_name[f"{stem}/{relative}"].mode, 0o644)
+            info_member = by_name[f"{stem}/{MACOS_INFO_PLIST}"]
+            info_handle = handle.extractfile(info_member)
+            self.assertIsNotNone(info_handle)
+            assert info_handle is not None
+            info_bytes = info_handle.read()
+        info_text = info_bytes.decode("utf-8")
+        self.assertTrue(info_text.startswith("<?xml"))
+        for marker in (
+            "CFBundleExecutable",
+            "CFBundleIdentifier",
+            "CFBundleName",
+            "CFBundlePackageType",
+            "CFBundleShortVersionString",
+            "com.playr.vistora",
+            "VISTORA",
+            "APPL",
+        ):
+            self.assertIn(marker, info_text)
+        self.assertEqual(
+            plistlib.loads(info_bytes),
+            {
+                "CFBundleExecutable": "vistora",
+                "CFBundleIdentifier": "com.playr.vistora",
+                "CFBundleName": "VISTORA",
+                "CFBundlePackageType": "APPL",
+                "CFBundleShortVersionString": "1.9.0",
+            },
+        )
+
+    def test_windows_native_runtime_dll_layout(self):
+        project = self.make_project("windows-native-layout")
+        out_dir = self.root / "out-windows-native-layout"
+        binary = self.make_binary(project, "windows")
+        runtime_names = ("mpv-2.dll", "avcodec-61.dll", "swscale-7.dll")
+        runtime_libs = tuple(
+            self.make_runtime_lib(project, "runtime", name)
+            for name in runtime_names
+        )
+        status, stdout, stderr = self.run_archive(
+            project,
+            out_dir,
+            platform="windows",
+            channel="native",
+            binary=binary,
+            runtime_libs=runtime_libs,
+        )
+        self.assertEqual(status, 0, stderr)
+        self.assertIn("WebView2Loader.dll not emitted beside", stdout)
+        self.assertEqual(stderr, "")
+        archive = out_dir / "vistora-native-1.9.0-windows-x86_64.zip"
+        self.assertEqual(
+            VERIFIER.verify_archive(archive, "native", "windows"), []
+        )
+        stem = VERIFIER.archive_stem(archive)
+        with zipfile.ZipFile(archive) as handle:
+            infos = handle.infolist()
+            self.assertEqual(
+                [info.filename for info in infos],
+                [
+                    f"{stem}/vistora.exe",
+                    *(f"{stem}/{name}" for name in runtime_names),
+                    f"{stem}/LICENSE",
+                    f"{stem}/THIRD_PARTY_NOTICES.md",
+                    f"{stem}/licenses/Apache-2.0.txt",
+                    f"{stem}/licenses/Fraunces-OFL.txt",
+                    f"{stem}/licenses/Manrope-OFL.txt",
+                    f"{stem}/licenses/hls.js-LICENSE.txt",
+                ],
+            )
+            for info in infos:
+                relative = info.filename.removeprefix(f"{stem}/")
+                mode = stat.S_IMODE(info.external_attr >> 16)
+                expected_mode = (
+                    0o755
+                    if relative == "vistora.exe"
+                    or relative.lower().endswith(".dll")
+                    else 0o644
+                )
+                self.assertEqual(mode, expected_mode, info.filename)
+
+    def test_windows_native_includes_webview2_loader_after_runtime_libs(self):
+        project = self.make_project("win-native-loader")
+        out_dir = self.root / "out-win-native-loader"
+        binary = self.make_binary(project, "windows")
+        loader_payload = b"fake WebView2Loader.dll\n"
+        loader_path = binary.parent / "WebView2Loader.dll"
+        loader_path.write_bytes(loader_payload)
+        runtime_libs = (
+            self.make_runtime_lib(project, "runtime", "mpv-2.dll"),
+            self.make_runtime_lib(project, "runtime", "avcodec-61.dll"),
+        )
+        status, stdout, stderr = self.run_archive(
+            project,
+            out_dir,
+            platform="windows",
+            channel="native",
+            binary=binary,
+            runtime_libs=runtime_libs,
+        )
+        self.assertEqual(status, 0, stderr)
+        self.assertEqual(stdout, "")
+        self.assertEqual(stderr, "")
+        archive = out_dir / "vistora-native-1.9.0-windows-x86_64.zip"
+        self.assertEqual(
+            VERIFIER.verify_archive(archive, "native", "windows"), []
+        )
+        self.assert_archive_contents(
+            archive,
+            "windows",
+            self.fixture_entries(
+                project,
+                "windows",
+                channel="native",
+                runtime_libs=runtime_libs,
+                loader=loader_payload,
+            ),
+            channel="native",
+        )
+
+    def test_native_runtime_lib_validation_fails_without_artifacts(self):
+        cases = (
+            (
+                "macos-missing-libmpv",
+                "macos",
+                "native",
+                lambda project, binary: (
+                    self.make_runtime_lib(
+                        project, "runtime", "libavcodec.61.dylib"
+                    ),
+                ),
+                "libmpv",
+            ),
+            (
+                "windows-missing-libmpv",
+                "windows",
+                "native",
+                lambda project, binary: (
+                    self.make_runtime_lib(project, "runtime", "avcodec-61.dll"),
+                ),
+                "libmpv",
+            ),
+            (
+                "macos-wrong-extension",
+                "macos",
+                "native",
+                lambda project, binary: (
+                    self.make_runtime_lib(project, "runtime", "libmpv.so.2"),
+                ),
+                ".dylib",
+            ),
+            (
+                "windows-wrong-extension",
+                "windows",
+                "native",
+                lambda project, binary: (
+                    self.make_runtime_lib(project, "runtime", "mpv-2.so"),
+                ),
+                ".dll",
+            ),
+            (
+                "macos-duplicate-basename",
+                "macos",
+                "native",
+                lambda project, binary: (
+                    self.make_runtime_lib(project, "libs-a", "libmpv.dylib"),
+                    self.make_runtime_lib(project, "libs-b", "libmpv.dylib"),
+                ),
+                "duplicate runtime library basename",
+            ),
+            (
+                "windows-duplicate-basename",
+                "windows",
+                "native",
+                lambda project, binary: (
+                    self.make_runtime_lib(project, "libs-a", "mpv-2.dll"),
+                    self.make_runtime_lib(project, "libs-b", "mpv-2.dll"),
+                ),
+                "duplicate runtime library basename",
+            ),
+            (
+                "macos-nonexistent",
+                "macos",
+                "native",
+                lambda project, binary: (
+                    project / "runtime" / "missing.dylib",
+                ),
+                "not an existing regular file",
+            ),
+            (
+                "macos-directory-runtime-lib",
+                "macos",
+                "native",
+                lambda project, binary: (
+                    project / "runtime" / "libmpv.dylib",
+                ),
+                "not an existing regular file",
+            ),
+            (
+                "linux-native-runtime-lib",
+                "linux",
+                "native",
+                lambda project, binary: (
+                    self.make_runtime_lib(project, "runtime", "libmpv.so.2"),
+                ),
+                "linux native archive uses system libmpv",
+            ),
+            (
+                "linux-webview-runtime-lib",
+                "linux",
+                "webview",
+                lambda project, binary: (
+                    self.make_runtime_lib(project, "runtime", "libmpv.so.2"),
+                ),
+                "webview archive must not bundle runtime libraries",
+            ),
+            (
+                "macos-webview-runtime-lib",
+                "macos",
+                "webview",
+                lambda project, binary: (
+                    self.make_runtime_lib(project, "runtime", "libmpv.dylib"),
+                ),
+                "webview archive must not bundle runtime libraries",
+            ),
+            (
+                "windows-webview-runtime-lib",
+                "windows",
+                "webview",
+                lambda project, binary: (
+                    self.make_runtime_lib(project, "runtime", "mpv-2.dll"),
+                ),
+                "webview archive must not bundle runtime libraries",
+            ),
+            (
+                "windows-loader-collision",
+                "windows",
+                "native",
+                lambda project, binary: (
+                    self.make_runtime_lib(project, "runtime", "mpv-2.dll"),
+                    self.write_file(
+                        binary.parent,
+                        "WebView2Loader.dll",
+                        b"fake loader\n",
+                    ),
+                ),
+                "collides with archive member",
+            ),
+        )
+        for name, platform, channel, make_libs, expected in cases:
+            with self.subTest(name=name):
+                project = self.make_project(f"runtime-error-{name}")
+                if name == "macos-directory-runtime-lib":
+                    (
+                        project / "runtime" / "libmpv.dylib"
+                    ).mkdir(parents=True)
+                binary = self.make_binary(project, platform)
+                runtime_libs = tuple(make_libs(project, binary))
+                out_dir = self.root / f"out-runtime-error-{name}"
+                status, stdout, stderr = self.run_archive(
+                    project,
+                    out_dir,
+                    platform=platform,
+                    channel=channel,
+                    binary=binary,
+                    runtime_libs=runtime_libs,
+                )
+                self.assertNotEqual(status, 0)
+                self.assertEqual(stdout, "")
+                self.assertIn(expected, stderr)
+                self.assertFalse(out_dir.exists())
+
+    def test_failed_archive_write_leaves_no_artifacts(self):
+        project = self.make_project("write-failure")
+        binary = self.make_binary(project)
+        out_dir = self.root / "out-write-failure"
+        original = PACKAGER._write_archive
+
+        def fail_write(*args, **kwargs):
+            del args, kwargs
+            raise OSError("simulated write failure")
+
+        PACKAGER._write_archive = fail_write
+        try:
+            status, stdout, stderr = self.run_archive(
+                project, out_dir, binary=binary
+            )
+        finally:
+            PACKAGER._write_archive = original
+        self.assertNotEqual(status, 0)
+        self.assertEqual(stdout, "")
+        self.assertIn("simulated write failure", stderr)
+        self.assertEqual(list(out_dir.iterdir()), [])
 
     def test_windows_webview2_loader_included_when_present(self):
         project_missing = self.make_project("win-no-loader")
@@ -976,16 +1864,6 @@ class PackageVistoraTests(unittest.TestCase):
                 "channel",
                 {"platform": "linux", "channel": "beta"},
                 "unknown channel",
-            ),
-            (
-                "native-macos",
-                {"platform": "macos", "channel": "native"},
-                "native channel",
-            ),
-            (
-                "native-windows",
-                {"platform": "windows", "channel": "native"},
-                "native channel",
             ),
             (
                 "version",

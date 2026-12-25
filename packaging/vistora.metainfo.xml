@@ -9,7 +9,7 @@
     <p>
       VISTORA is a desktop front-end for discovering and playing films and
       episodes. Search and browse from one window, then play in the
-      integrated WebView player (with an opt-in Linux libmpv native player),
+      integrated player (native GPUI + libmpv builds or WebView fallback),
       with VLC or mpv available as external playback fallback.
     </p>
     <p>

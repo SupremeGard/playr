@@ -1,5 +1,6 @@
 //! Platform libmpv runtime library candidate lookup.
 
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -22,6 +23,7 @@ impl Platform {
 }
 
 const LINUX_LIBRARIES: [&str; 3] = ["libmpv.so.2", "libmpv.so.1", "libmpv.so"];
+const MACOS_BUNDLED_LIBRARIES: [&str; 2] = ["libmpv.dylib", "libmpv.2.dylib"];
 const MACOS_LIBRARIES: [&str; 4] = [
     "libmpv.dylib",
     "libmpv.2.dylib",
@@ -34,8 +36,35 @@ const WINDOWS_SUBDIR: &str = "mpv";
 pub(crate) fn candidates(platform: Platform, executable_dir: Option<&Path>) -> Vec<PathBuf> {
     match platform {
         Platform::Linux => LINUX_LIBRARIES.iter().map(PathBuf::from).collect(),
-        Platform::MacOs => MACOS_LIBRARIES.iter().map(PathBuf::from).collect(),
+        Platform::MacOs => macos_candidates(executable_dir),
         Platform::Windows => windows_candidates(executable_dir),
+    }
+}
+
+fn macos_candidates(executable_dir: Option<&Path>) -> Vec<PathBuf> {
+    let mut candidates = Vec::with_capacity(MACOS_LIBRARIES.len() + 4);
+    if let Some(dir) = executable_dir {
+        for name in MACOS_BUNDLED_LIBRARIES {
+            push_unique(&mut candidates, dir.join(name));
+        }
+        if dir.file_name() == Some(OsStr::new("MacOS"))
+            && dir.parent().and_then(Path::file_name) == Some(OsStr::new("Contents"))
+        {
+            let frameworks = dir.join("..").join("Frameworks");
+            for name in MACOS_BUNDLED_LIBRARIES {
+                push_unique(&mut candidates, frameworks.join(name));
+            }
+        }
+    }
+    for name in MACOS_LIBRARIES {
+        push_unique(&mut candidates, PathBuf::from(name));
+    }
+    candidates
+}
+
+fn push_unique(candidates: &mut Vec<PathBuf>, candidate: PathBuf) {
+    if !candidates.contains(&candidate) {
+        candidates.push(candidate);
     }
 }
 
@@ -61,9 +90,11 @@ fn current_executable_dir() -> Option<PathBuf> {
 
 pub(crate) fn current_candidates() -> Vec<PathBuf> {
     let platform = Platform::current();
-    let executable_dir = (platform == Platform::Windows)
-        .then(current_executable_dir)
-        .flatten();
+    let executable_dir = if matches!(platform, Platform::MacOs | Platform::Windows) {
+        current_executable_dir()
+    } else {
+        None
+    };
     candidates(platform, executable_dir.as_deref())
 }
 
@@ -85,13 +116,63 @@ mod tests {
     }
 
     #[test]
-    fn macos_candidates_use_bundled_dylibs_then_homebrew_and_local_paths() {
+    fn macos_candidates_prefer_flat_bundled_dylibs_then_loader_and_homebrew_paths() {
+        let dir = Path::new("vistora");
         assert_eq!(
-            candidates(Platform::MacOs, Some(Path::new("vistora"))),
+            candidates(Platform::MacOs, Some(dir)),
+            vec![
+                dir.join("libmpv.dylib"),
+                dir.join("libmpv.2.dylib"),
+                PathBuf::from("libmpv.dylib"),
+                PathBuf::from("libmpv.2.dylib"),
+                PathBuf::from("/opt/homebrew/lib/libmpv.dylib"),
+                PathBuf::from("/usr/local/lib/libmpv.dylib"),
+            ]
+        );
+    }
+
+    #[test]
+    fn macos_candidates_include_app_bundle_frameworks_before_loader_paths() {
+        let dir = Path::new("/Applications/Vistora.app/Contents/MacOS");
+        let frameworks = dir.join("..").join("Frameworks");
+        assert_eq!(
+            candidates(Platform::MacOs, Some(dir)),
+            vec![
+                dir.join("libmpv.dylib"),
+                dir.join("libmpv.2.dylib"),
+                frameworks.join("libmpv.dylib"),
+                frameworks.join("libmpv.2.dylib"),
+                PathBuf::from("libmpv.dylib"),
+                PathBuf::from("libmpv.2.dylib"),
+                PathBuf::from("/opt/homebrew/lib/libmpv.dylib"),
+                PathBuf::from("/usr/local/lib/libmpv.dylib"),
+            ]
+        );
+    }
+
+    #[test]
+    fn macos_candidates_without_executable_dir_keep_loader_and_homebrew_paths() {
+        assert_eq!(
+            candidates(Platform::MacOs, None),
             vec![
                 PathBuf::from("libmpv.dylib"),
                 PathBuf::from("libmpv.2.dylib"),
                 PathBuf::from("/opt/homebrew/lib/libmpv.dylib"),
+                PathBuf::from("/usr/local/lib/libmpv.dylib"),
+            ]
+        );
+    }
+
+    #[test]
+    fn macos_candidates_do_not_duplicate_bundled_and_homebrew_paths() {
+        let dir = Path::new("/opt/homebrew/lib");
+        assert_eq!(
+            candidates(Platform::MacOs, Some(dir)),
+            vec![
+                dir.join("libmpv.dylib"),
+                dir.join("libmpv.2.dylib"),
+                PathBuf::from("libmpv.dylib"),
+                PathBuf::from("libmpv.2.dylib"),
                 PathBuf::from("/usr/local/lib/libmpv.dylib"),
             ]
         );

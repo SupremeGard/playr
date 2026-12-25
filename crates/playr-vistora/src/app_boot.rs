@@ -26,6 +26,14 @@ fn boot_presentation_mode(
     super::player_backend::PresentationMode::parse(env("PLAYR_VISTORA_PRESENTATION").as_deref())
 }
 
+fn boot_native_player_requested(env_value: Option<&str>) -> bool {
+    if cfg!(feature = "vistora-tests") {
+        super::player_backend::native_player_requested_from_env(env_value, false)
+    } else {
+        super::player_backend::native_player_requested(env_value)
+    }
+}
+
 impl VistoraView {
     fn finish_boot(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let boot_query = self.explore_ctl.catalog_filters.query.clone();
@@ -80,10 +88,8 @@ impl VistoraView {
 
     /// Build the shell and kick off the initial background loads.
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let native_player_requested = var("PLAYR_VISTORA_NATIVE_PLAYER")
-            .ok()
-            .as_deref()
-            .is_some_and(super::player_backend::parse_native_player_flag);
+        let native_player_requested =
+            boot_native_player_requested(var("PLAYR_VISTORA_NATIVE_PLAYER").ok().as_deref());
         let presentation = boot_presentation_mode(|name| var(name).ok());
         let (search, subscription) = Self::new_search_input(window, cx);
         let focus = cx.focus_handle().tab_stop(true);

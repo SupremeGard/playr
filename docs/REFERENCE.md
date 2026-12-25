@@ -104,12 +104,12 @@ architecture and design notes live in `docs/vistora-architecture.md`.
 - **Library:** incremental profile-scoped index, missing-folder reporting, series grouping, sidecar subtitle indexing, collections, and opt-in in-memory duplicate hashing. Duplicate grouping never moves or deletes files.
 - **Downloads:** magnet, video-link, and title-search downloads render as a responsive poster-card grid with artwork/placeholders, status badges, progress bars, and compact actions. They run through `playr::backend::download` with live progress, torrent pause/resume, link cancellation, retry, and per-profile persistence. Each download gets a dedicated folder under `~/Downloads/Vistora`; completed videos are added to Local library.
 - **Profiles:** multiple profiles with optional PINs hashed with Argon2id, profile-scoped state, and profile switching.
-- **Player:** floating rounded icon-first control card with back, circular play/pause (hold-to-2x updates the speed button), seek, captions, options, mute/volume slider (also in compact layouts), external handoff, fullscreen, short time/speed labels, and no transient OSD banner. Floating 320px WebView-rendered menu panels anchor above the control bar with their own dark surface, shadow, icon badge, title, dividers, and selected rows: Audio & subtitles (audio tracks, subtitle On/Off, offset, size, and a Load subtitle file picker that converts and attaches a subtitle live), Playback options (A-B loop markers), and Chapters (scrolling rows with host-derived current chapter). Only the active typed `PlayerMenuModel` is synced through the cached `setMenu` bridge; a bounded polled `state().me` queue with host dedup makes actions reliable on WebKitGTK. No extra windows, blur, or video resize. Sidecar subtitles are auto-discovered beside local videos and in `Subs`/`Subtitles` folders, embedded cues lift above visible controls, and the mini-player, up-next/autoplay, and explicit fallback remain.
+- **Player:** floating rounded icon-first control card with back, circular play/pause (hold-to-2x updates the speed button), seek, captions, options, mute/volume slider (also in compact layouts), external handoff, fullscreen, short time/speed labels, and no transient OSD banner. Floating 300px menu panels anchor above the control bar at the bottom-right with their own dark surface, shadow, icon badge, title, dividers, and selected rows: Audio & subtitles (audio tracks, subtitle On/Off, offset, size, and a Load subtitle file picker that converts and attaches a subtitle live), Playback options (A-B loop markers), and Chapters (scrolling rows with host-derived current chapter). Native `native-player` sessions render this menu directly in GPUI from the typed `PlayerMenuModel` through normal player commands; WebView fallback sessions use the cached `setMenu` bridge and bounded polled `state().me` action queue. No extra windows, blur, or video resize. Sidecar subtitles are auto-discovered beside local videos and in `Subs`/`Subtitles` folders, embedded/native cues lift above visible controls, and the mini-player, up-next/autoplay, and explicit fallback remain.
 
 ### Playback backends
 
-- **WebView (default everywhere):** generated local HTML page with a host-owned transport UI. Direct playable media plays in the WebView; `.m3u8` uses the bundled `hls.js 1.5.13` asset (Apache-2.0). MKV, TS, and M2TS go through complete faststart remux or progressive fragmented-MP4 streaming. Remote and torrent H.264 uses progressive copy; AV1, VP9, and HEVC use CPU decode with optional NVENC H.264 encode. Unsupported codecs fall back to bounded complete transcode or explicit external-player offer.
-- **Linux native player (opt-in):** `--features native-player` links system libmpv through hand-written FFI. `PLAYR_VISTORA_NATIVE_PLAYER=1` selects it. On Wayland the default `auto` presentation uses libmpv's OpenGL renderer through EGL into a desynchronized sub-surface below the GPUI window, with hardware decode (`hwdec=auto-safe`, usually VAAPI or NVDEC) and no CPU frame copies. On X11 or when GPU setup fails it falls back to SW `bgr0` rendering, Vec-backed aligned buffers, and a `WgpuDynamicTexture` staging/blit path. `PLAYR_VISTORA_PRESENTATION=auto|software|gpu` overrides selection. WebView remains the default.
+- **WebView fallback:** generated local HTML page with a host-owned transport UI. Direct playable media plays in the WebView; `.m3u8` uses the bundled `hls.js 1.5.13` asset (Apache-2.0). MKV, TS, and M2TS go through complete faststart remux or progressive fragmented-MP4 streaming. Remote and torrent H.264 uses progressive copy; AV1, VP9, and HEVC use CPU decode with optional NVENC H.264 encode. Unsupported codecs fall back to bounded complete transcode or explicit external-player offer.
+- **Native player (Linux, macOS, Windows):** `--features native-player` loads libmpv at runtime through hand-written FFI and `libloading`; it has no compile-time libmpv link dependency. In a `native-player` build, native playback is selected by default on all three platforms when a libmpv runtime library is found; set `PLAYR_VISTORA_NATIVE_PLAYER=0` to keep the WebView backend. A missing or unloadable library warns once and falls back to WebView. Linux looks for `libmpv.so.2`/`.so.1`/`.so`; macOS checks bundled/executable `libmpv.dylib`/`libmpv.2.dylib`, `vistora.app/Contents/Frameworks`, and Homebrew paths; Windows checks `mpv-2.dll`/`libmpv-2.dll`/`libmpv.dll` beside the executable and in `mpv/`. On Linux Wayland the default `auto` presentation uses libmpv's OpenGL renderer through EGL into a desynchronized sub-surface below the GPUI window, with hardware decode (`hwdec=auto-safe`, usually VAAPI or NVDEC) and no CPU frame copies. On Linux X11, macOS, and Windows the baseline is SW `bgr0` rendering, Vec-backed aligned buffers, and a `WgpuDynamicTexture` staging/blit path; non-Linux platforms also negotiate `hwdec=auto-safe`. `PLAYR_VISTORA_PRESENTATION=auto|software|gpu` overrides Linux Wayland selection. Native sessions render native GPUI controls and menus above the video; unsupported sources still use the explicit fallback/external-player path.
 
 Playback modes are `Integrated only`, `Integrated + fallback` (default, never
 auto-launches an external player except external-only web targets), and
@@ -131,8 +131,9 @@ VISTORA uses pinned `gpui-kit =0.13.0`, `gpui-webview =0.13.0`, and
 `wry =0.57.4`. On Linux the WebView player requires an X11 window, so a
 Wayland session uses XWayland when `DISPLAY` is available. Setting
 `PLAYR_VISTORA_WAYLAND=1` selects native Wayland and disables the integrated
-WebView player. Native-player launches use platform-default windowing when
-`PLAYR_VISTORA_NATIVE_PLAYER` is truthy, so they prefer Wayland and fall back
+WebView player. Native-player builds default to platform-default windowing
+when native playback is selected (or requested with a truthy
+`PLAYR_VISTORA_NATIVE_PLAYER`), so on Linux they prefer Wayland and fall back
 to X11.
 
 ## Configuration
@@ -151,7 +152,7 @@ User-facing environment variables:
 | `PLAYR_MODERATION_ADMIN` | `1` enables the operator-only `--allow-adult` override. |
 | `PLAYR_NSFW_ENDPOINT`, `PLAYR_NSFW_API_KEY`, `PLAYR_NSFW_THRESHOLD` | Optional URL-based image moderation endpoint, key, and threshold. Failures fail closed. |
 | `PLAYR_PROFILE` | Profile slug for CLI state and VISTORA boot. |
-| `PLAYR_VISTORA_NATIVE_PLAYER` | Truthy `1`/`true`/`yes` selects native libmpv when the Linux `native-player` feature is present. |
+| `PLAYR_VISTORA_NATIVE_PLAYER` | In `native-player` builds targeting Linux, macOS, or Windows, native libmpv is selected by default when the runtime library is available. Explicit truthy values (`1`/`true`/`yes`) request it; any explicit non-truthy value (for example `0`) keeps the WebView backend. |
 | `PLAYR_VISTORA_PRESENTATION` | Native-player presentation mode: `auto` (default, Wayland GPU when available), `software` (force SW render path), or `gpu` (request Wayland GPU presentation; falls back if unavailable). |
 | `PLAYR_VISTORA_WAYLAND` | Forces platform-default native Wayland windowing for VISTORA; WebView integrated playback then falls back to external offer. |
 | `PLAYR_VISTORA_DOWNLOAD_DIR` | Folder for VISTORA torrent and link downloads instead of `~/Downloads/Vistora`. |
@@ -181,7 +182,7 @@ end-user API. See the source and tests for those names.
 | `ffmpeg` and `ffprobe` | Merging streams, probes, VISTORA remux/progressive streaming, fixture tests. `playr setup` can provision a managed copy where supported. |
 | `vlc` (default) or `mpv` | External playback. VLC position capture uses VLC 3 oldrc; mpv uses IPC. |
 | Linux GUI libraries | Building VISTORA on Linux: `libfontconfig-dev`, `libwayland-dev`, `libwebkit2gtk-4.1-dev`, `libxkbcommon-x11-dev`, `libx11-xcb-dev`, and `libvulkan1`. Add `xvfb` for headless tests. |
-| `libmpv-dev` | Building VISTORA with `--features native-player` on Linux. Runtime needs `libmpv2` on Debian/Ubuntu or `mpv-libs` on Fedora. |
+| `libmpv` runtime | Native-player builds on Linux/macOS/Windows load libmpv at runtime. Linux needs `libmpv2` (Debian/Ubuntu) or `mpv-libs` (Fedora); macOS/Windows native release archives bundle libmpv and staged runtime libraries. Build-time libmpv headers or linker libraries are not required. |
 | NVIDIA driver and `nvidia-smi` (optional) | NVENC H.264 encoding in VISTORA progressive streaming. Without it, VISTORA uses CPU `libx264`. |
 
 ### Installation details
@@ -211,11 +212,11 @@ cp packaging/vistora.metainfo.xml ~/.local/share/metainfo/
 cp packaging/playr.svg ~/.local/share/icons/hicolor/scalable/apps/playr.svg
 ```
 
-Optional native-player build on Linux:
+Native-player build (Linux/macOS/Windows; native is selected by default when libmpv is available):
 
 ```bash
 cargo build --release -p playr-vistora --features native-player --locked
-PLAYR_VISTORA_NATIVE_PLAYER=1 target/release/vistora
+PLAYR_VISTORA_NATIVE_PLAYER=0 target/release/vistora
 ```
 
 See `packaging/README.md` and `docs/PACKAGING.md` for release archives,
@@ -237,7 +238,7 @@ src/                         root playr library and CLI
   moderation*.rs             strict content moderation and provider
   history/, state_lock.rs    watch history and cross-process state lock
 crates/playr-vistora/        VISTORA GPUI application
-  src/player_backend/        WebView and Linux native libmpv backends
+  src/player_backend/        WebView and native libmpv backends (Linux/macOS/Windows)
   src/services/              library, metadata, playback, profiles, storage
   src/pages/, components/    screens and reusable UI
   tests/                     headless UI integration suites
@@ -303,7 +304,7 @@ graph, including dev and build edges. The rejection check starts from
 `cargo tree --locked --workspace --exclude playr-vistora --edges all --prefix none --format '{p}'`
 and fails if any layer matches a forbidden crate prefix.
 
-CI runs Linux checks (including root dependency isolation), MSRV checks, Windows library tests, a root-package macOS clippy and library-test job, Linux VISTORA feature combinations including `native-player,vistora-tests`, and headless UI suites under Xvfb. The separate `vistora-package` workflow builds release archives. Current validation counts and recording rules live in `docs/VALIDATION.md`. See `CONTRIBUTING.md` for contributor ground rules.
+CI runs Linux checks (including root dependency isolation), MSRV checks, Windows/macOS library checks and VISTORA feature combinations including `native-player,vistora-tests`, Linux VISTORA feature combinations, and headless UI suites under Xvfb. The separate `vistora-package` workflow builds WebView and native release archives for Linux, macOS, and Windows. Current validation counts and recording rules live in `docs/VALIDATION.md`. See `CONTRIBUTING.md` for contributor ground rules.
 
 Playback benchmark helpers:
 
@@ -316,8 +317,7 @@ python3 scripts/thread_sample.py --pid <app-pid> --duration 5 --out threads.json
 ## Packaging and releases
 
 - **playr CLI:** `.github/workflows/release.yml` builds Linux x86_64/aarch64 musl, macOS arm64, and Windows x86_64 binaries with SHA-256 sidecars. Tag pushes publish a GitHub Release; manual runs default to dry run.
-- **VISTORA:** `.github/workflows/vistora-package.yml` builds default WebView archives for Linux x86_64, macOS arm64, and Windows x86_64, plus an optional `vistora-native-<version>-linux-x86_64.tar.gz` linked against system libmpv. Every archive includes `LICENSE`, `THIRD_PARTY_NOTICES.md`, and `licenses/` texts and is checked by `scripts/verify-vistora-archive.py`.
-- Default WebView archives do not link or bundle libmpv. Linux packages use system libmpv for the native channel. macOS and Windows native-player builds are not available; WebView remains their default.
+- **VISTORA:** `.github/workflows/vistora-package.yml` builds WebView and native archives for Linux x86_64, macOS arm64, and Windows x86_64. Native builds load libmpv dynamically and select it by default when available; Linux native archives use system libmpv, macOS native archives bundle an unsigned `vistora.app` with libmpv and staged runtime dylibs, and Windows native archives bundle runtime DLLs beside `vistora.exe`. Every archive includes `LICENSE`, `THIRD_PARTY_NOTICES.md`, and `licenses/` texts and is checked by `scripts/verify-vistora-archive.py`; Linux archive checks verify that neither channel links libmpv at process start.
 
 Known packaging limits: VISTORA artifacts are unsigned bare `.tar.gz` or `.zip` files with no `.deb`, `.rpm`, `.app`, `.dmg`, installer, or MSIX yet. `THIRD_PARTY_NOTICES.md` includes a generated transitive crate notice table checked by CI. Full license text files for every transitive SPDX family and release-specific libmpv/FFmpeg license review remain open. See `docs/PACKAGING.md` and `licenses/`.
 
@@ -327,7 +327,7 @@ Known packaging limits: VISTORA artifacts are unsigned bare `.tar.gz` or `.zip` 
 - **VPN gate scope:** the gate checks interface names and active routes, but player sessions are checked at startup, and `--allow-no-vpn` leaves magnet traffic unprotected. BEP-52 v2-only magnets are unsupported.
 - **Remote size policy:** the 30 GiB cap is enforced from advertised sizes and metadata probes; unknown-size direct `.mp4` playback and remote length changes after preflight remain edge cases.
 - **VISTORA WebView:** Linux requires X11/XWayland for the WebView player; unsupported containers and codecs rely on explicit external-player fallback. Progressive HDR and 4K software decode can be CPU-heavy and may start with a brief black frame while first fragments arrive. Some pages outside the redesigned shell keep legacy styling.
-- **VISTORA native player:** Linux only and opt-in. Wayland uses EGL/libmpv OpenGL zero-copy surface presentation with hardware decode; EGL/libwayland-egl must be installed and full GPU setup failures fall back to software at creation. X11-only desktops still use the SW texture path and show the large-window latency residual. macOS and Windows native backends need platform-specific presentation work and real hardware proof.
+- **VISTORA native player:** Linux, macOS, and Windows builds exist. On Linux Wayland uses EGL/libmpv OpenGL zero-copy surface presentation with hardware decode; EGL/libwayland-egl must be installed and full GPU setup failures fall back to software at creation. X11-only Linux, macOS, and Windows use the GPUI dynamic-texture software presentation baseline; macOS/Windows runtime smoke, hardware decode behavior, and performance remain unverified on this Linux host and await real runner proof. Linux X11-only desktops still show the large-window latency residual.
 - **Profiles:** PINs lock the UI only; JSON state is not encrypted and filesystem access can bypass the lock. Throttling is in memory. TMDB keys are stored in owner-only settings.
 - **Playback pipeline:** VLC position capture uses VLC 3 oldrc and is Unix-only; `--pipe` cannot seek; remux seeks restart ffmpeg; only dedicated NVIDIA GPU 0 is probed for NVENC.
 - **QA scope:** headless UI tests mock WebViews and backends. Real compositor, audio, and hardware behavior is verified through local evidence logs referenced from `docs/libmpv-gpui-spike.md`, not all as CI gates; current recording rules are in `docs/VALIDATION.md`.

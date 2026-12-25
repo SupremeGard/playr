@@ -164,9 +164,8 @@ fn launch_windowing_with(
     if env_set("PLAYR_VISTORA_WAYLAND") {
         return LaunchWindowing::PlatformDefault;
     }
-    let native_requested = env("PLAYR_VISTORA_NATIVE_PLAYER")
-        .as_deref()
-        .is_some_and(player_backend::parse_native_player_flag);
+    let native_requested =
+        player_backend::native_player_requested(env("PLAYR_VISTORA_NATIVE_PLAYER").as_deref());
     if native_requested && native_available() {
         return LaunchWindowing::PlatformDefault;
     }
@@ -201,9 +200,8 @@ fn init_logging() {
 
 #[cfg(all(feature = "native-player", target_os = "linux"))]
 fn native_gpu_presentation_likely(env: impl Fn(&str) -> Option<String>) -> bool {
-    let native_requested = env("PLAYR_VISTORA_NATIVE_PLAYER")
-        .as_deref()
-        .is_some_and(player_backend::parse_native_player_flag);
+    let native_requested =
+        player_backend::native_player_requested(env("PLAYR_VISTORA_NATIVE_PLAYER").as_deref());
     let native_available = native_requested && player_backend::native_player_available();
     native_gpu_presentation_likely_with(env, native_available)
 }
@@ -213,14 +211,13 @@ fn native_gpu_presentation_likely_with(
     env: impl Fn(&str) -> Option<String>,
     native_available: bool,
 ) -> bool {
-    let wayland_session = env("WAYLAND_DISPLAY").is_some_and(|value| !value.is_empty());
-    if !wayland_session || !native_available {
+    let native_requested =
+        player_backend::native_player_requested(env("PLAYR_VISTORA_NATIVE_PLAYER").as_deref());
+    if !native_requested || !native_available {
         return false;
     }
-    let native_requested = env("PLAYR_VISTORA_NATIVE_PLAYER")
-        .as_deref()
-        .is_some_and(player_backend::parse_native_player_flag);
-    if !native_requested {
+    let wayland_session = env("WAYLAND_DISPLAY").is_some_and(|value| !value.is_empty());
+    if !wayland_session {
         return false;
     }
     let mode =
@@ -329,12 +326,23 @@ mod native_gpu_window_tests {
     }
 
     #[test]
-    fn native_gpu_window_is_likely_only_for_wayland_opt_in_without_software_override() {
+    fn native_gpu_window_is_likely_for_wayland_native_default_and_opt_in() {
+        assert!(native_gpu_presentation_likely_with(
+            env_with(&[("WAYLAND_DISPLAY", "wayland-1")]),
+            true
+        ));
         let base = [
             ("PLAYR_VISTORA_NATIVE_PLAYER", "1"),
             ("WAYLAND_DISPLAY", "wayland-1"),
         ];
         assert!(native_gpu_presentation_likely_with(env_with(&base), true));
+        assert!(native_gpu_presentation_likely_with(
+            env_with(&[
+                ("PLAYR_VISTORA_NATIVE_PLAYER", ""),
+                ("WAYLAND_DISPLAY", "wayland-1"),
+            ]),
+            true
+        ));
         assert!(native_gpu_presentation_likely_with(
             env_with(&[
                 ("PLAYR_VISTORA_NATIVE_PLAYER", "1"),
@@ -343,18 +351,31 @@ mod native_gpu_window_tests {
             ]),
             true
         ));
+        assert!(
+            !native_gpu_presentation_likely_with(env_with(&base), false),
+            "a missing native library keeps the window opaque for WebView fallback"
+        );
+    }
+
+    #[test]
+    fn native_gpu_window_is_not_likely_with_opt_out_software_or_missing_wayland() {
+        for value in ["0", "false", "no", "off", "on", "2"] {
+            assert!(
+                !native_gpu_presentation_likely_with(
+                    env_with(&[
+                        ("PLAYR_VISTORA_NATIVE_PLAYER", value),
+                        ("WAYLAND_DISPLAY", "wayland-1"),
+                    ]),
+                    true
+                ),
+                "PLAYR_VISTORA_NATIVE_PLAYER={value:?}"
+            );
+        }
         assert!(!native_gpu_presentation_likely_with(
             env_with(&[
                 ("PLAYR_VISTORA_NATIVE_PLAYER", "1"),
                 ("WAYLAND_DISPLAY", "wayland-1"),
                 ("PLAYR_VISTORA_PRESENTATION", "software"),
-            ]),
-            true
-        ));
-        assert!(!native_gpu_presentation_likely_with(
-            env_with(&[
-                ("PLAYR_VISTORA_NATIVE_PLAYER", "0"),
-                ("WAYLAND_DISPLAY", "wayland-1"),
             ]),
             true
         ));
@@ -366,16 +387,18 @@ mod native_gpu_window_tests {
             true
         ));
         assert!(!native_gpu_presentation_likely_with(env_with(&[]), true));
-        assert!(
-            !native_gpu_presentation_likely_with(env_with(&base), false),
-            "a missing native library keeps the window opaque for WebView fallback"
-        );
+        assert!(!native_gpu_presentation_likely_with(
+            env_with(&[("WAYLAND_DISPLAY", "wayland-1")]),
+            false
+        ));
     }
 }
 
 #[cfg(all(test, any(target_os = "linux", target_os = "freebsd")))]
 mod launch_windowing_tests {
     use super::{LaunchWindowing, launch_windowing, launch_windowing_with};
+
+    const PLAYER_ENV: &str = "PLAYR_VISTORA_NATIVE_PLAYER";
 
     fn env_with(vars: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> {
         let vars: Vec<(String, String)> = vars
@@ -389,10 +412,18 @@ mod launch_windowing_tests {
         }
     }
 
+    const fn native_default_enabled() -> bool {
+        cfg!(feature = "native-player") && cfg!(target_os = "linux")
+    }
+
     #[test]
-    fn webview_with_display_uses_x11() {
+    fn webview_fallback_with_display_uses_x11() {
         assert_eq!(
-            launch_windowing(env_with(&[("DISPLAY", ":0")])),
+            launch_windowing_with(env_with(&[("DISPLAY", ":0")]), || false),
+            LaunchWindowing::X11
+        );
+        assert_eq!(
+            launch_windowing(env_with(&[("DISPLAY", ":0"), (PLAYER_ENV, "0")])),
             LaunchWindowing::X11
         );
     }
@@ -411,30 +442,50 @@ mod launch_windowing_tests {
     #[test]
     fn empty_wayland_opt_in_is_ignored() {
         assert_eq!(
-            launch_windowing(env_with(&[
-                ("DISPLAY", ":0"),
-                ("PLAYR_VISTORA_WAYLAND", "")
-            ])),
+            launch_windowing_with(
+                env_with(&[("DISPLAY", ":0"), ("PLAYR_VISTORA_WAYLAND", "")]),
+                || false
+            ),
             LaunchWindowing::X11
         );
+    }
+
+    #[test]
+    fn default_native_player_selection_follows_feature_and_availability() {
+        let expected = if native_default_enabled() {
+            LaunchWindowing::PlatformDefault
+        } else {
+            LaunchWindowing::X11
+        };
+        assert_eq!(
+            launch_windowing_with(env_with(&[("DISPLAY", ":0")]), || true),
+            expected
+        );
+        assert_eq!(
+            launch_windowing_with(env_with(&[("DISPLAY", ":0")]), || false),
+            LaunchWindowing::X11
+        );
+        for value in ["", "   "] {
+            assert_eq!(
+                launch_windowing_with(env_with(&[("DISPLAY", ":0"), (PLAYER_ENV, value)]), || true),
+                expected,
+                "empty PLAYR_VISTORA_NATIVE_PLAYER={value:?} uses the default"
+            );
+        }
     }
 
     #[test]
     fn truthy_native_player_flag_uses_platform_default_only_when_library_is_available() {
         for value in ["1", "true", "yes", "TRUE", "Yes", " 1 ", "  yes  "] {
             assert_eq!(
-                launch_windowing_with(
-                    env_with(&[("DISPLAY", ":0"), ("PLAYR_VISTORA_NATIVE_PLAYER", value),]),
-                    || true
-                ),
+                launch_windowing_with(env_with(&[("DISPLAY", ":0"), (PLAYER_ENV, value)]), || true),
                 LaunchWindowing::PlatformDefault,
                 "available native library with PLAYR_VISTORA_NATIVE_PLAYER={value:?}"
             );
             assert_eq!(
-                launch_windowing_with(
-                    env_with(&[("DISPLAY", ":0"), ("PLAYR_VISTORA_NATIVE_PLAYER", value),]),
-                    || false
-                ),
+                launch_windowing_with(env_with(&[("DISPLAY", ":0"), (PLAYER_ENV, value)]), || {
+                    false
+                }),
                 LaunchWindowing::X11,
                 "missing native library keeps X11 for WebView fallback with PLAYR_VISTORA_NATIVE_PLAYER={value:?}"
             );
@@ -442,13 +493,10 @@ mod launch_windowing_tests {
     }
 
     #[test]
-    fn falsy_native_player_flag_keeps_x11() {
-        for value in ["0", "false", ""] {
+    fn falsy_or_unknown_native_player_flag_keeps_x11_when_native_available() {
+        for value in ["0", "false", "FALSE", "no", "NO", "off", "on", "2", "maybe"] {
             assert_eq!(
-                launch_windowing(env_with(&[
-                    ("DISPLAY", ":0"),
-                    ("PLAYR_VISTORA_NATIVE_PLAYER", value)
-                ])),
+                launch_windowing_with(env_with(&[("DISPLAY", ":0"), (PLAYER_ENV, value)]), || true),
                 LaunchWindowing::X11,
                 "PLAYR_VISTORA_NATIVE_PLAYER={value:?}"
             );
@@ -458,11 +506,11 @@ mod launch_windowing_tests {
     #[test]
     fn missing_display_uses_platform_default() {
         assert_eq!(
-            launch_windowing(env_with(&[])),
+            launch_windowing_with(env_with(&[]), || true),
             LaunchWindowing::PlatformDefault
         );
         assert_eq!(
-            launch_windowing(env_with(&[("DISPLAY", "")])),
+            launch_windowing_with(env_with(&[("DISPLAY", "")]), || false),
             LaunchWindowing::PlatformDefault
         );
     }

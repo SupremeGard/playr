@@ -86,6 +86,7 @@ jobs:
           python3 scripts/test_packaging.py
           python3 scripts/generate_third_party_notices.py --check
           python3 scripts/verify-vistora-archive.py --help >/dev/null
+          python3 scripts/stage_macos_libmpv.py --help >/dev/null
 
       - name: Playback benchmark tool tests
         run: |
@@ -338,6 +339,12 @@ jobs:
       - name: Clippy (playr-vistora, all targets)
         run: cargo clippy -p playr-vistora --features vistora-tests --all-targets --locked -- -D warnings
 
+      - name: Clippy (playr-vistora, native-player feature)
+        run: cargo clippy -p playr-vistora --features native-player --all-targets --locked -- -D warnings
+
+      - name: Clippy (playr-vistora, native-player and vistora-tests)
+        run: cargo clippy -p playr-vistora --features native-player,vistora-tests --all-targets --locked -- -D warnings
+
       - name: Docs (playr-vistora, default features)
         run: cargo doc -p playr-vistora --no-deps --locked
         env:
@@ -345,6 +352,11 @@ jobs:
 
       - name: Docs (playr-vistora, vistora-tests feature)
         run: cargo doc -p playr-vistora --no-deps --locked --features vistora-tests
+        env:
+          RUSTDOCFLAGS: "-D warnings"
+
+      - name: Docs (playr-vistora, native-player feature)
+        run: cargo doc -p playr-vistora --no-deps --locked --features native-player
         env:
           RUSTDOCFLAGS: "-D warnings"
 
@@ -359,6 +371,18 @@ jobs:
       - name: Tests (library unit tests, vistora-tests feature)
         timeout-minutes: 15
         run: cargo test -p playr-vistora --features vistora-tests --lib --locked --quiet
+        env:
+          INSTA_UPDATE: "no"
+
+      - name: Tests (library unit tests, native-player feature)
+        timeout-minutes: 15
+        run: cargo test -p playr-vistora --features native-player --lib --locked --quiet
+        env:
+          INSTA_UPDATE: "no"
+
+      - name: Tests (library unit tests, native-player and vistora-tests)
+        timeout-minutes: 15
+        run: cargo test -p playr-vistora --features native-player,vistora-tests --lib --locked --quiet
         env:
           INSTA_UPDATE: "no"
 
@@ -404,17 +428,32 @@ jobs:
       - name: Check (playr-vistora, all targets)
         run: cargo check -p playr-vistora --all-targets --locked
 
+      - name: Check (playr-vistora, native-player feature)
+        run: cargo check -p playr-vistora --features native-player --all-targets --locked
+
       - name: Clippy (playr-vistora, default features)
         run: cargo clippy -p playr-vistora --all-targets --locked -- -D warnings
 
       - name: Clippy (playr-vistora, all targets)
         run: cargo clippy -p playr-vistora --features vistora-tests --all-targets --locked -- -D warnings
 
+      - name: Clippy (playr-vistora, native-player feature)
+        run: cargo clippy -p playr-vistora --features native-player --all-targets --locked -- -D warnings
+
+      - name: Clippy (playr-vistora, native-player and vistora-tests)
+        run: cargo clippy -p playr-vistora --features native-player,vistora-tests --all-targets --locked -- -D warnings
+
       - name: Compile tests (library, default features)
         run: cargo test -p playr-vistora --locked --lib --no-run
 
       - name: Compile tests (library, vistora-tests feature)
         run: cargo test -p playr-vistora --features vistora-tests --lib --no-run --locked
+
+      - name: Compile tests (library, native-player feature)
+        run: cargo test -p playr-vistora --features native-player --lib --no-run --locked
+
+      - name: Compile tests (library, native-player and vistora-tests)
+        run: cargo test -p playr-vistora --features native-player,vistora-tests --lib --no-run --locked
 
       - name: Compile tests (all targets, vistora-tests feature, no run)
         run: cargo test -p playr-vistora --features vistora-tests --no-run --locked

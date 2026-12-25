@@ -161,25 +161,23 @@ under `xvfb-run -a` on Linux, and run the four headless UI suites there
 too: `vistora_ui`, `vistora_redesign_ui`, `vistora_player_fallback`, and
 `vistora_embedded_open` (`--features vistora-tests`).
 
-CI `vistora` (Ubuntu) installs `libmpv-dev` and runs both default clippy
-configurations, rustdoc for default and `native-player`, both default
-library test runs plus the `native-player` library run under `xvfb-run -a`,
-and all four UI suites under `xvfb-run -a`. The `native-player` feature is
-Linux-only and opt-in; macOS and Windows jobs leave it off. CI `vistora-macos` (macos-latest, native arm64) runs both
-clippy configurations, rustdoc for default and `vistora-tests`, both
-library test runs, all four UI suites without Xvfb (native headless test
-support), and a `--release` build. CI `vistora-windows` (Windows MSVC) runs
-`cargo check --all-targets`, both clippy configurations, compiles the
-default and `vistora-tests` library tests and the `vistora-tests` test
-targets without running them, and a `--release` build; it does not execute
-the UI suites: gpui-kit 0.13's headless renderer is macOS/Linux-only and no
-Windows headless UI run is documented, so Windows GUI proof remains
+CI on Linux runs default, `vistora-tests`, and `native-player` clippy,
+rustdoc, and library-test configurations and the UI suites under `xvfb-run`.
+The `native-player` backend core builds on Linux, macOS, and Windows; GPU
+presentation remains Linux Wayland-specific while macOS and Windows use the
+dynamic-texture baseline. CI `vistora-macos` (macos-latest, native arm64) runs
+default, `vistora-tests`, and `native-player` clippy/docs/library-test
+configurations, the UI suites without Xvfb, and a release build. CI
+`vistora-windows` (Windows MSVC) runs default, `vistora-tests`, and
+`native-player` checks/clippy and compiles test targets without executing UI
+suites: gpui-kit 0.13's headless renderer is macOS/Linux-only and no Windows
+headless UI run is documented, so Windows GUI proof remains
 compile/lint/release-package plus manual capture. The separate
 `vistora-package` workflow (`v*` tag push or `workflow_dispatch`) builds
-native release archives with SHA-256 sidecars for Linux x86_64, macOS
-aarch64, and Windows x86_64; see `packaging/README.md` for artifact layout
-and limitations (no macOS `.app` bundle, signing, or notarization; no
-Windows installer/MSIX; unsigned artifacts).
+WebView and native release archives with SHA-256 sidecars for Linux x86_64,
+macOS aarch64, and Windows x86_64; see `packaging/README.md` for artifact
+layout and limitations (unsigned artifacts; macOS native app bundle is not
+notarized; no distribution signing, `.dmg`, or Windows installer/MSIX).
 
 ```
 crates/playr-vistora/src/
@@ -206,8 +204,9 @@ crates/playr-vistora/src/
 │                     and native-player flag parser;
 │                     player_backend/progressive_state.rs shares progressive
 │                     stream/timeline ownership; player_backend/native/ holds the
-│                     Linux opt-in libmpv FFI, worker, render thread, snapshot
-│                     mapping, and dynamic-texture surface;
+│                     native libmpv FFI, worker, render thread, snapshot
+│                     mapping, and dynamic-texture surface (all platforms);
+│                     Linux adds Wayland/EGL presentation;
 │                     player_backend/webview.rs implements WebViewBackend
 │                     (surface/IPC/build outcome/poll decode) with
 │                     webview/scripts.rs owning bridge JS formatting
@@ -994,17 +993,19 @@ rename or merge.
   and two trivial compiler-warning fixes in `src/client.rs`.
   The local patch is required because the public GPUI APIs cannot intercept
   synthetic X11 key events before XIM dispatch; see `docs/dependencies.md`.
-- Nothing else beyond the optional `gpui-fast-wgpu = "=0.1.22"` direct
-  dependency enabled by the Linux `native-player` feature (already present in
-  the lockfile through the GPUI stack). That feature links the system `libmpv`
-  through hand-written FFI (`player_backend/native/ffi.rs`; `libmpv-dev` to
-  build, `libmpv2` on Debian/Ubuntu or `mpv-libs` on Fedora to run) and uses
-  `PLAYR_VISTORA_NATIVE_PLAYER` to select native playback. Default builds and
-  WebView release archives keep WebView without linking libmpv. A separate
-  native Linux package channel carries the `native-player` build; see
-  `docs/PACKAGING.md` and `THIRD_PARTY_NOTICES.md`. The redesign's bundled
-  fonts (`crates/playr-vistora/assets/fonts/*.ttf`) are compiled into the
-  binary via `include_bytes!`, adding no crate dependency.
+- Nothing else beyond the optional `gpui-fast-wgpu = "=0.1.22"` and
+  `libloading = "=0.8.9"` direct dependencies enabled by the cross-platform
+  `native-player` feature (already present in the lockfile through the GPUI
+  stack). That feature loads libmpv at runtime through hand-written FFI
+  (`player_backend/native/ffi.rs` and `library.rs`) and has no libmpv link
+  dependency; Linux needs `libmpv2` on Debian/Ubuntu or `mpv-libs` on Fedora
+  at runtime, while macOS/Windows native release archives bundle libmpv and
+  runtime libraries. A `native-player` build selects native playback by
+  default when the runtime library is available and honours
+  `PLAYR_VISTORA_NATIVE_PLAYER=0` as the WebView opt-out. Default builds and
+  WebView release archives do not compile the native backend. Separate native
+  release channels exist for Linux, macOS, and Windows; see
+  `docs/PACKAGING.md` and `THIRD_PARTY_NOTICES.md`.
 
 ## Compatibility issues (load-bearing)
 
@@ -1417,11 +1418,14 @@ decoder is written; the routes were evaluated as follows:
   X11-only large latency stayed high (mean 126.068 ms), so true zero-copy GPU
   decode and hardware decode remain open. Loop 22 added packaging and license
   records (`docs/PACKAGING.md`, `THIRD_PARTY_NOTICES.md`), a separate
-  `vistora-native-<version>-linux-x86_64` package channel that links system
-  libmpv, and an archive verifier that keeps default WebView archives free of
-  libmpv (`scripts/verify-vistora-archive.py`, 23 tests). Local release
-  archives verified with zero libmpv lines in WebView ldd and one
-  `libmpv.so.2` line in native ldd; Loop 25 added canonical Apache-2.0,
+  `vistora-native-<version>-linux-x86_64` package channel (now loaded
+  dynamically with `libloading` rather than linked), and an archive verifier
+  that keeps WebView archives free of libmpv
+  (`scripts/verify-vistora-archive.py`). Local release archives initially
+  verified with zero libmpv lines in WebView ldd and one `libmpv.so.2` line
+  in native ldd; the current verifier requires no libmpv link line in either
+  channel and supports macOS app-bundle and Windows runtime-DLL native
+  archives. Loop 25 added canonical Apache-2.0,
   Fraunces OFL, and Manrope OFL texts under `licenses/` and packages the
   existing hls.js license as `licenses/hls.js-LICENSE.txt` in every archive,
   with verifier content checks (33 packaging tests). Loop 27 added
@@ -1866,9 +1870,10 @@ driven by the host `WebViewBackend` via JS evaluation:
    keyboard shortcuts) is owned by the embedded WebView player (host GPUI
    transport bar plus page bridge); VLC/mpv remain the explicit external
    player offer/fallback (or `AlwaysExternal` mode), never a silent
-   substitute. An opt-in Linux `native-player` build can select the libmpv
-   dynamic-texture backend with `PLAYR_VISTORA_NATIVE_PLAYER=1`; WebView
-   remains the default and fallback.
+   substitute. A `native-player` build provides the native GPUI + libmpv
+   player on Linux, macOS, and Windows, selecting it by default when the
+   runtime library is available with `PLAYR_VISTORA_NATIVE_PLAYER=0` as the
+   WebView opt-out; WebView remains the fallback.
 8. ✅ Settings: editable preferences (persisted JSON) + live diagnostics
    (`diagnostics_service`). UI integration test
    (`crates/playr-vistora/tests/vistora_ui/main.rs`, feature `vistora-tests`).

@@ -39,12 +39,14 @@ cargo run -p playr-vistora --bin vistora
 cargo install --path crates/playr-vistora
 ```
 
-Optional Linux native libmpv player:
+Native libmpv player (Linux/macOS/Windows):
 
 ```bash
 cargo build --release -p playr-vistora --features native-player --locked
-PLAYR_VISTORA_NATIVE_PLAYER=1 target/release/vistora
+target/release/vistora
 ```
+
+Native playback is selected by default when a libmpv runtime library is available; set `PLAYR_VISTORA_NATIVE_PLAYER=0` to force the WebView backend. On Linux install `libmpv2` (Debian/Ubuntu) or `mpv-libs` (Fedora) to run; native macOS and Windows release archives bundle libmpv and its runtime libraries. See `docs/PACKAGING.md`.
 
 Release archives and packaging notes are in `docs/PACKAGING.md` and
 `packaging/README.md`.
@@ -72,7 +74,7 @@ variables.
 - **Resolve and play:** web pages, direct streams, local files, title search, VLC/mpv playback, resume positions, and verified next episodes.
 - **Torrents:** embedded `librqbit` playback and serving behind a fail-closed active-route VPN gate, with subtitle selection. BEP-52 v2-only magnets are unsupported.
 - **Safety:** always-on adult-content moderation, a fixed 30 GiB per-file remote video limit, loopback capability tokens, profile containment, and secret-free backups. No telemetry or accounts.
-- **VISTORA:** library scanning, discovery/metadata, profiles with optional PINs, watchlist, collections, ratings, and an integrated WebView or Linux `native-player` playback experience with external-player fallback.
+- **VISTORA:** library scanning, discovery/metadata, profiles with optional PINs, watchlist, collections, ratings, and an integrated WebView or native GPUI + libmpv playback experience (Linux/macOS/Windows) with external-player fallback.
 
 ## Documentation
 
@@ -101,6 +103,6 @@ full verification matrix.
 ## License
 
 MIT licensed. See `LICENSE`, `THIRD_PARTY_NOTICES.md`, and `licenses/` for
-third-party notices. Optional native-player builds link system libmpv and may
-carry GPL or LGPL obligations depending on the distribution's libmpv and
-FFmpeg build; see `docs/PACKAGING.md`.
+third-party notices. Native-player builds load libmpv dynamically at runtime
+and may carry GPL or LGPL obligations depending on the libmpv and FFmpeg
+build; see `docs/PACKAGING.md`.

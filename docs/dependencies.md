@@ -74,21 +74,24 @@ shared package metadata in `[workspace.package]`) and in
   `playr-vistora` member manifest; the GPUI pair stays version-aligned
   with matched `default-features = false` and `gpui-fast` feature pins,
   and `wry` is the exact-pinned WebView backend.
-- `native-player` (optional Linux `playr-vistora` feature) — enables the
-  optional direct dependencies `gpui-fast-wgpu = "=0.1.22"`,
-  `wayland-client = "=0.31.15"`, `wayland-backend = "=0.3.17"` (with
-  `client_system` and `dlopen`), `wayland-protocols = "=0.32.12"` (with
-  `client`), `raw-window-handle = "=0.6.2"`, and `libloading = "=0.8.9"`
-  (all already in the lockfile through the GPUI stack and system runtime
-  loading) for the GPU-written video texture path and the opt-in Wayland
-  GPU subsurface presentation path, and links the system `libmpv` through
-  hand-written FFI (`libmpv-dev` in Linux CI). `EGL` and `libwayland-egl`
-  are loaded at runtime and are not link-time dependencies. The Linux
-  VISTORA CI job runs clippy, rustdoc, and library tests for the feature;
-  default builds, macOS/Windows jobs, and release archives keep the WebView
-  backend and do not link libmpv or compile the GPU texture path. A separate
-  native Linux package channel builds the `native-player` binary against
-  system libmpv. See [docs/PACKAGING.md](PACKAGING.md) and
+- `native-player` (optional `playr-vistora` feature, Linux/macOS/Windows) —
+  enables the optional direct dependencies `gpui-fast-wgpu = "=0.1.22"` and
+  `libloading = "=0.8.9"`, plus Linux-only `wayland-client = "=0.31.15"`,
+  `wayland-backend = "=0.3.17"` (with `client_system` and `dlopen`),
+  `wayland-protocols = "=0.32.12"` (with `client`), and
+  `raw-window-handle = "=0.6.2"` (all already in the lockfile through the
+  GPUI stack and system runtime loading). The shared native core loads libmpv
+  at runtime through hand-written FFI and `libloading`; it does not link
+  libmpv at build time. Linux adds the Wayland GPU subsurface presentation
+  path, while X11/macOS/Windows use the GPUI dynamic-texture baseline. `EGL`
+  and `libwayland-egl` are loaded at runtime and are not link-time
+  dependencies. A `native-player` build selects native playback by default on
+  Linux/macOS/Windows when a libmpv runtime library is available;
+  `PLAYR_VISTORA_NATIVE_PLAYER=0` keeps WebView, and a missing library falls
+  back to WebView with a warning. CI runs clippy, rustdoc, and library tests
+  for the feature on Linux and compiles/tests it on macOS and Windows. Release
+  workflows produce separate WebView and native archives on all three
+  platforms; see [docs/PACKAGING.md](PACKAGING.md) and
   [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md) for packaging, runtime
   dependencies, and license notes.
 - `zed-xim = "0.4.0-zed"` (transitive through `gpui-fast-linux 0.1.22`)

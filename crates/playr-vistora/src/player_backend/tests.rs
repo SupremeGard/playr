@@ -372,6 +372,62 @@ fn native_player_flag_parser_accepts_only_trimmed_truthy_values() {
 }
 
 #[test]
+fn native_player_policy_defaults_by_feature_and_platform() {
+    for os in [
+        NativePlayerOs::Linux,
+        NativePlayerOs::MacOs,
+        NativePlayerOs::Windows,
+    ] {
+        assert!(native_player_platform_supported(os), "{os:?}");
+        assert!(native_player_default_enabled(true, os), "{os:?}");
+        assert!(!native_player_default_enabled(false, os), "{os:?}");
+    }
+    assert!(!native_player_platform_supported(NativePlayerOs::Other));
+    assert!(!native_player_default_enabled(true, NativePlayerOs::Other));
+    assert!(!native_player_default_enabled(false, NativePlayerOs::Other));
+}
+
+#[test]
+fn native_player_env_override_applies_over_default_selection() {
+    for value in ["1", "true", "TRUE", "yes", "Yes", " true ", " 1 "] {
+        assert!(
+            native_player_requested_from_env(Some(value), false),
+            "{value:?}"
+        );
+        assert!(
+            native_player_requested_from_env(Some(value), true),
+            "{value:?}"
+        );
+    }
+    for value in ["0", "false", "no", "off", "on", "2", "maybe"] {
+        assert!(
+            !native_player_requested_from_env(Some(value), true),
+            "{value:?}"
+        );
+        assert!(
+            !native_player_requested_from_env(Some(value), false),
+            "{value:?}"
+        );
+    }
+    for value in [None, Some(""), Some("   ")] {
+        assert!(!native_player_requested_from_env(value, false), "{value:?}");
+        assert!(native_player_requested_from_env(value, true), "{value:?}");
+    }
+}
+
+#[test]
+fn native_player_requested_uses_compile_feature_and_current_platform() {
+    let default_enabled = cfg!(feature = "native-player")
+        && native_player_platform_supported(NativePlayerOs::current());
+    assert_eq!(native_player_requested(None), default_enabled);
+    assert_eq!(native_player_requested(Some("")), default_enabled);
+    assert!(!native_player_requested(Some("0")));
+    assert!(!native_player_requested(Some("off")));
+    assert!(native_player_requested(Some("1")));
+    assert!(native_player_requested(Some("true")));
+}
+
+#[test]
 fn presentation_mode_parser_accepts_trimmed_known_modes_and_defaults_auto() {
     assert_eq!(PresentationMode::parse(None), PresentationMode::Auto);
     assert_eq!(PresentationMode::parse(Some("")), PresentationMode::Auto);

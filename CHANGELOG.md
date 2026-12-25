@@ -7,6 +7,21 @@ API breaks explicitly.
 
 ## [Unreleased]
 
+### Changed
+
+- VISTORA now has cross-platform native GPUI + libmpv playback for Linux,
+  macOS, and Windows. Native-player builds load libmpv dynamically at runtime,
+  select it by default when the library is available, and fall back to the
+  WebView backend with a warning when it is missing; `PLAYR_VISTORA_NATIVE_PLAYER=0`
+  forces the WebView backend. The floating tracks, playback-options, and
+  chapters menus now render directly in GPUI for native sessions using the
+  existing typed `PlayerMenuModel` and player commands, without the HTML menu,
+  `setMenu` bridge, or 100ms menu polling. Native subtitles report track state
+  and lift above visible controls with the control inset. Native macOS and
+  Windows release archives bundle runtime libraries alongside the existing
+  WebView archives, and Linux native archives load system libmpv instead of
+  linking it at process start.
+
 ### Fixed
 
 - Continue Watching and other VISTORA poster cards now show the episode code
