@@ -6,8 +6,8 @@ use super::super::app::VistoraView;
 use super::super::app_helpers::mini_player_should_show;
 use super::super::navigation::Page;
 use super::super::player_backend::{
-    PlayerPrefsApply, PlayerStateDecode, PlayerStateDecodeRequest, PlayerStatePollResult,
-    PlayerStateResponse,
+    MenuPresentation, PlayerPrefsApply, PlayerStateDecode, PlayerStateDecodeRequest,
+    PlayerStatePollResult, PlayerStateResponse,
 };
 use super::super::player_shell::{
     AudioSeed, ChromePhase, HOLD_SPEED, SnapshotTracker, serve_generation_is_current,
@@ -40,6 +40,23 @@ pub(crate) fn player_poll_interval(
     }
 }
 
+pub(crate) fn menu_open_uses_fast_poll(
+    active_menu_open: bool,
+    menu_presentation: MenuPresentation,
+) -> bool {
+    active_menu_open && menu_presentation == MenuPresentation::WebViewHtml
+}
+
+pub(crate) fn player_menu_bridge_payload(
+    page: Page,
+    menu_presentation: MenuPresentation,
+    active_menu_payload: Option<String>,
+) -> Option<String> {
+    (page == Page::Player && menu_presentation == MenuPresentation::WebViewHtml)
+        .then_some(active_menu_payload)
+        .flatten()
+}
+
 impl VistoraView {
     pub(crate) fn sync_player_controls_inset(&mut self, cx: &mut Context<Self>) {
         let inset_px = if self.page == Page::Player && self.player_ctl.ui.chrome_progress > 0.0 {
@@ -53,11 +70,16 @@ impl VistoraView {
     }
 
     pub(crate) fn sync_player_menu(&mut self, cx: &mut Context<Self>) {
+        let menu_presentation = self.player_ctl.backend.capabilities().menu;
+        if menu_presentation == MenuPresentation::GpuiPanel {
+            return;
+        }
         let payload = if self.page == Page::Player {
             self.player_ctl.ui.active_menu_payload()
         } else {
             None
         };
+        let payload = player_menu_bridge_payload(self.page, menu_presentation, payload);
         self.player_ctl.backend.set_menu(payload.as_deref(), cx);
     }
 
@@ -81,12 +103,16 @@ impl VistoraView {
                             view.player_ctl.backend.is_mounted(),
                             view.page,
                         );
+                        let menu_presentation = view.player_ctl.backend.capabilities().menu;
                         Some(player_poll_interval(
                             view.player_ctl.ui.playing,
                             view.player_ctl.chrome_phase,
                             view.player_ctl.ui.chrome_progress,
                             mini_visible,
-                            view.player_ctl.ui.active_menu.is_some(),
+                            menu_open_uses_fast_poll(
+                                view.player_ctl.ui.active_menu.is_some(),
+                                menu_presentation,
+                            ),
                         ))
                     })
                     .ok()
@@ -357,6 +383,67 @@ mod tests {
             player_poll_interval(false, ChromePhase::Visible, 1.0, true, true),
             PLAYER_POLL_MENU_INTERVAL,
             "menu cadence wins over idle/active branches"
+        );
+    }
+
+    #[test]
+    fn only_webview_open_menus_use_fast_poll_cadence() {
+        assert!(menu_open_uses_fast_poll(
+            true,
+            MenuPresentation::WebViewHtml
+        ));
+        assert!(!menu_open_uses_fast_poll(
+            false,
+            MenuPresentation::WebViewHtml
+        ));
+        assert!(!menu_open_uses_fast_poll(true, MenuPresentation::GpuiPanel));
+        assert!(!menu_open_uses_fast_poll(
+            false,
+            MenuPresentation::GpuiPanel
+        ));
+
+        let native_open_menu = player_poll_interval(
+            false,
+            ChromePhase::Hidden,
+            0.0,
+            false,
+            menu_open_uses_fast_poll(true, MenuPresentation::GpuiPanel),
+        );
+        assert_eq!(
+            native_open_menu, PLAYER_POLL_IDLE_INTERVAL,
+            "native GPUI menu keeps the normal cadence"
+        );
+        let webview_open_menu = player_poll_interval(
+            false,
+            ChromePhase::Hidden,
+            0.0,
+            false,
+            menu_open_uses_fast_poll(true, MenuPresentation::WebViewHtml),
+        );
+        assert_eq!(
+            webview_open_menu, PLAYER_POLL_MENU_INTERVAL,
+            "WebView HTML menu keeps the 100ms cadence"
+        );
+    }
+
+    #[test]
+    fn menu_bridge_payload_is_only_for_webview_player_page() {
+        let payload = Some("{\"kind\":\"tracks\"}".to_string());
+        assert_eq!(
+            player_menu_bridge_payload(
+                Page::Player,
+                MenuPresentation::WebViewHtml,
+                payload.clone()
+            ),
+            payload
+        );
+        assert_eq!(
+            player_menu_bridge_payload(Page::Player, MenuPresentation::GpuiPanel, payload.clone()),
+            None
+        );
+        assert_eq!(
+            player_menu_bridge_payload(Page::Home, MenuPresentation::WebViewHtml, payload),
+            None
         );
     }
 }

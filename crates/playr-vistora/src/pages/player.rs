@@ -8,9 +8,11 @@ use gpui_kit::{
     Styled as _, TestSupportExt as _, Window, canvas, div, px,
 };
 
+use crate::player_backend::MenuPresentation;
 use crate::state::player_ui_state::{PlayerCommand, PlayerUiState};
 
 use super::player_controls::control_bar;
+use super::player_menu_panel::menu_elements;
 use super::player_panels::{
     buffering_indicator, not_embeddable, temporary_error_panel, up_next_card,
 };
@@ -42,6 +44,7 @@ pub(crate) struct PlayerPresentation {
     pub(crate) control_density: PlayerControlDensity,
     pub(crate) chrome_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     pub(crate) overlay: PlayerOverlayPresentation,
+    pub(crate) menu: MenuPresentation,
 }
 
 pub(crate) fn render(
@@ -52,7 +55,10 @@ pub(crate) fn render(
     cx: &mut App,
 ) -> impl IntoElement {
     let chrome_bounds = Rc::clone(&presentation.chrome_bounds);
-    let overlay_present = state.up_next.is_some() || state.chrome_progress > 0.0;
+    let native_menu_open =
+        presentation.menu == MenuPresentation::GpuiPanel && state.active_menu_model().is_some();
+    let overlay_present =
+        state.up_next.is_some() || state.chrome_progress > 0.0 || native_menu_open;
     if !overlay_present {
         chrome_bounds.set(None);
     }
@@ -77,7 +83,13 @@ pub(crate) fn render(
     if let Some(chrome) = chrome_layer(state, &on_command, &presentation, cx) {
         overlay = overlay.child(chrome);
     }
-    page.child(overlay)
+    page = page.child(overlay);
+    if let Some(elements) = menu_elements(state, &on_command, &presentation, cx) {
+        for element in elements {
+            page = page.child(element);
+        }
+    }
+    page
 }
 
 fn chrome_bounds_probe(chrome_bounds: Rc<Cell<Option<Bounds<Pixels>>>>) -> impl IntoElement {
@@ -178,12 +190,15 @@ pub(crate) const MINI_VIDEO_HEIGHT: f32 = 180.0;
 
 #[cfg(all(test, feature = "vistora-tests"))]
 mod tests {
+    use std::cell::RefCell;
+
     use super::*;
+    use crate::state::player_ui_state::{ChapterUi, PlayerMenu, SUBTITLE_OFFSET_STEP_SECS};
     use gpui_kit::base::Root;
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{
         AppContext as _, Context, Element, ElementId, Entity, GlobalElementId, InspectorElementId,
-        IntoElement, LayoutId, Render, Size, Style, TestAppContext, div,
+        IntoElement, LayoutId, Render, Role, Size, Style, TestAppContext, WindowHandle, div, point,
     };
 
     struct ClipProbe {
@@ -269,6 +284,7 @@ mod tests {
                         seek_hover: None,
                         seek_preview_fallback: false,
                     },
+                    menu: MenuPresentation::WebViewHtml,
                 },
                 cx,
             ))
@@ -332,5 +348,625 @@ mod tests {
             );
         })
         .expect("render player clip test");
+    }
+
+    struct MenuHarness {
+        state: PlayerUiState,
+        menu: MenuPresentation,
+        chrome_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+        commands: Rc<RefCell<Vec<PlayerCommand>>>,
+    }
+
+    impl Render for MenuHarness {
+        fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let commands = Rc::clone(&self.commands);
+            let handler: PlayerHandler = Rc::new(move |command, _window, _cx| {
+                commands.borrow_mut().push(command);
+            });
+            div().size_full().child(render(
+                &self.state,
+                div().size_full().into_any_element(),
+                handler,
+                PlayerPresentation {
+                    backdrop: VideoBackdrop::Paint,
+                    control_density: PlayerControlDensity::Regular,
+                    chrome_bounds: Rc::clone(&self.chrome_bounds),
+                    overlay: PlayerOverlayPresentation {
+                        seek_hover: None,
+                        seek_preview_fallback: false,
+                    },
+                    menu: self.menu,
+                },
+                cx,
+            ))
+        }
+    }
+
+    struct MenuHarnessWindow {
+        handle: WindowHandle<Root>,
+        chrome_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+        commands: Rc<RefCell<Vec<PlayerCommand>>>,
+    }
+
+    fn open_menu_window(
+        cx: &mut TestAppContext,
+        state: PlayerUiState,
+        menu: MenuPresentation,
+        size: Size<Pixels>,
+    ) -> MenuHarnessWindow {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::theme::apply(cx);
+        });
+        let chrome_bounds = Rc::new(Cell::new(None));
+        let commands = Rc::new(RefCell::new(Vec::new()));
+        let mut view_slot = None;
+        let chrome_for_view = Rc::clone(&chrome_bounds);
+        let commands_for_view = Rc::clone(&commands);
+        let handle = cx.open_window(size, |window, cx| {
+            let view = cx.new(|_| MenuHarness {
+                state,
+                menu,
+                chrome_bounds: chrome_for_view,
+                commands: commands_for_view,
+            });
+            view_slot = Some(view.clone());
+            Root::new(view, window, cx)
+        });
+        cx.run_until_parked();
+        assert!(view_slot.is_some(), "menu harness view was constructed");
+        MenuHarnessWindow {
+            handle,
+            chrome_bounds,
+            commands,
+        }
+    }
+
+    fn render_menu_frames(window: &mut Window, cx: &mut App) {
+        window.render_frame(cx);
+        window.render_frame(cx);
+    }
+
+    fn click_menu_item(window: &mut Window, cx: &mut App, id: &'static str) {
+        window.click(id, cx);
+        window.render_frame(cx);
+    }
+
+    fn assert_menu_id_visible(window: &Window, id: &'static str) {
+        let snapshot = window
+            .try_find(id)
+            .unwrap_or_else(|| panic!("missing element {id}"));
+        assert!(
+            snapshot.visible(),
+            "{id} should be visible; bounds={:?}",
+            snapshot.bounds()
+        );
+    }
+
+    fn assert_menu_id_absent(window: &Window, id: &'static str) {
+        assert!(window.try_find(id).is_none(), "{id} should not be rendered");
+    }
+
+    fn assert_menu_label(window: &Window, id: &'static str, expected: &str) {
+        assert_eq!(
+            window.find(id).label(),
+            Some(expected),
+            "accessible label for {id}"
+        );
+    }
+
+    fn recorded_menu_commands(harness: &MenuHarnessWindow) -> Vec<PlayerCommand> {
+        harness
+            .commands
+            .borrow()
+            .iter()
+            .filter(|command| {
+                !matches!(
+                    command,
+                    PlayerCommand::HoldSpeedCancel | PlayerCommand::SeekDrag(_)
+                )
+            })
+            .cloned()
+            .collect()
+    }
+
+    fn tracks_menu_state() -> PlayerUiState {
+        let mut state = PlayerUiState {
+            audio_track_count: 3,
+            audio_active: Some(1),
+            subtitle_available: true,
+            subtitles_enabled: true,
+            subtitle_offset_secs: 0.5,
+            subtitle_size_percent: 125,
+            subtitle_note: Some("Couldn’t load subtitle: bad cues".to_string()),
+            chapters: vec![
+                ChapterUi {
+                    start_secs: 0.0,
+                    title: "Opening".to_string(),
+                },
+                ChapterUi {
+                    start_secs: 300.0,
+                    title: "Part Two".to_string(),
+                },
+            ],
+            ..PlayerUiState::new("GPUI Menu")
+        };
+        state.toggle_menu(PlayerMenu::Tracks);
+        state
+    }
+
+    #[test]
+    fn gpui_tracks_panel_renders_rows_and_emits_commands() {
+        let mut cx = TestAppContext::single();
+        let harness = open_menu_window(
+            &mut cx,
+            tracks_menu_state(),
+            MenuPresentation::GpuiPanel,
+            Size::new(px(1280.), px(720.)),
+        );
+        cx.update_window(harness.handle.into(), |_, window, cx| {
+            render_menu_frames(window, cx);
+            for id in [
+                "player-menu-backdrop",
+                "player-tracks-panel",
+                "player-tracks-close",
+                "player-cycle-audio-track",
+                "player-toggle-subtitles",
+                "player-subtitle-delay",
+                "player-sub-offset-earlier",
+                "player-sub-offset-later",
+                "player-sub-size",
+                "player-load-subtitle",
+            ] {
+                assert_menu_id_visible(window, id);
+            }
+            assert_menu_id_absent(window, "player-options-panel");
+            assert_menu_id_absent(window, "player-chapter-list");
+            assert_menu_label(window, "player-tracks-panel", "Audio & subtitles");
+            assert_menu_label(window, "player-tracks-close", "Close audio & subtitles");
+            assert_menu_label(window, "player-cycle-audio-track", "Audio track");
+            assert_menu_label(window, "player-audio-track-value", "2/3");
+            assert_menu_label(window, "player-toggle-subtitles", "Subtitles on");
+            assert_menu_label(window, "player-subtitles-state", "On");
+            assert_menu_label(window, "player-sub-offset-value", "+0.5s");
+            assert_menu_label(
+                window,
+                "player-sub-offset-earlier",
+                "Subtitles earlier (0.5s)",
+            );
+            assert_menu_label(window, "player-sub-offset-later", "Subtitles later (0.5s)");
+            assert_menu_label(window, "player-sub-size", "Subtitle size");
+            assert_menu_label(window, "player-sub-size-value", "125%");
+            assert_menu_label(
+                window,
+                "player-subtitle-note",
+                "Couldn’t load subtitle: bad cues",
+            );
+            assert_menu_label(window, "player-load-subtitle", "Load subtitle file");
+
+            click_menu_item(window, cx, "player-subtitle-delay");
+            assert!(
+                recorded_menu_commands(&harness).is_empty(),
+                "clicking a static row inside the panel must not close via the backdrop"
+            );
+            for id in [
+                "player-cycle-audio-track",
+                "player-toggle-subtitles",
+                "player-sub-offset-earlier",
+                "player-sub-offset-later",
+                "player-sub-size",
+                "player-load-subtitle",
+                "player-tracks-close",
+            ] {
+                click_menu_item(window, cx, id);
+            }
+            window.click_at("player-menu-backdrop", point(px(8.0), px(8.0)), cx);
+            window.render_frame(cx);
+            assert_eq!(
+                recorded_menu_commands(&harness),
+                vec![
+                    PlayerCommand::CycleAudioTrack,
+                    PlayerCommand::ToggleSubtitles,
+                    PlayerCommand::AdjustSubtitleOffset(-SUBTITLE_OFFSET_STEP_SECS),
+                    PlayerCommand::AdjustSubtitleOffset(SUBTITLE_OFFSET_STEP_SECS),
+                    PlayerCommand::CycleSubtitleSize,
+                    PlayerCommand::PickSubtitleFile,
+                    PlayerCommand::CloseMenu,
+                    PlayerCommand::CloseMenu,
+                ]
+            );
+        })
+        .expect("render tracks panel test");
+    }
+
+    #[test]
+    fn gpui_tracks_panel_shows_empty_and_disabled_states() {
+        let mut cx = TestAppContext::single();
+        let mut state = PlayerUiState {
+            audio_track_count: -1,
+            subtitle_available: false,
+            ..PlayerUiState::new("GPUI Empty")
+        };
+        state.toggle_menu(PlayerMenu::Tracks);
+        let harness = open_menu_window(
+            &mut cx,
+            state,
+            MenuPresentation::GpuiPanel,
+            Size::new(px(1280.), px(720.)),
+        );
+        cx.update_window(harness.handle.into(), |_, window, cx| {
+            render_menu_frames(window, cx);
+            assert_menu_id_visible(window, "player-audio-default");
+            assert_menu_label(window, "player-audio-default", "Default audio track");
+            assert_menu_id_visible(window, "player-subtitles-unavailable");
+            assert_menu_label(
+                window,
+                "player-subtitles-unavailable",
+                "No subtitles for this video.",
+            );
+            for id in [
+                "player-cycle-audio-track",
+                "player-toggle-subtitles",
+                "player-subtitle-delay",
+                "player-sub-size",
+                "player-subtitle-note",
+            ] {
+                assert_menu_id_absent(window, id);
+            }
+        })
+        .expect("render empty tracks panel test");
+
+        let mut disabled_state = tracks_menu_state();
+        disabled_state.subtitles_enabled = false;
+        disabled_state.active_menu = Some(PlayerMenu::Tracks);
+        let disabled_harness = open_menu_window(
+            &mut cx,
+            disabled_state,
+            MenuPresentation::GpuiPanel,
+            Size::new(px(1280.), px(720.)),
+        );
+        cx.update_window(disabled_harness.handle.into(), |_, window, cx| {
+            render_menu_frames(window, cx);
+            assert_menu_label(window, "player-toggle-subtitles", "Subtitles off");
+            assert_menu_label(window, "player-subtitles-state", "Off");
+            for id in [
+                "player-sub-offset-earlier",
+                "player-sub-offset-later",
+                "player-sub-size",
+            ] {
+                assert_eq!(
+                    window.find(id).disabled(),
+                    Some(true),
+                    "{id} is disabled while subtitles are off"
+                );
+                click_menu_item(window, cx, id);
+            }
+            assert!(
+                recorded_menu_commands(&disabled_harness).is_empty(),
+                "disabled subtitle controls ignore clicks"
+            );
+        })
+        .expect("render disabled tracks panel test");
+    }
+
+    #[test]
+    fn gpui_options_panel_renders_loop_rows_and_emits_commands() {
+        let mut cx = TestAppContext::single();
+        let mut state = PlayerUiState {
+            loop_a: Some(12.0),
+            loop_b: Some(30.0),
+            ..PlayerUiState::new("GPUI Options")
+        };
+        state.toggle_menu(PlayerMenu::Options);
+        let harness = open_menu_window(
+            &mut cx,
+            state,
+            MenuPresentation::GpuiPanel,
+            Size::new(px(1280.), px(720.)),
+        );
+        cx.update_window(harness.handle.into(), |_, window, cx| {
+            render_menu_frames(window, cx);
+            for id in [
+                "player-menu-backdrop",
+                "player-options-panel",
+                "player-options-close",
+                "player-loop-set-a",
+                "player-loop-set-b",
+                "player-loop-clear",
+                "player-loop-status",
+                "player-loop-a-value",
+                "player-loop-b-value",
+            ] {
+                assert_menu_id_visible(window, id);
+            }
+            assert_menu_id_absent(window, "player-tracks-panel");
+            assert_menu_id_absent(window, "player-chapter-list");
+            assert_menu_label(window, "player-options-panel", "Playback options");
+            assert_menu_label(window, "player-options-close", "Close playback options");
+            assert_menu_label(window, "player-loop-set-a", "Set loop A");
+            assert_menu_label(window, "player-loop-set-b", "Set loop B");
+            assert_menu_label(window, "player-loop-a-value", "0:12");
+            assert_menu_label(window, "player-loop-b-value", "0:30");
+            assert_eq!(window.find("player-loop-set-a").selected(), Some(true));
+            assert_eq!(window.find("player-loop-set-b").selected(), Some(true));
+            assert_menu_label(window, "player-loop-clear", "Clear loop");
+            assert_eq!(window.find("player-loop-status").role(), Some(Role::Status));
+            assert_menu_label(window, "player-loop-status", "Loop A–B 0:12–0:30");
+
+            click_menu_item(window, cx, "player-loop-status");
+            assert!(
+                recorded_menu_commands(&harness).is_empty(),
+                "clicking the status box inside the panel must not close the menu"
+            );
+            for id in [
+                "player-loop-set-a",
+                "player-loop-set-b",
+                "player-loop-clear",
+                "player-options-close",
+            ] {
+                click_menu_item(window, cx, id);
+            }
+            assert_eq!(
+                recorded_menu_commands(&harness),
+                vec![
+                    PlayerCommand::SetLoopA,
+                    PlayerCommand::SetLoopB,
+                    PlayerCommand::ClearLoop,
+                    PlayerCommand::CloseMenu,
+                ]
+            );
+        })
+        .expect("render options panel test");
+
+        let mut empty_state = PlayerUiState::new("GPUI Empty Options");
+        empty_state.toggle_menu(PlayerMenu::Options);
+        let empty_harness = open_menu_window(
+            &mut cx,
+            empty_state,
+            MenuPresentation::GpuiPanel,
+            Size::new(px(1280.), px(720.)),
+        );
+        cx.update_window(empty_harness.handle.into(), |_, window, cx| {
+            render_menu_frames(window, cx);
+            assert_menu_id_absent(window, "player-loop-a-value");
+            assert_menu_id_absent(window, "player-loop-b-value");
+            assert_menu_label(
+                window,
+                "player-loop-status",
+                "Set A, then B, to repeat a section.",
+            );
+            assert_eq!(window.find("player-loop-clear").disabled(), Some(true));
+            click_menu_item(window, cx, "player-loop-clear");
+            assert!(
+                recorded_menu_commands(&empty_harness).is_empty(),
+                "disabled clear loop ignores clicks"
+            );
+        })
+        .expect("render empty options panel test");
+    }
+
+    #[test]
+    fn gpui_chapters_panel_renders_current_chapter_and_emits_seeks() {
+        let mut cx = TestAppContext::single();
+        let mut state = PlayerUiState {
+            position_secs: 300.0,
+            chapters: vec![
+                ChapterUi {
+                    start_secs: 0.0,
+                    title: "Opening".to_string(),
+                },
+                ChapterUi {
+                    start_secs: 300.0,
+                    title: "Part Two".to_string(),
+                },
+            ],
+            ..PlayerUiState::new("GPUI Chapters")
+        };
+        state.toggle_menu(PlayerMenu::Chapters);
+        let harness = open_menu_window(
+            &mut cx,
+            state,
+            MenuPresentation::GpuiPanel,
+            Size::new(px(1280.), px(720.)),
+        );
+        cx.update_window(harness.handle.into(), |_, window, cx| {
+            render_menu_frames(window, cx);
+            for id in [
+                "player-menu-backdrop",
+                "player-chapter-list",
+                "player-chapters-close",
+                "player-chapters-count",
+                "player-chapter-0",
+                "player-chapter-1",
+            ] {
+                assert_menu_id_visible(window, id);
+            }
+            assert_menu_label(window, "player-chapter-list", "Chapters");
+            assert_menu_label(window, "player-chapters-close", "Close chapters");
+            assert_menu_label(window, "player-chapters-count", "2 chapters");
+            assert_menu_label(window, "player-chapter-0", "0:00 Opening");
+            assert_menu_label(window, "player-chapter-1", "5:00 Part Two");
+            assert_eq!(window.find("player-chapter-0").selected(), Some(false));
+            assert_eq!(window.find("player-chapter-1").selected(), Some(true));
+            for id in [
+                "player-chapter-0",
+                "player-chapter-1",
+                "player-chapters-close",
+            ] {
+                click_menu_item(window, cx, id);
+            }
+            assert_eq!(
+                recorded_menu_commands(&harness),
+                vec![
+                    PlayerCommand::SeekTo(0.0),
+                    PlayerCommand::SeekTo(300.0),
+                    PlayerCommand::CloseMenu,
+                ]
+            );
+        })
+        .expect("render chapters panel test");
+
+        let empty_state = PlayerUiState {
+            active_menu: Some(PlayerMenu::Chapters),
+            ..PlayerUiState::new("GPUI Empty Chapters")
+        };
+        let empty_harness = open_menu_window(
+            &mut cx,
+            empty_state,
+            MenuPresentation::GpuiPanel,
+            Size::new(px(1280.), px(720.)),
+        );
+        cx.update_window(empty_harness.handle.into(), |_, window, cx| {
+            render_menu_frames(window, cx);
+            assert_menu_label(window, "player-chapters-count", "0 chapters");
+            assert_menu_id_visible(window, "player-chapters-empty");
+            assert_menu_label(window, "player-chapters-empty", "No chapters available.");
+            assert_menu_id_absent(window, "player-chapter-0");
+        })
+        .expect("render empty chapters panel test");
+    }
+
+    #[test]
+    fn gpui_menu_panel_is_absent_for_webview_html_presentation() {
+        let mut cx = TestAppContext::single();
+        let harness = open_menu_window(
+            &mut cx,
+            tracks_menu_state(),
+            MenuPresentation::WebViewHtml,
+            Size::new(px(1280.), px(720.)),
+        );
+        cx.update_window(harness.handle.into(), |_, window, cx| {
+            render_menu_frames(window, cx);
+            for id in [
+                "player-menu-backdrop",
+                "player-tracks-panel",
+                "player-options-panel",
+                "player-chapter-list",
+            ] {
+                assert_menu_id_absent(window, id);
+            }
+            assert_menu_id_visible(window, "player-toggle-tracks");
+            assert_menu_id_visible(window, "player-toggle-options");
+            assert_menu_id_visible(window, "player-toggle-chapters");
+        })
+        .expect("render WebView menu absence test");
+    }
+
+    #[test]
+    fn gpui_menu_panel_anchors_above_chrome_and_keeps_control_bar_clickable() {
+        let mut cx = TestAppContext::single();
+        let harness = open_menu_window(
+            &mut cx,
+            tracks_menu_state(),
+            MenuPresentation::GpuiPanel,
+            Size::new(px(1280.), px(720.)),
+        );
+        cx.update_window(harness.handle.into(), |_, window, cx| {
+            render_menu_frames(window, cx);
+            let viewport = window.viewport_size();
+            let chrome = harness
+                .chrome_bounds
+                .get()
+                .expect("chrome bounds recorded for open menu");
+            let panel = window.find("player-tracks-panel").bounds();
+            let backdrop = window.find("player-menu-backdrop").bounds();
+            let control_bar = window.find("player-control-bar").bounds();
+            assert!(
+                panel.right() <= viewport.width - px(15.0)
+                    && panel.right() >= viewport.width - px(17.0),
+                "panel keeps the 16px right inset; panel={panel:?} viewport={viewport:?}"
+            );
+            assert!(
+                panel.left() >= px(0.0),
+                "panel stays inside the viewport; panel={panel:?}"
+            );
+            assert!(
+                panel.bottom() <= chrome.top() - px(7.0)
+                    && panel.bottom() >= chrome.top() - px(9.0),
+                "panel sits 8px above the measured chrome; panel={panel:?} chrome={chrome:?}"
+            );
+            assert!(
+                panel.bottom() <= control_bar.top() - px(7.0),
+                "panel stays above the control bar; panel={panel:?} bar={control_bar:?}"
+            );
+            assert!(
+                backdrop.top() <= px(1.0)
+                    && backdrop.left() <= px(1.0)
+                    && backdrop.right() >= viewport.width - px(1.0),
+                "backdrop covers the video area; backdrop={backdrop:?} viewport={viewport:?}"
+            );
+            assert!(
+                backdrop.bottom() <= chrome.top() + px(1.0)
+                    && backdrop.bottom() >= chrome.top() - px(1.0),
+                "backdrop ends at the control bar; backdrop={backdrop:?} chrome={chrome:?}"
+            );
+            assert!(
+                backdrop.bottom() <= control_bar.top() + px(1.0),
+                "backdrop never covers the control bar; backdrop={backdrop:?} bar={control_bar:?}"
+            );
+            for id in [
+                "player-toggle-tracks",
+                "player-toggle-options",
+                "player-toggle-chapters",
+            ] {
+                click_menu_item(window, cx, id);
+            }
+            assert_eq!(
+                recorded_menu_commands(&harness),
+                vec![
+                    PlayerCommand::ToggleTracks,
+                    PlayerCommand::ToggleOptions,
+                    PlayerCommand::ToggleChapterList,
+                ],
+                "control bar triggers stay clickable above the backdrop"
+            );
+        })
+        .expect("panel anchoring test");
+    }
+
+    #[test]
+    fn gpui_menu_panel_fits_narrow_window_and_clamps_chapter_scroll() {
+        let mut cx = TestAppContext::single();
+        let chapters = (0..30)
+            .map(|index| ChapterUi {
+                start_secs: f64::from(index) * 60.0,
+                title: format!("Chapter {}", index + 1),
+            })
+            .collect();
+        let state = PlayerUiState {
+            active_menu: Some(PlayerMenu::Chapters),
+            chapters,
+            ..PlayerUiState::new("GPUI Narrow Chapters")
+        };
+        let harness = open_menu_window(
+            &mut cx,
+            state,
+            MenuPresentation::GpuiPanel,
+            Size::new(px(390.), px(844.)),
+        );
+        cx.update_window(harness.handle.into(), |_, window, cx| {
+            render_menu_frames(window, cx);
+            let viewport = window.viewport_size();
+            let chrome = harness
+                .chrome_bounds
+                .get()
+                .expect("chrome bounds recorded for narrow menu");
+            let panel = window.find("player-chapter-list").bounds();
+            assert!(
+                panel.left() >= px(0.0) && panel.right() <= viewport.width - px(8.0),
+                "panel fits the 390px viewport; panel={panel:?} viewport={viewport:?}"
+            );
+            assert!(
+                panel.size.height <= px(430.0),
+                "long chapter list clamps to the menu max height; panel={panel:?}"
+            );
+            assert!(
+                panel.bottom() <= chrome.top() - px(7.0),
+                "narrow panel clears the measured chrome; panel={panel:?} chrome={chrome:?}"
+            );
+            assert_menu_id_visible(window, "player-chapter-0");
+            assert_menu_id_visible(window, "player-chapters-close");
+        })
+        .expect("narrow panel fit test");
     }
 }

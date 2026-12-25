@@ -127,7 +127,7 @@ pub struct ChapterUi {
     pub title: String,
 }
 
-/// Which floating player menu panel the `WebView` page shows.
+/// Which floating player menu panel is open.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PlayerMenu {
     /// Audio track selection, subtitle controls, and subtitle file picker.

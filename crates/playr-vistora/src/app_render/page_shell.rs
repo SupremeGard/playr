@@ -95,9 +95,10 @@ impl VistoraView {
             } else {
                 pages::player::PlayerControlDensity::Regular
             };
+        let capabilities = self.player_ctl.backend.capabilities();
         let overlay = pages::player::PlayerOverlayPresentation {
             seek_hover: self.player_ctl.seek_hover,
-            seek_preview_fallback: self.player_ctl.backend.capabilities().native_surface,
+            seek_preview_fallback: capabilities.native_surface,
         };
         pages::player::render(
             &self.player_ctl.ui,
@@ -108,6 +109,7 @@ impl VistoraView {
                 control_density,
                 chrome_bounds: std::rc::Rc::clone(&self.player_chrome_bounds),
                 overlay,
+                menu: capabilities.menu,
             },
             cx,
         )

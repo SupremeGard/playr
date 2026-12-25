@@ -18,9 +18,9 @@ pub(crate) use media::{
     format_speed_label, format_subtitle_offset, format_subtitle_size_percent, next_audio_track,
     next_speed, next_subtitle_offset, next_subtitle_size, play_pause_label,
 };
-pub(crate) use menu::parse_menu_action;
 #[cfg(test)]
-pub(crate) use menu::{PlayerMenuChapter, PlayerMenuKind, format_loop_status};
+pub(crate) use menu::format_loop_status;
+pub(crate) use menu::{PlayerMenuChapter, PlayerMenuKind, PlayerMenuModel, parse_menu_action};
 pub use seek::SeekDragState;
 #[cfg(test)]
 use seek::seek_target_for_fraction;
