@@ -1,15 +1,19 @@
 use super::super::PlayerLoopAction;
 use super::super::{
-    PlayerBackend, PlayerStateDecode, PlayerStateDecodeRequest, PlayerStatePayload,
-    PlayerStateResponse, PresentationMode, SurfaceKind, SurfaceSource,
+    BackendCapabilities, MenuPresentation, PlayerBackend, PlayerStateDecode,
+    PlayerStateDecodeRequest, PlayerStatePayload, PlayerStateResponse, PresentationMode,
+    SurfaceKind, SurfaceSource,
 };
 use super::NativeBackend;
 use super::ffi::{MPV_ERROR_AO_INIT_FAILED, MPV_ERROR_VO_INIT_FAILED, NodeValue, RenderBuffer};
-use super::render::{DecodeMode, FRAME_BYTES, FrameMailbox, force_opaque_alpha};
+use super::render::{
+    DecodeMode, FRAME_BYTES, FrameMailbox, force_opaque_alpha, platform_decode_mode,
+};
 use super::session::{
     NativeFailure, NativeObservations, buffered_value, create_mpv, error_code_for_mpv,
     failure_payload_json, loop_properties, mpv_log_level_is_warn, mpv_volume_to_fraction,
-    seek_target_secs, speed_to_mpv, subtitle_delay_value, subtitle_scale_for_percent,
+    seek_target_secs, speed_to_mpv, subtitle_add_args, subtitle_delay_value,
+    subtitle_margin_for_inset, subtitle_scale_for_percent, subtitle_source_path,
     summarize_track_list, volume_to_mpv,
 };
 use crate::player_snapshot::PlayerSnapshot;
@@ -60,6 +64,9 @@ fn full_observations() -> NativeObservations {
         video_tracks: 1,
         audio_count: 2,
         audio_active: Some(1),
+        subtitle_count: 2,
+        subtitle_active: Some(1),
+        subtitle_visible: Some(false),
         volume: Some(volume_to_mpv(0.8)),
         muted: Some(false),
         ended: false,
@@ -89,6 +96,10 @@ fn native_observations_map_into_player_snapshot_fields() {
     assert_eq!(snapshot.video_tracks, 1);
     assert_eq!(snapshot.audio_count, Some(2));
     assert_eq!(snapshot.audio_active, Some(1));
+    assert_eq!(snapshot.subtitle_count, Some(2));
+    assert_eq!(snapshot.subtitle_active, Some(1));
+    assert_eq!(snapshot.subtitle_available, Some(true));
+    assert_eq!(snapshot.subtitle_visible, Some(false));
     assert!(
         snapshot
             .volume
@@ -211,6 +222,22 @@ fn native_malformed_and_missing_payloads_use_empty_fallback() {
 }
 
 #[test]
+fn native_observations_payload_reports_subtitle_track_fields() {
+    let payload: serde_json::Value = serde_json::from_str(&full_observations().payload_json())
+        .expect("native payload is valid JSON");
+    assert_eq!(payload["sc"], 2);
+    assert_eq!(payload["sa"], 1);
+    assert_eq!(payload["subEnabled"], false);
+
+    let unknown = NativeObservations::default();
+    let payload: serde_json::Value =
+        serde_json::from_str(&unknown.payload_json()).expect("default payload is valid JSON");
+    assert_eq!(payload["sc"], 0);
+    assert_eq!(payload["sa"], -1);
+    assert!(payload["subEnabled"].is_null());
+}
+
+#[test]
 fn track_summary_counts_video_audio_and_maps_active_index() {
     let node = NodeValue::Array(vec![
         track_node("video", 1),
@@ -218,30 +245,124 @@ fn track_summary_counts_video_audio_and_maps_active_index() {
         track_node("sub", 3),
         track_node("audio", 4),
     ]);
-    let summary = summarize_track_list(Some(&node), Some(4));
+    let summary = summarize_track_list(Some(&node), Some(4), Some(3));
     assert_eq!(summary.video_count, 1);
     assert_eq!(summary.audio_count, 2);
     assert_eq!(summary.audio_active, Some(1));
     assert_eq!(summary.audio_ids, vec![2, 4]);
+    assert_eq!(summary.subtitle_count, 1);
+    assert_eq!(summary.subtitle_active, Some(0));
+    assert_eq!(summary.subtitle_ids, vec![3]);
 
-    let unknown = summarize_track_list(None, Some(1));
+    let unknown = summarize_track_list(None, Some(1), Some(3));
     assert_eq!(unknown.video_count, -1);
     assert_eq!(unknown.audio_count, -1);
     assert_eq!(unknown.audio_active, None);
-    let empty = summarize_track_list(Some(&NodeValue::Array(Vec::new())), Some(1));
+    assert_eq!(unknown.subtitle_count, -1);
+    assert_eq!(unknown.subtitle_active, None);
+    let empty = summarize_track_list(Some(&NodeValue::Array(Vec::new())), Some(1), Some(3));
     assert_eq!(empty.video_count, 0);
     assert_eq!(empty.audio_count, 0);
     assert_eq!(empty.audio_active, None);
+    assert_eq!(empty.subtitle_count, 0);
+    assert_eq!(empty.subtitle_active, None);
 }
 
 #[test]
 fn track_summary_caps_track_list_work() {
     let tracks: Vec<NodeValue> = (0..100).map(|id| track_node("audio", id)).collect();
     let node = NodeValue::Array(tracks);
-    let summary = summarize_track_list(Some(&node), Some(1));
+    let summary = summarize_track_list(Some(&node), Some(1), None);
     assert_eq!(summary.audio_count, 64);
     assert_eq!(summary.audio_ids.len(), 64);
     assert_eq!(summary.audio_active, Some(1));
+
+    let subtitles: Vec<NodeValue> = (0..100).map(|id| track_node("sub", id)).collect();
+    let node = NodeValue::Array(subtitles);
+    let summary = summarize_track_list(Some(&node), None, Some(7));
+    assert_eq!(summary.subtitle_count, 64);
+    assert_eq!(summary.subtitle_ids.len(), 64);
+    assert_eq!(summary.subtitle_active, Some(7));
+}
+
+#[test]
+fn subtitle_source_helpers_map_local_urls_and_build_sub_add_arguments() {
+    assert_eq!(
+        subtitle_source_path("file:///tmp/film%20one.en.srt").as_deref(),
+        Some("/tmp/film one.en.srt")
+    );
+    assert_eq!(
+        subtitle_source_path("https://example.com/subs/film.en.vtt").as_deref(),
+        Some("https://example.com/subs/film.en.vtt")
+    );
+    assert_eq!(subtitle_source_path("   "), None);
+    assert_eq!(
+        subtitle_add_args("/tmp/film one.en.srt"),
+        ["sub-add", "/tmp/film one.en.srt", "select"]
+    );
+    assert_eq!(super::session::SUBTITLE_REMOVE_ARGS, ["sub-remove"]);
+}
+
+#[test]
+fn native_media_route_shapes_map_to_local_paths_or_remote_urls() {
+    use crate::services::stream_format_service::{file_url_for_path, mpv_source_path};
+
+    for path in [
+        "/films/Film.mp4",
+        "/tmp/playr-remux/Film.mp4",
+        "/films/Show HEVC.mkv",
+        "/films/Stream.m3u8",
+    ] {
+        let url = file_url_for_path(path);
+        assert_eq!(mpv_source_path(&url), path, "local route {path}");
+        let source = SurfaceSource::Media {
+            url: &url,
+            subtitle_url: None,
+        };
+        assert_eq!(
+            source.direct_media(),
+            Ok((url.as_str(), None)),
+            "native surface accepts local route {path}"
+        );
+    }
+    for url in [
+        "http://127.0.0.1:3347/proxy/film.mp4",
+        "https://example.com/live/master.m3u8",
+        "https://example.com/film.mkv",
+    ] {
+        assert_eq!(mpv_source_path(url), url, "remote route {url}");
+        let source = SurfaceSource::Media {
+            url,
+            subtitle_url: None,
+        };
+        assert_eq!(
+            source.direct_media(),
+            Ok((url, None)),
+            "native surface accepts remote route {url}"
+        );
+    }
+}
+
+#[test]
+fn mpv_library_loader_reports_all_missing_candidates_without_panicking() {
+    use super::library::MpvLibrary;
+    use std::path::PathBuf;
+
+    let candidates = [
+        PathBuf::from("/missing/libmpv.so.2"),
+        PathBuf::from("/missing/libmpv.so.1"),
+    ];
+    let error = MpvLibrary::load_paths(&candidates, |path| {
+        Err(format!("{} is unavailable", path.display()))
+    })
+    .expect_err("missing libraries must fail");
+    assert!(error.contains("/missing/libmpv.so.2"), "{error}");
+    assert!(error.contains("/missing/libmpv.so.1"), "{error}");
+    assert!(error.contains("could not load libmpv"), "{error}");
+    assert!(
+        MpvLibrary::load_paths(&[], |_| Err("unused".to_string())).is_err(),
+        "an empty candidate list fails without loading"
+    );
 }
 
 #[test]
@@ -288,6 +409,11 @@ fn native_conversion_helpers_clamp_and_map() {
     assert_eq!(subtitle_delay_value(12.0), Some(10.0));
     assert_eq!(subtitle_delay_value(-12.0), Some(-10.0));
     assert_eq!(subtitle_delay_value(f64::NAN), None);
+    assert_eq!(subtitle_margin_for_inset(0.0), 34);
+    assert_eq!(subtitle_margin_for_inset(112.5), 147);
+    assert_eq!(subtitle_margin_for_inset(-10.0), 34);
+    assert_eq!(subtitle_margin_for_inset(1_000.0), 634);
+    assert_eq!(subtitle_margin_for_inset(f32::NAN), 34);
     assert_eq!(seek_target_secs(-5.0), Some(0.0));
     assert_eq!(seek_target_secs(12.5), Some(12.5));
     assert_eq!(seek_target_secs(f64::INFINITY), None);
@@ -322,6 +448,15 @@ fn native_backend_defaults_and_source_mismatch_are_safe() {
     assert!(backend.surface_element().is_none());
     assert_eq!(backend.build_outcome(), WebViewBuildOutcome::NotAttempted);
     assert_eq!(backend.surface_kind(), SurfaceKind::DirectMedia);
+    assert_eq!(
+        backend.capabilities(),
+        BackendCapabilities {
+            surface: SurfaceKind::DirectMedia,
+            menu: MenuPresentation::GpuiPanel,
+            external_subtitle_file: true,
+            native_surface: true,
+        }
+    );
     assert!(backend.take_ipc_commands().is_none());
     assert!(backend.request_state_poll().is_none());
     assert!(matches!(
@@ -504,8 +639,17 @@ fn render_backend_decode_mode_matches_presentation_path() {
     let software = super::render::RenderBackend::Software {
         mailbox: std::sync::Arc::new(FrameMailbox::new()),
         signal,
+        decode_mode: platform_decode_mode(),
     };
-    assert_eq!(software.decode_mode(), DecodeMode::Software);
+    assert_eq!(software.decode_mode(), platform_decode_mode());
+    assert_eq!(
+        platform_decode_mode().hwdec(),
+        if cfg!(target_os = "linux") {
+            "no"
+        } else {
+            "auto-safe"
+        }
+    );
 }
 
 #[test]

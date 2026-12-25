@@ -462,6 +462,73 @@ fn surface_sources_reject_mismatched_kinds_without_panicking() {
 }
 
 #[test]
+fn backend_capabilities_default_to_webview_html() {
+    let backend = WebViewBackend::new();
+    assert_eq!(
+        backend.capabilities(),
+        BackendCapabilities {
+            surface: SurfaceKind::HtmlPage,
+            menu: MenuPresentation::WebViewHtml,
+            external_subtitle_file: false,
+            native_surface: false,
+        }
+    );
+    assert_eq!(backend.surface_kind(), SurfaceKind::HtmlPage);
+    assert!(!backend.uses_native_underlay());
+}
+
+#[test]
+fn select_player_backend_falls_back_to_webview_when_native_unavailable() {
+    let backend = select_player_backend_with(true, PresentationMode::Auto, |_| {
+        Err("libmpv missing".to_string())
+    });
+    assert_eq!(backend.capabilities(), BackendCapabilities::default());
+    assert_eq!(backend.capabilities().menu, MenuPresentation::WebViewHtml);
+    assert_eq!(backend.surface_kind(), SurfaceKind::HtmlPage);
+    assert!(!backend.capabilities().native_surface);
+    assert!(backend.surface_element().is_none());
+}
+
+#[test]
+fn select_player_backend_skips_native_builder_when_not_requested() {
+    let mut called = false;
+    let backend = select_player_backend_with(false, PresentationMode::Auto, |_| {
+        called = true;
+        Err("should not be called".to_string())
+    });
+    assert!(
+        !called,
+        "WebView selection must not probe the native builder"
+    );
+    assert_eq!(backend.capabilities(), BackendCapabilities::default());
+}
+
+#[cfg(feature = "native-player")]
+#[test]
+fn select_player_backend_uses_native_backend_when_builder_succeeds() {
+    let backend = select_player_backend_with(true, PresentationMode::Auto, |presentation| {
+        Ok(Box::new(NativeBackend::new(presentation)) as Box<dyn PlayerBackend>)
+    });
+    assert_eq!(backend.capabilities().menu, MenuPresentation::GpuiPanel);
+    assert_eq!(backend.surface_kind(), SurfaceKind::DirectMedia);
+    assert!(backend.capabilities().external_subtitle_file);
+    assert!(backend.capabilities().native_surface);
+}
+
+#[cfg(all(feature = "native-player", target_os = "linux"))]
+#[test]
+fn native_backend_selection_probe_matches_runtime_availability() {
+    let available = native_player_available();
+    let backend = select_player_backend(true, PresentationMode::Auto);
+    let expected_menu = if available {
+        MenuPresentation::GpuiPanel
+    } else {
+        MenuPresentation::WebViewHtml
+    };
+    assert_eq!(backend.capabilities().menu, expected_menu);
+}
+
+#[test]
 fn webview_backend_test_accessors_start_unset() {
     let backend = WebViewBackend::new();
     assert_eq!(backend.test_last_seek_preview(), None);

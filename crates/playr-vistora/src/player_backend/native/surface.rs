@@ -1,12 +1,15 @@
 use std::rc::Rc;
 use std::sync::Arc;
+#[cfg(target_os = "linux")]
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use gpui_kit::component::ActiveTheme as _;
+#[cfg(target_os = "linux")]
+use gpui_kit::fill;
 use gpui_kit::{
     App, Bounds, Context, DevicePixels, DynamicTexture, Element, ElementId, GlobalElementId, Hsla,
     InspectorElementId, IntoElement, LayoutId, ParentElement as _, Pixels, Refineable as _, Render,
-    Style, StyleRefinement, Styled, Window, div, fill, point, px, size,
+    Style, StyleRefinement, Styled, Window, div, point, px, size,
 };
 
 use super::ffi::RenderBuffer;
@@ -16,6 +19,7 @@ use super::render::{
     VIDEO_WIDTH_PX, force_opaque_alpha,
 };
 use super::session::{FatalSlot, NativeFailure};
+#[cfg(target_os = "linux")]
 use super::wayland_video::WaylandVideoSurface;
 
 #[derive(Clone)]
@@ -95,6 +99,7 @@ enum SurfaceContent {
         uploaded_seq: u64,
         _frame_task: gpui_kit::Task<()>,
     },
+    #[cfg(target_os = "linux")]
     WaylandGpu {
         surface: Rc<WaylandVideoSurface>,
         presented: Arc<AtomicBool>,
@@ -136,6 +141,7 @@ impl NativeSurface {
         }
     }
 
+    #[cfg(target_os = "linux")]
     pub(crate) fn new_wayland_gpu(
         cx: &mut Context<Self>,
         surface: Rc<WaylandVideoSurface>,
@@ -200,6 +206,7 @@ impl Render for NativeSurface {
             SurfaceContent::Texture { texture, .. } => {
                 VideoElementSurface::Texture(texture.clone())
             }
+            #[cfg(target_os = "linux")]
             SurfaceContent::WaylandGpu {
                 surface, presented, ..
             } => VideoElementSurface::WaylandGpu {
@@ -216,6 +223,7 @@ impl Render for NativeSurface {
 #[derive(Clone)]
 enum VideoElementSurface {
     Texture(NativeTexture),
+    #[cfg(target_os = "linux")]
     WaylandGpu {
         surface: Rc<WaylandVideoSurface>,
         presented: bool,
@@ -225,15 +233,19 @@ enum VideoElementSurface {
 struct VideoSurfaceElement {
     surface: VideoElementSurface,
     failure: Arc<FatalSlot>,
+    #[cfg(target_os = "linux")]
     background: Hsla,
     style: StyleRefinement,
 }
 
 impl VideoSurfaceElement {
     fn new(surface: VideoElementSurface, failure: Arc<FatalSlot>, background: Hsla) -> Self {
+        #[cfg(not(target_os = "linux"))]
+        let _ = background;
         Self {
             surface,
             failure,
+            #[cfg(target_os = "linux")]
             background,
             style: StyleRefinement::default(),
         }
@@ -293,6 +305,8 @@ impl Element for VideoSurfaceElement {
         window: &mut Window,
         _cx: &mut App,
     ) {
+        #[cfg(not(target_os = "linux"))]
+        let _ = bounds;
         match &self.surface {
             VideoElementSurface::Texture(texture) => {
                 if let Err(error) = texture.paint(window, *fitted_bounds) {
@@ -301,6 +315,7 @@ impl Element for VideoSurfaceElement {
                     self.failure.record(NativeFailure::decoder_init(message));
                 }
             }
+            #[cfg(target_os = "linux")]
             VideoElementSurface::WaylandGpu { surface, presented } => {
                 if *presented {
                     paint_wayland_gpu(window, bounds, *fitted_bounds, surface, self.background);
@@ -313,6 +328,7 @@ impl Element for VideoSurfaceElement {
     }
 }
 
+#[cfg(target_os = "linux")]
 fn paint_wayland_gpu(
     window: &mut Window,
     bounds: Bounds<Pixels>,
@@ -338,6 +354,7 @@ fn paint_wayland_gpu(
     paint_background_bands(window, bounds, fitted_bounds, background);
 }
 
+#[cfg(target_os = "linux")]
 fn paint_background_bands(
     window: &mut Window,
     bounds: Bounds<Pixels>,
@@ -360,6 +377,7 @@ fn paint_background_bands(
     );
 }
 
+#[cfg(target_os = "linux")]
 fn edges(bounds: Bounds<Pixels>) -> (f32, f32, f32, f32) {
     let left = bounds.origin.x.as_f32();
     let top = bounds.origin.y.as_f32();
@@ -371,6 +389,7 @@ fn edges(bounds: Bounds<Pixels>) -> (f32, f32, f32, f32) {
     )
 }
 
+#[cfg(target_os = "linux")]
 fn pixel_rect(left: f32, right: f32, top: f32, bottom: f32) -> Bounds<Pixels> {
     Bounds {
         origin: point(px(left), px(top)),
@@ -378,6 +397,7 @@ fn pixel_rect(left: f32, right: f32, top: f32, bottom: f32) -> Bounds<Pixels> {
     }
 }
 
+#[cfg(target_os = "linux")]
 fn paint_rect(window: &mut Window, rect: Bounds<Pixels>, color: Hsla) {
     if rect.size.width.as_f32() > 0.0 && rect.size.height.as_f32() > 0.0 {
         window.paint_quad(fill(rect, color));

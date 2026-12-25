@@ -163,6 +163,10 @@ pub(crate) struct PlayerSnapshot {
     pub(crate) rate: Option<f32>,
     pub(crate) audio_count: Option<i32>,
     pub(crate) audio_active: Option<usize>,
+    pub(crate) subtitle_count: Option<i32>,
+    pub(crate) subtitle_active: Option<usize>,
+    pub(crate) subtitle_available: Option<bool>,
+    pub(crate) subtitle_visible: Option<bool>,
     pub(crate) menu_events: Vec<MenuActionEvent>,
 }
 
@@ -197,7 +201,49 @@ pub(crate) const fn snapshot_fixture(
         rate: None,
         audio_count: None,
         audio_active: None,
+        subtitle_count: None,
+        subtitle_active: None,
+        subtitle_available: None,
+        subtitle_visible: None,
         menu_events: Vec::new(),
+    }
+}
+
+struct ParsedSubtitleSnapshot {
+    count: Option<i32>,
+    active: Option<usize>,
+    available: Option<bool>,
+    visible: Option<bool>,
+}
+
+fn parse_subtitle_snapshot(state: &serde_json::Value) -> ParsedSubtitleSnapshot {
+    let count = state
+        .get("sc")
+        .and_then(serde_json::Value::as_i64)
+        .and_then(|count| i32::try_from(count).ok())
+        .filter(|count| *count >= -1);
+    let mode = state.get("subs").and_then(serde_json::Value::as_str);
+    let available = match count {
+        Some(count) if count >= 0 => Some(count > 0),
+        _ => mode.filter(|mode| !mode.is_empty()).map(|_| true),
+    };
+    let visible = state
+        .get("subEnabled")
+        .and_then(serde_json::Value::as_bool)
+        .or(match mode {
+            Some("showing") => Some(true),
+            Some("hidden") => Some(false),
+            _ => None,
+        });
+    ParsedSubtitleSnapshot {
+        count,
+        active: state
+            .get("sa")
+            .and_then(serde_json::Value::as_i64)
+            .filter(|index| *index >= 0)
+            .and_then(|index| usize::try_from(index).ok()),
+        available,
+        visible,
     }
 }
 
@@ -206,6 +252,7 @@ pub(crate) const fn snapshot_fixture(
     reason = "volume/rate precision beyond f32 is irrelevant for UI state"
 )]
 pub(crate) fn parse_player_snapshot(state: &serde_json::Value) -> PlayerSnapshot {
+    let subtitles = parse_subtitle_snapshot(state);
     PlayerSnapshot {
         source_token: state
             .get("st")
@@ -282,6 +329,10 @@ pub(crate) fn parse_player_snapshot(state: &serde_json::Value) -> PlayerSnapshot
             .and_then(serde_json::Value::as_i64)
             .filter(|index| *index >= 0)
             .and_then(|index| usize::try_from(index).ok()),
+        subtitle_count: subtitles.count,
+        subtitle_active: subtitles.active,
+        subtitle_available: subtitles.available,
+        subtitle_visible: subtitles.visible,
         menu_events: parse_menu_events(state),
     }
 }
@@ -314,6 +365,15 @@ pub(crate) fn reconcile_player_snapshot_fields(
         }
         if let Some(active) = snapshot.audio_active {
             state.audio_active = Some(active);
+        }
+        if snapshot.subtitle_available == Some(true) {
+            state.subtitle_available = true;
+        }
+        let subtitle_track_known = snapshot.subtitle_available == Some(true)
+            || snapshot.subtitle_count.is_some_and(|count| count > 0)
+            || snapshot.subtitle_active.is_some();
+        if subtitle_track_known && let Some(visible) = snapshot.subtitle_visible {
+            state.subtitles_enabled = visible;
         }
     }
     if let Some(ended) = snapshot.ended {

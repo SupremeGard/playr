@@ -19,6 +19,8 @@ const MAX_TRACK_COUNT: i64 = 64;
 const SUBTITLE_OFFSET_LIMIT_SECS: f64 = 10.0;
 const MPV_END_FILE_REASON_EOF: i32 = 0;
 const MPV_END_FILE_REASON_ERROR: i32 = 4;
+const DEFAULT_SUBTITLE_MARGIN_Y: i64 = 34;
+const MAX_CONTROLS_INSET_PX: f32 = 600.0;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct NativeFailure {
@@ -113,19 +115,30 @@ pub(crate) struct TrackSummary {
     pub(crate) audio_count: i32,
     pub(crate) audio_active: Option<usize>,
     pub(crate) audio_ids: Vec<i64>,
+    pub(crate) subtitle_count: i32,
+    pub(crate) subtitle_active: Option<usize>,
+    pub(crate) subtitle_ids: Vec<i64>,
 }
 
-pub(crate) fn summarize_track_list(node: Option<&NodeValue>, aid: Option<i64>) -> TrackSummary {
+pub(crate) fn summarize_track_list(
+    node: Option<&NodeValue>,
+    aid: Option<i64>,
+    sid: Option<i64>,
+) -> TrackSummary {
     let Some(NodeValue::Array(tracks)) = node else {
         return TrackSummary {
             video_count: -1,
             audio_count: -1,
             audio_active: None,
             audio_ids: Vec::new(),
+            subtitle_count: -1,
+            subtitle_active: None,
+            subtitle_ids: Vec::new(),
         };
     };
     let mut video_count: i64 = 0;
     let mut audio_ids = Vec::new();
+    let mut subtitle_ids = Vec::new();
     for track in tracks {
         let NodeValue::Map(entries) = track else {
             continue;
@@ -143,16 +156,28 @@ pub(crate) fn summarize_track_list(node: Option<&NodeValue>, aid: Option<i64>) -
                     audio_ids.push(id);
                 }
             }
+            Some("sub") => {
+                if subtitle_ids.len() < MAX_TRACKS
+                    && let Some(id) = map_i64(entries, "id")
+                {
+                    subtitle_ids.push(id);
+                }
+            }
             _ => {}
         }
     }
     let audio_count = i32::try_from(audio_ids.len()).unwrap_or(i32::MAX);
     let audio_active = aid.and_then(|aid| audio_ids.iter().position(|id| *id == aid));
+    let subtitle_count = i32::try_from(subtitle_ids.len()).unwrap_or(i32::MAX);
+    let subtitle_active = sid.and_then(|sid| subtitle_ids.iter().position(|id| *id == sid));
     TrackSummary {
         video_count,
         audio_count,
         audio_active,
         audio_ids,
+        subtitle_count,
+        subtitle_active,
+        subtitle_ids,
     }
 }
 
@@ -189,6 +214,9 @@ pub(crate) struct NativeObservations {
     pub(crate) video_tracks: i64,
     pub(crate) audio_count: i32,
     pub(crate) audio_active: Option<usize>,
+    pub(crate) subtitle_count: i32,
+    pub(crate) subtitle_active: Option<usize>,
+    pub(crate) subtitle_visible: Option<bool>,
     pub(crate) volume: Option<f64>,
     pub(crate) muted: Option<bool>,
     pub(crate) ended: bool,
@@ -204,6 +232,10 @@ impl NativeObservations {
             .map_or((0, ""), |failure| (failure.code, failure.message.as_str()));
         let audio_active = self
             .audio_active
+            .and_then(|index| i64::try_from(index).ok())
+            .unwrap_or(-1);
+        let subtitle_active = self
+            .subtitle_active
             .and_then(|index| i64::try_from(index).ok())
             .unwrap_or(-1);
         let volume = self.volume.map(mpv_volume_to_fraction);
@@ -231,6 +263,9 @@ impl NativeObservations {
             "rate": self.speed,
             "ac": self.audio_count,
             "aa": audio_active,
+            "sc": self.subtitle_count,
+            "sa": subtitle_active,
+            "subEnabled": self.subtitle_visible,
         })
         .to_string()
     }
@@ -265,6 +300,20 @@ pub(crate) fn subtitle_scale_for_percent(percent: u32) -> f64 {
     f64::from(percent.clamp(50, 300)) / 100.0
 }
 
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "controls inset is clamped to 0..=600 px before rounding to whole pixels"
+)]
+pub(crate) fn subtitle_margin_for_inset(inset_px: f32) -> i64 {
+    if inset_px.is_finite() {
+        DEFAULT_SUBTITLE_MARGIN_Y
+            + i64::from(inset_px.clamp(0.0, MAX_CONTROLS_INSET_PX).round() as u32)
+    } else {
+        DEFAULT_SUBTITLE_MARGIN_Y
+    }
+}
+
 pub(crate) fn subtitle_delay_value(secs: f64) -> Option<f64> {
     secs.is_finite()
         .then(|| secs.clamp(-SUBTITLE_OFFSET_LIMIT_SECS, SUBTITLE_OFFSET_LIMIT_SECS))
@@ -273,6 +322,17 @@ pub(crate) fn subtitle_delay_value(secs: f64) -> Option<f64> {
 pub(crate) fn seek_target_secs(secs: f64) -> Option<f64> {
     secs.is_finite().then(|| secs.max(0.0))
 }
+
+pub(crate) fn subtitle_source_path(url: &str) -> Option<String> {
+    let path = mpv_source_path(url);
+    (!path.trim().is_empty()).then_some(path)
+}
+
+pub(crate) const fn subtitle_add_args(path: &str) -> [&str; 3] {
+    ["sub-add", path, "select"]
+}
+
+pub(crate) const SUBTITLE_REMOVE_ARGS: [&str; 1] = ["sub-remove"];
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct LoopProperties {
@@ -312,12 +372,14 @@ pub(crate) enum NativeCommand {
     SetVolume(f32),
     ToggleMute,
     SetSubtitles(bool),
+    SetSubtitleSource { url: Option<String>, enabled: bool },
     SetSubtitleOffset(f64),
     SetSubtitleSize(u32),
     SetSpeed(f32),
     SelectAudioTrack(usize),
     ApplyLoop(PlayerLoopAction),
     ApplyPrefs(PlayerPrefsApply),
+    SetControlsInset(f32),
     LoadSource(NativeSource),
     RequestState { reply: Sender<PlayerStatePayload> },
 }
@@ -326,6 +388,7 @@ pub(crate) struct SessionConfig {
     pub(crate) initial: NativeSource,
     pub(crate) render: RenderBackend,
     pub(crate) fatal: Arc<FatalSlot>,
+    pub(crate) controls_inset_px: f32,
 }
 
 pub(crate) struct SessionHandle {
@@ -496,6 +559,7 @@ struct NativeSession {
     load_error: Option<NativeFailure>,
     subtitle_path: Option<String>,
     subtitle_applied: bool,
+    controls_inset_px: f32,
     ended: bool,
     hwdec_current: Option<String>,
 }
@@ -506,6 +570,7 @@ impl NativeSession {
             initial,
             render: backend,
             fatal,
+            controls_inset_px,
         } = config;
         let decode_mode = backend.decode_mode();
         let mpv = create_mpv(decode_mode)?;
@@ -520,6 +585,7 @@ impl NativeSession {
             load_error: None,
             subtitle_path: None,
             subtitle_applied: false,
+            controls_inset_px,
             ended: false,
             hwdec_current: None,
         };
@@ -618,7 +684,18 @@ impl NativeSession {
         self.load_error = None;
         self.ended = false;
         self.observe_hwdec();
+        self.apply_subtitle_margin();
         self.apply_pending_subtitle();
+    }
+
+    fn apply_subtitle_margin(&self) {
+        log_command_error(
+            "set subtitle margin",
+            self.mpv.set_property_i64(
+                "sub-margin-y",
+                subtitle_margin_for_inset(self.controls_inset_px),
+            ),
+        );
     }
 
     fn apply_pending_subtitle(&mut self) {
@@ -629,9 +706,33 @@ impl NativeSession {
             self.subtitle_applied = true;
             return;
         };
-        match self.mpv.command(&["sub-add", &path, "select"]) {
+        match self.mpv.command(&subtitle_add_args(&path)) {
             Ok(()) => self.subtitle_applied = true,
             Err(error) => tracing::warn!("native subtitle load failed: {error}"),
+        }
+    }
+
+    fn handle_set_subtitle_source(&mut self, url: Option<String>, enabled: bool) {
+        log_command_error(
+            "set subtitles",
+            self.mpv.set_property_flag("sub-visibility", enabled),
+        );
+        if let Some(url) = url {
+            let Some(path) = subtitle_source_path(&url) else {
+                tracing::warn!("native subtitle source is empty");
+                return;
+            };
+            self.subtitle_path = Some(path);
+            self.subtitle_applied = false;
+            if self.file_loaded {
+                self.apply_pending_subtitle();
+            }
+        } else {
+            self.subtitle_path = None;
+            self.subtitle_applied = true;
+            if self.file_loaded {
+                log_command_error("remove subtitle", self.mpv.command(&SUBTITLE_REMOVE_ARGS));
+            }
         }
     }
 
@@ -660,8 +761,7 @@ impl NativeSession {
         self.subtitle_path = source
             .subtitle_url
             .as_deref()
-            .map(mpv_source_path)
-            .filter(|path| !path.trim().is_empty());
+            .and_then(subtitle_source_path);
         let path = mpv_source_path(&source.url);
         if path.trim().is_empty() {
             self.load_error = Some(NativeFailure::media_load("empty media source"));
@@ -695,6 +795,9 @@ impl NativeSession {
                     self.mpv.set_property_flag("sub-visibility", enabled),
                 );
             }
+            NativeCommand::SetSubtitleSource { url, enabled } => {
+                self.handle_set_subtitle_source(url, enabled);
+            }
             NativeCommand::SetSubtitleOffset(secs) => self.handle_subtitle_offset(secs),
             NativeCommand::SetSubtitleSize(percent) => {
                 log_command_error(
@@ -712,6 +815,12 @@ impl NativeSession {
             NativeCommand::SelectAudioTrack(index) => self.handle_select_audio(index),
             NativeCommand::ApplyLoop(action) => self.handle_loop(action),
             NativeCommand::ApplyPrefs(prefs) => self.apply_prefs(&prefs),
+            NativeCommand::SetControlsInset(inset_px) => {
+                self.controls_inset_px = inset_px;
+                if self.file_loaded {
+                    self.apply_subtitle_margin();
+                }
+            }
             NativeCommand::LoadSource(source) => self.load_source(source),
             NativeCommand::RequestState { reply } => {
                 let payload = self.observe_state().payload_json();
@@ -745,12 +854,20 @@ impl NativeSession {
 
     fn handle_select_audio(&mut self, index: usize) {
         let track_list = self.mpv.get_property_node("track-list");
-        let tracks = summarize_track_list(track_list.as_ref(), None);
+        let tracks = summarize_track_list(track_list.as_ref(), None, None);
         let Some(id) = tracks.audio_ids.get(index).copied() else {
             tracing::debug!("native audio track index {index} is unavailable");
             return;
         };
         log_command_error("select audio track", self.mpv.set_property_i64("aid", id));
+    }
+
+    fn track_id_property(&self, name: &str) -> Option<i64> {
+        self.mpv.get_property_i64(name).or_else(|| {
+            self.mpv
+                .get_property_string(name)
+                .and_then(|value| value.trim().parse::<i64>().ok())
+        })
     }
 
     fn handle_loop(&mut self, action: PlayerLoopAction) {
@@ -821,12 +938,24 @@ impl NativeSession {
             .get_property_f64("width")
             .filter(|value| value.is_finite());
         let track_list = self.mpv.get_property_node("track-list");
-        let aid = self.mpv.get_property_i64("aid").or_else(|| {
-            self.mpv
-                .get_property_string("aid")
-                .and_then(|value| value.trim().parse::<i64>().ok())
-        });
-        let tracks = summarize_track_list(track_list.as_ref(), aid);
+        let aid = self.track_id_property("aid");
+        let sid = self.track_id_property("sid");
+        let tracks = summarize_track_list(track_list.as_ref(), aid, sid);
+        let subtitle_count = if self.file_loaded {
+            tracks.subtitle_count
+        } else {
+            -1
+        };
+        let subtitle_active = if self.file_loaded {
+            tracks.subtitle_active
+        } else {
+            None
+        };
+        let subtitle_visible = if self.file_loaded {
+            self.mpv.get_property_flag("sub-visibility")
+        } else {
+            None
+        };
         let volume = self
             .mpv
             .get_property_f64("volume")
@@ -857,6 +986,9 @@ impl NativeSession {
             video_tracks: tracks.video_count,
             audio_count: tracks.audio_count,
             audio_active: tracks.audio_active,
+            subtitle_count,
+            subtitle_active,
+            subtitle_visible,
             volume,
             muted,
             ended: self.ended,

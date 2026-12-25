@@ -1,4 +1,4 @@
-#[cfg(all(feature = "native-player", target_os = "linux"))]
+#[cfg(feature = "native-player")]
 mod native;
 mod progressive_state;
 #[cfg(test)]
@@ -14,7 +14,7 @@ use super::services::remux_service::progressive::{
 };
 use super::services::stream_format_service;
 use super::state::player_ui_state::{PlayerCommand, PlayerUiState};
-#[cfg(all(feature = "native-player", target_os = "linux"))]
+#[cfg(feature = "native-player")]
 pub(crate) use native::NativeBackend;
 pub(crate) use progressive_state::ProgressiveState;
 
@@ -27,6 +27,36 @@ pub(crate) use webview::{IpcCommands, WebViewBackend};
 pub(crate) enum SurfaceKind {
     HtmlPage,
     DirectMedia,
+}
+
+/// How the active player backend presents its floating menu.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum MenuPresentation {
+    #[default]
+    WebViewHtml,
+    #[cfg_attr(not(feature = "native-player"), allow(dead_code))]
+    GpuiPanel,
+}
+
+/// Capabilities the player views and controllers can ask a backend for
+/// without probing its concrete implementation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct BackendCapabilities {
+    pub(crate) surface: SurfaceKind,
+    pub(crate) menu: MenuPresentation,
+    pub(crate) external_subtitle_file: bool,
+    pub(crate) native_surface: bool,
+}
+
+impl Default for BackendCapabilities {
+    fn default() -> Self {
+        Self {
+            surface: SurfaceKind::HtmlPage,
+            menu: MenuPresentation::WebViewHtml,
+            external_subtitle_file: false,
+            native_surface: false,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -48,7 +78,7 @@ impl<'a> SurfaceSource<'a> {
         }
     }
 
-    #[cfg(any(test, all(feature = "native-player", target_os = "linux")))]
+    #[cfg(any(test, feature = "native-player"))]
     pub(crate) fn direct_media(self) -> Result<(&'a str, Option<&'a str>), String> {
         match self {
             Self::Media { url, subtitle_url } => Ok((url, subtitle_url)),
@@ -235,14 +265,14 @@ impl PresentationMode {
     }
 }
 
-#[cfg(any(test, all(feature = "native-player", target_os = "linux")))]
+#[cfg(any(test, feature = "native-player"))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum GpuPresentationPlan {
     Attempt,
     Software { warn: bool },
 }
 
-#[cfg(any(test, all(feature = "native-player", target_os = "linux")))]
+#[cfg(any(test, feature = "native-player"))]
 pub(crate) const fn plan_gpu_presentation(
     mode: PresentationMode,
     wayland_window: bool,
@@ -256,24 +286,53 @@ pub(crate) const fn plan_gpu_presentation(
     }
 }
 
+#[cfg(any(test, feature = "native-player"))]
+pub(crate) fn select_player_backend_with(
+    native_requested: bool,
+    presentation: PresentationMode,
+    native_builder: impl FnOnce(PresentationMode) -> Result<Box<dyn PlayerBackend>, String>,
+) -> Box<dyn PlayerBackend> {
+    if native_requested {
+        match native_builder(presentation) {
+            Ok(backend) => {
+                tracing::info!("native libmpv player selected");
+                return backend;
+            }
+            Err(error) => tracing::warn!(
+                %error,
+                "native libmpv player is unavailable; using the WebView backend"
+            ),
+        }
+    }
+    Box::new(WebViewBackend::new())
+}
+
+#[cfg(all(feature = "native-player", target_os = "linux"))]
+pub(crate) fn native_player_available() -> bool {
+    native::mpv_library_available().is_ok()
+}
+
 pub(crate) fn select_player_backend(
     native_requested: bool,
     presentation: PresentationMode,
 ) -> Box<dyn PlayerBackend> {
-    #[cfg(all(feature = "native-player", target_os = "linux"))]
-    if native_requested {
-        tracing::info!("native libmpv player selected");
-        return Box::new(NativeBackend::new(presentation));
+    #[cfg(feature = "native-player")]
+    {
+        select_player_backend_with(native_requested, presentation, |presentation| {
+            NativeBackend::try_new(presentation)
+                .map(|backend| Box::new(backend) as Box<dyn PlayerBackend>)
+        })
     }
-    #[cfg(not(all(feature = "native-player", target_os = "linux")))]
-    let _ = presentation;
-    #[cfg(not(all(feature = "native-player", target_os = "linux")))]
-    if native_requested {
-        tracing::warn!(
-            "PLAYR_VISTORA_NATIVE_PLAYER requested the native libmpv player, but this build is not Linux with the native-player feature; using the WebView backend"
-        );
+    #[cfg(not(feature = "native-player"))]
+    {
+        let _ = presentation;
+        if native_requested {
+            tracing::warn!(
+                "PLAYR_VISTORA_NATIVE_PLAYER requested the native libmpv player, but this build lacks the native-player feature; using the WebView backend"
+            );
+        }
+        Box::new(WebViewBackend::new())
     }
-    Box::new(WebViewBackend::new())
 }
 
 #[cfg(test)]
@@ -285,6 +344,12 @@ pub(crate) trait PlayerBackend: std::fmt::Debug {
     fn is_mounted(&self) -> bool;
     fn surface_kind(&self) -> SurfaceKind {
         SurfaceKind::HtmlPage
+    }
+    fn capabilities(&self) -> BackendCapabilities {
+        BackendCapabilities {
+            surface: self.surface_kind(),
+            ..BackendCapabilities::default()
+        }
     }
     fn surface_element(&self) -> Option<AnyElement>;
     fn uses_native_underlay(&self) -> bool {

@@ -357,6 +357,113 @@ fn snapshot_parses_audio_fields_defensively() {
     assert_eq!(garbage.audio_active, None);
 }
 #[test]
+fn parse_player_snapshot_parses_native_and_webview_subtitle_fields() {
+    let native = parse_player_snapshot(&serde_json::json!({
+        "sc": 2, "sa": 1, "subEnabled": false,
+    }));
+    assert_eq!(native.subtitle_count, Some(2));
+    assert_eq!(native.subtitle_active, Some(1));
+    assert_eq!(native.subtitle_available, Some(true));
+    assert_eq!(native.subtitle_visible, Some(false));
+
+    let no_tracks = parse_player_snapshot(&serde_json::json!({
+        "sc": 0, "sa": -1, "subEnabled": true,
+    }));
+    assert_eq!(no_tracks.subtitle_count, Some(0));
+    assert_eq!(no_tracks.subtitle_active, None);
+    assert_eq!(no_tracks.subtitle_available, Some(false));
+    assert_eq!(no_tracks.subtitle_visible, Some(true));
+
+    let showing = parse_player_snapshot(&serde_json::json!({
+        "subs": "showing", "subEnabled": true,
+    }));
+    assert_eq!(showing.subtitle_available, Some(true));
+    assert_eq!(showing.subtitle_visible, Some(true));
+
+    let hidden = parse_player_snapshot(&serde_json::json!({ "subs": "hidden" }));
+    assert_eq!(hidden.subtitle_available, Some(true));
+    assert_eq!(hidden.subtitle_visible, Some(false));
+
+    let empty_mode = parse_player_snapshot(&serde_json::json!({
+        "subs": "", "subEnabled": true,
+    }));
+    assert_eq!(empty_mode.subtitle_available, None);
+    assert_eq!(empty_mode.subtitle_visible, Some(true));
+
+    let missing = parse_player_snapshot(&serde_json::json!({}));
+    assert_eq!(missing.subtitle_count, None);
+    assert_eq!(missing.subtitle_active, None);
+    assert_eq!(missing.subtitle_available, None);
+    assert_eq!(missing.subtitle_visible, None);
+
+    let garbage = parse_player_snapshot(&serde_json::json!({
+        "sc": "two", "sa": -4, "subs": 7, "subEnabled": "yes",
+    }));
+    assert_eq!(garbage.subtitle_count, None);
+    assert_eq!(garbage.subtitle_active, None);
+    assert_eq!(garbage.subtitle_available, None);
+    assert_eq!(garbage.subtitle_visible, None);
+}
+
+#[test]
+fn reconcile_promotes_subtitle_availability_and_tracks_visibility_safely() {
+    let mut state = PlayerUiState::default();
+    let mut completed = false;
+    let mut rate = 1.0f32;
+    let snap = parse_player_snapshot(&serde_json::json!({
+        "sc": 2, "sa": 0, "subEnabled": false,
+    }));
+    reconcile_player_snapshot_fields(&mut state, &snap, &mut completed, &mut rate, true);
+    assert!(state.subtitle_available);
+    assert!(!state.subtitles_enabled);
+
+    let mut seeded = PlayerUiState {
+        subtitle_available: true,
+        subtitles_enabled: true,
+        ..PlayerUiState::default()
+    };
+    let empty = parse_player_snapshot(&serde_json::json!({
+        "sc": 0, "sa": -1, "subEnabled": false,
+    }));
+    reconcile_player_snapshot_fields(&mut seeded, &empty, &mut completed, &mut rate, true);
+    assert!(
+        seeded.subtitle_available,
+        "explicit sidecar seeding is preserved before the backend registers its track"
+    );
+    assert!(
+        seeded.subtitles_enabled,
+        "a known-empty subtitle snapshot does not overwrite the enabled toggle"
+    );
+
+    seeded.subtitles_enabled = false;
+    let missing = parse_player_snapshot(&serde_json::json!({}));
+    reconcile_player_snapshot_fields(&mut seeded, &missing, &mut completed, &mut rate, true);
+    assert!(seeded.subtitle_available);
+    assert!(
+        !seeded.subtitles_enabled,
+        "missing snapshot fields leave the toggle untouched"
+    );
+
+    let webview = parse_player_snapshot(&serde_json::json!({
+        "subs": "showing", "subEnabled": true,
+    }));
+    reconcile_player_snapshot_fields(&mut state, &webview, &mut completed, &mut rate, true);
+    assert!(state.subtitle_available);
+    assert!(state.subtitles_enabled);
+
+    let mut untouched = PlayerUiState::default();
+    let visible = parse_player_snapshot(&serde_json::json!({
+        "sc": 1, "subEnabled": false,
+    }));
+    reconcile_player_snapshot_fields(&mut untouched, &visible, &mut completed, &mut rate, false);
+    assert!(!untouched.subtitle_available);
+    assert!(
+        untouched.subtitles_enabled,
+        "skipped prefs sync leaves subtitle state untouched"
+    );
+}
+
+#[test]
 fn reconcile_applies_audio_and_rate_to_ui_state() {
     let mut state = PlayerUiState::new("Dark");
     let mut completed = false;

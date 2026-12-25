@@ -219,7 +219,7 @@ pub(crate) fn file_url_for_path(path: &str) -> String {
     out
 }
 
-#[cfg(any(test, all(feature = "native-player", target_os = "linux")))]
+#[cfg(any(test, feature = "native-player"))]
 #[must_use]
 pub(crate) fn local_path_from_file_url(url: &str) -> Option<String> {
     let trimmed = url.trim();
@@ -238,13 +238,13 @@ pub(crate) fn local_path_from_file_url(url: &str) -> Option<String> {
     percent_decode_path(path)
 }
 
-#[cfg(any(test, all(feature = "native-player", target_os = "linux")))]
+#[cfg(any(test, feature = "native-player"))]
 #[must_use]
 pub(crate) fn mpv_source_path(url: &str) -> String {
     local_path_from_file_url(url).unwrap_or_else(|| url.to_string())
 }
 
-#[cfg(any(test, all(feature = "native-player", target_os = "linux")))]
+#[cfg(any(test, feature = "native-player"))]
 fn percent_decode_path(input: &str) -> Option<String> {
     let bytes = input.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
@@ -263,7 +263,7 @@ fn percent_decode_path(input: &str) -> Option<String> {
     String::from_utf8(out).ok()
 }
 
-#[cfg(any(test, all(feature = "native-player", target_os = "linux")))]
+#[cfg(any(test, feature = "native-player"))]
 const fn hex_value(byte: u8) -> Option<u8> {
     match byte {
         b'0'..=b'9' => Some(byte - b'0'),

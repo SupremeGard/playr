@@ -1,12 +1,9 @@
-#![expect(
-    unsafe_code,
-    reason = "hand-written Linux libmpv FFI boundary confined to the native-player feature"
-)]
-
-use std::ffi::{CStr, CString, c_char, c_int, c_ulong, c_void};
+use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::ptr::{self, NonNull};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
+
+use super::library::MpvLibrary;
 
 pub(crate) const MPV_ERROR_AO_INIT_FAILED: c_int = -14;
 pub(crate) const MPV_ERROR_VO_INIT_FAILED: c_int = -15;
@@ -27,9 +24,13 @@ const MPV_EVENT_FILE_LOADED: c_int = 8;
 const MPV_EVENT_PLAYBACK_RESTART: c_int = 21;
 
 const MPV_RENDER_PARAM_API_TYPE: c_int = 1;
+#[cfg(target_os = "linux")]
 const MPV_RENDER_PARAM_OPENGL_INIT_PARAMS: c_int = 2;
+#[cfg(target_os = "linux")]
 const MPV_RENDER_PARAM_OPENGL_FBO: c_int = 3;
+#[cfg(target_os = "linux")]
 const MPV_RENDER_PARAM_FLIP_Y: c_int = 4;
+#[cfg(target_os = "linux")]
 const MPV_RENDER_PARAM_WL_DISPLAY: c_int = 9;
 const MPV_RENDER_PARAM_SW_SIZE: c_int = 17;
 const MPV_RENDER_PARAM_SW_FORMAT: c_int = 18;
@@ -43,24 +44,24 @@ const MAX_NODE_DEPTH: usize = 8;
 const MAX_NODE_ITEMS: usize = 512;
 
 #[repr(C)]
-struct MpvHandle {
+pub(super) struct MpvHandle {
     _private: [u8; 0],
 }
 
 #[repr(C)]
-struct MpvRenderContext {
+pub(super) struct MpvRenderContext {
     _private: [u8; 0],
 }
 
 #[repr(C)]
 #[derive(Clone, Copy)]
-struct MpvRenderParam {
+pub(super) struct MpvRenderParam {
     type_: c_int,
     data: *mut c_void,
 }
 
 #[repr(C)]
-struct MpvEvent {
+pub(super) struct MpvEvent {
     event_id: c_int,
     error: c_int,
     reply_userdata: u64,
@@ -96,7 +97,7 @@ union MpvNodeData {
 }
 
 #[repr(C)]
-struct MpvNode {
+pub(super) struct MpvNode {
     data: MpvNodeData,
     format: c_int,
 }
@@ -108,71 +109,24 @@ struct MpvNodeList {
     keys: *mut *mut c_char,
 }
 
-type RenderUpdateFn = extern "C" fn(*mut c_void);
+pub(super) type RenderUpdateFn = extern "C" fn(*mut c_void);
+#[cfg(target_os = "linux")]
 pub(crate) type GlProcAddress = extern "C" fn(*mut c_void, *const c_char) -> *mut c_void;
 
+#[cfg(target_os = "linux")]
 #[repr(C)]
 struct MpvGlInitParams {
     get_proc_address: GlProcAddress,
     get_proc_address_ctx: *mut c_void,
 }
 
+#[cfg(target_os = "linux")]
 #[repr(C)]
 struct MpvGlFbo {
     fbo: c_int,
     width: c_int,
     height: c_int,
     internal_format: c_int,
-}
-
-#[link(name = "mpv")]
-unsafe extern "C" {
-    fn mpv_create() -> *mut MpvHandle;
-    fn mpv_initialize(ctx: *mut MpvHandle) -> c_int;
-    fn mpv_terminate_destroy(ctx: *mut MpvHandle);
-    fn mpv_set_option_string(
-        ctx: *mut MpvHandle,
-        name: *const c_char,
-        data: *const c_char,
-    ) -> c_int;
-    fn mpv_set_property(
-        ctx: *mut MpvHandle,
-        name: *const c_char,
-        format: c_int,
-        data: *mut c_void,
-    ) -> c_int;
-    fn mpv_set_property_string(
-        ctx: *mut MpvHandle,
-        name: *const c_char,
-        data: *const c_char,
-    ) -> c_int;
-    fn mpv_get_property(
-        ctx: *mut MpvHandle,
-        name: *const c_char,
-        format: c_int,
-        data: *mut c_void,
-    ) -> c_int;
-    fn mpv_get_property_string(ctx: *mut MpvHandle, name: *const c_char) -> *mut c_char;
-    fn mpv_command(ctx: *mut MpvHandle, args: *const *const c_char) -> c_int;
-    fn mpv_wait_event(ctx: *mut MpvHandle, timeout: f64) -> *const MpvEvent;
-    fn mpv_request_log_messages(ctx: *mut MpvHandle, level: *const c_char) -> c_int;
-    fn mpv_free(data: *mut c_void);
-    fn mpv_free_node_contents(node: *mut MpvNode);
-    fn mpv_error_string(error: c_int) -> *const c_char;
-
-    fn mpv_render_context_create(
-        res: *mut *mut MpvRenderContext,
-        mpv: *mut MpvHandle,
-        params: *mut MpvRenderParam,
-    ) -> c_int;
-    fn mpv_render_context_set_update_callback(
-        ctx: *mut MpvRenderContext,
-        callback: Option<RenderUpdateFn>,
-        callback_ctx: *mut c_void,
-    );
-    fn mpv_render_context_update(ctx: *mut MpvRenderContext) -> c_ulong;
-    fn mpv_render_context_render(ctx: *mut MpvRenderContext, params: *mut MpvRenderParam) -> c_int;
-    fn mpv_render_context_free(ctx: *mut MpvRenderContext);
 }
 
 pub(crate) const fn render_update_frame_flag() -> u64 {
@@ -214,9 +168,16 @@ fn cstring(value: &str) -> Result<CString, String> {
     CString::new(value).map_err(|_| format!("string contains an interior NUL byte: {value:?}"))
 }
 
+#[expect(
+    unsafe_code,
+    reason = "reads the static error string returned by libmpv"
+)]
 pub(crate) fn error_string(code: c_int) -> String {
+    let Ok(library) = MpvLibrary::get() else {
+        return format!("unknown mpv error {code}");
+    };
     // SAFETY: mpv_error_string returns a static NUL-terminated string for every code.
-    let ptr = unsafe { mpv_error_string(code) };
+    let ptr = unsafe { (library.mpv_error_string)(code) };
     if ptr.is_null() {
         return format!("unknown mpv error {code}");
     }
@@ -233,6 +194,10 @@ fn check(rc: c_int, what: &str) -> Result<(), String> {
     Ok(())
 }
 
+#[expect(
+    unsafe_code,
+    reason = "reads a libmpv event string valid for the current event"
+)]
 fn event_string(ptr: *const c_char) -> String {
     if ptr.is_null() {
         return "<null>".to_string();
@@ -246,19 +211,26 @@ fn event_string(ptr: *const c_char) -> String {
 #[derive(Debug)]
 pub(crate) struct Mpv {
     raw: NonNull<MpvHandle>,
+    library: &'static MpvLibrary,
 }
 
 impl Mpv {
+    #[expect(unsafe_code, reason = "creates an owned libmpv core handle")]
     pub(crate) fn new() -> Result<Self, String> {
-        // SAFETY: mpv_create allocates a new independent libmpv core handle.
-        let raw = unsafe { mpv_create() };
+        let library = MpvLibrary::get()?;
+        // SAFETY: library keeps libmpv loaded; mpv_create allocates a new independent core handle.
+        let raw = unsafe { (library.mpv_create)() };
         let raw = NonNull::new(raw).ok_or_else(|| "mpv_create returned null".to_string())?;
-        Ok(Self { raw })
+        Ok(Self { raw, library })
     }
 
+    #[expect(
+        unsafe_code,
+        reason = "initializes the owned uninitialized libmpv handle"
+    )]
     pub(crate) fn initialize(&self) -> Result<(), String> {
         // SAFETY: self.raw is a live uninitialized handle owned by self.
-        let rc = unsafe { mpv_initialize(self.raw.as_ptr()) };
+        let rc = unsafe { (self.library.mpv_initialize)(self.raw.as_ptr()) };
         check(rc, "mpv_initialize")
     }
 
@@ -266,29 +238,44 @@ impl Mpv {
         self.raw.as_ptr().expose_provenance()
     }
 
+    #[expect(
+        unsafe_code,
+        reason = "passes NUL-terminated strings to a live libmpv handle"
+    )]
     pub(crate) fn set_option(&self, name: &str, value: &str) -> Result<(), String> {
         let name = cstring(name)?;
         let value = cstring(value)?;
         // SAFETY: self.raw is live and both strings are valid NUL-terminated C strings.
-        let rc = unsafe { mpv_set_option_string(self.raw.as_ptr(), name.as_ptr(), value.as_ptr()) };
+        let rc = unsafe {
+            (self.library.mpv_set_option_string)(self.raw.as_ptr(), name.as_ptr(), value.as_ptr())
+        };
         check(rc, &format!("set option {name:?}"))
     }
 
+    #[expect(
+        unsafe_code,
+        reason = "passes NUL-terminated strings to a live libmpv handle"
+    )]
     pub(crate) fn set_property_string(&self, name: &str, value: &str) -> Result<(), String> {
         let name = cstring(name)?;
         let value = cstring(value)?;
         // SAFETY: self.raw is live and name/value are valid NUL-terminated C strings.
-        let rc =
-            unsafe { mpv_set_property_string(self.raw.as_ptr(), name.as_ptr(), value.as_ptr()) };
+        let rc = unsafe {
+            (self.library.mpv_set_property_string)(self.raw.as_ptr(), name.as_ptr(), value.as_ptr())
+        };
         check(rc, &format!("set property {name:?}"))
     }
 
+    #[expect(
+        unsafe_code,
+        reason = "passes a valid flag pointer to a live libmpv handle"
+    )]
     pub(crate) fn set_property_flag(&self, name: &str, value: bool) -> Result<(), String> {
         let name = cstring(name)?;
         let mut flag: c_int = i32::from(value);
         // SAFETY: self.raw is live and flag points to a valid c_int for MPV_FORMAT_FLAG.
         let rc = unsafe {
-            mpv_set_property(
+            (self.library.mpv_set_property)(
                 self.raw.as_ptr(),
                 name.as_ptr(),
                 MPV_FORMAT_FLAG,
@@ -298,12 +285,16 @@ impl Mpv {
         check(rc, &format!("set property {name:?}"))
     }
 
+    #[expect(
+        unsafe_code,
+        reason = "passes a valid i64 pointer to a live libmpv handle"
+    )]
     pub(crate) fn set_property_i64(&self, name: &str, value: i64) -> Result<(), String> {
         let name = cstring(name)?;
         let mut value = value;
         // SAFETY: self.raw is live and value points to a valid i64 for MPV_FORMAT_INT64.
         let rc = unsafe {
-            mpv_set_property(
+            (self.library.mpv_set_property)(
                 self.raw.as_ptr(),
                 name.as_ptr(),
                 MPV_FORMAT_INT64,
@@ -313,12 +304,16 @@ impl Mpv {
         check(rc, &format!("set property {name:?}"))
     }
 
+    #[expect(
+        unsafe_code,
+        reason = "passes a valid f64 pointer to a live libmpv handle"
+    )]
     pub(crate) fn set_property_f64(&self, name: &str, value: f64) -> Result<(), String> {
         let name = cstring(name)?;
         let mut value = value;
         // SAFETY: self.raw is live and value points to a valid f64 for MPV_FORMAT_DOUBLE.
         let rc = unsafe {
-            mpv_set_property(
+            (self.library.mpv_set_property)(
                 self.raw.as_ptr(),
                 name.as_ptr(),
                 MPV_FORMAT_DOUBLE,
@@ -328,10 +323,15 @@ impl Mpv {
         check(rc, &format!("set property {name:?}"))
     }
 
+    #[expect(
+        unsafe_code,
+        reason = "reads and frees a libmpv-allocated property string"
+    )]
     pub(crate) fn get_property_string(&self, name: &str) -> Option<String> {
         let name = cstring(name).ok()?;
         // SAFETY: self.raw is live and name is a valid NUL-terminated C string.
-        let ptr = unsafe { mpv_get_property_string(self.raw.as_ptr(), name.as_ptr()) };
+        let ptr =
+            unsafe { (self.library.mpv_get_property_string)(self.raw.as_ptr(), name.as_ptr()) };
         if ptr.is_null() {
             return None;
         }
@@ -340,16 +340,20 @@ impl Mpv {
             .to_string_lossy()
             .into_owned();
         // SAFETY: ptr came from mpv_get_property_string and is freed with mpv_free.
-        unsafe { mpv_free(ptr.cast::<c_void>()) };
+        unsafe { (self.library.mpv_free)(ptr.cast::<c_void>()) };
         Some(value)
     }
 
+    #[expect(
+        unsafe_code,
+        reason = "passes a valid f64 pointer to a live libmpv handle"
+    )]
     pub(crate) fn get_property_f64(&self, name: &str) -> Option<f64> {
         let name = cstring(name).ok()?;
         let mut value = 0.0_f64;
         // SAFETY: self.raw is live and value points to a valid f64 for MPV_FORMAT_DOUBLE.
         let rc = unsafe {
-            mpv_get_property(
+            (self.library.mpv_get_property)(
                 self.raw.as_ptr(),
                 name.as_ptr(),
                 MPV_FORMAT_DOUBLE,
@@ -359,12 +363,16 @@ impl Mpv {
         (rc >= 0).then_some(value)
     }
 
+    #[expect(
+        unsafe_code,
+        reason = "passes a valid i64 pointer to a live libmpv handle"
+    )]
     pub(crate) fn get_property_i64(&self, name: &str) -> Option<i64> {
         let name = cstring(name).ok()?;
         let mut value = 0_i64;
         // SAFETY: self.raw is live and value points to a valid i64 for MPV_FORMAT_INT64.
         let rc = unsafe {
-            mpv_get_property(
+            (self.library.mpv_get_property)(
                 self.raw.as_ptr(),
                 name.as_ptr(),
                 MPV_FORMAT_INT64,
@@ -374,12 +382,16 @@ impl Mpv {
         (rc >= 0).then_some(value)
     }
 
+    #[expect(
+        unsafe_code,
+        reason = "passes a valid flag pointer to a live libmpv handle"
+    )]
     pub(crate) fn get_property_flag(&self, name: &str) -> Option<bool> {
         let name = cstring(name).ok()?;
         let mut value: c_int = 0;
         // SAFETY: self.raw is live and value points to a valid c_int for MPV_FORMAT_FLAG.
         let rc = unsafe {
-            mpv_get_property(
+            (self.library.mpv_get_property)(
                 self.raw.as_ptr(),
                 name.as_ptr(),
                 MPV_FORMAT_FLAG,
@@ -389,6 +401,10 @@ impl Mpv {
         (rc >= 0).then_some(value != 0)
     }
 
+    #[expect(
+        unsafe_code,
+        reason = "reads and frees a libmpv node tree owned by the call"
+    )]
     pub(crate) fn get_property_node(&self, name: &str) -> Option<NodeValue> {
         let name = cstring(name).ok()?;
         let mut node = MpvNode {
@@ -397,7 +413,7 @@ impl Mpv {
         };
         // SAFETY: self.raw is live and node points to a valid mpv_node for MPV_FORMAT_NODE.
         let rc = unsafe {
-            mpv_get_property(
+            (self.library.mpv_get_property)(
                 self.raw.as_ptr(),
                 name.as_ptr(),
                 MPV_FORMAT_NODE,
@@ -409,10 +425,14 @@ impl Mpv {
         }
         let value = node_to_value(&node);
         // SAFETY: mpv_get_property succeeded with MPV_FORMAT_NODE; its contents must be freed once.
-        unsafe { mpv_free_node_contents(ptr::from_mut(&mut node)) };
+        unsafe { (self.library.mpv_free_node_contents)(ptr::from_mut(&mut node)) };
         Some(value)
     }
 
+    #[expect(
+        unsafe_code,
+        reason = "passes a null-terminated argument array to a live libmpv handle"
+    )]
     pub(crate) fn command(&self, args: &[&str]) -> Result<(), String> {
         if args.is_empty() {
             return Err("mpv_command requires at least one argument".to_string());
@@ -424,20 +444,29 @@ impl Mpv {
         let mut pointers: Vec<*const c_char> = args.iter().map(|arg| arg.as_ptr()).collect();
         pointers.push(ptr::null());
         // SAFETY: self.raw is live and pointers is a null-terminated array of valid C strings.
-        let rc = unsafe { mpv_command(self.raw.as_ptr(), pointers.as_ptr()) };
+        let rc = unsafe { (self.library.mpv_command)(self.raw.as_ptr(), pointers.as_ptr()) };
         check(rc, "mpv_command")
     }
 
+    #[expect(
+        unsafe_code,
+        reason = "passes a NUL-terminated log level to a live libmpv handle"
+    )]
     pub(crate) fn request_log_messages(&self, level: &str) -> Result<(), String> {
         let level = cstring(level)?;
         // SAFETY: self.raw is live and level is a valid NUL-terminated C string.
-        let rc = unsafe { mpv_request_log_messages(self.raw.as_ptr(), level.as_ptr()) };
+        let rc =
+            unsafe { (self.library.mpv_request_log_messages)(self.raw.as_ptr(), level.as_ptr()) };
         check(rc, "mpv_request_log_messages")
     }
 
+    #[expect(
+        unsafe_code,
+        reason = "reads event payloads valid until the next libmpv wait call"
+    )]
     pub(crate) fn next_event(&self, timeout: f64) -> Option<Event> {
         // SAFETY: self.raw is live and timeout is non-negative.
-        let event_ptr = unsafe { mpv_wait_event(self.raw.as_ptr(), timeout) };
+        let event_ptr = unsafe { (self.library.mpv_wait_event)(self.raw.as_ptr(), timeout) };
         if event_ptr.is_null() {
             return None;
         }
@@ -486,9 +515,13 @@ impl Mpv {
 }
 
 impl Drop for Mpv {
+    #[expect(
+        unsafe_code,
+        reason = "destroys the owned libmpv handle after its render context is gone"
+    )]
     fn drop(&mut self) {
         // SAFETY: self.raw is an owned live libmpv handle and the render context is freed first.
-        unsafe { mpv_terminate_destroy(self.raw.as_ptr()) };
+        unsafe { (self.library.mpv_terminate_destroy)(self.raw.as_ptr()) };
     }
 }
 
@@ -496,6 +529,10 @@ fn node_to_value(node: &MpvNode) -> NodeValue {
     node_to_value_at(node, 0)
 }
 
+#[expect(
+    unsafe_code,
+    reason = "reads union fields and child nodes of a libmpv node value"
+)]
 fn node_to_value_at(node: &MpvNode, depth: usize) -> NodeValue {
     if depth > MAX_NODE_DEPTH {
         return NodeValue::None;
@@ -532,6 +569,10 @@ fn node_to_value_at(node: &MpvNode, depth: usize) -> NodeValue {
     }
 }
 
+#[expect(
+    unsafe_code,
+    reason = "walks the bounded array slice owned by a libmpv node"
+)]
 fn node_array_value(node: &MpvNode, depth: usize) -> NodeValue {
     // SAFETY: format is MPV_FORMAT_NODE_ARRAY, so the list union field is valid.
     let list_ptr = unsafe { node.data.list };
@@ -556,6 +597,10 @@ fn node_array_value(node: &MpvNode, depth: usize) -> NodeValue {
     NodeValue::Array(values)
 }
 
+#[expect(
+    unsafe_code,
+    reason = "walks the bounded map entries owned by a libmpv node"
+)]
 fn node_map_value(node: &MpvNode, depth: usize) -> NodeValue {
     // SAFETY: format is MPV_FORMAT_NODE_MAP, so the list union field is valid.
     let list_ptr = unsafe { node.data.list };
@@ -681,6 +726,10 @@ impl UpdateWake {
     }
 }
 
+#[expect(
+    unsafe_code,
+    reason = "borrows the wake context kept alive by the owning render context"
+)]
 extern "C" fn render_update_callback(callback_ctx: *mut c_void) {
     if callback_ctx.is_null() {
         return;
@@ -693,6 +742,7 @@ extern "C" fn render_update_callback(callback_ctx: *mut c_void) {
 
 pub(crate) struct SwRenderContext {
     raw: NonNull<MpvRenderContext>,
+    library: &'static MpvLibrary,
     _wake: Arc<UpdateWake>,
 }
 
@@ -703,10 +753,15 @@ impl SwRenderContext {
     ///
     /// `mpv_addr` must be the exposed address of an initialized `mpv_handle` whose core
     /// outlives the returned context and has no other render context attached.
+    #[expect(
+        unsafe_code,
+        reason = "creates an SW render context for the live core handle guaranteed by the caller"
+    )]
     pub(crate) unsafe fn new(mpv_addr: usize, wake: Arc<UpdateWake>) -> Result<Self, String> {
         if mpv_addr == 0 {
             return Err("mpv handle address is null".to_string());
         }
+        let library = MpvLibrary::get()?;
         let api = c"sw";
         let mut params = [
             MpvRenderParam {
@@ -721,7 +776,7 @@ impl SwRenderContext {
         let mut raw: *mut MpvRenderContext = ptr::null_mut();
         // SAFETY: the caller guarantees mpv_addr is a live initialized handle; api is static.
         let rc = unsafe {
-            mpv_render_context_create(
+            (library.mpv_render_context_create)(
                 ptr::from_mut(&mut raw),
                 ptr::with_exposed_provenance_mut::<MpvHandle>(mpv_addr),
                 params.as_mut_ptr(),
@@ -734,20 +789,29 @@ impl SwRenderContext {
         // SAFETY: raw is the live context just created; callback and wake pointer stay valid
         // until after mpv_render_context_free in Drop.
         unsafe {
-            mpv_render_context_set_update_callback(
+            (library.mpv_render_context_set_update_callback)(
                 raw.as_ptr(),
                 Some(render_update_callback),
                 wake_ptr,
             );
         }
-        Ok(Self { raw, _wake: wake })
+        Ok(Self {
+            raw,
+            library,
+            _wake: wake,
+        })
     }
 
+    #[expect(unsafe_code, reason = "queries the owned live SW render context")]
     pub(crate) fn update(&self) -> u64 {
         // SAFETY: self.raw is a live render context owned by self; calls are serialized.
-        unsafe { mpv_render_context_update(self.raw.as_ptr()) }
+        unsafe { (self.library.mpv_render_context_update)(self.raw.as_ptr()) }
     }
 
+    #[expect(
+        unsafe_code,
+        reason = "renders into a validated buffer through the owned SW context"
+    )]
     pub(crate) fn render(
         &self,
         width: i32,
@@ -812,26 +876,39 @@ impl SwRenderContext {
         ];
         // SAFETY: self.raw is live; render params point to valid locals and a writable buffer
         // with the checked size, 64-byte stride, and alignment for the duration of the call.
-        let rc = unsafe { mpv_render_context_render(self.raw.as_ptr(), params.as_mut_ptr()) };
+        let rc = unsafe {
+            (self.library.mpv_render_context_render)(self.raw.as_ptr(), params.as_mut_ptr())
+        };
         check(rc, "mpv_render_context_render(SW)")
     }
 }
 
 impl Drop for SwRenderContext {
+    #[expect(
+        unsafe_code,
+        reason = "clears the callback and frees the owned SW render context"
+    )]
     fn drop(&mut self) {
         // SAFETY: self.raw is a live owned context; clear the callback before freeing it.
         unsafe {
-            mpv_render_context_set_update_callback(self.raw.as_ptr(), None, ptr::null_mut());
-            mpv_render_context_free(self.raw.as_ptr());
+            (self.library.mpv_render_context_set_update_callback)(
+                self.raw.as_ptr(),
+                None,
+                ptr::null_mut(),
+            );
+            (self.library.mpv_render_context_free)(self.raw.as_ptr());
         }
     }
 }
 
+#[cfg(target_os = "linux")]
 pub(crate) struct GlRenderContext {
     raw: NonNull<MpvRenderContext>,
+    library: &'static MpvLibrary,
     _wake: Arc<UpdateWake>,
 }
 
+#[cfg(target_os = "linux")]
 impl GlRenderContext {
     /// Creates an OpenGL libmpv render context on the render thread.
     ///
@@ -840,6 +917,10 @@ impl GlRenderContext {
     /// `mpv_addr` must be the exposed address of an initialized `mpv_handle` that outlives
     /// the context and has no other render context attached. The caller's EGL context must
     /// be current on this thread, and `wl_display` must stay valid for the same lifetime.
+    #[expect(
+        unsafe_code,
+        reason = "creates a GL render context using the live core, EGL context, and display guaranteed by the caller"
+    )]
     pub(crate) unsafe fn new(
         mpv_addr: usize,
         wake: Arc<UpdateWake>,
@@ -852,6 +933,7 @@ impl GlRenderContext {
         if wl_display.is_null() {
             return Err("Wayland display pointer is null".to_string());
         }
+        let library = MpvLibrary::get()?;
         let mut init = MpvGlInitParams {
             get_proc_address: proc_address,
             get_proc_address_ctx: ptr::null_mut(),
@@ -878,7 +960,7 @@ impl GlRenderContext {
         // SAFETY: the caller guarantees a live mpv handle, a valid current EGL context, and
         // a Wayland display that outlives the render context.
         let rc = unsafe {
-            mpv_render_context_create(
+            (library.mpv_render_context_create)(
                 ptr::from_mut(&mut raw),
                 ptr::with_exposed_provenance_mut::<MpvHandle>(mpv_addr),
                 params.as_mut_ptr(),
@@ -890,20 +972,29 @@ impl GlRenderContext {
         let wake_ptr = Arc::as_ptr(&wake).cast_mut().cast::<c_void>();
         // SAFETY: raw is live and the wake allocation stays valid until Drop clears callback.
         unsafe {
-            mpv_render_context_set_update_callback(
+            (library.mpv_render_context_set_update_callback)(
                 raw.as_ptr(),
                 Some(render_update_callback),
                 wake_ptr,
             );
         }
-        Ok(Self { raw, _wake: wake })
+        Ok(Self {
+            raw,
+            library,
+            _wake: wake,
+        })
     }
 
+    #[expect(unsafe_code, reason = "queries the owned live GL render context")]
     pub(crate) fn update(&self) -> u64 {
         // SAFETY: self.raw is a live render context owned by self; calls are serialized.
-        unsafe { mpv_render_context_update(self.raw.as_ptr()) }
+        unsafe { (self.library.mpv_render_context_update)(self.raw.as_ptr()) }
     }
 
+    #[expect(
+        unsafe_code,
+        reason = "renders into the current EGL framebuffer through the owned GL context"
+    )]
     pub(crate) fn render_to_default_framebuffer(
         &self,
         width: i32,
@@ -940,17 +1031,28 @@ impl GlRenderContext {
         ];
         // SAFETY: self.raw is live, the EGL context is current on this thread, and the
         // parameter structs point to valid locals for the duration of the call.
-        let rc = unsafe { mpv_render_context_render(self.raw.as_ptr(), params.as_mut_ptr()) };
+        let rc = unsafe {
+            (self.library.mpv_render_context_render)(self.raw.as_ptr(), params.as_mut_ptr())
+        };
         check(rc, "mpv_render_context_render(OpenGL)")
     }
 }
 
+#[cfg(target_os = "linux")]
 impl Drop for GlRenderContext {
+    #[expect(
+        unsafe_code,
+        reason = "clears the callback and frees the owned GL render context"
+    )]
     fn drop(&mut self) {
         // SAFETY: self.raw is a live owned context; clear the callback before freeing it.
         unsafe {
-            mpv_render_context_set_update_callback(self.raw.as_ptr(), None, ptr::null_mut());
-            mpv_render_context_free(self.raw.as_ptr());
+            (self.library.mpv_render_context_set_update_callback)(
+                self.raw.as_ptr(),
+                None,
+                ptr::null_mut(),
+            );
+            (self.library.mpv_render_context_free)(self.raw.as_ptr());
         }
     }
 }

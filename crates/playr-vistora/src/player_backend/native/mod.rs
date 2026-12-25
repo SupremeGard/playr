@@ -1,15 +1,20 @@
+#[cfg(target_os = "linux")]
 mod egl_video;
 mod ffi;
 mod gpu_texture;
+mod library;
 mod render;
 mod session;
 mod surface;
 #[cfg(test)]
 mod tests;
+#[cfg(target_os = "linux")]
 mod wayland_video;
 
+#[cfg(target_os = "linux")]
 use std::rc::Rc;
 use std::sync::Arc;
+#[cfg(target_os = "linux")]
 use std::sync::atomic::AtomicBool;
 use std::sync::mpsc;
 use std::time::Duration;
@@ -18,15 +23,19 @@ use gpui_kit::{AnyElement, App, AppContext as _, Entity, IntoElement as _, Windo
 
 use super::super::services::diagnostics_service::WebViewBuildOutcome;
 use super::{
-    GpuPresentationPlan, IpcCommands, PlayerBackend, PlayerLoopAction, PlayerPrefsApply,
-    PlayerStatePayload, PlayerStatePoll, PresentationMode, ProgressiveSourceLoad, ProgressiveState,
-    SurfaceKind, SurfaceOpenOutcome, SurfaceOpenRequest, plan_gpu_presentation,
+    BackendCapabilities, GpuPresentationPlan, IpcCommands, MenuPresentation, PlayerBackend,
+    PlayerLoopAction, PlayerPrefsApply, PlayerStatePayload, PlayerStatePoll, PresentationMode,
+    ProgressiveSourceLoad, ProgressiveState, SurfaceKind, SurfaceOpenOutcome, SurfaceOpenRequest,
+    plan_gpu_presentation,
 };
-use render::{FrameMailbox, GpuFrameGate, RenderBackend, frame_signal_channel};
+#[cfg(target_os = "linux")]
+use render::GpuFrameGate;
+use render::{FrameMailbox, RenderBackend, frame_signal_channel, platform_decode_mode};
 use session::{
     FatalSlot, NativeCommand, NativeFailure, NativeSource, SessionConfig, SessionHandle,
 };
 use surface::{NativeSurface, NativeTexture};
+#[cfg(target_os = "linux")]
 use wayland_video::WaylandVideoSurface;
 
 const RENDER_STARTUP_TIMEOUT: Duration = Duration::from_secs(10);
@@ -34,22 +43,25 @@ const RENDER_STARTUP_TIMEOUT: Duration = Duration::from_secs(10);
 pub(crate) struct NativeBackend {
     surface: Option<Entity<NativeSurface>>,
     session: Option<SessionHandle>,
+    #[cfg(target_os = "linux")]
     gpu_surface: Option<Rc<WaylandVideoSurface>>,
     presentation: PresentationMode,
     progressive: ProgressiveState,
     build_outcome: WebViewBuildOutcome,
     subtitle_url: Option<String>,
     source_token: u64,
+    controls_inset_px: f32,
 }
 
 impl std::fmt::Debug for NativeBackend {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter
-            .debug_struct("NativeBackend")
+        let mut debug = formatter.debug_struct("NativeBackend");
+        debug
             .field("mounted", &self.surface.is_some())
-            .field("presentation", &self.presentation)
-            .field("wayland_gpu", &self.gpu_surface.is_some())
-            .finish_non_exhaustive()
+            .field("presentation", &self.presentation);
+        #[cfg(target_os = "linux")]
+        debug.field("wayland_gpu", &self.gpu_surface.is_some());
+        debug.finish_non_exhaustive()
     }
 }
 
@@ -58,13 +70,20 @@ impl NativeBackend {
         Self {
             surface: None,
             session: None,
+            #[cfg(target_os = "linux")]
             gpu_surface: None,
             presentation,
             progressive: ProgressiveState::new(),
             build_outcome: WebViewBuildOutcome::NotAttempted,
             subtitle_url: None,
             source_token: 0,
+            controls_inset_px: 0.0,
         }
+    }
+
+    pub(crate) fn try_new(presentation: PresentationMode) -> Result<Self, String> {
+        mpv_library_available()?;
+        Ok(Self::new(presentation))
     }
 
     fn send_command(&mut self, command: NativeCommand) -> bool {
@@ -99,9 +118,19 @@ impl NativeBackend {
             }
             return SurfaceOpenOutcome::Loaded;
         }
-        let wayland_window = wayland_video::window_is_wayland(window);
+        let wayland_window = {
+            #[cfg(target_os = "linux")]
+            {
+                wayland_video::window_is_wayland(window)
+            }
+            #[cfg(not(target_os = "linux"))]
+            {
+                false
+            }
+        };
         match plan_gpu_presentation(self.presentation, wayland_window) {
             GpuPresentationPlan::Attempt => {
+                #[cfg(target_os = "linux")]
                 match self.open_wayland_gpu(url, subtitle_url, window, cx) {
                     Ok(()) => return SurfaceOpenOutcome::Built,
                     Err(error) => tracing::warn!(
@@ -118,6 +147,7 @@ impl NativeBackend {
         self.open_software_media(url, subtitle_url, window, cx)
     }
 
+    #[cfg(target_os = "linux")]
     fn open_wayland_gpu(
         &mut self,
         url: &str,
@@ -143,6 +173,7 @@ impl NativeBackend {
                 gate,
             },
             fatal: Arc::clone(&fatal),
+            controls_inset_px: self.controls_inset_px,
         })?;
         if let Err(error) = session.wait_started(RENDER_STARTUP_TIMEOUT) {
             session.shutdown();
@@ -200,8 +231,10 @@ impl NativeBackend {
             render: RenderBackend::Software {
                 mailbox: Arc::clone(&mailbox),
                 signal: signal_tx,
+                decode_mode: platform_decode_mode(),
             },
             fatal: Arc::clone(&fatal),
+            controls_inset_px: self.controls_inset_px,
         }) {
             Ok(session) => session,
             Err(error) => {
@@ -263,16 +296,27 @@ impl PlayerBackend for NativeBackend {
         SurfaceKind::DirectMedia
     }
 
+    fn capabilities(&self) -> BackendCapabilities {
+        BackendCapabilities {
+            surface: self.surface_kind(),
+            menu: MenuPresentation::GpuiPanel,
+            external_subtitle_file: true,
+            native_surface: true,
+        }
+    }
+
     fn surface_element(&self) -> Option<AnyElement> {
         self.surface
             .as_ref()
             .map(|surface| surface.clone().into_any_element())
     }
 
+    #[cfg(target_os = "linux")]
     fn uses_native_underlay(&self) -> bool {
         self.gpu_surface.is_some()
     }
 
+    #[cfg(target_os = "linux")]
     fn sync_native_underlay_visible(&mut self, visible: bool) {
         if let Some(surface) = &self.gpu_surface {
             surface.set_visible(visible);
@@ -300,11 +344,15 @@ impl PlayerBackend for NativeBackend {
         if let Some(session) = self.session.take() {
             session.shutdown();
         }
+        #[cfg(target_os = "linux")]
         if let Some(surface) = &self.gpu_surface {
             surface.set_visible(false);
         }
+        #[cfg(target_os = "linux")]
+        {
+            self.gpu_surface = None;
+        }
         self.surface = None;
-        self.gpu_surface = None;
     }
 
     fn build_outcome(&self) -> WebViewBuildOutcome {
@@ -347,6 +395,14 @@ impl PlayerBackend for NativeBackend {
         self.send_command(NativeCommand::SetSubtitleSize(percent));
     }
 
+    fn set_subtitle_source(&mut self, url: Option<&str>, enabled: bool, _cx: &mut App) {
+        let url = url.map(str::to_string);
+        self.subtitle_url.clone_from(&url);
+        if !self.send_command(NativeCommand::SetSubtitleSource { url, enabled }) {
+            tracing::warn!("native subtitle source command could not be delivered");
+        }
+    }
+
     fn set_speed(&mut self, speed: f32, _cx: &mut App) {
         self.send_command(NativeCommand::SetSpeed(speed));
     }
@@ -361,6 +417,14 @@ impl PlayerBackend for NativeBackend {
 
     fn apply_prefs(&mut self, prefs: &PlayerPrefsApply, _cx: &mut App) {
         self.send_command(NativeCommand::ApplyPrefs(*prefs));
+    }
+
+    fn set_controls_inset(&mut self, inset_px: f32, _cx: &mut App) {
+        if (self.controls_inset_px - inset_px).abs() < 0.01 {
+            return;
+        }
+        self.controls_inset_px = inset_px;
+        self.send_command(NativeCommand::SetControlsInset(inset_px));
     }
 
     fn resume_playback(&mut self, position_secs: f64, _cx: &mut App) {
@@ -409,4 +473,8 @@ impl PlayerBackend for NativeBackend {
     fn test_set_build_outcome(&mut self, outcome: WebViewBuildOutcome) {
         self.build_outcome = outcome;
     }
+}
+
+pub(crate) fn mpv_library_available() -> Result<(), String> {
+    library::MpvLibrary::availability()
 }

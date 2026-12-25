@@ -5,10 +5,12 @@ use std::time::Duration;
 
 use gpui_kit::base::async_util;
 
+#[cfg(target_os = "linux")]
 use super::egl_video::{EglPresenter, proc_address};
-use super::ffi::{
-    GlRenderContext, RenderBuffer, SwRenderContext, UpdateWake, render_update_frame_flag,
-};
+#[cfg(target_os = "linux")]
+use super::ffi::GlRenderContext;
+use super::ffi::{RenderBuffer, SwRenderContext, UpdateWake, render_update_frame_flag};
+#[cfg(target_os = "linux")]
 use super::wayland_video::SharedSurface;
 
 pub(crate) const VIDEO_WIDTH_PX: i32 = 1920;
@@ -34,11 +36,21 @@ impl DecodeMode {
     }
 }
 
+pub(crate) const fn platform_decode_mode() -> DecodeMode {
+    if cfg!(target_os = "linux") {
+        DecodeMode::Software
+    } else {
+        DecodeMode::HardwareSafe
+    }
+}
+
+#[cfg(target_os = "linux")]
 pub(crate) struct GpuFrameGate {
     pub(crate) presented: Arc<AtomicBool>,
     signal: FrameSignalSender,
 }
 
+#[cfg(target_os = "linux")]
 impl GpuFrameGate {
     pub(crate) const fn new(presented: Arc<AtomicBool>, signal: FrameSignalSender) -> Self {
         Self { presented, signal }
@@ -55,7 +67,9 @@ pub(crate) enum RenderBackend {
     Software {
         mailbox: Arc<FrameMailbox>,
         signal: FrameSignalSender,
+        decode_mode: DecodeMode,
     },
+    #[cfg(target_os = "linux")]
     WaylandGpu {
         surface: Arc<SharedSurface>,
         gate: GpuFrameGate,
@@ -65,7 +79,8 @@ pub(crate) enum RenderBackend {
 impl RenderBackend {
     pub(crate) const fn decode_mode(&self) -> DecodeMode {
         match self {
-            Self::Software { .. } => DecodeMode::Software,
+            Self::Software { decode_mode, .. } => *decode_mode,
+            #[cfg(target_os = "linux")]
             Self::WaylandGpu { .. } => DecodeMode::HardwareSafe,
         }
     }
@@ -296,6 +311,7 @@ fn create_sw_render_context(
     unsafe { SwRenderContext::new(mpv_addr, wake) }
 }
 
+#[cfg(target_os = "linux")]
 #[expect(
     unsafe_code,
     reason = "libmpv OpenGL render context creation requires the live core and Wayland display addresses on the render thread with EGL current"
@@ -341,9 +357,12 @@ fn run_render_thread(job: RenderJob) -> Result<(), String> {
         ready_tx,
     };
     match backend {
-        RenderBackend::Software { mailbox, signal } => {
-            run_software_thread(context, mailbox, signal)
-        }
+        RenderBackend::Software {
+            mailbox,
+            signal,
+            decode_mode: _,
+        } => run_software_thread(context, mailbox, signal),
+        #[cfg(target_os = "linux")]
         RenderBackend::WaylandGpu { surface, gate } => {
             run_wayland_gpu_thread(context, surface, gate)
         }
@@ -390,6 +409,7 @@ fn run_software_thread(
     Ok(())
 }
 
+#[cfg(target_os = "linux")]
 fn run_wayland_gpu_thread(
     context: ThreadContext,
     surface: Arc<SharedSurface>,
@@ -410,6 +430,7 @@ fn run_wayland_gpu_thread(
     result
 }
 
+#[cfg(target_os = "linux")]
 fn run_wayland_gpu_loop(
     context: &ThreadContext,
     presenter: &mut EglPresenter,

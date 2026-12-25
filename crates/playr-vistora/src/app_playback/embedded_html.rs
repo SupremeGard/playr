@@ -129,7 +129,7 @@ impl VistoraView {
         self.replace_tracked_player_subtitle(args.subtitle_temp_path, cx);
         let audio_seed_pending = open_seed.audio_seed_pending;
         let playback_rate = open_seed.speed;
-        if self.player_ctl.backend.surface_kind() == SurfaceKind::DirectMedia {
+        if self.player_ctl.backend.capabilities().surface == SurfaceKind::DirectMedia {
             Self::spawn_direct_media_open(
                 EmbeddedDirectOpen {
                     generation,
