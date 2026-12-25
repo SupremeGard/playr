@@ -31,7 +31,9 @@ API breaks explicitly.
   Direct local and loopback HTTP sources run the ffmpeg `cropdetect` probe
   and send normalized insets to the page, while progressive transcodes crop
   before aspect-preserving scaling, so non-16:9 sources keep their true
-  aspect ratio without app-added black borders.
+  aspect ratio without app-added black borders; declaring the page's
+  `cropRect` state fixes the runtime `ReferenceError` that previously kept
+  the generated insets from applying.
 - VISTORA player keyboard shortcuts now reach GPUI when the pointer is over
   the embedded video: the local `zed-xim` patch strips the XCB
   `send_event` bit when deserializing XIM `ForwardEvent` key presses, so
@@ -118,12 +120,16 @@ API breaks explicitly.
   The seek track keeps its knob and hover marker, while hovering or dragging
   the WebView player shows a real-frame preview card inside the page above the
   controls: a second muted `<video>` seeks and coalesces to the hovered time
-  with the time/chapter label, falling back to a compact time/chapter pill
-  before the first frame or on error, and hiding on leave, hidden chrome,
-  page leave, reset, and source switches without growing the control bar. The
-  native DirectMedia backend keeps the fixed-width GPUI time/chapter preview
-  bubble as its fallback. Playback polls at 200 ms while playing with visible
-  chrome or mini-player (700 ms otherwise). Press-and-hold on Space/K or the
+  with the time/chapter label, falling back to a content-sized compact
+  time/chapter pill before the first frame, on error, or for single-use
+  progressive transcode streams, and hiding on leave, hidden chrome, page
+  leave, reset, and source switches without growing the control bar.
+  Progressive stream restarts hold the previous video frame in a canvas
+  overlay until the new stream paints its first frame, so seeking no longer
+  flashes a full black screen. The native DirectMedia backend keeps the
+  fixed-width GPUI time/chapter preview bubble as its fallback. Playback polls
+  at 200 ms while playing with visible chrome or mini-player (700 ms
+  otherwise). Press-and-hold on Space/K or the
   full play/pause button for 350 ms while playing below 2x plays at 2x until
   release and restores the exact prior speed without toggling pause; quick taps
   still toggle play/pause, presses while paused or already at 2x+ toggle

@@ -299,7 +299,9 @@ fn embed_html_crops_detected_baked_bars_without_overflowing_the_surface() {
     );
     for expected in [
         "function applyCropLayout()",
-        "el.style.objectFit = 'fill'",
+        "function positionCroppedNode(node, vw, vh)",
+        "var cropRect = null;",
+        "node.style.objectFit = 'fill'",
         "el.addEventListener('resize', applyCropLayout)",
         "window.addEventListener('resize', applyCropLayout)",
         "setCrop(crop)",
@@ -322,6 +324,7 @@ fn embed_html_includes_webview_seek_preview_card_and_bridge() {
         Some("video/mp4"),
     );
     for expected in [
+        "<canvas id=\"wx-freeze\" aria-hidden=\"true\"></canvas>",
         "id=\"wx-preview\" class=\"compact\" aria-hidden=\"true\"",
         "<video id=\"wx-preview-video\" muted playsinline preload=\"auto\"></video>",
         "<div id=\"wx-preview-label\"></div>",
@@ -329,6 +332,7 @@ fn embed_html_includes_webview_seek_preview_card_and_bridge() {
         "pointer-events:none",
         "background:#14110e",
         "border:1px solid rgba(245,239,230,.18)",
+        "#wx-preview.compact{border-radius:999px}",
         "#wx-preview.compact #wx-preview-video{",
         "#wx-preview-label{",
         "preview(spec)",
@@ -337,10 +341,19 @@ fn embed_html_includes_webview_seek_preview_card_and_bridge() {
         "var pvHaveFrame = false;",
         "var pvSource = '';",
         "var pvHls = null;",
+        "var cropRect = null;",
         "function previewSource()",
+        "function isSingleUseStream(src)",
+        "isSingleUseStream(src)",
         "function resetPreviewSource()",
         "function attachPreviewSource()",
+        "function positionPreview()",
+        "positionPreview();",
         "function seekPreview()",
+        "function captureFreeze()",
+        "function hideFreeze()",
+        "freezeCtx.drawImage(el, 0, 0, cw, ch)",
+        "captureFreeze();",
         "pvCard.classList.remove('compact')",
         "pvCard.classList.add('compact')",
         "pvCard.style.display = 'none'",
@@ -376,6 +389,29 @@ fn embed_html_includes_webview_seek_preview_card_and_bridge() {
     assert!(
         hls.contains("pvHls.loadSource(src)"),
         "preview attaches its own hls instance: {hls}"
+    );
+}
+
+#[test]
+fn embed_html_requests_cors_only_for_single_use_progressive_streams() {
+    let direct = build_embed_html(
+        "Sintel",
+        "http://127.0.0.1:3347/p/token/1/sintel.mp4",
+        Some("video/mp4"),
+    );
+    assert!(
+        !direct.contains("crossorigin=\"anonymous\""),
+        "direct range-proxied page keeps default media fetch: {direct}"
+    );
+    let progressive = build_embed_html(
+        "Progressive",
+        "http://127.0.0.1:3347/s/token/stream.mp4",
+        Some("video/mp4"),
+    );
+    assert!(
+        progressive
+            .contains("<video id=\"v\" playsinline preload=\"metadata\" crossorigin=\"anonymous\""),
+        "single-use progressive page requests CORS for frame capture: {progressive}"
     );
 }
 

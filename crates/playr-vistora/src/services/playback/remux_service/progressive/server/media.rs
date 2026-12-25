@@ -12,7 +12,7 @@ use super::super::{
 use super::http::{
     HEADER_READ_TIMEOUT, write_all_cancellable, write_chunk, write_failure_response,
 };
-use super::{Config, WRITE_POLL, is_stopped};
+use super::{CORS_HEADER, Config, WRITE_POLL, is_stopped};
 use crate::services::playback::remux_service::hardware::{self, GpuBackend};
 
 fn notify_failed(events: &ProgressiveEventSink, message: String) {
@@ -162,7 +162,7 @@ impl Drop for MediaChild {
 
 fn relay_media(mut stream: TcpStream, cfg: &Config, first_chunk: Vec<u8>, media: MediaChild) {
     let headers = format!(
-        "HTTP/1.1 200 OK\r\nContent-Type: {}\r\nCache-Control: no-store\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n",
+        "HTTP/1.1 200 OK\r\nContent-Type: {}\r\nCache-Control: no-store\r\n{CORS_HEADER}Transfer-Encoding: chunked\r\nConnection: close\r\n\r\n",
         cfg.plan.mime()
     );
     if write_all_cancellable(&mut stream, headers.as_bytes(), &cfg.cancel, &cfg.shutdown).is_err() {

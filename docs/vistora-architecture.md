@@ -1594,9 +1594,12 @@ slot on Player and mini-player; its texture is removed when the entity drops.
   dragging renders a real-frame preview card inside the page (`#wx-preview`,
   a second muted `<video id="wx-preview-video">` seeking and coalescing to
   the hovered time) with the time/chapter label from the shared
-  `seek_preview_text` helper, a compact time/chapter pill before the first
-  decoded frame or on error, positioned above the control overlay from the
-  recorded overlay height. The host sends `SeekPreview` only when the request
+  `seek_preview_text` helper, a content-sized compact time/chapter pill before
+  the first decoded frame, on error, or for single-use progressive transcode
+  streams, positioned above the control overlay from the recorded overlay
+  height; progressive stream restarts capture the last frame into
+  `#wx-freeze` until the new stream paints its first frame. The host sends
+  `SeekPreview` only when the request
   changes (`time_secs`/`fraction`/`bottom_px`/`label`) through
   `PlayerBackend::set_seek_preview` and `BridgeScript::SeekPreview`, and clears
   it on hover leave, hidden chrome, page leave, session reset, and
@@ -1678,8 +1681,9 @@ slot on Player and mini-player; its texture is removed when the entity drops.
 at `100% × 100%` with `object-fit: contain` (deliberately no native
 `controls` — the host UI owns transport), a hidden `#wx-preview` real-frame
 preview card containing a second muted `<video id="wx-preview-video">` and
-`#wx-preview-label`, plus a `window.__vistora` bridge driven by the host
-`WebViewBackend` via JS evaluation:
+`#wx-preview-label`, a hidden `#wx-freeze` canvas overlay for holding the last
+frame across progressive source restarts, plus a `window.__vistora` bridge
+driven by the host `WebViewBackend` via JS evaluation:
 
 - Members: `play()` (promise rejection swallowed, so autoplay
   `NotAllowedError` never surfaces as an unhandled rejection),
@@ -1701,9 +1705,18 @@ preview card containing a second muted `<video id="wx-preview-video">` and
   muted preview video to the clamped time, positions the fixed card above
   `bottom + 8` px using the clamped fraction, starts in the compact
   label-only state before the first seeked frame or after an error, and only
-  removes `compact` once a frame is ready; `loadSource` hides and resets the
-  card), and `state()` — `{t, d, paused, buffered,
-  error, errorMessage}` (`d` 0 while unknown/NaN, error fields let
+  removes `compact` once a frame is ready; single-use progressive transcode
+  URLs (`/s/<token>/stream.*`) skip the second video, stay compact so they
+  never steal the stream's one connection, and skip page-local arrow/digit
+  seeks so the host restarts them; progressive pages request media with
+  `crossorigin="anonymous"`, progressive responses send
+  `Access-Control-Allow-Origin: *`, and the compact pill shrinks to its
+  label instead of keeping a fixed card width. `loadSource` captures the
+  current frame into `#wx-freeze` before hiding and resetting the card, then
+  hides the freeze canvas once `loadeddata`/`canplay`/`playing` reports a
+  ready frame, and the page's `cropRect` state is declared so baked-bar
+  insets apply without a runtime error), and `state()` — `{t, d, paused,
+  buffered, error, errorMessage}` (`d` 0 while unknown/NaN, error fields let
   the host tell genuinely unplayable media from a loading failure)
   plus `vol`, `muted`, `ended`, `rate`, `ac`/`aa` (audio tracks,
   `-1` when unsupported), `vw`, `vt` (`-1` unsupported; `vt == 0`

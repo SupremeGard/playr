@@ -16,6 +16,7 @@ use self::http::{HEADER_READ_TIMEOUT, read_request, write_simple};
 use self::media::stream_media;
 
 const WRITE_POLL: Duration = Duration::from_millis(10);
+pub(super) const CORS_HEADER: &str = "Access-Control-Allow-Origin: *\r\n";
 
 pub(super) struct Config {
     pub(super) listener: TcpListener,
@@ -87,7 +88,7 @@ fn handle_connection(mut stream: TcpStream, cfg: &Config, expected_path: &str) -
     }
     if request.method == "HEAD" {
         let meta = format!(
-            "Content-Type: {}\r\nAccept-Ranges: none\r\n",
+            "Content-Type: {}\r\nAccept-Ranges: none\r\n{CORS_HEADER}",
             cfg.plan.mime()
         );
         let _ = write_simple(stream, "200 OK", None, &meta, b"");
@@ -158,5 +159,46 @@ mod tests {
         );
         cancel.cancel();
         join.join().expect("server thread exits cleanly");
+    }
+
+    #[test]
+    fn head_response_allows_cross_origin_frame_capture() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind listener");
+        let addr = listener.local_addr().expect("listener addr");
+        let host = format!("127.0.0.1:{}", addr.port());
+        let token = "test".to_string();
+        let path = format!("/s/{token}/stream.mp4");
+        let cfg = Config {
+            listener,
+            host: host.clone(),
+            token,
+            input: RemuxInput::Local(PathBuf::from("/nonexistent")),
+            plan: ProgressivePlan::CopyH264,
+            options: ProgressiveOptions::default(),
+            backend: GpuBackend::Cpu,
+            cancel: RemuxCancel::new(),
+            shutdown: Arc::new(AtomicBool::new(false)),
+            events: Box::new(|_| {}),
+        };
+        let mut client = TcpStream::connect(addr).expect("connect server");
+        let (server_stream, _) = cfg.listener.accept().expect("accept client");
+        client
+            .write_all(
+                format!("HEAD {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n")
+                    .as_bytes(),
+            )
+            .expect("write request");
+        assert!(
+            !handle_connection(server_stream, &cfg, &path),
+            "HEAD does not consume the single media GET"
+        );
+        let mut response = String::new();
+        client.read_to_string(&mut response).expect("read response");
+        assert!(response.starts_with("HTTP/1.1 200 OK"), "{response:?}");
+        assert!(
+            response.contains("Access-Control-Allow-Origin: *"),
+            "{response:?}"
+        );
+        assert!(response.contains("Accept-Ranges: none"), "{response:?}");
     }
 }
