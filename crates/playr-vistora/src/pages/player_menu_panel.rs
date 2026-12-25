@@ -1,71 +1,24 @@
+use std::time::Duration;
+
 use gpui_kit::assets::IconName;
-use gpui_kit::base::{A11yDisabledExt as _, StyledExt as _, h_flex, v_flex};
-use gpui_kit::component::{ActiveTheme as _, Icon};
+use gpui_kit::base::{StyledExt as _, h_flex, v_flex};
+use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, ElementId, Hsla, InteractiveElement as _, IntoElement, ParentElement as _,
-    Pixels, Role, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, div, px, rems,
+    Animation, AnimationExt as _, AnyElement, App, ElementId, Hsla, InteractiveElement as _,
+    IntoElement, ParentElement as _, Pixels, Role, StatefulInteractiveElement as _, Styled as _,
+    TestSupportExt as _, div, px, rems,
 };
 
+use crate::motion;
 use crate::pages::player::{PlayerHandler, PlayerPresentation};
-use crate::player_backend::MenuPresentation;
 use crate::state::player_ui_state::{
-    PlayerCommand, PlayerMenuChapter, PlayerMenuKind, PlayerMenuModel, PlayerUiState,
-    SUBTITLE_EARLIER_LABEL, SUBTITLE_LATER_LABEL, SUBTITLE_OFFSET_STEP_SECS, format_clock,
+    PlayerCommand, PlayerMenuChapter, PlayerMenuKind, PlayerMenuModel, SUBTITLE_EARLIER_LABEL,
+    SUBTITLE_LATER_LABEL, SUBTITLE_OFFSET_STEP_SECS, format_clock,
 };
 
-const MENU_WIDTH_PX: f32 = 300.0;
-const MENU_MAX_HEIGHT_PX: f32 = 420.0;
-const MENU_HORIZONTAL_MARGIN_PX: f32 = 24.0;
-const MENU_EDGE_PX: f32 = 16.0;
-const MENU_GAP_PX: f32 = 8.0;
-const MENU_PANEL_PADDING_REMS: f32 = 0.5;
-const MENU_PANEL_RADIUS_REMS: f32 = 0.875;
-const MENU_TEXT_REMS: f32 = 0.8125;
-const MENU_SMALL_TEXT_REMS: f32 = 0.6875;
-const MENU_VALUE_TEXT_REMS: f32 = 0.75;
-const MENU_ROW_MIN_HEIGHT_REMS: f32 = 2.125;
-const MENU_ROW_PADDING_REMS: f32 = 0.5;
-const MENU_ROW_GAP_REMS: f32 = 0.625;
-const MENU_HEADER_GAP_REMS: f32 = 0.5;
-const MENU_ROW_RADIUS_REMS: f32 = 0.5;
-const MENU_BADGE_SIZE_REMS: f32 = 1.5;
-const MENU_BADGE_RADIUS_REMS: f32 = 0.5;
-const MENU_CLOSE_SIZE_REMS: f32 = 1.75;
-const MENU_ICON_BUTTON_SIZE_REMS: f32 = 1.625;
-const MENU_LETTER_SIZE_REMS: f32 = 1.5;
-const MENU_LETTER_RADIUS_REMS: f32 = 0.4375;
-const MENU_PILL_MIN_WIDTH_REMS: f32 = 2.25;
-const MENU_PILL_HEIGHT_REMS: f32 = 1.25;
-const MENU_SEPARATOR_HEIGHT_REMS: f32 = 0.0625;
-const MENU_SECTION_TOP_REMS: f32 = 0.5;
-const MENU_SECTION_BOTTOM_REMS: f32 = 0.25;
-const MENU_SECTION_SIDE_REMS: f32 = 0.5;
-const MENU_HEADER_TOP_REMS: f32 = 0.125;
-const MENU_HEADER_SIDE_REMS: f32 = 0.125;
-const MENU_HEADER_LEFT_REMS: f32 = 0.25;
-const MENU_HEADER_BOTTOM_REMS: f32 = 0.5;
-const MENU_SEPARATOR_VERTICAL_REMS: f32 = 0.375;
-const MENU_SEPARATOR_SIDE_REMS: f32 = 0.25;
-const MENU_DELAY_VALUE_MIN_WIDTH_REMS: f32 = 2.75;
-const MENU_FOOTNOTE_GAP_REMS: f32 = 0.125;
-const MENU_NOTE_TOP_REMS: f32 = 0.375;
-const MENU_NOTE_SIDE_REMS: f32 = 0.25;
-const MENU_NOTE_PADDING_X_REMS: f32 = 0.5;
-const MENU_NOTE_PADDING_Y_REMS: f32 = 0.375;
-const MENU_CHAPTER_TIME_MIN_WIDTH_REMS: f32 = 3.0;
-const MENU_BADGE_ALPHA: f32 = 0.14;
-const MENU_SELECTED_ALPHA: f32 = 0.12;
-const MENU_SELECTED_HOVER_ALPHA: f32 = 0.16;
-const MENU_PILL_ALPHA: f32 = 0.08;
-const MENU_PILL_SELECTED_ALPHA: f32 = 0.16;
-const MENU_HOVER_ALPHA: f32 = 0.07;
-const MENU_CLOSE_HOVER_ALPHA: f32 = 0.08;
-const MENU_ICON_BUTTON_BORDER_ALPHA: f32 = 0.12;
-const MENU_ICON_BUTTON_BG_ALPHA: f32 = 0.04;
-const MENU_ICON_BUTTON_HOVER_ALPHA: f32 = 0.10;
-const MENU_DANGER_ALPHA: f32 = 0.12;
-const MENU_DISABLED_OPACITY: f32 = 0.45;
+mod style;
 
 #[derive(Clone, Copy)]
 struct MenuPlacement {
@@ -78,6 +31,7 @@ struct ActionRowSpec<'a> {
     aria_label: String,
     command: PlayerCommand,
     selected: bool,
+    toggle: bool,
     enabled: bool,
     on_command: &'a PlayerHandler,
 }
@@ -106,15 +60,11 @@ enum LoopMarker {
 }
 
 pub(crate) fn menu_elements(
-    state: &PlayerUiState,
+    model: &PlayerMenuModel,
     on_command: &PlayerHandler,
     presentation: &PlayerPresentation,
     cx: &App,
-) -> Option<Vec<AnyElement>> {
-    if presentation.menu != MenuPresentation::GpuiPanel {
-        return None;
-    }
-    let model = state.active_menu_model()?;
+) -> Vec<AnyElement> {
     let placement = MenuPlacement {
         chrome_height: presentation
             .chrome_bounds
@@ -123,20 +73,20 @@ pub(crate) fn menu_elements(
         width: panel_width(presentation),
     };
     let panel = match model.kind {
-        PlayerMenuKind::Tracks => tracks_panel(&model, on_command, placement, cx),
-        PlayerMenuKind::Options => options_panel(&model, on_command, placement, cx),
-        PlayerMenuKind::Chapters => chapters_panel(&model, on_command, placement, cx),
+        PlayerMenuKind::Tracks => tracks_panel(model, on_command, placement, cx),
+        PlayerMenuKind::Options => options_panel(model, on_command, placement, cx),
+        PlayerMenuKind::Chapters => chapters_panel(model, on_command, placement, cx),
     };
-    Some(vec![backdrop(on_command, placement.chrome_height), panel])
+    vec![backdrop(on_command, placement.chrome_height), panel]
 }
 
 fn panel_width(presentation: &PlayerPresentation) -> Pixels {
-    let preferred = px(MENU_WIDTH_PX);
+    let preferred = px(style::MENU_WIDTH_PX);
     presentation
         .chrome_bounds
         .get()
         .map_or(preferred, |bounds| {
-            let available = (bounds.size.width - px(MENU_HORIZONTAL_MARGIN_PX)).max(px(0.0));
+            let available = (bounds.size.width - px(style::MENU_HORIZONTAL_MARGIN_PX)).max(px(0.0));
             preferred.min(available)
         })
 }
@@ -163,27 +113,33 @@ fn panel_root(
     children: Vec<AnyElement>,
     cx: &App,
 ) -> AnyElement {
-    v_flex()
+    let panel = v_flex()
         .id(id)
         .role(Role::Dialog)
         .aria_label(aria_label)
         .occlude()
         .absolute()
-        .right(px(MENU_EDGE_PX))
-        .bottom(placement.chrome_height + px(MENU_GAP_PX))
+        .right(px(style::MENU_EDGE_PX))
+        .bottom(placement.chrome_height + px(style::MENU_GAP_PX))
         .w(placement.width)
-        .max_h(px(MENU_MAX_HEIGHT_PX))
+        .max_h(px(style::MENU_MAX_HEIGHT_PX))
         .overflow_y_scroll()
-        .rounded(rems(MENU_PANEL_RADIUS_REMS))
+        .rounded(rems(style::MENU_PANEL_RADIUS_REMS))
         .bg(cx.theme().popover)
         .border_1()
         .border_color(cx.theme().border)
         .shadow_lg()
-        .p(rems(MENU_PANEL_PADDING_REMS))
-        .text_size(rems(MENU_TEXT_REMS))
+        .p(rems(style::MENU_PANEL_PADDING_REMS))
+        .text_size(rems(style::MENU_TEXT_REMS))
         .text_color(cx.theme().foreground)
         .children(children)
-        .test_support()
+        .test_support();
+    panel
+        .with_animation(
+            "player-menu-enter",
+            Animation::new(Duration::from_millis(120)).with_easing(motion::ease_out),
+            gpui_kit::Styled::opacity,
+        )
         .into_any_element()
 }
 
@@ -200,18 +156,18 @@ fn panel_header(spec: HeaderSpec<'_>, cx: &App) -> AnyElement {
         .w_full()
         .min_w_0()
         .flex_shrink_0()
-        .gap(rems(MENU_HEADER_GAP_REMS))
-        .pt(rems(MENU_HEADER_TOP_REMS))
-        .pr(rems(MENU_HEADER_SIDE_REMS))
-        .pb(rems(MENU_HEADER_BOTTOM_REMS))
-        .pl(rems(MENU_HEADER_LEFT_REMS))
+        .gap(rems(style::MENU_HEADER_GAP_REMS))
+        .pt(rems(style::MENU_HEADER_TOP_REMS))
+        .pr(rems(style::MENU_HEADER_SIDE_REMS))
+        .pb(rems(style::MENU_HEADER_BOTTOM_REMS))
+        .pl(rems(style::MENU_HEADER_LEFT_REMS))
         .child(
             h_flex()
                 .flex_shrink_0()
                 .justify_center()
-                .size(rems(MENU_BADGE_SIZE_REMS))
-                .rounded(rems(MENU_BADGE_RADIUS_REMS))
-                .bg(cx.theme().primary.alpha(MENU_BADGE_ALPHA))
+                .size(rems(style::MENU_BADGE_SIZE_REMS))
+                .rounded(rems(style::MENU_BADGE_RADIUS_REMS))
+                .bg(cx.theme().primary.alpha(style::MENU_BADGE_ALPHA))
                 .child(menu_icon(icon_name, cx.theme().primary)),
         )
         .child(
@@ -219,7 +175,7 @@ fn panel_header(spec: HeaderSpec<'_>, cx: &App) -> AnyElement {
                 .flex_1()
                 .min_w_0()
                 .line_clamp(1)
-                .text_size(rems(MENU_TEXT_REMS))
+                .text_size(rems(style::MENU_TEXT_REMS))
                 .font_semibold()
                 .text_color(cx.theme().foreground)
                 .child(title),
@@ -232,7 +188,7 @@ fn panel_header(spec: HeaderSpec<'_>, cx: &App) -> AnyElement {
                 .aria_label(meta.clone())
                 .flex_shrink_0()
                 .whitespace_nowrap()
-                .text_size(rems(MENU_SMALL_TEXT_REMS))
+                .text_size(rems(style::MENU_SMALL_TEXT_REMS))
                 .text_color(cx.theme().muted_foreground)
                 .child(meta)
                 .test_support(),
@@ -250,20 +206,25 @@ fn close_button(
     cx: &App,
 ) -> AnyElement {
     let handler = on_command.clone();
-    let hover_bg = cx.theme().foreground.alpha(MENU_CLOSE_HOVER_ALPHA);
-    h_flex()
-        .id(id)
-        .role(Role::Button)
-        .aria_label(aria_label)
+    let muted = cx.theme().muted_foreground;
+    let hover_bg = cx.theme().foreground.alpha(style::MENU_CLOSE_HOVER_ALPHA);
+    Button::new(id)
+        .custom(
+            ButtonCustomVariant::new(cx)
+                .color(cx.theme().transparent)
+                .foreground(muted)
+                .hover(hover_bg)
+                .hover_foreground(cx.theme().foreground)
+                .active(hover_bg),
+        )
         .flex_shrink_0()
         .justify_center()
-        .size(rems(MENU_CLOSE_SIZE_REMS))
-        .rounded(rems(MENU_ROW_RADIUS_REMS))
-        .cursor_pointer()
-        .hover(move |style| style.bg(hover_bg))
+        .size(rems(style::MENU_CLOSE_SIZE_REMS))
+        .p_0()
+        .rounded(px(style::MENU_ROW_RADIUS_REMS * crate::theme::REM_BASE_PX))
+        .accessibility_label(aria_label)
         .on_click(move |_, window, cx| handler(PlayerCommand::CloseMenu, window, cx))
-        .child(menu_icon(IconName::X, cx.theme().muted_foreground))
-        .test_support()
+        .child(menu_icon(IconName::X, muted))
         .into_any_element()
 }
 
@@ -277,32 +238,33 @@ fn icon_button(spec: IconButtonSpec<'_>, cx: &App) -> AnyElement {
         on_command,
     } = spec;
     let foreground = cx.theme().foreground;
-    let mut button = h_flex()
-        .id(id)
-        .role(Role::Button)
-        .aria_label(aria_label)
+    let background = foreground.alpha(style::MENU_ICON_BUTTON_BG_ALPHA);
+    let hover_bg = foreground.alpha(style::MENU_ICON_BUTTON_HOVER_ALPHA);
+    let mut button = Button::new(id)
+        .custom(
+            ButtonCustomVariant::new(cx)
+                .color(background)
+                .foreground(foreground)
+                .hover(hover_bg)
+                .hover_foreground(foreground)
+                .active(hover_bg),
+        )
         .flex_shrink_0()
         .justify_center()
-        .size(rems(MENU_ICON_BUTTON_SIZE_REMS))
-        .rounded(rems(MENU_ROW_RADIUS_REMS))
+        .size(rems(style::MENU_ICON_BUTTON_SIZE_REMS))
+        .p_0()
+        .rounded(px(style::MENU_ROW_RADIUS_REMS * crate::theme::REM_BASE_PX))
         .border_1()
-        .border_color(foreground.alpha(MENU_ICON_BUTTON_BORDER_ALPHA))
-        .bg(foreground.alpha(MENU_ICON_BUTTON_BG_ALPHA))
+        .border_color(foreground.alpha(style::MENU_ICON_BUTTON_BORDER_ALPHA))
+        .accessibility_label(aria_label)
         .child(menu_icon(icon_name, foreground));
     if enabled {
         let handler = on_command.clone();
-        let hover_bg = foreground.alpha(MENU_ICON_BUTTON_HOVER_ALPHA);
-        button = button
-            .cursor_pointer()
-            .hover(move |style| style.bg(hover_bg))
-            .on_click(move |_, window, cx| handler(command.clone(), window, cx));
+        button = button.on_click(move |_, window, cx| handler(command.clone(), window, cx));
     } else {
-        button = button.opacity(MENU_DISABLED_OPACITY);
+        button = button.disabled(true).opacity(style::MENU_DISABLED_OPACITY);
     }
-    button
-        .test_support()
-        .a11y_disabled(!enabled)
-        .into_any_element()
+    button.into_any_element()
 }
 
 fn action_row(spec: ActionRowSpec<'_>, children: Vec<AnyElement>, cx: &App) -> AnyElement {
@@ -311,44 +273,59 @@ fn action_row(spec: ActionRowSpec<'_>, children: Vec<AnyElement>, cx: &App) -> A
         aria_label,
         command,
         selected,
+        toggle,
         enabled,
         on_command,
     } = spec;
     let foreground = cx.theme().foreground;
     let primary = cx.theme().primary;
-    let mut row = h_flex()
-        .id(id)
-        .role(Role::Button)
-        .aria_label(aria_label)
-        .aria_selected(selected)
+    let ink = if selected { primary } else { foreground };
+    let rest = if selected {
+        primary.alpha(style::MENU_SELECTED_ALPHA)
+    } else {
+        cx.theme().transparent
+    };
+    let hover_bg = if selected {
+        primary.alpha(style::MENU_SELECTED_HOVER_ALPHA)
+    } else {
+        foreground.alpha(style::MENU_HOVER_ALPHA)
+    };
+    let mut row = Button::new(id)
+        .custom(
+            ButtonCustomVariant::new(cx)
+                .color(rest)
+                .foreground(ink)
+                .hover(hover_bg)
+                .hover_foreground(ink)
+                .active(if selected { rest } else { hover_bg }),
+        )
         .w_full()
         .min_w_0()
-        .min_h(rems(MENU_ROW_MIN_HEIGHT_REMS))
+        .h_auto()
+        .min_h(rems(style::MENU_ROW_MIN_HEIGHT_REMS))
         .flex_shrink_0()
-        .gap(rems(MENU_ROW_GAP_REMS))
-        .p(rems(MENU_ROW_PADDING_REMS))
-        .rounded(rems(MENU_ROW_RADIUS_REMS))
-        .text_size(rems(MENU_TEXT_REMS))
-        .text_color(if selected { primary } else { foreground })
-        .when(selected, |this| this.bg(primary.alpha(MENU_SELECTED_ALPHA)))
-        .children(children);
+        .justify_start()
+        .p(rems(style::MENU_ROW_PADDING_REMS))
+        .rounded(px(style::MENU_ROW_RADIUS_REMS * crate::theme::REM_BASE_PX))
+        .text_size(rems(style::MENU_TEXT_REMS))
+        .text_color(ink)
+        .when(toggle, |this| this.toggled(selected))
+        .accessibility_label(aria_label)
+        .child(
+            h_flex()
+                .w_full()
+                .min_w_0()
+                .items_center()
+                .gap(rems(style::MENU_ROW_GAP_REMS))
+                .children(children),
+        );
     if enabled {
         let handler = on_command.clone();
-        let hover_bg = if selected {
-            primary.alpha(MENU_SELECTED_HOVER_ALPHA)
-        } else {
-            foreground.alpha(MENU_HOVER_ALPHA)
-        };
-        row = row
-            .cursor_pointer()
-            .hover(move |style| style.bg(hover_bg))
-            .on_click(move |_, window, cx| handler(command.clone(), window, cx));
+        row = row.on_click(move |_, window, cx| handler(command.clone(), window, cx));
     } else {
-        row = row.opacity(MENU_DISABLED_OPACITY);
+        row = row.disabled(true).opacity(style::MENU_DISABLED_OPACITY);
     }
-    row.test_support()
-        .a11y_disabled(!enabled)
-        .into_any_element()
+    row.into_any_element()
 }
 
 fn static_row(
@@ -363,12 +340,12 @@ fn static_row(
         .aria_label(aria_label)
         .w_full()
         .min_w_0()
-        .min_h(rems(MENU_ROW_MIN_HEIGHT_REMS))
+        .min_h(rems(style::MENU_ROW_MIN_HEIGHT_REMS))
         .flex_shrink_0()
-        .gap(rems(MENU_ROW_GAP_REMS))
-        .p(rems(MENU_ROW_PADDING_REMS))
-        .rounded(rems(MENU_ROW_RADIUS_REMS))
-        .text_size(rems(MENU_TEXT_REMS))
+        .gap(rems(style::MENU_ROW_GAP_REMS))
+        .p(rems(style::MENU_ROW_PADDING_REMS))
+        .rounded(rems(style::MENU_ROW_RADIUS_REMS))
+        .text_size(rems(style::MENU_TEXT_REMS))
         .text_color(cx.theme().foreground)
         .children(children)
         .test_support()
@@ -378,10 +355,10 @@ fn static_row(
 fn section_label(label: &'static str, cx: &App) -> AnyElement {
     div()
         .flex_shrink_0()
-        .pt(rems(MENU_SECTION_TOP_REMS))
-        .pb(rems(MENU_SECTION_BOTTOM_REMS))
-        .px(rems(MENU_SECTION_SIDE_REMS))
-        .text_size(rems(MENU_SMALL_TEXT_REMS))
+        .pt(rems(style::MENU_SECTION_TOP_REMS))
+        .pb(rems(style::MENU_SECTION_BOTTOM_REMS))
+        .px(rems(style::MENU_SECTION_SIDE_REMS))
+        .text_size(rems(style::MENU_SMALL_TEXT_REMS))
         .font_semibold()
         .text_color(cx.theme().muted_foreground)
         .child(label)
@@ -391,9 +368,9 @@ fn section_label(label: &'static str, cx: &App) -> AnyElement {
 fn separator(cx: &App) -> AnyElement {
     div()
         .flex_shrink_0()
-        .h(rems(MENU_SEPARATOR_HEIGHT_REMS))
-        .my(rems(MENU_SEPARATOR_VERTICAL_REMS))
-        .mx(rems(MENU_SEPARATOR_SIDE_REMS))
+        .h(rems(style::MENU_SEPARATOR_HEIGHT_REMS))
+        .my(rems(style::MENU_SEPARATOR_VERTICAL_REMS))
+        .mx(rems(style::MENU_SEPARATOR_SIDE_REMS))
         .bg(cx.theme().border)
         .into_any_element()
 }
@@ -436,7 +413,7 @@ fn value_text(
         .aria_label(value.clone())
         .flex_shrink_0()
         .whitespace_nowrap()
-        .text_size(rems(MENU_VALUE_TEXT_REMS))
+        .text_size(rems(style::MENU_VALUE_TEXT_REMS))
         .font_semibold()
         .text_color(if selected {
             cx.theme().primary
@@ -455,9 +432,9 @@ fn pill(id: &'static str, on: bool, cx: &App) -> AnyElement {
         cx.theme().muted_foreground
     };
     let background = if on {
-        cx.theme().primary.alpha(MENU_PILL_SELECTED_ALPHA)
+        cx.theme().primary.alpha(style::MENU_PILL_SELECTED_ALPHA)
     } else {
-        cx.theme().foreground.alpha(MENU_PILL_ALPHA)
+        cx.theme().foreground.alpha(style::MENU_PILL_ALPHA)
     };
     h_flex()
         .id(id)
@@ -465,12 +442,12 @@ fn pill(id: &'static str, on: bool, cx: &App) -> AnyElement {
         .aria_label(if on { "On" } else { "Off" })
         .flex_shrink_0()
         .justify_center()
-        .min_w(rems(MENU_PILL_MIN_WIDTH_REMS))
-        .h(rems(MENU_PILL_HEIGHT_REMS))
+        .min_w(rems(style::MENU_PILL_MIN_WIDTH_REMS))
+        .h(rems(style::MENU_PILL_HEIGHT_REMS))
         .px(rems(0.5))
         .rounded_full()
         .bg(background)
-        .text_size(rems(MENU_SMALL_TEXT_REMS))
+        .text_size(rems(style::MENU_SMALL_TEXT_REMS))
         .font_semibold()
         .text_color(color)
         .child(if on { "On" } else { "Off" })
@@ -482,10 +459,10 @@ fn letter_badge(letter: &'static str, selected: bool, cx: &App) -> AnyElement {
     h_flex()
         .flex_shrink_0()
         .justify_center()
-        .size(rems(MENU_LETTER_SIZE_REMS))
-        .rounded(rems(MENU_LETTER_RADIUS_REMS))
-        .bg(cx.theme().foreground.alpha(MENU_PILL_ALPHA))
-        .text_size(rems(MENU_SMALL_TEXT_REMS))
+        .size(rems(style::MENU_LETTER_SIZE_REMS))
+        .rounded(rems(style::MENU_LETTER_RADIUS_REMS))
+        .bg(cx.theme().foreground.alpha(style::MENU_PILL_ALPHA))
+        .text_size(rems(style::MENU_SMALL_TEXT_REMS))
         .font_bold()
         .text_color(if selected {
             cx.theme().primary
@@ -552,6 +529,7 @@ fn tracks_audio_row(model: &PlayerMenuModel, on_command: &PlayerHandler, cx: &Ap
             aria_label: "Audio track".to_string(),
             command: PlayerCommand::CycleAudioTrack,
             selected: false,
+            toggle: false,
             enabled: model.can_embed,
             on_command,
         },
@@ -621,6 +599,7 @@ fn subtitles_toggle_row(
             aria_label: aria_label.to_string(),
             command: PlayerCommand::ToggleSubtitles,
             selected: enabled,
+            toggle: true,
             enabled: model.can_embed,
             on_command,
         },
@@ -635,9 +614,9 @@ fn subtitle_delay_row(model: &PlayerMenuModel, on_command: &PlayerHandler, cx: &
         .role(Role::Label)
         .aria_label(model.subtitle_offset_label.clone())
         .flex_shrink_0()
-        .min_w(rems(MENU_DELAY_VALUE_MIN_WIDTH_REMS))
+        .min_w(rems(style::MENU_DELAY_VALUE_MIN_WIDTH_REMS))
         .text_center()
-        .text_size(rems(MENU_VALUE_TEXT_REMS))
+        .text_size(rems(style::MENU_VALUE_TEXT_REMS))
         .font_semibold()
         .text_color(cx.theme().muted_foreground)
         .child(model.subtitle_offset_label.clone())
@@ -691,6 +670,7 @@ fn subtitle_size_row(model: &PlayerMenuModel, on_command: &PlayerHandler, cx: &A
             aria_label: "Subtitle size".to_string(),
             command: PlayerCommand::CycleSubtitleSize,
             selected: false,
+            toggle: false,
             enabled: model.can_embed && model.subtitles_enabled,
             on_command,
         },
@@ -705,13 +685,13 @@ fn subtitle_note_row(note: &str, cx: &App) -> AnyElement {
         .role(Role::Note)
         .aria_label(note.to_string())
         .flex_shrink_0()
-        .mt(rems(MENU_NOTE_TOP_REMS))
-        .mx(rems(MENU_NOTE_SIDE_REMS))
-        .px(rems(MENU_NOTE_PADDING_X_REMS))
-        .py(rems(MENU_NOTE_PADDING_Y_REMS))
-        .rounded(rems(MENU_ROW_RADIUS_REMS))
-        .bg(cx.theme().danger.alpha(MENU_DANGER_ALPHA))
-        .text_size(rems(MENU_SMALL_TEXT_REMS))
+        .mt(rems(style::MENU_NOTE_TOP_REMS))
+        .mx(rems(style::MENU_NOTE_SIDE_REMS))
+        .px(rems(style::MENU_NOTE_PADDING_X_REMS))
+        .py(rems(style::MENU_NOTE_PADDING_Y_REMS))
+        .rounded(rems(style::MENU_ROW_RADIUS_REMS))
+        .bg(cx.theme().danger.alpha(style::MENU_DANGER_ALPHA))
+        .text_size(rems(style::MENU_SMALL_TEXT_REMS))
         .text_color(cx.theme().danger)
         .child(note.to_string())
         .test_support()
@@ -724,7 +704,7 @@ fn tracks_load_row(model: &PlayerMenuModel, on_command: &PlayerHandler, cx: &App
         v_flex()
             .flex_1()
             .min_w_0()
-            .gap(rems(MENU_FOOTNOTE_GAP_REMS))
+            .gap(rems(style::MENU_FOOTNOTE_GAP_REMS))
             .child(
                 div()
                     .line_clamp(1)
@@ -734,7 +714,7 @@ fn tracks_load_row(model: &PlayerMenuModel, on_command: &PlayerHandler, cx: &App
             .child(
                 div()
                     .line_clamp(1)
-                    .text_size(rems(MENU_SMALL_TEXT_REMS))
+                    .text_size(rems(style::MENU_SMALL_TEXT_REMS))
                     .text_color(cx.theme().muted_foreground)
                     .child("SRT, VTT, ASS, SSA, or SUB"),
             )
@@ -746,6 +726,7 @@ fn tracks_load_row(model: &PlayerMenuModel, on_command: &PlayerHandler, cx: &App
             aria_label: "Load subtitle file".to_string(),
             command: PlayerCommand::PickSubtitleFile,
             selected: false,
+            toggle: false,
             enabled: model.can_embed,
             on_command,
         },
@@ -831,6 +812,7 @@ fn loop_marker_row(
             aria_label: aria_label.to_string(),
             command,
             selected,
+            toggle: true,
             enabled: model.can_embed,
             on_command,
         },
@@ -850,6 +832,7 @@ fn loop_clear_row(model: &PlayerMenuModel, on_command: &PlayerHandler, cx: &App)
             aria_label: "Clear loop".to_string(),
             command: PlayerCommand::ClearLoop,
             selected: false,
+            toggle: false,
             enabled: model.can_embed && (model.loop_a.is_some() || model.loop_b.is_some()),
             on_command,
         },
@@ -874,16 +857,16 @@ fn loop_status_box(model: &PlayerMenuModel, cx: &App) -> AnyElement {
         .role(Role::Status)
         .aria_label(text.clone())
         .flex_shrink_0()
-        .mt(rems(MENU_NOTE_TOP_REMS))
-        .mx(rems(MENU_NOTE_SIDE_REMS))
-        .px(rems(MENU_NOTE_PADDING_X_REMS))
-        .py(rems(MENU_NOTE_PADDING_Y_REMS))
-        .rounded(rems(MENU_ROW_RADIUS_REMS))
+        .mt(rems(style::MENU_NOTE_TOP_REMS))
+        .mx(rems(style::MENU_NOTE_SIDE_REMS))
+        .px(rems(style::MENU_NOTE_PADDING_X_REMS))
+        .py(rems(style::MENU_NOTE_PADDING_Y_REMS))
+        .rounded(rems(style::MENU_ROW_RADIUS_REMS))
         .when(active, |this| {
-            this.bg(cx.theme().primary.alpha(MENU_SELECTED_ALPHA))
+            this.bg(cx.theme().primary.alpha(style::MENU_SELECTED_ALPHA))
         })
         .when(active, gpui_kit::base::StyledExt::font_semibold)
-        .text_size(rems(MENU_SMALL_TEXT_REMS))
+        .text_size(rems(style::MENU_SMALL_TEXT_REMS))
         .text_color(text_color)
         .child(text)
         .test_support()
@@ -952,9 +935,9 @@ fn chapter_row(
     let mut children = vec![
         div()
             .flex_shrink_0()
-            .min_w(rems(MENU_CHAPTER_TIME_MIN_WIDTH_REMS))
+            .min_w(rems(style::MENU_CHAPTER_TIME_MIN_WIDTH_REMS))
             .whitespace_nowrap()
-            .text_size(rems(MENU_VALUE_TEXT_REMS))
+            .text_size(rems(style::MENU_VALUE_TEXT_REMS))
             .font_semibold()
             .text_color(time_color)
             .child(time_label)
@@ -981,6 +964,7 @@ fn chapter_row(
             aria_label,
             command: PlayerCommand::SeekTo(chapter.start_secs),
             selected: current,
+            toggle: true,
             enabled: model.can_embed,
             on_command,
         },

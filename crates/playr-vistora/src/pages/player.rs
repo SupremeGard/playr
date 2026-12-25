@@ -55,10 +55,11 @@ pub(crate) fn render(
     cx: &mut App,
 ) -> impl IntoElement {
     let chrome_bounds = Rc::clone(&presentation.chrome_bounds);
-    let native_menu_open =
-        presentation.menu == MenuPresentation::GpuiPanel && state.active_menu_model().is_some();
+    let native_menu_model = (presentation.menu == MenuPresentation::GpuiPanel)
+        .then(|| state.active_menu_model())
+        .flatten();
     let overlay_present =
-        state.up_next.is_some() || state.chrome_progress > 0.0 || native_menu_open;
+        state.up_next.is_some() || state.chrome_progress > 0.0 || native_menu_model.is_some();
     if !overlay_present {
         chrome_bounds.set(None);
     }
@@ -84,8 +85,8 @@ pub(crate) fn render(
         overlay = overlay.child(chrome);
     }
     page = page.child(overlay);
-    if let Some(elements) = menu_elements(state, &on_command, &presentation, cx) {
-        for element in elements {
+    if let Some(model) = native_menu_model.as_ref() {
+        for element in menu_elements(model, &on_command, &presentation, cx) {
             page = page.child(element);
         }
     }
@@ -397,6 +398,7 @@ mod tests {
         cx.update(|cx| {
             gpui_kit::init(cx);
             crate::theme::apply(cx);
+            cx.set_reduce_motion(true);
         });
         let chrome_bounds = Rc::new(Cell::new(None));
         let commands = Rc::new(RefCell::new(Vec::new()));
@@ -580,6 +582,38 @@ mod tests {
     }
 
     #[test]
+    fn gpui_menu_rows_accept_keyboard_focus_and_enter_activation() {
+        let mut cx = TestAppContext::single();
+        let harness = open_menu_window(
+            &mut cx,
+            tracks_menu_state(),
+            MenuPresentation::GpuiPanel,
+            Size::new(px(1280.), px(720.)),
+        );
+        cx.update_window(harness.handle.into(), |_, window, cx| {
+            render_menu_frames(window, cx);
+            let mut reached = false;
+            for _ in 0..32 {
+                window.press("tab", cx);
+                window.render_frame(cx);
+                if window.find("player-toggle-subtitles").focused() == Some(true) {
+                    reached = true;
+                    break;
+                }
+            }
+            assert!(reached, "Tab navigation reaches the subtitles menu row");
+            window.press("enter", cx);
+            window.render_frame(cx);
+            assert_eq!(
+                recorded_menu_commands(&harness),
+                vec![PlayerCommand::ToggleSubtitles],
+                "Enter activates the focused menu row"
+            );
+        })
+        .expect("render keyboard menu activation test");
+    }
+
+    #[test]
     fn gpui_tracks_panel_shows_empty_and_disabled_states() {
         let mut cx = TestAppContext::single();
         let mut state = PlayerUiState {
@@ -687,8 +721,8 @@ mod tests {
             assert_menu_label(window, "player-loop-set-b", "Set loop B");
             assert_menu_label(window, "player-loop-a-value", "0:12");
             assert_menu_label(window, "player-loop-b-value", "0:30");
-            assert_eq!(window.find("player-loop-set-a").selected(), Some(true));
-            assert_eq!(window.find("player-loop-set-b").selected(), Some(true));
+            assert_eq!(window.find("player-loop-set-a").checked(), Some(true));
+            assert_eq!(window.find("player-loop-set-b").checked(), Some(true));
             assert_menu_label(window, "player-loop-clear", "Clear loop");
             assert_eq!(window.find("player-loop-status").role(), Some(Role::Status));
             assert_menu_label(window, "player-loop-status", "Loop A–B 0:12–0:30");
@@ -786,8 +820,8 @@ mod tests {
             assert_menu_label(window, "player-chapters-count", "2 chapters");
             assert_menu_label(window, "player-chapter-0", "0:00 Opening");
             assert_menu_label(window, "player-chapter-1", "5:00 Part Two");
-            assert_eq!(window.find("player-chapter-0").selected(), Some(false));
-            assert_eq!(window.find("player-chapter-1").selected(), Some(true));
+            assert_eq!(window.find("player-chapter-0").checked(), Some(false));
+            assert_eq!(window.find("player-chapter-1").checked(), Some(true));
             for id in [
                 "player-chapter-0",
                 "player-chapter-1",

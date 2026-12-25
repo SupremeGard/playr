@@ -386,3 +386,36 @@ selection and native package channels.
   picker interaction, torrent/network-stream live fixture playback, tiled
   (non-fullscreen) release perf, and a long soak. The Windows/macOS package
   jobs are CI-unverified until a runner executes them.
+
+### 2026-12-25 - native menu polish and cleanup (PR4)
+
+Branch `chore/maintainability-pass` after `72f6935`: native menu action rows
+and close/step buttons now use focusable GPUI `Button` controls with
+Enter/Space activation and reduced-motion-aware entrance fade; panel styles
+were split into `pages/player_menu_panel/style.rs`, and the player render
+computes the active menu model once.
+
+- `cargo fmt --all -- --check`, `git diff --check`, `cargo metadata` - pass.
+- `cargo test --workspace --locked`: 617 root library, 110 CLI, 1,384
+  VISTORA library, 7 doctests - pass.
+- VISTORA feature libraries: 1,384 default, 1,429 `native-player`, 1,515
+  `vistora-tests`, and 1,560 combined pass with 1 ignored each.
+- Workspace and VISTORA clippy `-D warnings` across default,
+  `vistora-tests`, `native-player`, and combined - pass.
+- Rustdoc `-D warnings` for playr-vistora default and `native-player` - pass.
+- UI integration suites `vistora_ui` (11.83s), `vistora_embedded_open`
+  (14.29s), `vistora_redesign_ui` (256.00s), `vistora_player_fallback`
+  (17.52s), and native-player `vistora_embedded_open` - pass.
+- `python3 scripts/test_packaging.py` - 56 pass;
+  `scripts/test_installers.py` - 19 pass; guard self-tests - 40 and 27 pass;
+  `scripts/test_playback_tools.py` - 16 pass; notices/architecture/size
+  checks - pass.
+- Release native live re-check (default selection, isolated fixture): no
+  missing-row clipping after row-height adjustment; subtitle toggle, delay,
+  size, loop A/B/clear, and chapters menu actions passed; one `vistora`
+  window and no extra windows/blur. Paused idle CPU was `0.006` cores with
+  the menu closed and `0.004` cores with it open (delta `-0.002`, under the
+  `0.01` regression gate); RSS stayed at `307,592` kB, and 20 menu
+  open/close toggles added `56` kB (under the `20` MB gate). Clean UI close
+  left 0 processes and 0 sink inputs. Narrow layout remains covered by the
+  headless 390px render test; live desktop capture used the full window.
